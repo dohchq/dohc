@@ -1,24 +1,14 @@
+import { chatMessage } from "../server/testMessages";
 import { describe, expect, it } from "vitest";
 import type { ChatMessage, GroupStream } from "../server/workspaceReads";
 import { markShown, showsEveryMessage } from "./readMarks";
 
-const message = (id: string, threadId: string, createdAtMs: number): ChatMessage => ({
-  id,
-  threadId,
-  authorKind: "human",
-  authorName: "Maya Chen",
-  body: "",
-  createdAtMs,
-  parentMessageId: null,
-  attachments: [],
-  needsDecision: false,
-  decisionState: null,
-  options: [],
-  optionDetails: [],
-  chosenOption: null,
-  resolvedByMessageId: null,
-  reactions: [],
-});
+const message = (id: string, threadId: string, createdAtMs: number): ChatMessage =>
+  chatMessage({
+    id,
+    threadId,
+    createdAtMs,
+  });
 
 function recorder() {
   const marks: Array<[threadId: string, messageId: string]> = [];

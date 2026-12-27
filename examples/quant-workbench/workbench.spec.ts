@@ -21,7 +21,7 @@ import {
   seedWorkspaceRegistry,
   waitForWorkspaceFile,
 } from "../../apps/desktop/e2e/helpers/workspace";
-import { importObservations } from "./ingest";
+import { importObservations, type Commit } from "./ingest";
 
 const appRoot = "quant-workbench";
 const descriptorPath = appRoot + "/data/dataset.json";
@@ -138,12 +138,7 @@ test("a view link opens the selected SignalBook report through the relay", async
     await importObservations(
       "fixture.csv",
       new TextEncoder().encode(csv).buffer,
-      async (batch) =>
-        (await invoke("importChunk", batch)) as {
-          received: number;
-          complete: boolean;
-          inserted: number;
-        },
+      async (batch) => (await invoke("importChunk", batch)) as Commit,
     );
     const range = { start: "2025-01-01", end: "2025-02-01", ids: ["temperature"], grain: "day" };
     const { id } = (await invoke("saveNote", {

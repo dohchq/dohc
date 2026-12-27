@@ -76,13 +76,6 @@ export function observeWorkspaceFiles(options: {
     options.callbacks.healthChanged?.(healthy, wasHealthy);
   }
 
-  function degraded(reason: ObservationFailure): void {
-    unavailable = true;
-    reportHealth();
-    options.callbacks.degraded(reason);
-    resolveReady();
-  }
-
   async function apply(changes: FileObservationChanges & { degraded?: boolean }): Promise<void> {
     if (drainTimedOut) return;
     if (changes.resync && (readySeen || unavailable)) await options.callbacks.resync();
@@ -133,7 +126,7 @@ export function observeWorkspaceFiles(options: {
       unavailable = true;
       reportHealth();
       resolveReady();
-      if (retryMs === MAX_RETRY_MS) degraded("read-failed");
+      if (retryMs === MAX_RETRY_MS) options.callbacks.degraded("read-failed");
       // The engine retains wakes, so only failed reads need recovery.
       // Keep dirty until the retry to coalesce wakes during the backoff.
       dirty = true;

@@ -6,7 +6,7 @@ import { join } from "node:path";
 import { fileURLToPath } from "node:url";
 import * as x509 from "@peculiar/x509";
 
-const directory = fileURLToPath(new URL("./", import.meta.url));
+const root = fileURLToPath(new URL("./", import.meta.url));
 
 function usable(certificatePath: string, keyPath: string): boolean {
   try {
@@ -21,7 +21,11 @@ function usable(certificatePath: string, keyPath: string): boolean {
   }
 }
 
-async function mint(): Promise<{ certificate: string; key: string }> {
+export async function mintTestCertificate(
+  commonName: string,
+  names: Array<{ type: "dns" | "ip"; value: string }>,
+  days: number,
+): Promise<{ certificate: string; key: string }> {
   const { subtle } = globalThis.crypto;
   x509.cryptoProvider.set(globalThis.crypto);
   const algorithm = {
@@ -33,17 +37,12 @@ async function mint(): Promise<{ certificate: string; key: string }> {
   const keys = await subtle.generateKey(algorithm, true, ["sign", "verify"]);
   const certificate = await x509.X509CertificateGenerator.createSelfSigned({
     serialNumber: Date.now().toString(16),
-    name: "CN=localhost",
+    name: `CN=${commonName}`,
     notBefore: new Date(),
-    notAfter: new Date(Date.now() + 3650 * 24 * 60 * 60 * 1000),
+    notAfter: new Date(Date.now() + days * 24 * 60 * 60 * 1000),
     signingAlgorithm: algorithm,
     keys,
-    extensions: [
-      new x509.SubjectAlternativeNameExtension([
-        { type: "dns", value: "localhost" },
-        { type: "ip", value: "127.0.0.1" },
-      ]),
-    ],
+    extensions: [new x509.SubjectAlternativeNameExtension(names)],
   });
   const pkcs8 = await subtle.exportKey("pkcs8", keys.privateKey);
   return {
@@ -53,14 +52,19 @@ async function mint(): Promise<{ certificate: string; key: string }> {
 }
 
 /** Returns stable paths to the first complete localhost TLS pair. */
-export async function ensureLocalhostTls(
-  root = directory,
-): Promise<{ certificate: string; key: string }> {
+export async function ensureLocalhostTls(): Promise<{ certificate: string; key: string }> {
   const published = join(root, "tls-localhost");
   const certificate = join(published, "cert.pem"),
     key = join(published, "key.pem");
   if (!usable(certificate, key)) {
-    const pems = await mint();
+    const pems = await mintTestCertificate(
+      "localhost",
+      [
+        { type: "dns", value: "localhost" },
+        { type: "ip", value: "127.0.0.1" },
+      ],
+      3650,
+    );
     const staging = mkdtempSync(join(root, "tls-"));
     try {
       await writeFile(join(staging, "cert.pem"), pems.certificate);

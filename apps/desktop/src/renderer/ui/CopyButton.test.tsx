@@ -2,10 +2,9 @@
 import { act, cleanup, fireEvent, render, screen } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import type { ReactNode } from "react";
-import { setFlagsFromString } from "node:v8";
 import { afterEach, beforeEach, describe, expect, it, vi, type Mock } from "vitest";
 import { ShellErrorReporter, type ReportShellFailure } from "../shell/useShellError";
-import { CopyField, type CopySecret } from "./CopyButton";
+import { CopyField, createCopy, type CopySecret } from "./CopyButton";
 
 const REFUSED = "Document is not focused.";
 const refusal = () => new Error(REFUSED);
@@ -13,8 +12,6 @@ const LINK: CopySecret = {
   what: "the share link",
   again: "Reset the link in Share to get a new one.",
 };
-
-setFlagsFromString("--expose-gc");
 
 function retryOf(report: Mock<ReportShellFailure>, call = -1): () => void {
   const retry = report.mock.calls.at(call)?.[0].retry;
@@ -44,6 +41,23 @@ async function click(element: HTMLElement) {
 }
 
 describe("CopyButton after it is gone", () => {
+  it("starts the write immediately and reports a synchronous clipboard failure on retry", async () => {
+    const writeText = vi.spyOn(navigator.clipboard, "writeText").mockImplementation(() => {
+      throw refusal();
+    });
+    const report = vi.fn<ReportShellFailure>();
+    const control = createCopy({ getText: () => "note", show: vi.fn(), report: () => report });
+    const copying = control.copy();
+    expect(writeText).toHaveBeenCalledWith("note");
+    await copying;
+    control.dispose();
+
+    await act(async () => retryOf(report)());
+    expect(writeText).toHaveBeenCalledTimes(2);
+    expect(report).toHaveBeenCalledTimes(2);
+    expect(report).toHaveBeenLastCalledWith(expect.objectContaining({ cause: refusal() }));
+  });
+
   it("copies a secret on Try again only while its field still shows the same value", async () => {
     const writeText = vi.spyOn(navigator.clipboard, "writeText").mockRejectedValueOnce(refusal());
     const report = vi.fn<ReportShellFailure>();

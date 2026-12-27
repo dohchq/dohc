@@ -1,3 +1,4 @@
+import { wait } from "./retry";
 import { useCallback, useEffect, useRef, useState } from "react";
 import type * as Y from "yjs";
 import type { NamedLiveBrowserState } from "@dohc/ydoc-projection/named-live-browser-transport";
@@ -61,19 +62,6 @@ type Held = {
   closed: boolean;
   discarded: boolean;
 };
-
-function wait(ms: number, signal: AbortSignal): Promise<void> {
-  return new Promise((resolve) => {
-    if (signal.aborted) return resolve();
-    const done = () => {
-      clearTimeout(timer);
-      signal.removeEventListener("abort", done);
-      resolve();
-    };
-    const timer = setTimeout(done, ms);
-    signal.addEventListener("abort", done, { once: true });
-  });
-}
 
 /**
  * One share page's live note: asks `door` for it, waits and retries, follows the session, and

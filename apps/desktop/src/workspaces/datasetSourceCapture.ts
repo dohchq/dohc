@@ -1,6 +1,10 @@
 import type { VersionedLiveAdapter } from "@dohc/workspace-engine-client";
 import { CAPTURE_HELD_WORDS } from "../ipc/errorWords";
 
+export function decodeDatasetSource(bytes: Uint8Array): string {
+  return new TextDecoder("utf-8", { fatal: true }).decode(bytes);
+}
+
 export interface SourceCaptureStatus {
   heldFiles: readonly { path: string }[];
   deferredWrites: readonly string[];

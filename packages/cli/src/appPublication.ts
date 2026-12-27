@@ -35,40 +35,29 @@ const linkFacts = {
   access,
   bearerWarning: z.string().min(1).max(512),
 };
-const OwnerAppCollectionCapability = z.unknown().transform((value, context) => {
-  try {
-    return parseAppCollectionCapability(value);
-  } catch {
-    context.addIssue({ code: "custom", message: "Invalid collection capability." });
-    return z.NEVER;
-  }
-});
-const OwnerAppCapability = z.unknown().transform((value, context) => {
-  try {
-    if (value && typeof value === "object" && "kind" in value && value.kind === "dataset")
-      return parseAppDatasetCapability(value);
-    return parseAppCollectionCapability(value);
-  } catch {
-    context.addIssue({ code: "custom", message: "Invalid app capability." });
-    return z.NEVER;
-  }
-});
-const OwnerAppExternalOperation = z.unknown().transform((value, context) => {
-  try {
-    return parseAppExternalOperation(value);
-  } catch {
-    context.addIssue({ code: "custom", message: "Invalid external operation." });
-    return z.NEVER;
-  }
-});
-const OwnerAppDatasetCapability = z.unknown().transform((value, context) => {
-  try {
-    return parseAppDatasetCapability(value);
-  } catch {
-    context.addIssue({ code: "custom", message: "Invalid dataset capability." });
-    return z.NEVER;
-  }
-});
+function parsed<T>(parse: (value: unknown) => T, message: string) {
+  return z.unknown().transform((value, context) => {
+    try {
+      return parse(value);
+    } catch {
+      context.addIssue({ code: "custom", message });
+      return z.NEVER;
+    }
+  });
+}
+const OwnerAppCollectionCapability = parsed(
+  parseAppCollectionCapability,
+  "Invalid collection capability.",
+);
+const OwnerAppCapability = parsed(
+  (value) =>
+    value && typeof value === "object" && "kind" in value && value.kind === "dataset"
+      ? parseAppDatasetCapability(value)
+      : parseAppCollectionCapability(value),
+  "Invalid app capability.",
+);
+const OwnerAppExternalOperation = parsed(parseAppExternalOperation, "Invalid external operation.");
+const OwnerAppDatasetCapability = parsed(parseAppDatasetCapability, "Invalid dataset capability.");
 const externalOperations = z
   .array(OwnerAppExternalOperation)
   .min(1)

@@ -7,6 +7,8 @@ import {
 import type { RefreshMentionAccountNames } from "./accountDisplayName";
 import {
   DiscussionActivityCapacityError,
+  takeWaitSlot,
+  releaseWaitSlot,
   linkLogWaitGroup,
   type DiscussionActivityHub,
 } from "./discussionActivity";
@@ -114,16 +116,6 @@ export interface AgentChatWaitBody {
   mention: string;
   messages: LinkChatMessage[];
   cursor: number;
-}
-
-function take(counts: Map<string, number>, key: string): void {
-  counts.set(key, (counts.get(key) ?? 0) + 1);
-}
-
-function release(counts: Map<string, number>, key: string): void {
-  const count = (counts.get(key) ?? 1) - 1;
-  if (count === 0) counts.delete(key);
-  else counts.set(key, count);
 }
 
 export function createAgentChatRoutes(input: {
@@ -260,9 +252,9 @@ export function createAgentChatRoutes(input: {
       (waitsByWorkspace.get(workspaceId) ?? 0) >= MAX_AGENT_CHAT_WAITS_PER_WORKSPACE
     )
       throw relayError("link_read_rate_limited");
-    take(waitsByConnection, connectionId);
-    take(waitsByLink, grantId);
-    take(waitsByWorkspace, workspaceId);
+    takeWaitSlot(waitsByConnection, connectionId);
+    takeWaitSlot(waitsByLink, grantId);
+    takeWaitSlot(waitsByWorkspace, workspaceId);
     try {
       // Without a cursor, from where the log stood when the agent signed in.
       // Progress lives only in the cursor each answer returns.
@@ -360,9 +352,9 @@ export function createAgentChatRoutes(input: {
       }
       return jsonResponse(answer);
     } finally {
-      release(waitsByConnection, connectionId);
-      release(waitsByLink, grantId);
-      release(waitsByWorkspace, workspaceId);
+      releaseWaitSlot(waitsByConnection, connectionId);
+      releaseWaitSlot(waitsByLink, grantId);
+      releaseWaitSlot(waitsByWorkspace, workspaceId);
     }
   }
 

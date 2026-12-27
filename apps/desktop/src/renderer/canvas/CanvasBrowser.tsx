@@ -18,17 +18,17 @@ import {
   type BrowserViewEvent,
   type BrowserViewRequest,
 } from "../../ipc/bridgeContract";
+import { LoadingBar } from "../ui/PendingState";
 import { bridge } from "../bridge";
 import { ipcErrorMessage } from "../ipcError";
 import { openLinkExternally } from "../linkActivation";
 import { refuse, refuseWidget } from "../reducedMotion";
-import { textHash } from "../textHash";
 import type { MenuItem } from "../ui/Menu";
 import { cleanStartPageUrl, normalizeBrowserUrl, safeBrowserTitle } from "./browserUrl";
 import { usePageLight } from "./AgentLight";
 import { clipBrowserToNote } from "./CanvasFooter";
 import { appendRoomDraft } from "./CanvasRoom";
-import { useSeenWidget } from "./seen";
+import { hash, useSeenWidget } from "./seen";
 import { WidgetActions } from "./WidgetSettings";
 import type { CanvasContext, Placement, Source } from "./types";
 
@@ -151,8 +151,7 @@ function SignIn(props: { auth: NonNullable<NavState["auth"]>; answer(login: Logi
   );
 }
 
-const startOf = (url: string, profile: string) =>
-  textHash(JSON.stringify([url, profile])).toString(36);
+const startOf = (url: string, profile: string) => hash(JSON.stringify([url, profile]));
 
 /** Compares a web page's saved address, for a card that shows nothing else of the page. */
 export function useSeenStart(source: { url: string; profile: string }): void {
@@ -448,15 +447,7 @@ function LiveBrowser(props: Props) {
               partition={opened.partition}
             />
           )}
-          {(!nav || nav.loading) && (
-            <div
-              role="progressbar"
-              aria-label="Loading page"
-              className="dohc-reveal-if-slow pointer-events-none absolute inset-x-0 top-0 z-10 h-0.5 overflow-hidden"
-            >
-              <div className="dohc-progress-slide h-full bg-accent" />
-            </div>
-          )}
+          {(!nav || nav.loading) && <LoadingBar label="Loading page" />}
           {nav?.auth && (
             <SignIn
               key={nav.auth.challengeId}

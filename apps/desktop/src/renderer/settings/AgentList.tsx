@@ -13,10 +13,7 @@ import {
   TriangleAlert,
   Workflow,
 } from "lucide-react";
-import {
-  MAX_PREFERRED_NAME_LENGTH,
-  preferredNameFromInput,
-} from "@dohc/workspace-contracts/chat-identity-values";
+import { MAX_PREFERRED_NAME_LENGTH } from "@dohc/workspace-contracts/chat-identity-values";
 import {
   AGENT_TOOLS,
   launchProfile,
@@ -25,7 +22,6 @@ import {
   type ProfileTool,
 } from "../../agents/agentToolCatalog";
 import type {
-  ActorPresentation,
   McpConfigResult,
   PersonalAgentChange,
   PersonalAgentsAccount,
@@ -49,7 +45,7 @@ import type { AgentHue } from "@dohc/workspace-contracts/agent-hues";
 import { bridge } from "../bridge";
 import { SECRET_ON_COPY } from "./AgentMcpConfig";
 import { ipcErrorMessage } from "../ipcError";
-import { relativeTime } from "../relativeTime";
+import { relativeTime } from "@dohc/interface-words/notices";
 import type { ErrorDetailField } from "../shell/copyDetails";
 import { EmptyState, IconButton, RetryRow, SecondaryButton } from "../ui/controls";
 import { AgentGlyph } from "../ui/KindGlyph";
@@ -61,10 +57,11 @@ import { usePersonalAgents, type PersonalAgentsState } from "../usePersonalAgent
 import { useRequestSequence } from "../useRequestSequence";
 import { useWorkspaceQuery } from "../workspace/useWorkspaceQuery";
 import { useWorkspaceSession } from "../workspace/workspaceSession";
-import { ownPresentation } from "../workbench/actorPresentation";
+import { ownPresentation, agentPresentation } from "../workbench/actorPresentation";
 import { ChatAvatar, useAgentInk } from "../workbench/ChatAvatar";
 import {
   AddAgentSheet,
+  localNameProblem,
   type AgentLinkChoice,
   type NewAgent,
   type ToolTileState,
@@ -93,7 +90,7 @@ import { updateAgentChecks, useAgentChecks } from "./agentChecks";
 import { ArchivedAgents, archivedAgentChats, useAgentChats } from "./ArchivedAgents";
 import { T3_CODE } from "./T3CodeThread";
 import { archivedChatsFor } from "../../settings/archivedChats";
-import { isPersonalAgentId } from "../workbench/chosenColors";
+import { isPersonalAgentId } from "@dohc/workspace-contracts/actor-presentation";
 
 /** A problem sentence, with each key in backticks set in monospace. */
 export function ProblemText(props: { text: string }) {
@@ -174,31 +171,9 @@ function configSnippet(
   );
 }
 
-function presentationFor(hue: AgentHue | undefined): ActorPresentation {
-  return { group: "", hue: hue === undefined || hue === "olive" ? null : hue, self: false };
-}
-
 const ROW = "border-b border-line last:border-b-0";
 const ROW_LINE = "flex items-center gap-3 px-4 py-3";
 const STATE = "m-0 mt-0.5 flex items-center text-[12px]";
-
-// Why an agent in the settings file can't take this name, or null when it
-// can. `takenElsewhere` names your personal agents, which answer to the same @.
-function localNameProblem(
-  agents: DesktopUserSettings["agents"],
-  agentId: string,
-  takenElsewhere: (name: string) => boolean,
-) {
-  return (value: string): string | null => {
-    try {
-      const name = preferredNameFromInput(value);
-      if (!name) return "Enter an agent name.";
-      return agentNameTaken(agents, agentId, name) || takenElsewhere(name) ? NAME_TAKEN : null;
-    } catch (cause) {
-      return ipcErrorMessage(cause, "This name cannot be used.");
-    }
-  };
-}
 
 function AgentNameField(props: {
   agentId: string;
@@ -277,7 +252,7 @@ function AgentNameField(props: {
 }
 
 function AutomationChip(props: { hue: AgentHue | undefined }) {
-  const ink = useAgentInk(presentationFor(props.hue));
+  const ink = useAgentInk(agentPresentation(props.hue));
   return (
     <span
       data-testid="agent-for-automations"
@@ -374,7 +349,7 @@ function AgentRow(props: {
       <ChatAvatar
         name={agent.name}
         kind="agent"
-        presentation={presentationFor(agent.hue)}
+        presentation={agentPresentation(agent.hue)}
         size="row"
         className={off ? "opacity-50" : undefined}
       />
@@ -423,7 +398,7 @@ function PersonalAgentRow(props: { entry: PersonalEntry; onOpen: () => void }) {
       <ChatAvatar
         name={agent.name}
         kind="agent"
-        presentation={presentationFor(agent.hue)}
+        presentation={agentPresentation(agent.hue)}
         size="row"
         className={dim}
       />
@@ -452,7 +427,7 @@ function PersonalAgentRow(props: { entry: PersonalEntry; onOpen: () => void }) {
 }
 
 // A report with an identity replaces the row of that identity in Notices.
-type ReportError = (
+export type ReportError = (
   message: string,
   cause?: unknown,
   retry?: () => Promise<void>,
@@ -595,7 +570,12 @@ function BrokenAgentRow(props: { problem: AgentProblem; onOpenSettingsFile: () =
   const name = problem.name ?? problem.id;
   return (
     <div data-testid="agent-row-broken" data-agent-id={problem.id} className={`${ROW} ${ROW_LINE}`}>
-      <ChatAvatar name={name} kind="agent" presentation={presentationFor(problem.hue)} size="row" />
+      <ChatAvatar
+        name={name}
+        kind="agent"
+        presentation={agentPresentation(problem.hue)}
+        size="row"
+      />
       <div className="min-w-0 flex-1">
         <p className="m-0 truncate text-[13px] font-medium text-ink">{name}</p>
         <p data-testid="agent-problem" className={`${STATE} gap-1 text-warning`}>
@@ -645,14 +625,7 @@ export function AgentList(props: {
   // A failed move says `failure` when given, with why.
   onOrder: (order: readonly string[], failure?: string) => Promise<boolean>;
   onOpenSettingsFile: () => void;
-  // A report with an identity replaces the row of that identity in Notices.
-  onError?: (
-    message: string,
-    cause?: unknown,
-    retry?: () => Promise<void>,
-    details?: ReadonlyArray<ErrorDetailField>,
-    identity?: string,
-  ) => void;
+  onError?: ReportError;
   // Takes back the toast and Notices row of this identity.
   onClearError?: (identity: string) => void;
   onNotice?: (message: string, undo?: () => void) => void;
@@ -672,7 +645,6 @@ export function AgentList(props: {
   const listening = useAgentsListening();
   // Opening Settings › Agents reads the relay again.
   const personal = usePersonalAgents(workspaceId, true);
-  const linkWorkspaceId = workspaceId;
   // What the read failures below have told this workspace's Notices. It
   // outlives the list while a page is open.
   const reportedAccounts = useMemo(() => new Map<string, string>(), [workspaceId]);
@@ -698,18 +670,19 @@ export function AgentList(props: {
     personal.state.accounts.every((account) => account.roster !== null);
   // Until each account's first roster answers or fails, a skeleton row holds
   // the personal agents' place. A read again keeps the rows it has instead.
-  const personalLoading =
+  const waitingForRosters =
     personal.state.status === "loading" ||
     (personal.state.status === "ready" &&
       personal.state.accounts.some(
         (account) => account.roster === null && account.failure === null,
-      )) ? (
-      <PendingState
-        label="Loading your agents…"
-        testId="personal-agents-loading"
-        className="px-4 py-4"
-      />
-    ) : null;
+      ));
+  const personalLoading = waitingForRosters ? (
+    <PendingState
+      label="Loading your agents…"
+      testId="personal-agents-loading"
+      className="px-4 py-4"
+    />
+  ) : null;
   // A check's answer belongs to the visit to the workspace that asked for it.
   const session = useWorkspaceSession();
   const { checking, results: checks } = useAgentChecks(session);
@@ -855,26 +828,11 @@ export function AgentList(props: {
   }, [props.openAgent]);
   const localWanted =
     wanted !== null && rows.some((row) => row.kind === "agent" && row.agent.id === wanted);
+  const personalWanted = wanted !== null && entries.some((entry) => entry.agent.agentId === wanted);
   useEffect(() => {
-    if (wanted === null) return;
-    if (localWanted) {
-      setWanted(null);
-      focusAfter.current = "page";
-      setRenaming((current) => (current === wanted ? current : null));
-      setOpened(wanted);
-      return;
-    }
-    if (personal.state.status === "loading") return;
-    if (
-      personal.state.status === "ready" &&
-      personal.state.accounts.some((account) => account.roster === null && account.failure === null)
-    )
-      return;
+    if (wanted === null || (!localWanted && waitingForRosters)) return;
     setWanted(null);
-    const held =
-      personal.state.status === "ready" &&
-      personalEntries(personal.state.accounts).some((entry) => entry.agent.agentId === wanted);
-    if (held) {
+    if (localWanted || personalWanted) {
       focusAfter.current = "page";
       setRenaming((current) => (current === wanted ? current : null));
       setOpened(wanted);
@@ -885,7 +843,7 @@ export function AgentList(props: {
       if (current !== null) focusAfter.current = "heading";
       return null;
     });
-  }, [localWanted, personal.state, wanted]);
+  }, [localWanted, personalWanted, waitingForRosters, wanted]);
 
   const checkNote = runnerEngineNote(Boolean(props.sharedView), props.sessionRecorderOn);
   // Why a check can't start now. Try again on a toast can come at such a time.
@@ -1234,7 +1192,6 @@ export function AgentList(props: {
         <div ref={card}>
           <AgentPage
             agent={agent}
-            agents={settings.agents}
             workspaceId={workspaceId}
             workspaceName={props.workspaceName}
             tools={tools}
@@ -1307,7 +1264,7 @@ export function AgentList(props: {
           <PersonalAgentPage
             key={`${personalPage.account.accountKey}:${agent.agentId}`}
             entry={personalPage}
-            workspaceId={linkWorkspaceId}
+            workspaceId={workspaceId}
             nameField={
               renaming === agent.agentId ? (
                 <AgentNameField
@@ -1511,7 +1468,7 @@ export function AgentList(props: {
           copyMcpConfig={copyMcpConfig}
           mcpUnavailable={mcpUnavailable}
           mcpAgentId={idFor(false, "agent")}
-          agentLink={agentLinkChoice(personal.state, linkWorkspaceId, props.workspaceName)}
+          agentLink={agentLinkChoice(personal.state, workspaceId, props.workspaceName)}
           takenElsewhere={takenByPersonal}
           fromRoom={!!sheet.onBackToRoom}
           adding={adding}

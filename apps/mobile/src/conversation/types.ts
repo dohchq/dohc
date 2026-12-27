@@ -1,5 +1,5 @@
 import type { RunMessage } from "@dohc/workspace-contracts/conversation";
-import type { ReportedAgent } from "../chats/agentCard";
+import type { ReportedAgent } from "@dohc/interface-words/notices";
 import type { ChatAttachment } from "../server/workspaceReads";
 import type { IdentityHue } from "../theme";
 
@@ -135,7 +135,6 @@ export interface Message {
   readonly replies?: {
     readonly count: number;
     readonly last: string;
-    readonly people: readonly Author[];
   };
   /** The question or poll it asks, with this phone's answer over the server's state. */
   readonly decision?: Decision;

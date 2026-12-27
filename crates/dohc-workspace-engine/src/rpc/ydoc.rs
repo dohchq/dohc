@@ -6,18 +6,20 @@ use crate::rpc::error::map_runtime;
 use crate::rpc::error::workspace_unavailable;
 use crate::rpc::live_session::Recorded;
 use crate::rpc::request::OperationCancellation;
+use crate::rpc::request::encode_document_response;
 use crate::rpc::request::now_ms;
 use crate::rpc::request::parse;
 use crate::rpc::workspace::OpenWorkspace;
 use base64::Engine as _;
 use dohc_engine_collab::ContentKind;
 use dohc_engine_collab::DocKey;
+use dohc_engine_collab::OwnerDeliveryReceipt;
 use dohc_engine_collab::owner_outbox::draft::{OwnerDraftDescriptor, OwnerDraftSnapshot};
+use dohc_engine_collab::owner_outbox::release::OwnerLiveStop;
 use dohc_engine_protocol::error::ErrorCode;
 use dohc_engine_protocol::error::WireError;
 use dohc_engine_protocol::transport::BlobEgress;
 use dohc_engine_protocol::transport::RequestContext;
-use dohc_engine_protocol::wire::Response;
 use dohc_engine_protocol::wire::WorkspaceHandle;
 use dohc_engine_runtime::NoFaults;
 use dohc_engine_runtime::RuntimeError;
@@ -47,19 +49,12 @@ fn validate_conversion_source(source: Option<&str>) -> Result<(), WireError> {
 
 #[derive(Deserialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
-struct OwnerYDocOutboxLimitsParams {
-    max_pending_bytes: i64,
-    max_pending_age_ms: i64,
-}
-
-#[derive(Deserialize)]
-#[serde(rename_all = "camelCase", deny_unknown_fields)]
 struct OwnerYDocOutboxAppendParams {
     binding: dohc_engine_collab::LiveObjectBinding,
     base_update_base64: String,
     append_key: String,
     update_base64: String,
-    limits: OwnerYDocOutboxLimitsParams,
+    limits: dohc_engine_collab::OwnerOutboxLimits,
 }
 
 #[derive(Deserialize)]
@@ -69,18 +64,7 @@ struct OwnerYDocOutboxIdParams {
     cursor: Option<dohc_engine_collab::OwnerOutboxReadCursor>,
 }
 
-#[derive(Deserialize)]
-#[serde(rename_all = "camelCase", deny_unknown_fields)]
-struct OwnerYDocDeliveryReceiptParams {
-    delivery_id: String,
-    update_digest: String,
-    journal_cursor: i64,
-    accepting_host_epoch: i64,
-}
-
-fn owner_delivery_receipt(
-    receipt: OwnerYDocDeliveryReceiptParams,
-) -> Result<dohc_engine_collab::OwnerDeliveryReceipt, WireError> {
+fn validate_owner_delivery_receipt(receipt: &OwnerDeliveryReceipt) -> Result<(), WireError> {
     let wire = 1..=dohc_engine_protocol::MAX_WIRE_INTEGER as i64;
     if !wire.contains(&receipt.accepting_host_epoch) || !wire.contains(&receipt.journal_cursor) {
         return Err(WireError::new(
@@ -88,26 +72,21 @@ fn owner_delivery_receipt(
             "invalid-owner-outbox-receipt",
         ));
     }
-    Ok(dohc_engine_collab::OwnerDeliveryReceipt {
-        delivery_id: receipt.delivery_id,
-        update_digest: receipt.update_digest,
-        journal_cursor: receipt.journal_cursor,
-        accepting_host_epoch: receipt.accepting_host_epoch,
-    })
+    Ok(())
 }
 
 #[derive(Deserialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 struct OwnerYDocOutboxAcknowledgeParams {
     outbox_id: String,
-    receipts: Vec<OwnerYDocDeliveryReceiptParams>,
+    receipts: Vec<OwnerDeliveryReceipt>,
 }
 
 #[derive(Deserialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 struct OwnerYDocOutboxAcknowledgeTakenParams {
     outbox_id: String,
-    receipt: OwnerYDocDeliveryReceiptParams,
+    receipt: OwnerDeliveryReceipt,
 }
 
 #[derive(Deserialize)]
@@ -342,22 +321,10 @@ struct YdocCloseParams {
     _summary: Option<String>,
 }
 
-#[derive(Serialize)]
-#[serde(rename_all = "camelCase")]
-struct YdocCloseResult {
-    closed: bool,
-}
-
 #[derive(Deserialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 struct YdocEvictParams {
     session_id: String,
-}
-
-#[derive(Serialize)]
-#[serde(rename_all = "camelCase")]
-struct YdocEvictResult {
-    evicted: bool,
 }
 
 /// An image someone is adding to the Sketch a session edits. The engine
@@ -649,36 +616,38 @@ impl EngineService {
             .await
             .map_err(map_runtime)?
             .map_err(map_owner_outbox)?;
-        // A released row says whether its settlement wrote the file, so the
-        // desktop claims recovered edits only when they reached it.
-        let mut materialized = vec![false; rows.len()];
-        let mut settlement_reasons = vec![None; rows.len()];
-        if action == "release" {
-            for (index, row) in rows.iter().enumerate() {
-                if row.state != "released" {
-                    continue;
-                }
-                let (wrote, reason) = self
-                    .settle_owner_release(&open, &handle, row, &cancellation)
-                    .await?;
-                materialized[index] = wrote;
-                settlement_reasons[index] = reason;
-            }
+        self.owner_stop_response(&open, &handle, action, &rows, &cancellation)
+            .await
+    }
+
+    async fn owner_stop_response(
+        &self,
+        open: &OpenWorkspace,
+        handle: &WorkspaceHandle,
+        action: &str,
+        rows: &[OwnerLiveStop],
+        cancellation: &OperationCancellation,
+    ) -> Result<Value, WireError> {
+        if !matches!(action, "release" | "pause") {
+            return Ok(json!({ "stops": rows }));
         }
-        let mut stops = json!(rows);
-        if action == "release"
-            && let Some(values) = stops.as_array_mut()
-        {
-            for ((value, materialized), reason) in
-                values.iter_mut().zip(materialized).zip(settlement_reasons)
-            {
-                value["materialized"] = json!(materialized);
-                if let Some(reason) = reason {
-                    value["settlementReason"] = json!(reason);
-                }
+        let mut stops = Vec::with_capacity(rows.len());
+        for row in rows {
+            // A release still waiting for the relay has written nothing.
+            let (materialized, reason) = if action == "release" && row.state != "released" {
+                (false, None)
+            } else {
+                self.settle_owner_release(open, handle, row, cancellation)
+                    .await?
+            };
+            let mut value = json!(row);
+            value["materialized"] = json!(materialized);
+            if let Some(reason) = reason {
+                value["settlementReason"] = json!(reason);
             }
+            stops.push(value);
         }
-        Ok(json!({"stops":stops}))
+        Ok(json!({ "stops": stops }))
     }
 
     /// Settle a released note from its accepted state, as a release does:
@@ -688,7 +657,7 @@ impl EngineService {
         &self,
         open: &OpenWorkspace,
         handle: &WorkspaceHandle,
-        row: &dohc_engine_collab::owner_outbox::release::OwnerLiveStop,
+        row: &OwnerLiveStop,
         cancellation: &OperationCancellation,
     ) -> Result<(bool, Option<&'static str>), WireError> {
         let Some(b) = &row.binding else {
@@ -843,17 +812,8 @@ impl EngineService {
                 .map_err(map_runtime)?
                 .map_err(map_owner_outbox)?
         };
-        let mut value = json!(stop);
-        if pause {
-            let (wrote, reason) = self
-                .settle_owner_release(&open, &handle, &stop, &cancellation)
-                .await?;
-            value["materialized"] = json!(wrote);
-            if let Some(reason) = reason {
-                value["settlementReason"] = json!(reason);
-            }
-        }
-        Ok(json!({ "stops": [value] }))
+        self.owner_stop_response(&open, &handle, action, &[stop], &cancellation)
+            .await
     }
 
     pub(super) async fn owner_ydoc_outbox_append(
@@ -882,29 +842,24 @@ impl EngineService {
             .mutation_session_guard(&open, &cancellation, "ydoc.ownerOutbox.append (queued)")
             .await?;
         let open = self.open(Some(&handle))?;
-        let result = open
-            .actor
-            .owner_ydoc_outbox_append(
+        let result = Self::read_under_ctx(
+            &cancellation,
+            "ydoc.ownerOutbox.append",
+            open.actor.owner_ydoc_outbox_append(
                 open.workspace_id.clone(),
                 dohc_engine_collab::OwnerOutboxAppendInput {
                     binding: params.binding,
                     base_update,
                     append_key: params.append_key,
                     update,
-                    limits: dohc_engine_collab::OwnerOutboxLimits {
-                        max_pending_bytes: params.limits.max_pending_bytes,
-                        max_pending_age_ms: params.limits.max_pending_age_ms,
-                    },
+                    limits: params.limits,
                     created_at_ms: now_ms()?,
                 },
                 cancellation.token(),
-            )
-            .await
-            .map_err(|error| match error {
-                RuntimeError::Cancelled => cancellation.interruption("ydoc.ownerOutbox.append"),
-                error => map_runtime(error),
-            })?
-            .map_err(map_owner_outbox)?;
+            ),
+        )
+        .await?
+        .map_err(map_owner_outbox)?;
         Ok(json!({
             "outboxId": result.outbox_id,
             "sequence": result.sequence,
@@ -1088,24 +1043,14 @@ impl EngineService {
                 "nextCursor": page.next_cursor,
             }),
         };
-        let envelope = dohc_engine_protocol::wire::Envelope::Response(Response {
-            id: request_id,
-            result,
-        });
-        if serde_json::to_vec(&envelope)
-            .map_err(|_| WireError::new(ErrorCode::Internal, "owner-outbox-state-corrupt"))?
-            .len()
-            > ctx.max_frame_bytes as usize
+        if super::reads::response_encoded_bytes(request_id, &result) > ctx.max_frame_bytes as usize
         {
             return Err(WireError::new(
                 ErrorCode::LimitExceeded,
                 "owner-outbox-page-exceeds-wire-limit",
             ));
         }
-        let dohc_engine_protocol::wire::Envelope::Response(response) = envelope else {
-            unreachable!()
-        };
-        Ok(response.result)
+        Ok(result)
     }
 
     pub(super) async fn owner_ydoc_outbox_acknowledge(
@@ -1115,11 +1060,10 @@ impl EngineService {
         params: Value,
     ) -> Result<Value, WireError> {
         let params: OwnerYDocOutboxAcknowledgeParams = parse(params)?;
-        let receipts = params
+        params
             .receipts
-            .into_iter()
-            .map(owner_delivery_receipt)
-            .collect::<Result<Vec<_>, _>>()?;
+            .iter()
+            .try_for_each(validate_owner_delivery_receipt)?;
         let handle = handle.ok_or_else(workspace_unavailable)?;
         let open = self.open(Some(&handle))?;
         let cancellation = OperationCancellation::new(ctx);
@@ -1131,22 +1075,18 @@ impl EngineService {
             )
             .await?;
         let open = self.open(Some(&handle))?;
-        let result = open
-            .actor
-            .owner_ydoc_outbox_acknowledge(
+        let result = Self::read_under_ctx(
+            &cancellation,
+            "ydoc.ownerOutbox.acknowledge",
+            open.actor.owner_ydoc_outbox_acknowledge(
                 open.workspace_id.clone(),
                 params.outbox_id,
-                receipts,
+                params.receipts,
                 cancellation.token(),
-            )
-            .await
-            .map_err(|error| match error {
-                RuntimeError::Cancelled => {
-                    cancellation.interruption("ydoc.ownerOutbox.acknowledge")
-                }
-                error => map_runtime(error),
-            })?
-            .map_err(map_owner_outbox)?;
+            ),
+        )
+        .await?
+        .map_err(map_owner_outbox)?;
         Ok(json!({
             "acknowledged": result.acknowledged,
             "pendingBytes": result.pending_bytes,
@@ -1163,7 +1103,7 @@ impl EngineService {
         params: Value,
     ) -> Result<Value, WireError> {
         let params: OwnerYDocOutboxAcknowledgeTakenParams = parse(params)?;
-        let receipt = owner_delivery_receipt(params.receipt)?;
+        validate_owner_delivery_receipt(&params.receipt)?;
         let handle = handle.ok_or_else(workspace_unavailable)?;
         // Nothing in the engine proves the relay took it, so only the
         // connection that delivers the owner's edits may say so.
@@ -1179,22 +1119,18 @@ impl EngineService {
             )
             .await?;
         let open = self.open(Some(&handle))?;
-        let result = open
-            .actor
-            .owner_ydoc_outbox_acknowledge_taken(
+        let result = Self::read_under_ctx(
+            &cancellation,
+            "ydoc.ownerOutbox.acknowledgeTaken",
+            open.actor.owner_ydoc_outbox_acknowledge_taken(
                 open.workspace_id.clone(),
                 params.outbox_id,
-                receipt,
+                params.receipt,
                 cancellation.token(),
-            )
-            .await
-            .map_err(|error| match error {
-                RuntimeError::Cancelled => {
-                    cancellation.interruption("ydoc.ownerOutbox.acknowledgeTaken")
-                }
-                error => map_runtime(error),
-            })?
-            .map_err(map_owner_outbox)?;
+            ),
+        )
+        .await?
+        .map_err(map_owner_outbox)?;
         Ok(json!({
             "acknowledged": result.acknowledged,
             "pendingBytes": result.pending_bytes,
@@ -1249,10 +1185,7 @@ impl EngineService {
             }
         };
         outcome
-            .map_err(|error| match error {
-                RuntimeError::Cancelled => cancellation.interruption("ydoc.ownerOutbox.quarantine"),
-                error => map_runtime(error),
-            })?
+            .map_err(|error| cancellation.runtime_error("ydoc.ownerOutbox.quarantine", error))?
             .map_err(map_owner_outbox)?;
         Ok(json!({ "quarantined": true }))
     }
@@ -1274,22 +1207,20 @@ impl EngineService {
             .mutation_session_guard(&open, &cancellation, "ydoc.ownerOutbox.retry (queued)")
             .await?;
         let open = self.open(Some(&handle))?;
-        let delivery_id = open
-            .actor
-            .owner_ydoc_outbox_retry(
+        let delivery_id = Self::read_under_ctx(
+            &cancellation,
+            "ydoc.ownerOutbox.retry",
+            open.actor.owner_ydoc_outbox_retry(
                 open.workspace_id.clone(),
                 dohc_engine_collab::OwnerOutboxRetryInput {
                     outbox_id: params.outbox_id,
                     binding: params.binding,
                 },
                 cancellation.token(),
-            )
-            .await
-            .map_err(|error| match error {
-                RuntimeError::Cancelled => cancellation.interruption("ydoc.ownerOutbox.retry"),
-                error => map_runtime(error),
-            })?
-            .map_err(map_owner_outbox)?;
+            ),
+        )
+        .await?
+        .map_err(map_owner_outbox)?;
         Ok(json!({ "retryDeliveryId": delivery_id }))
     }
 
@@ -1395,8 +1326,7 @@ impl EngineService {
                     .collect()
             }),
         };
-        let result = serde_json::to_value(result)
-            .map_err(|_| WireError::new(ErrorCode::Internal, "response encode failed"))?;
+        let result = encode_document_response(result)?;
         Ok((
             result,
             BlobEgress {
@@ -1441,13 +1371,12 @@ impl EngineService {
                     "state": append.state.as_str()
                 }
             })),
-            Recorded::Lineage(append) => serde_json::to_value(YdocRecordUpdateResult {
+            Recorded::Lineage(append) => encode_document_response(YdocRecordUpdateResult {
                 seq: append.outcome.seq,
                 deduped: append.outcome.deduped,
                 lineage_claim_id: append.lineage_claim_id,
                 lineage_originated_here: append.lineage_originated_here,
-            })
-            .map_err(|_| WireError::new(ErrorCode::Internal, "response encode failed")),
+            }),
         }
     }
 
@@ -1460,11 +1389,9 @@ impl EngineService {
         let params: YdocResyncParams = parse(params)?;
         let cancellation = OperationCancellation::new(ctx);
         let open = self.open(handle.as_ref())?;
-        let serial = tokio::select! {
-            biased;
-            () = cancellation.token.cancelled() => return Err(cancellation.interruption("ydoc.adoptCollectionRecord (queued)")),
-            serial = Arc::clone(&open.session_ops).lock_owned() => serial,
-        };
+        let serial = self
+            .mutation_session_guard(&open, &cancellation, "ydoc.adoptCollectionRecord (queued)")
+            .await?;
         let (_, session) = self.ydoc_session(handle.as_ref(), &params.session_id)?;
         if session.content_kind != ContentKind::Richdoc || session.restore_generation.is_some() {
             return Err(WireError::new(
@@ -1539,7 +1466,7 @@ impl EngineService {
                 &cancellation,
             )
             .await?;
-        serde_json::to_value(YdocSettleResult {
+        encode_document_response(YdocSettleResult {
             moment_id: settled.moment_id,
             path: settled.path,
             content: settled.content,
@@ -1551,7 +1478,6 @@ impl EngineService {
                 destructive: settled.projection.destructive,
             },
         })
-        .map_err(|_| WireError::new(ErrorCode::Internal, "response encode failed"))
     }
 
     /// One held save: the file on disk beside what saving the waiting change
@@ -1596,8 +1522,7 @@ impl EngineService {
             .await?;
         self.live_close(turn, params.session_id, params.settle, &cancellation)
             .await?;
-        serde_json::to_value(YdocCloseResult { closed: true })
-            .map_err(|_| WireError::new(ErrorCode::Internal, "response encode failed"))
+        Ok(json!({ "closed": true }))
     }
 
     pub(super) async fn ydoc_evict(
@@ -1612,8 +1537,7 @@ impl EngineService {
             .session_turn(handle.as_ref(), &cancellation, "ydoc.evict (queued)")
             .await?;
         self.live_evict(&turn, &params.session_id)?;
-        serde_json::to_value(YdocEvictResult { evicted: true })
-            .map_err(|_| WireError::new(ErrorCode::Internal, "response encode failed"))
+        Ok(json!({ "evicted": true }))
     }
 
     pub(super) async fn ydoc_put_scene_asset(
@@ -1634,7 +1558,7 @@ impl EngineService {
         let put = self
             .live_put_scene_asset(turn, params, &cancellation)
             .await?;
-        serde_json::to_value(match put {
+        encode_document_response(match put {
             YdocPutSceneAsset::Stored { asset, .. } => YdocPutSceneAssetResult::Stored {
                 asset: artifact_asset_result(asset),
             },
@@ -1646,7 +1570,6 @@ impl EngineService {
                 limit_bytes,
             },
         })
-        .map_err(|_| WireError::new(ErrorCode::Internal, "response encode failed"))
     }
 
     pub(super) async fn ydoc_resync(
@@ -1666,7 +1589,7 @@ impl EngineService {
             .await?;
         let state = resynced.state;
         let initial_update_sha256 = dohc_engine_storage::hex_sha256(&state.initial_update);
-        let result = serde_json::to_value(YdocResyncResult {
+        let result = encode_document_response(YdocResyncResult {
             head_sha256: state.head_blob_sha256,
             owner_draft: resynced.owner_draft,
             lineage_claim_id: state.lineage_claim_id,
@@ -1677,8 +1600,7 @@ impl EngineService {
                 .into_iter()
                 .map(artifact_asset_result)
                 .collect(),
-        })
-        .map_err(|_| WireError::new(ErrorCode::Internal, "response encode failed"))?;
+        })?;
         Ok((
             result,
             BlobEgress {
@@ -1736,20 +1658,36 @@ mod markdown_resync_tests;
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::EngineService;
-    use crate::rpc::error::map_owner_outbox;
     use dohc_engine_collab::LeaseRegistry;
-    use dohc_engine_protocol::error::ErrorCode;
-    use dohc_engine_protocol::error::WireError;
-    use dohc_engine_protocol::transport::RequestContext;
     use dohc_engine_protocol::wire::Response;
-    use dohc_engine_protocol::wire::WorkspaceHandle;
     use dohc_engine_runtime::CancellationToken;
     use dohc_engine_runtime::WorkspaceSupervisor;
     use dohc_engine_testkit::ScratchDir;
-    use serde_json::Value;
-    use serde_json::json;
-    use std::sync::Arc;
+    use std::path::Path;
+
+    fn read_only_db(path: &Path) -> rusqlite::Connection {
+        rusqlite::Connection::open_with_flags(path, rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY)
+            .expect("engine db")
+    }
+
+    async fn open_uncaptured(
+        service: &EngineService,
+        root: &Path,
+        workspace_id: &str,
+    ) -> WorkspaceHandle {
+        let opened = service
+            .workspace_open(
+                &RequestContext::unbounded(),
+                json!({
+                    "rootDir": root.to_string_lossy(),
+                    "workspaceId": workspace_id,
+                    "captureMode": "none"
+                }),
+            )
+            .await
+            .expect("workspace open");
+        serde_json::from_value(opened["workspace"].clone()).expect("workspace handle")
+    }
 
     struct AdoptedOwner {
         scratch: ScratchDir,
@@ -1783,10 +1721,7 @@ mod tests {
             &scratch,
             "witness-safe",
         ));
-        let opened = service.workspace_open(&RequestContext::unbounded(), json!({
-            "rootDir":scratch.path().to_string_lossy(),"workspaceId":"owner-source","captureMode":"none"
-        })).await.unwrap();
-        let handle: WorkspaceHandle = serde_json::from_value(opened["workspace"].clone()).unwrap();
+        let handle = open_uncaptured(&service, scratch.path(), "owner-source").await;
         let actor = service.open(Some(&handle)).unwrap().actor.clone();
         let captured = actor
             .capture_ingest(
@@ -1822,11 +1757,7 @@ mod tests {
                 Ok::<_,dohc_engine_storage::StorageError>(())
             }).unwrap();
         }
-        let reopened_workspace = service.workspace_open(&RequestContext::unbounded(), json!({
-            "rootDir":scratch.path().to_string_lossy(),"workspaceId":"owner-source","captureMode":"none"
-        })).await.unwrap();
-        let handle: WorkspaceHandle =
-            serde_json::from_value(reopened_workspace["workspace"].clone()).unwrap();
+        let handle = open_uncaptured(&service, scratch.path(), "owner-source").await;
         let (session, egress) = service
             .ydoc_open(
                 &RequestContext::unbounded(),
@@ -1844,11 +1775,7 @@ mod tests {
             "expectedLineageClaimId":session["lineageClaimId"]
         })).await.unwrap();
         let (baseline, lineage, sequence) = {
-            let db = rusqlite::Connection::open_with_flags(
-                &db_path,
-                rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY,
-            )
-            .unwrap();
+            let db = read_only_db(&db_path);
             db.query_row("SELECT b.bytes,d.lineage_claim_id,d.head_update_seq FROM ydoc_docs d JOIN ydoc_snapshots s USING(workspace_id,version_id,object_id) JOIN binary_blobs b ON b.sha256=s.snapshot_blob_sha256 WHERE d.object_id=?1 AND s.up_to_seq=0",[&object_id],|r|Ok((r.get::<_,Vec<u8>>(0)?,r.get::<_,String>(1)?,r.get::<_,i64>(2)?))).unwrap()
         };
         let connection = dohc_engine_protocol::transport::ConnectionOwner::authenticated();
@@ -2192,19 +2119,13 @@ mod tests {
             }
         };
         let capture = |text: &str, now_ms: i64| capture_at("notes/owner.md", text, now_ms);
-        let db = || {
-            rusqlite::Connection::open_with_flags(
-                &db_path,
-                rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY,
-            )
-            .unwrap()
-        };
         let moment_count = || -> i64 {
-            db().query_row("SELECT COUNT(*) FROM moments", [], |r| r.get(0))
+            read_only_db(&db_path)
+                .query_row("SELECT COUNT(*) FROM moments", [], |r| r.get(0))
                 .unwrap()
         };
         let observe = || {
-            let held: Vec<(String, String, i64, i64)> = db()
+            let held: Vec<(String, String, i64, i64)> = read_only_db(&db_path)
                 .prepare("SELECT path,observed_sha256,first_observed_at_ms,observed_at_ms FROM held_outside_changes ORDER BY path")
                 .unwrap()
                 .query_map([], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?)))
@@ -2296,8 +2217,8 @@ mod tests {
         service: &EngineService,
         handle: &mut WorkspaceHandle,
         session: Value,
-        root: &std::path::Path,
-        db_path: &std::path::Path,
+        root: &Path,
+        db_path: &Path,
     ) -> Value {
         let refused_close = service
             .ydoc_close(
@@ -2317,16 +2238,9 @@ mod tests {
             .await
             .unwrap();
         service.workspace_close(Some(handle.clone())).await.unwrap();
-        let reopened = service.workspace_open(&RequestContext::unbounded(),json!({
-            "rootDir":root.to_string_lossy(),"workspaceId":"owner-source","captureMode":"none"
-        })).await.unwrap();
-        *handle = serde_json::from_value(reopened["workspace"].clone()).unwrap();
+        *handle = open_uncaptured(service, root, "owner-source").await;
         let snapshot = || {
-            let db = rusqlite::Connection::open_with_flags(
-                db_path,
-                rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY,
-            )
-            .unwrap();
+            let db = read_only_db(db_path);
             db.query_row("SELECT (SELECT COUNT(*) FROM moments), (SELECT COUNT(*) FROM binary_blobs), (SELECT COUNT(*) FROM owner_ydoc_outbox_entries), (SELECT path FROM ydoc_docs LIMIT 1), (SELECT binding_json FROM live_owner_adoptions LIMIT 1)",[],|r|Ok((r.get::<_,i64>(0)?,r.get::<_,i64>(1)?,r.get::<_,i64>(2)?,r.get::<_,String>(3)?,r.get::<_,String>(4)?))).unwrap()
         };
         let before = snapshot();
@@ -2423,38 +2337,13 @@ mod tests {
         session
     }
 
-    fn owner_outbox_append_params(workspace_id: &str, append_key: &str) -> Value {
-        let vectors: Value = serde_json::from_str(include_str!(
-            "../../../../packages/live-session-contract/src/liveObjectBinding.vectors.json"
-        ))
-        .expect("shared LiveObjectBinding vectors");
-        let mut binding = vectors["accepted"]
-            .as_array()
-            .expect("accepted binding vectors")
-            .iter()
-            .find(|row| row["name"] == "canonical-binding")
-            .expect("canonical binding vector")["input"]
-            .clone();
-        binding["workspaceId"] = json!(workspace_id);
-        json!({
-            "binding": binding,
-            "baseUpdateBase64": base64::engine::general_purpose::STANDARD.encode(b"base"),
-            "appendKey": append_key,
-            "updateBase64": base64::engine::general_purpose::STANDARD.encode(b"update"),
-            "limits": {
-                "maxPendingBytes": 1_000,
-                "maxPendingAgeMs": 1_000
-            }
-        })
-    }
-
     const PARKED_PATH: &str = "notes/live.md";
 
     /// A plain-text document with a pulled edit, " parked", waiting behind
     /// an open editor.
     struct ParkedEdit {
         _scratch: ScratchDir,
-        service: Arc<EngineService>,
+        service: EngineService,
         handle: WorkspaceHandle,
         db_path: std::path::PathBuf,
         session: String,
@@ -2466,21 +2355,9 @@ mod tests {
             let scratch = ScratchDir::new().expect("scratch");
             let supervisor: &'static WorkspaceSupervisor =
                 Box::leak(Box::new(WorkspaceSupervisor::new()));
-            let service = Arc::new(EngineService::with_supervisor(supervisor));
+            let service = EngineService::with_supervisor(supervisor);
             let ctx = RequestContext::unbounded();
-            let opened = service
-                .workspace_open(
-                    &ctx,
-                    json!({
-                        "rootDir": scratch.path().to_string_lossy(),
-                        "workspaceId": workspace_id,
-                        "captureMode": "none"
-                    }),
-                )
-                .await
-                .expect("workspace open");
-            let handle: WorkspaceHandle =
-                serde_json::from_value(opened["workspace"].clone()).expect("workspace handle");
+            let handle = open_uncaptured(&service, scratch.path(), workspace_id).await;
             service
                 .versions_ensure_main(
                     &ctx,
@@ -2584,30 +2461,22 @@ mod tests {
         }
 
         fn parked(&self) -> i64 {
-            rusqlite::Connection::open_with_flags(
-                &self.db_path,
-                rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY,
-            )
-            .expect("engine db")
-            .query_row("SELECT COUNT(*) FROM ydoc_deferred_updates", [], |row| {
-                row.get::<_, i64>(0)
-            })
-            .expect("count parked updates")
+            read_only_db(&self.db_path)
+                .query_row("SELECT COUNT(*) FROM ydoc_deferred_updates", [], |row| {
+                    row.get::<_, i64>(0)
+                })
+                .expect("count parked updates")
         }
 
         fn file_and_owed_writes(&self) -> (String, i64) {
-            let owed = rusqlite::Connection::open_with_flags(
-                &self.db_path,
-                rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY,
-            )
-            .expect("engine db")
-            .query_row(
-                "SELECT COUNT(*) FROM materialization_jobs \
-                 WHERE job_id GLOB 'ydoc-mat_*' AND status='pending'",
-                [],
-                |row| row.get(0),
-            )
-            .expect("count owed writes");
+            let owed = read_only_db(&self.db_path)
+                .query_row(
+                    "SELECT COUNT(*) FROM materialization_jobs \
+                     WHERE job_id GLOB 'ydoc-mat_*' AND status='pending'",
+                    [],
+                    |row| row.get(0),
+                )
+                .expect("count owed writes");
             let file =
                 std::fs::read_to_string(self._scratch.path().join(PARKED_PATH)).expect("the file");
             (file, owed)
@@ -2619,12 +2488,6 @@ mod tests {
                 .await
                 .expect("workspace close");
         }
-    }
-
-    fn shows_the_pulled_edit(egress: &BlobEgress) {
-        let doc = dohc_engine_collab::Ydoc::wire();
-        doc.apply(&egress.bytes).expect("the document's state");
-        assert_eq!(doc.plaintext_string(), "before parked");
     }
 
     #[tokio::test]
@@ -2640,7 +2503,9 @@ mod tests {
             )
             .await
             .expect("the editor resyncs");
-        shows_the_pulled_edit(&egress);
+        let doc = dohc_engine_collab::Ydoc::wire();
+        doc.apply(&egress.bytes).expect("the document's state");
+        assert_eq!(doc.plaintext_string(), "before parked");
         assert_eq!(parked.parked(), 0, "the resync took the pulled edit");
         assert_eq!(
             parked.file_and_owed_writes(),
@@ -2657,7 +2522,7 @@ mod tests {
     /// session has not resynced, so it still holds the earlier claim.
     struct ReplacedLineage {
         _scratch: ScratchDir,
-        service: Arc<EngineService>,
+        service: EngineService,
         handle: WorkspaceHandle,
         db_path: std::path::PathBuf,
         session: String,
@@ -2669,20 +2534,8 @@ mod tests {
     impl ReplacedLineage {
         async fn new(workspace_id: &'static str) -> Self {
             let scratch = ScratchDir::new().expect("scratch");
-            let service = Arc::new(EngineService::new());
-            let opened = service
-                .workspace_open(
-                    &RequestContext::unbounded(),
-                    json!({
-                        "rootDir": scratch.path().to_string_lossy(),
-                        "workspaceId": workspace_id,
-                        "captureMode": "none"
-                    }),
-                )
-                .await
-                .expect("workspace open");
-            let handle: WorkspaceHandle =
-                serde_json::from_value(opened["workspace"].clone()).expect("workspace handle");
+            let service = EngineService::new();
+            let handle = open_uncaptured(&service, scratch.path(), workspace_id).await;
             let db_path = service
                 .open(Some(&handle))
                 .expect("open")
@@ -2744,66 +2597,45 @@ mod tests {
             fixture
         }
 
-        fn record(
+        async fn record(
             &self,
             key: &str,
             expected: Option<&str>,
             update: &[u8],
-        ) -> impl std::future::Future<Output = Result<Value, WireError>> + use<> {
-            let service = Arc::clone(&self.service);
-            let handle = self.handle.clone();
-            let key = key.to_owned();
-            let params = json!({
-                "sessionId": self.session,
-                "updateBase64": base64::engine::general_purpose::STANDARD.encode(update),
-                "expectedLineageClaimId": expected,
-            });
-            async move {
-                service
-                    .ydoc_record_update(
-                        &RequestContext::unbounded(),
-                        Some(handle),
-                        Some(key),
-                        params,
-                    )
-                    .await
-            }
+        ) -> Result<Value, WireError> {
+            self.service
+                .ydoc_record_update(
+                    &RequestContext::unbounded(),
+                    Some(self.handle.clone()),
+                    Some(key.to_owned()),
+                    json!({
+                        "sessionId": self.session,
+                        "updateBase64": base64::engine::general_purpose::STANDARD.encode(update),
+                        "expectedLineageClaimId": expected,
+                    }),
+                )
+                .await
         }
 
-        fn resync(
-            &self,
-        ) -> impl std::future::Future<Output = Result<(Value, BlobEgress), WireError>> + use<>
-        {
-            let service = Arc::clone(&self.service);
-            let handle = self.handle.clone();
-            let params = json!({ "sessionId": self.session });
-            async move {
-                service
-                    .ydoc_resync(&RequestContext::unbounded(), Some(handle), params, 2)
-                    .await
-            }
+        async fn resync(&self) -> Result<(Value, BlobEgress), WireError> {
+            self.service
+                .ydoc_resync(
+                    &RequestContext::unbounded(),
+                    Some(self.handle.clone()),
+                    json!({ "sessionId": self.session }),
+                    2,
+                )
+                .await
         }
 
         fn head(&self) -> i64 {
-            rusqlite::Connection::open_with_flags(
-                &self.db_path,
-                rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY,
-            )
-            .expect("engine db")
-            .query_row(
-                "SELECT head_update_seq FROM ydoc_docs WHERE path=?1",
-                [REPLACED_PATH],
-                |row| row.get(0),
-            )
-            .expect("the lineage head")
-        }
-
-        /// The earlier document's next edit is refused and records nothing.
-        fn assert_earlier_edit_refused(&self, before: i64, refused: Result<Value, WireError>) {
-            let refused = refused.expect_err("an edit on the earlier document");
-            assert_eq!(refused.code, ErrorCode::InvalidParams);
-            assert_eq!(refused.message, "ydoc-lineage-stale");
-            assert_eq!(self.head(), before, "the refusal records nothing");
+            read_only_db(&self.db_path)
+                .query_row(
+                    "SELECT head_update_seq FROM ydoc_docs WHERE path=?1",
+                    [REPLACED_PATH],
+                    |row| row.get(0),
+                )
+                .expect("the lineage head")
         }
 
         async fn close(self) {
@@ -2825,8 +2657,11 @@ mod tests {
         let before = fixture.head();
         let refused = fixture
             .record("earlier", Some(&fixture.earlier_claim), &edit)
-            .await;
-        fixture.assert_earlier_edit_refused(before, refused);
+            .await
+            .expect_err("an edit on the earlier document");
+        assert_eq!(refused.code, ErrorCode::InvalidParams);
+        assert_eq!(refused.message, "ydoc-lineage-stale");
+        assert_eq!(fixture.head(), before, "the refusal records nothing");
         let (resynced, egress) = fixture.resync().await.expect("resync");
         assert_eq!(resynced["lineageClaimId"], json!(fixture.replacement));
         let winner = dohc_engine_collab::Ydoc::wire();
@@ -2860,11 +2695,7 @@ mod tests {
             Box::leak(Box::new(WorkspaceSupervisor::new()));
         let service = EngineService::with_supervisor(supervisor);
         let workspace_id = "owner-outbox-paged-wire";
-        let opened = service.workspace_open(&RequestContext::unbounded(), json!({
-            "rootDir": scratch.path().to_string_lossy(), "workspaceId": workspace_id, "captureMode": "none",
-        })).await.expect("workspace open");
-        let handle: WorkspaceHandle =
-            serde_json::from_value(opened["workspace"].clone()).expect("handle");
+        let handle = open_uncaptured(&service, scratch.path(), workspace_id).await;
         let result = async {
             service
                 .versions_ensure_main(
@@ -2873,18 +2704,31 @@ mod tests {
                     json!({ "workspaceId": workspace_id }),
                 )
                 .await?;
-            let mut params = owner_outbox_append_params(workspace_id, "page-0");
-            params["baseUpdateBase64"] =
-                json!(base64::engine::general_purpose::STANDARD.encode(vec![17; 1_200_000]));
-            params["updateBase64"] =
-                json!(base64::engine::general_purpose::STANDARD.encode(vec![23; 1_200_000]));
-            params["limits"]["maxPendingBytes"] = json!(10_000_000);
-            let binding: dohc_engine_collab::LiveObjectBinding =
-                serde_json::from_value(params["binding"].clone())
+            let vectors: Value = serde_json::from_str(include_str!(
+                "../../../../packages/live-session-contract/src/liveObjectBinding.vectors.json"
+            ))
+            .expect("shared LiveObjectBinding vectors");
+            let canonical = vectors["accepted"]
+                .as_array()
+                .expect("accepted binding vectors")
+                .iter()
+                .find(|row| row["name"] == "canonical-binding")
+                .expect("canonical binding vector");
+            let mut binding: dohc_engine_collab::LiveObjectBinding =
+                serde_json::from_value(canonical["input"].clone())
                     .map_err(|_| WireError::new(ErrorCode::Internal, "invalid-fixture-binding"))?;
-            let limits: OwnerYDocOutboxLimitsParams =
-                serde_json::from_value(params["limits"].clone())
-                    .map_err(|_| WireError::new(ErrorCode::Internal, "invalid-fixture-limits"))?;
+            binding.workspace_id = workspace_id.into();
+            let limits = dohc_engine_collab::OwnerOutboxLimits {
+                max_pending_bytes: 10_000_000,
+                max_pending_age_ms: 1_000,
+            };
+            let params = json!({
+                "binding": binding,
+                "baseUpdateBase64": base64::engine::general_purpose::STANDARD.encode(vec![17; 1_200_000]),
+                "appendKey": "page-0",
+                "updateBase64": base64::engine::general_purpose::STANDARD.encode(vec![23; 1_200_000]),
+                "limits": limits,
+            });
             let first = service
                 .owner_ydoc_outbox_append(
                     &RequestContext::unbounded(),
@@ -2911,10 +2755,7 @@ mod tests {
                             base_update: vec![17; 1_200_000],
                             append_key: format!("page-{index}"),
                             update: vec![23 + index; 1_200_000],
-                            limits: dohc_engine_collab::OwnerOutboxLimits {
-                                max_pending_bytes: limits.max_pending_bytes,
-                                max_pending_age_ms: limits.max_pending_age_ms,
-                            },
+                            limits: limits.clone(),
                             created_at_ms: first_at_ms + i64::from(index),
                         },
                         CancellationToken::new(),

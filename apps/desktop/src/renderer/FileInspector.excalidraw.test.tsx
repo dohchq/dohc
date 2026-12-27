@@ -1,26 +1,14 @@
-import { engineSaveState } from "../workspaces/engineYDocSaveState";
 // @vitest-environment jsdom
 import { cleanup, fireEvent, render, screen, waitFor } from "@testing-library/react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import { foldScene } from "@dohc/excalidraw-scene";
-import * as Y from "yjs";
 import type { ExcalidrawCanvasProps } from "./ExcalidrawCanvas";
 import type { DohcDesktopBridge } from "../ipc/bridgeContract";
-import type {
-  EngineYDocLineageReplacementEvent,
-  EngineYDocSaveStateEvent,
-} from "../ipc/bridgeContract";
 import { resetOrphanedDrafts } from "./orphanedDrafts";
 import { draftFilesForTests } from "./orphanedDraftFiles.testHarness";
-
-const canvas = vi.hoisted(() => ({
-  props: null as null | Record<string, unknown>,
-}));
 
 vi.mock("./ExcalidrawCanvas", () => {
   return {
     default: (props: ExcalidrawCanvasProps) => {
-      canvas.props = props as unknown as Record<string, unknown>;
       return (
         <div
           data-testid="mock-excalidraw-canvas"
@@ -28,11 +16,6 @@ vi.mock("./ExcalidrawCanvas", () => {
           data-lazy={String(props.onLazyChange !== undefined)}
           data-source={props.document.source ?? ""}
           data-files={Object.keys(props.document.files).join(",")}
-          data-scene-doc={String(props.sceneDoc !== undefined)}
-          data-presence-topic={props.presence?.topic ?? ""}
-          data-scene-elements={
-            props.sceneDoc ? String(foldScene(props.sceneDoc).elements.length) : ""
-          }
         >
           <button
             type="button"
@@ -82,16 +65,6 @@ import { pathAllows } from "./shell/pathAllows";
 const CONTENT_HASH = "a".repeat(64);
 const WRITTEN_HASH = "b".repeat(64);
 
-const ARTIFACT_DESCRIPTOR = {
-  id: "file-1",
-  mimeType: "image/png",
-  created: 1,
-  ref: "assets/excalidraw/image.png",
-  sha256: "a".repeat(64),
-  lastRetrieved: 2,
-  version: 3,
-};
-
 function drawing(source: string, withFile = false): string {
   return JSON.stringify({
     type: "excalidraw",
@@ -113,19 +86,11 @@ function drawing(source: string, withFile = false): string {
   });
 }
 
-function bridgeFor(
-  text = drawing("first", true),
-  engineScene?: Y.Doc,
-  artifactAssets: readonly (typeof ARTIFACT_DESCRIPTOR)[] = [],
-) {
-  const saveStateListeners = new Set<(event: EngineYDocSaveStateEvent) => void>();
-  const lineageReplacementListeners = new Set<(event: EngineYDocLineageReplacementEvent) => void>();
-  let sessionId: string | null = null;
+function bridgeFor(text = drawing("first", true)) {
   const drafts = draftFilesForTests();
   return {
     platform: "linux" as const,
     ...drafts.calls,
-    drafts,
     onWorkspaceActivity: vi.fn(() => () => undefined),
     readWorkspaceText: vi.fn<DohcDesktopBridge["readWorkspaceText"]>(async () => ({
       text,
@@ -136,68 +101,13 @@ function bridgeFor(
       status: "written",
       contentHash: WRITTEN_HASH,
     })),
-    openEngineYDocSession: vi.fn<DohcDesktopBridge["openEngineYDocSession"]>(async (payload) => {
-      sessionId = payload.sessionId;
-      return engineScene
-        ? {
-            available: true,
-            initialUpdate: Y.encodeStateAsUpdate(engineScene),
-            artifactAssets: [...artifactAssets],
-            lineageGeneration: 1,
-          }
-        : { available: false };
-    }),
+    openEngineYDocSession: async () => ({ available: false }),
     closeEngineYDocSession: vi.fn(async () => undefined),
-    applyEngineYDocUpdate: vi.fn(async () => ({ accepted: true as const })),
-    readEngineYDocArtifactAsset: vi.fn<DohcDesktopBridge["readEngineYDocArtifactAsset"]>(
-      async () => {
-        throw new Error("The scene has no artifact assets.");
-      },
-    ),
     onEngineYDocRemoteUpdate: vi.fn(() => () => undefined),
     onEngineYDocOwnerHandoff: () => () => undefined,
     prepareEngineYDocOwnerHandoff: async () => undefined,
-    onEngineYDocLineageReplacement: vi.fn(
-      (listener: (event: EngineYDocLineageReplacementEvent) => void) => {
-        lineageReplacementListeners.add(listener);
-        return () => lineageReplacementListeners.delete(listener);
-      },
-    ),
-    acknowledgeEngineYDocLineageReplacement: vi.fn(async () => ({
-      accepted: true as const,
-      updates: [],
-    })),
-    onEngineYDocSaveState: vi.fn((listener: (event: EngineYDocSaveStateEvent) => void) => {
-      saveStateListeners.add(listener);
-      return () => saveStateListeners.delete(listener);
-    }),
-    emitSaveState(state: import("../ipc/channels").EngineYDocSaveStateName, seq: number) {
-      if (!sessionId) throw new Error("The scene session is not open.");
-      for (const listener of saveStateListeners) {
-        listener({
-          sessionId,
-          workspaceId: "ws-1",
-          path: "notes/a.md",
-          ...engineSaveState(state),
-          seq,
-        });
-      }
-    },
-    emitLineageReplacement(
-      update: Uint8Array,
-      replacementAssets: readonly (typeof ARTIFACT_DESCRIPTOR)[] = [],
-    ) {
-      if (!sessionId) throw new Error("The scene session is not open.");
-      for (const listener of lineageReplacementListeners) {
-        listener({
-          sessionId,
-          update,
-          recoveredPaths: [],
-          artifactAssets: [...replacementAssets],
-          lineageGeneration: 2,
-        });
-      }
-    },
+    onEngineYDocLineageReplacement: () => () => undefined,
+    onEngineYDocSaveState: () => () => undefined,
     openFileExternally: vi.fn(async () => undefined),
   };
 }
@@ -205,21 +115,7 @@ function bridgeFor(
 describe("FileInspector Excalidraw view", () => {
   beforeEach(() => {
     vi.clearAllMocks();
-    canvas.props = null;
     resetOrphanedDrafts();
-    Object.defineProperty(navigator, "clipboard", {
-      configurable: true,
-      value: {
-        writeText: vi.fn(async (text: string) => {
-          Object.defineProperty(navigator.clipboard, "lastText", {
-            configurable: true,
-            value: text,
-            writable: true,
-          });
-        }),
-        lastText: "",
-      },
-    });
   });
 
   afterEach(() => {

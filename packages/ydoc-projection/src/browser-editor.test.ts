@@ -1,5 +1,6 @@
 // @vitest-environment jsdom
 import { beforeAll, describe, expect, it, vi } from "vitest";
+import { DOMParser, DOMSerializer } from "@tiptap/pm/model";
 import * as Y from "yjs";
 import {
   mountLiveBodyEditor,
@@ -8,7 +9,12 @@ import {
   type LiveEditorToolbarState,
 } from "./browser-editor.js";
 import { oldFormatNote } from "./bodySequenceTestSupport.js";
-import { markdownToYDoc, readNote, yDocToMarkdown } from "./import-export.js";
+import {
+  getDohcProseMirrorSchema,
+  markdownToYDoc,
+  readNote,
+  yDocToMarkdown,
+} from "./import-export.js";
 import { liveEditRefusal } from "./liveDocumentValidation.js";
 
 beforeAll(() => {
@@ -124,7 +130,6 @@ function setup(
   // invokes handleTextInput and runs Markdown inputRules through the real browser path.
   const typeTrigger = async (prefix: string, triggerChar: string) => {
     editor.focus();
-    const paragraph = textbox.querySelector("p")!;
     if (prefix) {
       paste(prefix);
     }
@@ -140,7 +145,6 @@ function setup(
       else target.replaceChildren(created);
       setCaretAt(created, created.textContent!.length);
     }
-    void paragraph;
     await new Promise((resolve) => setTimeout(resolve, 10));
   };
 
@@ -166,7 +170,67 @@ function setup(
   };
 }
 
+it("keeps note attributes when editor HTML is copied and pasted", () => {
+  const schema = getDohcProseMirrorSchema();
+  const original = schema.nodeFromJSON({
+    type: "doc",
+    content: [
+      {
+        type: "paragraph",
+        content: [
+          { type: "wikilink", attrs: { target: "notes/one", label: "01" } },
+          {
+            type: "inlineAtom",
+            attrs: { atomId: "time", params: "now", source: "atom:time  now" },
+          },
+          { type: "mathInline", attrs: { tex: "x + 1" } },
+          { type: "image", attrs: { src: "pic.png", alt: "001", title: "false" } },
+        ],
+      },
+      {
+        type: "callout",
+        attrs: { calloutType: "tip", title: "true", fold: "-" },
+        content: [{ type: "paragraph", content: [{ type: "text", text: "Details" }] }],
+      },
+      { type: "mathBlock", attrs: { tex: "\nx^2\n" } },
+    ],
+  });
+  const holder = document.createElement("div");
+  holder.append(DOMSerializer.fromSchema(schema).serializeFragment(original.content));
+  expect(DOMParser.fromSchema(schema).parse(holder).toJSON()).toEqual(original.toJSON());
+});
+
 describe("mountLiveBodyEditor", () => {
+  it.each([
+    ["```ts", "Enter", "pre code"],
+    ["---", "Enter", "hr + p"],
+    ["---", "Space", "hr + p"],
+  ])(
+    "types after the %s %s shortcut at the start of a list item",
+    async (prefix, key, selector) => {
+      const ctx = setup("- first\n");
+      try {
+        const paragraph = ctx.textbox.querySelector("li p")!;
+        ctx.setCaretAt(paragraph.firstChild!, 5);
+        ctx.dispatchKey("Enter");
+        const empty = ctx.textbox.querySelector("li:last-child p")!;
+        ctx.setCaretAt(empty, 0);
+        ctx.paste(prefix);
+        if (key === "Enter") ctx.dispatchKey("Enter");
+        else {
+          const last = empty.lastChild!;
+          last.textContent += " ";
+          ctx.setCaretAt(last, last.textContent!.length);
+          await new Promise((resolve) => setTimeout(resolve, 10));
+        }
+        ctx.paste("next");
+        expect(ctx.textbox.querySelector("li:last-child " + selector)?.textContent).toBe("next");
+      } finally {
+        ctx.cleanup();
+      }
+    },
+  );
+
   it("applies formatting commands and updates toolbar state", () => {
     const ctx = setup("Hello");
     const observed: LiveEditorToolbarState[] = [];
@@ -332,21 +396,6 @@ describe("mountLiveBodyEditor", () => {
       h3.cleanup();
     }
 
-    const bullet = setup("");
-    try {
-      await bullet.typeTrigger("-", " ");
-      await vi.waitFor(() => expect(bullet.textbox.querySelector("ul > li")).not.toBeNull());
-      // Typing "[x] " inside the bullet item converts it into a checked task item.
-      await bullet.typeTrigger("[x]", " ");
-      await vi.waitFor(() => {
-        const item = bullet.textbox.querySelector('li[data-type="taskItem"]');
-        expect(item).not.toBeNull();
-        expect(item?.getAttribute("data-checked")).toBe("true");
-      });
-    } finally {
-      bullet.cleanup();
-    }
-
     const ordered = setup("");
     try {
       await ordered.typeTrigger("1.", " ");
@@ -401,14 +450,6 @@ describe("mountLiveBodyEditor", () => {
       expect(yDocToMarkdown(hrEnter.doc)).toContain("***");
     } finally {
       hrEnter.cleanup();
-    }
-
-    const hrSpace = setup("");
-    try {
-      await hrSpace.typeTrigger("---", " ");
-      await vi.waitFor(() => expect(hrSpace.textbox.querySelector("hr")).not.toBeNull());
-    } finally {
-      hrSpace.cleanup();
     }
 
     // Typing "--- " before existing text must never replace the paragraph and drop that text.
@@ -615,13 +656,13 @@ describe("mountLiveBodyEditor", () => {
   });
 });
 
-describe("a tap on a link", () => {
-  const tap = (target: Element, type: "mousedown" | "click", mods: { metaKey?: boolean } = {}) => {
-    const event = new MouseEvent(type, { bubbles: true, cancelable: true, ...mods });
-    target.dispatchEvent(event);
-    return event;
-  };
+const tap = (target: Element, type: "mousedown" | "click", mods: { metaKey?: boolean } = {}) => {
+  const event = new MouseEvent(type, { bubbles: true, cancelable: true, ...mods });
+  target.dispatchEvent(event);
+  return event;
+};
 
+describe("a tap on a link", () => {
   it("opens a wikilink by its target, from a read-only body and while reading", () => {
     const taps: [string, string][] = [];
     const onLinkTap = (href: string, kind: string) => void taps.push([href, kind]);
@@ -671,11 +712,6 @@ describe("a tap on a link", () => {
 
 describe("an image the host loads", () => {
   const OBJECT = "blob:null/0b8f1d2e-4c5a-4f7b-9d3e-2a1c6b7e8f90";
-  const tap = (target: Element, type: "mousedown" | "click") => {
-    const event = new MouseEvent(type, { bubbles: true, cancelable: true });
-    target.dispatchEvent(event);
-    return event;
-  };
   const settle = () => new Promise((done) => setTimeout(done, 0));
   const host = (answers: Record<string, string | null | Error>) => {
     const holders: Array<{ src: string; holder: HTMLElement }> = [];

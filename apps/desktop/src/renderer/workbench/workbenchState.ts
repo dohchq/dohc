@@ -7,24 +7,16 @@ import { fileDisplayName, type FileDisplayKind } from "@dohc/workspace-contracts
 import type { ObjectKind } from "../ui/KindGlyph";
 
 // What the left sidebar shows: the workspace tree, search, chats, history, or sharing.
-const VIEW_IDS = ["explorer", "search", "chats", "history", "sharing"] as const;
-export type ViewId = (typeof VIEW_IDS)[number];
+export type ViewId = "explorer" | "search" | "chats" | "history" | "sharing";
 
 // Reserved for dohc's own tabs. A workspace file path is never spelled this
 // way, so a tab carrying it is always one of the kinds below.
 const INTERNAL_TAB_SCHEME = "tab://";
 const V2_TAB_SCHEME = "dohc://";
-const HOME_TAB_PATH = "tab://home";
 export const GRAPH_TAB_PATH = "tab://graph";
-const HISTORY_TAB_PATH = "tab://history";
-const VERSIONS_TAB_PATH = "tab://versions";
-const WHATS_NEW_TAB_PATH = "tab://whats-new";
 // Home and each conversation have their own workspace-scoped tab identity.
 export const CHATS_TAB_PATH = "tab://chats";
 const APP_TAB_PREFIX = "tab://app/";
-const VERSION_COMPARE_TAB_PREFIX = "tab://versions/compare/";
-// Engine moment diff: history diffs open by moment id, not legacy change-set id.
-const MOMENT_DIFF_TAB_PREFIX = "tab://moment-diff/";
 // A collection folder opened as its views. Keyed by the folder path.
 const COLLECTION_TAB_PREFIX = "tab://collection/";
 const DATA_COLLECTION_TAB_PREFIX = "tab://data-collection/";
@@ -32,20 +24,12 @@ const DATA_COLLECTION_TAB_PREFIX = "tab://data-collection/";
 // disk until the person leaves the title.
 const NEW_PAGE_TAB_PREFIX = "tab://new-page/";
 
-export function newPageTabPath(id: string, folder: string): string {
-  return `${NEW_PAGE_TAB_PREFIX}${encodeURIComponent(id)}/${encodeURIComponent(folder)}`;
-}
-
 export function transactionalCollectionTabPath(datasetPath: string, tableId: string): string {
   return `${DATA_COLLECTION_TAB_PREFIX}${encodeURIComponent(datasetPath)}/${encodeURIComponent(tableId)}`;
 }
 
 export function collectionTabPath(collectionPath: string): string {
   return `${COLLECTION_TAB_PREFIX}${encodeURIComponent(collectionPath)}`;
-}
-
-export function momentDiffTabPath(momentId: string): string {
-  return `${MOMENT_DIFF_TAB_PREFIX}${encodeURIComponent(momentId)}`;
 }
 
 export function siteTabPath(siteRoot: string): string {
@@ -59,24 +43,14 @@ export function chatTabPath(target: ChatTabTarget): string {
   return `${CHATS_TAB_PATH}/${target.kind}/${encodeURIComponent(target.id)}`;
 }
 
-function versionCompareTabPath(versionId: string): string {
-  return `${VERSION_COMPARE_TAB_PREFIX}${encodeURIComponent(versionId)}`;
-}
-
 // A navigation address carries no authority. Malformed recognized ids retain
 // their kind so the existing closeable fallback can render; unknown schemes drop.
 type ParsedTab = { path: string } & (
   | { kind: "file" }
   | { kind: "removed" }
-  | { kind: "home" }
   | { kind: "graph" }
-  | { kind: "history" }
-  | { kind: "versions" }
-  | { kind: "whatsNew" }
   | { kind: "chat"; target: ChatTabTarget }
   | { kind: "site"; siteRoot: string | null }
-  | { kind: "momentDiff"; momentId: string | null }
-  | { kind: "versionCompare"; versionId: string | null }
   | { kind: "collection"; collectionPath: string | null }
   | { kind: "transactionalCollection"; datasetPath: string; tableId: string }
   | { kind: "newPage"; id: string; folder: string }
@@ -96,11 +70,7 @@ export function parseTab(path: string | null): ParsedTab | null {
   if (!path.startsWith(INTERNAL_TAB_SCHEME)) {
     return { kind: path.startsWith(V2_TAB_SCHEME) ? "removed" : "file", path };
   }
-  if (path === HOME_TAB_PATH) return { kind: "home", path };
   if (path === GRAPH_TAB_PATH) return { kind: "graph", path };
-  if (path === HISTORY_TAB_PATH) return { kind: "history", path };
-  if (path === VERSIONS_TAB_PATH) return { kind: "versions", path };
-  if (path === WHATS_NEW_TAB_PATH) return { kind: "whatsNew", path };
   if (path === CHATS_TAB_PATH) return { kind: "chat", path, target: { kind: "home" } };
   if (path.startsWith(CHATS_TAB_PATH + "/")) {
     const parts = path.slice(CHATS_TAB_PATH.length + 1).split("/");
@@ -111,18 +81,6 @@ export function parseTab(path: string | null): ParsedTab | null {
   }
   if (path.startsWith(APP_TAB_PREFIX))
     return { kind: "site", path, siteRoot: decodedTabField(path.slice(APP_TAB_PREFIX.length)) };
-  if (path.startsWith(MOMENT_DIFF_TAB_PREFIX))
-    return {
-      kind: "momentDiff",
-      path,
-      momentId: decodedTabField(path.slice(MOMENT_DIFF_TAB_PREFIX.length)),
-    };
-  if (path.startsWith(VERSION_COMPARE_TAB_PREFIX))
-    return {
-      kind: "versionCompare",
-      path,
-      versionId: decodedTabField(path.slice(VERSION_COMPARE_TAB_PREFIX.length)),
-    };
   if (path.startsWith(COLLECTION_TAB_PREFIX))
     return {
       kind: "collection",
@@ -153,43 +111,12 @@ export function parseTab(path: string | null): ParsedTab | null {
   }
   return { kind: "removed", path };
 }
-export function tabPath(tab: ParsedTab): string {
-  switch (tab.kind) {
-    case "chat":
-      return chatTabPath(tab.target);
-    case "site":
-      return tab.siteRoot === null ? tab.path : siteTabPath(tab.siteRoot);
-    case "momentDiff":
-      return tab.momentId === null ? tab.path : momentDiffTabPath(tab.momentId);
-    case "versionCompare":
-      return tab.versionId === null ? tab.path : versionCompareTabPath(tab.versionId);
-    case "collection":
-      return tab.collectionPath === null ? tab.path : collectionTabPath(tab.collectionPath);
-    case "transactionalCollection":
-      return transactionalCollectionTabPath(tab.datasetPath, tab.tableId);
-    case "home":
-      return HOME_TAB_PATH;
-    case "graph":
-      return GRAPH_TAB_PATH;
-    case "history":
-      return HISTORY_TAB_PATH;
-    case "versions":
-      return VERSIONS_TAB_PATH;
-    case "whatsNew":
-      return WHATS_NEW_TAB_PATH;
-    case "file":
-    case "removed":
-    case "newPage":
-      return tab.path;
-  }
-}
 type TabTitle = (tab: ParsedTab, label?: string) => string;
 // The object or file kind a tab shows, for its glyph. Null for a file, whose
 // glyph comes from the listing: its kind and page icon.
 type TabGlyphRule = (tab: ParsedTab) => ObjectKind | FileDisplayKind | null;
 type TabRules = {
   virtual: boolean;
-  singleton: boolean;
   title: TabTitle;
   tooltip: TabTitle;
   explorerTitle: TabTitle;
@@ -215,10 +142,6 @@ const chatTitle: TabTitle = (tab, label) => {
   if (tab.kind !== "chat") return "Chat";
   return tab.target.kind === "home" ? "Chats" : "Chat";
 };
-const diffTitle: TabTitle = (_tab, label) => {
-  const name = label === undefined ? undefined : fileDisplayName(label);
-  return name ? `Changes to ${name}` : "History change";
-};
 const collectionTitle: TabTitle = (tab, label) =>
   label ?? (basenameOf(tabFilePath(tab) ?? "") || "Collection");
 const appTitle: TabTitle = (tab, label) =>
@@ -228,60 +151,23 @@ const collectionFolder = (tab: ParsedTab) =>
 export const TAB_KINDS: Record<ParsedTab["kind"], TabRules> = {
   file: {
     virtual: false,
-    singleton: false,
     ...fileTitles,
     glyph: () => null,
   },
   removed: {
     virtual: false,
-    singleton: false,
     ...fileTitles,
     glyph: () => null,
   },
-  home: {
-    virtual: true,
-    singleton: false,
-    title: () => "Home",
-    tooltip: () => "Workspace home",
-    explorerTitle: () => "Home",
-    glyph: () => "home",
-  },
   graph: {
     virtual: true,
-    singleton: false,
     title: () => "Graph",
     tooltip: () => "Workspace graph",
     explorerTitle: () => "Graph",
     glyph: () => "graph",
   },
-  history: {
-    virtual: true,
-    singleton: false,
-    title: () => "History",
-    tooltip: () => "Workspace history",
-    explorerTitle: () => "History",
-    glyph: () => "history",
-  },
-  versions: {
-    virtual: true,
-    singleton: false,
-    title: () => "Versions",
-    tooltip: () => "Every version in this workspace",
-    explorerTitle: () => "Versions",
-    // The Layers glyph, as the versions menu draws it.
-    glyph: () => "compare",
-  },
-  whatsNew: {
-    virtual: true,
-    singleton: false,
-    title: () => "What's new",
-    tooltip: () => "What's new in dohc",
-    explorerTitle: () => "What's new",
-    glyph: () => "news",
-  },
   chat: {
     virtual: true,
-    singleton: true,
     title: chatTitle,
     tooltip: chatTitle,
     explorerTitle: chatTitle,
@@ -289,31 +175,13 @@ export const TAB_KINDS: Record<ParsedTab["kind"], TabRules> = {
   },
   site: {
     virtual: true,
-    singleton: true,
     title: appTitle,
     tooltip: (tab) => (tab.kind === "site" && tab.siteRoot !== null ? tab.siteRoot : tab.path),
     explorerTitle: appTitle,
     glyph: () => "app",
   },
-  momentDiff: {
-    virtual: true,
-    singleton: false,
-    title: diffTitle,
-    tooltip: (_tab, label) => (label ? `Changes to ${label}` : "History change"),
-    explorerTitle: diffTitle,
-    glyph: () => "change",
-  },
-  versionCompare: {
-    virtual: true,
-    singleton: false,
-    title: () => "Compare with Main",
-    tooltip: () => "Compare this version with Main",
-    explorerTitle: () => "Compare with Main",
-    glyph: () => "compare",
-  },
   collection: {
     virtual: true,
-    singleton: false,
     title: (tab) => basenameOf(collectionFolder(tab)),
     tooltip: collectionFolder,
     explorerTitle: (tab) => basenameOf(collectionFolder(tab)),
@@ -321,7 +189,6 @@ export const TAB_KINDS: Record<ParsedTab["kind"], TabRules> = {
   },
   transactionalCollection: {
     virtual: true,
-    singleton: false,
     title: collectionTitle,
     tooltip: (tab, label) => (label ? `Collection: ${label}` : (tabFilePath(tab) ?? "Collection")),
     explorerTitle: collectionTitle,
@@ -329,7 +196,6 @@ export const TAB_KINDS: Record<ParsedTab["kind"], TabRules> = {
   },
   newPage: {
     virtual: true,
-    singleton: false,
     title: (_tab, label) => label || "Untitled",
     tooltip: () => "New page",
     explorerTitle: (_tab, label) => label || "Untitled",

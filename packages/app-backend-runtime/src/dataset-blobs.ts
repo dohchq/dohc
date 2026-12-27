@@ -37,6 +37,12 @@ export interface DatasetBlobRef {
   byteLength: number;
 }
 
+const scopeDir = (workspaceId: string) => createHash("sha256").update(workspaceId).digest("hex");
+const blobPath = (root: string, dir: string, sha: string) => {
+  if (!SHA.test(sha)) throw new Error("Invalid Collection file.");
+  return join(root, dir, sha.slice(0, 2), sha);
+};
+
 /**
  * Content-addressed Collection file bytes on disk, per workspace. Bytes reach
  * their final name, synced, before any row names them, and leave only after no
@@ -47,11 +53,6 @@ export function createDatasetBlobStore(options: DatasetBlobStoreOptions) {
   // One publish per bytes at a time, so a second writer sees them only once they are synced.
   const publishing = new Map<string, Promise<void>>();
   const tmp = join(options.root, "tmp");
-  const scopeDir = (workspaceId: string) => createHash("sha256").update(workspaceId).digest("hex");
-  const path = (dir: string, sha: string) => {
-    if (!SHA.test(sha)) throw new Error("Invalid Collection file.");
-    return join(options.root, dir, sha.slice(0, 2), sha);
-  };
   const pin = (key: string, by: number) => {
     const count = (pins.get(key) ?? 0) + by;
     if (count > 0) pins.set(key, count);
@@ -62,7 +63,7 @@ export function createDatasetBlobStore(options: DatasetBlobStoreOptions) {
     if (pins.has(`${dir}/${sha}`) || options.busy()) return;
     if (workspaceId !== undefined && options.referenced(workspaceId, sha)) return;
     try {
-      unlinkSync(path(dir, sha));
+      unlinkSync(blobPath(options.root, dir, sha));
     } catch (error) {
       if ((error as NodeJS.ErrnoException).code !== "ENOENT")
         console.warn("dataset_blob_unlink_deferred", (error as Error).message);
@@ -117,7 +118,7 @@ export function createDatasetBlobStore(options: DatasetBlobStoreOptions) {
     }
     const dir = scopeDir(workspaceId),
       key = `${dir}/${sha256}`,
-      final = path(dir, sha256);
+      final = blobPath(options.root, dir, sha256);
     pin(key, 1);
     const previous = publishing.get(key);
     const publish = (async () => {
@@ -196,7 +197,7 @@ export function createDatasetBlobStore(options: DatasetBlobStoreOptions) {
     open(workspaceId: string, file: DatasetBlobRef): AsyncIterableIterator<Uint8Array> {
       let fd: number | undefined;
       try {
-        fd = openSync(path(scopeDir(workspaceId), file.sha256), "r");
+        fd = openSync(datasetBlobPath(options.root, workspaceId, file.sha256), "r");
       } catch {
         throw new Error("This Collection file is unavailable.");
       }
@@ -269,6 +270,7 @@ export type DatasetBlobStore = ReturnType<typeof createDatasetBlobStore>;
  */
 export async function moveInlineDatasetFiles(
   db: {
+    readonly isTransaction?: boolean;
     exec(sql: string): void;
     prepare(sql: string): {
       all(...params: unknown[]): Array<Record<string, unknown>>;
@@ -278,29 +280,68 @@ export async function moveInlineDatasetFiles(
   table: string,
   blobs: DatasetBlobStore,
   transaction: (work: () => void) => void,
+  localWorkspaceId?: string,
 ): Promise<void> {
   const columns = db.prepare(`PRAGMA table_info(${table})`).all();
   if (!columns.some((column) => column.name === "content")) return;
+  const changed = () =>
+    new Error("Collection storage changed while moving files. Reopen it to try again.");
+  // data_version sees other connections. Our own row and schema changes need separate checks.
+  const version = () => {
+    const values = [
+      db.prepare("PRAGMA main.data_version").get()?.data_version,
+      db.prepare("SELECT total_changes() AS count").get()?.count,
+      db.prepare("PRAGMA main.schema_version").get()?.schema_version,
+    ];
+    if (!values.every(Number.isSafeInteger)) throw changed();
+    return values.join("/");
+  };
+  if (db.isTransaction) throw changed();
+  const before = version();
   const rows = db.prepare(`SELECT rowid AS id FROM ${table}`).all();
+  const source = db.prepare(`SELECT workspace_id,metadata,content FROM ${table} WHERE rowid=?`);
+  // Check this row with the collector's predicate. JSON.parse and SQLite can disagree on duplicate keys.
+  const reference = db.prepare(
+    `SELECT 1 FROM ${table} WHERE rowid=? AND workspace_id=? AND json_extract(metadata,'$.sha256')=?`,
+  );
   for (const { id } of rows) {
-    const row = db
-      .prepare(`SELECT workspace_id,metadata,content FROM ${table} WHERE rowid=?`)
-      .get(id)!;
-    const { sha256, byteLength } = JSON.parse(String(row.metadata)) as DatasetBlobRef;
-    const blob = await blobs.write(String(row.workspace_id), [row.content as Uint8Array], {
-      maxBytes: byteLength,
-      expected: { sha256, byteLength },
+    const row = source.get(id);
+    if (!row) throw changed();
+    const { workspace_id: workspaceId, metadata, content } = row;
+    const file =
+      typeof metadata === "string" ? (JSON.parse(metadata) as DatasetBlobRef | null) : null;
+    if (
+      typeof workspaceId !== "string" ||
+      !workspaceId ||
+      (localWorkspaceId !== undefined && workspaceId !== localWorkspaceId) ||
+      !(content instanceof Uint8Array) ||
+      !file ||
+      typeof file.sha256 !== "string" ||
+      !SHA.test(file.sha256) ||
+      file.byteLength !== content.byteLength ||
+      file.byteLength === 0 ||
+      !reference.get(id, workspaceId, file.sha256)
+    )
+      throw new Error("A Collection file does not match its record, so it was not moved.");
+    const blob = await blobs.write(workspaceId, [content], {
+      maxBytes: file.byteLength,
+      expected: file,
     });
     blob.release();
+    // Release can unlink an unreferenced file. A pre-existing file can also have the right name but wrong bytes.
+    for await (const _ of blobs.open(workspaceId, blob));
   }
-  transaction(() => db.exec(`ALTER TABLE ${table} DROP COLUMN content`));
+  if (db.isTransaction) throw changed();
+  transaction(() => {
+    // Both hosts hold BEGIN IMMEDIATE here. No writer can get between this check and the drop.
+    if (db.isTransaction === false || version() !== before) throw changed();
+    db.exec(`ALTER TABLE ${table} DROP COLUMN content`);
+  });
 }
 
 /** Where a store under `root` keeps these bytes, for backups that copy them. */
 export function datasetBlobPath(root: string, workspaceId: string, sha256: string): string {
-  if (!SHA.test(sha256)) throw new Error("Invalid Collection file.");
-  const dir = createHash("sha256").update(workspaceId).digest("hex");
-  return join(root, dir, sha256.slice(0, 2), sha256);
+  return blobPath(root, scopeDir(workspaceId), sha256);
 }
 
 /** The most expired uploads one sweep deletes, so a sweep stays short inside a transaction. */

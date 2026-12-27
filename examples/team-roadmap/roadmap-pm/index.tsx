@@ -28,7 +28,6 @@ const STATUS_LABELS: Record<Status, string> = {
   done: "Done",
 };
 const AREAS = { platform: "Platform", apps: "Apps", sync: "Sync", mobile: "Mobile" };
-const PAGE = 25;
 
 type Status = (typeof STATUSES)[number];
 type Area = keyof typeof AREAS;
@@ -153,7 +152,6 @@ function Roadmap() {
   const [cursors, setCursors] = useState<Cursor[]>([]);
   const list = useDatasetQuery<Page>("listItems", {
     status,
-    limit: PAGE,
     ...(milestone ? { milestoneId: milestone } : {}),
     ...(cursors.length ? { after: cursors.at(-1) } : {}),
   });

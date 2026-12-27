@@ -1,7 +1,7 @@
 import { strict as assert } from "node:assert";
-import { execFileSync, spawn, type ChildProcess } from "node:child_process";
+import { execFileSync } from "node:child_process";
 import { randomBytes } from "node:crypto";
-import { existsSync, mkdirSync, readdirSync, realpathSync } from "node:fs";
+import { mkdirSync, readdirSync, realpathSync } from "node:fs";
 import {
   createServer as createHttpServer,
   request as requestHttp,
@@ -12,7 +12,7 @@ import {
 } from "node:http";
 import { createServer as createHttpsServer } from "node:https";
 import { Transform, type Duplex, type Readable } from "node:stream";
-import { createRequire } from "node:module";
+import { DatabaseSync } from "node:sqlite";
 import { getCACertificates, setDefaultCACertificates } from "node:tls";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
@@ -31,21 +31,18 @@ import {
 import { resolveEngineBinary } from "../../src/testing/engineBinary";
 import { realDaemonReaderConfig } from "../../src/testing/realDaemonWorkspaceSessions";
 import type { LaunchedDesktopApp } from "./desktopApp";
-import { momentTextsForPath, readLiveAuditRecord, type LiveAuditRecord } from "./engineDb";
+import { momentTextsForPath } from "./engineDb";
+import { startService } from "./serviceProcess";
 import { reserveRelayPort, type SyncRelayLinkBoundary } from "./syncRelay";
 
 const relayRoot = fileURLToPath(new URL("../../../../services/sync-relay/", import.meta.url));
 const shareWebRoot = fileURLToPath(new URL("../../../../services/share-web/", import.meta.url));
-const { DatabaseSync } = createRequire(import.meta.url)(
-  "node:sqlite",
-) as typeof import("node:sqlite");
 
 /**
  * `live` serves the stack over HTTPS from a fixture CA and runs the self-host
  * live service with the native engine. `trustEnv` is the environment a desktop
  * needs to trust that CA: Node reads it, and the debug engine accepts it only
- * for an HTTPS loopback relay. `refuse` answers matching requests with 503
- * before they reach a service. `linkBoundary` points the live stack's share
+ * for an HTTPS loopback relay. `linkBoundary` points the live stack's share
  * links at a test share-web, which reaches the relay at `relayInnerUrl` as the
  * self-host share-web does. `shareWeb` runs the self-host share-web itself
  * behind the same origin, routed as the self-host Caddyfile routes it.
@@ -55,7 +52,6 @@ export async function startSelfHostOnboardingStack(
   options: {
     live?: boolean;
     signal: AbortSignal;
-    refuse?: (method: string, path: string) => boolean;
     linkBoundary?: SyncRelayLinkBoundary;
     shareWeb?: boolean;
     relayMail?: boolean;
@@ -75,7 +71,7 @@ export async function startSelfHostOnboardingStack(
         DOHC_E2E_ALLOW_INSECURE_LOOPBACK_RELAY: "0",
       }
     : {};
-  const proxy = await startServerProxy(ca, options.refuse ? { refuse: options.refuse } : {});
+  const proxy = await startServerProxy(ca);
   let account: Awaited<ReturnType<typeof startAccountServer>> | undefined;
   let relay: Awaited<ReturnType<typeof startAuthenticatedRelay>> | undefined;
   let shareWeb: Awaited<ReturnType<typeof startShareWeb>> | undefined;
@@ -137,24 +133,10 @@ export async function startSelfHostOnboardingStack(
       relayInnerUrl: relay.url,
       pause: () => proxy.pause(),
       resume: () => proxy.resume(),
-      outageState: () => proxy.outageState(),
       // The relay's recent console output, such as a failed service host pass,
       // for a failure report. Bearer values are removed.
       relayOutput: () => relay!.output().replace(/(bearer\s+)\S+/giu, "$1[redacted]"),
       shareWebOutput: () => shareWeb?.output() ?? "",
-      // Counts and cursors only, for a failure report: the live settlements the
-      // service host made, held for export, or journaled, and those the relay holds.
-      settlementEvidence: () => settlementEvidence(directory),
-      livePublication: (workspaceId: string, path: string) =>
-        livePublication(directory, workspaceId, path),
-      // The document's accepted change just before a named account's first live
-      // edit, the restore point that keeps everything the account did not write.
-      acceptedCursorBefore: (workspaceId: string, path: string, principalId: string) =>
-        acceptedCursorBefore(directory, workspaceId, path, principalId),
-      // Where one declared agent's accepted changes stand: the relay journal,
-      // the service host's accepted history and its durable audit. Read-only.
-      hostedAgentEvidence: (workspaceId: string, path: string, agentId: string) =>
-        hostedAgentEvidence(directory, workspaceId, path, agentId),
       ownerLiveBinding: (workspaceId: string, path: string) =>
         ownerLiveBinding(directory, workspaceId, path),
       // The texts the service host settled for one path, in every store it keeps.
@@ -192,32 +174,12 @@ export interface ProxiedCollectionWriteResponse {
   body: string;
 }
 
-export interface ProxiedHostedLogResponse {
-  status: number;
-  statusMessage: string;
-  headers: string[];
-  body: Buffer;
-}
-
-export interface HostedLogResponseBarrier {
-  captured: Promise<ProxiedHostedLogResponse>;
-  delivered: Promise<void>;
-  release(): void;
-  destroy(): void;
-}
-
-export class HostedLogClientClosedError extends Error {
-  constructor() {
-    super("Hosted-log client closed before the captured response was delivered.");
-  }
-}
-
-interface PendingHostedLogResponse extends HostedLogResponseBarrier {
+interface HeldLog {
   path: string;
-  hold(incoming: IncomingMessage, outgoing: ServerResponse, body: Readable): void;
-  attach(outgoing: ServerResponse): void;
-  receive(response: IncomingMessage): void;
+  hold(outgoing: ServerResponse): boolean;
+  capture(response: IncomingMessage): void;
   fail(error: Error): void;
+  destroy(): void;
 }
 
 // Passes each chunk on `delayMs` after it arrived, in order.
@@ -280,15 +242,13 @@ export async function startServerProxy(
     delayMs?: number;
   } = {},
 ) {
-  let delayMs = options.delayMs ?? 0;
+  const delayMs = options.delayMs ?? 0;
   let authInternalUrl: string | undefined;
   let relayUrl: string | undefined;
   let shareWebUrl: string | undefined;
-  let nextHostedLog: PendingHostedLogResponse | undefined;
-  let holdingHostedLog: PendingHostedLogResponse | undefined;
+  let heldLog: HeldLog | undefined;
   let paused = false;
   let refusedRequests = 0;
-  let refusedUpgrades = 0;
   const upstreams = new Set<ReturnType<typeof requestHttp>>();
   const upgraded = new Set<Duplex>();
   // With a share-web, the self-host Caddyfile's routes: account pages and sign-in to the account server, the rest to share-web.
@@ -334,20 +294,12 @@ export async function startServerProxy(
       return;
     }
     const logPath = incoming.method === "GET" ? new URL(path, "http://proxy.test").pathname : null;
-    const holding = holdingHostedLog?.path === logPath ? holdingHostedLog : undefined;
-    if (holding) {
-      holding.hold(incoming, outgoing, body);
-      return;
-    }
-    const barrier = nextHostedLog?.path === logPath ? nextHostedLog : undefined;
-    if (barrier) {
-      nextHostedLog = undefined;
-      barrier.attach(outgoing);
-    }
+    const barrier = heldLog?.path === logPath ? heldLog : undefined;
+    if (barrier && !barrier.hold(outgoing)) return;
     const target = route(path);
     if (!target) {
       if (barrier) {
-        barrier.fail(new Error("Hosted-log proxy has no upstream route."));
+        barrier.fail(new Error("Workspace log proxy has no upstream route."));
         return;
       }
       outgoing.writeHead(503).end();
@@ -364,7 +316,7 @@ export async function startServerProxy(
       { method: incoming.method, headers: incoming.headers },
       (response) => {
         if (barrier) {
-          barrier.receive(response);
+          barrier.capture(response);
           return;
         }
         if (options.dropReply?.(path, response.statusCode ?? 502)) {
@@ -456,7 +408,6 @@ export async function startServerProxy(
   });
   const upgrade = (incoming: IncomingMessage, socket: Duplex, head: Buffer, wait: number) => {
     if (paused) {
-      refusedUpgrades++;
       socket.destroy();
       return;
     }
@@ -527,8 +478,7 @@ export async function startServerProxy(
     origin: `${tls ? "https" : "http"}://127.0.0.1:${address.port}`,
     pause() {
       paused = true;
-      nextHostedLog?.destroy();
-      holdingHostedLog?.destroy();
+      heldLog?.destroy();
       for (const request of upstreams) request.destroy();
       for (const socket of upgraded) socket.destroy();
       server.closeAllConnections();
@@ -536,19 +486,7 @@ export async function startServerProxy(
     resume() {
       paused = false;
     },
-    /** Applies to requests and upgrades that start after the call. */
-    setDelayMs(value: number) {
-      delayMs = value;
-    },
-    outageState() {
-      return {
-        paused,
-        refusedRequests,
-        refusedUpgrades,
-        upstreams: upstreams.size,
-        upgraded: upgraded.size,
-      };
-    },
+    refusedRequests: () => refusedRequests,
     routeAuthTo(url: string) {
       authInternalUrl = url;
     },
@@ -558,109 +496,50 @@ export async function startServerProxy(
     routeShareWebTo(url: string) {
       shareWebUrl = url;
     },
-    /** Buffers the next real log response for this workspace until released. */
-    holdNextLogResponse(
-      workspaceId: string,
-      kind: "hosted" | "workspace",
-    ): HostedLogResponseBarrier {
-      assert.ok(!nextHostedLog, "A hosted-log response barrier is already waiting for a request.");
-      let resolve!: (response: ProxiedHostedLogResponse) => void;
-      let reject!: (error: Error) => void;
-      const captured = new Promise<ProxiedHostedLogResponse>((done, fail) => {
-        resolve = done;
-        reject = fail;
-      });
-      let resolveDelivered!: () => void;
-      let rejectDelivered!: (error: Error) => void;
-      const delivered = new Promise<void>((done, fail) => {
-        resolveDelivered = done;
-        rejectDelivered = fail;
-      });
-      // Cleanup can destroy a barrier before its owner reaches the await.
+    // Hold the first completed download and any retries until the test interrupts it.
+    holdNextLogResponse(workspaceId: string) {
+      assert.ok(!heldLog, "Already waiting for a workspace log response.");
+      const { promise: captured, resolve, reject } = Promise.withResolvers<number>();
+      // Cleanup may interrupt the request before the test awaits it.
       void captured.catch(() => undefined);
-      void delivered.catch(() => undefined);
-      let outgoing: ServerResponse | undefined;
-      let buffered: ProxiedHostedLogResponse | undefined;
-      let released = false;
-      const held: Array<{ incoming: IncomingMessage; outgoing: ServerResponse; body: Readable }> =
-        [];
-      const barrier: PendingHostedLogResponse = {
-        path: `/sync/${encodeURIComponent(workspaceId)}/${kind === "hosted" ? "hosted/" : ""}log`,
-        captured,
-        delivered,
-        hold(incoming, outgoing, body) {
-          held.push({ incoming, outgoing, body });
-        },
-        attach(destination) {
-          outgoing = destination;
-          if (!released) holdingHostedLog = barrier;
-          destination.once("finish", resolveDelivered);
-          destination.once("close", () => {
-            if (destination.writableFinished) return;
-            const error = new HostedLogClientClosedError();
-            rejectDelivered(error);
-            // A timed-out host can retry, but its pulls must stay held until release.
-            if (!buffered) barrier.fail(error);
+      const held = new Set<ServerResponse>();
+      let complete = false;
+      let started = false;
+      const barrier: HeldLog = {
+        path: `/sync/${encodeURIComponent(workspaceId)}/log`,
+        hold(outgoing) {
+          const first = !started;
+          started = true;
+          held.add(outgoing);
+          outgoing.once("close", () => {
+            held.delete(outgoing);
+            if (first && !complete) barrier.fail(new Error("Workspace log client closed early."));
           });
+          return first;
         },
-        receive(response) {
-          const chunks: Buffer[] = [];
-          response.on("data", (chunk) => chunks.push(Buffer.from(chunk)));
-          response.once("error", (error) => barrier.fail(error));
-          response.once("aborted", () =>
-            barrier.fail(new Error("Hosted-log upstream response aborted.")),
-          );
+        capture(response) {
+          response.once("error", barrier.fail);
+          response.once("aborted", () => barrier.fail(new Error("Workspace log aborted.")));
           response.once("end", () => {
-            if (outgoing?.destroyed) {
-              barrier.fail(new HostedLogClientClosedError());
-              return;
-            }
-            buffered = {
-              status: response.statusCode ?? 502,
-              statusMessage: response.statusMessage ?? "",
-              headers: [...response.rawHeaders],
-              body: Buffer.concat(chunks),
-            };
-            resolve(buffered);
-            if (released) barrier.release();
+            complete = true;
+            resolve(response.statusCode ?? 502);
           });
-        },
-        release() {
-          released = true;
-          if (holdingHostedLog === barrier) holdingHostedLog = undefined;
-          if (buffered && outgoing) {
-            if (outgoing.destroyed) rejectDelivered(new HostedLogClientClosedError());
-            else {
-              outgoing.writeHead(buffered.status, buffered.statusMessage, buffered.headers);
-              outgoing.end(buffered.body);
-            }
-            buffered = undefined;
-            outgoing = undefined;
-          }
-          for (const request of held.splice(0)) {
-            if (!request.outgoing.destroyed)
-              forward(request.incoming, request.outgoing, request.body, 0);
-          }
+          response.resume();
         },
         fail(error) {
-          if (nextHostedLog === barrier) nextHostedLog = undefined;
-          if (holdingHostedLog === barrier) holdingHostedLog = undefined;
+          if (heldLog === barrier) heldLog = undefined;
           reject(error);
-          rejectDelivered(error);
-          outgoing?.destroy();
-          for (const request of held.splice(0)) request.outgoing.destroy();
-          buffered = undefined;
+          for (const response of held) response.destroy();
         },
         destroy() {
-          barrier.fail(new Error("Hosted-log response barrier destroyed."));
+          barrier.fail(new Error("Workspace log interrupted."));
         },
       };
-      nextHostedLog = barrier;
-      return barrier;
+      heldLog = barrier;
+      return { captured, destroy: barrier.destroy };
     },
     async close() {
-      nextHostedLog?.destroy();
-      holdingHostedLog?.destroy();
+      heldLog?.destroy();
       for (const request of upstreams) request.destroy();
       for (const socket of upgraded) socket.destroy();
       server.closeAllConnections();
@@ -669,32 +548,6 @@ export async function startServerProxy(
       );
     },
   };
-}
-
-function acceptedCursorBefore(
-  directory: string,
-  workspaceId: string,
-  path: string,
-  principalId: string,
-): number {
-  const db = new DatabaseSync(join(directory, "relay-data", "relay.sqlite"), { readOnly: true });
-  try {
-    const row = db
-      .prepare(
-        `SELECT MAX(journal_cursor) AS cursor FROM sync_relay_live_update_journal WHERE workspace_id=? AND current_path=?
-         AND journal_cursor < (SELECT MIN(journal_cursor) FROM sync_relay_live_update_journal
-           WHERE workspace_id=? AND current_path=? AND principal_kind='named' AND principal_id=?)`,
-      )
-      .get(workspaceId, path, workspaceId, path, principalId);
-    const cursor = Number(row?.cursor);
-    assert.ok(
-      Number.isSafeInteger(cursor) && cursor >= 1,
-      "An accepted change precedes the account's first live edit.",
-    );
-    return cursor;
-  } finally {
-    db.close();
-  }
 }
 
 /**
@@ -777,195 +630,6 @@ function ownerLiveBinding(directory: string, workspaceId: string, path: string) 
   }
 }
 
-// The relay's accepted changes that declared this agent, and the service
-// host's copies. Accepted history can fold into a checkpoint, so its rows are
-// reported as found; the durable audit record is what must remain.
-function hostedAgentEvidence(
-  directory: string,
-  workspaceId: string,
-  path: string,
-  agentId: string,
-) {
-  const read = <T>(file: string, query: (db: InstanceType<typeof DatabaseSync>) => T) => {
-    const db = new DatabaseSync(file, { readOnly: true });
-    try {
-      return query(db);
-    } finally {
-      db.close();
-    }
-  };
-  const relay = read(join(directory, "relay-data", "relay.sqlite"), (db) =>
-    db
-      .prepare(
-        `SELECT j.journal_cursor AS cursor, j.delivery_id AS deliveryId, j.update_digest AS updateDigest,
-       j.principal_kind AS principalKind, j.principal_id AS principalId, j.restore_fence_generation AS fence,
-       j.accepted_event_count AS eventCount, j.accepted_evidence_digest AS evidenceDigest, j.author_snapshot_json AS authorSnapshot
-     FROM sync_relay_live_update_journal j
-     WHERE j.workspace_id=? AND j.current_path=? AND EXISTS (
-       SELECT 1 FROM json_each(j.author_snapshot_json) a
-       WHERE json_extract(a.value,'$.kind')='agent' AND json_extract(a.value,'$.agentId')=?) ORDER BY j.journal_cursor LIMIT 16`,
-      )
-      .all(workspaceId, path, agentId)
-      .map((row) => ({
-        journalCursor: Number(row.cursor),
-        deliveryId: String(row.deliveryId),
-        updateDigest: String(row.updateDigest),
-        principalKind: String(row.principalKind),
-        principalId: String(row.principalId),
-        restoreFenceGeneration: Number(row.fence),
-        eventCount: Number(row.eventCount),
-        evidenceDigest: String(row.evidenceDigest),
-        authorSnapshot: JSON.parse(String(row.authorSnapshot)) as LiveAuditRecord["authorSnapshot"],
-      })),
-  );
-  // Every accepted change of the document by authenticated kind, and how many declared any agent. Counts only.
-  const journal = read(join(directory, "relay-data", "relay.sqlite"), (db) =>
-    db
-      .prepare(
-        `SELECT j.principal_kind AS kind, COUNT(*) AS accepted, SUM(EXISTS (
-       SELECT 1 FROM json_each(j.author_snapshot_json) a WHERE json_extract(a.value,'$.kind')='agent')) AS declared
-     FROM sync_relay_live_update_journal j
-     WHERE j.workspace_id=? AND j.current_path=? GROUP BY j.principal_kind ORDER BY j.principal_kind`,
-      )
-      .all(workspaceId, path)
-      .map((row) => ({
-        kind: String(row.kind),
-        accepted: Number(row.accepted),
-        declared: Number(row.declared),
-      })),
-  );
-  const hostRoot = join(directory, "relay-deployment", "live-host");
-  // The relay makes a store's folder before the service host creates its engine database.
-  const host = readdirSync(hostRoot, { withFileTypes: true })
-    .filter((entry) => entry.isDirectory() && entry.name !== "automations")
-    .map((entry) => join(hostRoot, entry.name, ".dohc", "engine", "engine.db"))
-    .filter((file) => existsSync(file))
-    .flatMap((file) =>
-      read(file, (db) =>
-        relay.map((change) => ({
-          deliveryId: change.deliveryId,
-          accepted: db
-            .prepare(`SELECT journal_cursor AS cursor, event_count AS eventCount, evidence_digest AS evidenceDigest,
-          json_extract(metadata_json,'$.accepted') AS accepted, json_extract(metadata_json,'$.authorSnapshot') AS authorSnapshot FROM live_accepted_updates
-          WHERE delivery_id=? AND json_extract(metadata_json,'$.accepted.binding.workspaceId')=?`)
-            .all(change.deliveryId, workspaceId)
-            .map((row) => ({
-              journalCursor: Number(row.cursor),
-              eventCount: Number(row.eventCount),
-              evidenceDigest: String(row.evidenceDigest),
-              accepted: JSON.parse(String(row.accepted)) as LiveAuditRecord["accepted"],
-              authorSnapshot: JSON.parse(
-                String(row.authorSnapshot),
-              ) as LiveAuditRecord["authorSnapshot"],
-            })),
-          audit: readLiveAuditRecord(db, change.deliveryId),
-        })),
-      ),
-    );
-  return { relay, host, journal };
-}
-
-function settlementEvidence(directory: string) {
-  const read = <T>(path: string, query: (db: InstanceType<typeof DatabaseSync>) => T) => {
-    const db = new DatabaseSync(path, { readOnly: true });
-    try {
-      return query(db);
-    } finally {
-      db.close();
-    }
-  };
-  const cursors = (db: InstanceType<typeof DatabaseSync>, sql: string) =>
-    db
-      .prepare(sql)
-      .all()
-      .map((row) => Number(row.cursor));
-  const hostRoot = join(directory, "relay-deployment", "live-host");
-  return {
-    host: readdirSync(hostRoot, { withFileTypes: true })
-      .filter((entry) => entry.isDirectory() && entry.name !== "automations")
-      .map((entry) => join(hostRoot, entry.name, ".dohc", "engine", "engine.db"))
-      .filter((file) => existsSync(file))
-      .map((file) =>
-        read(file, (db) => ({
-          settled: cursors(
-            db,
-            "SELECT terminal_cursor AS cursor FROM live_device_settlements ORDER BY terminal_cursor",
-          ),
-          heldForExport: Number(
-            db.prepare("SELECT COUNT(*) AS n FROM live_audit_pending_exports").get()?.n ?? 0,
-          ),
-          journaled: cursors(
-            db,
-            `SELECT json_extract(payload_json,'$.record.terminalCursor') AS cursor FROM replication_log
-          WHERE imported=0 AND op_kind='live.audit.settlement' ORDER BY cursor`,
-          ),
-          acceptedEvents: Number(
-            db.prepare("SELECT COUNT(*) AS n FROM live_accepted_updates").get()?.n ?? 0,
-          ),
-          // The registration the publication proof reads, and whether the proof
-          // rows agree on one binding.
-          registrations: db
-            .prepare(
-              "SELECT available, restore_fence_generation AS fence, selector_paths_json AS selectors FROM live_device_application_bindings",
-            )
-            .all()
-            .map((row) => ({
-              available: Number(row.available) === 1,
-              fence: Number(row.fence),
-              selectors: String(row.selectors),
-            })),
-          ownerBound:
-            Number(
-              db.prepare("SELECT EXISTS(SELECT 1 FROM ydoc_owner_bindings) AS n").get()?.n ?? 0,
-            ) === 1,
-          proofBindings: Number(
-            db
-              .prepare(
-                "SELECT COUNT(DISTINCT binding_json) AS n FROM (SELECT binding_json FROM live_device_settlements UNION ALL SELECT binding_json FROM live_owner_adoptions UNION ALL SELECT binding_json FROM live_device_bootstraps)",
-              )
-              .get()?.n ?? 0,
-          ),
-          // The first unpublished local operations, and which proof row holds each
-          // digest a moment references. Digests and kinds only.
-          unpublished: db
-            .prepare(
-              `SELECT l.origin_seq AS seq, l.op_kind AS kind, ${[
-                "payloadBeforeBlobSha256",
-                "payloadAfterBlobSha256",
-                "beforeBlobSha256",
-              ]
-                .map(
-                  (field) => `
-             (SELECT CASE WHEN json_extract(l.payload_json,'$.${field}') IS NULL THEN 'none'
-               WHEN EXISTS(SELECT 1 FROM live_device_settlements s WHERE s.markdown_digest=json_extract(l.payload_json,'$.${field}')) THEN 'settlement'
-               WHEN EXISTS(SELECT 1 FROM live_owner_adoptions a WHERE a.source_digest=json_extract(l.payload_json,'$.${field}')) THEN 'adoption'
-               WHEN EXISTS(SELECT 1 FROM live_device_bootstraps b WHERE b.projected_markdown_digest=json_extract(l.payload_json,'$.${field}')) THEN 'bootstrap'
-               ELSE 'unproved' END) AS ${field}`,
-                )
-                .join(",")}
-           FROM replication_log l LEFT JOIN sync_relay_push_state p ON p.workspace_id=l.workspace_id AND p.origin_id=l.origin_id
-           WHERE l.imported=0 AND l.origin_seq>COALESCE(p.pushed_seq,-1) ORDER BY l.origin_seq LIMIT 4`,
-            )
-            .all(),
-        })),
-      ),
-    relay: read(join(directory, "relay-data", "relay.sqlite"), (db) =>
-      db
-        .prepare(
-          `SELECT json_extract(s.payload_json,'$.record.terminalCursor') AS cursor,
-         EXISTS(SELECT 1 FROM sync_relay_log m WHERE m.workspace_id=s.workspace_id AND m.op_kind='moment.append'
-           AND json_extract(m.payload_json,'$.momentId')=json_extract(s.payload_json,'$.record.momentId')) AS moment
-       FROM sync_relay_log s WHERE s.op_kind='live.audit.settlement' ORDER BY s.relay_seq`,
-        )
-        .all()
-        .map((row) => ({
-          terminalCursor: Number(row.cursor),
-          momentPublished: Number(row.moment) === 1,
-        })),
-    ),
-  };
-}
-
 function liveHostTexts(directory: string, path: string): string[] {
   const hostRoot = join(directory, "relay-deployment", "live-host");
   return readdirSync(hostRoot, { withFileTypes: true })
@@ -1004,58 +668,6 @@ function liveHosting(directory: string, workspaceId: string, path: string) {
   } finally {
     db.close();
   }
-}
-
-// How far the server's live work on one document has gone: the relay's
-// accepted head, the last cursor the service host settled, the host's
-// operations not yet pushed, and each host origin's last operation in the
-// relay log. Cursors and counts only.
-function livePublication(directory: string, workspaceId: string, path: string) {
-  const read = <T>(file: string, query: (db: InstanceType<typeof DatabaseSync>) => T) => {
-    const db = new DatabaseSync(file, { readOnly: true });
-    try {
-      return query(db);
-    } finally {
-      db.close();
-    }
-  };
-  const count = (db: InstanceType<typeof DatabaseSync>, sql: string, ...params: string[]) =>
-    Number(db.prepare(sql).get(...params)?.n ?? 0);
-  const relay = read(join(directory, "relay-data", "relay.sqlite"), (db) => ({
-    acceptedHead: count(
-      db,
-      "SELECT COALESCE(MAX(journal_cursor),0) AS n FROM sync_relay_live_update_journal WHERE workspace_id=? AND current_path=?",
-      workspaceId,
-      path,
-    ),
-    hostOrigins: Object.fromEntries(
-      db
-        .prepare(
-          "SELECT origin_id AS origin, MAX(origin_seq) AS seq FROM sync_relay_log WHERE workspace_id=? AND origin_id LIKE 'service-host:%' GROUP BY origin_id",
-        )
-        .all(workspaceId)
-        .map((row) => [String(row.origin), Number(row.seq)]),
-    ),
-  }));
-  const hostRoot = join(directory, "relay-deployment", "live-host");
-  const hosts = readdirSync(hostRoot, { withFileTypes: true })
-    .filter((entry) => entry.isDirectory() && entry.name !== "automations")
-    .map((entry) => join(hostRoot, entry.name, ".dohc", "engine", "engine.db"))
-    .filter((file) => existsSync(file))
-    .map((file) =>
-      read(file, (db) => ({
-        settledThrough: count(
-          db,
-          "SELECT COALESCE(MAX(terminal_cursor),0) AS n FROM live_device_settlements",
-        ),
-        unpushed: count(
-          db,
-          `SELECT COUNT(*) AS n FROM replication_log l LEFT JOIN sync_relay_push_state p ON p.workspace_id=l.workspace_id AND p.origin_id=l.origin_id
-        WHERE l.imported=0 AND l.origin_seq>COALESCE(p.pushed_seq,-1)`,
-        ),
-      })),
-    );
-  return { ...relay, hosts };
 }
 
 // The supported self-host profile: an initialized deployment whose service
@@ -1135,58 +747,7 @@ async function startAuthenticatedRelay(
     FORCE_COLOR: "0",
     ...liveEnv,
   };
-  // This assertion runs inside the service process, before its production entry.
-  // IPC requests orderly shutdown on Windows too, where SIGTERM would skip closing the live host's engine.
-  const bootstrap =
-    'import { strict as assert } from "node:assert"; assert.equal(process.env.SYNC_RELAY_TEST_AUTH, undefined); assert.equal(process.env.DOHC_TEST_AUTH, undefined); process.on("message", (message) => { if (message === "SIGTERM") process.emit("SIGTERM"); }); await import("./src/main.ts");';
-  const child = spawn(
-    process.execPath,
-    ["--import", "tsx", "--input-type=module", "--eval", bootstrap],
-    {
-      cwd: relayRoot,
-      env,
-      windowsHide: true,
-      stdio: ["ignore", "pipe", "pipe", "ipc"],
-    },
-  );
-  const { stdout, stderr } = child;
-  assert.ok(stdout && stderr, "The relay's output pipes are configured.");
-  // Enough to keep a service host failure that is logged once behind later engine output.
-  let output = "";
-  stdout.on("data", (chunk) => {
-    output = (output + String(chunk)).slice(-262_144);
-  });
-  stderr.on("data", (chunk) => {
-    output = (output + String(chunk)).slice(-262_144);
-  });
-  const exited = new Promise<void>((resolve) => child.once("close", () => resolve()));
-  const close = () => stopChild(child, exited);
-  try {
-    const url = await new Promise<string>((resolve, reject) => {
-      const timer = setTimeout(
-        () => reject(new Error(`Authenticated relay did not start. ${output}`)),
-        30_000,
-      );
-      const fail = (error: Error) => {
-        clearTimeout(timer);
-        reject(error);
-      };
-      child.once("error", fail);
-      child.once("exit", (code) =>
-        fail(new Error(`Authenticated relay exited (${code}). ${output}`)),
-      );
-      stdout.on("data", () => {
-        const match = /SYNC_RELAY_LISTENING host=([^\s]+) port=(\d+)/u.exec(output);
-        if (!match) return;
-        clearTimeout(timer);
-        resolve(`http://${match[1]}:${match[2]}`);
-      });
-    });
-    return { url, close, output: () => output };
-  } catch (error) {
-    await close();
-    throw error;
-  }
+  return startService("sync-relay", relayRoot, env);
 }
 
 const ACCOUNT_PATH =
@@ -1218,77 +779,14 @@ async function startShareWeb(input: {
     DOHC_SHARE_WEB_TEST_VIEWER_ASSETS_DIR: undefined,
     FORCE_COLOR: "0",
   };
-  const bootstrap =
-    'process.on("message", (message) => { if (message === "SIGTERM") process.emit("SIGTERM"); }); await import("./src/main.ts");';
-  const child = spawn(
-    process.execPath,
-    ["--import", "tsx", "--input-type=module", "--eval", bootstrap],
-    {
-      cwd: shareWebRoot,
-      env,
-      windowsHide: true,
-      stdio: ["ignore", "pipe", "pipe", "ipc"],
-    },
-  );
-  const { stdout, stderr } = child;
-  assert.ok(stdout && stderr, "The share-web output pipes are configured.");
-  let output = "";
-  stdout.on("data", (chunk) => {
-    output = (output + String(chunk)).slice(-65_536);
-  });
-  stderr.on("data", (chunk) => {
-    output = (output + String(chunk)).slice(-65_536);
-  });
-  const exited = new Promise<void>((resolve) => child.once("close", () => resolve()));
-  const close = () => stopChild(child, exited);
-  try {
-    const url = await new Promise<string>((resolve, reject) => {
-      const timer = setTimeout(
-        () => reject(new Error(`share-web did not start. ${output}`)),
-        30_000,
-      );
-      const fail = (error: Error) => {
-        clearTimeout(timer);
-        reject(error);
-      };
-      child.once("error", fail);
-      child.once("exit", (code) => fail(new Error(`share-web exited (${code}). ${output}`)));
-      stdout.on("data", () => {
-        const match = /SHARE_WEB_LISTENING host=([^\s]+) port=(\d+)/u.exec(output);
-        if (!match) return;
-        clearTimeout(timer);
-        resolve(`http://${match[1]}:${match[2]}`);
-      });
-    });
-    return { url, close, output: () => output };
-  } catch (error) {
-    await close();
-    throw error;
-  }
-}
-
-async function stopChild(child: ChildProcess, exited: Promise<void>) {
-  if (child.exitCode !== null || child.signalCode !== null) return;
-  // Allow the relay's HTTP drain and live host close, then bound a wedged child.
-  const force = setTimeout(() => child.kill("SIGKILL"), 15_000);
-  try {
-    if (child.connected)
-      child.send("SIGTERM", (error) => {
-        if (error) child.kill("SIGTERM");
-      });
-    else child.kill("SIGTERM");
-    await exited;
-  } finally {
-    clearTimeout(force);
-  }
+  return startService("share-web", shareWebRoot, env);
 }
 
 // The OS browser dispatcher is the only substituted boundary. Desktop discovery,
 // IPC validation, device-code polling, browser approval, and credential storage run normally.
-// Without a browser page, it only returns the approval URL.
 export async function openDesktopApproval(
   desktop: LaunchedDesktopApp,
-  browserPage: Page | null,
+  browserPage: Page,
   origin: string,
   begin?: () => Promise<void>,
 ) {
@@ -1333,7 +831,7 @@ export async function openDesktopApproval(
     await expect.poll(captured).toBeTruthy();
     const url = (await captured())!;
     expect(new URL(url).origin).toBe(origin);
-    await browserPage?.goto(url);
+    await browserPage.goto(url);
     return url;
   } finally {
     await desktop.app.evaluate(({ shell }) => {

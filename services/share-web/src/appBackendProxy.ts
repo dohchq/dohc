@@ -1,3 +1,4 @@
+import { isRecord } from "@dohc/workspace-core/records";
 import { DRAIN_TIMEOUT_HEADER, readBoundedJson } from "@dohc/service-http";
 import { opaqueLinkRefusal, relayLinkRefusal, unavailableLinkRefusal } from "./linkRefusal";
 import {
@@ -22,14 +23,12 @@ import {
 } from "@dohc/security-contract/app-backend";
 import { APP_DATASET_MAX_BINDINGS } from "@dohc/security-contract/dataset";
 
-const responseHeaders = {
+export const responseHeaders = {
   "cache-control": "private, no-store",
   "cross-origin-resource-policy": "same-origin",
   "x-content-type-options": "nosniff",
 };
 const appError = (status: number) => new Response(null, { status, headers: responseHeaders });
-const record = (value: unknown): value is Record<string, unknown> =>
-  !!value && typeof value === "object" && !Array.isArray(value);
 const exact = (value: Record<string, unknown>, keys: string[], optional: string[] = []) => {
   const actual = Object.keys(value);
   return (
@@ -44,13 +43,12 @@ export async function forwardAppBackend(input: {
   relayUrl: string;
   publicationId: string;
   authorityRevision: number;
-  capability?: string;
-  profileSecret?: string;
+  link: boolean;
   fileRoute: boolean;
   signal: AbortSignal;
   fetchRelay(request: Request): Promise<Response>;
 }): Promise<Response> {
-  const error = input.capability ? (_status: number) => opaqueLinkRefusal() : appError;
+  const error = input.link ? (_status: number) => opaqueLinkRefusal() : appError;
   const contentType = input.request.headers.get("content-type");
   const isBinaryUpload = contentType === "application/octet-stream";
   if (!isBinaryUpload && contentType !== "application/json") return error(400);
@@ -58,19 +56,17 @@ export async function forwardAppBackend(input: {
     const reason = input.signal.reason as { name?: unknown } | undefined;
     const timedOut = input.signal.aborted && reason?.name === "TimeoutError";
     if (timedOut) {
-      return input.capability
+      return input.link
         ? new Response(null, { status: 408, headers: responseHeaders })
         : Response.json(
             {
-              error: isBinaryUpload
-                ? "App backend upload sent no bytes for 30000 ms."
-                : "App backend request exceeded the 15000 ms timeout limit.",
+              error: "App backend request exceeded the 15000 ms timeout limit.",
             },
             { status: 408, headers: responseHeaders },
           );
     }
     if (cause instanceof RangeError || cause instanceof AppBackendLimitError) {
-      return input.capability
+      return input.link
         ? error(413)
         : Response.json({ error: cause.message }, { status: 413, headers: responseHeaders });
     }
@@ -89,10 +85,9 @@ export async function forwardAppBackend(input: {
     return readError(cause);
   }
   if (
-    !record(body) ||
+    !isRecord(body) ||
     typeof body.id !== "string" ||
     !/^[A-Za-z0-9_-]{1,64}$/.test(body.id) ||
-    body.id.includes("\n") ||
     input.fileRoute !== (body.op === "backend.file")
   )
     return error(400);
@@ -167,8 +162,7 @@ export async function forwardAppBackend(input: {
       if (
         !exact(body, ["id", "op", "fileId", "operation", "input"], ["dataset"]) ||
         typeof body.fileId !== "string" ||
-        !/^[A-Za-z0-9_-]{16,128}$/.test(body.fileId) ||
-        body.fileId.includes("\n")
+        !/^[A-Za-z0-9_-]{16,128}$/.test(body.fileId)
       )
         return error(400);
       action = "file";
@@ -192,6 +186,9 @@ export async function forwardAppBackend(input: {
   }
 
   const listRead = action === "invoke" && body.readOnly === true;
+  // An unreadable write reply leaves the outcome unknown. File metadata still fails closed.
+  const lostReply = () =>
+    input.link && action !== "file" && !listRead ? unavailableLinkRefusal() : error(503);
   const pageRows = listRead ? appBackendPageRows(input.request.headers) : undefined;
   const changes = listRead ? appBackendChanges(input.request.headers) : undefined;
   const url = new URL(
@@ -217,17 +214,11 @@ export async function forwardAppBackend(input: {
             : { "content-type": "application/json" }),
           ...(pageRows === undefined ? {} : { [APP_BACKEND_PAGE_ROWS_HEADER]: String(pageRows) }),
           ...(changes === undefined ? {} : { [APP_BACKEND_CHANGES_HEADER]: changes }),
-          ...(input.capability && input.profileSecret
-            ? {
-                authorization: `LinkCapability ${input.capability}`,
-                "x-dohc-link-profile-secret": input.profileSecret,
-              }
-            : {}),
         },
       } as RequestInit),
     );
   } catch {
-    return error(503);
+    return lostReply();
   }
   try {
     if (
@@ -245,7 +236,7 @@ export async function forwardAppBackend(input: {
       });
     }
     if (relay.status !== 200 || relay.redirected || relay.headers.has("location"))
-      return input.capability || relay.status === 410
+      return input.link || relay.status === 410
         ? await relayLinkRefusal(relay, input.signal)
         : error(
             relay.status === 401 || relay.status === 403
@@ -264,7 +255,7 @@ export async function forwardAppBackend(input: {
         relay.headers.get("content-type") !== "application/octet-stream" ||
         relay.headers.get("content-length") !== String(file.byteLength)
       )
-        return error(503);
+        return lostReply();
       input.signal.throwIfAborted();
       piped = true;
       return new Response(relay.body, {
@@ -279,7 +270,7 @@ export async function forwardAppBackend(input: {
       });
     }
     const value = await readBoundedJson(relay, APP_BACKEND_RESULT_BYTES, input.signal);
-    if (!record(value)) return error(503);
+    if (!isRecord(value)) return lostReply();
     let result: unknown;
     if (action === "invoke") {
       if (
@@ -292,7 +283,7 @@ export async function forwardAppBackend(input: {
         (value.revision as number) < 0 ||
         typeof value.replayed !== "boolean"
       )
-        return error(503);
+        return lostReply();
       result = {
         result: parseAppBackendJson(value.result),
         revision: value.revision,
@@ -306,22 +297,22 @@ export async function forwardAppBackend(input: {
         (value.status as number) < 100 ||
         (value.status as number) > 599
       )
-        return error(503);
+        return lostReply();
       result = { status: value.status, data: value.data };
     } else if (action === "attempt") {
       result = parseDatasetAttemptResult(
         value,
-        record(payload) && payload.action === "resume" ? "resume" : undefined,
+        isRecord(payload) && payload.action === "resume" ? "resume" : undefined,
       );
     } else {
       if (!exact(value, ["file", "replayed"]) || typeof value.replayed !== "boolean")
-        return error(503);
+        return lostReply();
       result = { file: parseAppBackendFile(value.file), replayed: value.replayed };
     }
     input.signal.throwIfAborted();
     return Response.json(result, { headers: responseHeaders });
   } catch {
-    return error(503);
+    return lostReply();
   } finally {
     if (!piped) await relay.body?.cancel().catch(() => {});
   }
@@ -343,7 +334,7 @@ const eventRevisions = (entries: unknown): AppEventRevisions | null => {
   const seen = new Set<string>();
   for (const entry of entries) {
     if (
-      !record(entry) ||
+      !isRecord(entry) ||
       !exact(entry, ["dataset", "revision"]) ||
       typeof entry.dataset !== "string" ||
       !/^(?:[a-z][a-z0-9_-]{0,63})?$/.test(entry.dataset) ||
@@ -366,7 +357,7 @@ export async function forwardAppEvents(
     if (input.request.headers.get("content-type") !== "application/json") throw Error();
     const body = await readBoundedJson(input.request, 4096, input.signal);
     since =
-      record(body) && exact(body, ["since"]) && record(body.since)
+      isRecord(body) && exact(body, ["since"]) && isRecord(body.since)
         ? eventRevisions(
             Object.entries(body.since).map(([dataset, revision]) => ({ dataset, revision })),
           )
@@ -421,7 +412,7 @@ export async function relayAppEvents(
           ? unavailableLinkRefusal()
           : appError(503);
     }
-    const changed = record(value) && exact(value, ["changed"]) && eventRevisions(value.changed);
+    const changed = isRecord(value) && exact(value, ["changed"]) && eventRevisions(value.changed);
     if (!changed) return malformed();
     return Response.json({ changed }, { headers: responseHeaders });
   } finally {

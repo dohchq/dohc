@@ -64,13 +64,15 @@ function tokens(source: string): string[] {
 
 const word = (token: string | undefined) =>
   token !== undefined && /^[\w$\u0080-\uffff]/.test(token) ? token : undefined;
+// Nothing for a string with an escape, which says something else than it shows: `"\u0072ead"` is "read".
 const text = (token: string | undefined) =>
-  token !== undefined && /^["'][^]+["']$/.test(token) ? token.slice(1, -1) : undefined;
+  token !== undefined && /^["'][^\\]+["']$/.test(token) ? token.slice(1, -1) : undefined;
 
 /**
  * The operations a source certainly defines, read from its text: the keys of the object it sets
  * `globalThis.operations` to, each `globalThis.operations.name = …`, and `written`, which code before it
  * defined. `exact` is false when it may define more, and then one its code `mentions` is likely its own.
+ * `unseen` is true when it may define one that nothing in it mentions.
  */
 export function authoredOperations(
   source: string,
@@ -78,6 +80,7 @@ export function authoredOperations(
 ): {
   names: ReadonlySet<string>;
   exact: boolean;
+  unseen: boolean;
   empty: boolean;
   mentions(name: string): boolean;
 } {
@@ -147,9 +150,32 @@ export function authoredOperations(
   return {
     names,
     exact,
+    unseen: code.some((_, at) => reachesUnseen(code, at)),
     empty: !code.length,
     mentions: (name) => lost || mentioned.has(name),
   };
+}
+
+/**
+ * Whether the code at `at` can reach the operations with nothing in the text to show it: code in a string, an
+ * escaped name, or the global object used other than for one property by its name. At the top of a source, `this`
+ * is that object.
+ */
+function reachesUnseen(code: string[], at: number): boolean {
+  const token = code[at]!;
+  if (token === "\\" || token === "eval") return true;
+  if (token === "Function") return code[at + 1] === "(";
+  if (token !== "globalThis" && token !== "this") return false;
+  let next = at + 1;
+  if (code[next] === "as") {
+    for (let depth = 0; next < at + 64 && (depth > 0 || code[next] !== ")"); next += 1) {
+      if (/^[{([]$/.test(code[next] ?? "")) depth += 1;
+      if (/^[})\]]$/.test(code[next] ?? "")) depth -= 1;
+    }
+    next += 1;
+  }
+  const named = code[next] === "[" && text(code[next + 1]) !== undefined && code[next + 2] === "]";
+  return code[next] !== "." && !named;
 }
 
 /** Where `globalThis.operations` or `(globalThis as …).operations` starts, for the `operations` at `at`. */

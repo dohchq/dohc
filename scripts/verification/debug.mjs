@@ -206,9 +206,7 @@ try {
   stop?.();
   try {
     if (app && processHandle)
-      await closeDebugApplication(app, processHandle, directory, {
-        closeTimeoutMs: DESKTOP_CLOSE_GRACE_MS,
-      });
+      await closeDebugApplication(app, processHandle, directory, DESKTOP_CLOSE_GRACE_MS);
   } catch (error) {
     console.error(error.message);
     logs.push({ source: "cleanup", text: String(error) });

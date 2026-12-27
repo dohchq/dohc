@@ -14,8 +14,6 @@
   "AQG3yaTbAxXEt8mk2wMDt8mk2wMJBWNhZsOpAbfJpNsDAwECBAQOAg==",
   "AQG3yaTbAxnEt8mk2wMDt8mk2wMVBWNhZsOpAbfJpNsDAwECBAQOAg=="
  ],
- "mergedUpdateB64": "AQe3yaTbAwAEAQlwbGFpblRleHQECXRhYsS3yaTbAwK3yaTbAwMGbmHDr3ZlhLfJpNsDAwVjYWbDqcS3yaTbAwe3yaTbAwgJ5pel5pys6KqehLfJpNsDDAZuYcOvdmXEt8mk2wMDt8mk2wMJBWNhZsOpxLfJpNsDA7fJpNsDFQVjYWbDqQG3yaTbAwMBAgQEDgI=",
- "stateVectorB64": "AbfJpNsDHQ==",
  "expected": {
   "text": "\t日ebcafécafécafénaïve"
  }

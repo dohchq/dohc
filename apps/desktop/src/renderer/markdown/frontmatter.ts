@@ -141,10 +141,4 @@ export function frontmatterEntries(markdown: string): FrontmatterEntry[] {
 }
 
 /** Write frontmatter values into a document, keeping the text of every entry whose value did not change. */
-export function applyFrontmatter(
-  markdown: string,
-  props: Record<string, unknown>,
-  renamed?: ReadonlyMap<string, string>,
-): string {
-  return writeMarkdownFrontmatter(markdown, props, renamed);
-}
+export { writeMarkdownFrontmatter as applyFrontmatter };

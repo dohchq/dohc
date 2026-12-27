@@ -47,7 +47,7 @@ export function createHistoryCollectionRemote(options: {
         return page;
       } catch (error) {
         current();
-        if (data.deletionStatus && (await data.deletionStatus({ datasetId })).deleted) {
+        if ((await data.deletionStatus({ datasetId })).deleted) {
           current();
           return {
             datasetId,

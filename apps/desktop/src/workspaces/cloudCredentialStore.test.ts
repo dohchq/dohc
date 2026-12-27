@@ -1,4 +1,4 @@
-import { readFile, writeFile } from "node:fs/promises";
+import { readdir, readFile, writeFile } from "node:fs/promises";
 import { join } from "node:path";
 import { beforeEach, describe, expect, it } from "vitest";
 import {
@@ -66,6 +66,32 @@ function sealedRecord(): string {
 const packagedLinux = { isPackaged: true, platform: "linux" as const, env: {} };
 
 describe("cloud credential store", () => {
+  it("only loads version 1 markers and can clear a missing marker or sign-in", async () => {
+    const store = createCloudCredentialStore({ dir });
+    const { serverUrl, userId } = credentials;
+    const marker = { serverUrl, userId, tokenHash: "test-hash" };
+    await store.saveInvalidMarker(marker);
+    expect(await store.loadInvalidMarker()).toEqual(marker);
+    await writeFile(
+      join(dir, "dohc-cloud-invalid.json"),
+      JSON.stringify({ ...marker, version: 2 }),
+    );
+    expect(await store.loadInvalidMarker()).toBeNull();
+    await store.clearInvalidMarker();
+    await store.clearInvalidMarker();
+    await store.clear();
+    expect(await readdir(dir)).toEqual([]);
+  });
+
+  it.each(["basic_text", "unknown"])(
+    "does not count the Linux %s backend as a keyring",
+    (backend) => {
+      expect(systemKeyCipherFor(fakeSafeStorage(backend), packagedLinux)?.isAvailable()).toBe(
+        false,
+      );
+    },
+  );
+
   it("keeps deleted accounts across restart, apart from the session", async () => {
     const deleted = [{ serverUrl: credentials.serverUrl, userId: credentials.userId }];
     const store = createCloudCredentialStore({ dir, cipher: fakeCipher });
@@ -79,16 +105,6 @@ describe("cloud credential store", () => {
 
     await writeFile(join(dir, "dohc-cloud-deleted.json"), "{not json");
     expect(await store.loadDeletedAccounts()).toEqual([]);
-  });
-
-  it("falls back to documented plaintext when the keychain is unavailable", async () => {
-    const unavailable: TokenCipher = { ...fakeCipher, isAvailable: () => false };
-    const store = createCloudCredentialStore({ dir, cipher: unavailable });
-    await store.save(credentials);
-
-    const onDisk = JSON.parse(await readFile(credentialFile(), "utf8"));
-    expect(onDisk.token).toBe(`plain:${credentials.token}`);
-    expect(await store.load()).toEqual(credentials);
   });
 
   it("seals the token on Linux with a keyring, and on Windows and macOS", async () => {
@@ -105,6 +121,7 @@ describe("cloud credential store", () => {
     }
     await createCloudCredentialStore({ dir, cipher: linuxKeyring }).save(credentials);
     expect(JSON.parse(await readFile(credentialFile(), "utf8")).token).toMatch(/^enc:/);
+    expect((await readdir(dir)).filter((file) => file.includes(".tmp-"))).toEqual([]);
   });
 
   it("reads a sealed sign-in as signed out when its keyring is gone, and a new sign-in works", async () => {
@@ -212,13 +229,6 @@ describe("cloud credential store", () => {
     await writeFile(credentialFile(), JSON.stringify({ version: 1, ...credentials, ...damage }));
     expect(await store.load()).toBeNull();
     expect(await createCloudLogin({ store }).logout()).toBe("unreadable");
-  });
-
-  it("writes atomically and leaves no temp file behind", async () => {
-    const store = createCloudCredentialStore({ dir, cipher: fakeCipher });
-    await store.save(credentials);
-    const { readdirSync } = await import("node:fs");
-    expect(readdirSync(dir).filter((f) => f.includes(".tmp-"))).toEqual([]);
   });
 
   it.skipIf(process.platform === "win32")(

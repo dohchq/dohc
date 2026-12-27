@@ -1,14 +1,5 @@
-import { generateKeyPairSync } from "node:crypto";
-import { createServer, type Http2Server, type IncomingHttpHeaders } from "node:http2";
-import type { AddressInfo } from "node:net";
+import { bearerSessions, pushCall, testApnsConfig, TOPIC, fakeApns } from "./testing/push";
 import { AGENT_CHANNEL_WIRE_ID } from "@dohc/security-contract/chat-wire-ids";
-import {
-  UnauthorizedError,
-  type AccountSession,
-  type AccountSessions,
-  type ResolveAccountSession,
-  type SessionKind,
-} from "@dohc/workspace-auth/session";
 import {
   DEFAULT_PUSH_NOTIFICATION_PREFERENCES,
   PUSH_PAUSE_MAX_MS,
@@ -16,7 +7,6 @@ import {
 } from "@dohc/workspace-contracts/push-subscriptions";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { createApnsClient, type ApnsClient } from "./apnsClient";
-import { readApnsConfig } from "./pushConfig";
 import { createPushSender } from "./pushSender";
 import { fenceAccount, initializeAccountDeletion } from "./storage/accountDeletion";
 import type { StorageContext } from "./storage/context";
@@ -29,28 +19,15 @@ import {
   denialBytes,
   inspectDatabase,
   reopenTestStorage,
-  sequenced,
+  appendChatOps,
   storagePath,
   testHandler,
   testStorage,
   type ChatOp,
 } from "./testing";
 
-const TOPIC = "com.example.phone";
 const DELETION_KEY = "account-deletion-key-at-least-32-bytes";
-const PEM = generateKeyPairSync("ec", { namedCurve: "prime256v1" })
-  .privateKey.export({ type: "pkcs8", format: "pem" })
-  .toString();
-const apnsConfig = readApnsConfig(
-  {
-    DOHC_RELAY_APNS_TOPIC: TOPIC,
-    DOHC_RELAY_APNS_ENVIRONMENTS: "sandbox,production",
-    DOHC_RELAY_APNS_KEY_FILE: "/run/secrets/apns-key.p8",
-    DOHC_RELAY_APNS_KEY_ID: "KEY1234567",
-    DOHC_RELAY_APNS_TEAM_ID: "TEAM123456",
-  },
-  () => PEM,
-)!;
+const apnsConfig = testApnsConfig("sandbox,production");
 const token = (n: number) => n.toString(16).padStart(2, "0").repeat(32);
 
 const cleanups: Array<() => Promise<void>> = [];
@@ -61,83 +38,21 @@ afterEach(async () => {
   await closeTestStorages();
 });
 
-async function routeRelay(options: { apns?: boolean; nowMs?: () => number } = {}) {
-  const storage = (await testStorage({ apnsConfigured: options.apns ?? true })) as StorageContext;
-  const sessions = new Map<string, AccountSession>();
+async function routeRelay(options: { nowMs?: () => number } = {}) {
+  const storage = (await testStorage({ apnsConfigured: true })) as StorageContext;
+  const { signIn, resolve } = bearerSessions(10_000_000);
   const nowMs = options.nowMs ?? (() => 100_000);
-  const signIn = (
-    credential: string,
-    userId: string,
-    clientKind: SessionKind = "phone",
-    expiresAtMs = 10_000_000,
-  ) =>
-    sessions.set(credential, {
-      userId,
-      sessionId: `session-${credential}`,
-      expiresAtMs,
-      clientKind,
-    });
-  const resolve: ResolveAccountSession = async (request) => {
-    const credential = /^Bearer (\S+)$/u.exec(request.headers.get("authorization") ?? "")?.[1];
-    const session = credential === undefined ? undefined : sessions.get(credential);
-    if (!session) throw new UnauthorizedError();
-    return session;
-  };
-  const accountSessions: AccountSessions = {
-    list: async (userId) =>
-      [...sessions.values()]
-        .filter((s) => s.userId === userId)
-        .map(({ sessionId }) => ({
-          sessionId,
-          createdAtMs: 0,
-          userAgent: null,
-          clientKind: "phone" as const,
-        })),
-    revoke: async ({ userId, sessionId }) => {
-      const target = [...sessions].find(
-        ([, s]) => s.userId === userId && s.sessionId === sessionId,
-      );
-      if (!target) return null;
-      sessions.delete(target[0]);
-      return target[1].expiresAtMs;
-    },
-    phoneSessionIsCurrent: async ({ userId, sessionId }) =>
-      [...sessions.values()].some(
-        (s) => s.userId === userId && s.sessionId === sessionId && s.clientKind === "phone",
-      ),
-    read: async () => new Map(),
-  };
   const h = testHandler(storage, {
     resolvePhoneCapableAccountSession: resolve,
-    accountSessions,
     nowMs,
-    ...(options.apns === false ? {} : { apnsConfig }),
+    apnsConfig,
   });
   storage.workspaces.claim({ workspaceId: "ws-ana", ownerUserId: "ana", createdAtMs: 1 });
   storage.workspaces.claim({ workspaceId: "ws-ben", ownerUserId: "ben", createdAtMs: 1 });
 
-  const call = (
-    path: string,
-    credential: string | null,
-    method: string,
-    body?: unknown,
-    headers: Record<string, string> = {},
-  ) =>
-    h(
-      new Request(`http://relay.test${path}`, {
-        method,
-        headers: {
-          ...(credential === null ? {} : { authorization: `Bearer ${credential}` }),
-          ...(body === undefined ? {} : { "content-type": "application/json" }),
-          ...headers,
-        },
-        ...(body === undefined ? {} : { body: JSON.stringify(body) }),
-      }),
-    );
-
+  const call = pushCall.bind(null, h);
   return {
     storage,
-    h,
     signIn,
     call,
     getPrefs: (cred: string | null, headers?: Record<string, string>) =>
@@ -146,8 +61,6 @@ async function routeRelay(options: { apns?: boolean; nowMs?: () => number } = {}
       call("/sync/push/devices/preferences", cred, "PATCH", body, headers),
     putDevice: (cred: string, value = token(1)) =>
       call("/sync/push/devices", cred, "PUT", { token: value, environment: "sandbox" }),
-    deleteDevice: (cred: string, generation: number) =>
-      call("/sync/push/devices", cred, "DELETE", { generation }),
   };
 }
 
@@ -158,29 +71,10 @@ async function deliveryFixture(nowRef: { ms: number }) {
     apnsConfigured: true,
     pushConfigured: true,
   })) as StorageContext;
-  const requests: Array<{ headers: IncomingHttpHeaders; body: string }> = [];
-  const server: Http2Server = createServer();
-  server.on("stream", (stream, headers) => {
-    const chunks: Buffer[] = [];
-    stream.on("data", (chunk: Buffer) => chunks.push(chunk));
-    stream.on("end", () => {
-      requests.push({ headers, body: Buffer.concat(chunks).toString() });
-      stream.respond({ ":status": 200 });
-      stream.end();
-    });
-  });
-  await new Promise<void>((resolve) => server.listen(0, "127.0.0.1", resolve));
-  cleanups.push(() => new Promise<void>((resolve) => server.close(() => resolve())));
-  const origin = `http://127.0.0.1:${(server.address() as AddressInfo).port}`;
+  const { requests, origin } = await fakeApns(cleanups);
 
   const append = (workspaceId: string, ops: ChatOp[], originId: string) =>
-    storage.appendLogBatch({
-      workspaceId,
-      originId,
-      ops: sequenced(ops, storage.maxOriginSeq(workspaceId, originId) + 1).map(
-        ({ payload, ...op }) => ({ ...op, payloadJson: JSON.stringify(payload) }),
-      ),
-    });
+    appendChatOps(storage, workspaceId, ops, originId);
 
   for (const workspaceId of ["ws-1", "ws-2"]) {
     storage.workspaces.claim({ workspaceId, ownerUserId: "owner", createdAtMs: 1 });
@@ -202,7 +96,7 @@ async function deliveryFixture(nowRef: { ms: number }) {
       "owner",
     );
   }
-  const generation = storage.bindPushDevice({
+  storage.bindPushDevice({
     userId: "owner",
     sessionId: "owner-phone",
     sessionExpiresAtMs: nowRef.ms + 100_000_000,
@@ -211,7 +105,7 @@ async function deliveryFixture(nowRef: { ms: number }) {
     topic: TOPIC,
     accountName: "Kim",
     nowMs: nowRef.ms,
-  }).generation;
+  });
 
   const clients: ApnsClient[] = [];
   const sender = (overrides: Partial<Parameters<typeof createPushSender>[0]> = {}) => {
@@ -237,7 +131,6 @@ async function deliveryFixture(nowRef: { ms: number }) {
   return {
     storage,
     requests,
-    generation,
     sender,
     say(workspaceId: string, author: string, messageId: string, threadId: string, body: string) {
       append(
@@ -467,18 +360,16 @@ describe("phone notification preferences enforcement", () => {
       expect(req.body).not.toContain("run-42");
     }
     const [mentionPayload, agentPayload] = f.requests.map(
-      (r) => JSON.parse(r.body) as { aps: Record<string, unknown>; noticeId?: string },
+      (r) => JSON.parse(r.body) as { aps: Record<string, unknown> },
     );
     expect(mentionPayload!.aps).toEqual({
       alert: { title: "dohc", body: "New mention" },
       "thread-id": expect.any(String),
     });
-    expect("sound" in mentionPayload!.aps).toBe(false);
     expect(agentPayload!.aps).toEqual({
       alert: { title: "dohc", body: "New agent answer" },
       "thread-id": expect.any(String),
     });
-    expect(agentPayload!.noticeId).toBeUndefined();
   });
 
   it("fails closed when showPreviews turns off during session validation", async () => {

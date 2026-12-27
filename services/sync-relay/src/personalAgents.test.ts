@@ -1,3 +1,4 @@
+import { PERSONAL_AGENTS_PER_ACCOUNT_LIMIT } from "./storage/personalAgents";
 import type { StorageContext } from "./storage/context";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { fenceAccount, initializeAccountDeletion } from "./storage/accountDeletion";
@@ -13,10 +14,10 @@ import { UnauthorizedError, type ResolveAccountSession } from "@dohc/workspace-a
 
 import { PERSONAL_WRITE_WORKSPACE_HEADER } from "./collectionWriteRoutes";
 import { DiscussionActivityHub } from "./discussionActivity";
-import { errorResponse, notFound } from "./errors";
 import { pkceS256Challenge } from "./linkSecurity";
 
-import { type PersonalRunningEntry } from "./personalAgents";
+import type { PersonalRunningEntry } from "./personalAgents";
+import { startPersonalAgentListener } from "./personalLiveDocumentRoutes.test-helper";
 import {
   personalAgentOrigin,
   personalCollectionOrigin,
@@ -49,8 +50,9 @@ import {
   testHandler,
   testStorage,
   type ChatOp,
-  type HandlerOverrides,
 } from "./testing";
+import { expectRefused, ok, REDIRECT, VERIFIER } from "./testing/agents";
+import { expectHiddenChatUnseen } from "./testing/chatHistory";
 
 const OWNER = "owner";
 const DELETION_KEY = "personal-agent-deletion-key-at-least-32-bytes";
@@ -58,15 +60,10 @@ const OTHER = "other-account";
 const WS_A = "workspace-a";
 const WS_B = "workspace-b";
 const OTHER_WS = "workspace-other";
-const REDIRECT = "http://127.0.0.1:43110/callback";
-const VERIFIER = "agent-pkce-verifier-0123456789-abcdefghijklmnopqrstuvwxyz";
-// A session began before any password change unless a test starts it with
-// `startSession`, as a browser that signs in again does.
+// Both sessions predate any password change made in a test.
 const SESSIONS: Record<string, string> = {
   "owner-session": OWNER,
-  "owner-new-session": OWNER,
   "other-session": OTHER,
-  "joiner-session": "joiner-account",
 };
 
 type Handler = ReturnType<typeof createSyncRelayHandler>;
@@ -91,44 +88,27 @@ type Signed = {
   fenceEpoch: number;
 };
 
-/** The Postgres fence as the relay sees it: epochs, when sessions began, and the notification channel. */
+/** The Postgres fence tracks password changes and notifies the relay. */
 class FakeFence implements CredentialFence {
   readonly epochs = new Map<string, number>();
   readonly changes: CredentialFenceChange[] = [];
-  readonly changedSinceCalls: number[] = [];
   down = false;
   listener: CredentialFenceListener | undefined;
-  /** A commit that lands just after consent's read. */
-  afterConsentRead: (() => void) | undefined;
   private clock = 1_000;
-  /** The order each account's last password change and each session's start committed in. */
-  private order = 0;
-  private readonly lastChange = new Map<string, number>();
-  private readonly sessionStarts = new Map<string, number>();
-
   async readEpoch(userId: string): Promise<number> {
     this.assertUp();
     return this.epochs.get(userId) ?? 0;
   }
 
-  async readConsentCredentials(
-    userId: string,
-    sessionId: string,
-  ): Promise<ConsentCredentials | null> {
+  async readConsentCredentials(userId: string): Promise<ConsentCredentials | null> {
     this.assertUp();
-    const read = {
+    return {
       epoch: this.epochs.get(userId) ?? 0,
-      sessionCurrent:
-        (this.sessionStarts.get(sessionId) ?? 0) >= (this.lastChange.get(userId) ?? 0),
+      sessionCurrent: !this.epochs.has(userId),
     };
-    const commit = this.afterConsentRead;
-    this.afterConsentRead = undefined;
-    commit?.();
-    return read;
   }
 
   async changedSince(positionMs: number): Promise<CredentialFenceChange[]> {
-    this.changedSinceCalls.push(positionMs);
     this.assertUp();
     return this.changes.filter((change) => change.changedAtMs >= positionMs);
   }
@@ -143,22 +123,16 @@ class FakeFence implements CredentialFence {
   }
 
   /** A password change commits. Its notification is the test's to deliver. */
-  changePassword(userId: string, changedAtMs?: number): CredentialFenceChange {
+  changePassword(userId: string): CredentialFenceChange {
     this.clock += 1_000;
     const change = {
       userId,
       epoch: (this.epochs.get(userId) ?? 0) + 1,
-      changedAtMs: changedAtMs ?? this.clock,
+      changedAtMs: this.clock,
     };
     this.epochs.set(userId, change.epoch);
-    this.lastChange.set(userId, ++this.order);
     this.changes.push(change);
     return change;
-  }
-
-  /** A browser signs in, so its session begins after every change so far. */
-  startSession(sessionId: string): void {
-    this.sessionStarts.set(sessionId, ++this.order);
   }
 
   private assertUp(): void {
@@ -174,10 +148,8 @@ const resolveSession: ResolveAccountSession = async (incoming) => {
 };
 
 const handlers: Handler[] = [];
-const cleanup: Array<() => Promise<void>> = [];
 
 afterEach(async () => {
-  for (const close of cleanup.splice(0)) await close();
   await Promise.all(handlers.splice(0).map((h) => h.dispose()));
   await closeTestStorages();
 });
@@ -185,7 +157,6 @@ afterEach(async () => {
 function handler(
   storage: SyncRelayStorage,
   f: Pick<Fixture, "now" | "fence" | "activity">,
-  overrides: HandlerOverrides = {},
 ): Handler {
   const h = testHandler(storage, {
     nowMs: () => f.now.value,
@@ -198,61 +169,29 @@ function handler(
       return await resolveSession(incoming);
     },
     discussionActivity: f.activity,
-    ...overrides,
   });
   handlers.push(h);
   return h;
 }
 
-function probe(): PersonalRunningEntry {
-  return {
-    agentId: "probe",
-    ownerUserId: "probe",
-    connectionId: "probe",
-    fenceEpoch: 0,
-    workspaceIds: [],
-    kind: "wait",
-    terminate: () => {},
-  };
-}
-
-/** The fence listener comes up and catches up, so running work can start. */
-async function listening(f: Pick<Fixture, "fence" | "h">): Promise<void> {
-  f.fence.listener!.onUp();
-  await vi.waitFor(() => f.h.personalAgents.register(probe())());
-}
-
-async function fixture(overrides: HandlerOverrides = {}): Promise<Fixture> {
+async function fixture(): Promise<Fixture> {
   const storage = await testStorage();
   const parts = {
     now: { value: 10_000 },
     fence: new FakeFence(),
     activity: new DiscussionActivityHub(),
   };
-  const h = handler(storage, parts, overrides);
+  const h = handler(storage, parts);
   await claimWorkspace(h, OWNER, WS_A);
   await claimWorkspace(h, OWNER, WS_B);
   await claimWorkspace(h, OTHER, OTHER_WS);
   const f = { storage, dbPath: storagePath(storage), h, ...parts };
-  if (h.personalAgents.fence) await listening(f);
+  await startPersonalAgentListener(f.fence.listener!, h.personalAgents);
   return f;
 }
 
 function resourceFor(workspaceId: string): string {
   return `${SHARE_WEB_ORIGIN}/mcp/agent/w/${encodeURIComponent(workspaceId)}`;
-}
-
-async function ok(response: Response): Promise<Record<string, unknown>> {
-  expect(response.status, await response.clone().text()).toBe(200);
-  return json(response);
-}
-
-async function expectRefused(response: Response): Promise<void> {
-  const refusal = errorResponse(notFound());
-  expect({ status: response.status, body: await response.text() }).toEqual({
-    status: refusal.status,
-    body: await refusal.text(),
-  });
 }
 
 async function expectCode(response: Response, status: number, code: string): Promise<void> {
@@ -270,7 +209,6 @@ function internal(
   path: string,
   body: unknown,
   headers: Record<string, string> = {},
-  ip?: string,
 ): Promise<Response> {
   const forwarded = request(null, `/sync/link/${path}`, {
     method: "POST",
@@ -281,48 +219,33 @@ function internal(
     },
     body: JSON.stringify(body),
   });
-  if (ip !== undefined) forwarded.headers.set("x-dohc-relay-client-ip", ip);
   return f.h(forwarded);
 }
 
-async function registerClient(
-  f: Fixture,
-  reported: { clientName?: string; clientVersion?: string } = { clientName: "Test agent" },
-): Promise<string> {
+async function registerClient(f: Fixture): Promise<string> {
   const body = await ok(
     await internal(f, "agent-clients", {
       registration: "registered",
       redirectUris: [REDIRECT],
-      ...reported,
+      clientName: "Test agent",
     }),
   );
   return String(body.clientId);
 }
 
-function begin(f: Fixture, clientId: string, resource: string, ip?: string): Promise<Response> {
-  return internal(
-    f,
-    "agent-authorizations",
-    {
-      clientId,
-      resource,
-      redirectUri: REDIRECT,
-      codeChallenge: pkceS256Challenge(VERIFIER),
-      codeChallengeMethod: "S256",
-      state: "agent-state",
-    },
-    {},
-    ip,
-  );
+function begin(f: Fixture, clientId: string, resource: string): Promise<Response> {
+  return internal(f, "agent-authorizations", {
+    clientId,
+    resource,
+    redirectUri: REDIRECT,
+    codeChallenge: pkceS256Challenge(VERIFIER),
+    codeChallengeMethod: "S256",
+    state: "agent-state",
+  });
 }
 
-async function beginRequest(
-  f: Fixture,
-  clientId: string,
-  workspaceId = WS_A,
-  ip?: string,
-): Promise<string> {
-  return String((await ok(await begin(f, clientId, resourceFor(workspaceId), ip))).requestId);
+async function beginRequest(f: Fixture, clientId: string, workspaceId = WS_A): Promise<string> {
+  return String((await ok(await begin(f, clientId, resourceFor(workspaceId)))).requestId);
 }
 
 function consent(f: Fixture, requestId: string, session = "owner-session"): Promise<Response> {
@@ -353,19 +276,12 @@ function allow(
 
 async function approve(
   f: Fixture,
-  input: {
-    clientId: string;
-    workspaceId?: string;
-    agent?: AgentChoice;
-    reach?: Reach;
-    session?: string;
-  },
+  input: { clientId: string; reach?: Reach },
 ): Promise<{ code: string; resource: string }> {
-  const workspaceId = input.workspaceId ?? WS_A;
-  const requestId = await beginRequest(f, input.clientId, workspaceId);
+  const requestId = await beginRequest(f, input.clientId);
   const allowed = await ok(await allow(f, requestId, input));
   expect(allowed).toMatchObject({ redirectUri: REDIRECT, state: "agent-state" });
-  return { code: String(allowed.code), resource: resourceFor(workspaceId) };
+  return { code: String(allowed.code), resource: resourceFor(WS_A) };
 }
 
 function redeem(
@@ -406,17 +322,8 @@ function agentRequest(accessToken: string, resource: string): Request {
   });
 }
 
-async function signIn(
-  f: Fixture,
-  input: {
-    clientId?: string;
-    workspaceId?: string;
-    agent?: AgentChoice;
-    reach?: Reach;
-    session?: string;
-  } = {},
-): Promise<Signed> {
-  const clientId = input.clientId ?? (await registerClient(f));
+async function signIn(f: Fixture, input: { reach?: Reach } = {}): Promise<Signed> {
+  const clientId = await registerClient(f);
   const { code, resource } = await approve(f, { ...input, clientId });
   const tokens = await ok(await redeem(f, { clientId, code, resource }));
   const accessToken = String(tokens.accessToken);
@@ -459,11 +366,10 @@ function owner(
   f: Fixture,
   path: string,
   init: { method: string; body?: unknown } = { method: "GET" },
-  userId = OWNER,
 ): Promise<Response> {
   return f.h(
     request(
-      userId,
+      OWNER,
       `/sync/personal-agents${path}`,
       init.body === undefined
         ? { method: init.method }
@@ -476,8 +382,8 @@ function owner(
   );
 }
 
-async function roster(f: Fixture, userId = OWNER) {
-  return (await ok(await owner(f, "", { method: "GET" }, userId))) as {
+async function roster(f: Fixture) {
+  return (await ok(await owner(f, ""))) as {
     revision: number;
     agents: {
       agentId: string;
@@ -499,7 +405,7 @@ async function roster(f: Fixture, userId = OWNER) {
   };
 }
 
-function count(f: Fixture, table: string, where = "1", ...params: unknown[]): number {
+function count(f: Fixture, table: string, where: string, ...params: unknown[]): number {
   return inspect(f.dbPath, (db) =>
     Number(
       db.prepare(`SELECT COUNT(*) AS count FROM ${table} WHERE ${where}`).get(...params)?.count ??
@@ -753,16 +659,10 @@ function fromComputer(f: Fixture, workspaceId: string, ops: ChatOp[]): void {
   f.activity.wakeLog(workspaceId);
 }
 
-function ownerSays(
-  messageId: string,
-  threadId: string,
-  body: string,
-  extra: Record<string, unknown> = {},
-): ChatOp {
+function ownerSays(messageId: string, threadId: string, body: string): ChatOp {
   return chatMessageAppend(messageId, threadId, body, {
     authorUserId: OWNER,
     authorDisplayName: "Ada",
-    ...extra,
   });
 }
 
@@ -775,13 +675,12 @@ function chats(f: Fixture, workspaceId: string, agentId: string): void {
   ]);
 }
 
-/** A personal agent's tool call, as share-web forwards it. A stream is sent as the body as it arrives. */
+/** A personal agent's tool call, as share-web forwards it. */
 function tool(
   f: Fixture,
   agent: Pick<Signed, "accessToken" | "resource">,
   action: string,
   body: unknown,
-  signal?: AbortSignal,
   headers: Record<string, string> = {},
 ): Promise<Response> {
   return f.h(
@@ -794,11 +693,8 @@ function tool(
         "content-type": "application/json",
         ...headers,
       },
-      ...(body instanceof ReadableStream
-        ? { body, duplex: "half" }
-        : { body: JSON.stringify(body) }),
-      ...(signal === undefined ? {} : { signal }),
-    } as RequestInit),
+      body: JSON.stringify(body),
+    }),
   );
 }
 
@@ -917,13 +813,13 @@ describe("a personal agent's posts", () => {
 describe("a personal agent's Collection writes", () => {
   const SCHEMA = "name: Packing\nfields:\n  Title:\n    type: text\n";
   const RECORD = "---\nid: rec_aaaaaaaaaaaaaaaaaaaaaaaaaa\n---\nSocks\n";
-  const created = (path = "trip/packing/Socks.md", text = RECORD) => ({
+  const created = (path = "trip/packing/Socks.md") => ({
     basedOnPath: null,
     basedOnBlobSha256: null,
     operation: "write",
     afterPath: path,
     afterContentKind: "text",
-    afterContentBase64: Buffer.from(text).toString("base64"),
+    afterContentBase64: Buffer.from(RECORD).toString("base64"),
     recordedAtMs: 1,
   });
   const body = (changes: unknown[], fields: Record<string, unknown> = {}) => ({
@@ -946,7 +842,6 @@ describe("a personal agent's Collection writes", () => {
       agent,
       "collection-writes",
       body(changes, fields),
-      undefined,
       writingTo(String(fields.workspaceId ?? WS_A)),
     );
   const written = (f: Fixture, agent: Signed) =>
@@ -1242,6 +1137,18 @@ describe("a post in a received canvas's Room", () => {
 });
 
 describe("a personal agent in a canvas Room", () => {
+  it("learns nothing of where other people posted in it", async () => {
+    const f = await fixture();
+    const { agent } = await canvasRoom(f);
+    await expectHiddenChatUnseen(f.storage, WS_A, {
+      seen: (id) => ownerSays(id, "thread-room", "hello"),
+      hidden: (id, pad) =>
+        chatMessageAppend(id, "thread-room", "from Ben", { authorUserId: BEN, pad }),
+      windows: 1,
+      read: (page) => tool(f, agent, "chat", { workspaceId: WS_A, channelWireId: ROOM, ...page }),
+    });
+  });
+
   it("takes no part while the canvas is shared, and afterwards reads only its person's messages there", async () => {
     const f = await fixture();
     const { agent, read, roomChat, send, shareCanvas } = await canvasRoom(f);
@@ -1339,6 +1246,39 @@ describe("a personal agent in a canvas Room", () => {
 });
 
 describe("removing a personal agent", () => {
+  it("reserves the last roster place for one agent, whether new or restored", async () => {
+    const f = await fixture();
+    const agent = await signIn(f, { reach: [{ workspaceId: WS_A, level: "view" }] });
+    await ok(await owner(f, `/${agent.agentId}/remove`, { method: "POST" }));
+    const db = (f.storage as StorageContext).db;
+    const add = db.prepare(`INSERT INTO sync_relay_personal_agents
+      (agent_id, owner_user_id, name, hue, status, epoch, created_at_ms)
+      SELECT ?, owner_user_id, name, hue, 'signed_out', 1, created_at_ms
+      FROM sync_relay_personal_agents WHERE agent_id = ?`);
+    const id = (i: number) =>
+      `p-${i.toString(2).padStart(26, "0").replaceAll("0", "a").replaceAll("1", "b")}`;
+    for (let i = 0; i < PERSONAL_AGENTS_PER_ACCOUNT_LIMIT; i++) add.run(id(i), agent.agentId);
+    const client = await registerClient(f);
+    const requestId = await beginRequest(f, client, WS_A);
+    expect((await allow(f, requestId)).status).toBe(404);
+    const restore = () => owner(f, `/${agent.agentId}/restore`, { method: "POST" });
+    const full = await restore();
+    expect(full.status).toBe(409);
+    expect(await full.json()).toMatchObject({
+      code: "conflict",
+      error: `This account allows up to ${PERSONAL_AGENTS_PER_ACCOUNT_LIMIT} personal agents and already has ${PERSONAL_AGENTS_PER_ACCOUNT_LIMIT}. Remove an agent before restoring this one.`,
+    });
+    await ok(
+      await allow(f, await beginRequest(f, client, WS_A), {
+        agent: { kind: "existing", agentId: id(0) },
+      }),
+    );
+    await ok(await owner(f, `/${id(1)}/remove`, { method: "POST" }));
+    expect((await restore()).status).toBe(200);
+    expect(count(f, "sync_relay_personal_agents", "status != 'removed'")).toBe(
+      PERSONAL_AGENTS_PER_ACCOUNT_LIMIT,
+    );
+  });
   it("removes an active personal agent in one step, ends its credentials, and restores it signed out", async () => {
     const f = await fixture();
     const agent = await signIn(f, {

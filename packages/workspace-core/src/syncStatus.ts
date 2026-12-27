@@ -1,5 +1,4 @@
-// The shared contract for the user-visible sync state. workspace-history /
-// the desktop bridge produce it; the shell's status surface binds to it.
+// The desktop computes this state for the shell’s sync indicator.
 
 type SyncState =
   | "synced"

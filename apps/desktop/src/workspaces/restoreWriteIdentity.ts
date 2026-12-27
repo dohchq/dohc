@@ -1,5 +1,15 @@
 import { createHash } from "node:crypto";
-import type { VersionedTextMoment, VersionedTextStore } from "@dohc/workspace-contracts/engine";
+import {
+  isCaptureRecoveryOrigin,
+  type VersionedTextMoment,
+  type VersionedTextStore,
+} from "@dohc/workspace-contracts/engine";
+
+export class UnconfirmedRestoreError extends Error {
+  constructor(path: string) {
+    super(`dohc could not confirm that "${path}" was restored on disk. Try again.`);
+  }
+}
 
 export const restoreRequestId = (session: string, momentId: string) =>
   `restore/${createHash("sha256")
@@ -25,6 +35,7 @@ export async function findRestoreReceipt(
   engine: Pick<VersionedTextStore, "listMoments" | "readTextFile" | "publicationApplied">,
   original: VersionedTextMoment,
   requestId: string,
+  options: { requireSettled?: boolean } = {},
 ) {
   const objects = new Set([original.objectId]);
   if (original.payload.before?.contentKind === "binary") {
@@ -37,6 +48,7 @@ export async function findRestoreReceipt(
   }
   for (const objectId of objects) {
     let beforeMomentOrder: number | undefined;
+    let superseded = false;
     for (;;) {
       const page = await engine.listMoments({
         workspaceId: original.workspaceId,
@@ -48,18 +60,24 @@ export async function findRestoreReceipt(
       for (const saved of page.moments) {
         if (saved.id === original.id) break;
         const receipt = restoreReceiptOf(saved, original, requestId);
-        // One request records one moment, so an unconfirmed match is no receipt.
-        if (receipt)
-          return (await engine.publicationApplied({
+        if (receipt) {
+          const applied = await engine.publicationApplied({
             workspaceId: original.workspaceId,
             requestId,
             momentId: saved.id,
-          }))
-            ? {
-                ...receipt,
-                restored: saved.operation === "delete" ? ("deleted" as const) : ("text" as const),
-              }
-            : null;
+          });
+          if (applied)
+            return {
+              ...receipt,
+              restored: saved.operation === "delete" ? ("deleted" as const) : ("text" as const),
+            };
+          // A current restore may still reach disk. Keep its intent through retry and Undo.
+          if (options.requireSettled && !superseded)
+            throw new UnconfirmedRestoreError(receipt.path);
+          return null;
+        }
+        if (!saved.syncRecordOnly && !isCaptureRecoveryOrigin(saved.metadata.origin))
+          superseded = true;
       }
       if (
         page.nextBeforeMomentOrder === null ||

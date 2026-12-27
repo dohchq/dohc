@@ -9,16 +9,17 @@ import { mkdtemp, readdir, readFile, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterAll, afterEach, beforeAll, describe, expect, it, vi } from "vitest";
-import { Client, Pool } from "pg";
+import { Pool } from "pg";
 import { createAppAuth } from "@dohc/workspace-auth/appAuth";
 import { DEV_POSTGRES_URL } from "@dohc/workspace-auth/devPostgres";
+import { postgresAvailable } from "../../../packages/workspace-auth/src/postgres.test-helper";
 import type { EmailMessage } from "@dohc/workspace-auth/smtp";
 import { generateDatasetOperations } from "@dohc/security-contract/dataset-operations";
 import { UnauthorizedError } from "@dohc/workspace-auth/session";
 import { describeDatasetRevision } from "@dohc/security-contract/dataset-artifacts";
 import { type DatasetDefinition } from "@dohc/security-contract/dataset";
 import { resolveAppDatasetCapability } from "@dohc/security-contract/dataset-authorization";
-import { type AppPublicationLimits } from "@dohc/security-contract/app-publication";
+import { workspaceUsageBytes } from "./storage/workspaces";
 import {
   fixture,
   limits,
@@ -38,7 +39,6 @@ import {
   checkAttachRules,
   checkStagingRules,
 } from "../../../packages/app-backend-runtime/src/dataset-staging.test-helper";
-import type { AppRuntimeLauncher } from "@dohc/app-backend-runtime";
 
 import { serveFetchHandler } from "@dohc/service-http";
 import { guardRelayResponses } from "./relayResponseStanding";
@@ -52,6 +52,70 @@ import {
 const cleanups: Array<() => Promise<void>> = [];
 afterEach(async () => {
   for (const cleanup of cleanups.splice(0).reverse()) await cleanup();
+});
+
+it("treats a dataset JSON read that reaches its deadline as temporarily busy", async () => {
+  const f = await httpFixture();
+  const timeout = AbortSignal.timeout.bind(AbortSignal);
+  const elapsed = AbortSignal.abort(new DOMException("Timed out", "TimeoutError"));
+  const clock = vi
+    .spyOn(AbortSignal, "timeout")
+    .mockImplementation((ms) => (ms === 30_000 ? elapsed : timeout(ms)));
+  try {
+    for (const request of [
+      () => f.invoke(),
+      () => f.http(`${f.path}/replica/page`, {}),
+      () => f.http(`${f.path}/replica/blob`, {}),
+    ]) {
+      const result = await request();
+      expect(result.status).toBe(503);
+      expect(await result.json()).toMatchObject({ code: "server_busy" });
+    }
+  } finally {
+    clock.mockRestore();
+  }
+});
+
+it("logs unexpected Collection copy failures and reports an internal error", async () => {
+  const f = await httpFixture();
+  const capture = vi.spyOn(f.host, "replicaCapture").mockImplementationOnce(() => {
+    throw new Error("copy test failure");
+  });
+  const log = vi.spyOn(console, "error").mockImplementation(() => {});
+  try {
+    const result = await f.http(`${f.path}/replica/capture`);
+    expect(result.status).toBe(500);
+    expect(await result.json()).toMatchObject({ code: "internal_error" });
+    expect(log).toHaveBeenCalledWith("[sync-relay] unhandled error", expect.any(String));
+  } finally {
+    log.mockRestore();
+    capture.mockRestore();
+  }
+});
+
+it("distinguishes malformed Collection copy inputs from a changed copy", async () => {
+  const f = await httpFixture();
+  expect((await f.activate()).status).toBe(200);
+  const path = `${f.path}/replica`;
+  const { head, checkpoint } = await (await f.http(`${path}/capture`)).json();
+  const page = (after: unknown) => f.http(`${path}/page`, { through: head, after, limit: 1 });
+  const blob = (record: unknown) => f.http(`${path}/blob`, { record, offset: 0, length: 1 });
+  const stale = { ...head, digest: "0".repeat(64) };
+  expect((await page(stale)).status).toBe(409);
+  expect((await page(null)).status).toBe(400);
+  expect((await blob(null)).status).toBe(400);
+  expect((await blob({ cursor: stale })).status).toBe(400);
+  expect((await blob({ ...checkpoint, definitionJson: "{" })).status).toBe(400);
+  expect((await page(head)).status).toBe(200);
+});
+
+it("reports a conflict when exporting a Collection before it is set up", async () => {
+  const f = await httpFixture();
+  expect((await f.http(`${f.path}/export`)).status).toBe(409);
+  expect((await f.activate()).status).toBe(200);
+  const ready = await f.http(`${f.path}/export`);
+  expect(ready.status).toBe(200);
+  await ready.body!.cancel();
 });
 
 it("transfers a recovery archive over 21 MiB through the production HTTP adapter", async () => {
@@ -213,13 +277,12 @@ it("serves a bulk result and journal blob only for an approved owner operation",
   expect((await blob.arrayBuffer()).byteLength).toBe(record.byteLength);
 });
 
+type HandlerOptions = Partial<Parameters<typeof createSyncRelayHandler>[0]>;
+
 async function httpFixture(
-  maxParticipantsPerGrant?: number,
   publications = true,
-  hostLimits: AppPublicationLimits = limits,
   appDefinition = definition,
-  handlerOptions: Partial<Parameters<typeof createSyncRelayHandler>[0]> = {},
-  runtime?: { launch: AppRuntimeLauncher },
+  handlerOptions: HandlerOptions = {},
   artifacts = { schemaSql, operationSource },
 ) {
   const revision = describeDatasetRevision({
@@ -238,10 +301,8 @@ async function httpFixture(
     publicEditRelease: undefined,
     directory,
     blobDirectory: join(directory, "blobs"),
-    limits: hostLimits,
-    maxParticipantsPerGrant,
+    limits,
     nowMs: () => now,
-    runtime,
     onShutdownError(error) {
       throw error;
     },
@@ -265,7 +326,7 @@ async function httpFixture(
   const handler = createSyncRelayHandler({
     storage: f.storage,
     datasetHost: host,
-    ...(publications ? { appPublicationLimits: hostLimits } : {}),
+    ...(publications ? { appPublicationLimits: limits } : {}),
     linkKey,
     nowMs: () => 10,
     resolveActor(request, workspaceId) {
@@ -295,35 +356,35 @@ async function httpFixture(
   const path = `w/datasets/${id(1)}`;
   const activate = () =>
     http(`${path}/activate`, { revision, ...artifacts, capacityBytes: 1024 * 1024 });
-  const invoke = (operationId = id(6), headers = {}) =>
-    http(
-      `${path}/invoke`,
-      {
-        revision: 1,
-        revisionSha256: revision.revisionSha256,
-        operationId,
-        input: {},
-        idempotencyKey: "read",
-      },
-      headers,
-    );
-  function publish(sourceRevision?: string, signIn = false) {
-    const previous = f.storage.readAppPublication({
+  const invoke = () =>
+    http(`${path}/invoke`, {
+      revision: 1,
+      revisionSha256: revision.revisionSha256,
+      operationId: id(6),
+      input: {},
+      idempotencyKey: "read",
+    });
+  const readPublication = (publicationId = f.publicationId) =>
+    f.storage.readAppPublication({
       workspaceId: "w",
-      publicationId: f.publicationId,
+      publicationId,
       ownerUserId: "owner",
       limits,
     });
-    const capability = resolveAppDatasetCapability(
+  const capabilityFor = (operationIds: string[]) =>
+    resolveAppDatasetCapability(
       {
         kind: "dataset",
         datasetId: id(1),
         revision: 1,
         revisionSha256: revision.revisionSha256,
-        operationIds: [id(5), id(6), id(8)],
+        operationIds,
       },
       revision,
     );
+  function publish(sourceRevision?: string, signIn = false) {
+    const previous = readPublication();
+    const capability = capabilityFor([id(5), id(6), id(8)]);
     const candidate = {
       ...previous.candidate,
       // Another source is another app, not a newer version of this one.
@@ -364,6 +425,8 @@ async function httpFixture(
     activate,
     invoke,
     publish,
+    readPublication,
+    capabilityFor,
     publicHeaders,
     /** Stored blob paths, excluding partial writes. */
     async blobs() {
@@ -432,10 +495,54 @@ it("takes the owner's agent on a change it makes, and refuses an agent for anyon
   ).toBe(404);
 });
 
-it("runs a shared app's outside calls on the server with the secret its owner approved", async () => {
+it("runs an action that needs a yes only when the owner's dohc sends one", async () => {
+  let clientKind: "desktop" | "browser" = "desktop";
+  const operations = definition.operations.map((operation) =>
+    operation.operationId === id(5)
+      ? {
+          ...operation,
+          kind: "action" as const,
+          access: "owner" as const,
+          needsApproval: true as const,
+        }
+      : operation,
+  );
+  const rules = { ...definition, operations };
+  const f = await httpFixture(false, rules, {
+    resolveAccountSession: async () => ({
+      ...{ userId: "owner", sessionId: "session", expiresAtMs: Number.MAX_SAFE_INTEGER },
+      clientKind,
+    }),
+  });
+  await f.activate();
+  const { revisionSha256 } = describeDatasetRevision({
+    ...{ definition: rules, revision: 1, schemaSql, operationSource },
+  });
+  const send = async (more: object = {}, headers = {}) => {
+    const response = await f.http(
+      `${f.path}/invoke`,
+      {
+        ...{ revision: 1, revisionSha256, operationId: id(5), input: { name: "Ada" } },
+        ...{ idempotencyKey: "once", ...more },
+      },
+      headers,
+    );
+    return [response.status, JSON.stringify(await response.json())] as const;
+  };
+  expect((await send())[1]).toContain("needs_approval");
+  expect((await send({ approved: false }))[0]).toBe(400);
+  expect((await send({ approved: true }, { authorization: "Bearer helper" }))[0]).toBe(404);
+  clientKind = "browser";
+  expect((await send({ approved: true }))[1]).toContain("Approve this action in dohc.");
+  expect((await (await f.http(`${f.path}/history`)).json()).entries).toEqual([]);
+  clientKind = "desktop";
+  expect((await send({ approved: true }))[0]).toBe(200);
+});
+
+async function externalFixture(publications: boolean) {
   const sent: SafeOutboundRequest[] = [];
   let clientKind: "browser" | "desktop" = "browser";
-  const f = await httpFixture(undefined, true, limits, definition, {
+  const f = await httpFixture(publications, definition, {
     resolveAccountSession: async (request) => ({
       userId: request.headers.get("authorization")!.slice(7),
       sessionId: "session",
@@ -488,6 +595,18 @@ it("runs a shared app's outside calls on the server with the secret its owner ap
         }),
       nowMs,
     });
+  return {
+    f,
+    sent,
+    saveSecret,
+    setClient(kind: "browser" | "desktop") {
+      clientKind = kind;
+    },
+  };
+}
+
+it("runs a shared app's outside calls on the server with the secret its owner approved", async () => {
+  const { f, sent, saveSecret, setClient } = await externalFixture(true);
   const external = sortAppExternalOperations(
     parseAppExternalDeclaration({
       count: {
@@ -503,12 +622,7 @@ it("runs a shared app's outside calls on the server with the secret its owner ap
       },
     }),
   );
-  const { candidate: previous } = f.storage.readAppPublication({
-    workspaceId: "w",
-    publicationId: f.publicationId,
-    ownerUserId: "owner",
-    limits,
-  });
+  const { candidate: previous } = f.readPublication();
   const share = () =>
     f.http("w/app-publications", {
       shareId: "s",
@@ -522,7 +636,7 @@ it("runs a shared app's outside calls on the server with the secret its owner ap
     error:
       "This app calls outside services with a workspace secret. Publish it in the dohc window: open the app’s widget menu and choose Publish app.",
   });
-  clientKind = "desktop";
+  setClient("desktop");
   expect(await (await share()).json()).toMatchObject({ error: /Add secret POSTHOG_KEY/ });
   expect(saveSecret("phx_first", "create", 10).ok).toBe(true);
   const { publicationId } = (await (await share()).json()) as { publicationId: string };
@@ -568,76 +682,20 @@ it("runs a shared app's outside calls on the server with the secret its owner ap
   const lifecycle = (action: string, expectedAuthorityRevision: number) =>
     f.http(`w/app-publications/${publicationId}/${action}`, { expectedAuthorityRevision });
   expect((await lifecycle("withdraw", 1)).status).toBe(200);
-  clientKind = "browser";
+  setClient("browser");
   expect(await (await lifecycle("reactivate", 2)).json()).toMatchObject({
     error:
       "This app calls outside services with a workspace secret. Publish it in the dohc window: open the app’s widget menu and choose Publish app.",
   });
-  clientKind = "desktop";
+  setClient("desktop");
   expect((await lifecycle("reactivate", 2)).status).toBe(200);
   expect((await call("count", f.publicHeaders, 3)).status).toBe(200);
 });
 
 it("runs the outside calls of an app approved on the owner's computer, for the owner alone, until it is withdrawn", async () => {
-  const sent: SafeOutboundRequest[] = [];
-  let clientKind: "browser" | "desktop" = "browser";
-  const f = await httpFixture(undefined, false, limits, definition, {
-    resolveAccountSession: async (request) => ({
-      userId: request.headers.get("authorization")!.slice(7),
-      sessionId: "session",
-      expiresAtMs: Number.MAX_SAFE_INTEGER,
-      clientKind,
-    }),
-    appExternalTransport: {
-      resolve: async (rawUrl) => {
-        const url = new URL(rawUrl);
-        return {
-          href: url.href,
-          url,
-          canonicalHost: url.hostname,
-          address: "93.184.216.34",
-          family: 4,
-        };
-      },
-      read: async (request) => {
-        sent.push(request);
-        return {
-          status: 200,
-          contentType: "application/json",
-          contentEncoding: null,
-          body: Buffer.from('{"events":3}'),
-        };
-      },
-    },
-  });
-  const keyring = workspaceSecretKeyring({ linkKey: "dataset-http-test-key" })!;
-  const secret = {
-    workspaceId: "w",
-    ownerUserId: "owner",
-    name: "POSTHOG_KEY",
-    usage: "http-header" as const,
-    allowedHosts: ["us.posthog.com"],
-  };
-  f.storage.upsertWorkspaceSecret({
-    ...secret,
-    mode: "create",
-    keyId: keyring.activeId,
-    seal: (generation) =>
-      sealWorkspaceSecret({
-        ...secret,
-        keyring,
-        keyId: keyring.activeId,
-        generation,
-        plaintext: "phx_local",
-      }),
-    nowMs: 10,
-  });
-  const { candidate: published } = f.storage.readAppPublication({
-    workspaceId: "w",
-    publicationId: f.publicationId,
-    ownerUserId: "owner",
-    limits,
-  });
+  const { f, sent, saveSecret, setClient } = await externalFixture(false);
+  expect(saveSecret("phx_local", "create", 10).ok).toBe(true);
+  const { candidate: published } = f.readPublication();
   const candidate = {
     ...published,
     capabilities: [],
@@ -653,7 +711,7 @@ it("runs the outside calls of an app approved on the owner's computer, for the o
     error:
       "This app calls outside services with a workspace secret. Approve it in the dohc window: open the app and choose App access.",
   });
-  clientKind = "desktop";
+  setClient("desktop");
   const approved = await f.http("w/local-apps", { localApp: candidate });
   expect(approved.status).toBe(200);
   const { publicationId, authorityRevision } = (await approved.json()) as {
@@ -677,22 +735,8 @@ it("runs the outside calls of an app approved on the owner's computer, for the o
 it("runs an app on the owner's computer as that app, within its approval, for the owner alone", async () => {
   const f = await httpFixture();
   await f.activate();
-  const { candidate: published } = f.storage.readAppPublication({
-    workspaceId: "w",
-    publicationId: f.publicationId,
-    ownerUserId: "owner",
-    limits,
-  });
-  const capability = resolveAppDatasetCapability(
-    {
-      kind: "dataset",
-      datasetId: id(1),
-      revision: 1,
-      revisionSha256: revision.revisionSha256,
-      operationIds: [id(5), id(6)],
-    },
-    revision,
-  );
+  const { candidate: published } = f.readPublication();
+  const capability = f.capabilityFor([id(5), id(6)]);
   const candidate = { ...published, capabilities: [capability] };
   const appId = createHash("sha256")
     .update(JSON.stringify(["dohc-local-dataset-app-v1", "w", candidate]))
@@ -823,12 +867,7 @@ it("returns the journal after the owner's kept copy with a change, and to no one
     Buffer.from(await blob.arrayBuffer()),
   );
   // A helper with a grant reads, but never the journal, which holds every change.
-  f.storage.tx(() =>
-    f.storage.db
-      .prepare(`INSERT INTO sync_relay_share_grants(grant_id,share_id,principal_kind,principal_user_id,principal_email,access,generation,status,created_at_ms,revoked_at_ms,parent_grant_id)
-    VALUES('journal-helper','s','user','helper',NULL,'view',1,'active',1,NULL,NULL)`)
-      .run(),
-  );
+  f.grantUser("journal-helper", "helper");
   await f.http(`${f.path}/grants`, {
     grantId: "journal-helper",
     grant: {
@@ -954,12 +993,7 @@ it("shows a Collection's trace, with a link app's refusal, to its owner alone an
   });
   expect(trace.entries[1]).not.toHaveProperty("diagnostic");
   expect(JSON.stringify(trace)).not.toMatch(/Friend|submission/);
-  f.storage.tx(() =>
-    f.storage.db
-      .prepare(`INSERT INTO sync_relay_share_grants(grant_id,share_id,principal_kind,principal_user_id,principal_email,access,generation,status,created_at_ms,revoked_at_ms,parent_grant_id)
-    VALUES('owner-grant','s','user','owner',NULL,'view',1,'active',1,NULL,NULL)`)
-      .run(),
-  );
+  f.grantUser("owner-grant", "owner");
   for (const headers of <Record<string, string>[]>[
     { authorization: "Bearer helper" },
     { authorization: "Bearer stranger" },
@@ -1063,12 +1097,7 @@ it("archives and restores a dataset with its rows, app bindings, and retry recei
 it("restricts lifecycle management and archived discovery to owners and rejects malformed requests", async () => {
   const f = await httpFixture();
   await f.activate();
-  f.storage.tx(() =>
-    f.storage.db
-      .prepare(`INSERT INTO sync_relay_share_grants(grant_id,share_id,principal_kind,principal_user_id,principal_email,access,generation,status,created_at_ms,revoked_at_ms,parent_grant_id)
-    VALUES('helper-grant','s','user','helper',NULL,'view',1,'active',1,NULL,NULL)`)
-      .run(),
-  );
+  f.grantUser("helper-grant", "helper");
   const helper = { authorization: "Bearer helper", "x-dohc-dataset-grant": "helper-grant" };
   expect(
     (
@@ -1126,7 +1155,7 @@ it("restricts lifecycle management and archived discovery to owners and rejects 
 it("mediates named native file uploads and downloads through explicitly granted attachment actions", async () => {
   let signedOut = false;
   let ownerSignedOut = false;
-  const f = await httpFixture(undefined, true, limits, definition, {
+  const f = await httpFixture(true, definition, {
     resolveActor(request, workspaceId) {
       const credential = request.headers.get("authorization");
       if (
@@ -1163,12 +1192,7 @@ it("mediates named native file uploads and downloads through explicitly granted 
       })
     ).status,
   ).toBe(200);
-  f.storage.tx(() =>
-    f.storage.db
-      .prepare(`INSERT INTO sync_relay_share_grants(grant_id,share_id,principal_kind,principal_user_id,principal_email,access,generation,status,created_at_ms,revoked_at_ms,parent_grant_id)
-    VALUES('native-files','s','user','helper',NULL,'view',1,'active',1,NULL,NULL)`)
-      .run(),
-  );
+  f.grantUser("native-files", "helper");
   const pinned = { revision: 1, revisionSha256: nativeRevision.revisionSha256 };
   const bytes = Buffer.from([137, 80, 78, 71, 13, 10, 26, 10, 0]);
   const upload = {
@@ -1264,6 +1288,44 @@ it("mediates named native file uploads and downloads through explicitly granted 
   expect((await pending).status).toBe(404);
   expect(await f.blobs()).toEqual(blobs);
   expect((await f.http(`${namedPath}/file`, read, headers)).status).toBe(404);
+});
+
+it("lets someone invited by name ask more often than a visitor or an app, until they are removed", async () => {
+  const f = await attachmentsFixture();
+  await f.bind(true);
+  f.grantUser("invited", "helper", "edit");
+  const pinned = { revision: 1, revisionSha256: revision.revisionSha256 };
+  await f.http(`${f.path}/grants`, {
+    grantId: "invited",
+    grant: { ...pinned, operationIds: [id(5), id(6), id(8)], discover: true },
+  });
+  const helper = { authorization: "Bearer helper" };
+  const save = { operation: "submit", input: { name: "Friend" }, idempotencyKey: "save" };
+  const app = { authorityRevision: 1, ...save };
+  const named = () => f.http(`shares/s/datasets/${id(1)}`, undefined, helper);
+  const answers = async (ask: () => Promise<Response>) => {
+    for (let count = 0; ; count++) {
+      const { status } = await ask();
+      if (status !== 200) return [count, status];
+    }
+  };
+  expect(await answers(named)).toEqual([60, 429]);
+  expect(
+    await answers(() =>
+      f.http(f.path, undefined, { ...helper, "x-dohc-dataset-grant": "invited" }),
+    ),
+  ).toEqual([30, 429]);
+  expect(await answers(() => f.app("invoke", app))).toEqual([30, 429]);
+  expect(await answers(() => f.named("invoke", app, helper))).toEqual([30, 429]);
+  // Removed, they are told nothing is there, not that they asked too often.
+  f.storage.tx(() =>
+    f.storage.db
+      .prepare(
+        "UPDATE sync_relay_share_grants SET status='revoked',revoked_at_ms=9 WHERE grant_id='invited'",
+      )
+      .run(),
+  );
+  expect((await named()).status).toBe(404);
 });
 
 it("streams the owner's Collection files both ways, refusing a body past its declared length and erroring a damaged file's stream", async () => {
@@ -1387,11 +1449,8 @@ function sendUpload(
     } as RequestInit),
   );
 }
-async function attachmentsFixture(
-  appDefinition = definition,
-  handlerOptions: Parameters<typeof httpFixture>[4] = {},
-) {
-  const f = await httpFixture(undefined, true, limits, appDefinition, handlerOptions);
+async function attachmentsFixture(appDefinition = definition, handlerOptions: HandlerOptions = {}) {
+  const f = await httpFixture(true, appDefinition, handlerOptions);
   await f.activate();
   const publicationId = f.publish();
   const send = (path: string, action: string, body: unknown, headers: Record<string, string>) =>
@@ -1439,12 +1498,7 @@ it("uploads and atomically attaches a receipt, then discloses bytes only through
   const answered = await f.named("file", read);
   expect(JSON.parse(decodeURIComponent(answered.headers.get("x-dohc-app-file")!))).toEqual(file);
   expect(Buffer.from(await answered.arrayBuffer())).toEqual(png);
-  f.storage.tx(() =>
-    f.storage.db
-      .prepare(`INSERT INTO sync_relay_share_grants(grant_id,share_id,principal_kind,principal_user_id,principal_email,access,generation,status,created_at_ms,revoked_at_ms,parent_grant_id)
-    VALUES('file-helper','s','user','helper',NULL,'view',1,'active',1,NULL,NULL)`)
-      .run(),
-  );
+  f.grantUser("file-helper", "helper");
   const helper = () =>
     f.http(`w/app-publications/${f.publicationId}/backend/file`, read, {
       authorization: "Bearer helper",
@@ -1561,11 +1615,7 @@ it("frees expired unsubmitted uploads before checking the workspace quota", asyn
   expect((await f.named("upload", upload)).status).toBe(200);
   const quota = f.storage.options.workspaceQuotaBytes;
   f.storage.tx(() => {
-    const used = Number(
-      f.storage.db
-        .prepare("SELECT usage_bytes FROM sync_relay_workspace_usage WHERE workspace_id='w'")
-        .get()!.usage_bytes,
-    );
+    const used = workspaceUsageBytes(f.storage, "w");
     // The expired upload holds everything left under the quota.
     f.storage.db
       .prepare("UPDATE sync_relay_dataset_files SET storage_bytes=storage_bytes+?")
@@ -1620,22 +1670,8 @@ it("keeps the attach rule the desktop keeps", async () => {
   const f = await attachmentsFixture();
   await f.bind(true);
   // The Owner's agent drives only an app the Owner approved on their computer.
-  const { candidate: published } = f.storage.readAppPublication({
-    workspaceId: "w",
-    publicationId: f.publicationId,
-    ownerUserId: "owner",
-    limits,
-  });
-  const capability = resolveAppDatasetCapability(
-    {
-      kind: "dataset",
-      datasetId: id(1),
-      revision: 1,
-      revisionSha256: revision.revisionSha256,
-      operationIds: [id(5)],
-    },
-    revision,
-  );
+  const { candidate: published } = f.readPublication(f.publicationId);
+  const capability = f.capabilityFor([id(5)]);
   const candidate = { ...published, capabilities: [capability] };
   const bound = await f.http(`${f.path}/binding`, { localApp: candidate });
   expect(bound.status).toBe(200);
@@ -1838,15 +1874,9 @@ it("keeps staged files private to their caller and rolls attachment back with a 
       .prepare("SELECT attached_revision FROM sync_relay_dataset_files WHERE file_id=?")
       .get(file.fileId)!.attached_revision,
   ).toBeNull();
-  const quota = f.storage.db
-    .prepare("SELECT usage_bytes FROM sync_relay_workspace_usage WHERE workspace_id='w'")
-    .get()!.usage_bytes;
+  const quota = workspaceUsageBytes(f.storage, "w");
   expect((await f.app("upload", { ...upload, bytes: Buffer.from("not a png") })).status).toBe(400);
-  expect(
-    f.storage.db
-      .prepare("SELECT usage_bytes FROM sync_relay_workspace_usage WHERE workspace_id='w'")
-      .get()!.usage_bytes,
-  ).toBe(quota);
+  expect(workspaceUsageBytes(f.storage, "w")).toBe(quota);
   f.advance(86_400_001);
   // Owner credentials remain valid after public link expiry and trigger bounded staged-file cleanup.
   expect((await f.named("upload", { ...upload, idempotencyKey: "owner-new" })).status).toBe(200);
@@ -1988,7 +2018,7 @@ async function multiCollectionFixture(
   firstDefinition = definition,
   workoutsRead: "owner" | "link" = "owner",
 ) {
-  const f = await httpFixture(undefined, true, limits, firstDefinition);
+  const f = await httpFixture(true, firstDefinition);
   expect((await f.activate()).status).toBe(200);
   const firstRevision = describeDatasetRevision({
     definition: firstDefinition,
@@ -2094,12 +2124,7 @@ async function multiCollectionFixture(
     ).status,
   ).toBe(200);
 
-  const basePub = f.storage.readAppPublication({
-    workspaceId: "w",
-    publicationId: f.publicationId,
-    ownerUserId: "owner",
-    limits,
-  });
+  const basePub = f.readPublication();
   const cap1 = resolveAppDatasetCapability(
     {
       kind: "dataset",
@@ -2227,12 +2252,7 @@ it("hides a Collection the link can only write to, and ends held reads once the 
 it("supports multi-Collection local apps on the relay and enforces isolation and deletion cleanup", async () => {
   const { f, multiCandidate } = await multiCollectionFixture();
 
-  const readWorkspaceUsage = () =>
-    Number(
-      f.storage.db
-        .prepare("SELECT usage_bytes FROM sync_relay_workspace_usage WHERE workspace_id='w'")
-        .get()!.usage_bytes,
-    );
+  const readWorkspaceUsage = () => workspaceUsageBytes(f.storage, "w");
   const readDatasetUsage = (datasetId: string) =>
     Number(
       f.storage.db
@@ -2241,15 +2261,23 @@ it("supports multi-Collection local apps on the relay and enforces isolation and
         )
         .get(datasetId)!.storage_bytes,
     );
+  const setActive = (active: 0 | 1) =>
+    f.storage.tx(() =>
+      f.storage.db
+        .prepare(
+          "UPDATE dohc_dataset_journals SET active=? WHERE workspace_id='w' AND dataset_id=?",
+        )
+        .run(active, id(101)),
+    );
+  const bindingCount = (appId: string) =>
+    f.storage.db
+      .prepare("SELECT count(*) AS n FROM dohc_dataset_bindings WHERE workspace_id=? AND app_id=?")
+      .get("w", appId)!.n;
   const workspaceUsageBeforeApprove = readWorkspaceUsage();
   const dataset1UsageBeforeApprove = readDatasetUsage(id(1));
   const dataset2UsageBeforeApprove = readDatasetUsage(id(101));
 
-  f.storage.tx(() =>
-    f.storage.db
-      .prepare("UPDATE dohc_dataset_journals SET active=0 WHERE workspace_id='w' AND dataset_id=?")
-      .run(id(101)),
-  );
+  setActive(0);
   expect((await f.http("w/local-apps", { localApp: multiCandidate })).status).toBe(409);
   expect(
     f.storage.db
@@ -2266,11 +2294,7 @@ it("supports multi-Collection local apps on the relay and enforces isolation and
   expect(readWorkspaceUsage()).toBe(workspaceUsageBeforeApprove);
   expect(readDatasetUsage(id(1))).toBe(dataset1UsageBeforeApprove);
   expect(readDatasetUsage(id(101))).toBe(dataset2UsageBeforeApprove);
-  f.storage.tx(() =>
-    f.storage.db
-      .prepare("UPDATE dohc_dataset_journals SET active=1 WHERE workspace_id='w' AND dataset_id=?")
-      .run(id(101)),
-  );
+  setActive(1);
 
   const approvedRes = await f.http("w/local-apps", { localApp: multiCandidate });
   expect(approvedRes.status).toBe(200);
@@ -2279,89 +2303,46 @@ it("supports multi-Collection local apps on the relay and enforces isolation and
     authorityRevision: number;
   };
   const backendBase = `w/app-publications/${approved.publicationId}/backend`;
+  const invoke = (
+    dataset: string | undefined,
+    operation: string,
+    input: unknown,
+    idempotencyKey: string,
+  ) =>
+    f.http(`${backendBase}/invoke`, {
+      authorityRevision: approved.authorityRevision,
+      dataset,
+      operation,
+      input,
+      idempotencyKey,
+    });
 
-  f.storage.tx(() =>
-    f.storage.db
-      .prepare("UPDATE dohc_dataset_journals SET active=0 WHERE workspace_id='w' AND dataset_id=?")
-      .run(id(101)),
-  );
+  setActive(0);
   expect((await f.http("w/local-apps", { localApp: multiCandidate })).status).toBe(409);
-  f.storage.tx(() =>
-    f.storage.db
-      .prepare("UPDATE dohc_dataset_journals SET active=1 WHERE workspace_id='w' AND dataset_id=?")
-      .run(id(101)),
-  );
+  setActive(1);
   const idempotentRes = await f.http("w/local-apps", { localApp: multiCandidate });
   expect(idempotentRes.status).toBe(200);
   expect(await idempotentRes.json()).toEqual(approved);
 
-  expect(
-    (
-      await f.http(`${backendBase}/invoke`, {
-        authorityRevision: approved.authorityRevision,
-        operation: "read",
-        input: {},
-        idempotencyKey: "no-alias",
-      })
-    ).status,
-  ).toBe(400);
-  expect(
-    (
-      await f.http(`${backendBase}/invoke`, {
-        authorityRevision: approved.authorityRevision,
-        dataset: "other",
-        operation: "read",
-        input: {},
-        idempotencyKey: "bad-alias",
-      })
-    ).status,
-  ).toBe(404);
+  expect((await invoke(undefined, "read", {}, "no-alias")).status).toBe(400);
+  expect((await invoke("other", "read", {}, "bad-alias")).status).toBe(404);
 
   const pdf = Buffer.from("%PDF-");
-  const upRes = await f.handler(
-    new Request(`https://relay/sync/${backendBase}/upload`, {
-      method: "POST",
-      headers: {
-        authorization: "Bearer owner",
-        "content-type": "application/octet-stream",
-        "x-dohc-app-meta": encodeURIComponent(
-          JSON.stringify({
-            authorityRevision: approved.authorityRevision,
-            dataset: "expenses",
-            idempotencyKey: "up-1",
-            name: "receipt.pdf",
-            contentType: "application/pdf",
-            byteLength: pdf.byteLength,
-          }),
-        ),
-      },
-      body: pdf,
-    }),
-  );
+  const upRes = await sendUpload(f.handler, `${backendBase}/upload`, {
+    authorityRevision: approved.authorityRevision,
+    dataset: "expenses",
+    idempotencyKey: "up-1",
+    name: "receipt.pdf",
+    contentType: "application/pdf",
+    bytes: pdf,
+  });
   expect(upRes.status).toBe(200);
   const uploaded = (await upRes.json()) as { file: { fileId: string } };
   expect(
-    (
-      await f.http(`${backendBase}/invoke`, {
-        authorityRevision: approved.authorityRevision,
-        dataset: "expenses",
-        operation: "submit",
-        input: { name: "Coffee", fileId: uploaded.file.fileId },
-        idempotencyKey: "sub-1",
-      })
-    ).status,
+    (await invoke("expenses", "submit", { name: "Coffee", fileId: uploaded.file.fileId }, "sub-1"))
+      .status,
   ).toBe(200);
-  expect(
-    (
-      await f.http(`${backendBase}/invoke`, {
-        authorityRevision: approved.authorityRevision,
-        dataset: "workouts",
-        operation: "submit",
-        input: { title: "Run 5k" },
-        idempotencyKey: "wrk-1",
-      })
-    ).status,
-  ).toBe(200);
+  expect((await invoke("workouts", "submit", { title: "Run 5k" }, "wrk-1")).status).toBe(200);
   const read = await f.http(`${backendBase}/file`, {
     authorityRevision: approved.authorityRevision,
     dataset: "expenses",
@@ -2383,30 +2364,10 @@ it("supports multi-Collection local apps on the relay and enforces isolation and
   ).toBe(404);
 
   expect((await f.http(`w/datasets/${id(101)}/archive`, {})).status).toBe(200);
-  expect(
-    (
-      await f.http(`${backendBase}/invoke`, {
-        authorityRevision: approved.authorityRevision,
-        dataset: "expenses",
-        operation: "read",
-        input: {},
-        idempotencyKey: "after-archive",
-      })
-    ).status,
-  ).toBe(404);
+  expect((await invoke("expenses", "read", {}, "after-archive")).status).toBe(404);
 
   expect((await f.http(`w/datasets/${id(101)}/restore`, {})).status).toBe(200);
-  expect(
-    (
-      await f.http(`${backendBase}/invoke`, {
-        authorityRevision: approved.authorityRevision,
-        dataset: "expenses",
-        operation: "read",
-        input: {},
-        idempotencyKey: "after-restore",
-      })
-    ).status,
-  ).toBe(200);
+  expect((await invoke("expenses", "read", {}, "after-restore")).status).toBe(200);
   expect(
     (
       await f.http("w/local-apps", {
@@ -2415,11 +2376,7 @@ it("supports multi-Collection local apps on the relay and enforces isolation and
       })
     ).status,
   ).toBe(200);
-  expect(
-    f.storage.db
-      .prepare("SELECT count(*) AS n FROM dohc_dataset_bindings WHERE workspace_id=? AND app_id=?")
-      .get("w", approved.publicationId)!.n,
-  ).toBe(0);
+  expect(bindingCount(approved.publicationId)).toBe(0);
 
   const reapprovedRes = await f.http("w/local-apps", { localApp: multiCandidate });
   expect(reapprovedRes.status).toBe(200);
@@ -2436,11 +2393,7 @@ it("supports multi-Collection local apps on the relay and enforces isolation and
       })
     ).status,
   ).toBe(200);
-  expect(
-    f.storage.db
-      .prepare("SELECT count(*) AS n FROM dohc_dataset_bindings WHERE workspace_id=? AND app_id=?")
-      .get("w", reapproved.publicationId)!.n,
-  ).toBe(0);
+  expect(bindingCount(reapproved.publicationId)).toBe(0);
   expect(
     f.storage.db
       .prepare(
@@ -2469,11 +2422,7 @@ it("supports multi-Collection local apps on the relay and enforces isolation and
   ).toBe(200);
   const expectedWithdrawnRowBytes = Buffer.byteLength(withdrawnApp.publicationId) + 256;
   expect(readWorkspaceUsage()).toBe(workspaceUsageBeforeWithdrawn + expectedWithdrawnRowBytes);
-  expect(
-    f.storage.db
-      .prepare("SELECT count(*) AS n FROM dohc_dataset_bindings WHERE workspace_id=? AND app_id=?")
-      .get("w", withdrawnApp.publicationId)!.n,
-  ).toBe(0);
+  expect(bindingCount(withdrawnApp.publicationId)).toBe(0);
   const finalApprovedRes = await f.http("w/local-apps", { localApp: multiCandidate });
   expect(finalApprovedRes.status).toBe(200);
   const finalApproved = (await finalApprovedRes.json()) as {
@@ -2530,11 +2479,7 @@ it("publishes, activates, invokes, withdraws, and deletes a two-Collection link 
   const { f, multiCandidate, basePub } = await multiCollectionFixture();
   const owner = basePub.owner as { shareId: string; grantId: string; generation: number };
   const usage = () => ({
-    workspace: Number(
-      f.storage.db
-        .prepare("SELECT usage_bytes FROM sync_relay_workspace_usage WHERE workspace_id='w'")
-        .get()!.usage_bytes,
-    ),
+    workspace: workspaceUsageBytes(f.storage, "w"),
     datasets: Object.fromEntries(
       f.storage.db
         .prepare(
@@ -2658,7 +2603,7 @@ it("does not commit local-app approval when the request aborts during desktop se
   let releaseSession!: () => void;
   let sessionLookedUp!: () => void;
   const lookedUp = new Promise<void>((resolve) => (sessionLookedUp = resolve));
-  const f = await httpFixture(undefined, true, limits, definition, {
+  const f = await httpFixture(true, definition, {
     resolveAccountSession: async () => {
       sessionLookedUp();
       await new Promise<void>((resolve) => (releaseSession = resolve));
@@ -2671,12 +2616,7 @@ it("does not commit local-app approval when the request aborts during desktop se
     },
   });
   await f.activate();
-  const { candidate: published } = f.storage.readAppPublication({
-    workspaceId: "w",
-    publicationId: f.publicationId,
-    ownerUserId: "owner",
-    limits,
-  });
+  const { candidate: published } = f.readPublication();
   const candidate = {
     ...published,
     capabilities: [],
@@ -2710,19 +2650,7 @@ it("does not commit local-app approval when the request aborts during desktop se
 // App sign-in runs against the dev Postgres in a throwaway schema, as workspace-auth's tests do. Without a reachable
 // Postgres these tests skip, unless DOHC_REQUIRE_POSTGRES=1 makes that a failure.
 const POSTGRES_URL = process.env.POSTGRES_URL ?? DEV_POSTGRES_URL;
-const pgAvailable = await (async () => {
-  const probe = new Client({ connectionString: POSTGRES_URL, connectionTimeoutMillis: 30_000 });
-  try {
-    await probe.connect();
-    await probe.end();
-    return true;
-  } catch (error) {
-    if (process.env.DOHC_REQUIRE_POSTGRES !== "1") return false;
-    throw new Error(`DOHC_REQUIRE_POSTGRES=1 but no Postgres is reachable at ${POSTGRES_URL}.`, {
-      cause: error,
-    });
-  }
-})();
+const pgAvailable = await postgresAvailable(POSTGRES_URL);
 
 describe.skipIf(!pgAvailable)("a share-link visitor's app sign-in", () => {
   const SHARE_WEB = "https://share.test",
@@ -2771,7 +2699,7 @@ describe.skipIf(!pgAvailable)("a share-link visitor's app sign-in", () => {
     operationSource: generateDatasetOperations(ruled),
   };
 
-  it("signs a visitor in through share-web, and gives row rules their sign-in alone", async () => {
+  async function signInFixture(publishSignIn = true) {
     const own = connect();
     const sent: EmailMessage[] = [];
     const appAuth = createAppAuth({
@@ -2781,21 +2709,18 @@ describe.skipIf(!pgAvailable)("a share-link visitor's app sign-in", () => {
       sendEmail: async (message) => void sent.push(message),
     });
     const f = await httpFixture(
-      undefined,
       true,
-      limits,
       ruled,
       {
         appAuth,
         shareWebOrigin: SHARE_WEB,
         relayExchangeKey: EXCHANGE_KEY,
-        sendShareInvitationEmail: async () => {},
+        ...(publishSignIn ? { sendShareInvitationEmail: async () => {} } : {}),
       },
-      undefined,
       ruledArtifacts,
     );
     expect((await f.activate()).status).toBe(200);
-    const publicationId = f.publish(undefined, true);
+    const publicationId = f.publish(undefined, publishSignIn);
     expect((await f.http(`${f.path}/binding`, { publicationId, enabled: true })).status).toBe(200);
     const shareWeb = {
       ...f.publicHeaders,
@@ -2813,6 +2738,12 @@ describe.skipIf(!pgAvailable)("a share-link visitor's app sign-in", () => {
       expect(verified.status).toBe(200);
       return (await verified.json()) as { appUserId: string; email: string; sessionToken: string };
     }
+    return { own, sent, appAuth, f, publicationId, shareWeb, withSession, step, lastCode, signIn };
+  }
+
+  it("signs a visitor in through share-web, and gives row rules their sign-in alone", async () => {
+    const { own, sent, appAuth, f, publicationId, shareWeb, withSession, step, lastCode, signIn } =
+      await signInFixture();
     const call = (operation: string, input: unknown, headers: Record<string, string>) =>
       f.http(
         `link/app-publications/${publicationId}/backend/invoke`,
@@ -2903,47 +2834,7 @@ describe.skipIf(!pgAvailable)("a share-link visitor's app sign-in", () => {
   });
 
   it("lets only the link's owner list the people signed in to its apps, and remove one", async () => {
-    const own = connect();
-    const sent: EmailMessage[] = [];
-    const appAuth = createAppAuth({
-      pool: own,
-      secret: "relay-app-sign-in-test-secret-0123456789",
-      siteOrigin: SHARE_WEB,
-      sendEmail: async (message) => void sent.push(message),
-    });
-    const f = await httpFixture(
-      undefined,
-      true,
-      limits,
-      ruled,
-      {
-        appAuth,
-        shareWebOrigin: SHARE_WEB,
-        relayExchangeKey: EXCHANGE_KEY,
-        sendShareInvitationEmail: async () => {},
-      },
-      undefined,
-      ruledArtifacts,
-    );
-    expect((await f.activate()).status).toBe(200);
-    const publicationId = f.publish(undefined, true);
-    expect((await f.http(`${f.path}/binding`, { publicationId, enabled: true })).status).toBe(200);
-    const shareWeb = {
-      ...f.publicHeaders,
-      origin: SHARE_WEB,
-      "x-dohc-relay-exchange-key": EXCHANGE_KEY,
-      "x-dohc-relay-client-ip": "203.0.113.7",
-    };
-    const step = (name: string, body: unknown, headers: Record<string, string> = shareWeb) =>
-      f.http(`link/app-publications/${publicationId}/sign-in/${name}`, body, headers);
-    async function signIn(email: string) {
-      expect(await (await step("code", { email })).json()).toEqual({ ok: true });
-      const code = /^\d{6}$/m.exec(sent.at(-1)!.text)![0];
-      return (await (await step("verify", { email, code })).json()) as {
-        appUserId: string;
-        sessionToken: string;
-      };
-    }
+    const { own, f, shareWeb, step, signIn } = await signInFixture();
     const session = async (token: string) =>
       (await (await step("session", {}, { ...shareWeb, "x-dohc-app-user-session": token })).json())
         .user;
@@ -2982,6 +2873,7 @@ describe.skipIf(!pgAvailable)("a share-link visitor's app sign-in", () => {
       "?limit=1&limit=2",
       "?after=1",
       "?afterAppUserId=x",
+      "?afterAppUserId=",
     ])
       expect((await people("owner", query)).status, query).toBe(400);
     expect((await f.http("w/app-users/s", {})).status).toBe(405);
@@ -3000,41 +2892,16 @@ describe.skipIf(!pgAvailable)("a share-link visitor's app sign-in", () => {
   });
 
   it("gives an app that doesn't sign visitors in no one's sign-in, and signs no one in through it", async () => {
-    const own = connect();
-    const sent: EmailMessage[] = [];
-    const appAuth = createAppAuth({
-      pool: own,
-      secret: "relay-app-sign-in-test-secret-0123456789",
-      siteOrigin: SHARE_WEB,
-      sendEmail: async (message) => void sent.push(message),
-    });
-    const f = await httpFixture(
-      undefined,
-      true,
-      limits,
-      ruled,
-      { appAuth, shareWebOrigin: SHARE_WEB, relayExchangeKey: EXCHANGE_KEY },
-      undefined,
-      ruledArtifacts,
-    );
-    expect((await f.activate()).status).toBe(200);
-    const publicationId = f.publish();
-    expect((await f.http(`${f.path}/binding`, { publicationId, enabled: true })).status).toBe(200);
+    const { own, sent, appAuth, f, publicationId, shareWeb, lastCode } = await signInFixture(false);
     // A visitor signed in to the share's apps through another app.
     const scope = { workspaceId: "w", appScopeId: "s", clientAddress: "203.0.113.7" };
     await appAuth.sendCode({ ...scope, ownerUserId: "owner", email: "ada@example.test" });
     const ada = await appAuth.verifyCode({
       ...scope,
       email: "ada@example.test",
-      code: /^\d{6}$/m.exec(sent.at(-1)!.text)![0],
+      code: lastCode(),
     });
     if (!ada.ok) throw new Error(ada.message);
-    const shareWeb = {
-      ...f.publicHeaders,
-      origin: SHARE_WEB,
-      "x-dohc-relay-exchange-key": EXCHANGE_KEY,
-      "x-dohc-relay-client-ip": "203.0.113.7",
-    };
     const read = await f.http(
       `link/app-publications/${publicationId}/backend/invoke`,
       { authorityRevision: 1, operation: "read", input: {}, idempotencyKey: crypto.randomUUID() },
@@ -3061,12 +2928,9 @@ describe.skipIf(!pgAvailable)("a share-link visitor's app sign-in", () => {
 
   it("tells a link visitor when this relay can't sign anyone in, and tells no one else", async () => {
     const f = await httpFixture(
-      undefined,
       true,
-      limits,
       ruled,
       { shareWebOrigin: SHARE_WEB, relayExchangeKey: EXCHANGE_KEY },
-      undefined,
       ruledArtifacts,
     );
     expect((await f.activate()).status).toBe(200);
@@ -3096,22 +2960,8 @@ describe.skipIf(!pgAvailable)("a share-link visitor's app sign-in", () => {
 
 describe("guarded dataset deployment activation", () => {
   const buildCandidate = (f: Awaited<ReturnType<typeof httpFixture>>, sourceRevision: string) => {
-    const previous = f.storage.readAppPublication({
-      workspaceId: "w",
-      publicationId: f.publicationId,
-      ownerUserId: "owner",
-      limits,
-    });
-    const capability = resolveAppDatasetCapability(
-      {
-        kind: "dataset",
-        datasetId: id(1),
-        revision: 1,
-        revisionSha256: revision.revisionSha256,
-        operationIds: [id(5), id(6), id(8)],
-      },
-      revision,
-    );
+    const previous = f.readPublication();
+    const capability = f.capabilityFor([id(5), id(6), id(8)]);
     const candidate = {
       ...previous.candidate,
       sourceRevision,
@@ -3132,17 +2982,37 @@ describe("guarded dataset deployment activation", () => {
     return candidate;
   };
 
-  it("keeps guarded candidates pending and inaccessible until activation commits, and leaves v1 live on binding revocation", async () => {
+  async function deployment() {
     const f = await httpFixture();
     expect((await f.activate()).status).toBe(200);
+    const deploy = (
+      candidate: ReturnType<typeof buildCandidate>,
+      expectedCurrentPublicationId: string,
+      requireActiveBindingsFrom?: string,
+    ) =>
+      f.http("w/app-publications", {
+        shareId: "s",
+        grantId: "g",
+        expectedGrantGeneration: 1,
+        expectedCurrentPublicationId,
+        requireActiveBindingsFrom,
+        candidate,
+      });
+    const activate = (
+      { publicationId, authorityRevision }: { publicationId: string; authorityRevision: number },
+      requireActiveBindingsFrom?: string,
+    ) =>
+      f.http(`w/app-publications/${publicationId}/backend/activate`, {
+        authorityRevision,
+        requireActiveBindingsFrom,
+      });
+    return { f, deploy, activate };
+  }
+
+  it("keeps guarded candidates pending and inaccessible until activation commits, and leaves v1 live on binding revocation", async () => {
+    const { f, deploy, activate } = await deployment();
     // Publish and activate v1 on the link.
-    const v1Resp = await f.http("w/app-publications", {
-      shareId: "s",
-      grantId: "g",
-      expectedGrantGeneration: 1,
-      expectedCurrentPublicationId: f.publicationId,
-      candidate: buildCandidate(f, "1".repeat(64)),
-    });
+    const v1Resp = await deploy(buildCandidate(f, "1".repeat(64)), f.publicationId);
     expect(v1Resp.status).toBe(200);
     const v1 = (await v1Resp.json()) as {
       publicationId: string;
@@ -3150,13 +3020,7 @@ describe("guarded dataset deployment activation", () => {
       active: boolean;
     };
     expect(v1.active).toBe(true);
-    expect(
-      (
-        await f.http(`w/app-publications/${v1.publicationId}/backend/activate`, {
-          authorityRevision: v1.authorityRevision,
-        })
-      ).status,
-    ).toBe(200);
+    expect((await activate(v1)).status).toBe(200);
     // Listing reports effective active dataset bindings.
     const listedV1 = (await (await f.http("w/app-publications?appRoot=app")).json()) as {
       publications: Array<{
@@ -3174,14 +3038,7 @@ describe("guarded dataset deployment activation", () => {
 
     // Guarded deploy of v2 starts pending and stays inaccessible until backend/activate commits.
     const v2Candidate = buildCandidate(f, "2".repeat(64));
-    const v2Resp = await f.http("w/app-publications", {
-      shareId: "s",
-      grantId: "g",
-      expectedGrantGeneration: 1,
-      expectedCurrentPublicationId: v1.publicationId,
-      requireActiveBindingsFrom: v1.publicationId,
-      candidate: v2Candidate,
-    });
+    const v2Resp = await deploy(v2Candidate, v1.publicationId, v1.publicationId);
     expect(v2Resp.status).toBe(200);
     const v2 = (await v2Resp.json()) as {
       publicationId: string;
@@ -3242,21 +3099,8 @@ describe("guarded dataset deployment activation", () => {
     ).toEqual([{ datasetId: id(1), active: false }]);
 
     // Activation fails 409 both with and without requireActiveBindingsFrom (server remembers the guard).
-    expect(
-      (
-        await f.http(`w/app-publications/${v2.publicationId}/backend/activate`, {
-          authorityRevision: v2.authorityRevision,
-          requireActiveBindingsFrom: v1.publicationId,
-        })
-      ).status,
-    ).toBe(409);
-    expect(
-      (
-        await f.http(`w/app-publications/${v2.publicationId}/backend/activate`, {
-          authorityRevision: v2.authorityRevision,
-        })
-      ).status,
-    ).toBe(409);
+    expect((await activate(v2, v1.publicationId)).status).toBe(409);
+    expect((await activate(v2)).status).toBe(409);
 
     // Rejected v2 remains 404 on link API, unbound, absent from list & feed; v1 remains live.
     expect(
@@ -3275,24 +3119,15 @@ describe("guarded dataset deployment activation", () => {
     expect(readPublicationFeed(f.storage, feedBeforeV2.nextAfter, 100).items).toEqual([]);
 
     // A fresh guarded publish against v1 also returns 409 because v1 is unbound.
-    const guardedRetry = await f.http("w/app-publications", {
-      shareId: "s",
-      grantId: "g",
-      expectedGrantGeneration: 1,
-      expectedCurrentPublicationId: v1.publicationId,
-      requireActiveBindingsFrom: v1.publicationId,
-      candidate: buildCandidate(f, "3".repeat(64)),
-    });
+    const guardedRetry = await deploy(
+      buildCandidate(f, "3".repeat(64)),
+      v1.publicationId,
+      v1.publicationId,
+    );
     expect(guardedRetry.status).toBe(409);
 
     // Owner explicitly confirms the same v2 bundle (no requireActiveBindingsFrom) against v1.
-    const confirmedResp = await f.http("w/app-publications", {
-      shareId: "s",
-      grantId: "g",
-      expectedGrantGeneration: 1,
-      expectedCurrentPublicationId: v1.publicationId,
-      candidate: v2Candidate,
-    });
+    const confirmedResp = await deploy(v2Candidate, v1.publicationId);
     expect(confirmedResp.status).toBe(200);
     const confirmed = (await confirmedResp.json()) as {
       publicationId: string;
@@ -3302,13 +3137,7 @@ describe("guarded dataset deployment activation", () => {
     expect(confirmed.publicationId).toBe(v2.publicationId);
     expect(confirmed.active).toBe(true);
     expect(confirmed.authorityRevision).toBe(2);
-    expect(
-      (
-        await f.http(`w/app-publications/${confirmed.publicationId}/backend/activate`, {
-          authorityRevision: confirmed.authorityRevision,
-        })
-      ).status,
-    ).toBe(200);
+    expect((await activate(confirmed)).status).toBe(200);
     expect(
       (await f.http(`link/app-publications/${confirmed.publicationId}`, undefined, f.publicHeaders))
         .status,
@@ -3316,14 +3145,11 @@ describe("guarded dataset deployment activation", () => {
 
     // Happy-path guarded deploy from v2 -> v3 commits atomically when v2's binding stays active.
     const feedBeforeV3 = readPublicationFeed(f.storage, 0, 100);
-    const v3Resp = await f.http("w/app-publications", {
-      shareId: "s",
-      grantId: "g",
-      expectedGrantGeneration: 1,
-      expectedCurrentPublicationId: confirmed.publicationId,
-      requireActiveBindingsFrom: confirmed.publicationId,
-      candidate: buildCandidate(f, "4".repeat(64)),
-    });
+    const v3Resp = await deploy(
+      buildCandidate(f, "4".repeat(64)),
+      confirmed.publicationId,
+      confirmed.publicationId,
+    );
     expect(v3Resp.status).toBe(200);
     const v3 = (await v3Resp.json()) as {
       publicationId: string;
@@ -3333,14 +3159,7 @@ describe("guarded dataset deployment activation", () => {
     };
     expect(v3.active).toBe(false);
     expect(v3.pendingActivation).toBe(true);
-    expect(
-      (
-        await f.http(`w/app-publications/${v3.publicationId}/backend/activate`, {
-          authorityRevision: v3.authorityRevision,
-          requireActiveBindingsFrom: confirmed.publicationId,
-        })
-      ).status,
-    ).toBe(200);
+    expect((await activate(v3, confirmed.publicationId)).status).toBe(200);
     expect(
       (await f.http(`link/app-publications/${v3.publicationId}`, undefined, f.publicHeaders))
         .status,
@@ -3367,39 +3186,20 @@ describe("guarded dataset deployment activation", () => {
   });
 
   it("cancels pending activation on withdrawal and preserves successor redirects until guarded reactivation commits", async () => {
-    const f = await httpFixture();
-    expect((await f.activate()).status).toBe(200);
+    const { f, deploy, activate } = await deployment();
     const v1 = (await (
-      await f.http("w/app-publications", {
-        shareId: "s",
-        grantId: "g",
-        expectedGrantGeneration: 1,
-        expectedCurrentPublicationId: f.publicationId,
-        candidate: buildCandidate(f, "1".repeat(64)),
-      })
+      await deploy(buildCandidate(f, "1".repeat(64)), f.publicationId)
     ).json()) as { publicationId: string; authorityRevision: number };
-    expect(
-      (
-        await f.http(`w/app-publications/${v1.publicationId}/backend/activate`, {
-          authorityRevision: v1.authorityRevision,
-        })
-      ).status,
-    ).toBe(200);
+    expect((await activate(v1)).status).toBe(200);
 
     // Guarded v2 withdrawn before activation cancels its pending state, stays unreadable via the
     // publication feed before and after withdrawal, and never enters rollback history.
     const v2Candidate = buildCandidate(f, "2".repeat(64));
     const v2FileSha = v2Candidate.files[0]!.sha256;
-    const v2 = (await (
-      await f.http("w/app-publications", {
-        shareId: "s",
-        grantId: "g",
-        expectedGrantGeneration: 1,
-        expectedCurrentPublicationId: v1.publicationId,
-        requireActiveBindingsFrom: v1.publicationId,
-        candidate: v2Candidate,
-      })
-    ).json()) as { publicationId: string; authorityRevision: number };
+    const v2 = (await (await deploy(v2Candidate, v1.publicationId, v1.publicationId)).json()) as {
+      publicationId: string;
+      authorityRevision: number;
+    };
     expect(readPublicationFeedFile(f.storage, v2.publicationId, v2FileSha)).toBeNull();
     const withdrawn = await f.http(`w/app-publications/${v2.publicationId}/withdraw`, {
       expectedAuthorityRevision: v2.authorityRevision,
@@ -3414,40 +3214,21 @@ describe("guarded dataset deployment activation", () => {
     for (const rev of [v2.authorityRevision, v2.authorityRevision + 1]) {
       expect(
         (
-          await f.http(`w/app-publications/${v2.publicationId}/backend/activate`, {
-            authorityRevision: rev,
-            requireActiveBindingsFrom: v1.publicationId,
-          })
+          await activate(
+            { publicationId: v2.publicationId, authorityRevision: rev },
+            v1.publicationId,
+          )
         ).status,
       ).toBe(404);
     }
 
     // Activate v3 to supersede v1 so v1 forwards to v3; cancelled v2 must not appear in rollback history.
     const v3 = (await (
-      await f.http("w/app-publications", {
-        shareId: "s",
-        grantId: "g",
-        expectedGrantGeneration: 1,
-        expectedCurrentPublicationId: v1.publicationId,
-        candidate: buildCandidate(f, "3".repeat(64)),
-      })
+      await deploy(buildCandidate(f, "3".repeat(64)), v1.publicationId)
     ).json()) as { publicationId: string; authorityRevision: number };
     // Self-referential requireActiveBindingsFrom cannot satisfy itself on an unbound candidate.
-    expect(
-      (
-        await f.http(`w/app-publications/${v3.publicationId}/backend/activate`, {
-          authorityRevision: v3.authorityRevision,
-          requireActiveBindingsFrom: v3.publicationId,
-        })
-      ).status,
-    ).toBe(409);
-    expect(
-      (
-        await f.http(`w/app-publications/${v3.publicationId}/backend/activate`, {
-          authorityRevision: v3.authorityRevision,
-        })
-      ).status,
-    ).toBe(200);
+    expect((await activate(v3, v3.publicationId)).status).toBe(409);
+    expect((await activate(v3)).status).toBe(200);
     const listedAfterV3 = (await (await f.http("w/app-publications?appRoot=app")).json()) as {
       publications: Array<{ publicationId: string; active: boolean; createdAtMs: number }>;
     };
@@ -3490,10 +3271,10 @@ describe("guarded dataset deployment activation", () => {
     ).toBe(200);
     expect(
       (
-        await f.http(`w/app-publications/${v1.publicationId}/backend/activate`, {
-          authorityRevision: pendingV1.authorityRevision,
-          requireActiveBindingsFrom: v3.publicationId,
-        })
+        await activate(
+          { publicationId: v1.publicationId, authorityRevision: pendingV1.authorityRevision },
+          v3.publicationId,
+        )
       ).status,
     ).toBe(409);
     const v1ForwardAfter409 = await f.http(
@@ -3505,13 +3286,7 @@ describe("guarded dataset deployment activation", () => {
     expect((await v1ForwardAfter409.json()).publicationId).toBe(v3.publicationId);
 
     // Redeploying cancelled v2 advances authorityRevision past 1 and 2 so a stale withdrawal cannot take it down.
-    const redeployedV2Resp = await f.http("w/app-publications", {
-      shareId: "s",
-      grantId: "g",
-      expectedGrantGeneration: 1,
-      expectedCurrentPublicationId: v3.publicationId,
-      candidate: v2Candidate,
-    });
+    const redeployedV2Resp = await deploy(v2Candidate, v3.publicationId);
     expect(redeployedV2Resp.status).toBe(200);
     const redeployedV2 = (await redeployedV2Resp.json()) as {
       publicationId: string;
@@ -3521,13 +3296,7 @@ describe("guarded dataset deployment activation", () => {
     expect(redeployedV2.publicationId).toBe(v2.publicationId);
     expect(redeployedV2.authorityRevision).toBe(3);
     expect(redeployedV2.active).toBe(true);
-    expect(
-      (
-        await f.http(`w/app-publications/${redeployedV2.publicationId}/backend/activate`, {
-          authorityRevision: redeployedV2.authorityRevision,
-        })
-      ).status,
-    ).toBe(200);
+    expect((await activate(redeployedV2)).status).toBe(200);
     // Stale withdrawals at revision 1 (initial pending) or 2 (cancellation) must return 409 and keep v2 live.
     for (const staleRev of [1, 2]) {
       expect(
@@ -3553,14 +3322,7 @@ describe("guarded dataset deployment activation", () => {
     const v5Candidate = buildCandidate(f, "5".repeat(64));
     const v5FileSha = v5Candidate.files[0]!.sha256;
     const v5 = (await (
-      await f.http("w/app-publications", {
-        shareId: "s",
-        grantId: "g",
-        expectedGrantGeneration: 1,
-        expectedCurrentPublicationId: redeployedV2.publicationId,
-        requireActiveBindingsFrom: redeployedV2.publicationId,
-        candidate: v5Candidate,
-      })
+      await deploy(v5Candidate, redeployedV2.publicationId, redeployedV2.publicationId)
     ).json()) as { publicationId: string; authorityRevision: number };
     expect(
       (
@@ -3590,14 +3352,7 @@ describe("guarded dataset deployment activation", () => {
     const v4Candidate = buildCandidate(f, "4".repeat(64));
     const v4FileSha = v4Candidate.files[0]!.sha256;
     const v4 = (await (
-      await f.http("w/app-publications", {
-        shareId: "s",
-        grantId: "g",
-        expectedGrantGeneration: 1,
-        expectedCurrentPublicationId: redeployedV2.publicationId,
-        requireActiveBindingsFrom: redeployedV2.publicationId,
-        candidate: v4Candidate,
-      })
+      await deploy(v4Candidate, redeployedV2.publicationId, redeployedV2.publicationId)
     ).json()) as { publicationId: string; authorityRevision: number };
     expect(readPublicationFeedFile(f.storage, v4.publicationId, v4FileSha)).toBeNull();
     f.storage.disableAppPublication({

@@ -1,3 +1,4 @@
+import { chatMessage } from "../server/testMessages";
 import { describe, expect, it } from "vitest";
 import type { ChatMessage } from "../server/workspaceReads";
 import {
@@ -15,28 +16,36 @@ const entry = (
   authorKind: ChatMessage["authorKind"],
   authorName: string,
   minutes: number,
-): ChatMessage => ({
-  id,
-  threadId: "thread-1",
-  authorKind,
-  authorName,
-  body: id,
-  createdAtMs: at + minutes * 60_000,
-  parentMessageId: null,
-  attachments: [],
-  needsDecision: false,
-  decisionState: null,
-  options: [],
-  optionDetails: [],
-  chosenOption: null,
-  resolvedByMessageId: null,
-  reactions: [],
-});
+): ChatMessage =>
+  chatMessage({
+    id,
+    threadId: "thread-1",
+    authorKind,
+    authorName,
+    body: id,
+    createdAtMs: at + minutes * 60_000,
+  });
 const continued = (...entries: ChatMessage[]) =>
   conversationItems(
-    entries.map((item) => serverMessage(item, null, ["#000000"])),
+    entries.map((item) => serverMessage(item, null)),
     at,
   ).flatMap((item) => (item.type === "message" ? [item.continued] : []));
+
+describe("conversation dates", () => {
+  it("includes the year on older days", () => {
+    const old = serverMessage(
+      { ...entry("m1", "human", "Maya", 0), createdAtMs: new Date(2025, 10, 5, 12).getTime() },
+      null,
+    );
+    const label = new Intl.DateTimeFormat(undefined, {
+      month: "short",
+      day: "numeric",
+      year: "numeric",
+    }).format(new Date(2025, 10, 5, 12));
+    expect(conversationItems([old], at)[0]).toMatchObject({ type: "day", label });
+    expect(asPost(old, undefined, at).at).toBe(label);
+  });
+});
 
 describe("a conversation's runs", () => {
   it("keep a person and an agent with the same name apart", () => {
@@ -112,7 +121,6 @@ describe("a deleted message", () => {
         deletedAtMs: at,
       },
       null,
-      ["#000000"],
     );
     expect(deleted).toMatchObject({ id: "m", deleted: true, body: [] });
     expect(deleted.author.name).toBe("Ice");
@@ -130,7 +138,7 @@ describe("the New line", () => {
       entry("m1", "human", "Maya", 0),
       entry("m2", "human", "Maya", 1),
       entry("m3", "human", "Maya", 2),
-    ].map((item) => serverMessage(item, null, ["#000000"]));
+    ].map((item) => serverMessage(item, null));
   const shape = (items: ReturnType<typeof conversationItems>) =>
     items.flatMap<readonly [string, number | boolean]>((item) =>
       item.type === "unread"

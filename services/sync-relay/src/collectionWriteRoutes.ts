@@ -8,7 +8,7 @@ import {
   notFound,
   relayError,
   RelayError,
-  RELAY_ERRORS,
+  RELAY_ERROR_STATUSES,
 } from "./errors";
 import type { LinkAuthorityResolver, PersonalAuthority } from "./linkAuthority";
 import { hashLinkProfileSecret } from "./linkSecurity";
@@ -34,7 +34,6 @@ import type { CommittedCollectionWrite } from "./storage/collectionWrites";
 import type { PersonalCredential } from "./storage/personalAgentChat";
 
 export type CollectionWriteRoute = { route: "share-collection-writes"; shareId: string };
-export type LinkCollectionWriteRoute = { route: "link-collection-writes" };
 export type OwnerCollectionWriteRoute = {
   route: "owner-collection-writes";
   workspaceId: string;
@@ -176,15 +175,16 @@ function answer(
     const { path, currentBlobSha256: current } = error;
     // The writer can't read a file kept in parts, so it isn't named to them.
     const named = current !== null && !storage.largeFiles.holds(workspaceId, current);
+    const code = "stale";
     return jsonResponse(
       {
         ok: false,
         error: error.message,
-        code: RELAY_ERRORS.stale.code,
+        code,
         path,
         currentBlobSha256: named ? served(path, current) : null,
       },
-      RELAY_ERRORS.stale.status,
+      RELAY_ERROR_STATUSES[code],
       headers,
     );
   }
@@ -192,12 +192,12 @@ function answer(
 }
 
 /** How many link write bodies the relay holds at once: one per link, and a few in all. */
-export function createLinkCollectionWriteAdmission(limit = LINK_COLLECTION_WRITES_IN_FLIGHT) {
+export function createLinkCollectionWriteAdmission() {
   const reading = new Set<string>();
   return {
     /** A release for the caller to call when the body is done with, or null when the relay is full. */
     admit(grantId: string): (() => void) | null {
-      if (reading.has(grantId) || reading.size >= limit) return null;
+      if (reading.has(grantId) || reading.size >= LINK_COLLECTION_WRITES_IN_FLIGHT) return null;
       reading.add(grantId);
       let released = false;
       return () => {
@@ -553,9 +553,7 @@ export function readOwnerCollectionWrites(
     ...(after === null ? {} : { afterOriginSeq: Number(after) }),
     limit: Number(query.get("limit") ?? 100),
   });
-  return new Response(JSON.stringify(page), {
-    headers: { "content-type": "application/json", "cache-control": "private, no-store" },
-  });
+  return jsonResponse(page, 200, NO_STORE);
 }
 
 async function readBody(

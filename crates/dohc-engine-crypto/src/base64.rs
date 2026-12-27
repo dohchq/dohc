@@ -1,58 +1,14 @@
-//! Base64 with byte-exact parity to Node's `Buffer` semantics.
-//!
-//! Two decode modes, deliberately distinct:
-//!
-//! - [`encode_standard`] / [`forgiving_decode`] reproduce
-//!   `Buffer.from(bytes).toString("base64")` and `Buffer.from(str, "base64")`.
-//!   Node's decoder is FORGIVING: `=` is a hard terminator (decoding stops at
-//!   the first one, even mid-string); before it, bytes outside the standard
-//!   alphabet (whitespace, stray punctuation) are skipped; a trailing lone
-//!   leftover symbol is dropped. The TS key-file parser relies on exactly this
-//!   leniency (its `try/catch` is unreachable; the 32-byte length check is the
-//!   real guard). We port the leniency rather than tighten it — including the
-//!   `=`-terminator rule, so we neither accept a malformed key file Node would
-//!   reject nor reject one it would accept.
-//! - [`strict_decode_exact`] reproduces the TS replication-ingest guard
-//!   (`normalizeBase64Field`): the string must
-//!   match `^[A-Za-z0-9+/]*={0,2}$`, decode to `expected_len` bytes, and
-//!   re-encode to the identical string (canonical form). Anything else is
-//!   rejected — a poison replication payload never rides a non-canonical field.
+//! Standard padded base64 on disk and on the wire. Replicated fields require
+//! canonical encoding. Key files also accept the desktop reader's forgiving
+//! alphabet and padding rules.
 
 use crate::error::CryptoError;
+use base64::{Engine as _, encoded_len, engine::general_purpose::STANDARD};
 
-const STD: &[u8; 64] = b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
-
-/// Standard padded base64 (`Buffer.prototype.toString("base64")`).
+/// Standard padded base64.
 #[must_use]
 pub fn encode_standard(bytes: &[u8]) -> String {
-    let mut out = String::with_capacity(bytes.len().div_ceil(3) * 4);
-    let mut chunks = bytes.chunks_exact(3);
-    for chunk in &mut chunks {
-        let n = (u32::from(chunk[0]) << 16) | (u32::from(chunk[1]) << 8) | u32::from(chunk[2]);
-        out.push(STD[(n >> 18) as usize & 63] as char);
-        out.push(STD[(n >> 12) as usize & 63] as char);
-        out.push(STD[(n >> 6) as usize & 63] as char);
-        out.push(STD[n as usize & 63] as char);
-    }
-    let rem = chunks.remainder();
-    match rem.len() {
-        1 => {
-            let n = u32::from(rem[0]) << 16;
-            out.push(STD[(n >> 18) as usize & 63] as char);
-            out.push(STD[(n >> 12) as usize & 63] as char);
-            out.push('=');
-            out.push('=');
-        }
-        2 => {
-            let n = (u32::from(rem[0]) << 16) | (u32::from(rem[1]) << 8);
-            out.push(STD[(n >> 18) as usize & 63] as char);
-            out.push(STD[(n >> 12) as usize & 63] as char);
-            out.push(STD[(n >> 6) as usize & 63] as char);
-            out.push('=');
-        }
-        _ => {}
-    }
-    out
+    STANDARD.encode(bytes)
 }
 
 #[inline]
@@ -61,102 +17,68 @@ fn decode_symbol(b: u8) -> Option<u8> {
         b'A'..=b'Z' => Some(b - b'A'),
         b'a'..=b'z' => Some(b - b'a' + 26),
         b'0'..=b'9' => Some(b - b'0' + 52),
-        b'+' => Some(62),
-        b'/' => Some(63),
+        b'+' | b'-' => Some(62),
+        b'/' | b'_' => Some(63),
         _ => None,
     }
 }
 
-/// Forgiving decode matching `Buffer.from(str, "base64")`. Node treats `=` as a
-/// hard terminator: decoding stops at the first `=` (even mid-string). Before
-/// that terminator, any non-alphabet byte (whitespace, stray punctuation) is
-/// skipped. A trailing lone symbol (1 leftover) yields no byte — Node drops it
-/// rather than erroring. Never fails.
-///
-/// The `=`-terminator behavior is load-bearing for parity: `"AB==CD"` decodes to
-/// `[0]` (Node stops at the first `=`), not `[0, 16, 131]` (which a
-/// filter-everything decoder would produce).
+/// Accept both base64 alphabets, skip stray bytes and stop at the first
+/// equals sign. As in Node, a lone trailing symbol emits no byte.
 #[must_use]
 pub fn forgiving_decode(input: &str) -> Vec<u8> {
-    let symbols: Vec<u8> = input
-        .bytes()
-        .take_while(|b| *b != b'=')
-        .filter_map(decode_symbol)
-        .collect();
-    let mut out = Vec::with_capacity(symbols.len() / 4 * 3 + 2);
-    let mut chunks = symbols.chunks_exact(4);
-    for chunk in &mut chunks {
-        let n = (u32::from(chunk[0]) << 18)
-            | (u32::from(chunk[1]) << 12)
-            | (u32::from(chunk[2]) << 6)
-            | u32::from(chunk[3]);
-        out.push((n >> 16) as u8);
-        out.push((n >> 8) as u8);
-        out.push(n as u8);
-    }
-    let rem = chunks.remainder();
-    match rem.len() {
-        2 => {
-            let n = (u32::from(rem[0]) << 18) | (u32::from(rem[1]) << 12);
-            out.push((n >> 16) as u8);
+    decode_symbols(input.bytes())
+}
+
+pub(crate) fn decode_symbols(input: impl Iterator<Item = u8>) -> Vec<u8> {
+    // Keep only the bits needed for the next byte. Key files can then
+    // zeroize the one output buffer without a second copy of all symbols.
+    let mut out = Vec::with_capacity(input.size_hint().1.unwrap_or(0) / 4 * 3 + 2);
+    let mut bits = 0u16;
+    let mut pending = 0;
+    for symbol in input.take_while(|b| *b != b'=').filter_map(decode_symbol) {
+        bits = (bits << 6) | u16::from(symbol);
+        pending += 6;
+        if pending >= 8 {
+            pending -= 8;
+            out.push((bits >> pending) as u8);
         }
-        3 => {
-            let n =
-                (u32::from(rem[0]) << 18) | (u32::from(rem[1]) << 12) | (u32::from(rem[2]) << 6);
-            out.push((n >> 16) as u8);
-            out.push((n >> 8) as u8);
-        }
-        // 0 or a lone leftover symbol (1) → no trailing byte (Node drops it).
-        _ => {}
     }
     out
 }
 
-/// Strict, canonical decode to an exact length — the replication-ingest guard.
-/// Rejects a non-alphabet character, wrong padding, wrong decoded length, or a
-/// non-canonical encoding (one that would re-encode differently).
+/// Reject a size mismatch before allocating. STANDARD requires canonical
+/// padding and zero trailing bits. The decoded length distinguishes inputs
+/// with the same padded length.
 pub fn strict_decode_exact(input: &str, expected_len: usize) -> Result<Vec<u8>, CryptoError> {
-    if !is_canonical_shape(input) {
+    if encoded_len(expected_len, true) != Some(input.len()) {
         return Err(CryptoError::InvalidBase64);
     }
-    let bytes = forgiving_decode(input);
-    if bytes.len() != expected_len || encode_standard(&bytes) != input {
+    let bytes = STANDARD
+        .decode(input)
+        .map_err(|_| CryptoError::InvalidBase64)?;
+    if bytes.len() != expected_len {
         return Err(CryptoError::InvalidBase64);
     }
     Ok(bytes)
 }
 
-/// Matches the TS `^[A-Za-z0-9+/]*={0,2}$` shape: alphabet run then 0–2 `=`.
-fn is_canonical_shape(input: &str) -> bool {
-    let bytes = input.as_bytes();
-    let mut i = 0;
-    while i < bytes.len() && decode_symbol(bytes[i]).is_some() {
-        i += 1;
-    }
-    let mut pad = 0;
-    while i < bytes.len() && bytes[i] == b'=' {
-        pad += 1;
-        i += 1;
-    }
-    i == bytes.len() && pad <= 2
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
-    use base64::Engine as _;
-    use base64::engine::general_purpose::STANDARD;
 
     #[test]
-    fn encode_matches_reference_crate() {
-        for len in 0..40usize {
-            let bytes: Vec<u8> = (0..len).map(|i| (i * 7 + 1) as u8).collect();
-            assert_eq!(
-                encode_standard(&bytes),
-                STANDARD.encode(&bytes),
-                "len {len}"
-            );
+    fn standard_encoding_uses_the_padded_alphabet() {
+        for (bytes, text) in [
+            (b"".as_slice(), ""),
+            (&[0xfb], "+w=="),
+            (&[0xfb, 0xff], "+/8="),
+            (&[0xfb, 0xff, 0xbf], "+/+/"),
+        ] {
+            assert_eq!(encode_standard(bytes), text);
+            assert_eq!(strict_decode_exact(text, bytes.len()).unwrap(), bytes);
         }
+        assert_eq!(forgiving_decode("-_-_"), [0xfb, 0xff, 0xbf]);
     }
 
     #[test]
@@ -200,6 +122,13 @@ mod tests {
         let encoded = encode_standard(&bytes);
         assert_eq!(strict_decode_exact(&encoded, 4).unwrap(), bytes);
         assert!(strict_decode_exact(&encoded, 3).is_err());
+        assert!(strict_decode_exact(&encoded, 5).is_err());
+        for text in ["-w==", "AA", "AB==", "A==="] {
+            assert_eq!(
+                strict_decode_exact(text, 1),
+                Err(CryptoError::InvalidBase64)
+            );
+        }
         assert!(strict_decode_exact(&format!(" {encoded}"), 4).is_err());
         assert!(strict_decode_exact("!!!!", 3).is_err());
     }

@@ -1,6 +1,7 @@
+import { isRecord } from "@dohc/workspace-core/records";
 import { validateUserWritePath } from "@dohc/workspace-core";
 import { classifyEngineFilePath } from "./enginePathFloor";
-import { parseAppBackendJson, type AppBackendJson } from "./appBackend";
+import { parseDatasetAlias, parseAppBackendJson, type AppBackendJson } from "./appBackend";
 import { uuidv5 } from "./uuidv5";
 
 export const DATASET_DESCRIPTOR_FILENAME = "dataset.json";
@@ -91,8 +92,13 @@ export interface DatasetOperation {
    * without a valid `undo` of at most DATASET_UNDO_BYTES.
    */
   reversedBy?: string;
-  /** An action's declared input and output. The host does not check values against it. */
+  /** An action's declared input and output. The host checks values against it when it is `checked`. */
   contract?: DatasetOperationContract;
+  /**
+   * An owner's action that a person approves each time it runs, in dohc's own window. The host
+   * refuses every other call to it with `needs_approval`, and saves nothing.
+   */
+  needsApproval?: true;
   /**
    * A generated read, edit, or delete reaches only records whose field holds this caller value.
    * The owner and automations reach every record.
@@ -118,6 +124,8 @@ export type DatasetContractType =
 export interface DatasetOperationContract {
   input?: DatasetContractType;
   output?: DatasetContractType;
+  /** Refuses input, before the action runs, and output, before it is saved, that do not fit. */
+  checked?: true;
 }
 const DATASET_CONTRACT_MAX_DEPTH = 8;
 const DATASET_CONTRACT_MAX_TYPES = 256;
@@ -163,6 +171,8 @@ export interface AppDatasetBinding {
   createFields?: Array<{ operationId: string; fieldIds: string[] }>;
   /** Owner-approved reads for this app's link audience, including their exact fields. */
   linkReads?: Array<{ operationId: string; fieldIds: string[] }>;
+  /** The app names fields in the operations dohc wrote, there and back, instead of giving their ids. */
+  fieldNames?: true;
 }
 /**
  * What Review app says an operation does, read from the approved revision: its kind, its label,
@@ -208,7 +218,6 @@ export interface DatasetDescription {
 const ids = /^[0-9a-f]{8}-[0-9a-f]{4}-[1-8][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/;
 const sqlNames = /^[A-Za-z_][A-Za-z0-9_]{0,63}$/;
 const operationNames = /^[A-Za-z][A-Za-z0-9_.-]{0,63}$/;
-const datasetAliases = /^[a-z][a-z0-9_-]{0,63}$/;
 const contractKeys = /^[A-Za-z_$][A-Za-z0-9_$]{0,63}$/;
 const forbidden = new Set(["__proto__", "prototype", "constructor"]);
 const fieldTypes = new Set<DatasetColumnFieldType>([
@@ -232,6 +241,7 @@ const operationKinds = new Set<DatasetOperationKind>([
 ]);
 const encoder = new TextEncoder();
 
+export { fail as failDatasetMetadata };
 function fail(reason?: string): never {
   throw new Error(reason ? `Invalid dataset metadata: ${reason}` : "Invalid dataset metadata.");
 }
@@ -387,7 +397,6 @@ function validDefault(field: DatasetColumnField, value: AppBackendJson): boolean
 }
 function button(value: unknown, path = "field"): DatasetButtonField {
   const row = record(value, ["fieldId", "name", "type"], [], path);
-  if (row.type !== "button") fail(`${path}.type must be "button".`);
   return {
     fieldId: uuid(row.fieldId, `${path}.fieldId`),
     name: text(row.name, 128, `${path}.name`),
@@ -395,12 +404,7 @@ function button(value: unknown, path = "field"): DatasetButtonField {
   };
 }
 function isButtonRow(value: unknown): boolean {
-  return (
-    value !== null &&
-    typeof value === "object" &&
-    !Array.isArray(value) &&
-    (value as Record<string, unknown>).type === "button"
-  );
+  return isRecord(value) && value.type === "button";
 }
 function field(value: unknown, path = "field"): DatasetField {
   return isButtonRow(value) ? button(value, path) : columnField(value, false, path);
@@ -540,11 +544,11 @@ function operation(value: unknown, index = 0): DatasetOperation {
   const row = record(
     value,
     ["operationId", "name", "label", "tableId", "kind", "access", "readOnly", "fieldIds"],
-    ["reversible", "reversedBy", "profile", "contract", "rowFilter", "rowStamp"],
+    ["reversible", "reversedBy", "profile", "contract", "needsApproval", "rowFilter", "rowStamp"],
     path,
   );
   const name = text(row.name, 64, `${path}.name`);
-  if (!operationNames.test(name) || name.split(".").some((part) => forbidden.has(part)))
+  if (!isOperationName(name))
     fail(`${path}.name must match [A-Za-z][A-Za-z0-9_.-]{0,63} and must not use reserved names.`);
   const opLabel = `${path} (${name})`;
   if (!operationKinds.has(row.kind as DatasetOperationKind))
@@ -583,12 +587,7 @@ function operation(value: unknown, index = 0): DatasetOperation {
   }
   if (Object.hasOwn(row, "reversedBy")) {
     const reverse = text(row.reversedBy, 64, `${opLabel}.reversedBy`);
-    if (
-      result.kind !== "action" ||
-      result.readOnly ||
-      !operationNames.test(reverse) ||
-      reverse.split(".").some((part) => forbidden.has(part))
-    )
+    if (result.kind !== "action" || result.readOnly || !isOperationName(reverse))
       fail(
         `${opLabel}.reversedBy is only allowed on writable "action" operations and must name a valid operation.`,
       );
@@ -598,6 +597,20 @@ function operation(value: unknown, index = 0): DatasetOperation {
     if (result.kind !== "action")
       fail(`${opLabel}.contract is only allowed on "action" operations.`);
     result.contract = operationContract(row.contract, `${opLabel}.contract`);
+  }
+  if (Object.hasOwn(row, "needsApproval")) {
+    // A person reads the whole input before they say yes, so it can't be a bulk one.
+    if (
+      row.needsApproval !== true ||
+      result.kind !== "action" ||
+      result.readOnly ||
+      result.access !== "owner" ||
+      result.profile
+    )
+      fail(
+        `${opLabel}: needsApproval: true is only allowed on writable "action" operations with owner access and no profile.`,
+      );
+    result.needsApproval = true;
   }
   if (Object.hasOwn(row, "rowFilter")) {
     if (!["read", "edit", "delete"].includes(result.kind))
@@ -621,7 +634,7 @@ function operation(value: unknown, index = 0): DatasetOperation {
   return result;
 }
 function operationContract(value: unknown, path: string): DatasetOperationContract {
-  const row = record(value, [], ["input", "output"], path);
+  const row = record(value, [], ["input", "output", "checked"], path);
   const sides = (["input", "output"] as const).filter((side) => Object.hasOwn(row, side));
   if (sides.length === 0) fail(`${path} must declare input, output, or both.`);
   const counted = { types: 0 };
@@ -629,6 +642,10 @@ function operationContract(value: unknown, path: string): DatasetOperationContra
   for (const side of sides) result[side] = contractType(row[side], `${path}.${side}`, counted, 1);
   if (counted.types > DATASET_CONTRACT_MAX_TYPES)
     fail(`${path} has ${counted.types} types, over the ${DATASET_CONTRACT_MAX_TYPES}-type limit.`);
+  if (Object.hasOwn(row, "checked")) {
+    if (row.checked !== true) fail(`${path}.checked must be true, or left out.`);
+    result.checked = true;
+  }
   return result;
 }
 function contractType(
@@ -749,8 +766,8 @@ function definition(value: unknown): DatasetDefinition {
   );
   const tables = new Map(result.tables.map((entry) => [entry.tableId, entry]));
   for (const [tableIndex, currentTable] of result.tables.entries()) {
-    for (const [fieldIndex, currentField] of datasetColumnFields(currentTable).entries()) {
-      if (currentField.relation)
+    for (const [fieldIndex, currentField] of currentTable.fields.entries()) {
+      if (currentField.type !== "button" && currentField.relation)
         relationTarget(
           tables,
           result.datasetId,
@@ -874,9 +891,6 @@ export interface DatasetDefinitionOptions {
 
 function relativeDatasetPath(value: unknown, baseDir: string): string {
   const raw = text(value, 1024);
-  if (raw.startsWith("/") || raw.includes("\\")) fail();
-  const segments = raw.split("/");
-  if (segments.some((part) => part === "" || part === "." || part === "..")) fail();
   return baseDir ? `${baseDir}/${raw}` : raw;
 }
 
@@ -888,9 +902,13 @@ function descriptorBaseDir(descriptorPath: string | undefined): string {
   return segments.slice(0, -1).join("/");
 }
 
+function isOperationName(name: string): boolean {
+  return operationNames.test(name) && !name.split(".").some((part) => forbidden.has(part));
+}
+
 function validOperationName(value: unknown): string {
   const name = text(value, 64);
-  if (!operationNames.test(name) || name.split(".").some((part) => forbidden.has(part))) fail();
+  if (!isOperationName(name)) fail();
   return name;
 }
 
@@ -903,7 +921,6 @@ function normalizeV2Definition(
     ["formatVersion", "datasetId", "name", "tables", "operations"],
     ["schemaPath", "operationsPath"],
   );
-  if (top.formatVersion !== 2) fail();
   const datasetId = uuid(top.datasetId);
   const baseDir = descriptorBaseDir(options?.descriptorPath);
   const schemaPath = relativeDatasetPath(
@@ -922,13 +939,12 @@ function normalizeV2Definition(
   );
 
   interface PendingRelation {
-    readonly tableIndex: number;
-    readonly fieldIndex: number;
+    readonly field: DatasetColumnField;
     readonly raw: unknown;
   }
   const pendingRelations: PendingRelation[] = [];
   const rawTables = boundedArray(top.tables, DATASET_MAX_TABLES, 1);
-  const tables: DatasetTable[] = rawTables.map((entry, tableIndex) => {
+  const tables: DatasetTable[] = rawTables.map((entry) => {
     const tableRow = record(entry, ["sqlName", "primaryKey", "fields"], ["tableId", "name"]);
     const tableSqlName = sqlName(tableRow.sqlName);
     const tableKey = tableSqlName.toLowerCase();
@@ -938,10 +954,9 @@ function normalizeV2Definition(
     const primaryKey = sqlName(tableRow.primaryKey);
     const tableName = Object.hasOwn(tableRow, "name") ? text(tableRow.name) : tableSqlName;
     const rawFields = boundedArray(tableRow.fields, DATASET_MAX_FIELDS, 1);
-    const fields: DatasetField[] = rawFields.map((fieldEntry, fieldIndex) => {
+    const fields: DatasetField[] = rawFields.map((fieldEntry) => {
       if (isButtonRow(fieldEntry)) {
         const btn = record(fieldEntry, ["name", "type"], ["fieldId"]);
-        if (btn.type !== "button") fail();
         const buttonName = text(btn.name);
         return {
           fieldId: Object.hasOwn(btn, "fieldId")
@@ -966,7 +981,6 @@ function normalizeV2Definition(
           "dimensions",
         ],
       );
-      if (!fieldTypes.has(col.type as DatasetColumnFieldType)) fail();
       const columnName = sqlName(col.sqlColumn);
       const isPk = columnName === primaryKey;
       const normalized: DatasetColumnField = {
@@ -984,7 +998,7 @@ function normalizeV2Definition(
       if (Object.hasOwn(col, "dimensions")) normalized.dimensions = col.dimensions as number;
       if (Object.hasOwn(col, "default")) normalized.default = col.default as AppBackendJson;
       if (Object.hasOwn(col, "relation")) {
-        pendingRelations.push({ tableIndex, fieldIndex, raw: col.relation });
+        pendingRelations.push({ field: normalized, raw: col.relation });
       }
       return normalized;
     });
@@ -997,22 +1011,12 @@ function normalizeV2Definition(
     };
   });
 
-  const tablesBySql = new Map<string, DatasetTable>();
-  for (const entry of tables) {
-    if (tablesBySql.has(entry.sqlName)) fail();
-    tablesBySql.set(entry.sqlName, entry);
-  }
+  const tablesBySql = new Map(tables.map((entry) => [entry.sqlName, entry]));
   const tablesById = new Map<string, DatasetTable>(tables.map((entry) => [entry.tableId, entry]));
 
   for (const pending of pendingRelations) {
-    const field = tables[pending.tableIndex]!.fields[pending.fieldIndex]!;
-    if (field.type === "button") fail();
-    if (
-      pending.raw !== null &&
-      typeof pending.raw === "object" &&
-      !Array.isArray(pending.raw) &&
-      Object.hasOwn(pending.raw, "table")
-    ) {
+    const { field } = pending;
+    if (isRecord(pending.raw) && Object.hasOwn(pending.raw, "table")) {
       const rel = record(pending.raw, ["table", "field"], ["many"]);
       const targetTable = tablesBySql.get(sqlName(rel.table));
       if (!targetTable) fail();
@@ -1050,6 +1054,7 @@ function normalizeV2Definition(
         "reversible",
         "reversedBy",
         "contract",
+        "needsApproval",
         "rowFilter",
         "rowStamp",
       ],
@@ -1101,6 +1106,8 @@ function normalizeV2Definition(
     if (Object.hasOwn(opRow, "profile")) normalized.profile = opRow.profile as "bulk";
     if (Object.hasOwn(opRow, "contract"))
       normalized.contract = opRow.contract as DatasetOperationContract;
+    if (Object.hasOwn(opRow, "needsApproval"))
+      normalized.needsApproval = opRow.needsApproval as true;
     // A row rule names its field by column (`field`) or by `fieldId`, as an operation's fields do.
     const rule = (value: unknown, key: "equals" | "value") => {
       const raw = record(value, [key], ["field", "fieldId"]);
@@ -1146,14 +1153,8 @@ export function parseDatasetDefinition(
   options?: DatasetDefinitionOptions,
 ): DatasetDefinition {
   const bounded = parseAppBackendJson(value, DATASET_METADATA_MAX_BYTES);
-  if (
-    bounded !== null &&
-    typeof bounded === "object" &&
-    !Array.isArray(bounded) &&
-    (bounded as Record<string, unknown>).formatVersion === 2
-  ) {
-    return normalizeV2Definition(bounded as Record<string, unknown>, options);
-  }
+  if (isRecord(bounded) && bounded.formatVersion === 2)
+    return normalizeV2Definition(bounded, options);
   return definition(bounded);
 }
 
@@ -1306,13 +1307,16 @@ export function parseDatasetDescription(value: unknown): DatasetDescription {
   }
   return result;
 }
+const described = ({ checked: _checked, ...contract }: DatasetOperationContract) => contract;
 /**
  * What a caller holding `operations` may see of an approved revision: each
  * table an operation uses, the columns the operations list, and the table's
  * buttons. A button grants nothing: pressing one checks the operations its
  * automation's steps invoke. A relation to a column the caller cannot see
  * is left out. A row rule is described only beside its field, except to the
- * owner, who sees every rule.
+ * owner, who sees every rule. A contract's `checked` and an action's `needsApproval`
+ * are left out, because dohc 0.4.0 refuses the whole list of Collections when one has a
+ * key it does not know.
  */
 export function describeApprovedDataset(
   approved: DatasetRevision,
@@ -1348,11 +1352,14 @@ export function describeApprovedDataset(
             }),
         };
       }),
-    operations: operations.map(({ rowFilter, rowStamp, ...operation }) => ({
-      ...operation,
-      ...(rowFilter && (owner || fields.has(rowFilter.fieldId)) ? { rowFilter } : {}),
-      ...(rowStamp && (owner || fields.has(rowStamp.fieldId)) ? { rowStamp } : {}),
-    })),
+    operations: operations.map(
+      ({ rowFilter, rowStamp, contract, needsApproval: _needsApproval, ...operation }) => ({
+        ...operation,
+        ...(contract ? { contract: described(contract) } : {}),
+        ...(rowFilter && (owner || fields.has(rowFilter.fieldId)) ? { rowFilter } : {}),
+        ...(rowStamp && (owner || fields.has(rowStamp.fieldId)) ? { rowStamp } : {}),
+      }),
+    ),
   };
 }
 export function parseDatasetRevision(value: unknown): DatasetRevision {
@@ -1388,7 +1395,7 @@ export function parseDatasetBindingReference(value: unknown): AppDatasetBinding 
   const row = record(
     parseAppBackendJson(value, DATASET_METADATA_MAX_BYTES),
     ["kind", "datasetId", "revision", "revisionSha256", "operationIds"],
-    ["createFields", "linkReads"],
+    ["createFields", "linkReads", "fieldNames"],
     "dataset",
   );
   if (row.kind !== "dataset") fail('dataset.kind must be "dataset".');
@@ -1403,8 +1410,7 @@ export interface AppDatasetNamedCreateFields {
 export type AppDatasetSource =
   | { datasetPath: string; datasetId?: undefined }
   | { datasetId: string; datasetPath?: undefined };
-export type AppDatasetReference = AppDatasetSource &
-  (
+export type AppDatasetReference = AppDatasetSource & { fieldNames?: true } & (
     | {
         kind: "dataset";
         revision?: number;
@@ -1437,6 +1443,7 @@ export function parseAppDatasetReference(value: unknown): AppDatasetReference {
       "operations",
       "createFields",
       "linkReads",
+      "fieldNames",
     ],
     "dataset",
   );
@@ -1456,29 +1463,25 @@ export function parseAppDatasetReference(value: unknown): AppDatasetReference {
         revisionSha256: digest(row.revisionSha256, "dataset.revisionSha256"),
       }
     : {};
+  const names = parseFieldNames(row);
   const hasIds = Object.hasOwn(row, "operationIds");
   const hasNames = Object.hasOwn(row, "operations");
   if (hasIds === hasNames) fail("dataset must specify either operationIds or operations.");
 
   if (hasIds) {
-    const operationIds = boundedArray(
-      row.operationIds,
-      DATASET_MAX_OPERATIONS,
-      1,
-      "dataset.operationIds",
-    ).map((entry, index) => uuid(entry, `dataset.operationIds[${index}]`));
-    unique(operationIds, "dataset.operationIds", "operationIds");
+    const operationIds = parseOperationIds(row.operationIds);
     const result: Extract<AppDatasetReference, { operationIds: string[] }> = {
       kind: "dataset",
       ...source,
       ...pin,
+      ...names,
       operationIds,
     };
     if (Object.hasOwn(row, "linkReads")) {
-      result.linkReads = parseLinkReads(row.linkReads, operationIds);
+      result.linkReads = parseOperationFields("linkReads", row.linkReads, operationIds);
     }
     if (Object.hasOwn(row, "createFields")) {
-      result.createFields = parseCreateFieldsById(row.createFields, operationIds);
+      result.createFields = parseOperationFields("createFields", row.createFields, operationIds);
     }
     return result;
   }
@@ -1496,6 +1499,7 @@ export function parseAppDatasetReference(value: unknown): AppDatasetReference {
     kind: "dataset",
     ...source,
     ...pin,
+    ...names,
     operations,
   };
   if (Object.hasOwn(row, "createFields")) {
@@ -1560,6 +1564,7 @@ export function resolveAppDatasetReferenceBinding(
       operationIds: reference.operationIds,
       ...(reference.createFields ? { createFields: reference.createFields } : {}),
       ...(reference.linkReads ? { linkReads: reference.linkReads } : {}),
+      ...(reference.fieldNames ? { fieldNames: true } : {}),
     });
   }
 
@@ -1604,44 +1609,25 @@ export function resolveAppDatasetReferenceBinding(
     revisionSha256: approved.revisionSha256,
     operationIds,
     ...(createFields ? { createFields } : {}),
+    ...(reference.fieldNames ? { fieldNames: true } : {}),
   });
 }
 
-function parseLinkReads(
-  raw: unknown,
-  operationIds: readonly string[],
-): Array<{ operationId: string; fieldIds: string[] }> {
-  const linkReads = boundedArray(raw, DATASET_MAX_OPERATIONS, 0, "dataset.linkReads")
-    .map((entry, index) => {
-      const entryPath = `dataset.linkReads[${index}]`;
-      const item = record(entry, ["operationId", "fieldIds"], [], entryPath);
-      const read = {
-        operationId: uuid(item.operationId, `${entryPath}.operationId`),
-        fieldIds: boundedArray(item.fieldIds, DATASET_MAX_FIELDS, 0, `${entryPath}.fieldIds`)
-          .map((fieldId, fieldIndex) => uuid(fieldId, `${entryPath}.fieldIds[${fieldIndex}]`))
-          .sort(),
-      };
-      if (!operationIds.includes(read.operationId))
-        fail(`${entryPath}.operationId must also be listed in dataset.operationIds.`);
-      unique(read.fieldIds, `${entryPath}.fieldIds`, "fieldIds");
-      return read;
-    })
-    .sort((a, b) => a.operationId.localeCompare(b.operationId));
-  unique(
-    linkReads.map((read) => read.operationId),
-    "dataset.linkReads",
-    "operationIds",
-  );
-  return linkReads;
+function parseFieldNames(row: Record<string, unknown>): { fieldNames?: true } {
+  if (!Object.hasOwn(row, "fieldNames")) return {};
+  if (row.fieldNames !== true) fail("dataset.fieldNames must be true, or left out.");
+  return { fieldNames: true };
 }
 
-function parseCreateFieldsById(
+function parseOperationFields(
+  key: "linkReads" | "createFields",
   raw: unknown,
   operationIds: readonly string[],
 ): Array<{ operationId: string; fieldIds: string[] }> {
-  const createFields = boundedArray(raw, DATASET_MAX_OPERATIONS, 1, "dataset.createFields")
+  const path = `dataset.${key}`;
+  const restrictions = boundedArray(raw, DATASET_MAX_OPERATIONS, key === "linkReads" ? 0 : 1, path)
     .map((entry, index) => {
-      const entryPath = `dataset.createFields[${index}]`;
+      const entryPath = `${path}[${index}]`;
       const item = record(entry, ["operationId", "fieldIds"], [], entryPath);
       const restriction = {
         operationId: uuid(item.operationId, `${entryPath}.operationId`),
@@ -1656,11 +1642,19 @@ function parseCreateFieldsById(
     })
     .sort((a, b) => (a.operationId < b.operationId ? -1 : a.operationId > b.operationId ? 1 : 0));
   unique(
-    createFields.map((entry) => entry.operationId),
-    "dataset.createFields",
+    restrictions.map((entry) => entry.operationId),
+    path,
     "operationIds",
   );
-  return createFields;
+  return restrictions;
+}
+
+function parseOperationIds(value: unknown) {
+  const operationIds = boundedArray(value, DATASET_MAX_OPERATIONS, 1, "dataset.operationIds").map(
+    (entry, index) => uuid(entry, `dataset.operationIds[${index}]`),
+  );
+  unique(operationIds, "dataset.operationIds", "operationIds");
+  return operationIds;
 }
 
 function parseBindingFields(row: Record<string, unknown>): Omit<AppDatasetBinding, "datasetId"> {
@@ -1668,19 +1662,18 @@ function parseBindingFields(row: Record<string, unknown>): Omit<AppDatasetBindin
     kind: "dataset",
     revision: revision(row.revision, "dataset.revision"),
     revisionSha256: digest(row.revisionSha256, "dataset.revisionSha256"),
-    operationIds: boundedArray(
-      row.operationIds,
-      DATASET_MAX_OPERATIONS,
-      1,
-      "dataset.operationIds",
-    ).map((entry, index) => uuid(entry, `dataset.operationIds[${index}]`)),
+    operationIds: parseOperationIds(row.operationIds),
+    ...parseFieldNames(row),
   };
-  unique(result.operationIds, "dataset.operationIds", "operationIds");
   if (Object.hasOwn(row, "linkReads")) {
-    result.linkReads = parseLinkReads(row.linkReads, result.operationIds);
+    result.linkReads = parseOperationFields("linkReads", row.linkReads, result.operationIds);
   }
   if (Object.hasOwn(row, "createFields")) {
-    result.createFields = parseCreateFieldsById(row.createFields, result.operationIds);
+    result.createFields = parseOperationFields(
+      "createFields",
+      row.createFields,
+      result.operationIds,
+    );
   }
   return result;
 }
@@ -1697,17 +1690,13 @@ function operationDisplay(value: unknown, path = "display"): AppDatasetOperation
     ...(row.table === undefined ? {} : { table: text(row.table, 128, `${path}.table`) }),
   };
 }
-export function parseDatasetAlias(value: unknown): string {
-  const result = text(value, 64);
-  if (!datasetAliases.test(result) || forbidden.has(result)) fail();
-  return result;
-}
+export { parseDatasetAlias };
 /** Parse transport metadata. The host must verify it against its approved catalog. */
 export function parseAppDatasetCapability(value: unknown): AppDatasetCapability {
   const row = record(
     parseAppBackendJson(value, DATASET_METADATA_MAX_BYTES),
     ["kind", "datasetId", "revision", "revisionSha256", "operationIds", "operations", "name"],
-    ["alias", "createFields", "linkReads"],
+    ["alias", "createFields", "linkReads", "fieldNames"],
     "capability",
   );
   const { operations: values, name, alias, ...reference } = row;
@@ -1723,11 +1712,7 @@ export function parseAppDatasetCapability(value: unknown): AppDatasetCapability 
         opPath,
       );
       const opName = text(item.name, 64, `${opPath}.name`);
-      if (
-        !operationNames.test(opName) ||
-        opName.split(".").some((part) => forbidden.has(part)) ||
-        !["link", "helper", "owner"].includes(item.access as string)
-      )
+      if (!isOperationName(opName) || !["link", "helper", "owner"].includes(item.access as string))
         fail(`${opPath} has an invalid operation name or access level.`);
       const fields =
         item.fields === undefined
@@ -1804,6 +1789,20 @@ export function datasetRevisionDigestContent(value: DatasetRevision): string {
   });
 }
 
+/** Stable inputs shared by generated operations and access comparisons. */
+export function datasetRuleDefinition(value: DatasetDefinition): DatasetDefinition {
+  const definition = parseDatasetDefinition(value);
+  definition.name = definition.datasetId;
+  definition.schemaPath = "schema.sql";
+  definition.operationsPath = "operations.js";
+  for (const table of definition.tables) {
+    table.name = table.tableId;
+    table.fields = datasetColumnFields(table);
+    for (const field of table.fields) field.name = field.fieldId;
+  }
+  return definition;
+}
+
 /**
  * Compare host-approved revisions without widening any executable or access contract.
  * Pass `{ generatedSources: true }` only after the host verifies both revisions' saved
@@ -1821,17 +1820,13 @@ export function datasetRevisionsPreserveAccess(
   if (!sameSources && !options?.generatedSources) return false;
   if (sameSources) {
     const contract = (revision: DatasetRevision) => {
-      const definition = parseDatasetDefinition(revision.definition);
+      const definition = datasetRuleDefinition(revision.definition);
       definition.name = "Display name";
-      definition.schemaPath = "schema.sql";
-      definition.operationsPath = "operations.js";
-      for (const table of definition.tables) {
-        table.name = table.tableId;
-        // No operation reads or writes a button, so buttons do not change access.
-        table.fields = datasetColumnFields(table);
-        for (const field of table.fields) field.name = field.fieldId;
+      // The host reads both from the rules approved now, whatever a caller is bound to.
+      for (const operation of definition.operations) {
+        delete operation.contract;
+        delete operation.needsApproval;
       }
-      for (const operation of definition.operations) delete operation.contract;
       return datasetDefinitionDigestContent(definition);
     };
     return contract(previous) === contract(current);

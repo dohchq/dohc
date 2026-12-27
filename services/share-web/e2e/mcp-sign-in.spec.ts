@@ -1,4 +1,5 @@
-import { createHash, randomBytes } from "node:crypto";
+import { pkce } from "../src/mcpSignIn.test-helper";
+import { randomBytes } from "node:crypto";
 import { createServer, type IncomingHttpHeaders } from "node:http";
 import { type APIRequestContext, type APIResponse, type BrowserContext } from "@playwright/test";
 import { expect, seedShare, stopServer, test } from "./harness";
@@ -55,11 +56,6 @@ async function startAgentCallback() {
   }
   const origin = `http://127.0.0.1:${String(address.port)}`;
   return { origin, received, redirectUri: `${origin}/callback`, server };
-}
-
-function pkce(): { challenge: string; verifier: string } {
-  const verifier = randomBytes(32).toString("base64url");
-  return { challenge: createHash("sha256").update(verifier).digest("base64url"), verifier };
 }
 
 async function consentCookieNames(context: BrowserContext, origin: string): Promise<string[]> {

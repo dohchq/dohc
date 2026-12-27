@@ -1,7 +1,4 @@
-import { mkdtemp, rm } from "node:fs/promises";
-import { tmpdir } from "node:os";
-import { join } from "node:path";
-import { afterEach, describe, expect, it, vi } from "vitest";
+import { describe, expect, it, vi } from "vitest";
 import {
   SafeOutboundError,
   type SafeOutboundDestination,
@@ -11,12 +8,7 @@ import {
 import type { TokenCipher } from "./cloudCredentialStore";
 import { createLocalWorkspaceSecretStore } from "./localWorkspaceSecretStore";
 import { createLocalOutboundWebhookExecutor } from "./localOutboundWebhookExecutor";
-
-const dirs: string[] = [];
-
-afterEach(async () => {
-  await Promise.all(dirs.splice(0).map((dir) => rm(dir, { recursive: true, force: true })));
-});
+import { createTestScratch } from "./testTemp";
 
 function fakeCipher(): TokenCipher {
   return {
@@ -60,10 +52,25 @@ const dummyAutomation = {
   do: [],
 };
 
+function baseRequest() {
+  return {
+    collectionId: "col-1",
+    collectionPath: "Tasks",
+    automation: dummyAutomation,
+    definitionDigest: "b".repeat(64),
+    approvalDigest: "c".repeat(64),
+    codeFileHashes: [],
+    effect: baseEffect,
+    method: "POST" as const,
+    readResponse: false,
+    depth: 0,
+    signal: new AbortController().signal,
+  };
+}
+
 describe("localOutboundWebhookExecutor", () => {
   it("injects pinned header secret, standard headers, and returns status without leaking secrets", async () => {
-    const dir = await mkdtemp(join(tmpdir(), "dohc-local-webhook-"));
-    dirs.push(dir);
+    const dir = await createTestScratch("dohc-local-webhook-");
     let clock = 1000;
     const secrets = createLocalWorkspaceSecretStore({
       dir,
@@ -90,18 +97,9 @@ describe("localOutboundWebhookExecutor", () => {
     });
 
     const result = await executor.execute({
-      collectionId: "col-1",
-      collectionPath: "Tasks",
-      automation: dummyAutomation,
-      definitionDigest: "b".repeat(64),
-      approvalDigest: "c".repeat(64),
-      codeFileHashes: [],
+      ...baseRequest(),
       secrets: await secrets.list("ws-1"),
-      effect: baseEffect,
-      method: "POST",
-      readResponse: false,
       depth: 1,
-      signal: new AbortController().signal,
     });
 
     expect(result).toEqual({ ok: true, status: 202 });
@@ -123,18 +121,9 @@ describe("localOutboundWebhookExecutor", () => {
       allowedHosts: ["api.resend.com"],
     });
     const recreated = await executor.execute({
-      collectionId: "col-1",
-      collectionPath: "Tasks",
-      automation: dummyAutomation,
-      definitionDigest: "b".repeat(64),
-      approvalDigest: "c".repeat(64),
-      codeFileHashes: [],
+      ...baseRequest(),
       secrets: approvedSecrets,
-      effect: baseEffect,
-      method: "POST",
-      readResponse: false,
       depth: 1,
-      signal: new AbortController().signal,
     });
     expect(recreated).toEqual({
       ok: false,
@@ -145,8 +134,7 @@ describe("localOutboundWebhookExecutor", () => {
   });
 
   it("refuses a webhook link replaced while dohc looked up its address", async () => {
-    const dir = await mkdtemp(join(tmpdir(), "dohc-local-webhook-"));
-    dirs.push(dir);
+    const dir = await createTestScratch("dohc-local-webhook-");
     let clock = 1000;
     const secrets = createLocalWorkspaceSecretStore({
       dir,
@@ -177,18 +165,9 @@ describe("localOutboundWebhookExecutor", () => {
     });
 
     const result = await executor.execute({
-      collectionId: "col-1",
-      collectionPath: "Tasks",
-      automation: dummyAutomation,
-      definitionDigest: "b".repeat(64),
-      approvalDigest: "c".repeat(64),
-      codeFileHashes: [],
+      ...baseRequest(),
       secrets: approved,
       effect: { ...baseEffect, url: { kind: "secret", secret: "SLACK_HOOK" }, secretHeaders: [] },
-      method: "POST",
-      readResponse: false,
-      depth: 0,
-      signal: new AbortController().signal,
     });
     expect(result).toEqual({
       ok: false,
@@ -199,8 +178,7 @@ describe("localOutboundWebhookExecutor", () => {
   });
 
   it("refuses sending a header secret to a non-pinned host and enforces chain depth cap", async () => {
-    const dir = await mkdtemp(join(tmpdir(), "dohc-local-webhook-"));
-    dirs.push(dir);
+    const dir = await createTestScratch("dohc-local-webhook-");
     const secrets = createLocalWorkspaceSecretStore({ dir, cipher: fakeCipher() });
     await secrets.set("ws-1", {
       name: "RESEND_API_KEY",
@@ -218,21 +196,12 @@ describe("localOutboundWebhookExecutor", () => {
     });
 
     const hostDenied = await executor.execute({
-      collectionId: "col-1",
-      collectionPath: "Tasks",
-      automation: dummyAutomation,
-      definitionDigest: "b".repeat(64),
-      approvalDigest: "c".repeat(64),
-      codeFileHashes: [],
+      ...baseRequest(),
       secrets: await secrets.list("ws-1"),
       effect: {
         ...baseEffect,
         url: { kind: "literal", url: "https://evil.example.com/steal" },
       },
-      method: "POST",
-      readResponse: false,
-      depth: 0,
-      signal: new AbortController().signal,
     });
     expect(hostDenied.ok).toBe(false);
     if (!hostDenied.ok) {
@@ -243,26 +212,16 @@ describe("localOutboundWebhookExecutor", () => {
     expect(sendRequest).not.toHaveBeenCalled();
 
     const depthDenied = await executor.execute({
-      collectionId: "col-1",
-      collectionPath: "Tasks",
-      automation: dummyAutomation,
-      definitionDigest: "b".repeat(64),
-      approvalDigest: "c".repeat(64),
-      codeFileHashes: [],
+      ...baseRequest(),
       secrets: await secrets.list("ws-1"),
-      effect: baseEffect,
-      method: "POST",
-      readResponse: false,
       depth: 4,
-      signal: new AbortController().signal,
     });
-    expect(depthDenied.ok).toBe(false);
+    expect(depthDenied).toMatchObject({ ok: false, beforeSend: true });
     expect(sendRequest).not.toHaveBeenCalled();
   });
 
   it("uses http-url secrets without exposing the secret URL or hostname in error messages", async () => {
-    const dir = await mkdtemp(join(tmpdir(), "dohc-local-webhook-"));
-    dirs.push(dir);
+    const dir = await createTestScratch("dohc-local-webhook-");
     const secrets = createLocalWorkspaceSecretStore({ dir, cipher: fakeCipher() });
     await secrets.set("ws-1", {
       name: "SLACK_HOOK",
@@ -287,22 +246,13 @@ describe("localOutboundWebhookExecutor", () => {
     });
 
     const result = await executor.execute({
-      collectionId: "col-1",
-      collectionPath: "Tasks",
-      automation: dummyAutomation,
-      definitionDigest: "b".repeat(64),
-      approvalDigest: "c".repeat(64),
-      codeFileHashes: [],
+      ...baseRequest(),
       secrets: await secrets.list("ws-1"),
       effect: {
         ...baseEffect,
         url: { kind: "secret", secret: "SLACK_HOOK" },
         secretHeaders: [],
       },
-      method: "POST",
-      readResponse: false,
-      depth: 0,
-      signal: new AbortController().signal,
     });
     expect(result.ok).toBe(false);
     if (!result.ok) {
@@ -318,21 +268,12 @@ describe("localOutboundWebhookExecutor", () => {
       sendRequest: async () => 200,
     });
     const secretUrlHostDenied = await hostPinExecutor.execute({
-      collectionId: "col-1",
-      collectionPath: "Tasks",
-      automation: dummyAutomation,
-      definitionDigest: "b".repeat(64),
-      approvalDigest: "c".repeat(64),
-      codeFileHashes: [],
+      ...baseRequest(),
       secrets: await secrets.list("ws-1"),
       effect: {
         ...baseEffect,
         url: { kind: "secret", secret: "SLACK_HOOK" },
       },
-      method: "POST",
-      readResponse: false,
-      depth: 0,
-      signal: new AbortController().signal,
     });
     expect(secretUrlHostDenied.ok).toBe(false);
     if (!secretUrlHostDenied.ok) {
@@ -343,8 +284,7 @@ describe("localOutboundWebhookExecutor", () => {
     }
   });
   it("fetches JSON with GET under the fetch cap, scrubs echoed secrets, and refuses a non-JSON answer", async () => {
-    const dir = await mkdtemp(join(tmpdir(), "dohc-local-fetch-"));
-    dirs.push(dir);
+    const dir = await createTestScratch("dohc-local-fetch-");
     const secrets = createLocalWorkspaceSecretStore({ dir, cipher: fakeCipher() });
     await secrets.set("ws-1", {
       name: "STATS_KEY",
@@ -377,12 +317,7 @@ describe("localOutboundWebhookExecutor", () => {
     const approved = await secrets.list("ws-1");
     const fetch = () =>
       executor.execute({
-        collectionId: "col-1",
-        collectionPath: "Tasks",
-        automation: dummyAutomation,
-        definitionDigest: "b".repeat(64),
-        approvalDigest: "c".repeat(64),
-        codeFileHashes: [],
+        ...baseRequest(),
         secrets: approved,
         effect: {
           ...baseEffect,
@@ -395,8 +330,6 @@ describe("localOutboundWebhookExecutor", () => {
         },
         method: "GET",
         readResponse: true,
-        depth: 0,
-        signal: new AbortController().signal,
       });
 
     expect(await fetch()).toEqual({
@@ -414,9 +347,12 @@ describe("localOutboundWebhookExecutor", () => {
     answer = { ...answer, contentType: "text/html" };
     const html = await fetch();
     expect(html).toMatchObject({ ok: false });
+    expect(html).not.toHaveProperty("beforeSend");
     if (!html.ok) expect(html.reason).toContain("JSON");
 
     answer = { ...answer, status: 401, contentType: "application/json", body: Buffer.from("{}") };
-    expect(await fetch()).toMatchObject({ ok: false, status: 401 });
+    const unauthorized = await fetch();
+    expect(unauthorized).toMatchObject({ ok: false, status: 401 });
+    expect(unauthorized).not.toHaveProperty("beforeSend");
   });
 });

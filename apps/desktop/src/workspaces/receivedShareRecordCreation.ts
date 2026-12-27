@@ -8,17 +8,12 @@ import type {
   ResolvedShareViewFilesTarget,
 } from "./shareViewFiles";
 import { recordedShareSelector } from "./shareViewRecords";
-import { grantLevels } from "./shareViewReach";
-import { shareViewWriteLevel, shareViewWriteScopeOf } from "./shareWriteGate";
 import type { ShareViewSelector } from "./shareViewInfo";
 import type { WorkspaceOperationLease } from "./workspaceAssets";
 import type { CreationPartial } from "@dohc/cli/creation";
-import type { ListedReach } from "@dohc/security-contract/listed-reach";
 
-/** The relay's grant now and, for a joined workspace, its reach now. */
 export interface LiveShareGrant {
   selector: ShareViewSelector;
-  reach?: ListedReach;
 }
 
 export interface ReceivedRecordDraft {
@@ -46,44 +41,27 @@ export async function createReceivedShareRecord(
     withLease<T>(work: (lease: WorkspaceOperationLease) => Promise<T>): Promise<T>;
     shareViewEdited(): void;
   },
-): Promise<ReceivedRecordDraft | CreationPartial> {
+): Promise<ReceivedRecordDraft | (CreationPartial & { retryName: string })> {
   const { resolved } = host;
-  // A joined workspace's grant names the whole workspace and no paths. A new
-  // record lands in the Collection's folder, so it takes the level there, by
-  // the stored marker and reach, and by the relay's grant and reach now: the
-  // relay can lower the member below the reach this copy stored.
-  const writes = shareViewWriteScopeOf(
-    {
-      shareId: resolved.shareId,
-      recipientUserId: resolved.recipientUserId,
-      grantedSelector: resolved.grantedSelector,
-      ...(resolved.reach === undefined ? {} : { reach: resolved.reach }),
-      ...(resolved.editingNotReady ? { editingNotReady: true } : {}),
-    },
-    null,
-  );
-  const covers = (grant: ShareViewSelector | null, reach: unknown) =>
+  // A copy left by a membership is read-only, even when its old grant says Edit.
+  const covers = (grant: ShareViewSelector | null) =>
     grant?.versionId === null &&
-    (grant.wholeWorkspace === true
-      ? writes !== null &&
-        shareViewWriteLevel(writes, { folder: host.collectionPath }) === "edit" &&
-        grantLevels(grant, reach).in(host.collectionPath) === "edit"
-      : grant.access === "edit" &&
-        (grant.paths.some(
-          (root) => host.collectionPath === root || host.collectionPath.startsWith(`${root}/`),
-        ) ||
-          grant.collectionFolders?.includes(host.collectionPath) === true));
-  if (resolved.kind !== "standalone")
-    throw new Error("Open this share as a workspace to create a record.");
+    !grant.wholeWorkspace &&
+    grant.access === "edit" &&
+    (grant.paths.some(
+      (root) => host.collectionPath === root || host.collectionPath.startsWith(root + "/"),
+    ) ||
+      grant.collectionFolders?.includes(host.collectionPath) === true);
   if (resolved.ended || !resolved.shareId) throw new ShareUnavailableError();
-  if (!covers(recordedShareSelector(resolved.grantedSelector), resolved.reach)) {
+  if (!covers(recordedShareSelector(resolved.grantedSelector))) {
     throw new SharedFileReadOnlyError("This Collection does not have Edit access.");
   }
+  let name = input.name;
   let prepared = prepareCollectionRecord({ ...input, collectionPath: host.collectionPath });
   // A missing connection permits a local draft. A server refusal never does.
   const live = await host.checkAuthority();
   host.assertCurrent();
-  if (live !== null && !covers(live.selector, live.reach))
+  if (live !== null && !covers(live.selector))
     throw new SharedFileReadOnlyError("This Collection does not have Edit access.");
   const schema = await host.files.read(host.target, {
     kind: "text",
@@ -110,41 +88,32 @@ export async function createReceivedShareRecord(
     }
     host.assertCurrent();
     if (existing === null || input.recordId !== undefined) break;
+    const ending = " " + (suffix + 1);
+    // The bridge accepts 200 UTF-16 units. Keep whole code points when reserving the suffix.
+    const stem = Array.from(input.name);
+    while (stem.join("").length + ending.length > 200) stem.pop();
+    name = stem.join("") + ending;
     prepared = prepareCollectionRecord({
       ...input,
       collectionPath: host.collectionPath,
       recordId: prepared.recordId,
-      name: `${input.name ?? "Untitled"} ${suffix + 1}`,
+      name,
     });
   }
-  const visiblePath = prepared.path;
-  const status =
-    existing !== null && input.recordId !== undefined
-      ? await host.recordStatus(prepared.path)
-      : null;
+  const status = existing === null ? null : await host.recordStatus(prepared.path);
   const repaired =
-    existing !== null &&
-    existing !== "" &&
-    input.recordId !== undefined &&
-    existing !== input.recordId &&
-    status?.state === "accepted" &&
-    status.originalRecordId === input.recordId;
-  if (
-    existing !== null &&
-    (input.recordId === undefined || existing !== input.recordId) &&
-    !repaired
-  ) {
+    existing !== "" && status?.state === "accepted" && status.originalRecordId === input.recordId;
+  if (existing !== null && existing !== input.recordId && !repaired) {
     throw new Error(`${prepared.path} already exists. Choose another record name.`);
   }
   if (existing === null) {
     const outcome = await host.withLease(async (lease) => {
       host.assertCurrent();
-      const outcome = await host.files.change(lease, host.target, {
+      return host.files.change(lease, host.target, {
         kind: "create",
         path: prepared.path,
         initialText: prepared.text,
       });
-      return outcome;
     });
     if (outcome.status !== "committed") {
       host.shareViewEdited();
@@ -158,9 +127,10 @@ export async function createReceivedShareRecord(
               effect.before === "absent" &&
               effect.after === "present",
           )
-            ? [visiblePath]
+            ? [prepared.path]
             : [],
         failedStage: "write",
+        retryName: name,
         reason: outcome.message,
         retry: {
           mode: "resume",
@@ -174,7 +144,7 @@ export async function createReceivedShareRecord(
   host.assertCurrent();
   host.shareViewEdited();
   return {
-    path: visiblePath,
+    path: prepared.path,
     recordId: repaired ? existing! : prepared.recordId,
     delivery: status?.state ?? "pending",
     ...(status?.reason ? { reason: status.reason } : {}),

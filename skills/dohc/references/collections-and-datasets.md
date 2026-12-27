@@ -50,12 +50,13 @@ In a workspace you own, use `dohc_call`, or `dohc dataset call '<JSON>'` with a 
 { "datasetPath": "tasks/dataset.json", "operation": "editTask", "input": { "id": "ID", "expectedVersion": 1, "values": { "Status": "Done" } }, "idempotencyKey": "<another new key>" }
 ```
 
-- If you don't know a name, call with your best guess. Where dohc made every operation, a wrong operation, field or value changes nothing, and the answer lists what the Collection takes.
-- Where someone wrote the code for any operation (`backend.ts` or `operations.js`), `input` reaches all of them unchanged, so fields go by ID and a guess may save. Read that code first.
-- Generated operations take the input shapes above with `field` in place of `fieldId` and field names as the keys of `values`, and answer the same way. For `group` and `groupBy`, use `invoke`. `limit` is 1 to 100, and `after` takes the `nextCursor` of the page before.
+- If you don't know a name, call with your best guess. A wrong operation name changes nothing, and the answer lists the ones there are. So does a wrong field or value where dohc wrote the operation, with what it takes.
+- An operation someone wrote in `backend.ts` or `operations.js` gets `input` unchanged, and a guess may save. Read its code first.
+- Generated operations take the input shapes above with `field` in place of `fieldId` and field names as the keys of `values`, and answer the same way. In a Collection whose code adds operations with a loop, a spread or `Object.assign`, they take field IDs. `limit` is 1 to 100, and `after` takes the `nextCursor` of the page before.
 - `id` and `expectedVersion` are a read row's `id` and `version`.
 - Every change needs a new `idempotencyKey`, never used before, such as a short name and random characters. If no answer comes, send the same call with the same key and `expectedDatasetId`, and it saves once. If that is refused, read the records before you use a new key.
 - `replayed: true` means an earlier call with that key saved the change, and this one changed nothing.
+- `refused` with the code `needs_approval` means dohc asks a person about this call in its window. Tell them what it will do, and don't look for another way to make the change. Send the same call with the same key to hear the answer. `declined` means they said no.
 - `expectedDatasetId` refuses a call when another Collection now has that path.
 
 ### Exact `dataset.json` rules
@@ -72,6 +73,7 @@ Every violation fails validation (for full slug-based `formatVersion: 2` details
 - `select` and `multi-select` require non-empty unique `options: string[]`. Other field types must omit `options`.
 - Each operation has `name`, `label`, `tableId` (or `table` in v2), `kind` (`"read" | "create" | "edit" | "delete" | "action"`), `access` (`"link" | "helper" | "owner" | "webhook"`), `readOnly`, and `fieldIds` (or `fields` in v2). Only a writable `"action"` can have `"webhook"` access, and only the owner and that action's incoming webhooks run it.
 - `readOnly` must be `true` when `kind === "read"`, and `false` when `kind` is `"create"`, `"edit"`, or `"delete"`. `"action"` may be either.
+- `needsApproval: true` on a writable `"action"` with `"owner"` access and no `profile` makes a person approve each call in dohc. Use it for an action that is hard to take back. Afterwards only a person can change that Collection's rules or delete it, so propose rules changes with `dohc_dataset` and the action `askToApply`.
 - `kind === "delete"` must have `fieldIds: []`.
 - `kind === "create"` must NOT list a `generated: "record-id"` field in `fieldIds`.
 - `kind === "edit"` must NOT list the table's `primaryKey` field in `fieldIds`.

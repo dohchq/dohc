@@ -4,18 +4,14 @@
 // packages. Follows runtime imports, re-exports, dynamic imports, and require()
 // transitively through relative modules and @dohc/* workspace packages.
 import { existsSync, globSync, readFileSync } from "node:fs";
-import { createRequire } from "node:module";
-import { join, posix, resolve } from "node:path";
-import { pathToFileURL } from "node:url";
+import { join, resolve } from "node:path";
+import { parse } from "@babel/parser";
 import { isRendererSource, isUiSource } from "./check-ui-rules.mjs";
+import { childNodes, importResolver, typeOnly } from "./lib/source-modules.mjs";
 
 const repoRoot = resolve(import.meta.dirname, "..");
-const { parse } = createRequire(join(repoRoot, "package.json"))("@babel/parser");
 const fix =
   "Import types with `import type`, or move Effect coordination into Electron main, a service, or a Node-only package.";
-const tsExtensions = [".ts", ".tsx"];
-const jsExtensions = [".js", ".jsx", ".mjs", ".cjs"];
-const allExtensions = [...tsExtensions, ...jsExtensions];
 
 function isMobileSource(path) {
   return (
@@ -28,42 +24,13 @@ function isMobileSource(path) {
   );
 }
 
-function childNodes(node) {
-  const result = [];
-  for (const [key, value] of Object.entries(node)) {
-    if (
-      [
-        "loc",
-        "start",
-        "end",
-        "extra",
-        "comments",
-        "leadingComments",
-        "trailingComments",
-        "innerComments",
-      ].includes(key)
-    )
-      continue;
-    for (const child of Array.isArray(value) ? value : [value])
-      if (typeof child?.type === "string") result.push(child);
-  }
-  return result;
-}
-
-const typeOnly = (node) =>
-  node.importKind === "type" ||
-  node.exportKind === "type" ||
-  (node.specifiers?.length > 0 &&
-    node.specifiers.every(
-      (specifier) => specifier.importKind === "type" || specifier.exportKind === "type",
-    ));
-
 const isEffectSpecifier = (specifier) =>
   specifier === "effect" || specifier.startsWith("effect/") || specifier.startsWith("@effect/");
 
 function readRuntimeImports(path, source) {
   const isJs = /\.[cm]?jsx?$/u.test(path);
   const program = parse(source, {
+    createImportExpressions: true,
     sourceType: "unambiguous",
     plugins: isJs ? ["jsx"] : path.endsWith(".tsx") ? ["typescript", "jsx"] : ["typescript"],
   }).program;
@@ -73,12 +40,8 @@ function readRuntimeImports(path, source) {
       ["ImportDeclaration", "ExportNamedDeclaration", "ExportAllDeclaration"].includes(node.type)
     ) {
       if (node.source && !typeOnly(node)) imports.push(node.source.value);
-    } else if (
-      node.type === "ImportExpression" ||
-      (node.type === "CallExpression" && node.callee.type === "Import")
-    ) {
-      const [argument] = node.type === "ImportExpression" ? [node.source] : node.arguments;
-      if (argument?.type === "StringLiteral") imports.push(argument.value);
+    } else if (node.type === "ImportExpression") {
+      if (node.source.type === "StringLiteral") imports.push(node.source.value);
     } else if (
       node.type === "CallExpression" &&
       node.callee.type === "Identifier" &&
@@ -93,45 +56,8 @@ function readRuntimeImports(path, source) {
   return imports;
 }
 
-function workspacePackages(root) {
-  const packages = new Map();
-  for (const path of globSync("{apps,packages,services}/*/package.json", { cwd: root })) {
-    const manifest = JSON.parse(readFileSync(join(root, path), "utf8"));
-    if (manifest.name?.startsWith("@dohc/"))
-      packages.set(manifest.name, {
-        dir: posix.dirname(path.replaceAll("\\", "/")),
-        exports: manifest.exports ?? {},
-      });
-  }
-  return packages;
-}
-
-function sourceFile(root, path) {
-  const candidates = /\.[cm]?js$/u.test(path)
-    ? [...tsExtensions.map((extension) => path.replace(/\.[cm]?js$/u, extension)), path]
-    : allExtensions.includes(posix.extname(path))
-      ? [path]
-      : [
-          ...allExtensions.map((extension) => path + extension),
-          ...allExtensions.map((extension) => path + "/index" + extension),
-        ];
-  return candidates.find((candidate) => existsSync(join(root, candidate))) ?? null;
-}
-
-function resolveImport(root, packages, from, request) {
-  const specifier = request.replace(/[?#].*$/u, "");
-  if (specifier.startsWith("."))
-    return sourceFile(root, posix.join(posix.dirname(from), specifier));
-  const name = specifier.split("/").slice(0, 2).join("/");
-  const workspacePackage = packages.get(name);
-  if (!workspacePackage) return null;
-  const target = workspacePackage.exports["." + specifier.slice(name.length)];
-  const path = typeof target === "string" ? target : (target?.types ?? target?.default);
-  return typeof path === "string" ? sourceFile(root, posix.join(workspacePackage.dir, path)) : null;
-}
-
 export function checkEffectBoundary(root) {
-  const packages = workspacePackages(root);
+  const resolveImport = importResolver(root, { includeJavaScript: true });
   const preload = "apps/desktop/src/preload.ts";
   const mobileEntry = "apps/mobile/index.js";
   const entries = [
@@ -164,7 +90,7 @@ export function checkEffectBoundary(root) {
         );
         continue;
       }
-      const resolved = resolveImport(root, packages, path, specifier);
+      const resolved = resolveImport(path, specifier);
       if (resolved && !reachedFrom.has(resolved)) {
         reachedFrom.set(resolved, path);
         queue.push(resolved);
@@ -174,7 +100,7 @@ export function checkEffectBoundary(root) {
   return { failures, modules: reachedFrom.size };
 }
 
-if (process.argv[1] && import.meta.url === pathToFileURL(resolve(process.argv[1])).href) {
+if (import.meta.main) {
   const root = process.argv[2] ? resolve(process.argv[2]) : repoRoot;
   const { failures, modules } = checkEffectBoundary(root);
   if (failures.length) {

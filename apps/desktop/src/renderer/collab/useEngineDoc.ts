@@ -154,7 +154,6 @@ export type UseEngineDoc = {
   // An open lost to a delete or move interval. This is not a terminal outcome:
   // the operation can still fail, so the caller stays read-only and retries.
   removalInProgress: EngineRemovalInProgress | null;
-  artifactAssets: readonly ArtifactAssetDescriptor[];
   readArtifactAsset(descriptor: ArtifactAssetDescriptor): Promise<{
     descriptor: ArtifactAssetDescriptor;
     bytes: Uint8Array;
@@ -235,11 +234,7 @@ export function useEngineDoc(input: EngineDocInput): UseEngineDoc {
       const snapshot = lease.getSnapshot();
       setLeaseState({ requestKey, snapshot });
       const bound = snapshot.outcome?.kind === "bound";
-      const transition = snapshot.readOnlyTransition;
-      const cause =
-        snapshot.outcome?.kind === "bound" && transition?.token === snapshot.outcome.token
-          ? transition.cause
-          : null;
+      const cause = bound ? (snapshot.readOnlyTransition?.cause ?? null) : null;
       setReadOnlyHistory((previous) =>
         previous?.versionKey === versionKey &&
         previous.retryKey === retryKey &&
@@ -336,7 +331,6 @@ export function useEngineDoc(input: EngineDocInput): UseEngineDoc {
     outcome?.kind === "engine-may-hold-document" ||
     outcome?.kind === "capture-held" ||
     outcome?.kind === "engine-refused-open";
-  const artifactAssets = outcome?.kind === "bound" ? outcome.artifactAssets : [];
   const readArtifactAsset =
     outcome?.kind === "bound"
       ? outcome.readArtifactAsset
@@ -350,15 +344,13 @@ export function useEngineDoc(input: EngineDocInput): UseEngineDoc {
   const flushPendingLocalUpdates =
     outcome?.kind === "bound" ? outcome.flushPendingLocalUpdates : () => Promise.resolve();
   const removalInProgress = outcome?.kind === "removal-in-progress" ? outcome.removal : null;
-  const deletedWhileEditing =
-    outcome?.kind === "bound" && settled?.deletion?.token === outcome.token;
-  const deletedDraftId = deletedWhileEditing ? (settled?.deletion?.draftId ?? null) : null;
-  const goneCause = deletedWhileEditing ? (settled?.deletion?.cause ?? "deleted") : null;
-  const readOnlyWhileEditing =
-    outcome?.kind === "bound" && settled?.readOnlyTransition?.token === outcome.token;
-  const readOnlyDraftId = readOnlyWhileEditing
-    ? (settled?.readOnlyTransition?.draftId ?? null)
-    : null;
+  // The lease publishes whole session snapshots and clears them between sessions.
+  const boundSnapshot = available ? settled : null;
+  const deletedWhileEditing = boundSnapshot?.deletion != null;
+  const deletedDraftId = boundSnapshot?.deletion?.draftId ?? null;
+  const goneCause = boundSnapshot?.deletion?.cause ?? null;
+  const readOnlyWhileEditing = boundSnapshot?.readOnlyTransition != null;
+  const readOnlyDraftId = boundSnapshot?.readOnlyTransition?.draftId ?? null;
   const history =
     readOnlyHistory?.versionKey === versionKey && readOnlyHistory.retryKey === retryKey
       ? readOnlyHistory
@@ -367,17 +359,10 @@ export function useEngineDoc(input: EngineDocInput): UseEngineDoc {
     ? input.accessEnded && history?.bound
       ? "access-ended"
       : (history?.cause ?? null)
-    : readOnlyWhileEditing
-      ? settled!.readOnlyTransition!.cause
-      : null;
-  const retryReplacement = readOnlyWhileEditing
-    ? (settled!.readOnlyTransition!.retry ?? null)
-    : null;
-  const permanentFailureWhileEditing =
-    outcome?.kind === "bound" && settled?.permanentFailure?.token === outcome.token;
-  const permanentFailureDraftId = permanentFailureWhileEditing
-    ? (settled?.permanentFailure?.draftId ?? null)
-    : null;
+    : (boundSnapshot?.readOnlyTransition?.cause ?? null);
+  const retryReplacement = boundSnapshot?.readOnlyTransition?.retry ?? null;
+  const permanentFailureWhileEditing = boundSnapshot?.permanentFailure != null;
+  const permanentFailureDraftId = boundSnapshot?.permanentFailure?.draftId ?? null;
   // A bound session names what stopped it in the order FileInspector's
   // recovery notice does.
   const readOnlyReason: EngineReadOnlyReason | null =
@@ -392,21 +377,12 @@ export function useEngineDoc(input: EngineDocInput): UseEngineDoc {
             : readOnlyWhileEditing
               ? "read-only-transition"
               : null;
-  const changedOutside =
-    outcome?.kind === "bound" && settled?.changedOutside?.token === outcome.token
-      ? settled.changedOutside.unsaved
-        ? "unsaved"
-        : "saved"
-      : null;
-  const recoveryAssets =
-    settled?.sceneRecoveryAssets != null &&
-    outcome?.kind === "bound" &&
-    settled.sceneRecoveryAssets.token === outcome.token
-      ? {
-          state: settled.sceneRecoveryAssets.state,
-          count: settled.sceneRecoveryAssets.count,
-        }
-      : null;
+  const changedOutside = boundSnapshot?.changedOutside
+    ? boundSnapshot.changedOutside.unsaved
+      ? "unsaved"
+      : "saved"
+    : null;
+  const recoveryAssets = boundSnapshot?.sceneRecoveryAssets ?? null;
 
   return {
     available,
@@ -451,7 +427,6 @@ export function useEngineDoc(input: EngineDocInput): UseEngineDoc {
     retryReplacement,
     replacedDraftIds: settled?.replacedDraftIds ?? NO_DRAFT_IDS,
     removalInProgress,
-    artifactAssets,
     readArtifactAsset,
     addImage,
     flushPendingLocalUpdates,

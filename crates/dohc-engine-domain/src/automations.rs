@@ -19,9 +19,8 @@ use crate::collections::{
     parent_path,
 };
 use crate::error::DomainError;
-use dohc_engine_storage::{
-    EngineStore, FaultInjector, MAX_IDENTIFIER_BYTES, StorageError, TxnOutcome,
-};
+use crate::store::committed;
+use dohc_engine_storage::{EngineStore, FaultInjector, MAX_IDENTIFIER_BYTES, StorageError};
 
 /// The product chain limit: an automation's
 /// writes carry depth one greater than their trigger, and a change already at
@@ -152,14 +151,13 @@ impl AutomationChangeKind {
         }
     }
 
-    /// The `automation_subscriptions` column that says whether a record
-    /// subscription wants this kind. Messages have Group subscriptions, and
-    /// presses and schedules claim without one.
-    fn subscription_column(self) -> Option<&'static str> {
+    /// The subscription flag and the last moment before it was enabled.
+    /// Field changes claim in the write itself and need no history boundary.
+    fn subscription_columns(self) -> Option<(&'static str, &'static str)> {
         match self {
-            AutomationChangeKind::Added => Some("on_added"),
-            AutomationChangeKind::Changed => Some("on_changed"),
-            AutomationChangeKind::Removed => Some("on_removed"),
+            AutomationChangeKind::Added => Some(("on_added", "added_after_order")),
+            AutomationChangeKind::Changed => Some(("on_changed", "NULL")),
+            AutomationChangeKind::Removed => Some(("on_removed", "removed_after_order")),
             AutomationChangeKind::Message
             | AutomationChangeKind::Button
             | AutomationChangeKind::Schedule => None,
@@ -525,15 +523,6 @@ fn mint_claim_id() -> Result<String, DomainError> {
     Ok(format!("atc_{}", base32_lowercase_no_padding(&random)))
 }
 
-fn committed<T>(outcome: TxnOutcome<T>) -> Result<T, DomainError> {
-    match outcome {
-        TxnOutcome::Committed(value) => Ok(value),
-        TxnOutcome::Crashed { .. } => Err(DomainError::Storage(StorageError::persist_public(
-            std::io::Error::other("crash fault fired before ack"),
-        ))),
-    }
-}
-
 const CLAIM_COLUMNS: &str = "claim_id, automation_id, trigger_origin_id, trigger_origin_seq, \
      trigger_history_id, record_id, collection_path, depth, state, attempts, error, \
      created_at_ms, updated_at_ms, change_kind, author_origin_id, actor_kind, on_behalf_of, run, \
@@ -656,6 +645,33 @@ fn claim_by_id(
     .transpose()
 }
 
+const UPDATE_RUNNING_CLAIM: &str = "UPDATE automation_claims \
+     SET state = ?3, error = ?4, updated_at_ms = ?5 \
+     WHERE workspace_id = ?1 AND claim_id = ?2 AND state = 'running'";
+
+/// Each transition targets one workspace and claim id in its expected state.
+fn transition_claim(
+    conn: &Connection,
+    update: &'static str,
+    params: impl rusqlite::Params,
+    reason: &'static str,
+) -> Result<AutomationClaim, DomainError> {
+    let mut statement = conn
+        .prepare(&format!("{update} RETURNING {CLAIM_COLUMNS}"))
+        .map_err(DomainError::sql_persist)?;
+    let mut rows = statement.query(params).map_err(DomainError::sql_persist)?;
+    let row = rows
+        .next()
+        .map_err(DomainError::sql_persist)?
+        .ok_or(DomainError::StateCorrupt { reason })?;
+    let claim = claim_from_row(row).map_err(DomainError::sql_corrupt)?;
+    // Step the write to completion so a final SQLite error reaches the caller.
+    if rows.next().map_err(DomainError::sql_persist)?.is_some() {
+        return Err(DomainError::StateCorrupt { reason });
+    }
+    claim
+}
+
 /// The field names a subscription stores: sorted, deduplicated, and each an
 /// exact frontmatter key, so nothing is trimmed.
 fn subscription_field_names_json(fields: Option<&[String]>) -> Result<Option<String>, DomainError> {
@@ -718,7 +734,7 @@ pub fn subscribe_automation_in_tx(
     if subscription
         .kinds
         .iter()
-        .any(|kind| kind.subscription_column().is_none())
+        .any(|kind| kind.subscription_columns().is_none())
     {
         return Err(DomainError::InvalidInput {
             reason: "A record subscription cannot name buttons or schedules. They claim when pressed or due.",
@@ -726,27 +742,47 @@ pub fn subscribe_automation_in_tx(
     }
     let wants = |kind| subscription.kinds.contains(&kind);
     let field_names_json = subscription_field_names_json(subscription.fields.as_deref())?;
+    // Reconcile may run after a filter edit. Start only newly enabled kinds
+    // here, leaving pending work for continuously enabled kinds intact.
+    let added = wants(AutomationChangeKind::Added);
+    let removed = wants(AutomationChangeKind::Removed);
+    let after = if added || removed {
+        crate::store::latest_moment_order(conn, workspace_id, None, None)?.unwrap_or(-1)
+    } else {
+        -1
+    };
     let changed = conn
         .execute(
             "INSERT INTO automation_subscriptions \
              (workspace_id, automation_id, prefix, on_added, on_changed, on_removed, \
-              field_names_json, created_at_ms) \
-             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8) \
+              field_names_json, created_at_ms, added_after_order, removed_after_order, direct_added_since_ms) \
+             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11) \
              ON CONFLICT(workspace_id, automation_id, prefix) DO UPDATE SET \
+               added_after_order = CASE WHEN on_added AND excluded.on_added THEN added_after_order \
+                 ELSE excluded.added_after_order END, \
+               removed_after_order = CASE WHEN on_removed AND excluded.on_removed THEN removed_after_order \
+                 ELSE excluded.removed_after_order END, \
+               direct_added_since_ms = CASE WHEN on_added AND excluded.on_added \
+                 THEN MIN(COALESCE(direct_added_since_ms, created_at_ms), excluded.created_at_ms) \
+                 ELSE excluded.direct_added_since_ms END, \
                on_added = excluded.on_added, on_changed = excluded.on_changed, \
                on_removed = excluded.on_removed, field_names_json = excluded.field_names_json \
              WHERE on_added IS NOT excluded.on_added OR on_changed IS NOT excluded.on_changed \
                OR on_removed IS NOT excluded.on_removed \
-               OR field_names_json IS NOT excluded.field_names_json",
+               OR field_names_json IS NOT excluded.field_names_json \
+               OR (on_added AND COALESCE(direct_added_since_ms, created_at_ms) > excluded.created_at_ms)",
             params![
                 workspace_id,
                 automation_id,
                 prefix,
-                wants(AutomationChangeKind::Added),
+                added,
                 wants(AutomationChangeKind::Changed),
-                wants(AutomationChangeKind::Removed),
+                removed,
                 field_names_json,
                 now_ms,
+                added.then_some(after),
+                removed.then_some(after),
+                added.then_some(now_ms),
             ],
         )
         .map_err(DomainError::sql_persist)?;
@@ -905,7 +941,14 @@ pub fn claim_group_message_in_tx(
     if subscriptions.is_empty() {
         return Ok(Vec::new());
     }
-    let floor_ms = group_state(conn, workspace_id)?.floor_ms;
+    let now_ms = clock_ms();
+    let state = group_state(conn, workspace_id)?;
+    // Keep the last watch's window during a long session, but let a corrected
+    // clock undo a fast watch immediately. Discarded decisions stay covered.
+    let window_start = state
+        .window_start_ms
+        .min(now_ms.saturating_sub(AUTOMATION_GROUP_COVERAGE_MS));
+    let floor_ms = state.floor_ms.max(window_start);
     let mut inserted = Vec::new();
     let (mut decided, mut late, mut ahead) = (false, false, false);
     for (automation_id, starts_with, channel_id, lane, since_ms) in &subscriptions {
@@ -916,7 +959,7 @@ pub fn claim_group_message_in_tx(
             since_ms: *since_ms,
             floor_ms,
         };
-        match decide_group_message(conn, workspace_id, &watch, lane, message)? {
+        match decide_group_message(conn, workspace_id, &watch, lane, message, now_ms)? {
             GroupDecision::Passed => {}
             GroupDecision::Late => late = true,
             GroupDecision::Ahead => ahead = true,
@@ -926,7 +969,7 @@ pub fn claim_group_message_in_tx(
             }
         }
     }
-    record_group_skips(conn, workspace_id, ahead, late)?;
+    record_group_skips(conn, workspace_id, ahead, late, now_ms)?;
     // Once the message is decided for every subscription, so no decision
     // above met a floor another one moved.
     if decided {
@@ -942,11 +985,11 @@ fn record_group_skips(
     workspace_id: &str,
     ahead: bool,
     late: bool,
+    now_ms: i64,
 ) -> Result<(), DomainError> {
     if !ahead && !late {
         return Ok(());
     }
-    let now_ms = clock_ms();
     conn.prepare_cached(
         "INSERT INTO automation_group_state \
            (workspace_id, ahead_skipped_at_ms, late_skipped_at_ms) VALUES (?1, ?2, ?3) \
@@ -982,6 +1025,7 @@ fn decide_group_message(
     watch: &GroupWatch<'_>,
     lane: &str,
     message: &AutomationGroupMessage<'_>,
+    now_ms: i64,
 ) -> Result<GroupDecision, DomainError> {
     let text = message.body.trim_start_matches(is_js_trim_ws);
     // A link holder's post starts no automation.
@@ -996,7 +1040,7 @@ fn decide_group_message(
     if message.created_at_ms < watch.floor_ms {
         return Ok(GroupDecision::Late);
     }
-    if message.created_at_ms > clock_ms().saturating_add(AUTOMATION_GROUP_FUTURE_MS) {
+    if message.created_at_ms > now_ms.saturating_add(AUTOMATION_GROUP_FUTURE_MS) {
         return Ok(GroupDecision::Ahead);
     }
     let decided_now = conn
@@ -1074,6 +1118,16 @@ fn decide_group_message(
 /// starts there once this computer watches it. It claims nothing.
 const PENDING_GROUP: &str = "";
 
+/// A start recorded on a fast clock must not disable a subscription on
+/// rewatch or transfer. Preserve ordinary clock differences between hosts.
+fn group_start(since_ms: i64, now_ms: i64) -> i64 {
+    if since_ms > now_ms.saturating_add(AUTOMATION_GROUP_FUTURE_MS) {
+        now_ms
+    } else {
+        since_ms
+    }
+}
+
 /// Stop every Group subscription here from claiming, and answer what the
 /// next host needs, in one transaction (ADR 0012). The subscriptions stay,
 /// frozen, so a release repeated after a lost answer answers them again.
@@ -1087,10 +1141,17 @@ fn release_automation_groups_in_tx(
         workspace_id,
         now_ms.saturating_sub(AUTOMATION_GROUP_COVERAGE_MS),
     )?;
+    // Freeze a corrected start as well, so retrying a release after a lost
+    // response cannot move the start past messages sent during the retry.
     conn.execute(
-        "UPDATE automation_group_subscriptions SET frozen = 1 \
-         WHERE workspace_id = ?1 AND frozen = 0",
-        params![workspace_id],
+        "UPDATE automation_group_subscriptions SET frozen = 1, \
+           created_at_ms = CASE WHEN created_at_ms > ?2 THEN ?3 ELSE created_at_ms END \
+         WHERE workspace_id = ?1 AND (frozen = 0 OR created_at_ms > ?2)",
+        params![
+            workspace_id,
+            now_ms.saturating_add(AUTOMATION_GROUP_FUTURE_MS),
+            now_ms
+        ],
     )
     .map_err(DomainError::sql_persist)?;
     let mut automations: Vec<AutomationGroupHandoverAutomation> = conn
@@ -1140,7 +1201,9 @@ fn release_automation_groups_in_tx(
     Ok(AutomationGroupRelease {
         watched_generation: group_state(conn, workspace_id)?.generation,
         handover: AutomationGroupHandover {
-            floor_ms,
+            // Even an empty history needs an integer the JSON client can
+            // round-trip without excluding any representable message time.
+            floor_ms: floor_ms.max(-MAX_SAFE_INTEGER),
             automations,
         },
     })
@@ -1148,17 +1211,19 @@ fn release_automation_groups_in_tx(
 
 /// This computer's Group automations in one workspace: the host generation
 /// it last watched its Group subscriptions at, 0 before the first, when it
-/// last took a handover, and the coverage floor, `i64::MIN` before any.
+/// last took a handover, the permanent coverage floor and the local watch
+/// window. An absent limit places no restriction on message timestamps.
 struct GroupState {
     generation: i64,
     imported_at_ms: i64,
     floor_ms: i64,
+    window_start_ms: i64,
 }
 
 fn group_state(conn: &Connection, workspace_id: &str) -> Result<GroupState, DomainError> {
     Ok(conn
         .prepare_cached(
-            "SELECT generation, imported_at_ms, floor_ms FROM automation_group_state \
+            "SELECT generation, imported_at_ms, floor_ms, window_start_ms FROM automation_group_state \
              WHERE workspace_id = ?1",
         )
         .map_err(DomainError::sql_corrupt)?
@@ -1167,6 +1232,7 @@ fn group_state(conn: &Connection, workspace_id: &str) -> Result<GroupState, Doma
                 generation: row.get(0)?,
                 imported_at_ms: row.get(1)?,
                 floor_ms: row.get::<_, Option<i64>>(2)?.unwrap_or(i64::MIN),
+                window_start_ms: row.get::<_, Option<i64>>(3)?.unwrap_or(i64::MIN),
             })
         })
         .optional()
@@ -1175,11 +1241,11 @@ fn group_state(conn: &Connection, workspace_id: &str) -> Result<GroupState, Doma
             generation: 0,
             imported_at_ms: 0,
             floor_ms: i64::MIN,
+            window_start_ms: i64::MIN,
         }))
 }
 
-/// This computer's clock, where no caller passes the time: how far ahead a
-/// stored message may be dated, and when a Group message started nothing.
+/// Live delivery has no caller-supplied host time.
 fn clock_ms() -> i64 {
     std::time::SystemTime::now()
         .duration_since(std::time::UNIX_EPOCH)
@@ -1215,11 +1281,24 @@ fn maintain_group_coverage(
         .optional()
         .map_err(DomainError::sql_corrupt)?;
     let stored_floor_ms = group_state(conn, workspace_id)?.floor_ms;
-    let floor_ms = newest_left_out
-        .map_or(window_start, |left_out| {
-            window_start.max(left_out.saturating_add(1))
-        })
-        .max(stored_floor_ms);
+    let mut floor_ms = newest_left_out.map_or(stored_floor_ms, |left_out| {
+        stored_floor_ms.max(left_out.saturating_add(1))
+    });
+    // Only a discarded decision can make an age limit permanent. Recording
+    // the clock-derived window itself would pass a fast clock to every host.
+    if window_start > floor_ms {
+        let last_expired: Option<i64> = conn
+            .prepare_cached(
+                "SELECT MAX(created_at_ms) FROM automation_group_coverage \
+             WHERE workspace_id = ?1 AND created_at_ms < ?2",
+            )
+            .map_err(DomainError::sql_corrupt)?
+            .query_row(params![workspace_id, window_start], |row| row.get(0))
+            .map_err(DomainError::sql_corrupt)?;
+        if let Some(expired) = last_expired {
+            floor_ms = floor_ms.max(expired + 1);
+        }
+    }
     if floor_ms > stored_floor_ms {
         raise_group_floor(conn, workspace_id, floor_ms)?;
     }
@@ -1265,19 +1344,19 @@ fn raise_group_floor(
 /// starts where it started there. An automation the handover names that
 /// this computer cannot watch yet keeps that start until it can. A
 /// subscription that was not running here claims, in the same transaction,
-/// each stored message it would have claimed. One still running keeps its
-/// start, so it claims nothing twice.
+/// each stored message it would have claimed. A running subscription also
+/// replays if correcting a fast clock moves its start back.
 fn watch_automation_groups_in_tx(
     conn: &Connection,
     workspace_id: &str,
     watch: &AutomationGroupWatch,
     now_ms: i64,
 ) -> Result<AutomationGroupWatched, DomainError> {
-    if !(0..=MAX_SAFE_GENERATION).contains(&watch.generation)
+    if !(0..=MAX_SAFE_INTEGER).contains(&watch.generation)
         || watch
             .relay
             .as_ref()
-            .is_some_and(|relay| !(0..=MAX_SAFE_GENERATION).contains(&relay.generation))
+            .is_some_and(|relay| !(0..=MAX_SAFE_INTEGER).contains(&relay.generation))
     {
         return Err(DomainError::InvalidInput {
             reason: "An automation host generation is a whole number from 0.",
@@ -1329,23 +1408,22 @@ fn watch_automation_groups_in_tx(
                 None => resume = false,
             }
         }
-        conn.execute(
-            "INSERT INTO automation_group_state (workspace_id, generation, imported_at_ms) \
-             VALUES (?1, ?2, ?3) \
-             ON CONFLICT(workspace_id) DO UPDATE SET \
-               generation = excluded.generation, imported_at_ms = excluded.imported_at_ms",
-            params![
-                workspace_id,
-                watch.generation,
-                if import.is_some() {
-                    now_ms
-                } else {
-                    watched.imported_at_ms
-                }
-            ],
-        )
-        .map_err(DomainError::sql_persist)?;
     }
+    let window_start = now_ms.saturating_sub(AUTOMATION_GROUP_COVERAGE_MS);
+    let imported_at_ms = if import.is_some() {
+        now_ms
+    } else {
+        group_start(watched.imported_at_ms, now_ms)
+    };
+    conn.execute(
+        "INSERT INTO automation_group_state (workspace_id, generation, imported_at_ms, window_start_ms) \
+         VALUES (?1, ?2, ?3, ?4) \
+         ON CONFLICT(workspace_id) DO UPDATE SET \
+           generation = excluded.generation, imported_at_ms = excluded.imported_at_ms, \
+           window_start_ms = excluded.window_start_ms",
+        params![workspace_id, watch.generation, imported_at_ms, window_start],
+    )
+    .map_err(DomainError::sql_persist)?;
     if let Some(handover) = import {
         raise_group_floor(conn, workspace_id, handover.floor_ms)?;
         let mut insert = conn
@@ -1367,11 +1445,7 @@ fn watch_automation_groups_in_tx(
             }
         }
     }
-    let floor_ms = maintain_group_coverage(
-        conn,
-        workspace_id,
-        now_ms.saturating_sub(AUTOMATION_GROUP_COVERAGE_MS),
-    )?;
+    let floor_ms = maintain_group_coverage(conn, workspace_id, window_start)?.max(window_start);
     let rows: Vec<(String, String, i64, bool)> = conn
         .prepare_cached(
             "SELECT automation_id, channel_id, created_at_ms, frozen \
@@ -1430,10 +1504,12 @@ fn watch_automation_groups_in_tx(
                 !*frozen && *automation_id == subscription.automation_id && channel == channel_id
             })
             .map(|(_, _, since_ms, _)| *since_ms);
-        let start_ms = handed_start(&subscription.automation_id)
+        let imported_start = handed_start(&subscription.automation_id);
+        let start_ms = imported_start
             .or(still_running)
             .or_else(|| kept_start(&subscription.automation_id, channel_id))
             .unwrap_or(now_ms);
+        let start_ms = group_start(start_ms, now_ms);
         insert_group_row(
             conn,
             workspace_id,
@@ -1442,7 +1518,7 @@ fn watch_automation_groups_in_tx(
             start_ms,
             false,
         )?;
-        if still_running.is_none() || handed_start(&subscription.automation_id).is_some() {
+        if still_running != Some(start_ms) || imported_start.is_some() {
             // A replay reads from the floor: below it, a stored message may
             // have been decided and trimmed, so it is neither claimed nor
             // reported late.
@@ -1453,7 +1529,12 @@ fn watch_automation_groups_in_tx(
                 since_ms: start_ms.max(floor_ms),
                 floor_ms,
             };
-            claims.extend(claim_stored_group_messages(conn, workspace_id, &watch)?);
+            claims.extend(claim_stored_group_messages(
+                conn,
+                workspace_id,
+                &watch,
+                now_ms,
+            )?);
         }
     }
     let pending: Vec<(&str, i64)> = if import.is_some() {
@@ -1481,18 +1562,14 @@ fn watch_automation_groups_in_tx(
             workspace_id,
             &pending_row,
             PENDING_GROUP,
-            *since_ms,
+            group_start(*since_ms, now_ms),
             true,
         )?;
     }
     // The replay's decisions stay within the bounds too. Maintenance waits
     // until every row is in place, so no replay above met a floor another
     // one moved.
-    maintain_group_coverage(
-        conn,
-        workspace_id,
-        now_ms.saturating_sub(AUTOMATION_GROUP_COVERAGE_MS),
-    )?;
+    maintain_group_coverage(conn, workspace_id, window_start)?;
     Ok(AutomationGroupWatched {
         needs_handover: false,
         claims,
@@ -1524,8 +1601,8 @@ fn insert_group_row(
     Ok(())
 }
 
-/// The largest generation a JSON number carries exactly.
-const MAX_SAFE_GENERATION: i64 = 9_007_199_254_740_991;
+/// Host generations and handover timestamps cross the JavaScript client.
+const MAX_SAFE_INTEGER: i64 = 9_007_199_254_740_991;
 
 fn validate_group_handover(handover: &AutomationGroupHandover) -> Result<(), DomainError> {
     let invalid = || DomainError::InvalidInput {
@@ -1562,6 +1639,7 @@ fn claim_stored_group_messages(
     conn: &Connection,
     workspace_id: &str,
     watch: &GroupWatch<'_>,
+    now_ms: i64,
 ) -> Result<Vec<AutomationClaim>, DomainError> {
     let mut statement = conn
         .prepare_cached(
@@ -1625,14 +1703,14 @@ fn claim_stored_group_messages(
             automation_id: automation_id.as_deref(),
             chain_depth,
         };
-        match decide_group_message(conn, workspace_id, watch, &lane, &message)? {
+        match decide_group_message(conn, workspace_id, watch, &lane, &message, now_ms)? {
             GroupDecision::Decided(claims) => inserted.extend(claims),
             GroupDecision::Ahead => ahead = true,
             GroupDecision::Passed | GroupDecision::Late => {}
         }
     }
     drop(rows);
-    record_group_skips(conn, workspace_id, ahead, false)?;
+    record_group_skips(conn, workspace_id, ahead, false, now_ms)?;
     Ok(inserted)
 }
 
@@ -1758,6 +1836,27 @@ struct SubscriptionRow {
     prefix: String,
     field_names_json: Option<String>,
     created_at_ms: i64,
+    after_order: Option<i64>,
+    legacy_through_order: Option<i64>,
+    direct_added_since_ms: i64,
+}
+
+impl SubscriptionRow {
+    fn includes_moment(&self, moment: &LifecycleMoment, local: bool) -> bool {
+        // For an existing subscription we only know the original start time
+        // through the upgrade. Later local commits need no wall clock.
+        let active = match self.after_order {
+            Some(after) => moment.moment_order > after,
+            None => {
+                self.legacy_through_order
+                    .is_some_and(|last| moment.moment_order > last)
+                    || moment.recorded_at_ms >= self.created_at_ms
+            }
+        };
+        // A direct creation gets its local order on arrival, possibly long
+        // after the person created the record on another computer.
+        active && (local || moment.recorded_at_ms >= self.direct_added_since_ms)
+    }
 }
 
 /// The subscriptions that want one change kind, ordered by automation id.
@@ -1766,12 +1865,13 @@ fn subscriptions_wanting(
     workspace_id: &str,
     kind: AutomationChangeKind,
 ) -> Result<Vec<SubscriptionRow>, DomainError> {
-    let Some(column) = kind.subscription_column() else {
+    let Some((column, after_order)) = kind.subscription_columns() else {
         return Ok(Vec::new());
     };
     let mut statement = conn
         .prepare(&format!(
-            "SELECT automation_id, prefix, field_names_json, created_at_ms \
+            "SELECT automation_id, prefix, field_names_json, created_at_ms, \
+                    {after_order}, legacy_through_order, COALESCE(direct_added_since_ms, created_at_ms) \
              FROM automation_subscriptions \
              WHERE workspace_id = ?1 AND {column} = 1 ORDER BY automation_id, prefix"
         ))
@@ -1783,6 +1883,9 @@ fn subscriptions_wanting(
                 prefix: row.get(1)?,
                 field_names_json: row.get(2)?,
                 created_at_ms: row.get(3)?,
+                after_order: row.get(4)?,
+                legacy_through_order: row.get(5)?,
+                direct_added_since_ms: row.get(6)?,
             })
         })
         .map_err(DomainError::sql_corrupt)?
@@ -1804,13 +1907,24 @@ struct ClaimedChange<'a> {
 }
 
 impl ClaimedChange<'_> {
-    fn message_json(&self) -> Result<Option<String>, DomainError> {
-        self.fields
-            .message
-            .as_ref()
-            .map(serde_json::to_string)
-            .transpose()
-            .map_err(|error| DomainError::Storage(StorageError::persist_public(error)))
+    fn schedule(key: String) -> Self {
+        Self {
+            parent_claim_id: None,
+            trigger: AutomationTrigger::Key { key },
+            record_id: None,
+            collection_path: None,
+            depth: 0,
+            change: AutomationChange {
+                kind: AutomationChangeKind::Schedule,
+                author_origin_id: None,
+                actor_kind: None,
+                on_behalf_of: None,
+                shared_author: None,
+                live_cursor: None,
+            },
+            fields: AutomationFieldFacts::default(),
+            chain_stopped: false,
+        }
     }
 }
 
@@ -1825,7 +1939,13 @@ fn insert_claims(
 ) -> Result<Vec<AutomationClaim>, DomainError> {
     let fields_json = serde_json::to_string(&claimed.fields.fields)
         .map_err(|error| DomainError::Storage(StorageError::persist_public(error)))?;
-    let message_json = claimed.message_json()?;
+    let message_json = claimed
+        .fields
+        .message
+        .as_ref()
+        .map(serde_json::to_string)
+        .transpose()
+        .map_err(|error| DomainError::Storage(StorageError::persist_public(error)))?;
     let (origin_id, origin_seq, history_id, moment_order, key) = match &claimed.trigger {
         AutomationTrigger::Coordinate {
             origin_id,
@@ -2390,7 +2510,8 @@ pub fn claim_record_lifecycle_in_tx(
                 }
             }
             let (change, depth) = moment_change(kind, moment.author_json.as_deref());
-            let claims_here = moment_is_local(conn, workspace_id, moment.moment_order)?
+            let local = moment_is_local(conn, workspace_id, moment.moment_order)?;
+            let claims_here = local
                 || (kind == AutomationChangeKind::Added
                     && moment_is_direct_creation(
                         conn,
@@ -2418,7 +2539,7 @@ pub fn claim_record_lifecycle_in_tx(
                 let automation_id = subscription.automation_id.as_str();
                 if claiming.last() == Some(&automation_id)
                     || !prefix_contains(&subscription.prefix, &record.collection_path)
-                    || subscription.created_at_ms > moment.recorded_at_ms
+                    || !subscription.includes_moment(&moment, local)
                     || author_ids.iter().any(|author| author == automation_id)
                 {
                     continue;
@@ -2821,25 +2942,7 @@ pub fn claim_automation_schedule_in_tx(
                 });
             }
             for due_ms in &schedule.run {
-                let claimed = ClaimedChange {
-                    parent_claim_id: None,
-                    trigger: AutomationTrigger::Key {
-                        key: format!("schedule:{due_ms}"),
-                    },
-                    record_id: None,
-                    collection_path: None,
-                    depth: 0,
-                    change: AutomationChange {
-                        kind: AutomationChangeKind::Schedule,
-                        author_origin_id: None,
-                        actor_kind: None,
-                        on_behalf_of: None,
-                        shared_author: None,
-                        live_cursor: None,
-                    },
-                    fields: AutomationFieldFacts::default(),
-                    chain_stopped: false,
-                };
+                let claimed = ClaimedChange::schedule(format!("schedule:{due_ms}"));
                 inserted.extend(insert_claims(
                     conn,
                     workspace_id,
@@ -2914,23 +3017,7 @@ pub fn claim_automation_run_now_in_tx(
             inserted: false,
         });
     }
-    let claimed = ClaimedChange {
-        parent_claim_id: None,
-        trigger: AutomationTrigger::Key { key },
-        record_id: None,
-        collection_path: None,
-        depth: 0,
-        change: AutomationChange {
-            kind: AutomationChangeKind::Schedule,
-            author_origin_id: None,
-            actor_kind: None,
-            on_behalf_of: None,
-            shared_author: None,
-            live_cursor: None,
-        },
-        fields: AutomationFieldFacts::default(),
-        chain_stopped: false,
-    };
+    let claimed = ClaimedChange::schedule(key);
     let claim = insert_claims(conn, workspace_id, &[automation_id], &claimed, now_ms)?
         .into_iter()
         .next()
@@ -3107,22 +3194,14 @@ pub(crate) fn claim_next_pending_automation_in_tx(
     let Some(claim_id) = claim_id else {
         return Ok(None);
     };
-    let rows = conn
-        .execute(
-            "UPDATE automation_claims \
-             SET state = 'running', attempts = attempts + 1, updated_at_ms = ?3 \
-             WHERE workspace_id = ?1 AND claim_id = ?2 AND state = 'pending'",
-            params![workspace_id, claim_id, now_ms],
-        )
-        .map_err(DomainError::sql_persist)?;
-    if rows != 1 {
-        return Err(DomainError::StateCorrupt {
-            reason: "automation claim vanished mid-claim under the single writer",
-        });
-    }
-    let claim = claim_by_id(conn, workspace_id, &claim_id)?.ok_or(DomainError::StateCorrupt {
-        reason: "claimed automation row not found after update",
-    })?;
+    let claim = transition_claim(
+        conn,
+        "UPDATE automation_claims \
+         SET state = 'running', attempts = attempts + 1, updated_at_ms = ?3 \
+         WHERE workspace_id = ?1 AND claim_id = ?2 AND state = 'pending'",
+        params![workspace_id, claim_id, now_ms],
+        "automation claim vanished mid-claim under the single writer",
+    )?;
     let facts = claim_field_facts(conn, workspace_id, &claim_id)?;
     Ok(Some((claim, facts)))
 }
@@ -3469,24 +3548,15 @@ pub(crate) fn retry_automation_claim_in_tx(
             });
         }
     }
-    let rows = conn
-        .execute(
-            "UPDATE automation_claims \
-             SET state = 'pending', error = NULL, run = run + 1, updated_at_ms = ?3 \
-             WHERE workspace_id = ?1 AND claim_id = ?2 AND state = 'failed'",
-            params![workspace_id, claim_id, now_ms],
-        )
-        .map_err(DomainError::sql_persist)?;
-    if rows != 1 {
-        return Err(DomainError::StateCorrupt {
-            reason: "automation claim vanished mid-retry under the single writer",
-        });
-    }
-    claim_by_id(conn, workspace_id, &claim_id)?
-        .ok_or(DomainError::StateCorrupt {
-            reason: "retried automation claim not found after update",
-        })
-        .map(AutomationRetry::Requeued)
+    transition_claim(
+        conn,
+        "UPDATE automation_claims \
+         SET state = 'pending', error = NULL, run = run + 1, updated_at_ms = ?3 \
+         WHERE workspace_id = ?1 AND claim_id = ?2 AND state = 'failed'",
+        params![workspace_id, claim_id, now_ms],
+        "automation claim vanished mid-retry under the single writer",
+    )
+    .map(AutomationRetry::Requeued)
 }
 
 /// Hand a running claim back without running it, when its executor cannot
@@ -3512,22 +3582,14 @@ pub(crate) fn release_automation_claim_in_tx(
             reason: "Automation claim is not running.",
         });
     }
-    let rows = conn
-        .execute(
-            "UPDATE automation_claims \
-             SET state = 'pending', attempts = attempts - 1, updated_at_ms = ?3 \
-             WHERE workspace_id = ?1 AND claim_id = ?2 AND state = 'running' AND attempts > 0",
-            params![workspace_id, claim_id, now_ms],
-        )
-        .map_err(DomainError::sql_persist)?;
-    if rows != 1 {
-        return Err(DomainError::StateCorrupt {
-            reason: "running automation claim has no attempt to release",
-        });
-    }
-    claim_by_id(conn, workspace_id, &claim_id)?.ok_or(DomainError::StateCorrupt {
-        reason: "released automation claim not found after update",
-    })
+    transition_claim(
+        conn,
+        "UPDATE automation_claims \
+         SET state = 'pending', attempts = attempts - 1, updated_at_ms = ?3 \
+         WHERE workspace_id = ?1 AND claim_id = ?2 AND state = 'running' AND attempts > 0",
+        params![workspace_id, claim_id, now_ms],
+        "running automation claim has no attempt to release",
+    )
 }
 
 /// Close a running claim: done, or failed with the handler's error text.
@@ -3563,23 +3625,12 @@ pub(crate) fn settle_automation_claim_in_tx(
             reason: "Automation claim is not running.",
         });
     }
-    let rows = conn
-        .execute(
-            "UPDATE automation_claims \
-             SET state = ?3, error = ?4, updated_at_ms = ?5 \
-             WHERE workspace_id = ?1 AND claim_id = ?2 AND state = 'running'",
-            params![workspace_id, claim_id, state.as_str(), error, now_ms],
-        )
-        .map_err(DomainError::sql_persist)?;
-    if rows != 1 {
-        return Err(DomainError::StateCorrupt {
-            reason: "automation claim vanished mid-settle under the single writer",
-        });
-    }
-    let settled = claim_by_id(conn, workspace_id, &claim_id)?.ok_or(DomainError::StateCorrupt {
-        reason: "settled automation claim not found after update",
-    })?;
-    Ok(settled)
+    transition_claim(
+        conn,
+        UPDATE_RUNNING_CLAIM,
+        params![workspace_id, claim_id, state.as_str(), error, now_ms],
+        "automation claim vanished mid-settle under the single writer",
+    )
 }
 
 /// The startup reaper. A running claim whose process died — running, and not
@@ -3631,34 +3682,22 @@ pub(crate) fn reclaim_running_automations_in_tx(
             continue;
         }
         let exhausted = claim.attempts >= max_attempts;
-        let rows = conn
-            .execute(
-                "UPDATE automation_claims \
-                 SET state = ?3, error = ?4, updated_at_ms = ?5 \
-                 WHERE workspace_id = ?1 AND claim_id = ?2 AND state = 'running'",
-                params![
-                    workspace_id,
-                    claim.claim_id,
-                    if exhausted { "failed" } else { "pending" },
-                    if exhausted {
-                        Some(AUTOMATION_RECLAIM_EXHAUSTED)
-                    } else {
-                        None
-                    },
-                    now_ms,
-                ],
-            )
-            .map_err(DomainError::sql_persist)?;
-        if rows != 1 {
-            return Err(DomainError::StateCorrupt {
-                reason: "automation claim vanished mid-reclaim under the single writer",
-            });
-        }
-        let transitioned =
-            claim_by_id(conn, workspace_id, &claim.claim_id)?.ok_or(DomainError::StateCorrupt {
-                reason: "reclaimed automation claim not found after update",
-            })?;
-        reclaimed.push(transitioned);
+        reclaimed.push(transition_claim(
+            conn,
+            UPDATE_RUNNING_CLAIM,
+            params![
+                workspace_id,
+                claim.claim_id,
+                if exhausted { "failed" } else { "pending" },
+                if exhausted {
+                    Some(AUTOMATION_RECLAIM_EXHAUSTED)
+                } else {
+                    None
+                },
+                now_ms,
+            ],
+            "automation claim vanished mid-reclaim under the single writer",
+        )?);
     }
     Ok(reclaimed)
 }
@@ -3918,4 +3957,39 @@ pub fn reclaim_running_automations(
             now_ms,
         )
     })?)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_late_direct_creation_needs_both_a_new_arrival_and_a_new_source_time() {
+        let mut subscription = SubscriptionRow {
+            automation_id: "collection:tasks#watch".into(),
+            prefix: "tasks".into(),
+            field_names_json: None,
+            created_at_ms: 100,
+            after_order: None,
+            legacy_through_order: Some(7),
+            direct_added_since_ms: 100,
+        };
+        let moment = |moment_order, recorded_at_ms| LifecycleMoment {
+            moment_order,
+            recorded_at_ms,
+            author_json: None,
+        };
+        // An upgrade keeps the old timestamp rule through the last visible
+        // moment, including work the index has yet to see.
+        assert!(!subscription.includes_moment(&moment(6, 99), true));
+        assert!(subscription.includes_moment(&moment(7, 100), true));
+        assert!(subscription.includes_moment(&moment(8, 90), true));
+        assert!(!subscription.includes_moment(&moment(8, 90), false));
+
+        subscription.after_order = Some(9);
+        subscription.direct_added_since_ms = 120;
+        assert!(!subscription.includes_moment(&moment(9, 130), false));
+        assert!(!subscription.includes_moment(&moment(10, 119), false));
+        assert!(subscription.includes_moment(&moment(10, 120), false));
+    }
 }

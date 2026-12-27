@@ -138,6 +138,7 @@ interface Gesture {
   pointerId?: number;
   handle?: HTMLElement;
   viewId?: string;
+  panOrigin?: string;
   // The widget as it was on screen when grabbed, and where it was saved.
   placement?: Placement;
   saved?: Bounds;
@@ -302,7 +303,10 @@ function CanvasStageInner(props: Props) {
   // The farthest a gesture strayed, so a quick drag isn't read as a double-click.
   const travel = useRef(0);
   const [gestureKind, setGestureKind] = useState<
-    { kind: "pan" | "box" } | { kind: "card"; ids: ReadonlySet<string> } | null
+    | { kind: "pan"; origin?: string }
+    | { kind: "box" }
+    | { kind: "card"; ids: ReadonlySet<string> }
+    | null
   >(null);
   const [picked, setPicked] = useState(NONE);
   if (picked.size && (props.visible === false || props.ink?.active || expandedId)) setPicked(NONE);
@@ -398,18 +402,11 @@ function CanvasStageInner(props: Props) {
   const markMoving = useCallback(() => {
     const desk = stage.current?.closest(".cv-desk");
     if (!desk) return;
-    if (movingDesk.current && movingDesk.current !== desk) {
-      movingDesk.current.removeAttribute("data-cv-moving");
-    }
     movingDesk.current = desk;
     if (!desk.hasAttribute("data-cv-moving")) desk.setAttribute("data-cv-moving", "");
     if (movingTimer.current !== null) clearTimeout(movingTimer.current);
-    movingTimer.current = setTimeout(() => {
-      movingTimer.current = null;
-      movingDesk.current?.removeAttribute("data-cv-moving");
-      movingDesk.current = null;
-    }, 120);
-  }, []);
+    movingTimer.current = setTimeout(clearMoving, 120);
+  }, [clearMoving]);
   const cancelFrame = useCallback(() => {
     if (frame.current !== null) cancelAnimationFrame(frame.current);
     frame.current = null;
@@ -884,7 +881,7 @@ function CanvasStageInner(props: Props) {
       draftCards.current = null;
       if (hadCardDraft) notifyCardDraft();
       draftCamera.current = g.camera;
-      setGestureKind({ kind: "pan" });
+      setGestureKind({ kind: "pan", origin: g.panOrigin });
     }
   }
 
@@ -1050,6 +1047,7 @@ function CanvasStageInner(props: Props) {
       samples: [],
       pointerId: event.pointerId,
       handle,
+      panOrigin: pan ? p?.id : undefined,
       placement: pan || !p ? undefined : { ...p, bounds: shownAt(p) },
       saved: p?.bounds,
       edge,
@@ -1139,7 +1137,15 @@ function CanvasStageInner(props: Props) {
       if (!g && phase === "zoom") zoomWheel(event.delta, event);
       if (!g && phase === "start") {
         stage.current?.focus({ preventScroll: true });
-        begin({ start: event, at: event, free: false, camera: shown.current, samples: [], viewId });
+        begin({
+          start: event,
+          at: event,
+          free: false,
+          camera: shown.current,
+          samples: [],
+          viewId,
+          panOrigin: placementId,
+        });
       }
       if (g?.viewId === viewId && phase === "move") {
         addSample(g.samples, { x: event.x, y: event.y, at: performance.now() });
@@ -1579,6 +1585,9 @@ function CanvasStageInner(props: Props) {
               data-cv-expanded={expanded ? "" : undefined}
               data-cv-active={activeId === p.id ? "" : undefined}
               data-cv-selected={isSelected(p.id) ? "" : undefined}
+              data-cv-pan-origin={
+                gestureKind?.kind === "pan" && gestureKind.origin === p.id ? "" : undefined
+              }
               data-cv-lift={
                 gestureKind?.kind === "card" && gestureKind.ids.has(p.id) ? "" : undefined
               }

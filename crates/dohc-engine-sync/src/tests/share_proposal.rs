@@ -4,30 +4,11 @@ use super::*;
 /// proposed change names. `seed_identity` journals the origin's op 0, so the
 /// first moment below lands at origin_seq 1.
 pub(super) fn proposal_fixture(texts: &[&str]) -> (ScratchDir, std::path::PathBuf, EngineStore) {
-    let (scratch, path, mut engine) = open_store();
-    seed_identity(&mut engine);
-    VersionedTextStore::new(&mut engine)
-        .ensure_main_version("ws", "main", 1_000, &NoFaults)
-        .expect("main version");
+    let (scratch, path, mut engine) = open_synced_store();
     for text in texts {
         seed_blob(&mut engine, text);
     }
     (scratch, path, engine)
-}
-
-fn seed_blob(engine: &mut EngineStore, text: &str) -> String {
-    let sha = dohc_engine_storage::hex_sha256(text.as_bytes());
-    engine
-        .write_with(&NoFaults, |tx| {
-            tx.execute(
-                "INSERT OR IGNORE INTO blobs (sha256,byte_length,text) VALUES (?1,?2,?3)",
-                params![sha, text.len() as i64, text],
-            )
-            .map_err(SyncError::persist)?;
-            Ok::<(), SyncError>(())
-        })
-        .expect("seed blob");
-    sha
 }
 
 /// A `moment.append` payload shaped the way this replica's own journal writes
@@ -35,7 +16,6 @@ fn seed_blob(engine: &mut EngineStore, text: &str) -> String {
 pub(super) fn local_moment_payload(
     moment_id: &str,
     object_id: &str,
-    operation: &str,
     before: Option<(&str, &str)>,
     after_path: &str,
     after_text: &str,
@@ -47,7 +27,7 @@ pub(super) fn local_moment_payload(
         "objectCreatedAtMs": 1,
         "path": after_path,
         "recordedAtMs": 2_000,
-        "operation": operation,
+        "operation": "write",
         "payloadBeforeBlobSha256": null,
         "payloadBeforePath": null,
         "payloadAfterBlobSha256": dohc_engine_storage::hex_sha256(after_text.as_bytes()),
@@ -115,7 +95,7 @@ fn share_proposal_submit_offers_nothing_below_edit_level() {
     let (_scratch, _path, mut engine) = proposal_fixture(&["v1"]);
     journal_local_moment(
         &mut engine,
-        &local_moment_payload("m-1", "object-a", "write", None, "shared/docs/a.md", "v1"),
+        &local_moment_payload("m-1", "object-a", None, "shared/docs/a.md", "v1"),
         1_001,
     );
 
@@ -178,26 +158,12 @@ fn share_proposal_submit_keeps_changes_inside_the_grant() {
     let (_scratch, _path, mut engine) = proposal_fixture(&["inside", "outside"]);
     journal_local_moment(
         &mut engine,
-        &local_moment_payload(
-            "m-in",
-            "object-in",
-            "write",
-            None,
-            "shared/docs/in.md",
-            "inside",
-        ),
+        &local_moment_payload("m-in", "object-in", None, "shared/docs/in.md", "inside"),
         1_001,
     );
     journal_local_moment(
         &mut engine,
-        &local_moment_payload(
-            "m-out",
-            "object-out",
-            "write",
-            None,
-            "other/out.md",
-            "outside",
-        ),
+        &local_moment_payload("m-out", "object-out", None, "other/out.md", "outside"),
         1_002,
     );
 
@@ -238,15 +204,7 @@ fn share_proposal_submit_keeps_changes_inside_the_grant() {
     );
 }
 
-/// The submit bound and the replication page size are different numbers for
-/// different things. Collapsing them re-couples one user act to a paging size,
-/// which is how the bound came to sit inside measured healthy work.
-/// Checked when this crate's TEST TARGET compiles — this module is
-/// `cfg(test)`, so the assertion is evaluated by `cargo test`/`nextest`
-/// builds rather than by a plain `cargo build`. The gate compiles the tests,
-/// so a violation fails the gate before any test runs. It is a const
-/// assertion because the relationship between two constants is a fact about
-/// the constants, not about any run.
+// One proposal can cover a week of changes even when replication uses smaller pages.
 const _: () = assert!(
     crate::MAX_SHARE_PROPOSAL_OPS > crate::MAX_PUSH_OPS_PER_BATCH,
     "a submit bounded by the page size rejects a week of ordinary work",
@@ -268,6 +226,7 @@ fn share_proposal_submit_never_offers_a_pulled_granter_change_back() {
                     next_reference_after: None,
                     reference_has_more: false,
                     ops: vec![ShareReplicationEnvelope {
+                        relay_seq: None,
                         origin_id: "granter".to_owned(),
                         origin_seq: 0,
                         op_kind: "moment.append".to_owned(),
@@ -301,14 +260,7 @@ fn share_proposal_submit_never_offers_a_pulled_granter_change_back() {
     // test by the scan being broken.
     journal_local_moment(
         &mut engine,
-        &local_moment_payload(
-            "m-mine",
-            "object-mine",
-            "write",
-            None,
-            "shared/docs/mine.md",
-            "mine",
-        ),
+        &local_moment_payload("m-mine", "object-mine", None, "shared/docs/mine.md", "mine"),
         9_001,
     );
 
@@ -359,16 +311,17 @@ fn granter_fixture() -> (ScratchDir, std::path::PathBuf, EngineStore) {
 
 fn seed_granter_lineage(engine: &mut EngineStore) {
     seed_blob(engine, "v0");
-    seed_blob(engine, "v1");
+    seed_text_head_at(
+        engine,
+        "granter-object",
+        "shared/docs/a.md",
+        "v1",
+        101,
+        "granter-m1",
+    );
     seed_blob(engine, "v2");
     engine
         .write_with(&NoFaults, |tx| {
-            tx.execute(
-                "INSERT INTO file_objects (workspace_id,object_id,created_at_ms) \
-                 VALUES ('ws','granter-object',1)",
-                [],
-            )
-            .map_err(SyncError::persist)?;
             for (order, moment_id, text) in [(0_i64, "granter-m0", "v0"), (1, "granter-m1", "v1")] {
                 tx.execute(
                     "INSERT INTO moments (
@@ -386,21 +339,6 @@ fn seed_granter_lineage(engine: &mut EngineStore) {
                 )
                 .map_err(SyncError::persist)?;
             }
-            tx.execute(
-                "INSERT INTO snapshots \
-                 (workspace_id,version_id,object_id,path,blob_sha256,updated_at_ms,\
-                  latest_moment_id,metadata_origin,content_kind,binary_sha256) \
-                 VALUES ('ws','main','granter-object','shared/docs/a.md',?1,101,\
-                         'granter-m1','api','text',NULL)",
-                params![dohc_engine_storage::hex_sha256(b"v1")],
-            )
-            .map_err(SyncError::persist)?;
-            tx.execute(
-                "INSERT INTO path_aliases (workspace_id,version_id,path,object_id) \
-                 VALUES ('ws','main','shared/docs/a.md','granter-object')",
-                [],
-            )
-            .map_err(SyncError::persist)?;
             Ok::<(), SyncError>(())
         })
         .expect("seed granter lineage");
@@ -525,7 +463,7 @@ fn proposal_never_uploads_or_advances_past_unadmitted_native_owner_content() {
     seed_blob(&mut store, text);
     journal_local_moment(
         &mut store,
-        &local_moment_payload("private", "owner", "write", None, "owner.md", text),
+        &local_moment_payload("private", "owner", None, "owner.md", text),
         10,
     );
     let grant = ShareGrant {

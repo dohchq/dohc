@@ -80,25 +80,15 @@ export function AppRunScreen() {
       <Stack.Screen options={options} />
       {running ? (
         <Arrival key={running.key} approved={running.approved}>
-          {(onShown) =>
-            AppWebView ? (
-              <AndroidAppView
-                app={running}
-                serverOrigin={origin}
-                leaving={leaving.signal}
-                onShown={onShown}
-                onEnd={() => runner.stop()}
-              />
-            ) : (
-              <AppView
-                app={running}
-                serverOrigin={origin}
-                leaving={leaving.signal}
-                onShown={onShown}
-                onStopped={() => runner.stop()}
-              />
-            )
-          }
+          {(onShown) => (
+            <RunningView
+              app={running}
+              serverOrigin={origin}
+              leaving={leaving.signal}
+              onShown={onShown}
+              onStopped={() => runner.stop()}
+            />
+          )}
         </Arrival>
       ) : launching ? (
         <HoldScreen />
@@ -107,19 +97,16 @@ export function AppRunScreen() {
   );
 }
 
-function AppView({
-  app,
-  serverOrigin,
-  leaving,
-  onShown,
-  onStopped,
-}: {
+const RunningView = AppWebView ? AndroidAppView : AppView;
+
+type ViewProps = {
   app: RunningApp;
   serverOrigin: string;
   leaving: AbortSignal;
   onShown: OnShown;
   onStopped(): void;
-}) {
+};
+function AppView({ app, serverOrigin, leaving, onShown, onStopped }: ViewProps) {
   const theme = useTheme();
   const [allows] = useState(() => createNavigationRule(app.action));
   const ask = useAppRequests(app, leaving, onShown);
@@ -154,19 +141,7 @@ function AppView({
   );
 }
 
-function AndroidAppView({
-  app,
-  serverOrigin,
-  leaving,
-  onShown,
-  onEnd,
-}: {
-  app: RunningApp;
-  serverOrigin: string;
-  leaving: AbortSignal;
-  onShown: OnShown;
-  onEnd(): void;
-}) {
+function AndroidAppView({ app, serverOrigin, leaving, onShown, onStopped }: ViewProps) {
   // Android draws under the keyboard and the system bar, so the app's view ends above both, and scrolls its focused
   // field into sight.
   const keyboard = useKeyboardState((state) => (state.isVisible ? state.height : 0));
@@ -183,7 +158,7 @@ function AndroidAppView({
         if (url) offerLink(url);
       }}
       onAsk={(event) => void ask({ url: event.nativeEvent.url, isTopFrame: true })}
-      onEnd={onEnd}
+      onEnd={onStopped}
     />
   );
 }

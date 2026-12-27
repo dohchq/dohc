@@ -1,7 +1,7 @@
 // @vitest-environment jsdom
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { renderHook } from "@testing-library/react";
-import { webcrypto } from "node:crypto";
+import { createHash, webcrypto } from "node:crypto";
 import {
   atRiskOrphanedDraftIds,
   captureOrphanedDraft,
@@ -66,12 +66,11 @@ beforeEach(async () => {
 });
 
 afterEach(() => {
+  resetOrphanedDrafts();
   vi.unstubAllGlobals();
 });
 
 it("reports workspace-scoped set-aside paths from memory and storage across restart", async () => {
-  resetOrphanedDrafts();
-  disk.clear();
   const id = captureOrphanedDraft("workspace", "a.md", "Owner text KEEP");
   captureOrphanedDraft("other", "b.md", "Other text");
   expect(retainedOrphanedDraftPaths("workspace")).toEqual(["a.md"]);
@@ -80,14 +79,9 @@ it("reports workspace-scoped set-aside paths from memory and storage across rest
   next.dismissOrphanedDraft("workspace", "a.md", id);
   expect(next.retainedOrphanedDraftPaths("workspace")).toEqual([]);
   next.resetOrphanedDrafts();
-  resetOrphanedDrafts();
-  disk.clear();
 });
 
 it("lets go of a removed home's edits, but not of text it has not saved yet", async () => {
-  resetOrphanedDrafts();
-  disk.clear();
-  await loadDraftFiles();
   captureOrphanedDraft("removed", "a.md", "agreed");
   const newer = captureOrphanedDraft("removed", "b.md", "seen");
   await draftFileWritesSettled();
@@ -103,14 +97,9 @@ it("lets go of a removed home's edits, but not of text it has not saved yet", as
     "typed since",
   ]);
   expect(atRiskOrphanedDraftIds()).toEqual([newer]);
-  resetOrphanedDrafts();
-  disk.clear();
 });
 
 it("leaves another window's copy alone when main deletes this one's with its home", async () => {
-  resetOrphanedDrafts();
-  disk.clear();
-  await loadDraftFiles();
   captureOrphanedDraft("removed", "a.md", "same text", {
     objectId: "object",
     updateBase64: "AAA=",
@@ -124,30 +113,30 @@ it("leaves another window's copy alone when main deletes this one's with its hom
   await draftFileWritesSettled();
   expect(draftsFor(useOrphanedDrafts, "removed", "a.md")).toEqual([]);
   expect([...disk.files.keys()]).toEqual([theirs]);
-  resetOrphanedDrafts();
-  disk.clear();
 });
 
 it("retains the visible and stored draft when main cannot discard its matching copy", async () => {
-  resetOrphanedDrafts();
-  disk.clear();
   vi.stubGlobal("crypto", webcrypto);
-  stubBridge({
-    discardLiveDraftRecovery: vi.fn(async () => {
-      throw new Error("disk full");
-    }),
+  const discardLiveDraftRecovery = vi.fn(async () => {
+    throw new Error("disk full");
   });
+  stubBridge({ discardLiveDraftRecovery });
   const id = captureOrphanedDraft("workspace", "a.md", "Owner text KEEP", {
     objectId: "object",
     updateBase64: "AAA=",
   });
   await expect(dismissOrphanedDraft("workspace", "a.md", id)).rejects.toThrow("disk full");
+  expect(discardLiveDraftRecovery).toHaveBeenCalledWith(
+    expect.objectContaining({
+      snapshotSha256: createHash("sha256")
+        .update(new Uint8Array([0, 0]))
+        .digest("hex"),
+    }),
+  );
   expect(retainedOrphanedDraftPaths("workspace")).toEqual(["a.md"]);
   const next = await relaunch();
   expect(next.retainedOrphanedDraftPaths("workspace")).toEqual(["a.md"]);
   next.resetOrphanedDrafts();
-  resetOrphanedDrafts();
-  disk.clear();
 });
 
 function seedStoredDrafts(rows: readonly object[]): void {
@@ -158,10 +147,6 @@ function storedText(): string {
 }
 
 describe("orphanedDrafts remap", () => {
-  afterEach(() => {
-    resetOrphanedDrafts();
-  });
-
   it("merges into the target's existing drafts instead of overwriting", () => {
     captureOrphanedDraft("ws-1", "target.md", "already there");
     captureOrphanedDraft("ws-1", "a.md", "moving in");
@@ -175,8 +160,6 @@ describe("orphanedDrafts remap", () => {
 
 describe("orphanedDrafts persistence", () => {
   afterEach(() => {
-    resetOrphanedDrafts();
-    disk.clear();
     vi.restoreAllMocks();
   });
 
@@ -185,10 +168,7 @@ describe("orphanedDrafts persistence", () => {
     captureOrphanedDraft("ws-1", "config/.env", "DB_URL=shh");
     captureOrphanedDraft("ws-1", ".env.local", "TOKEN=shh");
     captureOrphanedDraft("ws-1", "Shared with me/Team/.env", "SHARED=shh");
-    expect(
-      storedText(),
-      "secret floor: route these through the plaintext path — make isPersistableDraftPath return true, or classify with something that answers 'tracked' for `.env`. Every assertion below fails.",
-    ).not.toContain("shh");
+    expect(storedText()).not.toContain("shh");
     expect(storedText()).not.toContain(".env");
 
     expect(draftsFor(useOrphanedDrafts, "ws-1", ".env").map((d) => d.text)).toEqual([
@@ -223,10 +203,7 @@ describe("orphanedDrafts persistence", () => {
       },
     ]);
     const next = await relaunch();
-    expect(
-      draftsFor(next.useOrphanedDrafts, "ws-1", ".env"),
-      "load floor: drop isPersistableDraftPath from loadStoredDrafts. The secret row is restored into the notice and left in plaintext storage, and both assertions below fail.",
-    ).toHaveLength(0);
+    expect(draftsFor(next.useOrphanedDrafts, "ws-1", ".env")).toHaveLength(0);
     expect(storedText()).not.toContain("shh");
     expect(draftsFor(next.useOrphanedDrafts, "ws-1", "a.md").map((d) => d.text)).toEqual(["kept"]);
   });
@@ -254,10 +231,7 @@ describe("orphanedDrafts persistence", () => {
     expect(draftsFor(next.useOrphanedDrafts, "ws-1", "a.md")).toHaveLength(1);
     await next.loadLiveDraftRecovery("ws-1", () => true);
     next = await relaunch(opened + ORPHANED_DRAFT_RETENTION_MS);
-    expect(
-      draftsFor(next.useOrphanedDrafts, "ws-1", "a.md"),
-      "expiry: drop the retention filter. Abandoned recoveries accumulate for the life of the install.",
-    ).toHaveLength(0);
+    expect(draftsFor(next.useOrphanedDrafts, "ws-1", "a.md")).toHaveLength(0);
     expect(storedText()).not.toContain("abandoned");
   });
 
@@ -285,10 +259,7 @@ describe("orphanedDrafts persistence", () => {
     disk.fail(new Error("No space left on device"));
     captureOrphanedDraft("ws-1", "a.md", "Nowhere to put it");
     await draftFileWritesSettled();
-    expect(
-      atRiskOrphanedDraftIds(),
-      "refusal: ignore storeDraft's answer and record it as stored. The close warning goes quiet about text nothing can bring back.",
-    ).toHaveLength(1);
+    expect(atRiskOrphanedDraftIds()).toHaveLength(1);
     expect(draftsFor(useOrphanedDrafts, "ws-1", "a.md").map((d) => d.text)).toEqual([
       "Nowhere to put it",
     ]);

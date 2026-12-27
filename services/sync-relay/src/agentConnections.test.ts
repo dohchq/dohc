@@ -1,5 +1,4 @@
 import { afterEach, describe, expect, it } from "vitest";
-import { errorResponse, notFound } from "./errors";
 import { pkceS256Challenge } from "./linkSecurity";
 import type { SyncRelayHandler } from "./server";
 import type { SyncRelayStorage } from "./storage";
@@ -9,7 +8,6 @@ import {
   closeTestStorages,
   createShare,
   inspect,
-  json,
   jsonBody,
   linkSecret,
   RELAY_EXCHANGE_KEY,
@@ -19,15 +17,13 @@ import {
   storagePath,
   testHandler,
   testStorage,
-  type HandlerOverrides,
 } from "./testing";
+import { expectRefused, internal, ok, REDIRECT, VERIFIER } from "./testing/agents";
 
 const OWNER = "owner";
 const WORKSPACE = "workspace-agents";
 const OWNER_SECOND_WORKSPACE = "workspace-agents-second";
-const REDIRECT = "http://127.0.0.1:43110/callback";
 const OTHER_REDIRECT = "https://agent.example.test/callback";
-const VERIFIER = "agent-pkce-verifier-0123456789-abcdefghijklmnopqrstuvwxyz";
 const OTHER_VERIFIER = "other-pkce-verifier-0123456789-abcdefghijklmnopqrstuvwxyz";
 const AGENT_TABLES = [
   "sync_relay_agent_clients",
@@ -53,22 +49,17 @@ type Connected = {
   connectionId: string;
 };
 
-function handler(
-  storage: SyncRelayStorage,
-  now: { value: number },
-  overrides: HandlerOverrides = {},
-): SyncRelayHandler {
+function handler(storage: SyncRelayStorage, now: { value: number }): SyncRelayHandler {
   return testHandler(storage, {
     nowMs: () => now.value,
     relayExchangeKey: RELAY_EXCHANGE_KEY,
-    ...overrides,
   });
 }
 
-async function fixture(overrides: HandlerOverrides = {}): Promise<Fixture> {
+async function fixture(): Promise<Fixture> {
   const storage = await testStorage();
   const now = { value: 10_000 };
-  const h = handler(storage, now, overrides);
+  const h = handler(storage, now);
   await claimWorkspace(h, OWNER, WORKSPACE);
   return { storage, dbPath: storagePath(storage), h, now };
 }
@@ -77,42 +68,18 @@ function resourceFor(secret: string): string {
   return `${SHARE_WEB_ORIGIN}/mcp/s/${secret}`;
 }
 
-async function ok(response: Response): Promise<Record<string, unknown>> {
-  expect(response.status, await response.clone().text()).toBe(200);
-  return json(response);
-}
-
-async function expectRefused(response: Response): Promise<void> {
-  const refusal = errorResponse(notFound());
-  expect({ status: response.status, body: await response.text() }).toEqual({
-    status: refusal.status,
-    body: await refusal.text(),
-  });
-}
-
-async function createLink(f: Fixture, paths: string[] = ["docs"], access = "view"): Promise<Link> {
+async function createLink(f: Fixture, paths: string[] = ["docs"]): Promise<Link> {
   const shareId = await createShare(f.h, OWNER, WORKSPACE, {
     recipientUserId: "seed-recipient",
     paths,
   });
   const link = await ok(
-    await f.h(request(OWNER, `/sync/${WORKSPACE}/shares/${shareId}/links`, jsonBody({ access }))),
+    await f.h(
+      request(OWNER, `/sync/${WORKSPACE}/shares/${shareId}/links`, jsonBody({ access: "view" })),
+    ),
   );
   const secret = linkSecret(link.url);
   return { shareId, grantId: String(link.grantId), secret, resource: resourceFor(secret) };
-}
-
-function internal(
-  f: Fixture,
-  path: string,
-  body: unknown,
-  exchangeKey: string | null = RELAY_EXCHANGE_KEY,
-): Promise<Response> {
-  const headers: Record<string, string> = { "content-type": "application/json" };
-  if (exchangeKey !== null) headers["x-dohc-relay-exchange-key"] = exchangeKey;
-  return f.h(
-    request(null, `/sync/link/${path}`, { method: "POST", headers, body: JSON.stringify(body) }),
-  );
 }
 
 async function registerClient(f: Fixture, redirectUris: string[] = [REDIRECT]): Promise<string> {
@@ -131,13 +98,12 @@ function begin(
   link: Link,
   clientId: string,
   redirectUri = REDIRECT,
-  verifier = VERIFIER,
 ): Promise<Response> {
   return internal(f, "agent-authorizations", {
     clientId,
     resource: link.resource,
     redirectUri,
-    codeChallenge: pkceS256Challenge(verifier),
+    codeChallenge: pkceS256Challenge(VERIFIER),
     codeChallengeMethod: "S256",
     state: "agent-state",
   });
@@ -155,15 +121,10 @@ function decide(
   return internal(f, "agent-authorizations/decision", { requestId, decision });
 }
 
-async function authorize(
-  f: Fixture,
-  link: Link,
-  clientId: string,
-  redirectUri = REDIRECT,
-): Promise<string> {
-  const requestId = String((await ok(await begin(f, link, clientId, redirectUri))).requestId);
+async function authorize(f: Fixture, link: Link, clientId: string): Promise<string> {
+  const requestId = await beginRequest(f, link, clientId);
   const decided = await ok(await decide(f, requestId));
-  expect(decided).toMatchObject({ redirectUri, state: "agent-state" });
+  expect(decided).toMatchObject({ redirectUri: REDIRECT, state: "agent-state" });
   return String(decided.code);
 }
 
@@ -228,10 +189,9 @@ function listAgents(
   f: Fixture,
   user: string,
   link: Link,
-  options: { workspaceId?: string; cursor?: string } = {},
+  workspaceId = WORKSPACE,
 ): Promise<Response> {
-  const query = options.cursor ? `?cursor=${encodeURIComponent(options.cursor)}` : "";
-  return f.h(request(user, `${agentsPath(link, options.workspaceId)}${query}`));
+  return f.h(request(user, agentsPath(link, workspaceId)));
 }
 
 function disconnect(
@@ -380,7 +340,7 @@ describe("agent sign-in for share links", () => {
     await expectRefused(await begin(f, link, narrow, "https://evil.example.test/callback"));
 
     const both = await registerClient(f, [REDIRECT, OTHER_REDIRECT]);
-    const code = await authorize(f, link, both, REDIRECT);
+    const code = await authorize(f, link, both);
     await expectRefused(
       await redeem(f, {
         clientId: both,
@@ -438,7 +398,7 @@ describe("agent sign-in for share links", () => {
     const other = await createLink(f, ["notes"]);
     const agent = await connect(f, link);
 
-    await expectRefused(await listAgents(f, OWNER, link, { workspaceId: OWNER_SECOND_WORKSPACE }));
+    await expectRefused(await listAgents(f, OWNER, link, OWNER_SECOND_WORKSPACE));
     await expectRefused(
       await disconnect(f, OWNER, link, agent.connectionId, OWNER_SECOND_WORKSPACE),
     );
@@ -455,64 +415,37 @@ describe("agent sign-in for share links", () => {
     await ok(await refresh(f, agent.clientId, agent.refreshToken, link.resource));
   });
 
-  // Each change, once through the owner route and once straight in storage, so a
-  // race can commit it inside a sign-in step after the route has read its request.
-  const changes: Array<
-    [
-      name: string,
-      change: (f: Fixture, link: Link) => Promise<Response>,
-      changeInStorage: (storage: SyncRelayStorage, link: Link, atMs: number) => unknown,
-    ]
-  > = [
-    [
-      "End link",
-      endLink,
-      (storage, link, atMs) =>
-        storage.revokeShareGrant({
-          shareId: link.shareId,
-          grantId: link.grantId,
-          revokedAtMs: atMs,
-        }),
-    ],
-  ];
+  it("ends the link's connections, pending consent, and unredeemed codes", async () => {
+    const f = await fixture();
+    const link = await createLink(f);
+    const other = await createLink(f, ["notes"]);
+    const agent = await connect(f, link);
+    const bystander = await connect(f, other);
+    const pending = await beginRequest(f, link, agent.clientId);
+    const code = await authorize(f, link, agent.clientId);
 
-  describe.each(changes)("%s", (_name, change, changeInStorage) => {
-    it("ends the link's connections, pending consent, and unredeemed codes", async () => {
-      const f = await fixture();
-      const link = await createLink(f);
-      const other = await createLink(f, ["notes"]);
-      const agent = await connect(f, link);
-      const bystander = await connect(f, other);
-      const pending = await beginRequest(f, link, agent.clientId);
-      const code = await authorize(f, link, agent.clientId);
+    await ok(await endLink(f, link));
 
-      await ok(await change(f, link));
-
-      await expectRefused(await introspect(f, agent.accessToken));
-      await expectRefused(await refresh(f, agent.clientId, agent.refreshToken, link.resource));
-      await expectRefused(
-        await internal(f, "agent-authorizations/consent", { requestId: pending }),
-      );
-      await expectRefused(await decide(f, pending));
-      await expectRefused(
-        await redeem(f, { clientId: agent.clientId, code, resource: link.resource }),
-      );
-      const remaining = inspect(f.dbPath, (db) => ({
-        authorizations: db
-          .prepare(
-            "SELECT COUNT(*) AS count FROM sync_relay_agent_authorizations WHERE grant_id = ?",
-          )
-          .get(link.grantId)?.count,
-        tokens: db
-          .prepare("SELECT COUNT(*) AS count FROM sync_relay_agent_tokens WHERE connection_id = ?")
-          .get(agent.connectionId)?.count,
-        status: db
-          .prepare("SELECT status FROM sync_relay_agent_connections WHERE connection_id = ?")
-          .get(agent.connectionId)?.status,
-      }));
-      expect(remaining).toEqual({ authorizations: 0, tokens: 0, status: "retired" });
-      await ok(await introspect(f, bystander.accessToken));
-    });
+    await expectRefused(await introspect(f, agent.accessToken));
+    await expectRefused(await refresh(f, agent.clientId, agent.refreshToken, link.resource));
+    await expectRefused(await internal(f, "agent-authorizations/consent", { requestId: pending }));
+    await expectRefused(await decide(f, pending));
+    await expectRefused(
+      await redeem(f, { clientId: agent.clientId, code, resource: link.resource }),
+    );
+    const remaining = inspect(f.dbPath, (db) => ({
+      authorizations: db
+        .prepare("SELECT COUNT(*) AS count FROM sync_relay_agent_authorizations WHERE grant_id = ?")
+        .get(link.grantId)?.count,
+      tokens: db
+        .prepare("SELECT COUNT(*) AS count FROM sync_relay_agent_tokens WHERE connection_id = ?")
+        .get(agent.connectionId)?.count,
+      status: db
+        .prepare("SELECT status FROM sync_relay_agent_connections WHERE connection_id = ?")
+        .get(agent.connectionId)?.status,
+    }));
+    expect(remaining).toEqual({ authorizations: 0, tokens: 0, status: "retired" });
+    await ok(await introspect(f, bystander.accessToken));
   });
 
   it("refuses an expired consent request, an expired code, and an expired access token", async () => {

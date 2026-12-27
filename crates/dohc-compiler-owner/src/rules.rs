@@ -187,28 +187,20 @@ fn absent_syscalls() -> Result<BpfProgram, Box<dyn std::error::Error>> {
 /// signal no process, itself included: Node and esbuild need no signal to
 /// compile, the owner does all stopping, and seccomp cannot keep signals
 /// inside the tree as Seatbelt does.
+#[allow(non_upper_case_globals)] // Local syscall numbers follow libc naming.
 fn refused_syscalls() -> Result<BpfProgram, Box<dyn std::error::Error>> {
     use libc::*;
     // libc 0.2.189 omits these. Linux 6.6 through 6.17 number them alike on
     // every architecture.
     #[cfg(target_arch = "aarch64")]
-    #[allow(non_upper_case_globals)]
     const SYS_fchmodat2: c_long = 452;
-    #[allow(non_upper_case_globals)]
     const SYS_setxattrat: c_long = 463;
-    #[allow(non_upper_case_globals)]
     const SYS_getxattrat: c_long = 464;
-    #[allow(non_upper_case_globals)]
     const SYS_listxattrat: c_long = 465;
-    #[allow(non_upper_case_globals)]
     const SYS_removexattrat: c_long = 466;
-    #[allow(non_upper_case_globals)]
     const SYS_statmount: c_long = 457;
-    #[allow(non_upper_case_globals)]
     const SYS_listmount: c_long = 458;
-    #[allow(non_upper_case_globals)]
     const SYS_file_getattr: c_long = 468;
-    #[allow(non_upper_case_globals)]
     const SYS_file_setattr: c_long = 469;
     let mut rules: BTreeMap<i64, Vec<SeccompRule>> = BTreeMap::new();
     for syscall in [

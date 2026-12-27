@@ -25,7 +25,7 @@ afterEach(() => {
   vi.restoreAllMocks();
 });
 
-function owner(spawned = true) {
+function owner() {
   vi.useFakeTimers();
   vi.stubGlobal(
     "process",
@@ -45,9 +45,33 @@ function owner(spawned = true) {
   const running = runOwnedCompilerProcess(runtime, { input: Buffer.alloc(0), bounds });
   // Attach the rejection handler before advancing the deadline.
   const outcome = running.catch((error) => error);
-  if (spawned) child.emit("spawn");
+  child.emit("spawn");
   return { child, outcome };
 }
+
+it("returns only compiler output on success", async () => {
+  const { child, outcome } = owner();
+  child.stdout.write("compiled");
+  child.stderr.write("warning\n");
+  child.emit("close", 0, null);
+  expect(await outcome).toStrictEqual({ stdout: Buffer.from("compiled") });
+});
+
+it("keeps diagnostics on a failed exit", async () => {
+  const { child, outcome } = owner();
+  child.stderr.write("compile failed\n");
+  child.emit("close", 1, null);
+  expect(await outcome).toMatchObject({ reason: "exit", diagnostics: "compile failed\n" });
+});
+
+it("stops the compiler when diagnostics exceed the byte limit", async () => {
+  const { child, outcome } = owner();
+  child.stderr.write(Buffer.alloc(bounds.maxErrorBytes, 65));
+  expect(child.kill).not.toHaveBeenCalled();
+  child.stderr.write("!");
+  expect(await outcome).toMatchObject({ reason: "stderr" });
+  expect(child.kill).toHaveBeenCalledOnce();
+});
 
 it("keeps stage timings and a bounded, redacted stderr tail on a supervisor timeout", async () => {
   const { child, outcome } = owner();

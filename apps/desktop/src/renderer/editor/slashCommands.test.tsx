@@ -1,23 +1,14 @@
 // @vitest-environment jsdom
 import { beforeEach, describe, expect, it } from "vitest";
+import { stubRangeRects } from "./editorLayout.testSupport";
 import { Editor, Extension } from "@tiptap/core";
-import { StarterKit } from "@tiptap/starter-kit";
 import * as Y from "yjs";
 import { bodySequencePositions } from "./collabPositions";
-import { TableKit } from "@tiptap/extension-table";
 import { markdownToYDoc } from "@dohc/ydoc-projection";
-import {
-  DohcMarkdownTable,
-  DohcTaskItem,
-  MarkdownBulletList,
-  MarkdownListItem,
-  MarkdownOrderedList,
-  MarkdownTaskList,
-} from "@dohc/ydoc-projection/markdown-extensions";
 import * as bodySequenceEditor from "@dohc/ydoc-projection/body-sequence-editor";
 import { BodySequence } from "@dohc/ydoc-projection/body-sequence-tiptap";
 import { declareBodySequence } from "@dohc/ydoc-projection/body-sequence-yjs";
-import { desktopMarkdownExtensions } from "./extensions";
+import { liveEditorExtensions } from "./liveEditor.testSupport";
 import {
   CLOSED_SLASH_COMMAND_STATE,
   dismissSlashCommand,
@@ -30,26 +21,7 @@ import { insertBlockAfter } from "./blockControls";
 
 // The plugin calls view.coordsAtPos, which reaches into DOM Range measurement
 // that jsdom lacks.
-beforeEach(() => {
-  Object.defineProperty(Range.prototype, "getClientRects", {
-    configurable: true,
-    value: () => [],
-  });
-  Object.defineProperty(Range.prototype, "getBoundingClientRect", {
-    configurable: true,
-    value: () => ({
-      bottom: 0,
-      height: 0,
-      left: 0,
-      right: 0,
-      top: 0,
-      width: 0,
-      x: 0,
-      y: 0,
-      toJSON: () => {},
-    }),
-  });
-});
+beforeEach(stubRangeRects);
 
 describe("the gutter '+' slash menu", () => {
   it("keeps gutter '+' in pure UI state with zero Y.Doc mutation until typing or picking a block", () => {
@@ -137,21 +109,7 @@ function makeSequenceSlashEditor(markdown: string) {
   const editor = new Editor({
     element: document.createElement("div"),
     extensions: [
-      ...desktopMarkdownExtensions,
-      StarterKit.configure({
-        trailingNode: false,
-        undoRedo: false,
-        bulletList: false,
-        orderedList: false,
-        listItem: false,
-      }),
-      MarkdownBulletList,
-      MarkdownListItem,
-      MarkdownOrderedList,
-      MarkdownTaskList,
-      DohcTaskItem,
-      TableKit.configure({ table: false }),
-      DohcMarkdownTable,
+      ...liveEditorExtensions(),
       BodySequence.configure({
         sequence: ydoc.getText("sequence"),
         containers: ydoc.getMap("containers"),

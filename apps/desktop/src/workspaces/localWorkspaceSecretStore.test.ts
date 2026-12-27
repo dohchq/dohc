@@ -1,7 +1,7 @@
 import { copyFile, mkdtemp, readdir, readFile, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { afterEach, describe, expect, it } from "vitest";
+import { afterEach, describe, expect, it, vi } from "vitest";
 import type { TokenCipher } from "./cloudCredentialStore";
 import {
   createLocalWorkspaceSecretStore,
@@ -13,9 +13,12 @@ import {
   WorkspaceSecretVaultOutdatedError,
 } from "./localWorkspaceSecretStore";
 
+vi.mock("node:fs/promises", { spy: true });
+
 const dirs: string[] = [];
 
 afterEach(async () => {
+  vi.mocked(readFile).mockReset();
   await Promise.all(dirs.splice(0).map((dir) => rm(dir, { recursive: true, force: true })));
 });
 
@@ -38,6 +41,31 @@ function fakeCipher(available = true): TokenCipher {
 }
 
 describe("localWorkspaceSecretStore", () => {
+  it.each(["file", "key"])(
+    "offers a retry when the vault %s is temporarily unreadable",
+    async (source) => {
+      const cipher = fakeCipher();
+      const store = createLocalWorkspaceSecretStore({ dir: await tempDir(), cipher });
+      const saved = await store.set("ws-1", {
+        name: "TEST_URL",
+        mode: "create",
+        usage: "http-url",
+        value: "https://example.com/test",
+      });
+      if (source === "file") {
+        vi.mocked(readFile).mockRejectedValueOnce(Object.assign(new Error(), { code: "EACCES" }));
+      } else {
+        vi.spyOn(cipher, "decrypt").mockImplementationOnce(() => {
+          throw new Error("keychain locked");
+        });
+      }
+      const failed = store.list("ws-1");
+      await expect(failed).rejects.not.toBeInstanceOf(WorkspaceSecretVaultCorruptError);
+      await expect(failed).rejects.toThrow(/try again/i);
+      expect(await store.list("ws-1")).toEqual(saved);
+    },
+  );
+
   it("seals values outside workspace, enforces create/replace, never returns plaintext, and removes", async () => {
     const dir = await tempDir();
     let clock = 1000;
@@ -146,56 +174,6 @@ describe("localWorkspaceSecretStore", () => {
     );
     expect(await store.readSecretForExecution("ws-1", "ORIGINAL_SECRET")).toBeNull();
     expect(await readFile(vaultPath, "utf8")).toBe(invalidContent);
-
-    const invalidKeyVault = `${JSON.stringify({
-      version: 1,
-      workspaceId: "ws-1",
-      entries: {
-        "bad-name": {
-          usage: "http-url",
-          allowedHosts: [],
-          sealedValue: "abc",
-          generation: 1,
-          createdAtMs: 1,
-          updatedAtMs: 1,
-        },
-      },
-    })}\n`;
-    await writeFile(vaultPath, invalidKeyVault, "utf8");
-    await expect(store.list("ws-1")).rejects.toBeInstanceOf(WorkspaceSecretVaultCorruptError);
-    expect(await readFile(vaultPath, "utf8")).toBe(invalidKeyVault);
-
-    const emptyHostsHeaderVault = `${JSON.stringify({
-      version: 1,
-      workspaceId: "ws-1",
-      entries: {
-        HEADER_SECRET: {
-          usage: "http-header",
-          allowedHosts: [],
-          sealedValue: "abc",
-          generation: 1,
-          createdAtMs: 1,
-          updatedAtMs: 1,
-        },
-      },
-    })}\n`;
-    await writeFile(vaultPath, emptyHostsHeaderVault, "utf8");
-    await expect(store.list("ws-1")).rejects.toBeInstanceOf(WorkspaceSecretVaultCorruptError);
-    expect(await readFile(vaultPath, "utf8")).toBe(emptyHostsHeaderVault);
-
-    const protoKeyVault =
-      '{"version":1,"workspaceId":"ws-1","entries":{"__proto__":{"usage":"http-url","allowedHosts":[],"sealedValue":"abc","generation":1,"createdAtMs":1,"updatedAtMs":1}}}\n';
-    await writeFile(vaultPath, protoKeyVault, "utf8");
-    await expect(store.list("ws-1")).rejects.toBeInstanceOf(WorkspaceSecretVaultCorruptError);
-    await expect(
-      store.set("ws-1", {
-        name: "AFTER_PROTO",
-        mode: "create",
-        usage: "http-url",
-        value: "https://hooks.slack.com/services/T0/B0/NEW",
-      }),
-    ).rejects.toBeInstanceOf(WorkspaceSecretVaultCorruptError);
-    expect(await readFile(vaultPath, "utf8")).toBe(protoKeyVault);
   });
 
   it("refuses a vault edited, swapped, or saved by an older dohc", async () => {

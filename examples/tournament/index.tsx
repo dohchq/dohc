@@ -3,7 +3,7 @@ import { createRoot } from "react-dom/client";
 import { AppProvider, isAppBackendError, mutationKey, useApp } from "dohc/app";
 import { Dashboard } from "./spectator/Dashboard";
 import type { ScoreActions } from "./spectator/Courts";
-import { ChevronDown, ChevronUp, Plus, Trophy, X } from "./spectator/Icons";
+import { ChevronDown, ChevronUp, Plus, Trophy, X } from "dohc/icons";
 import {
   HISTORY_LIMIT,
   gameScores,
@@ -100,8 +100,7 @@ function Organizer() {
       const target = owner ?? shownId ?? tournamentId;
       if (!target || (!owner && !isCurrent(target))) return null;
       const point = operation === "scorePoint";
-      const hold = !point || !draining.current.has(match.id);
-      if (hold) setPending((current) => new Set(current).add(match.id));
+      if (!point) setPending((current) => new Set(current).add(match.id));
       try {
         const reply = await client.invoke<Match | Completed>(
           operation,
@@ -109,7 +108,7 @@ function Organizer() {
           key,
         );
         const saved = "match" in reply.result ? reply.result.match : reply.result;
-        if (point && draining.current.has(match.id)) {
+        if (point) {
           setTapList(match.id, (tapsRef.current.get(match.id) ?? []).slice(1));
           setSending((sent) => new Map(sent).set(match.id, saved.version));
         }
@@ -181,7 +180,7 @@ function Organizer() {
           });
         return null;
       } finally {
-        if (hold)
+        if (!point)
           setPending((current) => {
             const next = new Set(current);
             next.delete(match.id);
@@ -305,7 +304,6 @@ function Organizer() {
     [live.syncedAt],
   );
 
-  const owner = live.data?.tournament?.id;
   const actions = useMemo<ScoreActions>(
     () => ({
       pending: stale.size > 0 ? new Set([...pending, ...stale.keys()]) : pending,
@@ -315,9 +313,9 @@ function Organizer() {
       start: (match: Match, court: Court) =>
         void run(match, "startMatch", { courtId: court.id }, mutationKey("startMatch")),
       point: (match: Match, side: Side) => {
-        if (!owner) return;
+        if (!shownId) return;
         setTapList(match.id, [...(tapsRef.current.get(match.id) ?? []), side]);
-        void drain(match, owner);
+        void drain(match, shownId);
       },
       undo: (match: Match) => void run(match, "undoPoint", {}, mutationKey("undoPoint")),
       complete: (match: Match) =>
@@ -332,7 +330,7 @@ function Organizer() {
       move: (match: Match, court: Court) =>
         void run(match, "moveMatch", { courtId: court.id }, mutationKey("moveMatch")),
     }),
-    [pending, stale, taps, sending, live.switching, owner, run, drain, setTapList],
+    [pending, stale, taps, sending, live.switching, shownId, run, drain, setTapList],
   );
 
   const setVisibility = async (tournament: Tournament, visibility: Visibility) => {
@@ -529,11 +527,8 @@ function SetupDrawer({
   const [pasteProblem, setPasteProblem] = useState<string | null>(null);
   const panel = useRef<HTMLFormElement | null>(null);
   const opener = useRef<Element | null>(document.activeElement);
-  const problem = useMemo(() => rosterProblem(entries), [entries]);
-  const sorted = useMemo(
-    () => byRating(entries).every((entry, index) => entry === entries[index]),
-    [entries],
-  );
+  const problem = rosterProblem(entries);
+  const sorted = byRating(entries).every((entry, index) => entry === entries[index]);
   const focusRow = (index: number, selector: string) =>
     window.requestAnimationFrame(() => {
       const found = [

@@ -1,7 +1,5 @@
+import { listen, html } from "./helpers/htmlServer";
 import { expect, test, type Page } from "@playwright/test";
-import { once } from "node:events";
-import { createServer } from "node:http";
-import type { AddressInfo } from "node:net";
 import { launchDesktopApp, type LaunchedDesktopApp } from "./helpers/desktopApp";
 import { cameraStill, cleanupDesktopWorkspace, createTempWorkspace } from "./helpers/workspace";
 
@@ -39,13 +37,10 @@ async function frames(page: Page, act: () => Promise<unknown>): Promise<Camera[]
 }
 
 test("@canvas-camera zooming glides, letting go of a pan coasts, and any press or scroll stops it", async () => {
-  const server = createServer((_request, response) => {
-    response.writeHead(200, { "content-type": "text/html; charset=utf-8" });
-    response.end("<!doctype html><title>Tall</title><div style='height:9000px'>Tall</div>");
-  });
-  server.listen(0, "127.0.0.1");
-  await once(server, "listening");
-  const address = `127.0.0.1:${(server.address() as AddressInfo).port}`;
+  const { server, base } = await listen(
+    html("<title>Tall</title><div style='height:9000px'>Tall</div>"),
+  );
+  const address = new URL(base).host;
   const workspace = await createTempWorkspace();
   let desktop: LaunchedDesktopApp | null = null;
   try {

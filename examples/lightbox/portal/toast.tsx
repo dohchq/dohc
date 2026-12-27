@@ -1,3 +1,4 @@
+import { X } from "dohc/icons";
 import {
   createContext,
   useCallback,
@@ -8,7 +9,6 @@ import {
   useState,
   type ReactNode,
 } from "react";
-import { CloseGlyph } from "./glyphs";
 
 interface Toast {
   readonly id: number;
@@ -40,6 +40,10 @@ export function useToast(): Show {
 export function ToastStack() {
   const { toasts, dismiss, claim } = useContext(StackContext);
   useEffect(claim, [claim]);
+  return <ToastList toasts={toasts} dismiss={dismiss} />;
+}
+
+function ToastList({ toasts, dismiss }: { toasts: readonly Toast[]; dismiss(id: number): void }) {
   return (
     <div className="lb-toasts" role="status" aria-live="polite">
       {toasts.map((toast) => (
@@ -64,7 +68,7 @@ export function ToastStack() {
             title="Dismiss"
             onClick={() => dismiss(toast.id)}
           >
-            <CloseGlyph size={14} />
+            <X size={14} strokeWidth={1.75} aria-hidden="true" />
           </button>
         </div>
       ))}
@@ -106,18 +110,8 @@ export function ToastProvider({ children }: { children: ReactNode }) {
     <ToastContext.Provider value={show}>
       <StackContext.Provider value={stack}>
         {children}
-        {claims ? null : <Inline toasts={toasts} dismiss={dismiss} />}
+        {claims ? null : <ToastList toasts={toasts} dismiss={dismiss} />}
       </StackContext.Provider>
     </ToastContext.Provider>
   );
 }
-
-function Inline({ toasts, dismiss }: { toasts: readonly Toast[]; dismiss(id: number): void }) {
-  return (
-    <StackContext.Provider value={{ toasts, dismiss, claim: noClaim }}>
-      <ToastStack />
-    </StackContext.Provider>
-  );
-}
-
-const noClaim = () => () => undefined;

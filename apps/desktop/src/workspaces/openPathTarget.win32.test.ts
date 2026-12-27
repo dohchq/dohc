@@ -16,10 +16,6 @@ const entries: Record<string, "file" | "folder"> = {
   [home]: "folder",
   "C:\\Work": "folder",
   "C:\\Work\\Notes\\a.md": "file",
-  "C:\\Users\\sam\\Downloads\\notes.md": "file",
-  "C:\\Users\\sam\\todo.txt": "file",
-  "C:\\todo.txt": "file",
-  "D:\\Work\\a.md": "file",
 };
 const canonical = new Map(Object.keys(entries).map((path) => [path.toLowerCase(), path]));
 

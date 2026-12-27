@@ -1,4 +1,5 @@
 // @vitest-environment jsdom
+import { SYNCED } from "../../testing/syncStatus";
 import {
   act,
   cleanup,
@@ -9,10 +10,12 @@ import {
   waitFor,
   within,
 } from "@testing-library/react";
+import { useEffect } from "react";
 import userEvent from "@testing-library/user-event";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import {
   INVALID_USAGE_RECORD,
+  type DohcDesktopBridge,
   type CaptureRecoveryStatusResult,
   type ChatDispatchNoticesEvent,
   type CollectionCopiesLeft,
@@ -28,12 +31,13 @@ import {
   type UsageRecordResult,
   type WorkspaceSummary,
 } from "../../ipc/bridgeContract";
+import { DEFAULT_WORKSPACE_SETTINGS } from "../../workspaces/workspaceSettings";
 import { DEFAULT_USER_SETTINGS } from "../../settings/userSettings";
 import { deferred } from "../../testing/deferred";
 import { resetOrphanedDrafts } from "../orphanedDrafts";
 import { WorkspaceSessionProvider } from "../workspace/workspaceSession";
 import { StandaloneNotices } from "./connectionNotices";
-import { reportInstallationFailure } from "./installationNotices";
+import { reportInstallationFailure, useInstallationNotices } from "./installationNotices";
 import { CAPTURE_RECOVERY_TITLE } from "./useCaptureRecoveryNotices";
 import type { SentNotices } from "./useSentNotices";
 import {
@@ -56,15 +60,6 @@ const HOME_B: WorkspaceSummary = {
   rootPath: "/home/sam/dohc/fair",
   kind: "personal",
   mode: "local-first",
-};
-
-const SYNCED: SyncStatusResult = {
-  state: "synced",
-  pendingChangeCount: 0,
-  lastSyncedAtMs: null,
-  historyRecordingUnavailable: false,
-  historyShareView: false,
-  liveSessionsGeneration: 0,
 };
 
 const draftRecord = (path: string, text: string): LiveDraftRecoveryRecord => ({
@@ -94,78 +89,22 @@ type Answers = {
   registerChatDispatchNotices: (input: {
     workspaceId: string;
   }) => Promise<ChatDispatchNoticesEvent>;
-  listChatChannels: (input: { workspaceId: string }) => Promise<{
-    channels: Array<{
-      id: string;
-      name: string;
-      slug: string;
-      kind: "channel" | "agent" | "dm";
-      createdAtMs: number;
-      updatedAtMs: number;
-      threadCount: number;
-      unreadCount: number;
-    }>;
-    fileThreads: unknown[];
-  }>;
-  listChannelThreads: (input: {
-    workspaceId: string;
-    channelId: string;
-    lane: "chat" | "posts";
-  }) => Promise<{
-    threads: Array<{
-      id: string;
-      channelId: string;
-      lane: "chat" | "posts";
-      title: string;
-      createdAtMs: number;
-      updatedAtMs: number;
-      messageCount: number;
-      lastReadSequence: number;
-      unreadCount: number;
-    }>;
-  }>;
+  listChatChannels: DohcDesktopBridge["listChatChannels"];
+  listChannelThreads: DohcDesktopBridge["listChannelThreads"];
 };
 let answers: Answers;
 let draftsChanged: ((event: LiveDraftRecoveryChangedEvent) => void) | null;
 let usageRecordStopped: (() => void) | null;
 let signInNotEnded: ((session: SignInNotEndedEvent) => void) | null;
 let chatDispatchListener: ((event: ChatDispatchNoticesEvent) => void) | null;
-let bridgeSpies: {
-  retryFileObservation: ReturnType<typeof vi.fn>;
-  cloudStopSync: ReturnType<typeof vi.fn>;
-};
-
+let retryFileObservation: ReturnType<typeof vi.fn>;
 function stubBridge(): void {
-  const retryFileObservation = vi.fn((input: { workspaceId: string }) =>
+  retryFileObservation = vi.fn((input: { workspaceId: string }) =>
     answers.retryFileObservation(input),
   );
-  const cloudStopSync = vi.fn(() => answers.cloudStopSync());
-  bridgeSpies = { retryFileObservation, cloudStopSync };
   const named: Record<string, unknown> = {
     platform: "win32",
-    listLiveDraftRecovery: vi.fn((input: { workspaceId: string }) =>
-      answers.listLiveDraftRecovery(input),
-    ),
-    readCrashReport: vi.fn(() => answers.readCrashReport()),
-    listKeptTyping: vi.fn(() => answers.listKeptTyping()),
-    getCaptureRecoveryStatus: vi.fn((input: { workspaceId: string }) =>
-      answers.getCaptureRecoveryStatus(input),
-    ),
-    listOwnerLiveRecoveryPackages: vi.fn((input: { workspaceId: string }) =>
-      answers.listOwnerLiveRecoveryPackages(input),
-    ),
-    readCollectionCopiesLeft: vi.fn(() => answers.readCollectionCopiesLeft()),
-    readUsageRecord: vi.fn(() => answers.readUsageRecord()),
     retryFileObservation,
-    cloudStopSync,
-    registerChatDispatchNotices: vi.fn((input: { workspaceId: string }) =>
-      answers.registerChatDispatchNotices(input),
-    ),
-    listChatChannels: vi.fn((input: { workspaceId: string }) => answers.listChatChannels(input)),
-    listChannelThreads: vi.fn(
-      (input: { workspaceId: string; channelId: string; lane: "chat" | "posts" }) =>
-        answers.listChannelThreads(input),
-    ),
     onLiveDraftRecoveryChanged: (listener: (event: LiveDraftRecoveryChangedEvent) => void) => {
       draftsChanged = listener;
       return () => {
@@ -197,6 +136,9 @@ function stubBridge(): void {
       get(target, key) {
         if (typeof key !== "string" || key === "then") return undefined;
         if (key in target) return target[key];
+        if (Object.hasOwn(answers, key))
+          return (...args: unknown[]) =>
+            Reflect.apply(answers[key as keyof Answers], answers, args);
         if (/^on[A-Z]/u.test(key)) return () => () => undefined;
         return () => new Promise(() => undefined);
       },
@@ -282,6 +224,8 @@ const STATUS_READS = {
 
 function Canvas({ onHandle, ...rest }: OwnerProps & { workspace: WorkspaceSummary }) {
   const notices = useWorkspaceNotices({
+    workspaces: [rest.workspace],
+    onSwitchWorkspace: vi.fn(),
     userSettings: null,
     syncStatus: SYNCED,
     ready: true,
@@ -673,6 +617,24 @@ describe("WorkspaceNotices", () => {
     expect(screen.queryByTestId("first-run-privacy-dialog")).toBeNull();
   });
 
+  it("reports settings ignored on the Privacy read after the workspace opened", async () => {
+    const user = userEvent.setup();
+    let handle = null as WorkspaceNoticesHandle | null;
+    const stored = { settings: DEFAULT_WORKSPACE_SETTINGS, source: "stored" as const };
+    const read = vi
+      .fn()
+      .mockResolvedValueOnce(stored)
+      .mockResolvedValue({ ...stored, ignored: [{ key: "oldThing", reason: "unknown" }] });
+    Object.assign(window.dohcDesktop!, { getWorkspaceSettings: read });
+    render(<Owner onHandle={(next) => (handle = next)} />);
+    await waitFor(() => expect(read).toHaveBeenCalledOnce());
+    act(() => handle?.openPrivacy());
+    const dialog = await screen.findByTestId("first-run-privacy-dialog");
+    await waitFor(() => expect(read).toHaveBeenCalledTimes(2));
+    await user.click(within(dialog).getByRole("button", { name: "Close privacy settings" }));
+    const center = await openNotices(user);
+    expect(await within(center).findByText(/dohc ignored oldThing/)).toBeTruthy();
+  });
   it("still opens Usage record controls in Privacy when user settings are unavailable", async () => {
     let handle = null as WorkspaceNoticesHandle | null;
     answers.readUsageRecord = async () => ({
@@ -709,7 +671,7 @@ describe("WorkspaceNotices", () => {
 
     // Retry clears the failure and resets filedObservationFailure so a later same-reason status re-files.
     await user.click(within(row).getByRole("button", { name: "Try again" }));
-    await waitFor(() => expect(bridgeSpies.retryFileObservation).toHaveBeenCalledOnce());
+    await waitFor(() => expect(retryFileObservation).toHaveBeenCalledOnce());
     await waitFor(() => expect(screen.queryByTestId("notice-center")).toBeNull());
 
     rerender(<Owner syncStatus={{ ...SYNCED, fileObservationFailure: "unavailable" }} />);
@@ -802,7 +764,6 @@ describe("WorkspaceNotices", () => {
               {
                 id: "thread-1",
                 channelId: "chan-room",
-                lane: "chat",
                 title: "",
                 createdAtMs: 1,
                 updatedAtMs: 1,
@@ -813,7 +774,6 @@ describe("WorkspaceNotices", () => {
               {
                 id: "thread-2",
                 channelId: "chan-room",
-                lane: "chat",
                 title: "",
                 createdAtMs: 2,
                 updatedAtMs: 2,
@@ -907,7 +867,6 @@ describe("WorkspaceNotices", () => {
               {
                 id: "thread-only",
                 channelId: "chan-single",
-                lane: "chat",
                 title: "",
                 createdAtMs: 1,
                 updatedAtMs: 1,
@@ -977,7 +936,30 @@ describe("WorkspaceNotices", () => {
     ).closest("li")!;
     await user.click(within(connRow2).getByRole("button", { name: "Try again" }));
     expect(onConnectServer).toHaveBeenCalledWith("https://cloud.dohc.test");
+
+    // One with nothing to try again offers no Try again.
+    act(() => reportInstallationFailure({ message: "You left too soon.", serverUrl: null }));
+    const leftRow = (
+      await within(await openNotices(user)).findByText("You left too soon.")
+    ).closest("li")!;
+    expect(within(leftRow).queryByRole("button", { name: "Try again" })).toBeNull();
   });
+});
+
+it("hears a failure from the moment its home starts to open", () => {
+  // Opening a home ends the work of the one left, which then says so.
+  const left = { message: "You left too soon.", serverUrl: null };
+  function Opening() {
+    useEffect(() => reportInstallationFailure(left), []);
+    return null;
+  }
+  const heard = vi.fn();
+  function Shell() {
+    useInstallationNotices(heard);
+    return <Opening />;
+  }
+  render(<Shell />);
+  expect(heard).toHaveBeenCalledExactlyOnceWith(left);
 });
 
 it("keeps the children's handle when the shell re-renders with the same props", async () => {
@@ -1022,7 +1004,7 @@ describe("a note whose edits dohc kept but could not save", () => {
     "save-pending",
     "markdown-save-pending",
     "Edits not saved to list.md",
-    "The file still needs saving. dohc kept your edits. Open the note to save them.",
+    "The file still needs saving. dohc kept your edits. Open it to save them.",
     "stock/list.md",
   );
   const other = refusal(
@@ -1033,15 +1015,9 @@ describe("a note whose edits dohc kept but could not save", () => {
     "stock/fair.md",
   );
   const sent = (notices: NoticeRow[], toast: NoticeRow | null = null): SentNotices => ({
-    account: null,
+    ...NO_SENT_NOTICES,
     notices,
-    settled: true,
-    listFailure: null,
-    relist: () => undefined,
     toast,
-    hideToast: () => undefined,
-    read: async () => undefined,
-    dismiss: async () => undefined,
   });
 
   it("offers Open note and no Try again in its own home, beside other refusals", async () => {

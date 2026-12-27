@@ -10,6 +10,7 @@ import {
   exportPortableScene,
   foldScene,
   insertElementRevision,
+  isExcalidrawAssetMimeType,
   lostElementRevisions,
   parseRevisionKey,
   putSceneAsset,
@@ -34,6 +35,14 @@ const element = (id: string, version: number, nonce: number, extra = {}) => ({
 function merge(target: Y.Doc, ...sources: Y.Doc[]) {
   for (const source of sources) Y.applyUpdate(target, Y.encodeStateAsUpdate(source));
 }
+
+it("matches Excalidraw asset MIME types exactly, including the binary fallback", () => {
+  expect(isExcalidrawAssetMimeType("image/jfif")).toBe(true);
+  expect(isExcalidrawAssetMimeType("application/octet-stream")).toBe(true);
+  expect(isExcalidrawAssetMimeType("image/tiff")).toBe(false);
+  expect(isExcalidrawAssetMimeType("IMAGE/PNG")).toBe(false);
+  expect(isExcalidrawAssetMimeType("image/png; charset=utf-8")).toBe(false);
+});
 
 describe("element revisions", () => {
   it("converges in either update order and retains offline branches", () => {
@@ -235,16 +244,18 @@ describe("portable export", () => {
         sha256: "A".repeat(64),
       }),
     ).toThrow("lowercase");
-    expect(() =>
-      putSceneAsset(doc, {
-        id: "x",
-        mimeType: "image/png",
-        created: 1,
-        ref: "x",
-        sha256: SHA256,
-        dataURL: "bytes",
-      }),
-    ).toThrow("unsupported property");
+    for (const unsupported of [{ dataURL: "bytes" }, { extra: true }]) {
+      expect(() =>
+        putSceneAsset(doc, {
+          id: "x",
+          mimeType: "image/png",
+          created: 1,
+          ref: "assets/a.png",
+          sha256: SHA256,
+          ...unsupported,
+        }),
+      ).toThrow("unsupported property");
+    }
     expect(() =>
       putSceneAsset(doc, {
         id: "x",
@@ -254,16 +265,6 @@ describe("portable export", () => {
         sha256: SHA256,
       }),
     ).toThrow("workspace-relative");
-    expect(() =>
-      putSceneAsset(doc, {
-        id: "x",
-        mimeType: "image/png",
-        created: 1,
-        ref: "assets/a.png",
-        sha256: SHA256,
-        extra: true,
-      }),
-    ).toThrow("unsupported property");
     expect(() =>
       insertElementRevision(doc, element("selection", 1, 1, { type: "selection" })),
     ).toThrow("selection");

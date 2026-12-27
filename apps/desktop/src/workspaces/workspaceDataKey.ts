@@ -2,6 +2,7 @@ import { randomBytes } from "node:crypto";
 import { chmod, link, lstat, open, readFile, realpath, rename, rm, stat } from "node:fs/promises";
 import { dirname, join, resolve } from "node:path";
 import { atomicCreateFile } from "../atomicReplaceFile";
+import { hardLinksUnsupported } from "./hardLinksUnsupported";
 import type { SecretFileStoreErrorCode } from "@dohc/workspace-contracts/engine";
 
 export const SECRET_FILE_STORE_RELATIVE_PATH = ".dohc/engine/engine.db";
@@ -18,21 +19,6 @@ export class SecretFileStoreError extends Error {
     this.name = "SecretFileStoreError";
     this.code = code;
   }
-}
-
-function hardLinksUnsupported(error: unknown): boolean {
-  if (typeof error !== "object" || error === null) return false;
-  const { code, syscall } = error as NodeJS.ErrnoException;
-  // libuv maps Windows ERROR_INVALID_FUNCTION (1) to EISDIR and ERROR_NOT_SUPPORTED (50) to ENOTSUP.
-  // Off Windows, match materialize.rs::hard_links_unsupported; Windows EPERM remains a permissions failure.
-  return (
-    syscall === "link" &&
-    (code === "ENOTSUP" ||
-      code === "ENOSYS" ||
-      (process.platform === "win32"
-        ? code === "EISDIR"
-        : code === "EPERM" || code === "EOPNOTSUPP"))
-  );
 }
 
 // exFAT and FAT32 have no hard links. Off Windows, an empty file claims the
@@ -90,15 +76,7 @@ function parseKeyFile(content: string): Buffer {
       "The workspace secret key file is malformed; refusing to touch protected files. dohc never regenerates a key over an existing file, because that would orphan every protected snapshot.",
     );
   }
-  let key: Buffer;
-  try {
-    key = Buffer.from(trimmed.slice(SECRET_KEY_FILE_PREFIX.length), "base64");
-  } catch {
-    throw new SecretFileStoreError(
-      "key-corrupt",
-      "The workspace secret key file is malformed; refusing to touch protected files.",
-    );
-  }
+  const key = Buffer.from(trimmed.slice(SECRET_KEY_FILE_PREFIX.length), "base64");
   if (key.length !== SECRET_KEY_BYTES) {
     throw new SecretFileStoreError(
       "key-corrupt",

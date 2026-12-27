@@ -4,19 +4,13 @@ import { confirmCrashReportSend } from "./crashReportConsent";
 const REQUEST = { host: "reports.example.test", text: "dohc crash report\n\nProcess: main" };
 
 function answering(...responses: number[]) {
-  const asked: {
-    message: string;
-    detail: string;
-    buttons: string[];
-    defaultId: number;
-    cancelId: number;
-  }[] = [];
+  const asked: unknown[] = [];
   const opened: string[] = [];
   return {
     asked,
     opened,
     deps: {
-      showMessageBox: async (options: (typeof asked)[number]) => {
+      showMessageBox: async (options: unknown) => {
         asked.push(options);
         return { response: responses.shift() ?? 2 };
       },

@@ -1,7 +1,6 @@
 import { describe, expect, it } from "vitest";
 import { canvasFolder, inkPath, marker } from "@dohc/workspace-contracts/canvas";
 import { canvasNames, folderName } from "../canvas/connected/model";
-import { allSketchRows } from "../sketches/sketchList";
 import { isLifecycleManagedPath, buildTargetPath } from "../server/fileWrites";
 import { A, B, version } from "../server/testApps";
 import type { WorkspaceFile } from "../server/workspaceReads";
@@ -9,10 +8,29 @@ import {
   appGroups,
   FILES_SHOWN,
   homeItems,
-  homeRows,
+  buildHomeTree,
+  flattenHomeTree,
+  type HomeRow,
+  type FirstFiles,
   withUnsent,
   type HomeInput,
 } from "./homeModel";
+
+function homeRows(
+  files: readonly WorkspaceFile[],
+  expanded: ReadonlySet<string>,
+  options?: {
+    readonly showAllOthers?: boolean;
+    readonly documentCollections?: ReadonlySet<string>;
+    readonly names?: ReadonlyMap<string, string>;
+  },
+): { pages: HomeRow[]; sketches: FirstFiles; others: FirstFiles } {
+  return flattenHomeTree(
+    buildHomeTree(files, options?.documentCollections, options?.names),
+    expanded,
+    options?.showAllOthers,
+  );
+}
 
 const file = (path: string): WorkspaceFile => ({
   path,
@@ -31,7 +49,11 @@ describe("Home's rows", () => {
     const files = [marker(id), path, other].map(file);
     const rows = homeRows(files, new Set());
     expect(rows.sketches.shown.map((row) => row.path)).toEqual([other]);
-    expect(allSketchRows(files).map((row) => row.path)).toEqual([other]);
+    expect(
+      flattenHomeTree(buildHomeTree(files), new Set(), false, true).sketches.shown.map(
+        (row) => row.path,
+      ),
+    ).toEqual([other]);
     expect(isLifecycleManagedPath(path)).toBe(false);
     expect(buildTargetPath(folder, "Drawing-" + id, ".excalidraw").ok).toBe(false);
   });
@@ -58,7 +80,10 @@ describe("Home's rows", () => {
       { path: folder + "/Route.excalidraw", folder: "Porto trip" },
     ]);
     expect(rows.others.shown).toMatchObject([{ path: folder + "/map.png", folder: "Porto trip" }]);
-    expect(allSketchRows(listed, titles)).toMatchObject([{ folder: "Porto trip" }]);
+    expect(
+      flattenHomeTree(buildHomeTree(listed, undefined, titles), new Set(), false, true).sketches
+        .shown,
+    ).toMatchObject([{ folder: "Porto trip" }]);
     expect(folderName(folder + "/stays", titles)).toBe("Porto trip/stays");
   });
 
@@ -181,31 +206,38 @@ describe("Home's list", () => {
     pendingCaptures: [],
     refusedCaptures: [],
     apps: appGroups([version(A, true)]),
-    unsentApps: ["notes/app"],
-    unsentKeys: [],
+    unsentKeys: ["notes/app"],
     appsFailed: false,
     rows,
     filesFailed: false,
-    sketches: rows.sketches.shown,
-    showAllSketches: false,
     canCreateSketch: true,
     creatingSketch: false,
-    canOpenSketch: true,
     canEditFiles: true,
-    managed: (path) => !path.startsWith("trip/"),
     deletingPath: null,
     collections: [{ datasetId: "ds-1", name: "Guests" }],
     documentCollections: [{ path: "recipes", name: "Recipes" }],
   };
 
+  it("expands sketches in the same order without including dataset files", () => {
+    const sketches = Array.from({ length: FILES_SHOWN + 1 }, (_, i) =>
+      file("sketch " + i + ".excalidraw"),
+    );
+    const tree = buildHomeTree(
+      [...sketches].reverse().concat([file("db/dataset.json"), file("db/hidden.excalidraw")]),
+    );
+    expect(flattenHomeTree(tree, new Set()).sketches.shown).toHaveLength(FILES_SHOWN);
+    expect(
+      flattenHomeTree(tree, new Set(), false, true).sketches.shown.map((row) => row.path),
+    ).toEqual(sketches.map((row) => row.path));
+  });
   it("offers Rename and Delete only on rows it may manage, and marks the row being deleted", () => {
     const items = homeItems({ ...input, deletingPath: "notes.md" });
     const notes = items.find((item) => item.key === "pages:page:notes.md");
-    expect(notes).toMatchObject({ actions: true, busy: true, pressIn: true });
+    expect(notes).toMatchObject({ actions: true, busy: true });
     const sketch = items.find((item) => item.key === "sketches:sketch:plan.excalidraw");
-    expect(sketch).toMatchObject({ actions: true, busy: false, pressIn: false, openable: true });
+    expect(sketch).toMatchObject({ actions: true, busy: false });
     const photo = items.find((item) => item.key === "other:other:photo 0.jpg");
-    expect(photo).toMatchObject({ actions: false, pressIn: false });
+    expect(photo).toMatchObject({ actions: false });
     expect(
       homeItems({ ...input, canEditFiles: false }).some(
         (item) => "actions" in item && item.actions,

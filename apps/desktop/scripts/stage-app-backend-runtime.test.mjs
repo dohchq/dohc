@@ -6,33 +6,25 @@ import { createHash } from "node:crypto";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { pathToFileURL } from "node:url";
-import { load } from "js-yaml";
 import { stageAppBackendRuntime, requireAppBackendRuntime } from "./stage-app-backend-runtime.mjs";
 import { createInstalledDatasetCompiler } from "../src/workspaces/installedDatasetCompiler.ts";
 import { compileDatasetOperations } from "@dohc/app-backend-runtime/dataset-compiler";
-import { builderRequire } from "./electron-builder.testSupport.mjs";
+import { packageExtraResources } from "./electron-builder.testSupport.mjs";
 
 const require = createRequire(import.meta.url);
-const { getFileMatchers, copyFiles } = builderRequire("app-builder-lib/out/fileMatcher.js");
 
 test("packaging preserves the relocated child and Wasm closure and rejects resource drift", async (t) => {
   // A Collection's folder may not contain links, and macOS's temp folder is one.
   const root = await mkdtemp(join(await realpath(tmpdir()), "dohc-app-runtime-package-"));
   t.after(() => rm(root, { recursive: true, force: true }));
   const source = join(root, "source");
-  await stageAppBackendRuntime({ destination: join(source, "resources/app-backend-runtime") });
-  const config = load(await readFile(new URL("../electron-builder.yml", import.meta.url), "utf8"));
-  const extraResources = config.extraResources.filter((entry) =>
-    entry.from.startsWith("resources/app-backend-runtime"),
-  );
+  const destination = join(source, "resources/app-backend-runtime");
+  await stageAppBackendRuntime({ destination });
+  await rm(join(destination, "child.mjs"));
+  assert.equal((await stageAppBackendRuntime({ destination })).changed, true);
   const resources = join(root, "package/resources");
-  await copyFiles(
-    getFileMatchers({ extraResources }, "extraResources", resources, {
-      defaultSrc: source,
-      globalOutDir: resources,
-      customBuildOptions: {},
-      macroExpander: (value) => value,
-    }),
+  await packageExtraResources(source, resources, (entry) =>
+    entry.from.startsWith("resources/app-backend-runtime"),
   );
   await rm(source, { recursive: true, force: true });
   const staged = join(resources, "app-backend-runtime");
@@ -159,18 +151,18 @@ test("packaging preserves the relocated child and Wasm closure and rejects resou
   } finally {
     await evaluator.close();
   }
-  const automationWorker = await readFile(join(staged, "automation-worker.mjs"));
-  await rm(join(staged, "automation-worker.mjs"));
-  await assert.rejects(requireAppBackendRuntime(staged), /resources changed/);
-  await writeFile(join(staged, "automation-worker.mjs"), automationWorker);
-  const persistentChild = await readFile(join(staged, "persistent-child.mjs"));
-  await writeFile(join(staged, "persistent-child.mjs"), "// changed");
-  await assert.rejects(requireAppBackendRuntime(staged), /resources changed/);
-  await writeFile(join(staged, "persistent-child.mjs"), persistentChild);
-  const child = await readFile(join(staged, "child.mjs"));
-  await writeFile(join(staged, "child.mjs"), "// changed");
-  await assert.rejects(requireAppBackendRuntime(staged), /resources changed/);
-  await writeFile(join(staged, "child.mjs"), child);
+  for (const [name, remove] of [
+    ["automation-worker.mjs", true],
+    ["persistent-child.mjs", false],
+    ["child.mjs", false],
+  ]) {
+    const file = join(staged, name);
+    const original = await readFile(file);
+    if (remove) await rm(file);
+    else await writeFile(file, "// changed");
+    await assert.rejects(requireAppBackendRuntime(staged), /resources changed/);
+    await writeFile(file, original);
+  }
   const manifest = JSON.parse(await readFile(join(staged, "manifest.json"), "utf8"));
   const wasmFiles = Object.keys(manifest.files).filter((path) => path.endsWith(".wasm"));
   assert.deepEqual(wasmFiles, [

@@ -1,6 +1,13 @@
 import type { ScopedEnds } from "../pages/pageLive";
 import type { Account, SignIn } from "../server/account";
-import { requestGenerations, ServerError, shownProblem, type Fetch } from "../server/client";
+import { sameFields } from "../sameFields";
+import {
+  withScopedSignals,
+  requestGenerations,
+  ServerError,
+  shownProblem,
+  type Fetch,
+} from "../server/client";
 import {
   appOperations,
   type AppLaunch,
@@ -167,15 +174,6 @@ export interface AppsState {
 
 type RevokedApp = Pick<PhoneApp, "publicationId" | "appRoot">;
 
-const sameApp = (a: PhoneApp, b: PhoneApp) =>
-  a.publicationId === b.publicationId &&
-  a.authorityRevision === b.authorityRevision &&
-  a.appRoot === b.appRoot &&
-  a.sourceRevision === b.sourceRevision &&
-  a.approved === b.approved &&
-  a.audience === b.audience &&
-  a.createdAtMs === b.createdAtMs;
-
 const sameList = <T>(a: readonly T[], b: readonly T[], same: (x: T, y: T) => boolean) =>
   a.length === b.length && a.every((item, index) => same(item, b[index]!));
 
@@ -189,8 +187,6 @@ export interface WorkspaceApps {
   refresh(): Promise<void>;
   /** A periodic check: joins a read still running instead of replacing it, or skips if read within `maxAgeMs`. */
   check(maxAgeMs?: number): Promise<void>;
-  /** Reads the catalog quietly in the background when empty, without reporting failures unless `check` joins it. */
-  warm(): Promise<void>;
   /** The last review read for `publicationId` in this store, or null. */
   cachedReview(publicationId: string): AppReview | null;
   /** Reads `publicationId`'s review, joining an in-flight read of the same generation. */
@@ -205,9 +201,7 @@ export interface WorkspaceApps {
       readonly expectedApprovedPublicationId?: string | null;
     },
   ): Promise<void>;
-  /** The app, and each other approved copy the last catalog lists for its root folder. */
-  copiesToRevoke(app: RevokedApp): readonly string[];
-  /** Revokes the app, then each other approved copy a fresh catalog read lists for its root folder, as `copiesToRevoke`. */
+  /** Revokes the app, then each other approved copy a fresh catalog read lists for its root folder. */
   revoke(app: RevokedApp): Promise<void>;
   /**
    * Opens the app in the runner. Resolves whether it showed. Once `leaving` aborts, the launch ends and never shows.
@@ -249,17 +243,15 @@ export function createWorkspaceApps(options: {
     scope.signIn === signIn &&
     scope.workspaceId === workspaceId &&
     (publicationId === undefined || scope.publicationId === publicationId);
-  const copiesToRevoke = (app: RevokedApp, catalog: readonly PhoneApp[]) => [
-    app.publicationId,
-    ...catalog
+  const siblingsToRevoke = (app: RevokedApp, catalog: readonly PhoneApp[]) =>
+    catalog
       .filter(
         (entry) =>
           entry.approved &&
           entry.appRoot === app.appRoot &&
           entry.publicationId !== app.publicationId,
       )
-      .map((entry) => entry.publicationId),
-  ];
+      .map((entry) => entry.publicationId);
   const set = (next: AppsState) => {
     state = next;
     for (const listener of listeners) listener();
@@ -269,19 +261,12 @@ export function createWorkspaceApps(options: {
     if (isLive() && state.apps === null && apps) set({ ...state, apps });
   });
 
-  let reading: { promise: Promise<void>; report: boolean } | null = null;
+  let reading: Promise<void> | null = null;
   let lastFreshAt: number | null = null;
-  let warmed = false;
   let reviewEpoch = 0;
   const reviews = new Map<string, AppReview>();
-  const reviewReads = new Map<
-    string,
-    { readonly epoch: number; readonly version: number; readonly promise: Promise<AppReview> }
-  >();
-  const reviewVersions = new Map<string, number>();
-  const reviewVersion = (id: string) => reviewVersions.get(id) ?? 0;
+  const reviewReads = new Map<string, Promise<AppReview>>();
   const dropReview = (id: string) => {
-    reviewVersions.set(id, reviewVersion(id) + 1);
     reviews.delete(id);
     reviewReads.delete(id);
   };
@@ -289,7 +274,6 @@ export function createWorkspaceApps(options: {
     reviewEpoch += 1;
     reviews.clear();
     reviewReads.clear();
-    reviewVersions.clear();
   };
   const remove = options.ends.add(
     { signIn, workspaceId },
@@ -298,17 +282,15 @@ export function createWorkspaceApps(options: {
         reads.next();
         reading = null;
         lastFreshAt = null;
-        warmed = false;
         clearReviews();
         set({ apps: null, unsent: [], problem: null, failures: 0, serverReads: 0 });
       },
     },
   );
   // A failed or incomplete read rejects, so only a complete catalog can end the running app.
-  const load = (report: boolean) => {
+  const refresh = () => {
     const request = reads.next();
     const lands = () => isLive() && reads.isLatest(request);
-    const active = { promise: Promise.resolve(), report };
     const read = Promise.all([operations.catalog(), saved.restored]).then(
       ([{ apps, unsent }]) => {
         if (reads.isLatest(request)) reading = null;
@@ -319,7 +301,7 @@ export function createWorkspaceApps(options: {
           state.serverReads > 0 &&
           state.problem === null &&
           state.apps !== null &&
-          sameList(state.apps, apps, sameApp) &&
+          sameList(state.apps, apps, sameFields) &&
           sameList(state.unsent, unsent, (a, b) => a === b);
         if (!unchanged) saved.save(apps);
         const byId = new Map(apps.map((entry) => [entry.publicationId, entry]));
@@ -361,27 +343,24 @@ export function createWorkspaceApps(options: {
       (error: unknown) => {
         if (reads.isLatest(request)) reading = null;
         const problem = shownProblem(error);
-        if (lands() && active.report && problem !== null)
-          set({ ...state, problem, failures: state.failures + 1 });
+        if (lands() && problem !== null) set({ ...state, problem, failures: state.failures + 1 });
       },
     );
-    active.promise = read;
-    reading = active;
+    reading = read;
     return read;
   };
-  const refresh = () => load(true);
   const readReview = (publicationId: string): Promise<AppReview> => {
     const epoch = reviewEpoch;
-    const version = reviewVersion(publicationId);
     const inFlight = reviewReads.get(publicationId);
-    if (inFlight && inFlight.epoch === epoch && inFlight.version === version)
-      return inFlight.promise;
-    const stillCurrent = () =>
-      isLive() && reviewEpoch === epoch && reviewVersion(publicationId) === version;
+    if (inFlight) return inFlight;
+    const take = () => {
+      if (reviewReads.get(publicationId) !== promise) return false;
+      reviewReads.delete(publicationId);
+      return isLive();
+    };
     const promise: Promise<AppReview> = operations.review(publicationId).then(
       (review) => {
-        if (reviewReads.get(publicationId) === tracked) reviewReads.delete(publicationId);
-        if (stillCurrent()) {
+        if (take()) {
           reviews.set(publicationId, review);
           return review;
         }
@@ -389,9 +368,8 @@ export function createWorkspaceApps(options: {
         return review;
       },
       (error: unknown) => {
-        if (reviewReads.get(publicationId) === tracked) reviewReads.delete(publicationId);
         if (
-          stillCurrent() &&
+          take() &&
           error instanceof ServerError &&
           (error.problem === "not-found" || error.problem === "refused")
         )
@@ -399,8 +377,7 @@ export function createWorkspaceApps(options: {
         throw error;
       },
     );
-    const tracked = { epoch, version, promise };
-    reviewReads.set(publicationId, tracked);
+    reviewReads.set(publicationId, promise);
     return promise;
   };
 
@@ -414,18 +391,10 @@ export function createWorkspaceApps(options: {
     },
     refresh,
     check(maxAgeMs = 0) {
-      if (reading) {
-        reading.report = true;
-        return reading.promise;
-      }
+      if (reading) return reading;
       if (maxAgeMs > 0 && lastFreshAt !== null && Date.now() - lastFreshAt < maxAgeMs)
         return Promise.resolve();
       return refresh();
-    },
-    warm() {
-      if (warmed || !isLive() || state.apps !== null || reading !== null) return Promise.resolve();
-      warmed = true;
-      return load(false);
     },
     cachedReview: (publicationId) => (isLive() ? (reviews.get(publicationId) ?? null) : null),
     readReview,
@@ -441,14 +410,13 @@ export function createWorkspaceApps(options: {
       clearReviews();
       if (isLive()) await refresh();
     },
-    copiesToRevoke: (app) => copiesToRevoke(app, state.apps ?? []),
     async revoke(app) {
       clearReviews();
       lastFreshAt = null;
       runner.end(mine(app.publicationId));
       try {
         await operations.revoke(app.publicationId);
-        const siblings = copiesToRevoke(app, await operations.list()).slice(1);
+        const siblings = siblingsToRevoke(app, await operations.list());
         runner.end((scope) => siblings.some((id) => mine(id)(scope)));
         for (const id of siblings) await operations.revoke(id);
       } finally {
@@ -458,9 +426,6 @@ export function createWorkspaceApps(options: {
     },
     async open(app, leaving, approved = false) {
       if (leaving.aborted || !isLive()) return false;
-      const both = new AbortController();
-      const abort = () => both.abort();
-      const sources = [signal, leaving];
       const scope = {
         signIn,
         workspaceId,
@@ -469,20 +434,13 @@ export function createWorkspaceApps(options: {
         appRoot: app.audience === "owner" ? app.appRoot : null,
         approved,
       };
-      try {
-        const shown = await runner.start(scope, (ended) => {
-          sources.push(ended);
-          for (const source of sources) {
-            if (source.aborted) abort();
-            source.addEventListener("abort", abort);
-          }
-          return operations.launch(options.fetch, app, both.signal);
-        });
-        if (shown && leaving.aborted) runner.end(mine(app.publicationId));
-        return shown && !leaving.aborted;
-      } finally {
-        for (const source of sources) source.removeEventListener("abort", abort);
-      }
+      const shown = await runner.start(scope, (ended) =>
+        withScopedSignals([signal, leaving, ended], (own) =>
+          operations.launch(options.fetch, app, own),
+        ),
+      );
+      if (shown && leaving.aborted) runner.end(mine(app.publicationId));
+      return shown && !leaving.aborted;
     },
     stop() {
       remove();

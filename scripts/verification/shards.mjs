@@ -1,7 +1,13 @@
 import { existsSync, readFileSync, readdirSync } from "node:fs";
 import { dirname, join, relative, resolve, sep } from "node:path";
-import { affectedPackages, packageReferences, readWorkspacePackages } from "./selection.mjs";
+import {
+  affectedPackages,
+  packageReferences,
+  readWorkspacePackages,
+  scriptCommand,
+} from "./selection.mjs";
 import { repoRoot } from "./process.mjs";
+import { nextRunnable } from "./js-tests.mjs";
 import { desktopProofTags } from "./verify.mjs";
 
 const slash = (path) => path.replaceAll("\\", "/");
@@ -97,6 +103,12 @@ export function javascriptGroups(tasks) {
   return groups;
 }
 
+// These tests replace the packaged runtime. Its readers finish first.
+export const replacesRuntime = (group) =>
+  group.tasks?.some((task) =>
+    /\/(?:stage-app-backend-runtime|build-dev-package)\.test\.mjs/u.test(task.id),
+  );
+
 export function simulateJavascript(
   groups,
   {
@@ -109,9 +121,7 @@ export function simulateJavascript(
   if (!groups.length) return { seconds: 0, steps: [] };
   if (!groups.some((group) => group.native)) nativeReady = 0;
   const ordered = groups.toSorted((a, b) => b.weight - a.weight || a.id.localeCompare(b.id));
-  const runtime = ordered.filter((group) =>
-    group.tasks?.some((task) => task.id.includes("stage-app-backend-runtime.test.mjs")),
-  );
+  const runtime = ordered.filter(replacesRuntime);
   const pending = ordered.filter((group) => !runtime.includes(group));
   const active = [],
     steps = [];
@@ -129,11 +139,14 @@ export function simulateJavascript(
     const limit = seconds >= nativeReady ? 3 : 2;
     let slots = active.reduce((sum, work) => sum + (work.group.slots ?? 1), 0);
     while (slots < limit) {
-      const index = pending.findIndex(
+      const index = nextRunnable(
+        pending,
         (group) =>
           (!group.native || seconds >= nativeReady) &&
-          (!group.resource || !active.some((work) => work.group.resource === group.resource)) &&
-          (!active.length || slots + (group.slots ?? 1) <= limit),
+          (!group.resource || !active.some((work) => work.group.resource === group.resource)),
+        active.length,
+        slots,
+        limit,
       );
       if (index < 0) break;
       const [group] = pending.splice(index, 1);
@@ -323,14 +336,14 @@ export function manifestTasks(
   script,
   { prefix = "repository", manifest = JSON.parse(readFileSync(join(root, "package.json"))) } = {},
 ) {
-  const source = manifest.scripts?.[script];
+  const source = scriptCommand(manifest.scripts, script);
   if (typeof source !== "string") throw new Error(`Missing verification script ${script}.`);
   return source.split(/\s*&&\s*/u).flatMap((command) => {
     const args = command.trim().split(/\s+/u);
     if (args[0] === "pnpm") {
       const nested = args[1] === "run" ? args[2] : args[1];
       if (
-        manifest.scripts?.[nested]?.includes("&&") &&
+        scriptCommand(manifest.scripts, nested)?.includes("&&") &&
         !args.slice(args[1] === "run" ? 3 : 2).length
       )
         return manifestTasks(root, nested, { prefix, manifest });

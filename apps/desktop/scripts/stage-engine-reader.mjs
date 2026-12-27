@@ -182,7 +182,6 @@ export async function stageEngineReader(options = {}) {
     await prune(base, generation, options.selfHost);
     return { supported: true, generation, ...config };
   } finally {
-    await chmod(staging, 0o700).catch(() => {});
     await rm(staging, { recursive: true, force: true });
   }
 }

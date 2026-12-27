@@ -1,6 +1,6 @@
 //! Canonical JSON shared with JavaScript `JSON.stringify` writers.
 
-use serde_json::{Number, Value};
+use serde_json::Value;
 
 /// Serialize JSON with Unicode-scalar key order and ECMAScript number spelling.
 pub fn canonical_json_string(value: &Value) -> Option<String> {
@@ -30,7 +30,9 @@ pub fn canonical_json_string(value: &Value) -> Option<String> {
                 }
                 output.push('}');
             }
-            Value::Number(number) => output.push_str(&javascript_number(number)?),
+            Value::Number(number) => {
+                output.push_str(ryu_js::Buffer::new().format(number.as_f64()?))
+            }
             scalar => output.push_str(&serde_json::to_string(scalar).ok()?),
         }
         Some(())
@@ -39,17 +41,6 @@ pub fn canonical_json_string(value: &Value) -> Option<String> {
     let mut output = String::new();
     write(value, &mut output)?;
     Some(output)
-}
-
-fn javascript_number(number: &Number) -> Option<String> {
-    let value = number.as_f64()?;
-    if !value.is_finite() {
-        return None;
-    }
-    if value == 0.0 {
-        return Some("0".to_owned());
-    }
-    Some(ryu_js::Buffer::new().format(value).to_owned())
 }
 
 #[cfg(test)]

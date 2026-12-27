@@ -10,7 +10,7 @@ use dohc_engine_protocol::{
     supervisor::{Supervisor, SupervisorConfig},
     transport::{
         BlobEgress, ConnectionHandle, ConnectionOwner, EngineService as ProtocolEngineService,
-        OutputGuard, ProgressMessage, ProgressSink,
+        OutputGuard, ProgressMessage, ProgressSink, ServiceResponse,
     },
     wire::{
         BlobStart, Envelope, ErrorEnvelope, Event, Hello, HelloAck, PROGRESS_CAPABILITY,
@@ -39,6 +39,11 @@ const OUTPUT_QUEUE_CAPACITY: usize = 64;
 const READ_CHUNK_BYTES: usize = 64 * 1024;
 static NEXT_SESSION_GENERATION: AtomicU64 = AtomicU64::new(1);
 
+#[cfg(test)]
+use dohc_workspace_engine as engine;
+#[cfg(test)]
+#[path = "../../tests/common/mod.rs"]
+mod common;
 #[cfg(test)]
 #[path = "../../tests/support/live_application.rs"]
 mod live_test_support;
@@ -70,6 +75,32 @@ enum OutputItem {
 impl From<Envelope> for OutputItem {
     fn from(envelope: Envelope) -> Self {
         OutputItem::Envelope(envelope)
+    }
+}
+
+impl OutputItem {
+    fn error(id: Option<u64>, error: WireError) -> Self {
+        Envelope::Error(ErrorEnvelope { id, error }).into()
+    }
+
+    fn from_response(reply: ServiceResponse, blobs_negotiated: bool) -> Self {
+        let response = reply.response;
+        match (reply.output_guard, reply.blob_egress) {
+            // A blob is part of the result. Sending just the metadata would
+            // report success to a client that cannot receive the whole answer.
+            (_, Some(_)) if !blobs_negotiated => Self::error(
+                Some(response.id),
+                WireError::new(ErrorCode::InvalidParams, "blob-capability-required"),
+            ),
+            (Some(guard), Some(egress)) => Self::GuardedBlob {
+                response,
+                egress,
+                guard,
+            },
+            (Some(guard), None) => Self::Guarded { response, guard },
+            (None, Some(egress)) => Self::Blob { response, egress },
+            (None, None) => Envelope::Response(response).into(),
+        }
     }
 }
 
@@ -297,7 +328,6 @@ where
     .await
 }
 
-#[allow(clippy::too_many_arguments)]
 async fn run_transport_with_live<R, W, S, C>(
     auth_token: String,
     mut input: R,
@@ -413,7 +443,8 @@ where
                 if let Some(ingress) = &mut ingress {
                     for id in ingress.expire() {
                         lock(&active_requests).remove(&id);
-                        if !send_error(&output_tx, Some(id), ErrorCode::DeadlineExceeded, "live-upload-expired").await {
+                        let error = WireError::new(ErrorCode::DeadlineExceeded, "live-upload-expired");
+                        if !send_error(&output_tx, Some(id), error).await {
                             keep_running = false;
                         }
                     }
@@ -447,16 +478,12 @@ where
                 Ok(Some(frame)) => frame,
                 Ok(None) => break,
                 Err(_) => {
-                    if !send_error(
+                    send_terminal_error(
                         &output_tx,
-                        None,
-                        ErrorCode::MalformedFrame,
-                        "malformed frame",
+                        &writer_gone_tx,
+                        WireError::new(ErrorCode::MalformedFrame, "malformed frame"),
                     )
-                    .await
-                    {
-                        let _ = writer_gone_tx.send(true);
-                    }
+                    .await;
                     keep_running = false;
                     break;
                 }
@@ -499,25 +526,13 @@ where
                         }
                         Ok(Some(UploadCompletion::Refused(id, error))) => {
                             lock(&active_requests).remove(&id);
-                            if output_tx
-                                .send(
-                                    Envelope::Error(ErrorEnvelope {
-                                        id: Some(id),
-                                        error,
-                                    })
-                                    .into(),
-                                )
-                                .await
-                                .is_err()
-                            {
+                            if !send_error(&output_tx, Some(id), error).await {
                                 keep_running = false;
                             }
                         }
                         Ok(None) => {}
                         Err(error) => {
-                            let _ = output_tx
-                                .send(Envelope::Error(ErrorEnvelope { id: None, error }).into())
-                                .await;
+                            send_error(&output_tx, None, error).await;
                             keep_running = false;
                         }
                     }
@@ -527,16 +542,15 @@ where
                     continue;
                 }
                 Frame::BlobChunk { .. } => {
-                    if !send_error(
+                    send_terminal_error(
                         &output_tx,
-                        None,
-                        ErrorCode::InvalidEnvelope,
-                        "blob streams are not supported by this method surface",
+                        &writer_gone_tx,
+                        WireError::new(
+                            ErrorCode::InvalidEnvelope,
+                            "blob streams are not supported by this method surface",
+                        ),
                     )
-                    .await
-                    {
-                        let _ = writer_gone_tx.send(true);
-                    }
+                    .await;
                     keep_running = false;
                     break;
                 }
@@ -544,16 +558,12 @@ where
             let envelope = match decode_control(&payload, &WireLimits::default()) {
                 Ok(envelope) => envelope,
                 Err(_) => {
-                    if !send_error(
+                    send_terminal_error(
                         &output_tx,
-                        None,
-                        ErrorCode::InvalidEnvelope,
-                        "invalid envelope",
+                        &writer_gone_tx,
+                        WireError::new(ErrorCode::InvalidEnvelope, "invalid envelope"),
                     )
-                    .await
-                    {
-                        let _ = writer_gone_tx.send(true);
-                    }
+                    .await;
                     keep_running = false;
                     break;
                 }
@@ -578,13 +588,7 @@ where
                         }
                     }
                     Err(error) => {
-                        if output_tx
-                            .send(Envelope::Error(ErrorEnvelope { id: None, error }).into())
-                            .await
-                            .is_err()
-                        {
-                            let _ = writer_gone_tx.send(true);
-                        }
+                        send_terminal_error(&output_tx, &writer_gone_tx, error).await;
                         keep_running = false;
                     }
                 }
@@ -622,24 +626,14 @@ where
                                     "invalid-live-upload-request",
                                 ))
                             } else {
-                                ingress.begin(request.clone(), &connection.handle())
+                                ingress.begin_framed(request.clone(), &connection.handle())
                             };
                             match result {
                                 Ok(()) => {
                                     lock(&active_requests).insert(id);
                                 }
                                 Err(error) => {
-                                    if output_tx
-                                        .send(
-                                            Envelope::Error(ErrorEnvelope {
-                                                id: Some(id),
-                                                error,
-                                            })
-                                            .into(),
-                                        )
-                                        .await
-                                        .is_err()
-                                    {
+                                    if !send_error(&output_tx, Some(id), error).await {
                                         keep_running = false;
                                     }
                                 }
@@ -648,15 +642,7 @@ where
                         }
                         Envelope::BlobStart(start) => {
                             if let Err(error) = ingress.start(start.clone()) {
-                                let _ = output_tx
-                                    .send(
-                                        Envelope::Error(ErrorEnvelope {
-                                            id: Some(start.request_id),
-                                            error,
-                                        })
-                                        .into(),
-                                    )
-                                    .await;
+                                send_error(&output_tx, Some(start.request_id), error).await;
                                 keep_running = false;
                                 break 'frames;
                             }
@@ -740,6 +726,24 @@ fn reap_completed(tasks: &mut JoinSet<()>) {
 /// signal is what a `Cancel` stops. A blob has none: its request answered, so
 /// a later `Cancel` must not turn that answer into CANCELLED.
 type ActiveEgress = Arc<Mutex<HashMap<u64, Option<CancelSignal>>>>;
+
+fn register_egress(
+    active: &ActiveEgress,
+    id: u64,
+    reply: &ServiceResponse,
+    blobs_negotiated: bool,
+) {
+    // An unsupported blob becomes a plain error. The writer has no guard
+    // or stream to finish for that id, even if the service supplied a guard.
+    if !blobs_negotiated && reply.blob_egress.is_some() {
+        return;
+    }
+    if let Some(guard) = &reply.output_guard {
+        lock(active).insert(id, Some(guard.cancel_signal()));
+    } else if reply.blob_egress.is_some() {
+        lock(active).insert(id, None);
+    }
+}
 
 #[cfg(test)]
 async fn write_output<W: AsyncWrite + Unpin>(
@@ -1299,15 +1303,14 @@ async fn dispatch_authenticated<
     if *writer_gone.borrow() {
         return false;
     }
-    match envelope {
+    let error = match envelope {
         Envelope::Request(request) => {
             let id = request.id;
             if lock(active_requests).contains(&id) || lock(active_egress).contains_key(&id) {
                 return send_error(
                     output,
                     Some(id),
-                    ErrorCode::InvalidParams,
-                    "duplicate-request-id",
+                    WireError::new(ErrorCode::InvalidParams, "duplicate-request-id"),
                 )
                 .await;
             }
@@ -1347,12 +1350,8 @@ async fn dispatch_authenticated<
                     // The handoff runs before the supervisor drops its cancel
                     // registration. Cancel therefore always reaches either the
                     // request signal, this guard signal, or both.
-                    if let Ok(service_response) = outcome {
-                        if let Some(guard) = &service_response.output_guard {
-                            lock(&completion_egress).insert(id, Some(guard.cancel_signal()));
-                        } else if blobs_negotiated && service_response.blob_egress.is_some() {
-                            lock(&completion_egress).insert(id, None);
-                        }
+                    if let Ok(reply) = outcome {
+                        register_egress(&completion_egress, id, reply, blobs_negotiated);
                     }
                 },
             ) {
@@ -1364,73 +1363,15 @@ async fn dispatch_authenticated<
                     lock(&active_requests).insert(id);
                     request_tasks.spawn(async move {
                         let item = match receiver.await {
-                            Ok(Ok(mut service_response)) => {
-                                if let Some(guard) = service_response.output_guard.take() {
-                                    match service_response.blob_egress.take() {
-                                        Some(egress) if blobs_negotiated => {
-                                            OutputItem::GuardedBlob {
-                                                response: service_response.response,
-                                                egress,
-                                                guard,
-                                            }
-                                        }
-                                        Some(_) => {
-                                            OutputItem::Envelope(Envelope::Error(ErrorEnvelope {
-                                                id: Some(service_response.response.id),
-                                                error: WireError::new(
-                                                    ErrorCode::InvalidParams,
-                                                    "blob-capability-required",
-                                                ),
-                                            }))
-                                        }
-                                        None => OutputItem::Guarded {
-                                            response: service_response.response,
-                                            guard,
-                                        },
-                                    }
-                                } else {
-                                    match service_response.blob_egress.take() {
-                                        Some(egress) => {
-                                            if blobs_negotiated {
-                                                OutputItem::Blob {
-                                                    response: service_response.response,
-                                                    egress,
-                                                }
-                                            } else {
-                                                // An attached blob is part of this
-                                                // successful result. Never turn it
-                                                // into a metadata-only success for
-                                                // a client that cannot receive it.
-                                                OutputItem::Envelope(Envelope::Error(
-                                                    ErrorEnvelope {
-                                                        id: Some(service_response.response.id),
-                                                        error: WireError::new(
-                                                            ErrorCode::InvalidParams,
-                                                            "blob-capability-required",
-                                                        ),
-                                                    },
-                                                ))
-                                            }
-                                        }
-                                        None => OutputItem::Envelope(Envelope::Response(
-                                            service_response.response,
-                                        )),
-                                    }
-                                }
-                            }
-                            Ok(Err(error)) => {
-                                OutputItem::Envelope(Envelope::Error(ErrorEnvelope {
-                                    id: Some(id),
-                                    error,
-                                }))
-                            }
-                            Err(_) => OutputItem::Envelope(Envelope::Error(ErrorEnvelope {
-                                id: Some(id),
-                                error: WireError::new(
+                            Ok(Ok(reply)) => OutputItem::from_response(reply, blobs_negotiated),
+                            Ok(Err(error)) => OutputItem::error(Some(id), error),
+                            Err(_) => OutputItem::error(
+                                Some(id),
+                                WireError::new(
                                     ErrorCode::Internal,
                                     "request supervisor unavailable",
                                 ),
-                            })),
+                            ),
                         };
                         if output.send(item).await.is_err() {
                             lock(&active_egress).remove(&id);
@@ -1440,89 +1381,55 @@ async fn dispatch_authenticated<
                     });
                 }
                 Err(error) => {
-                    if output
-                        .send(
-                            Envelope::Error(ErrorEnvelope {
-                                id: Some(id),
-                                error,
-                            })
-                            .into(),
-                        )
-                        .await
-                        .is_err()
-                    {
+                    if !send_error(output, Some(id), error).await {
                         let _ = writer_gone.send(true);
                         return false;
                     }
                 }
             }
-            true
+            return true;
         }
         Envelope::Cancel(cancel) => {
             let _ = supervisor.cancel(cancel.id);
             if let Some(Some(signal)) = lock(active_egress).get(&cancel.id) {
                 signal.cancel();
             }
-            true
+            return true;
         }
-        Envelope::Hello(_) | Envelope::HelloAck(_) | Envelope::Batch(_) => {
-            if !send_error(
-                output,
-                None,
-                ErrorCode::InvalidEnvelope,
-                "envelope is invalid after handshake",
-            )
-            .await
-            {
-                let _ = writer_gone.send(true);
-            }
-            false
-        }
+        Envelope::Hello(_) | Envelope::HelloAck(_) | Envelope::Batch(_) => WireError::new(
+            ErrorCode::InvalidEnvelope,
+            "envelope is invalid after handshake",
+        ),
         Envelope::BlobStart(_) => {
-            if !send_error(
-                output,
-                None,
-                ErrorCode::InvalidParams,
-                "blob-ingest-unsupported",
-            )
-            .await
-            {
-                let _ = writer_gone.send(true);
-            }
-            false
+            WireError::new(ErrorCode::InvalidParams, "blob-ingest-unsupported")
         }
         Envelope::Response(_) | Envelope::Error(_) | Envelope::Event(_) | Envelope::Progress(_) => {
-            if !send_error(
-                output,
-                None,
+            WireError::new(
                 ErrorCode::InvalidEnvelope,
                 "client sent a server-only envelope",
             )
-            .await
-            {
-                let _ = writer_gone.send(true);
-            }
-            false
         }
+    };
+    send_terminal_error(output, writer_gone, error).await;
+    false
+}
+
+async fn send_terminal_error(
+    output: &tokio::sync::mpsc::Sender<OutputItem>,
+    writer_gone: &tokio::sync::watch::Sender<bool>,
+    error: WireError,
+) {
+    if !send_error(output, None, error).await {
+        let _ = writer_gone.send(true);
     }
 }
 
 async fn send_error(
     output: &tokio::sync::mpsc::Sender<OutputItem>,
     id: Option<u64>,
-    code: ErrorCode,
-    message: &'static str,
+    error: WireError,
 ) -> bool {
-    output
-        .send(
-            Envelope::Error(ErrorEnvelope {
-                id,
-                error: WireError::new(code, message),
-            })
-            .into(),
-        )
-        .await
-        .is_ok()
+    output.send(OutputItem::error(id, error)).await.is_ok()
 }
 
 fn cancel_active_requests<S: ProtocolEngineService + 'static>(
@@ -1582,15 +1489,10 @@ fn constant_time_eq(candidate: &[u8], expected: &[u8]) -> bool {
     candidate.ct_eq(expected).into()
 }
 
-/// Daemon-liveness coverage: in-flight work drains before the daemon closes
-/// workspaces.
-/// Cancellable admission for `workspace.open` is covered in
-/// `dohc_workspace_engine::tests` (the `open_lock` seam lives in `lib.rs`).
 #[cfg(test)]
 mod tests {
-
     use super::*;
-    use dohc_engine_protocol::transport::{RequestContext, ServiceResponse};
+    use dohc_engine_protocol::transport::RequestContext;
     use dohc_engine_protocol::wire::{BlobStart, Request as WireRequest, Response as WireResponse};
     use std::pin::Pin;
     use std::sync::atomic::AtomicUsize;
@@ -1612,57 +1514,71 @@ mod tests {
         use dohc_engine_collab::Ydoc;
         use dohc_engine_storage::hex_sha256;
         let (scratch, service, owner, workspace, registration, binding) =
-            live_test_support::fixture().await;
+            live_test_support::fixture(EngineService::new, common::service_call_with_busy_retry)
+                .await;
         let fixture = std::env::var_os("DOHC_LIVE_APPLICATION_CLIENT_FIXTURE");
-        let (frames, expected_digest, expected_bytes, expected_ranges, auth) =
-            if let Some(path) = fixture {
-                let frames = std::fs::read(path).unwrap();
-                let mut decoder = FrameDecoder::new(WireLimits::default());
-                decoder.push(&frames);
-                let mut expected = None;
-                while let Some(frame) = decoder.next_frame().unwrap() {
-                    if let Frame::Control(payload) = frame
-                        && let Envelope::Request(request) =
-                            decode_control(&payload, &WireLimits::default()).unwrap()
-                    {
-                        assert_eq!(request.workspace.as_ref().unwrap().0, workspace);
-                        assert_eq!(request.params["registrationId"], registration);
-                        assert_eq!(
-                            request.params["accepted"]["binding"],
-                            serde_json::to_value(&binding).unwrap()
-                        );
-                        assert_eq!(request.params["updateByteLength"], 20 * 1024 * 1024);
-                        assert_eq!(request.params["rangeCount"], 16_385);
-                        expected = Some(
-                            request.params["accepted"]["receipt"]["updateDigest"]
-                                .as_str()
-                                .unwrap()
-                                .to_owned(),
-                        );
-                    }
+        let pipelined = fixture.is_none();
+        let (frames, expected_digest, source_update, expected_ranges, auth) = if let Some(path) =
+            fixture
+        {
+            let frames = std::fs::read(path).unwrap();
+            let mut decoder = FrameDecoder::new(WireLimits::default());
+            decoder.push(&frames);
+            let mut expected = None;
+            let mut update = Vec::new();
+            while let Some(frame) = decoder.next_frame().unwrap() {
+                if let Frame::BlobChunk {
+                    stream_id: 1,
+                    bytes,
+                    ..
+                } = frame
+                {
+                    update.extend(bytes);
+                } else if let Frame::Control(payload) = frame
+                    && let Envelope::Request(request) =
+                        decode_control(&payload, &WireLimits::default()).unwrap()
+                {
+                    assert_eq!(request.workspace.as_ref().unwrap().0, workspace);
+                    assert_eq!(request.params["registrationId"], registration);
+                    assert_eq!(
+                        request.params["accepted"]["binding"],
+                        serde_json::to_value(&binding).unwrap()
+                    );
+                    assert_eq!(request.params["updateByteLength"], 20 * 1024 * 1024);
+                    assert_eq!(request.params["rangeCount"], 16_385);
+                    expected = Some(
+                        request.params["accepted"]["receipt"]["updateDigest"]
+                            .as_str()
+                            .unwrap()
+                            .to_owned(),
+                    );
                 }
-                (
-                    frames,
-                    expected.unwrap(),
-                    20 * 1024 * 1024,
-                    16_385,
-                    "parent-secret",
-                )
-            } else {
-                let bytes = Ydoc::wire().plaintext_insert(0, "real framed update");
-                let request =
-                    live_test_support::request(&workspace, registration, &binding, &bytes, &[]);
-                let mut frames = encode_envelope(&Envelope::Hello(Hello {
-                    protocol_version: PROTOCOL_VERSION,
-                    auth_token: TEST_AUTH_TOKEN.into(),
-                    capabilities: vec!["blobs".into()],
-                    last_session_generation: None,
-                    max_frame_bytes: None,
-                }));
+            }
+            assert_eq!(update.len(), 20 * 1024 * 1024);
+            (frames, expected.unwrap(), update, 16_385, "parent-secret")
+        } else {
+            let bytes = Ydoc::wire().plaintext_insert(0, "real framed update");
+            let mut frames = encode_envelope(&Envelope::Hello(Hello {
+                protocol_version: PROTOCOL_VERSION,
+                auth_token: TEST_AUTH_TOKEN.into(),
+                capabilities: vec!["blobs".into()],
+                last_session_generation: None,
+                max_frame_bytes: None,
+            }));
+            // Pipeline both uploads without waiting for a reply. A stale
+            // registration must fail only its own request.
+            for (request_id, registration_id, first) in
+                [(3, registration + 1, 1), (4, registration, 3)]
+            {
+                let mut request =
+                    live_test_support::request(&workspace, registration_id, &binding, &bytes, &[]);
+                request.id = request_id;
+                request.params["updateStreamId"] = first.into();
+                request.params["rangeStreamId"] = (first + 1).into();
                 frames.extend(encode_envelope(&Envelope::Request(request)));
-                for (id, bytes) in [(1, bytes.as_slice()), (2, &[][..])] {
+                for (id, bytes) in [(first, bytes.as_slice()), (first + 1, &[][..])] {
                     frames.extend(encode_envelope(&Envelope::BlobStart(BlobStart {
-                        request_id: 3,
+                        request_id,
                         stream_id: id,
                         total_bytes: Some(bytes.len() as u64),
                         sha256: Some(hex_sha256(bytes)),
@@ -1671,22 +1587,9 @@ mod tests {
                         encode_blob_chunk_frame(id, true, bytes, &WireLimits::default()).unwrap(),
                     );
                 }
-                (frames, hex_sha256(&bytes), bytes.len(), 0, TEST_AUTH_TOKEN)
-            };
-        let mut source_decoder = FrameDecoder::new(WireLimits::default());
-        source_decoder.push(&frames);
-        let mut source_update = Vec::new();
-        while let Some(frame) = source_decoder.next_frame().unwrap() {
-            if let Frame::BlobChunk {
-                stream_id: 1,
-                bytes,
-                ..
-            } = frame
-            {
-                source_update.extend(bytes);
             }
-        }
-        assert_eq!(source_update.len(), expected_bytes);
+            (frames, hex_sha256(&bytes), bytes, 0, TEST_AUTH_TOKEN)
+        };
         let source_doc = Ydoc::wire();
         source_doc.apply(&source_update).unwrap();
         let expected_content = source_doc.canonical_content_sha256();
@@ -1720,6 +1623,7 @@ mod tests {
         });
         let mut decoder = FrameDecoder::new(WireLimits::default());
         let mut read = [0; 8192];
+        let mut expect_refusal = pipelined;
         let response = tokio::time::timeout(Duration::from_secs(60), async {
             'response: loop {
                 let count = receiver.read(&mut read).await.unwrap();
@@ -1730,7 +1634,15 @@ mod tests {
                 decoder.push(&read[..count]);
                 while let Some(Frame::Control(payload)) = decoder.next_frame().unwrap() {
                     match decode_control(&payload, &WireLimits::default()).unwrap() {
-                        Envelope::Response(response) => break 'response response,
+                        Envelope::Response(response) => {
+                            assert!(!expect_refusal, "missing stale registration refusal");
+                            break 'response response;
+                        }
+                        Envelope::Error(error) if expect_refusal => {
+                            assert_eq!(error.id, Some(3));
+                            assert_eq!(error.error.code, ErrorCode::WorkspaceUnavailable);
+                            expect_refusal = false;
+                        }
                         Envelope::Error(error) => {
                             panic!("transport refused valid application: {error:?}")
                         }
@@ -1741,6 +1653,9 @@ mod tests {
         })
         .await
         .unwrap();
+        if pipelined {
+            assert_eq!(response.id, 4);
+        }
         assert_eq!(response.result["status"], "applied");
         let ack = dohc_engine_collab::live_update_application::parse_application_ack(
             response.result["ack"].clone(),
@@ -1824,15 +1739,12 @@ mod tests {
         drop(reopened);
     }
 
-    #[derive(Debug)]
+    #[derive(Debug, Default)]
     struct TestOutputGuard {
         cancel: CancelSignal,
         retired: CancelSignal,
         deadline: Option<std::time::Instant>,
         dropped: Arc<AtomicBool>,
-        /// For a held read's answer rather than an acknowledgement, the
-        /// connection it goes to, which ends when cancelled.
-        read_connection: Option<CancelSignal>,
     }
 
     impl Drop for TestOutputGuard {
@@ -1864,28 +1776,6 @@ mod tests {
             }
             action();
             true
-        }
-        // As the live host's read guard.
-        fn withheld_error(&self) -> Option<WireError> {
-            if self
-                .read_connection
-                .as_ref()
-                .is_none_or(CancelSignal::is_cancelled)
-            {
-                return None;
-            }
-            if self.retired.is_cancelled() {
-                return Some(WireError::new(ErrorCode::WorkspaceUnavailable, "retired"));
-            }
-            if self
-                .deadline
-                .is_some_and(|deadline| std::time::Instant::now() >= deadline)
-            {
-                return Some(WireError::new(ErrorCode::DeadlineExceeded, "expired"));
-            }
-            self.cancel
-                .is_cancelled()
-                .then(|| WireError::new(ErrorCode::Cancelled, "cancelled"))
         }
     }
 
@@ -1984,7 +1874,6 @@ mod tests {
                 retired: retired.clone(),
                 deadline,
                 dropped: dropped.clone(),
-                read_connection: None,
             });
             let (tx, mut rx) = tokio::sync::mpsc::channel(2);
             tx.send(guarded_blob(guard)).await.unwrap();
@@ -2113,106 +2002,28 @@ mod tests {
         .expect("control envelope arrives")
     }
 
-    fn request_bytes(id: u64) -> Vec<u8> {
-        encode_envelope(&Envelope::Request(WireRequest {
-            id,
+    fn hello_and_request() -> io::Cursor<Vec<u8>> {
+        let request = encode_envelope(&Envelope::Request(WireRequest {
+            id: 1,
             method: "test.echo".to_owned(),
             workspace: None,
             deadline_ms: None,
             idempotency_key: None,
             progress: false,
             params: serde_json::Value::Null,
-        }))
+        }));
+        io::Cursor::new([hello_bytes(), request].concat())
     }
 
-    /// A finite reader: `hello` plus `n` request frames, then EOF (`Ok(0)`).
-    struct HelloThenRequests {
-        bytes: Vec<u8>,
-        pos: usize,
-    }
+    struct ResetReader;
 
-    impl HelloThenRequests {
-        fn new(request_ids: &[u64]) -> Self {
-            let mut bytes = hello_bytes();
-            for id in request_ids {
-                bytes.extend_from_slice(&request_bytes(*id));
-            }
-            HelloThenRequests { bytes, pos: 0 }
-        }
-    }
-
-    impl AsyncRead for HelloThenRequests {
+    impl AsyncRead for ResetReader {
         fn poll_read(
             self: Pin<&mut Self>,
             _cx: &mut TaskContext<'_>,
-            buf: &mut ReadBuf<'_>,
+            _buf: &mut ReadBuf<'_>,
         ) -> Poll<io::Result<()>> {
-            let this = self.get_mut();
-            let take = (this.bytes.len() - this.pos).min(buf.remaining());
-            buf.put_slice(&this.bytes[this.pos..this.pos + take]);
-            this.pos += take;
-            Poll::Ready(Ok(()))
-        }
-    }
-
-    /// A reader that yields `hello` + `n` request frames on its first poll,
-    /// then returns a read ERROR (simulating e.g. a socket ECONNRESET -- the
-    /// normal close for a stream transport). Proves the error path still
-    /// drains/closes.
-    struct HelloThenRequestsThenError {
-        bytes: Vec<u8>,
-        pos: usize,
-    }
-
-    impl HelloThenRequestsThenError {
-        fn new(request_ids: &[u64]) -> Self {
-            let mut bytes = hello_bytes();
-            for id in request_ids {
-                bytes.extend_from_slice(&request_bytes(*id));
-            }
-            HelloThenRequestsThenError { bytes, pos: 0 }
-        }
-    }
-
-    impl AsyncRead for HelloThenRequestsThenError {
-        fn poll_read(
-            self: Pin<&mut Self>,
-            _cx: &mut TaskContext<'_>,
-            buf: &mut ReadBuf<'_>,
-        ) -> Poll<io::Result<()>> {
-            let this = self.get_mut();
-            if this.pos < this.bytes.len() {
-                let take = (this.bytes.len() - this.pos).min(buf.remaining());
-                buf.put_slice(&this.bytes[this.pos..this.pos + take]);
-                this.pos += take;
-                return Poll::Ready(Ok(()));
-            }
-            Poll::Ready(Err(io::Error::new(
-                io::ErrorKind::ConnectionReset,
-                "simulated connection reset",
-            )))
-        }
-    }
-
-    /// A well-behaved writer that discards its bytes but always succeeds —
-    /// used where the test cares about ordering, not the transcript.
-    struct SinkWriter;
-
-    impl AsyncWrite for SinkWriter {
-        fn poll_write(
-            self: Pin<&mut Self>,
-            _cx: &mut TaskContext<'_>,
-            buf: &[u8],
-        ) -> Poll<io::Result<usize>> {
-            Poll::Ready(Ok(buf.len()))
-        }
-
-        fn poll_flush(self: Pin<&mut Self>, _cx: &mut TaskContext<'_>) -> Poll<io::Result<()>> {
-            Poll::Ready(Ok(()))
-        }
-
-        fn poll_shutdown(self: Pin<&mut Self>, _cx: &mut TaskContext<'_>) -> Poll<io::Result<()>> {
-            Poll::Ready(Ok(()))
+            Poll::Ready(Err(io::ErrorKind::ConnectionReset.into()))
         }
     }
 
@@ -2259,6 +2070,45 @@ mod tests {
         }
     }
 
+    fn test_blob(id: u64) -> BlobEgress {
+        BlobEgress {
+            stream_id: id,
+            sha256: dohc_engine_storage::hex_sha256(b"must-not-send"),
+            bytes: b"must-not-send".to_vec(),
+            cancel: CancelSignal::new(),
+            deadline: None,
+            byte_permit: None,
+        }
+    }
+
+    #[test]
+    fn refusing_an_unnegotiated_blob_leaves_the_request_id_free() {
+        let active = ActiveEgress::default();
+        let guard: Arc<dyn OutputGuard> = Arc::new(TestOutputGuard::default());
+        for output_guard in [Some(guard), None] {
+            let reply = ServiceResponse {
+                response: WireResponse {
+                    id: 7,
+                    result: serde_json::Value::Null,
+                },
+                output_guard,
+                blob_egress: Some(test_blob(7)),
+            };
+            register_egress(&active, 7, &reply, false);
+            let OutputItem::Envelope(Envelope::Error(error)) =
+                OutputItem::from_response(reply, false)
+            else {
+                panic!("a client without blobs must receive an error");
+            };
+            assert_eq!(error.id, Some(7));
+            assert_eq!(
+                error.error,
+                WireError::new(ErrorCode::InvalidParams, "blob-capability-required")
+            );
+            assert!(!lock(&active).contains_key(&7));
+        }
+    }
+
     #[tokio::test]
     async fn negotiated_writer_bounds_all_reply_forms_before_blob_egress() {
         let ack = authenticate(
@@ -2278,44 +2128,28 @@ mod tests {
             id,
             result: oversized.clone(),
         };
-        let guard = || {
-            Arc::new(TestOutputGuard {
-                cancel: CancelSignal::new(),
-                retired: CancelSignal::new(),
-                deadline: None,
-                dropped: Arc::new(AtomicBool::new(false)),
-                read_connection: None,
-            }) as Arc<dyn OutputGuard>
+        let active = ActiveEgress::default();
+        let reply = |id, output_guard, blob_egress| {
+            let reply = ServiceResponse {
+                response: response(id),
+                output_guard,
+                blob_egress,
+            };
+            register_egress(&active, id, &reply, true);
+            OutputItem::from_response(reply, true)
         };
-        let blob = |id| BlobEgress {
-            stream_id: id,
-            sha256: dohc_engine_storage::hex_sha256(b"must-not-send"),
-            bytes: b"must-not-send".to_vec(),
-            cancel: CancelSignal::new(),
-            deadline: None,
-            byte_permit: None,
-        };
+        let guard = || Some(Arc::new(TestOutputGuard::default()) as Arc<dyn OutputGuard>);
         let (output_tx, mut output_rx) = tokio::sync::mpsc::channel(16);
         let items = [
             OutputItem::Envelope(Envelope::HelloAck(ack)),
-            OutputItem::Envelope(Envelope::Response(response(1))),
+            reply(1, None, None),
             OutputItem::Envelope(Envelope::Error(ErrorEnvelope {
                 id: Some(2),
                 error: WireError::new(ErrorCode::Internal, "\u{0001}".repeat(200_000)),
             })),
-            OutputItem::Guarded {
-                response: response(3),
-                guard: guard(),
-            },
-            OutputItem::Blob {
-                response: response(4),
-                egress: blob(4),
-            },
-            OutputItem::GuardedBlob {
-                response: response(5),
-                egress: blob(5),
-                guard: guard(),
-            },
+            reply(3, guard(), None),
+            reply(4, None, Some(test_blob(4))),
+            reply(5, guard(), Some(test_blob(5))),
             OutputItem::Envelope(Envelope::Event(Event {
                 seq: 1,
                 session_generation: 1,
@@ -2331,11 +2165,13 @@ mod tests {
             output_tx.send(item).await.expect("queue output");
         }
         drop(output_tx);
-        let active = Arc::new(Mutex::new(HashMap::from([
-            (3, Some(CancelSignal::new())),
-            (4, None),
-            (5, Some(CancelSignal::new())),
-        ])));
+        {
+            let tracked = lock(&active);
+            assert_eq!(tracked.len(), 3);
+            assert!(tracked[&3].is_some());
+            assert!(tracked[&4].is_none());
+            assert!(tracked[&5].is_some());
+        }
         let (output, mut input) = tokio::io::duplex(4096);
         let mut transcript = Vec::new();
         let default_limits = WireLimits::default();
@@ -2438,13 +2274,8 @@ mod tests {
                 payload: serde_json::json!({ "marker": "post-handshake" }),
             })
             .expect("queue post-handshake notice");
-        let event = tokio::time::timeout(
-            Duration::from_secs(10),
-            next_envelope(&mut decoder, &mut client_input, &limits),
-        )
-        .await
-        .expect("event envelope arrives");
-        let Envelope::Event(event) = event else {
+        let Envelope::Event(event) = next_envelope(&mut decoder, &mut client_input, &limits).await
+        else {
             panic!("second envelope must be the Event");
         };
         assert_eq!(event.name, "capture.momentRecorded");
@@ -2476,8 +2307,8 @@ mod tests {
 
         let run = tokio::spawn(run_transport(
             TEST_AUTH_TOKEN.to_owned(),
-            HelloThenRequests::new(&[1]),
-            SinkWriter,
+            hello_and_request(),
+            tokio::io::sink(),
             supervisor,
             no_events(),
             move || {
@@ -2525,8 +2356,8 @@ mod tests {
             Duration::from_secs(5),
             run_transport(
                 TEST_AUTH_TOKEN.to_owned(),
-                HelloThenRequestsThenError::new(&[1]),
-                SinkWriter,
+                hello_and_request().chain(ResetReader),
+                tokio::io::sink(),
                 supervisor,
                 no_events(),
                 move || {
@@ -2538,10 +2369,7 @@ mod tests {
         .await
         .expect("daemon shut down after a read error");
 
-        assert!(
-            outcome.is_err(),
-            "a read error must ultimately surface, after a clean shutdown"
-        );
+        assert_eq!(outcome.unwrap_err().kind(), io::ErrorKind::ConnectionReset);
         assert!(
             closed.load(std::sync::atomic::Ordering::SeqCst),
             "workspaces must be closed even when shutdown was triggered by a read error"

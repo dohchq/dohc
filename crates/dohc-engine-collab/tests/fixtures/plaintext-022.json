@@ -13,8 +13,6 @@
   "AQHc/PrpDhpE3Pz66Q4NBmhlbGxvIAHc/PrpDgMBAgcBDwI=",
   "AQHc/PrpDiDE3Pz66Q4Q3Pz66Q4RBWNhZsOpAdz8+ukOAwECBwEPAg=="
  ],
- "mergedUpdateB64": "AQfc/PrpDgAEAQlwbGFpblRleHQFY2Fmw6nE3Pz66Q4C3Pz66Q4DCWxpbmUKY29udETc/PrpDgAFd29ybGTE3Pz66Q4K3Pz66Q4LBAl0YWLE3Pz66Q4N3Pz66Q4OBAl0YWJE3Pz66Q4NBmhlbGxvIMTc/PrpDhDc/PrpDhEFY2Fmw6kB3Pz66Q4DAQIHAQ8C",
- "stateVectorB64": "Adz8+ukOJA==",
  "expected": {
   "text": "hello w\ttabocafédclin\nco\ttabnté"
  }

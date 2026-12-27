@@ -177,9 +177,7 @@ export function createRouter(options: RouterOptions): (request: Request) => Prom
     // reset token or next page, and a reload doesn't send the form twice.
     if (request.method === "POST" && FORM_PAGES.has(path)) {
       mark(path as (typeof PAGE_PATTERNS)[number]);
-      // An unread body stalls the next request on this connection.
-      const read = await withBodyAtMost(request, AUTH_BODY_MAX_BYTES);
-      return redirect(path + url.search, 303, read ? {} : { connection: "close" });
+      return redirect(path + url.search, 303);
     }
 
     if (path === CRASH_REPORT_PATH && options.crashReports) {
@@ -299,7 +297,7 @@ export function createRouter(options: RouterOptions): (request: Request) => Prom
     const read = await withBodyAtMost(request, AUTH_BODY_MAX_BYTES);
     const form = read ? new URLSearchParams(await read.text()) : new URLSearchParams();
     const next = isAccountNextPath(form.get("next"));
-    const failed = signInFailedPath(next);
+    const failed = `/account/sign-in?error=1${next ? `&next=${encodeURIComponent(next)}` : ""}`;
     const token = form.get("token");
     if (!token) return redirect(failed);
     const headers = new Headers(request.headers);
@@ -338,11 +336,6 @@ export function createRouter(options: RouterOptions): (request: Request) => Prom
     response.headers.set("cache-control", "no-store");
     return response;
   }
-}
-
-/** The sign-in page's fixed failure words, keeping the page it continues to. */
-export function signInFailedPath(next: string | null): string {
-  return `/account/sign-in?error=1${next ? `&next=${encodeURIComponent(next)}` : ""}`;
 }
 
 // The device page claims the code server-side: a person must be signed in, and
@@ -479,14 +472,10 @@ function asset(body: string | Uint8Array<ArrayBuffer>, contentType: string): Res
   });
 }
 
-function redirect(
-  location: string,
-  status: 302 | 303 = 302,
-  extra: Record<string, string> = {},
-): Response {
+function redirect(location: string, status: 302 | 303 = 302): Response {
   return new Response(null, {
     status,
-    headers: { location, "cache-control": "no-store", ...extra },
+    headers: { location, "cache-control": "no-store" },
   });
 }
 

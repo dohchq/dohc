@@ -1,10 +1,12 @@
+import { runInKeyedLane } from "../keyedLane";
 import { createHash, randomUUID } from "node:crypto";
-import { mkdir, readFile, readdir, rename, rm, stat, writeFile } from "node:fs/promises";
+import { mkdir, readFile, rename, rm, stat, writeFile } from "node:fs/promises";
 import { basename, join } from "node:path";
 import * as Y from "yjs";
 import type { YdocContentKind } from "@dohc/workspace-engine-client";
 import { classifyEngineFilePathForRead } from "@dohc/security-contract/engine-path-floor";
 import { KeptTyping, LiveDraftRecoveryRecord } from "../ipc/bridgeContract";
+import { folderEntriesOrNone } from "./folderEntries";
 import {
   readTypingCheckpoints,
   retireTypingCheckpoint,
@@ -31,10 +33,7 @@ const STALE_TEMPORARY_DRAFT_MS = 24 * 60 * 60 * 1000;
 type RecoveryRow = { file: string; record: Record<string, unknown> };
 
 async function recoveryRecords(directory: string): Promise<RecoveryRow[]> {
-  const names = await readdir(directory).catch((error: NodeJS.ErrnoException) => {
-    if (error.code === "ENOENT") return [];
-    throw error;
-  });
+  const names = await folderEntriesOrNone(directory);
   const rows: RecoveryRow[] = [];
   for (const name of names) {
     if (!/^[a-f0-9]{64}\.json$/.test(name) && !name.endsWith(".tmp")) continue;
@@ -175,16 +174,10 @@ async function readableRecoveryRecords(
 // included, wait for each other.
 let writesSoFar = 0;
 const draftWrites = new Map<string, number>();
-const draftFileWork = new Map<string, Promise<unknown>>();
+const draftFileWork = new Map<string, Promise<void>>();
 
 function onDraftFile<T>(file: string, work: () => Promise<T>): Promise<T> {
-  const result = (draftFileWork.get(file) ?? Promise.resolve()).then(work, work);
-  const settled = result.catch(() => undefined);
-  draftFileWork.set(file, settled);
-  void settled.then(() => {
-    if (draftFileWork.get(file) === settled) draftFileWork.delete(file);
-  });
-  return result;
+  return runInKeyedLane(draftFileWork, file, work);
 }
 
 export async function removeLiveDraftCopies(
@@ -204,8 +197,7 @@ export async function removeLiveDraftCopies(
     if (
       row.record.workspaceId !== workspaceId ||
       row.record.objectId !== objectId ||
-      typeof row.record.updateBase64 !== "string" ||
-      activeTemporaryDrafts.has(row.file)
+      typeof row.record.updateBase64 !== "string"
     )
       continue;
     if (recordId !== undefined && basename(row.file).slice(0, 64) !== recordId) continue;
@@ -403,7 +395,7 @@ export async function removeWorkspaceLiveDrafts(
   workspaceId: string,
 ): Promise<void> {
   for (const row of await recoveryRecords(directory)) {
-    if (row.record.workspaceId === workspaceId && !activeTemporaryDrafts.has(row.file)) {
+    if (row.record.workspaceId === workspaceId) {
       await rm(row.file, { force: true });
     }
   }

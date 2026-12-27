@@ -17,7 +17,7 @@ import {
   chatChannelCreate,
   chatThreadCreate,
   chatMessageAppend,
-  sequenced,
+  appendChatOps,
   testStorage,
   closeTestStorages,
   testHandler,
@@ -79,13 +79,7 @@ async function fixture(kind: "channel" | "dm" = "channel") {
   const storage = (await testStorage({ pushConfigured: true })) as StorageContext;
   storage.workspaces.claim({ workspaceId, ownerUserId: "owner", createdAtMs: 1 });
   const append = (ops: ReturnType<typeof chatMessageAppend>[], originId = "owner") =>
-    storage.appendLogBatch({
-      workspaceId,
-      originId,
-      ops: sequenced(ops, storage.maxOriginSeq(workspaceId, originId) + 1).map(
-        ({ payload, ...op }) => ({ ...op, payloadJson: JSON.stringify(payload) }),
-      ),
-    });
+    appendChatOps(storage, workspaceId, ops, originId);
   append([
     chatChannelCreate(channelWireId, {
       kind,

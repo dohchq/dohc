@@ -1,10 +1,10 @@
-import { mkdir, mkdtemp, readFile, readdir, rm, stat, writeFile } from "node:fs/promises";
+import { mkdir, readFile, readdir, rm, stat, writeFile } from "node:fs/promises";
 import { createHash } from "node:crypto";
-import { tmpdir } from "node:os";
 import { basename, join } from "node:path";
 import { afterEach, expect, it, vi } from "vitest";
 import * as Y from "yjs";
 import { markdownToYDoc, yDocToMarkdown } from "@dohc/ydoc-projection";
+import { deferred } from "../testing/deferred";
 import { createWorkspaceAuthorityOwner } from "./workspaceAuthorityOwner";
 import { createPhysicalWorkspaceRemoval } from "./physicalWorkspaceRemoval";
 import {
@@ -26,6 +26,7 @@ import {
   writeTypingCheckpoint,
   type OutageTypingCheckpoint,
 } from "./outageTypingRecovery";
+import { createTestScratch } from "./testTemp";
 const snapshotSha = (update: Uint8Array) => createHash("sha256").update(update).digest("hex");
 
 vi.mock("node:fs/promises", async (importOriginal) => {
@@ -37,20 +38,30 @@ vi.mock("node:fs/promises", async (importOriginal) => {
     rm: vi.fn(actual.rm),
   };
 });
-const directories: string[] = [];
-afterEach(async () => {
+afterEach(() => {
   vi.mocked(writeFile).mockReset();
   vi.mocked(readFile).mockReset();
   vi.mocked(rm).mockReset();
-  for (const directory of directories.splice(0))
-    await rm(directory, { recursive: true, force: true });
+});
+
+it("treats a missing recovery folder as empty and reports a file in its place", async () => {
+  const directory = join(await createTestScratch("dohc-recovery-"), "drafts");
+  expect(await listLiveDraftRecovery(directory, "workspace")).toEqual([]);
+  expect(await readTypingCheckpoints(directory, "workspace")).toEqual([]);
+
+  await writeFile(directory, "not a folder");
+  await expect(listLiveDraftRecovery(directory, "workspace")).rejects.toMatchObject({
+    code: "ENOTDIR",
+  });
+  await expect(readTypingCheckpoints(directory, "workspace")).rejects.toMatchObject({
+    code: "ENOTDIR",
+  });
 });
 
 // A joined copy's rebuild saved some live drafts in its recovery folder:
 // main deletes exactly those, and only once the engine finished.
 it("deletes only the drafts a finished rebuild saved, and none when it could not finish", async () => {
-  const directory = await mkdtemp(join(tmpdir(), "dohc-rebuild-drafts-"));
-  directories.push(directory);
+  const directory = await createTestScratch("dohc-rebuild-drafts-");
   const update = new Uint8Array([0, 0]);
   const draft = (path: string) => ({
     path,
@@ -77,8 +88,7 @@ it("deletes only the drafts a finished rebuild saved, and none when it could not
 });
 
 it("lists typing kept for workspaces no longer listed, and removes one record only for its workspace", async () => {
-  const directory = await mkdtemp(join(tmpdir(), "dohc-kept-typing-"));
-  directories.push(directory);
+  const directory = await createTestScratch("dohc-kept-typing-");
   const update = new Uint8Array([0, 0]);
   await writeTypingCheckpoint(directory, {
     version: 2,
@@ -175,8 +185,7 @@ it("lists typing kept for workspaces no longer listed, and removes one record on
 });
 
 it("lists and discards only set-aside drafts while pending typing checkpoints still protect the file and workspace", async () => {
-  const directory = await mkdtemp(join(tmpdir(), "dohc-mixed-recovery-"));
-  directories.push(directory);
+  const directory = await createTestScratch("dohc-mixed-recovery-");
   const update = new Uint8Array([0, 0]);
   const checkpoint: OutageTypingCheckpoint = {
     version: 2,
@@ -239,41 +248,34 @@ it("lists and discards only set-aside drafts while pending typing checkpoints st
   expect(await hasWorkspaceLiveDrafts(directory, "workspace")).toBe(false);
 });
 
-it.each(["EBUSY"])(
-  "reports %s as a read failure and refuses to prove restore safe",
-  async (code) => {
-    const directory = await mkdtemp(join(tmpdir(), "dohc-recovery-io-"));
-    directories.push(directory);
-    await preserveLiveDraft(directory, "workspace", {
-      path: "a.txt",
-      objectId: "object",
-      contentKind: "plaintext",
-      text: "unseen typing",
-      update: new Uint8Array([0, 0]),
-    });
-    const error = Object.assign(new Error("temporary read failure"), { code });
-    vi.mocked(readFile).mockRejectedValue(error);
-    await expect(listLiveDraftRecovery(directory, "workspace")).rejects.toBe(error);
-    await expect(hasRetainedLiveDraft(directory, "workspace", "a.txt", "object")).rejects.toBe(
-      error,
-    );
-    await expect(
-      removeLiveDraftCopies(
-        directory,
-        "workspace",
-        "object",
-        snapshotSha(new Uint8Array([0, 0])),
-        Date.now(),
-        "a.txt",
-      ),
-    ).rejects.toBe(error);
-    expect(await readdir(directory)).toHaveLength(1);
-  },
-);
+it("reports EBUSY as a read failure and refuses to prove restore safe", async () => {
+  const directory = await createTestScratch("dohc-recovery-io-");
+  await preserveLiveDraft(directory, "workspace", {
+    path: "a.txt",
+    objectId: "object",
+    contentKind: "plaintext",
+    text: "unseen typing",
+    update: new Uint8Array([0, 0]),
+  });
+  const error = Object.assign(new Error("temporary read failure"), { code: "EBUSY" });
+  vi.mocked(readFile).mockRejectedValue(error);
+  await expect(listLiveDraftRecovery(directory, "workspace")).rejects.toBe(error);
+  await expect(hasRetainedLiveDraft(directory, "workspace", "a.txt", "object")).rejects.toBe(error);
+  await expect(
+    removeLiveDraftCopies(
+      directory,
+      "workspace",
+      "object",
+      snapshotSha(new Uint8Array([0, 0])),
+      Date.now(),
+      "a.txt",
+    ),
+  ).rejects.toBe(error);
+  expect(await readdir(directory)).toHaveLength(1);
+});
 
 it("keeps a complete recovery when a repeated snapshot write fails after partial output", async () => {
-  const directory = await mkdtemp(join(tmpdir(), "dohc-atomic-recovery-"));
-  directories.push(directory);
+  const directory = await createTestScratch("dohc-atomic-recovery-");
   const draft = {
     path: "docs/a.md",
     objectId: "object",
@@ -297,8 +299,7 @@ it("keeps a complete recovery when a repeated snapshot write fails after partial
 });
 
 it("preserves faithful richdoc text and exact CRDT state in a local set-aside draft", async () => {
-  const directory = await mkdtemp(join(tmpdir(), "dohc-unsent-recovery-"));
-  directories.push(directory);
+  const directory = await createTestScratch("dohc-unsent-recovery-");
   const text = "# Plan\n\nTyped **before** terminal refusal.\n";
   const doc = markdownToYDoc(text);
   const projection = yDocToMarkdown(doc);
@@ -335,8 +336,7 @@ it("preserves faithful richdoc text and exact CRDT state in a local set-aside dr
 });
 
 it("writes sensitive recovery records with owner-only permissions", async () => {
-  const directory = await mkdtemp(join(tmpdir(), "dohc-private-recovery-"));
-  directories.push(directory);
+  const directory = await createTestScratch("dohc-private-recovery-");
   await preserveLiveDraft(directory, "workspace", {
     path: "a.md",
     objectId: "object",
@@ -352,71 +352,55 @@ it("writes sensitive recovery records with owner-only permissions", async () => 
     expect((await stat(join(directory, (await readdir(directory))[0]!))).mode & 0o777).toBe(0o600);
 });
 
-it.each([true])(
-  "keeps recovery records until registry removal succeeds: refusal=%s",
-  async (refused) => {
-    const directory = await mkdtemp(join(tmpdir(), "dohc-forget-confirmed-"));
-    directories.push(directory);
-    const initial = { workspaceId: "workspace", rootPath: "original-root" };
-    let registered: typeof initial | null = initial;
-    const owner = createWorkspaceAuthorityOwner({
-      findWorkspace: () => registered,
-      canonicalizeRoot: (path) => path,
-      createState: () => ({}),
-    });
-    const binding = owner.currentBinding(initial.workspaceId);
-    await preserveLiveDraft(directory, initial.workspaceId, {
-      path: "a.md",
-      objectId: "object",
-      remoteWorkspaceId: "owner",
-      update: new Uint8Array([0, 0]),
-    });
-    const names = await readdir(directory);
-    const original = await readFile(join(directory, names[0]!));
-    const removeDrafts = vi.fn((workspaceId: string) =>
-      removeWorkspaceLiveDrafts(directory, workspaceId),
-    );
-    const removeWorkspace = vi.fn(() => {
-      registered = null;
-    });
-    const removePhysicalWorkspace = createPhysicalWorkspaceRemoval({
-      retireBinding: (target, retirement) => owner.retireBinding(target, retirement),
-      findWorkspace: () => registered,
-      removeWorkspace,
-      removeDrafts,
-      onError: vi.fn(),
-    });
-    const removing = removePhysicalWorkspace(binding, () => {
-      if (refused) registered = { ...initial, rootPath: "replacement-root" };
-    });
-    if (refused) {
-      await expect(removing).rejects.toThrow(
-        "The workspace registry binding changed before removal completed.",
-      );
-      expect(registered).toEqual({ ...initial, rootPath: "replacement-root" });
-      expect(await readdir(directory)).toEqual(names);
-      expect(await readFile(join(directory, names[0]!))).toEqual(original);
-      expect(removeWorkspace).not.toHaveBeenCalled();
-      expect(removeDrafts).not.toHaveBeenCalled();
-    } else {
-      await removing;
-      expect(registered).toBeNull();
-      expect(removeWorkspace).toHaveBeenCalledOnce();
-      expect(removeDrafts).toHaveBeenCalledExactlyOnceWith(initial.workspaceId);
-      expect(removeWorkspace.mock.invocationCallOrder[0]).toBeLessThan(
-        removeDrafts.mock.invocationCallOrder[0]!,
-      );
-      expect(await readdir(directory)).toEqual([]);
-    }
-  },
-);
+it("keeps recovery records when the registry binding changes during removal", async () => {
+  const directory = await createTestScratch("dohc-forget-confirmed-");
+  const initial = { workspaceId: "workspace", rootPath: "original-root" };
+  let registered: typeof initial | null = initial;
+  const owner = createWorkspaceAuthorityOwner({
+    findWorkspace: () => registered,
+    canonicalizeRoot: (path) => path,
+    createState: () => ({}),
+  });
+  const binding = owner.currentBinding(initial.workspaceId);
+  await preserveLiveDraft(directory, initial.workspaceId, {
+    path: "a.md",
+    objectId: "object",
+    remoteWorkspaceId: "owner",
+    update: new Uint8Array([0, 0]),
+  });
+  const names = await readdir(directory);
+  const original = await readFile(join(directory, names[0]!));
+  const removeDrafts = vi.fn((workspaceId: string) =>
+    removeWorkspaceLiveDrafts(directory, workspaceId),
+  );
+  const removeWorkspace = vi.fn(() => {
+    registered = null;
+  });
+  const removePhysicalWorkspace = createPhysicalWorkspaceRemoval({
+    retireBinding: (target, retirement) => owner.retireBinding(target, retirement),
+    findWorkspace: () => registered,
+    removeWorkspace,
+    removeDrafts,
+    onError: vi.fn(),
+  });
+  const removing = removePhysicalWorkspace(binding, () => {
+    registered = { ...initial, rootPath: "replacement-root" };
+  });
+  await expect(removing).rejects.toThrow(
+    "The workspace registry binding changed before removal completed.",
+  );
+  expect(registered).toEqual({ ...initial, rootPath: "replacement-root" });
+  expect(await readdir(directory)).toEqual(names);
+  expect(await readFile(join(directory, names[0]!))).toEqual(original);
+  expect(removeWorkspace).not.toHaveBeenCalled();
+  expect(removeDrafts).not.toHaveBeenCalled();
+});
 
 // A removal and a write of the same draft never overlap: the write renames
 // its file before it counts itself, and a removal in that gap would delete
 // the text it just wrote.
 it("keeps a draft written again while an older write's removal waits", async () => {
-  const directory = await mkdtemp(join(tmpdir(), "dohc-draft-order-"));
-  directories.push(directory);
+  const directory = await createTestScratch("dohc-draft-order-");
   const update = new Uint8Array([0, 0]);
   const draft = {
     path: "a.md",
@@ -426,8 +410,8 @@ it("keeps a draft written again while an older write's removal waits", async () 
     update,
   };
   const older = await preserveLiveDraft(directory, "workspace", draft);
-  const held = deferredVoid();
-  const reached = deferredVoid();
+  const held = deferred();
+  const reached = deferred();
   const actualRm = vi.mocked(rm).getMockImplementation()!;
   vi.mocked(rm).mockImplementation(async (path, options) => {
     if (String(path).endsWith(".tmp")) {
@@ -452,8 +436,7 @@ it("keeps a draft written again while an older write's removal waits", async () 
 // synchronous write runs while the OS ends the session and stays silent. Only
 // the checkpoint exactly as written retires, so a newer write stays.
 it("tells typing recovery which checkpoint writes landed or failed, and retires only the one written", async () => {
-  const directory = await mkdtemp(join(tmpdir(), "dohc-draft-store-typing-"));
-  directories.push(directory);
+  const directory = await createTestScratch("dohc-draft-store-typing-");
   const heard: string[] = [];
   const store = workspaceDraftStore(directory, "workspace", () => heard.push("drafts"), {
     resolved: (path) => heard.push(`resolved ${path}`),
@@ -500,11 +483,3 @@ it("tells typing recovery which checkpoint writes landed or failed, and retires 
   await store.retireTypingCheckpoint(checkpoint("at session end"));
   expect(await texts()).toEqual([]);
 });
-
-function deferredVoid() {
-  let resolve!: () => void;
-  const promise = new Promise<void>((done) => {
-    resolve = done;
-  });
-  return { promise, resolve };
-}

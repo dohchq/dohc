@@ -455,6 +455,78 @@ pub fn journal_live_base_in_tx(
     Ok(Some(sequence))
 }
 
+/// Move local publications while both copies of the log suffix exist.
+/// A base also names its earlier update inside the canonical record.
+pub(crate) fn rebase_publications(
+    tx: &Transaction<'_>,
+    workspace: &str,
+    old: &str,
+    first: i64,
+    new: &str,
+) -> Result<(), SyncError> {
+    for table in [
+        "live_audit_base_publications",
+        "live_audit_event_publications",
+        "live_audit_settlement_publications",
+    ] {
+        tx.execute(
+            &format!(
+                "UPDATE {table} SET origin_id=?1,origin_seq=origin_seq-?2
+                      WHERE workspace_id=?3 AND origin_id=?4 AND origin_seq>=?2"
+            ),
+            params![new, first, workspace, old],
+        )
+        .map_err(SyncError::persist)?;
+    }
+
+    // Collect only row ids. Decode and rewrite one record at a time.
+    let bases = tx
+        .prepare(
+            "SELECT rowid FROM live_audit_base_publications
+             WHERE workspace_id=?1 AND origin_id=?2
+               AND json_extract(record_json,'$.baseCoordinate.originId')=?3
+               AND json_extract(record_json,'$.baseCoordinate.originSeq')>=?4",
+        )
+        .map_err(SyncError::corrupt)?
+        .query_map(params![workspace, new, old, first], |row| {
+            row.get::<_, i64>(0)
+        })
+        .map_err(SyncError::corrupt)?
+        .collect::<Result<Vec<_>, _>>()
+        .map_err(SyncError::corrupt)?;
+    for id in bases {
+        let (sequence, saved, payload): (i64, String, String) = tx
+            .query_row(
+                "SELECT p.origin_seq,p.record_json,l.payload_json
+                 FROM live_audit_base_publications p
+                 JOIN replication_log l USING(workspace_id,origin_id,origin_seq)
+                 WHERE p.rowid=?1 AND l.op_kind=?2",
+                params![id, BASE_OP],
+                |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?)),
+            )
+            .map_err(SyncError::corrupt)?;
+        let payload = serde_json::from_str(&payload).map_err(SyncError::corrupt)?;
+        let (mut record, json, _) = imported_base(tx, &payload, workspace)?;
+        if json != saved {
+            return Err(invalid("published native audit coordinate changed"));
+        }
+        record.base_coordinate.origin_id = new.to_owned();
+        record.base_coordinate.origin_seq -= first;
+        record.validate(workspace)?;
+        require_base_coordinate(tx, &record)?;
+        tx.execute(
+            "UPDATE live_audit_base_publications SET record_json=?1 WHERE rowid=?2",
+            params![record.canonical_json()?, id],
+        )
+        .map_err(SyncError::persist)?;
+        tx.execute(
+            "UPDATE replication_log SET payload_json=?1 WHERE workspace_id=?2 AND origin_id=?3 AND origin_seq=?4",
+            params![record.payload()?.to_string(), workspace, new, sequence],
+        ).map_err(SyncError::persist)?;
+    }
+    application_record::rebase_events(tx, workspace, old, first, new)
+}
+
 pub(crate) fn apply_base_envelope(
     store: &mut EngineStore,
     envelope: &ReplicationEnvelope,

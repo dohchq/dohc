@@ -826,25 +826,18 @@ function activeConnectionRow(
     .get(accessTokenHash, Math.trunc(nowMs));
 }
 
-/** Call inside the caller's transaction: the token's active connection, while its link is current. */
-function activeAgentConnectionInTransaction(
-  storage: StorageContext,
-  accessTokenHash: string,
-  nowMs: number,
-): AgentConnectionRow | null {
-  const row = activeConnectionRow(storage, accessTokenHash, nowMs);
-  if (!row) return null;
-  const connection = rowToConnection(row);
-  return linkBindingIsCurrent(storage, connection) ? connection : null;
-}
-
 /** The active connection an unexpired access token belongs to, while its link is current. */
 export function authenticateAgentAccessToken(
   storage: StorageContext,
   accessTokenHash: string,
   nowMs: number,
 ): AgentConnectionRow | null {
-  return storage.readTx(() => activeAgentConnectionInTransaction(storage, accessTokenHash, nowMs));
+  return storage.readTx(() => {
+    const row = activeConnectionRow(storage, accessTokenHash, nowMs);
+    if (!row) return null;
+    const connection = rowToConnection(row);
+    return linkBindingIsCurrent(storage, connection) ? connection : null;
+  });
 }
 
 /** An agent's credential on a link route: its access token and the MCP address it was sent to, both hashed. */

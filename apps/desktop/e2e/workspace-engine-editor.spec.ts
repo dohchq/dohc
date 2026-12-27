@@ -4,14 +4,7 @@ import { test, expect, type Page } from "@playwright/test";
 import { readFile, readdir } from "node:fs/promises";
 import { join } from "node:path";
 import { launchDesktopApp } from "./helpers/desktopApp";
-import type { DohcDesktopBridge } from "../src/ipc/bridgeContract";
-import {
-  momentTextsForPath,
-  replicationOpKindCount,
-  replicationOpKindsMentioning,
-  withEngineDb,
-  ydocUpdateCount,
-} from "./helpers/engineDb";
+import { momentTextsForPath, withEngineDb, ydocUpdateCount } from "./helpers/engineDb";
 import {
   cleanupDesktopWorkspace,
   closeHomeFile,
@@ -21,50 +14,21 @@ import {
   openHomeFilesModal,
   openHomeHistory,
   openWorkspaceFromFirstRun,
+  placeCanvasFile,
   waitForWorkspaceFile,
   writeWorkspaceFiles,
   type TempWorkspace,
 } from "./helpers/workspace";
 
-// Editor-on-engine round trip. A rich markdown file edits
-// through the engine Y.Doc provider (recordUpdate +
-// debounced settle). The load-bearing proof: a
-// live edit journals only as ydoc.update — not a duplicate moment.append that
-// would collide with the ydoc.update stream on a shared workspace — and
-// the .md + engine.db reflect it, and a reopen resumes the rich content. The
-// SQLite readers (withEngineDb / ydocUpdateCount / replication* / moment*) live
-// in ./helpers/engineDb — shared with workspace-collab-decoupling.spec so the
-// load-bearing "no double-journal" scaffolding can never drift.
-
 async function openEngineDoc(
-  page: import("@playwright/test").Page,
+  page: Page,
   path: string,
   { persistOnCanvas = false }: { persistOnCanvas?: boolean } = {},
 ): Promise<void> {
   if (persistOnCanvas) {
-    const addButton = page.getByRole("button", { name: "Add", exact: true });
-    if (!(await addButton.isVisible())) {
+    if (!(await page.getByRole("button", { name: "Add", exact: true }).isVisible()))
       await page.getByRole("button", { name: "New canvas", exact: true }).click();
-      const nameInput = page.getByLabel("Canvas name");
-      const appeared = await Promise.race([
-        nameInput.waitFor({ state: "visible", timeout: 15_000 }).then(() => "dialog" as const),
-        addButton.waitFor({ state: "visible", timeout: 15_000 }).then(() => "canvas" as const),
-      ]);
-      if (appeared === "dialog") {
-        await nameInput.fill("Proof");
-        await page.getByRole("button", { name: "Create", exact: true }).click();
-      }
-      await expect(addButton).toBeVisible({ timeout: 15_000 });
-    }
-    await addButton.click();
-    await page.getByLabel("Search library").fill(path);
-    const basename = path.slice(path.lastIndexOf("/") + 1);
-    await page
-      .getByRole("button", {
-        name: new RegExp(`^Add ${basename.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")}, file`),
-      })
-      .first()
-      .click();
+    await placeCanvasFile(page, path);
   } else {
     await openHomeFile(page, path);
   }
@@ -77,7 +41,7 @@ async function openEngineDoc(
   await expect(page.getByTestId("markdown-edit-toggle")).toHaveCount(0, { timeout: 15_000 });
 }
 
-function recoveryToast(page: import("@playwright/test").Page) {
+function recoveryToast(page: Page) {
   return page.getByTestId("workspace-shell-notice").filter({ hasText: "Text kept in History" });
 }
 
@@ -85,20 +49,20 @@ async function restoreRestartTyping(
   desktop: Awaited<ReturnType<typeof launchDesktopApp>>,
   rootPath: string,
   workspaceId: string,
-  path: string,
-  human: string,
-  external: string,
   open: "notice" | "history",
 ) {
   const { page, app } = desktop;
+  const { path, human, external } = restartTypingFixture;
+  const recoveryStatus = () =>
+    page.evaluate(
+      (workspaceId) => window.dohcDesktop!.getCaptureRecoveryStatus({ workspaceId }),
+      workspaceId,
+    );
   let recoveryId = "";
   await expect
     .poll(
       async () => {
-        const status = await page.evaluate(async (workspaceId) => {
-          const api = (window as unknown as { dohcDesktop: DohcDesktopBridge }).dohcDesktop;
-          return api.getCaptureRecoveryStatus({ workspaceId });
-        }, workspaceId);
+        const status = await recoveryStatus();
         recoveryId =
           status.captureRecoveries.find((recovery) => recovery.path === path)?.momentId ?? "";
         return recoveryId;
@@ -106,11 +70,10 @@ async function restoreRestartTyping(
       { timeout: 30_000 },
     )
     .not.toBe("");
-  const detail = await page.evaluate(
-    async (input) =>
-      (window as unknown as { dohcDesktop: DohcDesktopBridge }).dohcDesktop.readEngineMoment(input),
-    { workspaceId, momentId: recoveryId },
-  );
+  const detail = await page.evaluate(async (input) => window.dohcDesktop!.readEngineMoment(input), {
+    workspaceId,
+    momentId: recoveryId,
+  });
   expect(detail.moment?.beforeText).toContain(human);
   expect(detail.moment?.afterText).toContain(external);
   await expect
@@ -158,30 +121,14 @@ async function restoreRestartTyping(
       )
       .toBe(detail.moment?.beforeText);
   });
-  const kept = await page.evaluate(
-    async (workspaceId) =>
-      (
-        window as unknown as { dohcDesktop: DohcDesktopBridge }
-      ).dohcDesktop.getCaptureRecoveryStatus({ workspaceId }),
-    workspaceId,
-  );
+  const kept = await recoveryStatus();
   expect(kept.captureRecoveries.map((recovery) => recovery.momentId)).toContain(recoveryId);
   await page.getByTestId("engine-diff-restore-file").click();
   await expect(page.getByTestId("engine-diff-restore-status")).toContainText(
     "Restored the earlier state",
   );
   await expect.poll(() => readFile(join(rootPath, path), "utf8")).toContain(human);
-  await expect
-    .poll(() =>
-      page.evaluate(
-        async (workspaceId) =>
-          (
-            window as unknown as { dohcDesktop: DohcDesktopBridge }
-          ).dohcDesktop.getCaptureRecoveryStatus({ workspaceId }),
-        workspaceId,
-      ),
-    )
-    .toEqual({ captureRecoveries: [], mergeRemovals: [] });
+  await expect.poll(recoveryStatus).toEqual({ captureRecoveries: [], mergeRemovals: [] });
   await expect(recoveryToast(page)).toHaveCount(0);
   const historyModal = page.getByTestId("canvas-home-history-modal");
   if (await historyModal.isVisible()) {
@@ -245,24 +192,11 @@ test("rich doc edits through the engine Y.Doc: settle lands on .md + engine.db, 
       )
       .toBe(true);
 
-    // The load-bearing assertion: the edit replicates as ydoc.update ops, and
-    // the watcher's observation of the settle's own.md write was deferred — so
-    // the typed sentence never became a moment.append (a double-journal that
-    // would collide on a shared workspace). Since a ydoc.update payload is
-    // opaque, the sentinel plaintext must appear in NO replication op at all.
-    // A LOCAL workspace journals no outbound replication ops at
-    // all (emit_outbound requires Regime::Replicated), so on this fixture the
-    // replication-op assertions below are structural only — the LOAD-BEARING
-    // double-journal check is the moments table: the settle projects exactly
-    // one sentinel moment, and a capture re-observing the settle's own.md
-    // self-write would append a second.
+    // This home has never synced. A second capture of the settle write
+    // would leave two moments containing the sentence.
     expect(
       momentTextsForPath(temp.rootPath, "notes/rich.md").filter((t) => t.includes(sentinel)),
     ).toHaveLength(1);
-    const opKindsWithSentinel = replicationOpKindsMentioning(temp.rootPath, sentinel);
-    expect(opKindsWithSentinel).not.toContain("moment.append");
-    expect(opKindsWithSentinel).toEqual([]);
-    expect(replicationOpKindCount(temp.rootPath, "conflict.open")).toBe(0);
     expect(webSockets).toEqual([]);
 
     // Reopen resumes the rich content (a replicated doc never prunes; it resumes
@@ -425,13 +359,7 @@ async function overlapTypingWithOutsideWrite(
   await writeWorkspaceFiles(temp, [{ path, contents: `# Rich\n\n${external}\n` }]);
   await expect(page.getByTestId("changed-outside-notice")).toBeVisible();
   await expect(
-    page.evaluate(
-      (input) =>
-        (window as unknown as { dohcDesktop: DohcDesktopBridge }).dohcDesktop.retryEngineYDocSave(
-          input,
-        ),
-      { workspaceId, path },
-    ),
+    page.evaluate((input) => window.dohcDesktop!.retryEngineYDocSave(input), { workspaceId, path }),
   ).rejects.toThrow("conflict-stale-target");
   await expect(saveState).toHaveAttribute("data-state", /^(error|changed-on-disk)$/);
 }
@@ -475,15 +403,7 @@ test("@restart-durability-overlapping-typing overlapping typing on an externally
     await expect(filesModal).toHaveCount(0);
     await closeSettingsIfOpen(desktop.page);
     expect(momentTextsForPath(temp.rootPath, recovered!)).toEqual([copy]);
-    await restoreRestartTyping(
-      desktop,
-      temp.rootPath,
-      workspace.workspaceId,
-      path,
-      human,
-      external,
-      "notice",
-    );
+    await restoreRestartTyping(desktop, temp.rootPath, workspace.workspaceId, "notice");
     await openHomeHistory(desktop.page);
     const recoveredRow = desktop.page
       .locator(`[data-testid="engine-moment-open"][data-moment-path="${recovered!}"]`)
@@ -521,17 +441,7 @@ test("@restart-durability-capture-before-reopen kept typing survives capture bef
     // This existing read flushes capture before an editor can hold a lease.
     await desktop.page.evaluate(
       async ({ workspaceId, path }) => {
-        const api = (
-          window as unknown as {
-            dohcDesktop: {
-              chatFileMentionsPage(input: {
-                workspaceId: string;
-                subject: { path: string };
-              }): Promise<unknown>;
-            };
-          }
-        ).dohcDesktop;
-        await api.chatFileMentionsPage({ workspaceId, subject: { path } });
+        await window.dohcDesktop!.chatFileMentionsPage({ workspaceId, subject: { path } });
       },
       { workspaceId: workspace.workspaceId, path },
     );
@@ -552,15 +462,7 @@ test("@restart-durability-capture-before-reopen kept typing survives capture bef
       `Base paragraph.${human}`,
     ]);
     await closeHomeFile(desktop.page);
-    await restoreRestartTyping(
-      desktop,
-      temp.rootPath,
-      workspace.workspaceId,
-      path,
-      human,
-      external,
-      "history",
-    );
+    await restoreRestartTyping(desktop, temp.rootPath, workspace.workspaceId, "history");
     await quitDesktop(desktop);
   } finally {
     await cleanupDesktopWorkspace(desktop, temp);

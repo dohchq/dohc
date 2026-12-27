@@ -22,26 +22,15 @@ fn committed<T: std::fmt::Debug>(outcome: TxnOutcome<T>) -> T {
     }
 }
 
-fn base_of(texts: &[&str]) -> Vec<u8> {
+fn base_of(text: &str) -> Vec<u8> {
     let doc = dohc_engine_collab::Ydoc::wire();
-    for text in texts {
-        doc.rewrite_content_to_markdown(ContentKind::Richdoc, text)
-            .unwrap();
-    }
+    doc.rewrite_content_to_markdown(ContentKind::Richdoc, text)
+        .unwrap();
     doc.encode_full_state()
 }
 
 fn write(store: &mut EngineStore, text: &str, moment_id: &str, now_ms: i64) {
-    write_at(store, DOC, text, moment_id, now_ms);
-}
-
-fn write_at(
-    store: &mut EngineStore,
-    (object_id, path): (&str, &str),
-    text: &str,
-    moment_id: &str,
-    now_ms: i64,
-) {
+    let (object_id, path) = DOC;
     VersionedTextStore::new(store)
         .write_text(
             &WriteText {
@@ -64,21 +53,11 @@ fn write_at(
 }
 
 fn seed_note(store: &mut EngineStore, text: &str, moment_id: &str, base: Option<&[u8]>) -> DocKey {
-    seed_at(store, DOC, text, moment_id, base)
-}
-
-fn seed_at(
-    store: &mut EngineStore,
-    note: (&str, &str),
-    text: &str,
-    moment_id: &str,
-    base: Option<&[u8]>,
-) -> DocKey {
     VersionedTextStore::new(store)
         .ensure_main_version("ws", "main", 1_000, &NoFaults)
         .unwrap();
-    write_at(store, note, text, moment_id, 10);
-    let key = DocKey::new("ws", "main", note.0).unwrap();
+    write(store, text, moment_id, 10);
+    let key = DocKey::new("ws", "main", DOC.0).unwrap();
     if let Some(base) = base {
         dohc_engine_collab::claim_base(store, &key, ContentKind::Richdoc, base, &NoFaults, 11)
             .unwrap();
@@ -93,26 +72,13 @@ fn owner(base: &[u8]) -> (ScratchDir, EngineStore, DocKey) {
 }
 
 fn edit(store: &mut EngineStore, key: &DocKey, text: &str, moment_id: &str) {
-    edit_keeping_source(store, key, text, moment_id, false);
-}
-
-fn edit_keeping_source(
-    store: &mut EngineStore,
-    key: &DocKey,
-    text: &str,
-    moment_id: &str,
-    keep_source: bool,
-) {
     let doc = dohc_engine_collab::load_persisted(store, key)
         .unwrap()
         .unwrap()
         .doc;
-    let delta = if keep_source {
-        doc.rewrite_content_to_markdown_preserving_source(ContentKind::Richdoc, text)
-    } else {
-        doc.rewrite_content_to_markdown(ContentKind::Richdoc, text)
-    }
-    .unwrap();
+    let delta = doc
+        .rewrite_content_to_markdown(ContentKind::Richdoc, text)
+        .unwrap();
     dohc_engine_collab::record_local_update(
         store,
         &mut WriterDocCache::new(),
@@ -155,16 +121,8 @@ fn carriers(store: &EngineStore) -> Vec<serde_json::Value> {
         .collect()
 }
 
-fn prebuilt(store: &mut EngineStore, schema_version: u8, named: Option<&str>) -> serde_json::Value {
-    prebuilt_at(store, DOC, schema_version, named)
-}
-
-fn prebuilt_at(
-    store: &mut EngineStore,
-    (object_id, path): (&str, &str),
-    schema_version: u8,
-    named: Option<&str>,
-) -> serde_json::Value {
+fn prebuilt(store: &mut EngineStore) -> serde_json::Value {
+    let (object_id, path) = DOC;
     let key = DocKey::new("ws", "main", object_id).unwrap();
     let built = store
         .write_with(&NoFaults, |tx| {
@@ -184,10 +142,7 @@ fn prebuilt_at(
                 deletes,
                 snapshot.blob_sha256
             ]);
-            let conflict_id = named.map_or_else(
-                || format!("note-format-two-{}", hex_sha256(cut.to_string().as_bytes())),
-                str::to_owned,
-            );
+            let conflict_id = format!("note-format-two-{}", hex_sha256(cut.to_string().as_bytes()));
             let identity = SuccessorIdentity::derive_with_schema_version(
                 SuccessorIdentityInput {
                     key: &key,
@@ -199,7 +154,7 @@ fn prebuilt_at(
                     content_kind: ContentKind::Richdoc,
                     result_sha256: &snapshot.blob_sha256,
                 },
-                schema_version,
+                2,
             );
             let successor = fresh_successor_base(&identity, &snapshot.text).unwrap();
             let update = dohc_engine_storage::put_binary_blob(tx, &successor.update)
@@ -268,7 +223,7 @@ fn prebuilt_at(
 
 fn prebuilt_owner(base: &[u8]) -> (ScratchDir, EngineStore, serde_json::Value) {
     let (scratch, mut store, _key) = owner(base);
-    let carrier = prebuilt(&mut store, 2, None);
+    let carrier = prebuilt(&mut store);
     (scratch, store, carrier)
 }
 
@@ -299,18 +254,6 @@ fn hand_over(from: &EngineStore, to: &mut EngineStore, carrier: &serde_json::Val
     }
 }
 
-fn receive(
-    from: &EngineStore,
-    to: &mut EngineStore,
-    carrier: &serde_json::Value,
-    origin: &str,
-) -> Result<ApplyDisposition<ConflictApplyResult>, SyncError> {
-    hand_over(from, to, carrier);
-    let mut parent = envelope(origin, 0, "conflict.resolve", carrier.clone());
-    parent.recorded_at_ms = carrier["effectContext"]["recordedAtMs"].as_i64().unwrap();
-    apply_conflict_envelope(to, &parent, &NoFaults, &NoLiveLeases).map(|outcome| outcome.primary)
-}
-
 fn claim(store: &EngineStore, key: &DocKey) -> Option<String> {
     dohc_engine_collab::read_marker(store, key)
         .unwrap()
@@ -330,11 +273,7 @@ fn note(store: &EngineStore, key: &DocKey) -> (u8, String) {
 }
 
 fn text(store: &mut EngineStore) -> String {
-    VersionedTextStore::new(store)
-        .read_text("ws", "main", "doc.md")
-        .unwrap()
-        .unwrap()
-        .text
+    read_at(store, DOC.1).unwrap()
 }
 
 fn open_reviews(store: &EngineStore) -> i64 {
@@ -349,43 +288,21 @@ fn open_reviews(store: &EngineStore) -> i64 {
         .unwrap()
 }
 
-fn read_at(store: &mut EngineStore, path: &str) -> Option<String> {
-    VersionedTextStore::new(store)
-        .read_text("ws", "main", path)
-        .unwrap()
-        .map(|snapshot| snapshot.text)
-}
-
-fn relay(ops: Vec<ReplicationEnvelope>) -> RelaySyncClient<FakeRelay> {
+fn pull(peer: &mut EngineStore, ops: Vec<ReplicationEnvelope>) -> SyncPassOutcome {
     let next_cursor = i64::try_from(ops.len()).unwrap();
     RelaySyncClient::new(FakeRelay {
-        pull: Mutex::new(Some(PullResponse {
-            work_references: Vec::new(),
-            next_reference_after: None,
-            reference_has_more: false,
-            ops,
-            next_cursor,
-            has_more: false,
-        })),
+        pull: Mutex::new(Some(page(ops, next_cursor, false))),
         ..Default::default()
     })
-}
-
-fn pull(
-    client: &RelaySyncClient<FakeRelay>,
-    peer: &mut EngineStore,
-    leases: &dyn LeaseProbe,
-) -> SyncPassOutcome {
-    client
-        .pull_chat_workspace(
-            peer,
-            &mut WriterDocCache::new(),
-            "ws",
-            &NoFaults,
-            leases,
-            1_000,
-        )
-        .expect("the pull goes on")
+    .pull_chat_workspace(
+        peer,
+        &mut WriterDocCache::new(),
+        "ws",
+        &NoFaults,
+        &NoLiveLeases,
+        1_000,
+    )
+    .expect("the pull goes on")
 }
 
 fn pending_cursor(outcome: &SyncPassOutcome) -> Option<i64> {
@@ -397,15 +314,15 @@ fn pending_cursor(outcome: &SyncPassOutcome) -> Option<i64> {
     }
 }
 
-fn conversion_op(seq: i64, carrier: &serde_json::Value) -> ReplicationEnvelope {
-    let mut op = envelope("owner", seq, "conflict.resolve", carrier.clone());
-    op.recorded_at_ms = 21;
+fn conversion_op(carrier: &serde_json::Value) -> ReplicationEnvelope {
+    let mut op = envelope("owner", 0, "conflict.resolve", carrier.clone());
+    op.recorded_at_ms = carrier["effectContext"]["recordedAtMs"].as_i64().unwrap();
     op
 }
 
-fn later_owner_op(seq: i64) -> ReplicationEnvelope {
+fn later_owner_op() -> ReplicationEnvelope {
     let mut op = version_create_with_shipped_snapshots("owner", "later-version", Vec::new());
-    op.origin_seq = seq;
+    op.origin_seq = 1;
     op
 }
 
@@ -420,26 +337,11 @@ fn peer_without_ydoc(
     (scratch, peer, key)
 }
 
-fn put_text(store: &mut EngineStore, text: &str) -> String {
-    let sha = hex_sha256(text.as_bytes());
-    store
-        .write_with(&NoFaults, |tx| {
-            tx.execute(
-                "INSERT OR IGNORE INTO blobs(sha256,byte_length,text) VALUES (?1,?2,?3)",
-                params![sha, i64::try_from(text.len()).unwrap(), text],
-            )
-            .map_err(SyncError::persist)?;
-            Ok::<_, SyncError>(())
-        })
-        .unwrap();
-    sha
-}
-
 #[test]
 fn a_converted_note_projects_the_same_bytes_in_format_two() {
-    let (_scratch, mut store, key) = owner(&base_of(&[NOTE]));
+    let (_scratch, mut store, key) = owner(&base_of(NOTE));
     assert_eq!(note(&store, &key), (1, NOTE.to_owned()));
-    let expected = prebuilt(&mut store, 2, None);
+    let expected = prebuilt(&mut store);
     assert_eq!(convert(&mut store, &key), FormatTwoConversion::Converted);
     assert_eq!(note(&store, &key), (2, NOTE.to_owned()));
     assert_eq!(text(&mut store), NOTE);
@@ -449,12 +351,54 @@ fn a_converted_note_projects_the_same_bytes_in_format_two() {
 }
 
 #[test]
+fn a_note_whose_edits_cannot_be_projected_keeps_its_original_lineage() {
+    use yrs::{Map, ReadTxn, Transact};
+
+    // A retained frontmatter source with body text cannot be spliced back
+    // into Markdown. The live note still has text missing from its file.
+    let draft = dohc_engine_collab::Ydoc::wire();
+    draft.richdoc_append_paragraph("unsaved edit");
+    let source = yrs::Doc::new();
+    let meta = source.get_or_insert_map("meta");
+    meta.insert(
+        &mut source.transact_mut(),
+        "dohcFrontmatterSource",
+        "---\ntitle: Draft\n---\nbody",
+    );
+    draft
+        .apply(
+            &source
+                .transact()
+                .encode_state_as_update_v1(&Default::default()),
+        )
+        .unwrap();
+    let (_scratch, mut store, key) = owner(&draft.encode_full_state());
+    let original = claim(&store, &key).unwrap();
+    let loaded = dohc_engine_collab::load_persisted(&store, &key)
+        .unwrap()
+        .unwrap()
+        .doc;
+    assert!(matches!(
+        loaded.project(ContentKind::Richdoc),
+        Err(dohc_engine_collab::CollabError::FrontmatterEditRefused)
+    ));
+
+    let result = store.write_with(&NoFaults, |tx| {
+        convert_note_to_format_two_in_tx(tx, &key, 21)
+    });
+    assert!(result.is_err(), "{result:?}");
+    assert_eq!(claim(&store, &key), Some(original));
+    assert!(carriers(&store).is_empty());
+    assert_eq!(text(&mut store), NOTE);
+}
+
+#[test]
 fn a_crash_at_each_commit_converts_once() {
     for point in [
         FaultPoint::StorageBeforePersist,
         FaultPoint::StorageAfterCommitBeforeAck,
     ] {
-        let (_scratch, mut store, key) = owner(&base_of(&[NOTE]));
+        let (_scratch, mut store, key) = owner(&base_of(NOTE));
         let faults = ScriptedFaults::crash_at(point);
         let _ = {
             store.write_with(&*faults, |tx| {
@@ -484,7 +428,7 @@ fn a_note_format_two_cannot_hold_is_left_in_format_one() {
             &mut store,
             markdown,
             "moment-linked",
-            Some(&base_of(&[markdown])),
+            Some(&base_of(markdown)),
         );
         let before = claim(&store, &key);
         assert_eq!(
@@ -499,8 +443,47 @@ fn a_note_format_two_cannot_hold_is_left_in_format_one() {
 }
 
 #[test]
+fn a_multipart_conversion_leaves_a_file_without_a_live_note_alone() {
+    use dohc_engine_storage::{FILE_PART_BYTES, is_stored_in_parts, put_file_blob};
+
+    let markdown = format!("{}\n", "x".repeat(FILE_PART_BYTES + 1));
+    let base = base_of(&markdown);
+    let (_owner_scratch, _, mut owner) = open_store();
+    seed_note(&mut owner, &markdown, "moment-current", Some(&base));
+    let carrier = prebuilt(&mut owner);
+    let successor = &carrier["lineageTransition"]["successor"];
+    let sha = successor["updateBlobSha256"].as_str().unwrap();
+    let vector = successor["stateVectorBlobSha256"].as_str().unwrap();
+    let update = owner.get_binary_blob(sha).unwrap().unwrap();
+    let (_scratch, _, mut peer) = open_store();
+    peer.enable_large_files(1_000).unwrap();
+    let key = seed_note(&mut peer, &markdown, "moment-current", None);
+    peer.put_binary_blob(&base).unwrap();
+    peer.put_binary_blob(&owner.get_binary_blob(vector).unwrap().unwrap())
+        .unwrap();
+    peer.write_with(&NoFaults, |tx| {
+        put_file_blob(tx, sha, update.len() as u64, &mut update.as_slice())
+    })
+    .unwrap();
+    assert!(
+        peer.read_with(|conn| is_stored_in_parts(conn, sha))
+            .unwrap()
+    );
+
+    applied(apply_conflict_envelope(
+        &mut peer,
+        &conversion_op(&carrier),
+        &NoFaults,
+        &NoLiveLeases,
+    ));
+    assert!(claim(&peer, &key).is_none());
+    assert!(text(&mut peer) == markdown);
+    assert_eq!(open_reviews(&peer), 0);
+}
+
+#[test]
 fn a_peer_that_deleted_the_note_offline_keeps_it_deleted_and_pulls_on() {
-    let (_owner_scratch, owner_store, carrier) = prebuilt_owner(&base_of(&[NOTE]));
+    let (_owner_scratch, owner_store, carrier) = prebuilt_owner(&base_of(NOTE));
     let (_scratch, mut peer, key) = peer_without_ydoc(&owner_store, &carrier);
     VersionedTextStore::new(&mut peer)
         .delete_text_file(
@@ -519,8 +502,7 @@ fn a_peer_that_deleted_the_note_offline_keeps_it_deleted_and_pulls_on() {
             &NoFaults,
         )
         .unwrap();
-    let client = relay(vec![conversion_op(0, &carrier), later_owner_op(1)]);
-    let outcome = pull(&client, &mut peer, &NoLiveLeases);
+    let outcome = pull(&mut peer, vec![conversion_op(&carrier), later_owner_op()]);
     assert_eq!(pending_cursor(&outcome), Some(2), "{outcome:?}");
     assert_eq!(read_replication_acked_seq(&peer, "ws", "owner").unwrap(), 1);
     assert_eq!(read_at(&mut peer, "doc.md"), None);
@@ -530,12 +512,19 @@ fn a_peer_that_deleted_the_note_offline_keeps_it_deleted_and_pulls_on() {
 
 #[test]
 fn a_peer_with_an_unsent_edit_keeps_it_in_review() {
-    let base = base_of(&[NOTE]);
+    let base = base_of(NOTE);
     let (_owner_scratch, owner_store, carrier) = prebuilt_owner(&base);
     let (_scratch, mut peer, key) = owner(&base);
     let before = claim(&peer, &key);
     edit(&mut peer, &key, "An unsent edit.\n", "moment-unsent");
-    receive(&owner_store, &mut peer, &carrier, "owner").unwrap();
+    hand_over(&owner_store, &mut peer, &carrier);
+    apply_conflict_envelope(
+        &mut peer,
+        &conversion_op(&carrier),
+        &NoFaults,
+        &NoLiveLeases,
+    )
+    .unwrap();
     assert_eq!(claim(&peer, &key), before);
     assert_eq!(open_reviews(&peer), 1);
     assert_eq!(text(&mut peer), "An unsent edit.\n");
@@ -553,16 +542,9 @@ fn exec(store: &mut EngineStore, sql: &str) {
 const STALE: &str = "Typed on the old note.\n";
 
 fn converted_peer(base: &[u8]) -> (ScratchDir, EngineStore, DocKey, serde_json::Value) {
-    converted_at(base, "moment-current")
-}
-
-fn converted_at(
-    base: &[u8],
-    moment_id: &str,
-) -> (ScratchDir, EngineStore, DocKey, serde_json::Value) {
     let (scratch, _path, mut store) = open_store();
     seed_identity(&mut store);
-    let key = seed_note(&mut store, NOTE, moment_id, Some(base));
+    let key = seed_note(&mut store, NOTE, "moment-current", Some(base));
     assert_eq!(convert(&mut store, &key), FormatTwoConversion::Converted);
     let carrier = carriers(&store).pop().unwrap();
     (scratch, store, key, carrier)
@@ -572,26 +554,15 @@ fn typed_on_replaced(
     store: &EngineStore,
     base: &[u8],
     carrier: &serde_json::Value,
-    origin: &str,
-) -> ReplicationEnvelope {
-    typed_on_replaced_as(store, base, carrier, origin, STALE)
-}
-
-fn typed_on_replaced_as(
-    store: &EngineStore,
-    base: &[u8],
-    carrier: &serde_json::Value,
-    origin: &str,
-    text: &str,
 ) -> ReplicationEnvelope {
     let typed = {
         let doc = dohc_engine_collab::Ydoc::wire();
         doc.apply(base).unwrap();
-        doc.rewrite_content_to_markdown(ContentKind::Richdoc, text)
+        doc.rewrite_content_to_markdown(ContentKind::Richdoc, STALE)
             .unwrap()
     };
     envelope(
-        origin,
+        "joiner",
         0,
         "ydoc.update",
         json!({
@@ -619,7 +590,7 @@ fn saved_as(
             )
         })
         .unwrap();
-    let after = put_text(store, text);
+    let after = seed_blob(store, text);
     envelope(
         origin,
         1,
@@ -659,7 +630,7 @@ fn remote_changes_cover_a_late_recovery_inside_the_app_folder() {
     };
     use dohc_engine_storage::remote_changes::{remote_changes_applied_in, remote_paths_since_in};
 
-    let base = base_of(&[NOTE]);
+    let base = base_of(NOTE);
     let (_scratch, mut store, key, carrier) = converted_peer(&base);
     // The note was in Orders at conversion. Both the active note and the
     // offline peer's update now name doc.md outside the app.
@@ -667,7 +638,7 @@ fn remote_changes_cover_a_late_recovery_inside_the_app_folder() {
         &mut store,
         "UPDATE ydoc_inactive_lineages SET path='Orders/doc.md' WHERE object_id='object-a'",
     );
-    let typed = typed_on_replaced(&store, &base, &carrier, "joiner");
+    let typed = typed_on_replaced(&store, &base, &carrier);
     let count = |store: &EngineStore| {
         store
             .read_with(|conn| remote_changes_applied_in(conn, "ws"))
@@ -748,12 +719,12 @@ fn remote_changes_cover_a_late_recovery_inside_the_app_folder() {
 
 #[test]
 fn a_save_typed_on_the_replaced_claim_is_history_and_the_owner_pulls_on() {
-    let base = base_of(&[NOTE]);
+    let base = base_of(NOTE);
     let (_scratch, mut store, key, carrier) = converted_peer(&base);
-    let typed = typed_on_replaced(&store, &base, &carrier, "joiner");
+    let typed = typed_on_replaced(&store, &base, &carrier);
     let saved = format!("moment-ydoc-{}", "c".repeat(64));
     let save = saved_as(&mut store, "joiner", &saved, STALE);
-    let outcome = pull(&relay(vec![typed, save]), &mut store, &NoLiveLeases);
+    let outcome = pull(&mut store, vec![typed, save]);
     assert_eq!(pending_cursor(&outcome), Some(2), "{outcome:?}");
     assert_eq!(
         read_replication_acked_seq(&store, "ws", "joiner").unwrap(),
@@ -778,10 +749,6 @@ fn a_save_typed_on_the_replaced_claim_is_history_and_the_owner_pulls_on() {
 
 const KEPT_HERE: &str = "Kept on the reviewing desktop.\n";
 
-fn settled(digit: char) -> String {
-    format!("moment-ydoc-{}", digit.to_string().repeat(64))
-}
-
 fn deliver(store: &mut EngineStore, op: &ReplicationEnvelope) {
     let applied = {
         crate::apply_replication_envelope(
@@ -801,12 +768,17 @@ fn deliver(store: &mut EngineStore, op: &ReplicationEnvelope) {
 
 #[test]
 fn a_diverging_save_on_a_claim_nothing_replaced_still_opens_a_review() {
-    let base = base_of(&[NOTE]);
+    let base = base_of(NOTE);
     for lineage in [None, Some("claim-elsewhere")] {
         let (_scratch, _path, mut store) = open_store();
         seed_identity(&mut store);
         let key = seed_note(&mut store, NOTE, "moment-current", Some(&base));
-        let mut save = saved_as(&mut store, "other", &settled('d'), OTHER_NOTE);
+        let mut save = saved_as(
+            &mut store,
+            "other",
+            &format!("moment-ydoc-{}", "d".repeat(64)),
+            OTHER_NOTE,
+        );
         edit(&mut store, &key, KEPT_HERE, "moment-kept-here");
         save.origin_seq = i64::from(lineage.is_some());
         if let Some(lineage) = lineage {

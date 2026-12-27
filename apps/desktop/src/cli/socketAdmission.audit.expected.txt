@@ -3483,7 +3483,7 @@ received share, workspace named by id: {"ok":false,"error":"dohc: reached:option
 outside any workspace: {"ok":false,"error":"dohc: reached:options.endedCopies.keep"} | counted error | reached options.endedCopies.keep({"copyId":"ws-ended","previewToken":"token-1"})
 read-only view: {"ok":true,"result":{"ok":false,"code":"failed","reason":"Run this from a folder outside every share, such as your own workspace."}} | counted error | reached nothing
 received canvas: {"ok":true,"result":{"ok":false,"code":"failed","reason":"Run this from a folder outside every share, such as your own workspace."}} | counted error | reached nothing
-received canvas, no optional ports: {"ok":true,"result":{"ok":false,"code":"failed","reason":"Run this from a folder outside every share, such as your own workspace."}} | counted error | reached nothing
+received canvas, no optional ports: {"ok":true,"result":{"ok":false,"code":"failed","reason":"Copies of ended shares are unavailable here."}} | counted error | reached nothing
 received canvas, agent you run: {"ok":true,"result":{"ok":false,"code":"failed","reason":"Run this from a folder outside every share, such as your own workspace."}} | counted error | reached nothing
 received canvas, proven agent run: {"ok":false,"error":"dohc: A Room's agent or an automation can't use owner-only commands. Run it yourself or ask an agent you run."} | counted refused | reached nothing
 received canvas, agent run elsewhere: {"ok":false,"error":"dohc: While a Room run or an automation is working on this computer, dohc can't tell who is asking. Ask an agent you run, or try again after it ends."} | counted refused | reached nothing
@@ -3493,10 +3493,10 @@ received canvas, during a private question: {"ok":false,"error":"dohc: While you
 own home, private question past its own check: {"ok":false,"error":"dohc: This tool is unavailable in a private request."} | counted refused | reached nothing
 own home, during a private question: {"ok":false,"error":"dohc: While your agent answers a private question on this computer, dohc can't tell who is asking. Ask an agent you run, or try again after it ends."} | counted refused | reached nothing
 joined workspace: {"ok":true,"result":{"ok":false,"code":"failed","reason":"Run this from a folder outside every share, such as your own workspace."}} | counted error | reached nothing
-read-only view, no optional ports: {"ok":true,"result":{"ok":false,"code":"failed","reason":"Run this from a folder outside every share, such as your own workspace."}} | counted error | reached nothing
+read-only view, no optional ports: {"ok":true,"result":{"ok":false,"code":"failed","reason":"Copies of ended shares are unavailable here."}} | counted error | reached nothing
 read-only view, proven agent run: {"ok":false,"error":"dohc: A Room's agent or an automation can't use owner-only commands. Run it yourself or ask an agent you run."} | counted refused | reached nothing
 read-only view, agent run elsewhere: {"ok":false,"error":"dohc: While a Room run or an automation is working on this computer, dohc can't tell who is asking. Ask an agent you run, or try again after it ends."} | counted refused | reached nothing
-no optional ports: {"ok":false,"error":"dohc: reached:options.endedCopies.keep"} | counted error | reached options.endedCopies.keep({"copyId":"ws-ended","previewToken":"token-1"})
+no optional ports: {"ok":true,"result":{"ok":false,"code":"failed","reason":"Copies of ended shares are unavailable here."}} | counted error | reached nothing
 unknown agent you run: {"ok":false,"error":"dohc can't confirm this is an agent you run. Reconnect this agent in Settings › Agents."} | counted refused | reached nothing
 path outside the workspace: {"ok":false,"error":"dohc: reached:options.endedCopies.keep"} | counted error | reached options.endedCopies.keep({"copyId":"ws-ended","previewToken":"token-1"})
 path with a colon: {"ok":false,"error":"dohc: reached:options.endedCopies.keep"} | counted error | reached options.endedCopies.keep({"copyId":"ws-ended","previewToken":"token-1"})
@@ -3530,7 +3530,7 @@ received share, workspace named by id: {"ok":false,"error":"dohc: reached:option
 outside any workspace: {"ok":false,"error":"dohc: reached:options.endedCopies.preview"} | counted error | reached options.endedCopies.preview({"copyId":"ws-ended"})
 read-only view: {"ok":true,"result":{"ok":false,"code":"failed","reason":"Run this from a folder outside every share, such as your own workspace."}} | counted error | reached nothing
 received canvas: {"ok":true,"result":{"ok":false,"code":"failed","reason":"Run this from a folder outside every share, such as your own workspace."}} | counted error | reached nothing
-received canvas, no optional ports: {"ok":true,"result":{"ok":false,"code":"failed","reason":"Run this from a folder outside every share, such as your own workspace."}} | counted error | reached nothing
+received canvas, no optional ports: {"ok":true,"result":{"ok":false,"code":"failed","reason":"Copies of ended shares are unavailable here."}} | counted error | reached nothing
 received canvas, agent you run: {"ok":true,"result":{"ok":false,"code":"failed","reason":"Run this from a folder outside every share, such as your own workspace."}} | counted error | reached nothing
 received canvas, proven agent run: {"ok":false,"error":"dohc: A Room's agent or an automation can't use owner-only commands. Run it yourself or ask an agent you run."} | counted refused | reached nothing
 received canvas, agent run elsewhere: {"ok":false,"error":"dohc: While a Room run or an automation is working on this computer, dohc can't tell who is asking. Ask an agent you run, or try again after it ends."} | counted refused | reached nothing
@@ -3540,10 +3540,10 @@ received canvas, during a private question: {"ok":false,"error":"dohc: While you
 own home, private question past its own check: {"ok":false,"error":"dohc: This tool is unavailable in a private request."} | counted refused | reached nothing
 own home, during a private question: {"ok":false,"error":"dohc: While your agent answers a private question on this computer, dohc can't tell who is asking. Ask an agent you run, or try again after it ends."} | counted refused | reached nothing
 joined workspace: {"ok":true,"result":{"ok":false,"code":"failed","reason":"Run this from a folder outside every share, such as your own workspace."}} | counted error | reached nothing
-read-only view, no optional ports: {"ok":true,"result":{"ok":false,"code":"failed","reason":"Run this from a folder outside every share, such as your own workspace."}} | counted error | reached nothing
+read-only view, no optional ports: {"ok":true,"result":{"ok":false,"code":"failed","reason":"Copies of ended shares are unavailable here."}} | counted error | reached nothing
 read-only view, proven agent run: {"ok":false,"error":"dohc: A Room's agent or an automation can't use owner-only commands. Run it yourself or ask an agent you run."} | counted refused | reached nothing
 read-only view, agent run elsewhere: {"ok":false,"error":"dohc: While a Room run or an automation is working on this computer, dohc can't tell who is asking. Ask an agent you run, or try again after it ends."} | counted refused | reached nothing
-no optional ports: {"ok":false,"error":"dohc: reached:options.endedCopies.preview"} | counted error | reached options.endedCopies.preview({"copyId":"ws-ended"})
+no optional ports: {"ok":true,"result":{"ok":false,"code":"failed","reason":"Copies of ended shares are unavailable here."}} | counted error | reached nothing
 unknown agent you run: {"ok":false,"error":"dohc can't confirm this is an agent you run. Reconnect this agent in Settings › Agents."} | counted refused | reached nothing
 path outside the workspace: {"ok":false,"error":"dohc: reached:options.endedCopies.preview"} | counted error | reached options.endedCopies.preview({"copyId":"ws-ended"})
 path with a colon: {"ok":false,"error":"dohc: reached:options.endedCopies.preview"} | counted error | reached options.endedCopies.preview({"copyId":"ws-ended"})
@@ -3577,7 +3577,7 @@ received share, workspace named by id: {"ok":false,"error":"dohc: reached:option
 outside any workspace: {"ok":false,"error":"dohc: reached:options.endedCopies.trash"} | counted error | reached options.endedCopies.trash({"copyId":"ws-ended","previewToken":"token-1"})
 read-only view: {"ok":true,"result":{"ok":false,"code":"failed","reason":"Run this from a folder outside every share, such as your own workspace."}} | counted error | reached nothing
 received canvas: {"ok":true,"result":{"ok":false,"code":"failed","reason":"Run this from a folder outside every share, such as your own workspace."}} | counted error | reached nothing
-received canvas, no optional ports: {"ok":true,"result":{"ok":false,"code":"failed","reason":"Run this from a folder outside every share, such as your own workspace."}} | counted error | reached nothing
+received canvas, no optional ports: {"ok":true,"result":{"ok":false,"code":"failed","reason":"Copies of ended shares are unavailable here."}} | counted error | reached nothing
 received canvas, agent you run: {"ok":true,"result":{"ok":false,"code":"failed","reason":"Run this from a folder outside every share, such as your own workspace."}} | counted error | reached nothing
 received canvas, proven agent run: {"ok":false,"error":"dohc: A Room's agent or an automation can't use owner-only commands. Run it yourself or ask an agent you run."} | counted refused | reached nothing
 received canvas, agent run elsewhere: {"ok":false,"error":"dohc: While a Room run or an automation is working on this computer, dohc can't tell who is asking. Ask an agent you run, or try again after it ends."} | counted refused | reached nothing
@@ -3587,10 +3587,10 @@ received canvas, during a private question: {"ok":false,"error":"dohc: While you
 own home, private question past its own check: {"ok":false,"error":"dohc: This tool is unavailable in a private request."} | counted refused | reached nothing
 own home, during a private question: {"ok":false,"error":"dohc: While your agent answers a private question on this computer, dohc can't tell who is asking. Ask an agent you run, or try again after it ends."} | counted refused | reached nothing
 joined workspace: {"ok":true,"result":{"ok":false,"code":"failed","reason":"Run this from a folder outside every share, such as your own workspace."}} | counted error | reached nothing
-read-only view, no optional ports: {"ok":true,"result":{"ok":false,"code":"failed","reason":"Run this from a folder outside every share, such as your own workspace."}} | counted error | reached nothing
+read-only view, no optional ports: {"ok":true,"result":{"ok":false,"code":"failed","reason":"Copies of ended shares are unavailable here."}} | counted error | reached nothing
 read-only view, proven agent run: {"ok":false,"error":"dohc: A Room's agent or an automation can't use owner-only commands. Run it yourself or ask an agent you run."} | counted refused | reached nothing
 read-only view, agent run elsewhere: {"ok":false,"error":"dohc: While a Room run or an automation is working on this computer, dohc can't tell who is asking. Ask an agent you run, or try again after it ends."} | counted refused | reached nothing
-no optional ports: {"ok":false,"error":"dohc: reached:options.endedCopies.trash"} | counted error | reached options.endedCopies.trash({"copyId":"ws-ended","previewToken":"token-1"})
+no optional ports: {"ok":true,"result":{"ok":false,"code":"failed","reason":"Copies of ended shares are unavailable here."}} | counted error | reached nothing
 unknown agent you run: {"ok":false,"error":"dohc can't confirm this is an agent you run. Reconnect this agent in Settings › Agents."} | counted refused | reached nothing
 path outside the workspace: {"ok":false,"error":"dohc: reached:options.endedCopies.trash"} | counted error | reached options.endedCopies.trash({"copyId":"ws-ended","previewToken":"token-1"})
 path with a colon: {"ok":false,"error":"dohc: reached:options.endedCopies.trash"} | counted error | reached options.endedCopies.trash({"copyId":"ws-ended","previewToken":"token-1"})
@@ -5880,7 +5880,7 @@ received share, workspace named by id: {"ok":false,"error":"dohc: reached:option
 outside any workspace: {"ok":false,"error":"dohc: reached:options.privateCopies.create"} | counted error | reached options.privateCopies.create({"name":"faster-checkout"}, {"cwd":"<scratch>/outside","workspaceId":null})
 read-only view: {"ok":true,"result":{"ok":false,"code":"workspace","reason":"Someone shared this workspace with you. Run this from your own workspace's folder."}} | counted error | reached nothing
 received canvas: {"ok":true,"result":{"ok":false,"code":"workspace","reason":"Someone shared this workspace with you. Run this from your own workspace's folder."}} | counted error | reached nothing
-received canvas, no optional ports: {"ok":true,"result":{"ok":false,"code":"workspace","reason":"Someone shared this workspace with you. Run this from your own workspace's folder."}} | counted error | reached nothing
+received canvas, no optional ports: {"ok":true,"result":{"ok":false,"code":"failed","reason":"Private copies are unavailable here."}} | counted error | reached nothing
 received canvas, agent you run: {"ok":true,"result":{"ok":false,"code":"workspace","reason":"Someone shared this workspace with you. Run this from your own workspace's folder."}} | counted error | reached nothing
 received canvas, proven agent run: {"ok":false,"error":"dohc: A Room's agent or an automation can't use owner-only commands. Run it yourself or ask an agent you run."} | counted refused | reached nothing
 received canvas, agent run elsewhere: {"ok":false,"error":"dohc: While a Room run or an automation is working on this computer, dohc can't tell who is asking. Ask an agent you run, or try again after it ends."} | counted refused | reached nothing
@@ -5890,10 +5890,10 @@ received canvas, during a private question: {"ok":false,"error":"dohc: While you
 own home, private question past its own check: {"ok":false,"error":"dohc: This tool is unavailable in a private request."} | counted refused | reached nothing
 own home, during a private question: {"ok":false,"error":"dohc: While your agent answers a private question on this computer, dohc can't tell who is asking. Ask an agent you run, or try again after it ends."} | counted refused | reached nothing
 joined workspace: {"ok":true,"result":{"ok":false,"code":"workspace","reason":"Someone shared this workspace with you. Run this from your own workspace's folder."}} | counted error | reached nothing
-read-only view, no optional ports: {"ok":true,"result":{"ok":false,"code":"workspace","reason":"Someone shared this workspace with you. Run this from your own workspace's folder."}} | counted error | reached nothing
+read-only view, no optional ports: {"ok":true,"result":{"ok":false,"code":"failed","reason":"Private copies are unavailable here."}} | counted error | reached nothing
 read-only view, proven agent run: {"ok":false,"error":"dohc: A Room's agent or an automation can't use owner-only commands. Run it yourself or ask an agent you run."} | counted refused | reached nothing
 read-only view, agent run elsewhere: {"ok":false,"error":"dohc: While a Room run or an automation is working on this computer, dohc can't tell who is asking. Ask an agent you run, or try again after it ends."} | counted refused | reached nothing
-no optional ports: {"ok":false,"error":"dohc: reached:options.privateCopies.create"} | counted error | reached options.privateCopies.create({"name":"faster-checkout"}, {"cwd":"<scratch>/workspace/notes","workspaceId":"ws-1"})
+no optional ports: {"ok":true,"result":{"ok":false,"code":"failed","reason":"Private copies are unavailable here."}} | counted error | reached nothing
 unknown agent you run: {"ok":false,"error":"dohc can't confirm this is an agent you run. Reconnect this agent in Settings › Agents."} | counted refused | reached nothing
 path outside the workspace: {"ok":false,"error":"dohc: reached:options.privateCopies.create"} | counted error | reached options.privateCopies.create({"name":"faster-checkout"}, {"cwd":"<scratch>/workspace/notes","workspaceId":"ws-1"})
 path with a colon: {"ok":false,"error":"dohc: reached:options.privateCopies.create"} | counted error | reached options.privateCopies.create({"name":"faster-checkout"}, {"cwd":"<scratch>/workspace/notes","workspaceId":"ws-1"})
@@ -5927,7 +5927,7 @@ received share, workspace named by id: {"ok":false,"error":"dohc: reached:option
 outside any workspace: {"ok":false,"error":"dohc: reached:options.privateCopies.finish"} | counted error | reached options.privateCopies.finish({"name":"faster-checkout","discard":true}, {"cwd":"<scratch>/outside","workspaceId":null})
 read-only view: {"ok":true,"result":{"ok":false,"code":"workspace","reason":"Someone shared this workspace with you. Run this from your own workspace's folder."}} | counted error | reached nothing
 received canvas: {"ok":true,"result":{"ok":false,"code":"workspace","reason":"Someone shared this workspace with you. Run this from your own workspace's folder."}} | counted error | reached nothing
-received canvas, no optional ports: {"ok":true,"result":{"ok":false,"code":"workspace","reason":"Someone shared this workspace with you. Run this from your own workspace's folder."}} | counted error | reached nothing
+received canvas, no optional ports: {"ok":true,"result":{"ok":false,"code":"failed","reason":"Private copies are unavailable here."}} | counted error | reached nothing
 received canvas, agent you run: {"ok":true,"result":{"ok":false,"code":"workspace","reason":"Someone shared this workspace with you. Run this from your own workspace's folder."}} | counted error | reached nothing
 received canvas, proven agent run: {"ok":false,"error":"dohc: A Room's agent or an automation can't use owner-only commands. Run it yourself or ask an agent you run."} | counted refused | reached nothing
 received canvas, agent run elsewhere: {"ok":false,"error":"dohc: While a Room run or an automation is working on this computer, dohc can't tell who is asking. Ask an agent you run, or try again after it ends."} | counted refused | reached nothing
@@ -5937,10 +5937,10 @@ received canvas, during a private question: {"ok":false,"error":"dohc: While you
 own home, private question past its own check: {"ok":false,"error":"dohc: This tool is unavailable in a private request."} | counted refused | reached nothing
 own home, during a private question: {"ok":false,"error":"dohc: While your agent answers a private question on this computer, dohc can't tell who is asking. Ask an agent you run, or try again after it ends."} | counted refused | reached nothing
 joined workspace: {"ok":true,"result":{"ok":false,"code":"workspace","reason":"Someone shared this workspace with you. Run this from your own workspace's folder."}} | counted error | reached nothing
-read-only view, no optional ports: {"ok":true,"result":{"ok":false,"code":"workspace","reason":"Someone shared this workspace with you. Run this from your own workspace's folder."}} | counted error | reached nothing
+read-only view, no optional ports: {"ok":true,"result":{"ok":false,"code":"failed","reason":"Private copies are unavailable here."}} | counted error | reached nothing
 read-only view, proven agent run: {"ok":false,"error":"dohc: A Room's agent or an automation can't use owner-only commands. Run it yourself or ask an agent you run."} | counted refused | reached nothing
 read-only view, agent run elsewhere: {"ok":false,"error":"dohc: While a Room run or an automation is working on this computer, dohc can't tell who is asking. Ask an agent you run, or try again after it ends."} | counted refused | reached nothing
-no optional ports: {"ok":false,"error":"dohc: reached:options.privateCopies.finish"} | counted error | reached options.privateCopies.finish({"name":"faster-checkout","discard":true}, {"cwd":"<scratch>/workspace/notes","workspaceId":"ws-1"})
+no optional ports: {"ok":true,"result":{"ok":false,"code":"failed","reason":"Private copies are unavailable here."}} | counted error | reached nothing
 unknown agent you run: {"ok":false,"error":"dohc can't confirm this is an agent you run. Reconnect this agent in Settings › Agents."} | counted refused | reached nothing
 path outside the workspace: {"ok":false,"error":"dohc: reached:options.privateCopies.finish"} | counted error | reached options.privateCopies.finish({"name":"faster-checkout","discard":true}, {"cwd":"<scratch>/workspace/notes","workspaceId":"ws-1"})
 path with a colon: {"ok":false,"error":"dohc: reached:options.privateCopies.finish"} | counted error | reached options.privateCopies.finish({"name":"faster-checkout","discard":true}, {"cwd":"<scratch>/workspace/notes","workspaceId":"ws-1"})
@@ -5974,7 +5974,7 @@ received share, workspace named by id: {"ok":false,"error":"dohc: reached:option
 outside any workspace: {"ok":false,"error":"dohc: reached:options.privateCopies.list"} | counted error | reached options.privateCopies.list({"cwd":"<scratch>/outside","workspaceId":null})
 read-only view: {"ok":true,"result":{"ok":false,"code":"workspace","reason":"Someone shared this workspace with you. Run this from your own workspace's folder."}} | counted error | reached nothing
 received canvas: {"ok":true,"result":{"ok":false,"code":"workspace","reason":"Someone shared this workspace with you. Run this from your own workspace's folder."}} | counted error | reached nothing
-received canvas, no optional ports: {"ok":true,"result":{"ok":false,"code":"workspace","reason":"Someone shared this workspace with you. Run this from your own workspace's folder."}} | counted error | reached nothing
+received canvas, no optional ports: {"ok":true,"result":{"ok":false,"code":"failed","reason":"Private copies are unavailable here."}} | counted error | reached nothing
 received canvas, agent you run: {"ok":true,"result":{"ok":false,"code":"workspace","reason":"Someone shared this workspace with you. Run this from your own workspace's folder."}} | counted error | reached nothing
 received canvas, proven agent run: {"ok":false,"error":"dohc: A Room's agent or an automation can't use owner-only commands. Run it yourself or ask an agent you run."} | counted refused | reached nothing
 received canvas, agent run elsewhere: {"ok":false,"error":"dohc: While a Room run or an automation is working on this computer, dohc can't tell who is asking. Ask an agent you run, or try again after it ends."} | counted refused | reached nothing
@@ -5984,10 +5984,10 @@ received canvas, during a private question: {"ok":false,"error":"dohc: While you
 own home, private question past its own check: {"ok":false,"error":"dohc: This tool is unavailable in a private request."} | counted refused | reached nothing
 own home, during a private question: {"ok":false,"error":"dohc: While your agent answers a private question on this computer, dohc can't tell who is asking. Ask an agent you run, or try again after it ends."} | counted refused | reached nothing
 joined workspace: {"ok":true,"result":{"ok":false,"code":"workspace","reason":"Someone shared this workspace with you. Run this from your own workspace's folder."}} | counted error | reached nothing
-read-only view, no optional ports: {"ok":true,"result":{"ok":false,"code":"workspace","reason":"Someone shared this workspace with you. Run this from your own workspace's folder."}} | counted error | reached nothing
+read-only view, no optional ports: {"ok":true,"result":{"ok":false,"code":"failed","reason":"Private copies are unavailable here."}} | counted error | reached nothing
 read-only view, proven agent run: {"ok":false,"error":"dohc: A Room's agent or an automation can't use owner-only commands. Run it yourself or ask an agent you run."} | counted refused | reached nothing
 read-only view, agent run elsewhere: {"ok":false,"error":"dohc: While a Room run or an automation is working on this computer, dohc can't tell who is asking. Ask an agent you run, or try again after it ends."} | counted refused | reached nothing
-no optional ports: {"ok":false,"error":"dohc: reached:options.privateCopies.list"} | counted error | reached options.privateCopies.list({"cwd":"<scratch>/workspace/notes","workspaceId":"ws-1"})
+no optional ports: {"ok":true,"result":{"ok":false,"code":"failed","reason":"Private copies are unavailable here."}} | counted error | reached nothing
 unknown agent you run: {"ok":false,"error":"dohc can't confirm this is an agent you run. Reconnect this agent in Settings › Agents."} | counted refused | reached nothing
 path outside the workspace: {"ok":false,"error":"dohc: reached:options.privateCopies.list"} | counted error | reached options.privateCopies.list({"cwd":"<scratch>/workspace/notes","workspaceId":"ws-1"})
 path with a colon: {"ok":false,"error":"dohc: reached:options.privateCopies.list"} | counted error | reached options.privateCopies.list({"cwd":"<scratch>/workspace/notes","workspaceId":"ws-1"})
@@ -6021,7 +6021,7 @@ received share, workspace named by id: {"ok":false,"error":"dohc: reached:option
 outside any workspace: {"ok":false,"error":"dohc: reached:options.privateCopies.merge"} | counted error | reached options.privateCopies.merge({"name":"faster-checkout"}, {"cwd":"<scratch>/outside","workspaceId":null}, undefined)
 read-only view: {"ok":true,"result":{"ok":false,"code":"workspace","reason":"Someone shared this workspace with you. Run this from your own workspace's folder."}} | counted error | reached nothing
 received canvas: {"ok":true,"result":{"ok":false,"code":"workspace","reason":"Someone shared this workspace with you. Run this from your own workspace's folder."}} | counted error | reached nothing
-received canvas, no optional ports: {"ok":true,"result":{"ok":false,"code":"workspace","reason":"Someone shared this workspace with you. Run this from your own workspace's folder."}} | counted error | reached nothing
+received canvas, no optional ports: {"ok":true,"result":{"ok":false,"code":"failed","reason":"Private copies are unavailable here."}} | counted error | reached nothing
 received canvas, agent you run: {"ok":true,"result":{"ok":false,"code":"workspace","reason":"Someone shared this workspace with you. Run this from your own workspace's folder."}} | counted error | reached nothing
 received canvas, proven agent run: {"ok":false,"error":"dohc: A Room's agent or an automation can't use owner-only commands. Run it yourself or ask an agent you run."} | counted refused | reached nothing
 received canvas, agent run elsewhere: {"ok":false,"error":"dohc: While a Room run or an automation is working on this computer, dohc can't tell who is asking. Ask an agent you run, or try again after it ends."} | counted refused | reached nothing
@@ -6031,10 +6031,10 @@ received canvas, during a private question: {"ok":false,"error":"dohc: While you
 own home, private question past its own check: {"ok":false,"error":"dohc: This tool is unavailable in a private request."} | counted refused | reached nothing
 own home, during a private question: {"ok":false,"error":"dohc: While your agent answers a private question on this computer, dohc can't tell who is asking. Ask an agent you run, or try again after it ends."} | counted refused | reached nothing
 joined workspace: {"ok":true,"result":{"ok":false,"code":"workspace","reason":"Someone shared this workspace with you. Run this from your own workspace's folder."}} | counted error | reached nothing
-read-only view, no optional ports: {"ok":true,"result":{"ok":false,"code":"workspace","reason":"Someone shared this workspace with you. Run this from your own workspace's folder."}} | counted error | reached nothing
+read-only view, no optional ports: {"ok":true,"result":{"ok":false,"code":"failed","reason":"Private copies are unavailable here."}} | counted error | reached nothing
 read-only view, proven agent run: {"ok":false,"error":"dohc: A Room's agent or an automation can't use owner-only commands. Run it yourself or ask an agent you run."} | counted refused | reached nothing
 read-only view, agent run elsewhere: {"ok":false,"error":"dohc: While a Room run or an automation is working on this computer, dohc can't tell who is asking. Ask an agent you run, or try again after it ends."} | counted refused | reached nothing
-no optional ports: {"ok":false,"error":"dohc: reached:options.privateCopies.merge"} | counted error | reached options.privateCopies.merge({"name":"faster-checkout"}, {"cwd":"<scratch>/workspace/notes","workspaceId":"ws-1"}, undefined)
+no optional ports: {"ok":true,"result":{"ok":false,"code":"failed","reason":"Private copies are unavailable here."}} | counted error | reached nothing
 unknown agent you run: {"ok":false,"error":"dohc can't confirm this is an agent you run. Reconnect this agent in Settings › Agents."} | counted refused | reached nothing
 path outside the workspace: {"ok":false,"error":"dohc: reached:options.privateCopies.merge"} | counted error | reached options.privateCopies.merge({"name":"faster-checkout"}, {"cwd":"<scratch>/workspace/notes","workspaceId":"ws-1"}, undefined)
 path with a colon: {"ok":false,"error":"dohc: reached:options.privateCopies.merge"} | counted error | reached options.privateCopies.merge({"name":"faster-checkout"}, {"cwd":"<scratch>/workspace/notes","workspaceId":"ws-1"}, undefined)
@@ -6068,7 +6068,7 @@ received share, workspace named by id: {"ok":false,"error":"dohc: reached:option
 outside any workspace: {"ok":false,"error":"dohc: reached:options.privateCopies.resolve"} | counted error | reached options.privateCopies.resolve({"name":"faster-checkout","file":"a.md","keep":"copy"}, {"cwd":"<scratch>/outside","workspaceId":null})
 read-only view: {"ok":true,"result":{"ok":false,"code":"workspace","reason":"Someone shared this workspace with you. Run this from your own workspace's folder."}} | counted error | reached nothing
 received canvas: {"ok":true,"result":{"ok":false,"code":"workspace","reason":"Someone shared this workspace with you. Run this from your own workspace's folder."}} | counted error | reached nothing
-received canvas, no optional ports: {"ok":true,"result":{"ok":false,"code":"workspace","reason":"Someone shared this workspace with you. Run this from your own workspace's folder."}} | counted error | reached nothing
+received canvas, no optional ports: {"ok":true,"result":{"ok":false,"code":"failed","reason":"Private copies are unavailable here."}} | counted error | reached nothing
 received canvas, agent you run: {"ok":true,"result":{"ok":false,"code":"workspace","reason":"Someone shared this workspace with you. Run this from your own workspace's folder."}} | counted error | reached nothing
 received canvas, proven agent run: {"ok":false,"error":"dohc: A Room's agent or an automation can't use owner-only commands. Run it yourself or ask an agent you run."} | counted refused | reached nothing
 received canvas, agent run elsewhere: {"ok":false,"error":"dohc: While a Room run or an automation is working on this computer, dohc can't tell who is asking. Ask an agent you run, or try again after it ends."} | counted refused | reached nothing
@@ -6078,10 +6078,10 @@ received canvas, during a private question: {"ok":false,"error":"dohc: While you
 own home, private question past its own check: {"ok":false,"error":"dohc: This tool is unavailable in a private request."} | counted refused | reached nothing
 own home, during a private question: {"ok":false,"error":"dohc: While your agent answers a private question on this computer, dohc can't tell who is asking. Ask an agent you run, or try again after it ends."} | counted refused | reached nothing
 joined workspace: {"ok":true,"result":{"ok":false,"code":"workspace","reason":"Someone shared this workspace with you. Run this from your own workspace's folder."}} | counted error | reached nothing
-read-only view, no optional ports: {"ok":true,"result":{"ok":false,"code":"workspace","reason":"Someone shared this workspace with you. Run this from your own workspace's folder."}} | counted error | reached nothing
+read-only view, no optional ports: {"ok":true,"result":{"ok":false,"code":"failed","reason":"Private copies are unavailable here."}} | counted error | reached nothing
 read-only view, proven agent run: {"ok":false,"error":"dohc: A Room's agent or an automation can't use owner-only commands. Run it yourself or ask an agent you run."} | counted refused | reached nothing
 read-only view, agent run elsewhere: {"ok":false,"error":"dohc: While a Room run or an automation is working on this computer, dohc can't tell who is asking. Ask an agent you run, or try again after it ends."} | counted refused | reached nothing
-no optional ports: {"ok":false,"error":"dohc: reached:options.privateCopies.resolve"} | counted error | reached options.privateCopies.resolve({"name":"faster-checkout","file":"a.md","keep":"copy"}, {"cwd":"<scratch>/workspace/notes","workspaceId":"ws-1"})
+no optional ports: {"ok":true,"result":{"ok":false,"code":"failed","reason":"Private copies are unavailable here."}} | counted error | reached nothing
 unknown agent you run: {"ok":false,"error":"dohc can't confirm this is an agent you run. Reconnect this agent in Settings › Agents."} | counted refused | reached nothing
 path outside the workspace: {"ok":false,"error":"dohc: reached:options.privateCopies.resolve"} | counted error | reached options.privateCopies.resolve({"name":"faster-checkout","file":"a.md","keep":"copy"}, {"cwd":"<scratch>/workspace/notes","workspaceId":"ws-1"})
 path with a colon: {"ok":false,"error":"dohc: reached:options.privateCopies.resolve"} | counted error | reached options.privateCopies.resolve({"name":"faster-checkout","file":"a.md","keep":"copy"}, {"cwd":"<scratch>/workspace/notes","workspaceId":"ws-1"})
@@ -6115,7 +6115,7 @@ received share, workspace named by id: {"ok":false,"error":"dohc: reached:option
 outside any workspace: {"ok":false,"error":"dohc: reached:options.privateCopies.review"} | counted error | reached options.privateCopies.review({"name":"faster-checkout"}, {"cwd":"<scratch>/outside","workspaceId":null})
 read-only view: {"ok":true,"result":{"ok":false,"code":"workspace","reason":"Someone shared this workspace with you. Run this from your own workspace's folder."}} | counted error | reached nothing
 received canvas: {"ok":true,"result":{"ok":false,"code":"workspace","reason":"Someone shared this workspace with you. Run this from your own workspace's folder."}} | counted error | reached nothing
-received canvas, no optional ports: {"ok":true,"result":{"ok":false,"code":"workspace","reason":"Someone shared this workspace with you. Run this from your own workspace's folder."}} | counted error | reached nothing
+received canvas, no optional ports: {"ok":true,"result":{"ok":false,"code":"failed","reason":"Private copies are unavailable here."}} | counted error | reached nothing
 received canvas, agent you run: {"ok":true,"result":{"ok":false,"code":"workspace","reason":"Someone shared this workspace with you. Run this from your own workspace's folder."}} | counted error | reached nothing
 received canvas, proven agent run: {"ok":false,"error":"dohc: A Room's agent or an automation can't use owner-only commands. Run it yourself or ask an agent you run."} | counted refused | reached nothing
 received canvas, agent run elsewhere: {"ok":false,"error":"dohc: While a Room run or an automation is working on this computer, dohc can't tell who is asking. Ask an agent you run, or try again after it ends."} | counted refused | reached nothing
@@ -6125,10 +6125,10 @@ received canvas, during a private question: {"ok":false,"error":"dohc: While you
 own home, private question past its own check: {"ok":false,"error":"dohc: This tool is unavailable in a private request."} | counted refused | reached nothing
 own home, during a private question: {"ok":false,"error":"dohc: While your agent answers a private question on this computer, dohc can't tell who is asking. Ask an agent you run, or try again after it ends."} | counted refused | reached nothing
 joined workspace: {"ok":true,"result":{"ok":false,"code":"workspace","reason":"Someone shared this workspace with you. Run this from your own workspace's folder."}} | counted error | reached nothing
-read-only view, no optional ports: {"ok":true,"result":{"ok":false,"code":"workspace","reason":"Someone shared this workspace with you. Run this from your own workspace's folder."}} | counted error | reached nothing
+read-only view, no optional ports: {"ok":true,"result":{"ok":false,"code":"failed","reason":"Private copies are unavailable here."}} | counted error | reached nothing
 read-only view, proven agent run: {"ok":false,"error":"dohc: A Room's agent or an automation can't use owner-only commands. Run it yourself or ask an agent you run."} | counted refused | reached nothing
 read-only view, agent run elsewhere: {"ok":false,"error":"dohc: While a Room run or an automation is working on this computer, dohc can't tell who is asking. Ask an agent you run, or try again after it ends."} | counted refused | reached nothing
-no optional ports: {"ok":false,"error":"dohc: reached:options.privateCopies.review"} | counted error | reached options.privateCopies.review({"name":"faster-checkout"}, {"cwd":"<scratch>/workspace/notes","workspaceId":"ws-1"})
+no optional ports: {"ok":true,"result":{"ok":false,"code":"failed","reason":"Private copies are unavailable here."}} | counted error | reached nothing
 unknown agent you run: {"ok":false,"error":"dohc can't confirm this is an agent you run. Reconnect this agent in Settings › Agents."} | counted refused | reached nothing
 path outside the workspace: {"ok":false,"error":"dohc: reached:options.privateCopies.review"} | counted error | reached options.privateCopies.review({"name":"faster-checkout"}, {"cwd":"<scratch>/workspace/notes","workspaceId":"ws-1"})
 path with a colon: {"ok":false,"error":"dohc: reached:options.privateCopies.review"} | counted error | reached options.privateCopies.review({"name":"faster-checkout"}, {"cwd":"<scratch>/workspace/notes","workspaceId":"ws-1"})
@@ -6162,7 +6162,7 @@ received share, workspace named by id: {"ok":false,"error":"dohc: reached:option
 outside any workspace: {"ok":false,"error":"dohc: reached:options.privateCopies.update"} | counted error | reached options.privateCopies.update({"name":"faster-checkout"}, {"cwd":"<scratch>/outside","workspaceId":null})
 read-only view: {"ok":true,"result":{"ok":false,"code":"workspace","reason":"Someone shared this workspace with you. Run this from your own workspace's folder."}} | counted error | reached nothing
 received canvas: {"ok":true,"result":{"ok":false,"code":"workspace","reason":"Someone shared this workspace with you. Run this from your own workspace's folder."}} | counted error | reached nothing
-received canvas, no optional ports: {"ok":true,"result":{"ok":false,"code":"workspace","reason":"Someone shared this workspace with you. Run this from your own workspace's folder."}} | counted error | reached nothing
+received canvas, no optional ports: {"ok":true,"result":{"ok":false,"code":"failed","reason":"Private copies are unavailable here."}} | counted error | reached nothing
 received canvas, agent you run: {"ok":true,"result":{"ok":false,"code":"workspace","reason":"Someone shared this workspace with you. Run this from your own workspace's folder."}} | counted error | reached nothing
 received canvas, proven agent run: {"ok":false,"error":"dohc: A Room's agent or an automation can't use owner-only commands. Run it yourself or ask an agent you run."} | counted refused | reached nothing
 received canvas, agent run elsewhere: {"ok":false,"error":"dohc: While a Room run or an automation is working on this computer, dohc can't tell who is asking. Ask an agent you run, or try again after it ends."} | counted refused | reached nothing
@@ -6172,10 +6172,10 @@ received canvas, during a private question: {"ok":false,"error":"dohc: While you
 own home, private question past its own check: {"ok":false,"error":"dohc: This tool is unavailable in a private request."} | counted refused | reached nothing
 own home, during a private question: {"ok":false,"error":"dohc: While your agent answers a private question on this computer, dohc can't tell who is asking. Ask an agent you run, or try again after it ends."} | counted refused | reached nothing
 joined workspace: {"ok":true,"result":{"ok":false,"code":"workspace","reason":"Someone shared this workspace with you. Run this from your own workspace's folder."}} | counted error | reached nothing
-read-only view, no optional ports: {"ok":true,"result":{"ok":false,"code":"workspace","reason":"Someone shared this workspace with you. Run this from your own workspace's folder."}} | counted error | reached nothing
+read-only view, no optional ports: {"ok":true,"result":{"ok":false,"code":"failed","reason":"Private copies are unavailable here."}} | counted error | reached nothing
 read-only view, proven agent run: {"ok":false,"error":"dohc: A Room's agent or an automation can't use owner-only commands. Run it yourself or ask an agent you run."} | counted refused | reached nothing
 read-only view, agent run elsewhere: {"ok":false,"error":"dohc: While a Room run or an automation is working on this computer, dohc can't tell who is asking. Ask an agent you run, or try again after it ends."} | counted refused | reached nothing
-no optional ports: {"ok":false,"error":"dohc: reached:options.privateCopies.update"} | counted error | reached options.privateCopies.update({"name":"faster-checkout"}, {"cwd":"<scratch>/workspace/notes","workspaceId":"ws-1"})
+no optional ports: {"ok":true,"result":{"ok":false,"code":"failed","reason":"Private copies are unavailable here."}} | counted error | reached nothing
 unknown agent you run: {"ok":false,"error":"dohc can't confirm this is an agent you run. Reconnect this agent in Settings › Agents."} | counted refused | reached nothing
 path outside the workspace: {"ok":false,"error":"dohc: reached:options.privateCopies.update"} | counted error | reached options.privateCopies.update({"name":"faster-checkout"}, {"cwd":"<scratch>/workspace/notes","workspaceId":"ws-1"})
 path with a colon: {"ok":false,"error":"dohc: reached:options.privateCopies.update"} | counted error | reached options.privateCopies.update({"name":"faster-checkout"}, {"cwd":"<scratch>/workspace/notes","workspaceId":"ws-1"})

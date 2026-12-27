@@ -37,17 +37,17 @@ it("gives a relay action only the sign-in of the account that received the share
   }
 });
 
+const PLACES = [
+  { path: "docs/a.md" },
+  { folder: "docs" },
+  { group: "wire-team" },
+  "somewhere",
+] as const;
+
 // The rule every local write gate asks: file changes, capture, sending,
 // Collection buttons, chat and the CLI. Each fails in a direction that costs
 // something, so every input is stated.
 describe("shareViewWriteLevel", () => {
-  const PLACES = [
-    { path: "docs/a.md" },
-    { folder: "docs" },
-    { group: "wire-team" },
-    "somewhere",
-  ] as const;
-
   it("gives an ended share no level at any place", () => {
     for (const access of ["view", "comment", "edit"] as const) {
       for (const place of PLACES) {
@@ -94,13 +94,6 @@ describe("workspaceWriteRefusal", () => {
 describe("the receiving-account rule", () => {
   const received = { ...marker("edit"), recipientUserId: "recipient-a" };
   const recipient = { userId: "recipient-a", relayUrl: "https://relay.test" };
-  const PLACES = [
-    { path: "docs/a.md" },
-    { folder: "docs" },
-    { group: "wire-team" },
-    "somewhere",
-  ] as const;
-
   it.each([
     [
       "the same user id on another relay",

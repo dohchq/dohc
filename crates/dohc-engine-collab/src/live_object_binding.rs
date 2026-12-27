@@ -4,7 +4,7 @@ use serde::{Deserialize, Serialize};
 pub const LIVE_OBJECT_BINDING_IDENTIFIER_MAX_BYTES: usize = 512;
 pub const LIVE_OBJECT_BINDING_PATH_MAX_BYTES: usize = 1_024;
 pub const LIVE_OBJECT_BINDING_SELECTOR_PATH_MAX_COUNT: usize = 100;
-const JAVASCRIPT_MAX_SAFE_INTEGER: i64 = 9_007_199_254_740_991;
+pub(crate) const JAVASCRIPT_MAX_SAFE_INTEGER: i64 = 9_007_199_254_740_991;
 
 #[derive(Debug, Clone, PartialEq, Eq, Hash, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
@@ -58,9 +58,6 @@ impl LiveObjectBinding {
             .collect::<Result<Vec<_>, _>>()?;
         self.selector_paths.sort();
         self.selector_paths.dedup();
-        if self.selector_paths.is_empty() {
-            return Err("selector paths must not be empty");
-        }
         Ok(self)
     }
 }
@@ -124,6 +121,10 @@ mod tests {
             assert_eq!(actual, expected, "accepted vector differed: {}", row.name);
         }
 
+        assert!(vectors
+            .refused
+            .iter()
+            .any(|row| row.name == "refuses-authority-shaped-grant-field"));
         for row in vectors.refused {
             assert!(
                 parse_normalized(row.input).is_err(),
@@ -131,19 +132,5 @@ mod tests {
                 row.name
             );
         }
-    }
-
-    #[test]
-    fn authority_shaped_unknown_field_is_refused() {
-        let vectors: BindingVectors = serde_json::from_str(include_str!(
-            "../../../packages/live-session-contract/src/liveObjectBinding.vectors.json"
-        ))
-        .expect("shared LiveObjectBinding vectors");
-        let row = vectors
-            .refused
-            .into_iter()
-            .find(|row| row.name == "refuses-authority-shaped-grant-field")
-            .expect("authority-shaped refusal vector");
-        assert!(parse_normalized(row.input).is_err());
     }
 }

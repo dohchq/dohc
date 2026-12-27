@@ -16,10 +16,8 @@ import {
   REAL_DAEMON_DEADLINE_MS,
 } from "../testing/realDaemonWorkspaceSessions";
 const engine = requireEngineBinaryOrSkip();
-const TIMING_SAMPLES = 1;
-// Each sample has an update, a Duplicate and a History read; setup, recovery and cleanup
-// have at most twenty more bounded steps. A named deadline must fail first.
-const TEST_TIMEOUT_MS = (3 * TIMING_SAMPLES + 20) * REAL_DAEMON_DEADLINE_MS;
+// Leave room for setup, recovery and cleanup so a named deadline fails first.
+const TEST_TIMEOUT_MS = 23 * REAL_DAEMON_DEADLINE_MS;
 async function withinDeadline<T>(name: string, work: () => Promise<T>): Promise<T> {
   let timer: ReturnType<typeof setTimeout> | undefined;
   try {
@@ -38,9 +36,9 @@ async function withinDeadline<T>(name: string, work: () => Promise<T>): Promise<
   }
 }
 it.skipIf(engine.missing)(
-  "Duplicate records one copy per operation and measures its full return, including History-only binary names",
+  "Duplicate records one copy per operation, including History-only binary names",
   async () => {
-    const rootPath = await createTestScratch("duplicate-return-timing-");
+    const rootPath = await createTestScratch("duplicate-return-");
     const workspaceId = "duplicate-return";
     await writeFile(join(rootPath, "source.md"), "base");
     await writeFile(join(rootPath, "source.png"), Buffer.from([0, 255, 1, 2]));
@@ -49,7 +47,7 @@ it.skipIf(engine.missing)(
     const sessions = createRealDaemonWorkspaceSessions(lifecycle);
     // Writers of `.dohc/local` ask the engine's open, as the desktop's do.
     readLocalStateFrom(sessions);
-    const attachmentId = Symbol("duplicate-timing");
+    const attachmentId = Symbol("duplicate");
     const capture = createWorkspaceEngineCapture({
       workspaceId,
       rootPath,
@@ -68,50 +66,34 @@ it.skipIf(engine.missing)(
         capture.openYDocSession({ path: "source.md", onRemoteUpdate: () => undefined }),
       );
       Y.applyUpdate(editor, session.initialUpdate);
-      const samples: number[] = [];
-      for (let n = 0; n < TIMING_SAMPLES; n++) {
-        const before = Y.encodeStateVector(editor);
-        editor.getText("plainText").insert(0, "edit ");
-        await withinDeadline("source update", async () =>
-          session.applyLocalUpdate(Y.encodeStateAsUpdate(editor, before)),
-        );
-        const started = performance.now();
-        const copy = await withinDeadline("Duplicate return", () =>
-          duplicateWorkspaceFile(operation, "source.md", author, capture),
-        );
-        samples.push(performance.now() - started);
-        expect(copy.materialized).toBe(true);
-        expect(await readFile(join(rootPath, copy.path), "utf8")).toBe(
-          editor.getText("plainText").toString(),
-        );
-        await withinDeadline("Duplicate History bounds", () =>
-          sessions.run({ workspaceId, rootPath, attachmentId }, async (binding) => {
-            const adapter = new VersionedLiveAdapter(binding.client, binding.workspace, {
-              workspaceId,
-            });
-            expect(
-              await adapter.readHistoryOperation({ workspaceId, operationId: copy.operationId }),
-            ).toMatchObject({ kind: "file-duplicate", momentCount: 1 });
-            const page = await adapter.readHistoryPage({
-              workspaceId,
-              versionId: "main",
-              operationId: copy.operationId,
-              limit: 2,
-            });
-            expect(page.moments).toHaveLength(1);
-            expect(page.moments[0]).toMatchObject({ operation: "write", path: copy.path });
-          }),
-        );
-      }
-      samples.sort((a, b) => a - b);
-      console.log(
-        JSON.stringify({
-          measurement: "Duplicate return",
-          files: 1,
-          samples: TIMING_SAMPLES,
-          min_ms: samples[0],
-          max_ms: samples[0],
-          includes: "source settlement,recordDisk,commit,placement,recovery receipt",
+      const before = Y.encodeStateVector(editor);
+      editor.getText("plainText").insert(0, "edit ");
+      await withinDeadline("source update", async () =>
+        session.applyLocalUpdate(Y.encodeStateAsUpdate(editor, before)),
+      );
+      const copy = await withinDeadline("Duplicate return", () =>
+        duplicateWorkspaceFile(operation, "source.md", author, capture),
+      );
+      expect(copy.materialized).toBe(true);
+      expect(await readFile(join(rootPath, copy.path), "utf8")).toBe(
+        editor.getText("plainText").toString(),
+      );
+      await withinDeadline("Duplicate History bounds", () =>
+        sessions.run({ workspaceId, rootPath, attachmentId }, async (binding) => {
+          const adapter = new VersionedLiveAdapter(binding.client, binding.workspace, {
+            workspaceId,
+          });
+          expect(
+            await adapter.readHistoryOperation({ workspaceId, operationId: copy.operationId }),
+          ).toMatchObject({ kind: "file-duplicate", momentCount: 1 });
+          const page = await adapter.readHistoryPage({
+            workspaceId,
+            versionId: "main",
+            operationId: copy.operationId,
+            limit: 2,
+          });
+          expect(page.moments).toHaveLength(1);
+          expect(page.moments[0]).toMatchObject({ operation: "write", path: copy.path });
         }),
       );
       const interrupted = await withinDeadline("duplicate before Undo", () =>

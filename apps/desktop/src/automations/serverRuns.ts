@@ -45,7 +45,7 @@ const Run = z.object({
         recordId: z.string(),
         field: z.string(),
         path: z.string(),
-        state: z.enum(["pending", "settled", "not-accepted"]).optional(),
+        state: z.enum(["pending", "settled", "not-accepted", "absent"]).optional(),
       }),
     )
     .optional(),

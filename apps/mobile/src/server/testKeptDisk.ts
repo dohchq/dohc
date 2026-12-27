@@ -3,6 +3,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { DatabaseSync } from "node:sqlite";
 import { onTestFinished } from "vitest";
+import { deferred } from "./testServer";
 import {
   CACHE_FILE,
   CACHE_SCHEMA,
@@ -92,10 +93,10 @@ export function keptDisk(): KeptDisk {
 function fileDisk<S>(path: string, schema: string, create: (file: StoreFile) => S): FileDisk<S> {
   const open = new Set<DatabaseSync>();
   let run = 0;
-  let held: { readonly promise: Promise<void>; readonly release: () => void } | null = null;
+  let held: ReturnType<typeof deferred<void>> | null = null;
   let waiting = 0;
   const release = () => {
-    held?.release();
+    held?.resolve();
     held = null;
   };
 
@@ -174,11 +175,7 @@ function fileDisk<S>(path: string, schema: string, create: (file: StoreFile) => 
     failCheckpoints: 0,
     ignored: new Set(),
     holdCommits() {
-      let done!: () => void;
-      const hold = {
-        promise: new Promise<void>((resolve) => (done = resolve)),
-        release: () => done(),
-      };
+      const hold = deferred<void>();
       held = hold;
       return () => {
         if (held === hold) release();

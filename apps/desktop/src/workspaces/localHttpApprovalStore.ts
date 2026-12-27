@@ -1,5 +1,5 @@
 import { createHash } from "node:crypto";
-import { chmod, mkdir, readFile, unlink, writeFile } from "node:fs/promises";
+import { chmod, mkdir, readFile, rm } from "node:fs/promises";
 import { join } from "node:path";
 import { z } from "zod";
 import {
@@ -9,9 +9,9 @@ import {
 } from "@dohc/workspace-contracts/http-step-approvals";
 import { isNormalizedRelativePath } from "@dohc/workspace-contracts/collection-values";
 import { isSharedWithMePath } from "@dohc/workspace-core";
-import { atomicReplaceFile } from "../atomicReplaceFile";
 import type { TokenCipher } from "./cloudCredentialStore";
-import { openJson, SealedJson, sealJson } from "./localSealedJson";
+import { openJson, SealedJson, sealJson, SealedKeyUnavailableError } from "./localSealedJson";
+import { writePrivateJson } from "./writePrivateJson";
 
 const APPROVALS_AAD_TAG = "dohc-local-http-approvals-v2";
 
@@ -45,13 +45,6 @@ const SealedApprovalFile = z
   .object({ version: z.literal(2), workspaceId: z.string().min(1), sealed: SealedJson })
   .strict();
 
-export class LocalHttpApprovalLimitError extends Error {
-  constructor(count: number, limit: number) {
-    super(`Webhook approval limit reached (${count} of ${limit} approvals).`);
-    this.name = "LocalHttpApprovalLimitError";
-  }
-}
-
 export interface LocalHttpApprovalStore {
   approved(workspaceId: string): Promise<ReadonlySet<string>>;
   approve(workspaceId: string, input: HttpStepApprovalWriteInput): Promise<void>;
@@ -76,41 +69,44 @@ export function createLocalHttpApprovalStore(options: {
   const fileFor = (workspaceId: string) =>
     join(rootDir, `${createHash("sha256").update(workspaceId, "utf8").digest("hex")}.json`);
 
-  const readApprovals = async (workspaceId: string): Promise<StoredApprovals> => {
+  const readApprovals = async (
+    workspaceId: string,
+    cipher: TokenCipher | null,
+  ): Promise<StoredApprovals> => {
     const file = fileFor(workspaceId);
     let text: string;
     try {
       text = await readFile(file, "utf8");
-    } catch {
-      return {};
+    } catch (error) {
+      if ((error as NodeJS.ErrnoException)?.code === "ENOENT") return {};
+      throw new Error("dohc couldn't read saved webhook approvals. Try again.");
     }
     await chmod(file, 0o600).catch(() => undefined);
     try {
       const raw: unknown = JSON.parse(text);
-      const cipher = sealer();
-      if (cipher) {
-        const parsed = SealedApprovalFile.parse(raw);
-        if (parsed.workspaceId !== workspaceId) return {};
+      const sealed = SealedApprovalFile.safeParse(raw);
+      if (sealed.success) {
+        if (sealed.data.workspaceId !== workspaceId) return {};
+        if (!cipher) throw new SealedKeyUnavailableError();
         return StoredApprovals.parse(
-          openJson(cipher, [APPROVALS_AAD_TAG, workspaceId], parsed.sealed),
+          openJson(cipher, [APPROVALS_AAD_TAG, workspaceId], sealed.data.sealed),
         );
       }
+      if (cipher) return {};
       const parsed = PlainApprovalFile.parse(raw);
       return parsed.workspaceId === workspaceId ? parsed.approvals : {};
-    } catch {
+    } catch (error) {
+      // Invalid contents can be replaced. A temporarily locked key may still open valid data.
+      if (error instanceof SealedKeyUnavailableError) throw error;
       return {};
     }
   };
 
-  const writeApprovals = async (workspaceId: string, approvals: StoredApprovals): Promise<void> => {
-    const file = fileFor(workspaceId);
-    if (Object.keys(approvals).length === 0) {
-      await unlink(file).catch((error: NodeJS.ErrnoException) => {
-        if (error.code !== "ENOENT") throw error;
-      });
-      return;
-    }
-    const cipher = sealer();
+  const writeApprovals = async (
+    workspaceId: string,
+    approvals: StoredApprovals,
+    cipher: TokenCipher | null,
+  ): Promise<void> => {
     const stored = cipher
       ? {
           version: 2,
@@ -119,14 +115,14 @@ export function createLocalHttpApprovalStore(options: {
         }
       : { version: 1, workspaceId, approvals };
     await mkdir(rootDir, { recursive: true, mode: 0o700 });
-    await atomicReplaceFile(file, (tmp) =>
-      writeFile(tmp, `${JSON.stringify(stored, null, 2)}\n`, { mode: 0o600 }),
-    );
+    await writePrivateJson(fileFor(workspaceId), stored);
   };
 
   return {
     approved: (workspaceId) =>
-      inOrder(async () => new Set(Object.keys(await readApprovals(workspaceId)))),
+      inOrder(async () => new Set(Object.keys(await readApprovals(workspaceId, sealer())))).catch(
+        () => new Set<string>(),
+      ),
     approve: (workspaceId, rawInput) =>
       inOrder(async () => {
         const input = HttpStepApprovalWriteInput.parse(rawInput);
@@ -136,11 +132,14 @@ export function createLocalHttpApprovalStore(options: {
         ) {
           throw new Error("Collection path must be a normalized owned Collection path.");
         }
-        const approvals = await readApprovals(workspaceId);
+        const cipher = sealer();
+        const approvals = await readApprovals(workspaceId, cipher);
         const existing = Object.hasOwn(approvals, input.approvalDigest);
         const count = Object.keys(approvals).length;
         if (!existing && count >= MAX_WORKSPACE_HTTP_APPROVALS) {
-          throw new LocalHttpApprovalLimitError(count, MAX_WORKSPACE_HTTP_APPROVALS);
+          throw new Error(
+            `Webhook approval limit reached (${count} of ${MAX_WORKSPACE_HTTP_APPROVALS} approvals).`,
+          );
         }
         approvals[input.approvalDigest] = {
           collectionPath: input.collectionPath,
@@ -148,13 +147,8 @@ export function createLocalHttpApprovalStore(options: {
           stepOrdinal: input.stepOrdinal,
           approvedAtMs: Math.trunc(nowMs()),
         };
-        await writeApprovals(workspaceId, approvals);
+        await writeApprovals(workspaceId, approvals, cipher);
       }),
-    clearWorkspace: (workspaceId) =>
-      inOrder(async () => {
-        await unlink(fileFor(workspaceId)).catch((error: NodeJS.ErrnoException) => {
-          if (error.code !== "ENOENT") throw error;
-        });
-      }),
+    clearWorkspace: (workspaceId) => inOrder(() => rm(fileFor(workspaceId), { force: true })),
   };
 }

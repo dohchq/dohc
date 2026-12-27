@@ -1,5 +1,4 @@
 import { outsideLink } from "@dohc/workspace-contracts/browser-url";
-export { outsideLink };
 
 // What an app's WebView may load, and the only links it hands to the system browser.
 //

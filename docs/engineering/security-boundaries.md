@@ -600,6 +600,7 @@ That approval lives in a private temporary folder. Its Collections start empty, 
 - The page can't reach the network unless the command has `--allow-network`. With it, an app whose source seems to hold a secret key is refused, and so is one that would start with a private copy's records.
 - An app that calls outside services is refused. Sign-in, agent messages and the work summary are off.
 - The temporary folder is private to the person and goes when the command stops. If the command is killed, the next run removes it.
+- It writes in the app's folder only for `--new`, into a new or empty folder, and `.dohc/types` when the app's `tsconfig.json` extends the settings there. It refuses a link in place of either.
 - The compiler runs [without its process bounds](app-compiler.md#dohc-dev-compiles-without-an-owner).
 
 ## A named canvas recipient runs an approved build
@@ -1239,13 +1240,11 @@ refusal, so the answer never tells which. Both run the same
 
 A published app hears that its Collections changed through a held read:
 `/sync/link/app-publications/<id>/backend/events` for a link, and
-`/sync/<workspace>/app-publications/<id>/backend/events` for a Workspace
-Publication, a Member app, or a phone launch, which share-web reaches with the
-person's own sign-in or launch. It answers only each Collection's alias and
-revision, so a caller learns when anyone writes there, but nothing about what
-was written. It lists only the Collections where the caller can run one of the
+`/sync/<workspace>/app-publications/<id>/backend/events` for a phone launch.
+It returns only each Collection's alias and revision. Callers learn when someone
+writes there without seeing what changed. It lists only the Collections where the caller can run one of the
 app's read operations: the same check an invoke makes, including pause, block,
-folder rules, a Member app's two reaches, narrowing, archive, and withdrawal.
+narrowing, archive, and withdrawal.
 A Collection the caller can only write to is left out, and with none left the
 relay refuses. The relay checks access and the caller's sign-in or phone launch
 again before every answer. It wakes held reads at least once a second while writes
@@ -1272,30 +1271,43 @@ bounds sustained and completed allocations without replacing host memory limits.
 Snapshot evaluations (`child.ts`) on standalone Node with `DEFAULT_MEMSTATUS=0` rely
 on `deadlineMs` and `PRAGMA max_page_count`.
 
-## Admins approve Collection rules as themselves
+## An action can wait for a person each time
 
-On a relay-hosted Collection, the Owner or an active Admin can create it and
-approve its rules and migrations. The dataset host checks a governance authority
-for these actions, separate from the data authority operations run under. An
-Admin's names their member entry, member grant, and grant generation, never an
-Owner impersonation. A request marked as an agent's or a phone launch's is refused. The host rechecks it inside
-the commit's transaction, so a demoted Admin's approval fails at commit. Approving
-rules trusts the Admin with the Collection's data, since a migration's SQL and
-preview reach every row. Deletion, raw SQL, recovery, bulk changes, archive, and secret or outside-call approvals stay
-Owner-only. Each approved revision records its approver's user id and role, kept
-through recovery and kept without the id when the account is deleted. A former
-Admin's approval keeps running until the Owner confirms it, which records the
-Owner without migrating. See [ADR 0021](adr/0021-admin-collection-approvals-and-demotion-policy.md).
+An owner's action with `needsApproval` saves only with a person's yes. The host
+that keeps the Collection checks it after the action ran and before anything is
+saved, against the rules approved now, whatever rules the caller is bound to. A
+saved receipt still answers a retry. Batches, apps, automations and webhooks
+have no way to carry a yes, so the host refuses them.
 
-An active Admin also reads every relay-hosted Collection: the relay adds the
-Collection's read-only operations, Owner-only ones included, to the Admin's own
-data authority on each request, after checking the role and that the caller
-holds that Admin's member grant. A Collection with only writes is still listed
-and described. The Admin's agents get the same reads through the desktop.
-Launches, links, publications, and Member apps gain nothing, and writes still
-need a grant or a default. A demoted Admin loses the reads on the next request.
-The offline access fingerprint changes, and the desktop keys saved pages by role,
-so cached reads are dropped even offline.
+The yes is the `approved` field of one invocation, never part of a request an
+app, command or agent sends. The desktop's main process sets it in two cases: a
+person ran the action in dohc's window, or they chose **Run** for a call that
+waits there. That yes covers one call by one agent, under the rules approved when
+dohc asked. Waiting calls live in memory. Only operations of the window can list
+and answer them, so an agent can't answer its own. The server takes the field only
+from the owner signed in on a desktop, and trusts that desktop to have asked.
+
+While the approved rules have such an action, commands and agents can't approve
+other rules for that Collection, delete it, or approve a staged app that changes
+them. A window can.
+
+This is a check on what an agent does through dohc, not a sandbox. The owner's
+agent keeps the Collection's other owner operations, and a program that runs as
+the same user on the computer can reach the files under `.dohc` itself. See the
+[host](../../packages/app-backend-runtime/src/dataset-host.ts) and the
+[waiting calls](../../apps/desktop/src/workspaces/actionApprovals.ts).
+
+## The Owner approves Collection rules
+
+Only the Owner can create a relay-hosted Collection or approve its rules and
+migrations. The dataset host checks that authority separately from the permissions
+to run data operations and checks it again in the commit transaction. It refuses
+approval requests from agents and phone launches.
+
+Each approved revision records the approver's user ID and role. Recovery preserves
+that record. Account deletion removes the ID. Rules a former Admin approved stay
+in effect. The Owner can confirm them without running a migration. Confirmation
+records the Owner as the approver. See [ADR 0023](adr/0023-share-is-the-only-access-model.md).
 
 ## Automation edits do not widen access
 
@@ -1349,18 +1361,6 @@ A dependent named grant needs promotion before it receives this direct lane.
 Edit link holders can change the Collection's own files, with their grant and
 server-minted link principal recorded as authors.
 
-An active Admin can use their workspace grant to send a new transactional
-Collection's descriptor, schema, operations, and SQL migrations in one write.
-The descriptor, schema, and operations must be new files in the same scan.
-Changes from an incomplete create can go to the Owner as proposals.
-Admins can edit existing rule files in place and add new SQL migrations to an
-existing Collection. The descriptor must keep the same schema and operations
-files. The relay rechecks their role at commit, rejects duplicate Collection
-IDs on creation, and keeps every path
-inside the Collection's folder. The engine checks the named author and the
-rule paths on the relay's direct-write origin. These writes appear in stop and
-restore alongside the grant's other direct writes.
-
 The relay checks current grant generation, expected file state, and content before
 commit. The owner's engine admits only the allowed files and authors from the
 relay's origin. Each author kind requires working stop and restore.
@@ -1371,7 +1371,7 @@ See the [Collection write tests](../../services/sync-relay/src/collectionWrites.
 A generated read, edit, or delete with a `rowFilter` reaches only records whose
 field holds the caller's value. A generated create with a `rowStamp` writes that
 value. The value comes from the caller the host builds from current credentials:
-a member's account, a link visitor's `appUserId`, or the caller's grant. Only the
+a named recipient's account, a link visitor's `appUserId`, or the caller's grant. Only the
 host sets `appUserId`, from a verified app sign-in. The owner and automations
 reach every record and stamp `null`. A caller without the value is refused before
 the action reads its input: `sign_in_required` for a link visitor, `forbidden`
@@ -1497,7 +1497,7 @@ A canvas share can include lists whose records are Markdown files. Their folders
 - Only `.md` files directly in the folder take the share's level. `collection.yaml` is read-only at every level. The relay refuses every other file in or beside the folder.
 - A record counts by where its object is now. Once it leaves the folder or is deleted, its content, earlier versions, comments and live edits are refused, including by a content hash the person saved. The log then holds a delete with no content for the name they knew. It never gives the new name, and never names a record that left before the share. A record that left and came back before the share is known only from its return, except that all its comments [come with the share](#sharing-a-place-shares-its-comments).
 - The relay acts on a move once the owner's computer sends it. dohc refuses to move a record while someone has it open for live editing. If another app moves that file, dohc asks the owner what to do, and the record stays shared until they answer.
-- The list ends for good once the pinned object leaves `collection.yaml` or another file replaces it there. Either way, the log then holds a delete with no content for `collection.yaml`. A conflicting file from another computer that doesn't replace it ends nothing. A different list at the same path isn't shared.
+- The list ends for good once the pinned object leaves `collection.yaml` or another file replaces it there. Either way, the log then holds a delete with no content for `collection.yaml`. A conflicting file from another computer that doesn't replace it ends nothing, and neither does a move or delete the relay refused. A different list at the same path isn't shared.
 - Only named grants without a parent link grant reach a list. Link visitors, and people who signed in through a link, are refused. To give them the list, share the canvas with them by name.
 - Records a person changes at Edit can run the list's automations, which act as the owner. The person can't change what those automations do. If one runs code kept in a record, that person counts as its editor, and dohc stops the steps they couldn't take themselves.
 - The browser page an invitation opens at Edit lists the canvas's own files, not a list's records.
@@ -1512,7 +1512,7 @@ A canvas share reaches one folder. A file placed from elsewhere in the home stay
 The window asks and shows the answer. Main decides, with one rule for the buttons and for the click ([canvasFileMoves.ts](../../apps/desktop/src/workspaces/canvasFileMoves.ts)). For the click it asks the server, then takes the workspace's lock and checks this computer again, right before the file moves. It moves only when all of this is true:
 
 - Main is the open version, the canvas still has the widget, and the widget's reference still names a file at the path the dialog showed.
-- The file isn't another person's, kept out of sharing, part of a list or app, another canvas's sketch or too large to sync. Neither is the place it lands on, and nothing is there. An app at the top of the home keeps only the files publishing would build it from.
+- The file isn't another person's, kept out of sharing, part of a list or app, another canvas's sketch or over 10 MB. Neither is the place it lands on, and nothing is there. An app at the top of the home keeps only the files publishing would build it from.
 - No window holds text for it that isn't in the file. Each window first saves its drafts and sends its live page's edits. Text that only reached Recovery counts as unsaved.
 - The canvas's folder never held a list, as the server remembers it. A share leaves such a folder's files out, so the other person wouldn't get the file.
 - A listing of the home's shares that started after the click shows no link or Group that has the canvas, the same people on it as the dialog named, and nobody else who can open the file or the path it lands on. A share is kept by path and outlives its file, so the check reads the shares themselves and an empty path counts. No listing within the relay's timeout means no move.
@@ -1523,7 +1523,7 @@ A share this computer sends in that home meanwhile waits until the file has move
 
 When a share reaches a canvas layout, the relay sends a recipient copy at the same path. It keeps the canvas name, Room binding, arrangement and work references. List widgets keep their type, grouping or date field and sort order. The relay leaves out searches, filters, web widgets and unrecognized widgets, including on lists the owner shared. This applies to named and link reads and to earlier layouts that Edit can read. It changes no list or Room grant.
 
-The copy has its own content hash. A download must still pass the original revision's access checks. A layout stays a layout for people with a share after it is renamed and edited, as long as it still reads as one, valid or broken. Once it is rewritten as another file, its new contents are shared like any other file's, and its earlier revisions stay a layout's. A file that has been a layout opens for live editing only for its owner, because a live page carries its earlier text. In a member's search, a moved layout has no result, and a rewritten one shows only its name. A copy is a separate file with its own history. A member’s personal agent gets the same trimmed copy as the member. An ordinary file containing identical bytes can independently grant them. Owner files, earlier downloads, and content someone separately included in a Room post or page stay as they were. Older servers can still send complete layouts.
+The copy has its own content hash. A download must still pass the original revision's access checks. A layout stays a layout for people with a share after it is renamed and edited, as long as it still reads as one, valid, broken or cut off. Once it is rewritten as another file, its new contents are shared like any other file's, and its earlier revisions stay a layout's. A file that has been a layout opens for live editing only for its owner, because a live page carries its earlier text. In a recipient's search, a moved layout has no result, and a rewritten one shows only its name. A copy is a separate file with its own history. A recipient’s personal agent gets the same trimmed copy as the recipient. An ordinary file containing identical bytes can independently grant them. Owner files, earlier downloads, and content someone separately included in a Room post or page stay as they were. Older servers can still send complete layouts.
 
 ## A canvas background runs apart from the workspace
 
@@ -1535,7 +1535,7 @@ The page starts by itself in a home the person owns, as their own `.html` files 
 
 The relay refuses a recipient's change to a layout file. A person with Edit instead sends `POST /sync/shares/:shareId/canvas-moves`: a canvas ID and, for each widget, its ID, the bounds they last saw and the new bounds. The request has no field for anything else, and the relay applies it to the owner's own layout. It can't add, remove or repoint a widget, change the Room's link, or reach a view, the title or a widget the recipient copy leaves out.
 
-- The relay checks the grant, its level and its generation when the request arrives and again in the transaction that writes. View, Comment and link visitors are refused, and so is a move that waited while access ended. A workspace member needs Edit on the canvas's folder.
+- The relay checks the grant, its level and its generation when the request arrives and again in the transaction that writes. View, Comment and link visitors are refused, and so is a move that waited while access ended.
 - A widget must be open to that person: a file or list in the share, an app they can open, or the Room when their Room share is live. A hidden, unshared, missing or changed widget gets one answer, so a refusal doesn't say which it was.
 - A move names the bounds it started from. If the owner moved the widget meanwhile, nothing changes.
 - The relay records the move under the person's account, whether they or their agent sent it. The owner sees it in History and can restore the layout.
@@ -1552,18 +1552,17 @@ A file moved into the share arrives as a new file, and one moved out is removed,
 at every level. Neither names the path outside the share. A person
 shared with by name gets an arrived version only while it is the current file,
 even at Edit.
+The log keeps a change the relay refused because the file had changed, its new
+name was in use, or dohc keeps no file under that name, such as `.env`. It changes nothing for a recipient, as it changes nothing on
+Main or in the version it names. The relay records the refusal as it writes the
+change, and never works it out later. A change from before the relay kept this
+record has none, so recipients are still told of it.
 The relay reads the level from the current grant on every request, so a
 narrowed grant loses history on its next read. Bytes a device already holds stay there.
 
 An Edit grant reads the share's retained history. A named Edit recipient reads
 every version that an op admitted by its selector names, with no epoch floor and
 no grant-time cutoff.
-A workspace member's level differs by folder, so the relay judges it at the
-path each version was written to. A member reads a version only if they have
-Edit at that path. A version written where they have View or Comment reaches
-them as current content only. A version written where they have Edit stays
-readable after the file moves into a View folder, as it does for a named Edit
-recipient.
 A link with Edit reads earlier revisions only while the same file remains
 continuously inside its share and the revision remains above the workspace's
 epoch floor. Deletion or movement outside the share withdraws that file's
@@ -1596,7 +1595,8 @@ Sharing a file, folder, canvas or list with someone by name shares the comments 
 - A thread is read whole or not at all. The file must be in the share now, and must have been in it when the thread started, or when the place was first shared if that is later. The order of the server's log decides, never a client's clock.
 - A place stays shared from the first person the owner names until the last one is removed. Everyone invited there by name reads the same threads, whoever came first. Undo of a removal goes on from there. Once nobody is left, sharing the place again brings every comment on it.
 - A folder shared inside a shared one, or around one, doesn't bring out a thread that people already named on any of those folders can't read.
-- A file that leaves and returns shows the threads its people had. A thread started while it was away stays with the owner.
+- A file that leaves and returns shows the threads its people had, with the replies written meanwhile. A thread started while it was away stays with the owner.
+- The server can give a comment before the copy has its file, and gives none while the file is away or before it arrives. The copy keeps nothing of such a comment. It marks where in the log that was, and at the end of the log goes back there once the file is here ([source](../../crates/dohc-engine-sync/src/share_comments.rs)). When comments reached the server before their file, the file says from where, and only for threads its reader may read. A copy from before this rule reads the whole log once.
 - Only a move the server accepted on Main counts, whoever made it. A merge from a version is one.
 - A link carries no comments, and neither does the copy someone opened from one. Once the owner names that person, the copy reads the threads that start from then on. Replies on an older thread stay out of it too. To give them the earlier threads, the owner removes them and invites them by name.
 - A list in a canvas share counts until it ends. Sharing its folder again then brings the comments there.
@@ -1610,7 +1610,7 @@ Limits:
 - A link's copy may miss a thread that starts between the removal of its person's name and Undo.
 - When a home gets a new stream after a restore, no file counts as anywhere until the server has it again.
 - A thread that reaches the server before its file counts where the file first arrived on Main and where the thread says it was. Both must be in the share.
-- A copy that asks the server while a file is away from the share may never get the comments it hadn't received by then, though its person may read them: replies written meanwhile, and a whole thread that started before the file left. The same goes for a reply between a rename and a save at View or Comment.
+- A list in a canvas share gives up a record by its path alone. A copy that starts while the record is away can't tell which file that was, so it may miss the replies from before the record returned.
 - People named before the server had this rule start at its update and keep the comments they showed. Comments already on a person's computer stay there.
 
 See the [rule](../../services/sync-relay/src/storage/sharedComments.ts) and its [tests](../../services/sync-relay/src/sharedFileComments.test.ts).
@@ -1728,10 +1728,8 @@ secret's generation and allowed hosts with the snapshot the approval saw, checki
 again after it looks up the link's address.
 
 An HTTP step runs only while nobody but the owner can edit its Collection, its
-automations file, or code it runs. A workspace member counts only when their access
-reaches Edit on one of those paths: members at the default Comment level or at View don't
-hold the step. Unclaimed pending invites don't hold the step until claimed, because nobody
-can edit through an unclaimed invite; claiming an Edit invite stops the step before its next
+automations file, or code it runs. Nobody can edit through an unclaimed invite.
+Claiming an Edit invite stops the step before its next
 send. Someone a canvas share gives a Document Collection at Edit changes its records only, so
 they hold the step only when it runs code kept in one of those records. Records they change can
 still start the owner's automations, HTTP steps included. See the
@@ -2117,16 +2115,9 @@ every method, answers `404 not_found` like an unknown route, signed in or not. `
 reserved workspace id, so no workspace can take those paths. No relay code reads or writes the old
 tables, and no Direct message alert is sent, including ones queued before the upgrade.
 
-Starting a relay deletes everything Direct messages left on it. It drops their eleven tables, then
-fills every free page in the database with rows of zeros in 64 MiB writes, and deletes those rows
-one at a time with `secure_delete` on, which zeroes the whole of each page as it is freed. The words
-and attachment bytes leave the file, including copies that were freed before the upgrade. The table
-that holds the free pages is created, with `secure_delete` on, before the old tables are dropped, so
-a restart finishes an interrupted overwrite. The overwrite stops the start, rather than finishing,
-while another connection keeps older pages in the write-ahead log. Every relay, fresh or upgraded,
-keeps the three Direct message migration markers and adds `direct-messages-removed-v1`, so a release
-from before the removal refuses to start rather than creating empty tables again. Account deletion
-no longer names these tables.
+The first time the upgraded relay opens the database for writing, it permanently
+deletes stored Direct messages and attachments. Releases from before the removal
+refuse to start with the upgraded database.
 [Self-hosting](../how-to/self-host.md#stored-direct-messages-are-deleted-on-upgrade) tells
 operators what the upgrade deletes. See the
 [stored data tests](../../services/sync-relay/src/directMessageRemoval.test.ts) and the
@@ -2167,11 +2158,7 @@ Existing comments cite the former ADR numbers. Their current boundaries are here
 
 | Former decisions | Current reference |
 | --- | --- |
-| ADR 0001, ADR 0005 | [Grant authority](#grants-authorize-each-action) and [grant transitions](share-grants.md) |
-| ADR 0002, ADR 0003 | [Live documents](#live-documents-have-one-canonical-host) |
-| ADR 0004, ADR 0006 | [App approval](#app-approval-pins-code-and-capabilities) |
-| ADR 0007, ADR 0010, ADR 0011 | [Dataset and document authority](#dataset-hosts-commit-authority) |
+| ADR 0005 | [Grant authority](#grants-authorize-each-action) and [grant transitions](share-grants.md) |
+| ADR 0011 | [Dataset and document authority](#dataset-hosts-commit-authority) |
 | ADR 0008, ADR 0012 | [Automation access](#automation-edits-do-not-widen-access) |
-| ADR 0009 | [Hosting requirements](../reference/desktop-capabilities.md) and [local ownership](../../AGENTS.md#product-boundaries) |
 | ADR 0013 | [Direct Collection writes](#direct-collection-writes-stay-narrow) |
-| ADR 0014 | [Share history](#share-history-needs-edit) |

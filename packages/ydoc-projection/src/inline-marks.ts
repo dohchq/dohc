@@ -478,7 +478,7 @@ export class DohcMarkdownManager extends MarkdownManager {
         tangled ||= reopened.size > 0;
         closeAtEnd = [...toOpen.map((mark) => mark.type), ...closesWith(activeClosing)];
       } else {
-        closeAtEnd = closesWith(marksToCloseAtEnd(active, current, next));
+        closeAtEnd = closesWith(marksToCloseAtEnd(active, next));
       }
       let trailing = "";
       if (closeAtEnd.length > 0) {
@@ -519,23 +519,11 @@ export class DohcMarkdownManager extends MarkdownManager {
   }
 }
 
-function marksToCloseAtEnd(
-  active: Map<string, Mark>,
-  current: Map<string, Mark>,
-  next: JSONContent | null,
-): string[] {
-  const nextMarks = next?.marks;
-  const currentMarks = Array.from(current.values());
-  const sameSet =
-    nextMarks &&
-    nextMarks.length === current.size &&
-    nextMarks.every((mark) => carries(currentMarks, mark));
-  if (next && nextMarks?.length && sameSet) return [];
-  const types = Array.from(active.entries()).reverse();
-  if (next && nextMarks?.length) {
-    return types.filter(([, mark]) => !carries(nextMarks, mark)).map(([type]) => type);
-  }
-  return types.map(([type]) => type);
+function marksToCloseAtEnd(active: Map<string, Mark>, next: JSONContent | null): string[] {
+  return Array.from(active)
+    .reverse()
+    .filter(([, mark]) => !carries(next?.marks, mark))
+    .map(([type]) => type);
 }
 
 const [TOKEN_OPEN, TOKEN_CLOSE] = [String.fromCharCode(0xe000), String.fromCharCode(0xe001)];

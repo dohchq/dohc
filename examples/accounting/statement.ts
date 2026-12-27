@@ -64,7 +64,7 @@ export function mapStatement(
     const date = isoDate(row[columns.date] ?? "", order);
     const description = (row[columns.description] ?? "").trim().slice(0, 300);
     let value: string | null = null;
-    let ambiguous = false;
+    let conflict: string | null = null;
     let unreadable: string | null = null;
     if (columns.credit < 0) value = amount(row[columns.amount]);
     else {
@@ -74,16 +74,17 @@ export function mapStatement(
       const moneyIn = amount(row[columns.credit]);
       const hasIn = moneyIn !== null && !isZeroAmount(moneyIn);
       const hasOut = moneyOut !== null && !isZeroAmount(moneyOut);
-      if (hasIn && hasOut) ambiguous = true;
-      else
-        value = hasIn ? unsignedAmount(moneyIn!) : hasOut ? `-${unsignedAmount(moneyOut!)}` : null;
+      if (hasIn && hasOut) conflict = "has amounts in both money-in and money-out columns.";
+      else if (hasIn && /^[-(]/.test(moneyIn))
+        conflict =
+          "has a negative Money in amount. Check previous imports for this deposit. For a reversal, use Money out or a signed amount column.";
+      else value = hasIn ? unsignedAmount(moneyIn) : hasOut ? `-${unsignedAmount(moneyOut)}` : null;
     }
     if (value && isZeroAmount(value)) value = null;
     if (!date) errors.push(`Row ${index + 1} has no date in the chosen format.`);
     else if (unreadable)
       errors.push(`Row ${index + 1} has an amount that can't be read: ${unreadable}.`);
-    else if (ambiguous)
-      errors.push(`Row ${index + 1} has amounts in both money-in and money-out columns.`);
+    else if (conflict) errors.push(`Row ${index + 1} ${conflict}`);
     else if (!value) errors.push(`Row ${index + 1} needs a nonzero amount.`);
     else if ((/\.(\d+)/.exec(value)?.[1]?.length ?? 0) > digits)
       errors.push(

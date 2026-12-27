@@ -205,18 +205,15 @@ it("runs a restricted local session with grant-bound query, upload and file, and
   expect(session.ended.reason).toBe("needs-approval");
 });
 
-it.each([[403, 404]] as const)(
-  "maps relay status %i to %i without sending the relay body to the app",
-  async (status, expected) => {
-    const f = fixture();
-    const { enter, post } = await f.launch();
-    const { proof } = (await (await enter()).json()) as { proof: string };
-    f.send.mockResolvedValueOnce(new Response("private server detail", { status }));
-    const response = await post("/backend", invoke, proof);
-    expect(response.status).toBe(expected);
-    expect(await response.text()).not.toContain("private server detail");
-  },
-);
+it("maps relay status 403 to 404 without sending the relay body to the app", async () => {
+  const f = fixture();
+  const { enter, post } = await f.launch();
+  const { proof } = (await (await enter()).json()) as { proof: string };
+  f.send.mockResolvedValueOnce(new Response("private server detail", { status: 403 }));
+  const response = await post("/backend", invoke, proof);
+  expect(response.status).toBe(404);
+  expect(await response.text()).not.toContain("private server detail");
+});
 
 it.each([
   ["read", ["write", "wrote", "read"], undefined],
@@ -258,9 +255,8 @@ it("names a Collection as the app did, or not at all", async () => {
     );
     return post("/backend", body, proof);
   };
-  const { dataset: _, ...unnamed } = invoke as typeof invoke & { dataset?: string };
-  await ask("read", unnamed);
-  await ask("write", { ...unnamed, dataset: "trips" });
+  await ask("read", invoke);
+  await ask("write", { ...invoke, dataset: "trips" });
   const events = f.onData.mock.calls.map(([event]) => event);
   expect(events.find(({ kind }) => kind === "read").dataset).toBe("");
   expect(events.at(-1).saved).toEqual({ dataset: "trips", revision: 1 });

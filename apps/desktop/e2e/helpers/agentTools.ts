@@ -7,10 +7,53 @@ import { AGENT_TOOLS } from "../../src/agents/agentToolCatalog";
 import { desktopRoot, testSearchPath } from "./desktopApp";
 import { createCanvas, type TempWorkspace } from "./workspace";
 
+const fakeRunner = resolve(desktopRoot, "e2e/fixtures/fakeChatRunner.mjs");
+type RunnerMode =
+  | "report"
+  | "silent-fail"
+  | "ask"
+  | "multi-ask"
+  | "write-files"
+  | "write-report"
+  | "react"
+  | "hold";
+
+export function runnerCommand(mode: RunnerMode, ...args: string[]): string {
+  const quoted = (value: string) => `"${value.replaceAll('"', '\\"')}"`;
+  return [`node ${quoted(fakeRunner)} ${mode}`, ...args.map(quoted)].join(" ");
+}
+
+export async function seedRunnerSettings(
+  temp: Pick<TempWorkspace, "homeDir">,
+  mode: RunnerMode,
+  {
+    args = [],
+    timeoutMinutes = 1,
+    preferredName = "Sam",
+  }: { args?: string[]; timeoutMinutes?: number; preferredName?: string | null } = {},
+): Promise<string> {
+  const command = runnerCommand(mode, ...args);
+  const settings: DesktopUserSettings = {
+    ...DEFAULT_USER_SETTINGS,
+    ...(preferredName ? { profile: { preferredName } } : {}),
+    agents: {
+      default: {
+        name: "Nova",
+        hue: "olive",
+        launch: { command },
+        changesFiles: true,
+        enabled: true,
+        timeoutMinutes,
+      },
+    },
+  };
+  await writeFile(join(temp.homeDir, USER_SETTINGS_FILE), `${JSON.stringify(settings, null, 2)}\n`);
+  return command;
+}
+
 export async function installFakeAgentTools(
   temp: Pick<TempWorkspace, "baseDir">,
 ): Promise<NodeJS.ProcessEnv> {
-  const fakeRunner = resolve(desktopRoot, "e2e/fixtures/fakeChatRunner.mjs");
   const bin = join(temp.baseDir, "agent tools");
   await mkdir(bin);
   // A fake for every tool, so detection never reaches one installed in a

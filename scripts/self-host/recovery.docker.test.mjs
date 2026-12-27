@@ -1,11 +1,11 @@
 import assert from "node:assert/strict";
-import { spawnSync } from "node:child_process";
 import { randomUUID } from "node:crypto";
 import { mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
 import test from "node:test";
 import { archiveDeployment } from "./archive.mjs";
+import { dockerRunner } from "./docker.fixture.mjs";
 
 // Not in the root test list: it needs Docker and the image named by DOHC_RECOVERY_TEST_IMAGE.
 // Run it with: DOHC_RECOVERY_TEST_IMAGE=<image> node --test scripts/self-host/recovery.docker.test.mjs
@@ -21,16 +21,7 @@ test(
     const scratch = await mkdtemp(join(tmpdir(), owner));
     const volumes = ["data", "continuity", "host", "auth"].map((kind) => `${owner}-${kind}`);
     const created = [];
-    function docker(args, allowedFailure = false) {
-      const result = spawnSync("docker", args, {
-        encoding: "utf8",
-        windowsHide: true,
-        timeout: 90_000,
-      });
-      if (!allowedFailure)
-        assert.equal(result.status, 0, `${args.slice(0, 2).join(" ")}: ${result.stderr}`);
-      return result;
-    }
+    const docker = dockerRunner({ timeout: 90_000 });
     const commandPath = "/app/services/sync-relay/dist/relay-deployment.js";
     const common = [
       "run",

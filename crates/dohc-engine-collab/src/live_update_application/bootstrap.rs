@@ -116,8 +116,7 @@ where
     let mut attempted = false;
     let outcome = store.write_with(faults, |tx| {
         require_workspace(tx, &held).map_err(E::from)?;
-        let current = read_binding(tx, &held).map_err(E::from)?;
-        if !current.is_some_and(|(binding, coordinate, available)| available && binding == held.binding && coordinate == held.coordinate) {
+        if !binding_is_current(tx, &held).map_err(E::from)? {
             return Ok(BootstrapResult::Pending(ApplicationPending::ApplicabilityUnavailable));
         }
         if let Some((original, retained_binding, coordinate, sequence)) = read_bootstrap(tx, &held).map_err(E::from)? {
@@ -128,9 +127,8 @@ where
                 return Err(E::from(ApplicationError::Conflict));
             }
             let marker = durable::read_marker_in(tx, &key).map_err(ApplicationError::from).map_err(E::from)?.ok_or_else(|| E::from(ApplicationError::Corrupt))?;
-            if marker.regime != Regime::Replicated || marker.lineage_claim_id.as_deref() != Some(&input.baseline_digest)
-                || marker.lineage_claim_status != durable::LineageClaimStatus::Exact || marker.content_kind != ContentKind::Richdoc
-                || marker.path.as_deref() != Some(&binding.current_path) || sequence != 0 || marker.head_update_seq < 0 {
+            if marker.content_kind != ContentKind::Richdoc || !marker_matches_binding(&marker, binding)
+                || sequence != 0 || marker.head_update_seq < 0 {
                 return Err(E::from(ApplicationError::Corrupt));
             }
             let retained = get_binary_blob(tx, &input.baseline_digest).map_err(E::from)?.ok_or_else(|| E::from(ApplicationError::Corrupt))?;
@@ -172,7 +170,7 @@ where
             ).map_err(read_sql).map_err(E::from)?;
             if other_occupant { return Err(E::from(ApplicationError::Conflict)); }
         }
-        if doc.has_missing_updates() {
+        if doc.has_pending_dependencies() {
             return Ok(BootstrapResult::Pending(ApplicationPending::DependenciesUnresolved));
         }
         let reader_source = if doc.has_reader_source() {
@@ -187,13 +185,6 @@ where
             let Some(moment) = moment else {
                 return Ok(BootstrapResult::Pending(ApplicationPending::BaselineUnavailable));
             };
-            let lineage_exists: bool = tx.query_row(
-                "SELECT EXISTS(SELECT 1 FROM fork_base_snapshots WHERE workspace_id=?1 AND version_id=?2 AND object_id=?3)
-                 OR EXISTS(SELECT 1 FROM ydoc_updates WHERE workspace_id=?1 AND version_id=?2 AND object_id=?3)
-                 OR EXISTS(SELECT 1 FROM ydoc_snapshots WHERE workspace_id=?1 AND version_id=?2 AND object_id=?3)",
-                params![binding.workspace_id,binding.main_version_id,binding.object_id], |row| row.get(0))
-                .map_err(read_sql).map_err(E::from)?;
-            if lineage_exists { return Err(E::from(ApplicationError::Conflict)); }
             let authority = serde_json::to_string(&(&held.namespace, binding, &held.coordinate))
                 .map_err(|_| E::from(ApplicationError::Corrupt))?;
             let canonical = doc.project(ContentKind::Richdoc).map_err(ApplicationError::from).map_err(E::from)?.content;
@@ -334,8 +325,8 @@ mod tests {
         .unwrap()
     }
 
-    fn reader_vector() -> Vector {
-        let (bytes, markdown) = crate::reader_resolver::tests::original_baseline_case("valid");
+    fn reader_vector(case: &str) -> Vector {
+        let (bytes, markdown) = crate::reader_resolver::tests::original_baseline_case(case);
         Vector {
             name: "reader".into(),
             bytes,
@@ -346,19 +337,45 @@ mod tests {
         }
     }
 
-    fn receive_reader_file(store: &mut EngineStore, vector: &Vector) {
-        receive_text(store, "object", &vector.markdown);
+    #[test]
+    fn accepted_reader_checkpoint_round_trips() {
+        let vector = reader_vector("valid");
+        let (_dir, mut store, _cache, _owner, handle) = fixture(&vector);
+        receive_reader_file(&mut store, &vector);
+        let held = handle.registration.lock().unwrap();
+        store
+            .write_with(&NoFaults, |tx| {
+                let base = crate::IncomingBase::new(&vector.bytes);
+                let input = input(&vector);
+                let key = crate::DocKey::new("workspace", "main", "object").unwrap();
+                durable::claim_base_in_tx(
+                    tx,
+                    &key,
+                    ContentKind::Richdoc,
+                    &base,
+                    input.baseline_registered_at_ms,
+                )?;
+                insert_bootstrap(tx, &held, &input, 0)?;
+                accepted_history::initialize(tx, &held, &base)?;
+                let mut budget = budget::Budget {
+                    remaining: crate::limits::MAX_YDOC_UPDATE_BYTES,
+                };
+                let history = accepted_history::read_inner(tx, &held, 0, &mut budget)?;
+                assert!(history.doc.has_reader_source());
+                Ok::<_, ApplicationError>(())
+            })
+            .unwrap();
     }
 
-    fn receive_text(store: &mut EngineStore, object_id: &str, text: &str) {
+    fn receive_reader_file(store: &mut EngineStore, vector: &Vector) {
         dohc_engine_domain::VersionedTextStore::new(store)
             .write_text(
                 &WriteText {
                     workspace_id: "workspace".into(),
                     version_id: "main".into(),
-                    object_id: object_id.into(),
+                    object_id: "object".into(),
                     path: "notes/example.md".into(),
-                    text: text.into(),
+                    text: vector.markdown.clone(),
                     moment_id: "received-file".into(),
                     metadata_origin: "sync".into(),
                     metadata_summary: None,
@@ -387,16 +404,11 @@ mod tests {
             "self-anchor",
             "foreign-object",
         ] {
-            let mut vector = reader_vector();
-            let (bytes, source) = crate::reader_resolver::tests::original_baseline_case(
-                if ["forged", "partial", "stale"].contains(&case) {
-                    case
-                } else {
-                    "valid"
-                },
-            );
-            vector.bytes = bytes;
-            vector.markdown = source;
+            let vector = reader_vector(if ["forged", "partial", "stale"].contains(&case) {
+                case
+            } else {
+                "valid"
+            });
             let (_dir, mut store, mut cache, mut owner, handle) = fixture(&vector);
             let config =
                 serde_json::from_str(&std::env::var("DOHC_ENGINE_READER_CONFIG").unwrap()).unwrap();
@@ -472,20 +484,7 @@ mod tests {
         ApplicationHandle,
     ) {
         let dir = ScratchDir::new_named("live-bootstrap").unwrap();
-        let store = dohc_engine_testkit::open_empty_store(&dir.join("engine.db"), 0);
-        registered_fixture(vector, dir, store)
-    }
-    fn registered_fixture(
-        vector: &Vector,
-        dir: ScratchDir,
-        mut store: EngineStore,
-    ) -> (
-        ScratchDir,
-        EngineStore,
-        WriterDocCache,
-        ApplicationOwner,
-        ApplicationHandle,
-    ) {
+        let mut store = dohc_engine_testkit::open_empty_store(&dir.join("engine.db"), 0);
         dohc_engine_domain::VersionedTextStore::new(&mut store)
             .ensure_main_version("workspace", "main", 0, &NoFaults)
             .unwrap();
@@ -741,24 +740,21 @@ mod tests {
     }
     #[test]
     fn lost_commit_ack_replays_and_precommit_crash_has_no_partial_rows() {
-        use dohc_engine_storage::{FaultAction, FaultPoint};
-        struct Crash(FaultPoint);
-        impl FaultInjector for Crash {
-            fn poll(&self, point: FaultPoint) -> FaultAction {
-                if point == self.0 {
-                    FaultAction::Crash
-                } else {
-                    FaultAction::Continue
-                }
-            }
-        }
+        use dohc_engine_storage::FaultPoint;
         for point in [
             FaultPoint::StorageBeforePersist,
             FaultPoint::StorageAfterCommitBeforeAck,
         ] {
             let vector = vectors().remove(1);
             let (_dir, mut store, mut cache, _owner, handle) = fixture(&vector);
-            assert!(run(&mut store, &mut cache, &handle, &vector, &Crash(point)).is_err());
+            assert!(run(
+                &mut store,
+                &mut cache,
+                &handle,
+                &vector,
+                dohc_engine_testkit::ScriptedFaults::crash_at(point).as_ref()
+            )
+            .is_err());
             let committed = point == FaultPoint::StorageAfterCommitBeforeAck;
             assert_eq!(
                 counts(&store),

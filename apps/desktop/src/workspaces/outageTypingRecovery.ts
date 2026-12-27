@@ -1,6 +1,7 @@
+import { runInKeyedLane } from "../keyedLane";
 import { mkdirSync, readFileSync, renameSync, rmSync, writeFileSync } from "node:fs";
 import { createHash, randomUUID } from "node:crypto";
-import { mkdir, readFile, readdir, rm, writeFile } from "node:fs/promises";
+import { mkdir, readFile, rm, writeFile } from "node:fs/promises";
 import { join } from "node:path";
 import { z } from "zod";
 import { decodeStateVector } from "yjs";
@@ -10,7 +11,8 @@ import type {
 } from "@dohc/workspace-engine-client";
 import { classifyEngineFilePathForRead } from "@dohc/security-contract/engine-path-floor";
 import { liveDocumentKindForPath } from "@dohc/workspace-contracts/live-documents";
-import { retryWhileWindowsBusy } from "../atomicReplaceFile";
+import { atomicReplaceFileSync, retryWhileWindowsBusy } from "../atomicReplaceFile";
+import { folderEntriesOrNone } from "./folderEntries";
 
 const attribution = z
   .object({
@@ -97,15 +99,9 @@ const checkpointName = (c: OutageTypingCheckpoint) =>
   digest(JSON.stringify(["outage", c.workspaceId, c.versionId, c.objectId, c.checkpointId])) +
   ".json";
 const fileRevisions = new Map<string, number>();
-const fileWrites = new Map<string, Promise<unknown>>();
+const fileWrites = new Map<string, Promise<void>>();
 function withCheckpointFile<T>(file: string, operation: () => Promise<T>): Promise<T> {
-  const pending = (fileWrites.get(file) ?? Promise.resolve())
-    .catch(() => undefined)
-    .then(operation);
-  fileWrites.set(file, pending);
-  return pending.finally(() => {
-    if (fileWrites.get(file) === pending) fileWrites.delete(file);
-  });
+  return runInKeyedLane(fileWrites, file, operation);
 }
 export async function writeTypingCheckpoint(
   directory: string,
@@ -128,7 +124,10 @@ export async function writeTypingCheckpoint(
         flush: true,
         mode: 0o600,
       });
-      if (fileRevisions.get(file) === revision) renameSync(temporary, file);
+      // A synchronous quit flush may supersede this checkpoint during a retry.
+      await retryWhileWindowsBusy(async () => {
+        if (fileRevisions.get(file) === revision) renameSync(temporary, file);
+      });
     } finally {
       await rm(temporary, { force: true }).catch(() => undefined);
     }
@@ -192,10 +191,7 @@ export async function readTypingCheckpoints(
     unread?: (error: unknown) => void;
   } = {},
 ): Promise<{ file: string; content: string; checkpoint: OutageTypingCheckpoint }[]> {
-  const names = await readdir(directory).catch((e: NodeJS.ErrnoException) => {
-    if (e.code === "ENOENT") return [];
-    throw e;
-  });
+  const names = await folderEntriesOrNone(directory);
   const rows = [];
   for (const name of names) {
     if (!/^[a-f0-9]{64}\.json$/.test(name)) continue;
@@ -225,7 +221,7 @@ export async function readTypingCheckpoints(
       file,
       content,
       checkpointId: name.slice(0, 64),
-      path: typeof raw.path === "string" ? raw.path : name,
+      path: typeof raw.path === "string" ? raw.path : "",
       text: typeof raw.text === "string" ? raw.text : null,
     });
   }
@@ -268,7 +264,7 @@ export async function importTypingCheckpoints(
       [...checkpoints.values()].some(
         (owner) =>
           owner.workspaceId === workspaceId &&
-          owner.identity?.checkpointId === row.checkpoint.checkpointId,
+          owner.identity.checkpointId === row.checkpoint.checkpointId,
       )
     )
       continue;
@@ -322,39 +318,31 @@ export function writeTypingCheckpointSync(
     throw new Error("This path cannot enter draft recovery.");
   const file = join(directory, checkpointName(checkpoint));
   mkdirSync(directory, { recursive: true });
-  const temporary = file + "." + randomUUID() + ".tmp";
-  try {
-    writeFileSync(temporary, JSON.stringify(checkpoint), {
-      encoding: "utf8",
-      flag: "wx",
-      flush: true,
-      mode: 0o600,
-    });
-    renameSync(temporary, file);
-    fileRevisions.set(file, (fileRevisions.get(file) ?? 0) + 1);
-  } finally {
-    rmSync(temporary, { force: true });
-  }
+  // Recovery scans for interrupted writes by their .tmp suffix.
+  atomicReplaceFileSync(
+    file,
+    (temporary) =>
+      writeFileSync(temporary, JSON.stringify(checkpoint), {
+        flag: "wx",
+        mode: 0o600,
+        flush: true,
+      }),
+    { flush: false, temporary: file + "." + randomUUID() + ".tmp" },
+  );
+  fileRevisions.set(file, (fileRevisions.get(file) ?? 0) + 1);
 }
 type CheckpointOwner = {
   workspaceId: string;
   flush: () => Promise<void>;
   pending: () => boolean;
-  identity?: { checkpointId: string; path: string };
-  flushSync?: () => void;
+  identity: { checkpointId: string; path: string };
+  flushSync: () => void;
   unresolved: () => boolean;
 };
 const checkpoints = new Map<object, CheckpointOwner>();
-export function registerTypingCheckpoint(
-  workspaceId: string,
-  flush: () => Promise<void>,
-  pending: () => boolean = () => true,
-  identity?: CheckpointOwner["identity"],
-  flushSync?: () => void,
-  unresolved: () => boolean = pending,
-): () => void {
+export function registerTypingCheckpoint(owner: CheckpointOwner): () => void {
   const token = {};
-  checkpoints.set(token, { workspaceId, flush, pending, identity, flushSync, unresolved });
+  checkpoints.set(token, owner);
   return () => checkpoints.delete(token);
 }
 export async function flushTypingCheckpoints(workspaceId?: string): Promise<void> {
@@ -371,7 +359,7 @@ export function flushTypingCheckpointsSync(workspaceId?: string): void {
   for (const checkpoint of checkpoints.values()) {
     if (workspaceId !== undefined && checkpoint.workspaceId !== workspaceId) continue;
     try {
-      checkpoint.flushSync?.();
+      checkpoint.flushSync();
     } catch (error) {
       failure ??= error;
     }
@@ -383,6 +371,6 @@ export function hasUnresolvedTypingCheckpoints(): boolean {
 }
 export function isTypingSessionUnresolved(workspaceId: string, path: string): boolean {
   return [...checkpoints.values()].some(
-    (c) => c.workspaceId === workspaceId && c.identity?.path === path && c.unresolved(),
+    (c) => c.workspaceId === workspaceId && c.identity.path === path && c.unresolved(),
   );
 }

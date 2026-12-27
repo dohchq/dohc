@@ -9,11 +9,12 @@ use std::time::Duration;
 use dohc_engine_storage::{EngineStore, NoFaults, StorageError, TxnOutcome, hex_sha256};
 use dohc_engine_sync::{
     BlobDownloadBatchRequest, BlobDownloadSpec, BlobHaveRequest, BlobUploadRequest, ClaimRequest,
-    EpochRequest, KeyEnvelopeDownloadRequest, KeyEnvelopeRequest, LogCoordinateRequest,
-    LogCoordinateResponse, NoLiveLeases, ObservedBytes, ProbeRequest, PullRequest, RelayError,
-    RelaySyncClient, RelayTransport, ReplicationEnvelope, ShareBlobRequest, ShareLogPushRequest,
-    ShareReachSignatures, ShareReplicationEnvelope, ShareViewRequest, SharedChannelRequest,
-    SyncPassOutcome, journal_local_replication_op, read_pushed_seq, read_relay_cursor,
+    EpochRequest, FileParts, FileUploadRequest, KeyEnvelopeDownloadRequest, KeyEnvelopeRequest,
+    LogCoordinateRequest, LogCoordinateResponse, NoLiveLeases, ObservedBytes, ProbeRequest,
+    PullRequest, RelayError, RelaySyncClient, RelayTransport, ReplicationEnvelope,
+    ShareBlobRequest, ShareLogPushRequest, ShareReachSignatures, ShareReplicationEnvelope,
+    ShareViewRequest, SharedChannelRequest, SyncPassOutcome, journal_local_replication_op,
+    read_pushed_seq, read_relay_cursor,
 };
 use dohc_engine_sync_http::HttpRelayTransport;
 use dohc_engine_testkit::open_store;
@@ -91,7 +92,7 @@ struct FakeServer {
 }
 
 impl FakeServer {
-    fn start(handler: impl Fn(TestRequest) -> TestResponse + Send + Sync + 'static) -> Self {
+    fn start(handler: impl Fn(TestRequest) -> TestResponse + Send + 'static) -> Self {
         let listener = TcpListener::bind("127.0.0.1:0").expect("bind fake relay");
         listener
             .set_nonblocking(true)
@@ -99,7 +100,6 @@ impl FakeServer {
         let address = listener.local_addr().expect("fake relay address");
         let stop = Arc::new(AtomicBool::new(false));
         let thread_stop = Arc::clone(&stop);
-        let handler = Arc::new(handler);
         let thread = thread::spawn(move || {
             while !thread_stop.load(Ordering::SeqCst) {
                 match listener.accept() {
@@ -148,7 +148,7 @@ fn read_request(stream: &mut TcpStream) -> std::io::Result<TestRequest> {
     stream.set_read_timeout(Some(Duration::from_secs(5)))?;
     let mut bytes = Vec::new();
     let header_end = loop {
-        if let Some(index) = find_subslice(&bytes, b"\r\n\r\n") {
+        if let Some(index) = bytes.windows(4).position(|window| window == b"\r\n\r\n") {
             break index + 4;
         }
         let mut chunk = [0_u8; 8192];
@@ -200,22 +200,7 @@ fn read_request(stream: &mut TcpStream) -> std::io::Result<TestRequest> {
 }
 
 fn write_response(stream: &mut TcpStream, response: TestResponse) -> std::io::Result<()> {
-    let reason = match response.status {
-        200 => "OK",
-        302 => "Found",
-        400 => "Bad Request",
-        401 => "Unauthorized",
-        403 => "Forbidden",
-        404 => "Not Found",
-        405 => "Method Not Allowed",
-        409 => "Conflict",
-        413 => "Payload Too Large",
-        415 => "Unsupported Media Type",
-        422 => "Unprocessable Content",
-        429 => "Too Many Requests",
-        _ => "Internal Server Error",
-    };
-    write!(stream, "HTTP/1.1 {} {}\r\n", response.status, reason)?;
+    write!(stream, "HTTP/1.1 {} Test\r\n", response.status)?;
     for (name, value) in response.headers {
         write!(stream, "{name}: {value}\r\n")?;
     }
@@ -226,12 +211,6 @@ fn write_response(stream: &mut TcpStream, response: TestResponse) -> std::io::Re
     )?;
     stream.write_all(&response.body)?;
     stream.flush()
-}
-
-fn find_subslice(haystack: &[u8], needle: &[u8]) -> Option<usize> {
-    haystack
-        .windows(needle.len())
-        .position(|window| window == needle)
 }
 
 fn transport(server: &FakeServer) -> HttpRelayTransport {
@@ -248,17 +227,21 @@ fn probe(transport: &HttpRelayTransport) -> Result<dohc_engine_sync::ProbeRespon
 }
 
 fn seed_identity(store: &mut EngineStore, payload: &Value) {
-    seed_identity_with_kind(store, "probe.local", payload);
-}
-
-fn seed_identity_with_kind(store: &mut EngineStore, op_kind: &str, payload: &Value) {
     dohc_engine_sync::adopt_join_identity(
         store, "ws", "local", "epoch-1", "stream-1", 1_000, &NoFaults,
     )
     .expect("server-issued identity");
     assert_eq!(
         journal_local_replication_op(
-            store, "ws", "local", "epoch-1", "stream-1", op_kind, payload, 1_000, &NoFaults,
+            store,
+            "ws",
+            "local",
+            "epoch-1",
+            "stream-1",
+            "probe.local",
+            payload,
+            1_000,
+            &NoFaults,
         )
         .expect("seed sync identity"),
         TxnOutcome::Committed(0)
@@ -371,6 +354,7 @@ fn direct_transport_rejects_an_oversized_outbound_payload_before_io() {
         json!({"data": "x".repeat(dohc_engine_sync::MAX_PAYLOAD_JSON_BYTES - overhead + 1)});
     let error = transport(&server)
         .push(dohc_engine_sync::PushRequest {
+            pending_large_files: false,
             work_references: Vec::new(),
             workspace_id: "ws".to_owned(),
             replication_epoch: "epoch".to_owned(),
@@ -659,6 +643,7 @@ fn status_classes_and_all_transport_endpoints_preserve_auth_and_wire_shapes() {
     let (workspace_id, replication_epoch, stream_identity) = coordinate();
     transport
         .push(dohc_engine_sync::PushRequest {
+            pending_large_files: false,
             work_references: Vec::new(),
             workspace_id,
             replication_epoch,
@@ -751,6 +736,7 @@ fn status_classes_and_all_transport_endpoints_preserve_auth_and_wire_shapes() {
             share_id: "share-1".to_owned(),
             origin_id: "member".to_owned(),
             ops: vec![ShareReplicationEnvelope {
+                relay_seq: None,
                 origin_id: "member".to_owned(),
                 origin_seq: 0,
                 op_kind: "probe".to_owned(),
@@ -1078,6 +1064,7 @@ fn a_hosted_transport_sends_the_log_blobs_and_coordinates_to_the_hosted_feed() {
             Ok(LogCoordinateResponse::Absent)
         );
         let push = dohc_engine_sync::PushRequest {
+            pending_large_files: false,
             work_references: Vec::new(),
             workspace_id: "ws".to_owned(),
             replication_epoch: "epoch".to_owned(),
@@ -1126,6 +1113,7 @@ fn a_hosted_transport_sends_nothing_to_an_ordinary_route() {
     let refusals = [
         hosted
             .push(dohc_engine_sync::PushRequest {
+                pending_large_files: false,
                 work_references: Vec::new(),
                 workspace_id: "ws".to_owned(),
                 replication_epoch: "epoch".to_owned(),
@@ -1396,4 +1384,220 @@ fn a_file_kept_in_parts_comes_as_its_list_and_then_one_part_at_a_time() {
     let targets = targets.lock().unwrap();
     assert!(!targets[0].contains("part="));
     assert!(targets[1].contains("part=1"));
+}
+
+#[test]
+fn a_file_is_offered_by_its_parts_and_a_relay_without_them_says_so() {
+    let server = FakeServer::start(|request| {
+        assert_eq!(request.method, "PUT");
+        assert_eq!(request.header("authorization"), Some("Bearer test-token"));
+        assert_eq!(
+            request.json(),
+            json!({
+                "objectId": "film-id", "versionId": "main",
+                "byteLength": 11, "partSha256s": ["a", "b"],
+            })
+        );
+        let refusal = |status, code: &str| {
+            TestResponse::json(status, json!({"ok": false, "error": code, "code": code}))
+        };
+        match request.path().trim_start_matches("/sync/ws/files/") {
+            "film" => TestResponse::json(200, json!({"ok": true, "missing": ["b"]})),
+            "old-relay" => refusal(404, "not_found"),
+            "no-room" => refusal(413, "quota_exceeded"),
+            other => panic!("unexpected file {other}"),
+        }
+    });
+    let offer = |sha256: &str| {
+        transport(&server)
+            .upload_file(FileUploadRequest {
+                workspace_id: "ws".to_owned(),
+                replication_epoch: "epoch".to_owned(),
+                stream_identity: "stream".to_owned(),
+                version_id: "main".to_owned(),
+                object_id: "film-id".to_owned(),
+                sha256: sha256.to_owned(),
+                parts: FileParts {
+                    byte_length: 11,
+                    part_sha256s: vec!["a".to_owned(), "b".to_owned()],
+                },
+            })
+            .map(|response| response.missing)
+    };
+    assert_eq!(offer("film").unwrap(), ["b"]);
+    assert_eq!(offer("old-relay"), Err(RelayError::LargeFilesUnsupported));
+    assert_eq!(offer("no-room"), Err(RelayError::QuotaExceeded));
+}
+
+/// A page of typed updates, with the bytes of each in its row when `sent` gives them.
+fn typed_page(updates: &[Vec<u8>], sent: impl Fn(&[u8]) -> Option<String>) -> TestResponse {
+    let rows = updates.iter().enumerate().map(|(seq, bytes)| {
+        let mut row = remote_row(
+            "peer",
+            seq as i64,
+            "ydoc.update",
+            json!({
+                "versionId": "main",
+                "objectId": "note",
+                "path": "note.md",
+                "contentKind": "richdoc",
+                "updateBlobSha256": hex_sha256(bytes),
+                "lineageClaimId": "a".repeat(64),
+                "isBaseState": false
+            }),
+        );
+        if let Some(update) = sent(bytes) {
+            row["update"] = json!(update);
+        }
+        row
+    });
+    log_page(rows.collect(), updates.len() as i64, false)
+}
+
+fn base64_of(bytes: &[u8]) -> String {
+    base64::Engine::encode(&base64::engine::general_purpose::STANDARD, bytes)
+}
+
+/// Answers every download from `updates`, and counts the downloads.
+fn typed_server(
+    updates: Vec<Vec<u8>>,
+    sent: impl Fn(&[u8]) -> Option<String> + Send + Sync + 'static,
+) -> (FakeServer, Arc<Mutex<usize>>) {
+    let downloads = Arc::new(Mutex::new(0));
+    let counted = Arc::clone(&downloads);
+    let server = FakeServer::start(move |request| {
+        if let Some((_, digest)) = request.path().split_once("/blobs/") {
+            *counted.lock().unwrap() += 1;
+            let found = updates.iter().find(|bytes| hex_sha256(bytes) == digest);
+            return TestResponse::bytes(found.expect("a known update").clone());
+        }
+        assert!(request.target.contains("updates=true"));
+        typed_page(&updates, &sent)
+    });
+    (server, downloads)
+}
+
+#[test]
+fn typed_updates_that_come_with_their_page_are_not_downloaded() {
+    let updates: Vec<Vec<u8>> = (0..500).map(|key| format!("key {key}").into()).collect();
+    let fetch = |sent: fn(&[u8]) -> Option<String>| {
+        let (_scratch, path, mut engine) = open_store();
+        seed_identity(&mut engine, &json!({}));
+        let (server, downloads) = typed_server(updates.clone(), sent);
+        RelaySyncClient::new(transport(&server))
+            .fetch_pull(&mut engine, "ws", &NoFaults)
+            .expect("fetch the page");
+        // What a page brought is stored, and the cursor waits for its rows to apply.
+        drop(engine);
+        let engine = EngineStore::open(&path, 2_000).expect("reopen");
+        assert!(read_relay_cursor(&engine, "ws").expect("cursor").is_none());
+        for bytes in &updates {
+            let stored = engine.get_binary_blob(&hex_sha256(bytes)).expect("read");
+            assert_eq!(stored.as_ref(), Some(bytes));
+        }
+        *downloads.lock().unwrap()
+    };
+    assert_eq!(fetch(|bytes| Some(base64_of(bytes))), 0);
+    // An older relay sends none, and one that can't be read counts as not sent.
+    assert_eq!(fetch(|_| None), 500);
+    assert_eq!(
+        fetch(|bytes| Some(if bytes == b"key 7" {
+            "not base64".to_owned()
+        } else {
+            base64_of(bytes)
+        })),
+        1
+    );
+}
+
+#[test]
+fn updates_over_the_page_or_row_limit_download_normally() {
+    let mut updates = vec![vec![0; 1025]];
+    updates.extend((1..=129).map(|n| vec![n; 1024]));
+    let (server, downloads) = typed_server(updates, |b| Some(base64_of(b)));
+    let (_scratch, _path, mut engine) = open_store();
+    seed_identity(&mut engine, &json!({}));
+    RelaySyncClient::new(transport(&server))
+        .fetch_pull(&mut engine, "ws", &NoFaults)
+        .expect("download the oversized row and the last update");
+    assert_eq!(*downloads.lock().unwrap(), 2);
+}
+
+#[test]
+fn a_page_only_supplies_downloads_for_its_own_stream_until_the_next_pull() {
+    let bytes = b"typed".to_vec();
+    let (server, downloads) = typed_server(vec![bytes.clone()], |b| Some(base64_of(b)));
+    let relay = transport(&server);
+    let page = PullRequest {
+        workspace_id: "ws".into(),
+        replication_epoch: "epoch".into(),
+        stream_identity: "stream".into(),
+        cursor: 0,
+        limit: 1,
+        include_work_references: false,
+        reference_after: None,
+    };
+    let fetch = |ws: &str, epoch: &str, stream: &str, limit_bytes| {
+        relay
+            .download_blobs(BlobDownloadBatchRequest {
+                workspace_id: ws.into(),
+                replication_epoch: epoch.into(),
+                stream_identity: stream.into(),
+                likely_small: true,
+                blobs: vec![BlobDownloadSpec {
+                    sha256: hex_sha256(&bytes),
+                    limit_bytes,
+                    part: None,
+                }],
+            })
+            .unwrap()
+            .results
+            .pop()
+            .unwrap()
+    };
+    relay.pull(page.clone()).unwrap();
+    assert_eq!(fetch("ws", "epoch", "stream", 5).unwrap().bytes, bytes);
+    assert_eq!(*downloads.lock().unwrap(), 0);
+    for (ws, epoch, stream) in [
+        ("other", "epoch", "stream"),
+        ("ws", "later", "stream"),
+        ("ws", "epoch", "new"),
+    ] {
+        assert_eq!(fetch(ws, epoch, stream, 5).unwrap().bytes, bytes);
+    }
+    assert_eq!(*downloads.lock().unwrap(), 3);
+    assert!(matches!(
+        fetch("ws", "epoch", "stream", 4),
+        Err(RelayError::BlobTooLarge { .. })
+    ));
+    // The server still returns rows for ws. Neither the old page nor the
+    // rejected one can supply a later download on this transport.
+    let before = *downloads.lock().unwrap();
+    assert_eq!(
+        relay.pull(PullRequest {
+            workspace_id: "other".into(),
+            ..page
+        }),
+        Err(RelayError::InvalidResponse)
+    );
+    for ws in ["ws", "other"] {
+        assert_eq!(fetch(ws, "epoch", "stream", 5).unwrap().bytes, bytes);
+    }
+    assert_eq!(*downloads.lock().unwrap(), before + 2);
+}
+
+#[test]
+fn a_typed_update_that_is_not_the_one_its_row_names_is_refused() {
+    let (_scratch, _path, mut engine) = open_store();
+    seed_identity(&mut engine, &json!({}));
+    let update = b"typed".to_vec();
+    let digest = hex_sha256(&update);
+    let (server, downloads) = typed_server(vec![update], |_| Some(base64_of(b"wrong")));
+    let fetched = RelaySyncClient::new(transport(&server)).fetch_pull(&mut engine, "ws", &NoFaults);
+    assert!(matches!(fetched, Err(RelayError::BlobInvalid)));
+    assert_eq!(*downloads.lock().unwrap(), 0);
+    for name in [digest, hex_sha256(b"wrong")] {
+        assert!(!engine.has_binary_blob(&name).expect("read"));
+    }
+    assert!(read_relay_cursor(&engine, "ws").expect("cursor").is_none());
 }

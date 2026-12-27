@@ -159,20 +159,27 @@ pub(crate) fn settle_after_local_change_in_tx(
     let Some((version_id, object_id, now_ms)) = changed else {
         return Ok(());
     };
-    close_settled_questions_in_tx(tx, workspace_id, &version_id, &object_id, now_ms, &|_| {
-        Ok(false)
-    })
+    close_settled_questions_in_tx(
+        tx,
+        workspace_id,
+        &version_id,
+        &object_id,
+        now_ms,
+        true,
+        &|_| Ok(false),
+    )
 }
 
-/// Close the open questions about `object_id` that have one version on both
-/// sides now, or that an answer already `covers`, so there is nothing left to
-/// choose.
+/// Close the open questions about `object_id` that an answer already `covers`
+/// or, with `compares`, that have one version on both sides now, so there is
+/// nothing left to choose.
 pub(crate) fn close_settled_questions_in_tx(
     tx: &Transaction<'_>,
     workspace_id: &str,
     version_id: &str,
     object_id: &str,
     now_ms: i64,
+    compares: bool,
     covers: &dyn Fn(&TextConflict) -> Result<bool, SyncError>,
 ) -> Result<(), SyncError> {
     let open = tx
@@ -196,6 +203,9 @@ pub(crate) fn close_settled_questions_in_tx(
         };
         let mut shown = conflict.clone();
         let covered = covers(&conflict)?;
+        if !covered && !compares {
+            continue;
+        }
         // Once the file is gone on both, the deletion is what was kept.
         let mut kept = ("current", "kept-current");
         let settled = match review_conflict_in(tx, &mut shown)? {

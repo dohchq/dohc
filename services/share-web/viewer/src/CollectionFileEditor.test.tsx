@@ -3,39 +3,24 @@ import { act } from "react";
 import { createRoot, type Root } from "react-dom/client";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import { CollectionFileEditor } from "./CollectionFileEditor";
-import { jsonResponse, requestPath, setControlValue, settle } from "./testing";
+import { jsonResponse, requestPath, setControlValue, settle, stubDialogs } from "./testing";
 
 const PATH = "trip/packing/collection.yaml";
 const SCHEMA = "name: Packing\nfields:\n  Title:\n    type: text\n";
 const BASE = "a".repeat(64);
 let container: HTMLDivElement, root: Root;
 
+beforeEach(stubDialogs);
 beforeEach(() => {
   Object.assign(globalThis, { IS_REACT_ACT_ENVIRONMENT: true });
   container = document.createElement("div");
   document.body.append(container);
   root = createRoot(container);
-  Object.defineProperties(HTMLDialogElement.prototype, {
-    showModal: {
-      configurable: true,
-      value: function (this: HTMLDialogElement) {
-        this.open = true;
-      },
-    },
-    close: {
-      configurable: true,
-      value: function (this: HTMLDialogElement) {
-        this.open = false;
-      },
-    },
-  });
 });
 afterEach(async () => {
   await act(async () => root.unmount());
   container.remove();
   vi.unstubAllGlobals();
-  Reflect.deleteProperty(HTMLDialogElement.prototype, "showModal");
-  Reflect.deleteProperty(HTMLDialogElement.prototype, "close");
 });
 
 type Sent = {
@@ -136,17 +121,7 @@ it("says why a write was refused, and stops editing when the link can no longer 
   expect(container.querySelector("textarea")!.value).toBe("fields: [");
 
   const onClose = vi.fn();
-  await act(async () =>
-    root.render(
-      <CollectionFileEditor
-        session="abcdefghijkl"
-        path={PATH}
-        blobSha256={BASE}
-        available={false}
-        onClose={onClose}
-      />,
-    ),
-  );
+  await render(false, onClose);
   expect(container.querySelector("textarea")!.readOnly).toBe(true);
   expect(button("Save")).toBeUndefined();
   expect(container.textContent).toContain("Editing is no longer available.");
@@ -154,4 +129,26 @@ it("says why a write was refused, and stops editing when the link can no longer 
   expect(onClose).not.toHaveBeenCalled();
   await click("Discard draft and continue");
   expect(onClose).toHaveBeenCalledOnce();
+});
+
+it("retries the current file after a failed reload of a stale edit", async () => {
+  const current = "b".repeat(64);
+  const blobs = { [BASE]: SCHEMA, [current]: "name: Updated" };
+  relay(
+    [
+      () =>
+        jsonResponse({ ok: false, outcome: "stale", path: PATH, currentBlobSha256: current }, 409),
+    ],
+    blobs,
+  );
+  setControlValue(await render(), "name: Local");
+  await click("Save");
+  await settle(() => Boolean(button("Open current file")));
+  vi.mocked(fetch).mockRejectedValueOnce(new Error("offline"));
+  await click("Open current file");
+  await click("Discard draft and continue");
+  await settle(() => Boolean(button("Try again")));
+  await click("Try again");
+  await settle(() => container.querySelector("textarea") !== null);
+  expect(container.querySelector("textarea")!.value).toBe("name: Updated");
 });

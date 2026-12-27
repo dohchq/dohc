@@ -16,14 +16,14 @@ import { notFound, relayError } from "./errors";
 import { admitBrowserCaller } from "./namedCollectionsRoute";
 import type { PhoneCollections } from "./phoneCollections";
 import { hasDatasetAncestor } from "./phoneDocumentCollections";
-import { parseWorkspaceId } from "./requestInputs";
+import { workspaceIdOrNotFound } from "./requestInputs";
 import { fileSideOf } from "./shareFilter";
 import type { SyncRelayStorage } from "./storage";
 import { accountIsFenced } from "./storage/accountDeletion";
 import {
   channelFolder,
   currentLayoutFiles,
-  currentMainFile,
+  hasCurrentMainFile,
   workTargets,
 } from "./storage/browserCanvases";
 import type { StorageContext } from "./storage/context";
@@ -227,7 +227,7 @@ export function createNamedCanvasesRoute(options: {
         layout,
         objectId,
         revision: file.blobSha256,
-        hasDrawing: currentMainFile(context, workspaceId, inkPath(folder), epochLogFloor) !== null,
+        hasDrawing: hasCurrentMainFile(context, workspaceId, inkPath(folder), epochLogFloor),
         room:
           room?.folderPath === folder &&
           room.type === "chat" &&
@@ -255,9 +255,8 @@ function parseInput(body: unknown): { workspaceId: string; canvasId?: string } {
     (canvasId !== undefined && !Layout.shape.id.safeParse(canvasId).success)
   )
     throw notFound();
-  try {
-    return { workspaceId: parseWorkspaceId(workspaceId), canvasId: canvasId as string | undefined };
-  } catch {
-    throw notFound();
-  }
+  return {
+    workspaceId: workspaceIdOrNotFound(workspaceId),
+    canvasId: canvasId as string | undefined,
+  };
 }

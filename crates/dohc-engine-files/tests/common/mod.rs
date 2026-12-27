@@ -1,14 +1,51 @@
-//! Shared test helpers: a self-cleaning scratch workspace plus a best-effort
-//! symlink helper. Expected hashes come from `dohc_engine_storage::hex_sha256`,
-//! a second code path from the crate's streaming pooled hasher, so a hash
-//! assertion is non-tautological.
-//!
-//! Each integration test file is its own crate and uses a different subset of
-//! these helpers, so unused items are expected in any one crate.
-#![allow(dead_code)]
+#[cfg(unix)]
+pub mod materialize;
 
+use dohc_engine_files::{
+    CancellationToken, CaptureError, CaptureSink, IngestOutcome, IngestReason, ReconcileRun,
+    RetireOutcome, ScanListing, ScanOutcome, Scanner,
+};
 use dohc_test_scratch::ScratchDir;
-use std::path::Path;
+use std::path::{Path, PathBuf};
+
+pub struct AcceptAll;
+
+impl CaptureSink for AcceptAll {
+    fn ingest(
+        &mut self,
+        _path: &str,
+        size: u64,
+        sha256: &str,
+        _media_type: &str,
+        _reason: IngestReason,
+    ) -> Result<IngestOutcome, CaptureError> {
+        Ok(IngestOutcome::Captured {
+            size,
+            sha256: sha256.to_owned(),
+        })
+    }
+
+    fn retire(&mut self, _path: &str) -> Result<RetireOutcome, CaptureError> {
+        Ok(RetireOutcome::Retired)
+    }
+}
+
+pub fn completed_plan(run: ReconcileRun) -> dohc_engine_files::ReconcilePlan {
+    match run {
+        ReconcileRun::Completed(plan) => *plan,
+        other => panic!("expected Completed, got {other:?}"),
+    }
+}
+
+pub fn scan(scanner: &Scanner, root: &Path) -> ScanListing {
+    match scanner
+        .scan(root, &CancellationToken::new())
+        .expect("scan ok")
+    {
+        ScanOutcome::Completed(listing) => listing,
+        ScanOutcome::Cancelled => panic!("unexpected cancellation"),
+    }
+}
 
 /// A unique temp directory, removed on `Drop`.
 pub struct Scratch {
@@ -26,11 +63,14 @@ impl Scratch {
         self.inner.path()
     }
 
+    fn at(&self, rel: &str) -> PathBuf {
+        self.inner
+            .join(rel.replace('/', std::path::MAIN_SEPARATOR_STR))
+    }
+
     /// Write a file (creating parents), forward-slash relative path.
     pub fn write(&self, rel: &str, bytes: &[u8]) {
-        let path = self
-            .inner
-            .join(rel.replace('/', std::path::MAIN_SEPARATOR_STR));
+        let path = self.at(rel);
         if let Some(parent) = path.parent() {
             std::fs::create_dir_all(parent).expect("create parents");
         }
@@ -39,20 +79,14 @@ impl Scratch {
 
     /// Delete a file at a relative path.
     pub fn remove(&self, rel: &str) {
-        let path = self
-            .inner
-            .join(rel.replace('/', std::path::MAIN_SEPARATOR_STR));
+        let path = self.at(rel);
         std::fs::remove_file(&path).expect("remove file");
     }
 
     /// Rename a file. Both paths are forward-slash relative.
     pub fn rename(&self, from: &str, to: &str) {
-        let from = self
-            .inner
-            .join(from.replace('/', std::path::MAIN_SEPARATOR_STR));
-        let to = self
-            .inner
-            .join(to.replace('/', std::path::MAIN_SEPARATOR_STR));
+        let from = self.at(from);
+        let to = self.at(to);
         if let Some(parent) = to.parent() {
             std::fs::create_dir_all(parent).expect("create parents");
         }
@@ -62,9 +96,7 @@ impl Scratch {
     /// The file's current mtime (for reapplying it exactly in the forged-mtime
     /// pin tests).
     pub fn mtime(&self, rel: &str) -> std::time::SystemTime {
-        let path = self
-            .inner
-            .join(rel.replace('/', std::path::MAIN_SEPARATOR_STR));
+        let path = self.at(rel);
         std::fs::metadata(&path)
             .expect("stat file")
             .modified()
@@ -73,9 +105,7 @@ impl Scratch {
 
     /// Set the file's mtime to an exact instant.
     pub fn set_mtime(&self, rel: &str, when: std::time::SystemTime) {
-        let path = self
-            .inner
-            .join(rel.replace('/', std::path::MAIN_SEPARATOR_STR));
+        let path = self.at(rel);
         let file = std::fs::File::options()
             .write(true)
             .open(&path)
@@ -96,9 +126,7 @@ impl Scratch {
     /// Developer Mode refuses, and the caller skips the symlink-specific
     /// expectation honestly).
     pub fn try_symlink(&self, rel: &str, target: &str) -> bool {
-        let link = self
-            .inner
-            .join(rel.replace('/', std::path::MAIN_SEPARATOR_STR));
+        let link = self.at(rel);
         if let Some(parent) = link.parent() {
             std::fs::create_dir_all(parent).expect("create parents");
         }
@@ -120,9 +148,7 @@ impl Scratch {
     /// Best-effort DIRECTORY symlink `rel` → absolute `target`; returns whether
     /// created (for symlink-cycle tests; skipped gracefully if unavailable).
     pub fn try_symlink_dir(&self, rel: &str, target: &Path) -> bool {
-        let link = self
-            .inner
-            .join(rel.replace('/', std::path::MAIN_SEPARATOR_STR));
+        let link = self.at(rel);
         if let Some(parent) = link.parent() {
             std::fs::create_dir_all(parent).expect("create parents");
         }

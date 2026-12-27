@@ -1,3 +1,4 @@
+import { seedCurrentFiles } from "./testing/seedCurrentFiles";
 import { constants, type DatabaseSync } from "node:sqlite";
 import * as preparedStatements from "./storage/preparedStatements";
 import { afterEach, expect, it, vi } from "vitest";
@@ -7,7 +8,6 @@ import { observeRelayWrites } from "./relayWriteChanges";
 import type { StorageContext } from "./storage/context";
 import { LIVE_AUTHORITY_TABLES } from "./storage/liveAuthorityWrites";
 import type { CurrentLiveBindingRequest } from "./storage/types";
-import { chatChannelCreate, chatThreadCreate, sequenced } from "./testing";
 
 // Which writes recheck every live connection. A chat append changes nothing
 // a live connection's authority is read from, so it rechecks none, unless
@@ -25,39 +25,19 @@ const document = {
   objectId: binding.objectId,
   lineageClaimId: binding.lineageClaimId,
 };
-const channelWireId = "c".repeat(26),
-  threadId = "t".repeat(26);
 
-async function community() {
+async function observedWorkspace() {
   const f = await ticketFixture();
   closes.push(f.close);
-  const storage = f.storage as StorageContext,
-    workspaceId = scope.workspaceId;
+  const storage = f.storage as StorageContext;
   storage.claimWorkspaceIdentity({
-    workspaceId,
+    workspaceId: scope.workspaceId,
     replicationEpoch: "epoch",
     streamIdentity: "stream",
   });
-  const originId = "owner-desktop";
-  storage.appendLogBatch({
-    workspaceId,
-    originId,
-    ops: sequenced(
-      [
-        chatChannelCreate(channelWireId, {
-          kind: "channel",
-          name: "Events",
-          type: "both",
-          folderPath: "events",
-        }),
-        chatThreadCreate(threadId, channelWireId),
-      ],
-      storage.maxOriginSeq(workspaceId, originId) + 1,
-    ).map(({ payload, ...op }) => ({ ...op, payloadJson: JSON.stringify(payload) })),
-  });
   const stop = observeRelayWrites(storage, () => {});
   closes.push(async () => stop());
-  return { storage };
+  return { storage, path: f.path };
 }
 
 const includeList = (storage: StorageContext) =>
@@ -85,7 +65,7 @@ it("lists every table the live checks read, and watches each for writes", async 
       db.setAuthorizer(null);
     }
   };
-  const f = await community();
+  const f = await observedWorkspace();
   capture(f.storage, { kind: "owner", userId: "owner-1" });
   capture(f.storage, { kind: "named", userId: scope.userId, grantId: scope.grantId });
   const link = await namedLiveFixture(undefined, true);
@@ -114,6 +94,7 @@ it("lists every table the live checks read, and watches each for writes", async 
     UPDATE sync_relay_live_documents SET current_path = '${canvas}/a.md' WHERE object_id = '${binding.objectId}';
     UPDATE sync_relay_shares SET selector_json = '{"paths":["${canvas}"],"versionId":null}'
       WHERE share_id = '${scope.shareId}';`);
+  seedCurrentFiles(f.path);
   // One that includes a list also reads the list.
   includeList(f.storage);
   capture(f.storage, { kind: "named", userId: scope.userId, grantId: scope.grantId });

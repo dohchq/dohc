@@ -17,6 +17,27 @@ import {
 
 afterEach(closeTestStorages);
 
+it("a poll from a reclaimed scope sees the first peer in the new scope", async () => {
+  const hub = new PresenceHub();
+  try {
+    const first = hub.publish("room", "first", "tab", {}, 1);
+    hub.leave("room", "first", "tab", 2);
+    expect(hub.stats().scopes).toBe(0);
+    const next = hub.publish("room", "second", "tab", {}, 3);
+    const update = hub.wait("room", first.version, {
+      actorId: "reader",
+      nowMs: 3,
+      holdMs: 0,
+      signal: new AbortController().signal,
+    });
+    expect(hub.stats().waiters).toBe(0);
+    expect(next.version).not.toBe(first.version);
+    expect(await update).toEqual(next);
+  } finally {
+    hub.dispose();
+  }
+});
+
 function makeHandler(storage: SyncRelayStorage, presence: PresenceHub): SyncRelayHandler {
   return testHandler(storage, {
     presence,

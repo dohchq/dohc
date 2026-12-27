@@ -85,48 +85,21 @@ export function readServiceHostFeedScope(
 }
 function readFeedScope(storage: StorageContext, workspaceId: string): ServiceHostFeedScope | null {
   const all = currentServiceHostEnrollments(storage, workspaceId);
-  let ownerUserId: string, replicationEpoch: string, streamIdentity: string;
-  if (all.length) {
-    // Current enrollments share the workspace's owner and identity.
-    ({ ownerUserId, replicationEpoch, streamIdentity } = all[0]!);
-  } else {
-    // A Stop can leave an undrained row with enabled=0, and an open retirement
-    // outlasts the drain. Keep the hosted credential alive so the host can
-    // observe the empty scope and retire it, and finish that retirement.
-    const workspace = storage.currentServiceHostWorkspace(workspaceId, true);
-    if (!workspace) return null;
-    ({ ownerUserId, replicationEpoch, streamIdentity } = workspace);
-    const token = createHash("sha256")
-      .update(
-        JSON.stringify([
-          "dohc-hosted-scope-v1",
-          workspace.workspaceId,
-          replicationEpoch,
-          streamIdentity,
-          [],
-        ]),
-      )
-      .digest("hex");
-    return Object.freeze({
-      workspaceId: workspace.workspaceId,
-      replicationEpoch,
-      streamIdentity,
-      hosted: new Map<string, string>(),
-      departed: new Set<string>(),
-      shared: new Map<string, string>(),
-      editShared: new Set<string>(),
-      seedable: new Set<string>(),
-      settling: settlingScope(storage, workspace.workspaceId),
-      token,
-    });
-  }
+  // A Stop can leave an undrained row, and an open retirement can outlast the drain.
+  // Keep the host's empty scope available until it finishes that retirement.
+  const identity = all[0] ?? storage.currentServiceHostWorkspace(workspaceId, true);
+  if (!identity) return null;
+  const { ownerUserId, replicationEpoch, streamIdentity } = identity;
   const settling = settlingScope(storage, workspaceId),
     enrollments = all.filter((row) => !settling.has(row.objectId));
-  const shares = storage.db
-    .prepare(`SELECT s.share_id,s.workspace_id,s.granter_user_id,s.selector_json,s.created_at_ms
+  const shares =
+    all.length === 0
+      ? []
+      : storage.db
+          .prepare(`SELECT s.share_id,s.workspace_id,s.granter_user_id,s.selector_json,s.created_at_ms
     FROM sync_relay_shares s INDEXED BY idx_sync_relay_shares_service_candidates WHERE s.workspace_id=? AND s.granter_user_id=?
       AND EXISTS(SELECT 1 FROM sync_relay_share_grants g WHERE g.share_id=s.share_id AND g.status='active')`)
-    .all(workspaceId, ownerUserId);
+          .all(workspaceId, ownerUserId);
   // Each share's grants are read once, by the first document that needs them.
   let coverage: ((path: string) => boolean)[] | undefined;
   const covered = (path: string) =>

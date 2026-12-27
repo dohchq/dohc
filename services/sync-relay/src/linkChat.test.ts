@@ -1,9 +1,11 @@
+import { TokenBucketLimiter } from "@dohc/service-http";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { DiscussionActivityHub } from "./discussionActivity";
 import { authorizeLinkChatAction, authorizeLinkShareAction } from "./shareAuthorization";
 import { hashLinkProfileSecret } from "./linkSecurity";
+import { CHAT_HISTORY_WINDOWS } from "./namedRecipientChat";
 import { LINK_CHAT_MESSAGE_ID_PREFIX, LINK_CHAT_ORIGIN_PREFIX } from "./relayLogInputs";
-import type { OpenSyncRelayStorageOptions, SyncRelayStorage } from "./storage";
+import type { SyncRelayStorage } from "./storage";
 import {
   LINK_KEY,
   RELAY_EXCHANGE_KEY,
@@ -14,6 +16,7 @@ import {
   json,
   jsonBody,
   linkRequest,
+  linkExchangeRequest,
   linkSecret,
   moment,
   putBlob,
@@ -24,6 +27,7 @@ import {
   type ChatOp,
   type HandlerOverrides,
 } from "./testing";
+import { expectHiddenChatUnseen, fileChanges, seedLog, watchWindows } from "./testing/chatHistory";
 import { holdLogReaders } from "./testing/logWakes";
 
 const OWNER = "acct-owner-7f3a";
@@ -46,16 +50,8 @@ const released: HandlerOverrides = {
 
 afterEach(() => {
   vi.restoreAllMocks();
-  closeTestStorages();
+  return closeTestStorages();
 });
-
-function deferred() {
-  let resolve!: () => void;
-  const promise = new Promise<void>((done) => {
-    resolve = done;
-  });
-  return { promise, resolve };
-}
 
 function appendOwnerOps(storage: SyncRelayStorage, originId: string, ops: ChatOp[]) {
   storage.appendLogBatch({
@@ -68,13 +64,10 @@ function appendOwnerOps(storage: SyncRelayStorage, originId: string, ops: ChatOp
   });
 }
 
-async function fixture(
-  overrides: HandlerOverrides = released,
-  activity = new DiscussionActivityHub(),
-  options?: OpenSyncRelayStorageOptions,
-  folder = "team",
-) {
-  const storage = await testStorage(options);
+async function fixture(overrides: HandlerOverrides = released) {
+  const activity = new DiscussionActivityHub();
+  const folder = "team";
+  const storage = await testStorage();
   storage.workspaces.claim({ workspaceId, ownerUserId: OWNER, createdAtMs: 1 });
   appendOwnerOps(storage, "owner", [
     chatChannelCreate(channelWireId, { name: "Team", type: "both", folderPath: folder }),
@@ -138,20 +131,14 @@ async function fixture(
 
 type Fixture = Awaited<ReturnType<typeof fixture>>;
 
-function createLink(f: Fixture, access: string, shareId = f.shareId) {
-  return f.h(request(OWNER, `/sync/${workspaceId}/shares/${shareId}/links`, jsonBody({ access })));
+function createLink(f: Fixture, access: string) {
+  return f.h(
+    request(OWNER, `/sync/${workspaceId}/shares/${f.shareId}/links`, jsonBody({ access })),
+  );
 }
 
 function exchange(f: Fixture, secret: string) {
-  return f.h(
-    request(null, "/sync/link-exchange", {
-      ...jsonBody({ secret }),
-      headers: {
-        "content-type": "application/json",
-        "x-dohc-relay-exchange-key": RELAY_EXCHANGE_KEY,
-      },
-    }),
-  );
+  return f.h(linkExchangeRequest(secret));
 }
 
 async function groupLink(f: Fixture, access: "read-only" | "read-write" = "read-only") {
@@ -170,11 +157,11 @@ function readChat(f: Fixture, capability: string, path: string, init: RequestIni
 
 const history = `messages?channelWireId=${channelWireId}`;
 
-function retune(f: Fixture, grantId: string, access: string, shareId = f.shareId) {
+function retune(f: Fixture, grantId: string, access: string) {
   return f.h(
     request(
       OWNER,
-      `/sync/shares/${shareId}/links/${grantId}/retune`,
+      `/sync/shares/${f.shareId}/links/${grantId}/retune`,
       jsonBody({
         workspaceId,
         access,
@@ -186,7 +173,7 @@ function retune(f: Fixture, grantId: string, access: string, shareId = f.shareId
 
 async function parkFollow(f: Fixture, capability: string) {
   const latest = (await json(await readChat(f, capability, history))).nextCursor;
-  const entered = deferred(),
+  const entered = Promise.withResolvers<void>(),
     wait = f.activity.wait.bind(f.activity);
   const spy = vi.spyOn(f.activity, "wait").mockImplementation((group, actor, options) => {
     const pending = wait(group, actor, options);
@@ -201,6 +188,52 @@ async function parkFollow(f: Fixture, capability: string) {
 }
 
 describe("link chat on a Group share", () => {
+  it("opens with its messages after 2,500 file changes, and stops reading once the visitor has gone", async () => {
+    const f = await fixture();
+    const { exchanged } = await groupLink(f);
+    const read = (signal?: AbortSignal) =>
+      readChat(f, String(exchanged.capabilityToken), history, { signal });
+    seedLog(f.storage, workspaceId, "files", fileChanges(2_500));
+    const opened = await read();
+    expect(opened.status).toBe(200);
+    expect(await json(opened)).toMatchObject({
+      messages: [{ messageId: "agent-reply" }, { messageId: "owner-first" }],
+    });
+    const gone = new AbortController();
+    const windows = watchWindows(f.storage, () => gone.abort());
+    await read(gone.signal).catch(() => undefined);
+    expect(windows).toHaveBeenCalledTimes(1);
+  });
+
+  it.each(["linkLogReadRateLimiter", "linkGrantLogReadRateLimiter"] as const)(
+    "counts each window a page reads against %s",
+    async (limiter) => {
+      const f = await fixture({ ...released, [limiter]: new TokenBucketLimiter(3, 1e-6, 16) });
+      const { exchanged } = await groupLink(f);
+      const read = () => readChat(f, String(exchanged.capabilityToken), history);
+      seedLog(f.storage, workspaceId, "files", fileChanges(10_000));
+      const head = f.storage.shareLogHead(workspaceId);
+      const windows = watchWindows(f.storage);
+      const page = await read();
+      expect(page.status).toBe(200);
+      expect(await json(page)).toMatchObject({ messages: [], olderCursor: head - 6_000 + 1 });
+      expect(windows).toHaveBeenCalledTimes(3);
+      expect((await read()).status).toBe(429);
+    },
+  );
+
+  it("shows a link nothing of where other chats have messages", async () => {
+    const f = await fixture();
+    const { exchanged } = await groupLink(f);
+    await expectHiddenChatUnseen(f.storage, workspaceId, {
+      seen: (id) => chatMessageAppend(id, "thread-team", "hello", { authorUserId: OWNER }),
+      hidden: (id, pad) =>
+        chatMessageAppend(id, "thread-private", "SENTINEL", { authorUserId: OWNER, pad }),
+      windows: CHAT_HISTORY_WINDOWS,
+      read: (_page, query) => readChat(f, String(exchanged.capabilityToken), `${history}&${query}`),
+    });
+  });
+
   it.each(["read-write"] as const)("lets a %s link read the Group's channel", async (access) => {
     const f = await fixture();
     const link = await groupLink(f, access);
@@ -294,6 +327,14 @@ describe("link chat on a Group share", () => {
     const link = await groupLink(f);
     const capability = String(link.exchanged.capabilityToken);
     const { poll } = await parkFollow(f, capability);
+    let answered = false;
+    void poll.then(() => (answered = true));
+    // It waits on through file changes, and still ends with the link.
+    for (const change of fileChanges(3)) {
+      appendOwnerOps(f.storage, `files-${String(change.payload.path)}`, [change]);
+      await vi.waitFor(() => expect(f.activity.stats().waiters).toBe(1));
+    }
+    expect(answered).toBe(false);
 
     const changed = await f.h(
       request(
@@ -398,16 +439,14 @@ function postChat(
   f: Fixture,
   capability: string,
   fields: Record<string, unknown> = {},
-  profile: string | null = PROFILE_A,
-  headers: Record<string, string> = {},
+  profile = PROFILE_A,
 ) {
   return f.h(
     linkRequest(capability, "/sync/link/chat/messages", {
       method: "POST",
       headers: {
         "content-type": "application/json",
-        ...(profile === null ? {} : { "x-dohc-link-profile-secret": profile }),
-        ...headers,
+        "x-dohc-link-profile-secret": profile,
       },
       body: JSON.stringify({
         channelWireId,
@@ -430,10 +469,10 @@ async function ownerLog(f: Fixture): Promise<ServedOp[]> {
 const linkOps = (ops: ServedOp[]) =>
   ops.filter((op) => op.originId.startsWith(LINK_CHAT_ORIGIN_PREFIX));
 
-function principalOf(f: Fixture, grantId: string, profile = PROFILE_A) {
+function principalOf(f: Fixture, grantId: string) {
   return f.storage.getLinkPrincipalForGrantProfile(
     grantId,
-    hashLinkProfileSecret(profile, LINK_KEY),
+    hashLinkProfileSecret(PROFILE_A, LINK_KEY),
   );
 }
 

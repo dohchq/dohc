@@ -146,6 +146,13 @@ const confirmed = (page: Awaited<ReturnType<typeof open>>) =>
   );
 
 /** The body, with a mark for the start of each line. */
+async function changeAndClose(signIn: typeof me, change: (doc: Y.Doc) => void) {
+  const page = await open(signIn);
+  change(page.doc);
+  await confirmed(page);
+  await page.close();
+}
+
 const body = (doc: Y.Doc) =>
   (doc.getText("sequence").toDelta() as { insert: unknown }[])
     .map(({ insert }) => (typeof insert === "string" ? insert : "\n"))
@@ -245,19 +252,17 @@ it("keeps them through a second loss, and doesn't let another screen of the page
 });
 
 it("shows a property that changed on the server since, and never replaces it", async () => {
-  const start = await open();
-  patchFrontmatter(start.doc, new Map([["stage", "draft"]]));
-  await confirmed(start);
-  await start.close();
+  await changeAndClose(me, (doc) => {
+    patchFrontmatter(doc, new Map([["stage", "draft"]]));
+  });
   const page = await open();
   page.line.up = false;
   patchFrontmatter(page.doc, new Map([["stage", "phone"]]));
   await saved("stage: phone");
   relaunch();
-  const other = await open(account("b"));
-  patchFrontmatter(other.doc, new Map([["stage", "desktop"]]));
-  await confirmed(other);
-  await other.close();
+  await changeAndClose(account("b"), (doc) => {
+    patchFrontmatter(doc, new Map([["stage", "desktop"]]));
+  });
 
   const again = await open();
   await vi.waitFor(() => expect(asked).toHaveLength(1));
@@ -279,19 +284,17 @@ it.each([
   ["removed", new Map()],
   ["renamed", new Map([["status", "draft"]])],
 ])("shows an edit to a property %s since, and never brings it back", async (_, renamed) => {
-  const start = await open();
-  patchFrontmatter(start.doc, new Map([["stage", "draft"]]));
-  await confirmed(start);
-  await start.close();
+  await changeAndClose(me, (doc) => {
+    patchFrontmatter(doc, new Map([["stage", "draft"]]));
+  });
   const page = await open();
   page.line.up = false;
   patchFrontmatter(page.doc, new Map([["stage", "phone"]]));
   await saved("stage: phone");
   relaunch();
-  const other = await open(account("b"));
-  patchFrontmatter(other.doc, renamed, ["stage"]);
-  await confirmed(other);
-  await other.close();
+  await changeAndClose(account("b"), (doc) => {
+    patchFrontmatter(doc, renamed, ["stage"]);
+  });
 
   const again = await open();
   await vi.waitFor(() => expect(asked).toHaveLength(1));
@@ -303,20 +306,18 @@ it.each([
   ["removal", new Map(), ["stage"]],
   ["rename", new Map([["status", "draft"]]), ["stage"]],
 ])("shows the %s of a property someone set again since", async (_, values, removed) => {
-  const start = await open();
-  patchFrontmatter(start.doc, new Map([["stage", "draft"]]));
-  await confirmed(start);
-  await start.close();
+  await changeAndClose(me, (doc) => {
+    patchFrontmatter(doc, new Map([["stage", "draft"]]));
+  });
   const page = await open();
   page.line.up = false;
   patchFrontmatter(page.doc, values, removed);
   page.type("Beside it. ");
   await saved("Beside it.");
   relaunch();
-  const other = await open(account("b"));
-  patchFrontmatter(other.doc, new Map([["stage", "desktop"]]));
-  await confirmed(other);
-  await other.close();
+  await changeAndClose(account("b"), (doc) => {
+    patchFrontmatter(doc, new Map([["stage", "desktop"]]));
+  });
 
   const again = await open();
   await vi.waitFor(() => expect(asked).toHaveLength(1));
@@ -415,10 +416,9 @@ it("puts a new item back when someone else added one to another list", async () 
   enter(page.doc, endOf(page.doc, LINE), "Mine first", ["0", "itemMine"]);
   await saved("Mine first");
   relaunch();
-  const other = await open(account("b"));
-  enter(other.doc, endOf(other.doc, "Take out the bins"), "Theirs too", ["d", "itemTheirs"]);
-  await confirmed(other);
-  await other.close();
+  await changeAndClose(account("b"), (doc) => {
+    enter(doc, endOf(doc, "Take out the bins"), "Theirs too", ["d", "itemTheirs"]);
+  });
 
   const again = await open();
   await vi.waitFor(() => expect(again.text()).toContain("- Mine first\n"));
@@ -633,11 +633,10 @@ The last line`),
 });
 
 it("puts back a property removed on the server before the phone set it again", async () => {
-  const start = await open();
-  patchFrontmatter(start.doc, new Map([["stage", "draft"]]));
-  patchFrontmatter(start.doc, new Map(), ["stage"]);
-  await confirmed(start);
-  await start.close();
+  await changeAndClose(me, (doc) => {
+    patchFrontmatter(doc, new Map([["stage", "draft"]]));
+    patchFrontmatter(doc, new Map(), ["stage"]);
+  });
   const page = await open();
   page.line.up = false;
   patchFrontmatter(page.doc, new Map([["stage", "phone"]]));
@@ -663,15 +662,17 @@ it("keeps the last text it could read when the page moves to a format it can't",
   expect(draft.markdown).toContain("Before.");
 });
 
+const savedDraft = {
+  path: "a.md",
+  lineage: "l",
+  updates: [],
+  seen: "AAA=",
+  markdown: "x",
+  refused: false,
+};
+
 it("doesn't bring back discarded edits when an earlier save of them had failed", async () => {
-  const draft = {
-    path: LIVE_PAGE,
-    lineage: "l",
-    updates: ["AAA="],
-    seen: "AAA=",
-    markdown: "x",
-    refused: false,
-  };
+  const draft = { ...savedDraft, path: LIVE_PAGE, lineage: "l", updates: ["AAA="] };
   vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
   try {
     const first = drafts.open(me, "sample", "file");
@@ -703,14 +704,7 @@ it("doesn't bring back discarded edits when an earlier save of them had failed",
 
 it("offers the edits it can read beside a row it can't", async () => {
   const session = drafts.open(me, "sample", "file");
-  session.keep({
-    path: "a.md",
-    lineage: "l",
-    updates: [],
-    seen: "AAA=",
-    markdown: "x",
-    refused: false,
-  });
+  session.keep(savedDraft);
   session.end();
   await drafts.count(me);
   await store.transaction((sql) =>
@@ -743,14 +737,7 @@ it("marks edits the server refuses, so they're shown instead of sent again", asy
 
 it("asks about edits made on a document since replaced, or refused, and keeps none after Discard", async () => {
   const session = drafts.open(me, "sample", (await open()).live.state().objectId!);
-  const draft = {
-    path: LIVE_PAGE,
-    lineage: "gone",
-    updates: ["AAA="],
-    seen: "AAA=",
-    markdown: "x",
-    refused: false,
-  };
+  const draft = { ...savedDraft, path: LIVE_PAGE, lineage: "gone", updates: ["AAA="] };
   session.keep(draft);
   session.end();
   await tick();
@@ -776,14 +763,7 @@ it("asks about edits made on a document since replaced, or refused, and keeps no
 
 it("finds edits kept for a page that doesn't open, by its file or its path", async () => {
   const session = drafts.open(me, "sample", "file");
-  session.keep({
-    path: "a.md",
-    lineage: "l",
-    updates: [],
-    seen: "AAA=",
-    markdown: "x",
-    refused: false,
-  });
+  session.keep(savedDraft);
   const at = (objectId: string | null, path = "a.md") =>
     drafts.stranded(me, "sample", { objectId, path });
   expect(await at("file")).toEqual([]);
@@ -799,14 +779,7 @@ it("finds edits kept for a page that doesn't open, by its file or its path", asy
 it("Sign out deletes the account's, and nothing is added after", async () => {
   const mine = drafts.open(me, "sample", "file");
   const theirs = drafts.open(account("b"), "sample", "file");
-  const draft = {
-    path: "a.md",
-    lineage: "l",
-    updates: [],
-    seen: "AAA=",
-    markdown: "x",
-    refused: false,
-  };
+  const draft = savedDraft;
   mine.keep(draft);
   theirs.keep(draft);
   expect(await drafts.count(me)).toBe(1);

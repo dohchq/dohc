@@ -1,11 +1,18 @@
+import { parseNamedLiveBrowserClientLimits } from "./namedLiveBrowserClient";
+import { isRecord } from "@dohc/workspace-core/records";
+import {
+  type NamedClientOptions,
+  createAccountDoor,
+  createNamedRelayCalls,
+  cacheHeaders,
+  refuse,
+  unavailable,
+  signedOut,
+  rateLimited,
+} from "./namedRelayCalls";
 import { APP_BACKEND_REQUEST_BYTES } from "@dohc/security-contract/app-backend";
 import { readBoundedJson } from "@dohc/service-http";
 import { namedAccountCookie } from "./namedAccountCookie";
-import {
-  parseNamedLiveBrowserClientLimits,
-  type NamedLiveBrowserClientLimits,
-} from "./namedLiveBrowserClient";
-import { createAccountDoor, createNamedRelayCalls } from "./namedRelayCalls";
 
 export const NAMED_COLLECTIONS_API = "/api/named/collections";
 export const NAMED_COLLECTIONS_REQUEST_BYTES = APP_BACKEND_REQUEST_BYTES;
@@ -19,32 +26,17 @@ const OPERATIONS = [
   "collectionDelete",
   "collectionRelationOptions",
 ];
-const cacheHeaders = { "cache-control": "private, no-store" };
-
-function record(value: unknown): value is Record<string, unknown> {
-  return value !== null && typeof value === "object" && !Array.isArray(value);
-}
 
 /**
  * A signed-in page's transactional Collections through one of its invitations: share-web forwards the account cookie to
  * the relay, which decides who the person is, which invitation is theirs, and what the owner lets them read and change.
  */
-export function createNamedCollectionsClient(options: {
-  relayUrl: string;
-  publicOrigin: string;
-  exchangeKey: string;
-  limits: NamedLiveBrowserClientLimits;
-  fetchRelay(request: Request): Promise<Response>;
-}) {
+export function createNamedCollectionsClient(options: NamedClientOptions) {
   const limits = parseNamedLiveBrowserClientLimits(options.limits),
     door = createAccountDoor(options, "Invalid named Collections configuration.");
-  const refuse = () =>
-    Response.json({ ok: false, error: "not found" }, { status: 404, headers: cacheHeaders });
-  const unavailable = () => new Response(null, { status: 503, headers: cacheHeaders });
   const calls = createNamedRelayCalls({
     maxPending: limits.maxPendingRequests,
     timeoutMs: limits.timeoutMs,
-    unrefDeadline: false,
     refuse,
     unavailable,
     fetchRelay: options.fetchRelay,
@@ -58,28 +50,20 @@ export function createNamedCollectionsClient(options: {
     )
       return refuse();
     const cookie = namedAccountCookie(request.headers.get("cookie"), options.publicOrigin);
-    if (!cookie)
-      return Response.json(
-        { ok: false, error: "signed out", code: "signed_out" },
-        { status: 401, headers: cacheHeaders },
-      );
-    if (calls.full)
-      return Response.json(
-        { ok: false, error: "too many requests", code: "share_access_rate_limited" },
-        { status: 429, headers: cacheHeaders },
-      );
+    if (!cookie) return signedOut();
+    if (calls.full) return rateLimited();
     return calls.run(request, async (signal, relay) => {
       const input = await readBoundedJson(request, NAMED_COLLECTIONS_REQUEST_BYTES, signal);
-      const keyShape = record(input) ? Object.keys(input).sort().join() : "";
+      const keyShape = isRecord(input) ? Object.keys(input).sort().join() : "";
       if (
-        !record(input) ||
+        !isRecord(input) ||
         (keyShape !== "args,grantId,operation" && keyShape !== "args,operation,workspaceId") ||
         (keyShape === "args,grantId,operation"
           ? typeof input.grantId !== "string"
           : typeof input.workspaceId !== "string") ||
         typeof input.operation !== "string" ||
         !OPERATIONS.includes(input.operation) ||
-        !record(input.args)
+        !isRecord(input.args)
       )
         return refuse();
       const response = await relay(
@@ -100,11 +84,11 @@ export function createNamedCollectionsClient(options: {
         return refuse();
       const result = await readBoundedJson(response, RESPONSE_BYTES, signal);
       if (
-        !record(result) ||
+        !isRecord(result) ||
         (response.status === 200
           ? Object.keys(result).sort().join() !== "ok,result" ||
             result.ok !== true ||
-            !record(result.result)
+            !isRecord(result.result)
           : result.ok !== false || typeof result.code !== "string")
       )
         return refuse();

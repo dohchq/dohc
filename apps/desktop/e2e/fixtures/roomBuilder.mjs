@@ -101,8 +101,7 @@ const reply = (body, canvasTitle) =>
 try {
   assert.match(prompt, /--canvas-title/);
   const canvas = await tool("dohc_read_canvas");
-  if (process.argv[2] === "sketch") await sketch(canvas);
-  else await form(canvas);
+  await form(canvas);
 } catch (error) {
   await reply("Fixture failed. " + error.message.slice(0, 1200));
   throw error;
@@ -158,55 +157,4 @@ async function form(canvas) {
   const report = "Verified the form. " + receipts.join(" ");
   if (process.argv[2] === "build") await reply(report, "Garden Requests");
   else cli("chat", "reply", threadId, "--as-agent", "--canvas-title", "Form Revision", report);
-}
-
-async function sketch(canvas) {
-  const path = canvas.drawing;
-  assert.ok(path?.endsWith(".excalidraw"));
-  const image = prompt.match(/canvas-[\w-]+\/selection-[\w-]+\.png/i)?.[0];
-  const context = prompt.match(/canvas-[\w-]+\/selection-[\w-]+\.json/i)?.[0];
-  assert.ok(image && context, "Missing selection attachments");
-  assert.ok(image.startsWith(canvas.folder + "/") && context.startsWith(canvas.folder + "/"));
-  const picture = await tool("dohc_read_file", { path: image, encoding: "base64" });
-  assert.equal(picture.mediaType, "image/png");
-  const png = Buffer.from(picture.content, "base64");
-  assert.equal(png.subarray(1, 4).toString(), "PNG");
-  const snapshot = JSON.parse((await tool("dohc_read_file", { path: context })).content);
-  assert.equal(snapshot.drawing, path);
-  assert.equal(canvas.widgets.length, 1);
-  const [{ id, bounds, reference }] = canvas.widgets;
-  // The owner already placed Garden.md from the Library. Reuse that widget.
-  const page = await tool("dohc_link", { path: "Garden.md" });
-  const existing = await tool("dohc_place_widget", { reference: page.reference });
-  assert.equal(existing.status, "already-present");
-  assert.equal(existing.widgetId, id);
-  assert.deepEqual(snapshot.widgets, [{ number: 1, id, bounds, reference }]);
-  assert.ok(!JSON.stringify(snapshot).includes("Bring seedlings"));
-  const x = bounds.x + bounds.width,
-    y = bounds.y + bounds.height / 2;
-  const scene = await tool("dohc_read_drawing", { path, points: true });
-  assert.ok(scene.live);
-  const label = scene.elements.find((e) => e.text === "Sketch");
-  assert.ok(label);
-  assert.ok(snapshot.selection.some((e) => e.id === label.id && e.version === label.version));
-  assert.ok(!snapshot.selection.some((e) => e.type === "freedraw"), "Included an unrelated stroke");
-  const input = {
-    path,
-    add: [
-      {
-        id: "next-arrow",
-        type: "arrow",
-        x,
-        y,
-        points: [
-          [0, 0],
-          [label.x + 24 - x, label.y + 66 - y],
-        ],
-      },
-      { id: "next-label", type: "text", text: "Try this?", x: label.x - 49, y: label.y + 119 },
-    ],
-  };
-  const answer = await tool("dohc_edit_drawing", input);
-  assert.equal(answer.ok, true, JSON.stringify(answer));
-  await reply("I added a possible next step.");
 }

@@ -2,6 +2,7 @@ import { afterEach, expect, it, vi } from "vitest";
 import {
   closeTestStorages,
   inspectDatabase,
+  seedNamedShare,
   storagePath,
   testStorage,
   type InspectionDatabase,
@@ -18,37 +19,17 @@ const orphan = "f".repeat(64);
 
 async function fixture() {
   const storage = await testStorage({ blobGraceMs: 100 });
-  for (const workspaceId of ["w", "other"]) {
-    storage.workspaces.claim({ workspaceId, ownerUserId: "owner", createdAtMs: 1 });
-  }
+  storage.workspaces.claim({ workspaceId: "w", ownerUserId: "owner", createdAtMs: 1 });
   const db = (storage as StorageContext).db;
-  const put = (sha256: string, createdAtMs = 1, workspaceId = "w") =>
-    storage.putBlob({ workspaceId, sha256, content: Buffer.from("bytes"), createdAtMs });
+  const put = (sha256: string, createdAtMs = 1) =>
+    storage.putBlob({ workspaceId: "w", sha256, content: Buffer.from("bytes"), createdAtMs });
   return { storage, db, put };
 }
 
-function append(
-  db: Pick<InspectionDatabase, "prepare">,
-  payload: string,
-  originSeq = 0,
-  workspaceId = "w",
-) {
-  db.prepare(`INSERT INTO sync_relay_log
+function logInsert(db: Pick<InspectionDatabase, "prepare">) {
+  return db.prepare(`INSERT INTO sync_relay_log
     (workspace_id, origin_id, origin_seq, op_kind, payload_json, recorded_at_ms)
-    VALUES (?, 'origin', ?, 'opaque.future.kind', ?, 1)`).run(workspaceId, originSeq, payload);
-}
-
-function arrangeLog(
-  f: Awaited<ReturnType<typeof fixture>>,
-  count: number,
-  payload: (index: number) => string,
-): void {
-  (f.storage as StorageContext).tx(() => {
-    const insert = f.db.prepare(`INSERT INTO sync_relay_log
-      (workspace_id, origin_id, origin_seq, op_kind, payload_json, recorded_at_ms)
-      VALUES ('w', 'origin', ?, 'opaque.future.kind', ?, 1)`);
-    for (let index = 0; index < count; index++) insert.run(index, payload(index));
-  });
+    VALUES ('w', 'origin', ?, 'opaque.future.kind', ?, 1)`);
 }
 
 function addRetainedInventory(f: Awaited<ReturnType<typeof fixture>>) {
@@ -57,7 +38,7 @@ function addRetainedInventory(f: Awaited<ReturnType<typeof fixture>>) {
     (_, index) => `9${index.toString(16).padStart(63, "0")}`,
   );
   for (const sha of roots) f.put(sha);
-  append(f.db, JSON.stringify(roots), 100_000);
+  logInsert(f.db).run(100_000, JSON.stringify(roots));
 }
 
 it("preserves the grace boundary and returns sorted actual deletions across chunks", async () => {
@@ -79,40 +60,30 @@ it("preserves the grace boundary and returns sorted actual deletions across chun
   });
 });
 
-it("keeps every locked retention predicate after initial discovery", async () => {
+it.each(["direct", "bulk"])("rechecks late references on %s deletion", async (mode) => {
   const f = await fixture();
-  addRetainedInventory(f);
+  if (mode === "bulk") addRetainedInventory(f);
   const proposalHash = "a".repeat(64);
   const publicationHash = "b".repeat(64);
-  for (const sha of [hash, proposalHash, publicationHash, orphan]) f.put(sha);
-  f.storage.createShare({
-    share: {
-      shareId: "s",
-      workspaceId: "w",
-      granterUserId: "owner",
-      selectorJson: "{}",
-      createdAtMs: 1,
-    },
-    grant: {
-      grantId: "g",
-      shareId: "s",
-      principalKind: "user",
-      principalUserId: "reader",
-      principalEmail: null,
-      access: "view",
-      generation: 1,
-      status: "active",
-      createdAtMs: 1,
-      revokedAtMs: null,
-      parentGrantId: null,
-    },
+  const noncanonical = "opaque-blob-id";
+  const retained = [hash, noncanonical, proposalHash, publicationHash];
+  for (const sha of [...retained, orphan]) f.put(sha);
+  seedNamedShare(f.storage, {
+    shareId: "s",
+    workspaceId: "w",
+    granterUserId: "owner",
+    selectorJson: "{}",
+    createdAtMs: 1,
+    grantId: "g",
+    principalUserId: "reader",
+    access: "view",
   });
   const external = inspectDatabase(storagePath(f.storage), { foreignKeys: true });
   const context = f.storage as StorageContext;
   const originalTx = context.tx.bind(context);
   vi.spyOn(context, "tx").mockImplementationOnce((run) => {
     external.exec("BEGIN IMMEDIATE");
-    append(external, JSON.stringify({ opaque: hash }));
+    logInsert(external).run(0, JSON.stringify({ opaque: hash, noncanonical }));
     external.exec(`INSERT INTO sync_relay_share_proposals
       (proposal_id, share_id, workspace_id, proposed_by_user_id, version_id, submit_id, state, created_at_ms)
       VALUES ('p', 's', 'w', 'reader', 'main', 'submit', 'open', 1)`);
@@ -136,8 +107,7 @@ it("keeps every locked retention predicate after initial discovery", async () =>
     removed: 1,
     removedSha256s: [orphan],
   });
-  for (const sha of [hash, proposalHash, publicationHash])
-    expect(f.storage.getBlob("w", sha)).not.toBeNull();
+  for (const sha of retained) expect(f.storage.getBlob("w", sha)).not.toBeNull();
 });
 
 it("does not delete after a partial locked log scan fails", async () => {
@@ -145,8 +115,11 @@ it("does not delete after a partial locked log scan fails", async () => {
   addRetainedInventory(f);
   const hashes = [hash, orphan, "a".repeat(64), "b".repeat(64)];
   for (const sha of hashes) f.put(sha);
-  arrangeLog(f, 96, () => "{}");
   const context = f.storage as StorageContext;
+  context.tx(() => {
+    const insert = logInsert(f.db);
+    for (let index = 0; index < 96; index++) insert.run(index, "{}");
+  });
   const originalTx = context.tx.bind(context);
   let inWriter = false;
   let reads = 0;

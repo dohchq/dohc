@@ -91,23 +91,16 @@ export function runProbeProcess(
       child = spawn(command.command, command.args, {
         cwd: homedir(),
         env: process.env,
-        windowsHide: true,
-        windowsVerbatimArguments: command.windowsVerbatimArguments,
         detached: true,
         stdio: ["ignore", "pipe", "pipe"],
       });
     }
     let stdout = "";
     let stderr = "";
-    let exitCode: number | null = null;
-    let closed = false;
     let stopped = false;
-    let settled = false;
     let setupFailure: { error: unknown } | undefined;
     let timer: ReturnType<typeof setTimeout> | undefined;
-    const settle = () => {
-      if (settled || !closed) return;
-      settled = true;
+    const onClose = (exitCode: number | null) => {
       clearTimeout(timer);
       signal.removeEventListener("abort", stop);
       child.off("error", stop).off("close", onClose);
@@ -141,11 +134,6 @@ export function runProbeProcess(
       if (stopped) return;
       stderr += text;
       if (stdout.length + stderr.length > PROBE_OUTPUT_LIMIT) stop();
-    };
-    const onClose = (code: number | null) => {
-      closed = true;
-      exitCode = code;
-      settle();
     };
     child.on("error", stop).on("close", onClose);
     signal.addEventListener("abort", stop, { once: true });

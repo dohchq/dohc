@@ -27,9 +27,7 @@ dohc-engine-runtime = { path = "../dohc-engine-runtime", features = ["fault-inje
 # `cargo test --workspace` arms the materialize.* fault points for the crash
 # tier. A release artifact that does not link the testkit compiles them out.
 dohc-engine-files = { path = "../dohc-engine-files", features = ["fault-injection"] }
-# Used only to construct adversarial fixtures (v1-fingerprint / foreign
-# databases) that the storage fence must reject. Same bundled build as
-# dohc-engine-storage, so no second SQLite compile.
+# Use the same bundled SQLite as dohc-engine-storage for database fixtures.
 rusqlite = { version = "0.41", features = ["bundled"] }
 
 [dev-dependencies]

@@ -1,35 +1,25 @@
-import { mkdir, mkdtemp, rm } from "node:fs/promises";
-import { tmpdir } from "node:os";
+import { mkdir } from "node:fs/promises";
 import { join } from "node:path";
-import { afterEach, describe, expect, it, vi, type Mock } from "vitest";
+import { describe, expect, it, vi } from "vitest";
 import type { WorkspaceSearchPayload } from "../ipc/bridgeContract";
 import { CHANNELS } from "../ipc/channels";
 import { workspaceSearchHandlers } from "../ipc/workspaceSearchIpc";
 import { createSearchRegistry, type SearchBatch } from "./workspaceSearch";
 import { WorkspaceSearchOwner } from "./workspaceSearchOwner";
-
-const roots: string[] = [];
-
-afterEach(async () => {
-  await Promise.all(roots.splice(0).map((root) => rm(root, { recursive: true })));
-});
+import { createTestScratch } from "./testTemp";
 
 async function workspaceRoot(): Promise<string> {
-  const root = await mkdtemp(join(tmpdir(), "dohc-search-owner-"));
-  roots.push(root);
+  const root = await createTestScratch("dohc-search-owner-");
   await mkdir(join(root, ".dohc"));
   return root;
 }
 
-interface TestSender {
-  id: number;
-  isDestroyed(): boolean;
-  send: Mock<(channel: string, payload: unknown) => void>;
-  once: Mock<(event: "destroyed", listener: () => void) => void>;
-}
-
-interface TestEvent {
-  sender: TestSender;
+function createSender(id: number) {
+  return {
+    id,
+    isDestroyed: () => false,
+    send: vi.fn<(channel: string, payload: unknown) => void>(),
+  };
 }
 
 function harness(input: { capture: boolean; rootPath: string }) {
@@ -70,13 +60,12 @@ function harness(input: { capture: boolean; rootPath: string }) {
     queryEngine: vi.fn(async () => []),
     logError: vi.fn(),
   });
-  const search = workspaceSearchHandlers<TestEvent, typeof workspace>({
+  const search = workspaceSearchHandlers({
     withWorkspaceOperation: async (_event, workspaceId, work) => {
       if (workspaceId !== workspace.workspaceId)
         throw new Error("This workspace is not open. Open it again.");
       return work({
         workspace,
-        attachmentId: Symbol.for("workspace-1"),
         signal: new AbortController().signal,
         isCurrent: () => true,
       });
@@ -85,12 +74,7 @@ function harness(input: { capture: boolean; rootPath: string }) {
     owner,
     onActivityError: vi.fn(),
   });
-  const sender: TestSender = {
-    id: input.capture ? 1 : 2,
-    isDestroyed: () => false,
-    send: vi.fn<(channel: string, payload: unknown) => void>(),
-    once: vi.fn<(event: "destroyed", listener: () => void) => void>(),
-  };
+  const sender = createSender(input.capture ? 1 : 2);
   return {
     starts,
     invoke: async (payload: WorkspaceSearchPayload) =>
@@ -127,17 +111,11 @@ describe("workspace search IPC handlers", () => {
       queryEngine: vi.fn(async () => []),
       logError: vi.fn(),
     });
-    const sender: TestSender = {
-      id: 81,
-      isDestroyed: () => false,
-      send: vi.fn<(channel: string, payload: unknown) => void>(),
-      once: vi.fn<(event: "destroyed", listener: () => void) => void>(),
-    };
+    const sender = createSender(81);
     await owner.start(
       sender,
       {
         workspace: { workspaceId: "workspace-a", rootPath },
-        attachmentId: Symbol.for("workspace-a"),
         signal: new AbortController().signal,
         isCurrent: () => true,
       },
@@ -154,7 +132,6 @@ describe("workspace search IPC handlers", () => {
       sender,
       {
         workspace: { workspaceId: "workspace-b", rootPath },
-        attachmentId: Symbol.for("workspace-b"),
         signal: new AbortController().signal,
         isCurrent: () => true,
       },

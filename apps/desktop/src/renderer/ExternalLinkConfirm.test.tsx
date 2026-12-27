@@ -38,6 +38,19 @@ async function flush(): Promise<void> {
 }
 
 describe("ExternalLinkConfirm", () => {
+  it("drops a pending link when the workspace changes before settings arrive", async () => {
+    const { openExternalUrl, getWorkspaceSettings } = mockBridge(false);
+    const view = render(<ExternalLinkConfirm workspaceId="w1" />);
+
+    const opening = openLinkExternally("https://example.com/docs");
+    expect(getWorkspaceSettings).toHaveBeenCalledWith({ workspaceId: "w1" });
+    view.rerender(<ExternalLinkConfirm workspaceId="w2" />);
+    await opening;
+
+    expect(openExternalUrl).not.toHaveBeenCalled();
+    expect(screen.queryByTestId("external-link-confirm")).toBeNull();
+  });
+
   it("setting on: asks first, and opens only after the user confirms", async () => {
     const { openExternalUrl } = mockBridge(true);
     render(<ExternalLinkConfirm workspaceId="w1" />);

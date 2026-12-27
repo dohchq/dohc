@@ -1,54 +1,20 @@
-import { afterEach, describe, expect, it } from "vitest";
-import {
-  UnauthorizedError,
-  type AccountSession,
-  type ResolveAccountSession,
-} from "@dohc/workspace-auth/session";
-import { DaemonRefusalError, type EngineTransport } from "@dohc/workspace-engine-client";
-import type { EngineClient } from "@dohc/workspace-engine-client/daemon";
-import { VersionedLoopbackEngine } from "@dohc/workspace-engine-client/testing";
-import type { AutomationReplica } from "./automationReplicas";
+import { afterEach, describe, expect, it, vi } from "vitest";
 import { isAllowedSketchPath, SAVE_SKETCH_MAX_BODY_BYTES } from "./phoneSketches";
-import { startServerCopies } from "./serverCopies";
-import { closeTestStorages, json, testHandler, testStorage } from "./testing";
+import type { ServerCopies } from "./serverCopies";
+import {
+  closeTestStorages,
+  json,
+  resolveTestAccountSession,
+  testHandler,
+  testStorage,
+} from "./testing";
+import { phoneOperation } from "./testing/phoneOperation";
 
-const cleanup: Array<() => Promise<void>> = [];
-afterEach(async () => {
-  for (const close of cleanup.splice(0)) await close();
-  await closeTestStorages();
-});
+afterEach(closeTestStorages);
 
-const resolveAccountSession: ResolveAccountSession = async (request) => {
-  const match = /^Bearer session:([\w-]+):([\w-]+)$/u.exec(
-    request.headers.get("authorization") ?? "",
-  );
-  if (!match) throw new UnauthorizedError();
-  return {
-    userId: match[1]!,
-    sessionId: match[2]!,
-    expiresAtMs: Number.MAX_SAFE_INTEGER,
-    clientKind: "phone",
-  } satisfies AccountSession;
-};
+const op = (operation: string, args: unknown) => phoneOperation("trip", operation, "ana", args);
 
-const signedIn = (userId: string, sessionId = "phone") => ({
-  authorization: `Bearer session:${userId}:${sessionId}`,
-});
-
-function op(
-  workspaceId: string,
-  operation: string,
-  args: unknown = {},
-  headers: Record<string, string> = signedIn("ana"),
-): Request {
-  return new Request(`http://relay.test/sync/${encodeURIComponent(workspaceId)}/ops/${operation}`, {
-    method: "POST",
-    headers: { ...headers, "content-type": "application/json" },
-    body: typeof args === "string" ? args : JSON.stringify(args),
-  });
-}
-
-async function setup(options: { copies?: boolean; conflictOpen?: boolean } = {}) {
+async function setup() {
   const storage = await testStorage();
   storage.workspaces.claim({ workspaceId: "trip", ownerUserId: "ana", createdAtMs: 1 });
   storage.claimWorkspaceIdentity({
@@ -56,83 +22,19 @@ async function setup(options: { copies?: boolean; conflictOpen?: boolean } = {})
     replicationEpoch: "epoch",
     streamIdentity: "stream",
   });
-  const files = new VersionedLoopbackEngine();
-  const engine: EngineTransport = {
-    onEvent: () => () => undefined,
-    sendRequest: (request) => {
-      if (options.conflictOpen && request.method === "ydoc.open") {
-        return Promise.reject(
-          new DaemonRefusalError(
-            { code: "INVALID_PARAMS", message: "ydoc-conflict-open", retry: "no" },
-            new Error("ydoc-conflict-open"),
-          ),
-        );
-      }
-      return files.sendRequest(request);
-    },
+  const withServerCopy = vi.fn(async () => {
+    throw new Error("Sketch validation should finish before opening a server copy.");
+  });
+  const copies: Pick<ServerCopies, "withServerCopy" | "endHold"> = {
+    withServerCopy,
+    endHold() {},
   };
-  let requestId = 0;
-  const lifetime = new AbortController();
-  const syncs: string[] = [];
-  const copies = await startServerCopies({
-    storage,
-    root: "unused",
-    engineExecutable: "unused",
-    relayOrigin: "https://relay.example.test",
-    key: new Uint8Array(32),
-    namespace: "test",
-    startReplicas: async (hooks) => {
-      const open = new Map<string, AutomationReplica>();
-      const pass = () => {
-        for (const [workspaceId, reasons] of hooks.wanted()) {
-          const row = storage.joinAutomationWorkspace({ workspaceId, nowMs: 1, reasons });
-          if (!row || open.has(workspaceId)) continue;
-          open.set(workspaceId, {
-            workspaceId,
-            ownerUserId: row.ownerUserId,
-            incarnation: row.incarnation,
-            reasons: row.reasons,
-            startedAtMs: 1,
-            pulledHead: storage.automationWorkspaceLogHead(workspaceId),
-            root: "unused",
-            metadataDir: "unused",
-            client: engine as unknown as EngineClient,
-            workspace: workspaceId,
-            signal: lifetime.signal,
-            nextRequestId: () => ++requestId,
-            withRecordWork: <T>(work: () => Promise<T>) => work(),
-            holdsWork: false,
-            busy: () => false,
-            step: async () => true,
-            sync: async () => {
-              syncs.push(workspaceId);
-            },
-          });
-          hooks.onChanged?.(workspaceId);
-        }
-      };
-      return {
-        unavailable: false,
-        replica: (id) => open.get(id),
-        reconcile: () => queueMicrotask(pass),
-        deleteWorkspaces: async () => undefined,
-        failedSyncs: () => new Map(),
-        filling: () => false,
-        settled: async () => undefined,
-        close: async () => undefined,
-      };
-    },
-  });
-  cleanup.push(async () => {
-    lifetime.abort();
-    await copies.close();
-  });
   const h = testHandler(storage, {
-    resolveAccountSession,
-    resolvePhoneCapableAccountSession: resolveAccountSession,
-    serverCopies: () => (options.copies === false ? undefined : copies),
+    resolveAccountSession: resolveTestAccountSession,
+    resolvePhoneCapableAccountSession: resolveTestAccountSession,
+    serverCopies: () => copies as ServerCopies,
   });
-  return { storage, files, h, syncs };
+  return { h, withServerCopy };
 }
 
 describe("isAllowedSketchPath", () => {
@@ -160,7 +62,7 @@ describe("isAllowedSketchPath", () => {
 
 describe("owner-only sketch ops inside /ops/*", () => {
   it("keeps the 256 KiB global /ops/* limit while allowing up to 4 MiB strictly on saveSketch", async () => {
-    const { h } = await setup();
+    const { h, withServerCopy } = await setup();
     const mediumPayload = "x".repeat(300 * 1024);
 
     for (const [operation, args] of [
@@ -168,12 +70,12 @@ describe("owner-only sketch ops inside /ops/*", () => {
       ["readSketch", { path: mediumPayload }],
       ["createSketch", { path: `${mediumPayload}.excalidraw`, requestId: "req-1" }],
     ] as const) {
-      const response = await h(op("trip", operation, args));
+      const response = await h(op(operation, args));
       expect(response.status, operation).toBe(413);
     }
 
     const mediumSave = await h(
-      op("trip", "saveSketch", {
+      op("saveSketch", {
         path: "plan.md",
         objectId: "obj-1",
         requestId: "req-medium",
@@ -187,7 +89,7 @@ describe("owner-only sketch ops inside /ops/*", () => {
     });
 
     const oversizedSave = await h(
-      op("trip", "saveSketch", {
+      op("saveSketch", {
         path: "map.excalidraw",
         objectId: "obj-1",
         requestId: "req-huge",
@@ -197,10 +99,11 @@ describe("owner-only sketch ops inside /ops/*", () => {
       }),
     );
     expect(oversizedSave.status).toBe(413);
+    expect(withServerCopy).not.toHaveBeenCalled();
   });
 
   it("validates operation arguments strictly and hides disallowed paths on read/save", async () => {
-    const { h, syncs } = await setup();
+    const { h, withServerCopy } = await setup();
     for (const [operation, args] of [
       ["readSketch", { path: "a.excalidraw", extra: 1 }],
       ["createSketch", { path: "a.md", requestId: "req-1" }],
@@ -218,7 +121,7 @@ describe("owner-only sketch ops inside /ops/*", () => {
         },
       ],
     ] as const) {
-      const response = await h(op("trip", operation, args));
+      const response = await h(op(operation, args));
       expect(response.status, `${operation}:${JSON.stringify(args)}`).toBe(400);
       expect((await json(response)).code).toBe("bad_request");
     }
@@ -231,13 +134,13 @@ describe("owner-only sketch ops inside /ops/*", () => {
         { path: ".dohc/secret.excalidraw", objectId: "obj-1", requestId: "req-1", elements: [] },
       ],
     ] as const) {
-      const response = await h(op("trip", operation, args));
+      const response = await h(op(operation, args));
       expect(response.status, operation).toBe(200);
       expect(await json(response)).toMatchObject({
         ok: true,
         result: { ok: false, refusal: "missing" },
       });
     }
-    expect(syncs).toEqual([]);
+    expect(withServerCopy).not.toHaveBeenCalled();
   });
 });

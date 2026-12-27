@@ -15,7 +15,6 @@ import {
   MARKDOWN_CRLF_META_KEY,
   normalizeFrontmatterValue,
   nullPrototypeRecord,
-  orderFrontmatter,
   sameFrontmatterValue,
 } from "./frontmatter.js";
 
@@ -26,7 +25,7 @@ import {
  * item, so a key written since, by any writer, no longer matches. The engine
  * reads them the same way.
  */
-const FRONTMATTER_SOURCE_ITEM_META_PREFIX = "dohcFrontmatterSourceItem:";
+export const FRONTMATTER_SOURCE_ITEM_META_PREFIX = "dohcFrontmatterSourceItem:";
 
 function entryItem(map: Y.Map<unknown>, key: string): string | undefined {
   const item = map._map.get(key);
@@ -181,7 +180,7 @@ export function frontmatterAsWritten(doc: Y.Doc, settled: boolean): string {
   if (typeof source === "string" && !settled) return source;
   try {
     return frontmatterBlockFor(
-      orderFrontmatter(frontmatterMapValues(frontmatter)),
+      frontmatterMapValues(frontmatter),
       source,
       "",
       "\n",

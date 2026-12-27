@@ -19,7 +19,7 @@ import { SafeAreaView } from "react-native-safe-area-context";
 import Svg, { G, Path } from "react-native-svg";
 import { useAccountStores } from "../account/AccountProvider";
 import { useBackCloses } from "../backCloses";
-import { askDiscardEdits, choose } from "../confirm";
+import { useAskDiscardEdits, choose } from "../confirm";
 import { haptics } from "../haptics";
 import * as Icons from "../icons";
 import { ActionPill } from "../notices/ActionPill";
@@ -60,6 +60,7 @@ export default function Arrange(props: Props) {
   const [library, showLibrary] = useState(false);
   const { report, clear } = useFailureReport();
   const original = useMemo(() => shownCards(layout), [layout]);
+  const askDiscardEdits = useAskDiscardEdits();
   const [history, setHistory] = useState<Cards[]>([original]);
   // The history as it is now. An edit can arrive before the last one draws.
   const edits = useRef(history);

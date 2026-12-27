@@ -28,7 +28,6 @@ const on = (generation: number) => ({
 function fakeNative(initial: Permission = "undetermined") {
   let permission = initial;
   let token = TOKEN;
-  let fetches = 0;
   let asking: Promise<void> = Promise.resolve();
   const asked: Permission[] = [];
   const tokenListeners = new Set<(token: string) => void>();
@@ -45,7 +44,6 @@ function fakeNative(initial: Permission = "undetermined") {
     },
     // As expo-notifications on iOS: each fetch registers again, and the registration announces the token.
     token: async () => {
-      fetches += 1;
       announce();
       return token;
     },
@@ -57,7 +55,6 @@ function fakeNative(initial: Permission = "undetermined") {
   return {
     native,
     asked,
-    fetches: () => fetches,
     holdAsk: (until: Promise<void>) => (asking = until),
     deny: () => (permission = "denied"),
     newToken(next: string) {
@@ -67,25 +64,17 @@ function fakeNative(initial: Permission = "undetermined") {
   };
 }
 
-function setup(
-  options: {
-    disk?: KeptDisk;
-    permission?: Permission;
-    tokenError?: Error;
-    onWorkspaceMissing?: () => void;
-    devices?: PushDevices;
-  } = {},
-) {
+const quietPreferences = () => ({
+  status: 200,
+  body: {
+    ok: true,
+    available: true,
+    serverNowMs: Date.now(),
+    preferences: { ...DEFAULT_PUSH_NOTIFICATION_PREFERENCES, sound: false },
+  },
+});
+function signedInPhone() {
   const server = testServer();
-  const disk = options.disk ?? keptDisk();
-  const store = disk.launch();
-  const device = fakeNative(options.permission);
-  if (options.tokenError) {
-    const err = options.tokenError;
-    device.native.token = async () => {
-      throw err;
-    };
-  }
   let current = true;
   const signIn: SignIn = {
     origin: OWNER.origin,
@@ -100,14 +89,26 @@ function setup(
       signal: new AbortController().signal,
     }),
   };
+  return { server, signIn, end: () => (current = false) };
+}
+
+function setup(
+  options: {
+    disk?: KeptDisk;
+    permission?: Permission;
+    devices?: PushDevices;
+  } = {},
+) {
+  const { server, signIn, end } = signedInPhone();
+  const disk = options.disk ?? keptDisk();
+  const store = disk.launch();
+  const device = fakeNative(options.permission);
   const alerts = createAlerts({
     signIn,
     store,
     native: device.native,
     devices: options.devices ?? appleDevices("production"),
-    onWorkspaceMissing: options.onWorkspaceMissing,
   });
-  const end = () => (current = false);
   return { server, disk, store, device, alerts, end };
 }
 
@@ -120,6 +121,32 @@ const ready = (alerts: ReturnType<typeof createAlerts>) =>
   });
 
 describe("alerts", () => {
+  it.each([false, true])(
+    "retries a failed choice only while its failure is shown (sync first: %s)",
+    async (refresh) => {
+      const { server, disk, store, alerts } = setup({ permission: "granted" });
+      await saveRegistration(store, OWNER, true, 3);
+      server.on("GET", PATH, on(3));
+      server.on("PUT", PATH, on(3));
+      server.on("DELETE", PATH, off);
+      await alerts.sync();
+      disk.failWrites = /INSERT INTO push_registrations/;
+      alerts.turnOff();
+      expect(await ready(alerts)).toMatchObject({ problem: "kept", on: true });
+      disk.failWrites = null;
+      if (refresh) {
+        await alerts.sync();
+        expect(alerts.state()).toMatchObject({ problem: null, on: true });
+        server.on("GET", PATH, "offline");
+        await alerts.sync();
+        expect(alerts.state()).toMatchObject({ problem: "offline" });
+        server.on("GET", PATH, on(3));
+      }
+      alerts.retry();
+      expect(await ready(alerts)).toMatchObject({ on: refresh, problem: null });
+      expect(await readRegistration(store, OWNER)).toMatchObject({ alerts: refresh });
+    },
+  );
   it("stay off until turned on, ask then, bind the token, and keep the choice for the next launch", async () => {
     const { server, disk, store, device, alerts } = setup();
     server.on("GET", PATH, off);
@@ -256,24 +283,10 @@ describe("a tapped alert", () => {
   });
 
   function tapping() {
-    const server = testServer();
-    let current = true;
-    const signIn: SignIn = {
-      origin: OWNER.origin,
-      userId: OWNER.userId,
-      email: "ice@example.com",
-      isCurrent: () => current,
-      accountName: async () => "Ice",
-      client: createServerClient({
-        origin: OWNER.origin,
-        token: "t",
-        fetch: server.fetch,
-        signal: new AbortController().signal,
-      }),
-    };
+    const { server, signIn, end } = signedInPhone();
     const listed = (workspaces: unknown) => ({ status: 200, body: { ok: true, workspaces } });
     const tap = () => openTap(signIn, data, () => 4, null);
-    return { server, signIn, listed, tap, end: () => (current = false) };
+    return { server, listed, tap, end };
   }
 
   it("opens only what the server lists now, waits offline, and drops a tap the sign-in outlived", async () => {
@@ -507,15 +520,7 @@ describe("alerts on Android", () => {
     server.on("GET", ANDROID, answer(3));
     server.on("PUT", ANDROID, answer(3));
     server.on("DELETE", ANDROID, answer(null));
-    server.on("GET", "/sync/push/devices/preferences", {
-      status: 200,
-      body: {
-        ok: true,
-        available: true,
-        serverNowMs: Date.now(),
-        preferences: { ...DEFAULT_PUSH_NOTIFICATION_PREFERENCES, sound: false },
-      },
-    });
+    server.on("GET", "/sync/push/devices/preferences", quietPreferences());
     const asked: Array<boolean | null> = [];
     device.native.permission = async (sound) => {
       asked.push(sound);
@@ -531,15 +536,7 @@ describe("alerts on Android", () => {
     await saveRegistration(store, OWNER, true, 3);
     server.on("GET", ANDROID, answer(3));
     server.on("PUT", ANDROID, answer(3));
-    server.on("GET", "/sync/push/devices/preferences", {
-      status: 200,
-      body: {
-        ok: true,
-        available: true,
-        serverNowMs: Date.now(),
-        preferences: { ...DEFAULT_PUSH_NOTIFICATION_PREFERENCES, sound: false },
-      },
-    });
+    server.on("GET", "/sync/push/devices/preferences", quietPreferences());
     device.native.permission = async (sound) => (sound === true ? "denied" : "granted");
     await alerts.sync();
     expect(released()).toBe(0);

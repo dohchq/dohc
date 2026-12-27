@@ -76,9 +76,6 @@ pub(super) fn write_old_copy(
     let digest = hex_sha256(identity.as_bytes());
     let object_id = format!("ydoc-recovery-object-{digest}");
     let moment_id = format!("ydoc-recovery-moment-{digest}");
-    let domain = |error: dohc_engine_domain::DomainError| {
-        SyncError::corrupt(std::io::Error::other(error.to_string()))
-    };
     let result = dohc_engine_domain::write_text_in_tx(
         tx,
         &dohc_engine_domain::WriteText {
@@ -96,8 +93,9 @@ pub(super) fn write_old_copy(
             request_id: None,
         },
     )
-    .map_err(domain)?;
-    dohc_engine_domain::enqueue_write(tx, &result, Preimage::Absent, "sync").map_err(domain)?;
+    .map_err(SyncError::corrupt)?;
+    dohc_engine_domain::enqueue_write(tx, &result, Preimage::Absent, "sync")
+        .map_err(SyncError::corrupt)?;
     if crate::journal::workspace_journals_file_moments_in_tx(tx, "ws")? {
         crate::outbound::journal_moment_append_in_tx(tx, "ws", &moment_id)?;
     }
@@ -133,24 +131,9 @@ impl Device {
     }
 
     fn restart(self) -> Self {
-        let Self {
-            kind,
-            losing,
-            winning,
-            engine,
-            database,
-            _scratch,
-        } = self;
-        drop(engine);
-        let engine = EngineStore::open(&database, 1_300).expect("restart");
-        Self {
-            kind,
-            losing,
-            winning,
-            engine,
-            database,
-            _scratch,
-        }
+        drop(self.engine);
+        let engine = EngineStore::open(&self.database, 1_300).expect("restart");
+        Self { engine, ..self }
     }
 
     /// Recover the kept text, or run the same recovery again.
@@ -294,7 +277,7 @@ impl Device {
                         claim_foreign_head: false,
                     },
                 )
-                .map_err(|error| SyncError::corrupt(std::io::Error::other(error.to_string())))?;
+                .map_err(SyncError::corrupt)?;
                 Ok::<_, SyncError>(())
             })
             .expect("capture the person's file");
@@ -472,7 +455,7 @@ fn a_copy_returns_after_the_file_in_its_place_is_deleted_before_repair() {
                         allow_ydoc_origin: true,
                     },
                 )
-                .map_err(|error| SyncError::corrupt(std::io::Error::other(error.to_string())))
+                .map_err(SyncError::corrupt)
             })
             .expect("capture the deletion");
         assert_eq!(device.files(), [], "{kind:?}");
@@ -515,7 +498,7 @@ fn a_copy_the_person_deleted_stays_deleted() {
                         now_ms: 2_200,
                     },
                 )
-                .map_err(|error| SyncError::corrupt(std::io::Error::other(error.to_string())))?;
+                .map_err(SyncError::corrupt)?;
                 Ok::<_, SyncError>(())
             })
             .expect("delete the copy");

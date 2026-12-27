@@ -4,12 +4,12 @@ import { DatabaseSync } from "node:sqlite";
 import { appBackendLimit } from "@dohc/security-contract/app-backend";
 import { AppBackendRuntimeError, SQLITE_HARD_HEAP_LIMIT_BYTES } from "./protocol.js";
 import type { ChildReply, ChildRequest } from "./protocol.js";
-import { authorize, evaluate } from "./guest.js";
+import { authorize, evaluate, isRowidAlias } from "./guest.js";
 import { assertReplayableSchema, verifyDatasetSchema } from "./migration.js";
 
 function verifySchema(db: DatabaseSync, request: ChildRequest): void {
   const actual = db
-    .prepare("SELECT name, type, sql FROM sqlite_schema WHERE name NOT LIKE 'sqlite_%'")
+    .prepare("SELECT name, type, sql FROM sqlite_schema WHERE name NOT GLOB 'sqlite_*'")
     .all();
   const tables = actual.filter((row) => row.type === "table");
   if (
@@ -22,13 +22,7 @@ function verifySchema(db: DatabaseSync, request: ChildRequest): void {
     const columns = db.prepare(`PRAGMA table_info("${table}")`).all();
     const primary = columns.filter((column) => Number(column.pk) > 0);
     if (!primary.length) throw new Error("Every app table requires a primary key.");
-    const rowidAlias =
-      primary.length === 1 &&
-      String(primary[0].type).toUpperCase() === "INTEGER" &&
-      !db
-        .prepare(`PRAGMA index_list("${table}")`)
-        .all()
-        .some((index) => index.origin === "pk");
+    const rowidAlias = isRowidAlias(db, table, primary);
     if (!rowidAlias && primary.some((column) => Number(column.notnull) !== 1)) {
       throw new Error("App primary keys must be non-null.");
     }
@@ -78,7 +72,7 @@ async function handle(request: ChildRequest): Promise<ChildReply> {
       db.setAuthorizer(null);
       verifySchema(db, request);
       if (request.journaled)
-        verifyDatasetSchema(db, request.schemaSql, request.tables, request.limits);
+        verifyDatasetSchema(db, request.schemaSql, request.tables, request.limits, true);
     } else if (request.kind === "validate") {
       verifySchema(db, request);
       if (request.journaled)
@@ -98,7 +92,7 @@ async function handle(request: ChildRequest): Promise<ChildReply> {
           expected.setAuthorizer(null);
           verifySchema(expected, request);
           const schema =
-            "SELECT type,name,tbl_name,sql FROM sqlite_schema WHERE name NOT LIKE 'sqlite_%' ORDER BY type,name";
+            "SELECT type,name,tbl_name,sql FROM sqlite_schema WHERE name NOT GLOB 'sqlite_*' ORDER BY type,name";
           if (
             JSON.stringify(db.prepare(schema).all()) !==
             JSON.stringify(expected.prepare(schema).all())

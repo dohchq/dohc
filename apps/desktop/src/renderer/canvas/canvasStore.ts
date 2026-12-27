@@ -152,14 +152,6 @@ export async function readRoomWire(
   return matchingRoom(layout, channels)?.wireId ?? null;
 }
 
-export function openCanvas(
-  workspaceId: string,
-  id: string,
-  channels: readonly ChatChannelRecord[],
-): Promise<CanvasRecord> {
-  return openIndexed(workspaceId, id, roomsByFolder(channels));
-}
-
 // Retrying a creation may finish its marker, but must never adopt an existing folder.
 export async function createCanvas(
   workspaceId: string,
@@ -198,6 +190,15 @@ export async function createCanvas(
       initialText: print(plan),
       exclusive: true,
     });
+  const createRoom = () =>
+    bridge().createChatChannel({
+      workspaceId,
+      folderPath,
+      name: plan.channelName,
+      type: "chat",
+    });
+  let saved;
+  let channel: ChatChannelRecord | undefined;
   // This creation owns the folder it just made, so no other Room can be there.
   // The marker is written first, so a retry after a lost reply still resumes it.
   if (fresh && !plan.roomId) {
@@ -209,55 +210,35 @@ export async function createCanvas(
       });
     const [read, created] = await Promise.allSettled([
       track(readLayout(workspaceId, plan.id)),
-      track(
-        bridge().createChatChannel({
-          workspaceId,
-          folderPath,
-          name: plan.channelName,
-          type: "chat",
-        }),
-      ),
+      track(createRoom()),
     ]);
     if (read.status === "rejected" || created.status === "rejected") throw failures[0];
-    const { layout, hash } = read.value;
-    if (layout.channelName !== plan.channelName)
-      throw new OccupiedFolder(
-        "Another canvas uses this folder. Choose New canvas to start in a new folder.",
-      );
-    const cards = layout.cards.length ? layout.cards : plan.cards;
-    const finished = { ...layout, cards, roomId: identity(created.value.channel) };
-    return {
-      layout: finished,
-      channel: created.value.channel,
-      hash: await saveCanvas(workspaceId, finished, hash, versionId),
-    };
+    saved = read.value;
+    channel = created.value.channel;
+  } else {
+    saved = await readLayout(workspaceId, plan.id);
   }
-  const { layout, hash } = await readLayout(workspaceId, plan.id);
+  const { layout, hash } = saved;
   if (layout.channelName !== plan.channelName)
     throw new OccupiedFolder(
       "Another canvas uses this folder. Choose New canvas to start in a new folder.",
     );
-  const { channels } = await bridge().listChatChannels({
-    workspaceId,
-    localOnly: true,
-    omitFileThreads: true,
-  });
-  let channel = matchingRoom(layout, channels);
   if (!channel) {
-    if (layout.roomId || channels.some((c) => c.folderPath === folderPath))
-      throw new OccupiedFolder(
-        "This folder belongs to a different Room. Choose New canvas to start in a new folder.",
-      );
-    channel = (
-      await bridge().createChatChannel({
-        workspaceId,
-        folderPath,
-        name: layout.channelName,
-        type: "chat",
-      })
-    ).channel;
+    const { channels } = await bridge().listChatChannels({
+      workspaceId,
+      localOnly: true,
+      omitFileThreads: true,
+    });
+    channel = matchingRoom(layout, channels);
+    if (!channel) {
+      if (layout.roomId || channels.some((c) => c.folderPath === folderPath))
+        throw new OccupiedFolder(
+          "This folder belongs to a different Room. Choose New canvas to start in a new folder.",
+        );
+      channel = (await createRoom()).channel;
+    }
+    if (layout.roomId) return { layout, hash, channel };
   }
-  if (layout.roomId) return { layout, hash, channel };
   const cards = layout.cards.length ? layout.cards : plan.cards;
   const finished = { ...layout, cards, roomId: identity(channel) };
   return {
@@ -397,16 +378,6 @@ export function activityMovesSources(
 
 // Widgets in a batch that fails keep the sources they had. When every batch
 // fails, as when the engine stops, the lookup fails so widgets keep their sources.
-export async function resolveCards<S = Source>(
-  workspaceId: string,
-  references: string[],
-  kept: ReadonlyMap<string, S> = new Map(),
-  toSource = widgetSource as (open: WorkReferenceOpen | null, versionId?: string) => S | undefined,
-) {
-  return (await resolveCardsReporting(workspaceId, references, kept, toSource)).sources;
-}
-
-/** As `resolveCards`, also saying whether any batch of references went unread. */
 export async function resolveCardsReporting<S = Source>(
   workspaceId: string,
   references: string[],
@@ -470,7 +441,7 @@ export function listHistoryCards(
   offers: ReadonlyMap<string, { name: string; open(): void }>,
 ) {
   if (visibility.status !== "ready") return [];
-  const policy = prepareVisibilityPolicy(visibility.rules);
+  const policy = prepareVisibilityPolicy(visibility.rules, visibility.ignoresCase);
   const seen = new Set<string>();
   return cards.flatMap((card) => {
     if (!isWorkCard(card) || lookup.unread.has(card.reference)) return [];

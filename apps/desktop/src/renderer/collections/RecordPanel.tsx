@@ -194,7 +194,7 @@ function PanelName(
     if (done.current) return;
     close(focused);
     // Untouched, the input still holds the name it opened on, so a name read since stays.
-    if (typed.current && value !== name) onNameChange?.(value, seen.current);
+    if (typed.current) onNameChange?.(value, seen.current);
   };
   return (
     <h2 className={heading}>

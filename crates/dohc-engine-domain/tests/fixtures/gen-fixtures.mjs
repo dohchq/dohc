@@ -2,7 +2,6 @@
 //   node crates/dohc-engine-domain/tests/fixtures/gen-fixtures.mjs
 //   DOHC_FIXTURE_OUT=<directory> node crates/dohc-engine-domain/tests/fixtures/gen-fixtures.mjs
 import { createRequire } from "node:module";
-import { createHash } from "node:crypto";
 import { mkdirSync, writeFileSync } from "node:fs";
 import { dirname, join, resolve } from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
@@ -769,19 +768,16 @@ const pipelineValues = [
   const fieldName = name.replaceAll("-", "_");
   const field = { name: fieldName, ...definition };
   const value = loadFixtureYamlValue(valueYaml);
-  const wireValue = encodeCollectionValue(value);
   return {
     name,
     class: valueClass,
     fieldName,
     field,
     valueYaml,
-    valueYamlUtf8Hex: Buffer.from(valueYaml, "utf8").toString("hex"),
     expectedSemantic: value,
     expectedIndexJson: indexJson(value),
     expectedValidation: validateFieldValue(field, value),
-    expectedWireValue: wireValue,
-    expectedWireJson: JSON.stringify(wireValue),
+    expectedWireValue: encodeCollectionValue(value),
   };
 });
 
@@ -1243,13 +1239,8 @@ writeFixture("collection-schema-limits.json", {
 });
 writeFixture("collection-field-values.json", { vectors: fieldValues });
 writeFixture("collection-field-pipeline.json", {
-  version: 1,
-  collectionPath: "pipeline",
   schemaYaml: pipelineSchemaYaml(pipelineValues),
   recordMarkdown: pipelineRecord,
-  recordMarkdownSha256: createHash("sha256")
-    .update(pipelineRecord, "utf8")
-    .digest("hex"),
   supportFiles: [
     {
       path: "pipeline-targets/collection.yaml",
@@ -1288,7 +1279,6 @@ const descendingData = {
   because: "The Data read puts empty values first in both directions and breaks ties by key in the sort's direction.",
 };
 writeFixture("collection-view-cases.json", {
-  version: 1,
   collectionPath: "views",
   schemaYaml:
     "name: View cases\nfields:\n  title:\n    type: text\n  status:\n    type: select\n    options: [Planned, Active, Done]\n  estimate:\n    type: number\n  due:\n    type: date\n  tags:\n    type: multi-select\n    options: [urgent, later]\n  link:\n    type: url\n",

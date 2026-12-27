@@ -49,19 +49,17 @@ export function resolveDohcMcpLaunch(input: {
   platform?: NodeJS.Platform;
   env?: Record<string, string | undefined>;
   linuxStableCliBinDir?: string;
-  fileExists?: (path: string) => boolean;
 }): DohcMcpLaunch | null {
   const env = input.env ?? process.env;
   const override = env.DOHC_MCP_COMMAND?.trim();
   if (override) return { command: override, args: [] };
   const platform = input.platform ?? process.platform;
-  const fileExists = input.fileExists ?? existsSync;
   if (!input.isPackaged) {
     if (platform === "win32" && input.devResourcesPath) {
       const devResources = resolve(input.devResourcesPath);
       const nodeExe = join(devResources, "app-compiler", "node.exe");
       const mcpEntry = join(devResources, "cli-bin", "dohc-mcp.mjs");
-      if (fileExists(nodeExe) && fileExists(mcpEntry)) {
+      if (existsSync(nodeExe) && existsSync(mcpEntry)) {
         return { command: nodeExe, args: [mcpEntry] };
       }
     }

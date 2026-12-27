@@ -40,6 +40,7 @@ const DATASET_FIELDS = {
   operationIds: true,
   createFields: true,
   linkReads: true,
+  fieldNames: true,
   alias: true,
   name: true,
   operations: true,

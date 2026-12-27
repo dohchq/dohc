@@ -7,6 +7,7 @@ import { createHash, randomUUID } from "node:crypto";
 import { isUtf8 } from "node:buffer";
 import { writableLocalHome } from "../workspaces/shareWriteGate";
 import { WORKSPACE_TEXT_EDITOR_MAX_BYTES } from "../workspaces/workspaceTextLimits";
+import { assertRulesOpenToCommands } from "../workspaces/actionApprovals";
 import type { OwnerAppPublicationRequest } from "./ownerAppPublicationContract";
 import { OwnerAppPublicationResult, type StagedAppSummary } from "@dohc/cli/app-publication";
 import type { VersionedLiveAdapter } from "@dohc/workspace-engine-client";
@@ -51,8 +52,10 @@ import {
 } from "../workspaces/localStagedApps";
 import type { ClosedAppBuild, ClosedAppBuildRequest } from "../workspaces/closedAppCompiler";
 import type { LocalDatasetHost } from "../workspaces/localDatasetHost";
-import { hasGeneratedDatasetSources } from "../workspaces/datasetFieldMigration";
-import type { MigrateDatasetInput } from "@dohc/app-backend-runtime/dataset-host";
+import {
+  hasGeneratedDatasetSources,
+  type MigrateDatasetInput,
+} from "@dohc/app-backend-runtime/dataset-host";
 import { JournalError } from "@dohc/app-backend-runtime/journal";
 import type { DatasetMigrationCandidate } from "@dohc/cli/dataset";
 import {
@@ -515,6 +518,22 @@ export function createLocalOwnerAppPublicationHandler<
         const useServerAuthority = local.appHostKind
           ? local.appHostKind() === "server" && !!migration
           : !!migration;
+        const tryApprovedArtifacts = async (datasetId: string) => {
+          try {
+            if (useServerAuthority && migration) {
+              if (local.keptDatasetIds?.().includes(datasetId))
+                throw new Error(
+                  "All Collections used by this app must be active on the same host.",
+                );
+              return await migration.approvedArtifacts(datasetId);
+            }
+            if (!local.approvedArtifacts) return null;
+            return local.approvedArtifacts(datasetId);
+          } catch (error) {
+            if (collectionNotSetUp(error)) return null;
+            throw error;
+          }
+        };
         return createLocalStagedApps({
           workspaceId: operation.workspace.workspaceId,
           workspaceRoot: rootPath,
@@ -526,31 +545,11 @@ export function createLocalOwnerAppPublicationHandler<
               throw new Error("Collection preflight is unavailable on this device.");
             await local.preflightCreate(preflightInput);
           },
-          tryApprovedArtifacts: async (datasetId) => {
-            try {
-              if (useServerAuthority && migration) {
-                if (local.keptDatasetIds?.().includes(datasetId))
-                  throw new Error(
-                    "All Collections used by this app must be active on the same host.",
-                  );
-                return await migration.approvedArtifacts(datasetId);
-              }
-              if (!local.approvedArtifacts) return null;
-              return local.approvedArtifacts(datasetId);
-            } catch (error) {
-              if (collectionNotSetUp(error)) return null;
-              throw error;
-            }
-          },
+          tryApprovedArtifacts,
           prepareCreate: async (createInput) => {
             if (!local.prepare)
               throw new Error("Collection creation is unavailable on this device.");
             return local.prepare(createInput);
-          },
-          approveCreate: async (approveInput) => {
-            if (!local.approve)
-              throw new Error("Collection approval is unavailable on this device.");
-            return local.approve(approveInput);
           },
           discardCreate: (preparationId) => {
             local.discard?.(preparationId);
@@ -579,6 +578,13 @@ export function createLocalOwnerAppPublicationHandler<
             // Anyone may name the approval they reviewed. A person's window must.
             if (fromWindow || reviewed !== undefined)
               assertCompared(local.apps, candidate.appRoot, reviewed);
+            // Before any Collection changes, so a refusal leaves all of them as they were.
+            if (!fromWindow)
+              for (const [datasetId, { revision }] of staged) {
+                const approved = (await tryApprovedArtifacts(datasetId))?.revision;
+                if (approved && approved.revisionSha256 !== revision.revisionSha256)
+                  assertRulesOpenToCommands(approved.definition);
+              }
             const by = await approver(local.apps, candidate, { staged });
             local.apps.checkApproval(candidate, by);
             return by;
@@ -595,20 +601,13 @@ export function createLocalOwnerAppPublicationHandler<
             await settled(prepared.candidate);
             return approved;
           },
-          withExclusiveDatasets: local.withExclusiveDatasets
-            ? (datasetIds, signal, work) =>
-                local.withExclusiveDatasets!(datasetIds, signal, (exclusive) =>
-                  work({
-                    approveCreate: (approveInput) => exclusive.approve(approveInput),
-                    ...(useServerAuthority
-                      ? {}
-                      : {
-                          approveMigrationCandidate: (migrationInput) =>
-                            exclusive.approveMigrationCandidate(migrationInput),
-                        }),
-                  }),
-                )
-            : undefined,
+          withExclusiveDatasets: async (datasetIds, signal, work) => {
+            if (!local.withExclusiveDatasets)
+              throw new Error("Collection approval is unavailable on this device.");
+            return local.withExclusiveDatasets(datasetIds, signal, (exclusive) =>
+              work(useServerAuthority ? { approve: exclusive.approve } : exclusive),
+            );
+          },
         });
       };
       if (input.action === "listStaged") {
@@ -801,9 +800,7 @@ export function createLocalOwnerAppPublicationHandler<
           "To restore an earlier app version, ask your agent to switch to Main, or run dohc version switch main.",
         );
     }
-    const appRoot = storedHistory
-      ? storedHistory.row.appRoot
-      : (input as { appRoot: string }).appRoot;
+    const appRoot = storedHistory ? storedHistory.appRoot : (input as { appRoot: string }).appRoot;
     if (!storedHistory && (!isShareablePath(appRoot) || isSharedWithMePath(appRoot)))
       throw new Error("Choose an app in your workspace.");
     const versionId = storedHistory

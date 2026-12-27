@@ -82,20 +82,6 @@ export const RELAY_ERROR_STATUSES = Object.freeze({
 
 export type RelayErrorCode = keyof typeof RELAY_ERROR_STATUSES;
 
-export type RelayErrorDefinition<Code extends RelayErrorCode = RelayErrorCode> = Readonly<{
-  code: Code;
-  status: (typeof RELAY_ERROR_STATUSES)[Code];
-}>;
-
-export const RELAY_ERRORS = Object.freeze(
-  Object.fromEntries(
-    Object.entries(RELAY_ERROR_STATUSES).map(([code, status]) => [
-      code,
-      Object.freeze({ code, status }),
-    ]),
-  ),
-) as Readonly<{ [Code in RelayErrorCode]: RelayErrorDefinition<Code> }>;
-
 // The message a code carries unless the throw site says otherwise. A refusal
 // deliberately says no more than its code: which op failed, which selector
 // kind, or which bound tripped would let a probing caller map the share.
@@ -260,6 +246,17 @@ export function badRequest(message: string): RelayError {
   return new RelayError("bad_request", message);
 }
 
+export function unconfirmed(what: string): RelayError {
+  return relayError("server_busy", `Your server could not confirm ${what} yet. Try again.`);
+}
+
+export function sessionRateLimited(): RelayError {
+  return relayError(
+    "server_busy",
+    "This sign-in is asking faster than your server answers. Try again shortly.",
+  );
+}
+
 export function notFound(): RelayError {
   return new RelayError("not_found");
 }
@@ -351,8 +348,4 @@ export function clientClosedResponse(): Response {
     status: CLIENT_CLOSED_REQUEST,
     headers: { "cache-control": "no-store" },
   });
-}
-
-export function invalidLinkCapability(): RelayError {
-  return notFound();
 }

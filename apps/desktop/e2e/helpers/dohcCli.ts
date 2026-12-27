@@ -1,5 +1,13 @@
+import { sendCliRequest } from "@dohc/cli/client";
+import {
+  CLI_PROTOCOL_VERSION,
+  type CliActor,
+  type CliRequestWithoutToken,
+  type CliResultByVerb,
+  type CliVerb,
+} from "@dohc/cli/protocol";
 import { expect } from "@playwright/test";
-import { execFile, type ExecFileException } from "node:child_process";
+import { execFile } from "node:child_process";
 import { access } from "node:fs/promises";
 import { join, resolve } from "node:path";
 import { desktopRoot } from "./desktopApp";
@@ -16,7 +24,6 @@ const cliTokenFile = "dohc-cli-token";
 export class DohcCliFailure extends Error {
   constructor(
     message: string,
-    readonly exitCode: ExecFileException["code"],
     readonly stdout: string,
     readonly stderr: string,
     options: ErrorOptions,
@@ -58,7 +65,6 @@ export function runDohcCli(
           rejectRun(
             new DohcCliFailure(
               `dohc ${args.join(" ")} failed: ${stderr.trim() || stdout.trim() || error.message}`,
-              error.code,
               stdout,
               stderr,
               { cause: error },
@@ -88,4 +94,34 @@ export async function waitForCliEndpoint(homeDir: string): Promise<void> {
       { timeout: 10_000, intervals: [50, 100, 250] },
     )
     .toBe(true);
+}
+
+export async function requestCli<Verb extends CliVerb>(
+  temp: TempWorkspace,
+  verb: Verb,
+  args: Record<string, unknown>,
+  actor: CliActor = "agent",
+): Promise<CliResultByVerb[Verb]> {
+  const request = {
+    protocolVersion: CLI_PROTOCOL_VERSION,
+    verb,
+    args: { cwd: temp.rootPath, actor, ...args },
+  } as unknown as Extract<CliRequestWithoutToken, { verb: Verb }>;
+  return await sendCliRequest<Verb>(request, { stateDir: temp.homeDir });
+}
+
+export function workspaceCli(workspace: TempWorkspace, workspaceId: string) {
+  return async <T = Record<string, unknown>>(
+    command: string,
+    verb: string,
+    input: object,
+  ): Promise<T> => {
+    const { stdout } = await runDohcCli(workspace, [
+      command,
+      verb,
+      JSON.stringify({ workspaceId, ...input }),
+      "--json",
+    ]);
+    return JSON.parse(stdout);
+  };
 }

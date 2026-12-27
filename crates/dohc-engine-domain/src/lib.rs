@@ -29,6 +29,7 @@ pub mod chats;
 pub mod collections;
 pub mod conflicts;
 pub mod error;
+mod joined_words;
 pub mod live_changes;
 pub mod merge;
 pub mod names;
@@ -99,17 +100,16 @@ pub use chats::{
     apply_account_thread_read, attachment_id_for, base32_lowercase_no_padding, bookmark_id_for,
     bump_chat_conversation_revision, channel_slug_for_name, decode_feed_cursor,
     decode_poll_options, encode_feed_cursor, encode_poll_option_details, encode_poll_options,
-    feed_coordinate_visible, has_projection_control_char, index_message_mentions_in_tx,
-    is_js_trim_ws, is_reaction_emoji_verbatim, linked_chat_projection_path,
-    normalize_agent_owner_name, normalize_author_user_id, normalize_body, normalize_channel_group,
-    normalize_channel_name, normalize_display_name, normalize_feed_identity,
-    normalize_poll_option_details, normalize_poll_options, normalize_reaction_agent_id,
-    normalize_reaction_author_id, normalize_replicated_chat_id, opening_comment_quote,
-    parse_mention_handles, reaction_id_for, record_late_message, render_chat_thread_projection,
-    replay_pending_chat_coordinates_for_change, replay_ready_pending_chat_coordinates,
-    resolve_feed_coordinate, resolve_follow_target, resolve_thread_message,
-    resolve_thread_read_coordinate, thread_has_message, validate_follow_target,
-    validate_replicated_link_author,
+    has_projection_control_char, is_js_trim_ws, is_reaction_emoji_verbatim,
+    linked_chat_projection_path, normalize_agent_owner_name, normalize_author_user_id,
+    normalize_body, normalize_channel_group, normalize_channel_name, normalize_display_name,
+    normalize_feed_identity, normalize_poll_option_details, normalize_poll_options,
+    normalize_reaction_agent_id, normalize_reaction_author_id, normalize_replicated_chat_id,
+    opening_comment_quote, parse_mention_handles, reaction_id_for, record_late_message,
+    render_chat_thread_projection, replay_pending_chat_coordinates_for_change,
+    replay_ready_pending_chat_coordinates, resolve_feed_coordinate, resolve_follow_target,
+    resolve_thread_message, resolve_thread_read_coordinate, thread_has_message,
+    validate_follow_target, validate_replicated_link_author,
 };
 pub use collections::{
     AgentDeclaration, AutomationDeclaration, AutomationRunAttribution, COLLECTION_SCHEMA_FILENAME,
@@ -156,6 +156,7 @@ pub use conflicts::{
     update_text_conflict_row, write_binary_file_in_tx,
 };
 pub use error::{DiskNotTakenIn, DomainError, HOSTED_REPLICA_WRITE_REFUSED};
+pub use joined_words::holds_both_changes;
 pub use merge::{
     BinaryMergeWrite, CompareTextFileVersions, ComparisonSide, ComparisonStatus, MAX_MERGE_LINES,
     MarkdownMergeResult, MergeTextFileFromVersion, MergeTextFileResult, MergeUnchangedReason,
@@ -182,7 +183,7 @@ pub use secrets::{
     fork_version_keyless_with, get_secret_moment_keyless, has_secret_state,
     list_secret_files_keyless, list_secret_files_keyless_page, list_secret_moments_keyless,
     list_secret_moments_page_keyless, restore_secret_file_verbatim_with_metadata_and_after,
-    secret_file_len_keyless, validate_secret_path,
+    secret_file_len_keyless, secret_tip_capture_owned, validate_secret_path,
 };
 pub use store::{
     CAPTURE_RECOVERY_ORIGIN, CLEARED_CAPTURE_RECOVERY_ORIGIN, CLEARED_MERGE_REMOVAL_ORIGIN,
@@ -210,6 +211,11 @@ pub use store::{
     write_replicated_projected_text_in_tx, write_text_in_tx,
 };
 pub use store::{
+    FileContentKind, SetAsideFile, deleted_while_set_aside_in, end_set_aside_in_tx, file_kind_in,
+    held_paths_in, is_set_aside_in, set_aside_files_in, set_aside_in_tx, set_aside_paths_in,
+    was_set_aside_in,
+};
+pub use store::{
     HistoryCursor, HistoryDayPage, HistoryMarkerPosition, HistoryMomentMetadata,
     HistoryMomentPosition, HistoryPageRead,
 };
@@ -221,7 +227,8 @@ pub use dohc_engine_storage::{EngineStore, FaultInjector, NoFaults, StorageError
 /// seal/open and secret write paths use instead of restating them.
 pub use dohc_engine_crypto::aead::{MAX_SECRET_FILE_BYTES, SECRET_IV_BYTES, SECRET_TAG_BYTES};
 
-pub(crate) fn received_object_token(id: &str) -> bool {
+/// Whether an object ID has the format used by received shares.
+pub fn received_object_token(id: &str) -> bool {
     id.strip_prefix("share-object:v1:").is_some_and(|hex| {
         hex.len() == 64
             && hex

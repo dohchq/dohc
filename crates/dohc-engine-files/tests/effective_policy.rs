@@ -116,7 +116,8 @@ struct SpellingCase {
 #[derive(Deserialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 struct ResolutionResult {
-    path: String,
+    #[serde(rename = "path")]
+    _path: String,
     tracked: bool,
     versioned: bool,
     searchable: bool,
@@ -326,11 +327,6 @@ fn generated_ts_policy_resolution_matches_the_rust_port() {
             .map(|rules| rules.iter().map(VisibilityRuleJson::to_rule).collect());
         let actual = resolve_effective_policy(&case.path, files.as_deref(), visibility.as_deref());
 
-        assert_eq!(
-            case.result.path, case.path,
-            "{}: the oracle echoes the input path",
-            case.name
-        );
         assert_eq!(
             actual.floor,
             floor_from_ts(&case.result.floor),

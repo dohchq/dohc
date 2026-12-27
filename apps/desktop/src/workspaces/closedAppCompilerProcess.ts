@@ -1,3 +1,4 @@
+import { sha256Hex } from "@dohc/workspace-core/hash";
 import type { ClosedAppBuild, ClosedAppBuildRequest } from "./closedAppCompiler";
 import { loadClosedAppBuiltins, memoizedForFiles } from "./closedAppBuiltins.ts";
 import { APP_BUNDLE_CONTENT_TYPES } from "@dohc/app-browser/document";
@@ -7,12 +8,10 @@ import {
   type CompilerProcessBounds,
   type CompilerProcessRuntime,
 } from "./compilerProcessSupervisor.ts";
-import { createHash } from "node:crypto";
 import { createRequire } from "node:module";
 import { readFile } from "node:fs/promises";
 
-const sha256 = (value: Uint8Array | string) => createHash("sha256").update(value).digest("hex");
-const digest = (domain: string, value: unknown) => sha256(JSON.stringify([domain, value]));
+const digest = (domain: string, value: unknown) => sha256Hex(JSON.stringify([domain, value]));
 const ordered = (a: string, b: string) => (a < b ? -1 : a > b ? 1 : 0);
 
 /**
@@ -84,7 +83,7 @@ export async function compileClosedAppInProcess(
     inputBytes += file.bytes.byteLength + Buffer.byteLength(file.path);
     if (inputBytes > limit) throw new Error("App input bound exceeded.");
     const bytes = Buffer.from(file.bytes);
-    if (sha256(bytes) !== file.sha256) throw new Error("App input digest mismatch.");
+    if (sha256Hex(bytes) !== file.sha256) throw new Error("App input digest mismatch.");
     captured.push({ path: file.path, sha256: file.sha256, byteLength: bytes.byteLength });
     return { path: file.path, sha256: file.sha256, bytes };
   });
@@ -111,9 +110,9 @@ export async function compileClosedAppInProcess(
   );
   const [builtins, binarySha256, workerSha256] = await Promise.all([
     loadClosedAppBuiltins(import.meta.url),
-    memoizedForFiles([binary], async () => sha256(await readFile(binary))),
+    memoizedForFiles([binary], async () => sha256Hex(await readFile(binary))),
     memoizedForFiles([capturedRuntime.workerPath], async () =>
-      sha256(await readFile(capturedRuntime.workerPath)),
+      sha256Hex(await readFile(capturedRuntime.workerPath)),
     ).catch(() => null),
   ]);
   if (signal?.aborted) throw new CompilerProcessError("cancelled", "Compiler cancelled.");
@@ -185,7 +184,7 @@ export async function compileClosedAppInProcess(
       )
         throw new Error("Invalid compiler file bytes.");
       const bytes = Buffer.from(file.bytes, "base64");
-      const fileSha256 = sha256(bytes);
+      const fileSha256 = sha256Hex(bytes);
       outputBytes += bytes.byteLength;
       if (
         outputBytes > outputLimit ||

@@ -1,4 +1,4 @@
-import { createHash } from "node:crypto";
+import { documentFor } from "./bodySequenceChecksTestSupport.js";
 import { readFileSync, writeFileSync } from "node:fs";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import * as Y from "yjs";
@@ -28,11 +28,7 @@ import {
   type OrderedLiveUpdateCutUsage,
   readLiveUpdateAsTheCutDoes,
 } from "./orderedLiveUpdateCut.js";
-import {
-  BODY_SEQUENCE_SCHEMA_VERSION,
-  holdsBodySequence,
-  storedValue,
-} from "./bodySequenceStore.js";
+import { BODY_SEQUENCE_SCHEMA_VERSION, holdsBodySequence } from "./bodySequenceStore.js";
 
 const schema = getDohcProseMirrorSchema();
 const register = createLiveMarkdownRegistrationValidator(WORKER_LIVE_VALIDATION_POLICY);
@@ -50,19 +46,11 @@ const kept = (doc: Y.Doc) => {
 const inFormat2 = (markdown: string) =>
   kept(markdownToYDoc(markdown, { clientID: CLIENT, reading: "source" }));
 const byNumber = (_container: unknown, index: number) => index.toString(36);
-const marker = (doc: Y.Doc) => storedValue(doc.share.get("meta"), "schemaVersion");
-
-const sha = (bytes: Uint8Array | string) => createHash("sha256").update(bytes).digest("hex");
 
 function registered(doc: Y.Doc) {
   const checkpoint = Y.encodeStateAsUpdate(doc);
   const result = register({
-    document: {
-      workspaceId: "workspace",
-      mainVersionId: "main",
-      objectId: "object",
-      lineageClaimId: sha(checkpoint),
-    },
+    document: documentFor(checkpoint),
     currentPath: "notes/made.md",
     checkpoint,
   });
@@ -71,7 +59,7 @@ function registered(doc: Y.Doc) {
     : { kind: `refused: ${result.reason}` };
 }
 
-function registeredWithVisits(doc: Y.Doc) {
+function saveVisits(doc: Y.Doc): OrderedLiveUpdateCutUsage {
   const actual = ordered.validateRegistrationCutForProjection;
   let usage: OrderedLiveUpdateCutUsage | undefined;
   const registration = vi
@@ -93,16 +81,12 @@ function registeredWithVisits(doc: Y.Doc) {
       };
     });
   try {
-    return { registered: registered(doc), usage };
+    expect(registered(doc).kind).toBe("accepted");
+    if (!usage) throw new Error("Registration did not finish projection");
+    return usage;
   } finally {
     registration.mockRestore();
   }
-}
-
-function saveVisits(doc: Y.Doc): OrderedLiveUpdateCutUsage {
-  const { registered, usage } = registeredWithVisits(doc);
-  expect(registered.kind).toBe("accepted");
-  return usage!;
 }
 
 function oneRead(doc: Y.Doc): OrderedLiveUpdateCutUsage {
@@ -214,7 +198,7 @@ describe("the notes made in format 2 from each fixture's Markdown", () => {
     const written = notes.map(([name, markdown]) => {
       const counts = newBodyWeight(schema, parsedBody(markdown), byNumber)!;
       const doc = inFormat2(markdown);
-      expect(marker(doc)).toBe(BODY_SEQUENCE_SCHEMA_VERSION);
+      expect(holdsBodySequence(doc)).toBe(true);
       const read = oneRead(doc);
       return {
         name,

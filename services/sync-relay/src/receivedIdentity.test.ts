@@ -92,20 +92,6 @@ it("matches moment, thread and in-selector chip tokens across shares without sou
       createdAtMs: 1,
     }),
   ).not.toHaveProperty("objectId");
-  expect(
-    served(
-      "moment.append",
-      {
-        versionId: "main",
-        objectId: "real-object",
-        operation: "write",
-        path: "docs/a.md",
-        payloadAfterPath: "docs/a.md",
-        payloadAfterBlobSha256: "a".repeat(64),
-      },
-      null,
-    ),
-  ).not.toHaveProperty("objectId");
 });
 it("keyless filtered moments, snapshots, threads and chips never expose source ids", () => {
   const rows = [
@@ -147,6 +133,7 @@ it("keyless filtered moments, snapshots, threads and chips never expose source i
       null,
     ),
   ];
+  expect(rows[0]).not.toHaveProperty("objectId");
   expect(JSON.stringify(rows)).not.toMatch(
     /real-object|real-workspace|share-object:v1:|share-source:v1:/,
   );

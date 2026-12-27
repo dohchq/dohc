@@ -3,7 +3,7 @@ import { act, StrictMode } from "react";
 import { createRoot, type Root } from "react-dom/client";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { OpenSharedApp } from "./OpenSharedApp";
-import { settle } from "./testing";
+import { jsonResponse, settle } from "./testing";
 
 const PUB = "a".repeat(64);
 const SESSION = "S".repeat(12);
@@ -13,6 +13,7 @@ let host: HTMLDivElement;
 let root: Root;
 
 beforeEach(() => {
+  vi.stubGlobal("IS_REACT_ACT_ENVIRONMENT", true);
   sessionStorage.clear();
   host = document.createElement("div");
   document.body.append(host);
@@ -26,12 +27,6 @@ afterEach(() => {
   vi.restoreAllMocks();
   vi.unstubAllGlobals();
 });
-
-const jsonResponse = (body: unknown, status = 200) =>
-  new Response(JSON.stringify(body), {
-    status,
-    headers: { "content-type": "application/json" },
-  });
 
 const button = (label: string) =>
   [...host.querySelectorAll("button")].find((b) => b.textContent?.trim() === label);

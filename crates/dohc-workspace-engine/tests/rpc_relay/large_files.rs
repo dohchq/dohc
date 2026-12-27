@@ -1,34 +1,12 @@
 //! A tracked large file stays on this computer while the rest of the home
 //! syncs: two devices with real folders and capture, and one relay.
+use super::folder_case::{push, unclaimed_device};
 use super::*;
 use crate::capture_after_switch::{Home, WS, sha};
 use crate::large_files::{FILM, LARGE, content, head, save, store, track_film};
 
-async fn device(relay: &FakeRelay) -> Home {
-    let home = Home::on_relay(json!({
-        "baseUrl": relay.base_url,
-        "bearerToken": BEARER,
-        "allowInsecureLoopbackForTests": true,
-    }))
-    .await;
-    home.call("versions.ensureMain", json!({"workspaceId": WS}))
-        .await;
-    home
-}
-
 async fn claim(home: &Home) {
     home.call("sync.claim", json!({"workspaceId": WS})).await;
-}
-
-/// Send everything `home` has, and let the other device pull it.
-async fn push(home: &Home, relay: &FakeRelay) {
-    loop {
-        let sent = home.call("sync.push", json!({"workspaceId": WS})).await;
-        if sent["hasMore"] != true {
-            break;
-        }
-    }
-    publish_pushed_ops(relay, WS, &home.scratch);
 }
 
 async fn pull(home: &Home) {
@@ -112,9 +90,8 @@ fn assert_film_not_sent(home: &Home, relay: &FakeRelay) {
                    JOIN large_files USING (object_id) WHERE m.after_binary_sha256 IS NOT NULL",
             )?
             .query_map([], |row| row.get(0))?
-            .collect()
+            .collect::<Result<_, rusqlite::Error>>()
         })
-        .map_err(|error: rusqlite::Error| error)
         .unwrap();
     assert!(large.len() > 10, "{large:?}");
     let waiting: i64 = store(home)
@@ -125,7 +102,6 @@ fn assert_film_not_sent(home: &Home, relay: &FakeRelay) {
                 |row| row.get(0),
             )
         })
-        .map_err(|error: rusqlite::Error| error)
         .unwrap();
     assert_eq!(waiting, 0);
     let sent = serde_json::to_string(&relay.state.lock().unwrap().workspace_ops).unwrap();
@@ -139,8 +115,8 @@ fn assert_film_not_sent(home: &Home, relay: &FakeRelay) {
 /// joins sync with all of it already in its History.
 async fn a_large_file_stays_here(claim_first: bool) {
     let relay = FakeRelay::start(RelayState::default());
-    let mut here = device(&relay).await;
-    let there = device(&relay).await;
+    let mut here = unclaimed_device(&relay).await;
+    let there = unclaimed_device(&relay).await;
     claim(&there).await;
     if claim_first {
         claim(&here).await;
@@ -166,7 +142,6 @@ async fn a_large_file_stays_here(claim_first: bool) {
                 |row| row.get(0),
             )
         })
-        .map_err(|error: rusqlite::Error| error)
         .unwrap();
     assert_eq!(forked_from, "note.md");
     save(&there, "reply.md", b"from the other device\n").await;
@@ -190,20 +165,112 @@ async fn a_home_with_a_large_file_joins_sync_without_it() {
     a_large_file_stays_here(false).await;
 }
 
+/// Send the large files of `home`, and return how many uploads that took.
+async fn send_large(home: &Home, relay: &FakeRelay) -> usize {
+    relay.state.lock().unwrap().requests.clear();
+    loop {
+        let params = json!({"workspaceId": WS});
+        let sent = home.call("sync.sendLargeFiles", params).await;
+        assert_eq!(sent["accepted"], true, "{sent}");
+        assert_eq!(sent["refused"], json!([]), "{sent}");
+        if sent["hasMore"] != true {
+            break;
+        }
+    }
+    let state = relay.state.lock().unwrap();
+    let uploads = state
+        .requests
+        .iter()
+        .filter(|(method, path)| method == "PUT" && path.contains("/blobs/"));
+    uploads.count()
+}
+
+/// A widget for the film, on both devices: the reference and the film's object.
+async fn widget(here: &Home, there: &Home) -> (String, String) {
+    let target = json!({"target": {"kind": "file", "path": FILM}});
+    let made = here.call("workReferences.make", target).await;
+    let reference = made["reference"].as_str().unwrap().to_owned();
+    let found = here
+        .call("workReferences.resolve", json!({"reference": reference}))
+        .await;
+    let mapping = serde_json::from_value(json!({
+        "reference": reference, "target": found["target"], "createdAtMs": found["createdAtMs"],
+    }))
+    .unwrap();
+    dohc_engine_domain::work_references::learn_work_references(&mut store(there), WS, &[mapping])
+        .unwrap();
+    let object = found["target"]["objectId"].as_str().unwrap().to_owned();
+    (reference, object)
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_large_file_syncs_both_ways_once_the_server_takes_it() {
+    let relay = FakeRelay::start(RelayState::default());
+    let mut here = unclaimed_device(&relay).await;
+    let there = unclaimed_device(&relay).await;
+    claim(&here).await;
+    claim(&there).await;
+    track_film(&mut here).await;
+    save(&here, "note.md", b"for both devices\n").await;
+    push(&here, &relay).await;
+    let sent = here
+        .call("sync.sendLargeFiles", json!({"workspaceId": WS}))
+        .await;
+    assert_eq!(sent, json!({"accepted": false}));
+    pull(&there).await;
+    assert_eq!(there.listing(), ["note.md"]);
+    assert!(relay.state.lock().unwrap().workspace_blobs.len() < 5);
+    let (reference, object) = widget(&here, &there).await;
+    let status = async |home: &Home| {
+        let references = json!({"references": [reference, "unknown"]});
+        home.call("files.largeSync", references).await
+    };
+    let unsent = |edit| json!([{"path": FILM, "objectId": object, "versionId":"main","sha256":sha(&content(edit)),"byteLength": LARGE}]);
+    assert_eq!(
+        status(&here).await,
+        json!({"unsent": unsent(1), "missing": []})
+    );
+    let missing = json!([{"reference": reference, "objectId": object, "versionId": "main"}]);
+    assert_eq!(
+        status(&there).await,
+        json!({"unsent": [], "missing": missing})
+    );
+
+    relay.state.lock().unwrap().large_files = Some(HashMap::new());
+    assert_eq!(send_large(&here, &relay).await, 11);
+    push(&here, &relay).await;
+    pull(&there).await;
+    assert_eq!(there.listing(), [FILM, "note.md"]);
+    assert!(there.disk(FILM) == Some(content(1)));
+    let settled = json!({"unsent": [], "missing": []});
+    assert_eq!(status(&here).await, settled);
+    assert_eq!(status(&there).await, settled);
+
+    save(&there, FILM, &content(2)).await;
+    assert_eq!(status(&there).await["unsent"], unsent(2));
+    assert_eq!(send_large(&there, &relay).await, 1);
+    push(&there, &relay).await;
+    pull(&here).await;
+    assert!(here.disk(FILM) == Some(content(2)));
+    assert_eq!(send_large(&here, &relay).await, 0);
+
+    // A deleted file isn't on its way.
+    std::fs::remove_file(there.root().join(FILM)).unwrap();
+    there.look().await;
+    assert_eq!(status(&there).await, settled);
+}
+
 /// The other device's file takes the name, and the large file moves beside it.
 async fn another_device_takes_the_name(theirs: &str) {
     let relay = FakeRelay::start(RelayState::default());
-    let mut here = device(&relay).await;
-    let there = device(&relay).await;
+    let mut here = unclaimed_device(&relay).await;
+    let there = unclaimed_device(&relay).await;
     claim(&here).await;
     claim(&there).await;
     track_film(&mut here).await;
     // The first free name is in use.
     save(&here, "film (this computer).mov", b"\xff another file").await;
 
-    if let Some((folder, _)) = theirs.split_once('/') {
-        std::fs::create_dir(there.root().join(folder)).unwrap();
-    }
     save(&there, theirs, b"theirs").await;
     push(&there, &relay).await;
     pull(&here).await;
@@ -254,8 +321,8 @@ const BESIDE: &str = "film (this computer).mov";
 /// came without the film.
 async fn another_device_takes_the_name_in_a_version(theirs: &str) {
     let relay = FakeRelay::start(RelayState::default());
-    let mut here = device(&relay).await;
-    let there = device(&relay).await;
+    let mut here = unclaimed_device(&relay).await;
+    let there = unclaimed_device(&relay).await;
     claim(&here).await;
     claim(&there).await;
     track_film(&mut here).await;
@@ -265,9 +332,6 @@ async fn another_device_takes_the_name_in_a_version(theirs: &str) {
     there.switch(&draft).await.unwrap();
     assert_eq!(there.listing(), Vec::<String>::new());
 
-    if let Some((folder, _)) = theirs.split_once('/') {
-        std::fs::create_dir(there.root().join(folder)).unwrap();
-    }
     save(&there, theirs, b"theirs").await;
     push(&there, &relay).await;
     pull(&here).await;
@@ -299,15 +363,12 @@ async fn a_large_file_in_a_version_moves_beside_another_devices_folder() {
 
 /// This device has the film, and another has sent files with these names.
 async fn film_and_their_files(relay: &FakeRelay, theirs: &[&str]) -> Home {
-    let mut here = device(relay).await;
-    let there = device(relay).await;
+    let mut here = unclaimed_device(relay).await;
+    let there = unclaimed_device(relay).await;
     claim(&here).await;
     claim(&there).await;
     track_film(&mut here).await;
     for path in theirs {
-        if let Some((folder, _)) = path.split_once('/') {
-            std::fs::create_dir(there.root().join(folder)).unwrap();
-        }
         save(&there, path, path.as_bytes()).await;
     }
     push(&there, relay).await;
@@ -315,6 +376,7 @@ async fn film_and_their_files(relay: &FakeRelay, theirs: &[&str]) -> Home {
 }
 
 /// The film has `bytes` under its new name, and the edit is recorded only there.
+/// It is small now and nobody was sent the large one, so it syncs as any file.
 async fn assert_edit_stayed_with_the_film(here: &Home, relay: &FakeRelay, bytes: &[u8]) {
     assert_eq!(here.listing(), [BESIDE, FILM]);
     assert_eq!(here.disk(BESIDE).as_deref(), Some(bytes));
@@ -322,8 +384,15 @@ async fn assert_edit_stayed_with_the_film(here: &Home, relay: &FakeRelay, bytes:
     assert_eq!(here.disk(FILM), Some(FILM.as_bytes().to_vec()));
     assert_eq!(head(here, "main", FILM), Some(sha(FILM.as_bytes())));
     push(here, relay).await;
-    let sent = serde_json::to_string(&relay.state.lock().unwrap().workspace_ops).unwrap();
-    assert!(!sent.contains(&sha(bytes)), "{sent}");
+    let sent = serde_json::to_value(&relay.state.lock().unwrap().workspace_ops).unwrap();
+    let edit: Vec<_> = sent
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter(|op| op.to_string().contains(&sha(bytes)))
+        .map(|op| [&op["payload"]["operation"], &op["payload"]["path"]])
+        .collect();
+    assert_eq!(edit, [["write", BESIDE]], "{sent}");
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
@@ -361,17 +430,11 @@ async fn pull_fails(here: &Home) {
 #[cfg(windows)]
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn a_page_waits_for_a_large_file_in_use() {
-    use std::os::windows::fs::OpenOptionsExt;
-    const SHARE_READ_AND_WRITE: u32 = 3;
     let relay = FakeRelay::start(RelayState::default());
     let mut here = film_and_their_files(&relay, &["before.md", FILM, "after.md"]).await;
     let edit = b"\xffcut down";
     std::fs::write(here.root().join(FILM), edit).unwrap();
-    let in_use = std::fs::File::options()
-        .read(true)
-        .share_mode(SHARE_READ_AND_WRITE)
-        .open(here.root().join(FILM))
-        .unwrap();
+    let in_use = folder_case::keep_open(&here, FILM);
     for _ in 0..2 {
         pull_fails(&here).await;
         here.look().await;
@@ -427,14 +490,38 @@ async fn a_large_file_in_another_version_keeps_its_name_on_disk() {
     assert_eq!(here.disk(FILM), Some(FILM.as_bytes().to_vec()));
 }
 
+/// A home that pulled the other device's file after the film was deleted, which
+/// dohc had not seen. dohc can look first, and then the film rightly stays
+/// deleted. That is another story, so this starts over.
+async fn pulled_before_dohc_saw_the_film_go(bytes: Option<&[u8]>) -> Home {
+    for _ in 0..5 {
+        let relay = FakeRelay::start(RelayState::default());
+        let here = film_and_their_files(&relay, &[FILM]).await;
+        if let Some(bytes) = bytes {
+            save(&here, FILM, bytes).await;
+        }
+        std::fs::remove_file(here.root().join(FILM)).unwrap();
+        pull(&here).await;
+        let saw_it_go: bool = crate::capture_after_switch::store(&here)
+            .query_row(
+                "SELECT EXISTS(SELECT 1 FROM moments WHERE operation='delete')",
+                [],
+                |row| row.get(0),
+            )
+            .unwrap();
+        if !saw_it_go {
+            return here;
+        }
+        here.close().await;
+    }
+    panic!("dohc saw the film go before each pull");
+}
+
 /// The film was deleted, and dohc has not looked yet. History's copy comes
 /// back beside the other device's file.
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn a_large_file_missing_from_disk_keeps_its_history() {
-    let relay = FakeRelay::start(RelayState::default());
-    let mut here = film_and_their_files(&relay, &[FILM]).await;
-    std::fs::remove_file(here.root().join(FILM)).unwrap();
-    pull(&here).await;
+    let mut here = pulled_before_dohc_saw_the_film_go(None).await;
     here.close().await;
     here.reopen().await;
     assert_eq!(here.disk(FILM), Some(FILM.as_bytes().to_vec()));
@@ -461,11 +548,7 @@ async fn a_large_file_that_moves_twice_ends_at_its_last_name() {
 /// that the film is gone. Bringing the film back leaves that file alone.
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn a_missing_large_file_does_not_take_the_same_bytes_with_it() {
-    let relay = FakeRelay::start(RelayState::default());
-    let mut here = film_and_their_files(&relay, &[FILM]).await;
-    save(&here, FILM, FILM.as_bytes()).await;
-    std::fs::remove_file(here.root().join(FILM)).unwrap();
-    pull(&here).await;
+    let mut here = pulled_before_dohc_saw_the_film_go(Some(FILM.as_bytes())).await;
     here.close().await;
     here.reopen().await;
     assert_eq!(here.listing(), [BESIDE, FILM]);

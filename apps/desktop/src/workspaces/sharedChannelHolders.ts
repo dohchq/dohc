@@ -31,35 +31,19 @@ export function liveSharedChannelHoldersByShareId(
   return holders;
 }
 
-// A re-grant mints a new shareId for the same channelWireId. This map keeps
-// that channel in one workspace until its old row ends. Ended rows remain
-// reversible and do not hold the wire id.
-export function liveSharedChannelHoldersByWireId(
-  workspaces: readonly WorkspaceSharedChannelRegistry[],
-): Map<string, Set<string>> {
-  const holders = new Map<string, Set<string>>();
-  for (const workspace of workspaces) {
-    for (const channel of workspace.sharedChannels ?? []) {
-      if (channel.ended === true) continue;
-      const wireHolders = holders.get(channel.channelWireId) ?? new Set<string>();
-      wireHolders.add(workspace.workspaceId);
-      holders.set(channel.channelWireId, wireHolders);
-    }
-  }
-  return holders;
-}
-
-function otherLiveSharedChannelHolderFromMap(input: {
-  workspaces: readonly WorkspaceSharedChannelRegistry[];
-  workspaceId: string;
-  holderIds: ReadonlySet<string> | undefined;
-}): WorkspaceSharedChannelRegistry | null {
-  const holderIds = input.holderIds;
-  if (!holderIds) return null;
+// A re-grant gets a new shareId for the same wire ID. Ended rows hold neither ID.
+function otherHolder(
+  input: { workspaces: readonly WorkspaceSharedChannelRegistry[]; workspaceId: string },
+  key: "shareId" | "channelWireId",
+  value: string,
+) {
   return (
     input.workspaces.find(
       (workspace) =>
-        workspace.workspaceId !== input.workspaceId && holderIds.has(workspace.workspaceId),
+        workspace.workspaceId !== input.workspaceId &&
+        workspace.sharedChannels?.some(
+          (channel) => channel.ended !== true && channel[key] === value,
+        ),
     ) ?? null
   );
 }
@@ -68,24 +52,16 @@ export function otherLiveSharedChannelHolder(input: {
   workspaces: readonly WorkspaceSharedChannelRegistry[];
   shareId: string;
   workspaceId: string;
-}): WorkspaceSharedChannelRegistry | null {
-  return otherLiveSharedChannelHolderFromMap({
-    workspaces: input.workspaces,
-    workspaceId: input.workspaceId,
-    holderIds: liveSharedChannelHoldersByShareId(input.workspaces).get(input.shareId),
-  });
+}) {
+  return otherHolder(input, "shareId", input.shareId);
 }
 
 export function otherLiveSharedChannelHolderByWireId(input: {
   workspaces: readonly WorkspaceSharedChannelRegistry[];
   channelWireId: string;
   workspaceId: string;
-}): WorkspaceSharedChannelRegistry | null {
-  return otherLiveSharedChannelHolderFromMap({
-    workspaces: input.workspaces,
-    workspaceId: input.workspaceId,
-    holderIds: liveSharedChannelHoldersByWireId(input.workspaces).get(input.channelWireId),
-  });
+}) {
+  return otherHolder(input, "channelWireId", input.channelWireId);
 }
 
 export async function reserveAndPullSharedChannel(input: {

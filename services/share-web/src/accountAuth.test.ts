@@ -143,13 +143,11 @@ describe("browser account transport", () => {
     expect(fetchAuth).not.toHaveBeenCalled();
   });
 
-  it.each([sessionCookie.replace("; Secure", "")])(
-    "rejects an unsafe upstream cookie without exposing it",
-    async (cookie) => {
-      const result = await handler(async () => upstreamSignIn(cookie))(request("sign-in"));
-      expect(result.status).toBe(503);
-      expect(result.headers.getSetCookie()).toEqual([]);
-      expect(await result.json()).toEqual({ ok: false });
-    },
-  );
+  it("rejects an unsafe upstream cookie without exposing it", async () => {
+    const cookie = sessionCookie.replace("; Secure", "");
+    const result = await handler(async () => upstreamSignIn(cookie))(request("sign-in"));
+    expect(result.status).toBe(503);
+    expect(result.headers.getSetCookie()).toEqual([]);
+    expect(await result.json()).toEqual({ ok: false });
+  });
 });

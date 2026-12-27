@@ -14,12 +14,10 @@ const PROFILE = "P".repeat(43);
 
 afterEach(closeTestStorages);
 
-function makeFixture(options: { emails?: boolean; appSignIn?: boolean } = {}) {
-  const issued: Array<{ email: string; workspaceId: string; appScopeId: string }> = [];
-  const appAuth = {
+function makeAppAuth() {
+  return {
     issueSessionForEmail: vi.fn(
       async (input: { email: string; workspaceId: string; appScopeId: string }) => {
-        issued.push(input);
         return {
           ok: true as const,
           appUserId: "00000000-0000-4000-8000-000000000001",
@@ -42,8 +40,6 @@ function makeFixture(options: { emails?: boolean; appSignIn?: boolean } = {}) {
     listUsers: vi.fn(async () => ({ users: [] })),
     removeUser: vi.fn(async () => false),
   } as unknown as AppAuth;
-
-  return { issued, appAuth, options };
 }
 
 describe("appSignInRoutes account step", () => {
@@ -60,7 +56,7 @@ describe("appSignInRoutes account step", () => {
         .run();
     });
 
-    const f = makeFixture({ emails: false });
+    const appAuth = makeAppAuth();
     const authorizeLinkAppPublication = vi
       .spyOn(storage, "authorizeLinkAppPublication")
       .mockReturnValue({
@@ -70,7 +66,7 @@ describe("appSignInRoutes account step", () => {
 
     const route = createAppSignIn({
       storage,
-      appAuth: f.appAuth,
+      appAuth,
       emails: false,
       limits: { maxFiles: 10, maxMetadataBytes: 1024, maxBundleBytes: 1024 },
       linkKey: "link-secret-key-of-32-characters!!",
@@ -105,7 +101,7 @@ describe("appSignInRoutes account step", () => {
     });
 
     const call = async (
-      step: "account" | "code" | "verify",
+      step: "account" | "code" | "verify" | "session",
       body: unknown,
       headers: Record<string, string | null> = {},
     ) => {
@@ -136,7 +132,7 @@ describe("appSignInRoutes account step", () => {
       };
     };
 
-    // 1-click account sign-in works even with emails=false and produces identical appUserId as verifyCode.
+    // Account sign-in works even with emails disabled.
     const ok = await call("account", { expectedUserId: "ana" });
     expect(ok.status).toBe(200);
     expect(ok.body).toMatchObject({
@@ -146,7 +142,10 @@ describe("appSignInRoutes account step", () => {
     });
     const verified = await call("verify", { email: "ana@dohc.test", code: "123456" });
     expect(verified.status).toBe(200);
-    expect(verified.body?.appUserId).toBe(ok.body?.appUserId);
+    expect(verified.body).toMatchObject({
+      appUserId: "00000000-0000-4000-8000-000000000001",
+      sessionToken: "V".repeat(43),
+    });
 
     // Account switched in another tab -> 409 APP_SIGN_IN_ACCOUNT_CHANGED, never disclosing the other user's email.
     const switched = await call("account", { expectedUserId: "other-user" });
@@ -181,6 +180,20 @@ describe("appSignInRoutes account step", () => {
     // Transient backend/DB error rethrows (not falsely mapped to 409 sign-out).
     const dbDown = await call("account", { expectedUserId: "ana" }, { cookie: "session=db-down" });
     expect(dbDown.status).toBe(500);
+
+    // A visitor's sign-in that can't be read -> 503, so nobody is signed out.
+    vi.mocked(appAuth.resolveSession).mockRejectedValue(new Error("Query read timeout"));
+    const signedIn = { "x-dohc-app-user-session": "S".repeat(43) };
+    expect(await call("session", {}, signedIn)).toMatchObject({
+      status: 503,
+      body: { code: "server_busy" },
+    });
+    await expect(
+      route.appUserOf(
+        new Request("http://relay.test/", { headers: { origin: ORIGIN, ...signedIn } }),
+        { shareId: "share-1" } as never,
+      ),
+    ).rejects.toMatchObject({ code: "server_busy" });
 
     // Fenced account -> 404.
     fenceAccount(storage, "k".repeat(32), "ana", "ana@dohc.test");

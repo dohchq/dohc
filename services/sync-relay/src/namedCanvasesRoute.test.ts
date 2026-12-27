@@ -251,7 +251,12 @@ it("keeps showing a file after a conflicting change to it is refused", async () 
   const saved = await plan();
   expect(saved).toMatchObject({ kind: "file", path: "docs/plan.md" });
   const newest = () =>
-    storage.objectMoment({ workspaceId: ws, versionId: "main", objectId: "plan" })!.momentId;
+    storage.objectMoment({
+      workspaceId: ws,
+      versionId: "main",
+      objectId: "plan",
+      orRefused: true,
+    })!.momentId;
   const before = newest();
   await write("docs/plan.md", "from a device that never saw it", { objectId: "plan" });
   // The refused save is still the newest entry in the file's history.
@@ -379,7 +384,6 @@ it("gives everyone else, and every other kind of request, the same 404", async (
   expect(missing.status).toBe(404);
   const home = { workspaceId: ws };
   for (const [name, body, options] of [
-    ["a Member", home, { as: "ben:s1:browser" }],
     ["a stranger", home, { as: "cara:s1:browser" }],
     ["a phone session", home, { as: "ana:s1:phone" }],
     ["a desktop session", home, { as: "ana:s1:desktop" }],

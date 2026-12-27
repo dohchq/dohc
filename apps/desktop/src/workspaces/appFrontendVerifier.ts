@@ -1,3 +1,4 @@
+import { sha256Hex } from "@dohc/workspace-core/hash";
 import { createHash } from "node:crypto";
 import { homedir } from "node:os";
 import {
@@ -8,7 +9,7 @@ import {
   type AppBackendRuntimeOptions,
   type JsonValue,
 } from "@dohc/app-backend-runtime";
-import { missingUndo } from "@dohc/app-backend-runtime/dataset-host";
+import { refusedDatasetResult } from "@dohc/app-backend-runtime/dataset-host";
 import { orderedRequestIds } from "@dohc/app-backend-runtime/supervisor";
 import {
   OwnerAppPublicationRequest,
@@ -36,6 +37,9 @@ import {
   type AppPublicationCandidate,
 } from "@dohc/security-contract/app-publication";
 import type { DatasetRevision } from "@dohc/security-contract/dataset";
+import { nameAppDatasetCall } from "@dohc/security-contract/dataset-call";
+import { contractRefusal } from "@dohc/security-contract/dataset-contract";
+import { dohcDatasetOperations } from "@dohc/security-contract/dataset-operations";
 import { isShareablePath } from "@dohc/security-contract/share-selector";
 import { isSharedWithMePath } from "@dohc/workspace-core";
 import type { VersionedLiveAdapter } from "@dohc/workspace-engine-client";
@@ -51,7 +55,6 @@ import {
   type LocalAppAction,
   type LocalAppLaunchBackend,
 } from "./localAppLaunch";
-import type { LocalAppKind } from "./localAppStore";
 import { DatasetAddressUnavailableError } from "./datasetAddress";
 import { selectDatasetCapability } from "./localDatasetApps";
 import { PREVIEW_READ_ONLY } from "./localPreviewStore";
@@ -87,8 +90,6 @@ export interface VerifyLocalAppFrontendDeps {
     publicationId: string;
     authorityRevision: number;
     appRoot: string;
-    kind: LocalAppKind;
-    resourceId: string;
     candidate: AppPublicationCandidate;
     files: ClosedAppBuild["files"];
   }>;
@@ -108,7 +109,6 @@ export interface VerifyLocalAppFrontendDeps {
 /** The Collection's rule files can't be read here, or don't match its approved revision. */
 export class CollectionRulesUnavailableError extends Error {}
 
-const sha256 = (value: string | Uint8Array) => createHash("sha256").update(value).digest("hex");
 const base32 = (bytes: Uint8Array) =>
   [...bytes].map((byte) => "abcdefghijklmnopqrstuvwxyz234567"[byte % 32]).join("");
 const escapeRegex = (value: string) => value.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
@@ -121,19 +121,17 @@ const actionToBrokerOp = (action: LocalAppAction | "file") =>
         ? "backend.invoke"
         : `backend.${action}`;
 
-export function createDiagnosticScrubber(
-  workspaceRoot: string | readonly string[],
-  origin?: string,
-) {
+export function createDiagnosticScrubber(workspaceRoot: string | readonly string[]) {
   const workspaceRoots = [workspaceRoot].flat();
-  const roots = [...workspaceRoots, homedir()].filter(Boolean).flatMap((root) => {
+  const roots = [...workspaceRoots, homedir()].flatMap((root) => {
     const replacement = workspaceRoots.includes(root) ? "<workspace>" : "<home>";
     return [
       root.replace(/\\/g, "/").replace(/\/+$/, ""),
       root.replace(/\//g, "\\").replace(/\\+$/, ""),
-    ].map((variant) => ({ re: new RegExp(escapeRegex(variant), "gi"), replacement }));
+    ]
+      .filter(Boolean)
+      .map((variant) => ({ re: new RegExp(escapeRegex(variant), "gi"), replacement }));
   });
-  const originRe = origin ? new RegExp(escapeRegex(origin), "gi") : null;
   return (raw: string): string => {
     let text = raw
       .replace(/\x1b\[[0-9;]*[A-Za-z]/g, "")
@@ -144,7 +142,6 @@ export function createDiagnosticScrubber(
         /["']?(?:shareToken|token|handoff|x-dohc-app-proof)["']?\s*[=:]\s*(?:"[^"]*"|'[^']*'|\S+)/gi,
         "<redacted>",
       );
-    if (originRe) text = text.replace(originRe, "<local-app>");
     for (const { re, replacement } of roots) text = text.replace(re, replacement);
     text = text
       .replace(/[A-Za-z]:[\\/][^\s"'<>]+/g, "<path>")
@@ -285,6 +282,17 @@ type DryRunDataDeps = Pick<
   "workspaceId" | "signal" | "assertCurrent" | "withAdapter"
 >;
 
+async function approvedDataset(
+  datasetId: string,
+  deps: Pick<VerifyLocalAppFrontendDeps, "approvedArtifacts" | "assertCurrent" | "signal">,
+) {
+  const approved = await deps.approvedArtifacts(datasetId);
+  deps.signal.throwIfAborted();
+  deps.assertCurrent();
+  if (!approved.active) throw new Error("This Collection is unavailable on this device.");
+  return approved;
+}
+
 /** The approved Collections and the Collection schema an app's candidate binds to. */
 export async function resolveDryRunData(
   candidate: AppPublicationCandidate,
@@ -293,11 +301,7 @@ export async function resolveDryRunData(
   const resolvedDatasets = new Map<string, DryRunDataset>();
   for (const cap of candidate.capabilities) {
     if (cap.kind !== "dataset" || resolvedDatasets.has(cap.datasetId)) continue;
-    const approved = await deps.approvedArtifacts(cap.datasetId);
-    deps.signal.throwIfAborted();
-    deps.assertCurrent();
-    if (!approved.active) throw new Error("This Collection is unavailable on this device.");
-    resolvedDatasets.set(cap.datasetId, approved);
+    resolvedDatasets.set(cap.datasetId, await approvedDataset(cap.datasetId, deps));
   }
   return { resolvedDatasets, collectionSchemaText: await readDryRunSchema(candidate, deps) };
 }
@@ -321,7 +325,7 @@ export async function readDryRunSchema(
   });
   deps.signal.throwIfAborted();
   deps.assertCurrent();
-  if (!schemaBytes || sha256(schemaBytes) !== cap.schemaSha256)
+  if (!schemaBytes || sha256Hex(schemaBytes) !== cap.schemaSha256)
     throw new Error("The Collection schema changed. Prepare the app again.");
   return new TextDecoder("utf-8", { fatal: true }).decode(schemaBytes);
 }
@@ -361,7 +365,6 @@ export async function verifyLocalAppFrontend(
   let resolvedDatasets = new Map<string, DryRunDataset>();
   let collectionSchemaText: string | undefined;
 
-  current();
   if (input.publicationId !== undefined) {
     const pub = await deps.verificationPublication(input.publicationId);
     current();
@@ -390,10 +393,7 @@ export async function verifyLocalAppFrontend(
               collectionSchemaText = text;
             },
             resolveDatasetRevision: async (binding) => {
-              const approved = await deps.approvedArtifacts(binding.datasetId);
-              current();
-              if (!approved.active)
-                throw new Error("This Collection is unavailable on this device.");
+              const approved = await approvedDataset(binding.datasetId, deps);
               resolvedDatasets.set(binding.datasetId, approved);
               return approved.revision;
             },
@@ -419,7 +419,7 @@ export async function verifyLocalAppFrontend(
     current();
     if (!prepared) throw new Error("dohc could not capture this app. Restart dohc and try again.");
     ({ candidate, files } = prepared);
-    publicationId = sha256(`dohc-verify:${candidate.buildDigest}`);
+    publicationId = sha256Hex(`dohc-verify:${candidate.buildDigest}`);
     authorityRevision = 1;
     target = {
       kind: "candidate",
@@ -429,18 +429,14 @@ export async function verifyLocalAppFrontend(
     if (deps.resolveDatasetCapability) {
       for (const cap of candidate.capabilities) {
         if (cap.kind !== "dataset" || resolvedDatasets.has(cap.datasetId)) continue;
-        let resolved: DryRunDataset;
         try {
-          resolved = await deps.approvedArtifacts(cap.datasetId);
+          resolvedDatasets.set(cap.datasetId, await approvedDataset(cap.datasetId, deps));
         } catch (error) {
           current();
           if (error instanceof CollectionRulesUnavailableError)
             return failedBeforeLaunch(target, rulesUnavailable(error, scrub));
           throw error;
         }
-        current();
-        if (!resolved.active) throw new Error("This Collection is unavailable on this device.");
-        resolvedDatasets.set(cap.datasetId, resolved);
       }
     }
   }
@@ -551,7 +547,7 @@ export async function createDryRunAppHost(
   },
 ) {
   const { candidate, files, resolvedDatasets, collectionSchemaText } = input;
-  const publicationId = input.publicationId ?? sha256(`dohc-verify:${candidate.buildDigest}`);
+  const publicationId = input.publicationId ?? sha256Hex(`dohc-verify:${candidate.buildDigest}`);
   const authorityRevision = input.authorityRevision ?? 1;
   const current = () => {
     input.signal.throwIfAborted();
@@ -599,6 +595,8 @@ export async function createDryRunAppHost(
   );
   type DryDatasetState = {
     resolved: DryRunDataset;
+    /** The actions the app names fields for. */
+    named: ReadonlySet<string>;
     compiledSource: string;
     currentDb: Uint8Array;
     dbRevision: number;
@@ -650,6 +648,9 @@ export async function createDryRunAppHost(
     current();
     dryDatasets.set(cap.datasetId, {
       resolved,
+      named: cap.fieldNames
+        ? dohcDatasetOperations({ ...resolved, definition: resolved.revision.definition })
+        : new Set(),
       compiledSource,
       currentDb,
       dbRevision: 0,
@@ -674,6 +675,18 @@ export async function createDryRunAppHost(
   >();
 
   const datasetChangeListeners = new Set<() => void>();
+  /** Whom the check runs an operation as. */
+  const callerOf = (state: DryDatasetState) => {
+    const named = input.datasetCaller?.(state.resolved.revision.datasetId);
+    return named
+      ? {
+          kind: "named" as const,
+          userId: "verify-member",
+          grantId: "verify-member-grant",
+          ...named,
+        }
+      : { kind: "owner" as const, userId: "verify-owner" };
+  };
   async function runOp(
     state: DryDatasetState,
     operation: { name: string; operationId: string; readOnly: boolean },
@@ -681,14 +694,17 @@ export async function createDryRunAppHost(
     signal: AbortSignal | undefined,
     requestId = nextRequestId(),
   ) {
-    const named = input.datasetCaller?.(state.resolved.revision.datasetId);
+    const defined = state.resolved.revision.definition.operations.find(
+      (item) => item.operationId === operation.operationId,
+    )!;
+    const caller = callerOf(state);
+    const refusedInput = contractRefusal(defined, "input", operationInput, caller.kind);
+    if (refusedInput) throw new AppBackendRuntimeError(refusedInput);
     const evaluated = await evaluateAppOperation(
       {
         source: state.compiledSource,
         operation: operation.name,
-        caller: named
-          ? { kind: "named", userId: "verify-member", grantId: "verify-member-grant", ...named }
-          : { kind: "owner", userId: "verify-owner" },
+        caller,
         input: operationInput,
         nowMs: Date.now(),
         requestId,
@@ -700,11 +716,8 @@ export async function createDryRunAppHost(
       },
       input.datasetRuntime,
     );
-    const defined = state.resolved.revision.definition.operations.find(
-      (item) => item.operationId === operation.operationId,
-    );
-    const undoRefusal = defined?.reversedBy !== undefined && missingUndo(defined, evaluated.result);
-    if (undoRefusal) throw new AppBackendRuntimeError(undoRefusal);
+    const refusal = refusedDatasetResult(defined, evaluated.result, caller);
+    if (refusal) throw new AppBackendRuntimeError(refusal);
     if (!operation.readOnly && evaluated.changed) {
       state.currentDb = evaluated.database;
       state.dbRevision++;
@@ -762,7 +775,18 @@ export async function createDryRunAppHost(
         if (!canSeedOp(capability.datasetId, operation))
           throw new Error(`You can't run "${operation.name}" here.`);
         const json = parseAppBackendJson(step.input === undefined ? {} : step.input);
-        await runOp(state, operation, json, seedSignal);
+        // A seed gives an action what the app would, with every field it takes.
+        const named = state.named.has(operation.name)
+          ? nameAppDatasetCall(
+              state.resolved.revision.definition,
+              {},
+              operation.operationId,
+              json,
+              callerOf(state),
+            )
+          : { input: json };
+        if ("refused" in named) throw new Error(named.refused.message);
+        await runOp(state, operation, named.input, seedSignal);
       } else {
         if (!seedCollection)
           throw new Error("This app has no document Collection to add records to.");
@@ -921,8 +945,6 @@ export async function createDryRunAppHost(
         try {
           selectedCapability = selectDatasetCapability(datasetCapabilities, parsed.dataset);
         } catch (error) {
-          const message =
-            error instanceof Error ? error.message : "This Collection is not approved for the app.";
           failBackend(
             op,
             parsed.operation,
@@ -931,7 +953,7 @@ export async function createDryRunAppHost(
               ? `Collection alias "${parsed.dataset}" is not approved in app.publish.json.`
               : "Multi-Collection apps must pass a declared dataset alias on backend.invoke.",
             "Pass a declared dataset alias in backend.invoke or check datasets in app.publish.json.",
-            message,
+            message(error),
           );
         }
         const datasetState = dryDatasets.get(selectedCapability.datasetId)!;
@@ -969,11 +991,31 @@ export async function createDryRunAppHost(
             );
           return { attempt: null };
         }
+        const named = datasetState.named.has(operation.name)
+          ? nameAppDatasetCall(
+              datasetState.resolved.revision.definition,
+              selectedCapability,
+              operation.operationId,
+              parsed.input,
+              callerOf(datasetState),
+            )
+          : undefined;
+        if (named && "refused" in named) {
+          recordHint("backend.invoke", parsed.operation, {
+            reasonCode: "runtime_error",
+            diagnosticCode: "broker_runtime_error",
+            detail: named.refused.message,
+            remedy:
+              "Name the fields as the Collection does, or remove fieldNames and use field IDs.",
+          });
+          throw new AppBackendRuntimeError(named.refused);
+        }
+        const callInput = named ? named.input : parsed.input;
         const restricted = selectedCapability.createFields?.find(
           (entry) => entry.operationId === operation.operationId,
         );
         if (restricted) {
-          const reqInput = parsed.input;
+          const reqInput = callInput;
           if (
             !reqInput ||
             typeof reqInput !== "object" ||
@@ -995,44 +1037,42 @@ export async function createDryRunAppHost(
             );
           }
         }
-        const runSerialized = datasetState.chain
-          .catch(() => {})
-          .then(async () => {
-            const receiptKey = parsed.idempotencyKey;
-            const payloadHash = sha256(JSON.stringify([operation.operationId, parsed.input]));
-            const existing = !operation.readOnly
-              ? datasetState.receipts.get(receiptKey)
-              : undefined;
-            if (existing) {
-              if (existing.payloadSha256 !== payloadHash) {
-                failBackend(
-                  "backend.invoke",
-                  parsed.operation,
-                  "runtime_error",
-                  `Reused idempotencyKey with a different payload for "${parsed.operation}".`,
-                  "Use a fresh idempotencyKey for each distinct request payload.",
-                  "Idempotency key reused with different payload.",
-                );
-              }
-              return { ...existing.response, replayed: true };
+        const runSerialized = datasetState.chain.then(async () => {
+          const receiptKey = parsed.idempotencyKey;
+          const payloadHash = sha256Hex(JSON.stringify([operation.operationId, callInput]));
+          const existing = !operation.readOnly ? datasetState.receipts.get(receiptKey) : undefined;
+          if (existing) {
+            if (existing.payloadSha256 !== payloadHash) {
+              failBackend(
+                "backend.invoke",
+                parsed.operation,
+                "runtime_error",
+                `Reused idempotencyKey with a different payload for "${parsed.operation}".`,
+                "Use a fresh idempotencyKey for each distinct request payload.",
+                "Idempotency key reused with different payload.",
+              );
             }
-            try {
-              const result = await runOp(datasetState, operation, parsed.input, signal);
-              const response = { result, revision: datasetState.dbRevision, replayed: false };
-              if (!operation.readOnly && datasetState.receipts.size < 256)
-                datasetState.receipts.set(receiptKey, { payloadSha256: payloadHash, response });
-              return response;
-            } catch (error) {
-              if (isAppBackendRuntimeError(error)) throw error;
-              recordHint("backend.invoke", parsed.operation, {
-                reasonCode: "runtime_error",
-                diagnosticCode: "broker_runtime_error",
-                detail: error instanceof Error ? error.message : "Dry-run operation failed.",
-                remedy: "Fix the Collection operation error or input validation before retrying.",
-              });
-              throw new LocalAppUnavailableError("Dry-run backend operation failed.");
-            }
-          });
+            return { ...existing.response, replayed: true };
+          }
+          try {
+            const answer = await runOp(datasetState, operation, callInput, signal);
+            const result = named ? named.result(answer) : answer;
+            const response = { result, revision: datasetState.dbRevision, replayed: false };
+            if (!operation.readOnly && datasetState.receipts.size < 256)
+              datasetState.receipts.set(receiptKey, { payloadSha256: payloadHash, response });
+            return response;
+          } catch (error) {
+            if (isAppBackendRuntimeError(error))
+              throw named ? new AppBackendRuntimeError(named.refusal(error.refusal)) : error;
+            recordHint("backend.invoke", parsed.operation, {
+              reasonCode: "runtime_error",
+              diagnosticCode: "broker_runtime_error",
+              detail: error instanceof Error ? error.message : "Dry-run operation failed.",
+              remedy: "Fix the Collection operation error or input validation before retrying.",
+            });
+            throw new LocalAppUnavailableError("Dry-run backend operation failed.");
+          }
+        });
         datasetState.chain = runSerialized.then(
           () => {},
           () => {},
@@ -1093,7 +1133,7 @@ export async function createDryRunAppHost(
           );
         }
         const parsed = parseAppCollectionCreateRequest(raw);
-        const payloadHash = sha256(
+        const payloadHash = sha256Hex(
           JSON.stringify(
             Object.fromEntries(
               Object.entries(parsed.fields).sort(([a], [b]) => (a < b ? -1 : a > b ? 1 : 0)),
@@ -1149,11 +1189,9 @@ export async function createDryRunAppHost(
   };
 
   const lifetime = new AbortController();
-  const abortLifetime = () => lifetime.abort(input.signal.reason);
-  input.signal.addEventListener("abort", abortLifetime, { once: true });
   const host = await createLocalAppLaunchHost({
     backend: dryBackend,
-    lifetime: lifetime.signal,
+    lifetime: AbortSignal.any([input.signal, lifetime.signal]),
     checkOnHandoff: !!input.checkBrowserPublication,
   });
   return {
@@ -1163,8 +1201,7 @@ export async function createDryRunAppHost(
     seedDiagnostics,
     async close() {
       datasetChangeListeners.clear();
-      input.signal.removeEventListener("abort", abortLifetime);
-      if (!lifetime.signal.aborted) lifetime.abort();
+      lifetime.abort();
       await host.close().catch(() => {});
     },
   };

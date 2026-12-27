@@ -7,18 +7,24 @@ import { diagnosticOf } from "@dohc/app-backend-runtime";
 import { compileDatasetOperations } from "@dohc/app-backend-runtime/dataset-compiler";
 import { JournalError } from "@dohc/app-backend-runtime/journal";
 import type { StagedAppSummary } from "@dohc/cli/app-publication";
+import type { JsonValue } from "@dohc/app-backend-runtime";
+import { needsPerson } from "../workspaces/actionApprovals";
 import { compileClosedApp } from "../workspaces/closedAppCompiler";
 import { createLocalAppLaunchHost, type LocalAppLaunchSession } from "../workspaces/localAppLaunch";
-import { createLocalDatasetHost } from "../workspaces/localDatasetHost";
+import {
+  createLocalDatasetHost,
+  type LocalDatasetInvocation,
+} from "../workspaces/localDatasetHost";
 import { createLocalStagedApps, DatasetSchemaChangedError } from "../workspaces/localStagedApps";
 import { copiedRecords } from "../workspaces/privateCopyRecords";
 import { readLocalStateFrom } from "../workspaces/workspaceLocalState";
 import { createDevSources, type DevSources } from "./devSources";
+import type { AppCollection } from "./operationTypes";
 
 /** One operation to run after a build: `name`, or `alias.name` in an app with several Collections. */
 export interface DevCall {
   name: string;
-  input: unknown;
+  input: JsonValue;
 }
 /** A Collection that started with the records a private copy holds, and when dohc took them. */
 export interface DevRecords {
@@ -26,6 +32,8 @@ export interface DevRecords {
   savedAtMs: number;
 }
 export type DevEvent =
+  /** `--new` wrote the app into this folder. */
+  | { event: "created"; folder: string }
   | { event: "ready"; url: string; operations: string[]; records: DevRecords[]; ms: number }
   /** `restarted` when the tables or a migration changed, so the Collections started over. */
   | { event: "rebuilt"; ms: number; restarted?: { records: DevRecords[] } }
@@ -53,6 +61,8 @@ export interface DevAppOptions {
   migrations: Readonly<Record<string, string>>;
   /** The installed package's runtime files. Without them, the repository's own. */
   runtime?: { child: string; persistentChild: string };
+  /** Hears the app's Collections after each build that works, for the app's editor. */
+  built?(collections: readonly AppCollection[]): Promise<void>;
   report(event: DevEvent): void;
   signal: AbortSignal;
 }
@@ -177,7 +187,6 @@ async function openStore(options: DevAppOptions, lifetime: AbortSignal) {
         }
       },
       prepareCreate: (input) => host.prepare(input),
-      approveCreate: (input) => host.approve(input),
       discardCreate: (preparationId) => host.discard(preparationId),
       prepareMigrationCandidate: (input) => host.prepareMigrationCandidate(input),
       approveMigrationCandidate: (input) => host.approveMigrationCandidate(input),
@@ -185,13 +194,7 @@ async function openStore(options: DevAppOptions, lifetime: AbortSignal) {
       // The store is this run's own. A private copy's records in it are a copy too, and the app can't send them anywhere.
       admitApp: async () => ({ agent: null, window: true }),
       activateApp: (prepared, signal, agent) => host.apps.activate(prepared, signal, agent),
-      withExclusiveDatasets: (datasetIds, signal, work) =>
-        host.withExclusiveDatasets(datasetIds, signal, (exclusive) =>
-          work({
-            approveCreate: (input) => exclusive.approve(input),
-            approveMigrationCandidate: (input) => exclusive.approveMigrationCandidate(input),
-          }),
-        ),
+      withExclusiveDatasets: host.withExclusiveDatasets,
     });
     const launcher = await createLocalAppLaunchHost({
       lifetime,
@@ -222,7 +225,15 @@ async function openStore(options: DevAppOptions, lifetime: AbortSignal) {
       },
     });
     closing.push(() => launcher.close());
-    return { apps: host.apps, staged, launcher, records, close };
+    return {
+      apps: host.apps,
+      invoke: host.invoke,
+      approvedArtifacts: host.approvedArtifacts,
+      staged,
+      launcher,
+      records,
+      close,
+    };
   } catch (error) {
     await close();
     throw error;
@@ -235,7 +246,16 @@ interface DevBuild {
   sourceRevision: string;
   /** The Collections were as the last build left them. */
   unchanged: boolean;
-  operations: Map<string, { operation: string; dataset?: string }>;
+  operations: Map<
+    string,
+    {
+      asApp: { operation: string; dataset?: string };
+      asOwner: Pick<
+        LocalDatasetInvocation,
+        "datasetId" | "revision" | "revisionSha256" | "operationId"
+      >;
+    }
+  >;
 }
 
 /** Why dohc-dev can't run this app at all, or what it runs without. */
@@ -302,14 +322,20 @@ function createDevApp(options: DevAppOptions) {
       // Whoever runs dohc-dev runs their own code on a store of its own. It holds no work summary to protect.
       fromWindow: true,
     });
+    const collections = summary.capabilities.filter((capability) => capability.kind === "dataset");
+    await options.built?.(
+      collections.map((capability) => {
+        const { revision, ...rules } = store.approvedArtifacts(capability.datasetId);
+        return { capability, definition: revision.definition, ...rules };
+      }),
+    );
     const operations: DevBuild["operations"] = new Map();
-    for (const capability of summary.capabilities) {
-      if (capability.kind !== "dataset") continue;
-      const dataset = capability.alias;
-      for (const { name } of capability.operations)
+    for (const capability of collections) {
+      const { alias: dataset, datasetId, revision, revisionSha256 } = capability;
+      for (const { name, operationId } of capability.operations)
         operations.set(dataset === undefined ? name : `${dataset}.${name}`, {
-          operation: name,
-          ...(dataset === undefined ? {} : { dataset }),
+          asApp: { operation: name, ...(dataset === undefined ? {} : { dataset }) },
+          asOwner: { datasetId, revision, revisionSha256, operationId },
         });
     }
     return {
@@ -330,17 +356,23 @@ function createDevApp(options: DevAppOptions) {
           throw new Error(
             `This app has no operation "${name}". Its operations: ${[...app.operations.keys()].join(", ") || "none"}.`,
           );
-        const { result } = (await store.apps.request(
-          app.publicationId,
-          "invoke",
-          {
-            authorityRevision: app.authorityRevision,
-            ...target,
-            idempotencyKey: randomUUID(),
-            input,
-          },
-          signal,
-        )) as { result: unknown };
+        const call = { idempotencyKey: randomUUID(), input };
+        const { authorityRevision } = app;
+        const { result } = (await store.apps
+          .request(
+            app.publicationId,
+            "invoke",
+            { authorityRevision, ...target.asApp, ...call },
+            signal,
+          )
+          .catch((error: unknown) => {
+            const { datasetId, operationId } = target.asOwner;
+            const { definition } = store.approvedArtifacts(datasetId).revision;
+            const action = definition.operations.find((op) => op.operationId === operationId);
+            if (!needsPerson(error) || !action?.needsApproval) throw error;
+            // Whoever passed --call is the person who would say yes in dohc's window.
+            return store.invoke({ ...target.asOwner, ...call, approved: true, signal });
+          })) as { result: unknown };
         report({ event: "call", operation: name, ok: true, result });
       } catch (error) {
         signal.throwIfAborted();

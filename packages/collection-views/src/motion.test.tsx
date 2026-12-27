@@ -2,24 +2,15 @@
 import { cleanup, fireEvent, render, screen } from "@testing-library/react";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
 
-vi.hoisted(() => {
-  class ObserverStub {
-    observe() {}
-    unobserve() {}
-    disconnect() {}
-    takeRecords(): never[] {
-      return [];
-    }
-  }
-  Object.assign(globalThis, { ResizeObserver: ObserverStub, IntersectionObserver: ObserverStub });
-});
+import "./observers.test-helper";
 
 import { BoardView } from "./board/BoardView";
 import { CalendarView } from "./calendar/CalendarView";
 import { refuse } from "./motion";
 import { RecordProperties } from "./record/RecordProperties";
 import { TableView, type TableViewProps } from "./table/TableView";
-import { indexedValue, makeGroup, makeRecord, makeSchema, recordShakes } from "./testSupport";
+import { indexedValue, makeGroup, makeRecord, makeSchema } from "./testSupport";
+import { recordShakes } from "./recordShakes.testSupport";
 
 let shaken: Element[] = [];
 beforeEach(() => {

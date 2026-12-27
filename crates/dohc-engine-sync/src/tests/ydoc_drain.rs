@@ -33,19 +33,13 @@ fn leased_ydoc_envelope_acks_and_defers_without_mutating_the_ydoc_log() {
     // A missing blob must refuse before any ack — a deferred coordinate is
     // already acknowledged, and a blob that can never load would strand the
     // drain forever while the peer cursor is past the row.
-    let missing = envelope(
+    let missing = plaintext_update(
         "peer",
         0,
-        "ydoc.update",
-        json!({
-            "versionId": "main",
-            "objectId": "object-1",
-            "path": "notes/live.md",
-            "contentKind": "plaintext",
-            "updateBlobSha256": "0000000000000000000000000000000000000000000000000000000000000000",
-            "lineageClaimId": "1111111111111111111111111111111111111111111111111111111111111111",
-            "isBaseState": false
-        }),
+        "object-1",
+        "notes/live.md",
+        "1111111111111111111111111111111111111111111111111111111111111111",
+        Some("0000000000000000000000000000000000000000000000000000000000000000"),
     );
     assert!(matches!(
         apply_ydoc_envelope(
@@ -64,19 +58,13 @@ fn leased_ydoc_envelope_acks_and_defers_without_mutating_the_ydoc_log() {
     );
     let update_bytes = dohc_engine_collab::Ydoc::wire().plaintext_insert(0, "live edit");
     let blob_sha = engine.put_binary_blob(&update_bytes).expect("store blob");
-    let op = envelope(
+    let op = plaintext_update(
         "peer",
         0,
-        "ydoc.update",
-        json!({
-            "versionId": "main",
-            "objectId": "object-1",
-            "path": "notes/live.md",
-            "contentKind": "plaintext",
-            "updateBlobSha256": blob_sha,
-            "lineageClaimId": "1111111111111111111111111111111111111111111111111111111111111111",
-            "isBaseState": false
-        }),
+        "object-1",
+        "notes/live.md",
+        "1111111111111111111111111111111111111111111111111111111111111111",
+        Some(&blob_sha),
     );
     let outcome = apply_replication_envelope(
         &mut engine,
@@ -90,23 +78,15 @@ fn leased_ydoc_envelope_acks_and_defers_without_mutating_the_ydoc_log() {
         outcome,
         ApplyOutcome::new(ApplyDisposition::Applied(RoutedApply::default()))
     );
-    let deferred_rows: i64 = engine
-        .read_with(|conn| {
-            conn.query_row("SELECT COUNT(*) FROM ydoc_deferred_updates", [], |row| {
-                row.get(0)
-            })
-            .map_err(SyncError::corrupt)
-        })
+    let deferred_rows = engine
+        .table_row_count("ydoc_deferred_updates")
         .expect("count deferred Y.Doc coordinates");
     assert_eq!(
         deferred_rows, 1,
         "the durable replay marker replaces any routed caller action"
     );
-    let update_rows: i64 = engine
-        .read_with(|conn| {
-            conn.query_row("SELECT COUNT(*) FROM ydoc_updates", [], |row| row.get(0))
-                .map_err(SyncError::corrupt)
-        })
+    let update_rows = engine
+        .table_row_count("ydoc_updates")
         .expect("count Y.Doc updates");
     assert_eq!(update_rows, 0, "defer must not append remote Y.Doc bytes");
     assert_eq!(
@@ -154,19 +134,13 @@ fn live_drain_stops_before_a_foreign_lineage_without_replacing_the_session() {
     let current_delta_sha = engine
         .put_binary_blob(&current_delta)
         .expect("same-lineage delta blob");
-    let mut same_lineage = envelope(
+    let mut same_lineage = plaintext_update(
         "peer",
         0,
-        "ydoc.update",
-        json!({
-            "versionId": "main",
-            "objectId": "object-live-lineage",
-            "path": "notes/live-lineage.md",
-            "contentKind": "plaintext",
-            "updateBlobSha256": current_delta_sha,
-            "lineageClaimId": current_claim,
-            "isBaseState": false
-        }),
+        "object-live-lineage",
+        "notes/live-lineage.md",
+        &current_claim,
+        Some(&current_delta_sha),
     );
     same_lineage.relay_seq = Some(10);
     assert!(matches!(
@@ -190,19 +164,13 @@ fn live_drain_stops_before_a_foreign_lineage_without_replacing_the_session() {
     let foreign_claim = engine
         .put_binary_blob(&foreign_base)
         .expect("foreign base blob");
-    let mut foreign_lineage = envelope(
+    let mut foreign_lineage = plaintext_update(
         "peer",
         1,
-        "ydoc.update",
-        json!({
-            "versionId": "main",
-            "objectId": "object-live-lineage",
-            "path": "notes/live-lineage.md",
-            "contentKind": "plaintext",
-            "updateBlobSha256": foreign_claim,
-            "lineageClaimId": foreign_claim,
-            "isBaseState": true
-        }),
+        "object-live-lineage",
+        "notes/live-lineage.md",
+        &foreign_claim,
+        None,
     );
     foreign_lineage.relay_seq = Some(20);
     assert!(matches!(
@@ -274,6 +242,79 @@ fn live_drain_stops_before_a_foreign_lineage_without_replacing_the_session() {
     );
 }
 
+fn multipart_update() -> (ScratchDir, EngineStore, ReplicationEnvelope, String) {
+    use dohc_engine_storage::{FILE_PART_BYTES, hex_sha256, is_stored_in_parts, put_file_blob};
+
+    let (scratch, _path, mut engine) = open_store();
+    engine.enable_large_files(1_000).unwrap();
+    seed_replication_version(&mut engine, "main", "main");
+    let mut cache = dohc_engine_collab::WriterDocCache::new();
+    let doc = dohc_engine_collab::Ydoc::wire();
+    let claim = engine.put_binary_blob(&doc.encode_full_state()).unwrap();
+    let base = plaintext_update("peer", 0, "note", "note.txt", &claim, None);
+    applied(apply_ydoc_envelope(
+        &mut engine,
+        &mut cache,
+        &base,
+        &NoFaults,
+        &NoLiveLeases,
+    ));
+
+    let text = "a".repeat(FILE_PART_BYTES + 1);
+    let bytes = doc.plaintext_insert(0, &text);
+    let sha = hex_sha256(&bytes);
+    engine
+        .write_with(&NoFaults, |tx| {
+            put_file_blob(tx, &sha, bytes.len() as u64, &mut bytes.as_slice())
+        })
+        .unwrap();
+    assert!(
+        engine
+            .read_with(|conn| is_stored_in_parts(conn, &sha))
+            .unwrap()
+    );
+    let update = plaintext_update("peer", 1, "note", "note.txt", &claim, Some(&sha));
+    (scratch, engine, update, text)
+}
+
+#[test]
+fn a_multipart_update_projects_the_whole_note() {
+    let (_scratch, mut engine, update, text) = multipart_update();
+    let mut cache = dohc_engine_collab::WriterDocCache::new();
+    applied(apply_ydoc_envelope(
+        &mut engine,
+        &mut cache,
+        &update,
+        &NoFaults,
+        &NoLiveLeases,
+    ));
+    assert!(head_text(&engine, "note").as_deref() == Some(text.as_str()));
+}
+
+#[test]
+fn a_multipart_update_can_be_redelivered_live() {
+    let (_scratch, mut engine, update, _) = multipart_update();
+    // Journal the coordinate without appending to the document. An append
+    // would store the bytes inline before the live redelivery check.
+    applied(apply_envelope_with(
+        &mut engine,
+        &update,
+        &NoFaults,
+        |_, _| Ok(()),
+    ));
+    let sha = update.payload["updateBlobSha256"].as_str().unwrap();
+    assert!(
+        engine
+            .read_with(|conn| dohc_engine_storage::is_stored_in_parts(conn, sha))
+            .unwrap()
+    );
+    let mut cache = dohc_engine_collab::WriterDocCache::new();
+    assert_eq!(
+        apply_ydoc_envelope(&mut engine, &mut cache, &update, &NoFaults, &AlwaysLive).unwrap(),
+        ApplyOutcome::new(ApplyDisposition::Skipped)
+    );
+}
+
 #[test]
 fn ydoc_update_before_base_is_parked_then_drained_when_lineage_arrives() {
     let (_scratch, _path, mut engine) = open_store();
@@ -289,19 +330,13 @@ fn ydoc_update_before_base_is_parked_then_drained_when_lineage_arrives() {
     let update_sha = engine
         .put_binary_blob(&doc.plaintext_insert(0, "before "))
         .expect("dependent update blob");
-    let update = envelope(
+    let update = plaintext_update(
         "early-update-peer",
         0,
-        "ydoc.update",
-        json!({
-            "versionId": "main",
-            "objectId": "object-out-of-order",
-            "path": "notes/out-of-order.md",
-            "contentKind": "plaintext",
-            "updateBlobSha256": update_sha,
-            "lineageClaimId": base_sha.clone(),
-            "isBaseState": false
-        }),
+        "object-out-of-order",
+        "notes/out-of-order.md",
+        &base_sha,
+        Some(&update_sha),
     );
     assert_eq!(
         apply_ydoc_envelope(
@@ -324,29 +359,18 @@ fn ydoc_update_before_base_is_parked_then_drained_when_lineage_arrives() {
         read_replication_acked_seq(&engine, "ws", "early-update-peer").expect("update ack"),
         0
     );
-    let parked: i64 = engine
-        .read_with(|conn| {
-            conn.query_row("SELECT COUNT(*) FROM ydoc_deferred_updates", [], |row| {
-                row.get(0)
-            })
-            .map_err(SyncError::corrupt)
-        })
+    let parked = engine
+        .table_row_count("ydoc_deferred_updates")
         .expect("parked row count");
     assert_eq!(parked, 1);
 
-    let base = envelope(
+    let base = plaintext_update(
         "late-base-peer",
         0,
-        "ydoc.update",
-        json!({
-            "versionId": "main",
-            "objectId": "object-out-of-order",
-            "path": "notes/out-of-order.md",
-            "contentKind": "plaintext",
-            "updateBlobSha256": base_sha.clone(),
-            "lineageClaimId": base_sha,
-            "isBaseState": true
-        }),
+        "object-out-of-order",
+        "notes/out-of-order.md",
+        &base_sha,
+        None,
     );
     apply_ydoc_envelope(
         &mut engine,
@@ -356,22 +380,18 @@ fn ydoc_update_before_base_is_parked_then_drained_when_lineage_arrives() {
         &NoLiveLeases,
     )
     .expect("base arrives and drains");
-    let (parked, updates, head): (i64, i64, String) = engine
+    let parked = engine.table_row_count("ydoc_deferred_updates").unwrap();
+    let updates = engine.table_row_count("ydoc_updates").unwrap();
+    let head: String = engine
         .read_with(|conn| {
-            Ok::<_, rusqlite::Error>((
-                conn.query_row("SELECT COUNT(*) FROM ydoc_deferred_updates", [], |row| {
-                    row.get(0)
-                })?,
-                conn.query_row("SELECT COUNT(*) FROM ydoc_updates", [], |row| row.get(0))?,
-                conn.query_row(
-                    "SELECT b.text FROM snapshots s \
+            conn.query_row(
+                "SELECT b.text FROM snapshots s \
                      JOIN blobs b ON b.sha256=s.blob_sha256 \
                      WHERE s.workspace_id='ws' AND s.version_id='main' \
                        AND s.path='notes/out-of-order.md'",
-                    [],
-                    |row| row.get(0),
-                )?,
-            ))
+                [],
+                |row| row.get(0),
+            )
         })
         .expect("drained lineage");
     assert_eq!(parked, 0, "the base arrival drains the parked coordinate");
@@ -393,6 +413,7 @@ fn ydoc_update_before_base_is_parked_then_drained_when_lineage_arrives() {
 #[test]
 fn a_deferred_base_preserves_local_only_rows_in_a_conflict() {
     let (_scratch, _path, mut engine) = open_store();
+    seed_identity(&mut engine);
     VersionedTextStore::new(&mut engine)
         .ensure_main_version("ws", "main", 1_300, &NoFaults)
         .expect("main version");
@@ -460,6 +481,10 @@ fn a_deferred_base_preserves_local_only_rows_in_a_conflict() {
     engine
         .write_with(&NoFaults, |tx| {
             tx.execute(
+                "INSERT INTO replication_peers (workspace_id,origin_id,acked_seq) VALUES ('ws','deferred-base-peer',0)",
+                [],
+            ).map_err(SyncError::persist)?;
+            tx.execute(
                 "INSERT INTO replication_log \
                  (workspace_id,origin_id,origin_seq,op_kind,payload_json,recorded_at_ms,imported,apply_disposition) \
                  VALUES ('ws','deferred-base-peer',0,'ydoc.update',?1,2_000,1,'applied')",
@@ -477,7 +502,7 @@ fn a_deferred_base_preserves_local_only_rows_in_a_conflict() {
         })
         .expect("deferred base row");
 
-    let drained = drain_deferred_ydoc_for_key(
+    let (drained, mut cleanup) = crate::ydoc_apply::drain_deferred_ydoc_for_key_holding_cleanup(
         &mut engine,
         &mut dohc_engine_collab::WriterDocCache::new(),
         &key,
@@ -485,6 +510,13 @@ fn a_deferred_base_preserves_local_only_rows_in_a_conflict() {
     )
     .expect("drain deferred base");
     assert_eq!((drained.drained, drained.conflicts_opened), (1, 1));
+    // As for an interrupted pass, keep the drain report but not the cursor.
+    cleanup.report_durably(crate::drain_report::DrainExtras {
+        conflicts_opened: drained.conflicts_opened,
+        ..Default::default()
+    });
+    crate::ydoc_apply::complete_deferred_ydoc_drain_cleanup(&mut engine, cleanup, &NoFaults)
+        .unwrap();
     assert_eq!(
         engine
             .read_with(|conn| dohc_engine_storage::remote_changes_applied_in(conn, "ws"))
@@ -498,16 +530,10 @@ fn a_deferred_base_preserves_local_only_rows_in_a_conflict() {
         .expect("local-only lineage replacement");
     assert_eq!(replacement.winner_lineage_claim_id, base_sha);
     assert!(replacement.recovered_paths.is_empty());
-    let (head, incoming, update_rows, seed_source): (String, String, i64, Option<String>) = engine
+    let head = head_text(&engine, "object-deferred-promote").expect("local head");
+    let (incoming, update_rows, seed_source): (String, i64, Option<String>) = engine
         .read_with(|conn| {
             Ok::<_, rusqlite::Error>((
-                conn.query_row(
-                    "SELECT b.text FROM snapshots s JOIN blobs b ON b.sha256=s.blob_sha256 \
-                     WHERE s.workspace_id='ws' AND s.version_id='main' \
-                       AND s.object_id='object-deferred-promote'",
-                    [],
-                    |row| row.get(0),
-                )?,
                 conn.query_row(
                     "SELECT b.text FROM conflicts c JOIN blobs b ON b.sha256=c.incoming_blob_sha256 \
                      WHERE c.status='open'",
@@ -552,6 +578,84 @@ fn a_deferred_base_preserves_local_only_rows_in_a_conflict() {
         ),
         "the base from elsewhere wins the lineage"
     );
+
+    // An abandoned pass sees the drain once without any replay, too.
+    let first =
+        crate::drain_report::claim(&mut engine, "ws", &mut None, &Default::default(), &NoFaults)
+            .unwrap();
+    assert_eq!(first.extras.conflicts_opened, 1);
+
+    let relay = FakeRelay::default();
+    *relay.pull.lock().unwrap() = Some(page(
+        vec![envelope("deferred-base-peer", 0, "ydoc.update", payload)],
+        10,
+        false,
+    ));
+    let pass = RelaySyncClient::new(relay)
+        .pull_chat_workspace(
+            &mut engine,
+            &mut dohc_engine_collab::WriterDocCache::new(),
+            "ws",
+            &NoFaults,
+            &NoLiveLeases,
+            2_001,
+        )
+        .unwrap();
+    let SyncPassOutcome::Complete {
+        skipped,
+        conflicts_opened,
+        ..
+    } = pass
+    else {
+        panic!("expected the redelivered base to finish");
+    };
+    assert_eq!(
+        (skipped, conflicts_opened),
+        (1, 1),
+        "the drain and replay report the same conflict"
+    );
+}
+
+#[test]
+fn drain_reports_discount_only_the_replayed_base_and_keep_trailing_refusals() {
+    use crate::drain_report::{DrainExtras, claim, record_in_tx};
+
+    let (_scratch, _path, mut engine) = open_store();
+    let base = ("peer".to_owned(), 1);
+    let other = ("other".to_owned(), 1);
+    let tail = ("peer".to_owned(), 2);
+    let refusal = crate::ReplicationRefusal {
+        workspace_id: "ws".into(),
+        origin_id: tail.0.clone(),
+        origin_seq: tail.1,
+        op_kind: "ydoc.update".into(),
+        reason: crate::RefusalReason::InvalidInput {
+            reason: "unavailable".into(),
+        },
+    };
+    engine
+        .write_with(&NoFaults, |tx| {
+            record_in_tx(
+                tx,
+                "ws",
+                &[base.clone(), other.clone(), tail.clone()],
+                &[(base.clone(), 1), (other, 1)].into(),
+                &DrainExtras {
+                    conflicts_opened: 2,
+                    refusals: vec![refusal.clone()],
+                    ..Default::default()
+                },
+            )
+        })
+        .unwrap();
+    let replayed = [(base, 1)].into();
+    let mut token = None;
+    let report = claim(&mut engine, "ws", &mut token, &replayed, &NoFaults).unwrap();
+    assert_eq!(report.extras.conflicts_opened, 1);
+    assert_eq!(report.extras.refusals, [refusal]);
+    let again = claim(&mut engine, "ws", &mut token, &replayed, &NoFaults).unwrap();
+    assert_eq!(again.extras.conflicts_opened, 0);
+    assert!(again.extras.refusals.is_empty());
 }
 
 /// A base from elsewhere waits in the queue, but another base already holds
@@ -645,22 +749,8 @@ fn a_deferred_base_that_lost_the_lineage_changes_nothing() {
         .expect("marker read")
         .expect("marker");
     assert_eq!(marker.lineage_claim_id, Some(winner_sha));
-    let (head, conflicts, parked): (String, i64, i64) = engine
-        .read_with(|conn| {
-            Ok::<_, rusqlite::Error>((
-                conn.query_row(
-                    "SELECT b.text FROM snapshots s JOIN blobs b ON b.sha256=s.blob_sha256 \
-                     WHERE s.workspace_id='ws' AND s.version_id='main' \
-                       AND s.object_id='object-lost-base'",
-                    [],
-                    |row| row.get(0),
-                )?,
-                conn.query_row("SELECT COUNT(*) FROM conflicts", [], |row| row.get(0))?,
-                conn.query_row("SELECT COUNT(*) FROM ydoc_deferred_updates", [], |row| {
-                    row.get(0)
-                })?,
-            ))
-        })
-        .expect("state after the drain");
+    let head = head_text(&engine, "object-lost-base").expect("winner head");
+    let conflicts = engine.table_row_count("conflicts").unwrap();
+    let parked = engine.table_row_count("ydoc_deferred_updates").unwrap();
     assert_eq!((head.as_str(), conflicts, parked), ("winner text", 0, 0));
 }

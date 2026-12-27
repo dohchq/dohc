@@ -37,8 +37,8 @@ const grant = {
   access: "view" as const,
 };
 const listing = { grants: [grant], links: [], formerGrants: [], endedGrants: [] };
-const row = (shareId = "s") => ({
-  shareId,
+const row = () => ({
+  shareId: "s",
   grantId: "g",
   granterUserId: "owner",
   granterEmail: "owner@test.dev",
@@ -52,8 +52,6 @@ const inventory = () => ({ received: [row()], removed: [] });
 let directory: string;
 
 beforeEach(async () => {
-  vi.restoreAllMocks();
-  vi.clearAllMocks();
   directory = await createTestScratch("dohc-share-observations-");
 });
 
@@ -80,9 +78,13 @@ describe("per-workspace roster storage", () => {
   });
 
   it("partitions by owner and relay, survives re-rooting, and deletes the roster on removal", () => {
-    const registry = createRegistryStore(join(directory, "workspaces.json"));
+    const registryPath = join(directory, "workspaces.json");
+    const registry = createRegistryStore(registryPath);
     registry.register(workspace);
     registry.setShareRoster("w", listing, false, 123);
+    registry.markOpened("w", 456);
+    expect(registry.find("w")?.shareRoster?.listedAtMs).toBe(123);
+    expect(readFileSync(registryPath, "utf8")).not.toContain('"shareRoster"');
     const files = createShareRosterStore(join(directory, "share-rosters"));
     expect(files.file({ ...workspace, rootPath: "/copy" })).toBe(files.file(workspace));
     expect(files.read({ ...workspace, rootPath: "/copy" })?.listedAtMs).toBe(123);
@@ -114,22 +116,19 @@ describe("account received observations", () => {
     let wall = 100;
     const list = vi.fn(async (_scope: ReceivedScope): Promise<unknown> => inventory());
     const onLive = vi.fn(async () => undefined);
-    const logError = vi.fn();
     const acquisition = () =>
       createReceivedShareAcquisition({
         store,
         scope: () => scope,
         list,
         onLive,
-        logError,
+        logError: vi.fn(),
         nowMs: () => mono,
         wallNowMs: () => wall,
       });
     return {
-      store,
       list,
       onLive,
-      logError,
       acquisition,
       scope: () => scope!,
       signOut: () => {
@@ -138,9 +137,6 @@ describe("account received observations", () => {
       advance: (ms: number) => {
         mono += ms;
         wall += ms;
-      },
-      setWall: (ms: number) => {
-        wall = ms;
       },
     };
   }
@@ -174,7 +170,7 @@ describe("a mount's level after the received list is read", () => {
     token: "secret",
   };
   const edit = { ...row(), access: "edit" };
-  function mounted(name: string, recipientEmail = credentials.email) {
+  function mounted(name: string) {
     const registry = createRegistryStore(join(directory, name, "workspaces.json"));
     registry.register({
       ...workspace,
@@ -183,7 +179,7 @@ describe("a mount's level after the received list is read", () => {
           shareId: "s",
           label: "Notes",
           granterEmail: null,
-          recipientEmail,
+          recipientEmail: credentials.email,
           relayUrl: credentials.relayUrl,
           grantedSelector: { paths: ["Notes"], versionId: null, access: "view" },
         },

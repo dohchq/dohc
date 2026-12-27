@@ -1,8 +1,7 @@
-import { cursorText } from "./cursorText";
 import { makeTriggerPlugin } from "./triggerPlugin";
 import { documentChange, isCodeBlock, isCodeMark } from "./pmHelpers";
 
-import type { Node as ProseMirrorNode, ResolvedPos } from "@tiptap/pm/model";
+import type { Node as ProseMirrorNode } from "@tiptap/pm/model";
 import { PluginKey, type Transaction } from "@tiptap/pm/state";
 import { Decoration, DecorationSet } from "@tiptap/pm/view";
 
@@ -14,9 +13,6 @@ export type WikilinkFile = {
    *  name/title or the body's first H1. May be null; fallbacks to
    *  the leaf of the path (e.g. `a`). */
   title?: string | null;
-  /** Rename-proof fileId from frontmatter. Consumers use it to
-   *  keep references stable when the file path changes. */
-  fileId?: string | null;
   /** What to write between `[[` and `]]` to link this file from the open
    *  note, when it is shorter than the path (see wikilinkTarget.ts). */
   link?: string;
@@ -25,7 +21,22 @@ export type WikilinkFile = {
   where?: string;
 };
 
+export function defaultDisplayName(file: WikilinkFile): string {
+  return (
+    (file.title ?? "").trim() ||
+    (file.path
+      .replace(/\.(md|markdown)$/i, "")
+      .split("/")
+      .pop() ??
+      file.path)
+  );
+}
+
 const lookups = new WeakMap<ReadonlyArray<WikilinkFile>, ReadonlyMap<string, WikilinkFile>>();
+const foldedNames = new WeakMap<
+  ReadonlyMap<string, WikilinkFile>,
+  Map<string, WikilinkFile | null>
+>();
 
 /** Every name a link can reach a file by. Editors given the same list share
  *  one lookup, since building it reads every note in the home. */
@@ -54,6 +65,14 @@ export function wikilinkLookup(
   }
   // The link the picker writes names its file, over any other file's path.
   for (const file of files) if (file.link) map.set(file.link, file);
+  // An exact spelling wins. A different case must still identify just one file.
+  const folded = new Map<string, WikilinkFile | null>();
+  for (const [name, file] of map) {
+    const key = name.toLowerCase();
+    const previous = folded.get(key);
+    folded.set(key, previous === undefined || previous === file ? file : null);
+  }
+  foldedNames.set(map, folded);
   lookups.set(files, map);
   return map;
 }
@@ -61,9 +80,9 @@ export function wikilinkLookup(
 type WikilinkRange = {
   from: number;
   to: number;
-  /** The path text written between `[[` and `]]`, with `.md`
-   *  stripped (matches the rename cascade's convention). */
+  /** Navigation target without the optional display alias. */
   target: string;
+  alias: string | undefined;
 };
 
 type WikilinkPreview = WikilinkRange & {
@@ -74,7 +93,6 @@ type WikilinkPreview = WikilinkRange & {
 };
 
 type WikilinkState = {
-  ranges: readonly WikilinkRange[];
   previews: WikilinkPreview[];
   decorations: DecorationSet;
   sourceIndices: readonly number[];
@@ -98,10 +116,6 @@ export type AutocompleteState =
 
 const WIKILINK_RE = /\\?\[\\?\[(!?)([^\]\n[]+)\\?\]\\?\]/g;
 
-// Exported so other trigger surfaces (e.g. mentionTrigger.ts's `@`
-// autocomplete) can reuse the same "don't fire inside code" rules
-// without re-deriving them.
-
 /** Pure: walk one textblock's text nodes, return wikilink ranges +
  *  resolved targets in absolute doc coordinates; `start` is where the
  *  block's content starts. */
@@ -115,12 +129,17 @@ function textblockWikilinkRanges(block: ProseMirrorNode, start: number): Wikilin
     WIKILINK_RE.lastIndex = 0;
     let m: RegExpExecArray | null;
     while ((m = WIKILINK_RE.exec(text)) !== null) {
-      const raw = m[2]!;
-      const target = raw.replace(/\.md$/i, "");
+      const [, path, label] = /^((?:\\(?:.|$)|[^|\\])*)(?:\|(.*))?$/.exec(m[2]!) ?? [];
+      if (!path) continue;
+      const unescape = (part: string) => part.replace(/\\([\\\]|])/g, "$1");
+      const target = unescape(path);
       ranges.push({
         from: start + pos + m.index,
         to: start + pos + m.index + m[0].length,
-        target,
+        // Bare links historically resolve by stem across folders. Heading
+        // links instead need their explicit filename to disambiguate stems.
+        target: target.includes("#") ? target : target.replace(/\.md$/i, ""),
+        alias: label && unescape(label),
       });
     }
   });
@@ -138,29 +157,7 @@ export function computeWikilinkRanges(doc: ProseMirrorNode): WikilinkRange[] {
   return ranges;
 }
 
-/** Pure: detect an incomplete wikilink at the cursor. Looks at the
- *  text in the current text node UP TO the selection start; if the
- *  trailing characters match `\?[\?[query` (no closing `]]`), we
- *  emit the autocomplete state. */
-export function detectAutocomplete(
-  doc: ProseMirrorNode,
-  cursorPos: number,
-  position?: ResolvedPos,
-): AutocompleteState {
-  const run = cursorText(doc, cursorPos, position);
-  if (!run) return { active: false };
-  const before = run.text;
-  // Reject if the slice contains `]]` After the opener — that
-  // means the `[[` already closed (it's a complete wikilink).
-  const re = /\\?\[\\?\[([^\]\n[]*)$/;
-  const m = re.exec(before);
-  if (!m) return { active: false };
-  return {
-    active: true,
-    from: run.from + before.length - m[0].length,
-    query: m[1] ?? "",
-  };
-}
+const WIKILINK_TRIGGER_RE = /\\?\[\\?\[([^\]\n[]*)$/;
 
 function makePillElement(target: string, display: string, resolved: boolean): HTMLElement {
   const span = document.createElement("span");
@@ -186,23 +183,25 @@ function makePillElement(target: string, display: string, resolved: boolean): HT
 
 /** Resolve display title from the known-files map. Falls back to
  *  the leaf segment of the path (e.g. `playground/a` → `a`). */
+export function wikilinkFile(target: string, knownFiles: ReadonlyMap<string, WikilinkFile>) {
+  const path = target.split("#", 1)[0]!;
+  return (
+    knownFiles.get(path) ??
+    knownFiles.get(path + ".md") ??
+    foldedNames.get(knownFiles)?.get(path.toLowerCase()) ??
+    undefined
+  );
+}
+
 function displayFor(
-  target: string,
+  { target, alias }: WikilinkRange,
   knownFiles: ReadonlyMap<string, WikilinkFile>,
-): { display: string; resolved: boolean } {
-  const file = knownFiles.get(target) ?? knownFiles.get(`${target}.md`) ?? null;
-  if (file) {
-    const t = (file.title ?? "").trim();
-    if (t) return { display: t, resolved: true };
-    const leaf =
-      file.path
-        .replace(/\.(md|markdown)$/i, "")
-        .split("/")
-        .pop() ?? file.path;
-    return { display: leaf, resolved: true };
-  }
-  // Broken — display the bare path; the dashed style signals brokenness.
-  return { display: target, resolved: false };
+) {
+  const file = wikilinkFile(target, knownFiles);
+  return {
+    display: alias || (file ? defaultDisplayName(file) : target.replace(/\.md(?=#|$)/i, "")),
+    resolved: file !== undefined || target.startsWith("#"),
+  };
 }
 
 type WikilinkDecoSpec = { wikilinkId?: number };
@@ -245,7 +244,6 @@ function decorationsForPreview(r: WikilinkPreview): Decoration[] {
       r.to,
       {
         class: "dohc-wikilink-hidden",
-        "data-wikilink-source": r.target,
       } as Record<string, string>,
       { wikilinkId: r.id } satisfies WikilinkDecoSpec,
     ),
@@ -277,7 +275,7 @@ function findSourceIndices(previews: readonly WikilinkPreview[], cursorPos: numb
   for (let i = lo; i < previews.length; i++) {
     const r = previews[i]!;
     if (r.from > cursorPos) break;
-    if (cursorPos >= r.from && cursorPos <= r.to) indices.push(i);
+    indices.push(i);
   }
   return indices;
 }
@@ -308,12 +306,11 @@ function initWikilinkState(
     return {
       ...range,
       id: nextWikilinkId++,
-      ...displayFor(range.target, knownFiles),
+      ...displayFor(range, knownFiles),
       source,
     };
   });
   return {
-    ranges: previews,
     previews,
     decorations: buildWikilinkDecorations(doc, previews),
     sourceIndices,
@@ -346,7 +343,6 @@ function applySelectionOnly(
   if (toRemove.length > 0) decorations = decorations.remove(toRemove);
   if (toAdd.length > 0) decorations = decorations.add(doc, toAdd);
   return {
-    ranges: previews,
     previews,
     decorations,
     sourceIndices: nextSourceIndices,
@@ -365,7 +361,7 @@ function applyFileRefresh(
   const changedIndices: number[] = [];
   for (let i = 0; i < old.previews.length; i++) {
     const prev = old.previews[i]!;
-    const { display, resolved } = displayFor(prev.target, knownFiles);
+    const { display, resolved } = displayFor(prev, knownFiles);
     const source = cursorPos >= prev.from && cursorPos <= prev.to;
     if (source) sourceIndices.push(i);
     if (prev.source === source && prev.display === display && prev.resolved === resolved) {
@@ -402,7 +398,6 @@ function applyFileRefresh(
     decorations = buildWikilinkDecorations(doc, previews);
   }
   return {
-    ranges: previews,
     previews,
     decorations,
     sourceIndices,
@@ -455,7 +450,7 @@ function applyDocChange(
     let resolved = prev.resolved;
     let visualChanged = source !== prev.source;
     if (refreshFiles) {
-      const next = displayFor(prev.target, knownFiles);
+      const next = displayFor(prev, knownFiles);
       if (next.display !== display || next.resolved !== resolved) {
         display = next.display;
         resolved = next.resolved;
@@ -480,7 +475,7 @@ function applyDocChange(
       foundPreviews.push({
         ...range,
         id: nextWikilinkId++,
-        ...displayFor(range.target, knownFiles),
+        ...displayFor(range, knownFiles),
         source: cursorPos >= range.from && cursorPos <= range.to,
       });
     }
@@ -533,7 +528,7 @@ function applyDocChange(
     }
   }
 
-  return { ranges: previews, previews, decorations, sourceIndices, knownFiles };
+  return { previews, decorations, sourceIndices, knownFiles };
 }
 
 /** Build the plugin.
@@ -585,11 +580,8 @@ export function makeWikilinkPlugin(
           return wikilinkPluginKey.getState(state)?.decorations;
         },
       },
-      // We watch state in `view.update` rather than `apply` so we
-      // also catch selection-only changes (the cursor moving over an
-      // existing `[[query`).
     },
-    detectAutocomplete,
+    WIKILINK_TRIGGER_RE,
     onAutocompleteChange,
   );
 }

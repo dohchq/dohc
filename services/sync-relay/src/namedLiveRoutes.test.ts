@@ -1,3 +1,4 @@
+import { seedCurrentFiles } from "./testing/seedCurrentFiles";
 import { captureOwnerLiveFrameHost } from "./namedLiveFrameHost";
 import { selfHostLiveProfile } from "./selfHostLiveProfile";
 import { createLiveConnectionAdmission } from "./liveConnectionAdmission";
@@ -15,7 +16,6 @@ import {
   frames,
   limits,
   cleanups,
-  phoneState,
   phoneScope,
   phoneHeaders,
   browserHeaders,
@@ -25,6 +25,7 @@ import {
 import { chatChannelCreate, chatMessageAppend, chatThreadCreate, sequenced } from "./testing";
 import { relayError } from "./errors";
 import { observeRelayWrites } from "./relayWriteChanges";
+import { OWNER_SESSION_CHECK_MS } from "./namedLiveRoutes";
 import type { NamedFrameNativeHost, NamedFrameRoomHost } from "./namedLiveFrameHost.js";
 import type { LiveObjectBinding } from "@dohc/live-session-contract/live-object-binding";
 
@@ -62,37 +63,30 @@ afterEach(async () => {
   for (const cleanup of owned) await cleanup();
 });
 
-it.each([true])(
-  "mints through actual HTTP auth and redeems once before exposing only live frames; link=%s",
-  async (link) => {
-    const f = await fixture(limits, link),
-      minted = await f.mint();
-    expect(Object.keys(minted).sort()).toEqual(
-      link ? ["expiresAtMs", "publicPrincipalId", "token"] : ["expiresAtMs", "token"],
-    );
-    if (link) {
-      const publicId = minted.publicPrincipalId;
-      expect(publicId).toMatch(/^public_/);
-      expect(
-        f.raw.prepare("SELECT public_principal_id FROM sync_relay_app_public_principals").get(),
-      ).toEqual({ public_principal_id: publicId });
-      expect((await f.mint()) as Record<string, unknown>).toMatchObject({
-        publicPrincipalId: publicId,
-      });
-    }
-    const browser = f.connect(minted.token);
-    expect(await browser.status).toBe(101);
-    await browser.until(() => browser.received.some((frame) => frame.kind === "welcome"));
-    expect(browser.ws.protocol).toBe("dohc-live-v1");
-    expect(browser.received[0]).toMatchObject({ kind: "welcome", hostEpoch: host.hostEpoch });
-    expect(JSON.stringify(browser.received)).not.toContain("never-send-native-handle");
-    expect(JSON.stringify(browser.received)).not.toContain("registrationId");
-    expect(
-      f.raw.prepare("SELECT redeemed_at_ms FROM sync_relay_live_session_tickets").get(),
-    ).toEqual({ redeemed_at_ms: 1000 });
-    expect(await f.connect(minted.token).status).toBe(404);
-  },
-);
+it("mints a link ticket through HTTP auth and redeems it once before exposing only live frames", async () => {
+  const f = await fixture(limits, true),
+    minted = await f.mint();
+  expect(Object.keys(minted).sort()).toEqual(["expiresAtMs", "publicPrincipalId", "token"]);
+  const publicId = minted.publicPrincipalId;
+  expect(publicId).toMatch(/^public_/);
+  expect(
+    f.raw.prepare("SELECT public_principal_id FROM sync_relay_app_public_principals").get(),
+  ).toEqual({ public_principal_id: publicId });
+  expect((await f.mint()) as Record<string, unknown>).toMatchObject({
+    publicPrincipalId: publicId,
+  });
+  const browser = f.connect(minted.token);
+  expect(await browser.status).toBe(101);
+  await browser.until(() => browser.received.some((frame) => frame.kind === "welcome"));
+  expect(browser.ws.protocol).toBe("dohc-live-v1");
+  expect(browser.received[0]).toMatchObject({ kind: "welcome", hostEpoch: host.hostEpoch });
+  expect(JSON.stringify(browser.received)).not.toContain("never-send-native-handle");
+  expect(JSON.stringify(browser.received)).not.toContain("registrationId");
+  expect(f.raw.prepare("SELECT redeemed_at_ms FROM sync_relay_live_session_tickets").get()).toEqual(
+    { redeemed_at_ms: 1000 },
+  );
+  expect(await f.connect(minted.token).status).toBe(404);
+});
 
 it.each(["anonymous", "account=other"])(
   "refuses %s on HTTP and WebSocket without consuming the valid ticket",
@@ -258,12 +252,27 @@ it.each<Record<string, string>>([
   },
 );
 
+it("tells a link that holds its share of tickets that live editing is unavailable for now", async () => {
+  vi.spyOn(console, "error").mockImplementation(() => undefined);
+  const f = await fixture(limits, true);
+  const ticket = { discriminator: f.discriminator, objectId: binding.objectId };
+  let response = await f.post("/sync/live/link-tickets", ticket);
+  for (let count = 1; response.status === 200 && count <= 16; count++)
+    response = await f.post("/sync/live/link-tickets", ticket);
+  expect(response.status).toBe(503);
+  expect(await response.json()).toMatchObject({ code: "link_live_unavailable" });
+  expect(vi.mocked(console.error).mock.calls).toEqual([
+    ["[sync-relay] live open told to try again: the open failed: Error (1x)"],
+  ]);
+});
+
 it("answers a View link's ticket for a list inside a shared canvas as not found", async () => {
   const f = await fixture(limits, true);
   const canvas = "canvas-11111111-2222-4333-8444-555555555555";
   f.raw.exec(`UPDATE sync_relay_object_moments SET path='${canvas}/notes/a.md';
     UPDATE sync_relay_shares SET selector_json='{"paths":["${canvas}"],"versionId":null}';
     UPDATE sync_relay_share_grants SET access='view'`);
+  seedCurrentFiles(f.path);
   const ticket = { discriminator: f.discriminator, objectId: binding.objectId };
   // An ordinary page of the canvas hears its level.
   const page = await f.post("/sync/live/link-tickets", ticket);
@@ -393,35 +402,18 @@ it.each<Record<string, string>>([
 
 describe("an owner's phone", () => {
   type Fixture = Awaited<ReturnType<typeof fixture>>;
-  const phoneFixture = (rooms?: LiveRooms, production = false) => {
-    phoneState.expiresAt = 8e12;
-    return fixture(
-      production ? selfHostLiveProfile().namedLive.transport : limits,
-      false,
-      undefined,
-      true,
-      false,
-      production ? createLiveConnectionAdmission() : undefined,
-      production ? 1 : 0,
-      production ? 1 : 0,
-      production,
-      undefined,
-      undefined,
-      undefined,
-      rooms,
-    );
-  };
+  const phoneFixture = () => fixture(limits, false, undefined, true);
   const mintPhone = async (f: Fixture, changed: Partial<typeof phoneScope> = {}) =>
     (await f.tickets.mint({ objectId: f.binding.objectId }, { ...phoneScope, ...changed }))!;
 
   it.each([
-    ["a ticket for another sign-in", { sessionId: "other-session" }, phoneHeaders],
-    ["an expired ticket", {}, phoneHeaders],
-  ] as const)("refuses %s", async (name, changed, headers) => {
+    ["a ticket for another sign-in", { sessionId: "other-session" }],
+    ["an expired ticket", {}],
+  ] as const)("refuses %s", async (name, changed) => {
     const f = await phoneFixture();
     const { token } = await mintPhone(f, changed);
     if (name === "an expired ticket") f.setTime(31_000);
-    expect(await f.connect(token, "", headers).status).toBe(404);
+    expect(await f.connect(token, "", phoneHeaders).status).toBe(404);
     expect(f.native.client.openLiveAppliedSync).not.toHaveBeenCalled();
   });
 
@@ -442,24 +434,80 @@ describe("an owner's phone", () => {
   });
 
   describe("and browser", () => {
-    const mintBrowser = (f: Fixture, changed: Partial<typeof browserScope> = {}) =>
-      mintPhone(f, { ...browserScope, ...changed });
+    const mintBrowser = (f: Fixture) => mintPhone(f, browserScope);
 
-    it.each<[string, Partial<typeof browserScope>, Record<string, string>]>([
-      ["another account", {}, { ...browserHeaders, cookie: "account=browser:owner-2" }],
-      ["a member", {}, { ...browserHeaders, cookie: `account=browser:${scope.userId}` }],
-      ["another origin", {}, { ...browserHeaders, origin: "https://foreign.example" }],
-    ])(
-      "refuses %s as a missing workspace, and spends no ticket",
-      async (_name, changed, headers) => {
+    it.each<[string, Record<string, string>]>([
+      ["another account", { ...browserHeaders, cookie: "account=browser:owner-2" }],
+      ["a member", { ...browserHeaders, cookie: `account=browser:${scope.userId}` }],
+      ["another origin", { ...browserHeaders, origin: "https://foreign.example" }],
+    ])("refuses %s as a missing workspace, and spends no ticket", async (_name, headers) => {
+      const f = await phoneFixture();
+      const { token } = await mintBrowser(f);
+      expect(await f.connect(token, "", headers).status).toBe(404);
+      expect(f.native.client.openLiveAppliedSync).not.toHaveBeenCalled();
+      expect(await f.connect(token, "", browserHeaders).status).toBe(101);
+    });
+
+    describe("have their sign-ins read again every minute", () => {
+      const databaseSilent = new Error("Query read timeout");
+      const openBoth = async () => {
+        vi.useFakeTimers({ toFake: ["setInterval", "clearInterval"] });
+        cleanups.push(async () => void vi.useRealTimers());
         const f = await phoneFixture();
-        const { token } = await mintBrowser(f, changed);
-        expect(await f.connect(token, "", headers).status).toBe(404);
-        expect(f.native.client.openLiveAppliedSync).not.toHaveBeenCalled();
-        if (Object.keys(changed).length === 0)
-          expect(await f.connect(token, "", browserHeaders).status).toBe(101);
-      },
-    );
+        const phone = f.connect((await mintPhone(f)).token, "", phoneHeaders);
+        const browser = f.connect((await mintBrowser(f)).token, "", browserHeaders);
+        expect(await Promise.all([phone.status, browser.status])).toEqual([101, 101]);
+        f.readSessions.mockClear();
+        return { f, phone, browser };
+      };
+
+      it("and stay open when the second read works, except a sign-in that read finds gone", async () => {
+        const { f, phone, browser } = await openBoth();
+        f.sessionRows.delete("phone-session");
+        f.readSessions.mockRejectedValueOnce(databaseSilent);
+        await vi.advanceTimersByTimeAsync(OWNER_SESSION_CHECK_MS);
+        await phone.closed;
+        expect(f.readSessions.mock.calls).toEqual([
+          [["phone-session", "browser-session"]],
+          [["phone-session", "browser-session"]],
+        ]);
+        await vi.advanceTimersByTimeAsync(OWNER_SESSION_CHECK_MS);
+        expect(f.readSessions).toHaveBeenLastCalledWith(["browser-session"]);
+        expect(browser.ws.readyState).toBe(WebSocket.OPEN);
+      });
+
+      it("and all close when both reads fail", async () => {
+        const { f, phone, browser } = await openBoth();
+        f.readSessions.mockRejectedValueOnce(databaseSilent).mockRejectedValueOnce(databaseSilent);
+        await vi.advanceTimersByTimeAsync(OWNER_SESSION_CHECK_MS);
+        await Promise.all([phone.closed, browser.closed]);
+        expect(f.readSessions).toHaveBeenCalledTimes(2);
+      });
+
+      it("and all close at one deadline for both reads", async () => {
+        const { f, phone, browser } = await openBoth();
+        const deadline = new AbortController();
+        const timeout = vi.spyOn(AbortSignal, "timeout").mockReturnValue(deadline.signal);
+        const unanswered = () => new Promise<never>(() => {});
+        f.readSessions.mockRejectedValueOnce(databaseSilent).mockImplementation(unanswered);
+        await vi.advanceTimersByTimeAsync(OWNER_SESSION_CHECK_MS);
+        expect(f.readSessions).toHaveBeenCalledTimes(2);
+        expect(timeout).toHaveBeenCalledTimes(1);
+        deadline.abort();
+        await Promise.all([phone.closed, browser.closed]);
+      });
+
+      it("and all close without a second read once the deadline has passed", async () => {
+        const { f, phone, browser } = await openBoth();
+        const deadline = new AbortController();
+        vi.spyOn(AbortSignal, "timeout").mockReturnValue(deadline.signal);
+        f.readSessions.mockImplementation(() => new Promise<never>(() => {}));
+        await vi.advanceTimersByTimeAsync(OWNER_SESSION_CHECK_MS);
+        deadline.abort();
+        await Promise.all([phone.closed, browser.closed]);
+        expect(f.readSessions).toHaveBeenCalledTimes(1);
+      });
+    });
   });
 });
 
@@ -489,11 +537,7 @@ describe("desktop account session standing", () => {
       false,
       true,
       undefined,
-      0,
-      0,
       false,
-      undefined,
-      undefined,
       undefined,
       undefined,
       true,
@@ -603,11 +647,7 @@ describe("who has a page open", () => {
       false,
       false,
       undefined,
-      0,
-      0,
       false,
-      undefined,
-      undefined,
       undefined,
       rooms,
     );
@@ -661,11 +701,7 @@ it("rechecks no live connection for a Group's posts, and still closes a named pe
     false,
     false,
     admission,
-    0,
-    0,
     true,
-    scope.workspaceId,
-    scope.shareId,
     { people: 4, documents: 2 },
   );
   f.captureNative.mockImplementation(async (current?: LiveObjectBinding) => {

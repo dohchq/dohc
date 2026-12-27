@@ -2,16 +2,15 @@
 // own engine, the share page's server, and a headless engine that plays the owner's computer.
 // Nothing here reaches an outside server. The relay and the share page's server run as their own
 // processes, so a test can kill or restart either one under open pages.
-import { spawn, type ChildProcess } from "node:child_process";
 import { createHash, randomBytes } from "node:crypto";
 import { existsSync } from "node:fs";
 import { mkdir, mkdtemp, rm } from "node:fs/promises";
 import { request } from "node:http";
-import { connect, createServer as createTcpServer } from "node:net";
+import { connect } from "node:net";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { createServer as createTlsServer, type Server as TlsServer } from "node:tls";
-import { fileURLToPath, pathToFileURL } from "node:url";
+import { fileURLToPath } from "node:url";
 import { chromium, expect, type Browser } from "@playwright/test";
 import { RELAY_API_VERSION_HEADER } from "@dohc/workspace-contracts/relay-values";
 import { patchFrontmatter } from "@dohc/ydoc-projection/frontmatter-map";
@@ -22,6 +21,7 @@ import { resolveEngineBinary } from "../../src/testing/engineBinary";
 import { waitForPathMoments } from "../../src/workspaces/waitForPathMoments";
 import { createWorkspaceEngineCapture } from "../../src/workspaces/workspaceEngineCapture";
 import { openLiveDaemonWorkspace } from "../helpers/daemonSeed";
+import { startService } from "../helpers/serviceProcess";
 import { startServerProxy } from "../helpers/selfHostOnboarding";
 import { testCertificate } from "../helpers/sharedDatasetBrowser";
 import {
@@ -62,95 +62,42 @@ export interface TogetherStack {
   close(): Promise<void>;
 }
 
-interface Service {
-  child: ChildProcess;
-  output(): string;
-  stop(): Promise<void>;
-}
-
 /** The share page's server as its own process, with a self-hosted server's limits for Edit links. */
 async function startShareService(input: {
   port: number;
   relayUrl: string;
   exchangeKey: string;
   sealKey: string;
-}): Promise<Service> {
+}) {
   const profile = selfHostLiveProfile();
-  const main = pathToFileURL(join(shareWebRoot, "src/main.ts")).href;
-  const child = spawn(
-    process.execPath,
-    [
-      "--import",
-      process.platform === "win32" ? "tsx" : "tsx/esm",
-      "--input-type=module",
-      "--eval",
-      `process.on("message", (message) => { if (message === "SIGTERM") process.emit("SIGTERM"); }); await import(${JSON.stringify(main)});`,
-    ],
+  return startService(
+    "share-web",
+    shareWebRoot,
     {
-      cwd: shareWebRoot,
-      env: {
-        ...process.env,
-        NODE_ENV: "test",
-        DOHC_SHARE_WEB_RELAY_URL: input.relayUrl,
-        DOHC_SHARE_WEB_PUBLIC_RELAY_URL: input.relayUrl,
-        DOHC_SHARE_WEB_RELAY_EXCHANGE_KEY: input.exchangeKey,
-        // The same key before and after a restart, as a self-hosted server keeps it, so open pages go on working.
-        DOHC_SHARE_WEB_SESSION_SEAL_KEY: input.sealKey,
-        DOHC_SHARE_WEB_PUBLIC_ORIGIN: VIEWER_ORIGIN,
-        DOHC_SHARE_WEB_PUBLIC_HOSTS: VIEWER_HOST,
-        DOHC_SHARE_WEB_INTERNAL_HOSTS: `127.0.0.1:${String(input.port)}`,
-        DOHC_SHARE_WEB_PORT: String(input.port),
-        DOHC_SHARE_WEB_BIND: "127.0.0.1",
-        DOHC_SHARE_WEB_LINK_LIVE_LIMITS: JSON.stringify({
-          requests: profile.requests,
-          gateway: profile.gateway,
-          editor: profile.editor,
-        }),
-        DOHC_PUBLIC_EDIT_RELEASE: JSON.stringify({ version: 1 }),
-        // A restart in a test should not wait out the production drain.
-        DOHC_SHARE_WEB_TEST_SHUTDOWN_GRACE_PERIOD_MS: "1000",
-        FORCE_COLOR: "0",
-      },
-      stdio: ["ignore", "pipe", "pipe", "ipc"],
-      windowsHide: true,
+      ...process.env,
+      NODE_ENV: "test",
+      DOHC_SHARE_WEB_RELAY_URL: input.relayUrl,
+      DOHC_SHARE_WEB_PUBLIC_RELAY_URL: input.relayUrl,
+      DOHC_SHARE_WEB_RELAY_EXCHANGE_KEY: input.exchangeKey,
+      // The same key before and after a restart, as a self-hosted server keeps it, so open pages go on working.
+      DOHC_SHARE_WEB_SESSION_SEAL_KEY: input.sealKey,
+      DOHC_SHARE_WEB_PUBLIC_ORIGIN: VIEWER_ORIGIN,
+      DOHC_SHARE_WEB_PUBLIC_HOSTS: VIEWER_HOST,
+      DOHC_SHARE_WEB_INTERNAL_HOSTS: `127.0.0.1:${String(input.port)}`,
+      DOHC_SHARE_WEB_PORT: String(input.port),
+      DOHC_SHARE_WEB_BIND: "127.0.0.1",
+      DOHC_SHARE_WEB_LINK_LIVE_LIMITS: JSON.stringify({
+        requests: profile.requests,
+        gateway: profile.gateway,
+        editor: profile.editor,
+      }),
+      DOHC_PUBLIC_EDIT_RELEASE: JSON.stringify({ version: 1 }),
+      // A restart in a test should not wait out the production drain.
+      DOHC_SHARE_WEB_TEST_SHUTDOWN_GRACE_PERIOD_MS: "1000",
+      FORCE_COLOR: "0",
     },
+    { timeoutMs: 120_000, loader: process.platform === "win32" ? "tsx" : "tsx/esm" },
   );
-  let text = "";
-  child.stdout?.on("data", (chunk) => (text += String(chunk)));
-  child.stderr?.on("data", (chunk) => (text += String(chunk)));
-  const closed = new Promise<void>((resolve) => child.once("close", () => resolve()));
-  const stop = async (): Promise<void> => {
-    if (child.exitCode === null && child.signalCode === null) {
-      // A hang guard for a server that does not finish its shutdown.
-      const timer = setTimeout(() => child.kill("SIGKILL"), 15_000);
-      if (child.connected) child.send("SIGTERM");
-      else child.kill("SIGTERM");
-      await closed;
-      clearTimeout(timer);
-    }
-  };
-  await new Promise<void>((resolve, reject) => {
-    // A hang guard: a server that dies is reported at once by the exit handler.
-    const timer = setTimeout(
-      () => reject(new Error(`The share page's server did not start.\n${text}`)),
-      120_000,
-    );
-    const look = () => {
-      if (!/SHARE_WEB_LISTENING /u.test(text)) return;
-      clearTimeout(timer);
-      resolve();
-    };
-    child.stdout?.on("data", look);
-    child.once("exit", () => {
-      clearTimeout(timer);
-      reject(new Error(`The share page's server exited before it listened.\n${text}`));
-    });
-    look();
-  }).catch(async (error: unknown) => {
-    await stop();
-    throw error;
-  });
-  return { child, output: () => text, stop };
 }
 
 /** HTTPS in front of the share page's server, as a deployment's proxy. It carries the live editor's socket too. */
@@ -190,7 +137,6 @@ function ownerRequest(
   baseUrl: string,
   path: string,
   json?: unknown,
-  token = OWNER_TOKEN,
 ): Promise<{ status: number; body: string }> {
   return new Promise((resolve, reject) => {
     const call = request(
@@ -199,7 +145,7 @@ function ownerRequest(
         agent: false,
         method: json === undefined ? "GET" : "POST",
         headers: {
-          authorization: `Bearer ${token}`,
+          authorization: `Bearer ${OWNER_TOKEN}`,
           [RELAY_API_VERSION_HEADER]: "2",
           ...(json === undefined ? {} : { "content-type": "application/json" }),
         },
@@ -222,24 +168,17 @@ function ownerRequest(
 }
 
 /** A file as the relay stores it now: the newest saved version in the workspace's log. */
-export async function relayStoredFile(
+async function relayStoredFile(
   relay: Pick<SyncRelayHandle, "baseUrl" | "dbPath">,
-  workspaceId: string,
   path: string,
-  token = OWNER_TOKEN,
 ): Promise<string> {
-  const identity = relayAdoptedIdentity(relay.dbPath, workspaceId);
+  const identity = relayAdoptedIdentity(relay.dbPath, WORKSPACE_ID);
   if (!identity) throw new Error("The workspace has no place on the relay yet.");
   let since = 0;
   let sha: string | undefined;
   for (;;) {
     const query = new URLSearchParams({ since: String(since), limit: "1000", ...identity });
-    const page = await ownerRequest(
-      relay.baseUrl,
-      `/sync/${workspaceId}/log?${query}`,
-      undefined,
-      token,
-    );
+    const page = await ownerRequest(relay.baseUrl, `/sync/${WORKSPACE_ID}/log?${query}`);
     expect(page.status, page.body).toBe(200);
     // A page can hold fewer rows than asked for, so the relay says whether more follow.
     const answer = JSON.parse(page.body) as {
@@ -257,23 +196,9 @@ export async function relayStoredFile(
     since = answer.nextCursor;
   }
   if (!sha) throw new Error(`The server stores no version of ${path}.`);
-  const blob = await ownerRequest(
-    relay.baseUrl,
-    `/sync/${workspaceId}/blobs/${sha}`,
-    undefined,
-    token,
-  );
+  const blob = await ownerRequest(relay.baseUrl, `/sync/${WORKSPACE_ID}/blobs/${sha}`);
   expect(blob.status).toBe(200);
   return blob.body;
-}
-
-async function reservePort(): Promise<number> {
-  const listener = createTcpServer();
-  await new Promise<void>((resolve) => listener.listen(0, "127.0.0.1", resolve));
-  const address = listener.address();
-  await new Promise<void>((resolve) => listener.close(() => resolve()));
-  if (!address || typeof address === "string") throw new Error("No port reserved.");
-  return address.port;
 }
 
 export async function startTogetherStack(): Promise<TogetherStack> {
@@ -321,12 +246,12 @@ export async function startTogetherStack(): Promise<TogetherStack> {
     closers.push(() => relay.stop());
     proxy.routeRelayTo(relay.baseUrl);
 
-    const sharePort = await reservePort();
+    const sharePort = await reserveRelayPort();
     const openShareService = () =>
       startShareService({ port: sharePort, relayUrl: relay.baseUrl, exchangeKey, sealKey });
     let shareService = await openShareService();
     let shareOutput = "";
-    closers.push(() => shareService.stop());
+    closers.push(() => shareService.close());
     const front = await startTlsFront(sharePort);
     closers.push(
       () =>
@@ -441,7 +366,7 @@ export async function startTogetherStack(): Promise<TogetherStack> {
     return {
       browser,
       shareNote,
-      storedFile: (note) => relayStoredFile(relay, WORKSPACE_ID, note.path),
+      storedFile: (note) => relayStoredFile(relay, note.path),
       async killRelay() {
         relayOutput += tail(relay);
         await relay.kill();
@@ -451,7 +376,7 @@ export async function startTogetherStack(): Promise<TogetherStack> {
       },
       async restartShareService() {
         shareOutput += shareService.output().slice(-4_000);
-        await shareService.stop();
+        await shareService.close();
         shareService = await openShareService();
       },
       output: () =>

@@ -1,5 +1,6 @@
 import { sharedCollectionOf, visibleSharePath } from "@dohc/security-contract/share-selector";
 import type { StorageContext } from "./context";
+import { notRefusedSql } from "./currentFiles";
 import type { SqliteDb, SyncRelayShareRow, SyncRelayStorage } from "./types";
 import { parseLiveUpdateIdentifier } from "@dohc/live-session-contract/live-update-admission";
 import { liveDocumentKindForPath } from "@dohc/workspace-contracts/live-documents";
@@ -42,6 +43,7 @@ import { LIVE_JOURNAL_TABLE } from "./schema";
 import { badRequest, notFound, relayError } from "../errors";
 import { liveEditors } from "../liveEditors";
 import { NO_LIVE_AUTHORITY, notifyRelayWrite } from "../relayWriteChanges";
+import { currentFileObjectId, hasCurrentFile } from "./currentFiles";
 import { hostedSeedSource } from "./objectIndex";
 import {
   AGENT_ONLY_MAX_DOCUMENTS,
@@ -310,7 +312,8 @@ export type LiveHostingRefusalReason =
   | "paused"
   | "live_paused_by_owner"
   | "live_host_full"
-  | "document-unavailable";
+  | "document-unavailable"
+  | "session-host-diverged";
 export class LiveHostingRefusal extends Error {
   constructor(readonly reason: LiveHostingRefusalReason) {
     super(
@@ -320,7 +323,9 @@ export class LiveHostingRefusal extends Error {
           ? "Live editing is stopped for this document. Resume it to continue."
           : reason === "document-unavailable"
             ? "The document is no longer at this path."
-            : "The owner stopped live editing for this document.",
+            : reason === "session-host-diverged"
+              ? "The server's live editing copy needs its operator."
+              : "The owner stopped live editing for this document.",
     );
   }
 }
@@ -859,6 +864,7 @@ function savedFile(payloadJson: string) {
     ? { objectId, path, before }
     : null;
 }
+// Both run while the save is being decided: its own row is there, and the current file is still the one before it.
 function stoppedBy(
   storage: StorageContext,
   input: { workspaceId: string; userId: string; objectId: string; path: string },
@@ -872,7 +878,7 @@ function stoppedBy(
     .get(workspaceId, objectId, userId);
   return (
     enrollment?.path === path &&
-    storage.objectIdAtPathInVersion({ workspaceId, versionId: "main", path }) === objectId
+    storage.currentFileObjectId({ workspaceId, versionId: "main", path }) === objectId
   );
 }
 export function isOwnerSaveOfStoppedNote(
@@ -896,7 +902,7 @@ export function isResumedHostSave(
     : null;
   if (
     !save ||
-    storage.objectIdAtPathInVersion({ workspaceId, versionId: "main", path: save.path }) !==
+    storage.currentFileObjectId({ workspaceId, versionId: "main", path: save.path }) !==
       save.objectId
   )
     return false;
@@ -1152,7 +1158,7 @@ export function endIdleRetireHolds(storage: object): void {
 }
 const idleRetireHeld = (storage: object, workspaceId: string, objectId: string) =>
   idleRetireHolds.get(storage)?.has(mutationFenceKey(workspaceId, objectId)) === true;
-const CAPACITY_FULL = "Service host enrollment capacity is full.";
+export const CAPACITY_FULL = "Service host enrollment capacity is full.";
 const MOVED = "Service host enrollment document moved from its retained path.";
 const RETRY_MOVED =
   "Live editing is still finishing Stop for this document. Wait a moment, then try again.";
@@ -2298,7 +2304,7 @@ export function listRetiredServiceHostEnrollments(
     .prepare(`SELECT e.* FROM ${SERVICE_HOST_ENROLLMENTS} e INDEXED BY ${RETIRED_INDEX}
     WHERE e.workspace_id=? AND e.retired=1 AND e.path>? AND NOT COALESCE((SELECT m.path IS NULL
       FROM sync_relay_object_moments m WHERE m.workspace_id=e.workspace_id AND m.version_id='main'
-        AND m.object_id=e.object_id ORDER BY m.relay_seq DESC LIMIT 1),0)
+        AND m.object_id=e.object_id AND ${notRefusedSql("m")} ORDER BY m.relay_seq DESC LIMIT 1),0)
     ORDER BY e.path LIMIT ?`)
     .all(workspace, cursor, SERVICE_HOST_MAX_DOCUMENTS + 1);
   const documents = values.slice(0, SERVICE_HOST_MAX_DOCUMENTS).map(row);
@@ -2775,6 +2781,64 @@ export function clearDrainedDeletedServiceHostEnrollment(
   return ownedObjectTx(storage, input, (workspaceId, objectId) =>
     clearDrainedDeletedInTx(storage, workspaceId, objectId),
   );
+}
+
+/**
+ * Frees a name whose enrollment belongs to a deleted page once another page has the name. The host
+ * let the deleted page go already, so this retires it as `reclaim` does, and clears it once the
+ * host has drained it. Edits that aren't saved yet, or an open editor, keep it. "none" when no
+ * deleted page holds the name, and "diverged" when the host will never drain it.
+ */
+export function releaseDeletedServiceHostEnrollment(
+  storage: StorageContext,
+  input: {
+    workspaceId: string;
+    path: string;
+    nowMs: number;
+    guard(): void;
+    diverged(enrollment: ServiceHostEnrollment): boolean;
+  },
+): "none" | "released" | "held" | "draining" | "diverged" {
+  const workspaceId = parseWorkspaceId(input.workspaceId),
+    path = canonicalPath(input.path),
+    nowMs = timestamp(input.nowMs),
+    main = { workspaceId, versionId: "main" },
+    standing = storage.captureStanding(),
+    afterCommit: Array<() => void> = [];
+  const result = storage.tx((): ReturnType<typeof releaseDeletedServiceHostEnrollment> => {
+    standing();
+    input.guard();
+    const current = read(storage, workspaceId, path);
+    if (!current) return "none";
+    const { objectId } = current;
+    const there = storage.objectIdAtPathInVersion({ ...main, path });
+    const last = storage.objectMoment({ ...main, objectId });
+    // The log also keeps a delete that computers refused, made from an older text. The stored files
+    // show whether the page really left and the other one took the name.
+    if (
+      there === undefined ||
+      there === objectId ||
+      last?.path !== null ||
+      currentFileObjectId(storage, { ...main, path }) !== there ||
+      hasCurrentFile(storage, { ...main, objectId })
+    )
+      return "none";
+    if (isMutationFenced(storage, workspaceId, objectId)) return "held";
+    if (liveEditors(storage).connected(current)) return "held";
+    if (clearDrainedDeletedInTx(storage, workspaceId, objectId)) return "released";
+    if (
+      hasPendingLiveState(storage.db, workspaceId, objectId) ||
+      hasServiceHostConflictEffect(storage, current)
+    )
+      return "held";
+    if (current.hostDrainedAtMs === null && input.diverged(current)) return "diverged";
+    if (!current.retired) reclaim(storage, current, nowMs, afterCommit);
+    if (current.hostDrainedAtMs === null) return "draining";
+    // Nothing is left for the host to drain, as for a paused page, so waiting wouldn't free the name.
+    return clearDrainedDeletedInTx(storage, workspaceId, objectId) ? "released" : "held";
+  });
+  for (const run of afterCommit) run();
+  return result;
 }
 
 const EDIT_SHARE_COLUMNS = `s.share_id,s.workspace_id,s.granter_user_id,s.selector_json,s.created_at_ms`;

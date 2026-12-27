@@ -21,7 +21,9 @@ import { bridge } from "../bridge";
 import { nextLinkNavigation, type HeadingTarget } from "../MarkdownView";
 import { quotedCommentBody, withoutMarkdownMarks } from "../editor/commentAnchors";
 import { refuse } from "../reducedMotion";
-import { relativeTime } from "../relativeTime";
+import { relativeTime } from "@dohc/interface-words/notices";
+import { useSessionRefresh } from "./intakeDeliveryMonitor";
+import { GhostButton, IconButton, SecondaryButton } from "../ui/controls";
 import { useWindowShown } from "../ui/useWindowShown";
 import { AgentName, ChatAvatar } from "../workbench/ChatAvatar";
 import {
@@ -39,6 +41,7 @@ import {
   useCommentPlaces,
   useFileCommentRequest,
 } from "../workbench/fileComments";
+import { sessionAtPress, sessionMovedSince } from "../workbench/pendingSends";
 import { useWorkspaceQuery } from "../workspace/useWorkspaceQuery";
 import { useWorkspaceSession } from "../workspace/workspaceSession";
 import type { Report } from "./types";
@@ -46,6 +49,16 @@ import type { Report } from "./types";
 // A file's comments, read the way the agent's `fileChats` and `chat` read them:
 // each Comment is a chat linked to the file, its first message the comment and
 // the rest replies. A ✅ on the latest message resolves it.
+
+// Take the same session stamp as a Room message, before creating a comment's thread.
+async function commentSession() {
+  const pressed = sessionAtPress();
+  const key = await pressed.stamp;
+  if (sessionMovedSince(pressed.epoch))
+    throw new Error("Your account changed while the comment waited.");
+  if (key === undefined) throw new Error("dohc could not check who is signed in.");
+  return key;
+}
 
 const RESOLVED = COMMENT_RESOLVED_EMOJI;
 type Comment = {
@@ -126,12 +139,7 @@ export function useFileCommentThreads(props: {
   }, [enabled, path, retry, workspaceId]);
   // Main decides who may comment by the account signed in, and a sign-in
   // changes no file or chat.
-  useEffect(() => {
-    if (!enabled) return;
-    return bridge().onCloudSessionChanged(({ phase }) => {
-      if (phase === "ready") void retry();
-    });
-  }, [enabled, retry]);
+  useSessionRefresh(enabled ? retry : undefined);
   const updating = read.value?.kind === "updating";
   useEffect(() => {
     if (!updating) return;
@@ -314,6 +322,13 @@ export function FileCommentsColumn(props: {
   // A card moves between the open list and Resolved, so its typed reply lives here.
   const [replies, setReplies] = useState<Record<string, string>>({});
 
+  const draftBox = useRef<HTMLElement>(null);
+  const startComment = useCallback((quote: string | null) => {
+    // Return to an unfinished comment with its original selection and retry target.
+    setDraft((current) => (current?.text || current?.threadId ? current : { quote, text: "" }));
+    requestAnimationFrame(() => draftBox.current?.querySelector("textarea")?.focus());
+  }, []);
+
   // The Page asks to open a highlighted comment or to start one on a selection.
   const request = useFileCommentRequest(workspaceId, path);
   const { onOpen } = props;
@@ -321,7 +336,7 @@ export function FileCommentsColumn(props: {
     if (!request) return;
     takeFileCommentRequest(workspaceId, path, request);
     onOpen();
-    if (request.kind === "comment") setDraft({ quote: request.quote, text: "" });
+    if (request.kind === "comment") startComment(request.quote);
     else {
       const threadId = request.threadIds[0] ?? null;
       setSelected(threadId);
@@ -332,7 +347,7 @@ export function FileCommentsColumn(props: {
       );
       setRequested(threadId);
     }
-  }, [onOpen, path, request, workspaceId]);
+  }, [onOpen, path, request, startComment, workspaceId]);
   // A Notice can open the window before its comments load, so scroll once the card is there.
   // A card can be taller than the column, so a reply's Notice scrolls to that reply.
   useEffect(() => {
@@ -347,14 +362,6 @@ export function FileCommentsColumn(props: {
     setScrollTo(null);
   }, [scrollTo, threads.ready]);
 
-  // A new draft takes the typing at once, as the Page's Comment button promises.
-  const drafting = draft !== null;
-  const draftBox = useRef<HTMLElement>(null);
-  useEffect(() => {
-    if (drafting)
-      requestAnimationFrame(() => document.getElementById("file-comment-draft")?.focus());
-  }, [drafting]);
-
   const comments = useMemo(() => {
     const listed = threads.ready?.comments ?? [];
     const order = (each: Comment) => places?.get(each.thread.id) ?? Number.POSITIVE_INFINITY;
@@ -368,6 +375,7 @@ export function FileCommentsColumn(props: {
     setPosting(true);
     let threadId = draft.threadId;
     try {
+      const sessionKey = await commentSession();
       if (!threadId) {
         threadId = (await bridge().createFileChat({ workspaceId, path })).thread.id;
         // Try again posts into the comment this press started; a draft begun since keeps its own.
@@ -377,7 +385,7 @@ export function FileCommentsColumn(props: {
       const body = draft.quote
         ? quotedCommentBody(draft.quote, draft.text.trim())
         : draft.text.trim();
-      await bridge().sendChatMessage({ workspaceId, threadId, body });
+      await bridge().sendChatMessage({ workspaceId, threadId, body, sessionKey });
       setDraft((current) => (current === draft || current?.threadId === threadId ? null : current));
       setSelected(threadId);
       void threads.retry();
@@ -428,24 +436,18 @@ export function FileCommentsColumn(props: {
         <h3 className="m-0 text-[13px] font-semibold text-ink">Comments</h3>
         <div className="flex items-center gap-1">
           {canComment ? (
-            <button
-              type="button"
+            <GhostButton
               data-testid="file-comment-new"
-              onClick={() => setDraft({ quote: null, text: "" })}
-              className="inline-flex h-7 cursor-pointer items-center gap-1 rounded-md px-2 text-[12px] text-muted hover:bg-hover hover:text-ink"
+              onClick={() => startComment(null)}
+              className="h-7 cursor-pointer gap-1!"
             >
               <MessageSquarePlus size={13} aria-hidden />
               New comment
-            </button>
+            </GhostButton>
           ) : null}
-          <button
-            type="button"
-            aria-label="Close comments"
-            onClick={props.onClose}
-            className="grid size-7 place-items-center rounded-md text-subtle hover:bg-hover hover:text-ink"
-          >
+          <IconButton aria-label="Close comments" onClick={props.onClose} className="size-7">
             <X size={14} aria-hidden />
-          </button>
+          </IconButton>
         </div>
       </header>
       <div className="flex min-h-0 flex-1 flex-col gap-2 overflow-y-auto px-3 pb-3">
@@ -470,13 +472,9 @@ export function FileCommentsColumn(props: {
               onEscape={() => setDraft(null)}
             />
             <div className="flex justify-end px-2 pb-2">
-              <button
-                type="button"
-                onClick={() => setDraft(null)}
-                className="inline-flex h-7 cursor-pointer items-center rounded-md px-2 text-[12px] text-muted hover:bg-hover hover:text-ink"
-              >
+              <GhostButton onClick={() => setDraft(null)} className="h-7 cursor-pointer">
                 Cancel
-              </button>
+              </GhostButton>
             </div>
           </section>
         ) : null}
@@ -495,13 +493,9 @@ export function FileCommentsColumn(props: {
               <p role="status" className="m-0">
                 Couldn’t load comments.
               </p>
-              <button
-                type="button"
-                onClick={() => void threads.retry()}
-                className="inline-flex h-7 cursor-pointer items-center rounded-md border border-line px-2 text-ink hover:bg-hover"
-              >
+              <SecondaryButton size="compact" onClick={() => void threads.retry()}>
                 Try again
-              </button>
+              </SecondaryButton>
             </div>
           ) : (
             <p role="status" className="m-0 py-2 text-[12px] text-muted">
@@ -611,6 +605,7 @@ function CommentCard(props: {
         workspaceId: props.workspaceId,
         threadId: thread.id,
         body: "Opened again",
+        sessionKey: await commentSession(),
       });
       props.onRead();
     } catch (error) {
@@ -624,7 +619,12 @@ function CommentCard(props: {
     if (!body || sending) return;
     setSending(true);
     try {
-      await bridge().sendChatMessage({ workspaceId: props.workspaceId, threadId: thread.id, body });
+      await bridge().sendChatMessage({
+        workspaceId: props.workspaceId,
+        threadId: thread.id,
+        body,
+        sessionKey: await commentSession(),
+      });
       setReply("");
       props.onRead();
     } catch (error) {

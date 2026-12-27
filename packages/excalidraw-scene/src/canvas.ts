@@ -130,7 +130,6 @@ export type Mark = Omit<DrawingElementSummary, "points" | "text"> & {
   points: Point[];
   bind: Binding | undefined;
   text: string | undefined;
-  originalText: string | undefined;
   proposal: string | false;
   detached: boolean;
 };
@@ -213,7 +212,6 @@ function finishMark(
     points: shape.points,
     bind,
     text,
-    originalText: e.text,
     proposal: bind?.suggestion ?? false,
     detached: !!((bind?.start && !start) || (bind?.end && !end)),
   };

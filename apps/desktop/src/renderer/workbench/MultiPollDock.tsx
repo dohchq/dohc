@@ -127,26 +127,26 @@ function openTopLevelPolls(
   return open;
 }
 
+function isHumanPost(message: ChatMessageRecord, threadId: string): boolean {
+  return (
+    message.threadId === threadId &&
+    !message.parentMessageId &&
+    message.deletedAtMs === undefined &&
+    message.authorKind === "human"
+  );
+}
+
 function stickyBatchPolls(
   messages: readonly ChatMessageRecord[],
   open: readonly { index: number; item: BatchPollItem }[],
   sticky: StickyBatchAnchor,
 ): BatchPollItem[] {
   const anchorIndex = messages.findIndex((message) => message.id === sticky.anchorId);
-  let nextHuman = -1;
-  for (let index = Math.max(0, anchorIndex); index < messages.length; index += 1) {
-    const m = messages[index]!;
-    if (
-      m.threadId === sticky.threadId &&
-      !m.parentMessageId &&
-      m.deletedAtMs === undefined &&
-      m.authorKind === "human" &&
-      (anchorIndex >= 0 ? index > anchorIndex : m.createdAtMs >= sticky.fromCreatedAtMs)
-    ) {
-      nextHuman = index;
-      break;
-    }
-  }
+  const nextHuman = messages.findIndex(
+    (message, index) =>
+      isHumanPost(message, sticky.threadId) &&
+      (anchorIndex >= 0 ? index > anchorIndex : message.createdAtMs >= sticky.fromCreatedAtMs),
+  );
   return open
     .filter(
       ({ index, item }) =>
@@ -166,37 +166,11 @@ function latestBatchPolls(
 ): BatchPollItem[] {
   const threadId = open.at(-1)?.item.message.threadId;
   if (!threadId) return [];
-  let lastHuman = -1;
-  for (let index = messages.length - 1; index >= 0; index -= 1) {
-    const m = messages[index]!;
-    if (
-      m.threadId === threadId &&
-      !m.parentMessageId &&
-      m.deletedAtMs === undefined &&
-      m.authorKind === "human"
-    ) {
-      lastHuman = index;
-      break;
-    }
-  }
+  const lastHuman = messages.findLastIndex((message) => isHumanPost(message, threadId));
   return open
     .filter(({ index, item }) => item.message.threadId === threadId && index > lastHuman)
     .map(({ item }) => item)
     .slice(0, CHAT_RESOLVES_MAX);
-}
-
-export function eligibleBatchPolls(
-  messages: readonly ChatMessageRecord[],
-  decisionsByMessage: ReadonlyMap<string, ChatDecisionRecord>,
-  isExcluded: (message: ChatMessageRecord) => boolean = () => false,
-  sticky?: StickyBatchAnchor | null,
-): BatchPollItem[] {
-  const open = openTopLevelPolls(messages, decisionsByMessage, isExcluded);
-  if (sticky) {
-    const kept = stickyBatchPolls(messages, open, sticky);
-    if (kept.length > 0) return kept;
-  }
-  return latestBatchPolls(messages, open);
 }
 
 export function nextUnansweredPollId(
@@ -804,7 +778,7 @@ export function MultiPollDock(props: {
           }
           value={currentDraft?.text ?? ""}
           onChange={(event) => props.onTextChange(currentId, event.target.value)}
-          className="field-sizing-content max-h-24 min-h-8 w-full shrink-0 resize-none rounded-md border border-line bg-bg px-2.5 py-1.5 text-[13px] leading-5 text-ink placeholder:text-subtle dohc-focus-input"
+          className="field-sizing-content max-h-24 min-h-8 w-full shrink-0 resize-none rounded-md border border-line bg-bg px-2.5 py-1.5 text-[13px] leading-5 text-ink placeholder:text-subtle"
         />
         {currentError ? (
           <FieldError id={errorId} testId={`${prefix}-multi-poll-error`}>

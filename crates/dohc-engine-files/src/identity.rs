@@ -3,6 +3,8 @@
 //! A rename keeps a file's identity, and a copy or a new file gets another.
 //! Capture records the identity beside the size, mtime and hash it read, and
 //! only beside a non-zero mtime, so the four always describe one observation.
+//! A file past the size History keeps has one without an mtime too, because
+//! only its identity can tell where it went.
 //! An identity is a hint about which file this is. It never decides what a
 //! file holds: the hash does that.
 
@@ -129,6 +131,29 @@ impl FileIdentity {
         Self::of_file(&file)
     }
 
+    /// Reads the identity of the regular file at a path below `root`, without
+    /// opening its content. A link at that path is not followed.
+    pub(crate) fn below(root: &std::path::Path) -> impl Fn(&str) -> Option<Self> {
+        #[cfg(windows)]
+        {
+            let root = Self::resolve_root(root);
+            move |path| Self::of_regular_file(&root.as_ref()?.join(path))
+        }
+        #[cfg(unix)]
+        {
+            move |path| {
+                let metadata = std::fs::symlink_metadata(root.join(path)).ok()?;
+                metadata.is_file().then_some(())?;
+                Self::of_metadata(&metadata)
+            }
+        }
+        #[cfg(not(any(windows, unix)))]
+        {
+            let _ = root;
+            |_| None
+        }
+    }
+
     /// All zeros or all ones is no file ID.
     #[cfg(windows)]
     pub(crate) fn windows(volume: u64, file: [u8; 16]) -> Option<Self> {
@@ -213,16 +238,7 @@ fn keeps_identities(root: &std::path::Path) -> bool {
 
 #[cfg(target_os = "macos")]
 fn keeps_identities(root: &std::path::Path) -> bool {
-    const MNT_LOCAL: u32 = 0x1000;
-    rustix::fs::statfs(root).is_ok_and(|stat| {
-        let name: Vec<u8> = stat
-            .f_fstypename
-            .iter()
-            .take_while(|&&byte| byte != 0)
-            .map(|&byte| byte as u8)
-            .collect();
-        stat.f_flags & MNT_LOCAL != 0 && matches!(name.as_slice(), b"apfs" | b"hfs")
-    })
+    dohc_macos_files::is_local_apfs_or_hfs(root)
 }
 
 #[cfg(not(any(windows, target_os = "linux", target_os = "macos")))]

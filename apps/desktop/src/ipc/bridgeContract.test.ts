@@ -1,3 +1,4 @@
+import { shareProposalOperations } from "./shareOperations";
 import { describe, expect, it } from "vitest";
 import { isSafeRelativePath } from "@dohc/workspace-contracts/workspace-paths";
 
@@ -8,7 +9,6 @@ import {
   CreateRelayShareLinkPayload,
   ListRelayShareLinksPayload,
   ListRelayShareLinksResult,
-  SubmitShareChangesPayload,
   WithdrawShareChangesPayload,
 } from "./bridgeContract";
 import { WORKSPACE_TEXT_EDITOR_MAX_BYTES } from "../workspaces/workspaceTextLimits";
@@ -60,14 +60,12 @@ describe("owner relay share link IPC contract", () => {
       links: [
         {
           ...readable,
-          url: readable.url,
           secret: "must-not-cross",
           credential: { token: "must-not-cross" },
         },
         {
           ...damaged,
           selectorKind: "chat",
-          url: damaged.url,
           secret: "must-not-cross",
           credentialId: "must-not-cross",
         },
@@ -84,7 +82,7 @@ describe("owner relay share link IPC contract", () => {
       ],
     });
 
-    expect(parsed).toEqual({
+    expect(parsed).toStrictEqual({
       links: [readable, damaged],
       supportedLinkAccess: ["view", "comment"],
       independentGrants: [
@@ -99,12 +97,6 @@ describe("owner relay share link IPC contract", () => {
       nextCursor: "next-page",
       nextIndependentGrantCursor: "next-grant-page",
     });
-    for (const row of parsed.links) {
-      expect(row).toHaveProperty("url");
-      expect(row).not.toHaveProperty("secret");
-      expect(row).not.toHaveProperty("credential");
-      expect(row).not.toHaveProperty("credentialId");
-    }
     expect(
       ListRelayShareLinksPayload.parse({
         workspaceId: "workspace-1",
@@ -275,7 +267,12 @@ describe("share changes IPC contract", () => {
   // would be a client claiming which grant it is writing through.
   it("takes no share id from the renderer on either recipient channel", () => {
     expect(
-      Object.keys(SubmitShareChangesPayload.parse({ workspaceId: "ws-1", shareId: "share-9" })),
+      Object.keys(
+        shareProposalOperations.submitShareChanges.payload.parse({
+          workspaceId: "ws-1",
+          shareId: "share-9",
+        }),
+      ),
     ).toEqual(["workspaceId"]);
     expect(
       Object.keys(

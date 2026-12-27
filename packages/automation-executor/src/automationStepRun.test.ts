@@ -50,7 +50,6 @@ automations:
   let value = 0,
     engineWrites = 0,
     barrierFails = false;
-  const keys = new Set<number>();
   const store = {
     save: async (state: StoredRun) => {
       log.push(`save:${state.outcome?.state ?? "open"}:${state.durableEffects}`);
@@ -97,11 +96,10 @@ automations:
     apply: async (_run, _effect, place) => {
       modes.push(place.mode);
       log.push(`apply:${place.index}:${place.mode}`);
-      if (!keys.has(place.index) && value === 0) {
+      if (value === 0) {
         value = 1;
         engineWrites++;
         log.push("write");
-        keys.add(place.index);
       }
       return structuredClone(writes);
     },
@@ -153,7 +151,6 @@ automations:
     engineWrites: () => engineWrites,
     loseWrites: () => {
       value = 0;
-      keys.clear();
     },
     failBarrier: (failed: boolean) => {
       barrierFails = failed;

@@ -138,60 +138,57 @@ describe("named browser HTTP bootstrap and private resolution", () => {
   it.each([
     {
       label: "verified invited account",
-      user: "alice",
       verifiedEmail: "invited@example.test",
       status: 200,
     },
-    { label: "unverified invited account", user: "alice", verifiedEmail: null, status: 404 },
-  ])(
-    "claims pending email invites only for the $label",
-    async ({ user, verifiedEmail, status }) => {
-      const lookupVerifiedUserEmail = vi.fn(() => verifiedEmail);
-      const f = await fixture("edit", {
-        lookupVerifiedUserEmail,
-        lookupUserEmail: () => "invited@example.test",
+    { label: "unverified invited account", verifiedEmail: null, status: 404 },
+  ])("claims pending email invites only for the $label", async ({ verifiedEmail, status }) => {
+    const user = "alice";
+    const lookupVerifiedUserEmail = vi.fn(() => verifiedEmail);
+    const f = await fixture("edit", {
+      lookupVerifiedUserEmail,
+      lookupUserEmail: () => "invited@example.test",
+    });
+    seedPendingInvite(f.storage);
+    const response = await f.web.handle(request({ grantId: "pending-grant" }, user));
+    expect(response.status).toBe(status);
+    expect(f.resolveActor).toHaveBeenCalledTimes(1);
+    expect(lookupVerifiedUserEmail).toHaveBeenCalledExactlyOnceWith(user);
+    if (status === 200) {
+      const { discriminator } = (await response.json()) as { discriminator: string };
+      expect(f.storage.getShareGrant("pending-grant")).toMatchObject({
+        principalKind: "user",
+        principalUserId: "alice",
+        principalEmail: null,
       });
-      seedPendingInvite(f.storage);
-      const response = await f.web.handle(request({ grantId: "pending-grant" }, user));
-      expect(response.status).toBe(status);
-      expect(f.resolveActor).toHaveBeenCalledTimes(1);
-      expect(lookupVerifiedUserEmail).toHaveBeenCalledExactlyOnceWith(user);
-      if (status === 200) {
-        const { discriminator } = (await response.json()) as { discriminator: string };
-        expect(f.storage.getShareGrant("pending-grant")).toMatchObject({
-          principalKind: "user",
-          principalUserId: "alice",
-          principalEmail: null,
-        });
-        expect(await f.web.resolveNamedBrowserSession(request(), discriminator)).toEqual({
-          kind: "named",
-          userId: "alice",
-          workspaceId: "workspace",
-          shareId: "pending-share",
-          grantId: "pending-grant",
-        });
-      } else {
-        expect(f.storage.getShareGrant("pending-grant")).toMatchObject({
-          principalKind: "email",
-          principalUserId: null,
-        });
-        expect(
-          (
-            await f.relay(
-              new Request("http://relay.invalid/sync/shares", {
-                headers: { cookie: cookie(user) },
-              }),
-            )
-          ).status,
-        ).toBe(200);
-        expect(f.storage.getShareGrant("pending-grant")).toMatchObject({
-          principalKind: "email",
-          principalUserId: null,
-        });
-        expect((await f.web.handle(request({ grantId: "pending-grant" }, user))).status).toBe(404);
-      }
-    },
-  );
+      expect(await f.web.resolveNamedBrowserSession(request(), discriminator)).toEqual({
+        kind: "named",
+        userId: "alice",
+        workspaceId: "workspace",
+        shareId: "pending-share",
+        grantId: "pending-grant",
+      });
+    } else {
+      expect(f.storage.getShareGrant("pending-grant")).toMatchObject({
+        principalKind: "email",
+        principalUserId: null,
+      });
+      expect(
+        (
+          await f.relay(
+            new Request("http://relay.invalid/sync/shares", {
+              headers: { cookie: cookie(user) },
+            }),
+          )
+        ).status,
+      ).toBe(200);
+      expect(f.storage.getShareGrant("pending-grant")).toMatchObject({
+        principalKind: "email",
+        principalUserId: null,
+      });
+      expect((await f.web.handle(request({ grantId: "pending-grant" }, user))).status).toBe(404);
+    }
+  });
 
   it("derives route scope from SQLite and forwards only the account cookie through the service boundary", async () => {
     const f = await fixture();
@@ -306,20 +303,32 @@ describe("named browser HTTP bootstrap and private resolution", () => {
     expect(f.storage.getLiveHostControl()).toBeNull();
   });
 
-  it.each([["is busy", async () => new Response("busy", { status: 503 }), 1000]])(
-    "asks the page to try again when the relay %s",
-    async (_, fetchRelay, timeoutMs) => {
-      const client = createNamedLiveBrowserClient({
-        relayUrl: "http://relay.invalid",
-        publicOrigin: origin,
-        exchangeKey,
-        limits: { ...transport, timeoutMs },
-        fetchRelay,
-      });
-      const response = await client.bootstrap(request());
-      expect(response.status).toBe(503);
-      expect(await response.json()).toEqual({ ok: false, error: "unavailable" });
-      expect(await client.resolve(request(), "abcdefghijkl")).toBeNull();
-    },
-  );
+  it("asks the page to retry when the local request pool is busy", async () => {
+    const client = createNamedLiveBrowserClient({
+      relayUrl: "http://relay.invalid",
+      publicOrigin: origin,
+      exchangeKey,
+      limits: { ...transport, maxPendingRequests: 1 },
+      fetchRelay: async () => new Response(null, { status: 404 }),
+    });
+    const first = client.bootstrap(request());
+    const busy = await client.bootstrap(request());
+    await first;
+    expect(busy.status).toBe(503);
+    expect(await busy.json()).toEqual({ ok: false, error: "unavailable" });
+  });
+
+  it("asks the page to try again when the relay is busy", async () => {
+    const client = createNamedLiveBrowserClient({
+      relayUrl: "http://relay.invalid",
+      publicOrigin: origin,
+      exchangeKey,
+      limits: transport,
+      fetchRelay: async () => new Response("busy", { status: 503 }),
+    });
+    const response = await client.bootstrap(request());
+    expect(response.status).toBe(503);
+    expect(await response.json()).toEqual({ ok: false, error: "unavailable" });
+    expect(await client.resolve(request(), "abcdefghijkl")).toBeNull();
+  });
 });

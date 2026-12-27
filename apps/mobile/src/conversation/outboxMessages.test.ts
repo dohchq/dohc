@@ -1,3 +1,4 @@
+import { queued } from "../server/testMessages";
 import { describe, expect, it } from "vitest";
 import type { ChatWrite } from "../server/chatWrites";
 import type { OutboxState } from "../server/outbox";
@@ -15,14 +16,9 @@ function record(write: ChatWrite, fields: Partial<OutboxRecord> = {}): OutboxRec
     operationId: `op-${sequence}`,
     messageId: `message-${sequence}`,
     sequence,
-    dependsOn: null,
+    ...queued,
     target: { kind: "stream", id: "group-1" },
     write,
-    stage: "queued",
-    attempted: false,
-    withheld: false,
-    pendingSinceMs: null,
-    result: null,
     ...fields,
   };
 }

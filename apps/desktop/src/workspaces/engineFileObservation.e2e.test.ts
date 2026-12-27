@@ -14,9 +14,9 @@ const engine = requireEngineBinaryOrSkip();
 const TIMEOUT = 120_000;
 
 describe("engine feed file operations", () => {
-  it.skipIf(engine.missing).each(["enabled"])(
-    "matches settled create, edit, rename, folder removal and WAL facts with capture %s",
-    async (captureMode) => {
+  it.skipIf(engine.missing)(
+    "matches settled create, edit, rename, folder removal and WAL facts with capture enabled",
+    async () => {
       const root = await mkdtemp(join(tmpdir(), "dohc-file-feed-parity-"));
       const client = await createEngineClient({
         command: engine.require(),
@@ -30,7 +30,6 @@ describe("engine feed file operations", () => {
         const opened = await requester.request("workspace.open", {
           rootDir: root,
           workspaceId: "file-feed-parity",
-          ...(captureMode === "none" ? { captureMode } : {}),
         });
         workspace = (opened as { workspace: string }).workspace;
         const feed = new EngineFileObservation(client, workspace);

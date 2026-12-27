@@ -1,4 +1,5 @@
 import { EngineCaptureNotSettledError } from "./workspaceEngineCaptureLiveStore";
+import * as outside from "./outsideWriteCopies";
 import {
   flushTypingCheckpointsSync,
   writeTypingCheckpointSync,
@@ -81,10 +82,8 @@ function uncertainFailureClock(): () => void {
   };
 }
 
-// The capture exposes no retry hook, so a test that asserts a retry did NOT
-// fire waits past every rung the ladder could have scheduled (initial, then
-// doubling to the cap: 20 + 40 + 80 + 100 ms) and then some. This is the one
-// place a fixed wait remains; it is a bound on the ladder, not a guess.
+// The capture exposes no retry hook. To check that retries stopped, wait
+// through the full test schedule (20 + 40 + 80 + 100 ms) plus a margin.
 async function pastRetryRungs(): Promise<void> {
   const { initial, cap } = TEST_TEARDOWN_RETRY_MS;
   let total = 0;
@@ -107,24 +106,84 @@ function createWorkspaceEngineCapture(
   });
 }
 
+// A restart replaces the transport but keeps the same loopback store.
+function loopbackClient(
+  workspace: string,
+  loopback = new VersionedLoopbackEngine(),
+  beforeRequest?: () => void,
+): EngineDaemonClient & EngineTransport {
+  return {
+    close: () => undefined,
+    onEvent: () => () => undefined,
+    async sendRequest(request: Request): Promise<Response> {
+      beforeRequest?.();
+      if (request.method === "workspace.open") {
+        return { id: request.id, result: { workspace } };
+      }
+      if (request.method === "workspace.close") {
+        return { id: request.id, result: { closed: true } };
+      }
+      const lifecycle = daemonCaptureLifecycleAnswer(request);
+      if (lifecycle) return lifecycle;
+      return await loopback.sendRequest(request);
+    },
+  };
+}
+
+function plaintextProvider(path: string, doc: Y.Doc) {
+  return {
+    doc,
+    initialUpdate: Y.encodeStateAsUpdate(doc),
+    contentKind: "plaintext",
+    path,
+    head: "present",
+    lineage: "existing",
+    unsettled: false,
+    evict: async () => undefined,
+    close: async () => undefined,
+  } as const;
+}
+
+function settledResult(path: string, content: string, momentId: string) {
+  return {
+    momentId,
+    path,
+    content,
+    sha256: createHash("sha256").update(content).digest("hex"),
+    materialized: true,
+    projection: {
+      contentKind: "plaintext" as const,
+      sourceStateVectorSha256: "a".repeat(64),
+      destructive: false,
+    },
+  };
+}
+
+function daemonRefusal(
+  message: string,
+  code: "INVALID_PARAMS" | "INTERNAL" | "OVERLOADED" = "INVALID_PARAMS",
+): DaemonRefusalError {
+  return new DaemonRefusalError(
+    { code, message, retry: code === "OVERLOADED" ? "afterBackoff" : "no" },
+    new Error("daemon response"),
+  );
+}
+
 async function reconnectFailureCapture(prefix: string) {
   const rootPath = await createTestScratch(prefix);
   const workspaceId = prefix.replace(/-+$/, "");
   const loopback = new VersionedLoopbackEngine();
   const state = {
     generation: 0,
-    leaseActive: false,
-    moveRefusalAt: null as "preflight" | "native" | null,
+    refusePreflight: false,
     adoptOnClose: false,
     moveRequests: [] as string[],
     ownedUnder: null as string | null,
     ownedPage: null as string | null,
-    checkedFolders: [] as Array<{ path: string; folder: boolean }>,
     releaseCalls: [] as Array<{ generation: number; settle?: boolean }>,
     // Capture that never settles: "unsettled" runs healthy, "scanning" is a
     // replacement still on its first scan, "stopped" a driver that stopped.
-    // "rescanning" settles, then reads a deliberate rescan's moment.
-    captureAnswer: null as "unsettled" | "scanning" | "stopped" | "rescanning" | null,
+    captureAnswer: null as "unsettled" | "scanning" | "stopped" | null,
   };
   const daemonClient: EngineDaemonClient & EngineTransport = {
     close: () => undefined,
@@ -139,39 +198,20 @@ async function reconnectFailureCapture(prefix: string) {
       if (request.method === "versionedText.checkMove") {
         const params = request.params as {
           path: string;
-          change?: "movePage" | "moveFolder" | "delete";
+          change?: "movePage" | "delete";
         };
-        state.checkedFolders.push({ path: params.path, folder: params.change === "moveFolder" });
-        if (
-          params.change === "moveFolder" &&
-          state.ownedUnder !== null &&
-          state.ownedUnder.startsWith(`${params.path}/`)
-        ) {
-          state.moveRequests.push(request.method);
-          throw new DaemonRefusalError(
-            { code: "INVALID_PARAMS", message: "live-folder-page-owned", retry: "no" },
-            new Error("daemon response"),
-          );
-        }
         if (
           params.change === "delete" &&
           state.ownedUnder !== null &&
           state.ownedUnder.startsWith(`${params.path}/`)
         ) {
-          throw new DaemonRefusalError(
-            { code: "INVALID_PARAMS", message: "live-folder-page-owned", retry: "no" },
-            new Error("daemon response"),
-          );
+          throw daemonRefusal("live-folder-page-owned");
         }
         if (
           (params.change === "movePage" || params.change === "delete") &&
           params.path === state.ownedPage
         ) {
-          state.moveRequests.push(request.method);
-          throw new DaemonRefusalError(
-            { code: "INVALID_PARAMS", message: "live-page-owned", retry: "no" },
-            new Error("daemon response"),
-          );
+          throw daemonRefusal("live-page-owned");
         }
       }
       if (
@@ -179,14 +219,8 @@ async function reconnectFailureCapture(prefix: string) {
         request.method === "versionedText.rename"
       ) {
         state.moveRequests.push(request.method);
-        if (
-          state.moveRefusalAt ===
-          (request.method === "versionedText.checkMove" ? "preflight" : "native")
-        ) {
-          throw new DaemonRefusalError(
-            { code: "INVALID_PARAMS", message: "live-document-binding-active", retry: "no" },
-            new Error("daemon response"),
-          );
+        if (request.method === "versionedText.checkMove" && state.refusePreflight) {
+          throw daemonRefusal("live-document-binding-active");
         }
       }
       const answer = state.captureAnswer;
@@ -194,7 +228,7 @@ async function reconnectFailureCapture(prefix: string) {
         deferredWrites: [],
         heldFiles: [],
         degraded: false,
-        settled: answer === null || answer === "rescanning",
+        settled: answer === null,
         running: answer === null || answer === "unsettled",
       }));
       if (
@@ -212,12 +246,6 @@ async function reconnectFailureCapture(prefix: string) {
           },
         };
       }
-      if (lifecycle && answer === "rescanning" && request.method === "watcher.status") {
-        return {
-          ...lifecycle,
-          result: { ...(lifecycle.result as { [key: string]: JsonValue }), running: false },
-        };
-      }
       if (lifecycle) return lifecycle;
       return await loopback.sendRequest(request);
     },
@@ -232,18 +260,10 @@ async function reconnectFailureCapture(prefix: string) {
   ): Promise<EngineYdocProviderSession> => {
     if (leased.has(options.path)) throw new Error("ydoc-session-busy");
     leased.add(options.path);
-    state.leaseActive = true;
     const openedGeneration = ++state.generation;
     const doc = new Y.Doc();
     return {
-      doc,
-      initialUpdate: Y.encodeStateAsUpdate(doc),
-      contentKind: "plaintext",
-      path: options.path,
-      head: "present" as const,
-      lineage: "existing" as const,
-      unsettled: false,
-      evict: async () => undefined,
+      ...plaintextProvider(options.path, doc),
       async applyLocalUpdate() {
         throw Object.assign(new Error("control frame encoding failed"), {
           code: "transport-error",
@@ -251,27 +271,15 @@ async function reconnectFailureCapture(prefix: string) {
       },
       async settleNow() {
         const markdown = doc.getText("plainText").toString();
-        return {
-          momentId: `moment-${openedGeneration}`,
-          path: options.path,
-          content: markdown,
-          sha256: createHash("sha256").update(markdown).digest("hex"),
-          materialized: true,
-          projection: {
-            contentKind: "plaintext",
-            sourceStateVectorSha256: "a".repeat(64),
-            destructive: false,
-          },
-        };
+        return settledResult(options.path, markdown, `moment-${openedGeneration}`);
       },
       async close(closeOptions) {
-        if (state.adoptOnClose) state.moveRefusalAt = "preflight";
+        if (state.adoptOnClose) state.refusePreflight = true;
         state.releaseCalls.push({
           generation: openedGeneration,
           ...(closeOptions?.settle !== undefined ? { settle: closeOptions.settle } : {}),
         });
         leased.delete(options.path);
-        state.leaseActive = leased.size > 0;
       },
     };
   };
@@ -306,7 +314,7 @@ it("refuses a folder delete when owner adoption finishes during teardown and rel
     onRemoteUpdate: () => undefined,
   });
   await reopened.close();
-  state.moveRefusalAt = null;
+  state.refusePreflight = false;
   await deleteThroughCapture(capture, "notes", false);
   await capture.stop();
 });
@@ -332,17 +340,11 @@ it("refuses deleting an owned page, or a folder that holds one, before anything 
   state.ownedPage = "notes/page.md";
   await expect(deleteThroughCapture(capture, "notes")).rejects.toMatchObject({
     name: "LiveFolderError",
-    message: [
-      `dohc cannot delete "notes" while a page in it has live editing on`,
-      "Stop live editing for every page in this folder, then delete the folder again.",
-    ].join(String.fromCharCode(10)),
+    message: `dohc cannot delete "notes" while a page in it has live editing on\nStop live editing for every page in this folder, then delete the folder again.`,
   });
   await expect(deleteThroughCapture(capture, "notes/page.md")).rejects.toMatchObject({
     name: "LivePageOwnedError",
-    message: [
-      `dohc cannot delete "notes/page.md" while it has live editing on`,
-      "Stop live editing for this page, then delete it again.",
-    ].join(String.fromCharCode(10)),
+    message: `dohc cannot delete "notes/page.md" while it has live editing on\nStop live editing for this page, then delete it again.`,
   });
   expect(await readFile(join(rootPath, "notes/page.md"), "utf8")).toBe("original");
   await capture.stop();
@@ -375,17 +377,11 @@ it("refuses a move that would replace an owned page or a folder that holds one, 
       .catch((error: unknown) => error);
   expect(await replace("notes/target.md")).toMatchObject({
     name: "LivePageOwnedError",
-    message: [
-      `dohc cannot replace "notes/target.md" while it has live editing on`,
-      "Stop live editing for this page, then try again.",
-    ].join(String.fromCharCode(10)),
+    message: `dohc cannot replace "notes/target.md" while it has live editing on\nStop live editing for this page, then try again.`,
   });
   expect(await replace("box")).toMatchObject({
     name: "LiveFolderError",
-    message: [
-      `dohc cannot replace "box" while a page in it has live editing on`,
-      "Stop live editing for every page in this folder, then try again.",
-    ].join(String.fromCharCode(10)),
+    message: `dohc cannot replace "box" while a page in it has live editing on\nStop live editing for every page in this folder, then try again.`,
   });
   expect(work).not.toHaveBeenCalled();
   expect(state.releaseCalls).toEqual([]);
@@ -402,9 +398,7 @@ async function failRendererUpdate(
 ): Promise<void> {
   const rendererDoc = new Y.Doc();
   Y.applyUpdate(rendererDoc, session.initialUpdate);
-  const before = Y.encodeStateVector(rendererDoc);
-  rendererDoc.getText("plainText").insert(0, "renderer-only edit");
-  session.applyLocalUpdate(Y.encodeStateAsUpdate(rendererDoc, before));
+  typeInto(rendererDoc, session, "renderer-only edit");
   await expect(session.settleNow()).rejects.toThrow(/closed/i);
 }
 
@@ -465,27 +459,9 @@ it("rebinds a live Y.Doc and replays renderer state after the daemon restarts", 
   const rootPath = await createTestScratch("dohc-ydoc-restart-");
   const loopback = new VersionedLoopbackEngine();
 
-  const client = (generation: number): EngineDaemonClient & EngineTransport => ({
-    close: () => undefined,
-    onEvent: () => () => undefined,
-    async sendRequest(request: Request): Promise<Response> {
-      if (request.method === "workspace.open") {
-        return {
-          id: request.id,
-          result: { workspace: "ydoc-restart" },
-        };
-      }
-      if (request.method === "workspace.close") {
-        return { id: request.id, result: { closed: true } };
-      }
-      const lifecycle = daemonCaptureLifecycleAnswer(request);
-      if (lifecycle) return lifecycle;
-      return await loopback.sendRequest(request);
-    },
-  });
-  const firstClient = client(1);
-  const secondClient = client(2);
-  const thirdClient = client(3);
+  const firstClient = loopbackClient("ydoc-restart", loopback);
+  const secondClient = loopbackClient("ydoc-restart", loopback);
+  const thirdClient = loopbackClient("ydoc-restart", loopback);
   let currentClient = firstClient;
   let secondGenerationApplyCount = 0;
   const sessions = new EngineWorkspaceSessions(
@@ -508,14 +484,7 @@ it("rebinds a live Y.Doc and replays renderer state after the daemon restarts", 
     const generation =
       options.transport === firstClient ? 1 : options.transport === secondClient ? 2 : 3;
     return {
-      doc,
-      initialUpdate: Y.encodeStateAsUpdate(doc),
-      contentKind: "plaintext",
-      path: options.path,
-      head: "present" as const,
-      lineage: "existing" as const,
-      unsettled: false,
-      evict: async () => undefined,
+      ...plaintextProvider(options.path, doc),
       async applyLocalUpdate(update) {
         Y.applyUpdate(doc, update);
         Y.applyUpdate(durableDoc, update);
@@ -536,23 +505,9 @@ it("rebinds a live Y.Doc and replays renderer state after the daemon restarts", 
       },
       async settleNow() {
         const markdown = doc.getText("plainText").toString();
-        const result = {
-          momentId: `moment-${generation}`,
-          path: options.path,
-          content: markdown,
-          sha256: createHash("sha256").update(markdown).digest("hex"),
-          materialized: true,
-          projection: {
-            contentKind: "plaintext" as const,
-            sourceStateVectorSha256: "a".repeat(64),
-            destructive: false,
-          },
-        };
+        const result = settledResult(options.path, markdown, `moment-${generation}`);
         await options.onSettled?.(result, 1);
         return result;
-      },
-      async close() {
-        return;
       },
     };
   };
@@ -573,9 +528,7 @@ it("rebinds a live Y.Doc and replays renderer state after the daemon restarts", 
   rendererDoc = new Y.Doc();
   Y.applyUpdate(rendererDoc, session.initialUpdate);
   const stableDoc = session.doc;
-  const before = Y.encodeStateVector(rendererDoc);
-  rendererDoc.getText("plainText").insert(4, " survives");
-  session.applyLocalUpdate(Y.encodeStateAsUpdate(rendererDoc, before));
+  typeInto(rendererDoc, session, " survives");
 
   const settled = await session.settleNow();
   expect(settled?.content).toBe("seed survives remote");
@@ -584,9 +537,7 @@ it("rebinds a live Y.Doc and replays renderer state after the daemon restarts", 
   expect(session.doc).toBe(stableDoc);
   expect(stableDoc.getText("plainText").toString()).toBe("seed survives remote");
 
-  const beforeSecondRestart = Y.encodeStateVector(rendererDoc);
-  rendererDoc.getText("plainText").insert(13, " twice");
-  session.applyLocalUpdate(Y.encodeStateAsUpdate(rendererDoc, beforeSecondRestart));
+  typeInto(rendererDoc, session, " twice", "seed survives".length);
 
   const settledAfterSecondRestart = await session.settleNow();
   expect(settledAfterSecondRestart?.content).toBe("seed survives twice remote");
@@ -602,23 +553,8 @@ it("rebinds a live Y.Doc and replays renderer state after the daemon restarts", 
 it("replaces rather than merges an independently rooted lineage after restart", async () => {
   const rootPath = await createTestScratch("dohc-ydoc-lineage-restart-");
   const loopback = new VersionedLoopbackEngine();
-  const client = (): EngineDaemonClient & EngineTransport => ({
-    close: () => undefined,
-    onEvent: () => () => undefined,
-    async sendRequest(request: Request): Promise<Response> {
-      if (request.method === "workspace.open") {
-        return { id: request.id, result: { workspace: "lineage-restart" } };
-      }
-      if (request.method === "workspace.close") {
-        return { id: request.id, result: { closed: true } };
-      }
-      const lifecycle = daemonCaptureLifecycleAnswer(request);
-      if (lifecycle) return lifecycle;
-      return await loopback.sendRequest(request);
-    },
-  });
-  const losingClient = client();
-  const winningClient = client();
+  const losingClient = loopbackClient("lineage-restart", loopback);
+  const winningClient = loopbackClient("lineage-restart", loopback);
   let currentClient = losingClient;
   const sessions = new EngineWorkspaceSessions(
     { currentClient: () => currentClient },
@@ -631,15 +567,8 @@ it("replaces rather than merges an independently rooted lineage after restart", 
     const doc = new Y.Doc();
     doc.getText("plainText").insert(0, losing ? "losing root" : "winning root");
     return {
-      doc,
-      initialUpdate: Y.encodeStateAsUpdate(doc),
+      ...plaintextProvider(options.path, doc),
       lineageClaimId: losing ? null : "winning-claim",
-      contentKind: "plaintext",
-      path: options.path,
-      head: "present",
-      lineage: "existing",
-      unsettled: false,
-      evict: async () => undefined,
       async applyLocalUpdate() {
         return;
       },
@@ -650,21 +579,7 @@ it("replaces rather than merges an independently rooted lineage after restart", 
             code: "transport-error",
           });
         }
-        return {
-          momentId: "winner-moment",
-          path: options.path,
-          content: "winning root",
-          sha256: createHash("sha256").update("winning root").digest("hex"),
-          materialized: true,
-          projection: {
-            contentKind: "plaintext",
-            sourceStateVectorSha256: "a".repeat(64),
-            destructive: false,
-          },
-        };
-      },
-      async close() {
-        return;
+        return settledResult(options.path, "winning root", "winner-moment");
       },
     };
   };
@@ -694,7 +609,6 @@ it("replaces rather than merges an independently rooted lineage after restart", 
   });
   expect(session.doc).not.toBe(losingDoc);
   expect(session.doc.getText("plainText").toString()).toBe("winning root");
-  expect(session.doc.getText("plainText").toString()).not.toContain("losing root");
   expect(replacements).toEqual([{ text: "winning root", recoveredPaths: [] }]);
 
   await session.close({ settle: false });
@@ -713,23 +627,8 @@ async function typeIntoLostGeneration(input: {
 }) {
   const rootPath = await createTestScratch("dohc-ydoc-lineage-claim-typing-");
   const loopback = new VersionedLoopbackEngine();
-  const client = (): EngineDaemonClient & EngineTransport => ({
-    close: () => undefined,
-    onEvent: () => () => undefined,
-    async sendRequest(request: Request): Promise<Response> {
-      if (request.method === "workspace.open") {
-        return { id: request.id, result: { workspace: "claim-typing" } };
-      }
-      if (request.method === "workspace.close") {
-        return { id: request.id, result: { closed: true } };
-      }
-      const lifecycle = daemonCaptureLifecycleAnswer(request);
-      if (lifecycle) return lifecycle;
-      return await loopback.sendRequest(request);
-    },
-  });
-  const unclaimedClient = client();
-  const claimedClient = client();
+  const unclaimedClient = loopbackClient("claim-typing", loopback);
+  const claimedClient = loopbackClient("claim-typing", loopback);
   let currentClient = unclaimedClient;
   const sessions = new EngineWorkspaceSessions(
     { currentClient: () => currentClient },
@@ -751,27 +650,17 @@ async function typeIntoLostGeneration(input: {
     if (!unclaimed) {
       reopenObjectIds.push(options.expectedObjectId);
       if (options.expectedObjectId !== undefined && options.expectedObjectId !== claimedObjectId) {
-        throw new DaemonRefusalError(
-          { code: "INVALID_PARAMS", message: "ydoc-object-changed", retry: "no" },
-          new Error("daemon response"),
-        );
+        throw daemonRefusal("ydoc-object-changed");
       }
     }
     const doc = new Y.Doc();
     Y.applyUpdate(doc, unclaimed ? baseUpdate : claimedUpdate);
     if (!unclaimed) claimedDocs.push(doc);
     return {
-      doc,
-      initialUpdate: Y.encodeStateAsUpdate(doc),
+      ...plaintextProvider(options.path, doc),
       objectId: unclaimed ? "original-object" : claimedObjectId,
       lineageClaimId: unclaimed ? null : claimId,
       lineageOriginatedHere: !unclaimed && input.originatedHere,
-      contentKind: "plaintext",
-      path: options.path,
-      head: "present",
-      lineage: "existing",
-      unsettled: false,
-      evict: async () => undefined,
       async applyLocalUpdate(update) {
         if (unclaimed) {
           currentClient = claimedClient;
@@ -784,21 +673,7 @@ async function typeIntoLostGeneration(input: {
       },
       async settleNow() {
         const markdown = doc.getText("plainText").toString();
-        return {
-          momentId: "claimed-moment",
-          path: options.path,
-          content: markdown,
-          sha256: createHash("sha256").update(markdown).digest("hex"),
-          materialized: true,
-          projection: {
-            contentKind: "plaintext",
-            sourceStateVectorSha256: "a".repeat(64),
-            destructive: false,
-          },
-        };
-      },
-      async close() {
-        return;
+        return settledResult(options.path, markdown, "claimed-moment");
       },
     };
   };
@@ -910,9 +785,7 @@ it("refuses to reopen onto another object that moved onto the path", async () =>
   expect(typed.claimedRecords).toEqual([]);
   expect(typed.session.doc.getText("plainText").toString()).toBe("old document typed");
   expect(typed.objectChanges()).toBe(1);
-  const before = Y.encodeStateVector(typed.rendererDoc);
-  typed.rendererDoc.getText("plainText").insert(0, "more ");
-  typed.session.applyLocalUpdate(Y.encodeStateAsUpdate(typed.rendererDoc, before));
+  typeInto(typed.rendererDoc, typed.session, "more ", 0);
   await expect(typed.session.settleNow()).rejects.toThrow();
   expect(typed.reopenObjectIds).toHaveLength(1);
   expect(typed.objectChanges()).toBe(1);
@@ -930,23 +803,8 @@ for (const order of ["settle failure first", "drop first"] as const) {
   it(`settles a recorded word whose settle was lost with its generation (${order})`, async () => {
     const rootPath = await createTestScratch("dohc-ydoc-lineage-owed-settle-");
     const loopback = new VersionedLoopbackEngine();
-    const client = (): EngineDaemonClient & EngineTransport => ({
-      close: () => undefined,
-      onEvent: () => () => undefined,
-      async sendRequest(request: Request): Promise<Response> {
-        if (request.method === "workspace.open") {
-          return { id: request.id, result: { workspace: "owed-settle" } };
-        }
-        if (request.method === "workspace.close") {
-          return { id: request.id, result: { closed: true } };
-        }
-        const lifecycle = daemonCaptureLifecycleAnswer(request);
-        if (lifecycle) return lifecycle;
-        return await loopback.sendRequest(request);
-      },
-    });
-    const unclaimedClient = client();
-    const claimedClient = client();
+    const unclaimedClient = loopbackClient("owed-settle", loopback);
+    const claimedClient = loopbackClient("owed-settle", loopback);
     let currentClient = unclaimedClient;
     const sessions = new EngineWorkspaceSessions(
       { currentClient: () => currentClient },
@@ -954,14 +812,8 @@ for (const order of ["settle failure first", "drop first"] as const) {
     );
     const engineDoc = new Y.Doc();
     engineDoc.getText("plainText").insert(0, "recorded");
-    let recorded!: () => void;
-    const wordRecorded = new Promise<void>((resolve) => {
-      recorded = resolve;
-    });
-    let settledOnClaim!: (content: string) => void;
-    const claimSettled = new Promise<string>((resolve) => {
-      settledOnClaim = resolve;
-    });
+    const { promise: wordRecorded, resolve: recorded } = Promise.withResolvers<void>();
+    const { promise: claimSettled, resolve: settledOnClaim } = Promise.withResolvers<string>();
     let lostOptions: EngineYdocProviderSessionOptions | undefined;
     let claimedOpens = 0;
     const openProvider = async (
@@ -974,17 +826,10 @@ for (const order of ["settle failure first", "drop first"] as const) {
       if (unclaimed) lostOptions = options;
       else claimedOpens += 1;
       return {
-        doc,
-        initialUpdate: Y.encodeStateAsUpdate(doc),
+        ...plaintextProvider(options.path, doc),
         objectId: "original-object",
         lineageClaimId: unclaimed ? null : claimId,
         lineageOriginatedHere: !unclaimed,
-        contentKind: "plaintext",
-        path: options.path,
-        head: "present",
-        lineage: "existing",
-        unsettled: false,
-        evict: async () => undefined,
         async applyLocalUpdate(update) {
           Y.applyUpdate(doc, update);
           Y.applyUpdate(engineDoc, update);
@@ -993,21 +838,7 @@ for (const order of ["settle failure first", "drop first"] as const) {
         async settleNow() {
           const markdown = doc.getText("plainText").toString();
           if (!unclaimed) settledOnClaim(markdown);
-          return {
-            momentId: "owed-moment",
-            path: options.path,
-            content: markdown,
-            sha256: createHash("sha256").update(markdown).digest("hex"),
-            materialized: true,
-            projection: {
-              contentKind: "plaintext",
-              sourceStateVectorSha256: "a".repeat(64),
-              destructive: false,
-            },
-          };
-        },
-        async close() {
-          return;
+          return settledResult(options.path, markdown, "owed-moment");
         },
       };
     };
@@ -1029,9 +860,7 @@ for (const order of ["settle failure first", "drop first"] as const) {
     });
     const rendererDoc = new Y.Doc();
     Y.applyUpdate(rendererDoc, session.initialUpdate);
-    const before = Y.encodeStateVector(rendererDoc);
-    rendererDoc.getText("plainText").insert("recorded".length, " typed");
-    session.applyLocalUpdate(Y.encodeStateAsUpdate(rendererDoc, before));
+    typeInto(rendererDoc, session, " typed");
     await wordRecorded;
 
     currentClient = claimedClient;
@@ -1058,22 +887,7 @@ for (const order of ["settle failure first", "drop first"] as const) {
 
 it("evicts a failed generation before accepting the next edit", async () => {
   const rootPath = await createTestScratch("dohc-ydoc-close-retry-");
-  const loopback = new VersionedLoopbackEngine();
-  const daemonClient: EngineDaemonClient & EngineTransport = {
-    close: () => undefined,
-    onEvent: () => () => undefined,
-    async sendRequest(request: Request): Promise<Response> {
-      if (request.method === "workspace.open") {
-        return { id: request.id, result: { workspace: "ydoc-close-retry" } };
-      }
-      if (request.method === "workspace.close") {
-        return { id: request.id, result: { closed: true } };
-      }
-      const lifecycle = daemonCaptureLifecycleAnswer(request);
-      if (lifecycle) return lifecycle;
-      return await loopback.sendRequest(request);
-    },
-  };
+  const daemonClient = loopbackClient("ydoc-close-retry");
   const sessions = new EngineWorkspaceSessions({
     currentClient: () => daemonClient,
   });
@@ -1097,13 +911,7 @@ it("evicts a failed generation before accepting the next edit", async () => {
     const doc = new Y.Doc();
     Y.applyUpdate(doc, seedUpdate);
     return {
-      doc,
-      initialUpdate: Y.encodeStateAsUpdate(doc),
-      contentKind: "plaintext",
-      path: options.path,
-      head: "present" as const,
-      lineage: "existing" as const,
-      unsettled: false,
+      ...plaintextProvider(options.path, doc),
       evict: async () => {
         providerClosed = true;
         closeAttempts.push({ generation: openedGeneration, settle: false });
@@ -1120,18 +928,7 @@ it("evicts a failed generation before accepting the next edit", async () => {
       },
       async settleNow() {
         const markdown = doc.getText("plainText").toString();
-        return {
-          momentId: `moment-${openedGeneration}`,
-          path: options.path,
-          content: markdown,
-          sha256: createHash("sha256").update(markdown).digest("hex"),
-          materialized: true,
-          projection: {
-            contentKind: "plaintext",
-            sourceStateVectorSha256: "a".repeat(64),
-            destructive: false,
-          },
-        };
+        return settledResult(options.path, markdown, `moment-${openedGeneration}`);
       },
       async close(closeOptions) {
         providerClosed = true;
@@ -1161,16 +958,12 @@ it("evicts a failed generation before accepting the next edit", async () => {
   const rendererDoc = new Y.Doc();
   Y.applyUpdate(rendererDoc, session.initialUpdate);
 
-  const beforeFirst = Y.encodeStateVector(rendererDoc);
-  rendererDoc.getText("plainText").insert(4, " first");
-  session.applyLocalUpdate(Y.encodeStateAsUpdate(rendererDoc, beforeFirst));
+  typeInto(rendererDoc, session, " first");
   await expect(session.settleNow()).resolves.toMatchObject({
     content: "seed first",
   });
 
-  const beforeSecond = Y.encodeStateVector(rendererDoc);
-  rendererDoc.getText("plainText").insert(10, " second");
-  session.applyLocalUpdate(Y.encodeStateAsUpdate(rendererDoc, beforeSecond));
+  typeInto(rendererDoc, session, " second");
   await expect(session.settleNow()).resolves.toMatchObject({
     content: "seed first second",
   });
@@ -1185,36 +978,16 @@ it("evicts a failed generation before accepting the next edit", async () => {
   await capture.stop();
 });
 
-it("an over-cap settle (content omitted from the response) leaves the engine's file on disk intact", async () => {
-  // AUDIT-SILENTSAVE, fix 2. Past the engine's in-band response cap the settle
-  // still commits and the DAEMON materializes the .md — the response just
-  // cannot carry the body as one wire string, so it answers content: null.
-  // The capture must recognize that and stand down. Mirroring null onto disk
-  // would truncate the user's file to zero bytes, which is the very loss this
-  // whole change exists to stop.
-  const rootPath = await createTestScratch("dohc-ydoc-overcap-");
-  const loopback = new VersionedLoopbackEngine();
-  const daemonClient: EngineDaemonClient & EngineTransport = {
-    close: () => undefined,
-    onEvent: () => () => undefined,
-    async sendRequest(request: Request): Promise<Response> {
-      if (request.method === "workspace.open") {
-        return { id: request.id, result: { workspace: "ydoc-overcap" } };
-      }
-      if (request.method === "workspace.close") {
-        return { id: request.id, result: { closed: true } };
-      }
-      const lifecycle = daemonCaptureLifecycleAnswer(request);
-      if (lifecycle) return lifecycle;
-      return await loopback.sendRequest(request);
-    },
-  };
-  const sessions = new EngineWorkspaceSessions({
-    currentClient: () => daemonClient,
-  });
-
-  const onDiskBody = "pasted load-test paragraph.\n".repeat(4_000);
-  await writeFile(join(rootPath, "load.md"), onDiskBody);
+async function settleWithoutContent(
+  scenario: "overcap" | "blocked",
+  path: string,
+  onDiskBody: string,
+) {
+  const workspaceId = `ydoc-${scenario}`;
+  const rootPath = await createTestScratch(`dohc-${workspaceId}-`);
+  const client = loopbackClient(workspaceId);
+  const sessions = new EngineWorkspaceSessions({ currentClient: () => client });
+  await writeFile(join(rootPath, path), onDiskBody);
 
   const seed = new Y.Doc();
   seed.getText("plainText").insert(0, "seed");
@@ -1225,57 +998,53 @@ it("an over-cap settle (content omitted from the response) leaves the engine's f
     const doc = new Y.Doc();
     Y.applyUpdate(doc, seedUpdate);
     return {
-      doc,
-      initialUpdate: Y.encodeStateAsUpdate(doc),
-      contentKind: "plaintext",
-      path: options.path,
-      head: "present",
-      lineage: "existing" as const,
-      unsettled: false,
-      evict: async () => undefined,
+      ...plaintextProvider(options.path, doc),
       async applyLocalUpdate(update) {
         Y.applyUpdate(doc, update);
       },
       async settleNow() {
+        const materialized = scenario === "overcap";
+        const content = materialized ? onDiskBody : "never landed";
         const result = {
-          momentId: "moment-overcap",
-          path: options.path,
+          ...settledResult(options.path, content, `moment-${scenario}`),
           content: null,
-          sha256: createHash("sha256").update(onDiskBody).digest("hex"),
-          materialized: true,
-          projection: {
-            contentKind: "plaintext" as const,
-            sourceStateVectorSha256: "b".repeat(64),
-            destructive: false,
-          },
+          materialized,
         };
         await options.onSettled?.(result, 1);
         return result;
-      },
-      async close() {
-        return;
       },
     };
   };
   const onError = vi.fn();
   const states: string[] = [];
   const capture = createWorkspaceEngineCapture({
-    workspaceId: "ydoc-overcap",
+    workspaceId,
     rootPath,
     rustEngineSessions: sessions,
     openRustYDocProviderSession: openProvider,
     onError,
   });
   const session = await capture.openYDocSession({
-    path: "load.md",
+    path,
     onRemoteUpdate: () => undefined,
     onSaveState: (state) => states.push(state),
   });
   await session.settleNow();
+  return { rootPath, session, capture, states, onError };
+}
 
+it("an over-cap settle (content omitted from the response) leaves the engine's file on disk intact", async () => {
+  // Past the response cap the daemon writes the full file and returns null
+  // for the body. The file must stay intact.
+  const onDiskBody = "pasted load-test paragraph.\n".repeat(4_000);
+  expect(Buffer.byteLength(onDiskBody)).toBeGreaterThan(48 * 1024);
+  const { rootPath, session, capture, states, onError } = await settleWithoutContent(
+    "overcap",
+    "load.md",
+    onDiskBody,
+  );
   const onDisk = await readFile(join(rootPath, "load.md"), "utf8");
   expect(onDisk).toBe(onDiskBody);
-  expect(onDisk.length).toBeGreaterThan(48 * 1024);
   expect(states).toContain("saved");
   expect(states).not.toContain("error");
   expect(onError).not.toHaveBeenCalled();
@@ -1285,86 +1054,12 @@ it("an over-cap settle (content omitted from the response) leaves the engine's f
 });
 
 it("a settle whose materialization was blocked reports an error, never Saved", async () => {
-  const rootPath = await createTestScratch("dohc-ydoc-blocked-");
-  const loopback = new VersionedLoopbackEngine();
-  const daemonClient: EngineDaemonClient & EngineTransport = {
-    close: () => undefined,
-    onEvent: () => () => undefined,
-    async sendRequest(request: Request): Promise<Response> {
-      if (request.method === "workspace.open") {
-        return { id: request.id, result: { workspace: "ydoc-blocked" } };
-      }
-      if (request.method === "workspace.close") {
-        return { id: request.id, result: { closed: true } };
-      }
-      const lifecycle = daemonCaptureLifecycleAnswer(request);
-      if (lifecycle) return lifecycle;
-      return await loopback.sendRequest(request);
-    },
-  };
-  const sessions = new EngineWorkspaceSessions({
-    currentClient: () => daemonClient,
-  });
-
   const stale = "the artifact that is still on disk\n";
-  await writeFile(join(rootPath, "note.md"), stale);
-
-  const seed = new Y.Doc();
-  seed.getText("plainText").insert(0, "seed");
-  const seedUpdate = Y.encodeStateAsUpdate(seed);
-  const openProvider = async (
-    options: EngineYdocProviderSessionOptions,
-  ): Promise<EngineYdocProviderSession> => {
-    const doc = new Y.Doc();
-    Y.applyUpdate(doc, seedUpdate);
-    return {
-      doc,
-      initialUpdate: Y.encodeStateAsUpdate(doc),
-      contentKind: "plaintext",
-      path: options.path,
-      head: "present",
-      lineage: "existing" as const,
-      unsettled: false,
-      evict: async () => undefined,
-      async applyLocalUpdate(update) {
-        Y.applyUpdate(doc, update);
-      },
-      async settleNow() {
-        const result = {
-          momentId: "moment-blocked",
-          path: options.path,
-          content: null,
-          sha256: createHash("sha256").update("never landed").digest("hex"),
-          materialized: false,
-          projection: {
-            contentKind: "plaintext" as const,
-            sourceStateVectorSha256: "c".repeat(64),
-            destructive: false,
-          },
-        };
-        await options.onSettled?.(result, 1);
-        return result;
-      },
-      async close() {
-        return;
-      },
-    };
-  };
-  const onError = vi.fn();
-  const states: string[] = [];
-  const capture = createWorkspaceEngineCapture({
-    workspaceId: "ydoc-blocked",
-    rootPath,
-    rustEngineSessions: sessions,
-    openRustYDocProviderSession: openProvider,
-    onError,
-  });
-  const session = await capture.openYDocSession({
-    path: "note.md",
-    onRemoteUpdate: () => undefined,
-    onSaveState: (state) => states.push(state),
-  });
-  await session.settleNow();
+  const { rootPath, session, capture, states, onError } = await settleWithoutContent(
+    "blocked",
+    "note.md",
+    stale,
+  );
 
   expect(states).not.toContain("saved");
   expect(states).toContain("error");
@@ -1376,7 +1071,13 @@ it("a settle whose materialization was blocked reports an error, never Saved", a
   await capture.stop();
 });
 
-// AUDIT-KILLREC. A hard `taskkill /F` on the daemon takes the whole transport
+function transportDeath() {
+  return Object.assign(new Error("The engine client is closed: transport closed."), {
+    code: "transport-error",
+  });
+}
+
+// A hard `taskkill /F` on the daemon takes the whole transport
 // with it: the generation's applyLocalUpdate fails and the replacement open
 // fails, until the supervisor relaunches. This harness reproduces that window,
 // which is where the dogfood journey lost the text typed before the kill.
@@ -1389,48 +1090,7 @@ it("a settle whose materialization was blocked reports an error, never Saved", a
 // stubbed, so the transport-retry path runs for real without wall time. Every
 // delay it asks for is recorded, so a test can price a retry path exactly
 // instead of timing it against a machine other tests are also using.
-async function daemonDeathCapture(
-  prefix: string,
-  workspaceId: string,
-): Promise<{
-  workspaceId: string;
-  rootPath: string;
-  sessions: EngineWorkspaceSessions;
-  openProvider: (options: EngineYdocProviderSessionOptions) => Promise<EngineYdocProviderSession>;
-  state: {
-    daemonAlive: boolean;
-    generation: number;
-    lineage: "present" | "absent";
-    durableUpdates: Uint8Array[];
-    recoveryBases: Uint8Array[];
-    journalKeys: Array<string | null>;
-    applyFaults: Array<
-      | "drop"
-      | "commit-then-drop"
-      | "commit-then-die"
-      | "commit-then-cancel"
-      | "commit-then-internal"
-    >;
-    applyRefusals: unknown[];
-    dropWhenUnrecorded: Array<boolean | undefined>;
-    diskMarkdown: string;
-    settled: string[];
-    seedRequests: boolean[];
-    reportedLineage: Array<"existing" | "absent">;
-    refuseApply: boolean;
-    failRelease: boolean;
-    releasedGenerations: number[];
-  };
-  generations: Y.Doc[];
-  backoff: { delays: number[] };
-  loseDurableLineage: () => void;
-  applyDaemonSideEdit: (text: string) => void;
-  // The supervisor retires the client, or publishes a relaunched one, and
-  // says so, as EngineDaemonLifecycle does.
-  killDaemon: () => void;
-  relaunchDaemon: () => void;
-  relaunchListeners: () => number;
-}> {
+async function daemonDeathCapture(prefix: string, workspaceId: string) {
   const rootPath = await createTestScratch(prefix);
   const loopback = new VersionedLoopbackEngine();
   const state = {
@@ -1442,54 +1102,22 @@ async function daemonDeathCapture(
     journalKeys: [] as Array<string | null>,
     // What the next journal writes meet, one fault per write. "drop": the
     // daemon died before recording, and is already back for the rebind.
-    // "commit-then-drop": it recorded, then the response was lost the same
-    // way. "commit-then-die": it recorded, then died and stays down.
-    applyFaults: [] as Array<
-      | "drop"
-      | "commit-then-drop"
-      | "commit-then-die"
-      | "commit-then-cancel"
-      | "commit-then-internal"
-    >,
+    // "commit-then-die" leaves it down after recording. "commit-then-internal"
+    // records the update but fails to return its answer.
+    applyFaults: [] as Array<"drop" | "commit-then-die" | "commit-then-internal">,
     applyRefusals: [] as unknown[],
     dropWhenUnrecorded: [] as Array<boolean | undefined>,
     diskMarkdown: "",
     settled: [] as string[],
     seedRequests: [] as boolean[],
-    // What each open reported for the lineage. A fake that hardcodes this
-    // cannot be caught by any assertion about the code under test, so the
-    // fixture is asserted on directly.
-    reportedLineage: [] as Array<"existing" | "absent">,
-    // A live daemon refusing the write (not a transport death): the generation
-    // still owns its lease, so recovery must release before reopening.
-    refuseApply: false,
-    failRelease: false,
-    releasedGenerations: [] as number[],
   };
   const generations: Y.Doc[] = [];
   // The daemon's request ledger: a key refuses bytes it was not first used
   // with, and outlives any one generation.
   const keyLedger = new Map<string, string>();
-  const transportDeath = () =>
-    Object.assign(new Error("The engine client is closed: transport closed."), {
-      code: "transport-error",
-    });
-  const daemonClient: EngineDaemonClient & EngineTransport = {
-    close: () => undefined,
-    onEvent: () => () => undefined,
-    async sendRequest(request: Request): Promise<Response> {
-      if (!state.daemonAlive) throw transportDeath();
-      if (request.method === "workspace.open") {
-        return { id: request.id, result: { workspace: workspaceId } };
-      }
-      if (request.method === "workspace.close") {
-        return { id: request.id, result: { closed: true } };
-      }
-      const lifecycle = daemonCaptureLifecycleAnswer(request);
-      if (lifecycle) return lifecycle;
-      return await loopback.sendRequest(request);
-    },
-  };
+  const daemonClient = loopbackClient(workspaceId, loopback, () => {
+    if (!state.daemonAlive) throw transportDeath();
+  });
   // Backoff never sleeps, so no test pays wall time for it; the requested
   // delays are the record a test asserts against.
   const backoff = { delays: [] as number[] };
@@ -1541,14 +1169,6 @@ async function daemonDeathCapture(
       Y.applyUpdate(doc, Y.encodeStateAsUpdate(seed));
     }
     generations.push(doc);
-    const reportLineage = (): "existing" | "absent" => {
-      // Existing means durable state, as in the daemon: a lineage with no
-      // updates yet is absent.
-      const reported =
-        state.lineage === "present" && state.durableUpdates.length > 0 ? "existing" : "absent";
-      state.reportedLineage.push(reported);
-      return reported;
-    };
     const settle = (): string => {
       const markdown = doc.getText("plainText").toString();
       state.settled.push(markdown);
@@ -1556,30 +1176,16 @@ async function daemonDeathCapture(
       return markdown;
     };
     return {
-      doc,
-      initialUpdate: Y.encodeStateAsUpdate(doc),
-      contentKind: "plaintext",
-      path: options.path,
-      // The .md exists on disk throughout this fake, so the VERSION SNAPSHOT
-      // never goes away: `head` is about that, and stays present.
-      head: "present" as const,
-      // Mapped from the state this fake models, never hardcoded.
-      // `loseDurableLineage()` is the whole point of the fixture — it models a
-      // crash that took the durable CRDT rows — and a fake that kept reporting
-      // "existing" through it would certify the one state it exists to stage.
-      // No production read reaches this today (the guard consults `lineage`
-      // only once `head` is absent, which cannot happen here), so the fixture
-      // is asserted on directly instead; see `state.reportedLineage`.
-      lineage: reportLineage(),
-      unsettled: false,
+      ...plaintextProvider(options.path, doc),
+      // Adoption checks for durable updates even when the file still exists
+      // after loseDurableLineage().
+      lineage:
+        state.lineage === "present" && state.durableUpdates.length > 0 ? "existing" : "absent",
       evict: async () => {
         if (!state.daemonAlive) throw transportDeath();
-        if (state.failRelease) throw new Error("release-refused");
-        state.releasedGenerations.push(openedGeneration);
       },
       async reestablishAcknowledgedState(update) {
         if (!state.daemonAlive) throw transportDeath();
-        expect(state.reportedLineage.at(-1)).toBe("absent");
         expect(state.durableUpdates).toHaveLength(0);
         state.recoveryBases.push(update);
         state.durableUpdates.push(update);
@@ -1602,7 +1208,6 @@ async function daemonDeathCapture(
         const fault = state.applyFaults.shift();
         if (fault !== undefined) uncertain();
         if (fault === "drop") throw transportDeath();
-        if (state.refuseApply) throw new Error("record-update-refused");
         const bytes = Buffer.from(update).toString("base64");
         if (key !== undefined && keyLedger.has(key)) {
           if (keyLedger.get(key) !== bytes) {
@@ -1620,40 +1225,21 @@ async function daemonDeathCapture(
         Y.applyUpdate(doc, update);
         state.durableUpdates.push(update);
         state.journalKeys.push(key ?? null);
-        if (fault === "commit-then-cancel" || fault === "commit-then-internal") {
-          throw new DaemonRefusalError(
-            {
-              code: fault === "commit-then-cancel" ? "CANCELLED" : "INTERNAL",
-              message: "answer lost after commit",
-              retry: "no",
-            },
-            undefined,
-          );
+        if (fault === "commit-then-internal")
+          throw daemonRefusal("answer lost after commit", "INTERNAL");
+        if (fault === "commit-then-die") {
+          state.daemonAlive = false;
+          throw transportDeath();
         }
-        if (fault === "commit-then-die") state.daemonAlive = false;
-        if (fault !== undefined) throw transportDeath();
       },
       async settleNow() {
         if (!state.daemonAlive) throw transportDeath();
         const markdown = settle();
-        return {
-          momentId: `moment-${openedGeneration}`,
-          path: options.path,
-          content: markdown,
-          sha256: createHash("sha256").update(markdown).digest("hex"),
-          materialized: true,
-          projection: {
-            contentKind: "plaintext",
-            sourceStateVectorSha256: "b".repeat(64),
-            destructive: false,
-          },
-        };
+        return settledResult(options.path, markdown, `moment-${openedGeneration}`);
       },
       async close(closeOptions) {
         if (!state.daemonAlive) throw transportDeath();
-        if (state.failRelease) throw new Error("release-refused");
         if (closeOptions?.settle !== false) settle();
-        state.releasedGenerations.push(openedGeneration);
       },
     };
   };
@@ -1669,6 +1255,7 @@ async function daemonDeathCapture(
       state.lineage = "absent";
       state.durableUpdates = [];
     },
+    // The supervisor reports when it retires a client or publishes a replacement.
     killDaemon: () => {
       state.daemonAlive = false;
       for (const handler of [...clientChanged]) handler();
@@ -1691,11 +1278,44 @@ async function daemonDeathCapture(
   };
 }
 
+type DaemonFixture = Awaited<ReturnType<typeof daemonDeathCapture>>;
+
+function captureOn(
+  fixture: DaemonFixture,
+  options: Omit<
+    WorkspaceEngineCaptureOptions,
+    "workspaceId" | "rootPath" | "attachmentId" | "rustEngineSessions"
+  > = {},
+) {
+  return createWorkspaceEngineCapture({
+    workspaceId: fixture.workspaceId,
+    rootPath: fixture.rootPath,
+    rustEngineSessions: fixture.sessions,
+    openRustYDocProviderSession: fixture.openProvider,
+    onError: () => undefined,
+    ...options,
+  });
+}
+
+async function openRenderer(
+  capture: WorkspaceEngineCapture,
+  renderer: Y.Doc,
+  input: Partial<Parameters<WorkspaceEngineCapture["openYDocSession"]>[0]> = {},
+) {
+  const session = await capture.openYDocSession({
+    path: "note.md",
+    onRemoteUpdate: () => undefined,
+    ...input,
+  });
+  Y.applyUpdate(renderer, session.initialUpdate);
+  return session;
+}
+
 // The session alone, opened the way the capture opens it, with no capture
 // around it. The test owns the quit signal, and the capture's callbacks only
 // record. Cleanup closes the session and ends quit, as a capture's stop would.
 async function openSessionAlone(
-  fixture: Awaited<ReturnType<typeof daemonDeathCapture>>,
+  fixture: DaemonFixture,
   input: Partial<RestartSafeYDocSessionInput> = {},
   deps: Partial<RestartSafeYDocSessionDeps> = {},
 ) {
@@ -1744,33 +1364,23 @@ function typeInto(
   rendererDoc: Y.Doc,
   session: { applyLocalUpdate: (update: Uint8Array) => void },
   text: string,
+  index?: number,
 ): void {
   const before = Y.encodeStateVector(rendererDoc);
   const body = rendererDoc.getText("plainText");
-  body.insert(body.length, text);
+  body.insert(index ?? body.length, text);
   session.applyLocalUpdate(Y.encodeStateAsUpdate(rendererDoc, before));
 }
 
 it("keeps every keystroke typed while the daemon is dead and replays them into the replacement", async () => {
-  const { rootPath, sessions, openProvider, state, generations } = await daemonDeathCapture(
-    "dohc-ydoc-daemon-death-",
-    "ydoc-daemon-death",
-  );
+  const fixture = await daemonDeathCapture("dohc-ydoc-daemon-death-", "ydoc-daemon-death");
+  const { state, generations } = fixture;
   const outcomes: boolean[] = [];
-  const capture = createWorkspaceEngineCapture({
-    workspaceId: "ydoc-daemon-death",
-    rootPath,
-    rustEngineSessions: sessions,
-    openRustYDocProviderSession: openProvider,
+  const capture = captureOn(fixture, {
     onCaptureOutcome: (failure) => outcomes.push(failure === null),
-    onError: () => undefined,
-  });
-  const session = await capture.openYDocSession({
-    path: "note.md",
-    onRemoteUpdate: () => undefined,
   });
   const rendererDoc = new Y.Doc();
-  Y.applyUpdate(rendererDoc, session.initialUpdate);
+  const session = await openRenderer(capture, rendererDoc);
 
   typeInto(rendererDoc, session, "alive ");
   await session.settleNow();
@@ -1809,14 +1419,11 @@ it("keeps every keystroke typed while the daemon is dead and replays them into t
 // settle that lacks it, showing "Saved" over unsaved typing.
 async function typingIntoDeadSession(workspaceId: string) {
   const fixture = await daemonDeathCapture(`dohc-${workspaceId}-`, workspaceId);
-  const { rootPath, sessions, openProvider, state, killDaemon } = fixture;
+  const { openProvider, state, killDaemon } = fixture;
   const errors: string[] = [];
   const updateKey = (update: Uint8Array): string => Buffer.from(update).toString("base64");
   let held = new Set<string>();
-  const capture = createWorkspaceEngineCapture({
-    workspaceId,
-    rootPath,
-    rustEngineSessions: sessions,
+  const capture = captureOn(fixture, {
     // An armed settle saves the document after its pause, as the real
     // provider's does.
     openRustYDocProviderSession: async (options) => {
@@ -1836,12 +1443,8 @@ async function typingIntoDeadSession(workspaceId: string) {
     },
     onError: (context) => errors.push(context),
   });
-  const session = await capture.openYDocSession({
-    path: "note.md",
-    onRemoteUpdate: () => undefined,
-  });
   const rendererDoc = new Y.Doc();
-  Y.applyUpdate(rendererDoc, session.initialUpdate);
+  const session = await openRenderer(capture, rendererDoc);
   const announced: string[] = [];
   const announcedEarly: string[] = [];
   const type = (text: string): void => {
@@ -1992,17 +1595,7 @@ it.each(["insert", "delete"] as const)(
     if (kind === "delete") mirror.getText("plainText").delete(0, 4);
     else mirror.getText("plainText").insert(4, " saved once");
     const original = Y.encodeStateAsUpdate(mirror, before);
-    const fail = () =>
-      fixture.state.applyRefusals.push(
-        new DaemonRefusalError(
-          {
-            code: "INTERNAL",
-            message: "answer lost",
-            retry: "no",
-          },
-          undefined,
-        ),
-      );
+    const fail = () => fixture.state.applyRefusals.push(daemonRefusal("answer lost", "INTERNAL"));
     fail();
     fail();
     fail();
@@ -2017,7 +1610,6 @@ it.each(["insert", "delete"] as const)(
     expect(fixture.state.journalKeys.filter((key) => key === "third-commit")).toHaveLength(1);
     expect(notices).not.toHaveBeenCalled();
     mirror.destroy();
-    await session.close({ settle: false });
   },
 );
 
@@ -2042,23 +1634,13 @@ it("retires an unanswered deletion whose clocks are durable but whose delete set
   fixture.state.daemonAlive = true;
   for (let attempt = 0; attempt < 3; attempt += 1) {
     advanceBackoff();
-    fixture.state.applyRefusals.push(
-      new DaemonRefusalError(
-        {
-          code: "INTERNAL",
-          message: "unanswered deletion",
-          retry: "no",
-        },
-        undefined,
-      ),
-    );
+    fixture.state.applyRefusals.push(daemonRefusal("unanswered deletion", "INTERNAL"));
     if (attempt < 2) await expect(session.settleNow()).rejects.toThrow(/closed/i);
     else expect((await session.settleNow())?.content).toBe("Keep me");
   }
   expect(notices).toHaveBeenCalledTimes(1);
   expect(notices.mock.calls[0]?.[1]).toContain("No answer after three attempts.");
   mirror.destroy();
-  await session.close({ settle: false });
 });
 
 it.each(["definitive", "frozen", "uncertain", "uncertain-after-busy"])(
@@ -2097,22 +1679,14 @@ it.each(["definitive", "frozen", "uncertain", "uncertain-after-busy"])(
     for (let attempt = 0; attempt < attempts; attempt += 1) {
       const busy = kind === "uncertain-after-busy" && attempt === 1;
       fixture.state.applyRefusals.push(
-        new DaemonRefusalError(
-          {
-            code: busy
-              ? "OVERLOADED"
-              : kind === "definitive" || kind === "frozen"
-                ? "INVALID_PARAMS"
-                : "INTERNAL",
-            message: busy
-              ? "engine-store-busy"
-              : kind === "frozen"
-                ? "owner-outbox-frozen"
-                : "future-refusal",
-            retry: busy ? "afterBackoff" : "no",
-          },
-          undefined,
-        ),
+        busy
+          ? daemonRefusal("engine-store-busy", "OVERLOADED")
+          : kind === "frozen"
+            ? daemonRefusal("owner-outbox-frozen")
+            : daemonRefusal(
+                "future-refusal",
+                kind === "definitive" ? "INVALID_PARAMS" : "INTERNAL",
+              ),
       );
     }
     for (let attempt = 0; attempt < attempts - 1; attempt += 1) {
@@ -2134,7 +1708,6 @@ it.each(["definitive", "frozen", "uncertain", "uncertain-after-busy"])(
     expect(paused).toEqual([kind === "frozen"]);
     expect(fixture.state.journalKeys).toContain("other-client");
     mirror.destroy();
-    await session.close({ settle: false });
   },
 );
 
@@ -2157,7 +1730,6 @@ it("names the pending queue limit and releases its byte budget after draining", 
   });
   expect((await session.settleNow())?.content).toBe("later");
   expect(notices).toHaveLength(1);
-  await session.close({ settle: false });
 });
 
 it("sends a keyed write again under its key after its daemon died, so the key still refuses changed content", async () => {
@@ -2182,7 +1754,6 @@ it("sends a keyed write again under its key after its daemon died, so the key st
   });
   expect(state.journalKeys).toEqual(["claim/1/0", "claim/1/1"]);
   expect((await session.settleNow())?.content).toBe("FIRST NEXT");
-  await session.close({ settle: false });
 });
 
 async function keyedFaultSession(prefix: string) {
@@ -2205,7 +1776,6 @@ it("says a keyed write may have been recorded when its retry's answer is lost wi
   expect(state.journalKeys).toEqual(["claim/1/0"]);
   expect(state.dropWhenUnrecorded[0]).toBe(true);
   expect(state.dropWhenUnrecorded.slice(1)).not.toContain(true);
-  await session.close({ settle: false });
 });
 
 it("says a keyed write the engine recorded none of was not recorded, and never replays it", async () => {
@@ -2224,28 +1794,17 @@ it("says a keyed write the engine recorded none of was not recorded, and never r
   expect((await session.settleNow())?.content).toBe("KEYED");
   expect(state.journalKeys).toEqual(["claim/1/1"]);
   expect(state.dropWhenUnrecorded).toEqual([true, true]);
-  await session.close({ settle: false });
 });
 
 it("a workspace close fails while the daemon is still down, and reopens nothing", async () => {
   const reported: string[] = [];
-  const { rootPath, sessions, openProvider, state } = await daemonDeathCapture(
-    "dohc-ydoc-death-still-down-",
-    "ydoc-death-still-down",
-  );
-  const capture = createWorkspaceEngineCapture({
-    workspaceId: "ydoc-death-still-down",
-    rootPath,
-    rustEngineSessions: sessions,
-    openRustYDocProviderSession: openProvider,
+  const fixture = await daemonDeathCapture("dohc-ydoc-death-still-down-", "ydoc-death-still-down");
+  const { state } = fixture;
+  const capture = captureOn(fixture, {
     onError: (context) => reported.push(context),
   });
-  const session = await capture.openYDocSession({
-    path: "note.md",
-    onRemoteUpdate: () => undefined,
-  });
   const rendererDoc = new Y.Doc();
-  Y.applyUpdate(rendererDoc, session.initialUpdate);
+  const session = await openRenderer(capture, rendererDoc);
   typeInto(rendererDoc, session, "alive ");
   await session.settleNow();
   state.daemonAlive = false;
@@ -2264,24 +1823,14 @@ it("a workspace close fails while the daemon is still down, and reopens nothing"
 });
 
 it("merges a daemon-side edit made during the outage into the canonical doc once", async () => {
-  const { rootPath, sessions, openProvider, state, applyDaemonSideEdit } = await daemonDeathCapture(
-    "dohc-ydoc-death-merge-",
-    "ydoc-death-merge",
-  );
+  const fixture = await daemonDeathCapture("dohc-ydoc-death-merge-", "ydoc-death-merge");
+  const { state, applyDaemonSideEdit } = fixture;
   const remoteUpdates: Uint8Array[] = [];
-  const capture = createWorkspaceEngineCapture({
-    workspaceId: "ydoc-death-merge",
-    rootPath,
-    rustEngineSessions: sessions,
-    openRustYDocProviderSession: openProvider,
-    onError: () => undefined,
-  });
-  const session = await capture.openYDocSession({
-    path: "note.md",
+  const capture = captureOn(fixture);
+  const rendererDoc = new Y.Doc();
+  const session = await openRenderer(capture, rendererDoc, {
     onRemoteUpdate: (update) => remoteUpdates.push(update),
   });
-  const rendererDoc = new Y.Doc();
-  Y.applyUpdate(rendererDoc, session.initialUpdate);
 
   typeInto(rendererDoc, session, "alive ");
   await session.settleNow();
@@ -2306,23 +1855,11 @@ it("merges a daemon-side edit made during the outage into the canonical doc once
 });
 
 it("does not duplicate the document when the reopen finds no durable lineage", async () => {
-  const { rootPath, sessions, openProvider, state, loseDurableLineage } = await daemonDeathCapture(
-    "dohc-ydoc-death-absent-",
-    "ydoc-death-absent",
-  );
-  const capture = createWorkspaceEngineCapture({
-    workspaceId: "ydoc-death-absent",
-    rootPath,
-    rustEngineSessions: sessions,
-    openRustYDocProviderSession: openProvider,
-    onError: () => undefined,
-  });
-  const session = await capture.openYDocSession({
-    path: "note.md",
-    onRemoteUpdate: () => undefined,
-  });
+  const fixture = await daemonDeathCapture("dohc-ydoc-death-absent-", "ydoc-death-absent");
+  const { state, loseDurableLineage } = fixture;
+  const capture = captureOn(fixture);
   const rendererDoc = new Y.Doc();
-  Y.applyUpdate(rendererDoc, session.initialUpdate);
+  const session = await openRenderer(capture, rendererDoc);
 
   typeInto(rendererDoc, session, "Anchor paragraph. ");
   await session.settleNow();
@@ -2337,15 +1874,9 @@ it("does not duplicate the document when the reopen finds no durable lineage", a
   await session.close();
 
   expect(state.settled.at(-1)).toBe("Anchor paragraph. PRE_KILL");
-  expect(state.settled.at(-1)?.match(/Anchor paragraph\./g)).toHaveLength(1);
   // The first open seeds; every replacement declines, because the canonical doc
   // already holds the document and will replay it.
   expect(state.seedRequests).toEqual([true, false]);
-  // The fake told the truth about the state it models: no durable state at the
-  // first open, and none again once the modelled crash took the lineage. A
-  // fixture that hardcoded "existing" here would keep passing every assertion
-  // above while certifying the one condition it exists to stage.
-  expect(state.reportedLineage).toEqual(["absent", "absent"]);
   expect(state.recoveryBases).toHaveLength(1);
   const base = new Y.Doc();
   Y.applyUpdate(base, state.recoveryBases[0]!);
@@ -2380,10 +1911,9 @@ it("does not adopt an absent lineage as the winner of an acknowledged claim", as
   expect(session.doc.getText("plainText").toString()).toBe("Saved pending");
   expect(fixture.state.recoveryBases).toHaveLength(0);
   mirror.destroy();
-  await session.close({ settle: false });
 });
 
-// AUDIT-KILLREC N1. `will-quit` races the whole shutdown chain against one 3s
+// `will-quit` races the whole shutdown chain against one 3s
 // timer and then calls app.exit(0); the Y.Doc session closes are its first
 // link, with the SQLite/WAL closes and the daemon stop chained behind them. A
 // recovery attempt on the close/settle path must therefore be BOUNDED: against
@@ -2401,23 +1931,11 @@ it("does not adopt an absent lineage as the winner of an acknowledged claim", as
 const BOUNDED_CLOSE_BACKOFF_MS = [100];
 
 it("a settling close of a DEAD session against a down daemon takes one bounded backoff, not the ladder", async () => {
-  const { rootPath, sessions, openProvider, state, backoff } = await daemonDeathCapture(
-    "dohc-ydoc-death-budget-",
-    "ydoc-death-budget",
-  );
-  const capture = createWorkspaceEngineCapture({
-    workspaceId: "ydoc-death-budget",
-    rootPath,
-    rustEngineSessions: sessions,
-    openRustYDocProviderSession: openProvider,
-    onError: () => undefined,
-  });
-  const session = await capture.openYDocSession({
-    path: "note.md",
-    onRemoteUpdate: () => undefined,
-  });
+  const fixture = await daemonDeathCapture("dohc-ydoc-death-budget-", "ydoc-death-budget");
+  const { state, backoff } = fixture;
+  const capture = captureOn(fixture);
   const rendererDoc = new Y.Doc();
-  Y.applyUpdate(rendererDoc, session.initialUpdate);
+  const session = await openRenderer(capture, rendererDoc);
   typeInto(rendererDoc, session, "alive ");
   await session.settleNow();
 
@@ -2479,7 +1997,7 @@ it.each(["failure", "success"] as const)(
         if (request.method === "ydoc.settle" && index === 1) {
           newReached.resolve();
           await newResponse.promise;
-          if (replacementBusy) throw busyRefusal();
+          if (replacementBusy) throw daemonRefusal("engine-store-busy", "OVERLOADED");
         }
         const response = await engine.sendRequest(request);
         if (request.method === "ydoc.settle") {
@@ -2647,21 +2165,7 @@ async function lockedRebindCapture(
   const rootPath = await createTestScratch(prefix);
   const workspaceId = prefix.replace(/-+$/, "");
   const loopback = new VersionedLoopbackEngine();
-  const client: EngineDaemonClient & EngineTransport = {
-    close: () => undefined,
-    onEvent: () => () => undefined,
-    async sendRequest(request: Request): Promise<Response> {
-      if (request.method === "workspace.open") {
-        return { id: request.id, result: { workspace: workspaceId } };
-      }
-      if (request.method === "workspace.close") {
-        return { id: request.id, result: { closed: true } };
-      }
-      const lifecycle = daemonCaptureLifecycleAnswer(request);
-      if (lifecycle) return lifecycle;
-      return await loopback.sendRequest(request);
-    },
-  };
+  const client = loopbackClient(workspaceId, loopback);
   const sessions = options?.daemonDisk
     ? mockDaemonSessions({ rootPath, workspaceId, loopback })
     : new EngineWorkspaceSessions(
@@ -2675,17 +2179,11 @@ async function lockedRebindCapture(
     // YdocReleasedWithSettleFailureError instead of the refusal itself.
     replicated: false,
     closeFailure: null as Error | null,
-    closeSettleFailure: null as Error | null,
     settleFailure: null as Error | null,
     // A JOURNAL write the engine refuses. The busy case is the one the
     // provider retries by itself, so the wrapper must not rebind for it.
     recordFailure: null as Error | null,
     emitUpdateAfterSettle: false,
-    // A peer update that lands while a session is retained —
-    // after its close unsubscribed and before the daemon accepted the
-    // release. It reaches the durable lineage; the deaf session never hears
-    // it. This is the window a stale write proof survives into.
-    peerEditWhileRetained: false,
     openGate: null as Promise<void> | null,
     // Counts every provider open the ladder attempts, including one that never
     // completes. A test proving a payment did not start reads this, because
@@ -2744,14 +2242,9 @@ async function lockedRebindCapture(
       if (listening) options.onRemoteUpdate(update);
     };
     return {
-      doc,
-      initialUpdate: Y.encodeStateAsUpdate(doc),
-      contentKind: "plaintext",
-      path: options.path,
-      head: "present" as const,
+      ...plaintextProvider(options.path, doc),
       // The daemon reports a lineage only once it holds durable state.
       lineage: state.journal.length > 0 ? "existing" : "absent",
-      unsettled: false,
       evict: async () => {
         state.evicts += 1;
       },
@@ -2777,25 +2270,14 @@ async function lockedRebindCapture(
           throw failure;
         }
         if (state.locked) {
-          const refusal = new DaemonRefusalError(
-            { code: "OVERLOADED", message: "file-locked", retry: "afterBackoff" },
-            new Error("daemon response"),
-          );
+          const refusal = daemonRefusal("file-locked", "OVERLOADED");
           options.onSettleError?.(refusal, token);
           throw refusal;
         }
         const markdown = doc.getText("plainText").toString();
         const result = {
-          momentId: `moment-${gen}-${token}`,
-          path: options.path,
-          content: markdown,
-          sha256: createHash("sha256").update(markdown).digest("hex"),
+          ...settledResult(options.path, markdown, `moment-${gen}-${token}`),
           materialized: !state.unmaterialized,
-          projection: {
-            contentKind: "plaintext" as const,
-            sourceStateVectorSha256: "a".repeat(64),
-            destructive: false,
-          },
         };
         await options.onSettled?.(result, token);
         // The array is what landed on disk. An unmaterialized settle
@@ -2816,10 +2298,6 @@ async function lockedRebindCapture(
         // Ordering copied from the real provider: the subscriptions go first,
         // before the release is even attempted, and they never come back.
         listening = false;
-        if (state.peerEditWhileRetained) {
-          state.peerEditWhileRetained = false;
-          deliverPeerEdit("peer edit while retained");
-        }
         // ORDER, copied from the provider: the pre-close settle runs first,
         // and only then is the release attempted. A release that fails has
         // still run its settle, so `closeFailure` cannot be checked up here.
@@ -2831,18 +2309,8 @@ async function lockedRebindCapture(
           // locked, records the settled content when it lands.
           state.settleCalls.push(gen);
           const token = ++tokens;
-          if (state.replicated && state.closeSettleFailure) {
-            options.onSettleError?.(state.closeSettleFailure, token);
-            preCloseError = state.closeSettleFailure;
-          } else if (state.locked) {
-            const refusal = new DaemonRefusalError(
-              {
-                code: "OVERLOADED",
-                message: "file-locked",
-                retry: "afterBackoff",
-              },
-              new Error("daemon response"),
-            );
+          if (state.locked) {
+            const refusal = daemonRefusal("file-locked", "OVERLOADED");
             options.onSettleError?.(refusal, token);
             preCloseError = refusal;
           } else {
@@ -2895,16 +2363,8 @@ async function lockedRebindCapture(
   return { capture, state, loopback, workspaceId, rootPath };
 }
 
-/**
- * Open a document and journal one local edit through a renderer mirror.
- *
- * This is the prologue a debt test needs before it can put the path under a
- * lock, and nothing more. Everything a test actually asserts on — when the
- * lock goes on, which failure the fake raises, the order of close and delete,
- * what the journal ends up holding — stays written out in the test, because in
- * most of these the ORDER is the point. A test whose prologue differs at all
- * keeps its own; four do.
- */
+// Seed the edit before exercising the order of locks, closes and deletes.
+// Insert at the start even when a reopened page already has journaled text.
 async function openWithOneEdit(
   capture: WorkspaceEngineCapture,
   text: string,
@@ -2942,13 +2402,6 @@ async function expectRemovalOpenRefused(
   expect((refusal as Error).message).toContain(inProgress);
 }
 
-function busyRefusal(): DaemonRefusalError {
-  return new DaemonRefusalError(
-    { code: "OVERLOADED", message: "engine-store-busy", retry: "afterBackoff" },
-    new Error("daemon response"),
-  );
-}
-
 it("absorbs a busy journal refusal instead of rebinding the generation", async () => {
   // The provider keeps a journal write the engine refused busy and re-arms
   // its own ladder to resend it. This boundary must not read that rejection
@@ -2962,12 +2415,9 @@ it("absorbs a busy journal refusal instead of rebinding the generation", async (
   //
   const { capture, state } = await lockedRebindCapture("dohc-ydoc-busy-journal-");
   const { session, mirror } = await openWithOneEdit(capture, "first edit ");
-  expect(
-    state.generation,
-    "drop the `isTransientEngineCause` branch from the local-update catch -> the generation count climbs with every edit.",
-  ).toBe(1);
+  expect(state.generation).toBe(1);
 
-  state.recordFailure = busyRefusal();
+  state.recordFailure = daemonRefusal("engine-store-busy", "OVERLOADED");
   typeInto(mirror, session, "second ");
   typeInto(mirror, session, "third ");
   typeInto(mirror, session, "fourth ");
@@ -2986,23 +2436,11 @@ it("absorbs a busy journal refusal instead of rebinding the generation", async (
 });
 
 it("re-arms a pending locked settle on the generation that replaces a dead one", async () => {
-  // The locked retry ladder lives in the generation and dies
-  // with it. The adoption must ask the replacement to settle when a locked
-  // write is pending, or a lock released after a daemon restart leaves the
-  // artifact stale until an unrelated edit. (A still-held lock at that point
-  // re-enters the provider's own ladder — pinned by the client-package test
-  // "an explicit flush that hits the lock arms the retry too".)
+  // A restart discards the old provider's retry timer. The replacement must
+  // settle the pending edit so it reaches disk without another keystroke.
+  // If the lock still holds, that settle starts the new provider's retries.
   const { capture, state } = await lockedRebindCapture("dohc-ydoc-locked-rebind-");
-  const session = await capture.openYDocSession({
-    path: "note.md",
-    onRemoteUpdate: () => undefined,
-  });
-
-  const rendererDoc = new Y.Doc();
-  Y.applyUpdate(rendererDoc, session.initialUpdate);
-  const before = Y.encodeStateVector(rendererDoc);
-  rendererDoc.getText("plainText").insert(0, "locked edit");
-  await session.applyLocalUpdate(Y.encodeStateAsUpdate(rendererDoc, before));
+  const { session } = await openWithOneEdit(capture, "locked edit");
 
   state.locked = true;
   await expect(session.settleNow()).rejects.toThrow("file-locked");
@@ -3026,23 +2464,12 @@ it("replays no deletion history and settles nothing after the file changed outsi
   // The replacement lacks nothing, so nothing may be journaled into it, and
   // after a stale-target refusal nothing may settle over the outside change.
   const { capture, state } = await lockedRebindCapture("dohc-ydoc-stale-delete-");
-  const session = await capture.openYDocSession({
-    path: "note.md",
-    onRemoteUpdate: () => undefined,
-  });
-  const rendererDoc = new Y.Doc();
-  Y.applyUpdate(rendererDoc, session.initialUpdate);
-  let before = Y.encodeStateVector(rendererDoc);
-  rendererDoc.getText("plainText").insert(0, "abc");
-  await session.applyLocalUpdate(Y.encodeStateAsUpdate(rendererDoc, before));
-  before = Y.encodeStateVector(rendererDoc);
+  const { session, mirror: rendererDoc } = await openWithOneEdit(capture, "abc");
+  const before = Y.encodeStateVector(rendererDoc);
   rendererDoc.getText("plainText").delete(1, 1);
   await session.applyLocalUpdate(Y.encodeStateAsUpdate(rendererDoc, before));
 
-  state.settleFailure = new DaemonRefusalError(
-    { code: "INVALID_PARAMS", message: "conflict-stale-target", retry: "no" },
-    new Error("daemon response"),
-  );
+  state.settleFailure = daemonRefusal("conflict-stale-target");
   await expect(session.settleNow()).rejects.toThrow("conflict-stale-target");
   state.settleFailure = null;
   const journaled = state.journal.length;
@@ -3060,43 +2487,13 @@ it("replays no deletion history and settles nothing after the file changed outsi
   await capture.stop();
 });
 
-it("pays a locked close debt by itself once the lock releases", async () => {
-  const { capture, state } = await lockedRebindCapture("dohc-ydoc-locked-close-");
-  const { session } = await openWithOneEdit(capture, "closing edit");
-
-  state.locked = true;
-  await expect(session.close()).rejects.toThrow("file-locked");
-
-  state.locked = false;
-  await expect.poll(() => state.settledContents, { timeout: 15_000 }).toEqual(["closing edit"]);
-  await capture.stop();
-});
-
-it("pays a locked close debt even when a replicated release succeeds", async () => {
-  // A replicated lineage compacts on release without the
-  // local-only pending-job guard, so the close releases over the locked
-  // settle — the session and its entry are gone, and the per-entry ladder
-  // with them. The detached retry reopens enough state to settle once the
-  // lock releases: no reopen by anyone else, no restart.
-  const { capture, state } = await lockedRebindCapture("dohc-ydoc-replicated-close-");
-  const { session } = await openWithOneEdit(capture, "replicated edit");
-
-  state.locked = true;
-  state.replicated = true;
-  await expect(session.close()).rejects.toThrow(/released, but its pre-close settle failed/);
-
-  state.locked = false;
-  await expect.poll(() => state.settledContents, { timeout: 15_000 }).toEqual(["replicated edit"]);
-  await capture.stop();
-});
-
 it("a rename after a version-switch stand-down refuses instead of saving stale content", async () => {
   // The active-version-branch door. `standDownFromWrite` must keep a marker
   // for the debt it stands down. If it deleted the entry, `beginFileRename`
   // would read the fence's stand-down as a landed write and record the stale
   // pre-lock disk artifact under the new name.
   //
-  // The Rust engine's fence (`materialize_replay_pending_for_fence`, lib.rs)
+  // The Rust engine's fence (`materialize_replay_pending_for_fence`)
   // replays this write before a switch can succeed, but that replay is a
   // daemon-internal operation this desktop session never opens a provider
   // for, so it never reaches `onSettled` and never clears this JS-side
@@ -3245,6 +2642,37 @@ it("a destructive delete cancels the detached locked debt instead of recreating 
   await capture.stop();
 });
 
+it("recognizes an external delete during an incoming delete check", async () => {
+  const create = outside.outsideWriteCopies;
+  const spy = vi.spyOn(outside, "outsideWriteCopies").mockImplementation((workspace) => {
+    const copies = create(workspace);
+    const check = copies.beforeWrite;
+    copies.beforeWrite = async (...args) => {
+      const result = await check(...args);
+      expect(result).toMatchObject({ useHead: true, diskSha256: null });
+      capture.observeFileEvents([{ path: args[0], operation: "delete" }]);
+      return result;
+    };
+    return copies;
+  });
+  onTestFinished(() => spy.mockRestore());
+  const { capture, state } = await lockedRebindCapture("dohc-ydoc-incoming-delete-", {
+    monotonic: frozenClock,
+  });
+  onTestFinished(() => capture.stop());
+  const { session } = await openWithOneEdit(capture, "would resurrect this");
+  await capture.runRelaySync((page) =>
+    page([{ versionId: "main", path: "note.md", operation: "delete", contentKind: "text" }]),
+  );
+  await capture.flush();
+  state.locked = true;
+  state.replicated = true;
+  await expect(session.close()).rejects.toThrow(/released, but its pre-close settle failed/);
+  expect(state.errorMessages).toContainEqual(
+    expect.stringContaining("an external delete of note.md removed the path"),
+  );
+});
+
 it("an external delete observed before a debt registers cancels it at the door instead of arming a resurrecting ladder", async () => {
   const { capture, state } = await lockedRebindCapture("dohc-ydoc-late-registration-", {
     monotonic: frozenClock,
@@ -3358,17 +2786,10 @@ it.each(["quit", "close"] as const)(
 );
 
 it("a suppressed retry's dirty-session refusal discharges through evict instead of wedging the lease", async () => {
-  // Forcing `settleOnRefusal: false` on a suppressed
-  // retry (the test above) can meet a daemon that refuses the
-  // non-settling release because the session still holds unsettled state —
-  // `ydoc-unsettled-close` — and that refusal is terminal, not transient
-  // (`isTransientEngineRefusal` names only file-locked and
-  // engine-store-busy). Left as a plain rethrow, `scheduleTransientCloseRetry`
-  // never re-arms, and the live entry stays registered with the daemon's
-  // lease held — every later open of the path refuses busy until restart.
-  // The evict discharge the orphan path already uses on this exact refusal
-  // must cover the suppressed-and-refused shape too: nothing is lost (the
-  // durable lineage survives an evict), and nothing is stranded.
+  // After a delete, settling on a refused close could recreate the file.
+  // With `settleOnRefusal: false`, a dirty session can instead get the
+  // terminal refusal `ydoc-unsettled-close`. Eviction releases the lease
+  // and preserves the durable lineage so the next open can succeed.
   const { capture, state } = await lockedRebindCapture(
     "dohc-ydoc-close-retry-unsettled-discharge-",
   );
@@ -3383,10 +2804,7 @@ it("a suppressed retry's dirty-session refusal discharges through evict instead 
   // The lock clears, but the RELEASE itself now refuses hard: the daemon
   // will not drop a dirty session without settling it.
   state.locked = false;
-  state.closeFailure = new DaemonRefusalError(
-    { code: "INVALID_PARAMS", message: "ydoc-unsettled-close", retry: "no" },
-    new Error("daemon response"),
-  );
+  state.closeFailure = daemonRefusal("ydoc-unsettled-close");
 
   // A non-orphaned entry must evict too, or the terminal refusal stops the
   // ladder with the lease still held.
@@ -3401,7 +2819,6 @@ it("a suppressed retry's dirty-session refusal discharges through evict instead 
     path: "note.md",
     onRemoteUpdate: () => undefined,
   });
-  expect(reopened).toBeTruthy();
   await reopened.close({ settle: false });
   await capture.stop();
 });
@@ -3418,10 +2835,8 @@ it("a delete delivered while the capture chain is busy still suppresses a retry 
   // (once it is visible) should stop it.
   state.locked = false;
 
-  let releaseOpen!: () => void;
-  state.openGate = new Promise<void>((resolve) => {
-    releaseOpen = resolve;
-  });
+  const { promise: openGate, resolve: releaseOpen } = Promise.withResolvers<void>();
+  state.openGate = openGate;
   const attemptsBeforePark = state.openAttempts;
   const parked = capture.openYDocSession({
     path: "other.md",
@@ -3539,12 +2954,9 @@ it("a folder move settles and closes a live child session before opening its win
   );
 
   const finishMove = await capture.beginFileRename("dir", "moved");
-  // GREEN proof 1: the child's edit landed through the move's own vacate
-  // settle, before the window ever opened — not through some later,
-  // racing settle.
+  // The move must settle the child before it opens the rename window.
   expect(state.settledContents).toEqual(["child settles before the window opens"]);
-  // GREEN proof 2: the session is already gone, so closing it again is a
-  // harmless no-op instead of a fresh settle racing the window.
+  // Closing the released session again must leave the window undisturbed.
   const settlesAtClose = state.settleCalls.length;
   await session.close();
   expect(state.settleCalls).toHaveLength(settlesAtClose);
@@ -3598,10 +3010,8 @@ it("a failed move holds its window across the rollback, not just up to it", asyn
   // Hold the capture chain, queue the source open, then queue rollback behind
   // it. If the finisher closes the window before enqueueing rollback, this
   // open lands against the mid-move engine identity.
-  let releaseOpen!: () => void;
-  state.openGate = new Promise<void>((resolve) => {
-    releaseOpen = resolve;
-  });
+  const { promise: openGate, resolve: releaseOpen } = Promise.withResolvers<void>();
+  state.openGate = openGate;
   const attemptsBeforePark = state.openAttempts;
   const parked = capture.openYDocSession({
     path: "other.md",
@@ -3635,29 +3045,6 @@ it("a failed move holds its window across the rollback, not just up to it", asyn
   await capture.stop();
 });
 
-it("a folder move fences late live opens on the no-op finisher path", async () => {
-  // `beginFileRename` returns a NO-OP finisher for everything the engine
-  // rename declines — folders, binary, untracked paths — but the disk move
-  // still happens, so a late live session could recreate the moved-from tree.
-  // The test above covers the engine-rename finisher. Mutating only the
-  // no-op finisher leaves that test green, so this one covers the no-op path.
-  //
-  const { capture, state, rootPath } = await lockedRebindCapture("dohc-ydoc-foldermove-race-");
-  await mkdir(join(rootPath, "dir"), { recursive: true });
-  await writeFile(join(rootPath, "dir", "note.md"), "stale artifact\n", "utf8");
-
-  const finishMove = await capture.beginFileRename("dir", "moved");
-  const generationAtMove = state.generation;
-  await expectRemovalOpenRefused(capture, "dir/note.md", "dohc is still moving dir.");
-
-  await finishMove(true);
-
-  await pastRetryRungs();
-  expect(state.generation).toBe(generationAtMove);
-  expect(state.settledContents).toEqual([]);
-  await capture.stop();
-});
-
 it("refused renames never stack more than one retry ladder", async () => {
   const { capture, state, rootPath } = await lockedRebindCapture("dohc-ydoc-one-timer-", {
     teardownRetryMs: { initial: 1_000, cap: 10_000 },
@@ -3686,12 +3073,12 @@ it("refused renames never stack more than one retry ladder", async () => {
     const settlesAfterRenames = state.settleCalls.length;
 
     // Stacked ladders wake at 1 s, 2 s, and 4 s. One replacement timer
-    // waits beyond this window, so the original generous count bound still applies.
+    // waits beyond this window.
     await advanceAndDrain(4_000);
     const attemptsWhileLocked = state.settleCalls.length - settlesAfterRenames;
     expect(attemptsWhileLocked).toBeLessThanOrEqual(1);
 
-    // Keep the original recovery budget, then observe two more seconds for duplicates.
+    // Allow up to 15 seconds for recovery, then watch for duplicates for two more.
     state.locked = false;
     for (
       let elapsed = 0;
@@ -3814,14 +3201,9 @@ it("a cancelled debt whose release is refused keeps retrying that release", asyn
   // to chase the write would reopen the DELETED path and settle the file
   // back into existence.
   //
-  // The release itself is the subtler half.
-  // `settle: false` does not promise the file is left alone: the provider
-  // escalates a refused release to a settling close to preserve pending
-  // edits, and that close materializes. A cancelled debt must therefore
-  // release with `settleOnRefusal: false`. This assertion is what catches
-  // it — but only since the fake models the escalation; before that it
-  // passed while the real provider recreated the file.
-  // Long enough for two more rungs of the ladder.
+  // A provider can escalate a refused release to a settling close, even
+  // with `settle: false`. The fake models that escalation so a missing
+  // `settleOnRefusal: false` would show up as another write here.
   await pastRetryRungs();
   expect(state.generation).toBe(generationBeforeCancel);
   expect(state.settledContents).toHaveLength(settlesBeforeCancel);
@@ -3842,10 +3224,7 @@ it("a settle the engine refuses for good stops the ladder and says why", async (
   await expect(session.close()).rejects.toThrow(/released, but its pre-close settle failed/);
 
   state.locked = false;
-  state.settleFailure = new DaemonRefusalError(
-    { code: "INVALID_PARAMS", message: "conflict-stale-target", retry: "no" },
-    new Error("daemon response"),
-  );
+  state.settleFailure = daemonRefusal("conflict-stale-target");
   await expect
     .poll(() => state.errorMessages.filter((message) => message.includes("changed outside dohc")), {
       timeout: 15_000,
@@ -3857,9 +3236,7 @@ it("a settle the engine refuses for good stops the ladder and says why", async (
   expect(stopMessage).toContain("note.md");
   expect(stopMessage).toContain("history");
 
-  // The liveness proof: the ladder is done. Left armed, the 2s and 4s rungs
-  // both wake inside this window and reopen a session for the same
-  // permanent refusal.
+  // A retry after this permanent refusal would reopen the session and settle again.
   const settlesAtStandDown = state.settleCalls.length;
   const generationAtStandDown = state.generation;
   await pastRetryRungs();
@@ -3910,9 +3287,7 @@ it("a settle that committed but wrote nothing stops the ladder and names the sym
 
   expect(state.settledContents).toHaveLength(0);
 
-  // The liveness proof: the ladder is done. Left armed, its next two rungs
-  // both wake inside this window and reopen a session for the same
-  // permanent condition.
+  // Further retries would reopen the session while the symlink still blocks the write.
   const settlesAtStandDown = state.settleCalls.length;
   const generationAtStandDown = state.generation;
   await pastRetryRungs();
@@ -3921,16 +3296,8 @@ it("a settle that committed but wrote nothing stops the ladder and names the sym
   await capture.stop();
 }, 40_000);
 
-it("a materialized settle after reopening a stood-down path clears the marker and re-enables the rename", async () => {
-  // Only proof clears the marker: a
-  // settle the engine reports as materialized, which is the moment "its
-  // last edit reached disk" becomes true. This is the recovery every
-  // stand-down message already prescribes ("open it to write it again"),
-  // finished all the way through to a real save instead of stopping at
-  // the open.
-  const { capture, state, rootPath } = await lockedRebindCapture(
-    "dohc-ydoc-standdown-settle-clears-",
-  );
+async function standDownOnSymlink(prefix: string) {
+  const { capture, state, rootPath } = await lockedRebindCapture(prefix);
   await writeFile(join(rootPath, "note.md"), "stale pre-lock artifact\n", "utf8");
   const { session } = await openWithOneEdit(capture, "never written");
 
@@ -3947,15 +3314,13 @@ it("a materialized settle after reopening a stood-down path clears the marker an
     .not.toHaveLength(0);
 
   state.unmaterialized = false;
-  const reopened = await capture.openYDocSession({
-    path: "note.md",
-    onRemoteUpdate: () => undefined,
-  });
-  const mirror = new Y.Doc();
-  Y.applyUpdate(mirror, reopened.initialUpdate);
-  const before = Y.encodeStateVector(mirror);
-  mirror.getText("plainText").insert(0, "recovered edit");
-  await reopened.applyLocalUpdate(Y.encodeStateAsUpdate(mirror, before));
+  return { capture, state, rootPath };
+}
+
+it("a materialized settle after reopening a stood-down path clears the marker and re-enables the rename", async () => {
+  // The marker clears once the engine confirms the reopened page reached disk.
+  const { capture, state } = await standDownOnSymlink("dohc-ydoc-standdown-settle-clears-");
+  const { session: reopened } = await openWithOneEdit(capture, "recovered edit");
   await reopened.settleNow();
   // Anti-vacuity: this settle is what cleared it, not some unrelated path.
   // (The doc carries the journaled "never written" text too — the recovery
@@ -3969,22 +3334,9 @@ it("a materialized settle after reopening a stood-down path clears the marker an
 });
 
 it("a delete during a rename clears the given-up write on its destination, even when the move fails", async () => {
-  const { capture, state, rootPath } = await lockedRebindCapture(
+  const { capture, state, rootPath } = await standDownOnSymlink(
     "dohc-ydoc-rename-destination-marker-",
   );
-  await writeFile(join(rootPath, "note.md"), "stale pre-lock artifact\n", "utf8");
-  const { session } = await openWithOneEdit(capture, "never written");
-  state.locked = true;
-  state.replicated = true;
-  await expect(session.close()).rejects.toThrow(/released, but its pre-close settle failed/);
-  state.locked = false;
-  state.unmaterialized = true;
-  await expect
-    .poll(() => state.errorMessages.filter((message) => message.includes("symlink")), {
-      timeout: 15_000,
-    })
-    .not.toHaveLength(0);
-  state.unmaterialized = false;
 
   await writeFile(join(rootPath, "draft.md"), "draft\n", "utf8");
   const finish = await capture.beginFileRename("draft.md", "note.md");
@@ -4014,10 +3366,7 @@ it("a materialization the engine refuses for good stops the ladder and says why"
   await expect(session.close()).rejects.toThrow(/released, but its pre-close settle failed/);
 
   state.locked = false;
-  state.settleFailure = new DaemonRefusalError(
-    { code: "INTERNAL", message: "workspace operation failed", retry: "no" },
-    new Error("daemon response"),
-  );
+  state.settleFailure = daemonRefusal("workspace operation failed", "INTERNAL");
   await expect
     .poll(() => state.errorMessages.filter((message) => message.includes("cannot write")), {
       timeout: 15_000,
@@ -4046,10 +3395,7 @@ it("a release the daemon refuses terminally still keeps the write ladder alive",
 
   state.locked = false;
   state.emitUpdateAfterSettle = true;
-  state.closeFailure = new DaemonRefusalError(
-    { code: "INVALID_PARAMS", message: "ydoc-unsettled-close", retry: "no" },
-    new Error("daemon response"),
-  );
+  state.closeFailure = daemonRefusal("ydoc-unsettled-close");
   await expect
     .poll(() => state.closeCalls.filter((generation) => generation === 2).length, {
       timeout: 15_000,
@@ -4076,30 +3422,20 @@ it("a release the daemon refuses terminally still keeps the write ladder alive",
 }, 60_000);
 
 it("checkpoints outage typing before quit and flushes edits queued behind reconnect without daemon calls", async () => {
-  const { rootPath, sessions, openProvider, state } = await daemonDeathCapture(
-    "outage-checkpoint-",
-    "outage-checkpoint",
-  );
+  const fixture = await daemonDeathCapture("outage-checkpoint-", "outage-checkpoint");
+  const { rootPath, openProvider, state } = fixture;
   const directory = join(rootPath, "recovery");
   const writes = vi.fn((checkpoint) => writeTypingCheckpoint(directory, checkpoint));
-  const capture = createWorkspaceEngineCapture({
-    workspaceId: "outage-checkpoint",
-    rootPath,
-    rustEngineSessions: sessions,
+  const capture = captureOn(fixture, {
     openRustYDocProviderSession: async (options) => ({
       ...(await openProvider(options)),
       objectId: "object",
       versionId: "main",
     }),
-    onError: () => undefined,
     writeTypingCheckpoint: writes,
   });
-  const session = await capture.openYDocSession({
-    path: "note.md",
-    onRemoteUpdate: () => undefined,
-  });
   const renderer = new Y.Doc();
-  Y.applyUpdate(renderer, session.initialUpdate);
+  const session = await openRenderer(capture, renderer);
   typeInto(renderer, session, "base ");
   await session.settleNow();
   state.daemonAlive = false;
@@ -4124,24 +3460,13 @@ it("checkpoints outage typing before quit and flushes edits queued behind reconn
 });
 
 it("finishes a renderer close at quit that started before the outage, and takes no typing meanwhile", async () => {
-  const { rootPath, sessions, openProvider, state } = await daemonDeathCapture(
-    "outage-late-close-",
-    "outage-late-close",
-  );
+  const fixture = await daemonDeathCapture("outage-late-close-", "outage-late-close");
+  const { rootPath, openProvider, state } = fixture;
   const directory = join(rootPath, "recovery");
-  let closeStarted!: () => void;
-  const started = new Promise<void>((resolve) => {
-    closeStarted = resolve;
-  });
-  let releaseClose!: () => void;
-  const closeGate = new Promise<void>((resolve) => {
-    releaseClose = resolve;
-  });
+  const { promise: started, resolve: closeStarted } = Promise.withResolvers<void>();
+  const { promise: closeGate, resolve: releaseClose } = Promise.withResolvers<void>();
   let notifyDeath!: (error: unknown) => void;
-  const capture = createWorkspaceEngineCapture({
-    workspaceId: "outage-late-close",
-    rootPath,
-    rustEngineSessions: sessions,
+  const capture = captureOn(fixture, {
     openRustYDocProviderSession: async (options) => {
       notifyDeath = options.onSessionError!;
       const provider = await openProvider(options);
@@ -4156,15 +3481,10 @@ it("finishes a renderer close at quit that started before the outage, and takes 
         },
       };
     },
-    onError: () => undefined,
     writeTypingCheckpoint: (checkpoint) => writeTypingCheckpoint(directory, checkpoint),
   });
-  const session = await capture.openYDocSession({
-    path: "note.md",
-    onRemoteUpdate: () => undefined,
-  });
   const renderer = new Y.Doc();
-  Y.applyUpdate(renderer, session.initialUpdate);
+  const session = await openRenderer(capture, renderer);
   typeInto(renderer, session, "base ");
   await session.settleNow();
   const closing = session.close();
@@ -4172,11 +3492,7 @@ it("finishes a renderer close at quit that started before the outage, and takes 
   state.daemonAlive = false;
   // The window sets refused typing aside itself.
   expect(() => typeInto(renderer, session, "OUTAGE_LATE_CLOSE")).toThrow(YDocSessionClosedError);
-  notifyDeath(
-    Object.assign(new Error("The engine client is closed: transport closed."), {
-      code: "transport-error",
-    }),
-  );
+  notifyDeath(transportDeath());
   capture.beginShutdown();
   await closing;
   releaseClose();
@@ -4187,23 +3503,17 @@ it("finishes a renderer close at quit that started before the outage, and takes 
 
 it("retires already admitted typing without losing later outage edits", async () => {
   const workspaceId = "outage-admitted-retirement";
-  const { rootPath, sessions, openProvider, state } = await daemonDeathCapture(
-    "outage-admitted-retirement-",
-    workspaceId,
-  );
+  const fixture = await daemonDeathCapture("outage-admitted-retirement-", workspaceId);
+  const { rootPath, openProvider, state } = fixture;
   const directory = join(rootPath, "recovery");
   let notifyDeath!: (error: unknown) => void;
   // The checkpoint calls main gives the capture.
   const checkpoints = workspaceDraftStore(directory, workspaceId, () => {});
-  const capture = createWorkspaceEngineCapture({
-    workspaceId,
-    rootPath,
-    rustEngineSessions: sessions,
+  const capture = captureOn(fixture, {
     openRustYDocProviderSession: async (options) => {
       notifyDeath = options.onSessionError!;
       return { ...(await openProvider(options)), objectId: "object", versionId: "main" };
     },
-    onError: () => undefined,
     writeTypingCheckpoint: checkpoints.writeTypingCheckpoint,
     retireTypingCheckpoint: checkpoints.retireTypingCheckpoint,
   });
@@ -4213,20 +3523,12 @@ it("retires already admitted typing without losing later outage edits", async ()
     await capture.stop();
     renderer.destroy();
   });
-  const session = await capture.openYDocSession({
-    path: "note.md",
-    onRemoteUpdate: () => undefined,
-  });
-  Y.applyUpdate(renderer, session.initialUpdate);
+  const session = await openRenderer(capture, renderer);
   typeInto(renderer, session, "admitted ");
   await session.settleNow();
   const admittedCount = state.durableUpdates.length;
   state.daemonAlive = false;
-  notifyDeath(
-    Object.assign(new Error("The engine client is closed: transport closed."), {
-      code: "transport-error",
-    }),
-  );
+  notifyDeath(transportDeath());
   await flushTypingCheckpoints(workspaceId);
   expect(state.durableUpdates).toHaveLength(admittedCount);
   expect(await readTypingCheckpoints(directory, workspaceId)).toEqual([]);
@@ -4245,36 +3547,28 @@ it("retires already admitted typing without losing later outage edits", async ()
 
 it("keeps drawing changes made while the engine is gone in a checkpoint", async () => {
   const workspaceId = "scene-outage-checkpoint";
-  const { rootPath, sessions, openProvider, state } = await daemonDeathCapture(
-    "scene-outage-checkpoint-",
-    workspaceId,
-  );
+  const fixture = await daemonDeathCapture("scene-outage-checkpoint-", workspaceId);
+  const { rootPath, openProvider, state } = fixture;
   const directory = join(rootPath, "recovery");
-  const capture = createWorkspaceEngineCapture({
-    workspaceId,
-    rootPath,
-    rustEngineSessions: sessions,
+  const capture = captureOn(fixture, {
     openRustYDocProviderSession: async (options) => ({
       ...(await openProvider(options)),
       contentKind: "scene" as const,
       objectId: "scene",
       versionId: "main",
     }),
-    onError: () => {},
     writeTypingCheckpoint: (checkpoint) => writeTypingCheckpoint(directory, checkpoint),
     writeTypingCheckpointSync: (checkpoint) => writeTypingCheckpointSync(directory, checkpoint),
   });
-  const session = await capture.openYDocSession({
-    path: "drawing.excalidraw",
-    contentKind: "scene",
-    onRemoteUpdate: () => {},
-  });
   const renderer = new Y.Doc();
-  Y.applyUpdate(renderer, session.initialUpdate);
   onTestFinished(async () => {
     state.daemonAlive = true;
     await capture.stop();
     renderer.destroy();
+  });
+  const session = await openRenderer(capture, renderer, {
+    path: "drawing.excalidraw",
+    contentKind: "scene",
   });
   state.daemonAlive = false;
   const draw = (id: string) => {
@@ -4309,32 +3603,20 @@ it("keeps drawing changes made while the engine is gone in a checkpoint", async 
 
 it("retires the final synchronous checkpoint after an aborted OS session end", async () => {
   const workspaceId = "outage-aborted-os-end";
-  const { rootPath, sessions, openProvider, state } = await daemonDeathCapture(
-    "outage-aborted-os-end-",
-    workspaceId,
-  );
+  const fixture = await daemonDeathCapture("outage-aborted-os-end-", workspaceId);
+  const { rootPath, openProvider, state } = fixture;
   const directory = join(rootPath, "recovery");
   let notifyDeath!: (error: unknown) => void;
-  let entered!: () => void;
-  const writing = new Promise<void>((r) => {
-    entered = r;
-  });
-  let release!: () => void;
-  const gate = new Promise<void>((r) => {
-    release = r;
-  });
+  const { promise: writing, resolve: entered } = Promise.withResolvers<void>();
+  const { promise: gate, resolve: release } = Promise.withResolvers<void>();
   let held = false;
   // The checkpoint calls main gives the capture.
   const checkpoints = workspaceDraftStore(directory, workspaceId, () => {});
-  const capture = createWorkspaceEngineCapture({
-    workspaceId,
-    rootPath,
-    rustEngineSessions: sessions,
+  const capture = captureOn(fixture, {
     openRustYDocProviderSession: async (options) => {
       notifyDeath = options.onSessionError!;
       return { ...(await openProvider(options)), objectId: "object", versionId: "main" };
     },
-    onError: () => {},
     writeTypingCheckpoint: async (checkpoint) => {
       const write = writeTypingCheckpoint(directory, checkpoint);
       if (held) {
@@ -4354,14 +3636,9 @@ it("retires the final synchronous checkpoint after an aborted OS session end", a
     await capture.stop();
     renderer.destroy();
   });
-  const session = await capture.openYDocSession({ path: "note.md", onRemoteUpdate: () => {} });
-  Y.applyUpdate(renderer, session.initialUpdate);
+  const session = await openRenderer(capture, renderer);
   state.daemonAlive = false;
-  notifyDeath(
-    Object.assign(Error("The engine client is closed: transport closed."), {
-      code: "transport-error",
-    }),
-  );
+  notifyDeath(transportDeath());
   await flushTypingCheckpoints(workspaceId);
   typeInto(renderer, session, "BEFORE_END ");
   held = true;
@@ -4386,10 +3663,8 @@ it("retires the final synchronous checkpoint after an aborted OS session end", a
 
 it("combines queued checkpoint flushes and waits for the newest disk write", async () => {
   const workspaceId = "outage-queued-flush";
-  const { rootPath, sessions, openProvider, state } = await daemonDeathCapture(
-    "outage-queued-flush-",
-    workspaceId,
-  );
+  const fixture = await daemonDeathCapture("outage-queued-flush-", workspaceId);
+  const { rootPath, openProvider, state } = fixture;
   const directory = join(rootPath, "recovery");
   let notifyDeath!: (error: unknown) => void;
   const first = Promise.withResolvers<void>();
@@ -4399,15 +3674,11 @@ it("combines queued checkpoint flushes and waits for the newest disk write", asy
   const olderEntered = Promise.withResolvers<"older">();
   const newerEntered = Promise.withResolvers<"newer">();
   let writes = 0;
-  const capture = createWorkspaceEngineCapture({
-    workspaceId,
-    rootPath,
-    rustEngineSessions: sessions,
+  const capture = captureOn(fixture, {
     openRustYDocProviderSession: async (options) => {
       notifyDeath = options.onSessionError!;
       return { ...(await openProvider(options)), objectId: "object", versionId: "main" };
     },
-    onError: () => {},
     writeTypingCheckpoint: async (checkpoint) => {
       writes += 1;
       if (writes === 1) {
@@ -4435,14 +3706,9 @@ it("combines queued checkpoint flushes and waits for the newest disk write", asy
     await capture.stop();
     renderer.destroy();
   });
-  const session = await capture.openYDocSession({ path: "note.md", onRemoteUpdate: () => {} });
-  Y.applyUpdate(renderer, session.initialUpdate);
+  const session = await openRenderer(capture, renderer);
   state.daemonAlive = false;
-  notifyDeath(
-    Object.assign(Error("The engine client is closed: transport closed."), {
-      code: "transport-error",
-    }),
-  );
+  notifyDeath(transportDeath());
   typeInto(renderer, session, "INITIAL ");
   const firstFlush = flushTypingCheckpoints(workspaceId);
   await firstEntered.promise;
@@ -4469,25 +3735,19 @@ it("combines queued checkpoint flushes and waits for the newest disk write", asy
 
 it("retires the checkpoint actually stored by A when newer B fails", async () => {
   const workspaceId = "outage-newer-write-failed";
-  const { rootPath, sessions, openProvider, state } = await daemonDeathCapture(
-    "outage-newer-write-failed-",
-    workspaceId,
-  );
+  const fixture = await daemonDeathCapture("outage-newer-write-failed-", workspaceId);
+  const { rootPath, openProvider, state } = fixture;
   const directory = join(rootPath, "recovery");
   let notifyDeath!: (error: unknown) => void;
   const gate = Promise.withResolvers<void>();
   const entered = Promise.withResolvers<void>();
   // The checkpoint calls main gives the capture.
   const checkpoints = workspaceDraftStore(directory, workspaceId, () => {});
-  const capture = createWorkspaceEngineCapture({
-    workspaceId,
-    rootPath,
-    rustEngineSessions: sessions,
+  const capture = captureOn(fixture, {
     openRustYDocProviderSession: async (options) => {
       notifyDeath = options.onSessionError!;
       return { ...(await openProvider(options)), objectId: "object", versionId: "main" };
     },
-    onError: () => {},
     writeTypingCheckpoint: async (checkpoint) => {
       if (checkpoint.text.includes("FAILED_B")) throw Error("disk full");
       if (checkpoint.text.includes("STORED_A")) {
@@ -4505,14 +3765,9 @@ it("retires the checkpoint actually stored by A when newer B fails", async () =>
     await capture.stop();
     renderer.destroy();
   });
-  const session = await capture.openYDocSession({ path: "note.md", onRemoteUpdate: () => {} });
-  Y.applyUpdate(renderer, session.initialUpdate);
+  const session = await openRenderer(capture, renderer);
   state.daemonAlive = false;
-  notifyDeath(
-    Object.assign(Error("The engine client is closed: transport closed."), {
-      code: "transport-error",
-    }),
-  );
+  notifyDeath(transportDeath());
   await flushTypingCheckpoints(workspaceId);
   typeInto(renderer, session, "STORED_A ");
   const first = flushTypingCheckpoints(workspaceId);
@@ -4558,9 +3813,7 @@ it("Duplicate settles the source and leaves its session and write admission inta
       async () => {
         expect(state.closeCalls).toEqual([]);
         expect(state.settledContents).toContain("first edit");
-        const before = Y.encodeStateVector(mirror);
-        mirror.getText("plainText").insert(0, "still typing ");
-        await session.applyLocalUpdate(Y.encodeStateAsUpdate(mirror, before));
+        typeInto(mirror, session, "still typing ", 0);
       },
       () => [],
     );

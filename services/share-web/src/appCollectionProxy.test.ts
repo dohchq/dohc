@@ -15,8 +15,6 @@ function forward(
     relayUrl: "https://relay.example.org",
     publicationId: "a".repeat(64),
     authorityRevision: 7,
-    capability: "cap",
-    profileSecret: "profile",
     signal: new AbortController().signal,
     fetchRelay,
   });
@@ -28,10 +26,7 @@ it("fixes relay destination and revision without forwarding browser credentials"
         "a".repeat(64) +
         "/collection?authorityRevision=7&limit=5&afterPath=responses%2Fa.md",
     );
-    expect(Object.fromEntries(request.headers)).toEqual({
-      authorization: "LinkCapability cap",
-      "x-dohc-link-profile-secret": "profile",
-    });
+    expect(Object.fromEntries(request.headers)).toEqual({});
     expect(request.redirect).toBe("manual");
     return Response.json({ records: [], nextPath: null });
   });
@@ -54,4 +49,20 @@ it("rejects invalid and oversized requests before relay access", async () => {
   expect((await forward({ ...list, extra: "x".repeat(17000) }, relay)).status).toBe(404);
   expect((await forward(list, relay, "text/plain")).status).toBe(404);
   expect(calls).toBe(0);
+});
+
+it("reports a lost write reply as unavailable", async () => {
+  const response = await forward(
+    {
+      id: "one",
+      op: "collection.create",
+      idempotencyKey: "first",
+      fields: { destination: "Tokyo" },
+    },
+    async () => {
+      throw new Error("connection lost");
+    },
+  );
+  expect(response.status).toBe(503);
+  expect(await response.json()).toMatchObject({ code: "link_unavailable" });
 });

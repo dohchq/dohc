@@ -35,7 +35,6 @@ export function ForwardWorkspaceDialog(props: {
   // An answer for a dialog that is gone, or for another agent or workspace, changes nothing.
   const asks = useRequestSequence([workspaceId, agent.id]);
   const id = useId();
-  const panel = useRef<HTMLDivElement>(null);
   const confirm = useRef<HTMLButtonElement>(null);
   useOpeningFocus(() => confirm.current);
   // A refusal leaves focus on the button that asks again.
@@ -67,7 +66,6 @@ export function ForwardWorkspaceDialog(props: {
   const from = props.workspaceName.trim() || "this workspace";
   return (
     <Overlay
-      panelRef={panel}
       panelProps={confirmPanel(`${id}-title`, `${id}-body`)}
       onClose={() => {
         if (!busyRef.current) props.onClose();

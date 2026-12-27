@@ -48,14 +48,9 @@ const UNLOAD_COPY: Record<
   quit: { title: "Quit", verb: "quits", confirm: "Quit anyway", icon: Power },
 };
 
-// The guard cannot tell one unload's beforeunload from another's, but the
-// user asked for a specific action by name — confirming must resume that
-// action, never swap it for a plain exit. In-app
-// reloads route through here so the guard knows what it blocked: one slot,
-// consumed by the next beforeunload, cleared when the request itself fails
-// without unloading. Quits are decided before they start (main asks), and
-// update installs are decided before quitAndInstall is ever called — neither
-// uses this slot.
+// The next beforeunload consumes the pending reload, quit or update. Remember
+// the exact action so confirmation can resume it. A failed reload or install
+// clears its own pending attempt.
 type PendingUnload = {
   kind: "reload" | "update" | "quit";
   // Re-runs the blocked action. Resolves true when the action was accepted

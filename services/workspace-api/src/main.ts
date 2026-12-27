@@ -1,4 +1,4 @@
-import { fatal, installShutdown, parseGracePeriodMs, withConnectRetry } from "@dohc/service-http";
+import { fatal, installShutdown, withConnectRetry } from "@dohc/service-http";
 import { createServiceAnalyticsClient } from "@dohc/service-http/telemetry";
 import {
   createWorkspaceAuth,
@@ -6,6 +6,7 @@ import {
   signOutUnverifiedAccounts,
 } from "@dohc/workspace-auth/betterAuth";
 import { signUpInviteKey } from "@dohc/workspace-auth/signUp";
+import { ACCOUNT_POOL, closeTimedOutConnections } from "@dohc/workspace-auth/accountPool";
 import { accountStoreGuard } from "@dohc/workspace-auth/accountStore";
 import {
   createSmtpSender,
@@ -32,8 +33,7 @@ try {
   config = readConfig(process.env);
 } catch (error) {
   if (!(error instanceof ConfigError)) throw error;
-  console.error(`FATAL: ${error.message}`);
-  process.exit(1);
+  fatal(`FATAL: ${error.message}`);
 }
 
 // NODE_ENV=test may capture mail in memory so a test can read the link back.
@@ -56,9 +56,9 @@ const pool = new Pool({
   onConnect: accountStoreGuard(namespace, fatal),
   connectionString: config.postgresUrl,
   connectionTimeoutMillis: 3000,
-  query_timeout: 5000,
-  statement_timeout: 5000,
+  ...ACCOUNT_POOL,
 });
+closeTimedOutConnections(pool);
 // Each connection logs its own failure, idle or in use. A query on a failed
 // connection still fails in its caller. The pool also reports an idle
 // connection's failure, which the connection's own listener logs.
@@ -113,8 +113,7 @@ if (config.signUp) {
   try {
     await signOutUnverifiedAccounts(pool);
   } catch {
-    console.error("FATAL: Signing out accounts without a verified email failed.");
-    process.exit(1);
+    fatal("FATAL: Signing out accounts without a verified email failed.");
   }
 }
 
@@ -212,12 +211,7 @@ server.listen(config.port, config.bindHost, () => {
 });
 
 installShutdown(server, {
-  gracePeriodMs: parseGracePeriodMs(
-    process.env.NODE_ENV === "test"
-      ? process.env.DOHC_WORKSPACE_API_TEST_SHUTDOWN_GRACE_PERIOD_MS
-      : undefined,
-    10_000,
-  ),
+  gracePeriodMs: 10_000,
   onClosed: async () => {
     try {
       await Promise.allSettled([analytics?.flush(), pool.end()]);

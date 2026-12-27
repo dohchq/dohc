@@ -1,3 +1,4 @@
+import { documentCollectionFolder } from "@dohc/workspace-contracts/collection";
 import { collectionWords } from "@dohc/interface-words/collections";
 import type { TableTarget } from "../../collections/collectionStore";
 import { documentCollectionName, type NamedFolder } from "../../collections/documentCollectionName";
@@ -72,13 +73,6 @@ function startPage({ browser }: Web, origin: string) {
   const address = browser.profile === "incognito" ? null : phonePageUrl(url, origin);
   const name = safeBrowserTitle(browser.title, url.href) || url.host;
   return { address, source: { kind: "browser", name, host: url.host, desktop: !address } as const };
-}
-
-/** The folder of a Document Collection placed by its collection.yaml, as the desktop places one, or null. */
-export function documentCollectionFolder(path: string): string | null {
-  if (!path.endsWith("/collection.yaml")) return null;
-  const folder = path.slice(0, -"/collection.yaml".length);
-  return folder.length > 0 ? folder : null;
 }
 
 export function fileSource(path: string, collections: readonly NamedFolder[] | null): Source {

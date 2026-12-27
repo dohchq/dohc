@@ -22,20 +22,17 @@ describe("share-web client addresses", () => {
     ).toEqual(["198.51.100.1", "198.51.100.2"]);
   });
 
-  it.each(["198.51.100.1"])("ignores spoofed forwarding from untrusted peer %s", (peer) => {
-    expect(clientAddress(peer, "127.0.0.1, 203.0.113.8", trusted())).toBe("198.51.100.1");
+  it("ignores spoofed forwarding from an untrusted peer", () => {
+    expect(clientAddress("198.51.100.1", "127.0.0.1, 203.0.113.8", trusted())).toBe("198.51.100.1");
   });
 
-  it.each(["203.0.113.1, 198.51.100.1"])(
-    "ignores untrusted prefixes before the client in %s",
-    (prefix) => {
-      expect(
-        clientAddress(
-          "127.0.0.1",
-          `${prefix}, 198.51.100.2, 10.0.0.2`,
-          trusted("127.0.0.1,10.0.0.2"),
-        ),
-      ).toBe("198.51.100.2");
-    },
-  );
+  it("ignores untrusted prefixes before the client behind two trusted proxies", () => {
+    expect(
+      clientAddress(
+        "127.0.0.1",
+        "203.0.113.1, 198.51.100.1, 198.51.100.2, 10.0.0.2",
+        trusted("127.0.0.1,10.0.0.2"),
+      ),
+    ).toBe("198.51.100.2");
+  });
 });

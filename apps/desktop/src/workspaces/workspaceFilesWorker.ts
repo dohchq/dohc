@@ -10,7 +10,6 @@ type FilesResult = { files: WorkspaceFileEntry[]; folders: string[] };
 export function createWorkspaceFilesWorker() {
   let worker: Worker | undefined;
   let serial = Promise.resolve();
-  let nextId = 0;
   let disposed = false;
   function send(request: FilesRequest): Promise<FilesResult> {
     if (disposed) return Promise.reject(new Error("Workspace file reader is closed."));
@@ -21,7 +20,6 @@ export function createWorkspaceFilesWorker() {
       ),
     );
     const current = worker;
-    const id = ++nextId;
     return new Promise((resolve, reject) => {
       const cleanup = () => {
         current.off("message", message);
@@ -36,8 +34,7 @@ export function createWorkspaceFilesWorker() {
         reject(error);
       };
       const exited = (code: number) => failed(new Error(`Workspace file reader exited (${code}).`));
-      const message = (answer: { id: number; result?: FilesResult; error?: string }) => {
-        if (answer.id !== id) return;
+      const message = (answer: { result?: FilesResult; error?: string }) => {
         cleanup();
         if (answer.result) resolve(answer.result);
         else reject(new Error(answer.error ?? "Workspace file read failed."));
@@ -46,7 +43,7 @@ export function createWorkspaceFilesWorker() {
       current.on("message", message);
       current.on("error", failed);
       current.on("exit", exited);
-      current.postMessage({ id, request });
+      current.postMessage(request);
     });
   }
   function run(request: FilesRequest): Promise<FilesResult> {

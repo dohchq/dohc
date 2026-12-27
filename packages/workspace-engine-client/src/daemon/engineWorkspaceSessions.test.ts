@@ -42,10 +42,6 @@ async function tempWorkspace(workspaceId = "workspace-sessions-test") {
   return { workspaceId, rootPath: await tempRoot() };
 }
 
-function deferred<T>() {
-  return Promise.withResolvers<T>();
-}
-
 // A joined copy's rebuild holds the workspace, whichever attachment has it
 // open: the open binding closes once its run ends, nothing opens it again,
 // and the release lets the next run open it.
@@ -59,7 +55,7 @@ it("holds every session of a workspace closed for its rebuild", async () => {
       workspaceOpenDeadlineMs: 60_000,
     },
   );
-  const running = deferred<void>();
+  const running = Promise.withResolvers<void>();
   const run = sessions.run(workspace, async () => {
     await running.promise;
   });
@@ -128,7 +124,7 @@ it("reports the current binding's .dohc/local readiness only while that open sta
   const closing = sessions.closeWorkspaceBinding(workspace);
   expect(readiness()).toBeNull();
   await closing;
-  const held = deferred<void>();
+  const held = Promise.withResolvers<void>();
   ready.holdOpen = held.promise;
   const reopening = sessions.run(workspace, async () => undefined);
   expect(readiness()).toBeNull();
@@ -193,6 +189,26 @@ function daemonRefusal(
 }
 
 describe("EngineWorkspaceSessions", () => {
+  it("reopens for a waiting run even when the previous binding fails to close", async () => {
+    const workspace = await tempWorkspace();
+    const client = new MockClient("reopen");
+    const sessions = new EngineWorkspaceSessions({ currentClient: () => client });
+    const previous = await sessions.run(workspace, async (binding) => binding);
+    const failure = transportFailure();
+    vi.spyOn(client, "sendRequest").mockRejectedValueOnce(failure);
+    const closing = sessions.closeWorkspaceBinding(workspace);
+    const waiting = sessions.run(workspace, async (binding) => binding, {
+      retryTransportErrors: true,
+    });
+    await expect(closing).rejects.toBe(failure);
+    await expect(waiting).resolves.not.toBe(previous);
+    expect(client.requests.map((request) => request.method)).toEqual([
+      "workspace.open",
+      "workspace.open",
+    ]);
+    await sessions.closeAll();
+  });
+
   it("waits beyond transport recovery for initial capture without polling", async () => {
     const workspace = await tempWorkspace(),
       client = new MockClient("initial-capture");
@@ -235,6 +251,38 @@ describe("EngineWorkspaceSessions", () => {
       await sessions.closeAll();
     }
   });
+
+  it.each(["the caller stops", "the workspace closes", "the app quits"])(
+    "ends a wait for initial capture when %s",
+    async (end) => {
+      const workspace = await tempWorkspace();
+      const client = new MockClient("initial-capture");
+      const sessions = new EngineWorkspaceSessions({ currentClient: () => client });
+      const caller = new AbortController();
+      const refusal = daemonRefusal(
+        "OVERLOADED",
+        "Workspace is still updating. Try again.",
+        "afterBackoff",
+      );
+      const operation = vi.fn(async () => {
+        throw refusal;
+      });
+      const run = sessions.withRetryBudget(
+        120_000,
+        () => sessions.run(workspace, operation, { retryInitialCapture: true }),
+        caller.signal,
+      );
+      const ended = expect(run).rejects.toBe(refusal);
+      await vi.waitFor(() => expect(client.eventSubscriberCount).toBe(1));
+      if (end === "the caller stops") caller.abort();
+      else if (end === "the app quits") sessions.beginShutdown();
+      else await sessions.closeWorkspace(workspace.workspaceId);
+      await ended;
+      expect(operation).toHaveBeenCalledOnce();
+      expect(client.eventSubscriberCount).toBe(0);
+      await sessions.closeAll();
+    },
+  );
 
   it("keeps a committed scene read-only while asset materialization is pending", () => {
     const refusal = daemonRefusal(
@@ -368,8 +416,8 @@ describe("EngineWorkspaceSessions", () => {
 
   it("drains active runs and blocks replacement opens until closeWorkspace finishes", async () => {
     const workspace = await tempWorkspace();
-    const operationGate = deferred<void>();
-    const closeGate = deferred<void>();
+    const operationGate = Promise.withResolvers<void>();
+    const closeGate = Promise.withResolvers<void>();
     const requests: Request[] = [];
     let openCount = 0;
     const client: EngineDaemonClient = {
@@ -393,7 +441,7 @@ describe("EngineWorkspaceSessions", () => {
     const sessions = new EngineWorkspaceSessions({
       currentClient: () => client,
     });
-    const firstOperationStarted = deferred<void>();
+    const firstOperationStarted = Promise.withResolvers<void>();
     const firstRun = sessions.run(workspace, async () => {
       firstOperationStarted.resolve();
       await operationGate.promise;
@@ -611,7 +659,7 @@ describe("EngineWorkspaceSessions", () => {
       // daemon finishes the open on its own after the app exits. Waiting on
       // it runs quit past its budget on a busy disk.
       const workspace = await tempWorkspace("workspace-first-open-quit");
-      const opened = deferred<Response>();
+      const opened = Promise.withResolvers<Response>();
       const requests: Request[] = [];
       const client: EngineDaemonClient = {
         close: () => undefined,

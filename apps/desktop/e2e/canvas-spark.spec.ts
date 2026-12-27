@@ -1,12 +1,11 @@
+import { runInApp } from "./helpers/appFrame";
 import { expect, test, type Locator, type Page } from "@playwright/test";
-import { sendCliRequest } from "@dohc/cli/client";
-import { CLI_PROTOCOL_VERSION } from "@dohc/cli/protocol";
 import { parseDatasetDefinition } from "@dohc/security-contract/dataset";
 import { generateDatasetOperations } from "@dohc/security-contract/dataset-operations";
 import { APP_PUBLISH_VERSION } from "@dohc/workspace-contracts/file-version";
 import { createRecord } from "./helpers/dataCollection";
 import { launchDesktopApp, type LaunchedDesktopApp } from "./helpers/desktopApp";
-import { waitForCliEndpoint } from "./helpers/dohcCli";
+import { requestCli, waitForCliEndpoint } from "./helpers/dohcCli";
 import {
   approveAppInWindow,
   cameraStill,
@@ -105,30 +104,12 @@ const sparks = (page: Page) => page.evaluate(() => (window as Recording).dohcSpa
 
 /** Clicks and reads inside the app's sandboxed frame, which Playwright can't reach. */
 async function inApp({ app }: LaunchedDesktopApp, widget: Locator, script: string) {
-  const guestId = await widget
-    .getByTestId("app-view-webview")
-    .evaluate((view) => (view as HTMLElement & { getWebContentsId(): number }).getWebContentsId());
-  return app.evaluate(
-    async ({ webContents }, input) => {
-      const frame = webContents
-        .fromId(input.guestId)
-        ?.mainFrame.framesInSubtree.find((child) => child.url === "about:srcdoc");
-      return frame ? ((await frame.executeJavaScript(input.script, true)) as string | null) : null;
-    },
-    { guestId, script },
-  );
+  return runInApp(app, widget.getByTestId("app-view-webview"), script) as Promise<string | null>;
 }
 
 /** Asks for the shop's Collection as dohc's command line does. */
 const askShop = <T>(temp: TempWorkspace, actor: "human" | "agent", request: object) =>
-  sendCliRequest(
-    {
-      protocolVersion: CLI_PROTOCOL_VERSION,
-      verb: "dataset",
-      args: { cwd: temp.rootPath, actor, request },
-    } as Parameters<typeof sendCliRequest>[0],
-    { stateDir: temp.homeDir },
-  ) as Promise<T>;
+  requestCli(temp, "dataset", { request }, actor) as Promise<T>;
 
 /** Lets the shop keep its Collection here, then opens it to the app. */
 async function approveShop(page: Page, temp: TempWorkspace, workspaceId: string) {

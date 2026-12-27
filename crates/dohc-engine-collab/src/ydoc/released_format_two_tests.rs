@@ -1,3 +1,5 @@
+use super::body_sequence_fold_tests::copy;
+use super::outside_save_fold_tests::elsewhere;
 use super::*;
 use crate::StructuralHold::{ExistingParentKey, LiveDeletion};
 use crate::UpdateInspection::{Admissible, Hold};
@@ -49,20 +51,6 @@ fn bold() -> yrs::types::Attrs {
     yrs::types::Attrs::from([(Arc::from("bold"), Any::from(HashMap::<String, Any>::new()))])
 }
 
-fn copy(doc: &Ydoc, client: u64) -> Ydoc {
-    let copy = Ydoc::with_client_id(client);
-    copy.apply(&doc.encode_full_state()).expect("the copy");
-    copy
-}
-
-fn head(docs: &[&Ydoc]) -> Ydoc {
-    let head = Ydoc::wire();
-    for doc in docs {
-        head.apply(&doc.encode_full_state()).expect("the head");
-    }
-    head
-}
-
 fn edit(doc: &Ydoc, write: impl FnOnce(&mut TransactionMut, &TextRef, &MapRef)) -> Vec<u8> {
     let sequence = doc.doc.get_or_insert_text(ROOT_SEQUENCE);
     let containers = doc.doc.get_or_insert_map(ROOT_CONTAINERS);
@@ -75,7 +63,7 @@ fn edited(
     base: &Ydoc,
     write: impl FnOnce(&mut TransactionMut, &TextRef, &MapRef),
 ) -> UpdateInspection {
-    inspect_update(&head(&[base]), &edit(&copy(base, LATE), write))
+    inspect_update(&elsewhere(base), &edit(&copy(base, LATE), write))
 }
 
 fn boundary_writing(
@@ -191,7 +179,7 @@ fn a_released_format_two_note_holds_what_it_cannot_read_again() {
         after.encode_state_as_update_v1(&before)
     };
     assert_eq!(
-        inspect_update(&head(&[&forged]), &removed),
+        inspect_update(&elsewhere(&forged), &removed),
         Hold(LiveDeletion)
     );
 
@@ -208,7 +196,7 @@ fn a_released_format_two_note_holds_what_it_cannot_read_again() {
         let before = peer.doc.transact().state_vector();
         write(&mut peer.doc.transact_mut(), &sequence);
         let update = peer.doc.transact().encode_state_as_update_v1(&before);
-        inspect_update(&head(&[&keyed]), &update)
+        inspect_update(&elsewhere(&keyed), &update)
     };
     assert_eq!(
         keyed_edit(|txn, sequence| {

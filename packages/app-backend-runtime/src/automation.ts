@@ -136,36 +136,10 @@ const isFormula = (formula: AutomationFormula) =>
     ? typeof formula.source === "string"
     : formula.kind === "text" && Array.isArray(formula.parts) && formula.parts.every(isTextPart);
 
-/**
- * The UTF-8 bytes JSON.stringify writes for a string, with its quotes. It stops counting past `limit`.
- * Quotes, backslashes, and control characters are escaped, and a lone surrogate is written as \uXXXX.
- */
+// Reject oversized strings before allocating the escaped JSON representation.
 function jsonStringBytes(text: string, limit: number): number {
-  let bytes = text.length + 2;
-  if (bytes > limit) return bytes;
-  bytes = 2;
-  for (let index = 0; index < text.length && bytes <= limit; index++) {
-    const code = text.charCodeAt(index);
-    if (
-      code === 0x22 ||
-      code === 0x5c ||
-      code === 0x08 ||
-      code === 0x09 ||
-      code === 0x0a ||
-      code === 0x0c ||
-      code === 0x0d
-    )
-      bytes += 2;
-    else if (code < 0x20) bytes += 6;
-    else if (code < 0x80) bytes += 1;
-    else if (code < 0x800) bytes += 2;
-    else if (code >= 0xd800 && code <= 0xdbff && (text.charCodeAt(index + 1) & 0xfc00) === 0xdc00) {
-      bytes += 4;
-      index++;
-    } else if (code >= 0xd800 && code <= 0xdfff) bytes += 6;
-    else bytes += 3;
-  }
-  return bytes;
+  const minimum = text.length + 2;
+  return minimum > limit ? minimum : Buffer.byteLength(JSON.stringify(text));
 }
 
 const typeName = (value: unknown) => {

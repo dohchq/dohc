@@ -33,6 +33,33 @@ async function problemOf(promise: Promise<unknown>): Promise<string> {
 }
 
 describe("the server client", () => {
+  it("cancels a download rejected by its declared length before reading it", async () => {
+    const cancel = vi.fn();
+    const body = new ReadableStream<Uint8Array>({ cancel });
+    const api = createServerClient({
+      origin: "https://dohc.example.com",
+      token: "tok",
+      signal: new AbortController().signal,
+      fetch: async () => new Response(body, { headers: { "Content-Length": "42" } }),
+    });
+    await expect(api.bytes("GET", "/file", undefined, { maxBytes: 12 })).rejects.toMatchObject({
+      status: 413,
+    });
+    expect(cancel).toHaveBeenCalledOnce();
+  });
+
+  it("keeps a failed local write distinct from a failed network read", async () => {
+    const server = testServer();
+    server.on("GET", "/file", { status: 200, bytes: new Uint8Array([1]) });
+    const failure = new Error("no space left on device");
+    await expect(
+      client(server).bytes("GET", "/file", undefined, {
+        onChunk: async () => {
+          throw failure;
+        },
+      }),
+    ).rejects.toBe(failure);
+  });
   it("sends the Bearer token without cookies, and reads a checked answer", async () => {
     const server = testServer();
     server.on("GET", "/sync/account/workspaces", { status: 200, body: WORKSPACES });

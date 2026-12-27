@@ -1,6 +1,6 @@
 import { useCallback, useEffect, useRef, useState } from "react";
 import { copyText } from "dohc/app";
-import { Copy, RefreshCw, Undo2, X } from "./spectator/Icons";
+import { Copy, RefreshCw, Undo2, X } from "dohc/icons";
 
 interface Toast {
   id: number;

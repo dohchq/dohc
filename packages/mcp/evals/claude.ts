@@ -5,9 +5,11 @@
 // and MCP servers out of the run, and confine the file tools to the temporary folder. The
 // agent gets no shell.
 
+import { collectSample } from "./sampleProcess";
 import { spawn } from "node:child_process";
 import { createHash } from "node:crypto";
-import { mkdir, mkdtemp, readdir, readFile, rm, writeFile } from "node:fs/promises";
+import { sampleFiles } from "./desktop";
+import { mkdir, mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
 import { createRequire } from "node:module";
 import { tmpdir } from "node:os";
 import { dirname, isAbsolute, join, relative, sep } from "node:path";
@@ -203,11 +205,7 @@ export async function seedWorkspace(
 /** The workspace's files as a case names them. Leaves out hidden .dohc metadata. */
 export async function workspaceFiles(root: string): Promise<Record<string, string>> {
   const files: Record<string, string> = {};
-  for (const entry of await readdir(root, { recursive: true, withFileTypes: true })) {
-    if (!entry.isFile()) continue;
-    const absolute = join(entry.parentPath, entry.name);
-    const rel = relative(root, absolute).split(sep).join("/");
-    if (rel === ".dohc" || rel.startsWith(".dohc/")) continue;
+  for (const { absolute, rel } of await sampleFiles(root)) {
     files[rel] = await readFile(absolute, "utf8");
   }
   return files;
@@ -216,11 +214,7 @@ export async function workspaceFiles(root: string): Promise<Record<string, strin
 /** Raw-byte SHA-256 hashes of every workspace file outside .dohc, safe for binary files. */
 export async function workspaceFileHashes(root: string): Promise<Map<string, string>> {
   const hashes = new Map<string, string>();
-  for (const entry of await readdir(root, { recursive: true, withFileTypes: true })) {
-    if (!entry.isFile()) continue;
-    const absolute = join(entry.parentPath, entry.name);
-    const rel = relative(root, absolute).split(sep).join("/");
-    if (rel === ".dohc" || rel.startsWith(".dohc/")) continue;
+  for (const { absolute, rel } of await sampleFiles(root)) {
     const bytes = await readFile(absolute);
     hashes.set(rel, createHash("sha256").update(bytes).digest("hex"));
   }
@@ -356,28 +350,7 @@ export async function runClaudeSample(input: {
         stdio: ["ignore", "pipe", "pipe"],
       },
     );
-    let stdout = "";
-    let stderr = "";
-    child.stdout.on("data", (chunk: Buffer) => {
-      stdout += chunk.toString("utf8");
-    });
-    child.stderr.on("data", (chunk: Buffer) => {
-      stderr += chunk.toString("utf8");
-    });
-    let timedOut = false;
-    const timer = setTimeout(() => {
-      timedOut = true;
-      // Windows does not end a process's children with it, and the MCP server is one.
-      if (process.platform === "win32" && child.pid !== undefined)
-        spawn("taskkill", ["/pid", String(child.pid), "/T", "/F"]);
-      else child.kill("SIGKILL");
-    }, input.timeoutMs);
-    const spawnError = await new Promise<Error | undefined>((resolve) => {
-      child.once("error", resolve);
-      child.once("close", () => resolve(undefined));
-    });
-    clearTimeout(timer);
-
+    const { stdout, stderr, timedOut, spawnError } = await collectSample(child, input.timeoutMs);
     const transcript = readTranscript(stdout.split("\n"));
     const unanswered = await readFile(unansweredLog, "utf8").catch(() => "");
     const error = spawnError

@@ -1,4 +1,4 @@
-import { useCallback, useMemo, useSyncExternalStore, type ComponentProps } from "react";
+import { useMemo, type ComponentProps } from "react";
 import { useAccountStores } from "../../account/AccountProvider";
 import type { AgentState } from "../../agents/agentState";
 import { useAgentStates } from "../../agents/useAgentStates";
@@ -7,7 +7,7 @@ import type { ReadyCanvas } from "../connected/widget";
 import { Widget } from "../Widget";
 import { roomGroup } from "./room";
 
-const noSubscribe = () => undefined;
+import { useView } from "../../workspace/useView";
 
 /** What the agents in the shown canvas's Room are doing, once the server has confirmed the canvas and its Room. */
 function useRoomAgents(
@@ -18,11 +18,7 @@ function useRoomAgents(
 ): AgentState | null {
   const { data } = useAccountStores();
   const agentsIn = useAgentStates(visible);
-  const subscribe = useCallback(
-    (listener: () => void) => (data ? data.subscribe(views.chats, listener) : noSubscribe),
-    [data],
-  );
-  const groups = useSyncExternalStore(subscribe, () => data?.state(views.chats).value ?? null);
+  const groups = useView(views.chats).state.value;
   return useMemo(() => {
     if (!canvas || workspaceId === null || instance === null || data?.instance !== instance)
       return null;

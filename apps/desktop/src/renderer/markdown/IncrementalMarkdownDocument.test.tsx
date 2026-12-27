@@ -5,18 +5,23 @@ import { bridge } from "../bridge";
 import { IncrementalMarkdownDocument } from "./IncrementalMarkdownDocument";
 
 vi.mock("../bridge", () => ({ bridge: vi.fn() }));
-vi.mock("react-markdown", async (importOriginal) => {
-  const actual = await importOriginal<typeof import("react-markdown")>();
-  return { ...actual, default: vi.fn(actual.default) };
-});
 
-afterEach(() => {
-  cleanup();
-  vi.unstubAllGlobals();
-  vi.useRealTimers();
-});
+afterEach(cleanup);
 
 describe("IncrementalMarkdownDocument", () => {
+  it("updates a reused heading's source line when the previous chunk grows", () => {
+    const components = {};
+    const paragraph = "x".repeat(4300) + "\n\n";
+    const body = paragraph + "## Plan\n\n" + paragraph.repeat(8);
+    const view = render(<IncrementalMarkdownDocument body={body} components={components} />);
+    const heading = () => view.getByRole("heading", { name: "Plan" }).dataset.headingLine;
+    expect(heading()).toBe("3");
+    view.rerender(
+      <IncrementalMarkdownDocument body={"Intro\n\n" + body} components={components} />,
+    );
+    expect(heading()).toBe("5");
+  });
+
   it("keeps root-relative, external, and unsafe link routing separate", async () => {
     // The external open waits on the confirm gate, so it lands a microtask
     // after the click. Await it before asserting either way.

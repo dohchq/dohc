@@ -16,6 +16,84 @@ const gates = {
   "packaged-sync-mac": "packaged-sync-mac.yml",
 };
 
+// Which jobs of a published release run when some end with another result than success.
+// GitHub starts a job only after every job it needs succeeded, unless its `if` calls a status
+// function such as always(), so no job here may call one.
+function releaseRun(results = {}, { dryRun = "false", ref = "refs/heads/main" } = {}) {
+  const outcome = {};
+  const finish = (id) => {
+    if (outcome[id]) return outcome[id];
+    const job = release.jobs[id];
+    const ready = [job.needs ?? []].flat().map(finish);
+    const condition = String(job.if ?? "true").replace(/^\$\{\{|\}\}$/gu, "");
+    assert.doesNotMatch(condition, /\b(?:always|cancelled|failure|success)\s*\(/u, id);
+    const starts =
+      ready.every((result) => result === "success") &&
+      Function(
+        "github",
+        "needs",
+        `return (${condition});`,
+      )({ ref }, { preflight: { outputs: { dry_run: dryRun } } });
+    return (outcome[id] = starts ? (results[id] ?? "success") : "skipped");
+  };
+  Object.keys(release.jobs).forEach(finish);
+  return outcome;
+}
+
+test("a job that fails, is cancelled or is skipped stops Publish, whichever job it is", () => {
+  const others = Object.keys(release.jobs).filter((id) => id !== "publish");
+  assert.ok(others.includes("desktop-tests") && others.includes("build"));
+  assert.equal(releaseRun().publish, "success");
+  assert.equal(releaseRun({}, { dryRun: "true" }).publish, "skipped");
+  for (const id of others)
+    for (const result of ["failure", "cancelled", "skipped"])
+      assert.equal(releaseRun({ [id]: result }).publish, "skipped", `${id}: ${result}`);
+  // A tolerated failure counts as a success, in a job or in one of its steps.
+  for (const [id, job] of Object.entries(release.jobs))
+    for (const part of [job, ...(job.steps ?? [])])
+      assert.equal(part["continue-on-error"], undefined, id);
+});
+
+test("nothing starts for another ref, or after Preflight fails", () => {
+  const others = Object.keys(release.jobs).filter((id) => id !== "preflight");
+  for (const outcome of [
+    releaseRun({}, { ref: "refs/heads/feature" }),
+    releaseRun({ preflight: "failure" }),
+  ])
+    for (const id of others) assert.equal(outcome[id], "skipped", id);
+});
+
+test("only Publish changes a release", () => {
+  for (const [id, job] of Object.entries(release.jobs)) {
+    if (id === "publish") continue;
+    const steps = JSON.stringify(job.steps ?? []);
+    assert.doesNotMatch(
+      steps,
+      /action-gh-release|gh release (?:create|upload|edit|delete)|--method|git push/u,
+      id,
+    );
+  }
+});
+
+test("the desktop tests hold no secret, release environment or write access, and skip no check", () => {
+  const job = release.jobs["desktop-tests"];
+  for (const key of ["if", "environment", "permissions"]) assert.equal(job[key], undefined);
+  assert.doesNotMatch(JSON.stringify(job), /secrets\./u);
+  // A skipped step would leave the job green.
+  assert.deepEqual(
+    job.steps.filter((step) => step.if !== undefined).map((step) => step.name),
+    ["Use the runner's temp folder"],
+  );
+  const commands = job.steps.map((step) => step.run);
+  for (const check of [
+    "pnpm test:release:desktop",
+    "pnpm smoke:release:desktop",
+    "pnpm --filter @dohc/desktop typecheck",
+    "node scripts/verification/js-tests.mjs --prepared --package @dohc/desktop",
+  ])
+    assert.ok(commands.includes(check), check);
+});
+
 test("nothing publishes unless every packaged sync check passed", () => {
   const { publish } = release.jobs;
   for (const [job, file] of Object.entries(gates)) {

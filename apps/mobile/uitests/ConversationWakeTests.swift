@@ -108,7 +108,6 @@ final class ConversationWakeTests: XCTestCase {
         return !frame.isEmpty && app.frame.contains(frame) && frame.maxY <= field.frame.minY
       }, object: nil)
       let result = XCTWaiter().wait(for: [visible], timeout: 5)
-      print("Iris retry button \(button.frame), message field \(field.frame), screen \(app.frame)")
       XCTAssertEqual(result, .completed, "Iris's retry should be above the message field.\n\(app.debugDescription)")
       XCTAssertTrue(button.isHittable, "Iris's retry should be tappable without scrolling")
       button.tap()

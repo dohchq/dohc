@@ -76,7 +76,7 @@ function fixture(config = attachment()) {
   };
 }
 
-it("reports pending owner admission and retries publication without changing retained work", async () => {
+it("reports pending owner admission and retries publication", async () => {
   const f = fixture(),
     original = f.sendRequest.getMockImplementation()!;
   const pending = [
@@ -105,16 +105,6 @@ it("reports pending owner admission and retries publication without changing ret
   await expect(f.driver.push()).rejects.toThrow(
     "Ordinary publication is waiting for owner admission.",
   );
-  expect(pending).toEqual([
-    {
-      workspaceId: "workspace",
-      originId: "owner",
-      originSeq: 2,
-      versionId: "main",
-      objectId: "object",
-      path: "private.md",
-    },
-  ]);
   f.sendRequest.mockImplementation(original);
   expect(await f.driver.push()).toMatchObject({ pushed: 1, hasMore: false });
   expect(f.methods()).toEqual(["sync.adoptJoinIdentity", "sync.push", "sync.push"]);

@@ -164,8 +164,7 @@ export function createDesktopSharedChannelSync<
     })()
       .catch(logUnlessClosedCopy("[desktop] shared channel sync:"))
       .finally(() => {
-        if (rotationsAfterTarget.get(workspaceId) === rotation)
-          rotationsAfterTarget.delete(workspaceId);
+        rotationsAfterTarget.delete(workspaceId);
       });
     rotationsAfterTarget.set(workspaceId, rotation);
     return true;
@@ -230,7 +229,6 @@ export function createDesktopSharedChannelSync<
         workspaceId,
         live: pass.live,
         uncovered: pass.failedRows,
-        passRows: SHARED_CHANNEL_SYNC_PASS_ROWS,
       });
     return pass.outcome;
   }
@@ -301,33 +299,6 @@ export function createDesktopSharedChannelSync<
     });
   }
 
-  async function syncRendererSharedChannelsForChatTarget(
-    operation: RendererOperation,
-    target?: { channelId: string } | { threadId: string },
-  ): Promise<SharedChannelPassOutcome> {
-    operation.assertCurrent();
-    const workspace = operation.workspace;
-    if (!target) return runRendererSharedChannelPass(operation);
-    let joinedChannel: JoinedSharedChannel | null;
-    try {
-      joinedChannel = await joinedSharedChannelForTarget({
-        workspaceId: workspace.workspaceId,
-        sharedChannels: workspace.sharedChannels,
-        store: linkedChatStoreFor(workspace),
-        target,
-      });
-      operation.assertCurrent();
-    } catch {
-      return runRendererSharedChannelPass(operation);
-    }
-    if (!joinedChannel || joinedChannel.ended === true) return idlePass(0);
-    // The rotation outlives this operation, so it runs under the workspace's
-    // own authority.
-    return syncTargetChannelFirst(workspace.workspaceId, joinedChannel.channelWireId, () =>
-      runRendererPass(operation, { only: joinedChannel.channelWireId }),
-    );
-  }
-
   // A pass with no rows to cover left nothing behind. Clearing the remainder this
   // workspace last reported keeps a returning partial pass from being deduped
   // against a report from before the rows went away.
@@ -336,7 +307,6 @@ export function createDesktopSharedChannelSync<
       workspaceId,
       live: 0,
       uncovered: 0,
-      passRows: SHARED_CHANNEL_SYNC_PASS_ROWS,
     });
   }
 
@@ -441,9 +411,6 @@ export function createDesktopSharedChannelSync<
         relay,
       });
       const result = await syncJoinedSharedChannels({
-        rootDir: entry.rootPath,
-        workspaceId: entry.workspaceId,
-        relay,
         channels: rotationRows,
         registryOrder,
         // A target's own channel is covered on top of the rotation's rows, so
@@ -479,11 +446,7 @@ export function createDesktopSharedChannelSync<
       });
       progress = result;
       assertRequestCurrent();
-      if (result.resumeAfterChannelWireId === null) {
-        authority.state.sharedChannelSyncCursor = null;
-      } else {
-        authority.state.sharedChannelSyncCursor = result.resumeAfterChannelWireId;
-      }
+      authority.state.sharedChannelSyncCursor = result.resumeAfterChannelWireId;
       // Rows this pass did not leave fresh: the ones the rotation never reached,
       // plus the ones it reached and could not sync.
       const unrefreshed = result.uncovered + result.failedRows;
@@ -495,7 +458,6 @@ export function createDesktopSharedChannelSync<
           workspaceId,
           live: matching.length,
           uncovered: unrefreshed + targetFailedRows,
-          passRows: SHARED_CHANNEL_SYNC_PASS_ROWS,
         });
       if (result.endedShareIds.length > 0 || result.readOnlyShareIds.length > 0) {
         const ended = new Set(result.endedShareIds);
@@ -551,6 +513,5 @@ export function createDesktopSharedChannelSync<
     syncWorkspaceSharedChannels,
     syncRendererWorkspaceSharedChannels,
     syncSharedChannelsForChatTarget,
-    syncRendererSharedChannelsForChatTarget,
   };
 }

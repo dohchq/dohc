@@ -1,4 +1,4 @@
-import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { afterEach, assert, beforeEach, describe, expect, it, vi } from "vitest";
 import { deferred, type Deferred } from "../testing/deferred";
 import {
   canNotKeep,
@@ -139,6 +139,54 @@ describe("a change is on this computer before it leaves", () => {
   });
 });
 
+describe("restarting after an offline create lost its reply on reconnect", () => {
+  async function restart() {
+    const pc = computer();
+    const first = windowOn(pc, { offline: true });
+    first.queue.enqueue(create("Ada"));
+    await vi.waitFor(() => expect(pc.disk.size).toBe(1));
+    expect(first.sent).toHaveLength(0);
+
+    first.page.sync({ ...first, offline: false });
+    await vi.waitFor(() => expect(first.sent).toHaveLength(1));
+    const { request, answer } = first.sent[0]!;
+    answer.reject(new Error("Connection reset"));
+    await vi.waitFor(() => expect(seen(first.queue)).toEqual([["unconfirmed", "Ada"]]));
+    await vi.waitFor(() => expect(first.queue.atRisk()).toEqual([]));
+    const saved = pc.entries();
+    expect(saved).toHaveLength(1);
+    expect(saved[0]!.uncertain).toBe(true);
+    expect(saved[0]!.sentRequest).toEqual(request);
+    first.close();
+    kill(pc);
+    return { pc, request };
+  }
+
+  it("repeats the exact request only on Try again under the same rules", async () => {
+    const { pc, request } = await restart();
+    const { queue, sent } = windowOn(pc);
+    await tick();
+    expect(tableDelivery("w")).toBe("attention");
+    expect(sent).toHaveLength(0);
+    const [item] = queue.attention();
+    assert(item?.kind === "unconfirmed");
+    queue.retry(item.write.id);
+    await vi.waitFor(() => expect(sent).toHaveLength(1));
+    expect(sent[0]!.request).toEqual(request);
+    sent[0]!.answer.resolve({ result: { id: 9 } });
+    await vi.waitFor(() => expect(pc.disk.size).toBe(0));
+  });
+
+  it("shows the uncertain record without rebuilding the request under new rules", async () => {
+    const { pc } = await restart();
+    const { queue, sent } = windowOn(pc, { revision: 2, revisionSha256: "b".repeat(64) });
+    await tick();
+    expect(sent).toHaveLength(0);
+    expect(queue.size).toBe(0);
+    expect(seen(queue)).toEqual([["record", "Ada", true]]);
+  });
+});
+
 describe("a change this computer can't keep still goes out", () => {
   it("sends after a failed save, says so once, and saves again on Try again", async () => {
     const pc = computer();
@@ -213,18 +261,20 @@ describe("a change this computer can't keep still goes out", () => {
   });
 });
 
-describe("a save that fails or hangs", () => {
-  /** Each save waits until the test lets it through or fails it. */
-  const gated = (pc: Computer) => {
-    const gates: Array<Deferred<void>> = [];
-    pc.hold(() => {
-      const gate = deferred<void>();
-      gates.push(gate);
-      return gate.promise;
-    });
-    return gates;
-  };
+const persist = () => tableChangesAtRisk().filter(({ key }) => key.includes(":persist"));
 
+// Each save waits for its own gate.
+const gated = (pc: Computer) => {
+  const gates: Array<Deferred<void>> = [];
+  pc.hold(() => {
+    const gate = deferred<void>();
+    gates.push(gate);
+    return gate.promise;
+  });
+  return gates;
+};
+
+describe("a save that fails or hangs", () => {
   it("is made again when a later one works, and the notice stays until the file holds it", async () => {
     const pc = computer(),
       gates = gated(pc),
@@ -274,6 +324,7 @@ describe("a save that fails or hangs", () => {
     queue.enqueue(create("Lisbon"));
     await vi.advanceTimersByTimeAsync(2_100);
     expect(canNotKeep(onError)).toHaveLength(1);
+    expect(persist()).toHaveLength(1);
     // Still hanging: it says so again.
     (canNotKeep(onError)[0]![2] as () => void)();
     await vi.advanceTimersByTimeAsync(2_100);
@@ -282,6 +333,7 @@ describe("a save that fails or hangs", () => {
     (canNotKeep(onError)[1]![2] as () => void)();
     await vi.advanceTimersByTimeAsync(10);
     expect(pc.disk.size).toBe(1);
+    expect(persist()).toEqual([]);
   });
 
   it("says nothing more when an older one fails or has no room after a newer one worked", async () => {
@@ -304,50 +356,12 @@ describe("a save that fails or hangs", () => {
 });
 
 describe("a save that hangs or loses its turn", () => {
-  const persist = () => tableChangesAtRisk().filter(({ key }) => key.includes(":persist"));
-
-  it("no longer holds quitting once Try again saved the change", async () => {
-    vi.useFakeTimers();
-    const pc = computer();
-    pc.hold(() => new Promise(() => undefined));
-    const { queue, onError } = windowOn(pc, { offline: true });
-    queue.enqueue(create("Lisbon"));
-    await vi.advanceTimersByTimeAsync(2_100);
-    expect(persist()).toHaveLength(1);
-    pc.hold();
-    (canNotKeep(onError)[0]![2] as () => void)();
-    await vi.advanceTimersByTimeAsync(10);
-    expect(pc.disk.size).toBe(1);
-    expect(persist()).toEqual([]);
-  });
-
-  it("is made again for a discarded change when a later save works", async () => {
-    vi.useFakeTimers();
-    const pc = computer(),
-      { queue } = windowOn(pc, { offline: true });
-    const id = queue.enqueue(create("Lisbon"));
-    await vi.advanceTimersByTimeAsync(10);
-    pc.hold(() => new Promise(() => undefined));
-    queue.discardQueued(id);
-    await vi.advanceTimersByTimeAsync(2_100);
-    pc.hold();
-    queue.enqueue(create("Porto"));
-    await vi.advanceTimersByTimeAsync(10);
-    expect(pc.entries().map(valuesOf)).toEqual(["Porto"]);
-    expect(persist()).toEqual([]);
-  });
-
   it("is made again when it failed for a change main had already let go of", async () => {
-    const pc = computer(),
-      gates: Array<Deferred<void>> = [];
+    const pc = computer();
     const { queue } = windowOn(pc, { offline: true });
     const id = queue.enqueue(create("Lisbon"));
     await vi.waitFor(() => expect(pc.disk.size).toBe(1));
-    pc.hold(() => {
-      const gate = deferred<void>();
-      gates.push(gate);
-      return gate.promise;
-    });
+    const gates = gated(pc);
     // A longer save is out as the person discards the change.
     Object.assign(queue.find(id)!, { values: { name: { value: "Lisbon 2", under: name } } });
     queue.dismissRecord(-1);
@@ -364,17 +378,6 @@ describe("a save that hangs or loses its turn", () => {
     queue.enqueue(create("Porto"));
     await vi.waitFor(() => expect(pc.entries().map(valuesOf)).toEqual(["Porto"]));
   });
-
-  /** Each save waits for its own gate. */
-  const gated = (pc: Computer) => {
-    const gates: Array<Deferred<void>> = [];
-    pc.hold(() => {
-      const gate = deferred<void>();
-      gates.push(gate);
-      return gate.promise;
-    });
-    return gates;
-  };
 
   it("asks again to forget a discarded change when the removal fails before an older save is answered", async () => {
     const pc = computer();
@@ -443,13 +446,8 @@ describe("a save that hangs or loses its turn", () => {
   });
 
   it("never counts an older save over a newer one that had no room", async () => {
-    const pc = computer(),
-      gates: Array<Deferred<void>> = [];
-    pc.hold(() => {
-      const gate = deferred<void>();
-      gates.push(gate);
-      return gate.promise;
-    });
+    const pc = computer();
+    const gates = gated(pc);
     pc.refuse((entry) => (valuesOf(entry) === "long" ? "This change is too long." : undefined));
     const { queue } = windowOn(pc, { offline: true });
     const id = queue.enqueue(create("short"));
@@ -466,6 +464,16 @@ describe("a save that hangs or loses its turn", () => {
 });
 
 describe("a change goes at most once", () => {
+  async function lostRow(overrides: Partial<WriteQueueHost> = {}) {
+    const pc = computer();
+    const opened = windowOn(pc, overrides);
+    const id = opened.queue.enqueue(create("Lisbon"));
+    await vi.waitFor(() => expect(opened.sent).toHaveLength(1));
+    opened.sent[0]!.answer.reject(new Error("lost"));
+    await vi.waitFor(() => expect(seen(opened.queue)).toEqual([["unconfirmed", "Lisbon"]]));
+    return { pc, opened, id };
+  }
+
   it("asks the server again when the connection dropped while it was asking", async () => {
     const pc = computer(),
       asked: Array<Deferred<{ serverOnline: boolean; otherEpoch: string[]; gone: string[] }>> = [],
@@ -646,12 +654,7 @@ describe("a change goes at most once", () => {
   });
 
   it("never builds a request again that may have run, when the rules change during its Try again", async () => {
-    const pc = computer(),
-      opened = windowOn(pc);
-    const id = opened.queue.enqueue(create("Lisbon"));
-    await vi.waitFor(() => expect(opened.sent).toHaveLength(1));
-    opened.sent[0]!.answer.reject(new Error("lost"));
-    await vi.waitFor(() => expect(seen(opened.queue)).toEqual([["unconfirmed", "Lisbon"]]));
+    const { pc, opened, id } = await lostRow();
     opened.queue.retry(id);
     opened.page.sync({ ...opened, revision: 2, revisionSha256: "b".repeat(64) });
     opened.queue.rulesChanged();
@@ -667,12 +670,7 @@ describe("a change goes at most once", () => {
   });
 
   it("never builds a request again that may have run, when the rules change while its Try again is saved", async () => {
-    const pc = computer(),
-      opened = windowOn(pc);
-    const id = opened.queue.enqueue(create("Lisbon"));
-    await vi.waitFor(() => expect(opened.sent).toHaveLength(1));
-    opened.sent[0]!.answer.reject(new Error("lost"));
-    await vi.waitFor(() => expect(seen(opened.queue)).toEqual([["unconfirmed", "Lisbon"]]));
+    const { pc, opened, id } = await lostRow();
     const gate = deferred<void>();
     pc.hold(() => gate.promise);
     opened.queue.retry(id);
@@ -692,12 +690,7 @@ describe("a change goes at most once", () => {
   ])(
     "stays with the person when the connection drops during its Try again, as %s",
     async (_, told) => {
-      const pc = computer(),
-        opened = windowOn(pc);
-      const id = opened.queue.enqueue(create("Lisbon"));
-      await vi.waitFor(() => expect(opened.sent).toHaveLength(1));
-      opened.sent[0]!.answer.reject(new Error("lost"));
-      await vi.waitFor(() => expect(seen(opened.queue)).toEqual([["unconfirmed", "Lisbon"]]));
+      const { opened, id } = await lostRow();
       const check = deferred<{ serverOnline: boolean; otherEpoch: string[]; gone: string[] }>();
       if (told) opened.checkChanges.mockReturnValueOnce(check.promise);
       else {
@@ -733,12 +726,7 @@ describe("a change goes at most once", () => {
   ])(
     "stays with the person when the connection drops while its Try again is still being saved, in a list that %s",
     async (_, allowOfflineQueue) => {
-      const pc = computer(),
-        opened = windowOn(pc, { allowOfflineQueue });
-      const id = opened.queue.enqueue(create("Lisbon"));
-      await vi.waitFor(() => expect(opened.sent).toHaveLength(1));
-      opened.sent[0]!.answer.reject(new Error("lost"));
-      await vi.waitFor(() => expect(seen(opened.queue)).toEqual([["unconfirmed", "Lisbon"]]));
+      const { pc, opened, id } = await lostRow({ allowOfflineQueue });
       await tick();
       const disk = deferred<void>(),
         saves = vi.fn(() => disk.promise);
@@ -790,12 +778,7 @@ describe("a change goes at most once", () => {
   );
 
   it("goes on Try again though an earlier answer said the server was out of reach", async () => {
-    const pc = computer(),
-      opened = windowOn(pc);
-    const id = opened.queue.enqueue(create("Lisbon"));
-    await vi.waitFor(() => expect(opened.sent).toHaveLength(1));
-    opened.sent[0]!.answer.reject(new Error("lost"));
-    await vi.waitFor(() => expect(seen(opened.queue)).toEqual([["unconfirmed", "Lisbon"]]));
+    const { opened, id } = await lostRow();
     opened.queue.enqueue(create("Porto"));
     await vi.waitFor(() => expect(opened.sent).toHaveLength(2));
     opened.sent[1]!.answer.reject(turnedAway("offline"));
@@ -806,15 +789,10 @@ describe("a change goes at most once", () => {
   });
 
   it("leaves a change that may have run to the person when nothing can ask the server, and sends new ones", async () => {
-    const pc = computer(),
-      opened = windowOn(pc, {
-        allowOfflineQueue: false,
-        checkChanges: vi.fn(async () => ({ serverOnline: false, otherEpoch: [], gone: [] })),
-      });
-    const id = opened.queue.enqueue(create("Lisbon"));
-    await vi.waitFor(() => expect(opened.sent).toHaveLength(1));
-    opened.sent[0]!.answer.reject(new Error("lost"));
-    await vi.waitFor(() => expect(seen(opened.queue)).toEqual([["unconfirmed", "Lisbon"]]));
+    const { opened, id } = await lostRow({
+      allowOfflineQueue: false,
+      checkChanges: vi.fn(async () => ({ serverOnline: false, otherEpoch: [], gone: [] })),
+    });
     opened.queue.retry(id);
     await tick();
     expect(seen(opened.queue)).toEqual([["unconfirmed", "Lisbon"]]);
@@ -963,13 +941,8 @@ it("says a window holds a table only for its own list, and once it read the file
 });
 
 it("a long value, then a short one, leaves the short one on this computer", async () => {
-  const pc = computer(),
-    gates: Array<Deferred<void>> = [];
-  pc.hold(() => {
-    const gate = deferred<void>();
-    gates.push(gate);
-    return gate.promise;
-  });
+  const pc = computer();
+  const gates = gated(pc);
   const { queue } = windowOn(pc, { offline: true });
   queue.enqueue(edit("long ".repeat(1_000)));
   await vi.waitFor(() => expect(gates).toHaveLength(1));

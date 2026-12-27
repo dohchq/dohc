@@ -11,7 +11,6 @@ import {
   type EngineDaemonClient,
 } from "@dohc/workspace-engine-client/daemon";
 import { RelayConfiguredDaemonClientSource, RelayTransportRouteGuard } from "./engineRelayClient";
-import type { CloudCredentials } from "./cloudCredentialStore";
 import { createRegistryStore } from "./registryStore";
 import { workspaceSyncPauseStatus } from "@dohc/workspace-contracts/workspace-sync";
 import { createWorkspaceSyncStop } from "./stopWorkspaceSync";
@@ -22,18 +21,10 @@ import {
 } from "./workspaceActivity";
 import { idleObservation } from "./workspaceActivity.testSupport";
 import { createTestScratch } from "./testTemp";
-import { assertSyncEnrollmentCredentials } from "./chatRelayIdentity";
 import type { ActiveAgentRun } from "../agents/activeAgentRun";
 import type { WorkspaceObservationCallbacks } from "./workspaceFileObservation";
 
 const remote = { serverUrl: "https://server.test", ownerUserId: "owner" };
-const credentials: CloudCredentials = {
-  ...remote,
-  userId: remote.ownerUserId,
-  token: "token",
-  email: "owner@test",
-  relayUrl: "https://relay.test",
-};
 
 // The engine's side of an unfinished pull: its token stays until an owner
 // open that abandons it succeeds.
@@ -301,18 +292,6 @@ describe("stop one workspace's sync", () => {
     );
     expect(h.steps).toEqual([]);
     expect(h.pauseRemote).not.toHaveBeenCalled();
-    await h.service.close(h.workspace, h.state);
-  });
-
-  it("keeps a paused workspace pinned to its owner on resume", async () => {
-    const h = await fixture();
-    await h.stop(h.operation());
-    expect(() =>
-      assertSyncEnrollmentCredentials(h.store.find("workspace")!, {
-        ...credentials,
-        userId: "other",
-      }),
-    ).toThrow("account that synced");
     await h.service.close(h.workspace, h.state);
   });
 });

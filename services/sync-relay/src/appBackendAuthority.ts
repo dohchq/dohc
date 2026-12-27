@@ -1,3 +1,6 @@
+import type { AppDatasetCapability } from "@dohc/security-contract/dataset";
+import { badRequest, notFound } from "./errors";
+
 export type AppBackendAuth =
   | {
       kind: "link";
@@ -33,4 +36,22 @@ export interface PhoneAppLaunchGuard {
    * write's operation runs and before its commit, and before any answer leaves the relay.
    */
   recheck(): Promise<void>;
+}
+
+export function resolveTargetCapability(
+  capabilities: readonly AppDatasetCapability[],
+  dataset?: string,
+): AppDatasetCapability {
+  if (capabilities.length === 1) {
+    const only = capabilities[0]!;
+    if (dataset !== undefined && only.alias !== dataset) throw notFound();
+    return only;
+  }
+  if (capabilities.length > 1) {
+    if (dataset === undefined) throw badRequest("Choose which Collection this app action targets.");
+    const matched = capabilities.find((cap) => cap.alias === dataset);
+    if (!matched) throw notFound();
+    return matched;
+  }
+  throw notFound();
 }

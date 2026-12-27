@@ -1,4 +1,5 @@
 import { assertRestorableElement } from "@dohc/excalidraw-scene";
+import { asRecord } from "@dohc/workspace-core/records";
 
 export type ExcalidrawDocument = {
   type: "excalidraw";
@@ -11,15 +12,9 @@ export type ExcalidrawDocument = {
 
 export { EMPTY_EXCALIDRAW_DOCUMENT } from "@dohc/excalidraw-scene/agent";
 
-function objectRecord(value: unknown): Record<string, unknown> | null {
-  return typeof value === "object" && value !== null && !Array.isArray(value)
-    ? (value as Record<string, unknown>)
-    : null;
-}
-
 function validateEmbeddedFiles(files: Record<string, unknown>): void {
   for (const value of Object.values(files)) {
-    const file = objectRecord(value);
+    const file = asRecord(value);
     if (
       !file ||
       (file.dataURL !== undefined && typeof file.dataURL !== "string") ||
@@ -38,7 +33,7 @@ export function parseExcalidrawDocument(text: string): ExcalidrawDocument {
     throw new Error("The sketch is not valid JSON.");
   }
 
-  const document = objectRecord(parsed);
+  const document = asRecord(parsed);
   if (!document || document.type !== "excalidraw") {
     throw new Error("The file is not an Excalidraw sketch.");
   }
@@ -47,15 +42,15 @@ export function parseExcalidrawDocument(text: string): ExcalidrawDocument {
   }
   const elements = document.elements ?? [];
   elements.forEach(assertRestorableElement);
-  const appState = document.appState === undefined ? {} : objectRecord(document.appState);
+  const appState = document.appState === undefined ? {} : asRecord(document.appState);
   if (!appState) {
     throw new Error("The sketch has invalid app state.");
   }
-  if (appState.activeTool !== undefined && !objectRecord(appState.activeTool)) {
+  if (appState.activeTool !== undefined && !asRecord(appState.activeTool)) {
     // restoreAppState reads `activeTool.type` and `activeTool.locked` directly.
     throw new Error("The sketch has an invalid active tool.");
   }
-  const files = document.files === undefined ? {} : objectRecord(document.files);
+  const files = document.files === undefined ? {} : asRecord(document.files);
   if (!files) {
     throw new Error("The sketch has invalid embedded files.");
   }

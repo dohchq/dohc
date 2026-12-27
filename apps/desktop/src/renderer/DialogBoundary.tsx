@@ -1,7 +1,7 @@
 import type { ComponentType, ReactNode } from "react";
 import { ErrorBoundary } from "./ErrorBoundary";
 import { dialogPanel, Overlay } from "./Overlay";
-import { preloadableLazy } from "./preloadableLazy";
+import { PreloadableFallback, preloadableLazy } from "./preloadableLazy";
 import { SecondaryButton } from "./ui/controls";
 
 // Keeps a dialog that fails from taking the window with it. Its note shows
@@ -49,13 +49,34 @@ type Closes = { onClose?: () => void; close?: () => void; visible?: boolean };
 
 // A dialog that loads when it first opens and brings its own Overlay. One with
 // no way to close is content in a panel that has its own.
-export function preloadableDialog<Props extends object>(load: () => Promise<ComponentType<Props>>) {
+export function preloadableDialog<Props extends object>(
+  load: () => Promise<ComponentType<Props>>,
+  loadingLabel?: string,
+) {
   const View = preloadableLazy(load);
   function Dialog(props: Props) {
     const { close, onClose = close, visible = true }: Closes = props;
     return (
       <DialogBoundary onClose={onClose} overlay={!!onClose} hidden={!visible}>
-        <View {...props} />
+        {loadingLabel && visible && onClose ? (
+          // Keep Close Tab and Escape on this dialog while its code loads over another panel.
+          <PreloadableFallback
+            fallback={
+              <Overlay onClose={onClose} panelProps={dialogPanel(loadingLabel)}>
+                <div className="dohc-elevated flex items-center gap-4 rounded-xl border border-line bg-panel p-4 text-[13px]">
+                  <span role="status">{loadingLabel}</span>
+                  <SecondaryButton size="compact" onClick={onClose}>
+                    Close
+                  </SecondaryButton>
+                </div>
+              </Overlay>
+            }
+          >
+            <View {...props} />
+          </PreloadableFallback>
+        ) : (
+          <View {...props} />
+        )}
       </DialogBoundary>
     );
   }

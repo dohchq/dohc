@@ -59,11 +59,7 @@ export const IncomingWebhookId = z
 const IncomingWebhookName = z
   .string()
   .transform((value) => sanitizeInboxSingleLine(value, MAX_INCOMING_WEBHOOK_NAME_CHARS))
-  .refine((value) => value.length >= 1, "Enter a webhook name.")
-  .refine(
-    (value) => value.length <= MAX_INCOMING_WEBHOOK_NAME_CHARS,
-    `Webhook name exceeds ${MAX_INCOMING_WEBHOOK_NAME_CHARS} characters.`,
-  );
+  .refine((value) => value.length >= 1, "Enter a webhook name.");
 
 const IncomingWebhookCollectionPath = z
   .string()
@@ -217,7 +213,8 @@ export const IncomingWebhookCreateInput = z
   .strict();
 export type IncomingWebhookCreateInput = z.infer<typeof IncomingWebhookCreateInput>;
 
-export const IncomingWebhookUpdateInput = z
+// No object-level refine: declared writes extend their input. The handler asks for a change.
+export const AgentIncomingWebhookUpdateInput = z
   .object({
     webhookId: IncomingWebhookId,
     name: IncomingWebhookName.optional(),
@@ -225,12 +222,13 @@ export const IncomingWebhookUpdateInput = z
     signing: IncomingWebhookSigningInput.nullable().optional(),
     eventTypes: IncomingWebhookEventTypes.nullable().optional(),
   })
-  .strict()
-  .refine(
-    (value) =>
-      Object.entries(value).some(([key, entry]) => key !== "webhookId" && entry !== undefined),
-    "Provide a new name, paused state, signing secret, or event types.",
-  );
+  .strict();
+
+export const IncomingWebhookUpdateInput = AgentIncomingWebhookUpdateInput.refine(
+  (value) =>
+    Object.entries(value).some(([key, entry]) => key !== "webhookId" && entry !== undefined),
+  "Provide a new name, paused state, signing secret, or event types.",
+);
 export type IncomingWebhookUpdateInput = z.infer<typeof IncomingWebhookUpdateInput>;
 
 export const IncomingWebhookCreatedResult = z
@@ -261,17 +259,6 @@ export const AgentIncomingWebhookCreated = IncomingWebhookCreatedResult.pick({
   webhook: true,
   endpointUrl: true,
 });
-// No object-level refine: declared writes extend their input. The handler asks for a change.
-export const AgentIncomingWebhookUpdateInput = z
-  .object({
-    webhookId: IncomingWebhookId,
-    name: IncomingWebhookName.optional(),
-    paused: z.boolean().optional(),
-    signing: IncomingWebhookSigningInput.nullable().optional(),
-    eventTypes: IncomingWebhookEventTypes.nullable().optional(),
-  })
-  .strict();
-
 export const IncomingWebhooksState = z.discriminatedUnion("kind", [
   z.object({ kind: z.literal("none") }).strict(),
   z
@@ -296,14 +283,7 @@ export function parseIncomingWebhookContentType(
 ): IncomingWebhookAllowedContentType | null {
   if (!rawHeader) return null;
   const mediaType = rawHeader.split(";", 1)[0]?.trim().toLowerCase() ?? "";
-  if (
-    mediaType === "application/json" ||
-    mediaType === "text/plain" ||
-    mediaType === "application/x-www-form-urlencoded"
-  ) {
-    return mediaType;
-  }
-  return null;
+  return INCOMING_WEBHOOK_ALLOWED_CONTENT_TYPES.find((type) => type === mediaType) ?? null;
 }
 
 export function extractAllowedIncomingWebhookHeaders(
@@ -381,16 +361,12 @@ function titleFromPayload(
       // Unparseable JSON is still preserved verbatim inside the quarantined code block.
     }
   } else if (contentType === "application/x-www-form-urlencoded") {
-    try {
-      const params = new URLSearchParams(bodyText);
-      for (const key of TITLE_KEYS) {
-        const value = params.get(key);
-        if (value && value.trim().length > 0) {
-          return sanitizeInboxSingleLine(`${webhookName}: ${value}`);
-        }
+    const params = new URLSearchParams(bodyText);
+    for (const key of TITLE_KEYS) {
+      const value = params.get(key);
+      if (value && value.trim().length > 0) {
+        return sanitizeInboxSingleLine(`${webhookName}: ${value}`);
       }
-    } catch {
-      // Malformed form payload stays quarantined as text.
     }
   } else {
     const firstLine = bodyText
@@ -461,10 +437,7 @@ export function formatIncomingWebhookRecord(input: {
     receivedIso,
     status: "New",
     body: input.bodyText,
-    quarantineBodyHeader: deliveryHeader,
-    quarantineBodyAsCodeBlock: true,
-    quarantineBodyInfo: fenceInfoForContentType(input.contentType),
-    preserveVerbatimBody: true,
+    codeBlock: { header: deliveryHeader, info: fenceInfoForContentType(input.contentType) },
     // An accepted 256 KiB wire payload containing invalid UTF-8 octets can expand up to 3x as U+FFFD.
     maxBodyBytes: MAX_INCOMING_WEBHOOK_BODY_BYTES * 3,
   });

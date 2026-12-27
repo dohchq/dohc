@@ -1,13 +1,12 @@
 use dohc_engine_collab::author_coverage::{self as settlement, Coverage, Settlement};
-use dohc_engine_collab::limits::DEFAULT_COMPACTION_THRESHOLD;
 use dohc_engine_collab::live_update_application::owner_activations::CURRENT_ACTIVATIONS;
 use dohc_engine_collab::live_update_application::{
     IncomingCoordinate, ProtectedTails, ReleasedLineageBinding, ReleasedTails,
 };
 use dohc_engine_collab::{
-    CollabError, CompactOutcome, ContentKind, DocKey, LOGGED_SUCCESSORS, RemoteAppendProbe,
+    CollabError, ContentKind, DocKey, LOGGED_SUCCESSORS, LoggedUpdate, RemoteAppendProbe,
     RemoteUpdate, ReplicationApplyOutcome, WriterDocCache, admit_remote_update_in,
-    apply_remote_update_with_guard, maybe_compact,
+    apply_remote_update_with_guard,
 };
 use dohc_engine_domain::{
     ConflictFileState, DomainError, WriteText, enqueue_write, select_snapshot_by_path_in_tx,
@@ -152,7 +151,8 @@ fn queue_device_update_in_tx(
         Err(error) => {
             let refused = matches!(
                 error,
-                CollabError::OwnerOutboxFrozen
+                CollabError::AuthorCapacity
+                    | CollabError::OwnerOutboxFrozen
                     | CollabError::RestoreFenced
                     | CollabError::InvalidIdentifier { .. }
             );
@@ -163,11 +163,7 @@ fn queue_device_update_in_tx(
             if refused
                 || matches!(
                     mapped,
-                    SyncError::InvalidInput { .. }
-                        | SyncError::CoordinateDiverged
-                        | SyncError::RetryableState {
-                            reason: "ydoc-author-capacity",
-                        }
+                    SyncError::InvalidInput { .. } | SyncError::CoordinateDiverged
                 )
             {
                 tx.execute_batch("ROLLBACK TO live_device_update; RELEASE live_device_update")
@@ -316,8 +312,31 @@ fn keeps_unadmitted(
     .map_err(SyncError::corrupt)
 }
 
+/// The workspace's (replication epoch, stream identity), if configured.
+pub(crate) fn stream_identity_in(
+    conn: &Connection,
+    workspace_id: &str,
+) -> Result<Option<(String, String)>, SyncError> {
+    conn.query_row(
+        "SELECT replication_epoch,stream_identity FROM sync_identity WHERE workspace_id=?1",
+        [workspace_id],
+        |row| Ok((row.get(0)?, row.get(1)?)),
+    )
+    .optional()
+    .map_err(SyncError::corrupt)
+}
+
+// Preserve the update lane's refusal for a missing or corrupt blob.
+fn verified_update_bytes(store: &EngineStore, digest: &str) -> Result<Vec<u8>, SyncError> {
+    match store.get_binary_blob(digest) {
+        Ok(Some(bytes)) => Ok(bytes),
+        Ok(None) | Err(StorageError::BlobIntegrity { .. }) => Err(SyncError::BlobInvalid),
+        Err(error) => Err(SyncError::Storage(error)),
+    }
+}
+
 /// Whether any update of `key`'s note waits in its queue.
-fn note_queued_in(conn: &Connection, key: &DocKey) -> Result<bool, SyncError> {
+pub(crate) fn note_queued_in(conn: &Connection, key: &DocKey) -> Result<bool, SyncError> {
     conn.query_row(
         "SELECT EXISTS(SELECT 1 FROM ydoc_deferred_updates WHERE workspace_id=?1 \
            AND version_id=?2 AND object_id=?3)",
@@ -478,6 +497,25 @@ pub struct YdocApplyResult {
     pub record_facts: Vec<dohc_engine_domain::CollectionRecordApplyFacts>,
 }
 
+impl YdocApplyResult {
+    fn acknowledged(reason: &'static str) -> Self {
+        Self {
+            deferred: false,
+            reason: Some(reason),
+            conflicts_opened: 0,
+            lineage_replacement: None,
+            record_facts: Vec::new(),
+        }
+    }
+
+    fn queued(reason: &'static str) -> Self {
+        Self {
+            deferred: true,
+            ..Self::acknowledged(reason)
+        }
+    }
+}
+
 #[derive(Debug, Clone, PartialEq, Eq, Default)]
 pub struct YdocDrainResult {
     pub drained: usize,
@@ -602,7 +640,11 @@ pub(crate) fn redelivered_conflicts_opened(
         conn.query_row(
             "SELECT payload_hash FROM engine_requests \
              WHERE request_id=?1 AND kind='sync-ydoc-conflict'",
-            [ydoc_conflict_decision_id(envelope)],
+            [ydoc_conflict_coordinate_id(
+                &envelope.workspace_id,
+                &envelope.origin_id,
+                envelope.origin_seq,
+            )],
             |row| row.get(0),
         )
         .optional()
@@ -620,14 +662,6 @@ pub(crate) fn redelivered_conflicts_opened(
 /// (crash-redelivery recount). The CONFLICT row itself is mutable — a later
 /// delta coalesces it and rewrites its incoming anchor — so the recount must
 /// never depend on it.
-fn ydoc_conflict_decision_id(envelope: &ReplicationEnvelope) -> String {
-    ydoc_conflict_coordinate_id(
-        &envelope.workspace_id,
-        &envelope.origin_id,
-        envelope.origin_seq,
-    )
-}
-
 pub(crate) fn ydoc_conflict_coordinate_id(
     workspace_id: &str,
     origin_id: &str,
@@ -680,11 +714,8 @@ fn apply_deferred_base(
     gate: impl FnOnce(&rusqlite::Transaction<'_>) -> Result<(), SyncError>,
 ) -> Result<Option<YdocLineageReplacement>, SyncError> {
     let incoming_base = &dohc_engine_collab::IncomingBase::new(bytes);
-    let key = key.clone();
-    let payload = payload.clone();
-    let origin_id = origin_id.to_owned();
-    let outcome = store.write_with(faults, move |tx| {
-        if let Some(leases)=recovery_leases { require_recovery_closed(tx,&key,leases)?; }
+    let outcome = store.write_with(faults, |tx| {
+        if let Some(leases)=recovery_leases { require_recovery_closed(tx,key,leases)?; }
         gate(tx)?;
         // The queued row keeps the replacement its first apply derived, so a
         // drain that applied it and then waited, crashed or was cancelled
@@ -692,20 +723,20 @@ fn apply_deferred_base(
         let replacement = (|| -> Result<Option<YdocLineageReplacement>, SyncError> {
         let already_preserved: bool = tx.query_row(
             "SELECT EXISTS(SELECT 1 FROM engine_requests WHERE request_id=?1 AND kind='sync-ydoc-conflict')",
-            [ydoc_conflict_coordinate_id(&key.workspace_id, &origin_id, origin_seq)],
+            [ydoc_conflict_coordinate_id(&key.workspace_id, origin_id, origin_seq)],
             |row| row.get(0),
         ).map_err(SyncError::corrupt)?;
         if already_preserved {
             return Ok(None);
         }
-        if active_lineage_ordered_by_in_tx(tx, &key, &payload.lineage_claim_id)?.is_some() {
+        if active_lineage_ordered_by_in_tx(tx, key, &payload.lineage_claim_id)?.is_some() {
             resume_relay_base_in_tx(
                 tx,
-                &key,
+                key,
                 &payload.content_kind,
                 incoming_base,
                 &dohc_engine_collab::BaseRelayCoordinate::new(
-                    origin_id.clone(),
+                    origin_id,
                     origin_seq,
                     relay_seq,
                 )
@@ -715,19 +746,19 @@ fn apply_deferred_base(
             )?;
             return Ok(None);
         }
-        let unsent = match queued_base_order_in_tx(tx, &key.workspace_id, &origin_id, origin_seq)? {
+        let unsent = match queued_base_order_in_tx(tx, &key.workspace_id, origin_id, origin_seq)? {
             Some(unadmitted) => {
-                order_unadmitted_base_last_in_tx(tx, &key, &unadmitted, recorded_at_ms)?
+                order_unadmitted_base_last_in_tx(tx, key, &unadmitted, recorded_at_ms)?
             }
             None => false,
         };
         let claim = claim_relay_base_in_tx(
             tx,
             &RelayBase {
-                key: &key,
-                payload: &payload,
+                key,
+                payload,
                 incoming: incoming_base,
-                origin_id: &origin_id,
+                origin_id,
                 origin_seq,
                 relay_seq,
                 unsent,
@@ -758,7 +789,7 @@ fn apply_deferred_base(
                 // coordinate committed before a crash left its queue row.
                 let recorded = crate::ydoc_recovery::recorded_recovery_in_tx(
                     tx,
-                    &key,
+                    key,
                     &payload.path,
                     &crate::ydoc_recovery::RecoveryEnvelopeBinding {
                         content_kind: &payload.content_kind,
@@ -766,7 +797,7 @@ fn apply_deferred_base(
                         lineage_claim_id: &payload.lineage_claim_id,
                         is_base_state: payload.is_base_state,
                     },
-                    &origin_id,
+                    origin_id,
                     origin_seq,
                     recorded_at_ms,
                 )?;
@@ -795,7 +826,7 @@ fn apply_deferred_base(
             } => Ok((replaced || conflicts_opened.is_some()).then_some(replacement)),
         }
         })()?;
-        park_lineage_replacement(tx, &key.workspace_id, &origin_id, origin_seq, replacement)
+        park_lineage_replacement(tx, &key.workspace_id, origin_id, origin_seq, replacement)
     })?;
     match outcome {
         TxnOutcome::Committed(replacement) => Ok(replacement),
@@ -1274,18 +1305,8 @@ fn claim_relay_base_in_tx(
     if local_unpublished {
         dohc_engine_collab::author_coverage::reset_in(tx, key, false)
             .map_err(map_collab_hard_error)?;
-        tx.execute(
-            "DELETE FROM ydoc_updates \
-             WHERE workspace_id=?1 AND version_id=?2 AND object_id=?3",
-            params![key.workspace_id, key.version_id, key.object_id],
-        )
-        .map_err(SyncError::persist)?;
-        tx.execute(
-            "DELETE FROM ydoc_snapshots \
-             WHERE workspace_id=?1 AND version_id=?2 AND object_id=?3",
-            params![key.workspace_id, key.version_id, key.object_id],
-        )
-        .map_err(SyncError::persist)?;
+        dohc_engine_collab::durable::delete_lineage_rows_in_tx(tx, key)
+            .map_err(SyncError::persist)?;
         // `seed_source_sha256` clears with the rows it described: the
         // winning base holds content the file does not, and the seed-only
         // settle skip must never survive a lineage replacement on the base
@@ -1829,19 +1850,13 @@ fn complete_drain_cleanup(
         let consumed = cleanup.consumed();
         let workspace_id = &cleanup.key.workspace_id;
         if let Some(extras) = &cleanup.report {
-            crate::drain_report::record_in_tx(tx, workspace_id, &consumed, extras)?;
+            crate::drain_report::record_in_tx(tx, workspace_id, &consumed, &cleanup.conflict_bases, extras)?;
         }
         let removed = !consumed.is_empty();
         if let Some((key, lineage)) = &cleanup.projected
             && !cleanup.applied_refusals.is_empty()
         {
-            crate::refusal_notices::clear_lineage_in_tx(
-                tx,
-                &key.workspace_id,
-                &key.version_id,
-                &key.object_id,
-                lineage,
-            )?;
+            crate::clear_markdown_hold_refusals_in_tx(tx, key, lineage)?;
         }
         for (origin_id, origin_seq) in consumed {
             tx.execute(
@@ -2077,6 +2092,8 @@ pub struct YdocDrainCleanup {
     /// What the rows it removes owe a pass that reports durably, with the
     /// drain's own report; `None` for a caller that reports the drain itself.
     report: Option<crate::drain_report::DrainExtras>,
+    // The last removed row need not be the base that opened a conflict.
+    conflict_bases: std::collections::BTreeMap<(String, i64), i64>,
     /// The document and lineage the drain's final projection wrote, which
     /// clears the lineage's notices that projection settles, as it would
     /// have for refusals persisted before it.
@@ -2181,13 +2198,32 @@ fn hold_drained_row(
     // arrives behind it. A row no hosted document records stays queued for
     // the next drain to decide again.
     if held_rows.is_empty() {
-        let hold = crate::HostedHold::ReleasedLineageUnsettled {
-            binding,
-            continuation,
-            binding_stale: false,
-        };
-        if persist_released_hold(store, &hold, faults)? {
-            *released_hold = Some(hold);
+        let persisted = store.write_with(faults, |tx| {
+            // Rewriting the same hold would count as progress on every pass.
+            let recorded =
+                crate::hosted::recorded_hold(tx, &binding.workspace_id, &binding.object_id)?;
+            if matches!(
+                recorded,
+                Some(crate::HostedHold::ReleasedLineageUnsettled {
+                    binding: current,
+                    continuation: mode,
+                    binding_stale: false,
+                }) if current == binding && mode == continuation
+            ) {
+                return Ok(true);
+            }
+            crate::hosted::hold_released_in_tx(tx, &binding, continuation, false)
+        })?;
+        match persisted {
+            TxnOutcome::Committed(true) => {
+                *released_hold = Some(crate::HostedHold::ReleasedLineageUnsettled {
+                    binding,
+                    continuation,
+                    binding_stale: false,
+                })
+            }
+            TxnOutcome::Committed(false) => {}
+            TxnOutcome::Crashed { .. } => return Err(SyncError::FaultCrash),
         }
     }
     held_rows.push(row);
@@ -2260,6 +2296,7 @@ fn drain_deferred_ydoc(
                 live_refusals: Vec::new(),
                 unadmitted: false,
                 report: None,
+                conflict_bases: Default::default(),
                 projected: None,
                 released_hold: false,
                 owner_save: None,
@@ -2371,7 +2408,6 @@ fn drain_deferred_ydoc(
         return Ok(idle());
     }
     let search_policy = search_policy_for_store(store);
-    let mut applied = 0usize;
     let mut refusals = Vec::new();
     let mut sharing_declined = Vec::new();
     let mut last_payload: Option<YdocUpdatePayload> = None;
@@ -2382,6 +2418,7 @@ fn drain_deferred_ydoc(
     let mut projection_authors = dohc_engine_collab::author_coverage::Authors::default();
     let mut lineage_replacements = Vec::new();
     let mut conflicts_opened = 0;
+    let mut conflict_bases = std::collections::BTreeMap::new();
     let mut record_facts = Vec::new();
     let mut projection_refusal = None;
     let mut applied_refusals = Vec::new();
@@ -2455,9 +2492,6 @@ fn drain_deferred_ydoc(
             && live_classification.is_none()
         {
             break;
-        }
-        if dohc_engine_storage::hex_sha256(&bytes) != payload.update_blob_sha256 {
-            return Err(SyncError::BlobInvalid);
         }
         if let Some(echo) = live_classification {
             let parked = parked_refusal(store, key, &origin_id, origin_seq)?;
@@ -2612,12 +2646,16 @@ fn drain_deferred_ydoc(
             // A base writes the head itself, keyed by its own coordinate.
             let moment = ydoc_apply_moment_id(key, &payload.path, &origin_id, origin_seq);
             projected_moment = Some(moment);
-            conflicts_opened += store.read_with(|conn| {
+            let opened: i64 = store.read_with(|conn| {
                 conn.query_row("SELECT payload_hash FROM engine_requests WHERE request_id=?1 AND kind='sync-ydoc-conflict'",
                     [ydoc_conflict_coordinate_id(&key.workspace_id, &origin_id, origin_seq)],
                     |row| row.get::<_, String>(0),
                 ).optional().map_err(SyncError::corrupt)
             })?.map_or(Ok(0), |count| count.parse::<i64>().map_err(SyncError::corrupt))?;
+            if opened > 0 {
+                conflict_bases.insert((origin_id.clone(), origin_seq), opened);
+            }
+            conflicts_opened += opened;
             drained_coordinates.push((origin_id, origin_seq));
             continue;
         }
@@ -2670,12 +2708,9 @@ fn drain_deferred_ydoc(
             }
             continue;
         }
-        let established_kind = dohc_engine_collab::read_marker(store, key)
-            .map_err(map_collab_hard_error)?
-            .map(|marker| marker.content_kind);
         let content_kind_refusal =
             match dohc_engine_collab::ContentKind::parse(&payload.content_kind) {
-                Ok(payload_kind) if established_kind.is_some_and(|kind| kind != payload_kind) => {
+                Ok(payload_kind) if marker.content_kind != payload_kind => {
                     Some(RetainedUpdateRefusal::ContentKindMismatch.message_prefix())
                 }
                 Ok(_) => None,
@@ -2691,10 +2726,7 @@ fn drain_deferred_ydoc(
                 Err(SyncError::InvalidInput { reason }) => Some(reason),
                 Err(hard) => return Err(hard),
             };
-        let mut candidate_authors = dohc_engine_collab::author_coverage::Authors::default();
-        candidate_authors
-            .union_json(&projection_authors.json())
-            .map_err(map_collab_hard_error)?;
+        let mut candidate_authors = projection_authors.clone();
         candidate_authors
             .union_json(
                 &store
@@ -2807,6 +2839,7 @@ fn drain_deferred_ydoc(
         }
         let (outcome, applied_facts) = match apply_result {
             Ok(applied) => (applied.outcome, applied.record_facts),
+            Err(CollabError::AuthorCapacity) => break,
             Err(CollabError::LeaseHeld) if recovery_leases.is_some() => {
                 return Err(SyncError::LiveDocumentBindingActive);
             }
@@ -2817,16 +2850,12 @@ fn drain_deferred_ydoc(
                         refusals.extend(refuse_deferred_ydoc(store, key, &row, reason, faults)?);
                         continue;
                     }
-                    SyncError::RetryableState {
-                        reason: "ydoc-author-capacity",
-                    } => break,
                     hard => return Err(hard),
                 }
             }
         };
         let replayed = match outcome {
             TxnOutcome::Committed(ReplicationApplyOutcome::Applied { .. }) => {
-                applied += 1;
                 requeue_held(&mut queue, &mut held_rows, &mut released_hold);
                 false
             }
@@ -3000,7 +3029,6 @@ fn drain_deferred_ydoc(
     // surviving an earlier failed drain redelivers its row as a dedupe, and
     // callers (the settle's remote-updates-pending refusal) must still see
     // that remote content landed which the live client has not resynced.
-    let _ = applied;
     Ok((
         YdocDrainResult {
             drained: drained_coordinates.len(),
@@ -3023,6 +3051,7 @@ fn drain_deferred_ydoc(
             live_refusals,
             unadmitted,
             report: None,
+            conflict_bases,
             projected: projected_lineage,
             released_hold: !held_rows.is_empty() || archived_held,
             owner_save,
@@ -3137,78 +3166,29 @@ fn project_final_drained_doc(
     faults: &dyn FaultInjector,
     recovery_leases: Option<&dyn crate::LeaseProbe>,
 ) -> Result<Option<(FinalDrainProjection, ContentKind)>, SyncError> {
-    if let Some(doc) = store
+    let persisted;
+    let (doc, content_kind) = if let Some(doc) = store
         .read_with(|conn| cache.doc_for_consumer(conn, key))
         .map_err(map_collab_hard_error)?
     {
         let marker = dohc_engine_collab::read_marker(store, key)
             .map_err(map_collab_hard_error)?
             .ok_or_else(|| local_corruption("drained Y.Doc marker disappeared"))?;
-        if doc.has_pending_dependencies() {
+        (doc, marker.content_kind)
+    } else {
+        let Some(loaded) =
+            dohc_engine_collab::load_persisted(store, key).map_err(map_collab_hard_error)?
+        else {
             return Ok(None);
-        }
-        let projected = write_final_drained_projection(
-            store,
-            key,
-            payload,
-            doc,
-            marker.content_kind,
-            drain_origin,
-            drain_seq,
-            projection_coordinates,
-            payload_recorded_at,
-            search_policy,
-            faults,
-            recovery_leases,
-            NoteCheck::for_drain(cache, recovery_leases.is_some()),
-        );
-        return Ok(Some((projected, marker.content_kind)));
-    }
-
-    let Some(persisted) =
-        dohc_engine_collab::load_persisted(store, key).map_err(map_collab_hard_error)?
-    else {
-        return Ok(None);
+        };
+        persisted = loaded;
+        (&persisted.doc, persisted.marker.content_kind)
     };
-    if persisted.doc.has_pending_dependencies() {
+    if doc.has_pending_dependencies() {
         return Ok(None);
     }
-    let kind = persisted.marker.content_kind;
-    let projected = write_final_drained_projection(
-        store,
-        key,
-        payload,
-        &persisted.doc,
-        kind,
-        drain_origin,
-        drain_seq,
-        projection_coordinates,
-        payload_recorded_at,
-        search_policy,
-        faults,
-        recovery_leases,
-        NoteCheck::for_drain(cache, recovery_leases.is_some()),
-    );
-    Ok(Some((projected, kind)))
-}
-
-#[allow(clippy::too_many_arguments)]
-fn write_final_drained_projection(
-    store: &mut EngineStore,
-    key: &DocKey,
-    payload: &YdocUpdatePayload,
-    doc: &dohc_engine_collab::Ydoc,
-    content_kind: ContentKind,
-    drain_origin: &str,
-    drain_seq: i64,
-    projection_coordinates: &[(String, i64)],
-    payload_recorded_at: i64,
-    search_policy: Option<&SearchPolicySnapshot>,
-    faults: &dyn FaultInjector,
-    recovery_leases: Option<&dyn crate::LeaseProbe>,
-    check: NoteCheck<'_>,
-) -> Result<TxnOutcome<crate::BaseOrigination>, SyncError> {
-    store.write_with(faults, |tx| {
+    let check = NoteCheck::for_drain(cache, recovery_leases.is_some());
+    let projected = store.write_with(faults, |tx| {
         if let Some(leases) = recovery_leases {
             require_recovery_closed(tx, key, leases)?;
         }
@@ -3245,7 +3225,8 @@ fn write_final_drained_projection(
             payload.attribution.as_ref(),
             payload_recorded_at,
         )
-    })
+    });
+    Ok(Some((projected, content_kind)))
 }
 
 /// Permanently dispose one already-ACKed deferred coordinate once the eventual
@@ -3502,12 +3483,12 @@ pub fn current_ydoc_content_matches_in_tx(
     expected_sha256: &str,
 ) -> Result<bool, SyncError> {
     ensure_adopted_owner_binding_unchanged(tx, key, None)?;
-    require_unfenced_lineage(tx, key).map_err(|error| match error {
-        SyncError::InvalidInput {
-            reason: "live document is stopped",
-        } => SyncError::LiveDocumentBindingActive,
-        other => other,
-    })?;
+    dohc_engine_collab::live_update_application::require_restore_open(tx, key).map_err(
+        |error| match error {
+            CollabError::RestoreFenced => SyncError::LiveDocumentBindingActive,
+            other => map_collab_hard_error(other),
+        },
+    )?;
     let complete = match ydoc_lineage_completeness_in_tx(tx, key)? {
         YdocLineageCompleteness::Complete(state) => state,
         YdocLineageCompleteness::DeferredUpdates | YdocLineageCompleteness::PendingDependencies => {
@@ -3806,7 +3787,7 @@ pub fn admit_capture_in_tx(
                 "SELECT EXISTS(SELECT 1 FROM ydoc_docs d
                     JOIN ydoc_files_seen USING(workspace_id,version_id,object_id)
                     WHERE d.workspace_id=?1 AND d.version_id=?2 AND d.object_id=?3 AND d.path=?4
-                      AND d.content_kind IN ('plaintext','richdoc')
+                      AND d.content_kind IN ('plaintext','richdoc','scene')
                       AND d.last_settled_sha IS NULL AND d.seed_source_sha256 IS NULL AND d.settle_seq=0
                       AND d.last_local_update_seq>COALESCE(d.settled_update_seq,0)
                       AND NOT EXISTS (SELECT 1 FROM moments WHERE workspace_id=?1
@@ -3903,14 +3884,7 @@ fn ingress_coordinate(
     relay_seq: Option<i64>,
     relay_namespace: Option<&str>,
 ) -> Result<(IncomingCoordinate, bool, bool), SyncError> {
-    let identity: Option<(String, String)> = tx
-        .query_row(
-            "SELECT replication_epoch,stream_identity FROM sync_identity WHERE workspace_id=?1",
-            [&key.workspace_id],
-            |row| Ok((row.get(0)?, row.get(1)?)),
-        )
-        .optional()
-        .map_err(SyncError::corrupt)?;
+    let identity = stream_identity_in(tx, &key.workspace_id)?;
     let identified = identity.is_some();
     let (replication_epoch, stream_identity) = identity.unwrap_or_default();
     let unrecorded = retained_unrecorded(tx, op)?;
@@ -4084,14 +4058,7 @@ fn deferred_coordinate(
     origin_seq: i64,
     relay_seq: Option<i64>,
 ) -> Result<(IncomingCoordinate, bool), SyncError> {
-    let current: Option<(String, String)> = tx
-        .query_row(
-            "SELECT replication_epoch,stream_identity FROM sync_identity WHERE workspace_id=?1",
-            [&key.workspace_id],
-            |row| Ok((row.get(0)?, row.get(1)?)),
-        )
-        .optional()
-        .map_err(SyncError::corrupt)?;
+    let current = stream_identity_in(tx, &key.workspace_id)?;
     let hosted = feed.ingress_kind == "hosted";
     let identified = current.is_some();
     let (replication_epoch, stream_identity) =
@@ -4127,37 +4094,6 @@ fn bindable(identified: bool, relay_seq: i64) -> Result<(), SyncError> {
     Ok(())
 }
 
-/// Persist `hold` for the document its binding names, unless its row
-/// already records exactly that hold: a hold persisted again would count a
-/// commit, and no pass could ever commit. Answers whether the row records
-/// the hold now.
-fn persist_released_hold(
-    store: &mut EngineStore,
-    hold: &crate::HostedHold,
-    faults: &dyn FaultInjector,
-) -> Result<bool, SyncError> {
-    let crate::HostedHold::ReleasedLineageUnsettled {
-        binding,
-        continuation,
-        binding_stale,
-    } = hold
-    else {
-        return Ok(false);
-    };
-    let persisted = store.write_with(faults, |tx| {
-        if crate::hosted::recorded_hold(tx, &binding.workspace_id, &binding.object_id)?.as_ref()
-            == Some(hold)
-        {
-            return Ok(true);
-        }
-        crate::hosted::hold_released_in_tx(tx, binding, *continuation, *binding_stale)
-    })?;
-    match persisted {
-        TxnOutcome::Committed(stored) => Ok(stored),
-        TxnOutcome::Crashed { .. } => Err(SyncError::FaultCrash),
-    }
-}
-
 /// Why a hosted replica defers nothing its trusted configuration names no
 /// feed for: the row stays unacknowledged before the cursor.
 pub(crate) const HOSTED_DEFERRAL_UNNAMED: &str = "a hosted deferral has no trusted feed";
@@ -4180,14 +4116,7 @@ pub(crate) fn defer_ydoc_update_in_tx(
     let feed = if retained_unrecorded(tx, op)? {
         ("legacy-unknown", None, None, None)
     } else if crate::hosted::is_hosted(tx, &key.workspace_id)? {
-        let identity: Option<(String, String)> = tx
-            .query_row(
-                "SELECT replication_epoch,stream_identity FROM sync_identity WHERE workspace_id=?1",
-                [&key.workspace_id],
-                |row| Ok((row.get(0)?, row.get(1)?)),
-            )
-            .optional()
-            .map_err(SyncError::corrupt)?;
+        let identity = stream_identity_in(tx, &key.workspace_id)?;
         match (
             relay_namespace.filter(|namespace| !namespace.is_empty()),
             identity,
@@ -4291,14 +4220,7 @@ pub(crate) fn released_binding_current(
     let lineage = dohc_engine_collab::read_marker_in(conn, &doc)
         .map_err(map_collab_hard_error)?
         .and_then(|marker| marker.lineage_claim_id);
-    let feed: Option<(String, String)> = conn
-        .query_row(
-            "SELECT replication_epoch,stream_identity FROM sync_identity WHERE workspace_id=?1",
-            [&doc.workspace_id],
-            |row| Ok((row.get(0)?, row.get(1)?)),
-        )
-        .optional()
-        .map_err(SyncError::corrupt)?;
+    let feed = stream_identity_in(conn, &doc.workspace_id)?;
     let incoming = &binding.incoming;
     if feed
         .as_ref()
@@ -4508,9 +4430,8 @@ pub(crate) fn retire_complete_ydoc_lineage_in_tx(
         .unwrap_or(0);
     dohc_engine_collab::owner_outbox::retirement::close_retired_in_tx(tx, key, changed_at_ms)
         .map_err(map_owner_retirement_error)?;
+    dohc_engine_collab::durable::delete_lineage_rows_in_tx(tx, key).map_err(SyncError::persist)?;
     for statement in [
-        "DELETE FROM ydoc_updates WHERE workspace_id=?1 AND version_id=?2 AND object_id=?3",
-        "DELETE FROM ydoc_snapshots WHERE workspace_id=?1 AND version_id=?2 AND object_id=?3",
         "DELETE FROM ydoc_deferred_updates \
          WHERE workspace_id=?1 AND version_id=?2 AND object_id=?3",
         "DELETE FROM ydoc_base_relay_candidates \
@@ -4678,7 +4599,6 @@ fn newest_logged_claim(
 }
 
 type LoggedBase = (dohc_engine_collab::LoggedBaseOrigin, String, Vec<u8>);
-type LoggedUpdate = dohc_engine_collab::LoggedUpdate;
 
 /// What this machine logged for `claim`: its base, from a base update or a
 /// resolution that installed it as a successor, and every other update in log
@@ -4713,7 +4633,6 @@ fn logged_lineage(
             serde_json::from_str(&payload_json).map_err(SyncError::corrupt)?;
         let bytes = get_binary_blob(tx, &payload.update_blob_sha256)
             .map_err(SyncError::Storage)?
-            .filter(|bytes| hex_sha256(bytes) == payload.update_blob_sha256)
             .ok_or_else(refused)?;
         if !payload.is_base_state {
             let actor = payload.actor_origin_id.or(Some(origin_id));
@@ -4760,7 +4679,6 @@ fn logged_successor_base(
     // A successor's claim is the address of its base.
     let bytes = get_binary_blob(tx, claim)
         .map_err(SyncError::Storage)?
-        .filter(|bytes| hex_sha256(bytes) == claim)
         .ok_or(SyncError::SyncedDeletionRevivalRefused)?;
     let origin = dohc_engine_collab::LoggedBaseOrigin::Successor { parent_claim_id };
     Ok(Some((origin, content_kind, bytes)))
@@ -5059,15 +4977,7 @@ pub(crate) fn ydoc_lineage_completeness_in_tx(
     tx: &rusqlite::Transaction<'_>,
     key: &DocKey,
 ) -> Result<YdocLineageCompleteness, SyncError> {
-    let deferred: bool = tx
-        .query_row(
-            "SELECT EXISTS(SELECT 1 FROM ydoc_deferred_updates \
-             WHERE workspace_id=?1 AND version_id=?2 AND object_id=?3)",
-            params![key.workspace_id, key.version_id, key.object_id],
-            |row| row.get(0),
-        )
-        .map_err(SyncError::corrupt)?;
-    if deferred {
+    if note_queued_in(tx, key)? {
         return Ok(YdocLineageCompleteness::DeferredUpdates);
     }
     let Some(marker) =
@@ -5394,12 +5304,6 @@ pub(crate) enum LineageFoldCause {
     /// A replicated conflict parent. The parent is the journaled operation,
     /// so the receiver's rewrite is not.
     ConflictParent,
-}
-
-impl LineageFoldCause {
-    fn journals(&self) -> bool {
-        !matches!(self, LineageFoldCause::ConflictParent)
-    }
 }
 
 fn lineage_has_content(marker: &dohc_engine_collab::Marker) -> bool {
@@ -6123,7 +6027,7 @@ fn fold_projected_complete_ydoc_lineage_in_tx(
         // that never enrolled has no sync identity, and its choice needs no
         // peer. `emit_outbound` alone cannot gate this — a claimed lineage
         // exists on identity-less receivers too.
-        if cause.journals()
+        if !matches!(cause, LineageFoldCause::ConflictParent)
             && marker.lineage_claim_status == dohc_engine_collab::LineageClaimStatus::Exact
             && !outcome.deduped
             && crate::journal::workspace_replicates_with_relay_in_tx(tx, &key.workspace_id)?
@@ -6554,16 +6458,8 @@ fn preserve_incomplete_base_in_tx(
     if marker.lineage_claim_status == dohc_engine_collab::LineageClaimStatus::Unclaimed {
         dohc_engine_collab::author_coverage::reset_in(tx, key, false)
             .map_err(map_collab_hard_error)?;
-        tx.execute(
-            "DELETE FROM ydoc_updates WHERE workspace_id=?1 AND version_id=?2 AND object_id=?3",
-            params![key.workspace_id, key.version_id, key.object_id],
-        )
-        .map_err(SyncError::persist)?;
-        tx.execute(
-            "DELETE FROM ydoc_snapshots WHERE workspace_id=?1 AND version_id=?2 AND object_id=?3",
-            params![key.workspace_id, key.version_id, key.object_id],
-        )
-        .map_err(SyncError::persist)?;
+        dohc_engine_collab::durable::delete_lineage_rows_in_tx(tx, key)
+            .map_err(SyncError::persist)?;
         tx.execute("UPDATE ydoc_docs SET head_update_seq=0,head_snapshot_seq=0,settled_update_seq=NULL,seed_source_sha256=NULL \
             WHERE workspace_id=?1 AND version_id=?2 AND object_id=?3",
             params![key.workspace_id,key.version_id,key.object_id]).map_err(SyncError::persist)?;
@@ -6834,6 +6730,7 @@ pub(crate) fn drain_inactive_ydoc_updates(
                         tx,
                         workspace_id,
                         &[(origin.clone(), *seq)],
+                        &Default::default(),
                         &crate::drain_report::DrainExtras {
                             refusals: refusal.into_iter().collect(),
                             ..Default::default()
@@ -7003,9 +6900,6 @@ fn apply_archived_rows_in_tx(
         let bytes = get_binary_blob(tx, &payload.update_blob_sha256)
             .map_err(SyncError::Storage)?
             .ok_or(SyncError::BlobInvalid)?;
-        if hex_sha256(&bytes) != payload.update_blob_sha256 {
-            return Err(SyncError::BlobInvalid);
-        }
         // An answer replaced this base, and still takes its place in the
         // relay's order.
         if let Some(relay_seq) = relay_seq
@@ -7125,54 +7019,36 @@ fn drain_off_head_rows(
             }
             apply_archived_rows_in_tx(tx, key, &rest[..taken], search_policy).map(Decided::Applied)
         })?;
-        match decided {
+        let (batch, reasons) = match decided {
             TxnOutcome::Crashed { .. } => return Err(SyncError::FaultCrash),
-            TxnOutcome::Committed(Decided::Absent) => {
-                for (origin_id, origin_seq, ..) in rest {
-                    result.record_facts.extend(read_parked_record_facts(
-                        store,
-                        key,
-                        origin_id,
-                        *origin_seq,
-                    )?);
-                    match parked_refusal(store, key, origin_id, *origin_seq)? {
-                        Some(reason) => result.refused.push(deferred_ydoc_refusal(
-                            key,
-                            origin_id,
-                            *origin_seq,
-                            reason,
-                        )),
-                        None => result.drained.push((origin_id.clone(), *origin_seq)),
-                    }
-                }
-                break;
-            }
             TxnOutcome::Committed(Decided::Held(hold)) => {
                 (result.held, result.hold) = (true, hold);
                 break;
             }
-            TxnOutcome::Committed(Decided::Applied(reasons)) => {
-                next += reasons.len();
-                for ((origin_id, origin_seq, ..), reason) in rest.iter().zip(reasons) {
-                    result.record_facts.extend(read_parked_record_facts(
-                        store,
-                        key,
-                        origin_id,
-                        *origin_seq,
-                    )?);
-                    // A refusal its head apply was owed stands as it was,
-                    // whatever the archive decides.
-                    let parked = parked_refusal(store, key, origin_id, *origin_seq)?;
-                    match parked.or(reason) {
-                        Some(reason) => result.refused.push(deferred_ydoc_refusal(
-                            key,
-                            origin_id,
-                            *origin_seq,
-                            reason,
-                        )),
-                        None => result.drained.push((origin_id.clone(), *origin_seq)),
-                    }
+            // Without an archive, only previously parked refusals apply.
+            TxnOutcome::Committed(Decided::Absent) => (rest, Vec::new()),
+            TxnOutcome::Committed(Decided::Applied(reasons)) => (&rest[..reasons.len()], reasons),
+        };
+        next += batch.len();
+        let mut reasons = reasons.into_iter();
+        for (origin_id, origin_seq, ..) in batch {
+            let reason = reasons.next().flatten();
+            result.record_facts.extend(read_parked_record_facts(
+                store,
+                key,
+                origin_id,
+                *origin_seq,
+            )?);
+            // A refusal its head apply was owed stands as it was,
+            // whatever the archive decides.
+            let parked = parked_refusal(store, key, origin_id, *origin_seq)?;
+            match parked.or(reason) {
+                Some(reason) => {
+                    result
+                        .refused
+                        .push(deferred_ydoc_refusal(key, origin_id, *origin_seq, reason))
                 }
+                None => result.drained.push((origin_id.clone(), *origin_seq)),
             }
         }
     }
@@ -7336,13 +7212,7 @@ fn apply_inactive_batch_in_tx(
     let refusal = match projection {
         Ok(()) => {
             if rejected.len() < updates.len() {
-                crate::refusal_notices::clear_lineage_in_tx(
-                    tx,
-                    &key.workspace_id,
-                    &key.version_id,
-                    &key.object_id,
-                    &payload.lineage_claim_id,
-                )?;
+                crate::clear_markdown_hold_refusals_in_tx(tx, key, &payload.lineage_claim_id)?;
             }
             None
         }
@@ -7713,13 +7583,7 @@ pub(crate) fn keep_held_edit_before_delete_in_tx(
     for owed in held.iter().filter(|owed| owed.lineage_claim_id == claim) {
         obligations::complete_in(tx, owed, now_ms).map_err(map_collab_hard_error)?;
     }
-    crate::refusal_notices::clear_lineage_in_tx(
-        tx,
-        &key.workspace_id,
-        &key.version_id,
-        &key.object_id,
-        claim,
-    )?;
+    crate::clear_markdown_hold_refusals_in_tx(tx, key, claim)?;
     Ok(true)
 }
 
@@ -7747,6 +7611,24 @@ pub(crate) fn record_ydoc_current_side_in_tx(
     )
     .map_err(SyncError::persist)?;
     Ok(())
+}
+
+/// The question `from` has the id `to` now.
+pub(crate) fn rename_ydoc_current_side_in_tx(
+    tx: &rusqlite::Transaction<'_>,
+    from: &str,
+    to: &str,
+) -> Result<(), SyncError> {
+    tx.execute(
+        "UPDATE engine_requests SET request_id=?2,payload_hash=?3 WHERE request_id=?1",
+        [
+            &ydoc_current_side_request_id(from),
+            &ydoc_current_side_request_id(to),
+            to,
+        ],
+    )
+    .map(drop)
+    .map_err(SyncError::persist)
 }
 
 fn ydoc_holds_current_side_in_tx(
@@ -7785,11 +7667,6 @@ fn put_projection_text_blob(
 ) -> Result<(), SyncError> {
     text::insert(tx, sha256, content.len() as i64, content, true).map_err(SyncError::persist)?;
     Ok(())
-}
-
-struct AuthorizedSceneAsset {
-    bytes: Vec<u8>,
-    byte_length: usize,
 }
 
 pub(crate) enum SceneAssetWait {
@@ -7840,7 +7717,7 @@ fn authorize_scene_asset_with_store(
     conn: &Connection,
     key: &DocKey,
     asset: &dohc_engine_collab::SceneAsset,
-) -> Result<AuthorizedSceneAsset, SceneProjectionError> {
+) -> Result<Vec<u8>, SceneProjectionError> {
     let expected = dohc_engine_collab::scene_asset_ref(
         &key.workspace_id,
         &key.version_id,
@@ -7886,21 +7763,17 @@ fn authorize_scene_asset_with_store(
         }
         None => retired_scene_asset_byte_length(conn, key, &asset.path, &asset.sha256)?
             .ok_or_else(|| SceneProjectionError::head_pending(asset))?,
-    }
-    .try_into()
-    .map_err(|_| SyncError::InvalidInput {
-        reason: "scene asset authority is invalid",
-    })?;
-    let bytes = get_binary_blob(conn, &asset.sha256)
-        .map_err(SyncError::from)?
-        .ok_or_else(|| SceneProjectionError::blob_pending(asset))?;
-    if hex_sha256(&bytes) != asset.sha256 {
+    };
+    // Reject invalid authority metadata before storage checks the blob itself.
+    if usize::try_from(byte_length).is_err() {
         return Err(SyncError::InvalidInput {
             reason: "scene asset authority is invalid",
         }
         .into());
     }
-    Ok(AuthorizedSceneAsset { bytes, byte_length })
+    get_binary_blob(conn, &asset.sha256)
+        .map_err(SyncError::from)?
+        .ok_or_else(|| SceneProjectionError::blob_pending(asset))
 }
 
 /// Verify that a scene asset belongs to this lineage and has its exact blob.
@@ -8028,7 +7901,7 @@ fn project_folded_scene_with_store(
         })?;
         let authorized = authorize_scene_asset_with_store(conn, key, asset)?;
         let data_url_len =
-            dohc_engine_collab::scene_data_url_len(&asset.mime_type, authorized.byte_length)
+            dohc_engine_collab::scene_data_url_len(&asset.mime_type, authorized.len())
                 .map_err(|error| map_projection_error(error, "scene projection is invalid"))?;
         projected_bytes =
             projected_bytes
@@ -8046,7 +7919,7 @@ fn project_folded_scene_with_store(
             }
             .into());
         }
-        bytes_by_id.insert(id.to_owned(), authorized.bytes);
+        bytes_by_id.insert(id.to_owned(), authorized);
     }
     folded
         .portable_json_with_asset_bytes(&bytes_by_id)
@@ -8151,12 +8024,6 @@ fn map_projection_error(
     }
 }
 
-/// Oracle parity for applied `ydoc.update` ops (`projectYDocUpdate` →
-/// `writeTextFileInDb` → CRDT rows): every NON-DEFERRED apply materializes
-/// its projection — moment, snapshot, and durable materialization job — in
-/// the same admission transaction, so `versionedText.read`, search, and the
-/// disk pipeline advance with the relay cursor instead of trailing it until
-/// someone manually opens and settles the doc.
 fn require_resolved_local_settlement(
     tx: &rusqlite::Transaction<'_>,
     key: &DocKey,
@@ -8364,13 +8231,7 @@ pub fn retry_markdown_projection_in_tx(
     )?;
     dohc_engine_collab::markdown_write_obligations::complete_in(tx, owed, now_ms)
         .map_err(map_collab_hard_error)?;
-    crate::refusal_notices::clear_lineage_in_tx(
-        tx,
-        &key.workspace_id,
-        &key.version_id,
-        &key.object_id,
-        &owed.lineage_claim_id,
-    )?;
+    crate::clear_markdown_hold_refusals_in_tx(tx, key, &owed.lineage_claim_id)?;
     Ok(sharing)
 }
 
@@ -8423,7 +8284,7 @@ pub fn project_and_write_in_tx(
             // Typing doesn't say which of two names it belongs to, so that
             // question shows saved versions only. An answer keeps the typing.
             if !matches_reviewed_side && !asks_about_two_names_in_tx(tx, key)? {
-                crate::moment_apply::coalesce_conflict_side(
+                crate::moment_apply::large_files::show_side_in_tx(
                     tx,
                     &key.workspace_id,
                     &conflict_id,
@@ -8506,13 +8367,7 @@ pub fn project_and_write_in_tx(
             .map_err(map_domain_hard_error)?;
         }
         if let Some(lineage) = lineage.as_deref() {
-            crate::refusal_notices::clear_lineage_in_tx(
-                tx,
-                &key.workspace_id,
-                &key.version_id,
-                &key.object_id,
-                lineage,
-            )?;
+            crate::clear_markdown_hold_refusals_in_tx(tx, key, lineage)?;
         }
         return Ok(false);
     }
@@ -8547,13 +8402,7 @@ pub fn project_and_write_in_tx(
         .map_err(map_domain_hard_error)?;
     }
     if let Some(lineage) = lineage.as_deref() {
-        crate::refusal_notices::clear_lineage_in_tx(
-            tx,
-            &key.workspace_id,
-            &key.version_id,
-            &key.object_id,
-            lineage,
-        )?;
+        crate::clear_markdown_hold_refusals_in_tx(tx, key, lineage)?;
     }
     let authors = match recorded_authors {
         Some(authors) => authors,
@@ -8615,7 +8464,7 @@ pub fn project_and_write_in_tx(
     };
     settlement::record_settlement_in(tx, key, &settled, now_ms).map_err(map_collab_hard_error)?;
     if let Some(conflict_id) = ydoc_current_side.as_deref() {
-        crate::moment_apply::coalesce_conflict_side(
+        crate::moment_apply::large_files::show_side_in_tx(
             tx,
             &key.workspace_id,
             conflict_id,
@@ -8748,15 +8597,7 @@ pub(crate) fn apply_ydoc_envelope_in_batch(
             reason: "pulled ydoc.update is missing its relay sequence",
         });
     };
-    let has_deferred_updates = store.read_with(|conn| {
-        conn.query_row(
-            "SELECT EXISTS(SELECT 1 FROM ydoc_deferred_updates \
-             WHERE workspace_id=?1 AND version_id=?2 AND object_id=?3)",
-            params![key.workspace_id, key.version_id, key.object_id],
-            |row| row.get::<_, bool>(0),
-        )
-        .map_err(SyncError::corrupt)
-    })?;
+    let has_deferred_updates = store.read_with(|conn| note_queued_in(conn, &key))?;
     let live_lease = !payload.is_base_state && leases.is_live(&key);
     let cheap_probe_allowed = !payload.is_base_state
         && dohc_engine_collab::read_marker(store, &key)
@@ -8773,18 +8614,7 @@ pub(crate) fn apply_ydoc_envelope_in_batch(
         // Live admission checks blob integrity before its transactional skip.
         // Keep that check while avoiding full-document replay of a durable echo.
         if live_lease {
-            let bytes: Option<Vec<u8>> = store.read_with(|conn| {
-                conn.query_row(
-                    "SELECT bytes FROM binary_blobs WHERE sha256=?1",
-                    [&payload.update_blob_sha256],
-                    |row| row.get(0),
-                )
-                .optional()
-                .map_err(SyncError::corrupt)
-            })?;
-            if bytes.is_none_or(|bytes| hex_sha256(&bytes) != payload.update_blob_sha256) {
-                return Err(SyncError::BlobInvalid);
-            }
+            verified_update_bytes(store, &payload.update_blob_sha256)?;
         }
         let probe = crate::apply::apply_envelope_with_mutation_outcome::<()>(
             store,
@@ -8811,19 +8641,7 @@ pub(crate) fn apply_ydoc_envelope_in_batch(
     // cannot enter the cheap exact-envelope path.
     // Missing or corrupt blobs, and all divergent envelopes, remain on the
     // full path so their coordinate stays retryable.
-    let bytes: Vec<u8> = store.read_with(|conn| {
-        conn.query_row(
-            "SELECT bytes FROM binary_blobs WHERE sha256=?1",
-            [&payload.update_blob_sha256],
-            |row| row.get(0),
-        )
-        .optional()
-        .map_err(SyncError::corrupt)?
-        .ok_or(SyncError::BlobInvalid)
-    })?;
-    if dohc_engine_storage::hex_sha256(&bytes) != payload.update_blob_sha256 {
-        return Err(SyncError::BlobInvalid);
-    }
+    let bytes = verified_update_bytes(store, &payload.update_blob_sha256)?;
     if !payload.is_base_state
         && let Err(error) = dohc_engine_collab::Ydoc::validate_update(&bytes)
     {
@@ -8868,27 +8686,19 @@ pub(crate) fn apply_ydoc_envelope_in_batch(
                         &preparations,
                     )?
                 {
-                    return Ok(crate::apply::MutationOutcome::Applied(YdocApplyResult {
-                        deferred: false,
-                        reason: Some(LIVE_DEVICE_UPDATE_QUEUED),
-                        conflicts_opened: 0,
-                        lineage_replacement: None,
-                        record_facts: Vec::new(),
-                    }));
+                    return Ok(crate::apply::MutationOutcome::Applied(
+                        YdocApplyResult::acknowledged(LIVE_DEVICE_UPDATE_QUEUED),
+                    ));
                 }
                 if echo {
                     let carried = carried_by_live_journal(tx, &key, &payload, &op.origin_id)?;
-                    Ok(crate::apply::MutationOutcome::Applied(YdocApplyResult {
-                        deferred: false,
-                        reason: Some(if carried {
+                    Ok(crate::apply::MutationOutcome::Applied(
+                        YdocApplyResult::acknowledged(if carried {
                             LIVE_JOURNAL_CARRIED
                         } else {
                             "native-live-content-echo"
                         }),
-                        conflicts_opened: 0,
-                        lineage_replacement: None,
-                        record_facts: Vec::new(),
-                    }))
+                    ))
                 } else if unadmitted {
                     defer_ydoc_update_in_tx(
                         tx,
@@ -8899,13 +8709,9 @@ pub(crate) fn apply_ydoc_envelope_in_batch(
                         relay_namespace,
                     )?;
                     crate::hosted::hold_unadmitted_in_tx(tx, &key.workspace_id, &key.object_id)?;
-                    Ok(crate::apply::MutationOutcome::Applied(YdocApplyResult {
-                        deferred: true,
-                        reason: Some("ydoc-live-edit-unadmitted"),
-                        conflicts_opened: 0,
-                        lineage_replacement: None,
-                        record_facts: Vec::new(),
-                    }))
+                    Ok(crate::apply::MutationOutcome::Applied(
+                        YdocApplyResult::queued("ydoc-live-edit-unadmitted"),
+                    ))
                 } else if crate::kept_replay::replaying_now() {
                     Err(SyncError::InvalidInput {
                         reason: LIVE_UNADMITTED_UPDATE,
@@ -8940,13 +8746,7 @@ pub(crate) fn apply_ydoc_envelope_in_batch(
                 relay_seq,
                 relay_namespace,
             )?;
-            Ok(YdocApplyResult {
-                deferred: true,
-                reason: Some("ydoc-inactive-lineage"),
-                conflicts_opened: 0,
-                lineage_replacement: None,
-                record_facts: Vec::new(),
-            })
+            Ok(YdocApplyResult::queued("ydoc-inactive-lineage"))
         })?;
         if !batch_inactive && !leases.is_live(&key) && !crate::kept_replay::replaying_now() {
             let drained = drain_inactive_ydoc_updates(
@@ -9094,11 +8894,10 @@ pub(crate) fn apply_ydoc_envelope_in_batch(
                 reason: "live lease on a non-replicated Y.Doc lineage",
             });
         }
-        let deferred_key = key.clone();
         let base_order = unadmitted.get(&key).filter(|unadmitted| {
             payload.is_base_state && unadmitted.lineage_claim_id != payload.lineage_claim_id
         });
-        let outcome = crate::apply_envelope_with(store, envelope, faults, move |tx, op| {
+        let outcome = crate::apply_envelope_with(store, envelope, faults, |tx, op| {
             if let Some(unadmitted) = base_order {
                 keep_queued_base_order_in_tx(tx, op, unadmitted)?;
             }
@@ -9108,19 +8907,13 @@ pub(crate) fn apply_ydoc_envelope_in_batch(
             // non-dedupable updates and cost O(history) per open).
             defer_ydoc_update_in_tx(
                 tx,
-                &deferred_key,
+                &key,
                 op,
                 &payload.lineage_claim_id,
                 relay_seq,
                 relay_namespace,
             )?;
-            Ok(YdocApplyResult {
-                deferred: true,
-                reason: Some("ydoc-session-live"),
-                conflicts_opened: 0,
-                lineage_replacement: None,
-                record_facts: Vec::new(),
-            })
+            Ok(YdocApplyResult::queued("ydoc-session-live"))
         })?;
         // Only an update that joined the queue belongs in the note kept for
         // the next one. Every other way out drops it.
@@ -9141,20 +8934,16 @@ pub(crate) fn apply_ydoc_envelope_in_batch(
         // or divergent redelivery), leaving state for an unacked coordinate.
         let kind = dohc_engine_collab::ContentKind::parse(&payload.content_kind)
             .map_err(map_collab_hard_error)?;
-        let claim_key = key.clone();
-        let incoming_base = dohc_engine_collab::IncomingBase::new(&bytes);
-        let base_path = payload.path.clone();
-        let base_payload = &payload;
         let check = NoteCheck::setting_aside_in_pass(cache);
         let unadmitted = unadmitted.get(&key);
-        let outcome = crate::apply_envelope_with(store, envelope, faults, move |tx, op| {
-            if let Some(lineage) = dohc_engine_collab::read_marker_in(tx, &claim_key)
+        let outcome = crate::apply_envelope_with(store, envelope, faults, |tx, op| {
+            if let Some(lineage) = dohc_engine_collab::read_marker_in(tx, &key)
                 .map_err(map_collab_hard_error)?
                 .and_then(|marker| marker.lineage_claim_id)
             {
                 hold_released_lineage(
                     tx,
-                    &claim_key,
+                    &key,
                     &lineage,
                     op,
                     Some(relay_seq),
@@ -9163,6 +8952,7 @@ pub(crate) fn apply_ydoc_envelope_in_batch(
                     Incoming::Replacement,
                 )?;
             }
+            let incoming_base = dohc_engine_collab::IncomingBase::new(&bytes);
             let coordinate = dohc_engine_collab::BaseRelayCoordinate::new(
                 op.origin_id.clone(),
                 op.origin_seq,
@@ -9174,39 +8964,31 @@ pub(crate) fn apply_ydoc_envelope_in_batch(
             // its relay position, and the file keeps every edit made since.
             // This runs before the path check: the object may have moved
             // since the other device sent the base.
-            if active_lineage_ordered_by_in_tx(tx, &claim_key, &base_payload.lineage_claim_id)?
-                .is_some()
-            {
+            if active_lineage_ordered_by_in_tx(tx, &key, &payload.lineage_claim_id)?.is_some() {
                 resume_relay_base_in_tx(
                     tx,
-                    &claim_key,
-                    &base_payload.content_kind,
+                    &key,
+                    &payload.content_kind,
                     &incoming_base,
                     &coordinate,
                     op.recorded_at_ms,
                     "ydoc.update base could not be claimed",
                 )?;
-                return Ok(YdocApplyResult {
-                    deferred: false,
-                    reason: Some("ydoc-base-resumed"),
-                    conflicts_opened: 0,
-                    lineage_replacement: None,
-                    record_facts: Vec::new(),
-                });
+                return Ok(YdocApplyResult::acknowledged("ydoc-base-resumed"));
             }
             // Cross-origin file edits can temporarily occupy this path before
             // the base arrives. Retrying after the later delete/rename is
             // convergence-safe; refusing and ACKing would lose the base
             // forever on this receiver.
-            let base_path = renamed_ydoc_path_in_tx(tx, &claim_key, &base_path)?;
-            validate_retryable_ydoc_identity(tx, &claim_key, &base_path)?;
+            let base_path = renamed_ydoc_path_in_tx(tx, &key, &payload.path)?;
+            validate_retryable_ydoc_identity(tx, &key, &base_path)?;
             let base_payload = &YdocUpdatePayload {
-                path: base_path.clone(),
-                ..base_payload.clone()
+                path: base_path,
+                ..payload
             };
             tx.execute(
                 "INSERT OR IGNORE INTO file_objects (workspace_id, object_id, created_at_ms)                  VALUES (?1, ?2, ?3)",
-                rusqlite::params![claim_key.workspace_id, claim_key.object_id, op.recorded_at_ms],
+                rusqlite::params![key.workspace_id, key.object_id, op.recorded_at_ms],
             )
             .map_err(SyncError::persist)?;
             // A non-base update can preallocate the FK parent before the base
@@ -9226,23 +9008,23 @@ pub(crate) fn apply_ydoc_envelope_in_batch(
                    AND NOT EXISTS(SELECT 1 FROM snapshots \
                      WHERE workspace_id=?1 AND object_id=?2)",
                 params![
-                    claim_key.workspace_id,
-                    claim_key.object_id,
+                    key.workspace_id,
+                    key.object_id,
                     op.recorded_at_ms,
-                    claim_key.version_id,
+                    key.version_id,
                 ],
             )
             .map_err(SyncError::persist)?;
             let unsent = match unadmitted {
                 Some(unadmitted) => {
-                    order_unadmitted_base_last_in_tx(tx, &claim_key, unadmitted, op.recorded_at_ms)?
+                    order_unadmitted_base_last_in_tx(tx, &key, unadmitted, op.recorded_at_ms)?
                 }
                 None => false,
             };
             let claim = claim_relay_base_in_tx(
                 tx,
                 &RelayBase {
-                    key: &claim_key,
+                    key: &key,
                     payload: base_payload,
                     incoming: &incoming_base,
                     origin_id: &op.origin_id,
@@ -9261,13 +9043,9 @@ pub(crate) fn apply_ydoc_envelope_in_batch(
                 // Only the replaced peer has its complete local projection.
                 // It opens the conflict; the winner must not invent a side
                 // from an incomplete incoming base.
-                RelayBaseClaim::AlreadyWon(_) => Ok(YdocApplyResult {
-                    deferred: false,
-                    reason: Some("ydoc-base-already-won"),
-                    conflicts_opened: 0,
-                    lineage_replacement: None,
-                    record_facts: Vec::new(),
-                }),
+                RelayBaseClaim::AlreadyWon(_) => {
+                    Ok(YdocApplyResult::acknowledged("ydoc-base-already-won"))
+                }
                 // The matching active claim resumed above, in this transaction.
                 RelayBaseClaim::Resumed => Err(local_corruption(
                     "a Y.Doc base matching the active claim was not resumed first",
@@ -9347,23 +9125,16 @@ pub(crate) fn apply_ydoc_envelope_in_batch(
     // What arrives behind queued work the drain held queues behind it, in
     // order, so nothing changes the head the hold names before its turn.
     if drain.released_hold.is_some() {
-        let deferred_key = key.clone();
         let outcome = crate::apply_envelope_with(store, envelope, faults, |tx, op| {
             defer_ydoc_update_in_tx(
                 tx,
-                &deferred_key,
+                &key,
                 op,
                 &payload.lineage_claim_id,
                 relay_seq,
                 relay_namespace,
             )?;
-            Ok(YdocApplyResult {
-                deferred: true,
-                reason: Some("ydoc-released-hold-queued"),
-                conflicts_opened: 0,
-                lineage_replacement: None,
-                record_facts: Vec::new(),
-            })
+            Ok(YdocApplyResult::queued("ydoc-released-hold-queued"))
         })?;
         let mut outcome = merge_drained_first(
             merge_lineage_replacements(outcome, drain.lineage_replacements, drain.conflicts_opened),
@@ -9390,26 +9161,19 @@ pub(crate) fn apply_ydoc_envelope_in_batch(
                     hard => Err(hard),
                 };
             }
-            let deferred_key = key.clone();
             return crate::apply::apply_envelope_with_mutation_outcome(
                 store,
                 envelope,
                 faults,
-                move |tx, op| {
-                    if let Some(reason) =
-                        kept_base_refusal(tx, &deferred_key, &payload.lineage_claim_id)?
-                    {
+                |tx, op| {
+                    if let Some(reason) = kept_base_refusal(tx, &key, &payload.lineage_claim_id)? {
                         return Err(SyncError::BaseRefused { reason });
                     }
-                    crate::deferred::wait_for_conversion(
-                        tx,
-                        &deferred_key,
-                        &payload.lineage_claim_id,
-                    )?;
-                    if inactive_lineage_exists(tx, &deferred_key, &payload.lineage_claim_id)? {
+                    crate::deferred::wait_for_conversion(tx, &key, &payload.lineage_claim_id)?;
+                    if inactive_lineage_exists(tx, &key, &payload.lineage_claim_id)? {
                         hold_archived_lineage(
                             tx,
-                            &deferred_key,
+                            &key,
                             &payload.lineage_claim_id,
                             op,
                             Some(relay_seq),
@@ -9419,7 +9183,7 @@ pub(crate) fn apply_ydoc_envelope_in_batch(
                     }
                     let inactive = apply_inactive_delta_in_tx(
                         tx,
-                        &deferred_key,
+                        &key,
                         &payload,
                         &bytes,
                         op.recorded_at_ms,
@@ -9431,19 +9195,15 @@ pub(crate) fn apply_ydoc_envelope_in_batch(
                         });
                     }
                     if inactive.found {
-                        return Ok(crate::apply::MutationOutcome::Applied(YdocApplyResult {
-                            deferred: false,
-                            reason: Some("ydoc-inactive-lineage"),
-                            conflicts_opened: 0,
-                            lineage_replacement: None,
-                            record_facts: Vec::new(),
-                        }));
+                        return Ok(crate::apply::MutationOutcome::Applied(
+                            YdocApplyResult::acknowledged("ydoc-inactive-lineage"),
+                        ));
                     }
                     let version_exists: bool = tx
                         .query_row(
                             "SELECT EXISTS(SELECT 1 FROM versions \
                          WHERE workspace_id=?1 AND version_id=?2)",
-                            params![deferred_key.workspace_id, deferred_key.version_id],
+                            params![key.workspace_id, key.version_id],
                             |row| row.get(0),
                         )
                         .map_err(SyncError::corrupt)?;
@@ -9456,32 +9216,24 @@ pub(crate) fn apply_ydoc_envelope_in_batch(
                     // payload before its coordinate is ACKed and parked. For a
                     // genuinely new object the eventual base path is unknown; the
                     // drain repeats this gate after the base establishes it.
-                    validate_retryable_ydoc_identity(tx, &deferred_key, &payload.path)?;
+                    validate_retryable_ydoc_identity(tx, &key, &payload.path)?;
                     tx.execute(
                         "INSERT OR IGNORE INTO file_objects \
                      (workspace_id, object_id, created_at_ms) VALUES (?1, ?2, ?3)",
-                        params![
-                            deferred_key.workspace_id,
-                            deferred_key.object_id,
-                            op.recorded_at_ms
-                        ],
+                        params![key.workspace_id, key.object_id, op.recorded_at_ms],
                     )
                     .map_err(SyncError::persist)?;
                     defer_ydoc_update_in_tx(
                         tx,
-                        &deferred_key,
+                        &key,
                         op,
                         &payload.lineage_claim_id,
                         relay_seq,
                         relay_namespace,
                     )?;
-                    Ok(crate::apply::MutationOutcome::Applied(YdocApplyResult {
-                        deferred: true,
-                        reason: Some("ydoc-lineage-absent"),
-                        conflicts_opened: 0,
-                        lineage_replacement: None,
-                        record_facts: Vec::new(),
-                    }))
+                    Ok(crate::apply::MutationOutcome::Applied(
+                        YdocApplyResult::queued("ydoc-lineage-absent"),
+                    ))
                 },
             );
         };
@@ -9539,13 +9291,9 @@ pub(crate) fn apply_ydoc_envelope_in_batch(
                             reason,
                         });
                     }
-                    Ok(crate::apply::MutationOutcome::Applied(YdocApplyResult {
-                        deferred: false,
-                        reason: Some("ydoc-lineage-lost"),
-                        conflicts_opened: 0,
-                        lineage_replacement: None,
-                        record_facts: Vec::new(),
-                    }))
+                    Ok(crate::apply::MutationOutcome::Applied(
+                        YdocApplyResult::acknowledged("ydoc-lineage-lost"),
+                    ))
                 },
             )?;
             // The drain above ran before this apply, so its facts lead.
@@ -9669,57 +9417,42 @@ pub(crate) fn apply_ydoc_envelope_in_batch(
                             .map_err(SyncError::persist)?;
                         crate::apply::MutationOutcome::Applied(applied)
                     }
-                    Err(error @ SyncError::MarkdownWriteHeld { .. }) => {
+                    Err(error) => {
+                        let reason = match &error {
+                            SyncError::MarkdownWriteHeld { .. } => "markdown-write-held".to_owned(),
+                            SyncError::InvalidInput { reason } => (*reason).to_owned(),
+                            SyncError::ProjectionTooLarge {
+                                constraint,
+                                actual_bytes,
+                                limit_bytes,
+                            } => projection_too_large_reason(
+                                update_kind,
+                                constraint,
+                                *actual_bytes,
+                                *limit_bytes,
+                            ),
+                            _ => return Err(error),
+                        };
                         tx.execute_batch(
                             "ROLLBACK TO dohc_ydoc_projection; RELEASE dohc_ydoc_projection",
                         )
                         .map_err(SyncError::persist)?;
-                        record_markdown_hold_in_tx(
-                            tx,
-                            &error,
-                            MarkdownProjectionRetry {
-                                origin_id: op.origin_id.clone(),
-                                origin_seq: op.origin_seq,
-                                provisional_author,
-                                actor_origin_id: payload.actor_origin_id.clone(),
-                                attribution: payload.attribution.clone(),
-                            },
-                            op.recorded_at_ms,
-                        )?;
-                        crate::apply::MutationOutcome::RefusedRetainingMutation {
-                            reason: "markdown-write-held".to_owned(),
+                        if matches!(&error, SyncError::MarkdownWriteHeld { .. }) {
+                            record_markdown_hold_in_tx(
+                                tx,
+                                &error,
+                                MarkdownProjectionRetry {
+                                    origin_id: op.origin_id.clone(),
+                                    origin_seq: op.origin_seq,
+                                    provisional_author,
+                                    actor_origin_id: payload.actor_origin_id.clone(),
+                                    attribution: payload.attribution.clone(),
+                                },
+                                op.recorded_at_ms,
+                            )?;
                         }
+                        crate::apply::MutationOutcome::RefusedRetainingMutation { reason }
                     }
-                    Err(SyncError::InvalidInput { reason }) => {
-                        tx.execute_batch(
-                            "ROLLBACK TO dohc_ydoc_projection; \
-                         RELEASE dohc_ydoc_projection",
-                        )
-                        .map_err(SyncError::persist)?;
-                        crate::apply::MutationOutcome::RefusedRetainingMutation {
-                            reason: reason.to_owned(),
-                        }
-                    }
-                    Err(SyncError::ProjectionTooLarge {
-                        constraint,
-                        actual_bytes,
-                        limit_bytes,
-                    }) => {
-                        tx.execute_batch(
-                            "ROLLBACK TO dohc_ydoc_projection; \
-                         RELEASE dohc_ydoc_projection",
-                        )
-                        .map_err(SyncError::persist)?;
-                        crate::apply::MutationOutcome::RefusedRetainingMutation {
-                            reason: projection_too_large_reason(
-                                update_kind,
-                                constraint,
-                                actual_bytes,
-                                limit_bytes,
-                            ),
-                        }
-                    }
-                    Err(hard) => return Err(hard),
                 }
             };
             cache_probe.capture_commit(tx, &key);
@@ -9747,25 +9480,13 @@ pub(crate) fn apply_ydoc_envelope_in_batch(
         outcome.primary,
         ApplyDisposition::Applied(ReplicationApplyOutcome::Applied { .. })
     ) {
-        let compacted = maybe_compact(
+        dohc_engine_collab::durable::compact_cached_after_commit(
             store,
+            cache,
             &key,
-            DEFAULT_COMPACTION_THRESHOLD,
             faults,
             envelope.recorded_at_ms,
-        )
-        .map_err(|_| SyncError::InvalidInput {
-            reason: "ydoc.update compaction failed",
-        })?;
-        match compacted {
-            TxnOutcome::Committed(CompactOutcome::Compacted {
-                up_to_seq,
-                snapshot_sha,
-                ..
-            }) => cache.note_compacted(store, &key, up_to_seq, &snapshot_sha),
-            TxnOutcome::Committed(CompactOutcome::Skipped { .. }) => {}
-            TxnOutcome::Crashed { .. } => cache.remove(&key),
-        }
+        );
     }
     // This path drained before the primary apply, so the drained facts
     // committed first and lead the emission order.
@@ -9952,17 +9673,10 @@ fn last_settled_text_in_tx(
     tx: &rusqlite::Transaction<'_>,
     key: &DocKey,
 ) -> Result<Option<String>, SyncError> {
-    tx.query_row(
-        "SELECT b.sha256 FROM ydoc_docs d JOIN blobs b \
-         ON b.sha256=COALESCE(d.last_settled_sha, \
-           CASE WHEN d.settle_seq=0 THEN d.seed_source_sha256 END) \
-         WHERE d.workspace_id=?1 AND d.version_id=?2 AND d.object_id=?3",
-        params![key.workspace_id, key.version_id, key.object_id],
-        |row| text::optional_from_row(tx, row, 0),
-    )
-    .optional()
-    .map(Option::flatten)
-    .map_err(SyncError::corrupt)
+    let Some(sha) = last_settled_sha_in(tx, key)? else {
+        return Ok(None);
+    };
+    text::read(tx, &sha).optional().map_err(SyncError::corrupt)
 }
 
 const DERIVED_CONFLICT_FOLD_MAX_STATE_BYTES: usize = 256 * 1024;

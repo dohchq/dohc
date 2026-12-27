@@ -5,6 +5,7 @@ import { mkdirSync, rmSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { setTimeout as delay } from "node:timers/promises";
 import { nextNightlyDay, utcMinute } from "./check-desktop-release-publication.mjs";
+import { capture, jsonLines, read, readMainCommit, readTagCommit } from "./release-commands.mjs";
 import {
   RELEASE_LOCK,
   RELEASE_REPOSITORY,
@@ -40,28 +41,6 @@ const RUN_WAIT_MS = 6 * 60 * 60_000;
 
 const USAGE = "Usage: node scripts/release-nightly.mjs run [--dry-run] | install | uninstall";
 
-function capture(command, args, { cwd = repoRootFromScript() } = {}) {
-  const result = spawnSync(command, args, { cwd, encoding: "utf8", maxBuffer: 64 * 1024 * 1024 });
-  return {
-    status: result.error ? null : result.status,
-    stdout: result.stdout ?? "",
-    stderr: result.error?.message ?? result.stderr ?? "",
-  };
-}
-
-function read(run, command, args) {
-  const result = run(command, args);
-  if (result.status !== 0)
-    throw new Error(`${command} ${args.join(" ")} failed:\n${result.stderr.trim()}`);
-  return result.stdout;
-}
-
-// gh --paginate with --jq prints one JSON value per line across every page.
-const jsonLines = (text) =>
-  text
-    .split("\n")
-    .filter((line) => line.trim())
-    .map((line) => JSON.parse(line));
 const short = (sha) => sha.slice(0, 9);
 // A dispatch names its channel, dry run and commit in the run's title, so the job finds its own run.
 export const runTitle = (commit, dryRun) =>
@@ -110,12 +89,7 @@ export function nightlyDecision({ head, verifiedHead, lastNightly, now, dryRun =
 
 /** What the decision reads from GitHub: main's head and the newest published nightly. */
 export function readGitHub(run, repo = RELEASE_REPOSITORY) {
-  const head = read(run, "gh", [
-    "api",
-    `repos/${repo}/git/ref/heads/main`,
-    "--jq",
-    ".object.sha",
-  ]).trim();
+  const head = readMainCommit(run, repo);
   const nightlies = jsonLines(
     read(run, "gh", [
       "api",
@@ -126,17 +100,7 @@ export function readGitHub(run, repo = RELEASE_REPOSITORY) {
     ]),
   ).sort((a, b) => Date.parse(b.publishedAt) - Date.parse(a.publishedAt));
   const newest = nightlies[0];
-  const lastNightly = newest
-    ? {
-        ...newest,
-        commit: read(run, "gh", [
-          "api",
-          `repos/${repo}/commits/refs/tags/${newest.tag}`,
-          "--jq",
-          ".sha",
-        ]).trim(),
-      }
-    : null;
+  const lastNightly = newest ? { ...newest, commit: readTagCommit(run, repo, newest.tag) } : null;
   return { head, lastNightly };
 }
 
@@ -256,17 +220,7 @@ export function publishedNightly(run, commit, repo = RELEASE_REPOSITORY) {
       '.[] | select((.draft | not) and .prerelease and (.tag_name | test("-nightly\\\\."))) | {tag: .tag_name, publishedAt: .published_at, url: .html_url}',
     ]),
   ).sort((a, b) => Date.parse(b.publishedAt) - Date.parse(a.publishedAt));
-  return (
-    releases.find(
-      (release) =>
-        read(run, "gh", [
-          "api",
-          `repos/${repo}/commits/refs/tags/${release.tag}`,
-          "--jq",
-          ".sha",
-        ]).trim() === commit,
-    ) ?? null
-  );
+  return releases.find((release) => readTagCommit(run, repo, release.tag) === commit) ?? null;
 }
 
 /** Waits while the verification queue has a request queued or running. Returns whether it went idle. */
@@ -392,9 +346,7 @@ async function publishTonight({
   });
   if (decision.kind === "skip") {
     log(`Skipped: ${decision.reason}`);
-    return decision.report
-      ? `Skipped tonight's ${dryRun ? "dry run" : "nightly"}. ${decision.reason}`
-      : null;
+    return decision.report ? `Skipped tonight's nightly. ${decision.reason}` : null;
   }
   const started = await dispatchNightly(run, { commit: github.head, dryRun, repo, wait, now });
   log(`Dispatched ${started.url} for ${short(started.headSha)}.`);

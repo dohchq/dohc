@@ -20,11 +20,10 @@ afterEach(() => {
 describe("useBoundNoteCheck", () => {
   const LOSSY = "# Note\n\n1. Run this:\n\n   ![step](/docs/step.png)\n\n2. Done\n";
   const sha = (text: string) => createHash("sha256").update(text).digest("hex");
-  // A session seeded from LOSSY, with the witness the desktop records.
-  function seeded(): Y.Doc {
-    const doc = markdownToYDoc(LOSSY);
-    doc.getMap("meta").set("dohcMarkdownSource", LOSSY);
-    doc.getMap("meta").set("dohcMarkdownSourceSha256", sha(LOSSY));
+  function seeded(source = LOSSY): Y.Doc {
+    const doc = markdownToYDoc(source);
+    doc.getMap("meta").set("dohcMarkdownSource", source);
+    doc.getMap("meta").set("dohcMarkdownSourceSha256", sha(source));
     doc.getMap("meta").set("dohcMarkdownSourceProjectionSha256", sha(yDocToMarkdown(doc)));
     return doc;
   }
@@ -49,10 +48,7 @@ describe("useBoundNoteCheck", () => {
         },
       );
       const source = "Title\n=====\n\n* one\n";
-      const doc = markdownToYDoc(source);
-      doc.getMap("meta").set("dohcMarkdownSource", source);
-      doc.getMap("meta").set("dohcMarkdownSourceSha256", sha(source));
-      doc.getMap("meta").set("dohcMarkdownSourceProjectionSha256", sha(yDocToMarkdown(doc)));
+      const doc = seeded(source);
       const initialProps: { headSha256?: string | null } = { headSha256: sha(source) };
       const view = renderHook(
         (props: { headSha256?: string | null }) =>

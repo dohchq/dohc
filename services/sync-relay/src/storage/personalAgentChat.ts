@@ -12,7 +12,7 @@ import {
   PERSONAL_THREAD_ID_PREFIX,
 } from "../relayLogInputs";
 import { CanvasFolder } from "@dohc/workspace-contracts/canvas";
-import { pathCollisionKey } from "../pathCollisionKey";
+import { pathCollisionKey } from "@dohc/workspace-contracts/path-floor";
 import { MAIN_VERSION_ID, parseStoredAnyShareSelectorJson, pathLevel } from "../shareFilter";
 import { workspaceFileReach } from "../workspaceReach";
 import type { AgentAccessCheck } from "./agentConnections";
@@ -50,6 +50,18 @@ export interface PersonalCredential {
   fenceEpoch: number;
 }
 
+function currentConnection(storage: StorageContext, credential: PersonalCredential, nowMs: number) {
+  const connection = readPersonalAuthority(storage, credential.check, credential.fenceEpoch, nowMs);
+  return connection && connection.connectionId === credential.connectionId ? connection : null;
+}
+
+function personalAgentName(storage: StorageContext, agentId: string): string {
+  const agent = storage.db
+    .prepare("SELECT name FROM sync_relay_personal_agents WHERE agent_id = ?")
+    .get(agentId);
+  return String(agent?.name);
+}
+
 export interface PersonalScope {
   connection: PersonalConnectionRow;
   /** The agent's current name, which its posts show and people mention. */
@@ -65,22 +77,15 @@ export function readPersonalScope(
   nowMs: number,
 ): PersonalScope | null {
   return storage.readTx(() => {
-    const connection = readPersonalAuthority(
-      storage,
-      credential.check,
-      credential.fenceEpoch,
-      nowMs,
-    );
-    if (!connection || connection.connectionId !== credential.connectionId) return null;
-    const agent = storage.db
-      .prepare("SELECT name FROM sync_relay_personal_agents WHERE agent_id = ?")
-      .get(connection.agentId);
+    const connection = currentConnection(storage, credential, nowMs);
+    if (!connection) return null;
+    const name = personalAgentName(storage, connection.agentId);
     const head = storage.db.prepare(
       "SELECT COALESCE(MAX(relay_seq), 0) AS head FROM sync_relay_log WHERE workspace_id = ?",
     );
     return {
       connection,
-      name: String(agent?.name),
+      name,
       reach: currentPersonalReach(storage, connection).map((entry) => ({
         ...entry,
         headSeq: Number(head.get(entry.workspaceId)?.head ?? 0),
@@ -112,22 +117,15 @@ export function readPersonalWorkspaces(
   nowMs: number,
 ): PersonalWorkspaces | null {
   return storage.readTx(() => {
-    const connection = readPersonalAuthority(
-      storage,
-      credential.check,
-      credential.fenceEpoch,
-      nowMs,
-    );
-    if (!connection || connection.connectionId !== credential.connectionId) return null;
-    const agent = storage.db
-      .prepare("SELECT name FROM sync_relay_personal_agents WHERE agent_id = ?")
-      .get(connection.agentId);
+    const connection = currentConnection(storage, credential, nowMs);
+    if (!connection) return null;
+    const name = personalAgentName(storage, connection.agentId);
     const named = storage.db.prepare(
       "SELECT display_name FROM sync_relay_workspaces WHERE workspace_id = ?",
     );
     return {
       agentId: connection.agentId,
-      name: String(agent?.name),
+      name,
       workspaces: currentPersonalReach(storage, connection).map((entry) => ({
         workspaceId: entry.workspaceId,
         name: nullableText(named.get(entry.workspaceId)?.display_name),
@@ -155,14 +153,8 @@ export function readPersonalReach(
   nowMs: number,
 ): PersonalReachRead {
   return storage.readTx((): PersonalReachRead => {
-    const connection = readPersonalAuthority(
-      storage,
-      credential.check,
-      credential.fenceEpoch,
-      nowMs,
-    );
-    if (!connection || connection.connectionId !== credential.connectionId)
-      return { ok: false, refusal: "out-of-reach" };
+    const connection = currentConnection(storage, credential, nowMs);
+    if (!connection) return { ok: false, refusal: "out-of-reach" };
     const reach = personalReachIn(storage, connection, workspaceId);
     if (reach) return { ok: true, reach };
     return {
@@ -407,9 +399,8 @@ export function appendPersonalChatPost(
   const { workspaceId } = input;
   return storage.tx((): AppendPersonalChatPostResult => {
     const createdAtMs = Math.trunc(input.now());
-    const connection = readPersonalAuthority(storage, input.check, input.fenceEpoch, createdAtMs);
-    if (!connection || connection.connectionId !== input.connectionId)
-      return { ok: false, reason: "not-authorized" };
+    const connection = currentConnection(storage, input, createdAtMs);
+    if (!connection) return { ok: false, reason: "not-authorized" };
     const reach = personalReachIn(storage, connection, workspaceId);
     if (!reach)
       return {
@@ -439,9 +430,7 @@ export function appendPersonalChatPost(
     // The agent takes no part in a Room others can read.
     if (channelWireId !== null && roomSharing(storage, workspaceId, channelWireId) === "shared")
       return { ok: false, reason: "room-shared" };
-    const agent = storage.db
-      .prepare("SELECT name FROM sync_relay_personal_agents WHERE agent_id = ?")
-      .get(connection.agentId);
+    const name = personalAgentName(storage, connection.agentId);
     const ops = linkPostOps(storage, {
       workspaceId,
       originId,
@@ -456,7 +445,7 @@ export function appendPersonalChatPost(
           : { linkedObjectId: place.objectId, linkedPathHint: place.filePath },
       author: {
         authorKind: "agent",
-        authorDisplayName: String(agent?.name),
+        authorDisplayName: name,
         authorUserId: connection.ownerUserId,
         authorAgentId: connection.agentId,
         agentConnectionId: connection.connectionId,

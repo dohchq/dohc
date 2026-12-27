@@ -76,6 +76,8 @@ export interface SignIn {
   isCurrent(): boolean;
 }
 
+type PendingSignOut = "running" | "cleanup-failed" | "failed" | "forget-failed";
+
 export type AccountState =
   | { readonly status: "loading" }
   /**
@@ -86,14 +88,14 @@ export type AccountState =
   /**
    * `origin` is the last server, to sign in to again; `ended` when the server ended the session. `forgetFailed` while
    * a token this phone signed out of is still in the store, because deleting it failed. `pendingSignOut` while a
-   * Sign out waits for the server to end the session, and `failed` once that has failed.
+   * Sign out waits for local cleanup or the server. Only a failed server request allows a local sign-out.
    */
   | {
       readonly status: "signed-out";
       readonly origin: string | null;
       readonly ended: boolean;
       readonly forgetFailed: boolean;
-      readonly pendingSignOut: "running" | "failed" | null;
+      readonly pendingSignOut: PendingSignOut | null;
     }
   | { readonly status: "signed-in"; readonly signIn: SignIn };
 
@@ -127,9 +129,11 @@ export interface Account {
    * `onSignOut`, the sign-in ends when the hook calls `leave`; without it, at once. Then the server ends the session,
    * and only then is the token deleted: a failed delete shows as `forgetFailed`. It rejects when the hook rejects
    * before `leave`, and the phone stays signed in with its token; and when the server didn't end the session, and the
-   * Sign out stays pending until this is called again.
+   * Sign out stays pending until retried or explicitly forgotten on this phone.
    */
   signOut(): Promise<void>;
+  /** Forget only the failed sign-out the person confirmed. The server may still have the session. */
+  forgetPendingSignOut(confirmed: AccountState): Promise<void>;
   retryForget(): Promise<void>;
 }
 
@@ -142,11 +146,10 @@ export function createAccount(options: {
   readonly store: SignInStore;
   readonly fetch: Fetch;
   readonly userAgent?: string;
-  readonly now?: () => number;
   readonly sleep?: (ms: number, signal: AbortSignal) => Promise<void>;
   /**
-   * Sign out's own cleanup of `ending`, the account it signs out, or null after a 401. It calls `leave`, which ends the
-   * sign-in and deletes the token, once its cleanup can't be lost. Only Sign out runs it: a 401 never does.
+   * Sign out's own cleanup of `ending`, the account it signs out, or null after a 401. It calls `leave` to end the
+   * local sign-in once cleanup can't be lost. Server revocation waits for the hook to release the outbox.
    */
   readonly onSignOut?: (
     leave: () => Promise<void>,
@@ -157,7 +160,7 @@ export function createAccount(options: {
   readonly currentOwnerHome?: () => string | null;
 }): Account {
   const { store, fetch } = options;
-  const now = options.now ?? Date.now;
+  const now = Date.now;
   let generation = 0;
   let controller = new AbortController();
   let state: AccountState = { status: "loading" };
@@ -168,7 +171,7 @@ export function createAccount(options: {
   /** Tokens this phone ended whose delete failed, with their servers. */
   const unforgotten = new Map<string, string>();
   let unrevoked: StoredSignIn | null = null;
-  let revokeFailed = false;
+  let pendingPhase: PendingSignOut = "running";
 
   function setState(next: AccountState) {
     state = next;
@@ -184,7 +187,7 @@ export function createAccount(options: {
       origin,
       ended,
       forgetFailed: unforgotten.size > 0,
-      pendingSignOut: unrevoked === null ? null : revokeFailed ? "failed" : "running",
+      pendingSignOut: unrevoked === null ? null : pendingPhase,
     };
   }
 
@@ -323,9 +326,62 @@ export function createAccount(options: {
     previous = null;
     const ending = saved ?? unrevoked;
     if (signingOut !== null && signingOut.ending === ending) return signingOut.done;
-    const done: Promise<void> = endSignIn().finally(() => {
-      if (signingOut?.done === done) signingOut = null;
-    });
+    pendingPhase = "running";
+    showSignedOut();
+    const done: Promise<void> = endSignIn()
+      .catch((error: unknown) => {
+        if (ending && unrevoked === ending && pendingPhase === "running") {
+          pendingPhase = "cleanup-failed";
+          showSignedOut();
+        }
+        throw error;
+      })
+      .finally(() => {
+        if (signingOut?.done === done) signingOut = null;
+      });
+    signingOut = { ending, done };
+    return done;
+  }
+
+  function forgetPendingSignOut(confirmed: AccountState): Promise<void> {
+    const ending = unrevoked;
+    if (
+      confirmed !== state ||
+      !ending ||
+      signingOut ||
+      (pendingPhase !== "failed" && pendingPhase !== "forget-failed")
+    )
+      return Promise.resolve();
+    pendingPhase = "running";
+    showSignedOut();
+    const done = write(async () => {
+      // An unreadable keychain is not an empty one. Keep the marker until the old token is gone.
+      const stored = await store.load();
+      if (stored) {
+        if (
+          !("token" in stored) ||
+          stored.origin !== ending.origin ||
+          stored.userId !== ending.userId ||
+          stored.token !== ending.token
+        )
+          throw new Error("The saved sign-in changed.");
+        await store.clear();
+      }
+      await options.pendingSignOuts?.end(ending);
+    })
+      .then(
+        () => {
+          unrevoked = null;
+          setState(signedOut(null, false));
+        },
+        () => {
+          pendingPhase = "forget-failed";
+          showSignedOut();
+        },
+      )
+      .finally(() => {
+        if (signingOut?.done === done) signingOut = null;
+      });
     signingOut = { ending, done };
     return done;
   }
@@ -350,29 +406,23 @@ export function createAccount(options: {
         if (ending) await forget(ending.origin, ending.token);
         return;
       }
-      if (unmarked && ending) await options.pendingSignOuts?.begin(ending);
+      // A confirmed replacement of damaged kept.db also removes a previous attempt's marker.
+      // Restore it before asking the server so an offline retry stays signed out across launches.
+      if (
+        ending &&
+        options.pendingSignOuts &&
+        (unmarked || (!marked && !(await options.pendingSignOuts.isPending(ending))))
+      )
+        await options.pendingSignOuts.begin(ending);
       advance();
       saved = null;
       unrevoked = ending;
-      revokeFailed = false;
       setState(signedOut(origin, false));
       if (!ending)
         return write(async () => {
           const stored = await store.load();
           if (stored && !("token" in stored)) await store.clear();
         });
-      try {
-        await revoke(ending.origin, ending.token);
-      } catch (error) {
-        revokeFailed = true;
-        showSignedOut();
-        throw error;
-      }
-      unrevoked = null;
-      showSignedOut();
-      await forget(ending.origin, ending.token);
-      if (!unforgotten.has(ending.token))
-        await options.pendingSignOuts?.end(ending).catch(() => undefined);
     };
     const leave = () => (leaving ??= leaveOnce());
     const cleaning = options.onSignOut?.(leave, ending);
@@ -380,14 +430,27 @@ export function createAccount(options: {
       try {
         await cleaning;
       } catch (error) {
-        if (!leaving) {
-          if (marked && saved === ending)
-            await options.pendingSignOuts?.cancel(ending).catch(() => undefined);
-          throw error;
-        }
+        if (!leaving && marked && saved === ending)
+          await options.pendingSignOuts?.cancel(ending).catch(() => undefined);
+        throw error;
       }
     }
     await leave();
+    // The outbox and captures must finish their cleanup even if this server never comes back.
+    // A 401 during cleanup already ended the session.
+    if (!ending || unrevoked !== ending) return;
+    try {
+      await revoke(ending.origin, ending.token);
+    } catch (error) {
+      pendingPhase = "failed";
+      showSignedOut();
+      throw error;
+    }
+    await forget(ending.origin, ending.token);
+    if (!unforgotten.has(ending.token))
+      await options.pendingSignOuts?.end(ending).catch(() => undefined);
+    unrevoked = null;
+    showSignedOut();
   }
 
   let restoring: Promise<void> | null = null;
@@ -414,6 +477,7 @@ export function createAccount(options: {
     if (pending === null) return setState({ status: "unreadable", what: "sign-out" });
     if (pending && stored) {
       unrevoked = stored;
+      pendingPhase = "running";
       setState(signedOut(stored.origin, false));
       void signOut().catch(() => undefined);
       return;
@@ -525,6 +589,7 @@ export function createAccount(options: {
     },
 
     signOut,
+    forgetPendingSignOut,
 
     async retryForget() {
       await Promise.all([...unforgotten].map(([token, origin]) => forget(origin, token)));

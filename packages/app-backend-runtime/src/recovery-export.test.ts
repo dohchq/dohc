@@ -1,3 +1,4 @@
+import { transactions } from "./transaction.test-helper";
 import { createHash } from "node:crypto";
 import { privateFolder } from "./private-folder.test-helper";
 import { mkdtemp, readFile, readdir, rm } from "node:fs/promises";
@@ -74,17 +75,7 @@ async function fixture() {
   data.exec(schemaSql);
   data.close();
   const checkpoint = await readFile(join(directory, "seed.sqlite"));
-  const transaction = <T>(run: () => T): T => {
-    db.exec("BEGIN IMMEDIATE");
-    try {
-      const result = run();
-      db.exec("COMMIT");
-      return result;
-    } catch (error) {
-      db.exec("ROLLBACK");
-      throw error;
-    }
-  };
+  const transaction = transactions(db);
   const journal = createDatasetJournal({ db, transaction }),
     scope = { workspaceId: "workspace", datasetId: id(1) },
     revision = describeDatasetRevision({
@@ -151,6 +142,22 @@ async function fixture() {
     },
   };
 }
+it("counts the events entry only for a checkpoint with later changes", async () => {
+  const f = await fixture();
+  const input = {
+    ...f,
+    directory: await privateFolder(join(f.directory, "exports"))(),
+    limits: { maxTotalBytes: 10 * 1024 * 1024, maxEntries: 5 },
+  };
+  const first = await prepareDatasetRecoveryExport(input);
+  expect(first.manifest.entries).toHaveLength(5);
+  await first.dispose();
+  f.commit();
+  await expect(prepareDatasetRecoveryExport(input)).rejects.toThrow(
+    /6 recovery entries.*5 entries/,
+  );
+});
+
 it("pins events while later writes continue and refuses revoked stream disclosure", async () => {
   const f = await fixture();
   const saved = f.commit();

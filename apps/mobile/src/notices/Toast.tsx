@@ -1,5 +1,5 @@
 import { noticesWords } from "@dohc/interface-words/notices";
-import { CircleCheck, TriangleAlert } from "../icons";
+import { CircleCheck } from "../icons";
 import { createContext, useContext, useEffect, useState } from "react";
 import { StyleSheet, Text, View } from "react-native";
 import Animated, {
@@ -125,16 +125,12 @@ export function Toast({
         style={[styles.highlight, { backgroundColor: theme.toastHighlight }]}
       />
       <View style={styles.titleLine}>
-        {message.sender ? (
-          <SenderMark kind={message.sender} failed={message.tone === "failure"} />
-        ) : (
+        {!message.sender && success ? (
           <View style={styles.mark}>
-            {success ? (
-              <CircleCheck size={18} color={theme.success} strokeWidth={2} />
-            ) : (
-              <TriangleAlert size={18} color={theme.danger} strokeWidth={2} />
-            )}
+            <CircleCheck size={18} color={theme.success} strokeWidth={2} />
           </View>
+        ) : (
+          <SenderMark kind={message.sender ?? null} failed={!success} />
         )}
         <Text
           style={[styles.title, { color: theme.ink }]}

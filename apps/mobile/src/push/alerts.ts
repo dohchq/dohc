@@ -5,7 +5,7 @@ import {
   type PushNotificationPreferences,
   type PushNotificationPreferencesPatch,
 } from "@dohc/workspace-contracts/push-subscriptions";
-import { isFields, listWorkspaces, type AccountWorkspace } from "../server/api";
+import { isFields, text, listWorkspaces, type AccountWorkspace } from "../server/api";
 import type { SignIn } from "../server/account";
 import { requestGenerations, ServerError, shownProblem } from "../server/client";
 import type { KeptStore } from "../server/keptStore";
@@ -158,7 +158,7 @@ export function createAlerts(options: {
   let clockOffsetMs = 0;
   let preferencesProblem: ServerProblemKind | null = null;
   let wanted: boolean | null = null;
-  let requested: boolean | null = null;
+  let retryChoice: boolean | null = null;
   let generation: number | null = null;
   let lastPermission: Permission | null = null;
   let latest: string | null = null;
@@ -187,13 +187,19 @@ export function createAlerts(options: {
     for (const listener of listeners) listener();
   }
 
-  const ready = (change: Partial<Extract<AlertsState, { status: "ready" }>>) =>
+  const ready = (
+    change: Partial<Extract<AlertsState, { status: "ready" }>>,
+    failedChoice: boolean | null = null,
+  ) => {
+    // Only the failure of this choice may repeat it. Other sync results replace that failure.
+    if (change.problem !== undefined) retryChoice = failedChoice;
     set({
       ...(state.status === "ready"
         ? state
         : { ...READY, preferences, clockOffsetMs, preferencesProblem }),
       ...change,
     });
+  };
 
   async function save(alerts: boolean, next: number | null) {
     if (alerts === wanted && next === generation) return;
@@ -208,8 +214,7 @@ export function createAlerts(options: {
     const req = prefReads.next();
     try {
       const answer = await readPushPreferences(signIn.client, controller.signal);
-      if (!live() || !prefReads.isLatest(req) || pendingPrefs.size > 0 || retryPatches.size > 0)
-        return true;
+      if (!live() || !prefReads.isLatest(req)) return true;
       if (!answer.available) {
         set({ status: "unavailable" });
         return false;
@@ -219,8 +224,7 @@ export function createAlerts(options: {
       preferencesProblem = null;
       if (state.status === "ready") ready({ preferences, clockOffsetMs, preferencesProblem });
     } catch (error) {
-      if (!live() || !prefReads.isLatest(req) || pendingPrefs.size > 0 || retryPatches.size > 0)
-        return true;
+      if (!live() || !prefReads.isLatest(req)) return true;
       if (error instanceof ServerError && error.problem === "not-found") return true;
       const problem = shownProblem(error);
       if (problem !== null) {
@@ -356,21 +360,19 @@ export function createAlerts(options: {
 
   async function change(alerts: boolean | null) {
     if (!live() || state.status !== "ready" || state.busy) return;
-    if (alerts !== null) requested = alerts;
     ready({ busy: true });
     try {
-      if (requested !== null) {
-        if (requested) await native.ask(sound()).catch(() => undefined);
+      if (alerts !== null) {
+        if (alerts) await native.ask(sound()).catch(() => undefined);
         if (!live()) return;
         choosing = true;
-        await save(requested, generation).finally(() => (choosing = false));
+        await save(alerts, generation).finally(() => (choosing = false));
         if (!live()) return;
         // A sync already under way could hold up the one that would do this.
-        if (!requested) release();
-        requested = null;
+        if (!alerts) release();
       }
     } catch {
-      return ready({ busy: false, problem: "kept" });
+      return ready({ busy: false, problem: "kept" }, alerts);
     }
     await sync();
   }
@@ -455,7 +457,7 @@ export function createAlerts(options: {
       return generation ?? readGeneration(store, owner);
     },
     sync,
-    retry: () => void change(null),
+    retry: () => void change(retryChoice),
     turnOn: () => void change(true),
     turnOff: () => void change(false),
     updatePreferences,
@@ -473,8 +475,7 @@ export function tapData(request: { content: { data?: unknown }; trigger: unknown
   return isFields(trigger) && trigger.type === "push" ? trigger.payload : content.data;
 }
 
-const id = (value: unknown): value is string =>
-  typeof value === "string" && value.length > 0 && value.length <= 256;
+const id = (value: unknown): value is string => text(value, 256);
 
 export type AlertOpenTarget = {
   readonly workspaceId: string;

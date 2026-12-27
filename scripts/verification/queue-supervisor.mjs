@@ -284,6 +284,18 @@ export async function holdSocket(path) {
   }
 }
 
+export function rotatingLog(logPath, maxBytes) {
+  return (line) => {
+    try {
+      if (existsSync(logPath) && statSync(logPath).size > maxBytes)
+        renameSync(logPath, `${logPath}.1`);
+      appendFileSync(logPath, `${new Date().toISOString()} ${line}\n`);
+    } catch {
+      /* The log is a record; losing a line must not stop the service. */
+    }
+  };
+}
+
 /**
  * Run the service under this supervisor until `signal` aborts or a signal stops the supervisor.
  * `stopLast` replaces stopping the last recorded service's processes, `retryMs` the first wait before trying again,
@@ -303,16 +315,7 @@ export async function supervise(
   } = {},
 ) {
   root = resolve(root);
-  const logPath = join(root, "supervisor.log");
-  const log = (line) => {
-    try {
-      if (existsSync(logPath) && statSync(logPath).size > 5 * 1024 * 1024)
-        renameSync(logPath, `${logPath}.1`);
-      appendFileSync(logPath, `${new Date().toISOString()} ${line}\n`);
-    } catch {
-      /* The log is a record; losing a line must not stop the service. */
-    }
-  };
+  const log = rotatingLog(join(root, "supervisor.log"), 5 * 1024 * 1024);
   // One supervisor per queue root.
   const lock = await holdSocket(join(root, "supervisor.sock"));
   if (!lock) return;

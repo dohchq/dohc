@@ -1,3 +1,4 @@
+import { datasetErrorResponse, datasetHeaders } from "./datasetRoutes";
 import type { RelayDatasetHost } from "./datasetHost";
 import type { AppBackendAuth } from "./appBackendAuthority";
 import type { SyncRelayStorage } from "./storage";
@@ -5,12 +6,6 @@ import { notFound } from "./errors";
 import { encodeRecoveryManifest, recoveryManifestSha256 } from "@dohc/app-backend-runtime/recovery";
 import { createAppBackendAdmission, type AppBackendAdmissionLimits } from "./appBackendAdmission";
 
-const headers = {
-  "cache-control": "private, no-store",
-  "cross-origin-resource-policy": "same-origin",
-  "x-content-type-options": "nosniff",
-  "content-type": "application/octet-stream",
-};
 export function createDatasetRecoveryExport(
   host: RelayDatasetHost,
   storage: SyncRelayStorage,
@@ -28,11 +23,8 @@ export function createDatasetRecoveryExport(
       !storage.workspaces.isOwnedBy(route.workspaceId, auth.userId)
     )
       throw notFound();
-    const signal = AbortSignal.any([
-      request.signal,
-      storage.unavailable,
-      AbortSignal.timeout(120_000),
-    ]);
+    const deadline = AbortSignal.timeout(120_000);
+    const signal = AbortSignal.any([request.signal, storage.unavailable, deadline]);
     const release = admit(
       {
         dataset: JSON.stringify([route.workspaceId, route.datasetId]),
@@ -52,7 +44,7 @@ export function createDatasetRecoveryExport(
       });
     } catch (error) {
       release();
-      throw error;
+      return datasetErrorResponse(error, deadline);
     }
     const iterator = prepared.stream()[Symbol.asyncIterator]();
     let closed = false,
@@ -121,7 +113,8 @@ export function createDatasetRecoveryExport(
     });
     return new Response(stream, {
       headers: {
-        ...headers,
+        ...datasetHeaders,
+        "content-type": "application/octet-stream",
         "x-dohc-dataset-manifest-sha256": manifestSha256,
         "x-dohc-dataset-export-bytes": String(maxBytes),
       },

@@ -40,8 +40,7 @@ type TextDiff = {
   /// The 1-based file line numbers the first entry of `lines` carries. The
   /// contiguous fallback starts partway down the file, so it does not start
   /// at line 1.
-  firstOldLine: number;
-  firstNewLine: number;
+  firstLine: number;
   /// The bodies were too big to compare line by line, so `lines` is the
   /// contiguous approximation: one removed block, then one added block.
   degraded: boolean;
@@ -83,8 +82,7 @@ type LineDiff = {
   hiddenLines: number;
   added: number;
   removed: number;
-  firstOldLine: number;
-  firstNewLine: number;
+  firstLine: number;
   degraded: boolean;
 };
 
@@ -140,8 +138,7 @@ function buildContiguousDiff(before: string[], after: string[], maxLines: number
     hiddenLines,
     added: added.length,
     removed: removed.length,
-    firstOldLine: firstLine,
-    firstNewLine: firstLine,
+    firstLine,
     degraded: true,
   };
 }
@@ -169,8 +166,7 @@ function buildLineDiff(before: string[], after: string[], maxLines: number): Lin
       hiddenLines,
       added: created ? source.length : 0,
       removed: created ? 0 : source.length,
-      firstOldLine: 1,
-      firstNewLine: 1,
+      firstLine: 1,
       degraded: false,
     };
   }
@@ -233,8 +229,7 @@ function buildLineDiff(before: string[], after: string[], maxLines: number): Lin
     lines,
     hiddenLines: 0,
     ...countKinds(lines),
-    firstOldLine: 1,
-    firstNewLine: 1,
+    firstLine: 1,
     degraded: false,
   };
 }
@@ -245,8 +240,7 @@ function noteDiff(text: string, displayLimit: number): TextDiff {
     lines: [],
     hiddenLines: 0,
     counts: { added: 0, removed: 0 },
-    firstOldLine: 1,
-    firstNewLine: 1,
+    firstLine: 1,
     degraded: false,
     displayLimit,
   };
@@ -284,8 +278,7 @@ export function computeTextDiff(
     lines: diff.lines,
     hiddenLines: diff.hiddenLines,
     counts: { added: diff.added, removed: diff.removed },
-    firstOldLine: diff.firstOldLine,
-    firstNewLine: diff.firstNewLine,
+    firstLine: diff.firstLine,
     degraded: diff.degraded,
     displayLimit,
   };
@@ -506,8 +499,8 @@ function markChangedWords(lines: UnifiedDiffLine[]): UnifiedDiffLine[] {
 export function buildUnifiedDiffLines(diff: TextDiff): UnifiedDiffLine[] {
   if (diff.note !== null) return [note(diff.note)];
 
-  let oldLineNumber = diff.firstOldLine;
-  let newLineNumber = diff.firstNewLine;
+  let oldLineNumber = diff.firstLine;
+  let newLineNumber = diff.firstLine;
   const numbered = diff.lines.map<UnifiedDiffLine>((line) => {
     if (line.kind === "added") {
       const out = { ...line, oldLineNumber: null, newLineNumber };

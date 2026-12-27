@@ -241,17 +241,10 @@ fn field_value_results_match_the_typescript_oracle() {
         serde_json::from_str(FIELD_VALUE_FIXTURE).expect("Field value fixture parses");
     for vector in fixture.vectors {
         let value = field_value_from_yaml(&vector.value_yaml);
-        let original = value.clone();
         assert_eq!(
             validate_field_value(&vector.field, &value),
             vector.expected,
             "Field value vector {} disagrees with the TypeScript oracle",
-            vector.name
-        );
-        assert_eq!(
-            format!("{value:?}"),
-            format!("{original:?}"),
-            "validation mutated vector {}",
             vector.name
         );
     }

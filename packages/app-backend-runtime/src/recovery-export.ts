@@ -301,8 +301,14 @@ export async function prepareDatasetRecoveryExport(options: DatasetExportOptions
   if (pinned.captured.revision.revisionSha256 !== pinned.cursor.approvedRevisionHash)
     throw new Error("This Collection's rules do not match its history, so dohc cannot export it.");
   const attachments = pinned.captured.attachments;
-  if (!Array.isArray(attachments) || attachments.length > (options.limits.maxEntries ?? 4096) - 5)
-    throw new Error("This Collection has too many files to export.");
+  const hasEvents = pinned.cursor.revision > pinned.checkpoint.cursor.revision;
+  // Checkpoint, three artifacts, history and the optional events entry.
+  const maxEntries = options.limits.maxEntries ?? 4096;
+  const entryCount = attachments.length + (hasEvents ? 6 : 5);
+  if (entryCount > maxEntries)
+    throw new Error(
+      `This Collection needs ${entryCount} recovery entries. The export limit is ${maxEntries} entries.`,
+    );
   const seen = new Set<string>();
   for (const file of attachments) {
     if (
@@ -494,7 +500,7 @@ export async function prepareDatasetRecoveryExport(options: DatasetExportOptions
       yield* records(-1, pinned.checkpoint.cursor.revision - 1);
     }
     await save({ id: "history", kind: "history" }, history());
-    if (pinned.cursor.revision > pinned.checkpoint.cursor.revision)
+    if (hasEvents)
       await save(
         {
           id: "events",

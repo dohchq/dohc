@@ -1,17 +1,11 @@
 import { useEffect, useRef, useState } from "react";
+import { useOutsidePress } from "./report/use-size";
 
 export function usePopover<T extends HTMLElement>(controlled?: [boolean, (open: boolean) => void]) {
   const own = useState(false);
   const [open, setOpen] = controlled ?? own;
   const box = useRef<T>(null);
-  useEffect(() => {
-    if (!open) return;
-    const away = (event: PointerEvent) => {
-      if (!box.current?.contains(event.target as Node)) setOpen(false);
-    };
-    document.addEventListener("pointerdown", away);
-    return () => document.removeEventListener("pointerdown", away);
-  }, [open]);
+  useOutsidePress(open, box, () => setOpen(false));
   const onKeyDown = (event: { key: string; stopPropagation: () => void }) => {
     if (event.key !== "Escape" || !open) return;
     event.stopPropagation();

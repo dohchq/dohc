@@ -352,7 +352,8 @@ pub struct ReleasedTails(Option<Arc<Shared>>);
 #[derive(Default)]
 struct Shared {
     state: Mutex<State>,
-    /// Wakes the worker, and anyone waiting on it, when the state changes.
+    /// Wakes a validation held at the test pause.
+    #[cfg(any(test, feature = "test-support"))]
     changed: Condvar,
     /// Set once the tails close; the worker's reader stops at its next
     /// statement, and within [`READER_STEP_OPS`] steps of the one running.
@@ -550,7 +551,6 @@ impl PendingValidation {
             }
         }
         let validation = job.join(shared);
-        shared.changed.notify_all();
         drop(state);
         // The thread it replaces had found the queue empty and was ending.
         if let Some(ended) = ended {
@@ -676,7 +676,6 @@ fn work(shared: &Shared) {
             };
             let Some(job) = next else {
                 state.working = false;
-                shared.changed.notify_all();
                 return;
             };
             let path = state
@@ -784,14 +783,13 @@ fn validate_committed(
 }
 
 /// What tests hold the worker with: a pause at each validation's committed
-/// snapshot, and failures to report or panics to raise instead of validating.
+/// snapshot, and failures to report instead of validating.
 #[cfg(any(test, feature = "test-support"))]
 #[derive(Default)]
 struct Gate {
     paused: bool,
     waiting: bool,
     failures: u64,
-    panics: u64,
     /// Tasks waiting for a validation to hold at the pause.
     wakers: Vec<Waker>,
 }
@@ -803,13 +801,7 @@ fn gate(shared: &Shared) -> Result<(), ValidationError> {
         state.gate.failures -= 1;
         return Err(ValidationError::Failed);
     }
-    if state.gate.panics > 0 {
-        state.gate.panics -= 1;
-        drop(state);
-        panic!("a released-tail validation panicked");
-    }
     state.gate.waiting = true;
-    shared.changed.notify_all();
     for waker in std::mem::take(&mut state.gate.wakers) {
         waker.wake();
     }
@@ -889,6 +881,7 @@ impl ReleasedTails {
             shared.stopped.store(true, Ordering::Relaxed);
             state.jobs.clear();
             let queued: Vec<_> = state.queue.drain(..).collect();
+            #[cfg(any(test, feature = "test-support"))]
             shared.changed.notify_all();
             (queued, state.worker.take())
         };
@@ -918,15 +911,6 @@ impl ReleasedTails {
             .map_or(0, |shared| lock(&shared.state).requests)
     }
 
-    /// Whether a worker thread of these tails is running.
-    #[cfg(any(test, feature = "test-support"))]
-    #[doc(hidden)]
-    pub fn validating(&self) -> bool {
-        self.0
-            .as_ref()
-            .is_some_and(|shared| lock(&shared.state).working)
-    }
-
     /// Hold every validation at its committed snapshot until
     /// [`Self::resume_validation`].
     #[cfg(any(test, feature = "test-support"))]
@@ -943,21 +927,6 @@ impl ReleasedTails {
         if let Some(shared) = &self.0 {
             lock(&shared.state).gate.paused = false;
             shared.changed.notify_all();
-        }
-    }
-
-    /// Block until a validation holds at the pause.
-    #[cfg(any(test, feature = "test-support"))]
-    #[doc(hidden)]
-    pub fn wait_for_paused_validation(&self) {
-        if let Some(shared) = &self.0 {
-            let mut state = lock(&shared.state);
-            while !state.gate.waiting {
-                state = shared
-                    .changed
-                    .wait(state)
-                    .unwrap_or_else(PoisonError::into_inner);
-            }
         }
     }
 
@@ -986,24 +955,6 @@ impl ReleasedTails {
         if let Some(shared) = &self.0 {
             lock(&shared.state).gate.failures += count;
         }
-    }
-
-    /// Have the next `count` validations panic instead of reading.
-    #[cfg(any(test, feature = "test-support"))]
-    #[doc(hidden)]
-    pub fn panic_validations(&self, count: u64) {
-        if let Some(shared) = &self.0 {
-            lock(&shared.state).gate.panics += count;
-        }
-    }
-
-    /// How many validations wait in the queue, none of them running.
-    #[cfg(any(test, feature = "test-support"))]
-    #[doc(hidden)]
-    pub fn queued_validations(&self) -> usize {
-        self.0
-            .as_ref()
-            .map_or(0, |shared| lock(&shared.state).queue.len())
     }
 
     /// The protected tails of the document lineage, as `conn` reads them, or
@@ -1269,19 +1220,6 @@ pub fn on_released_tail_reader(hook: Option<fn(&mut Connection)>) {
 
 #[cfg(any(test, feature = "test-support"))]
 static READER_HOOK: std::sync::Mutex<Option<fn(&mut Connection)>> = std::sync::Mutex::new(None);
-
-/// How many times the calling thread committed to a tail's unproven work:
-/// a thread that decides on a worker's validations commits to none.
-#[cfg(any(test, feature = "test-support"))]
-#[doc(hidden)]
-pub fn released_tail_commitments_on_this_thread() -> u64 {
-    COMMITMENTS_HERE.with(std::cell::Cell::get)
-}
-
-#[cfg(any(test, feature = "test-support"))]
-thread_local! {
-    static COMMITMENTS_HERE: std::cell::Cell<u64> = const { std::cell::Cell::new(0) };
-}
 
 /// The tails of the released window that protect the document's lineage, or
 /// none while nothing does. This is the one place a tail's unproven work is

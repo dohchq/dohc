@@ -57,18 +57,6 @@ const valueKind = (value: DocumentViewValue | undefined) =>
           : typeof value,
   );
 
-function compareNumbers(a: number | bigint, b: number | bigint): number {
-  if (typeof a === "number" && typeof b === "number") return a < b ? -1 : a > b ? 1 : 0;
-  if (typeof a === "bigint" && typeof b === "bigint") return a < b ? -1 : a > b ? 1 : 0;
-  // One exact integer against a float: compare the float's whole part, then its fraction.
-  const flip = typeof a === "number";
-  const integer = (flip ? b : a) as bigint;
-  const float = (flip ? a : b) as number;
-  const whole = BigInt(Math.floor(float));
-  const order = integer < whole ? -1 : integer > whole ? 1 : float === Math.floor(float) ? 0 : -1;
-  return flip ? -order : order;
-}
-
 const json = (value: DocumentViewValue) =>
   JSON.stringify(value, (_key, child: unknown) =>
     typeof child === "bigint" ? child.toString() : child,
@@ -90,7 +78,7 @@ function compareDocumentValues(
     (typeof a === "number" || typeof a === "bigint") &&
     (typeof b === "number" || typeof b === "bigint")
   )
-    return compareNumbers(a, b);
+    return a < b ? -1 : a > b ? 1 : 0;
   if (typeof a === "string" && typeof b === "string") return compareCodePoints(a, b);
   return compareCodePoints(json(a!), json(b!));
 }

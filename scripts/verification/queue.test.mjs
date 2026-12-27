@@ -1,6 +1,12 @@
 import assert from "node:assert/strict";
 import test from "node:test";
-import { attemptOutcome } from "./queue.mjs";
+import { execFileSync } from "node:child_process";
+import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { setTimeout as sleep } from "node:timers/promises";
+import { attemptOutcome, queuePaths, readJson } from "./queue.mjs";
+import { defaultMemoryFloorGb, loneRunWait, runService, sampleMemory } from "./queue-service.mjs";
 
 test("only a receipt for this exact attempt counts", () => {
   const grant = { request: "r", attempt: 2, head: "h", base: "b" };
@@ -41,4 +47,152 @@ test("only a receipt for this exact attempt counts", () => {
     "error",
     "a run cut short by the shared budget gets no verdict",
   );
+});
+
+const minute = 60_000;
+
+test("a lone run waits for memory at most its limit, and a new wait gets the full limit", () => {
+  const wait = loneRunWait({ floorGb: 10, limitMs: 15 * minute });
+  assert.equal(wait.waits(10, 0), false);
+  assert.equal(wait.until, null);
+  assert.equal(wait.waits(9.9, minute), true);
+  assert.equal(wait.until, 16 * minute);
+  assert.equal(wait.waits(1, 16 * minute - 1), true);
+  assert.equal(wait.waits(1, 16 * minute), false);
+  wait.end();
+  assert.equal(wait.waits(1, 20 * minute), true);
+  // The clock was set back an hour.
+  assert.equal(wait.waits(1, -40 * minute), true);
+  assert.equal(wait.waits(1, -25 * minute), false);
+});
+
+test("a small machine waits for a third of its memory", () => {
+  assert.equal(defaultMemoryFloorGb(64 * 1024 ** 3), 10);
+  assert.equal(defaultMemoryFloorGb(12 * 1024 ** 3), 4);
+});
+
+test("a run's load says when memory first fell under the failure line, and for how long", () => {
+  const load = { minFreeMemGb: Infinity, lowMemAt: null, lowMemMs: 0 };
+  for (const [freeGb, now] of [
+    [8, 0],
+    [2.5, 2000],
+    [3, 4000],
+    [2.9, 6000],
+  ])
+    sampleMemory(load, freeGb, { failGb: 3, now, awakeMs: 2000 });
+  assert.deepEqual(load, {
+    minFreeMemGb: 2.5,
+    lowMemAt: "1970-01-01T00:00:02.000Z",
+    lowMemMs: 4000,
+  });
+});
+
+/** The service on private files, with a stub worker and fake free memory. */
+function queue(t, { memory, lanes = 1, loneMemoryWaitMs }) {
+  const root = mkdtempSync(join(tmpdir(), "dohc-queue-memory-"));
+  const paths = queuePaths(root);
+  const repo = join(root, "repo");
+  mkdirSync(repo);
+  execFileSync("git", ["init", "-q", "-b", "main", repo], { windowsHide: true });
+  const stop = new AbortController();
+  const h = { root, memory, workers: [] };
+  h.until = async (condition) => {
+    const deadline = Date.now() + 20_000;
+    while (!condition()) {
+      assert.ok(Date.now() < deadline, "the queue did not get there in time");
+      await sleep(5);
+    }
+  };
+  h.reason = () => readJson(paths.service)?.health?.reason ?? null;
+  h.status = (id) => readJson(join(paths.request(id), "status.json"));
+  h.submit = (id) => {
+    mkdirSync(paths.request(id), { recursive: true });
+    const write = (name, value) =>
+      writeFileSync(join(paths.request(id), name), JSON.stringify(value));
+    write("request.json", {
+      id,
+      sequence: Number(id),
+      head: "a".repeat(40),
+      base: "b".repeat(40),
+      gates: { rust: true, js: false },
+      checkout: id,
+      scope: "rust",
+      acceptedAt: new Date().toISOString(),
+    });
+    write("status.json", { state: "queued", attempts: [] });
+  };
+  const service = runService({
+    root,
+    repo,
+    stop: stop.signal,
+    tickMs: 10,
+    heartbeatMs: 20,
+    floorGb: 1,
+    memoryFloorGb: 10,
+    memoryFailGb: 3,
+    loneMemoryWaitMs,
+    freeDisk: () => 100,
+    freeMemory: () => h.memory,
+    prepare: async () => {},
+    sweep: async () => {},
+    holdLane: async () => ({ release() {} }),
+    strays: async () => {},
+    keepAwake: () => () => {},
+    threadOf: () => null,
+    log: () => {},
+    lanes: () => lanes,
+    worker: ({ grant, output }) =>
+      new Promise((done) => h.workers.push({ grant, output, done, at: Date.now() })),
+  });
+  t.after(async () => {
+    stop.abort();
+    for (const worker of h.workers) worker.done();
+    await service;
+    // A worker's last status write may still be landing.
+    rmSync(root, { recursive: true, force: true, maxRetries: 10 });
+  });
+  return h;
+}
+
+test("the queue holds a lone run while memory is low, says so, and starts it when memory is back", async (t) => {
+  const h = queue(t, { memory: 9.9, loneMemoryWaitMs: 15 * minute });
+  h.submit("1");
+  await h.until(() => h.reason());
+  assert.match(
+    h.reason(),
+    /^waiting for memory: 9\.9 GB free, 10 GB needed; the next run starts by /u,
+  );
+  assert.equal(h.workers.length, 0);
+  h.memory = 10;
+  await h.until(() => h.workers.length === 1);
+  await h.until(() => h.reason() === null);
+});
+
+test("the queue starts a lone run at its limit, but never another run beside it", async (t) => {
+  const h = queue(t, { memory: 4, lanes: 2, loneMemoryWaitMs: 300 });
+  const submitted = Date.now();
+  h.submit("1");
+  h.submit("2");
+  await h.until(() => h.workers.length === 1);
+  assert.ok(h.workers[0].at - submitted >= 300);
+  await sleep(600);
+  assert.equal(h.workers.length, 1);
+  h.memory = 10;
+  await h.until(() => h.workers.length === 2);
+});
+
+test("the queue records low memory with the finished run", async (t) => {
+  const h = queue(t, { memory: 32 });
+  h.submit("1");
+  await h.until(() => h.workers.length === 1);
+  const before = Date.now();
+  h.memory = 2.5;
+  await sleep(100);
+  h.workers[0].done();
+  await h.until(() => h.status("1")?.attempts[0]?.endedAt);
+  const { load } = h.status("1").attempts[0];
+  assert.equal(load.minFreeMemGb, 2.5);
+  assert.ok(Date.parse(load.lowMemAt) >= before - 1);
+  assert.equal(typeof load.lowMemSeconds, "number");
+  await h.until(() => readFileSync(queuePaths(h.root).history, "utf8").includes(load.lowMemAt));
 });

@@ -16,7 +16,7 @@ type SchemaWriteResult =
 export async function rewriteCollectionSchema(options: {
   workspaceId: string;
   collectionPath: string;
-  mutate: (schema: CollectionSchema) => CollectionSchema;
+  mutate: (schema: CollectionSchema) => CollectionSchema | null;
   signal?: AbortSignal;
   // The caller owns an issued write until its result is known, even if its
   // component unmounts. Cancellation only stops work before this boundary.
@@ -39,7 +39,9 @@ export async function rewriteCollectionSchema(options: {
           `The ${COLLECTION_SCHEMA_FILENAME} file has entries dohc cannot read. Fix the file, then try again.`,
       };
     }
-    const text = serializeCollectionSchema(mutate(parsed.schema));
+    const updated = mutate(parsed.schema);
+    if (!updated) return { status: "conflict" };
+    const text = serializeCollectionSchema(updated);
     options.signal?.throwIfAborted();
     finishMutation = options.onMutationStarted?.();
     const result = await bridge().writeWorkspaceText({

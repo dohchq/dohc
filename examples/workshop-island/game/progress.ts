@@ -55,6 +55,14 @@ export class Island {
     return this.at("lamp").some((thing) => this.is(thing, "glows") || this.is(thing, "hot"));
   }
 
+  get gullFed(): boolean {
+    return this.at("ledge").some((thing) => this.is(thing, "tasty"));
+  }
+
+  get rockLit(): boolean {
+    return this.at("ledge").some((thing) => this.is(thing, "hot"));
+  }
+
   get gateOpen(): boolean {
     return this.keeps(LINES.key, "key")?.where === "gate";
   }

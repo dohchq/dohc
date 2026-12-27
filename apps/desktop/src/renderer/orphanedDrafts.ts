@@ -1,6 +1,7 @@
 import { bridge } from "./bridge";
 import { useMemo, useSyncExternalStore } from "react";
 import { base64ToBytes } from "./base64";
+import { sha256 } from "./sha256";
 import { openVersionOf, useReopenKey } from "./documentVersionKey";
 import type { LiveDraftRecoveryRecord } from "../ipc/bridgeContract";
 import {
@@ -274,12 +275,7 @@ export function replaceOrphanedDraft(
   scheduleNotify();
 }
 
-// Startup restore: the persisted recoveries land in the same store the
-// in-document notice, the tab dot, the notice center, and the close warning
-// already read, so every one of those surfaces works unchanged. Called once,
-// from main.tsx before the root renders — before any subscriber or any
-// workspace exists, so there is nothing to notify and no in-flight response
-// that could repaint a workspace the user has switched away from.
+// Restore before the root renders, while there are no subscribers to notify.
 export async function restoreOrphanedDrafts(nowMs: number = Date.now()): Promise<void> {
   await loadDraftFiles();
   // Oldest first, by the same key the merge uses — storage holds arrival
@@ -332,11 +328,8 @@ export async function dismissOrphanedDraft(
       };
       assertCurrent();
       const bytes = base64ToBytes(recovery.updateBase64);
-      const hash = await crypto.subtle.digest("SHA-256", new Uint8Array(bytes));
+      const snapshotSha256 = await sha256(new Uint8Array(bytes));
       const current = assertCurrent();
-      const snapshotSha256 = Array.from(new Uint8Array(hash), (byte) =>
-        byte.toString(16).padStart(2, "0"),
-      ).join("");
       const records = await bridge().discardLiveDraftRecovery({
         workspaceId,
         path: current.path,
@@ -423,9 +416,7 @@ export function useOrphanedDrafts(workspaceId: string, path: string): readonly O
   }, [kept, open]);
 }
 
-// Every path in one workspace that holds a set-aside draft. The tab strip
-// marks inactive tabs with it — only the mounted inspector
-// can report savable-dirty, but recovery is knowable for every tab.
+// Every path in this workspace that holds a set-aside draft.
 export function retainedOrphanedDraftPaths(workspaceId: string): string[] {
   const paths = [...drafts.keys()]
     .map((key) => JSON.parse(key) as [string, string])
@@ -474,23 +465,25 @@ export function useOrphanedDraftPaths(workspaceId: string): ReadonlySet<string> 
 export function atRiskOrphanedDraftIds(): readonly number[] {
   const ids: number[] = [];
   for (const kept of drafts.values()) {
-    for (const draft of kept) if (!isOrphanedDraftStored(draft.id)) ids.push(draft.id);
+    for (const draft of kept) if (!isStoredDraftCurrent(draft.id)) ids.push(draft.id);
   }
   return ids;
 }
 
-export function orphanedDraftStoreSettled(id: number): Promise<void> {
-  return storedDraftSettled(id);
+/** The path this draft is kept under, until it is taken or dismissed. */
+export function orphanedDraftPath(workspaceId: string, id: number): string | undefined {
+  return findWorkspaceDraft(workspaceId, (draft) => draft.id === id)?.path;
 }
 
-export function isOrphanedDraftStored(id: number): boolean {
-  return isStoredDraftCurrent(id);
-}
+export {
+  storedDraftSettled as orphanedDraftStoreSettled,
+  isStoredDraftCurrent as isOrphanedDraftStored,
+};
 
 // Whether storage refused a draft it should keep. A path storage never keeps
 // stays in this run, behind the close warning.
 export function orphanedDraftStorageRefused(path: string, id: number): boolean {
-  return persistable(path) && !isStoredDraftPending(id) && !isOrphanedDraftStored(id);
+  return persistable(path) && !isStoredDraftPending(id) && !isStoredDraftCurrent(id);
 }
 
 export type OrphanedDraftRow = {
@@ -541,7 +534,7 @@ export function useAllOrphanedDrafts(): readonly OrphanedDraftRow[] {
             workspaceLabel,
             path,
             draft,
-            persisted: isOrphanedDraftStored(draft.id),
+            persisted: isStoredDraftCurrent(draft.id),
           });
         }
       }

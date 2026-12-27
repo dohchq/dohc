@@ -41,6 +41,19 @@ pub fn has_large_file_tables(conn: &Connection) -> Result<bool, StorageError> {
     .map_err(StorageError::corrupt)
 }
 
+/// Whether the store has content in parts, or keeps track of a large file. The
+/// content of one can be in one row, if an app's file already had it.
+pub fn holds_large_files(conn: &Connection) -> Result<bool, StorageError> {
+    if !has_large_file_tables(conn)? {
+        return Ok(false);
+    }
+    conn.prepare_cached(
+        "SELECT EXISTS(SELECT 1 FROM file_part_order) OR EXISTS(SELECT 1 FROM large_files)",
+    )
+    .and_then(|mut select| select.query_row([], |row| row.get(0)))
+    .map_err(StorageError::corrupt)
+}
+
 /// The length of the content a `binary_blobs` row holds, for a metadata read
 /// that compares it with `byte_length`. Content in parts reports the recorded
 /// length, because only reading it can show that the parts are whole. A store
@@ -73,6 +86,20 @@ pub fn track_large_file(
 ) -> Result<(), StorageError> {
     tx.execute(
         "INSERT OR IGNORE INTO large_files (workspace_id, object_id) VALUES (?1, ?2)",
+        [workspace_id, object_id],
+    )
+    .map(drop)
+    .map_err(StorageError::persist)
+}
+
+/// Take back [`track_large_file`]. The file then has the ordinary limit again.
+pub fn untrack_large_file(
+    tx: &Transaction<'_>,
+    workspace_id: &str,
+    object_id: &str,
+) -> Result<(), StorageError> {
+    tx.execute(
+        "DELETE FROM large_files WHERE workspace_id = ?1 AND object_id = ?2",
         [workspace_id, object_id],
     )
     .map(drop)
@@ -518,6 +545,63 @@ pub fn drop_unused_file_parts(tx: &Transaction<'_>) -> Result<(), StorageError> 
     )
     .map(drop)
     .map_err(StorageError::persist)
+}
+
+/// The digests of the parts of a stored file, in order, also for content that
+/// is stored whole. `None` when it is not stored.
+pub fn file_part_digests(
+    conn: &Connection,
+    sha256: &str,
+) -> Result<Option<Vec<String>>, StorageError> {
+    if !is_stored_in_parts(conn, sha256)? {
+        let bytes = crate::get_binary_blob(conn, sha256)?;
+        return Ok(bytes.map(|bytes| bytes.chunks(FILE_PART_BYTES).map(hex_sha256).collect()));
+    }
+    let digests: Vec<String> = conn
+        .prepare_cached(
+            "SELECT part_sha256 FROM file_part_order WHERE file_sha256 = ?1 ORDER BY ordinal",
+        )
+        .and_then(|mut select| select.query_map([sha256], |row| row.get(0))?.collect())
+        .map_err(StorageError::corrupt)?;
+    let parts: i64 = conn
+        .prepare_cached("SELECT (byte_length + ?2 - 1) / ?2 FROM binary_blobs WHERE sha256 = ?1")
+        .and_then(|mut select| {
+            select.query_row(rusqlite::params![sha256, FILE_PART_BYTES as i64], |row| {
+                row.get(0)
+            })
+        })
+        .map_err(StorageError::corrupt)?;
+    if digests.len() as i64 != parts {
+        return Err(damaged(sha256));
+    }
+    Ok(Some(digests))
+}
+
+/// The part of the file `sha256` at `position`, which hashes to `part_sha256`.
+/// Anything else is [`StorageError::BlobIntegrity`].
+pub fn read_file_part(
+    conn: &Connection,
+    sha256: &str,
+    position: usize,
+    part_sha256: &str,
+) -> Result<Vec<u8>, StorageError> {
+    let sql = if is_stored_in_parts(conn, sha256)? {
+        "SELECT p.bytes FROM file_part_order o JOIN file_parts p ON p.sha256 = o.part_sha256 \
+         WHERE o.file_sha256 = ?1 AND o.ordinal = ?2"
+    } else {
+        "SELECT substr(bytes, ?2 * 1048576 + 1, 1048576) FROM binary_blobs WHERE sha256 = ?1"
+    };
+    conn.prepare_cached(sql)
+        .and_then(|mut select| {
+            select
+                .query_row(rusqlite::params![sha256, position as i64], |row| {
+                    row.get::<_, Vec<u8>>(0)
+                })
+                .optional()
+        })
+        .map_err(StorageError::corrupt)?
+        .filter(|bytes| hex_sha256(bytes) == part_sha256)
+        .ok_or_else(|| damaged(sha256))
 }
 
 /// Write the content stored under `sha256` to `out` and return its length, or

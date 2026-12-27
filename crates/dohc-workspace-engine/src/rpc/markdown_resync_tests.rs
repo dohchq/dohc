@@ -1,7 +1,8 @@
 use super::*;
 use crate::events::AUTOMATION_CLAIMED_EVENT;
+use crate::rpc::tests::seed_text;
 use dohc_engine_collab::{WriterDocCache, Ydoc, reader_resolver::ReaderResolver};
-use dohc_engine_domain::{VersionedTextStore, WriteText};
+use dohc_engine_domain::VersionedTextStore;
 use dohc_engine_storage::{EngineStore, hex_sha256};
 use dohc_engine_sync::{AlwaysLive, NoLiveLeases, ReplicationEnvelope, apply_ydoc_envelope};
 use dohc_engine_testkit::{ScratchDir, engine_db_path};
@@ -33,25 +34,8 @@ async fn markdown_hold_resync_drains_a_parked_record_update_after_checker_failur
         ("schema", "tasks/collection.yaml", schema),
         ("record", PATH, source.as_str()),
     ] {
-        VersionedTextStore::new(&mut store)
-            .write_text(
-                &WriteText {
-                    workspace_id: WS.into(),
-                    version_id: "main".into(),
-                    object_id: object.into(),
-                    path: path.into(),
-                    text: text.into(),
-                    moment_id: object.into(),
-                    metadata_origin: "test".into(),
-                    metadata_summary: None,
-                    metadata_correlation_id: None,
-                    author_json: None,
-                    now_ms: 2,
-                    request_id: None,
-                },
-                &NoFaults,
-            )
-            .unwrap();
+        let seed_key = DocKey::new(WS, "main", object).unwrap();
+        seed_text(&mut store, &seed_key, path, text, object, 2);
     }
     store
         .write_with(&NoFaults, |tx| {

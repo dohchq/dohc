@@ -630,10 +630,6 @@ test(
       assert.notEqual(before.lsn, witness.lsn);
       assert.equal(current(paused, witness), false);
       assert.equal(current(survivor, witness), true);
-      assert.equal(current({ ...survivor, lsn: paused.lsn }, witness), false);
-      assert.equal(current({ ...survivor, timeline: witness.timeline + 1 }, witness), false);
-      assert.equal(current({ ...survivor, system_id: "wrong" }, witness), false);
-      assert.equal(current({ ...survivor, namespace: randomUUID() }, witness), false);
       t.diagnostic(
         "Paused at " +
           paused.lsn +

@@ -490,6 +490,9 @@ const theirs = (id: string, version: number) =>
 /** Another device changes the sketch, and the feed says so. */
 async function editElsewhere(...elements: Stroke[]) {
   server.scene = elements;
+  await reread();
+}
+async function reread() {
   await act(async () => openWorkspace().state().data!.invalidate(views.sketch("Plan.excalidraw")));
   await settle();
 }
@@ -814,12 +817,6 @@ it("keeps saying that an open sketch with changes is gone, while it is read agai
   const open = await launch();
   await draw(open, "stroke");
   expect(screen.textContent).toBe("");
-  const reread = async () => {
-    await act(async () =>
-      openWorkspace().state().data!.invalidate(views.sketch("Plan.excalidraw")),
-    );
-    await settle();
-  };
   server.refusal = "missing";
   await reread();
   const gone = screen.textContent;
@@ -1098,8 +1095,7 @@ it.each(["goes back", "closes the app", "goes back, having changed those too"])(
     if (changed) {
       // Another device changes the same saved stroke, and the phone reads that.
       server.scene = server.scene.map((e) => (e.id === "saved" ? { ...e, version: 3 } : e));
-      openWorkspace().state().data!.invalidate(views.sketch("Plan.excalidraw"));
-      await settle();
+      await reread();
     }
     let next: Page;
     if (then !== "closes the app") {
@@ -1156,8 +1152,7 @@ it.each(["as it loads", "after a Save conflict"])(
     await edit(above.upper, "other");
     // Another device changes the same one, and the phone reads that.
     server.scene = server.scene.map((e) => (e.id === "other" ? { ...e, version: 3 } : e));
-    openWorkspace().state().data!.invalidate(views.sketch("Plan.excalidraw"));
-    await settle();
+    await reread();
     await act(async () => sketchPool.lost(above.upper.id));
     await above.back();
     expect((await reopen()).versions()).toEqual(["other@2", "saved@3"]);

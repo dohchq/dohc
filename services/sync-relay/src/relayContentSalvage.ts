@@ -1,6 +1,7 @@
+import { pathExists } from "./pathExists";
 import { createHash } from "node:crypto";
 import { constants, createReadStream } from "node:fs";
-import { copyFile, mkdir, open, readFile, realpath, stat, writeFile } from "node:fs/promises";
+import { copyFile, mkdir, open, readFile, realpath, writeFile } from "node:fs/promises";
 import { dirname, isAbsolute, join, resolve } from "node:path";
 import { DatabaseSync } from "node:sqlite";
 import { validateUserMaterializePath } from "@dohc/workspace-core";
@@ -52,15 +53,7 @@ export async function salvageRelayContent(
   const source = join(directory, "relay.sqlite");
   await canonical(source);
   for (const suffix of ["-wal", "-shm", "-journal"]) {
-    if (
-      await stat(source + suffix).then(
-        () => true,
-        (error) => {
-          if (error.code === "ENOENT") return false;
-          throw error;
-        },
-      )
-    ) {
+    if (await pathExists(source + suffix)) {
       throw new Error("Use a standalone completed snapshot without SQLite side files.");
     }
   }

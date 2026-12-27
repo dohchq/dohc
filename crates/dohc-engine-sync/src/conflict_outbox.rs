@@ -3,8 +3,7 @@ use rusqlite::{OptionalExtension, Transaction, params};
 use crate::SyncError;
 
 use crate::conflict_resolve_v1::{
-    BuiltConflictResolveV1, ConflictResolveEnvelopeContext, ValidatedConflictResolveV1,
-    validate_conflict_resolve_v1,
+    BuiltConflictResolveV1, HeadContentKindV1, ValidatedConflictResolveV1,
 };
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -45,7 +44,7 @@ pub(crate) fn pending_conflict_bundle_cuts_in_tx(
 /// so an immediate journal failure rolls the whole reviewed resolution back.
 ///
 /// A conflict with a large file on any side stays local, since the bundle
-/// carries every side. Its effects on other files are sent as plain moments.
+/// carries every side. What it left is sent as plain changes.
 pub(crate) fn persist_local_conflict_resolve_v1_in_tx(
     tx: &Transaction<'_>,
     built: &BuiltConflictResolveV1,
@@ -56,23 +55,37 @@ pub(crate) fn persist_local_conflict_resolve_v1_in_tx(
             reason: "conflict.resolve pre-effect moment order must be nonnegative",
         });
     }
-    let expected = &built.validated.payload;
-    let validated = validate_conflict_resolve_v1(
-        &built.value,
-        ConflictResolveEnvelopeContext {
-            workspace_id: &expected.workspace_id,
-            recorded_at_ms: expected.effect_context.recorded_at_ms,
-        },
-    )?;
+    let validated = &built.validated;
     let payload = &validated.payload;
+    let mut large = std::collections::BTreeSet::new();
     for head in [&payload.current, &payload.incoming, &payload.result] {
-        let Some(head) = head.present() else { continue };
-        if !dohc_engine_storage::is_large_file(tx, &payload.workspace_id, &head.object_id)? {
-            continue;
+        // Text goes by the ordinary rules, also where another version has the
+        // file large.
+        if let Some(head) = head.present()
+            && head.content_kind == HeadContentKindV1::Binary
+            && dohc_engine_storage::is_large_file(tx, &payload.workspace_id, &head.object_id)?
+        {
+            large.insert(&head.object_id);
         }
+    }
+    if !large.is_empty() {
         if crate::workspace_replicates_with_relay_in_tx(tx, &payload.workspace_id)? {
             for effect in &payload.effects {
                 crate::journal_moment_append_in_tx(tx, &payload.workspace_id, &effect.moment_id)?;
+            }
+            // Keeping the file that is here changes nothing here, but the
+            // other computers still have the question.
+            let file = |object_id: &str| crate::LargeFile {
+                workspace_id: payload.workspace_id.clone(),
+                version_id: payload.target_version_id.clone(),
+                object_id: object_id.to_owned(),
+            };
+            // The file that lost the name goes first, or the other is refused it.
+            if let Some(incoming) = payload.incoming.present() {
+                crate::large_file_send::send_loss_of_name_in_tx(tx, &file(&incoming.object_id))?;
+            }
+            for object_id in large {
+                crate::large_file_send::send_in_tx(tx, &file(object_id), None)?;
             }
         }
         return Ok(());
@@ -95,7 +108,7 @@ pub(crate) fn persist_local_conflict_resolve_v1_in_tx(
             payload_json,
         )?;
     }
-    let binary_storage_roots = binary_storage_roots(&validated);
+    let binary_storage_roots = binary_storage_roots(validated);
     ensure_roots_exist(
         tx,
         "blobs",
@@ -244,28 +257,22 @@ pub(crate) fn journal_pending_conflict_bundle_in_tx(
     if crate::live_audit::enrollment::pending_in_tx(tx, workspace_id)? {
         return Ok(());
     }
-    let parent: Option<(String, i64)> = tx
+    let parent: Option<String> = tx
         .query_row(
-            "SELECT conflict_id, format_version \
+            "SELECT conflict_id \
              FROM replication_pending_conflict_bundles \
              WHERE workspace_id=?1 AND bundle_order=?2",
             params![workspace_id, bundle_order],
-            |row| Ok((row.get(0)?, row.get(1)?)),
+            |row| row.get(0),
         )
         .optional()
         .map_err(SyncError::corrupt)?;
-    let Some((conflict_id, format_version)) = parent else {
+    let Some(conflict_id) = parent else {
         return Err(corrupt_bundle(
             bundle_order,
             "pending conflict bundle parent is missing",
         ));
     };
-    if format_version != 1 {
-        return Err(corrupt_bundle(
-            bundle_order,
-            "pending conflict bundle formatVersion is not 1",
-        ));
-    }
 
     let mut statement = tx
         .prepare(
@@ -300,24 +307,8 @@ pub(crate) fn journal_pending_conflict_bundle_in_tx(
                 "pending conflict bundle operation indexes are not contiguous",
             ));
         }
-        let expected_kind = if expected_index == 0 {
-            "conflict.resolve"
-        } else {
-            "moment.append"
-        };
-        if op_kind != expected_kind {
-            return Err(corrupt_bundle(
-                bundle_order,
-                "pending conflict bundle operation order is invalid",
-            ));
-        }
-        crate::journal::validate_local_payload_json(workspace_id, op_kind, payload_json)?;
-        let payload: serde_json::Value = serde_json::from_str(payload_json).map_err(|_| {
-            corrupt_bundle(
-                bundle_order,
-                "pending conflict bundle payload is invalid JSON",
-            )
-        })?;
+        let payload =
+            crate::journal::validate_local_payload_json(workspace_id, op_kind, payload_json)?;
         if expected_index == 0 {
             if payload
                 .get("formatVersion")
@@ -374,19 +365,12 @@ pub(crate) fn journal_pending_conflict_bundle_in_tx(
         )?;
     }
 
-    let deleted = tx
-        .execute(
-            "DELETE FROM replication_pending_conflict_bundles \
-             WHERE workspace_id=?1 AND bundle_order=?2",
-            params![workspace_id, bundle_order],
-        )
-        .map_err(SyncError::persist)?;
-    if deleted != 1 {
-        return Err(corrupt_bundle(
-            bundle_order,
-            "pending conflict bundle disappeared before drain commit",
-        ));
-    }
+    tx.execute(
+        "DELETE FROM replication_pending_conflict_bundles \
+         WHERE workspace_id=?1 AND bundle_order=?2",
+        params![workspace_id, bundle_order],
+    )
+    .map_err(SyncError::persist)?;
     Ok(())
 }
 

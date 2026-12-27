@@ -4,25 +4,21 @@ import {
   accountSessionFrom,
   createAccountSessionResolver,
   createPhoneCapableAccountSessionResolver,
+  createPostgresAccountSessions,
   createSessionActorResolver,
   UnauthorizedError,
   type SessionKind,
 } from "./session";
+import { createSignInTurns } from "./signInTurns";
 
 vi.mock("./betterAuth", () => {
   throw new Error("Session helpers must not initialize Better Auth.");
 });
 
-function fixture(
-  session: { user: { id: string }; session: { id: string; clientKind: string } } | null,
-) {
-  const getSession = vi.fn(async () => session);
-  const auth = { api: { getSession } } as unknown as WorkspaceAuth;
-  return { getSession, resolve: createSessionActorResolver(auth) };
-}
-
 it("refuses a request without a validated session", async () => {
-  const { resolve } = fixture(null);
+  const resolve = createSessionActorResolver({
+    api: { getSession: async () => null },
+  } as unknown as WorkspaceAuth);
   await expect(
     resolve(new Request("https://workspace.example/files"), "workspace-one"),
   ).rejects.toMatchObject(new UnauthorizedError());
@@ -91,14 +87,30 @@ it("refuses a phone session by default, and only the phone-capable resolver acce
   const request = new Request("https://workspace.example/push", {
     headers: { authorization: "Bearer session-token" },
   });
-  await expect(createAccountSessionResolver(kindAuth("phone"))(request)).rejects.toMatchObject(
-    new UnauthorizedError(),
-  );
-  await expect(createAccountSessionResolver(kindAuth("desktop"))(request)).resolves.toMatchObject({
-    clientKind: "desktop",
+  const phone = createAccountSessionResolver(kindAuth("phone"))(request);
+  await expect(phone).rejects.toBeInstanceOf(UnauthorizedError);
+  await expect(phone).rejects.toMatchObject({
+    statusCode: 401,
+    code: "unauthorized",
+    message: "unauthorized",
   });
+  for (const clientKind of ["desktop", "browser"] as const)
+    await expect(createAccountSessionResolver(kindAuth(clientKind))(request)).resolves.toEqual({
+      userId: "account",
+      sessionId: "sign-in",
+      expiresAtMs: 5000,
+      clientKind,
+    });
   for (const kind of ["phone", "desktop", "browser"] as const)
     await expect(
       createPhoneCapableAccountSessionResolver(kindAuth(kind))(request),
     ).resolves.toMatchObject({ sessionId: "sign-in", clientKind: kind });
+});
+
+it("answers busy when the session table can't be read", async () => {
+  const pool = { query: vi.fn().mockRejectedValue(new Error("Query read timeout")) } as never;
+  const turns = createSignInTurns({ pool, sessionCookie: "cookie", busy: () => new Error("busy") });
+  await expect(createPostgresAccountSessions(pool, turns).read(["sign-in"])).rejects.toThrow(
+    "busy",
+  );
 });

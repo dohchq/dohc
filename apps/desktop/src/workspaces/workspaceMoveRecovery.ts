@@ -1,6 +1,5 @@
 import type { HistoryOperationsStore, MomentWriteAuthor } from "@dohc/workspace-contracts/engine";
 import { lstat } from "node:fs/promises";
-import { createHash } from "node:crypto";
 import { dirname, join } from "node:path";
 import { z } from "zod";
 import { validateUserMaterializePath } from "@dohc/workspace-core";
@@ -13,6 +12,8 @@ import type { OperationRecovery } from "./workspaceDeleteRecovery";
 import {
   listRecoveryRecordTexts,
   readRecoveryRecordText,
+  recoveryEntry,
+  recoveryRecordName,
   saveRecoveryRecord,
   scheduleRecoveryPrune,
   type DeleteRecoveryPlan,
@@ -111,16 +112,13 @@ export const missingMoveRecoveryReason = (word: "move" | "rename") =>
   `Cannot undo the ${word}. Its recovery record is missing or expired. ${moveBack(word)}`;
 const invalid = (word: "move" | "rename") =>
   `Cannot undo the ${word}. Its recovery record is invalid. ${moveBack(word)}`;
-const absent = (error: unknown) =>
-  error instanceof Error && "code" in error && error.code === "ENOENT";
 
 export async function listMoveRecoveries(root: string): Promise<string[]> {
   const ids: string[] = [];
   for (const { name, text } of await listRecoveryRecordTexts(root, "move")) {
     try {
       const record = Record.parse(JSON.parse(text));
-      if (name === `move-${createHash("sha256").update(record.operationId).digest("hex")}.json`)
-        ids.push(record.operationId);
+      if (name === recoveryRecordName(record.operationId, "move")) ids.push(record.operationId);
     } catch {
       /* One damaged record does not prevent other moves from resuming. */
     }
@@ -133,8 +131,7 @@ export async function listStoppedMoves(root: string): Promise<StoppedMove[]> {
   for (const { name, text } of await listRecoveryRecordTexts(root, "replace")) {
     try {
       const record = StoppedMove.parse(JSON.parse(text));
-      if (name === `replace-${createHash("sha256").update(record.operationId).digest("hex")}.json`)
-        records.push(record);
+      if (name === recoveryRecordName(record.operationId, "replace")) records.push(record);
     } catch {
       /* A damaged record puts nothing back. */
     }
@@ -234,11 +231,6 @@ export function replacedMoveReason(record: FileMoveRecoveryRecord): string {
   return `Cannot undo the ${word}. It replaced the old ${record.to}. ${moveBack(word)} Restore the old ${record.to} from History, the system trash, or ${WORKSPACE_TRASH}.`;
 }
 
-const info = (path: string) =>
-  lstat(path).catch((error) => {
-    if (absent(error)) return null;
-    throw error;
-  });
 export const moveEntryTarget = (record: FileMoveRecoveryRecord, path: string) =>
   record.to + path.slice(record.from.length);
 export async function undoMoveRecovery(
@@ -246,7 +238,6 @@ export async function undoMoveRecovery(
   record: FileMoveRecoveryRecord,
   author: MomentWriteAuthor,
   history: Pick<HistoryOperationsStore, "undoHistoryOperation">,
-  workspaceId: string,
   assertCurrent: () => void,
   markChanged: () => void,
   placeBack: (root: string, source: string, target: string) => Promise<string[]>,
@@ -260,7 +251,7 @@ export async function undoMoveRecovery(
     assertCurrent();
     try {
       return await history.undoHistoryOperation({
-        workspaceId,
+        workspaceId: workspace.workspaceId,
         operationId: record.operationId,
         requestId: `move-undo:${record.operationId}`,
         author,
@@ -307,10 +298,10 @@ export async function undoMoveRecovery(
   }
   await workspaceTrashForWrite(workspace, `undo the ${word}`);
   if (!record.engine) {
-    const destination = await info(join(root, record.to));
+    const destination = await recoveryEntry(join(root, record.to));
     if (!destination)
       return refuse(`Nothing is at ${record.to} now. Check History for where it went.`);
-    if (await info(join(root, record.from)))
+    if (await recoveryEntry(join(root, record.from)))
       return {
         ok: false,
         reason: `Cannot undo the ${word}. ${record.from} now occupies the old path. Move it first.`,
@@ -357,10 +348,11 @@ export async function undoMoveRecovery(
       continue;
     }
     const source = moveEntryTarget(record, path),
-      entry = await info(join(root, source));
-    const before = await info(join(root, path));
+      entry = await recoveryEntry(join(root, source));
+    const before = await recoveryEntry(join(root, path));
     const left = entry ? await placeBack(root, join(root, source), join(root, path)) : [];
-    if (entry && (!left.length || (!before && (await info(join(root, path)))))) markChanged();
+    if (entry && (!left.length || (!before && (await recoveryEntry(join(root, path))))))
+      markChanged();
     const remaining = left.map((sub) => (sub ? `${path}/${sub}` : path));
     record.pending = [
       ...(record.pending ?? record.entries).filter((item) => item !== path),

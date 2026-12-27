@@ -1,8 +1,3 @@
-#![allow(
-    clippy::drop_non_drop,
-    reason = "explicit drops end mutable EngineStore fixture borrows between test phases"
-)]
-
 use dohc_engine_domain::{
     ConflictChoice, ConflictFileState, ConflictMetadata, ConflictStatus, CreateNamedVersion,
     DeleteTextFile, DomainError, MergeTextFileFromVersion, MergeTextFileResult,
@@ -13,26 +8,12 @@ use dohc_engine_files::{
     DurabilityPolicy, JobOutcome, MaterializeOptions, NoBackoff, StdReplacer, run_pending_jobs,
 };
 use dohc_engine_storage::{EngineStore, FaultPoint, JobStatus, MaterializationOperation, Preimage};
-use dohc_engine_testkit::{ScratchDir, ScriptedFaults, engine_db_path};
+use dohc_engine_testkit::{ScriptedFaults, open_main_store};
 
 const WS: &str = "ws-r06";
-const NO_FAULTS: NoFaults = NoFaults;
 
 fn write(version: &str, path: &str, text: &str, moment: &str, object: &str) -> WriteText {
-    WriteText {
-        workspace_id: WS.to_owned(),
-        version_id: version.to_owned(),
-        object_id: object.to_owned(),
-        path: path.to_owned(),
-        text: text.to_owned(),
-        moment_id: moment.to_owned(),
-        metadata_origin: "user".to_owned(),
-        metadata_summary: None,
-        metadata_correlation_id: None,
-        author_json: None,
-        now_ms: 100,
-        request_id: None,
-    }
+    super::versioning::write(WS, version, path, text, moment, object, 100)
 }
 
 fn delete(version: &str, path: &str, moment: &str) -> DeleteTextFile {
@@ -50,32 +31,27 @@ fn delete(version: &str, path: &str, moment: &str) -> DeleteTextFile {
     }
 }
 
-fn fork(vt: &mut VersionedTextStore<'_>) {
+pub(super) fn fork(vt: &mut VersionedTextStore<'_>, workspace_id: &str) {
     vt.create_named_version(
         &CreateNamedVersion {
-            workspace_id: WS.to_owned(),
+            workspace_id: workspace_id.to_owned(),
             new_version_id: "feat".to_owned(),
             name: "feature".to_owned(),
             from_version_id: "main".to_owned(),
             now_ms: 50,
             request_id: None,
         },
-        &NO_FAULTS,
+        &NoFaults,
     )
     .expect("fork");
 }
 
-fn open() -> (ScratchDir, EngineStore) {
-    let scratch = ScratchDir::new().expect("scratch");
-    let db = engine_db_path(&scratch).expect("db");
-    let mut store = EngineStore::open(&db, 1).expect("open");
-    VersionedTextStore::new(&mut store)
-        .ensure_main_version(WS, "main", 1, &NO_FAULTS)
-        .expect("main");
-    (scratch, store)
-}
-
-fn merge_input(path: &str, moment: &str, conflict: &str, object: &str) -> MergeTextFileFromVersion {
+pub(super) fn merge_input(
+    path: &str,
+    moment: &str,
+    conflict: &str,
+    object: &str,
+) -> MergeTextFileFromVersion {
     MergeTextFileFromVersion {
         workspace_id: WS.to_owned(),
         target_version_id: "main".to_owned(),
@@ -94,8 +70,104 @@ fn merge_input(path: &str, moment: &str, conflict: &str, object: &str) -> MergeT
 }
 
 #[test]
+fn merge_conflict_preserves_each_summary_and_correlation_on_replay() {
+    let (_scratch, _, mut store) = open_main_store(WS, 1);
+    let mut vt = VersionedTextStore::new(&mut store);
+    let path = "draft.md";
+    for (version, label) in [("main", "base"), ("main", "local"), ("feat", "incoming")] {
+        let mut change = write(version, path, label, label, "draft");
+        change.metadata_summary = Some(label.into());
+        change.metadata_correlation_id = Some(format!("edit-{label}"));
+        vt.write_text(&change, &NoFaults).unwrap();
+        if label == "base" {
+            fork(&mut vt, WS);
+        }
+    }
+    let mut input = merge_input(path, "merge", "conflict", "new-object");
+    input.request_id = Some("request".into());
+    input.metadata_summary = Some("Merge draft".into());
+    input.metadata_correlation_id = Some("merge-id".into());
+
+    for retry in [false, true] {
+        let MergeTextFileResult::Conflict {
+            conflict, deduped, ..
+        } = vt
+            .merge_text_file_from_version_with(&input, &NoFaults, |_, _| Ok(()))
+            .unwrap()
+        else {
+            panic!("divergent edits must open a conflict")
+        };
+        assert_eq!(deduped, retry);
+        assert_eq!(conflict.metadata.summary, input.metadata_summary);
+        assert_eq!(
+            conflict.metadata.correlation_id,
+            input.metadata_correlation_id
+        );
+        for (side, label) in [
+            (&conflict.base, "base"),
+            (&conflict.current, "local"),
+            (&conflict.incoming, "incoming"),
+        ] {
+            assert_eq!(side.metadata_summary.as_deref(), Some(label));
+            assert_eq!(side.metadata_correlation_id, Some(format!("edit-{label}")));
+            let snapshot = side.snapshot.as_ref().unwrap();
+            assert_eq!(snapshot.metadata_summary, side.metadata_summary);
+            assert_eq!(
+                snapshot.metadata_correlation_id,
+                side.metadata_correlation_id
+            );
+        }
+    }
+    let mut changed_summary = input.clone();
+    changed_summary.metadata_summary = Some("Different merge".into());
+    let mut changed_correlation = input.clone();
+    changed_correlation.metadata_correlation_id = None;
+    for changed in [changed_summary, changed_correlation] {
+        assert!(matches!(
+            vt.merge_text_file_from_version_with(&changed, &NoFaults, |_, _| Ok(())),
+            Err(DomainError::IdempotencyKeyReuseMismatch)
+        ));
+    }
+}
+
+#[test]
+fn unchanged_merge_replays_a_ledger_written_before_metadata_was_recorded() {
+    let (_scratch, _, mut store) = open_main_store(WS, 1);
+    fork(&mut VersionedTextStore::new(&mut store), WS);
+    let mut input = merge_input("absent.md", "merge", "conflict", "object");
+    input.request_id = Some("legacy".into());
+    input.metadata_summary = Some("Merge draft".into());
+    // Pin the original request framing and reason spelling independently of today's writer.
+    let legacy = r#"{
+        "payload_hash":"ddbff729f69323cb70ac6a112901f189c430cc06b788afa36c859d4064309907",
+        "outcome":{"kind":"unchanged","reason":"already-same"}
+    }"#;
+    store
+        .read_with(|conn| {
+            conn.execute(
+                "INSERT INTO engine_requests (request_id, payload_hash, result_seq, committed_at, kind)
+                 VALUES ('legacy', ?1, 0, 500, 'merge')",
+                [legacy],
+            )
+        })
+        .unwrap();
+    assert!(matches!(
+        VersionedTextStore::new(&mut store)
+            .merge_text_file_from_version_with(&input, &NoFaults, |_, _| panic!(
+                "replay repeated the merge"
+            ))
+            .unwrap(),
+        MergeTextFileResult::Unchanged {
+            reason: MergeUnchangedReason::AlreadySame,
+            deduped: true,
+            ..
+        }
+    ));
+}
+
+#[test]
 fn merge_decision_tree_writes_deletes_merges_and_opens_conflict() {
-    let (_scratch, mut store) = open();
+    let (_scratch, _, mut store) = open_main_store(WS, 1);
     let mut vt = VersionedTextStore::new(&mut store);
     let bases = [
         ("same.md", "same"),
@@ -114,48 +186,48 @@ fn merge_decision_tree_writes_deletes_merges_and_opens_conflict() {
                 &format!("b-{index}"),
                 &format!("ob-{index}"),
             ),
-            &NO_FAULTS,
+            &NoFaults,
         )
         .expect("base");
     }
-    fork(&mut vt);
+    fork(&mut vt, WS);
     vt.write_text(
         &write("main", "source-unchanged.md", "local", "m-su", "ignored"),
-        &NO_FAULTS,
+        &NoFaults,
     )
     .expect("source unchanged setup");
     vt.write_text(
         &write("feat", "ff-write.md", "incoming", "m-fw", "ignored"),
-        &NO_FAULTS,
+        &NoFaults,
     )
     .expect("ff write setup");
-    vt.delete_text_file(&delete("feat", "ff-delete.md", "m-fd"), &NO_FAULTS)
+    vt.delete_text_file(&delete("feat", "ff-delete.md", "m-fd"), &NoFaults)
         .expect("ff delete setup");
     vt.write_text(
         &write("main", "auto.md", "A\nb\nc", "m-ac", "ignored"),
-        &NO_FAULTS,
+        &NoFaults,
     )
     .expect("auto current");
     vt.write_text(
         &write("feat", "auto.md", "a\nb\nC", "m-ai", "ignored"),
-        &NO_FAULTS,
+        &NoFaults,
     )
     .expect("auto incoming");
     vt.write_text(
         &write("main", "conflict.md", "local\nb", "m-cc", "ignored"),
-        &NO_FAULTS,
+        &NoFaults,
     )
     .expect("conflict current");
     vt.write_text(
         &write("feat", "conflict.md", "remote\nb", "m-ci", "ignored"),
-        &NO_FAULTS,
+        &NoFaults,
     )
     .expect("conflict incoming");
 
     assert!(matches!(
         vt.merge_text_file_from_version_with(
             &merge_input("same.md", "merge-same", "c-same", "new-same"),
-            &NO_FAULTS,
+            &NoFaults,
             |_, _| Ok(()),
         )
         .expect("same"),
@@ -167,7 +239,7 @@ fn merge_decision_tree_writes_deletes_merges_and_opens_conflict() {
     assert!(matches!(
         vt.merge_text_file_from_version_with(
             &merge_input("source-unchanged.md", "merge-su", "c-su", "new-su"),
-            &NO_FAULTS,
+            &NoFaults,
             |_, _| Ok(()),
         )
         .expect("source unchanged"),
@@ -179,7 +251,7 @@ fn merge_decision_tree_writes_deletes_merges_and_opens_conflict() {
     let ff = vt
         .merge_text_file_from_version_with(
             &merge_input("ff-write.md", "merge-fw", "c-fw", "new-fw"),
-            &NO_FAULTS,
+            &NoFaults,
             |_, _| Ok(()),
         )
         .expect("ff write");
@@ -194,7 +266,7 @@ fn merge_decision_tree_writes_deletes_merges_and_opens_conflict() {
     assert!(matches!(
         vt.merge_text_file_from_version_with(
             &merge_input("ff-delete.md", "merge-fd", "c-fd", "new-fd"),
-            &NO_FAULTS,
+            &NoFaults,
             |_, _| Ok(()),
         )
         .expect("ff delete"),
@@ -208,7 +280,7 @@ fn merge_decision_tree_writes_deletes_merges_and_opens_conflict() {
     assert!(matches!(
         vt.merge_text_file_from_version_with(
             &merge_input("auto.md", "merge-auto", "c-auto", "new-auto"),
-            &NO_FAULTS,
+            &NoFaults,
             |_, _| Ok(()),
         )
         .expect("auto"),
@@ -224,7 +296,7 @@ fn merge_decision_tree_writes_deletes_merges_and_opens_conflict() {
     assert!(matches!(
         vt.merge_text_file_from_version_with(
             &merge_input("conflict.md", "merge-conflict", "c-open", "new-conflict"),
-            &NO_FAULTS,
+            &NoFaults,
             |_, _| Ok(()),
         )
         .expect("conflict"),
@@ -237,7 +309,6 @@ fn merge_decision_tree_writes_deletes_merges_and_opens_conflict() {
         1
     );
 
-    drop(vt);
     let write_job = store
         .load_materialization_job("merge-mat_merge-fw")
         .expect("job")
@@ -275,7 +346,7 @@ fn conflict(
     }
 }
 
-fn resolve(id: &str, kind: ResolveConflictKind, suffix: &str) -> ResolveTextConflict {
+pub(super) fn resolve(id: &str, kind: ResolveConflictKind, suffix: &str) -> ResolveTextConflict {
     ResolveTextConflict {
         workspace_id: WS.to_owned(),
         conflict_id: id.to_owned(),
@@ -296,7 +367,7 @@ fn resolve(id: &str, kind: ResolveConflictKind, suffix: &str) -> ResolveTextConf
 
 #[test]
 fn resolve_conflicts_covers_apply_move_merge_keep_and_stale_gate() {
-    let (_scratch, mut store) = open();
+    let (_scratch, _, mut store) = open_main_store(WS, 1);
     let paths = [
         "same.md",
         "move.md",
@@ -315,11 +386,11 @@ fn resolve_conflicts_covers_apply_move_merge_keep_and_stale_gate() {
                 &format!("r-base-{index}"),
                 &format!("r-o-{index}"),
             ),
-            &NO_FAULTS,
+            &NoFaults,
         )
         .expect("base");
     }
-    fork(&mut vt);
+    fork(&mut vt, WS);
     for (index, path) in paths.iter().enumerate() {
         vt.write_text(
             &write(
@@ -329,7 +400,7 @@ fn resolve_conflicts_covers_apply_move_merge_keep_and_stale_gate() {
                 &format!("r-current-{index}"),
                 "ignored",
             ),
-            &NO_FAULTS,
+            &NoFaults,
         )
         .expect("current");
         vt.write_text(
@@ -340,13 +411,13 @@ fn resolve_conflicts_covers_apply_move_merge_keep_and_stale_gate() {
                 &format!("r-incoming-{index}"),
                 "ignored",
             ),
-            &NO_FAULTS,
+            &NoFaults,
         )
         .expect("incoming");
     }
     vt.write_text(
         &write("main", "taken.md", "occupied", "r-taken", "r-taken-o"),
-        &NO_FAULTS,
+        &NoFaults,
     )
     .expect("occupied destination");
 
@@ -369,9 +440,8 @@ fn resolve_conflicts_covers_apply_move_merge_keep_and_stale_gate() {
         }
         records.push(record);
     }
-    drop(vt);
     store
-        .write_with(&NO_FAULTS, |tx| {
+        .write_with(&NoFaults, |tx| {
             for record in &records {
                 insert_text_conflict_if_absent(tx, record)?;
             }
@@ -382,7 +452,7 @@ fn resolve_conflicts_covers_apply_move_merge_keep_and_stale_gate() {
     let mut vt = VersionedTextStore::new(&mut store);
     vt.resolve_text_conflict_with(
         &resolve("resolve-0", ResolveConflictKind::ApplyIncoming, "same"),
-        &NO_FAULTS,
+        &NoFaults,
         |_, _, _| Ok(()),
         |_, _, ()| Ok(()),
     )
@@ -397,7 +467,7 @@ fn resolve_conflicts_covers_apply_move_merge_keep_and_stale_gate() {
 
     vt.resolve_text_conflict_with(
         &resolve("resolve-1", ResolveConflictKind::ApplyIncoming, "move"),
-        &NO_FAULTS,
+        &NoFaults,
         |_, _, _| Ok(()),
         |_, _, ()| Ok(()),
     )
@@ -414,7 +484,7 @@ fn resolve_conflicts_covers_apply_move_merge_keep_and_stale_gate() {
     assert_eq!(
         vt.resolve_text_conflict_with(
             &resolve("resolve-2", ResolveConflictKind::ApplyIncoming, "occupied"),
-            &NO_FAULTS,
+            &NoFaults,
             |_, _, _| Ok(()),
             |_, _, ()| Ok(()),
         )
@@ -431,7 +501,7 @@ fn resolve_conflicts_covers_apply_move_merge_keep_and_stale_gate() {
             },
             "merged",
         ),
-        &NO_FAULTS,
+        &NoFaults,
         |_, _, _| Ok(()),
         |_, _, ()| Ok(()),
     )
@@ -446,9 +516,9 @@ fn resolve_conflicts_covers_apply_move_merge_keep_and_stale_gate() {
 
     let mut keep = resolve("resolve-4", ResolveConflictKind::KeepCurrent, "keep");
     keep.request_id = Some("resolve-4-request".to_owned());
-    vt.resolve_text_conflict_with(&keep, &NO_FAULTS, |_, _, _| Ok(()), |_, _, ()| Ok(()))
+    vt.resolve_text_conflict_with(&keep, &NoFaults, |_, _, _| Ok(()), |_, _, ()| Ok(()))
         .expect("keep current");
-    vt.resolve_text_conflict_with(&keep, &NO_FAULTS, |_, _, _| Ok(()), |_, _, ()| Ok(()))
+    vt.resolve_text_conflict_with(&keep, &NoFaults, |_, _, _| Ok(()), |_, _, ()| Ok(()))
         .expect("TS parity: keep-current re-resolve is not status-idempotent");
     assert_eq!(
         vt.read_text(WS, "main", "keep.md")
@@ -460,13 +530,13 @@ fn resolve_conflicts_covers_apply_move_merge_keep_and_stale_gate() {
 
     vt.write_text(
         &write("main", "stale.md", "newer-head", "r-stale-new", "ignored"),
-        &NO_FAULTS,
+        &NoFaults,
     )
     .expect("mutate after conflict record");
     assert_eq!(
         vt.resolve_text_conflict_with(
             &resolve("resolve-5", ResolveConflictKind::ApplyIncoming, "stale"),
-            &NO_FAULTS,
+            &NoFaults,
             |_, _, _| Ok(()),
             |_, _, ()| Ok(()),
         )
@@ -478,26 +548,25 @@ fn resolve_conflicts_covers_apply_move_merge_keep_and_stale_gate() {
 
 #[test]
 fn merge_job_crash_then_external_edit_is_preserved_on_recovery() {
-    let (scratch, mut store) = open();
+    let (scratch, db, mut store) = open_main_store(WS, 1);
     let mut vt = VersionedTextStore::new(&mut store);
     vt.write_text(
         &write("main", "a.md", "base", "mat-base", "mat-o"),
-        &NO_FAULTS,
+        &NoFaults,
     )
     .expect("base");
-    fork(&mut vt);
+    fork(&mut vt, WS);
     vt.write_text(
         &write("feat", "a.md", "merged-content", "mat-incoming", "ignored"),
-        &NO_FAULTS,
+        &NoFaults,
     )
     .expect("incoming");
     vt.merge_text_file_from_version_with(
         &merge_input("a.md", "mat-merge", "mat-conflict", "mat-new"),
-        &NO_FAULTS,
+        &NoFaults,
         |_, _| Ok(()),
     )
     .expect("merge");
-    drop(vt);
 
     let target = scratch.join("a.md");
     std::fs::write(&target, "base").expect("materialized preimage");
@@ -519,7 +588,6 @@ fn merge_job_crash_then_external_edit_is_preserved_on_recovery() {
     std::fs::write(&target, "external-newer").expect("external editor");
 
     drop(store);
-    let db = engine_db_path(&scratch).expect("db");
     let store = EngineStore::open(&db, 700).expect("reopen");
     let recovered = run_pending_jobs(
         &store,
@@ -530,7 +598,7 @@ fn merge_job_crash_then_external_edit_is_preserved_on_recovery() {
             replacer: &StdReplacer,
             backoff: &NoBackoff,
             now_ms: 800,
-            faults: &NO_FAULTS,
+            faults: &NoFaults,
         },
     )
     .expect("recover");

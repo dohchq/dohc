@@ -4,7 +4,6 @@
   "inputs": [
     "portal.tsx",
     "api.ts",
-    "glyphs.tsx",
     "notes.tsx",
     "photo.tsx",
     "scenes.ts",

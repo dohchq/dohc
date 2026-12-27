@@ -21,13 +21,14 @@ import {
   type CollectionChangeRow,
   type CollectionChangeStep,
 } from "../../workspaces/collectionChange";
+import { sha256 } from "../sha256";
 import { engineMomentAuthorName } from "../workbench/EngineHistory";
 
 export type CollectionChangeApi = Pick<
   DohcDesktopBridge,
   | "dataset"
   | "readWorkspaceText"
-  | "listWorkspaceFiles"
+  | "fileTokens"
   | "listFileChats"
   | "listEngineMoments"
   | "readEngineMoment"
@@ -51,11 +52,6 @@ export interface CollectionChange {
   rows: CollectionChangeRow[];
   state: CollectionChangeState;
 }
-
-const hex = (bytes: ArrayBuffer) =>
-  Array.from(new Uint8Array(bytes), (byte) => byte.toString(16).padStart(2, "0")).join("");
-const sha256 = async (text: string) =>
-  hex(await crypto.subtle.digest("SHA-256", new TextEncoder().encode(text)));
 
 /** `datasetChangeDigest` of `describeDatasetRevision`, for the renderer, which has no node:crypto. */
 export async function collectionChangeDigest(input: {
@@ -97,12 +93,17 @@ async function readText(
   workspaceId: string,
   relativePath: string,
 ): Promise<string | null> {
+  let read;
   try {
-    const result = await api.readWorkspaceText({ workspaceId, relativePath });
-    return result.truncated ? null : result.text;
-  } catch {
-    return null;
+    read = await api.readWorkspaceText({ workspaceId, relativePath });
+  } catch (error) {
+    // A listing can omit an inaccessible folder. Only "gone" confirms the file is missing.
+    const { tokens } = await api.fileTokens({ workspaceId, paths: [relativePath] });
+    if (tokens[0] === "gone") return null;
+    throw error;
   }
+  if (read.truncated) throw new Error("dohc could not read this change in full.");
+  return read.text;
 }
 
 /** A file's History, newest first. Attribution is best effort, so a file History can't read has none. */
@@ -225,8 +226,12 @@ export async function readCollectionChangeProposal(
   workspaceId: string,
   path: string,
 ): Promise<CollectionChangeProposal | null> {
-  const text = await readText(api, workspaceId, path);
-  return text === null ? null : parseProposal(text);
+  try {
+    const read = await api.readWorkspaceText({ workspaceId, relativePath: path });
+    return read.truncated ? null : parseProposal(read.text);
+  } catch {
+    return null;
+  }
 }
 
 export async function readCollectionChangeFile(
@@ -234,18 +239,12 @@ export async function readCollectionChangeFile(
   workspaceId: string,
   path: string,
 ): Promise<CollectionChangeProposal | null | "unread"> {
-  let read;
   try {
-    read = await api.readWorkspaceText({ workspaceId, relativePath: path });
+    const text = await readText(api, workspaceId, path);
+    return text === null ? null : parseProposal(text);
   } catch {
-    try {
-      const listing = await api.listWorkspaceFiles({ workspaceId, filePath: path });
-      return listing.files.some((file) => file.path === path) ? "unread" : null;
-    } catch {
-      return "unread";
-    }
+    return "unread";
   }
-  return read.truncated ? "unread" : parseProposal(read.text);
 }
 
 function parseProposal(text: string) {
@@ -365,17 +364,6 @@ export async function discardCollectionChange(
     throw new Error("dohc could not discard this review. Try again.");
 }
 
-/**
- * Applies the change the card shows. It prepares the Collection's files
- * afresh and applies them only when they make the rows shown, with the digest
- * shown, so an edit to the files or to the attached file after the card loaded
- * can't change what Apply does. Records can come and go since then, which
- * changes only the counts, but it applies nothing that now deletes more than
- * shown. It returns the change it applied, counted as it applied it.
- *
- * A change can land without its confirmation arriving. Try again then finds
- * it already applied and returns it, since preparing it a second time can fail.
- */
 // Tracks rebased target proposals whose approval was submitted without confirmation yet,
 // so Try again recognizes the committed rebased revision instead of re-running migration SQL.
 const pendingRebasedTargets = new Map<string, CollectionChangeProposal>();
@@ -417,6 +405,12 @@ async function sameProposalContent(
   return originalChangeSha256 === proposal.changeSha256;
 }
 
+/**
+ * Prepare from disk again and compare with the rows and file contents shown,
+ * allowing an equivalent rebased change. Record counts may vary, but the change
+ * cannot delete more than shown. Return the proposal with the counts applied.
+ * A retry checks for a committed change whose confirmation never arrived.
+ */
 export async function applyCollectionChange(
   api: Pick<Api, "dataset">,
   workspaceId: string,
@@ -639,9 +633,7 @@ export async function recordCollectionChange(
   workspaceId: string,
   proposal: CollectionChangeProposal,
 ): Promise<string> {
-  const folder = proposal.datasetPath.includes("/")
-    ? proposal.datasetPath.slice(0, proposal.datasetPath.lastIndexOf("/") + 1)
-    : "";
+  const folder = proposal.datasetPath.slice(0, proposal.datasetPath.lastIndexOf("/") + 1);
   const created = await api.createWorkspaceFile({
     workspaceId,
     relativePath: `${folder}changes/${crypto.randomUUID()}.json`,

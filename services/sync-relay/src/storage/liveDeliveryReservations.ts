@@ -7,6 +7,7 @@ import {
   LIVE_OBJECT_BINDING_PATH_MAX_BYTES,
   LIVE_OBJECT_BINDING_SELECTOR_PATH_MAX_COUNT,
 } from "@dohc/live-session-contract/live-object-binding";
+import { WHERE_DOCUMENT, documentParams } from "./liveDocumentSql";
 import type { StorageContext } from "./context";
 import { assertWorkspaceQuota } from "./workspaces";
 import {
@@ -20,14 +21,6 @@ import {
 import { LIVE_DELIVERY_OWNER_HISTORY, SERVICE_ACTIVATIONS } from "./serviceActivationSchema";
 import { readServiceActivation, serviceActivationState } from "./serviceActivationAccess";
 
-const WHERE_DOCUMENT =
-  "workspace_id=? AND main_version_id=? AND object_id=? AND lineage_claim_id=?";
-const parameters = (document: LiveDocumentKey) => [
-  document.workspaceId,
-  document.mainVersionId,
-  document.objectId,
-  document.lineageClaimId,
-];
 // These contracts refuse control characters; quotes and backslashes cost two JSON bytes.
 const identifier = "\\".repeat(LIVE_UPDATE_IDENTIFIER_MAX_BYTES);
 const hostIdentifier = "\\".repeat(HOST_CONTROL_IDENTIFIER_MAX_BYTES);
@@ -46,6 +39,19 @@ function charge(storage: StorageContext, workspaceId: string, amount: number): v
     .run(amount, workspaceId);
   integrity(result.changes === 1);
 }
+export function refundLiveDeliveryUsage(
+  storage: StorageContext,
+  workspaceId: string,
+  amount: number,
+): boolean {
+  return (
+    storage.db
+      .prepare(
+        "UPDATE sync_relay_workspace_usage SET usage_bytes=usage_bytes-? WHERE workspace_id=? AND usage_bytes>=?",
+      )
+      .run(amount, workspaceId, amount).changes === 1
+  );
+}
 function reserve(
   storage: StorageContext,
   document: LiveDocumentKey,
@@ -53,13 +59,13 @@ function reserve(
   cursor: number,
   amount: number,
 ): void {
-  const overhead = bytes([...parameters(document), hostId, cursor, maximum]);
+  const overhead = bytes([...documentParams(document), hostId, cursor, maximum]);
   charge(storage, document.workspaceId, amount + overhead);
   storage.db
     .prepare(
       `INSERT INTO ${LIVE_DELIVERY_RESERVATIONS}(workspace_id,main_version_id,object_id,lineage_claim_id,host_id,journal_cursor,reserved_bytes,accounted_bytes) VALUES (?,?,?,?,?,?,?,?)`,
     )
-    .run(...parameters(document), hostId, cursor, amount, overhead);
+    .run(...documentParams(document), hostId, cursor, amount, overhead);
 }
 function documentFrom(row: Record<string, unknown>): LiveDocumentKey {
   return {
@@ -115,7 +121,7 @@ function reserveLiveDeliveryBaseline(
     .prepare(
       `SELECT baseline_moment_relay_seq,registered_at_ms,baseline_digest,length(baseline_bytes) AS baseline_length,baseline_projected_sha256,baseline_projected_byte_length FROM sync_relay_live_documents WHERE ${WHERE_DOCUMENT}`,
     )
-    .get(...parameters(document));
+    .get(...documentParams(document));
   integrity(row);
   const binding = {
     ...document,
@@ -128,7 +134,7 @@ function reserveLiveDeliveryBaseline(
       identifier,
       identifier,
       identifier,
-      ...parameters(document),
+      ...documentParams(document),
       hostId,
       JSON.stringify(binding),
       row.baseline_moment_relay_seq,
@@ -168,7 +174,7 @@ function reserveLiveDeliveryBaseline(
   };
   const owner = bytes([
     identifier,
-    ...parameters(document),
+    ...documentParams(document),
     hostId,
     JSON.stringify(origin),
     JSON.stringify(terminalReceipt),
@@ -221,7 +227,7 @@ function releaseReservations(
   values: readonly unknown[],
 ): void {
   const where = `${WHERE_DOCUMENT} AND ${condition}`,
-    params = [...parameters(document), ...values];
+    params = [...documentParams(document), ...values];
   const bytes = storage.db
     .prepare(
       `SELECT COALESCE(SUM(reserved_bytes+accounted_bytes),0) AS bytes FROM ${LIVE_DELIVERY_RESERVATIONS} WHERE ${where}`,
@@ -230,13 +236,7 @@ function releaseReservations(
   integrity(typeof bytes === "number" && Number.isSafeInteger(bytes) && bytes >= 0);
   if (bytes === 0) return;
   storage.db.prepare(`DELETE FROM ${LIVE_DELIVERY_RESERVATIONS} WHERE ${where}`).run(...params);
-  integrity(
-    storage.db
-      .prepare(
-        "UPDATE sync_relay_workspace_usage SET usage_bytes=usage_bytes-? WHERE workspace_id=? AND usage_bytes>=?",
-      )
-      .run(bytes, document.workspaceId, bytes).changes === 1,
-  );
+  integrity(refundLiveDeliveryUsage(storage, document.workspaceId, bytes));
 }
 /**
  * A retired chain tail adopts nothing until a successor reserves its own
@@ -254,7 +254,7 @@ export function releaseRetiredLiveDelivery(
     storage,
     document,
     `(journal_cursor=0 OR host_id<>?) AND host_id NOT IN (SELECT host_id FROM ${LIVE_DELIVERY_BOOTSTRAPS} WHERE ${WHERE_DOCUMENT})`,
-    [hostId, ...parameters(document)],
+    [hostId, ...documentParams(document)],
   );
 }
 /** A successor adopted on `hostId` at its predecessor's released terminal needs no delivery through it there. */
@@ -274,13 +274,13 @@ export function registerLiveDeliveryBaseline(
   document: LiveDocumentKey,
   hostId: string,
 ): void {
-  const overhead = bytes([maximum, ...parameters(document)]);
+  const overhead = bytes([maximum, ...documentParams(document)]);
   charge(storage, document.workspaceId, overhead);
   const inserted = storage.db
     .prepare(
       `INSERT INTO ${LIVE_DELIVERY_DOCUMENTS}(workspace_id,main_version_id,object_id,lineage_claim_id,accounted_bytes) VALUES (?,?,?,?,?)`,
     )
-    .run(...parameters(document), overhead);
+    .run(...documentParams(document), overhead);
   reserveLiveDeliveryBaseline(storage, document, hostId);
   const sequence = Number(inserted.lastInsertRowid);
   integrity(Number.isSafeInteger(sequence) && sequence > 0);
@@ -397,19 +397,19 @@ function provisionWorkspaceHost(
       .prepare(
         `SELECT bootstrap_id,local_ydoc_sequence FROM ${LIVE_DELIVERY_BOOTSTRAPS} WHERE ${WHERE_DOCUMENT} AND host_id=?`,
       )
-      .all(...parameters(document), hostId);
+      .all(...documentParams(document), hostId);
     integrity(bootstrap.length <= 1);
     const reserved = storage.db
       .prepare(
         `SELECT journal_cursor,reserved_bytes FROM ${LIVE_DELIVERY_RESERVATIONS} WHERE ${WHERE_DOCUMENT} AND host_id=?`,
       )
-      .all(...parameters(document), hostId);
+      .all(...documentParams(document), hostId);
     const cursors = new Set(reserved.map((row) => Number(row.journal_cursor)));
     const owner = storage.db
       .prepare(
         `SELECT tip_cursor FROM ${LIVE_DELIVERY_OWNERS} WHERE ${WHERE_DOCUMENT} AND host_id=?`,
       )
-      .all(...parameters(document), hostId);
+      .all(...documentParams(document), hostId);
     integrity(owner.length <= 1 && !(owner.length && bootstrap.length));
     // A retired owner's archived tip still covers what it applied: its successor adopts there.
     const archived = bootstrap.length
@@ -417,7 +417,7 @@ function provisionWorkspaceHost(
       : (storage.db
           .prepare(`SELECT MAX(tip_cursor) AS tip FROM ${LIVE_DELIVERY_OWNER_HISTORY}
       WHERE ${WHERE_DOCUMENT} AND host_id=?`)
-          .get(...parameters(document), hostId)?.tip ?? null);
+          .get(...documentParams(document), hostId)?.tip ?? null);
     // A retired chain tail that no successor follows yet has no adoption to fund.
     const tail = readServiceActivation(storage, document),
       state = serviceActivationState(tail);
@@ -448,7 +448,7 @@ function provisionWorkspaceHost(
         .prepare(
           `SELECT 1 FROM ${SERVICE_ACTIVATIONS} WHERE ${WHERE_DOCUMENT} AND retired_at_ms IS NOT NULL LIMIT 1`,
         )
-        .get(...parameters(document));
+        .get(...documentParams(document));
     if (retired) integrity(!cursors.has(0));
     else if ((!bootstrap[0] || bootstrap[0].local_ydoc_sequence === null) && !owner.length) {
       if (!cursors.has(0)) {
@@ -466,7 +466,7 @@ function provisionWorkspaceHost(
       .prepare(
         `SELECT journal_cursor,delivery_id,update_digest,accepting_host_epoch FROM sync_relay_live_update_journal WHERE ${WHERE_DOCUMENT}`,
       )
-      .all(...parameters(document));
+      .all(...documentParams(document));
     for (const event of events) {
       const cursor = Number(event.journal_cursor);
       journalHighWater = Math.max(journalHighWater, cursor);
@@ -496,7 +496,7 @@ export function consumeLiveDeliveryReservation(
   amount: number,
   complete: boolean,
 ): void {
-  const params = [...parameters(document), hostId, cursor];
+  const params = [...documentParams(document), hostId, cursor];
   const row = storage.db
     .prepare(
       `SELECT reserved_bytes,accounted_bytes FROM ${LIVE_DELIVERY_RESERVATIONS} WHERE ${WHERE_DOCUMENT} AND host_id=? AND journal_cursor=?`,
@@ -522,14 +522,7 @@ export function consumeLiveDeliveryReservation(
         row.accounted_bytes > 0,
     );
     const refund = remaining + row.accounted_bytes;
-    if (refund > 0) {
-      const refunded = storage.db
-        .prepare(
-          "UPDATE sync_relay_workspace_usage SET usage_bytes=usage_bytes-? WHERE workspace_id=? AND usage_bytes>=?",
-        )
-        .run(refund, document.workspaceId, refund);
-      integrity(refunded.changes === 1);
-    }
+    if (refund > 0) integrity(refundLiveDeliveryUsage(storage, document.workspaceId, refund));
   } else {
     integrity(remaining >= acknowledgementBytes);
     storage.db

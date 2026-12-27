@@ -1,9 +1,10 @@
+import { liveDocumentFrom } from "../liveDocumentKey.js";
 import { clientMomentAuthorsRefused, isOwnerLogOrigin } from "../relayLogInputs";
 import {
   parseHostControlIdentifier,
   parseHostEpoch,
 } from "@dohc/live-session-contract/host-control";
-import { createHash } from "node:crypto";
+import { sha256Hex as hash } from "@dohc/workspace-core/hash";
 import { isDeepStrictEqual } from "node:util";
 import {
   parseLiveObjectBinding,
@@ -33,7 +34,7 @@ import {
   RestoreHistoryBudgetExceeded,
 } from "./liveAcceptedHistory";
 import { liveJournalHistoryNamespace } from "./liveJournalHistory";
-import { documentParams } from "./liveUpdateJournal";
+import { WHERE_DOCUMENT, documentParams } from "./liveDocumentSql";
 import { assertWorkspaceQuota } from "./workspaces";
 import { SETTLEMENT_BINDINGS, SETTLEMENT_CUTS } from "./hostedSettlementSchema";
 import type { StorageContext } from "./context";
@@ -42,8 +43,6 @@ import type { SyncRelayLogInput } from "./types";
 export const SETTLEMENT_PUSH_MAX_BYTES = 64_000_000;
 export const SETTLEMENT_PUSH_MAX_METADATA_EVENTS = 65_536;
 const MAX_SETTLEMENT_STATE_BYTES = 20_971_520;
-const where = "workspace_id=? AND main_version_id=? AND object_id=? AND lineage_claim_id=?";
-const hash = (value: Uint8Array | string) => createHash("sha256").update(value).digest("hex");
 /** A failed proof check. `check` names it in the relay's log; the admission keeps one reason. */
 class SettlementProofRefusal extends Error {
   constructor(readonly check: string) {
@@ -194,18 +193,13 @@ export function parseSettlementAuthors(value: unknown): LiveAuthorSnapshot {
     Buffer.byteLength(JSON.stringify(value)) <= MAX_LIVE_AUTHOR_BYTES, "author-snapshot-bounds");
   return value.map((author) => parseLiveAuthorSnapshot([author])[0]!);
 }
-type Prepared = {
+type Prepared = SettlementProof & {
   baseBindingJson?: string;
-  binding: LiveObjectBinding;
-  namespace: string;
-  previous: number;
-  terminal: number;
   settlementId: string;
   momentId: string;
   recordDigest: string;
   state: string;
   markdown: string;
-  terminalDigest: string;
   before: string;
   pushMovedFile: boolean;
 };
@@ -312,7 +306,7 @@ function endpoint(
     };
   const row = storage.db
     .prepare(
-      `SELECT accepted_event_count,accepted_evidence_digest,relay_database_namespace,delivery_id,update_digest,accepting_host_epoch FROM sync_relay_live_update_journal WHERE ${where} AND journal_cursor=?`,
+      `SELECT accepted_event_count,accepted_evidence_digest,relay_database_namespace,delivery_id,update_digest,accepting_host_epoch FROM sync_relay_live_update_journal WHERE ${WHERE_DOCUMENT} AND journal_cursor=?`,
     )
     .get(...documentParams(document), cursor);
   require(row && row.relay_database_namespace === namespace, "journal-endpoint");
@@ -347,7 +341,7 @@ function prepareBindingBase(storage: StorageContext, p: Prepared, budget: Restor
   if (isDeepStrictEqual(metadata.accepted.binding, p.binding)) {
     const prior = storage.db
       .prepare(
-        `SELECT terminal_cursor FROM ${SETTLEMENT_BINDINGS} WHERE ${where} ORDER BY terminal_cursor DESC LIMIT 1`,
+        `SELECT terminal_cursor FROM ${SETTLEMENT_BINDINGS} WHERE ${WHERE_DOCUMENT} ORDER BY terminal_cursor DESC LIMIT 1`,
       )
       .get(...documentParams(p.binding));
     require(prior &&
@@ -432,7 +426,7 @@ function requirePublicationPredecessor(
 function anchor(storage: StorageContext, p: Prepared, budget?: RestoreHistoryBudget) {
   const prior = storage.db
     .prepare(
-      `SELECT * FROM ${SETTLEMENT_BINDINGS} WHERE ${where} ORDER BY terminal_cursor DESC LIMIT 1`,
+      `SELECT * FROM ${SETTLEMENT_BINDINGS} WHERE ${WHERE_DOCUMENT} ORDER BY terminal_cursor DESC LIMIT 1`,
     )
     .get(...documentParams(p.binding));
   if (prior && prior.binding_json === stableJsonStringify(p.binding)) {
@@ -446,7 +440,7 @@ function anchor(storage: StorageContext, p: Prepared, budget?: RestoreHistoryBud
   }
   if (p.previous === 0) {
     const baseline = storage.db
-      .prepare(`SELECT * FROM sync_relay_live_documents WHERE ${where}`)
+      .prepare(`SELECT * FROM sync_relay_live_documents WHERE ${WHERE_DOCUMENT}`)
       .get(...documentParams(p.binding));
     require(!prior, "first-already-published");
     require(baseline, "first-live-document");
@@ -555,12 +549,7 @@ async function proveSettlementRecord(
   const normalized = await liveValidation
     .normalizeSettlement(
       {
-        document: {
-          workspaceId: binding.workspaceId,
-          mainVersionId: binding.mainVersionId,
-          objectId: binding.objectId,
-          lineageClaimId: binding.lineageClaimId,
-        },
+        document: liveDocumentFrom(binding),
         currentPath: binding.currentPath,
         checkpoint: bytes,
       },
@@ -794,20 +783,8 @@ export async function prepareHostedSettlements(
     }
   }
 }
-type BindingFields = Pick<
-  Prepared,
-  | "binding"
-  | "namespace"
-  | "previous"
-  | "terminal"
-  | "settlementId"
-  | "momentId"
-  | "recordDigest"
-  | "state"
-  | "markdown"
->;
 /** A settlement binding's row, charged at its JSON length. */
-function bindingValues(p: BindingFields, originId: string, originSeq: number) {
+function bindingValues(p: Prepared, originId: string, originSeq: number) {
   return [
     ...documentParams(p.binding),
     p.namespace,
@@ -833,11 +810,7 @@ function commitPreparedHostedSettlement(
   if (op.opKind !== "moment.append") return;
   if (op.settlementAdmission?.status !== "accepted") {
     const payload = bag(JSON.parse(op.payloadJson), "payload-object");
-    if (
-      op.opKind === "moment.append" &&
-      Object.hasOwn(payload, "settlementReference") &&
-      op.settlementAdmission === undefined
-    )
+    if (Object.hasOwn(payload, "settlementReference") && op.settlementAdmission === undefined)
       throw new SettlementProofRefusal("unprepared");
     return;
   }

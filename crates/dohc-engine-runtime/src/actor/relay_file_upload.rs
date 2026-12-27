@@ -3,12 +3,137 @@
 use super::relay_file_downloads::UNCLAIMED_FOR;
 use super::*;
 use std::collections::HashMap;
+use std::pin::Pin;
 use std::time::Duration;
 use tokio::time::Instant;
 
 /// A push waits for its files until this long after it began. The app gives it
 /// 30 seconds, and what comes before the files must still be sent in them.
-const MAX_FILE_PUSH: Duration = Duration::from_secs(20);
+pub(super) const MAX_FILE_PUSH: Duration = Duration::from_secs(20);
+
+/// A large-file call can run out of time even before the relay asks for a
+/// part. Carry the outstanding manifest or presence check into the next call
+/// along with the refusals it has already heard. Never carry file bytes.
+#[derive(Default)]
+pub(super) struct FileScan {
+    resume: Option<(Option<RelayConfiguration>, String, Instant)>,
+    progress: PushWorkspaceProgress,
+    pending: Option<PendingCheck>,
+    /// When we asked which parts were missing, even across calls.
+    asked: Option<Instant>,
+    /// The first batch's wait, for refusals throughout this scan.
+    since: Option<Instant>,
+    part: Option<PendingPart>,
+}
+
+struct PendingPart {
+    reply: UploadReply,
+    /// The lane may have been occupied by a different push's upload.
+    covers_batch: bool,
+}
+
+struct PendingCheck {
+    request: RelayIoRequest,
+    answer: Pin<Box<dyn Future<Output = Result<RelayIoResponse, RelayError>> + Send>>,
+    _stop: tokio_util::sync::DropGuard,
+}
+
+impl FileScan {
+    pub(super) fn begin(
+        &mut self,
+        account: Option<&RelayConfiguration>,
+        workspace: &str,
+        transport: &DeferredRelayTransport,
+    ) {
+        if let Some((previous, home, at)) = self.resume.take()
+            && previous.as_ref() == account
+            && home == workspace
+            && at.elapsed() < UNCLAIMED_FOR
+        {
+            transport
+                .push_progress
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner)
+                .take_file_scan(&mut self.progress);
+        } else {
+            *self = Self::default();
+        }
+    }
+
+    pub(super) fn pause(
+        &mut self,
+        account: Option<RelayConfiguration>,
+        workspace: String,
+        transport: &DeferredRelayTransport,
+    ) {
+        self.resume = Some((account, workspace, Instant::now()));
+        let mut progress = transport
+            .push_progress
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        self.progress.take_file_scan(&mut progress);
+    }
+
+    pub(super) fn check<F, Fut>(
+        &mut self,
+        request: RelayIoRequest,
+        stop: CancellationToken,
+        execute_io: &F,
+    ) where
+        F: Fn(RelayIoRequest, CancellationToken) -> Fut,
+        Fut: Future<Output = Result<RelayIoResponse, RelayError>> + Send + 'static,
+    {
+        let token = stop.child_token();
+        self.asked = Some(Instant::now());
+        self.pending = Some(PendingCheck {
+            answer: Box::pin(execute_io(request.clone(), token.clone())),
+            request,
+            _stop: token.drop_guard(),
+        });
+    }
+
+    /// Consume a reply even if the file changed while the caller was away.
+    /// A sign-in failure applies to the account. Every other answer is only
+    /// available to a replay of the exact request, including the feed.
+    pub(super) async fn ready(
+        &mut self,
+        started: Instant,
+        transport: &DeferredRelayTransport,
+    ) -> Result<bool, RuntimeError> {
+        // Hear the last part before asking what's still missing. The file
+        // may no longer need sending, or a regular push may have waited for
+        // the same upload. Neither should swallow an expired sign-in.
+        let by = started + MAX_FILE_PUSH;
+        if let Some(part) = &mut self.part {
+            let Some((_, sent)) = part.reply.wait(by).await else {
+                return Ok(false);
+            };
+            if sent.is_ok() && part.covers_batch {
+                transport
+                    .push_progress
+                    .lock()
+                    .unwrap_or_else(std::sync::PoisonError::into_inner)
+                    .finish_file_batch();
+            }
+            self.part = None;
+            if matches!(sent, Err(RelayError::Unauthorized)) {
+                return Err(RuntimeError::Relay(RelayError::Unauthorized));
+            }
+        }
+        let Some(mut check) = self.pending.take() else {
+            return Ok(true);
+        };
+        let Ok(result) = tokio::time::timeout_at(by, &mut check.answer).await else {
+            self.pending = Some(check);
+            return Ok(false);
+        };
+        if matches!(result, Err(RelayError::Unauthorized)) {
+            return Err(RuntimeError::Relay(RelayError::Unauthorized));
+        }
+        transport.complete(check.request, result);
+        Ok(true)
+    }
+}
 
 /// Whose files these are, and the feed they go to.
 #[derive(Clone, PartialEq, Eq)]
@@ -21,14 +146,39 @@ struct Destination {
 
 struct Upload {
     sha256s: Vec<String>,
-    /// When a push last waited for it.
-    asked_at: Arc<Mutex<Instant>>,
+    reply: UploadReply,
     /// Cancelled once it must stop. What it answers then says nothing.
     stopped: CancellationToken,
-    /// Its answer, and when that came.
-    sent: tokio::task::JoinHandle<(Instant, Result<(), RelayError>)>,
     /// Stops it once nothing holds it here.
     _stops: tokio_util::sync::DropGuard,
+}
+
+type Sent = (Instant, Result<(), RelayError>);
+
+/// The lane records arrivals and exact batch refusals. An interrupted
+/// scan can also hear this one reply without keeping the request alive.
+#[derive(Clone)]
+struct UploadReply {
+    asked_at: Arc<Mutex<Instant>>,
+    sent: tokio::sync::watch::Receiver<Option<Sent>>,
+}
+
+impl UploadReply {
+    async fn wait(&mut self, by: Instant) -> Option<Sent> {
+        *self
+            .asked_at
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner) = Instant::now();
+        let answer = tokio::time::timeout_at(by, self.sent.wait_for(Option::is_some))
+            .await
+            .ok()?;
+        Some(
+            answer
+                .ok()
+                .and_then(|sent| sent.clone())
+                .unwrap_or_else(|| (Instant::now(), Err(relay_io_aborted()))),
+        )
+    }
 }
 
 #[derive(Default)]
@@ -38,10 +188,19 @@ struct Uploads {
     /// The files that arrived a short time ago, and when. A push that asked the
     /// server before then was told they are missing.
     arrived: HashMap<String, Instant>,
-    /// The last failure that a push heard, and when it came. Every push that
-    /// began before then hears it. Some of the files may have arrived, which
-    /// only the next push asks the server.
+    /// An ended sign-in or a link failure reaches every waiting push.
     failed: Option<(Instant, RelayError)>,
+    /// A refusal applies only to the exact batch. Another file might share
+    /// just one part with it, or hear the answer while waiting for the link.
+    refused: HashMap<Vec<String>, Refusal>,
+}
+
+struct Refusal {
+    at: Instant,
+    error: RelayError,
+    // Keep it while the same scan still needs it. A long series of slow
+    // refusals can take longer than the idle timeout.
+    last_claim: Option<Instant>,
 }
 
 /// The files that the pushes of one store are sending, one request at a time.
@@ -52,12 +211,15 @@ pub(super) struct FileUploads(Arc<tokio::sync::Mutex<Uploads>>);
 impl FileUploads {
     /// Sends `files` for the push that began at `began`, except those that are
     /// on their way or have arrived since. None if they are not all there when
-    /// the push has to answer. They then go on until `stop`.
+    /// the push has to answer. They then go on until `stop`. A large-file scan
+    /// can span several pushes. It needs earlier refusals as well as the one
+    /// that took too long, or each new push can time out on an earlier file.
     pub(super) async fn send<F, Fut>(
         &self,
         files: &[BlobUploadRequest],
         account: Option<&RelayConfiguration>,
         began: Instant,
+        mut scan: Option<&mut FileScan>,
         stop: &CancellationToken,
         execute_io: &F,
     ) -> Option<Result<(), RelayError>>
@@ -86,46 +248,72 @@ impl FileUploads {
             };
         }
         uploads.arrived.retain(|_, at| at.elapsed() < UNCLAIMED_FOR);
+        uploads
+            .refused
+            .retain(|_, r| r.last_claim.unwrap_or(r.at).elapsed() < UNCLAIMED_FOR);
+        let asked = scan.as_ref().and_then(|scan| scan.asked).unwrap_or(began);
+        let since = scan
+            .as_deref_mut()
+            .map_or(began, |scan| *scan.since.get_or_insert(began));
         loop {
+            if let Some((at, error)) = &uploads.failed
+                && *at >= began
+            {
+                return Some(Err(error.clone()));
+            }
             let missing: Vec<_> = files
                 .iter()
                 .filter(|file| {
                     let arrived = uploads.arrived.get(&file.sha256);
-                    arrived.is_none_or(|at| *at < began)
+                    arrived.is_none_or(|at| *at < asked)
                 })
                 .collect();
             if missing.is_empty() {
                 return Some(Ok(()));
             }
-            if let Some((at, error)) = &uploads.failed
-                && *at >= began
+            let batch: Vec<_> = missing.iter().map(|file| file.sha256.clone()).collect();
+            if let Some(refusal) = uploads.refused.get_mut(&batch)
+                && (refusal.last_claim.is_none() || refusal.at >= since)
             {
-                return Some(Err(error.clone()));
+                refusal.last_claim = Some(Instant::now());
+                return Some(Err(refusal.error.clone()));
             }
             // One that was stopped starts over.
             let running = match &mut uploads.running {
                 Some(running) if !running.stopped.is_cancelled() => running,
                 running => running.insert(Upload::start(&missing, stop.child_token(), execute_io)),
             };
-            *running
-                .asked_at
-                .lock()
-                .unwrap_or_else(std::sync::PoisonError::into_inner) = Instant::now();
-            let sent = tokio::time::timeout_at(answer_by, &mut running.sent)
-                .await
-                .ok()?;
+            let Some((at, sent)) = running.reply.wait(answer_by).await else {
+                if let Some(scan) = scan {
+                    scan.part = Some(PendingPart {
+                        reply: running.reply.clone(),
+                        covers_batch: batch.iter().all(|part| running.sha256s.contains(part)),
+                    });
+                }
+                return None;
+            };
             let sha256s = std::mem::take(&mut running.sha256s);
             uploads.running = None;
-            let (at, sent) = sent.unwrap_or_else(|_| (Instant::now(), Err(relay_io_aborted())));
             match sent {
-                Ok(()) => uploads
-                    .arrived
-                    .extend(sha256s.into_iter().map(|sha256| (sha256, at))),
-                // This push may want other files, but what refused these, such as
-                // an ended sign-in, is for the app to hear. Long after, it is not.
+                Ok(()) => {
+                    uploads.refused.remove(&sha256s);
+                    uploads
+                        .arrived
+                        .extend(sha256s.into_iter().map(|sha256| (sha256, at)));
+                }
                 Err(error) if at.elapsed() < UNCLAIMED_FOR => {
-                    uploads.failed = Some((at, error.clone()));
-                    return Some(Err(error));
+                    if !error.is_file_refusal() {
+                        uploads.failed = Some((at, error.clone()));
+                        return Some(Err(error));
+                    }
+                    uploads.refused.insert(
+                        sha256s,
+                        Refusal {
+                            at,
+                            error,
+                            last_claim: None,
+                        },
+                    );
                 }
                 Err(_) => {}
             }
@@ -152,10 +340,11 @@ impl Upload {
         let token = stopped.child_token();
         let sending = execute_io(request, token.clone());
         let stop = stopped.clone();
-        let sent = tokio::spawn(async move {
+        let (answer, sent) = tokio::sync::watch::channel(None);
+        tokio::spawn(async move {
             // Its threads stop with this task.
             let _stops = token.drop_guard();
-            let answer = tokio::select! {
+            let result = tokio::select! {
                 biased;
                 () = stop.cancelled() => Err(RelayError::Partitioned),
                 () = unclaimed => {
@@ -164,19 +353,18 @@ impl Upload {
                 }
                 answer = sending => answer,
             };
-            let sent = match answer {
+            let sent = match result {
                 Ok(RelayIoResponse::UploadBlob) => Ok(()),
                 Ok(_) => Err(RelayError::InvalidResponse),
                 // The upload can hear the stop before this task does.
                 Err(_) if stop.is_cancelled() => Err(RelayError::Partitioned),
                 Err(error) => Err(error),
             };
-            (Instant::now(), sent)
+            let _ = answer.send(Some((Instant::now(), sent)));
         });
         Self {
             sha256s: files.iter().map(|file| file.sha256.clone()).collect(),
-            asked_at,
-            sent,
+            reply: UploadReply { asked_at, sent },
             _stops: stopped.clone().drop_guard(),
             stopped,
         }

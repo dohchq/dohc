@@ -1,10 +1,12 @@
+import type { RelayWorkspaceIdentity } from "@dohc/workspace-contracts/relay";
 import { execFileSync, spawn, type ChildProcess } from "node:child_process";
 import { existsSync, mkdirSync } from "node:fs";
-import { createRequire } from "node:module";
 import { createServer } from "node:net";
 import { dirname, join } from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
 import { realDaemonReaderConfig } from "../../src/testing/realDaemonWorkspaceSessions";
+import { withReadOnlyDb } from "./engineDb";
+import { stopService } from "./serviceProcess";
 
 // Spawns the real sync-relay service (services/sync-relay) as a child
 // process for the sync E2E specs — the same pattern as the relay's own
@@ -18,8 +20,6 @@ const relayRoot = fileURLToPath(new URL("../../../../services/sync-relay/", impo
 export interface SyncRelayHandle {
   baseUrl: string;
   port: number;
-  /** The relay's process. The engines it starts are its children. */
-  pid: number;
   dbPath: string;
   stop(): Promise<void>;
   /** Ends the relay and every process it started at once, with no shutdown, as a server that loses power. Needs `hardKill`. */
@@ -138,27 +138,7 @@ export async function spawnSyncRelay(input: {
   // Register at spawn: exitCode can be set before the process's stdio closes.
   const closed = new Promise<void>((resolve) => child.once("close", () => resolve()));
   let stopping: Promise<void> | undefined;
-  const stop = (): Promise<void> =>
-    (stopping ??= (async () => {
-      if (!child.pid || child.exitCode !== null || child.signalCode !== null) {
-        await closed;
-        return;
-      }
-      // Allow the service's 10 s HTTP drain, then bound a wedged child's lifetime.
-      const timer = setTimeout(() => child.kill("SIGKILL"), 15_000);
-      try {
-        if (child.connected) {
-          child.send("SIGTERM", (error) => {
-            if (error) child.kill("SIGTERM");
-          });
-        } else {
-          child.kill("SIGTERM");
-        }
-        await closed;
-      } finally {
-        clearTimeout(timer);
-      }
-    })());
+  const stop = () => (stopping ??= stopService(child, closed));
   const kill = async (): Promise<void> => {
     if (!input.hardKill)
       throw new Error("Start the relay with hardKill to end it without shutdown.");
@@ -215,7 +195,6 @@ export async function spawnSyncRelay(input: {
   return {
     baseUrl,
     port,
-    pid: child.pid!,
     dbPath: input.dbPath,
     diagnostics: () => ({ stdout, stderr }),
     stop,
@@ -280,44 +259,15 @@ async function initializeRelayDeployment(args: string[]): Promise<void> {
   }
 }
 
-export interface RelayWorkspaceIdentity {
-  replicationEpoch: string;
-  streamIdentity: string;
-}
-
-const requireModule = createRequire(import.meta.url);
-const { DatabaseSync } = requireModule("node:sqlite") as {
-  DatabaseSync: new (
-    path: string,
-    options?: { readOnly?: boolean },
-  ) => {
-    prepare(sql: string): { get(...params: unknown[]): Record<string, unknown> | undefined };
-    close(): void;
-  };
-};
-
 // R10b: the relay adopts the first replication identity a pusher presents.
 // Identity-less /log calls then fail; the owner-only /bootstrap route is the
 // production handoff for a joining daemon. Harnesses still inspect SQLite here
 // to assert adoption itself and to drive tests that do not run the join flow.
-// Only "the db file does not exist yet" reads as "not adopted yet" to a
-// poll; anything else — including schema drift ("no such table") and the
-// malformed-row throw below (whose message embeds raw values that could
-// contain arbitrary text) — must fail loud. Classify by error code, and only
-// for the open failure, never by matching message text.
-function isRelayDbNotReady(error: unknown, dbOpened: boolean): boolean {
-  if (dbOpened) return false;
-  const code = (error as NodeJS.ErrnoException | undefined)?.code;
-  return code === "ENOENT" || code === "SQLITE_CANTOPEN";
-}
-
 export function relayAdoptedIdentity(
   dbPath: string,
   workspaceId: string,
 ): RelayWorkspaceIdentity | null {
-  let db: InstanceType<typeof DatabaseSync> | null = null;
-  try {
-    db = new DatabaseSync(dbPath, { readOnly: true });
+  return withReadOnlyDb(dbPath, (db) => {
     const row = db
       .prepare(
         `SELECT replication_epoch AS replicationEpoch, stream_identity AS streamIdentity
@@ -337,10 +287,5 @@ export function relayAdoptedIdentity(
       );
     }
     return { replicationEpoch: epoch, streamIdentity: stream };
-  } catch (error) {
-    if (isRelayDbNotReady(error, db !== null)) return null;
-    throw error;
-  } finally {
-    db?.close();
-  }
+  });
 }

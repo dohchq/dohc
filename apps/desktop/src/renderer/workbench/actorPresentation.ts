@@ -1,9 +1,11 @@
 import type { ActorPresentation, DohcDesktopBridge } from "../../ipc/bridgeContract";
 import { ACTOR_HUES } from "@dohc/workspace-contracts/actor-presentation";
-import type { IdentityHue } from "@dohc/workspace-contracts/agent-hues";
-import { palette, identityHues } from "../tokens";
+import type { IdentityHue, AgentHue } from "@dohc/workspace-contracts/agent-hues";
 import { chosenHue, settingsAgentHue, subscribeChosenColors } from "./chosenColors";
 
+export function agentPresentation(hue: AgentHue | undefined): ActorPresentation {
+  return { group: "", hue: hue === undefined || hue === "olive" ? null : hue, self: false };
+}
 export const neutralPresentation: ActorPresentation = { group: "", hue: null, self: false };
 export const ownPresentation: ActorPresentation = { group: "own", hue: null, self: true };
 export const ownAgentPresentation: ActorPresentation = {
@@ -144,23 +146,6 @@ export function presentationClasses(
     : hue
       ? HUE_CLASSES[hue]
       : "bg-panel-2 text-muted";
-}
-export function presentationTheme(): "light" | "dark" {
-  return typeof document !== "undefined" && document.documentElement.dataset.theme === "dark"
-    ? "dark"
-    : "light";
-}
-export function presentationColor(
-  token: ActorPresentation,
-  kind: "human" | "agent" = "human",
-  theme = presentationTheme(),
-) {
-  const hue = hueFor(token, kind);
-  const stroke = hue
-    ? identityHues[theme][hue]
-    : palette[theme][kind === "agent" ? "agent" : "muted"];
-  const rgb = [1, 3, 5].map((offset) => parseInt(stroke.slice(offset, offset + 2), 16));
-  return { stroke, background: "rgba(" + rgb.join(", ") + ", 0.15)" };
 }
 
 // The account token applies before a workspace opens, including manager settings.

@@ -3,6 +3,7 @@
 // observable contract without caring which code path delivers the wake.
 import { expect, onTestFinished, vi } from "vitest";
 import {
+  accountFeedGatherGroup,
   accountFeedWaitGroup,
   browserChatWaitGroup,
   linkLogWaitGroup,
@@ -12,6 +13,7 @@ import {
 
 const READERS = [
   { name: "account-feed", group: accountFeedWaitGroup, personal: false },
+  { name: "account-feed-gather", group: accountFeedGatherGroup, personal: false },
   { name: "browser-chat", group: browserChatWaitGroup, personal: false },
   { name: "link", group: linkLogWaitGroup, personal: false },
   { name: "owner", group: ownerLogWaitGroup, personal: false },

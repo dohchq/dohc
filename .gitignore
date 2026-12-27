@@ -18,11 +18,8 @@ test-results/
 
 # In-worktree cargo target dirs (the gate prefers an out-of-repo CARGO_TARGET_DIR)
 target-*/
-**/target-*/
 
-# Agent state that must never be committed. These were only ignored by
-# machine-local rules (~/.config/git/ignore, .git/info/exclude), which protect
-# one checkout and travel with nobody.
+# Keep local agent state out of every checkout's commits.
 /.claude/settings.local.json
 /.claude/worktrees/
 /.agent-worktrees/

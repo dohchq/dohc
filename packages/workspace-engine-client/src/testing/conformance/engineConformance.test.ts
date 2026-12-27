@@ -102,7 +102,8 @@ async function runCase(subject: Subject, steps: Step[]): Promise<void> {
 }
 
 function loopbackSubject(engine: Table["engine"]): Subject {
-  const loopback = engine === "chats" ? new ChatsLoopbackEngine() : new VersionedLoopbackEngine();
+  const versions = new VersionedLoopbackEngine();
+  const chats = engine === "chats" ? new ChatsLoopbackEngine() : undefined;
   let id = 0;
   return {
     async send(step) {
@@ -114,6 +115,7 @@ function loopbackSubject(engine: Table["engine"]): Subject {
         ...(step.idempotencyKey !== undefined ? { idempotencyKey: step.idempotencyKey } : {}),
       };
       try {
+        const loopback = chats && step.method.startsWith("chats.") ? chats : versions;
         return { result: (await loopback.sendRequest(request)).result };
       } catch (error) {
         return { error: refusal(error) };

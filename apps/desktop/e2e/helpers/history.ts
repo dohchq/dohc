@@ -1,9 +1,5 @@
 import type { Page } from "@playwright/test";
-import type {
-  DohcDesktopBridge,
-  EngineMomentRecord,
-  HistoryCursor,
-} from "../../src/ipc/bridgeContract";
+import type { EngineMomentRecord, HistoryCursor } from "../../src/ipc/bridgeContract";
 
 // Read the complete cursor-fenced History. An unavailable page cannot prove absence.
 export async function readHistoryMoments(
@@ -13,7 +9,7 @@ export async function readHistoryMoments(
 ): Promise<EngineMomentRecord[] | null> {
   return page.evaluate(
     async ({ workspaceId, path }) => {
-      const api = (window as unknown as { dohcDesktop: DohcDesktopBridge }).dohcDesktop;
+      const api = window.dohcDesktop!;
       const moments: EngineMomentRecord[] = [];
       let cursor: HistoryCursor | undefined;
       do {

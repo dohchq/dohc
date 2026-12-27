@@ -3,7 +3,7 @@ import { AppBackendRuntimeError } from "@dohc/app-backend-runtime";
 import { parseAppPublicationCandidate } from "@dohc/security-contract/app-publication";
 import { parseDatasetPath } from "@dohc/security-contract/dataset";
 import type { LocalAppExternal } from "./localAppExternal";
-import type { LocalAppLaunchBackend } from "./localAppLaunch";
+import type { AppPreviewVisitor, LocalAppLaunchBackend } from "./localAppLaunch";
 import type { LocalAppKind, LocalAppPrepared, LocalAppRow, LocalAppStore } from "./localAppStore";
 import type { createLocalCollectionApps } from "./localCollectionApps";
 import { approvedOperation, type DatasetAppKind } from "./localDatasetApps";
@@ -113,7 +113,7 @@ export function createLocalApps({
     (displaced?.kind === "unconnected" && displaced.candidate.external && onServer?.())
       ? dataset.withdrawBinding(displaced, commit)
       : commit();
-  const backend: LocalAppLaunchBackend = {
+  const backend = {
     browserPublication(publicationId) {
       kind(publicationId);
       return store.browserPublication(publicationId);
@@ -126,8 +126,8 @@ export function createLocalApps({
     request: async (id, ...rest) => of(id).request(id, ...rest),
     operation: (id, revision, name, alias) =>
       approvedOperation(store.row(id, revision).candidate, name, alias),
-    collectionFiles: (id, revision, signal) => collection.files(id, revision, signal),
-    external: async (publicationId, input, signal, visitor) => {
+    collectionFiles: collection.files,
+    external: async (publicationId, input, signal, visitor?: AppPreviewVisitor) => {
       kind(publicationId, input.authorityRevision);
       const operation = store
         .row(publicationId, input.authorityRevision)
@@ -166,7 +166,7 @@ export function createLocalApps({
       return (after) => workSummary.read(row.appRoot, Math.min(after, last));
     },
     ...(localBudget ? { localBudget } : {}),
-  };
+  } satisfies LocalAppLaunchBackend;
   return {
     ...backend,
     releaseVisitorPreview(sessionId: string) {
@@ -301,24 +301,20 @@ export function routeLocalApps(main: LocalApps, preview: LocalApps): LocalApps {
   return {
     browserPublication: (id) => of(id).browserPublication(id),
     assertBrowserPublication: (id, revision) => of(id).assertBrowserPublication(id, revision),
-    checkBrowserPublication: async (id, revision, signal) =>
-      of(id).checkBrowserPublication?.(id, revision, signal),
+    checkBrowserPublication: async (id, ...rest) => of(id).checkBrowserPublication(id, ...rest),
     request: (id, ...rest) => of(id).request(id, ...rest),
-    operation: (id, ...rest) => of(id).operation!(id, ...rest),
-    collectionFiles: (id, ...rest) => of(id).collectionFiles!(id, ...rest),
+    operation: (id, ...rest) => of(id).operation(id, ...rest),
+    collectionFiles: (id, ...rest) => of(id).collectionFiles(id, ...rest),
     openCollection: (id, ...rest) => of(id).openCollection(id, ...rest),
-    external: (id, ...rest) => of(id).external!(id, ...rest),
+    external: (id, ...rest) => of(id).external(id, ...rest),
     readBrowserFile: (id, ...rest) => of(id).readBrowserFile(id, ...rest),
-    datasetRevisions: (id, revision, visitor) =>
-      of(id).datasetRevisions?.(id, revision, visitor) ?? null,
-    subscribeDatasetChanges: (id, revision, onWake, visitor) =>
-      of(id).subscribeDatasetChanges?.(id, revision, onWake, visitor) ?? (() => {}),
+    datasetRevisions: (id, ...rest) => of(id).datasetRevisions(id, ...rest),
+    subscribeDatasetChanges: (id, ...rest) => of(id).subscribeDatasetChanges(id, ...rest),
     releaseVisitorPreview: (sessionId) => {
       main.releaseVisitorPreview(sessionId);
       preview.releaseVisitorPreview(sessionId);
     },
-    workSummary: (id, revision) =>
-      preview.has(id) ? null : (main.workSummary?.(id, revision) ?? null),
+    workSummary: (id, revision) => (preview.has(id) ? null : main.workSummary(id, revision)),
     setWorkSummary: (appRoot, on) => main.setWorkSummary(appRoot, on),
     ...(main.localBudget ? { localBudget: main.localBudget } : {}),
     approval: (appRoot) => main.approval(appRoot),

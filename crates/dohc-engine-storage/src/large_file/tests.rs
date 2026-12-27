@@ -630,3 +630,43 @@ fn only_parts_that_no_file_uses_are_dropped() {
     assert_eq!(count(&store, "file_parts"), 3);
     assert_eq!(read(&store, &sha256).unwrap().unwrap(), bytes);
 }
+
+#[test]
+fn a_file_reads_back_part_by_part_however_it_is_stored() {
+    let dir = ScratchDir::new_named("large-file-read-parts").unwrap();
+    let mut store = enabled(&dir);
+    let bytes = content(2 * PART + 10);
+    let sha256 = put(&mut store, &bytes);
+    let digests = |store: &EngineStore| store.read_with(|conn| file_part_digests(conn, &sha256));
+    let part = |store: &EngineStore, position: usize, digest: &str| {
+        store.read_with(|conn| read_file_part(conn, &sha256, position, digest))
+    };
+    let parts = parts_of(&bytes);
+    let reads_whole = |store: &EngineStore| {
+        assert_eq!(digests(store).unwrap().unwrap(), parts);
+        let read: Vec<_> = (0..3)
+            .flat_map(|at| part(store, at, &parts[at]).unwrap())
+            .collect();
+        assert!(read == bytes);
+        for (at, digest) in [(1, &parts[0]), (3, &parts[2])] {
+            assert!(matches!(
+                part(store, at, digest),
+                Err(StorageError::BlobIntegrity { .. })
+            ));
+        }
+    };
+    reads_whole(&store);
+    sql(&mut store, "UPDATE file_parts SET bytes=zeroblob(1048576)");
+    assert!(matches!(
+        part(&store, 1, &parts[1]),
+        Err(StorageError::BlobIntegrity { .. })
+    ));
+
+    // The same content also stored inline, as an app's file is.
+    put(&mut store, &bytes);
+    store.put_binary_blob(&bytes).unwrap();
+    assert_eq!(count(&store, "file_part_order"), 0);
+    reads_whole(&store);
+    let unknown = store.read_with(|conn| file_part_digests(conn, &hex_sha256(b"unknown")));
+    assert_eq!(unknown.unwrap(), None);
+}

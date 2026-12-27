@@ -2,7 +2,7 @@
 //! document. Only the owner's desktop records them; a received share refuses.
 //! The author is the desktop's provenance and is never logged.
 use crate::EngineService;
-use crate::rpc::request::{OperationCancellation, now_ms, parse};
+use crate::rpc::request::{OperationCancellation, encode, now_ms, parse};
 use dohc_engine_domain::live_changes::{BeginLiveChange, LiveChangeOutcome};
 use dohc_engine_protocol::error::{ErrorCode, WireError};
 use dohc_engine_protocol::transport::RequestContext;
@@ -22,10 +22,6 @@ struct FinishParams {
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 struct ListParams {
     object_ids: Vec<String>,
-}
-
-fn encode(value: impl serde::Serialize) -> Result<Value, WireError> {
-    serde_json::to_value(value).map_err(|_| WireError::new(ErrorCode::Internal, "encode"))
 }
 
 impl EngineService {

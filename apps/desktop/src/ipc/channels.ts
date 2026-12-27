@@ -148,7 +148,7 @@ export const IMPORT_SKIP_REASONS = [
   // Over the largest file, or text, a canvas can place. The skip carries the size.
   "too-large-for-canvas",
   "too-large-text-for-canvas",
-  // Too large to sync, and the person chose not to keep such files here.
+  // Over 10 MB, and the person chose not to keep such files here.
   "large-declined",
 ] as const;
 export const IMPORT_SKIPS_LISTED = 100;
@@ -183,8 +183,6 @@ export const ENGINE_YDOC_SESSION_ID_MAX_CHARS = 64;
 export const ENGINE_YDOC_UPDATE_MAX_BYTES = 20 * 1024 * 1024;
 
 // The editor's save indicator, pushed from main on every real settle outcome.
-// It replaced a renderer-side timer that flipped to "saved" on a timeout no
-// matter what the engine did — a doc could read "Saved" over a zero-byte file.
 // "read-only" is a separate refusal from "error": the workspace became a
 // read-only shared view, so this edit and every edit after it is discarded.
 // Advice that suits a transient failure ("try another edit") is futile there,
@@ -232,7 +230,6 @@ export const CHANNELS = {
   getCollection: "desktop:get-collection",
   queryCollectionRecords: "desktop:query-collection-records",
   historyNamesChanged: "desktop:history-names-changed",
-  getCollectionRecordHistory: "desktop:get-collection-record-history",
   readWorkspaceDatabase: "desktop:read-workspace-database",
   readWorkspaceDatabasePage: "desktop:read-workspace-database-page",
   applyDatabaseEdit: "desktop:apply-database-edit",

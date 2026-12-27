@@ -19,6 +19,7 @@ import {
   parseUpdateManifest,
   verifyDesktopReleaseArtifacts,
 } from "./verify-desktop-release-artifacts.mjs";
+import { capture, jsonLines, read, readMainCommit, readTagCommit } from "./release-commands.mjs";
 import { underReleaseLock } from "./release-lock.mjs";
 import { withBuildBudget } from "./verification/build.mjs";
 
@@ -112,34 +113,6 @@ export function releaseEnvironment(source, additions = {}) {
   for (const name of RELEASE_VARIABLES) delete env[name];
   return { ...env, ...additions };
 }
-
-function capture(command, args, { cwd = repoRootFromScript(), env = process.env } = {}) {
-  const result = spawnSync(command, args, {
-    cwd,
-    env,
-    encoding: "utf8",
-    maxBuffer: 64 * 1024 * 1024,
-  });
-  return {
-    status: result.error ? null : result.status,
-    stdout: result.stdout ?? "",
-    stderr: result.error?.message ?? result.stderr ?? "",
-  };
-}
-
-function read(run, command, args) {
-  const result = run(command, args);
-  if (result.status !== 0)
-    throw new Error(`${command} ${args.join(" ")} failed:\n${result.stderr.trim()}`);
-  return result.stdout;
-}
-
-// gh --paginate with --jq prints one JSON value per line across every page.
-const jsonLines = (text) =>
-  text
-    .split("\n")
-    .filter((line) => line.trim())
-    .map((line) => JSON.parse(line));
 
 // SecKeychainGetStatus reads the lock state without asking to unlock, which
 // no security subcommand does. A negative value is an error, such as a
@@ -367,18 +340,8 @@ export async function preflightMacRelease(
   // commit, and a successful Publish job of a dispatched run, cannot be
   // faked that way: the workflow runs Publish only after Preflight passes on
   // refs/heads/main.
-  plan.commit = read(run, "gh", [
-    "api",
-    `repos/${repo}/commits/refs/tags/${tag}`,
-    "--jq",
-    ".sha",
-  ]).trim();
-  const mainCommit = read(run, "gh", [
-    "api",
-    `repos/${repo}/git/ref/heads/main`,
-    "--jq",
-    ".object.sha",
-  ]).trim();
+  plan.commit = readTagCommit(run, repo, tag);
+  const mainCommit = readMainCommit(run, repo);
   const runs = jsonLines(
     read(run, "gh", [
       "api",

@@ -1,5 +1,6 @@
 use crate::EngineService;
 use crate::lock;
+use crate::rpc::error::map_relay_code;
 use crate::rpc::error::map_runtime;
 use crate::rpc::error::workspace_unavailable;
 use crate::rpc::held_documents::HELD_RESPONSE_BYTE_BUDGET;
@@ -171,16 +172,7 @@ struct ClaimParams {
 
 #[derive(Deserialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
-struct AdoptJoinIdentityParams {
-    workspace_id: String,
-    replication_epoch: String,
-    stream_identity: String,
-}
-
-/// The coordinate the hosted feed's bootstrap names.
-#[derive(Deserialize)]
-#[serde(rename_all = "camelCase", deny_unknown_fields)]
-struct HostedReplicaParams {
+struct ReplicaCoordinateParams {
     workspace_id: String,
     replication_epoch: String,
     stream_identity: String,
@@ -443,27 +435,25 @@ pub(super) fn keep_files_of_abandoned_pull(open: &OpenWorkspace) {
     }
 }
 
-fn relay_cursor_json(cursor: &RelayCursor) -> Value {
+fn changed_paths_json(changes: &[dohc_engine_sync::MomentMaterializationChange]) -> Vec<Value> {
+    changes.iter().map(changed_path_json).collect()
+}
+
+fn changed_path_json(change: &dohc_engine_sync::MomentMaterializationChange) -> Value {
     json!({
-        "kind": "relay",
-        "cursor": cursor.cursor,
-        "replicationEpoch": cursor.replication_epoch,
-        "streamIdentity": cursor.stream_identity,
+        "versionId": change.version_id,
+        "path": change.path,
+        "operation": change.operation,
+        "contentKind": change.content_kind,
     })
 }
 
-fn changed_paths_json(changes: &[dohc_engine_sync::MomentMaterializationChange]) -> Vec<Value> {
-    changes
-        .iter()
-        .map(|change| {
-            json!({
-                "versionId": change.version_id,
-                "path": change.path,
-                "operation": change.operation,
-                "contentKind": change.content_kind,
-            })
-        })
-        .collect()
+fn placed_change_json(placed: &dohc_engine_runtime::PlacedChange) -> Value {
+    let mut change = changed_path_json(&placed.change);
+    if let Some(placement) = placed.placement {
+        change["placement"] = json!(placement.as_str());
+    }
+    change
 }
 
 fn refusals_json(refusals: Vec<dohc_engine_sync::ReplicationRefusal>) -> Vec<Value> {
@@ -788,7 +778,7 @@ fn hosted_hold_json(
     Ok(held)
 }
 
-fn sync_outcome_json(outcome: SyncPassOutcome) -> Value {
+fn sync_outcome_json(outcome: SyncPassOutcome) -> Result<Value, WireError> {
     match outcome {
         SyncPassOutcome::Complete {
             owner_admission_pending,
@@ -805,9 +795,9 @@ fn sync_outcome_json(outcome: SyncPassOutcome) -> Value {
             refusals,
             sharing_declined,
             record_facts: _,
-        } => json!({
+        } => Ok(json!({
             "status": "complete",
-            "ownerAdmissionPending":owner_admission_pending,
+            "ownerAdmissionPending": owner_admission_pending,
             "pushed": pushed,
             "fetched": fetched,
             "hasMore": has_more,
@@ -817,36 +807,18 @@ fn sync_outcome_json(outcome: SyncPassOutcome) -> Value {
             "skipped": skipped,
             "conflictsOpened": conflicts_opened,
             "nextCursor": pending_cursor.as_ref().map(|cursor| cursor.cursor),
-            "pendingCursor": pending_cursor.as_ref().map(relay_cursor_json),
+            // Pushes return null. A pull fills this with its issued token.
+            "pendingCursor": null,
             "changedPaths": changed_paths_json(&changed_paths),
             "refusals": refusals_json(refusals),
             "sharingDeclined": sharing_declined_json(sharing_declined),
-        }),
-        SyncPassOutcome::CrashedAfterRemoteCommit => {
-            json!({ "status": "crashedAfterRemoteCommit" })
+        })),
+        SyncPassOutcome::CrashedAfterRemoteCommit | SyncPassOutcome::CrashedAfterApply { .. } => {
+            Err(WireError::new(
+                ErrorCode::Internal,
+                "unexpected sync crash outcome",
+            ))
         }
-        SyncPassOutcome::CrashedAfterApply {
-            applied,
-            refused,
-            skipped,
-            conflicts_opened,
-            pending_cursor,
-            changed_paths,
-            refusals,
-            sharing_declined,
-            record_facts: _,
-        } => json!({
-            "status": "crashedAfterApply",
-            "applied": applied,
-            "refused": refused,
-            "skipped": skipped,
-            "conflictsOpened": conflicts_opened,
-            "nextCursor": pending_cursor.cursor,
-            "pendingCursor": relay_cursor_json(&pending_cursor),
-            "changedPaths": changed_paths_json(&changed_paths),
-            "refusals": refusals_json(refusals),
-            "sharingDeclined": sharing_declined_json(sharing_declined),
-        }),
     }
 }
 
@@ -880,12 +852,26 @@ pub(super) fn sharing_declined_json(
 
 fn relay_outcome_json(outcome: RelayOperationOutcome) -> Result<Value, WireError> {
     Ok(match outcome {
-        RelayOperationOutcome::Sync(outcome) => sync_outcome_json(outcome),
+        RelayOperationOutcome::Sync(outcome) => sync_outcome_json(outcome)?,
         RelayOperationOutcome::CursorCommitted {
             sharing_declined, ..
         } => json!({
             "committed": true,
             "sharingDeclined": sharing_declined_json(sharing_declined),
+        }),
+        // A server that takes no large files was sent none of one. A refused
+        // file stays here, and the others still went.
+        RelayOperationOutcome::LargeFilesSent(None) => json!({ "accepted": false }),
+        RelayOperationOutcome::LargeFilesSent(Some(sent)) => json!({
+            "accepted": !sent.parts_unsupported,
+            "hasChanges": sent.has_changes,
+            "hasMore": sent.has_more,
+            "refused": sent.refused.iter().map(|refusal| json!({
+                "versionId": refusal.file.version_id,
+                "objectId": refusal.file.object_id,
+                "sha256": refusal.sha256,
+                "code": map_relay_code(&refusal.error),
+            })).collect::<Vec<_>>(),
         }),
         RelayOperationOutcome::Probe(has_content) => json!({ "hasContent": has_content }),
         RelayOperationOutcome::Claimed => json!({ "claimed": true }),
@@ -1006,16 +992,12 @@ fn relay_outcome_json(outcome: RelayOperationOutcome) -> Result<Value, WireError
                 "detail": refusal.detail,
             })).collect::<Vec<_>>(),
             "nextCursor": outcome.pending_cursor.cursor,
+            "goesBack": outcome.goes_back,
             "changedPaths": outcome.changed_paths.into_iter().map(|change| json!({
                 "path": change.path,
                 "operation": change.operation,
                 "contentKind": change.content_kind,
             })).collect::<Vec<_>>(),
-            "pendingCursor": {
-                "kind": "shareView",
-                "shareId": outcome.pending_cursor.share_id,
-                "cursor": outcome.pending_cursor.cursor,
-            },
             // The page was selected under another reach and applied nothing.
             "reachChanged": outcome.reach_changed.map(|served| json!({
                 "signature": served.signature,
@@ -1126,29 +1108,21 @@ fn share_reach(reach: ReachParams) -> Result<dohc_engine_sync::ShareReach, WireE
     })
 }
 
-fn recovered_origin_id() -> Result<String, WireError> {
-    sync_identifier("origin")
-}
-
 pub(super) fn sync_identifier(prefix: &'static str) -> Result<String, WireError> {
     let mut entropy = [0_u8; 16];
     getrandom::fill(&mut entropy)
         .map_err(|_| WireError::new(ErrorCode::Internal, "sync-identity-generation-failed"))?;
-    Ok(sync_identifier_from_entropy(prefix, entropy))
-}
-
-fn sync_identifier_from_entropy(prefix: &str, mut entropy: [u8; 16]) -> String {
     entropy[6] = (entropy[6] & 0x0f) | 0x40;
     entropy[8] = (entropy[8] & 0x3f) | 0x80;
     let hex = dohc_engine_storage::hex(&entropy);
-    format!(
+    Ok(format!(
         "{prefix}_{}-{}-{}-{}-{}",
         &hex[0..8],
         &hex[8..12],
         &hex[12..16],
         &hex[16..20],
         &hex[20..32]
-    )
+    ))
 }
 
 /// A pull counted in `OpenWorkspace::pulls_in_flight`, uncounted on drop.
@@ -1180,6 +1154,7 @@ impl EngineService {
         handle: &WorkspaceHandle,
         open: &OpenWorkspace,
         cursor: IssuedCursor,
+        initialize: impl FnOnce(&mut PendingCursor),
     ) -> Result<Value, WireError> {
         let workspace_id = open.workspace_id.as_str();
         for _ in 0..4 {
@@ -1202,20 +1177,19 @@ impl EngineService {
                     || !issued_as(&issued.cursor, kind)
             });
             let issue = open.cursors_issued[kind as usize].fetch_add(1, Ordering::Relaxed) + 1;
-            pending.insert(
-                token.clone(),
-                PendingCursor {
-                    handle: handle.clone(),
-                    workspace_id: workspace_id.to_owned(),
-                    cursor,
-                    materialization_paths: Vec::new(),
-                    materialized: false,
-                    reconcile_collections: false,
-                    notify_editors: false,
-                    departed_after: None,
-                    issue,
-                },
-            );
+            let mut entry = PendingCursor {
+                handle: handle.clone(),
+                workspace_id: workspace_id.to_owned(),
+                cursor,
+                materialization_paths: Vec::new(),
+                materialized: false,
+                reconcile_collections: false,
+                notify_editors: false,
+                departed_after: None,
+                issue,
+            };
+            initialize(&mut entry);
+            pending.insert(token.clone(), entry);
             return Ok(json!({ "kind": wire_kind, "token": token }));
         }
         Err(WireError::new(
@@ -1418,6 +1392,25 @@ impl EngineService {
         relay_outcome_json(outcome)
     }
 
+    /// Upload what changed in files over 10 MB, for the next push to name. The
+    /// caller asks again while there is more.
+    pub(super) async fn sync_send_large_files(
+        &self,
+        ctx: &RequestContext,
+        handle: Option<WorkspaceHandle>,
+        params: Value,
+    ) -> Result<Value, WireError> {
+        let params: RelayWorkspaceParams = parse(params)?;
+        let (open, configuration) = self.relay_open(handle.as_ref(), &params.workspace_id)?;
+        let send = RelayOperation::SendLargeFiles {
+            workspace_id: open.workspace_id.clone(),
+        };
+        let sent = self
+            .relay_execute(ctx, &open, configuration, send, "sync.sendLargeFiles")
+            .await?;
+        relay_outcome_json(sent)
+    }
+
     /// Claim the unclaimed lineage of every live editor session in `open`
     /// for the relay, once enrollment is ready, and hand each session its
     /// claim. The session lock is held from before the claims are read until
@@ -1446,11 +1439,7 @@ impl EngineService {
         else {
             return (0, Vec::new());
         };
-        let handles: Vec<WorkspaceHandle> = lock(&self.handles)
-            .iter()
-            .filter(|(_, candidate)| Arc::ptr_eq(candidate, open))
-            .map(|(handle, _)| handle.clone())
-            .collect();
+        let handles = self.handles_for_open(open);
         let unclaimed: Vec<(String, DocKey)> = self.sessions.scan(|session_id, session| {
             (handles.contains(&session.workspace)
                 && session.lineage_claim_id.is_none()
@@ -1488,10 +1477,7 @@ impl EngineService {
                         .map_err(dohc_engine_runtime::RuntimeError::Collab)?;
                     if handed {
                         claimed += 1;
-                        events.emit(
-                            "ydoc.remoteUpdate",
-                            json!({ "sessionId": session_id, "resyncRequired": true }),
-                        );
+                        events.emit_ydoc_resync(&session_id);
                     }
                 }
                 Ok::<_, dohc_engine_runtime::RuntimeError>(())
@@ -1662,6 +1648,24 @@ impl EngineService {
         let outcome = self
             .relay_execute(ctx, open, configuration, operation, "sync.applyPull")
             .await;
+        // Capture stays out until the page's files that this folder can't hold
+        // are set aside, or it could read one's absence as a deletion.
+        let placed = match &outcome {
+            Ok(RelayOperationOutcome::Sync(SyncPassOutcome::Complete {
+                changed_paths, ..
+            })) => Some(
+                open.actor
+                    .place_pulled_page(
+                        open.workspace_id.clone(),
+                        open.root.clone(),
+                        changed_paths.clone(),
+                        now_ms()?,
+                    )
+                    .await
+                    .map_err(map_runtime)?,
+            ),
+            _ => None,
+        };
         drop(capture);
         let outcome = outcome?;
         if matches!(&outcome, RelayOperationOutcome::PullRetry) {
@@ -1692,48 +1696,30 @@ impl EngineService {
         // its files are written and its cursor commits: an earlier request may
         // have been dropped, and the parked updates are the debt, which only
         // the editor's resync clears.
-        let notify_editors = !passive
-            && matches!(
-                &outcome,
-                RelayOperationOutcome::Sync(SyncPassOutcome::Complete {
-                    has_more: false,
-                    ..
-                })
-            );
+        let notify_editors = reconcile_at_commit;
         let pending = match &outcome {
             RelayOperationOutcome::Sync(SyncPassOutcome::Complete {
                 pending_cursor: Some(cursor),
                 ..
-            })
-            | RelayOperationOutcome::Sync(SyncPassOutcome::CrashedAfterApply {
-                pending_cursor: cursor,
-                ..
             }) => Some(IssuedCursor::Relay(cursor.clone())),
             _ => None,
         };
-        let materialization_paths = match &outcome {
-            RelayOperationOutcome::Sync(
-                SyncPassOutcome::Complete { changed_paths, .. }
-                | SyncPassOutcome::CrashedAfterApply { changed_paths, .. },
-            ) => changed_paths.clone(),
-            _ => Vec::new(),
-        };
         let mut result = relay_outcome_json(outcome)?;
+        if page.has_work_references() {
+            result["referencesChanged"] = json!(true);
+        }
+        let mut materialization_paths = Vec::new();
+        if let Some(placed) = placed {
+            result["changedPaths"] = placed.iter().map(placed_change_json).collect();
+            materialization_paths = placed.into_iter().map(|placed| placed.change).collect();
+        }
         if let Some(cursor) = pending {
-            let issued = self.issue_pending_cursor(&handle, open, cursor)?;
-            let token = issued["token"]
-                .as_str()
-                .ok_or_else(|| WireError::new(ErrorCode::Internal, "invalid issued cursor"))?;
-            {
-                let mut pending = lock(&self.pending_cursors);
-                let entry = pending.get_mut(token).ok_or_else(|| {
-                    WireError::new(ErrorCode::Internal, "issued cursor disappeared")
+            result["pendingCursor"] =
+                self.issue_pending_cursor(&handle, open, cursor, |entry| {
+                    entry.materialization_paths = materialization_paths;
+                    entry.reconcile_collections = reconcile_at_commit;
+                    entry.notify_editors = notify_editors;
                 })?;
-                entry.materialization_paths = materialization_paths;
-                entry.reconcile_collections = reconcile_at_commit;
-                entry.notify_editors = notify_editors;
-            }
-            result["pendingCursor"] = issued;
         } else {
             if notify_editors {
                 self.notify_editors_behind(ctx, open).await;
@@ -1747,11 +1733,7 @@ impl EngineService {
     }
 
     async fn notify_editors_behind(&self, ctx: &RequestContext, open: &Arc<OpenWorkspace>) {
-        let handles: Vec<WorkspaceHandle> = lock(&self.handles)
-            .iter()
-            .filter(|(_, candidate)| Arc::ptr_eq(candidate, open))
-            .map(|(handle, _)| handle.clone())
-            .collect();
+        let handles = self.handles_for_open(open);
         let (session_ids, sessions): (Vec<String>, Vec<(DocKey, String)>) = self
             .sessions
             .scan(|session_id, session| {
@@ -1780,10 +1762,7 @@ impl EngineService {
         {
             Ok(behind) => {
                 for (session_id, _) in session_ids.iter().zip(behind).filter(|(_, is)| *is) {
-                    self.events.emit(
-                        "ydoc.remoteUpdate",
-                        json!({ "sessionId": session_id, "resyncRequired": true }),
-                    );
+                    self.events.emit_ydoc_resync(session_id);
                 }
             }
             Err(dohc_engine_runtime::RuntimeError::Cancelled) => {}
@@ -1826,11 +1805,9 @@ impl EngineService {
             issued.materialization_paths.clone()
         };
         let cancellation = OperationCancellation::new(ctx);
-        let _apply = tokio::select! {
-            biased;
-            () = cancellation.token.cancelled() => return Err(cancellation.interruption("sync.materializePendingCursor")),
-            guard = Arc::clone(&open.capture_apply_gate).lock_owned() => guard,
-        };
+        let _apply = cancellation
+            .lock_gate(&open.capture_apply_gate, "sync.materializePendingCursor")
+            .await?;
         let removed = removed_paths(&paths);
         // The page stops for cancellation only before it changes anything.
         Self::read_under_ctx(
@@ -1902,11 +1879,9 @@ impl EngineService {
             .unwrap_or_default();
         if !page_paths.is_empty() {
             let cancellation = OperationCancellation::new(ctx);
-            let _apply = tokio::select! {
-                biased;
-                () = cancellation.token.cancelled() => return Err(cancellation.interruption("sync.commitCursor")),
-                guard = Arc::clone(&open.capture_apply_gate).lock_owned() => guard,
-            };
+            let _apply = cancellation
+                .lock_gate(&open.capture_apply_gate, "sync.commitCursor")
+                .await?;
             let removed = removed_paths(&page_paths);
             Self::read_under_ctx(
                 &cancellation,
@@ -2296,7 +2271,7 @@ impl EngineService {
         handle: Option<WorkspaceHandle>,
         params: Value,
     ) -> Result<Value, WireError> {
-        let params: AdoptJoinIdentityParams = parse(params)?;
+        let params: ReplicaCoordinateParams = parse(params)?;
         let (open, configuration) = self.relay_open(handle.as_ref(), &params.workspace_id)?;
         let outcome = self
             .relay_execute(
@@ -2305,7 +2280,7 @@ impl EngineService {
                 configuration,
                 RelayOperation::AdoptJoinIdentity {
                     workspace_id: open.workspace_id.clone(),
-                    new_origin_id: recovered_origin_id()?,
+                    new_origin_id: sync_identifier("origin")?,
                     replication_epoch: params.replication_epoch,
                     stream_identity: params.stream_identity,
                     created_at_ms: now_ms()?,
@@ -2334,7 +2309,7 @@ impl EngineService {
         handle: Option<WorkspaceHandle>,
         params: Value,
     ) -> Result<Value, WireError> {
-        let params: HostedReplicaParams = parse(params)?;
+        let params: ReplicaCoordinateParams = parse(params)?;
         let (open, configuration) = self.relay_open(handle.as_ref(), &params.workspace_id)?;
         let outcome = self
             .relay_execute(
@@ -2426,22 +2401,16 @@ impl EngineService {
         };
         let notify_editors = !pass.has_more;
         let pending_cursor = match pass.pending_cursor.take() {
-            Some(cursor) => {
-                let issued =
-                    self.issue_pending_cursor(bound_handle, &open, IssuedCursor::Hosted(cursor))?;
-                let token = issued["token"]
-                    .as_str()
-                    .ok_or_else(|| WireError::new(ErrorCode::Internal, "invalid issued cursor"))?;
-                let mut pending = lock(&self.pending_cursors);
-                let entry = pending.get_mut(token).ok_or_else(|| {
-                    WireError::new(ErrorCode::Internal, "issued cursor disappeared")
-                })?;
-                entry.materialization_paths = pass.changed_paths.clone();
-                entry.departed_after = params.departed_after.clone();
-                entry.notify_editors = notify_editors;
-                drop(pending);
-                issued
-            }
+            Some(cursor) => self.issue_pending_cursor(
+                bound_handle,
+                &open,
+                IssuedCursor::Hosted(cursor),
+                |entry| {
+                    entry.materialization_paths = pass.changed_paths.clone();
+                    entry.departed_after = params.departed_after.clone();
+                    entry.notify_editors = notify_editors;
+                },
+            )?,
             None => {
                 if notify_editors {
                     self.notify_editors_behind(ctx, &open).await;
@@ -2470,7 +2439,7 @@ impl EngineService {
         let (open, configuration) = self.relay_open(handle.as_ref(), &params.workspace_id)?;
         let recover = RelayOperation::RecoverOrigin {
             workspace_id: open.workspace_id.clone(),
-            new_origin_id: recovered_origin_id()?,
+            new_origin_id: sync_identifier("origin")?,
         };
         let outcome = self
             .wake_after_abandoned_pull(
@@ -2701,10 +2670,6 @@ impl EngineService {
             };
             self.close_for_rebuild(&open.root, &manifest).await?;
             let mut result = relay_outcome_json(outcome)?;
-            // The page applied nothing and a closed copy commits no cursor.
-            if let Some(result) = result.as_object_mut() {
-                result.remove("pendingCursor");
-            }
             result["rebuildId"] = json!(manifest.rebuild_id);
             return Ok(result);
         }
@@ -2719,13 +2684,10 @@ impl EngineService {
         };
         let mut result = relay_outcome_json(outcome)?;
         if let Some((cursor, applied)) = pending {
-            let issued = self.issue_pending_cursor(bound_handle, &open, cursor)?;
-            if let Some(token) = issued["token"].as_str()
-                && let Some(entry) = lock(&self.pending_cursors).get_mut(token)
-            {
-                entry.reconcile_collections = applied;
-            }
-            result["pendingCursor"] = issued;
+            result["pendingCursor"] =
+                self.issue_pending_cursor(bound_handle, &open, cursor, |entry| {
+                    entry.reconcile_collections = applied;
+                })?;
         }
         Ok(result)
     }
@@ -3131,8 +3093,7 @@ mod tests {
         ));
     }
 
-    /// A relay workspace with no capture driver and a fake relay address, for
-    /// RPCs that only touch the local store.
+    /// A workspace with no capture driver and a placeholder or loopback relay.
     struct CursorFixture {
         scratch: dohc_engine_testkit::ScratchDir,
         workspaces: &'static dohc_engine_runtime::WorkspaceSupervisor,
@@ -3184,21 +3145,6 @@ mod tests {
             .await
         }
 
-        fn open_params(
-            scratch: &dohc_engine_testkit::ScratchDir,
-            workspace_id: &str,
-            reconcile_collections: bool,
-            relay: &Value,
-        ) -> Value {
-            json!({
-                "rootDir": scratch.path().to_string_lossy(),
-                "workspaceId": workspace_id,
-                "captureMode": "none",
-                "reconcileCollections": reconcile_collections,
-                "relay": relay,
-            })
-        }
-
         async fn open_at(
             scratch: dohc_engine_testkit::ScratchDir,
             workspaces: &'static dohc_engine_runtime::WorkspaceSupervisor,
@@ -3206,26 +3152,13 @@ mod tests {
             reconcile_collections: bool,
             relay: Value,
         ) -> Self {
-            let params = Self::open_params(&scratch, workspace_id, reconcile_collections, &relay);
-            Self::open_with(
-                scratch,
-                workspaces,
-                workspace_id,
-                reconcile_collections,
-                relay,
-                params,
-            )
-            .await
-        }
-
-        async fn open_with(
-            scratch: dohc_engine_testkit::ScratchDir,
-            workspaces: &'static dohc_engine_runtime::WorkspaceSupervisor,
-            workspace_id: &'static str,
-            reconcile_collections: bool,
-            relay: Value,
-            params: Value,
-        ) -> Self {
+            let params = json!({
+                "rootDir": scratch.path().to_string_lossy(),
+                "workspaceId": workspace_id,
+                "captureMode": "none",
+                "reconcileCollections": reconcile_collections,
+                "relay": relay,
+            });
             let service = Arc::new(EngineService::with_supervisor(workspaces));
             let opened = service
                 .workspace_open(&RequestContext::unbounded(), params)
@@ -3400,11 +3333,7 @@ mod tests {
         /// Commit a pulled page's cursor. Only a terminal page's commit may
         /// reconcile Collections.
         async fn commit(&self, cursor: i64, terminal: bool) -> Result<Value, WireError> {
-            let token = self.issue(cursor);
-            lock(&self.service.pending_cursors)
-                .get_mut(&token)
-                .expect("issued")
-                .reconcile_collections = terminal;
+            let token = self.issue(cursor, terminal);
             let request = self.request(0, "sync.commitCursor", &token);
             self.service
                 .sync_commit_cursor(
@@ -3437,19 +3366,23 @@ mod tests {
                 .await
         }
 
-        /// How many relations the workspace's Collections hold.
-        fn edges(&self) -> i64 {
+        fn read_only_engine_db(&self) -> rusqlite::Connection {
             rusqlite::Connection::open_with_flags(
                 self.open.actor.database_path(),
                 rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY,
             )
             .expect("engine db")
-            .query_row(
-                "SELECT COUNT(*) FROM collection_relation_edges",
-                [],
-                |row| row.get::<_, i64>(0),
-            )
-            .expect("read edges")
+        }
+
+        /// How many relations the workspace's Collections hold.
+        fn edges(&self) -> i64 {
+            self.read_only_engine_db()
+                .query_row(
+                    "SELECT COUNT(*) FROM collection_relation_edges",
+                    [],
+                    |row| row.get::<_, i64>(0),
+                )
+                .expect("read edges")
         }
 
         fn owed(&self) -> bool {
@@ -3528,13 +3461,10 @@ mod tests {
                             terminal,
                         }),
                     }),
+                    |entry| entry.reconcile_collections = terminal,
                 )
                 .expect("issue a cursor");
             let issued = issued["token"].as_str().expect("token").to_owned();
-            lock(&self.service.pending_cursors)
-                .get_mut(&issued)
-                .expect("issued")
-                .reconcile_collections = terminal;
             let request = self.request(0, "sync.commitCursor", &issued);
             self.service
                 .sync_commit_cursor(
@@ -3567,7 +3497,7 @@ mod tests {
         }
 
         /// Issue a relay cursor as a pull does, and return its token.
-        fn issue(&self, cursor: i64) -> String {
+        fn issue(&self, cursor: i64, terminal: bool) -> String {
             let issued = self
                 .service
                 .issue_pending_cursor(
@@ -3581,6 +3511,7 @@ mod tests {
                         settlement_report_id: None,
                         ordinary_pull: None,
                     }),
+                    |entry| entry.reconcile_collections = terminal,
                 )
                 .expect("issue a cursor");
             issued["token"].as_str().expect("token").to_owned()
@@ -3588,18 +3519,14 @@ mod tests {
 
         fn stored_cursor(&self) -> Option<String> {
             use rusqlite::OptionalExtension;
-            rusqlite::Connection::open_with_flags(
-                self.open.actor.database_path(),
-                rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY,
-            )
-            .expect("engine db")
-            .query_row(
-                "SELECT cursor FROM sync_relay_cursors WHERE workspace_id=?1",
-                [self.workspace_id],
-                |row| row.get::<_, String>(0),
-            )
-            .optional()
-            .expect("read relay cursor")
+            self.read_only_engine_db()
+                .query_row(
+                    "SELECT cursor FROM sync_relay_cursors WHERE workspace_id=?1",
+                    [self.workspace_id],
+                    |row| row.get::<_, String>(0),
+                )
+                .optional()
+                .expect("read relay cursor")
         }
 
         fn request(
@@ -3636,7 +3563,7 @@ mod tests {
     async fn a_commit_stopped_before_it_lands_does_not_restore_a_superseded_token() {
         use dohc_engine_protocol::supervisor::{Supervisor, SupervisorConfig};
         let f = CursorFixture::new("commit-superseded", false).await;
-        let older = f.issue(7);
+        let older = f.issue(7, false);
         let supervisor = Supervisor::new(SupervisorConfig::default(), Arc::clone(&f.service));
         let hold = f.service.hold_actor(&f.handle).await;
         let answer = supervisor
@@ -3645,7 +3572,7 @@ mod tests {
         while lock(&f.service.pending_cursors).contains_key(&older) {
             tokio::task::yield_now().await;
         }
-        let newer = f.issue(8);
+        let newer = f.issue(8, false);
         f.service
             .consume_pending_cursor(&f.handle, f.workspace_id, PendingCursorKind::Relay, &newer)
             .expect("another commit takes the newer token");
@@ -3738,58 +3665,36 @@ mod tests {
         finish_moving_pull(f, &token).await;
     }
 
-    /// A loopback relay whose first log request waits for `release`. A repair
-    /// test can hold the first lookup after the probe instead. The held request
-    /// sets `started`. While `refuse_claims` is set, every claim is refused.
+    /// A loopback relay that serves blobs and pages of log entries.
     struct PagedRelay {
         base_url: String,
         ops: Arc<std::sync::Mutex<Vec<Value>>>,
-        release: Option<std::sync::mpsc::Sender<()>>,
         stop: Arc<std::sync::atomic::AtomicBool>,
         thread: Option<std::thread::JoinHandle<()>>,
     }
 
     impl PagedRelay {
         fn start(blobs: std::collections::HashMap<String, String>) -> Self {
-            Self::start_with_repair_lookup_hold(blobs, false)
-        }
-
-        fn start_with_repair_lookup_hold(
-            blobs: std::collections::HashMap<String, String>,
-            hold_lookup: bool,
-        ) -> Self {
             let listener = std::net::TcpListener::bind("127.0.0.1:0").expect("bind relay");
             let base_url = format!("http://{}", listener.local_addr().expect("relay address"));
             let ops = Arc::new(std::sync::Mutex::new(Vec::new()));
-            let started = Arc::new(std::sync::atomic::AtomicBool::new(false));
             let stop = Arc::new(std::sync::atomic::AtomicBool::new(false));
-            let (release, released) = std::sync::mpsc::channel();
             let thread = std::thread::spawn({
-                let (ops, started, stop) =
-                    (Arc::clone(&ops), Arc::clone(&started), Arc::clone(&stop));
+                let ops = Arc::clone(&ops);
+                let stop = Arc::clone(&stop);
                 move || {
-                    let mut released = Some(released);
-                    let mut repair_probe = hold_lookup.then_some(false);
                     for stream in listener.incoming() {
                         if stop.load(Ordering::SeqCst) {
                             break;
                         }
                         let Ok(stream) = stream else { continue };
-                        let _ = serve_paged_relay(
-                            stream,
-                            &ops,
-                            &blobs,
-                            &started,
-                            &mut released,
-                            &mut repair_probe,
-                        );
+                        let _ = serve_paged_relay(stream, &ops, &blobs);
                     }
                 }
             });
             PagedRelay {
                 base_url,
                 ops,
-                release: Some(release),
                 stop,
                 thread: Some(thread),
             }
@@ -3801,12 +3706,6 @@ mod tests {
                 "bearerToken": "test-token",
                 "allowInsecureLoopbackForTests": true,
             })
-        }
-
-        fn release(&self) {
-            if let Some(release) = &self.release {
-                release.send(()).expect("the first page waits");
-            }
         }
 
         fn row(workspace_id: &str, origin_seq: i64, op_kind: &str, payload: Value) -> Value {
@@ -3824,7 +3723,6 @@ mod tests {
 
     impl Drop for PagedRelay {
         fn drop(&mut self) {
-            self.release.take();
             self.stop.store(true, Ordering::SeqCst);
             let _ = std::net::TcpStream::connect(self.base_url.trim_start_matches("http://"));
             if let Some(thread) = self.thread.take() {
@@ -3837,9 +3735,6 @@ mod tests {
         mut stream: std::net::TcpStream,
         ops: &std::sync::Mutex<Vec<Value>>,
         blobs: &std::collections::HashMap<String, String>,
-        started: &std::sync::atomic::AtomicBool,
-        released: &mut Option<std::sync::mpsc::Receiver<()>>,
-        repair_probe: &mut Option<bool>,
     ) -> std::io::Result<()> {
         use std::io::{BufRead, Read, Write};
         let mut reader = std::io::BufReader::new(stream.try_clone()?);
@@ -3874,40 +3769,13 @@ mod tests {
         let limit = parameter("limit")
             .and_then(|limit| usize::try_from(limit).ok())
             .unwrap_or(usize::MAX);
-        let body = if method == "POST" && path.ends_with("/log") && repair_probe.is_some() {
-            let request: Value = serde_json::from_slice(&request_body).expect("repair probe");
-            assert_eq!(request["ops"], json!([]));
-            assert_eq!(*repair_probe, Some(false), "the probe is sent once");
-            *repair_probe = Some(true);
-            Some(
-                json!({ "accepted": 0, "inserted": 0, "skipped": 0, "currentMaxOriginSeq": -1 })
-                    .to_string(),
-            )
-        } else if method == "GET" && path.contains("/log/") && repair_probe.is_some() {
-            assert_eq!(
-                *repair_probe,
-                Some(true),
-                "the probe completed before lookup"
-            );
-            if let Some(released) = released.take() {
-                started.store(true, Ordering::SeqCst);
-                let _ = released.recv();
-            }
-            Some(json!({ "status": "absent" }).to_string())
-        } else if method == "POST" && path == "/sync/workspaces" {
+        let body = if method == "POST" && path == "/sync/workspaces" {
             Some(json!({ "ok": true }).to_string())
         } else if path.ends_with("/blobs/have") {
             Some(json!({ "missing": [] }).to_string())
         } else if let Some((_, sha256)) = path.rsplit_once("/blobs/") {
             blobs.get(sha256).cloned()
         } else if method == "GET" && path.ends_with("/log") {
-            if since == 0
-                && repair_probe.is_none()
-                && let Some(released) = released.take()
-            {
-                started.store(true, Ordering::SeqCst);
-                let _ = released.recv();
-            }
             let ops = lock(ops);
             let after: Vec<&Value> = ops
                 .iter()
@@ -3937,14 +3805,9 @@ mod tests {
         stream.flush()
     }
 
-    /// A relay workspace that keeps its Collections itself and owes an
-    /// update. The source record relates to the target, and the Collections
-    /// hold that relation when `reconciled`. Page one of the relay's log
-    /// removes the target and fills a pass; page two writes it at a new path.
-    async fn half_pull_fixture(
-        workspace_id: &'static str,
-        reconciled: bool,
-    ) -> (PagedRelay, CursorFixture) {
+    /// The local collection starts with one relation. Page one deletes its
+    /// target and fills a pass. Page two writes the target at a new path.
+    async fn half_pull_fixture(workspace_id: &'static str) -> (PagedRelay, CursorFixture) {
         let ctx = RequestContext::unbounded();
         let markdown = record(SOURCE, Some(TARGET));
         let target = record(TARGET, None);
@@ -3965,10 +3828,8 @@ mod tests {
         f.pulled("source", "tasks/source.md", &markdown).await;
         f.pulled("target", "tasks/target.md", &target).await;
         f.source_lineage(&markdown).await;
-        if reconciled {
-            f.service.collections_changed(&ctx, &f.open).await;
-        }
-        assert_eq!(f.edges(), i64::from(reconciled));
+        f.service.collections_changed(&ctx, &f.open).await;
+        assert_eq!(f.edges(), 1);
 
         let head = f
             .open
@@ -3982,8 +3843,6 @@ mod tests {
             .await
             .expect("read target")
             .expect("target head");
-        // Page one deletes the target and fills the pass; page two writes the
-        // target at a new path.
         let pass = i64::try_from(dohc_engine_sync::MAX_PULL_OPS).expect("pass size");
         let mut ops = vec![PagedRelay::row(
             workspace_id,
@@ -4034,8 +3893,7 @@ mod tests {
 
     #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
     async fn an_rpc_apply_error_keeps_partly_applied_progress_and_collections_owed() {
-        let (relay, f) = half_pull_fixture("partial-apply-error", true).await;
-        relay.release();
+        let (_relay, f) = half_pull_fixture("partial-apply-error").await;
         let fetched = f
             .service
             .sync_fetch_pull(

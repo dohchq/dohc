@@ -629,6 +629,7 @@ export function createSampleWorkspace(demo: string | null): WorkspaceData & { op
     prefetchPages: nothing,
     retry: nothing,
     refresh: () => Promise.resolve(),
+    holdLive: () => nothing,
     invalidate: nothing,
     save(view, value) {
       reads.set(view.id, value);

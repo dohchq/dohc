@@ -1,13 +1,18 @@
 // @vitest-environment jsdom
 import { act, cleanup, fireEvent, render, screen, waitFor } from "@testing-library/react";
 import { afterEach, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
+import { ResizeObserverStub } from "./layout.testSupport";
 import type * as Y from "yjs";
 import { markdownToYDoc } from "@dohc/ydoc-projection";
 import { saveProblem } from "@dohc/workspace-contracts/save-state";
+import { otherAccountOpen } from "../ipc/sharedDocumentOpenState";
 import type { DohcDesktopBridge } from "../ipc/bridgeContract";
 import { DEFAULT_WORKSPACE_SETTINGS } from "../workspaces/workspaceSettings";
 import type { EngineDocInput } from "./collab/engineDocLease";
 import type { UseEngineDoc } from "./collab/useEngineDoc";
+import { idleEngineDoc } from "./FileInspector.engine-fixture";
+import { WorkspaceSessionProvider } from "./workspace/workspaceSession";
+import { NO_REFRESH_CAUSES } from "./refreshCauses";
 import { FileInspector } from "./FileInspector";
 import { CHANGED_OUTSIDE_NOTICE } from "./MarkdownView";
 import { resetSharedLocalDocumentsForTests } from "./sharedLocalDocument";
@@ -17,17 +22,8 @@ const engine = vi.hoisted(() => ({
   listeners: new Set<() => void>(),
   retryKeys: [] as number[],
   boundRetryKey: 0,
-  closedWhenDisabled: false,
-  sharedLease: false,
 }));
 const retryKeys = engine.retryKeys;
-// The large lossy note needs a note past the WYSIWYG limit, not the limit
-// itself. A small limit keeps it small, so opening it stays fast on a busy host.
-vi.mock("../workspaces/workspaceTextLimits", async (importOriginal) => ({
-  ...(await importOriginal<typeof import("../workspaces/workspaceTextLimits")>()),
-  WYSIWYG_MARKDOWN_THRESHOLD_BYTES: 512,
-}));
-
 vi.mock("./collab/useEngineDoc", async () => {
   const { useSyncExternalStore } = await import("react");
   const subscribe = (listener: () => void) => {
@@ -38,10 +34,7 @@ vi.mock("./collab/useEngineDoc", async () => {
     useEngineDoc: (input: EngineDocInput) => {
       if (engine.retryKeys.at(-1) !== input.retryKey) engine.retryKeys.push(input.retryKey ?? 0);
       const state = useSyncExternalStore(subscribe, () => engine.state);
-      if (engine.closedWhenDisabled && input.enabled === false) {
-        return { ...state, available: false, opening: false, doc: null, changedOutside: null };
-      }
-      return engine.sharedLease || (input.retryKey ?? 0) === engine.boundRetryKey
+      return (input.retryKey ?? 0) === engine.boundRetryKey
         ? state
         : {
             ...state,
@@ -62,20 +55,11 @@ function setEngine(state: UseEngineDoc): void {
   });
 }
 
-// `headSha256` is the head of the file the session opened on.
-function engineState(
-  doc: Y.Doc,
-  changedOutside: UseEngineDoc["changedOutside"],
-  headSha256?: string,
-): UseEngineDoc {
+function engineState(doc: Y.Doc, changedOutside: UseEngineDoc["changedOutside"]): UseEngineDoc {
   return {
+    ...idleEngineDoc(),
     available: true,
-    headSha256,
-    lastSave: null,
-    pairedInstalls: 0,
-    opening: false,
-    engineMayEdit: true,
-    readOnlyReason: null,
+    changedOutside,
     doc,
     objectId: "object-1",
     versionId: "version-1",
@@ -83,33 +67,6 @@ function engineState(
       changedOutside === "unsaved"
         ? saveProblem("changed-on-disk", "The file changed on disk.")
         : { kind: "saved-here" },
-    saveError: null,
-    authorCapacity: false,
-    documentUnavailable: false,
-    liveHostUnavailable: false,
-    engineMayHoldDocument: false,
-    keptEditsPath: null,
-    deletedWhileEditing: false,
-    goneCause: null,
-    deletedDraftId: null,
-    recoveryAssets: null,
-    permanentFailureWhileEditing: false,
-    saveUnanswered: false,
-    permanentFailureDraftId: null,
-    changedOutside,
-    unsavedEditsPending: () => false,
-    readOnlyWhileEditing: false,
-    readOnlyDraftId: null,
-    readOnlyCause: null,
-    retryReplacement: null,
-    replacedDraftIds: [],
-    removalInProgress: null,
-    artifactAssets: [],
-    addImage: async () => ({ status: "unavailable" }),
-    readArtifactAsset: async () => {
-      throw new Error("no artifact asset");
-    },
-    flushPendingLocalUpdates: async () => undefined,
   };
 }
 
@@ -140,7 +97,7 @@ function makeBridge(): DohcDesktopBridge {
   } as unknown as DohcDesktopBridge;
 }
 
-describe("FileInspector when an open note changed outside dohc", () => {
+describe("FileInspector page notices", () => {
   beforeAll(async () => {
     await Promise.all([
       import("@dohc/ydoc-projection/body-sequence-editor"),
@@ -151,24 +108,83 @@ describe("FileInspector when an open note changed outside dohc", () => {
   beforeEach(() => {
     retryKeys.length = 0;
     engine.boundRetryKey = 0;
-    engine.closedWhenDisabled = false;
-    engine.sharedLease = false;
-    vi.stubGlobal(
-      "ResizeObserver",
-      class {
-        observe() {}
-        unobserve() {}
-        disconnect() {}
-      },
-    );
+    vi.stubGlobal("ResizeObserver", ResizeObserverStub);
     vi.stubGlobal("dohcDesktop", makeBridge());
   });
 
   afterEach(() => {
     cleanup();
     resetSharedLocalDocumentsForTests();
-    vi.useRealTimers();
     vi.unstubAllGlobals();
+  });
+
+  it("offers to switch accounts when a shared page is waiting for its recipient", async () => {
+    const onSwitchAccount = vi.fn();
+    engine.state = {
+      ...idleEngineDoc(),
+      engineMayEdit: false,
+      readOnlyReason: "shared-waiting",
+      liveHostUnavailable: true,
+      sharedWaiting: otherAccountOpen("other@dohc.test"),
+    };
+    render(<FileInspector workspaceId="ws-1" path="a.md" onSwitchAccount={onSwitchAccount} />);
+    fireEvent.click(await screen.findByRole("button", { name: "Switch account" }));
+    expect(onSwitchAccount).toHaveBeenCalledOnce();
+    expect(retryKeys).toEqual([0]);
+  });
+
+  it.each(["history", "share"] as const)(
+    "keeps audio playing across an unrelated %s refresh",
+    async (cause) => {
+      engine.state = idleEngineDoc();
+      let token = "first";
+      const fileTokens = vi.fn(async () => ({ tokens: [token] }));
+      vi.stubGlobal("dohcDesktop", { ...makeBridge(), fileTokens });
+      const show = (revision: number) => (
+        <WorkspaceSessionProvider workspaceId="ws-1">
+          <FileInspector
+            workspaceId="ws-1"
+            path="song.mp3"
+            refreshCauses={{ ...NO_REFRESH_CAUSES, [cause]: revision }}
+          />
+        </WorkspaceSessionProvider>
+      );
+      const view = render(show(0));
+      const audio = await screen.findByTestId("view-audio");
+      const src = audio.getAttribute("src");
+      await act(async () => view.rerender(show(1)));
+      expect(screen.getByTestId("view-audio")).toBe(audio);
+      expect(audio.getAttribute("src")).toBe(src);
+      token = "second";
+      view.rerender(show(2));
+      await waitFor(() =>
+        expect(screen.getByTestId("view-audio").getAttribute("src")).not.toBe(src),
+      );
+    },
+  );
+
+  it("ignores a late comparison after a newer refresh kept the current audio file", async () => {
+    engine.state = idleEngineDoc();
+    const slow = Promise.withResolvers<{ tokens: string[] }>();
+    const fileTokens = vi.fn().mockResolvedValue({ tokens: ["same"] });
+    vi.stubGlobal("dohcDesktop", { ...makeBridge(), fileTokens });
+    const show = (share: number) => (
+      <WorkspaceSessionProvider workspaceId="ws-1">
+        <FileInspector
+          workspaceId="ws-1"
+          path="song.mp3"
+          refreshCauses={{ ...NO_REFRESH_CAUSES, share }}
+        />
+      </WorkspaceSessionProvider>
+    );
+    const view = render(show(0));
+    const audio = await screen.findByTestId("view-audio");
+    fileTokens.mockReturnValueOnce(slow.promise);
+    await act(async () => view.rerender(show(1)));
+    await act(async () => view.rerender(show(2)));
+    expect(fileTokens).toHaveBeenCalledTimes(3);
+    await act(async () => slow.resolve({ tokens: ["stale"] }));
+    expect(screen.getByTestId("view-audio")).toBe(audio);
   });
 
   async function openNote(): Promise<void> {

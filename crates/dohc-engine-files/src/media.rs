@@ -1,7 +1,4 @@
-//! Extension → media-type mapping. It matches the documented output in
-//! `tests/fixtures/workspace-kernel/`, which the differential harness compares
-//! a scan listing against. The mapping is deliberately small and
-//! extension-driven; unknown extensions are `application/octet-stream`.
+//! Map file extensions to media types. Unknown extensions use `application/octet-stream`.
 
 /// The media type for a workspace-relative path, by its lowercased extension.
 pub fn media_type_for_path(rel_path: &str) -> &'static str {

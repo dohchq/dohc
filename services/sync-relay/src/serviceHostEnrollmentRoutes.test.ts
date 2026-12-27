@@ -1,4 +1,4 @@
-import { DiscussionActivityHub } from "./discussionActivity";
+import { createHash } from "node:crypto";
 import { afterEach, expect, it, vi } from "vitest";
 import {
   fixture as ticketFixture,
@@ -6,7 +6,6 @@ import {
   retainServiceActivation,
   scope,
 } from "./liveTickets.test-helper";
-import { type RetirableServiceActivation } from "./storage/serviceActivationRetirement";
 import { type ServiceHostRetirementPreparation } from "./storage/serviceHostEnrollment";
 import { createLiveJournalHistoryAuthority } from "./storage/liveJournalHistory";
 import {
@@ -14,12 +13,12 @@ import {
   isServiceHostEnrollmentPath,
   discoverServiceHostDocuments,
 } from "./serviceHostEnrollmentRoutes";
-import { createServiceHostReplication } from "./serviceHostReplication";
-import { authorizeServiceHostReplication, deriveServiceHostBearer } from "./serviceHostCredential";
-import { stopWithoutSessionHost } from "./sessionHostStop";
-import type { ServiceActivationBlock } from "./serviceActivationDriver";
+import { seedHostWorkspace, serviceReplication } from "./serviceHostReplication.test-helper";
+import { deriveServiceHostBearer } from "./serviceHostCredential";
 import type { ServiceHistoryHeld, ServiceHostedHold } from "./serviceHostedReplication";
 import { type ServiceKeptEdits } from "./storage/serviceKeptEdits";
+import type { StorageContext } from "./storage/context";
+import { pauseLiveRoom, recordLiveRoomCopyWritten, resumeLiveRoom } from "./storage/liveRoomPauses";
 import type { JsonValue } from "@dohc/workspace-engine-client";
 import type { WorkspaceAuth } from "@dohc/workspace-auth/betterAuth";
 import { createSessionActorResolver, type SessionKind } from "@dohc/workspace-auth/session";
@@ -28,7 +27,6 @@ import type { KnownRefusalWord } from "./serverLogWords";
 const cleanup: Array<() => Promise<void>> = [];
 afterEach(async () => {
   vi.restoreAllMocks();
-  vi.useRealTimers();
   for (const close of cleanup.splice(0).reverse()) await close();
 });
 const identity = { replicationEpoch: "epoch", streamIdentity: "stream" };
@@ -49,34 +47,11 @@ const keptPage = (kept: ServiceKeptEdits, cursor: JsonValue | undefined): JsonVa
 });
 const key = new Uint8Array(32).fill(17),
   namespace = "service-route-test";
-const serviceReplication = (storage: Parameters<typeof authorizeServiceHostReplication>[0]) =>
-  createServiceHostReplication({
-    activity: new DiscussionActivityHub(),
-    storage,
-    prefix: "dohc-service-v1.",
-    hostedFeed: true,
-    authorize: (input) => authorizeServiceHostReplication(storage, { key, namespace, ...input }),
-  });
 async function fixture() {
   const f = await ticketFixture();
   cleanup.push(f.close);
-  f.storage.claimWorkspaceIdentity({
-    workspaceId: scope.workspaceId,
-    replicationEpoch: "epoch",
-    streamIdentity: "stream",
-  });
-  f.raw
-    .prepare(
-      "INSERT INTO sync_relay_log(workspace_id,origin_id,origin_seq,op_kind,payload_json,recorded_at_ms,relay_seq) VALUES (?,'owner',0,'moment.append','{}',1,1)",
-    )
-    .run(scope.workspaceId);
-  f.raw
-    .prepare("INSERT INTO sync_relay_current_files VALUES (?,'main',?,?,'text',1)")
-    .run(scope.workspaceId, binding.currentPath, "b".repeat(64));
+  seedHostWorkspace(f);
   const history = createLiveJournalHistoryAuthority({ namespace, reconciled: true });
-  const blocked = new Map<string, ServiceActivationBlock>(),
-    pending = new Set<string>(),
-    prepared: RetirableServiceActivation[] = [];
   const host = {
     ready: vi.fn(() => false),
     reconcile: vi.fn(),
@@ -88,11 +63,11 @@ async function fixture() {
       (_document: { objectId: string }): { word: KnownRefusalWord; since: number } | undefined =>
         undefined,
     ),
-    blocked: vi.fn((document: { objectId: string }) => blocked.get(document.objectId)),
+    blocked: () => undefined,
     historyHeld: vi.fn(
       (_document: { objectId: string }): ServiceHistoryHeld | undefined => undefined,
     ),
-    unblock: vi.fn((document: { objectId: string }) => blocked.delete(document.objectId)),
+    unblock: () => false,
     diverged: vi.fn(
       (_row: { workspaceId: string; replicationEpoch: string; streamIdentity: string }) => false,
     ),
@@ -112,28 +87,12 @@ async function fixture() {
       ),
       copied: vi.fn(async (_kept: ServiceKeptEdits) => {}),
     },
-    // The documents whose native edits the host has not delivered yet. Stop fences only once none is pending.
-    // Otherwise it prepares the activation Stop retires, as `prepared` records, unless `running` is false.
-    pending,
-    prepared,
-    running: true,
     async stop<T>(
       document: { workspaceId: string; objectId: string },
       fence: (preparation?: ServiceHostRetirementPreparation) => T,
     ): Promise<T | "waiting"> {
-      if (pending.has(document.objectId)) return "waiting";
-      if (!host.running)
-        return stopWithoutSessionHost(
-          document,
-          { code: "host-not-loaded", sessionHost: "starting" },
-          fence,
-        );
       const candidate = f.storage.retirableServiceActivation(document);
-      if (candidate) prepared.push(candidate);
       return fence(candidate ? { ...candidate, assertCurrent() {} } : undefined);
-    },
-    block(objectId: string, why: ServiceActivationBlock = "refused") {
-      blocked.set(objectId, why);
     },
   };
   let actor = { workspaceId: scope.workspaceId, userId: "owner-1" };
@@ -167,15 +126,6 @@ async function fixture() {
       },
       ...(body === undefined ? {} : { body: JSON.stringify(body) }),
     });
-  const seed = (path: string, objectId: string, contentKind = "text") => {
-    f.raw
-      .prepare("INSERT INTO sync_relay_current_files VALUES (?,'main',?,?,?,1)")
-      .run(scope.workspaceId, path, "b".repeat(64), contentKind);
-    f.raw
-      .prepare(`INSERT INTO sync_relay_object_moments(workspace_id,object_id,relay_seq,moment_id,version_id,path,blob_sha256,content_kind,byte_length,recorded_at_ms)
-      VALUES (?,?,1,?,'main',?,?,?,1,1)`)
-      .run(scope.workspaceId, objectId, `moment-${objectId}`, path, "b".repeat(64), contentKind);
-  };
   const release = (objectId: string) =>
     f.storage.releaseServiceHostEnrollment({ workspaceId: scope.workspaceId, objectId, nowMs: 20 });
   return {
@@ -186,13 +136,23 @@ async function fixture() {
     handle,
     input,
     request,
-    seed,
     release,
     setActor(value: typeof actor) {
       actor = value;
     },
   };
 }
+
+it("answers malformed workspace escapes like other unknown service host paths", async () => {
+  const f = await fixture();
+  const { headers } = f.request();
+  const path = "https://relay.test/sync/%E0";
+  const enrollment = await f.handle(new Request(`${path}/live-host`, { headers }));
+  const replication = await serviceReplication(f.storage, { key, namespace })(
+    new Request(`${path}/log`, { headers }),
+  );
+  expect([enrollment.status, replication.status]).toEqual([404, 404]);
+});
 
 it("refuses the owner's phone session on every live-host route, and serves the owner's computer", async () => {
   const f = await fixture();
@@ -449,13 +409,74 @@ function deferredBody(method: string, url: string, headers: Record<string, strin
   };
 }
 
+const pauseNote = (f: Awaited<ReturnType<typeof fixture>>, copy: Uint8Array) =>
+  pauseLiveRoom(f.storage as StorageContext, {
+    document: {
+      workspaceId: scope.workspaceId,
+      mainVersionId: "main",
+      objectId: binding.objectId,
+      lineageClaimId: binding.lineageClaimId,
+    },
+    cause: "refused",
+    refusal: "provenance-refused",
+    named: [],
+    copy,
+    pausedAtMs: 1,
+  });
+
+it("tells the owner's list whether any note is paused, until its Resume and not just its copy", async () => {
+  const f = await fixture(),
+    context = f.storage as StorageContext,
+    copy = new Uint8Array([1, 2, 3]);
+  const hasPauses = async () => (await (await f.handle(f.request())).json()).hasPauses;
+  expect(await hasPauses()).toBe(false);
+  // A note that pauses while the list reads its documents is in the answer.
+  const list = f.storage.listServiceHostEnrollments.bind(f.storage);
+  let pauseId = "";
+  vi.spyOn(f.storage, "listServiceHostEnrollments").mockImplementationOnce((...input) => {
+    const rows = list(...input);
+    pauseId = pauseNote(f, copy);
+    return rows;
+  });
+  expect(await hasPauses()).toBe(true);
+  expect(
+    recordLiveRoomCopyWritten(
+      context,
+      scope.workspaceId,
+      pauseId,
+      createHash("sha256").update(copy).digest("hex"),
+    ),
+  ).toBe("recorded");
+  expect(f.storage.workspaceHasUnwrittenLivePause(scope.workspaceId)).toBe(false);
+  expect(await hasPauses()).toBe(true);
+  expect(resumeLiveRoom(context, scope.workspaceId, pauseId)).toBe("resumed");
+  expect(await hasPauses()).toBe(false);
+});
+
+it("tells the owner's list whether any share could be refused live editing", async () => {
+  const f = await fixture();
+  const answer = async (suffix = "") =>
+    (await f.handle(f.request("GET", undefined, {}, suffix))).json();
+  expect(await answer()).toMatchObject({ hasEditShares: true });
+  // Shares past the first page count, even when none on that page is a candidate.
+  const scan = vi.spyOn(f.storage, "scanServiceHostCandidateShares").mockReturnValueOnce({
+    shares: [],
+    nextCursor: { workspaceId: scope.workspaceId, shareId: scope.shareId },
+  });
+  expect(await answer()).toMatchObject({ hasEditShares: true });
+  scan.mockRestore();
+  f.raw.prepare("UPDATE sync_relay_share_grants SET access='read'").run();
+  expect(await answer()).toMatchObject({ hasEditShares: false });
+  expect(await answer("?refusals=1")).toEqual({ ok: true, refusals: [], nextCursor: null });
+});
+
 it("service replication refuses foreign workspaces and account administration", async () => {
   const f = await fixture(),
     bearer = deriveServiceHostBearer(
       f.storage.ensureOwnedLiveDocument({ intent: "share", ...f.input }),
       { key, namespace },
     );
-  const handler = serviceReplication(f.storage);
+  const handler = serviceReplication(f.storage, { key, namespace });
   for (const path of [
     "/sync/workspaces",
     "/sync/foreign/hosted/bootstrap",
@@ -486,54 +507,47 @@ it("service replication refuses foreign workspaces and account administration", 
   });
 });
 
-it.each(["log"] as const)(
-  "a service token revoked during the %s body cannot mutate storage",
-  async (kind) => {
-    const f = await fixture(),
-      bearer = deriveServiceHostBearer(
-        f.storage.ensureOwnedLiveDocument({ intent: "share", ...f.input }),
-        { key, namespace },
-      );
-    const handler = serviceReplication(f.storage);
-    const pending = deferredBody(
-      "POST",
-      `https://relay.test/sync/${scope.workspaceId}/hosted/${kind}`,
-      {
-        authorization: `Bearer ${bearer}`,
-        "content-type": "application/json",
-      },
+it("a service token revoked during the log body cannot mutate storage", async () => {
+  const f = await fixture(),
+    bearer = deriveServiceHostBearer(
+      f.storage.ensureOwnedLiveDocument({ intent: "share", ...f.input }),
+      { key, namespace },
     );
-    const result = handler(pending.request);
-    await pending.started;
-    f.storage.setServiceHostEnrollmentEnabled({ ...f.input, enabled: false });
-    f.release(binding.objectId);
-    pending.finish(
-      new TextEncoder().encode(
-        JSON.stringify({
-          replicationEpoch: "epoch",
-          streamIdentity: "stream",
-          originId: "service-host:native",
-          ops: [
-            {
-              originSeq: 0,
-              opKind: "moment.append",
-              recordedAtMs: 10,
-              payload: { operation: "write" },
-            },
-          ],
-        }),
-      ),
-    );
-    expect((await result).status).toBe(404);
-    expect(
-      f.storage.fetchLogCoordinate({
-        workspaceId: scope.workspaceId,
+  const handler = serviceReplication(f.storage, { key, namespace });
+  const pending = deferredBody("POST", `https://relay.test/sync/${scope.workspaceId}/hosted/log`, {
+    authorization: `Bearer ${bearer}`,
+    "content-type": "application/json",
+  });
+  const result = handler(pending.request);
+  await pending.started;
+  f.storage.setServiceHostEnrollmentEnabled({ ...f.input, enabled: false });
+  f.release(binding.objectId);
+  pending.finish(
+    new TextEncoder().encode(
+      JSON.stringify({
+        replicationEpoch: "epoch",
+        streamIdentity: "stream",
         originId: "service-host:native",
-        originSeq: 0,
+        ops: [
+          {
+            originSeq: 0,
+            opKind: "moment.append",
+            recordedAtMs: 10,
+            payload: { operation: "write" },
+          },
+        ],
       }),
-    ).toBeNull();
-  },
-);
+    ),
+  );
+  expect((await result).status).toBe(404);
+  expect(
+    f.storage.fetchLogCoordinate({
+      workspaceId: scope.workspaceId,
+      originId: "service-host:native",
+      originSeq: 0,
+    }),
+  ).toBeNull();
+});
 
 it("retires an owner document, lists it separately, and resumes its retained identity without a supplied share", async () => {
   const f = await fixture(),
@@ -559,6 +573,8 @@ it("retires an owner document, lists it separately, and resumes its retained ide
     ok: true,
     diverged: false,
     documents: [],
+    hasPauses: false,
+    hasEditShares: true,
   });
   discoverServiceHostDocuments(f.storage);
   expect(f.storage.listServiceHostEnrollments()).toEqual([]);
@@ -576,7 +592,7 @@ it("retires an owner document, lists it separately, and resumes its retained ide
     nextCursor: null,
   });
   // Stopped but undrained: the host's credential still reads the empty scope, and its release ends it.
-  const replication = serviceReplication(f.storage);
+  const replication = serviceReplication(f.storage, { key, namespace });
   const bootstrap = () =>
     replication(
       new Request(`https://relay.test/sync/${scope.workspaceId}/hosted/bootstrap`, {

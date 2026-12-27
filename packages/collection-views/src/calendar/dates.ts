@@ -190,12 +190,6 @@ export function formatCalendarDate(date: Date): string {
   return format(date, "MMM d, yyyy");
 }
 
-/** The day a record's date value names, or null when it names none. */
-export function day(value: string): Date | null {
-  const parsed = parse(value, DATE_VALUE_FORMAT, new Date());
-  return isValid(parsed) ? parsed : null;
-}
-
 /** The record day closest to the month grid around `month`, the later one on a tie, or null when the grid shows one. */
 export function nearestDay(month: Date, days: readonly Date[]): Date | null {
   const first = startOfWeek(startOfMonth(month)),
@@ -220,6 +214,6 @@ export function nearestDay(month: Date, days: readonly Date[]): Date | null {
 export function nearestRecordDay(month: Date, dates: readonly string[]): Date | null {
   return nearestDay(
     month,
-    dates.flatMap((value) => day(value) ?? []),
+    dates.flatMap((value) => parseIsoDate(value) ?? []),
   );
 }

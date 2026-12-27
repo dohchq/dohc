@@ -1,8 +1,9 @@
+import { HeaderIcon } from "./HeaderIcon";
 import { supportsDatasetSort } from "@dohc/security-contract/dataset-sort";
 import { collectionWords } from "@dohc/interface-words/collections";
 import { chatWords, noticesWords } from "@dohc/interface-words/notices";
 import { haptics } from "../haptics";
-import { Stack, useFocusEffect, useLocalSearchParams, useNavigation, useRouter } from "expo-router";
+import { Stack, useLocalSearchParams, useNavigation, useRouter } from "expo-router";
 import {
   ArrowUpDown,
   ChevronRight,
@@ -39,10 +40,11 @@ import { useAccountStores, useSignIn } from "../account/AccountProvider";
 import { useCanvasSession } from "../canvas/CanvasSession";
 import { useLatest } from "../useLatest";
 import { ProblemLine } from "../account/ProblemLine";
-import { outsideLink } from "../apps/appNavigation";
+import { outsideLink } from "@dohc/workspace-contracts/browser-url";
 import { openWebLink } from "../openWebLink";
 import { useBackCloses } from "../backCloses";
 import { choose, confirm } from "../confirm";
+import { useShowing, useVisible } from "../conversation/useVisible";
 import { ActionPill } from "../notices/ActionPill";
 import type {
   CollectionField,
@@ -58,7 +60,7 @@ import { RowPressable } from "../useRowPress";
 import { EmptyLine, HoldRow, ScreenFailure } from "../workspace/ListStates";
 import { useProblemText } from "../workspace/useView";
 import {
-  editorKind,
+  hasFieldEditor,
   leadField,
   fieldEditorRoute,
   recordName,
@@ -84,7 +86,6 @@ import {
 import type { KeptChange } from "./keptChanges";
 import { addRecord, KeptChangeLine, tryAgain } from "./KeptChangeLine";
 import { NewRecordSheet } from "./NewRecordSheet";
-import { SpringPressable } from "../SpringPressable";
 import { RipplePressable } from "../RipplePressable";
 
 // A Collection's records, from Home, and one record. The list reads its first table, or the one chosen, 50 records at
@@ -249,10 +250,15 @@ function Records({
   useBackCloses(changed, clearQuery);
   const open = useCallback(
     (record: CollectionRecord) => {
-      collections.openRecord(record);
-      router.push("/collection-record");
+      if (
+        view &&
+        navigation.isFocused() &&
+        collections.view() === view &&
+        collections.openRecord(record)
+      )
+        router.push("/collection-record");
     },
-    [router, collections],
+    [router, collections, view, navigation],
   );
   const added = (opened: boolean) => {
     if (opened && navigation.isFocused()) router.push("/collection-record");
@@ -410,12 +416,8 @@ function Records({
           ? () => (
               <View style={styles.headerButtons}>
                 {showSort ? (
-                  <SpringPressable
+                  <HeaderIcon
                     onPress={() => headerActions.current.pickSort()}
-                    hitSlop={8}
-                    android_ripple={ripple(theme, true)}
-                    style={({ pressed }) => [styles.headerButton, pressOpacity(pressed, 0.7)]}
-                    accessibilityRole="button"
                     accessibilityLabel={sortLabel}
                   >
                     <ArrowUpDown
@@ -423,24 +425,20 @@ function Records({
                       color={sorted ? theme.accent : theme.ink}
                       strokeWidth={2}
                     />
-                  </SpringPressable>
+                  </HeaderIcon>
                 ) : null}
                 {!showCreate ? null : savingNew ? (
                   <View style={styles.headerButton}>
                     <ActivityIndicator accessibilityLabel={collectionWords.saving} />
                   </View>
                 ) : (
-                  <SpringPressable
+                  <HeaderIcon
                     onPress={() => headerActions.current.create()}
                     disabled={createDisabled}
-                    hitSlop={8}
-                    android_ripple={ripple(theme, true)}
-                    style={({ pressed }) => [styles.headerButton, pressOpacity(pressed, 0.7)]}
-                    accessibilityRole="button"
                     accessibilityLabel={collectionWords.newRecord}
                   >
                     <Plus size={24} color={theme.ink} strokeWidth={2} />
-                  </SpringPressable>
+                  </HeaderIcon>
                 )}
               </View>
             )
@@ -707,6 +705,7 @@ const RecordRow = memo(function RecordRow(props: {
  * saving, or why it didn't save with what to do next. Undo in the header reverses the last saved edit.
  */
 export function RecordScreen() {
+  const showing = useShowing(useVisible());
   const theme = useTheme();
   const insets = useSafeAreaInsets();
   const router = useRouter();
@@ -728,23 +727,64 @@ export function RecordScreen() {
   useEffect(() => () => collections?.closeRecord(), [collections]);
   const opened = view?.opened;
   const table = view?.description?.tables.find((table) => table.tableId === opened?.tableId);
-  const deletion =
-    view && opened
-      ? actions.get(recordKey(view.datasetId, opened.tableId, opened.record.id))
-      : undefined;
-  const deleted = deletion?.state.kind === "saved";
-  useFocusEffect(
-    useCallback(() => {
-      if (deleted && router.canGoBack()) router.back();
-    }, [deleted, router]),
+  const deletion = [...actions.values()].find(
+    (a) => a.kind === "delete" && a.request.datasetId === view?.datasetId,
   );
+  const deleted = deletion?.state.kind === "saved";
+  const needsServerUpdate = deletion?.kind === "delete" && deletion.needsServerUpdate;
+  const follow = async (work: Promise<boolean>, active: () => boolean) => {
+    if ((await work) && active() && navigation.isFocused() && router.canGoBack()) router.back();
+  };
+  const deleteLine = () => {
+    if (!collections || deletion?.kind !== "delete" || deleted || deletion.state.kind === "saving")
+      return null;
+    const { datasetId, tableId, recordId } = deletion.request;
+    const key = recordKey(datasetId, tableId, recordId);
+    return (
+      <View style={styles.change}>
+        {needsServerUpdate && (
+          <Text style={{ color: theme.muted }}>{collectionWords.deleteServerUpdate}</Text>
+        )}
+        {deletion.uncertain &&
+          deletion.state.kind !== "failed" &&
+          deletion.state.kind !== "unconfirmed" && (
+            <Text accessibilityRole="alert" style={{ color: theme.danger }}>
+              {collectionWords.notConfirmed}
+            </Text>
+          )}
+        <ChangeLine
+          state={deletion.state}
+          cause={problemText}
+          blocked={changes.get(key)?.state.kind === "saving"}
+          onRetry={
+            deletion.retired
+              ? undefined
+              : () => {
+                  const active = showing();
+                  void follow(collections.retryAction(deletion, active), active);
+                }
+          }
+          onReload={() => {
+            if (collections.actions().get(key) !== deletion) return;
+            collections.discardAction(key, deletion);
+            if (opened) void collections.reloadRecord();
+            else void collections.reload();
+          }}
+          onDiscard={() => collections.discardAction(key, deletion)}
+        />
+      </View>
+    );
+  };
   if (!collections || !view || !opened || !table)
-    return <ScreenFailure text={collectionWords.recordMissing} />;
+    return deleteLine() ?? <ScreenFailure text={collectionWords.recordMissing} />;
   const { record, files, relations } = opened;
   const key = recordKey(view.datasetId, table.tableId, record.id);
   const last = changes.get(key);
   const deleting = deleted || deletion?.state.kind === "saving";
   const askDelete = async () => {
+    const active = showing();
+    const remove = collections.deleteIntent(opened, active);
+    if (!remove) return;
     if (
       await confirm({
         title: collectionWords.deleteRecordTitle,
@@ -753,7 +793,7 @@ export function RecordScreen() {
         destructive: true,
       })
     )
-      collections.remove();
+      if (active()) await follow(remove(), active);
   };
   const lead = leadField(table);
   const title = recordName(lead, record.values, files, relations);
@@ -796,7 +836,7 @@ export function RecordScreen() {
       />
     );
   };
-  const canDelete = table.canDelete && record.version !== null;
+  const canDelete = collections.canDelete(opened);
   return (
     <ScrollView
       contentInsetAdjustmentBehavior="automatic"
@@ -808,7 +848,7 @@ export function RecordScreen() {
         undo={undo}
         canDelete={canDelete}
         deleting={deleting}
-        deleteBlocked={last?.state.kind === "saving"}
+        deleteBlocked={last?.state.kind === "saving" || !!deletion || !!view.problem}
         onUndo={() => collections.undo(key)}
         onDelete={askDelete}
       />
@@ -818,20 +858,10 @@ export function RecordScreen() {
           onRetry={() => void (view.problem?.more ? collections.more() : collections.reload())}
         />
       ) : null}
-      {deletion ? (
-        <ChangeLine
-          state={deletion.state}
-          cause={problemText}
-          onRetry={() => void collections.retryAction(key)}
-          blocked={last?.state.kind === "saving"}
-          onReload={() =>
-            void collections
-              .reloadRecord()
-              .then((read) => (read ? collections.discardAction(key) : false))
-          }
-          onDiscard={() => void collections.discardAction(key)}
-        />
-      ) : null}
+      {!needsServerUpdate && table.canDelete && !view.description?.supportsDeleteHistory && (
+        <Text style={{ color: theme.muted }}>{collectionWords.deleteServerUpdate}</Text>
+      )}
+      {deleteLine()}
       {/* A field the rules dropped can't show its change, which still holds the other fields back. Reload has no editor
           to open for it, so it goes only by Discard. */}
       {last && !table.fields.some((field) => field.fieldId === last.change.fieldId)
@@ -846,7 +876,7 @@ export function RecordScreen() {
           : record;
         const editable =
           field.editable &&
-          editorKind(field) !== null &&
+          hasFieldEditor(field) &&
           record.version !== null &&
           !changeBlocks(last, field.fieldId) &&
           !deleting;
@@ -894,7 +924,7 @@ export function RecordScreen() {
             {pending
               ? changeLine(
                   pending,
-                  field.editable && editorKind(field) ? () => void reload(pending) : undefined,
+                  field.editable && hasFieldEditor(field) ? () => void reload(pending) : undefined,
                 )
               : null}
           </View>
@@ -910,7 +940,7 @@ const NO_ACTIONS: ReadonlyMap<string, RecordAction> = new Map();
 interface ChangeLineProps {
   state: RecordChange["state"] | RecordAction["state"];
   cause(problem: ReadProblem): string;
-  onRetry(): void;
+  onRetry?(): void;
   blocked?: boolean;
   onReload?(): void;
   onDiscard(): void;
@@ -922,31 +952,32 @@ function ChangeLine(props: ChangeLineProps) {
   const { state } = props;
   if (state.kind === "saving" || state.kind === "saved") return null;
   const stale = state.kind === "refused" && state.code === "stale_record";
+  const canReload = state.kind !== "failed" && (state.kind !== "refused" || stale);
   const text =
     state.kind === "failed"
       ? [collectionWords.notConfirmed, state.problem && props.cause(state.problem)]
           .filter(Boolean)
           .join(" ")
-      : state.kind === "historyChanged"
-        ? collectionWords.historyChanged
-        : state.kind === "rulesChanged"
-          ? collectionWords.rulesChanged
-          : stale
-            ? collectionWords.recordChanged
-            : collectionWords.refused(state.message);
+      : state.kind === "refused"
+        ? stale
+          ? collectionWords.recordChanged
+          : collectionWords.refused(state.message)
+        : state.kind === "unconfirmed"
+          ? collectionWords.notConfirmed
+          : collectionWords[state.kind];
   return (
     <View style={styles.change}>
       <Text style={[styles.changeText, { color: theme.danger }]} accessibilityRole="alert">
         {text}
       </Text>
       <View style={styles.actions}>
-        {state.kind === "failed" ? (
+        {state.kind === "failed" && props.onRetry ? (
           <ActionPill
             label={noticesWords.tryAgain}
             onPress={props.onRetry}
             disabled={props.blocked}
           />
-        ) : props.onReload && (state.kind === "rulesChanged" || stale) ? (
+        ) : props.onReload && canReload ? (
           <ActionPill label={collectionWords.reload} onPress={props.onReload} />
         ) : null}
         <ActionPill label={chatWords.discard} onPress={props.onDiscard} />
@@ -1080,33 +1111,25 @@ function RecordHeader({
           ? () => (
               <View style={styles.headerButtons}>
                 {undo ? (
-                  <SpringPressable
+                  <HeaderIcon
                     onPress={() => headerActions.current.undo()}
-                    hitSlop={8}
-                    android_ripple={ripple(theme, true)}
-                    style={({ pressed }) => [styles.headerButton, pressOpacity(pressed, 0.7)]}
-                    accessibilityRole="button"
                     accessibilityLabel={collectionWords.undoLastEdit}
                   >
                     <Undo2 size={22} color={theme.ink} strokeWidth={2} />
-                  </SpringPressable>
+                  </HeaderIcon>
                 ) : null}
                 {!canDelete ? null : deleting ? (
                   <View style={styles.headerButton}>
                     <ActivityIndicator accessibilityLabel={collectionWords.saving} />
                   </View>
                 ) : (
-                  <SpringPressable
+                  <HeaderIcon
                     onPress={() => void headerActions.current.askDelete()}
                     disabled={deleteBlocked}
-                    hitSlop={8}
-                    android_ripple={ripple(theme, true)}
-                    style={({ pressed }) => [styles.headerButton, pressOpacity(pressed, 0.7)]}
-                    accessibilityRole="button"
                     accessibilityLabel={collectionWords.deleteRecord}
                   >
                     <Trash2 size={22} color={theme.danger} strokeWidth={2} />
-                  </SpringPressable>
+                  </HeaderIcon>
                 )}
               </View>
             )

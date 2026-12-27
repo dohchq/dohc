@@ -528,8 +528,7 @@ export function serverChats(
 
 /**
  * The store without the threads and attachments that name a secret file, by their hint or by where `place` puts their
- * object. A thread's own decisions, reactions, messages and
- * projection answer only for a thread it lists.
+ * object. Direct thread reads have their own checks.
  */
 function withoutSecretFiles(
   store: ChatReadStore,
@@ -641,8 +640,6 @@ function withoutSecretFiles(
   return {
     store: {
       ...store,
-      listChannels: async (input) => await store.listChannels(input),
-      getThreadProjection: async (input) => await store.getThreadProjection(input),
       listThreads: async (input) => await threads(await store.listThreads(input)),
       listThreadsForFile: async (input) => await threads(await store.listThreadsForFile(input)),
       listChannelThreads: async (input) => {

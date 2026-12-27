@@ -24,9 +24,8 @@
     &::after {content:"";position:absolute;inset:0}
     & .cv-ink-tools {z-index:1}
   }
-  &[data-cv-panning],
-  &[data-cv-panning] * {
-    cursor: grabbing !important;
+  &[data-cv-panning] {
+    cursor: grabbing;
   }
   &[data-cv-dragging] {
     user-select: none;
@@ -53,6 +52,12 @@
   border-radius: var(--cv-radius);
   outline: none;
 
+  /* Until the first move gives the stage pointer capture, only the widget
+     under the press needs its own cursors overridden. */
+  &[data-cv-pan-origin],
+  &[data-cv-pan-origin] * {
+    cursor: grabbing !important;
+  }
   &[inert] {
     visibility: hidden;
   }

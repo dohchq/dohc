@@ -14,10 +14,16 @@ type StoredKeys = { readonly _map: Map<string, Y.Item> };
  * values. An item of any other kind holds none, because Yjs and yrs read such an item differently.
  */
 export function storedValue(holder: StoredKeys | undefined, key: string): unknown {
+  return storedContent(holder, key)?.arr.at(-1);
+}
+
+// Node accounting counts a present attribute even when its last value is undefined.
+export function storedContent(
+  holder: StoredKeys | undefined,
+  key: string,
+): Y.ContentAny | undefined {
   const item = holder?._map.get(key);
-  return item && !item.deleted && item.content instanceof Y.ContentAny
-    ? item.content.arr.at(-1)
-    : undefined;
+  return item && !item.deleted && item.content instanceof Y.ContentAny ? item.content : undefined;
 }
 
 /** Whether a note's body is one sequence. Reads the stored marker, and declares no root. */

@@ -1,10 +1,10 @@
 // @vitest-environment jsdom
-import { act, cleanup, fireEvent, render, screen, within } from "@testing-library/react";
+import { cleanup, fireEvent, render, screen, within } from "@testing-library/react";
 import { afterEach, describe, expect, it, onTestFinished, vi } from "vitest";
 import type { CollectionRecord } from "@dohc/workspace-contracts";
 import { RecordProperties, type RecordPropertiesProps } from "./RecordProperties";
-import type { CollectionCellChange, TableCellStatus, TableCellStatuses } from "../table/TableView";
-import { indexedValue, makeRecord, makeSchema } from "../testSupport";
+import type { CollectionCellChange } from "../table/TableView";
+import { statusStore, indexedValue, makeRecord, makeSchema } from "../testSupport";
 
 afterEach(cleanup);
 
@@ -31,24 +31,6 @@ const record = (id = "rec-a", title = "Task a"): CollectionRecord =>
     indexedValue("link", "https://example.com"),
     indexedValue("notes", null),
   ]);
-
-function statusStore(initial: Record<string, TableCellStatus> = {}) {
-  let statuses = new Map(Object.entries(initial));
-  const listeners = new Set<() => void>();
-  const store: TableCellStatuses = {
-    subscribe: (listener) => {
-      listeners.add(listener);
-      return () => listeners.delete(listener);
-    },
-    get: (recordId, field) => statuses.get(`${recordId}:${field}`),
-  };
-  const set = (next: Record<string, TableCellStatus>) =>
-    act(() => {
-      statuses = new Map(Object.entries(next));
-      for (const listener of listeners) listener();
-    });
-  return { store, set };
-}
 
 function renderProperties(props: Partial<RecordPropertiesProps> = {}) {
   const changes: CollectionCellChange[] = [];
@@ -135,6 +117,30 @@ describe("a record's properties", () => {
     render(<RecordProperties schema={schema} record={record()} />);
     expect(screen.queryAllByRole("button")).toEqual([]);
     expect(screen.getByRole<HTMLInputElement>("checkbox").disabled).toBe(true);
+  });
+
+  it("saves nothing from a value still being saved, closed untouched after that value was undone", () => {
+    const { store, set } = statusStore({ "rec-a:title": { state: "pending", value: "Sending" } });
+    const { changes } = renderProperties({ cellStatuses: store });
+    const input = openEditor("title").querySelector("input")!;
+    expect(input.value).toBe("Sending");
+    set({ "rec-a:title": { state: "pending", value: "Task a" } });
+    fireEvent.keyDown(input, { key: "Enter" });
+    expect(changes).toEqual([]);
+  });
+
+  it.each([
+    ["saves nothing from the date a cell has, typed again", {}, []],
+    ["saves the date an Undo is taking back, typed again", { undone: true }, ["2026-12-25"]],
+  ] as const)("%s", (_what, undoing, saved) => {
+    const { store } = statusStore({
+      "rec-a:due": { state: "pending", value: "2026-12-25", ...undoing },
+    });
+    const { changes } = renderProperties({ cellStatuses: store });
+    const input = openEditor("due").querySelector("input")!;
+    for (const value of ["", "2026-12-25"]) fireEvent.change(input, { target: { value } });
+    fireEvent.keyDown(input, { key: "Enter" });
+    expect(changes.map((change) => change.value)).toEqual(saved);
   });
 
   it("shows a change the host has not confirmed in each state, with its actions", () => {

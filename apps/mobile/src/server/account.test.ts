@@ -367,8 +367,6 @@ describe("signing out", () => {
     expect(empty).not.toHaveBeenCalled();
   });
 
-  /** An account whose Sign out hook waits for `cleanup`, then rejects before `leave`, as a failed outbox delete does. */
-
   it("ends this phone's session on the server first, then deletes the token", async () => {
     const { server, tokens, account } = setup();
     await account.restore();
@@ -429,14 +427,101 @@ describe("signing out", () => {
     expect(relaunched.state()).toMatchObject({ status: "signed-out", pendingSignOut: null });
   });
 
+  it("keeps the pending sign-out through a refused keychain read, clear or marker delete", async () => {
+    const { server, tokens } = setup();
+    const { pending, rows } = memoryPending();
+    server.on("GET", "/sync/account/sessions", "offline");
+    const account = createAccount({
+      store: tokens.store,
+      fetch: server.fetch,
+      pendingSignOuts: pending,
+    });
+    await account.restore();
+    await expect(account.signOut()).rejects.toBeInstanceOf(ServerError);
+    const forget = () => account.forgetPendingSignOut(account.state());
+    tokens.failLoads(1);
+    await forget();
+    expect(tokens.log).toEqual([]);
+    tokens.failClears(1);
+    await forget();
+    expect(tokens.current()).toEqual(SAVED);
+    vi.spyOn(pending, "end").mockRejectedValueOnce(new Error("disk full"));
+    await forget();
+    expect(tokens.current()).toBeNull();
+    expect(rows.size).toBe(1);
+    expect(account.state()).toMatchObject({ pendingSignOut: "forget-failed" });
+    await expect(account.signIn(SAVED.origin, vi.fn())).rejects.toThrow("still signing out");
+    await forget();
+    expect(rows.size).toBe(0);
+    expect(account.state()).toMatchObject({ pendingSignOut: null, origin: null });
+    expect(server.paths()).toEqual(["GET /sync/account/sessions"]);
+  });
+
+  it("serializes Forget with Retry and ignores a confirmation from an earlier sign-out", async () => {
+    const { server, tokens, account } = setup();
+    server.on("GET", "/sync/account/sessions", "offline");
+    await account.restore();
+    await expect(account.signOut()).rejects.toBeInstanceOf(ServerError);
+    const first = account.state();
+    const retry = account.signOut();
+    await account.forgetPendingSignOut(first);
+    await expect(retry).rejects.toBeInstanceOf(ServerError);
+    await account.forgetPendingSignOut(first);
+    expect(tokens.current()).toEqual(SAVED);
+    const latest = account.state();
+    const release = tokens.holdLoads();
+    const clearing = account.forgetPendingSignOut(latest);
+    const duplicate = account.forgetPendingSignOut(latest);
+    const lateRetry = account.signOut();
+    await expect(account.signIn(SAVED.origin, vi.fn())).rejects.toThrow("still signing out");
+    release();
+    await Promise.all([clearing, duplicate, lateRetry]);
+    expect(tokens.log).toEqual(["clear"]);
+    expect(server.calls).toHaveLength(2);
+    serveSignIn(server);
+    await account.signIn(SAVED.origin, vi.fn());
+    await account.forgetPendingSignOut(latest);
+    expect(tokens.current()?.token).toBe("tok-2");
+    expect(signedIn(account).isCurrent()).toBe(true);
+  });
+
+  it("does not offer Forget when a retry fails to clear local work", async () => {
+    const { server, tokens } = setup();
+    server.on("GET", "/sync/account/sessions", "offline");
+    let refuse = false;
+    const account = createAccount({
+      store: tokens.store,
+      fetch: server.fetch,
+      onSignOut: async (leave) => {
+        if (refuse) throw new Error("not deleted");
+        await leave();
+      },
+    });
+    await account.restore();
+    await expect(account.signOut()).rejects.toBeInstanceOf(ServerError);
+    refuse = true;
+    await expect(account.signOut()).rejects.toThrow("not deleted");
+    expect(account.state()).toMatchObject({ pendingSignOut: "cleanup-failed" });
+    await account.forgetPendingSignOut(account.state());
+    expect(tokens.current()).toEqual(SAVED);
+  });
+
+  it("never clears another sign-in from the keychain, even with the same token on another server", async () => {
+    const { server, tokens, account } = setup();
+    server.on("GET", "/sync/account/sessions", "offline");
+    await account.restore();
+    await expect(account.signOut()).rejects.toBeInstanceOf(ServerError);
+    const replacement = { ...SAVED, origin: "https://another.example.com" };
+    await tokens.store.save(replacement);
+    await account.forgetPendingSignOut(account.state());
+    expect(tokens.current()).toEqual(replacement);
+    expect(account.state()).toMatchObject({ pendingSignOut: "forget-failed" });
+  });
+
   it("shows a failed delete, still revokes, and never signs in with that token again", async () => {
     const { server, tokens, account } = setup();
     await account.restore();
-    server.on("GET", "/sync/account/sessions", SESSIONS);
-    server.on("POST", "/sync/account/sessions/s-phone/revoke", {
-      status: 200,
-      body: { ok: true, sessionId: "s-phone" },
-    });
+    serveSessionEnd(server);
     tokens.failClears(1);
     await expect(account.signOut()).resolves.toBeUndefined();
     expect(account.state()).toEqual({

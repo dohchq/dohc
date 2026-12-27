@@ -3,7 +3,6 @@ export {
   createLiveJournalReplays,
   createLiveMarkdownJournalValidator,
   createLiveMarkdownRegistrationValidator,
-  liveEditFitsCopy,
   liveEditReads,
   liveEditRefusal,
   liveSaveFit,

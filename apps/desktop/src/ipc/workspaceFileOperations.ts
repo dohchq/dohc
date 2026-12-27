@@ -32,6 +32,18 @@ import {
 import type { OperationTable } from "./operationTable";
 import { DocumentPreviewResult } from "./documentPreview";
 
+const mutationReason =
+  "The mutation owner retains renderer admission, writable/share checks, and its mutation lease.";
+const mutationCheck = {
+  check: "workspaceFileMutationOwner.runAdmittedMutation + withStaleSensitiveWorkspaceOperation",
+  reason: mutationReason,
+} as const;
+const dialogCheck = {
+  check: "exactRendererWorkspaceReferences.capture/withReference",
+  reason:
+    "The handler captures the workspace before the native dialog and rechecks that exact reference after it closes.",
+} as const;
+
 export const workspaceFileOperations = {
   listWorkspaceFiles: {
     capabilityId: "file.list",
@@ -48,12 +60,7 @@ export const workspaceFileOperations = {
     channel: "desktop:create-workspace-file",
     scope: "workspace",
     guard: "trusted-sender",
-    handlerCheck: {
-      check:
-        "workspaceFileMutationOwner.runAdmittedMutation + withStaleSensitiveWorkspaceOperation",
-      reason:
-        "The mutation owner retains renderer admission, writable/share checks, and its mutation lease.",
-    },
+    handlerCheck: mutationCheck,
     payload: CreateWorkspaceFilePayload,
     result: CreateWorkspaceFileResult,
   },
@@ -62,12 +69,7 @@ export const workspaceFileOperations = {
     channel: "desktop:create-workspace-folder",
     scope: "workspace",
     guard: "trusted-sender",
-    handlerCheck: {
-      check:
-        "workspaceFileMutationOwner.runAdmittedMutation + withStaleSensitiveWorkspaceOperation",
-      reason:
-        "The mutation owner retains renderer admission, writable/share checks, and its mutation lease.",
-    },
+    handlerCheck: mutationCheck,
     payload: CreateWorkspaceFolderPayload,
     result: CreateWorkspaceFileResult,
   },
@@ -79,8 +81,7 @@ export const workspaceFileOperations = {
     handlerCheck: {
       check:
         "workspaceFileMutationOwner.runAdmittedMutation + moveWorkspacePathByHand/withExclusiveWorkspaceOperation",
-      reason:
-        "The mutation owner retains renderer admission, writable/share checks, and its mutation lease.",
+      reason: mutationReason,
     },
     payload: MoveWorkspacePathPayload,
     result: MoveWorkspacePathResult,
@@ -93,8 +94,7 @@ export const workspaceFileOperations = {
     handlerCheck: {
       check:
         "workspaceFileMutationOwner.runAdmittedMutation + deleteWorkspacePathByHand/withExclusiveWorkspaceOperation",
-      reason:
-        "The mutation owner retains renderer admission, writable/share checks, and its mutation lease.",
+      reason: mutationReason,
     },
     payload: DeleteWorkspacePathPayload,
     result: DeleteWorkspacePathResult,
@@ -107,8 +107,7 @@ export const workspaceFileOperations = {
     handlerCheck: {
       check:
         "workspaceFileMutationOwner.runAdmittedMutation + undoWorkspaceHistoryOperation/withExclusiveWorkspaceOperation",
-      reason:
-        "The mutation owner retains renderer admission, writable/share checks, and its mutation lease.",
+      reason: mutationReason,
     },
     payload: UndoHistoryOperationPayload,
     result: UndoHistoryOperationResult,
@@ -118,11 +117,7 @@ export const workspaceFileOperations = {
     channel: "desktop:export-workspace-zip",
     scope: "workspace",
     guard: "trusted-sender",
-    handlerCheck: {
-      check: "exactRendererWorkspaceReferences.capture/withReference",
-      reason:
-        "The handler captures the workspace before the native dialog and rechecks that exact reference after it closes.",
-    },
+    handlerCheck: dialogCheck,
     payload: ExportWorkspaceZipPayload,
     result: ExportWorkspaceZipResult,
   },
@@ -131,11 +126,7 @@ export const workspaceFileOperations = {
     channel: "desktop:export-document-file",
     scope: "workspace",
     guard: "trusted-sender",
-    handlerCheck: {
-      check: "exactRendererWorkspaceReferences.capture/withReference",
-      reason:
-        "The handler captures the workspace before the native dialog and rechecks that exact reference after it closes.",
-    },
+    handlerCheck: dialogCheck,
     payload: ExportDocumentFilePayload,
     result: ExportDocumentFileResult,
   },
@@ -188,12 +179,7 @@ export const workspaceFileOperations = {
     channel: "desktop:write-workspace-text",
     scope: "workspace",
     guard: "trusted-sender",
-    handlerCheck: {
-      check:
-        "workspaceFileMutationOwner.runAdmittedMutation + withStaleSensitiveWorkspaceOperation",
-      reason:
-        "The mutation owner retains renderer admission, writable/share checks, and its mutation lease.",
-    },
+    handlerCheck: mutationCheck,
     payload: WriteWorkspaceTextPayload,
     result: WriteWorkspaceTextResult,
   },
@@ -202,12 +188,7 @@ export const workspaceFileOperations = {
     channel: "desktop:write-workspace-asset",
     scope: "workspace",
     guard: "trusted-sender",
-    handlerCheck: {
-      check:
-        "workspaceFileMutationOwner.runAdmittedMutation + withStaleSensitiveWorkspaceOperation",
-      reason:
-        "The mutation owner retains renderer admission, writable/share checks, and its mutation lease.",
-    },
+    handlerCheck: mutationCheck,
     payload: WriteWorkspaceAssetPayload,
   },
   pickImageFiles: {
@@ -215,11 +196,7 @@ export const workspaceFileOperations = {
     channel: "desktop:pick-image-files",
     scope: "workspace",
     guard: "trusted-sender",
-    handlerCheck: {
-      check: "exactRendererWorkspaceReferences.capture/withReference",
-      reason:
-        "The handler captures the workspace before the native dialog and rechecks that exact reference after it closes.",
-    },
+    handlerCheck: dialogCheck,
     payload: PickImageFilesPayload,
     result: PickImageFilesResult,
   },

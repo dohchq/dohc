@@ -1,6 +1,6 @@
-import { createHash, randomUUID } from "node:crypto";
+import { sha256Hex } from "@dohc/workspace-core/hash";
+import { randomUUID } from "node:crypto";
 import { isUtf8 } from "node:buffer";
-import { createReadStream } from "node:fs";
 import { lstat, mkdir, readdir, readFile, realpath } from "node:fs/promises";
 import { createRequire } from "node:module";
 import { join, relative, sep } from "node:path";
@@ -19,6 +19,7 @@ import type { VersionedLiveAdapter } from "@dohc/workspace-engine-client";
 import type { ApprovalAgent } from "@dohc/security-contract/approval-provenance";
 import type { OwnerAppPublicationRequest } from "@dohc/cli/app-publication";
 import { atomicWriteFile } from "../atomicReplaceFile";
+import { fileSha256 } from "./fileSha256";
 import { createLocalOwnerAppPublicationHandler } from "../ipc/localOwnerAppPublication";
 import { promotedAppFiles } from "../ipc/appSourceFiles";
 import {
@@ -41,11 +42,12 @@ import { createLocalUnconnectedApps, localUnconnectedAppStorage } from "./localU
 import {
   approvedOperation,
   datasetCapabilitiesOf,
+  localDatasetAppId,
   localDatasetAppStorage,
   selectDatasetCapability,
 } from "./localDatasetApps";
 import type { OwnerDatasetData } from "./remoteDataset";
-import { createServerDatasetApps, localDatasetAppId } from "./serverDatasetApps";
+import { createServerDatasetApps } from "./serverDatasetApps";
 import { JOINED_BY_ANOTHER_ACCOUNT } from "../ipc/joinedAccountWords";
 import { personalAppsAllowed } from "./shareViewMarker";
 import { recordedShareSelector } from "./shareViewRecords";
@@ -59,7 +61,6 @@ type SourceAdapter = Pick<
   "captureSourceMetadata" | "hydrateCapturedSources" | "listTextFileMetadata" | "workspace"
 >;
 
-const sha256 = (bytes: Uint8Array | string) => createHash("sha256").update(bytes).digest("hex");
 const MAX_FILES = 512,
   MAX_BYTES = 128 * 1024 * 1024;
 
@@ -145,7 +146,7 @@ export function personalAppSource(
     }) as const;
   const entry = async (path: string) => {
     const bytes = await bytesOf(path);
-    return metadata(path, sha256(bytes), bytes.byteLength);
+    return metadata(path, sha256Hex(bytes), bytes.byteLength);
   };
   return {
     workspace,
@@ -153,10 +154,8 @@ export function personalAppSource(
       return Promise.all(
         (await walk(folder, under)).map(async (path) => {
           const { real, size } = await resolveInside(folder, path);
-          const hash = createHash("sha256");
-          for await (const chunk of createReadStream(real)) hash.update(chunk as Buffer);
           return {
-            ...metadata(path, hash.digest("hex"), size),
+            ...metadata(path, await fileSha256(real), size),
             binarySha256: null,
             updatedAtMs: 0,
             metadataOrigin: "personal",
@@ -175,7 +174,7 @@ export function personalAppSource(
       return {
         workspaceId,
         versionId: "main",
-        sourceDigest: sha256(JSON.stringify(files.map((f) => [f.path, f.sha256, f.byteLength]))),
+        sourceDigest: sha256Hex(JSON.stringify(files.map((f) => [f.path, f.sha256, f.byteLength]))),
         totalBytes,
         files,
       };
@@ -195,18 +194,11 @@ const joinedWorkspace = (shareView: unknown) =>
   recordedShareSelector((shareView as { grantedSelector?: unknown } | null)?.grantedSelector)
     ?.wholeWorkspace === true;
 
-/**
- * The level that caps what a Personal app does with a Collection's records: in a joined workspace,
- * the member's level on its folder; in a share, the grant's one level, which every list it
- * includes takes.
- */
-function personalAppAccess(shareView: unknown, datasetPath: string | undefined) {
+// A named share has one level for every included list. Membership copies remain read-only.
+function personalAppAccess(shareView: unknown) {
   const scope = shareViewWriteScopeOf(shareView, null);
   if (scope === null || !personalAppsAllowed(shareView)) return null;
-  if (!scope.membership) return shareViewWriteLevel(scope, "somewhere");
-  if (datasetPath === undefined) return null;
-  const folder = datasetPath.slice(0, Math.max(0, datasetPath.lastIndexOf("/")));
-  return shareViewWriteLevel(scope, { folder });
+  return shareViewWriteLevel(scope, "somewhere");
 }
 
 /** Reads one of an app's files again from inside that app's own folder, as the bytes its preparation read. */
@@ -224,7 +216,7 @@ async function readOwnAppFile(folder: string, appRoot: string, path: string, sha
   if (pathCollisionKey(target) !== pathCollisionKey(path.slice(appRoot.length + 1)))
     throw new Error(`${path} is a link to another file. Put the file itself in the app's folder.`);
   const bytes = Uint8Array.from(await readFile(real));
-  if (sha256(bytes) !== sha)
+  if (sha256Hex(bytes) !== sha)
     throw new Error(`${path} changed while dohc was reading it. Try again.`);
   return { path, bytes, sha256: sha };
 }
@@ -284,16 +276,8 @@ export async function readCollectionRules(
   };
 }
 
-/**
- * Whether a Personal app may change a Collection's records. A member's level is on its folder, so
- * only a joined workspace looks up the Collection's path.
- */
-export async function personalAppEdits(
-  shareView: unknown,
-  datasetPath: () => Promise<string | undefined>,
-) {
-  const membership = shareViewWriteScopeOf(shareView, null)?.membership === true;
-  return personalAppAccess(shareView, membership ? await datasetPath() : undefined) === "edit";
+export function personalAppEdits(shareView: unknown) {
+  return personalAppAccess(shareView) === "edit";
 }
 
 /** What a Personal app may do with a Collection: what it declares, within what the member's own grant shows them. */
@@ -301,8 +285,7 @@ export function memberDatasetCapability(
   reference: AppDatasetReference,
   datasetId: string,
   description: DatasetDescription,
-  // Whether the app may change records, or what to do so it can.
-  edits: boolean | string,
+  edits: boolean,
   alias?: string,
 ): AppDatasetCapability {
   if (description.datasetId !== datasetId)
@@ -310,6 +293,11 @@ export function memberDatasetCapability(
   if (("linkReads" in reference && reference.linkReads?.length) || reference.createFields?.length)
     throw new Error(
       `Personal apps cannot use linkReads or createFields. Remove them from ${description.name}'s entry in app.publish.json.`,
+    );
+  // What a member sees of a Collection doesn't say whose code an action runs.
+  if (reference.fieldNames)
+    throw new Error(
+      `Personal apps cannot use fieldNames. Remove it from ${description.name}'s entry in app.publish.json, and use field IDs.`,
     );
   if (
     reference.revision !== undefined &&
@@ -326,11 +314,9 @@ export function memberDatasetCapability(
     );
     if (!found || found.access === "owner" || found.access === "webhook")
       throw new Error(`${key} is not an action you can use in ${description.name}.`);
-    if (!found.readOnly && edits !== true)
+    if (!found.readOnly && !edits)
       throw new Error(
-        typeof edits === "string"
-          ? `${key} changes records. ${edits}`
-          : `${key} changes records, and you can only view ${description.name}. Remove it from app.publish.json.`,
+        `${key} changes records, and you can only view ${description.name}. Remove it from app.publish.json.`,
       );
     const { operationId, name, access, readOnly } = found;
     return { operationId, name, access, readOnly };
@@ -398,7 +384,7 @@ export function createPersonalApps(options: {
   databasePath: string;
   lifetime: AbortSignal;
   data(signal: AbortSignal): Promise<MemberData>;
-  edits(datasetId: string, signal?: AbortSignal): Promise<boolean>;
+  edits(): boolean;
   /** An approval changed, so what the window shows of these apps may be out of date. */
   onChanged?(): void;
 }) {
@@ -461,7 +447,7 @@ export function createPersonalApps(options: {
         const member = await data(signal);
         if (
           (action === "upload" || (action === "invoke" && !operation!.readOnly)) &&
-          !(await options.edits(capability.datasetId, signal))
+          !options.edits()
         )
           throw new Error(
             `You can only view ${capability.name} now, so this app cannot change it.`,
@@ -625,17 +611,13 @@ export function createPersonalAppPublication<
     datasetId: string,
     signal: AbortSignal,
   ) => {
-    const access = personalAppAccess(workspace.shareView, reference.datasetPath);
+    const access = personalAppAccess(workspace.shareView);
     const description = await (await deps.data(workspace, signal)).describe(datasetId);
     return {
       datasetPath: reference.datasetPath,
       description,
       access,
-      // A member's level is on a Collection's folder, which only its path names.
-      edits:
-        reference.datasetPath === undefined && joinedWorkspace(workspace.shareView)
-          ? `Name ${description.name} by its dataset.json path in app.publish.json to change records.`
-          : access === "edit",
+      edits: access === "edit",
     };
   };
   const appSource = (workspace: Workspace, adapter: VersionedLiveAdapter) =>
@@ -801,7 +783,7 @@ export function createPersonalAppPublication<
       .map(({ path, bytes }) => ({
         path,
         bytes,
-        sha256: sha256(bytes),
+        sha256: sha256Hex(bytes),
         contentKind: isUtf8(bytes) && !bytes.includes(0) ? ("text" as const) : ("binary" as const),
       }))
       .sort((a, b) => (a.path < b.path ? -1 : 1));
@@ -814,7 +796,7 @@ export function createPersonalAppPublication<
     operation.signal.throwIfAborted();
     const sent = await deps.propose(operation, {
       // The same files under the same operation are one offer. Changed files are a new one.
-      submitId: sha256(
+      submitId: sha256Hex(
         JSON.stringify([operationId, ...files.map((file) => [file.path, file.sha256])]),
       ),
       files,

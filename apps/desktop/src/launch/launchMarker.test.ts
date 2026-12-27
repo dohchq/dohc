@@ -1,5 +1,5 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
-import { finishLaunch, openLaunchMarker, type MarkerFileSystem } from "./launchMarker";
+import { openLaunchMarker, type MarkerFileSystem } from "./launchMarker";
 
 const PATH = "/profile/dohc-launch.json";
 
@@ -31,8 +31,6 @@ const open = (fs: MarkerFileSystem, pass: string | null = null, version = "1.0.0
   openLaunchMarker(PATH, version, pass, fs);
 
 afterEach(() => {
-  // Each test's launch ends here so the module holds no launch across tests.
-  finishLaunch();
   vi.restoreAllMocks();
 });
 

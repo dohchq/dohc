@@ -56,32 +56,7 @@ fn share_view_and_shared_channel_fail_closed_outside_boundary() {
 #[test]
 fn shared_channel_push_resumes_from_durable_physical_and_dense_positions() {
     let (_scratch, _path, mut engine) = open_store();
-    seed_identity(&mut engine);
-    engine
-        .write_with(&NoFaults, |tx| {
-            tx.execute(
-                "INSERT INTO chat_channels \
-                 (workspace_id,channel_id,name,slug,kind,created_at_ms,updated_at_ms) \
-                 VALUES ('ws','channel','Channel','channel','channel',1,1)",
-                [],
-            )
-            .map_err(SyncError::persist)?;
-            tx.execute(
-                "INSERT INTO chat_channel_wire_ids (workspace_id,wire_id,channel_id) \
-                 VALUES ('ws','channel-wire','channel')",
-                [],
-            )
-            .map_err(SyncError::persist)?;
-            tx.execute(
-                "INSERT INTO chat_threads \
-                 (workspace_id,thread_id,title,created_at_ms,updated_at_ms,channel_id) \
-                 VALUES ('ws','thread','Thread',1,1,'channel')",
-                [],
-            )
-            .map_err(SyncError::persist)?;
-            Ok::<_, SyncError>(())
-        })
-        .expect("shared channel fixture");
+    seed_room(&mut engine, &["thread"]);
     assert_eq!(
         journal_local_replication_op(
             &mut engine,
@@ -178,20 +153,6 @@ fn shared_channel_push_resumes_from_durable_physical_and_dense_positions() {
         })
         .expect("durable shared push state");
     assert_eq!(state, (2, Some(1)));
-}
-
-fn share_op(
-    origin_seq: i64,
-    op_kind: &str,
-    payload: serde_json::Value,
-) -> ShareReplicationEnvelope {
-    ShareReplicationEnvelope {
-        origin_id: "member".to_owned(),
-        origin_seq,
-        op_kind: op_kind.to_owned(),
-        payload,
-        recorded_at_ms: 2_000,
-    }
 }
 
 /// A named recipient stores a shared op under `shared:<shareId>:<source>`.
@@ -318,17 +279,20 @@ fn shared_channel_mappings_admit_only_chat_in_the_receiving_channel() {
             reference_has_more: false,
             own_origin_id: None,
             ops: vec![
-                share_op(
+                super::share_view::served(
+                    "member",
                     0,
                     "chat.channel.create",
                     json!({"channelId":channel,"wireId":wire,"name":wire,"slug":wire,"kind":"channel","createdAtMs":1}),
                 ),
-                share_op(
+                super::share_view::served(
+                    "member",
                     1,
                     "chat.thread.create",
                     json!({"threadId":thread,"channelWireId":wire,"title":"Plans","createdAtMs":2}),
                 ),
-                share_op(
+                super::share_view::served(
+                    "member",
                     2,
                     "chat.message.append",
                     json!({"messageId":message,"threadId":thread,"authorKind":"human","authorDisplayName":"Reader","body":"Plans","createdAtMs":3}),
@@ -501,14 +465,7 @@ fn a_membership_view_pushes_only_its_posts_in_groups() {
         access,
     };
     assert_eq!(
-        client
-            .push_share_view_groups(
-                &mut engine,
-                "ws",
-                "share",
-                &grant(ShareAccess::Comment),
-                &NoFaults
-            )
+        push_at(&mut engine, &client, &grant(ShareAccess::Comment))
             .expect("a view that never posted sends nothing")
             .pushed,
         0
@@ -594,30 +551,16 @@ fn a_membership_view_pushes_only_its_posts_in_groups() {
             json!({"threadId": "t-group", "messageId": "m-group"}),
         ),
     ];
-    for (index, (kind, payload)) in ops.iter().enumerate() {
-        journal_local_replication_op(
+    for (index, (kind, payload)) in ops.into_iter().enumerate() {
+        room_op(
             &mut engine,
-            "ws",
-            "local",
-            "epoch-1",
-            "stream-1",
             kind,
             payload,
             1_000 + i64::try_from(index).expect("index"),
-            &NoFaults,
-        )
-        .expect("journal a local chat op");
+        );
     }
     assert!(
-        client
-            .push_share_view_groups(
-                &mut engine,
-                "ws",
-                "share",
-                &grant(ShareAccess::View),
-                &NoFaults
-            )
-            .is_err(),
+        push_at(&mut engine, &client, &grant(ShareAccess::View)).is_err(),
         "View posts nothing"
     );
     // A member's lane opens on the highest level its reach lists anywhere.
@@ -637,39 +580,17 @@ fn a_membership_view_pushes_only_its_posts_in_groups() {
         ..grant(ShareAccess::View)
     };
     assert!(
-        client
-            .push_share_view_groups(
-                &mut engine,
-                "ws",
-                "share",
-                &listed(ShareAccess::View),
-                &NoFaults
-            )
-            .is_err(),
+        push_at(&mut engine, &client, &listed(ShareAccess::View)).is_err(),
         "View everywhere posts nothing"
     );
     assert_eq!(
-        client
-            .push_share_view_groups(
-                &mut engine,
-                "ws",
-                "share",
-                &listed(ShareAccess::Comment),
-                &NoFaults
-            )
+        push_at(&mut engine, &client, &listed(ShareAccess::Comment))
             .expect("Comment in one folder opens the lane for a View member")
             .pushed,
         4
     );
     assert_eq!(
-        client
-            .push_share_view_groups(
-                &mut engine,
-                "ws",
-                "share",
-                &grant(ShareAccess::Comment),
-                &NoFaults
-            )
+        push_at(&mut engine, &client, &grant(ShareAccess::Comment))
             .expect("Comment sends its Group posts")
             .pushed,
         0,
@@ -681,17 +602,7 @@ fn a_membership_view_pushes_only_its_posts_in_groups() {
         .lock()
         .expect("shared push calls");
     assert_eq!(pushes.len(), 1);
-    let sent: Vec<_> = pushes[0]
-        .ops
-        .iter()
-        .map(|op| {
-            (
-                op.op_kind.as_str(),
-                op.origin_seq,
-                op.payload.get("threadId").cloned(),
-            )
-        })
-        .collect();
+    let sent = sent_threads(&pushes[0]);
     assert_eq!(
         sent,
         [
@@ -706,18 +617,7 @@ fn a_membership_view_pushes_only_its_posts_in_groups() {
     // The reverse: a Comment member under a View rule everywhere still posts
     // in its Groups, which take the member level, not the files' level. The
     // relay lists that level as the reach's Group default.
-    journal_local_replication_op(
-        &mut engine,
-        "ws",
-        "local",
-        "epoch-1",
-        "stream-1",
-        "chat.message.append",
-        &json!({"threadId": "t-group", "messageId": "m-later"}),
-        2_000,
-        &NoFaults,
-    )
-    .expect("journal a later Group post");
+    room_post(&mut engine, "t-group", "m-later", 2_000);
     let mut ruled = ShareGrant {
         access: ShareAccess::Comment,
         ..listed(ShareAccess::View)
@@ -726,8 +626,7 @@ fn a_membership_view_pushes_only_its_posts_in_groups() {
         reach.group_default = ShareAccess::Comment;
     }
     assert_eq!(
-        client
-            .push_share_view_groups(&mut engine, "ws", "share", &ruled, &NoFaults)
+        push_at(&mut engine, &client, &ruled)
             .expect("a Comment member under a View rule sends its Group posts")
             .pushed,
         1
@@ -750,31 +649,16 @@ fn a_path_share_view_pushes_only_its_comments_on_files_it_holds() {
         version_id: version_id.map(str::to_owned),
         access,
     };
-    let push = |engine: &mut EngineStore, granted: &ShareGrant| {
-        client.push_share_view_groups(engine, "ws", "share", granted, &NoFaults)
-    };
     assert_eq!(
-        push(&mut engine, &grant(ShareAccess::Comment, None))
+        push_at(&mut engine, &client, &grant(ShareAccess::Comment, None))
             .expect("a view that never commented sends nothing")
             .pushed,
         0
     );
     seed_identity(&mut engine);
+    seed_replication_version(&mut engine, "main", "main");
     engine
         .write_with(&NoFaults, |tx| {
-            tx.execute(
-                "INSERT OR IGNORE INTO versioned_workspaces (workspace_id,main_version_id) \
-                 VALUES ('ws','main')",
-                [],
-            )
-            .map_err(SyncError::persist)?;
-            tx.execute(
-                "INSERT OR IGNORE INTO versions (workspace_id,version_id,kind,name,created_at_ms) \
-                 SELECT workspace_id,main_version_id,'main','Main',1 FROM versioned_workspaces \
-                 WHERE workspace_id='ws'",
-                [],
-            )
-            .map_err(SyncError::persist)?;
             tx.execute(
                 "INSERT INTO file_objects (workspace_id,object_id,created_at_ms) \
                  VALUES ('ws','object-plan',1)",
@@ -851,26 +735,25 @@ fn a_path_share_view_pushes_only_its_comments_on_files_it_holds() {
         ),
         ("chat.channel.create", json!({"wireId": "wire-new"})),
     ];
-    for (index, (kind, payload)) in ops.iter().enumerate() {
-        journal_local_replication_op(
+    for (index, (kind, payload)) in ops.into_iter().enumerate() {
+        room_op(
             &mut engine,
-            "ws",
-            "local",
-            "epoch-1",
-            "stream-1",
             kind,
             payload,
             1_000 + i64::try_from(index).expect("index"),
-            &NoFaults,
-        )
-        .expect("journal a local chat op");
+        );
     }
     assert!(
-        push(&mut engine, &grant(ShareAccess::Comment, Some("v1"))).is_err(),
+        push_at(
+            &mut engine,
+            &client,
+            &grant(ShareAccess::Comment, Some("v1"))
+        )
+        .is_err(),
         "a version share sends nothing"
     );
     assert_eq!(
-        push(&mut engine, &grant(ShareAccess::Comment, None))
+        push_at(&mut engine, &client, &grant(ShareAccess::Comment, None))
             .expect("Comment sends its Comments")
             .pushed,
         3
@@ -881,17 +764,7 @@ fn a_path_share_view_pushes_only_its_comments_on_files_it_holds() {
         .lock()
         .expect("shared push calls");
     assert_eq!(pushes.len(), 1);
-    let sent: Vec<_> = pushes[0]
-        .ops
-        .iter()
-        .map(|op| {
-            (
-                op.op_kind.as_str(),
-                op.origin_seq,
-                op.payload.get("threadId").cloned(),
-            )
-        })
-        .collect();
+    let sent = sent_threads(&pushes[0]);
     assert_eq!(
         sent,
         [
@@ -909,18 +782,12 @@ fn a_path_share_view_pushes_only_its_comments_on_files_it_holds() {
     // beside a Room post, which a path share never sends or sets aside.
     let journal_late = |engine: &mut EngineStore, posts: &[(&str, &str)], at: i64| {
         for (index, (thread, message)) in posts.iter().enumerate() {
-            journal_local_replication_op(
+            room_post(
                 engine,
-                "ws",
-                "local",
-                "epoch-1",
-                "stream-1",
-                "chat.message.append",
-                &json!({"threadId": thread, "messageId": message}),
+                thread,
+                message,
                 at + i64::try_from(index).expect("index"),
-                &NoFaults,
-            )
-            .expect("journal a late post");
+            );
         }
     };
     journal_late(
@@ -928,7 +795,7 @@ fn a_path_share_view_pushes_only_its_comments_on_files_it_holds() {
         &[("t-plan", "m-late"), ("t-room", "m-room-late")],
         2_000,
     );
-    let lowered = push(&mut engine, &grant(ShareAccess::View, None))
+    let lowered = push_at(&mut engine, &client, &grant(ShareAccess::View, None))
         .expect("View sets the unsent comments aside");
     assert_eq!((lowered.pushed, lowered.set_aside), (0, 1));
     // The relay hears of View before this view does: it refuses the push as
@@ -938,23 +805,14 @@ fn a_path_share_view_pushes_only_its_comments_on_files_it_holds() {
         .transport()
         .read_only
         .store(true, std::sync::atomic::Ordering::SeqCst);
-    let refused = push(&mut engine, &grant(ShareAccess::Comment, None))
+    let refused = push_at(&mut engine, &client, &grant(ShareAccess::Comment, None))
         .expect("a read-only refusal sets the unsent comment aside");
     assert_eq!((refused.pushed, refused.set_aside), (0, 1));
     client
         .transport()
         .read_only
         .store(false, std::sync::atomic::Ordering::SeqCst);
-    assert_eq!(
-        client
-            .transport()
-            .shared_pushes
-            .lock()
-            .expect("shared push calls")
-            .len(),
-        1,
-        "View sends nothing"
-    );
+    assert_eq!(push_requests(&client), 1, "View sends nothing");
     let reasons: Vec<String> = engine
         .read_with(|conn| {
             let mut statement = conn
@@ -973,7 +831,7 @@ fn a_path_share_view_pushes_only_its_comments_on_files_it_holds() {
         .expect("read the set-aside comments");
     assert_eq!(reasons, [crate::SHARE_COMMENT_LEVEL_LOWERED; 2]);
     assert_eq!(
-        push(&mut engine, &grant(ShareAccess::View, None))
+        push_at(&mut engine, &client, &grant(ShareAccess::View, None))
             .expect("a second look at View")
             .set_aside,
         0,
@@ -982,25 +840,14 @@ fn a_path_share_view_pushes_only_its_comments_on_files_it_holds() {
     // Back at Comment, the set-aside comments stay set aside, and the next
     // comment takes the relay sequence after the last one sent.
     assert_eq!(
-        push(&mut engine, &grant(ShareAccess::Comment, None))
+        push_at(&mut engine, &client, &grant(ShareAccess::Comment, None))
             .expect("Comment again")
             .pushed,
         0
     );
-    journal_local_replication_op(
-        &mut engine,
-        "ws",
-        "local",
-        "epoch-1",
-        "stream-1",
-        "chat.message.append",
-        &json!({"threadId": "t-plan", "messageId": "m-after"}),
-        3_000,
-        &NoFaults,
-    )
-    .expect("journal a comment at Comment again");
+    room_post(&mut engine, "t-plan", "m-after", 3_000);
     assert_eq!(
-        push(&mut engine, &grant(ShareAccess::Comment, None))
+        push_at(&mut engine, &client, &grant(ShareAccess::Comment, None))
             .expect("Comment sends the new comment")
             .pushed,
         1
@@ -1020,33 +867,20 @@ fn a_path_share_view_pushes_only_its_comments_on_files_it_holds() {
 
 /// A received canvas with a Comment thread on each of its two files, and a
 /// relay that numbers its share log as the real one does.
-fn received_canvas_with_a_file() -> (
-    ScratchDir,
-    std::path::PathBuf,
-    EngineStore,
-    RelaySyncClient<PagedShareRelay>,
-) {
+fn received_canvas_with_a_file() -> (ScratchDir, EngineStore, RelaySyncClient<PagedShareRelay>) {
     received_canvas_on(PagedShareRelay::new([], []))
 }
 
 fn received_canvas_on(
     relay: PagedShareRelay,
-) -> (
-    ScratchDir,
-    std::path::PathBuf,
-    EngineStore,
-    RelaySyncClient<PagedShareRelay>,
-) {
-    let (scratch, path, mut engine) = open_store();
+) -> (ScratchDir, EngineStore, RelaySyncClient<PagedShareRelay>) {
+    let (scratch, _, mut engine) = open_store();
     seed_identity(&mut engine);
+    seed_replication_version(&mut engine, "main", "main");
     engine
         .write_with(&NoFaults, |tx| {
             tx.execute_batch(
-                "INSERT OR IGNORE INTO versioned_workspaces (workspace_id,main_version_id) \
-                 VALUES ('ws','main'); \
-                 INSERT OR IGNORE INTO versions (workspace_id,version_id,kind,name,created_at_ms) \
-                 VALUES ('ws','main','main','Main',1); \
-                 INSERT INTO file_objects (workspace_id,object_id,created_at_ms) \
+                "INSERT INTO file_objects (workspace_id,object_id,created_at_ms) \
                  VALUES ('ws','object-plan',1),('ws','object-spec',1); \
                  INSERT INTO path_aliases (workspace_id,version_id,path,object_id) \
                  VALUES ('ws','main','canvas-1/Plan.md','object-plan'), \
@@ -1059,7 +893,7 @@ fn received_canvas_on(
             Ok::<_, SyncError>(())
         })
         .expect("received canvas fixture");
-    (scratch, path, engine, RelaySyncClient::new(relay))
+    (scratch, engine, RelaySyncClient::new(relay))
 }
 
 fn canvas_grant(access: ShareAccess) -> ShareGrant {
@@ -1072,22 +906,7 @@ fn canvas_grant(access: ShareAccess) -> ShareGrant {
 }
 
 fn comment_on_plan(engine: &mut EngineStore, message: &str, at: i64) {
-    comment_on(engine, "t-plan", message, at);
-}
-
-fn comment_on(engine: &mut EngineStore, thread: &str, message: &str, at: i64) {
-    journal_local_replication_op(
-        engine,
-        "ws",
-        "local",
-        "epoch-1",
-        "stream-1",
-        "chat.message.append",
-        &json!({"threadId": thread, "messageId": message}),
-        at,
-        &NoFaults,
-    )
-    .expect("journal a comment");
+    room_post(engine, "t-plan", message, at);
 }
 
 /// Twelve comments of 100,000 letters: more than one request carries in time
@@ -1096,20 +915,12 @@ fn long_comments_on_plan(engine: &mut EngineStore) -> Vec<(i64, String)> {
     (0..12)
         .map(|index| {
             let message = format!("m-long-{index}");
-            journal_local_replication_op(
+            room_op(
                 engine,
-                "ws",
-                "local",
-                "epoch-1",
-                "stream-1",
                 "chat.message.append",
-                &json!({
-                    "threadId": "t-plan", "messageId": message, "body": "a".repeat(100_000)
-                }),
+                json!({"threadId": "t-plan", "messageId": message, "body": "a".repeat(100_000)}),
                 2_000 + index,
-                &NoFaults,
-            )
-            .expect("journal a long comment");
+            );
             (index, message)
         })
         .collect()
@@ -1194,22 +1005,19 @@ fn held_messages(client: &RelaySyncClient<PagedShareRelay>) -> Vec<(i64, String)
 
 /// The relay takes a comment but its answer is lost. Then the owner lowers
 /// the share to View, and this view hears of it from its pin or from the
-/// relay's read-only refusal. Returns what that push set aside.
+/// relay's read-only refusal.
 fn comment_taken_unanswered_then_lowered(
     engine: &mut EngineStore,
     client: &RelaySyncClient<PagedShareRelay>,
     lowered_by_relay: bool,
-) -> SharedChannelPushOutcome {
-    let push = |engine: &mut EngineStore, access| {
-        client.push_share_view_groups(engine, "ws", "share", &canvas_grant(access), &NoFaults)
-    };
+) {
     comment_on_plan(engine, "m-taken", 2_000);
     client
         .transport()
         .lose_next_answer
         .store(true, std::sync::atomic::Ordering::SeqCst);
     assert_eq!(
-        push(engine, ShareAccess::Comment).map(|outcome| outcome.pushed),
+        push_at(engine, client, &canvas_grant(ShareAccess::Comment)).map(|outcome| outcome.pushed),
         Err(RelayError::Partitioned),
         "the relay took the comment and its answer was lost"
     );
@@ -1226,12 +1034,11 @@ fn comment_taken_unanswered_then_lowered(
     } else {
         ShareAccess::View
     };
-    let lowered = push(engine, level).expect("at View the push sets comments aside");
+    push_at(engine, client, &canvas_grant(level)).expect("at View the push sets comments aside");
     client
         .transport()
         .read_only
         .store(false, std::sync::atomic::Ordering::SeqCst);
-    lowered
 }
 
 /// After a comment the relay took unanswered and a spell at View, the share is
@@ -1240,23 +1047,17 @@ fn comment_taken_unanswered_then_lowered(
 #[test]
 fn a_comment_after_one_the_relay_took_unanswered_still_reaches_the_owner() {
     for lowered_by_relay in [false, true] {
-        let (_scratch, _path, mut engine, client) = received_canvas_with_a_file();
+        let (_scratch, mut engine, client) = received_canvas_with_a_file();
         comment_taken_unanswered_then_lowered(&mut engine, &client, lowered_by_relay);
         comment_on_plan(&mut engine, "m-after", 3_000);
-        client
-            .push_share_view_groups(
-                &mut engine,
-                "ws",
-                "share",
-                &canvas_grant(ShareAccess::Comment),
-                &NoFaults,
-            )
-            .unwrap_or_else(|error| {
+        push_at(&mut engine, &client, &canvas_grant(ShareAccess::Comment)).unwrap_or_else(
+            |error| {
                 panic!(
                     "back at Comment the next comment goes (lowered by the relay: \
                      {lowered_by_relay}): {error:?}"
                 )
-            });
+            },
+        );
         assert_eq!(
             held_messages(&client),
             [(0, "m-taken".to_owned()), (1, "m-after".to_owned())],
@@ -1270,7 +1071,7 @@ fn a_comment_after_one_the_relay_took_unanswered_still_reaches_the_owner() {
 /// goes first, once, and a comment set aside at View stays unsent.
 #[test]
 fn a_comment_sent_without_an_answer_waits_quietly_at_view_and_goes_once_at_comment() {
-    let (_scratch, _path, mut engine, client) = received_canvas_with_a_file();
+    let (_scratch, mut engine, client) = received_canvas_with_a_file();
     comment_on_plan(&mut engine, "m-offline", 2_000);
     fail_next_push(&client, RelayError::Partitioned);
     assert_eq!(
@@ -1315,7 +1116,7 @@ fn only_a_send_with_no_answer_keeps_a_comment_from_being_set_aside() {
         (RelayError::HttpStatus(502), false),
     ];
     for (error, answered) in cases {
-        let (_scratch, _path, mut engine, client) = received_canvas_with_a_file();
+        let (_scratch, mut engine, client) = received_canvas_with_a_file();
         comment_on_plan(&mut engine, "m-first", 2_000);
         fail_next_push(&client, error.clone());
         assert_eq!(
@@ -1346,7 +1147,7 @@ fn long_comments_reach_the_owner_over_a_slow_link() {
     for grant in [canvas_grant(ShareAccess::Comment), workspace] {
         let mut relay = PagedShareRelay::new([], []);
         relay.largest_push = Some((SLOW_LINK_CARRIES, RelayError::Partitioned));
-        let (_scratch, _path, mut engine, client) = received_canvas_on(relay);
+        let (_scratch, mut engine, client) = received_canvas_on(relay);
         let comments = long_comments_on_plan(&mut engine);
         let pushed = push_at(&mut engine, &client, &grant).expect("a slow link carries them");
         assert_eq!((pushed.pushed, pushed.set_aside), (12, 0));
@@ -1361,7 +1162,7 @@ fn long_comments_reach_the_owner_over_a_slow_link() {
 fn a_recorded_batch_too_large_for_a_slow_link_goes_one_at_a_time() {
     let mut relay = PagedShareRelay::new([], []);
     relay.largest_push = Some((SLOW_LINK_CARRIES, RelayError::Partitioned));
-    let (_scratch, _path, mut engine, client) = received_canvas_on(relay);
+    let (_scratch, mut engine, client) = received_canvas_on(relay);
     let comments = long_comments_on_plan(&mut engine);
     engine
         .write_with(&NoFaults, |tx| {
@@ -1383,12 +1184,11 @@ fn a_recorded_batch_too_large_for_a_slow_link_goes_one_at_a_time() {
     assert_eq!(unanswered_record(&engine), None);
 }
 
-/// A whole-workspace view keeps the push it had: a send without an answer
-/// records nothing, and the next push sends the same comment again under the
+/// After a lost reply the workspace view resends the comment under the
 /// same number, which the relay skips.
 #[test]
 fn a_membership_push_without_an_answer_records_nothing_and_resends() {
-    let (_scratch, _path, mut engine, client) = received_canvas_with_a_file();
+    let (_scratch, mut engine, client) = received_canvas_with_a_file();
     let workspace = ShareGrant {
         reach: None,
         scope: crate::ShareScope::Workspace,
@@ -1419,31 +1219,11 @@ fn a_withheld_post_is_set_aside_and_never_sent_later() {
     let (_scratch, _path, mut engine) = open_store();
     seed_room(&mut engine, &["thread"]);
     let post = |engine: &mut EngineStore, at: i64| {
-        journal_local_replication_op(
-            engine,
-            "ws",
-            "local",
-            "epoch-1",
-            "stream-1",
-            "chat.message.append",
-            &json!({"threadId": "thread", "messageId": format!("m-{at}")}),
-            at,
-            &NoFaults,
-        )
-        .expect("journal a post")
+        room_post(engine, "thread", &format!("m-{at}"), at);
     };
     post(&mut engine, 1_001);
     let client = RelaySyncClient::new(PagedShareRelay::new([], []));
-    let withheld = client
-        .push_shared_channel(
-            &mut engine,
-            "ws",
-            "share",
-            "channel-wire",
-            room(true),
-            &names(&["m-1001"]),
-            &NoFaults,
-        )
+    let withheld = push_room_naming(&mut engine, &client, true, &["m-1001"])
         .expect("withhold the waiting post");
     assert_eq!((withheld.pushed, withheld.set_aside), (0, 1));
     assert_eq!(states(&withheld), [("m-1001", SharedPostState::Withheld)]);
@@ -1461,16 +1241,7 @@ fn a_withheld_post_is_set_aside_and_never_sent_later() {
 
     // The Room takes this view's posts again: only a post written after goes.
     post(&mut engine, 1_002);
-    let pushed = client
-        .push_shared_channel(
-            &mut engine,
-            "ws",
-            "share",
-            "channel-wire",
-            room(false),
-            &names(&["m-1001", "m-1002"]),
-            &NoFaults,
-        )
+    let pushed = push_room_naming(&mut engine, &client, false, &["m-1001", "m-1002"])
         .expect("push after the Room takes posts again");
     assert_eq!((pushed.pushed, pushed.set_aside), (1, 0));
     assert_eq!(
@@ -1507,33 +1278,23 @@ fn a_room_push_names_each_message_the_relay_refused() {
     .into_iter()
     .enumerate()
     {
-        journal_local_replication_op(
+        room_op(
             &mut engine,
-            "ws",
-            "local",
-            "epoch-1",
-            "stream-1",
             kind,
-            &json!({"threadId": thread, "messageId": message}),
+            json!({"threadId": thread, "messageId": message}),
             1_000 + i64::try_from(at).expect("index"),
-            &NoFaults,
-        )
-        .expect("journal a post");
+        );
     }
     let mut relay = PagedShareRelay::new([], []);
     relay.refused_threads.insert("t-refused".to_owned());
     let client = RelaySyncClient::new(relay);
-    let outcome = client
-        .push_shared_channel(
-            &mut engine,
-            "ws",
-            "share",
-            "channel-wire",
-            room(false),
-            &names(&["m-sent", "m-refused", "m-reacted"]),
-            &NoFaults,
-        )
-        .expect("push past the refused post");
+    let outcome = push_room_naming(
+        &mut engine,
+        &client,
+        false,
+        &["m-sent", "m-refused", "m-reacted"],
+    )
+    .expect("push past the refused post");
     assert_eq!((outcome.pushed, outcome.set_aside), (1, 2));
     assert_eq!(
         states(&outcome),
@@ -1605,23 +1366,7 @@ fn push_room_naming(
     withhold: bool,
     posts: &[&str],
 ) -> Result<SharedChannelPushOutcome, RelayError> {
-    client.push_shared_channel(
-        engine,
-        "ws",
-        "share",
-        "channel-wire",
-        room(withhold),
-        &names(posts),
-        &NoFaults,
-    )
-}
-
-/// A Room push for a post or Try again.
-fn room(withhold: bool) -> SharedChannelPush {
-    SharedChannelPush::Room {
-        mode: RoomPushMode::Send,
-        withhold,
-    }
+    push_room_as(engine, client, RoomPushMode::Send, withhold, posts)
 }
 
 fn names(posts: &[&str]) -> Vec<String> {
@@ -1634,6 +1379,40 @@ fn states(outcome: &SharedChannelPushOutcome) -> Vec<(&str, SharedPostState)> {
         .iter()
         .map(|post| (post.message_id.as_str(), post.state))
         .collect()
+}
+
+#[test]
+fn a_membership_refusal_commits_with_its_cursor() {
+    let (_scratch, _path, mut engine) = open_store();
+    seed_room(&mut engine, &["t-refused"]);
+    let mut relay = PagedShareRelay::new([], []);
+    relay.refused_threads.insert("t-refused".to_owned());
+    let client = RelaySyncClient::new(relay);
+    let grant = ShareGrant {
+        reach: None,
+        scope: crate::ShareScope::Workspace,
+        version_id: None,
+        access: ShareAccess::Comment,
+    };
+    // Initialize the cursor before the first post so the next commit is its refusal.
+    client
+        .push_share_view_groups(&mut engine, "ws", "share", &grant, &NoFaults)
+        .unwrap();
+    room_post(&mut engine, "t-refused", "m-refused", 1_001);
+    let faults = dohc_engine_testkit::ScriptedFaults::crash_at(
+        dohc_engine_storage::FaultPoint::StorageAfterCommitBeforeAck,
+    );
+    assert!(matches!(
+        client.push_share_view_groups(&mut engine, "ws", "share", &grant, faults.as_ref()),
+        Err(RelayError::Local(code)) if code == "injected-crash"
+    ));
+    assert_eq!(set_aside_messages(&engine), ["m-refused"]);
+    // The relay would now accept the post. Its refusal is final.
+    let retry = RelaySyncClient::new(PagedShareRelay::new([], []));
+    let sent = retry
+        .push_share_view_groups(&mut engine, "ws", "share", &grant, &NoFaults)
+        .unwrap();
+    assert_eq!((sent.pushed, sent.set_aside), (0, 0));
 }
 
 /// A Room post sent without an answer that the relay refuses when it goes
@@ -1686,21 +1465,7 @@ fn a_post_after_a_withheld_first_post_still_reaches_the_owner() {
     room_post(&mut engine, "thread", "m-next", 1_001);
     let next = push_room(&mut engine, &client, false).expect("the next post");
     assert_eq!((next.pushed, next.set_aside), (2, 0));
-    let held: Vec<(String, String)> = client
-        .transport()
-        .share_log("share", "local")
-        .into_iter()
-        .map(|op| {
-            (
-                op.op_kind,
-                op.payload["messageId"]
-                    .as_str()
-                    .or(op.payload["threadId"].as_str())
-                    .unwrap_or_default()
-                    .to_owned(),
-            )
-        })
-        .collect();
+    let held = relay_ops(&client);
     assert_eq!(
         held,
         [
@@ -1757,6 +1522,19 @@ fn relay_ops(client: &RelaySyncClient<PagedShareRelay>) -> Vec<(String, String)>
 
 fn op(kind: &str, named: &str) -> (String, String) {
     (kind.to_owned(), named.to_owned())
+}
+
+fn sent_threads(push: &ShareLogPushRequest) -> Vec<(&str, i64, Option<serde_json::Value>)> {
+    push.ops
+        .iter()
+        .map(|op| {
+            (
+                op.op_kind.as_str(),
+                op.origin_seq,
+                op.payload.get("threadId").cloned(),
+            )
+        })
+        .collect()
 }
 
 fn push_requests(client: &RelaySyncClient<PagedShareRelay>) -> usize {
@@ -1866,7 +1644,6 @@ fn set_aside_only_never_sends_even_when_the_room_takes_posts() {
     assert_eq!(states(&withheld), [("m-failed", SharedPostState::Withheld)]);
 }
 
-/// A joined channel's push still fails as it did.
 #[test]
 fn a_joined_channel_push_the_relay_fails_still_fails() {
     let (_scratch, _path, mut engine) = open_store();

@@ -1,3 +1,4 @@
+import { postgresReachable } from "./postgres.test-helper";
 import { readFile } from "node:fs/promises";
 import { randomUUID } from "node:crypto";
 import { Client, Pool } from "pg";
@@ -10,16 +11,7 @@ import {
 } from "@dohc/workspace-auth/accountDeletion";
 import { createAccountDeletion } from "./accountDeletion";
 const connectionString = process.env.POSTGRES_URL ?? DEV_POSTGRES_URL;
-const probe = new Client({ connectionString, connectionTimeoutMillis: 2000 });
-let available = false;
-try {
-  await probe.connect();
-  available = true;
-} catch (error) {
-  if (process.env.DOHC_REQUIRE_POSTGRES === "1") throw error;
-} finally {
-  await probe.end();
-}
+
 const secret = "account-deletion-test-secret-at-least-thirty-two-bytes",
   baseURL = "http://localhost:1786",
   password = "account-deletion-password";
@@ -56,7 +48,43 @@ it("says a deletion may still happen when its commit has no clear answer", async
   ).rejects.toMatchObject({ statusCode: 503, body: { code: "DELETION_UNCONFIRMED" } });
   expect(operations).not.toContain("purge");
 });
-describe.skipIf(!available)("account deletion against Postgres", () => {
+it("counts a resumed deletion only once and discards connections after failed cleanup", async () => {
+  const released: boolean[] = [];
+  let counted = 0;
+  let remaining = 1;
+  const client = {
+    query: async (sql: string) => {
+      if (released.length === 0 && (sql === "ROLLBACK" || sql.startsWith("DELETE")))
+        throw new Error("connection lost");
+      if (sql.startsWith('DELETE FROM "user"')) {
+        const rowCount = remaining;
+        remaining = 0;
+        return { rowCount };
+      }
+      return { rows: [] };
+    },
+    release: (discard = false) => released.push(discard),
+  };
+  const deletion = createAccountDeletion({
+    pool: {
+      connect: async () => client,
+      query: async () => ({ rows: [{ user_id: "ana", email: "ana@dohc.test" }] }),
+    } as unknown as Pool,
+    secret,
+    serverOrigin: baseURL,
+    relayUrl: "http://relay.test",
+    fetch: async () => Response.json({ finished: true }),
+    onDeleted: () => counted++,
+  });
+  await deletion.resume();
+  // Two workers may have already read the same job.
+  await deletion.resume();
+  await deletion.resume();
+  expect({ released, counted }).toEqual({ released: [true, false, false], counted: 1 });
+});
+
+const postgresReady = await postgresReachable(connectionString);
+describe.skipIf(!postgresReady)("account deletion against Postgres", () => {
   const schema = "account_deletion_" + randomUUID().replaceAll("-", "");
   let pool: Pool,
     admin: Client,
@@ -102,7 +130,6 @@ describe.skipIf(!available)("account deletion against Postgres", () => {
       storedBytes: 123,
     };
     let relayAvailable = true,
-      finished = false,
       purgeCalls = 0;
     const deletion = createAccountDeletion({
       pool,
@@ -116,7 +143,6 @@ describe.skipIf(!available)("account deletion against Postgres", () => {
         }
         if (!relayAvailable) throw Error("relay unavailable");
         purgeCalls++;
-        finished = true;
         return Response.json({ finished: true });
       },
     });
@@ -174,9 +200,6 @@ describe.skipIf(!available)("account deletion against Postgres", () => {
       email,
       token,
       sent,
-      get finished() {
-        return finished;
-      },
       get purgeCalls() {
         return purgeCalls;
       },
@@ -244,7 +267,7 @@ describe.skipIf(!available)("account deletion against Postgres", () => {
     expect(
       (await f.post("/account/delete", { ...preview, password }, token.access_token)).status,
     ).toBe(200);
-    expect(f.finished).toBe(true);
+    expect(f.purgeCalls).toBe(1);
   });
   it("rate limits wrong passwords through Better Auth's sign-in attempt rule", async () => {
     const f = await fixture(),
@@ -342,7 +365,10 @@ describe.skipIf(!available)("account deletion against Postgres", () => {
       new Request(
         baseURL +
           "/api/auth/magic-link/verify?" +
-          new URLSearchParams({ token: link.searchParams.get("token")!, callbackURL: "/account" }),
+          new URLSearchParams({
+            token: link.searchParams.get("token")!,
+            callbackURL: "/account",
+          }),
       ),
     );
     expect(opened.headers.getSetCookie().join()).not.toContain("session_token=");
@@ -357,7 +383,7 @@ describe.skipIf(!available)("account deletion against Postgres", () => {
     ).rejects.toMatchObject({ code: "42501" });
     f.connectRelay();
     await f.deletion.resume();
-    expect(f.finished).toBe(true);
+    expect(f.purgeCalls).toBe(1);
     for (const table of [
       "user",
       "session",

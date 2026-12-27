@@ -28,6 +28,7 @@ import {
 } from "./ui/StateMark";
 import { useInWidget } from "./canvas/WidgetSettings";
 import { LazySourceCodeEditor } from "./LazySourceCodeEditor";
+import { createActivityCoalescer } from "./workspaceActivityCoalescer";
 import { prepareArtifactSource, projectArtifactSource } from "./editor/artifactSource";
 import { canPreserveMarkdownSource } from "@dohc/ydoc-projection/artifact-markdown-guard";
 import { editingStopped, readOnlyReasons, transitionReason } from "./readOnlyReasons";
@@ -40,6 +41,9 @@ import {
 } from "../ipc/errorWords";
 import { sameFrontmatterValue } from "@dohc/ydoc-projection/frontmatter";
 import { frontmatterMapValues, setFrontmatterValue } from "@dohc/ydoc-projection/frontmatter-map";
+import { requestGuardedReload } from "./RecoveryCloseGuard";
+import type { Retry } from "./ErrorBoundary";
+import { EmptyState, SecondaryButton } from "./ui/controls";
 import { PendingState } from "./ui/PendingState";
 import { isComposingKey } from "./ui/keys";
 import {
@@ -47,6 +51,7 @@ import {
   useEffect,
   useLayoutEffect,
   useMemo,
+  useReducer,
   useRef,
   useState,
   type ComponentProps,
@@ -104,7 +109,6 @@ import {
 } from "../workspaces/workspaceHeadings";
 import type { SharedLocalDocument } from "./sharedLocalDocument";
 import { LazyMarkdownReadView } from "./markdown/LazyMarkdownReadView";
-import { useAuthoritativeValueRevision } from "./useAuthoritativeValueRevision";
 import { useCollectionFieldMarks } from "./collections/collectionFieldMarks";
 import { dirnameOf } from "./path";
 import {
@@ -167,10 +171,6 @@ function SourceCodeEditorCommitted({
   );
 }
 
-// The source view needs editor/import-export only on demand. Cache the module
-// after the first toggle so later toggles reuse it.
-let importExportPromise: Promise<typeof import("./editor/import-export")> | null = null;
-
 // How long Copy and Export wait for a note's source proof. After that they
 // use dohc's own Markdown, so a slow or stuck proof cannot hold them up. The
 // proof keeps running, and the next request reuses its answer.
@@ -188,10 +188,7 @@ function sourceProofWithin(doc: Y.Doc): Promise<string> {
   });
 }
 
-function loadImportExport(): Promise<typeof import("./editor/import-export")> {
-  importExportPromise ??= import("./editor/import-export");
-  return importExportPromise;
-}
+const loadImportExport = () => import("./editor/import-export");
 
 /** Lines of frontmatter above the editor body. Search numbers its lines
  *  against the FILE; the editor and the block mapping both count from the
@@ -201,11 +198,6 @@ function frontmatterLineCount(markdown: string): number {
   return (markdown.slice(0, markdown.length - body.length).match(/\n/g) ?? []).length;
 }
 
-// The restore half of the cancel-and-restore: one row per set-aside
-// draft, oldest first, because a second reopen must not cost the first draft
-// its row. Self-contained on the module store, so every
-// surface where the keyed document view dies — the editor branches and the
-// not-in-version refusal — can show the same recovery.
 const DELETED_WITH_SET_ASIDE_EDIT_NOTICE =
   "This file was deleted while you had it open. Copy your set-aside edit to keep it.";
 const REPLACED_WITH_SET_ASIDE_EDIT_NOTICE =
@@ -314,9 +306,6 @@ function markEditorEditable(panes: Array<HTMLElement | null>, path: string) {
   editorEditableMarked = true;
   performance.mark("dohc:launch:editor-editable", { detail: { path } });
 }
-export function resetEditorEditableMarkForTests() {
-  editorEditableMarked = false;
-}
 
 function MarkdownRenderCommitted(props: { onRendered: () => void }) {
   useEffect(() => props.onRendered(), [props.onRendered]);
@@ -386,7 +375,7 @@ export function MarkdownView(props: {
   onPendingDraftChange?: (pending: boolean) => void;
   // A record's Button fields report here: a failed run with Try again, and a
   // finished one as a fading notice. The shell opens the record's History
-  // through onOpenRecordHistory. Absent, the record view shows neither.
+  // through onOpenRecordHistory when available.
   onButtonError?: ReportButtonError;
   onButtonNotice?: (message: string, undo?: () => void) => void;
   onOpenRecordHistory?: (record: RecordHistoryTarget) => void;
@@ -520,9 +509,13 @@ export function MarkdownView(props: {
     // Applied once per jump: nonce is the identity of one click.
   }, [scrollTargetNonce]);
   const wysiwygRef = useRef<MarkdownEditorHandle | null>(null);
-  // CodeMirror owns local keystrokes. Advance only when an accepted external
-  // value must replace its document and local undo history.
-  const [sourceValueRevision, bumpSourceValueRevision] = useAuthoritativeValueRevision();
+  // CodeMirror owns local keystrokes. Advance when an accepted external
+  // value replaces the document and clears local undo history, even if the
+  // text is byte-identical and React skips the text update.
+  const [sourceValueRevision, bumpSourceValueRevision] = useReducer(
+    (revision: number) => revision + 1,
+    0,
+  );
   const unmounted = useRef(false);
   useEffect(() => {
     unmounted.current = false;
@@ -596,8 +589,6 @@ export function MarkdownView(props: {
   readOnlyRef.current = readOnly;
   const engineMode = displayDoc !== null;
   useSeenDoc(displayDoc, props.workspaceId, props.path);
-  const engineModeRef = useRef(engineMode);
-  engineModeRef.current = engineMode;
   // The plain file's autosave: the write chain, conflicts, flushes and
   // set-aside drafts. A read waits while the person edits, because the rich
   // editor would lose its caret and undo.
@@ -773,7 +764,6 @@ export function MarkdownView(props: {
 
   // This view's newest link click.
   const linkNavigationNonce = useRef(0);
-  const openWikilinkRef = useRef<(target: string) => void>(() => undefined);
   const openWorkspaceLinkRef = useRef<(target: WorkspaceLinkTarget) => void>(() => undefined);
   const navigationIdentity = useRef({
     workspaceId: props.workspaceId,
@@ -835,7 +825,7 @@ export function MarkdownView(props: {
           );
       });
   };
-  openWikilinkRef.current = (target) => navigate(target, "wikilink");
+  const openWikilink = (target: string) => navigate(target, "wikilink");
   openWorkspaceLinkRef.current = (target) => {
     // The activation parser has decoded the path. Encode delimiters before the
     // engine splits the literal's query and fragment, then decodes its path.
@@ -876,17 +866,6 @@ export function MarkdownView(props: {
   const openThisNote = props.onOpenPath ? () => props.onOpenPath?.(props.path) : undefined;
   const onShareCurrentPath = props.onSharePath ? () => props.onSharePath?.(props.path) : undefined;
 
-  // The engine refused because the path is not in the version this workspace is
-  // on. The plain editor is writable too, so falling back to it would
-  // autosave the file the version switch removed back into the version as a
-  // phantom. Hand the refusal up; the caller replaces the document.
-  //
-  // A pending draft reaches disk only through the autosave, whose write guards
-  // read `readOnly`, `opening` and this refusal at call time. A reopen cancels
-  // the armed autosave and sets the draft aside.
-  //
-  // The draft is reported, not written: the user typed into a file this
-  // version does not have, and nothing else would tell them it went nowhere.
   const { onPendingDraftChange } = props;
   // The record this file is, as the record row hears from main. The engine
   // gave it its `id`, so the properties count that line as shown.
@@ -896,13 +875,15 @@ export function MarkdownView(props: {
   const recordId =
     record?.workspaceId === props.workspaceId && record.path === props.path ? record.id : undefined;
   const recordButtons =
-    props.onButtonError && props.onButtonNotice && props.onOpenRecordHistory ? (
+    props.onButtonError && props.onButtonNotice ? (
       <RecordButtonsRow
+        key={JSON.stringify([props.workspaceId, props.path])}
+        readOnly={readOnly || opening}
         workspaceId={props.workspaceId}
         path={props.path}
         onError={props.onButtonError}
         onNotice={props.onButtonNotice}
-        onOpenHistory={props.onOpenRecordHistory}
+        {...(props.onOpenRecordHistory && { onOpenHistory: props.onOpenRecordHistory })}
         onRecord={setRecord}
       />
     ) : null;
@@ -1093,15 +1074,17 @@ export function MarkdownView(props: {
   const [sourceProjection, setSourceProjection] = useState<{
     documentKey: string;
     doc: Y.Doc;
-    markdown: string;
+    markdown: string | null;
+    retry?: Retry;
   } | null>(null);
   // Derive currentness during render, before passive-effect cleanup can run.
   // The key is FileInspector's existing workspace/path/version generation;
   // doc identity also covers a same-version engine retry.
-  const sourceMarkdown =
+  const currentProjection =
     sourceProjection?.documentKey === props.documentKey && sourceProjection.doc === displayDoc
-      ? sourceProjection.markdown
+      ? sourceProjection
       : null;
+  const sourceMarkdown = currentProjection?.markdown ?? null;
   const readDocumentRef = useRef<HTMLDivElement | null>(null);
   const localDocPaneRef = useRef<HTMLDivElement | null>(null);
   // The engine branch's scroller. It holds the top-matter (title, properties)
@@ -1117,24 +1100,23 @@ export function MarkdownView(props: {
     top: number;
     at: ReadingPosition | null;
   } | null>(null);
-  const engineShown = displayDoc !== null;
   // The block is read from the read view in the render that brings the editor
   // in, the last time it is drawn. Its last scroll is too early: the blocks a
   // scroll brings near the viewport take their real heights in the frames
   // after it, and move the note under a pane that does not scroll again.
-  const engineWasShown = useRef(engineShown);
-  if (engineShown && !engineWasShown.current && readScroll.current && localDocPaneRef.current) {
+  const engineWasShown = useRef(engineMode);
+  if (engineMode && !engineWasShown.current && readScroll.current && localDocPaneRef.current) {
     readScroll.current.at = readingPosition(
       localDocPaneRef.current,
       noteBlocks(readDocumentRef.current),
     );
   }
-  engineWasShown.current = engineShown;
+  engineWasShown.current = engineMode;
   useLayoutEffect(() => {
     const handover = readScroll.current;
     readScroll.current = null;
     const pane = engineDocPaneRef.current;
-    if (!engineShown || !pane || !handover || handover.key !== props.documentKey) return;
+    if (!engineMode || !pane || !handover || handover.key !== props.documentKey) return;
     const { at } = handover;
     const land = () => {
       if (at) return showReadingPosition(pane, noteBlocks(pane.querySelector(".ProseMirror")), at);
@@ -1175,10 +1157,8 @@ export function MarkdownView(props: {
     if (!at) pane.addEventListener("scroll", stop);
     for (const move of moves) pane.addEventListener(move, stop, true);
     return stop;
-  }, [engineShown, props.documentKey]);
-  const [pendingRenderedHeadingIndex, setPendingRenderedHeadingIndex] = useState<number | null>(
-    null,
-  );
+  }, [engineMode, props.documentKey]);
+  const [pendingRenderedHeadingLine, setPendingRenderedHeadingLine] = useState<number | null>(null);
   const headingTargetNonce = props.headingTarget?.nonce;
   function applyHeadingTarget(
     targetMode: "read" | "wysiwyg" | "source" = surfaceMode,
@@ -1210,21 +1190,20 @@ export function MarkdownView(props: {
       return true;
     }
     const source = replaySource ?? (targetMode === "source" ? editor.getDraft() : savedBody);
-    const markdown = markdownEditorBody(source);
-    const headings = extractWorkspaceHeadings(markdown);
+    const headings = extractWorkspaceHeadings(source);
     const heading = resolveWorkspaceHeadingAnchorTarget(headings, props.headingTarget);
     if (!heading) return false;
     if (targetMode === "source") {
       // Local source is an intentional editing/viewing mode. Keep it visible
       // and select the heading's real markdown line instead of replacing it
       // with the rich editor merely to navigate.
-      setJump({ kind: "line", line: heading.line + frontmatterLineCount(source) });
+      setJump({ kind: "line", line: heading.line });
       return true;
     }
     if (readOnly || unfit || targetMode === "read") {
-      // Read-only documents do not mount Tiptap, so navigate the rendered
-      // heading with the same document-order identity used by the parser.
-      setPendingRenderedHeadingIndex(headings.indexOf(heading));
+      // Quoted headings can render without appearing in the outline. Match
+      // the source line in the body, which omits the file's frontmatter.
+      setPendingRenderedHeadingLine(heading.line - frontmatterLineCount(source));
       return true;
     }
     setMode("wysiwyg");
@@ -1254,11 +1233,11 @@ export function MarkdownView(props: {
     ) {
       // A fresh arm retires whatever the last one was still waiting on — a
       // read-mode replay's MutationObserver, still watching for a heading the
-      // new document may not even have, must not land on an unrelated ordinal
+      // new document may not even have, must not land on an unrelated line
       // as the new doc backfills. Unconditional: a wait carried from an
       // earlier read-mode visit survives a later switch to source and back,
       // so the mode AT arm time does not prove none is pending.
-      setPendingRenderedHeadingIndex(null);
+      setPendingRenderedHeadingLine(null);
       armedHeadingReplayMode.current = mode === "source" ? "source" : "read";
     }
   }, [props.reopenKey]);
@@ -1280,17 +1259,16 @@ export function MarkdownView(props: {
     if (applied) appliedHeadingNonce.current = headingTargetNonce;
   }, [headingTargetNonce]);
   useEffect(() => {
-    if (pendingRenderedHeadingIndex === null || surfaceMode !== "read") return;
+    if (pendingRenderedHeadingLine === null || surfaceMode !== "read") return;
     const container = readDocumentRef.current;
     if (!container) return;
     const applyTarget = () => {
-      const target =
-        container.querySelectorAll<HTMLElement>("h1, h2, h3, h4, h5, h6")[
-          pendingRenderedHeadingIndex
-        ];
+      const target = container.querySelector<HTMLElement>(
+        `[data-heading-line="${pendingRenderedHeadingLine}"]`,
+      );
       if (!target) return false;
       scrollToPlace(target, true);
-      setPendingRenderedHeadingIndex(null);
+      setPendingRenderedHeadingLine(null);
       return true;
     };
     if (applyTarget()) return;
@@ -1302,7 +1280,7 @@ export function MarkdownView(props: {
     });
     observer.observe(container, { childList: true, subtree: true });
     return () => observer.disconnect();
-  }, [surfaceMode, pendingRenderedHeadingIndex]);
+  }, [surfaceMode, pendingRenderedHeadingLine]);
   // The engine editor's line-jump seam. Engine mode renders no editable
   // source editor, so before this every engine-backed search result opened at the
   // top of the document. The jump is retired here, once, for every engine-
@@ -1358,27 +1336,39 @@ export function MarkdownView(props: {
     const doc = displayDoc;
     const documentKey = props.documentKey;
     let cancelled = false;
-    let serialize: ((doc: Y.Doc) => string | Promise<string>) | null = null;
+    let serialize: typeof import("./editor/import-export").yDocToMarkdown | undefined;
     let inFlight = false;
     let trailing = false;
-    let updateTimer: ReturnType<typeof setTimeout> | null = null;
-    let updateDeadline: number | null = null;
     const recompute = async () => {
-      if (cancelled || !serialize) return;
+      if (cancelled) return;
       if (inFlight) {
         trailing = true;
         return;
       }
       inFlight = true;
       try {
-        const markdown = await serialize(doc);
+        const toMarkdown = (serialize ??= (await loadImportExport()).yDocToMarkdown);
+        if (cancelled) return;
+        // A failed witness proof shows canonical Markdown, as Copy does.
+        const markdown = canPreserveMarkdownSource(doc.getMap("meta").get("dohcMarkdownSource"))
+          ? await projectArtifactSource(doc).catch(() => toMarkdown(doc))
+          : toMarkdown(doc);
         if (cancelled) return;
         setSourceProjection({ documentKey, doc, markdown });
       } catch (error) {
-        if (!cancelled)
-          props.onButtonError?.("dohc could not open the Markdown source.", error, () => {
-            void recompute();
-          });
+        if (cancelled) return;
+        // Chromium caches a failed module fetch until reload. Once the module
+        // is available, a projection can be retried against the live document.
+        const retry = serialize ? () => void recompute() : null;
+        setSourceProjection({
+          documentKey,
+          doc,
+          markdown: null,
+          retry: retry
+            ? { label: "Try again", run: retry }
+            : { label: "Reload dohc", run: requestGuardedReload },
+        });
+        props.onButtonError?.("dohc could not open the Markdown source.", error, retry);
       } finally {
         inFlight = false;
         if (trailing && !cancelled) {
@@ -1387,42 +1377,21 @@ export function MarkdownView(props: {
         }
       }
     };
-    const runScheduledRecompute = () => {
-      updateTimer = null;
-      updateDeadline = null;
-      void recompute();
-    };
-    void loadImportExport().then((mod) => {
-      // A failed witness proof shows canonical Markdown, as Copy does.
-      serialize = (current) =>
-        canPreserveMarkdownSource(current.getMap("meta").get("dohcMarkdownSource"))
-          ? projectArtifactSource(current).catch(() => mod.yDocToMarkdown(current))
-          : mod.yDocToMarkdown(current);
-      if (updateTimer !== null) {
-        clearTimeout(updateTimer);
-        updateTimer = null;
-        updateDeadline = null;
-      }
-      void recompute();
-    });
+    const updates = createActivityCoalescer(
+      () => void recompute(),
+      SOURCE_VIEW_UPDATE_DELAY_MS,
+      SOURCE_VIEW_UPDATE_MAX_WAIT_MS,
+    );
+    void recompute();
     // Live: agent edits / co-editors keep flowing into the mirror doc while
     // the source view is up. A co-editor's keystroke burst forwards one delta
     // per keystroke, so wait for a short trailing edge while the maximum wait
     // keeps a sustained burst repainting twice per second.
-    const scheduleRecompute = () => {
-      const now = Date.now();
-      updateDeadline ??= now + SOURCE_VIEW_UPDATE_MAX_WAIT_MS;
-      if (updateTimer !== null) clearTimeout(updateTimer);
-      updateTimer = setTimeout(
-        runScheduledRecompute,
-        Math.max(0, Math.min(SOURCE_VIEW_UPDATE_DELAY_MS, updateDeadline - now)),
-      );
-    };
-    doc.on("update", scheduleRecompute);
+    doc.on("update", updates.schedule);
     return () => {
       cancelled = true;
-      if (updateTimer !== null) clearTimeout(updateTimer);
-      doc.off("update", scheduleRecompute);
+      updates.cancel();
+      doc.off("update", updates.schedule);
     };
   }, [showSource, displayDoc, props.documentKey, props.onButtonError]);
 
@@ -1474,13 +1443,9 @@ export function MarkdownView(props: {
 
   // The rich editor's draft stays lazy: it is serialized only when something
   // needs the text, never per keystroke.
-  function onWysiwygDirty(materialize?: () => string) {
+  function onWysiwygDirty(materialize: () => string) {
     if (readOnly) return;
-    editor.setDraft(() =>
-      materialize
-        ? mergeMarkdownEditorBody(editor.getDraft(), materialize())
-        : serializeDraftRef.current(),
-    );
+    editor.setDraft(() => mergeMarkdownEditorBody(editor.getDraft(), materialize()));
   }
 
   function switchMode(next: "read" | "wysiwyg" | "source") {
@@ -1500,11 +1465,7 @@ export function MarkdownView(props: {
       // Large documents open in read mode because mounting the rich editor is
       // expensive. Keep that performance boundary when editing starts: source
       // mode handles the full draft without building a ProseMirror document.
-      switchMode(
-        unfit || exceedsUtf8Bytes(props.body, WYSIWYG_MARKDOWN_THRESHOLD_BYTES)
-          ? "source"
-          : "wysiwyg",
-      );
+      switchMode(unfit || largeForRichEditor ? "source" : "wysiwyg");
       return;
     }
     if (mode === "wysiwyg") {
@@ -1555,10 +1516,6 @@ export function MarkdownView(props: {
     return () => window.removeEventListener("keydown", onKeyDown);
   });
 
-  function openWikilink(target: string) {
-    openWikilinkRef.current(target);
-  }
-
   function openWorkspaceLink(target: WorkspaceLinkTarget) {
     openWorkspaceLinkRef.current(target);
   }
@@ -1598,6 +1555,37 @@ export function MarkdownView(props: {
       />
     </>
   );
+
+  function topMatter(enterBody: boolean) {
+    const source = displayDoc
+      ? { ydoc: displayDoc }
+      : { body: editor.draft, onChange: onPropertiesDraft };
+    const loading = enterBody ? {} : { opening };
+    return (
+      <TopMatter>
+        <PageIdentity
+          {...source}
+          {...loading}
+          filenameStem={filenameStem(props.path)}
+          readOnly={readOnly}
+          file={noteFile}
+          {...(enterBody && { onEnterBody: () => wysiwygRef.current?.focus("start") })}
+        />
+        {recordButtons}
+        <PreloadableFallback fallback={readOnly ? null : <PropertiesFallback />}>
+          <LazyPropertiesPanel
+            {...source}
+            {...loading}
+            fieldMarks={fieldMarks}
+            readOnly={readOnly}
+            recordId={recordId}
+            file={noteFile}
+            onShowSource={toggleSourceView}
+          />
+        </PreloadableFallback>
+      </TopMatter>
+    );
+  }
 
   // Engine mode: the engine-native rich Y.Doc drives Tiptap (recordUpdate +
   // debounced settle in main; engine.db + the .md are the durable artifact).
@@ -1719,7 +1707,13 @@ export function MarkdownView(props: {
               }
               getText={() => sourceMarkdown}
             />
-            {sourceMarkdown === null ? (
+            {currentProjection?.retry ? (
+              <EmptyState title="dohc could not open the Markdown source.">
+                <SecondaryButton onClick={currentProjection.retry.run}>
+                  {currentProjection.retry.label}
+                </SecondaryButton>
+              </EmptyState>
+            ) : sourceMarkdown === null ? (
               <PendingState layout="panel" label="Loading source…" />
             ) : (
               <PreloadableFallback
@@ -1762,26 +1756,7 @@ export function MarkdownView(props: {
         >
           {/* Title + inline properties are one top-matter zone (hovering it
               reveals the quiet "Add a property" + on empty docs). */}
-          <TopMatter>
-            <PageIdentity
-              ydoc={displayDoc}
-              filenameStem={filenameStem(props.path)}
-              readOnly={readOnly}
-              file={noteFile}
-              onEnterBody={() => wysiwygRef.current?.focus("start")}
-            />
-            {recordButtons}
-            <PreloadableFallback fallback={readOnly ? null : <PropertiesFallback />}>
-              <LazyPropertiesPanel
-                ydoc={displayDoc}
-                fieldMarks={fieldMarks}
-                readOnly={readOnly}
-                recordId={recordId}
-                file={noteFile}
-                onShowSource={toggleSourceView}
-              />
-            </PreloadableFallback>
-          </TopMatter>
+          {topMatter(true)}
           <EditorErrorBoundary
             resetKey={`${props.workspaceId}:${props.path}:${props.reopenKey}:engine`}
           >
@@ -2029,28 +2004,7 @@ export function MarkdownView(props: {
           data-dohc-doc-pane=""
           className="flex min-h-0 flex-1 flex-col overflow-auto bg-bg text-[length:var(--dohc-editor-font-size)] [scrollbar-gutter:stable]"
         >
-          <TopMatter>
-            <PageIdentity
-              body={editor.draft}
-              onChange={onPropertiesDraft}
-              filenameStem={filenameStem(props.path)}
-              readOnly={readOnly}
-              file={noteFile}
-              onEnterBody={() => wysiwygRef.current?.focus("start")}
-            />
-            {recordButtons}
-            <PreloadableFallback fallback={readOnly ? null : <PropertiesFallback />}>
-              <LazyPropertiesPanel
-                body={editor.draft}
-                onChange={onPropertiesDraft}
-                fieldMarks={fieldMarks}
-                readOnly={readOnly}
-                recordId={recordId}
-                file={noteFile}
-                onShowSource={toggleSourceView}
-              />
-            </PreloadableFallback>
-          </TopMatter>
+          {topMatter(true)}
           <EditorErrorBoundary
             resetKey={`${props.workspaceId}:${props.path}:${props.reopenKey}:local`}
           >
@@ -2113,35 +2067,9 @@ export function MarkdownView(props: {
             };
           }}
         >
-          <TopMatter>
-            {/* Title, icon and properties autosave through the same disk write
-                as the body, so the opening refusal covers them too. */}
-            <PageIdentity
-              body={editor.draft}
-              onChange={onPropertiesDraft}
-              filenameStem={filenameStem(props.path)}
-              readOnly={readOnly}
-              opening={opening}
-              file={noteFile}
-            />
-            {recordButtons}
-            {/* Opening, the panel draws its pills where they will be, so the
-                ready document draws in the same place. */}
-            <PreloadableFallback fallback={readOnly ? null : <PropertiesFallback />}>
-              <LazyPropertiesPanel
-                body={editor.draft}
-                onChange={onPropertiesDraft}
-                fieldMarks={fieldMarks}
-                opening={opening}
-                readOnly={readOnly}
-                recordId={recordId}
-                file={noteFile}
-                onShowSource={toggleSourceView}
-              />
-            </PreloadableFallback>
-          </TopMatter>
+          {topMatter(false)}
           {/* The editor's own rules draw the body, so it replaces it in place. */}
-          <div ref={readDocumentRef} className="dohc-readable-text dohc-notion-editor">
+          <div ref={readDocumentRef} className="dohc-notion-editor">
             {renderedDocument}
           </div>
         </div>

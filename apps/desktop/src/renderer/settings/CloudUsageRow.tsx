@@ -1,6 +1,7 @@
 import { ExternalLink } from "lucide-react";
 import type { CloudAccountUsage } from "../../ipc/bridgeContract";
 import { bridge } from "../bridge";
+import { openLinkExternally } from "../linkActivation";
 import { SecondaryButton } from "../ui/controls";
 import { useWorkspaceQuery } from "../workspace/useWorkspaceQuery";
 import { useWorkspaceSession } from "../workspace/workspaceSession";
@@ -82,11 +83,7 @@ export function CloudUsageRow(props: { sessionKey: string | null }) {
       {billingUrl ? (
         <SecondaryButton
           data-testid="cloud-manage-plan"
-          onClick={() =>
-            void bridge()
-              .openExternalUrl({ url: billingUrl })
-              .catch(() => undefined)
-          }
+          onClick={() => void openLinkExternally(billingUrl)}
           className="flex items-center gap-2"
         >
           <ExternalLink size={12} aria-hidden />

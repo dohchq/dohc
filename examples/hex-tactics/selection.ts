@@ -9,7 +9,7 @@ export interface Selection {
 }
 
 export type SelectionAction =
-  | { readonly type: "select"; readonly hex: string; readonly units: number }
+  | { readonly type: "select"; readonly hex: string }
   | {
       readonly type: "target";
       readonly hex: string;
@@ -43,7 +43,6 @@ export function selectionReducer(state: Selection, action: SelectionAction): Sel
         selectedHex: action.hex,
         targetHex: null,
         targetScope: null,
-        marchUnits: Math.max(1, action.units - 1),
         reinforceUnits: 1,
       };
     case "target":

@@ -128,22 +128,16 @@ async function launch(
       },
     }),
   );
-  let ready!: (endpoint: {
-      port: number;
-      workspace: string;
-      databasePath: string;
-      pid: number;
-    }) => void,
-    fail!: (error: Error) => void;
-  const endpointPromise = new Promise<{
+  const {
+    promise: endpointPromise,
+    resolve: ready,
+    reject: fail,
+  } = Promise.withResolvers<{
     port: number;
     workspace: string;
     databasePath: string;
     pid: number;
-  }>((resolve, reject) => {
-    ready = resolve;
-    fail = reject;
-  });
+  }>();
   const watcher = watch(dir, () => {
     if (existsSync(endpointPath))
       try {

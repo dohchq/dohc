@@ -4,7 +4,10 @@
 //! 32 cases per property and can be scaled with `PROPTEST_CASES`.
 
 use dohc_engine_storage::{CorruptionKind, ENGINE_SCHEMA_VERSION, EngineStore, classify};
-use dohc_engine_testkit::{ScratchDir, engine_db_path};
+use dohc_engine_testkit::{
+    ScratchDir, engine_db_path,
+    harness::{shm_sidecar, wal_sidecar},
+};
 use proptest::prelude::*;
 use std::path::{Path, PathBuf};
 use std::sync::OnceLock;
@@ -38,7 +41,14 @@ fn valid_db_image() -> &'static [u8] {
         let path = engine_db_path(&scratch).expect("db path");
         let store = EngineStore::open(&path, 1_000).expect("create valid engine db");
         drop(store);
-        remove_sidecars(&path);
+        // The main file alone must contain every committed page.
+        for sidecar in [wal_sidecar(&path), shm_sidecar(&path)] {
+            assert!(
+                !sidecar.try_exists().expect("check closed database"),
+                "unexpected sidecar: {}",
+                sidecar.display()
+            );
+        }
         std::fs::read(&path).expect("read valid engine db")
     })
 }
@@ -50,12 +60,6 @@ fn fresh_db() -> (ScratchDir, PathBuf, Vec<u8>) {
     let path = engine_db_path(&scratch).expect("db path");
     std::fs::write(&path, &bytes).expect("seed valid engine db");
     (scratch, path, bytes)
-}
-
-fn remove_sidecars(path: &Path) {
-    let parent = path.parent().expect("engine db parent");
-    let _ = std::fs::remove_file(parent.join("engine.db-wal"));
-    let _ = std::fs::remove_file(parent.join("engine.db-shm"));
 }
 
 fn assert_rejected_as_corruption(path: &Path) {
@@ -70,15 +74,27 @@ fn assert_rejected_as_corruption(path: &Path) {
     }
 }
 
+fn assert_fingerprint_refused(fingerprint: i32, code: &str, kind: CorruptionKind) {
+    let (_scratch, path, mut bytes) = fresh_db();
+    bytes[60..64].copy_from_slice(&fingerprint.to_be_bytes());
+    std::fs::write(&path, &bytes).expect("write foreign fingerprint");
+
+    let Err(error) = EngineStore::open(&path, 2_000) else {
+        panic!("fingerprint {fingerprint} must not open or migrate");
+    };
+    assert_eq!(error.code(), code);
+    assert_eq!(classify(&error), kind);
+    let after = std::fs::read(&path).expect("read fenced database");
+    assert_eq!(after, bytes, "fingerprint fence must preserve evidence");
+}
+
+#[test]
+fn zero_fingerprint_on_a_nonempty_database_is_foreign() {
+    assert_fingerprint_refused(0, "foreign-database", CorruptionKind::Corruption);
+}
+
 proptest! {
-    // 32 cases keeps the gate fast; set `PROPTEST_CASES` for a larger run.
-    #![proptest_config(ProptestConfig {
-        cases: std::env::var("PROPTEST_CASES")
-            .ok()
-            .and_then(|cases| cases.parse().ok())
-            .unwrap_or(32),
-        ..ProptestConfig::default()
-    })]
+    #![proptest_config(crate::store_config())]
 
     /// Critical-header flips, short truncations, and oversized insertions into
     /// a valid SQLite header are typed corruption, never an implicit rebuild.
@@ -99,28 +115,9 @@ proptest! {
         prop_assert_eq!(after, bytes, "open must not repair corrupted evidence");
     }
 
-    /// A valid SQLite engine database carrying a foreign or unsupported
-    /// fingerprint is fenced before migration and remains byte-for-byte unchanged.
     #[test]
-    fn foreign_or_unsupported_fingerprint_is_refused_before_migration(fingerprint in any::<i32>()) {
-        prop_assume!(i64::from(fingerprint) != ENGINE_SCHEMA_VERSION);
-        let (_scratch, path, mut bytes) = fresh_db();
-        bytes[60..64].copy_from_slice(&fingerprint.to_be_bytes());
-        std::fs::write(&path, &bytes).expect("write foreign fingerprint");
-
-        match EngineStore::open(&path, 2_000) {
-            Ok(_) => prop_assert!(false, "foreign fingerprint must not open or migrate"),
-            Err(error) => {
-                if fingerprint == 0 {
-                    prop_assert_eq!(error.code(), "foreign-database");
-                    prop_assert_eq!(classify(&error), CorruptionKind::Corruption);
-                } else {
-                    prop_assert_eq!(error.code(), "unsupported-fingerprint");
-                    prop_assert_eq!(classify(&error), CorruptionKind::UnsupportedFingerprint);
-                }
-            }
-        }
-        let after = std::fs::read(&path).expect("read fenced database");
-        prop_assert_eq!(after, bytes, "fingerprint fence must preserve evidence");
+    fn unsupported_fingerprint_is_refused_before_migration(fingerprint in any::<i32>()) {
+        prop_assume!(fingerprint != 0 && i64::from(fingerprint) != ENGINE_SCHEMA_VERSION);
+        assert_fingerprint_refused(fingerprint, "unsupported-fingerprint", CorruptionKind::UnsupportedFingerprint);
     }
 }

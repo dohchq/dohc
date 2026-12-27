@@ -4,10 +4,7 @@ import type { HeldNoteChangeInput, HeldNoteChangeResult } from "@dohc/workspace-
 import { duplicateWithRecovery } from "./workspaceDuplicateOutcome";
 import { resolveEngineFileTargets } from "./resolveEngineFiles";
 import { SyncedDeletionRevivalError } from "./syncedDeletionRefusal";
-import {
-  MAX_FILE_RESOLVE_BYTES,
-  MAX_FILE_RESOLVE_TARGETS,
-} from "@dohc/workspace-engine-client/daemon";
+import { MAX_FILE_RESOLVE_TARGETS } from "@dohc/workspace-engine-client/daemon";
 import type { HistoryCursor, WatcherStatusResult } from "@dohc/workspace-engine-client";
 import { hasRefusalInCauseChain, isTransientEngineCause } from "./engineCauses";
 import {
@@ -85,7 +82,12 @@ import {
 } from "@dohc/workspace-contracts/engine";
 import { liveDocumentKindForPath } from "@dohc/workspace-contracts/live-documents";
 import { pathCollisionKey } from "@dohc/workspace-contracts/path-floor";
-import type { MaterializeRelayPullPage } from "@dohc/workspace-contracts/relay";
+import type {
+  MaterializeRelayPullPage,
+  RelayMaterializedPath,
+  SetAsideFiles,
+} from "@dohc/workspace-contracts/relay";
+import { workspaceDestinationError } from "@dohc/workspace-contracts/workspace-paths";
 import {
   openEngineYdocProviderSession,
   DaemonRefusalError,
@@ -115,6 +117,8 @@ import {
   type RetainedCopiesListResult,
   type RetainedCopiesSummary,
   type RetainedCopy,
+  type EngineReplacement,
+  type StoredContent,
   type YdocContentKind,
   type YdocDeliveredHead,
 } from "@dohc/workspace-engine-client";
@@ -139,7 +143,7 @@ import {
 import { atomicReplaceFile } from "../atomicReplaceFile";
 import { SECRET_KEY_RELATIVE_PATH } from "./workspaceDataKey";
 import { folderEntriesOrNone } from "./folderEntries";
-import { basename, dirname, isAbsolute, join, relative, resolve } from "node:path";
+import { basename, dirname, isAbsolute, join, posix, relative, resolve } from "node:path";
 import { setTimeout as delay } from "node:timers/promises";
 import { isInside } from "../security/pathContainment";
 import { outsideWriteCopies, OutsideWriteCopyError } from "./outsideWriteCopies";
@@ -186,10 +190,6 @@ import {
   MAX_ENGINE_CAPTURE_TEXT_BYTES,
   MAX_LARGE_CANVAS_FILE_BYTES,
   overHistoryLimitWords,
-} from "./workspaceEngineCaptureLimits";
-export {
-  MAX_ENGINE_CAPTURE_BINARY_BYTES,
-  MAX_ENGINE_CAPTURE_TEXT_BYTES,
 } from "./workspaceEngineCaptureLimits";
 import { createLiveDocumentHost, pathIsAtOrUnder, type Vacancy } from "./liveDocumentHost";
 
@@ -332,7 +332,7 @@ const OUTSIDE_WRITE_RECORD_DEADLINE_MS = 10_000;
 // An engine-originated removal the chain is about to make on disk. The
 // detached-debt cleanup reads it to tell dohc's own removal from an external
 // delete; a failing-close session reads it to arm its removal suppression.
-export interface ExpectedEngineEvent {
+interface ExpectedEngineEvent {
   path: string;
 }
 
@@ -438,14 +438,10 @@ export type RestoreOutcome = ({ kind: "restored" } & WorkspaceEngineRestoreResul
 export interface WorkspaceGeneratedTextWriteResult {
   path: string;
   objectId: string;
-  changed: boolean;
 }
 
-export interface WorkspaceGeneratedTextArchiveResult {
+export interface WorkspaceGeneratedTextArchiveResult extends WorkspaceGeneratedTextWriteResult {
   fromPath: string;
-  path: string;
-  objectId: string;
-  changed: boolean;
 }
 
 export type WorkspaceGeneratedTextIdentityValidator = (text: string) => boolean;
@@ -465,8 +461,8 @@ export interface AuthoredPathChanges {
   // file is written and one gone from disk is deleted. A file capture had not
   // seen yet lands as its own row. Answers the files History holds afterward,
   // with their bytes: a regular file over the size History keeps is left out,
-  // and any head History had for it is deleted. Refuses a file that is not a
-  // regular file.
+  // though History still has any older version of it. Refuses a file that is
+  // not a regular file.
   recordDisk(path: string, files: readonly string[]): Promise<string[]>;
   // Whether History holds exactly `bytes` as the protected file at `path`,
   // so Restore could bring them back. Never throws.
@@ -529,8 +525,8 @@ export interface WorkspaceEngineCapture {
   // Starts the daemon capture health poll on the capture chain.
   start(): void;
   noteWriteDeferred(path: string): void;
-  // Enqueues a settled watcher batch for engine capture. Synchronous and
-  // non-throwing: the watcher's record chain never waits on the engine.
+  // Record deletions immediately for close retries, then queue cleanup of
+  // pending writes. The daemon captures disk changes independently.
   observeFileEvents(events: readonly WatcherEvent[]): void;
   // Whether a delete or move dohc started holds this path.
   removalInProgress(path: string): boolean;
@@ -544,9 +540,6 @@ export interface WorkspaceEngineCapture {
   // is ordered before the caller launches agent work; clearing first flushes
   // the daemon so every write observed during the run retains its author.
   setActiveAgentRun(run: ActiveAgentRun | null): Promise<void>;
-  // Registers engine-originated disk writes the watcher is about to observe;
-  // matching observations skip engine re-capture. Returns a cancel function.
-  registerExpectedEngineEvents(events: readonly ExpectedEngineEvent[]): () => void;
   // Writes text or bytes with an explicit per-operation author. This never changes the
   // workspace's ambient agent slot. Returns the resolved path where the
   // write landed. With `typedNotReady`, it throws CaptureNotReadyError,
@@ -586,11 +579,7 @@ export interface WorkspaceEngineCapture {
   }>;
   // Opens a live engine Y.Doc session for one rich file. The session journals
   // editor edits as ydoc.update ops and, on each debounced settle, projects
-  // the Markdown in the daemon and writes the on-disk .md. While it is live
-  // its path is marked live-ydoc-driven, so the watcher's observation of the
-  // settle's own .md write is deferred. Re-captured as a moment.append, that
-  // write would double-replicate on a shared workspace and collide with the
-  // ydoc.update stream. The returned session's close() lifts the guard.
+  // the Markdown in the daemon and writes the on-disk .md.
   // Rejects (secret path, already-live) propagate to the caller, which uses
   // the plain editor. A path-not-in-version reject must surface as a refusal,
   // never as a writable fallback.
@@ -718,9 +707,6 @@ export interface WorkspaceEngineCapture {
     sourceVersionId: string,
     options?: { targetVersionId?: string; afterPath?: string },
   ): Promise<WorkspaceVersionComparePage>;
-  // How many files differ between a version and Main (text and protected),
-  // computed from the metadata listing without hydrating any text.
-  compareVersionsChangedCount(sourceVersionId: string): Promise<number>;
   // Merges a named version into Main through the engine merge API. When Main
   // is the active version, merged results are materialized to disk.
   mergeVersionIntoMain(sourceVersionId: string): Promise<WorkspaceVersionMergeResult>;
@@ -737,11 +723,6 @@ export interface WorkspaceEngineCapture {
   // Combines canvas layouts that two computers or people changed apart, and
   // answers how many. A widget both changed stays open for the person.
   combineCanvasLayouts(): Promise<number>;
-  // Open conflicts a merge left, per version they came from, read from at most
-  // `pageLimit` pages without any conflict's text. `more` says the list ran on.
-  countOpenMergeConflicts(
-    pageLimit: number,
-  ): Promise<{ versions: { versionId: string; count: number }[]; more: boolean }>;
   // Files dohc moved aside while saving because another program changed them
   // meanwhile. Each waits at a hidden name until saveKeptCopy moves it to a
   // visible copy beside its file.
@@ -794,6 +775,7 @@ export interface WorkspaceEngineCapture {
   findRestoreReceipt(
     momentId: string,
     requestId: string,
+    options?: { requireSettled?: boolean },
   ): Promise<WorkspaceEngineRestoreResult | null>;
   // Whether keyed restore `requestId`, which recorded `momentId`, reached disk.
   publicationApplied(momentId: string, requestId: string): Promise<boolean>;
@@ -803,10 +785,8 @@ export interface WorkspaceEngineCapture {
   listObjectMomentsAfter(objectId: string, momentId: string): Promise<string[]>;
   // Engine restore: returns the file to its state before the given
   // moment. Runs on the capture chain; records a forward "Restored <file>"
-  // moment (history is never rewritten) and materializes the result to disk
-  // with expected-event registration so the watcher's observation of our own
-  // write is not re-captured. Undo = call again with the returned
-  // restoredMomentId. History first saves the file's current disk state.
+  // moment and materializes the result to disk. To undo, call again with
+  // the returned restoredMomentId. History first saves the current disk state.
   // When dohc does not restore the file, this throws the refusal's error or
   // an Error with its words. `person` is who restores, as desktop main read
   // them when the request arrived; the restore moment names them. A
@@ -862,26 +842,22 @@ export interface WorkspaceEngineCapture {
   // leave out. They have one copy for every version, so a change to one
   // changes it in Main too. null on Main, which never lists the files.
   notVersioned(files: () => Promise<readonly string[]>): Promise<string[] | null>;
-  resolveFileForPath(path: string): Promise<{ objectId: string; path: string } | null>;
   // Reverse lookup for projections that must name a linked object's current
   // active-version path after renames.
   filePathForObjectId(objectId: string): Promise<string | null>;
   // Writes a generated Markdown artifact through this capture's canonical
   // VersionedTextStore and then materializes it to disk on the same serialized
-  // chain as capture/version work. `expectedObjectId` is the update authority:
-  // callers omit it only on first creation or an identical crash-retry.
+  // chain as capture/version work. An update requires a matching object ID
+  // or recovery marker. Without either, only creation or an identical retry
+  // is allowed.
   writeGeneratedTextFile(input: {
     path: string;
     text: string;
     expectedObjectId?: string;
-    // Strict first-create mode: any existing engine object or disk file is a
-    // collision, even when its bytes happen to equal the generated text.
-    createOnly?: true;
     // Marker-validated recovery for legacy or crash-interrupted generated
     // files whose stable object id was not persisted by the caller. Existing
     // engine and disk text must both pass inside the serialized write.
     recoverExistingText?: WorkspaceGeneratedTextIdentityValidator;
-    metadata?: ActorNeutralWriteMetadata;
   }): Promise<WorkspaceGeneratedTextWriteResult>;
   // Moves a generated Markdown artifact to another visible Markdown path,
   // preserving its stable engine object id. Repeating a completed archive is
@@ -893,7 +869,6 @@ export interface WorkspaceEngineCapture {
     // When expectedObjectId was not durably recorded, recover it atomically
     // from either the live source or an already-renamed archive destination.
     recoverExistingText?: WorkspaceGeneratedTextIdentityValidator;
-    metadata?: ActorNeutralWriteMetadata;
   }): Promise<WorkspaceGeneratedTextArchiveResult>;
   // Refuses to archive a page this computer owns live, before anything
   // changes. archiveGeneratedTextFile checks again.
@@ -954,9 +929,7 @@ export interface WorkspaceEngineCapture {
   ): Promise<Result>;
   // Apply runs on the same capture chain as local batch capture and version
   // operations. The task owns apply, materialization, and the cursor commit.
-  // Fetch and push run off the chain. Returned
-  // active-version paths are materialized with expected-event suppression so
-  // watcher observations of sync writes never become new local moments.
+  // Fetch and push run off the chain.
   // Data-safety contract: the task must give every pull page to the supplied
   // materializer before it commits that page's relay cursor. A failed page
   // remains available to the next pass instead of being skipped forever.
@@ -997,11 +970,8 @@ export interface WorkspaceEngineCaptureOptions extends RestartSafeYDocSessionHoo
   // capture/version/restore write. Omitted ⇒ a real randomUUID, identical to
   // today's behavior.
   createId?: () => string;
-  // Test seams, set only by the desktop's DOHC_TEST_* switches. How long an
-  // edit waits before its settle (omitted uses the provider's default), and a
-  // gate the open-time settle of an unsettled document waits on.
+  // Editor tests can delay automatic settlement.
   settleDebounceMs?: number;
-  openSettleGate?: () => Promise<void>;
   onError?: (context: string, error: unknown) => void;
   discardUnsentState?: (draftId: string) => Promise<void>;
   // A version change kept this page's unsaved text in Notices.
@@ -1040,6 +1010,10 @@ export interface WorkspaceEngineCaptureOptions extends RestartSafeYDocSessionHoo
   onRetainedCopies?: (summary: RetainedCopiesSummary) => void;
   onHeldFiles?: (files: CaptureFileHold[]) => void;
   onOutsideChanges?: (changes: OutsideChange[]) => void;
+  // Files too large to sync, whose older version History still has.
+  onOutgrownFiles?: (paths: string[]) => void;
+  // Files History has that this computer's folder can't hold.
+  onSetAsideFiles?: (files: SetAsideFiles[]) => void;
   onOutsideChangeTaken?: () => void;
   // Injectable disk mutation seam so tests can exercise mid-switch failures
   // without real fs faults. Defaults to careful direct fs writes with
@@ -1060,7 +1034,8 @@ export type WorkspaceEngineCaptureFailure = EngineStoreRefusal | "other" | null;
 
 export interface EngineDiskWriter {
   writeTextFile(absolutePath: string, text: string): Promise<void>;
-  writeBinaryFile(absolutePath: string, bytes: Uint8Array): Promise<void>;
+  writeBinaryFile(absolutePath: string, bytes: Uint8Array | EngineReplacement): Promise<void>;
+  clearTemporary(absolutePath: string): Promise<void>;
   deletePath(absolutePath: string): Promise<void>;
 }
 
@@ -1114,15 +1089,15 @@ function isCaptureBusy(error: unknown): boolean {
   return isWorkspaceUpdatingRefusal(error) || error instanceof EngineCaptureNotSettledError;
 }
 
+function outsideChangesOf(status: WatcherStatusResult): OutsideChange[] {
+  return status.outsideChanges.map(({ path, firstObservedAtMs }) => ({ path, firstObservedAtMs }));
+}
+
 // Capture works unless it stopped. A deliberate rescan, such as a due
 // refresh, `capture.reconcile` or a tracking-rule edit, replaces the watching
 // layer: for a moment it reads not running while ready and neither degraded
 // nor terminal (capture_driver.rs `PolicyChanged`). A failure reads degraded,
 // and a stopped task degraded and terminal.
-function outsideChangesOf(status: WatcherStatusResult): OutsideChange[] {
-  return status.outsideChanges.map(({ path, firstObservedAtMs }) => ({ path, firstObservedAtMs }));
-}
-
 function captureWorks(status: WatcherStatusResult | undefined): boolean {
   return (
     status === undefined ||
@@ -1291,11 +1266,6 @@ async function digestSettledFile(
     if (code === "ENOENT" || code === "ENOTDIR") return { kind: "changed" };
     return { kind: "unverifiable", reason: `the file could not be read (${code ?? "unknown"})` };
   }
-}
-
-function pathBasename(path: string): string {
-  const index = path.lastIndexOf("/");
-  return index >= 0 ? path.slice(index + 1) : path;
 }
 
 // A merge failed after some of the version's files were already in Main.
@@ -1669,15 +1639,9 @@ async function absentHeadDiskState(rootPath: string, path: string): Promise<Abse
   return info.size === 0 ? "empty" : "content";
 }
 
-// Exported for direct tests of the typed host-unsafe rejection; production
-// callers omit `platform` so it defaults to the real host. This is a
-// materialize boundary (generated Markdown is written to the local disk), so
-// it opts into the host-unsafe-name check, gated to Windows.
-export function assertGeneratedMarkdownPath(
-  path: string,
-  platform: NodeJS.Platform = process.platform,
-): string {
-  const check = validateUserMaterializePath(path, { platform });
+// Generated Markdown lands on disk, so its name must work on this host.
+function assertGeneratedMarkdownPath(path: string): string {
+  const check = validateUserMaterializePath(path, { platform: process.platform });
   if (!check.ok && check.reason === "unsupported-name") {
     throw new UnsupportedWorkspacePathError(path);
   }
@@ -1715,14 +1679,9 @@ export type DiskTextState =
   | { kind: "text"; text: string; sha256: string }
   // Engine-ownable binary content within the binary cap.
   | { kind: "binary"; bytes: Buffer; sha256: string; byteLength: number }
-  // Present but not engine-ownable (binary, oversized, or non-UTF-8 text).
-  // `sha256` is carried only for genuine UTF-8 text that is merely over the
-  // text cap: a Y.Doc settle is not bounded by that cap, so its own
-  // materialization can land here, and the self-write check needs the same
-  // sha-precise identity every other branch uses.
+  // Present on disk but outside what the engine can track.
   | {
       kind: "untracked-content";
-      sha256?: string;
       reason: "oversized-text" | "oversized-binary" | "non-utf8" | "non-file";
       // An oversized file's size, where the read knows it.
       size?: number;
@@ -1772,12 +1731,7 @@ async function readDiskTextState(
     // refuse symlinks; the live watcher can still emit the symlink path
     // itself, so this shared read refuses it too.
     const info = await lstat(absolute);
-    if (info.isSymbolicLink()) {
-      return { kind: "untracked-content", reason: "non-file" };
-    }
-    if (!info.isFile()) {
-      return { kind: "untracked-content", reason: "non-file" };
-    }
+    if (!info.isFile()) return { kind: "untracked-content", reason: "non-file" };
     return await diskContentOf(path, info.size, () => readFile(absolute), maxBinaryBytes);
   } catch (error) {
     const code = (error as NodeJS.ErrnoException).code;
@@ -1810,15 +1764,7 @@ async function diskContentOf(
   }
   const bytes = await read();
   if (bytes.length > MAX_ENGINE_CAPTURE_TEXT_BYTES) {
-    // Bytes in hand: carry the sha so a settle's own oversized
-    // materialization is recognizable as our write. The size-only early-out
-    // above cannot because it deliberately refuses to load the file.
-    return {
-      kind: "untracked-content",
-      sha256: sha256Bytes(bytes),
-      reason: "oversized-text",
-      size: bytes.length,
-    };
+    return { kind: "untracked-content", reason: "oversized-text", size: bytes.length };
   }
   const text = bytes.toString("utf8");
   // The engine only stores text that round-trips through UTF-8; anything
@@ -1828,11 +1774,7 @@ async function diskContentOf(
       liveDocumentKindForPath(path) === "scene" ||
       bytes.length > MAX_ENGINE_CAPTURE_BINARY_BYTES
     ) {
-      return {
-        kind: "untracked-content",
-        sha256: sha256Bytes(bytes),
-        reason: "non-utf8",
-      };
+      return { kind: "untracked-content", reason: "non-utf8" };
     }
     return { kind: "binary", bytes, sha256: sha256Bytes(bytes), byteLength: bytes.byteLength };
   }
@@ -1869,12 +1811,7 @@ async function readDiskSecretState(
   const absolute = join(rootPath, path);
   try {
     const info = await lstat(absolute);
-    if (info.isSymbolicLink()) {
-      return { kind: "untracked-content", reason: "non-file" };
-    }
-    if (!info.isFile()) {
-      return { kind: "untracked-content", reason: "non-file" };
-    }
+    if (!info.isFile()) return { kind: "untracked-content", reason: "non-file" };
     if (info.size > MAX_ENGINE_CAPTURE_TEXT_BYTES) {
       return { kind: "untracked-content", reason: "oversized-text" };
     }
@@ -1900,10 +1837,13 @@ async function readDiskSecretState(
 // this in-memory operation on its way to the workspace folder (the single
 // authorized materialization boundary) and is validated against the secret
 // floor instead of the tracked-path policy.
-type MaterializeOperation =
-  | { kind: "write"; path: string; text: string; protected?: boolean }
-  | { kind: "write-binary"; path: string; bytes: Uint8Array }
-  | { kind: "delete"; path: string; protected?: boolean };
+// `fits` says the engine found that this disk can hold the path, though its
+// name looks like one Windows makes for a longer name.
+type MaterializeOperation = { path: string; fits?: boolean } & (
+  | { kind: "write"; text: string; protected?: boolean }
+  | { kind: "write-binary"; bytes: Uint8Array | StoredContent }
+  | { kind: "delete"; protected?: boolean }
+);
 
 // Delete first so a case or Unicode normalization alias cannot remove a new write.
 function deletesBeforeWrites(operations: readonly MaterializeOperation[]): MaterializeOperation[] {
@@ -1911,6 +1851,23 @@ function deletesBeforeWrites(operations: readonly MaterializeOperation[]): Mater
     ...operations.filter((operation) => operation.kind === "delete"),
     ...operations.filter((operation) => operation.kind !== "delete"),
   ];
+}
+
+// Whether no file on this disk can have this path as its name.
+function nameIsImpossible(path: string): boolean {
+  const { platform } = process;
+  const length = (name: string) => (platform === "linux" ? Buffer.byteLength(name) : name.length);
+  return (
+    workspaceDestinationError(path, platform) !== null ||
+    path.split("/").some((name) => length(name) > 255)
+  );
+}
+
+// Whether a file that isn't on this disk yet could be created under its name.
+function nameFitsDisk(path: string): boolean {
+  return (
+    !nameIsImpossible(path) && validateUserMaterializePath(path, { platform: process.platform }).ok
+  );
 }
 
 function policyTracksPath(path: string, policy: WorkspaceEnginePolicySnapshot): boolean {
@@ -1940,12 +1897,14 @@ async function orderFileSteps(
 function assertEngineWritablePath(
   path: string,
   policy: WorkspaceEnginePolicySnapshot,
-  options: { protected?: boolean } = {},
+  options: { protected?: boolean; fits?: boolean } = {},
 ): void {
   // The disk-materialize boundary runs Check A + Check B (win32): a name that
   // cannot be written on this disk is refused here (and surfaced) while
   // classification/capture/store writes stayed permissive (Check A only).
-  const check = validateUserMaterializePath(path, { platform: process.platform });
+  const check = options.fits
+    ? validateUserWritePath(path)
+    : validateUserMaterializePath(path, { platform: process.platform });
   if (!check.ok && check.reason === "unsupported-name") {
     throw new UnsupportedWorkspacePathError(path);
   }
@@ -1966,7 +1925,8 @@ function assertEngineWritablePath(
       `Engine refused to write secret path through the text flow: ${path}`,
     );
   }
-  if (!policyTracksPath(path, policy)) {
+  // A folder's marker says who can open it, so no files rule leaves it out.
+  if (!isFolderMarkerPath(path) && !policyTracksPath(path, policy)) {
     throw new EngineWritePolicyError(`Engine refused to write non-engine-owned path: ${path}`);
   }
 }
@@ -1976,18 +1936,20 @@ function assertEngineWritablePath(
 type EngineReplaceFile = (
   path: string,
   temporary: string,
-  data: string | Uint8Array,
+  data: string | Uint8Array | EngineReplacement,
 ) => Promise<void>;
 
 // Exported for direct regression tests of the containment invariants below;
 // production code always goes through WorkspaceEngineCaptureOptions.diskWriter
 // defaulting.
-// With `replaceFile`, the engine writes the temp after the checks here. On
-// macOS and Windows a temp Node creates takes the folder's inherited ACL
-// entries; the engine gives it the replaced file's ACL instead.
+// With `replaceFile`, the engine writes the temp after the checks here. It
+// always writes content only it holds. On macOS and Windows it writes every
+// file: a temp Node creates there takes the folder's inherited ACL entries,
+// and the engine gives it the replaced file's ACL instead.
 export function createDefaultDiskWriter(
   rootPath: string,
   replaceFile?: EngineReplaceFile,
+  platform: NodeJS.Platform = process.platform,
 ): EngineDiskWriter {
   // Symlink containment (the same defense versionedFileWorkspace applies to
   // its write path):
@@ -2097,7 +2059,10 @@ export function createDefaultDiskWriter(
   // The bytes go to a flushed `.dohc-write-` sibling, which capture ignores,
   // and a rename puts them in place. The target holds its old bytes or the
   // new ones, never a cut-off file, even if the app stops mid-write.
-  async function writeEngineFile(absolutePath: string, data: string | Uint8Array): Promise<void> {
+  async function writeEngineFile(
+    absolutePath: string,
+    data: string | Uint8Array | EngineReplacement,
+  ): Promise<void> {
     await assertContainedNearestAncestor(dirname(absolutePath));
     // Entry mode, so this is the resolved parent chain plus the held-back
     // name: the directories are canonical and only the leaf is still spelling.
@@ -2119,10 +2084,12 @@ export function createDefaultDiskWriter(
         await rmdir(folder);
       }
     }
-    if (replaceFile) {
+    const needsEngine = typeof data !== "string" && !(data instanceof Uint8Array);
+    if (replaceFile && (needsEngine || platform === "darwin" || platform === "win32")) {
       await replaceFile(workspacePath, basename(temporaryFor(target)), data);
       return;
     }
+    if (needsEngine) throw new Error("Only the engine can replace this file safely.");
     await atomicReplaceFile(
       target,
       async (temporary) => {
@@ -2148,24 +2115,23 @@ export function createDefaultDiskWriter(
       { temporary: temporaryFor(target), syncDirectory: true, flush: false },
     );
   }
+  async function remove(absolutePath: string, mode: "temporary" | "both") {
+    // A device that never had the folder still receives the delete. The
+    // resolver refuses a missing root or a broken ancestor link.
+    const { resolvedAbsolute: target, parentPresent } = await assertResolvedArea(
+      absolutePath,
+      "Engine delete path",
+    );
+    if (!parentPresent) return;
+    // rm removes a symlink leaf itself, never its target.
+    if (mode === "both") await rm(target, { force: true });
+    await rm(temporaryFor(target), { force: true });
+  }
   return {
     writeTextFile: writeEngineFile,
     writeBinaryFile: writeEngineFile,
-    async deletePath(absolutePath) {
-      // The parent may be absent: a device that never had the folder still
-      // receives the delete. The resolver refuses a missing root or a broken
-      // ancestor link. With no parent there is nothing to remove, so the
-      // delete stops before it changes the disk.
-      const { resolvedAbsolute: target, parentPresent } = await assertResolvedArea(
-        absolutePath,
-        "Engine delete path",
-      );
-      if (!parentPresent) return;
-      // rm on a symlink removes the link itself, never the target, so a
-      // symlink leaf needs no extra handling here.
-      await rm(target, { force: true });
-      await rm(temporaryFor(target), { force: true });
-    },
+    clearTemporary: (path) => remove(path, "temporary"),
+    deletePath: (path) => remove(path, "both"),
   };
 }
 
@@ -2219,16 +2185,11 @@ export function createWorkspaceEngineCapture(
   };
   const diskWriter =
     options.diskWriter ??
-    createDefaultDiskWriter(
-      rootPath,
-      process.platform === "darwin" || process.platform === "win32"
-        ? async (path, temporary, data) => {
-            const { replaceFile } = await engineStore();
-            if (!replaceFile) throw new Error("This engine can't write a file whole.");
-            await replaceFile({ path, temporary, data });
-          }
-        : undefined,
-    );
+    createDefaultDiskWriter(rootPath, async (path, temporary, data) => {
+      const { replaceFile } = await engineStore();
+      if (!replaceFile) throw new Error("This engine can't write a file whole.");
+      await replaceFile({ path, temporary, data });
+    });
   const outsideCopies = outsideWriteCopies({ workspaceId, rootPath, attachmentId });
   let lastOutsideCopies: [string, string, string][] | null = null;
   let reportedOutsideCopies: string | null = null;
@@ -2361,13 +2322,6 @@ export function createWorkspaceEngineCapture(
   // through this registry — flushing + releasing the session first — so a later
   // settle can never write a stale projection into a new version, resurrect a
   // moved/deleted path, or orphan the object.
-  //
-  // Capture coexistence is sha-precise, not a blanket skip: a healthy live
-  // session's own settle .md self-write is suppressed by its expected-event sha
-  // (registered in onSettled before the disk write), so a genuine external edit
-  // to a live path is captured normally instead of silently dropped. Only a
-  // session whose teardown is failing is blanket-deferred (its reservation may
-  // still be held and the on-disk state is indeterminate).
   interface LiveYDocSession {
     path: string;
     // The version active when the session opened. A version op invalidates it,
@@ -2377,7 +2331,6 @@ export function createWorkspaceEngineCapture(
     publicSession: WorkspaceEngineYDocProviderSession | null;
     recordWriters: Set<Promise<void>>;
     closing: boolean;
-    // "live": healthy; sha-precise suppression, external edits captured.
     // "dead-generation": the daemon generation died; the canonical doc still
     // holds the user's text and a later op can rebuild a generation around it.
     // "failing-close": close/settle threw during teardown; the reservation may
@@ -2835,13 +2788,20 @@ export function createWorkspaceEngineCapture(
   // Goes up as a change starts and again as it ends, so it is odd during one.
   let versionChanges = 0;
   async function openVersion(
-    engine: Pick<VersionedTextStore, "setActiveVersion">,
+    engine: CaptureVersionedTextStore,
     versionId: string,
+    files?: readonly CaptureTextFileMetadata[],
   ): Promise<void> {
     versionChanges += 1;
     confirmedVersionId = "";
     try {
-      await engine.setActiveVersion({ workspaceId, versionId });
+      await outsideCopies.switchVersion(
+        async () => files ?? engine.listTextFileMetadata({ workspaceId, versionId }),
+        async () => {
+          await engine.setActiveVersion({ workspaceId, versionId });
+        },
+        (error) => onError("kept copies during version switch", error),
+      );
       confirmedVersionId = versionId;
     } finally {
       versionChanges += 1;
@@ -2851,18 +2811,11 @@ export function createWorkspaceEngineCapture(
   // The engine writes what the last switch to the active version could not,
   // and names each file that still does not show it.
   async function finishSwitchTo(
-    engine: Pick<VersionedTextStore, "setActiveVersion">,
+    engine: CaptureVersionedTextStore,
     versionId: string,
   ): Promise<WorkspaceVersionSwitchResult> {
     await openVersion(engine, versionId);
     return { activeVersionId: versionId, changedFileCount: 0 };
-  }
-
-  async function listTextFileMetadata(
-    engine: CaptureVersionedTextStore,
-    versionId: string,
-  ): Promise<CaptureTextFileMetadata[]> {
-    return await engine.listTextFileMetadata({ workspaceId, versionId });
   }
 
   // Whether an engine-originated removal of `path` is registered and unexpired.
@@ -2927,20 +2880,17 @@ export function createWorkspaceEngineCapture(
     versionId: string,
     path: string,
     metadata: ActorNeutralWriteMetadata,
-    author?: MomentWriteAuthor,
-    onlyIfAbsentOnDisk = false,
-  ): Promise<boolean> {
+    onlyIfAbsentOnDisk: boolean,
+  ): Promise<void> {
     const current = await engine.readTextFile({ workspaceId, versionId, path });
-    if (!current) return false;
+    if (!current) return;
     await engine.deleteTextFile({
       workspaceId,
       versionId,
       path,
       metadata,
-      ...(author !== undefined ? { author } : {}),
       ...(onlyIfAbsentOnDisk ? { onlyIfAbsentOnDisk } : {}),
     });
-    return true;
   }
 
   // The file on disk, with the bytes of a large file its owner placed.
@@ -2971,20 +2921,20 @@ export function createWorkspaceEngineCapture(
       | { kind: "binary"; bytes: Uint8Array; sha256: string; byteLength: number },
     metadata: ActorNeutralWriteMetadata,
     author?: MomentWriteAuthor,
-  ): Promise<boolean> {
+  ): Promise<void> {
     const current = await engine.readTextFile({ workspaceId, versionId, path });
     // Content equality is the no-op rule: it keeps one engine record per
     // physical write across settle windows and makes reconciliation
     // idempotent.
     if (disk.kind === "binary") {
       if (current?.contentKind === "binary" && current.sha256 === disk.sha256) {
-        return false;
+        return;
       }
       // The engine reads a large file itself. It waits for a capture hold to
       // end, so nothing that holds capture may bring one here.
       if (disk.byteLength > MAX_ENGINE_CAPTURE_BINARY_BYTES) {
         await engine.trackLargeFile({ path, upgrade: false });
-        return true;
+        return;
       }
       // A tracked text file whose bytes stop round-tripping as UTF-8 keeps its
       // object identity; the moment says so honestly instead of pretending it
@@ -2999,11 +2949,11 @@ export function createWorkspaceEngineCapture(
           ...metadata,
           summary:
             metadata.summary ??
-            (becameBinary ? "Became a binary file" : `Updated ${pathBasename(path)}`),
+            (becameBinary ? "Became a binary file" : `Updated ${posix.basename(path)}`),
         },
         ...(author !== undefined ? { author } : {}),
       });
-      return true;
+      return;
     }
     // A binary head of the same bytes, stored before its path was read as
     // text, is unchanged too: a change of kind alone is not a change.
@@ -3013,7 +2963,7 @@ export function createWorkspaceEngineCapture(
         ? current.sha256 === disk.sha256
         : current.text === disk.text)
     ) {
-      return false;
+      return;
     }
     // The mirror transition: a binary-tracked path whose content is UTF-8
     // text again continues as the same object with an honest moment.
@@ -3028,46 +2978,38 @@ export function createWorkspaceEngineCapture(
         : metadata,
       ...(author !== undefined ? { author } : {}),
     });
-    return true;
   }
 
-  // A detached-debt marker's cleanup on removal must not depend on whether
-  // policy tracks the path, or on any other capture-side gate: a debt can
-  // exist for a path policy later excludes, and an external delete of an
-  // excluded path must still clear the marker it left behind. Cleanup runs
-  // whether the delete is external or expected: an engine-materialized
-  // removal (a version switch whose target omits the file, a relay
-  // fast-forward delete) is registered as an expected event so it never
-  // re-journals as a new moment, but it is exactly as terminal for an
-  // abandoned write as an external delete. Only the trace needs to say
-  // which.
-  //
-  // Only a path with a registered debt is touched: every other path,
-  // secrets included, keeps its own verdict. Peek decides the trace and
-  // whether to cancel, so the expected-event token is never spent here.
+  // A delete must clear a pending write even if policy now excludes the
+  // path. Only touch paths with a debt. The synchronous watcher pass has
+  // already recorded deletions for paths without one.
+  // Both external deletes and dohc's own removals cancel the write.
+  // Here the expected event only tells the trace which happened.
   async function cleanupDetachedDebtForEvent(event: WatcherEvent): Promise<void> {
-    if (!detachedLockedDebts.has(event.path)) {
-      // `observeFileEvents`'s own synchronous pass, at watcher-delivery time,
-      // already recorded a delete's no-debt tombstone. Nothing is left to do
-      // for a path with no debt by the time this enqueued task runs.
-      return;
-    }
-    if (event.operation === "delete") {
-      const isExternalDelete = !peekExpectedEvent(event.path);
-      liveDocuments.forget(
-        event.path,
-        isExternalDelete
-          ? `an external delete of ${event.path}`
-          : `dohc's own removal of ${event.path}`,
-      );
-      return;
-    }
+    if (event.operation !== "delete" || !detachedLockedDebts.has(event.path)) return;
+    liveDocuments.forget(
+      event.path,
+      peekExpectedEvent(event.path)
+        ? `dohc's own removal of ${event.path}`
+        : `an external delete of ${event.path}`,
+    );
+  }
+
+  // A later write in the same batch can take a kept name, even through
+  // another spelling of its parent. Reserve the names across all folders,
+  // including those that arrive separately after the ordinary writes.
+  function reserveCopyNames(batch: readonly { path: string }[]) {
+    let names: Set<string> | undefined;
+    return (path: string) => {
+      names ??= new Set(batch.flatMap((entry) => entry.path.split("/").map(pathCollisionKey)));
+      return names.has(pathCollisionKey(basename(path)));
+    };
   }
 
   // Applies engine-owned state to the workspace folder, registering each
   // delete as an expected removal so the watcher does not read it as a user
-  // edit. Throws on the first failed operation; that operation's registration
-  // is cancelled so it can never swallow a later real user edit.
+  // edit. Throws on the first failed operation. Its registration is cancelled
+  // so it can never swallow a later real user edit.
   async function materialize(
     operations: readonly MaterializeOperation[],
     policy: WorkspaceEnginePolicySnapshot,
@@ -3075,6 +3017,7 @@ export function createWorkspaceEngineCapture(
     copy: "unrecorded" | "always" = "unrecorded",
     // Only sync passes this. It waits for a file it can't write, and names it.
     engineHeads?: { path: string; diskSha256: string | null }[],
+    nameTaken = reserveCopyNames(operations),
   ): Promise<void> {
     let context:
       | Promise<{ engine: Awaited<ReturnType<typeof engineStore>>; versionId: string }>
@@ -3088,32 +3031,22 @@ export function createWorkspaceEngineCapture(
     const resolveWriteObjects = () =>
       (writeObjects ??= (async () => {
         const { engine, versionId } = await lookupContext();
+        const targets = operations.flatMap((operation) =>
+          operation.kind === "delete" || (operation.kind === "write" && operation.protected)
+            ? []
+            : [{ path: operation.path }],
+        );
+        const results = await resolveEngineFileTargets(
+          engine,
+          workspaceId,
+          targets,
+          undefined,
+          versionId,
+        );
         const objects = new Map<string, string>();
-        let targets: { path: string }[] = [];
-        let bytes = 2; // JSON array brackets.
-        async function resolve() {
-          const { results } = await engine.resolveFiles({ workspaceId, versionId, targets });
-          results.forEach((result, index) => {
-            if (result.status === "found") objects.set(targets[index]!.path, result.objectId);
-          });
-          targets = [];
-          bytes = 2;
-        }
-        for (const operation of operations) {
-          if (operation.kind === "delete" || (operation.kind === "write" && operation.protected))
-            continue;
-          const target = { path: operation.path };
-          const size = Buffer.byteLength(JSON.stringify(target));
-          if (
-            targets.length &&
-            (targets.length === MAX_FILE_RESOLVE_TARGETS ||
-              bytes + 1 + size > MAX_FILE_RESOLVE_BYTES)
-          )
-            await resolve();
-          targets.push(target);
-          bytes += size + (targets.length > 1 ? 1 : 0);
-        }
-        if (targets.length) await resolve();
+        results.forEach((result, index) => {
+          if (result.status === "found") objects.set(targets[index]!.path, result.objectId);
+        });
         return objects;
       })());
     let deleteObjects: Promise<Map<string, string>> | undefined;
@@ -3208,48 +3141,87 @@ export function createWorkspaceEngineCapture(
     for (const operation of operations) {
       assertEngineWritablePath(operation.path, policy, {
         ...(operation.kind !== "write-binary" && operation.protected ? { protected: true } : {}),
+        fits: operation.fits,
       });
       const absolute = join(rootPath, operation.path);
-      const cancel =
-        operation.kind === "delete"
-          ? registerExpectedEngineEvents([{ path: operation.path }])
-          : () => undefined;
+      let cancel: (() => void) | undefined;
       let copied = false;
       let keptProtected = false;
       try {
         if (operation.kind === "write-binary" || !operation.protected) {
-          const checked = await outsideCopies.beforeWrite(
-            operation.path,
+          const incoming =
             operation.kind === "delete"
               ? null
               : operation.kind === "write"
                 ? Buffer.from(operation.text)
-                : operation.bytes,
-            (path) => assertEngineWritablePath(path, policy),
+                : operation.bytes;
+          const stored = incoming instanceof Uint8Array ? null : incoming;
+          const checked = await outsideCopies.beforeWrite(
+            operation.path,
+            incoming,
+            (path) => {
+              assertEngineWritablePath(path, policy, { fits: operation.fits });
+              return !nameTaken(path);
+            },
             async (path, sha256) => copy === "unrecorded" && isRecorded(operation, path, sha256),
+            incoming
+              ? async (diskSha256, keepAs, diskIdentity, moveReceiptId) => {
+                  copied = true;
+                  const keep = {
+                    diskSha256,
+                    diskIdentity,
+                    keepAs,
+                    ...(moveReceiptId && { moveReceiptId }),
+                  };
+                  await diskWriter.writeBinaryFile(
+                    absolute,
+                    incoming instanceof Uint8Array
+                      ? { bytes: incoming, ...keep }
+                      : { ...incoming, ...keep },
+                  );
+                }
+              : undefined,
           );
+          if (copied || checked.unchanged) continue;
           copied = checked.kept;
-          if (engineHeads && operation.kind === "write" && checked.engine) {
-            engineHeads.push({ path: operation.path, diskSha256: checked.engine.diskSha256 });
+          // If the plain path was already absent, clear only the interrupted
+          // write. A new file may have appeared since the check.
+          if (
+            engineHeads &&
+            operation.kind === "delete" &&
+            checked.useHead &&
+            checked.diskSha256 === null
+          ) {
+            await diskWriter.clearTemporary(absolute);
+            continue;
+          }
+          if (engineHeads && (operation.kind === "write" || stored) && checked.useHead) {
+            engineHeads.push({ path: operation.path, diskSha256: checked.diskSha256 });
+            continue;
+          }
+          // Outside a pull, the engine has no head to acknowledge on replay.
+          if (stored && checked.diskSha256 === stored.sha256) continue;
+          if (operation.kind === "write-binary") {
+            const { bytes } = operation;
+            await diskWriter.writeBinaryFile(
+              absolute,
+              bytes instanceof Uint8Array ? bytes : { ...bytes, diskSha256: null, keepAs: null },
+            );
             continue;
           }
         } else {
           const kept = await keepProtectedChange(operation);
-          if (kept === "skip") {
-            cancel();
-            continue;
-          }
+          if (kept === "skip") continue;
           keptProtected = kept;
         }
         if (operation.kind === "write") {
           await diskWriter.writeTextFile(absolute, operation.text);
-        } else if (operation.kind === "write-binary") {
-          await diskWriter.writeBinaryFile(absolute, operation.bytes);
         } else {
+          cancel = registerExpectedEngineEvents([{ path: operation.path }]);
           await diskWriter.deletePath(absolute);
         }
       } catch (error) {
-        cancel();
+        cancel?.();
         const cause = engineHeads ? blockedByFile(operation.path, error) : error;
         if (cause instanceof OutsideWriteCopyError) throw cause;
         throw new Error(`Could not update ${operation.path} on disk: ${errorMessage(error)}`, {
@@ -3262,12 +3234,6 @@ export function createWorkspaceEngineCapture(
     }
   }
 
-  // The secret half of a version switch: protected files follow the
-  // version. Plaintext is produced here through the store's single authorized
-  // materialization accessor, held only in the in-memory operation list on
-  // its way to the workspace folder, and every write/delete registers an
-  // expected engine event. A pre-existing non-text/unreadable file at a
-  // secret path is never clobbered (same never-clobber rule as text).
   async function presentOnDisk(path: string): Promise<boolean> {
     try {
       await lstat(join(rootPath, path));
@@ -3279,6 +3245,9 @@ export function createWorkspaceEngineCapture(
   }
   const secretKeyFileExists = () => presentOnDisk(SECRET_KEY_RELATIVE_PATH);
 
+  // Protected files follow the target version. Keep plaintext from the
+  // store's materialization accessor in the in-memory plan and leave
+  // unreadable or non-text files on disk untouched.
   async function planSecretMaterialization(
     targetVersionId: string,
     previousVersionId: string,
@@ -3320,22 +3289,21 @@ export function createWorkspaceEngineCapture(
     return operations;
   }
 
-  async function materializeWriteForSnapshot(
-    engine: Pick<VersionedTextStore, "readBinaryFile">,
-    snapshot: { versionId: string; path: string; contentKind?: "text" | "binary"; text: string },
+  // A large file's bytes stay in the engine, which writes them itself.
+  async function materializeBinaryWrite(
+    engine: Pick<CaptureVersionedTextStore, "readBinaryFileUpTo">,
+    versionId: string,
+    path: string,
+    fits: boolean,
   ): Promise<MaterializeOperation> {
-    if (snapshot.contentKind === "binary") {
-      const bytes = await engine.readBinaryFile({
-        workspaceId,
-        versionId: snapshot.versionId,
-        path: snapshot.path,
-      });
-      if (!bytes) {
-        throw new Error(`Binary content for ${snapshot.path} is no longer available.`);
-      }
-      return { kind: "write-binary", path: snapshot.path, bytes };
-    }
-    return { kind: "write", path: snapshot.path, text: snapshot.text };
+    const bytes = await engine.readBinaryFileUpTo({
+      workspaceId,
+      versionId,
+      path,
+      maxBytes: MAX_ENGINE_CAPTURE_BINARY_BYTES,
+    });
+    if (!bytes) throw new Error(`Binary content for ${path} is no longer available.`);
+    return { kind: "write-binary", path, bytes, fits };
   }
 
   // Closes every open page before a version change. A page on its file saves to
@@ -3651,6 +3619,12 @@ export function createWorkspaceEngineCapture(
         } while (secretAfterPath !== undefined);
       }
       for (const path of secretPaths) {
+        // Asked first, because a merged deletion takes the file from History.
+        const historyOnly = await secrets.secretFileSetAside({
+          workspaceId,
+          versionId: targetVersionId,
+          path,
+        });
         const applied = await secrets.applySecretFileFromVersion({
           workspaceId,
           targetVersionId,
@@ -3659,8 +3633,8 @@ export function createWorkspaceEngineCapture(
           metadata: {
             origin: "api",
             summary: intoMain
-              ? `Updated ${pathBasename(path)} from version "${named.name}"`
-              : `Updated ${pathBasename(path)} from Main`,
+              ? `Updated ${posix.basename(path)} from version "${named.name}"`
+              : `Updated ${posix.basename(path)} from Main`,
             correlationId,
           },
         });
@@ -3674,7 +3648,7 @@ export function createWorkspaceEngineCapture(
         }
         mergedFileCount += 1;
         replacedProtectedPaths.push(path);
-        if (activeVersionId === targetVersionId) {
+        if (activeVersionId === targetVersionId && !historyOnly) {
           const materialized = await secrets.materializeSecretFile({
             workspaceId,
             versionId: targetVersionId,
@@ -3687,8 +3661,9 @@ export function createWorkspaceEngineCapture(
                   path,
                   text: materialized.text,
                   protected: true,
+                  fits: true,
                 }
-              : { kind: "delete", path, protected: true },
+              : { kind: "delete", path, protected: true, fits: true },
           );
         }
       }
@@ -3699,7 +3674,9 @@ export function createWorkspaceEngineCapture(
         // Discover incoming Collections and links together, after all targets land.
         if (
           mergedFileCount &&
-          mergeOrder.some((path) => pathBasename(path) === "collection.yaml" || /\.md$/i.test(path))
+          mergeOrder.some(
+            (path) => posix.basename(path) === "collection.yaml" || /\.md$/i.test(path),
+          )
         )
           await engine.reconcileCapture?.();
       }
@@ -4002,6 +3979,8 @@ export function createWorkspaceEngineCapture(
             options.onSecretKeyUnavailable?.(status.secretKeyUnavailable ?? null);
           options.onHeldFiles?.(status.heldFiles);
           options.onOutsideChanges?.(await outsideChangesKept(engine, status));
+          options.onOutgrownFiles?.(status.outgrownFiles);
+          options.onSetAsideFiles?.(status.setAsideFiles);
           for (const path of status.deferredWrites) liveYDocSessions.get(path)?.takeOutsideWrite();
         }
         const healthy = captureWorks(status);
@@ -4095,8 +4074,8 @@ export function createWorkspaceEngineCapture(
       //
       // The discharge must not settle. Content existing in the doc does not
       // mean the disk is captured: this doc was seeded from neither a head
-      // nor a snapshot (rule 1 above), so settling it writes whatever
-      // replication delivered over bytes the watcher has not ingested yet.
+      // nor a snapshot. Settling it could overwrite uncaptured bytes with
+      // replicated content. See the three rules for an absent head below.
       // Without the flag the provider escalates a repeated UnsettledClose to
       // a settling close (ydocProviderSession), and a quick retry on a dirty
       // orphan materializes the Y.Doc over the user's uncaptured file.
@@ -4540,7 +4519,7 @@ export function createWorkspaceEngineCapture(
       //   the captured version here could write the old version's
       //   projection over the active one. Nothing durable is lost: the
       //   fence replays pending materializations before any switch scans
-      //   the filesystem (lib.rs, materialize_replay_pending_for_fence).
+      //   the filesystem (materialize_replay_pending_for_fence in actor/materialization.rs).
       //
       // The debt's own timer calls the payment (wrapped in `enqueue`), and
       // so does a chain task that must drain the debt before touching the
@@ -4736,10 +4715,7 @@ export function createWorkspaceEngineCapture(
           // or moved away, which is the recreation every fence above exists
           // to prevent. `suppressSettleForRemoval` covers the same window
           // for a delete that landed after registration passed with no
-          // tombstone yet on record. `suppressSettleForRemoval`
-          // already opens with `if (writeCancelled) return true;`, side-
-          // effect-free, so a separate `writeCancelled ||` guard here
-          // would only duplicate that check.
+          // tombstone yet on record.
           if (
             detachedLockedDebts.get(input.path)?.pay !== payDetachedLockedDebt ||
             suppressSettleForRemoval()
@@ -4776,14 +4752,10 @@ export function createWorkspaceEngineCapture(
           }
           const live = liveYDocSessions.get(input.path);
           if (live) {
-            // A HANDOFF, not a hand-wave. Firing this
-            // settle and dropping the debt took "a live session exists"
-            // as proof the write would land: that settle can exhaust its
-            // own reconnect retry, and the receiving generation never saw
-            // the original lock refusal, so nothing there re-arms. Await
-            // it — success IS this write landing, and a failure keeps the
-            // debt (a still-held lock re-arms; anything else reports and
-            // re-arms like every other unproven attempt).
+            // A live session can exhaust its reconnect retries. It never saw
+            // the original lock refusal, so it cannot re-arm this retry.
+            // Wait for proof that its settle wrote the pending changes
+            // before clearing the debt.
             const materialized = await settleForProof(live.session);
             // Asked before the proof: a blocked target is a definite answer
             // about this write, and `settleCovers` can still hold an earlier
@@ -5187,18 +5159,10 @@ export function createWorkspaceEngineCapture(
         // An admitted record write owns no daemon lease. Keep the real
         // owner alive until its writes and settlement finish.
         await Promise.all(liveEntry.recordWriters);
-        // THE ORPHAN'S POLICY, and it belongs to the ORPHAN rather than to
-        // each caller. An orphan is a session no caller ever received: its
-        // doc was seeded from neither a head nor a snapshot, so it holds
-        // nothing of the user's, and settling it writes what replication
-        // delivered over disk bytes the watcher has not captured yet.
-        //
-        // Two rounds fixed that at two call sites — the first release, then
-        // the discharge — and a third was still escalating: the lifecycle
-        // sweep a version switch, merge, rename or delete reaches. Three
-        // sites is a class, so the rule moved here. Every present and
-        // future caller inherits it, and a caller asking to settle an
-        // orphan is asking for the one write that is never correct.
+        // No caller received an orphaned session. Its document was seeded
+        // from neither a head nor a snapshot, so settling it could overwrite
+        // uncaptured disk edits with replicated content. Disable settlement
+        // here for every caller, including the lifecycle sweep.
         const effective: WorkspaceEngineYDocCloseOptions | undefined =
           liveEntry.orphaned || (liveEntry.status === "failing-close" && suppressSettleForRemoval())
             ? { ...opts, settle: false, settleOnRefusal: false }
@@ -5567,8 +5531,7 @@ export function createWorkspaceEngineCapture(
           // This narrows, it does not close: a writer can always land one
           // tick after any recheck. It is here because this is the one
           // terminal decision that makes a user-facing statement, and a
-          // false one is worth a second syscall. The admit paths take no
-          // recheck deliberately — see the note below.
+          // false one is worth a second syscall.
           if ((await absentHeadDiskState(rootPath, input.path)) === "missing") {
             throw new YDocPathNotInVersionError(input.path, versionId);
           }
@@ -5609,17 +5572,16 @@ export function createWorkspaceEngineCapture(
       const settleOnOpen = (): void => {
         reportSaveState("settling", 0, "status");
         const startsBefore = settleStarts;
-        void (async () => {
-          await options.openSettleGate?.();
-          return await session.settleNow();
-        })().catch((error: unknown) => {
-          // A settle that started reports its own outcome. One refused
-          // before it started (a removal under way, a closed session, a
-          // failed revive) reports nothing, so close the "settling" above.
-          if (settleStarts === startsBefore) {
-            reportSaveState(settleFailureSaveState(error), 0, "status");
-          }
-        });
+        void Promise.resolve()
+          .then(() => session.settleNow())
+          .catch((error: unknown) => {
+            // A settle that started reports its own outcome. One refused
+            // before it started (a removal under way, a closed session, a
+            // failed revive) reports nothing, so close the "settling" above.
+            if (settleStarts === startsBefore) {
+              reportSaveState(settleFailureSaveState(error), 0, "status");
+            }
+          });
       };
       let initialUpdate = session.initialUpdate;
       if (head === "present") {
@@ -5795,15 +5757,6 @@ export function createWorkspaceEngineCapture(
     return !source && !!destination;
   }
 
-  async function resolveFileForPath(path: string) {
-    // Drain capture work before resolving a newly saved file.
-    await chain;
-    const engine = await engineStore();
-    await engine.flushCapture?.();
-    const [file] = (await engine.resolveFiles({ workspaceId, targets: [{ path }] })).results;
-    return file?.status === "found" ? file : null;
-  }
-
   async function* objectMoments(engine: VersionedTextStore, versionId: string, objectId: string) {
     let beforeMomentOrder: number | undefined;
     for (;;) {
@@ -5864,7 +5817,14 @@ export function createWorkspaceEngineCapture(
       }
       const secretPath = secretMoment.path;
       const secretCorrelationId = `restore-${createId()}`;
-      const disk = await readDiskSecretState(rootPath, secretPath);
+      const historyOnly = await secrets.secretFileSetAside({
+        workspaceId,
+        versionId: activeVersionId,
+        path: secretPath,
+      });
+      const disk = historyOnly
+        ? ({ kind: "absent" } as const)
+        : await readDiskSecretState(rootPath, secretPath);
       if (disk.kind === "unreadable") {
         throw new Error(`Could not read the current ${secretPath} on disk.`);
       }
@@ -5883,7 +5843,7 @@ export function createWorkspaceEngineCapture(
             correlationId: secretCorrelationId,
           },
         });
-      } else {
+      } else if (!historyOnly) {
         await secrets.deleteSecretFile({
           workspaceId,
           versionId: activeVersionId,
@@ -5900,7 +5860,7 @@ export function createWorkspaceEngineCapture(
         momentId,
         metadata: {
           origin: "restore",
-          summary: `Restored ${pathBasename(secretPath)}`,
+          summary: `Restored ${posix.basename(secretPath)}`,
           correlationId: secretCorrelationId,
         },
       });
@@ -5909,24 +5869,27 @@ export function createWorkspaceEngineCapture(
         versionId: activeVersionId,
         path: secretPath,
       });
-      const currentDisk = await readDiskTextState(rootPath, secretPath);
-      const alreadyCurrent = materialized.present
-        ? currentDisk.kind === "text" && currentDisk.text === materialized.text
-        : currentDisk.kind === "absent";
-      if (!alreadyCurrent) {
-        await materialize(
-          [
-            materialized.present
-              ? {
-                  kind: "write",
-                  path: secretPath,
-                  text: materialized.text,
-                  protected: true,
-                }
-              : { kind: "delete", path: secretPath, protected: true },
-          ],
-          policy,
-        );
+      if (!historyOnly) {
+        const currentDisk = await readDiskSecretState(rootPath, secretPath);
+        const alreadyCurrent = materialized.present
+          ? currentDisk.kind === "text" && currentDisk.text === materialized.text
+          : currentDisk.kind === "absent";
+        if (!alreadyCurrent) {
+          await materialize(
+            [
+              materialized.present
+                ? {
+                    kind: "write",
+                    path: secretPath,
+                    text: materialized.text,
+                    protected: true,
+                    fits: true,
+                  }
+                : { kind: "delete", path: secretPath, protected: true, fits: true },
+            ],
+            policy,
+          );
+        }
       }
       return {
         kind: "restored",
@@ -6036,9 +5999,7 @@ export function createWorkspaceEngineCapture(
         }
         expectedAbsent = changed.operation === "delete";
         if (!expectedAbsent)
-          expectedSha256 =
-            changed.payload.after.sha256 ??
-            createHash("sha256").update(changed.payload.after.text).digest("hex");
+          expectedSha256 = changed.payload.after.sha256 ?? sha256Utf8(changed.payload.after.text);
         if (liveYDocSessions.has(path)) return { kind: "live-editing" };
         let retainedDraft: boolean | undefined;
         try {
@@ -6090,7 +6051,7 @@ export function createWorkspaceEngineCapture(
           await writeIfChanged(engine, activeVersionId, path, disk, saveMetadata);
         } else {
           try {
-            await deleteIfTracked(engine, activeVersionId, path, saveMetadata, undefined, true);
+            await deleteIfTracked(engine, activeVersionId, path, saveMetadata, true);
           } catch (error) {
             const again = await readTrackedDisk(engine, path);
             if (again.kind !== "text" && again.kind !== "binary") throw error;
@@ -6147,7 +6108,7 @@ export function createWorkspaceEngineCapture(
           )
             return { kind: "path-collision" };
         }
-        expectedSha256 = current.sha256 ?? createHash("sha256").update(current.text).digest("hex");
+        expectedSha256 = current.sha256 ?? sha256Utf8(current.text);
       }
       if (
         restoreOptions.pathCollisionGuard &&
@@ -7019,8 +6980,7 @@ export function createWorkspaceEngineCapture(
 
       const expectedSha256 = expectedAbsent
         ? undefined
-        : (latest.payload.after.sha256 ??
-          createHash("sha256").update(latest.payload.after.text).digest("hex"));
+        : (latest.payload.after.sha256 ?? sha256Utf8(latest.payload.after.text));
       const disk = await readTrackedDisk(engine, path);
       const diskMatchesPreRestore = expectedAbsent
         ? disk.kind === "absent"
@@ -7028,9 +6988,7 @@ export function createWorkspaceEngineCapture(
       if (pendingRestore !== null) {
         const before = earliest.payload.before;
         const beforeSha256 =
-          before === null
-            ? undefined
-            : (before.sha256 ?? createHash("sha256").update(before.text).digest("hex"));
+          before === null ? undefined : (before.sha256 ?? sha256Utf8(before.text));
         const diskMatchesRestored =
           before === null
             ? disk.kind === "absent"
@@ -7313,8 +7271,6 @@ export function createWorkspaceEngineCapture(
       });
     },
 
-    registerExpectedEngineEvents,
-
     writeAuthoredFile(absolutePath, content, submittedAuthor, writeOptions = {}) {
       // The author as submitted, before the write waits for its turn.
       const author = structuredClone(submittedAuthor);
@@ -7359,7 +7315,13 @@ export function createWorkspaceEngineCapture(
         }
         const engine = await beforeSend(engineStore);
         const versionId = await beforeSend(async () => {
-          await engine.flushCapture?.({ signal: admittedCaptureWaitAbort.signal });
+          try {
+            await engine.flushCapture?.({ signal: admittedCaptureWaitAbort.signal });
+          } catch (error) {
+            // A new file needn't wait for the first recording: the engine makes it
+            // only where neither History nor the disk has a file.
+            if (!writeOptions.createOnly || !isWorkspaceUpdatingRefusal(error)) throw error;
+          }
           const versionId = writeOptions.versionId ?? (await activeVersionIdOf(engine));
           // A version switch ahead of this write can leave the content hash unchanged.
           if (
@@ -7382,7 +7344,7 @@ export function createWorkspaceEngineCapture(
         });
         const metadata: ActorNeutralWriteMetadata = {
           origin: localFileOrApi(author),
-          summary: `${writeOptions.createOnly ? "Created" : "Updated"} ${pathBasename(path)}`,
+          summary: `${writeOptions.createOnly ? "Created" : "Updated"} ${posix.basename(path)}`,
           correlationId:
             writeOptions.correlationId ?? `authored-write-${writeOptions.requestId ?? createId()}`,
         };
@@ -7588,12 +7550,16 @@ export function createWorkspaceEngineCapture(
                   const single = files.length === 1 ? await readable(files[0]!) : undefined;
                   if (!single) for (const file of files) await readable(file);
                   const held: string[] = [];
+                  const outgrown: string[] = [];
                   for (const file of await orderFileSteps(
                     engine,
                     files.map((path) => ({ path, delete: false })),
                   )) {
                     const disk = single ?? (await readable(file));
-                    if (disk.kind === "untracked-content") continue;
+                    if (disk.kind === "untracked-content") {
+                      if (disk.reason.startsWith("oversized")) outgrown.push(file);
+                      continue;
+                    }
                     if (!(await historyTakes(engine, versionId, policy, file))) continue;
                     if (
                       disk.kind === "binary" &&
@@ -7621,10 +7587,10 @@ export function createWorkspaceEngineCapture(
                     });
                     held.push(file);
                   }
-                  // A head for a file gone from disk, or for one now over the
-                  // size History keeps or no longer UTF-8, is deleted as capture would delete it.
+                  // A head for a file gone from disk, or for one no longer
+                  // UTF-8, is deleted as capture would delete it.
                   const onDisk = new Set(files);
-                  const kept = new Set(held);
+                  const kept = new Set([...held, ...outgrown]);
                   const heads = await engine.listTextFileMetadata({
                     workspaceId,
                     versionId,
@@ -7645,8 +7611,7 @@ export function createWorkspaceEngineCapture(
                       engine,
                       versionId,
                       headPath,
-                      { origin: "local-file", summary: `Deleted ${pathBasename(headPath)}` },
-                      undefined,
+                      { origin: "local-file", summary: `Deleted ${posix.basename(headPath)}` },
                       !onDisk.has(headPath),
                     );
                   }
@@ -7742,7 +7707,7 @@ export function createWorkspaceEngineCapture(
                     path,
                     onlyIfAbsentOnDisk: true,
                     captureHoldId: holdId,
-                    metadata: authoredMetadata(`Deleted ${pathBasename(path)}`),
+                    metadata: authoredMetadata(`Deleted ${posix.basename(path)}`),
                     author: authored.author,
                   });
                   vacated.add(path);
@@ -7813,7 +7778,7 @@ export function createWorkspaceEngineCapture(
           // Each file is its own row, as a file the window creates is.
           const metadata = {
             origin: localFileOrApi(author),
-            summary: `Created ${pathBasename(path)}`,
+            summary: `Created ${posix.basename(path)}`,
             correlationId: `authored-write-${createId()}`,
           };
           await writeIfChanged(engine, versionId, path, disk, metadata, author);
@@ -7929,7 +7894,7 @@ export function createWorkspaceEngineCapture(
           });
           // Create-and-switch: the fork is content-identical to the disk, so no
           // materialization is needed.
-          await openVersion(engine, version.id);
+          await openVersion(engine, version.id, []);
           return versionsSnapshot(engine, true);
         });
       });
@@ -7950,7 +7915,7 @@ export function createWorkspaceEngineCapture(
         const fromVersionId = await activeVersionIdOf(engine);
         if (versionId === fromVersionId) return finishSwitchTo(engine, versionId);
         // Fail closed before any mutation: an unknown target throws here.
-        await listTextFileMetadata(engine, versionId);
+        await engine.listTextFileMetadata({ workspaceId, versionId });
         const target = (await engine.listVersions({ workspaceId, includeArchived: true })).find(
           (version) => version.id === versionId,
         );
@@ -7972,8 +7937,8 @@ export function createWorkspaceEngineCapture(
           // the version being left can be based on pre-save state.
           await engine.flushCapture?.();
           const [before, after, secretOperations] = await Promise.all([
-            listTextFileMetadata(engine, fromVersionId),
-            listTextFileMetadata(engine, versionId),
+            engine.listTextFileMetadata({ workspaceId, versionId: fromVersionId }),
+            engine.listTextFileMetadata({ workspaceId, versionId }),
             // The daemon performs the actual materialization after setActive;
             // this plan is used only to include protected paths in the result.
             planSecretMaterialization(versionId, fromVersionId),
@@ -7995,7 +7960,7 @@ export function createWorkspaceEngineCapture(
             scheduleCollectionAdoptions(engine);
           };
           try {
-            await openVersion(engine, versionId);
+            await openVersion(engine, versionId, after);
           } catch (error) {
             // This one changed the version, and only some files stayed behind.
             if (error instanceof VersionFilesError && error.outcome.kind === "unwritten")
@@ -8076,37 +8041,6 @@ export function createWorkspaceEngineCapture(
       });
     },
 
-    compareVersionsChangedCount(sourceVersionId) {
-      return enqueueResult("count changed files", async () => {
-        const engine = await engineStore();
-        await engine.flushCapture?.();
-        let count = 0;
-        let afterPath: string | undefined;
-        do {
-          const page = await engine.compareVersionFilesPage({
-            workspaceId,
-            sourceVersionId,
-            targetVersionId: ENGINE_MAIN_VERSION_ID,
-            ...(afterPath !== undefined ? { afterPath } : {}),
-          });
-          count += page.entries.length;
-          afterPath = page.nextAfterPath ?? undefined;
-        } while (afterPath !== undefined);
-        let secretAfterPath: string | undefined;
-        do {
-          const page = await secretStoreFor().compareSecretFileVersions({
-            workspaceId,
-            targetVersionId: ENGINE_MAIN_VERSION_ID,
-            sourceVersionId,
-            ...(secretAfterPath !== undefined ? { afterPath: secretAfterPath } : {}),
-          });
-          count += page.entries.length;
-          secretAfterPath = page.nextAfterPath ?? undefined;
-        } while (secretAfterPath !== undefined);
-        return count;
-      });
-    },
-
     mergeVersionIntoMain(sourceVersionId) {
       return mergeVersionPair(sourceVersionId, true);
     },
@@ -8173,34 +8107,6 @@ export function createWorkspaceEngineCapture(
       return count;
     },
 
-    async countOpenMergeConflicts(pageLimit) {
-      const engine = await engineStore();
-      const counts = new Map<string, number>();
-      let afterConflictId: string | undefined;
-      for (let page = 0; page < pageLimit; page += 1) {
-        const result = await engine.listTextConflicts({
-          workspaceId,
-          status: "open",
-          bodies: "withheld",
-          ...(afterConflictId !== undefined ? { afterConflictId } : {}),
-        });
-        for (const conflict of result.conflicts) {
-          if (conflict.metadata.origin === "sync") continue;
-          const versionId =
-            conflict.sourceVersionId === ENGINE_MAIN_VERSION_ID
-              ? conflict.targetVersionId
-              : conflict.sourceVersionId;
-          counts.set(versionId, (counts.get(versionId) ?? 0) + 1);
-        }
-        afterConflictId = result.nextAfterConflictId ?? undefined;
-        if (afterConflictId === undefined) break;
-      }
-      return {
-        versions: [...counts].map(([versionId, count]) => ({ versionId, count })),
-        more: afterConflictId !== undefined,
-      };
-    },
-
     async listKeptCopies() {
       const native = await (await engineStore()).listKeptCopies();
       const outsideWriteCopies = await reportOutsideWriteCopies();
@@ -8223,7 +8129,7 @@ export function createWorkspaceEngineCapture(
           throw new ProtectedCopyFinalError("This kept change is no longer available.");
         const { path } = copy;
         const policy = await readPolicyForTask();
-        assertEngineWritablePath(path, policy, { protected: true });
+        assertEngineWritablePath(path, policy, { protected: true, fits: true });
         const engine = await engineStore();
         const activeVersionId = await activeVersionIdOf(engine);
         if (copy.versionId !== activeVersionId) {
@@ -8239,9 +8145,16 @@ export function createWorkspaceEngineCapture(
         await engine.flushCapture?.();
         const secrets = secretStoreFor();
         const correlationId = `restore-${createId()}`;
+        const historyOnly = await secrets.secretFileSetAside({
+          workspaceId,
+          versionId: activeVersionId,
+          path,
+        });
         // Save what is on disk first, so Restore never loses an edit
         // capture has not saved yet, and History can bring it back.
-        const disk = await readContainedSecretState(rootPath, path);
+        const disk = historyOnly
+          ? ({ kind: "absent" } as const)
+          : await readContainedSecretState(rootPath, path);
         if (disk.kind === "unreadable") throw new Error(`dohc could not read ${path} on disk.`);
         if (disk.kind === "untracked-content") {
           throw new Error(
@@ -8261,7 +8174,7 @@ export function createWorkspaceEngineCapture(
             text: disk.text,
             metadata: saved,
           });
-        } else {
+        } else if (!historyOnly) {
           await secrets.deleteSecretFile({
             workspaceId,
             versionId: activeVersionId,
@@ -8269,7 +8182,7 @@ export function createWorkspaceEngineCapture(
             metadata: saved,
           });
         }
-        const name = pathBasename(path);
+        const name = posix.basename(path);
         await secrets.writeSecretFile({
           workspaceId,
           versionId: activeVersionId,
@@ -8284,8 +8197,11 @@ export function createWorkspaceEngineCapture(
             correlationId,
           },
         });
-        if (disk.kind !== "text" || disk.text !== copy.text) {
-          await materialize([{ kind: "write", path, text: copy.text, protected: true }], policy);
+        if (!historyOnly && (disk.kind !== "text" || disk.text !== copy.text)) {
+          await materialize(
+            [{ kind: "write", path, text: copy.text, protected: true, fits: true }],
+            policy,
+          );
         }
         await protectedCopies.remove(id);
         await reportProtectedCopies();
@@ -8505,11 +8421,11 @@ export function createWorkspaceEngineCapture(
       return null;
     },
 
-    async findRestoreReceipt(momentId, requestId) {
+    async findRestoreReceipt(momentId, requestId, options) {
       await chain;
       const engine = await engineStore();
       const original = await engine.getMoment({ workspaceId, momentId });
-      return original ? findRestoreReceipt(engine, original, requestId) : null;
+      return original ? findRestoreReceipt(engine, original, requestId, options) : null;
     },
 
     async publicationApplied(momentId, requestId) {
@@ -8927,8 +8843,6 @@ export function createWorkspaceEngineCapture(
       });
     },
 
-    resolveFileForPath,
-
     async notVersioned(listFiles) {
       // A version switch queued ahead decides where the change lands. The
       // change itself queues behind it, so the wait costs nothing on Main.
@@ -8946,7 +8860,7 @@ export function createWorkspaceEngineCapture(
       let untracked: string[];
       if (files.length > MAX_FILE_RESOLVE_TARGETS * 4) {
         const tracked = new Set(
-          (await listTextFileMetadata(engine, versionId)).map((file) => file.path),
+          (await engine.listTextFileMetadata({ workspaceId, versionId })).map((file) => file.path),
         );
         untracked = files.filter((file) => !tracked.has(file));
       } else {
@@ -8973,7 +8887,12 @@ export function createWorkspaceEngineCapture(
     },
 
     async fileObjectIdForPath(path) {
-      return (await resolveFileForPath(path))?.objectId ?? null;
+      // Drain capture work before resolving a newly saved file.
+      await chain;
+      const engine = await engineStore();
+      await engine.flushCapture?.();
+      const [file] = (await engine.resolveFiles({ workspaceId, targets: [{ path }] })).results;
+      return file?.status === "found" ? file.objectId : null;
     },
 
     async captureUnreported() {
@@ -9016,16 +8935,10 @@ export function createWorkspaceEngineCapture(
         if (current?.contentKind === "binary") {
           throw new Error(`Generated Markdown cannot replace a binary file: ${path}`);
         }
-        if (
-          (input.createOnly && (input.expectedObjectId || input.recoverExistingText)) ||
-          (input.expectedObjectId && input.recoverExistingText)
-        ) {
+        if (input.expectedObjectId && input.recoverExistingText) {
           throw new Error(
-            "The document save request has conflicting options: createOnly, expectedObjectId, or recoverExistingText.",
+            "The document save request cannot use both expectedObjectId and recoverExistingText.",
           );
-        }
-        if (input.createOnly && current) {
-          throw new Error(`Generated Markdown destination already exists: ${path}`);
         }
         if (input.expectedObjectId) {
           if (!current || current.objectId !== input.expectedObjectId) {
@@ -9041,9 +8954,6 @@ export function createWorkspaceEngineCapture(
         }
 
         const disk = await readDiskTextState(rootPath, path);
-        if (input.createOnly && disk.kind !== "absent") {
-          throw new Error(`Generated Markdown destination already exists on disk: ${path}`);
-        }
         if (
           disk.kind === "binary" ||
           disk.kind === "untracked-content" ||
@@ -9063,9 +8973,9 @@ export function createWorkspaceEngineCapture(
           throw new Error(`Generated Markdown destination already exists on disk: ${path}`);
         }
 
-        const metadata: ActorNeutralWriteMetadata = input.metadata ?? {
+        const metadata: ActorNeutralWriteMetadata = {
           origin: "api",
-          summary: `Updated generated ${pathBasename(path)}`,
+          summary: `Updated generated ${posix.basename(path)}`,
           correlationId: `generated-write-${createId()}`,
         };
         // Preserve a manually edited disk preimage in history before the
@@ -9078,13 +8988,12 @@ export function createWorkspaceEngineCapture(
         ) {
           await writeIfChanged(engine, versionId, path, disk, {
             origin: "local-file",
-            summary: `Saved edits before refreshing ${pathBasename(path)}`,
+            summary: `Saved edits before refreshing ${posix.basename(path)}`,
             correlationId: metadata.correlationId,
           });
           current = await engine.readTextFile({ workspaceId, versionId, path });
         }
 
-        let changed = false;
         if (!current || current.text !== input.text) {
           const written = await engine.writeTextFile({
             workspaceId,
@@ -9096,14 +9005,10 @@ export function createWorkspaceEngineCapture(
           });
           requirePublishedWrite(path, written);
           current = written.snapshot;
-          changed = true;
-        }
-        if (!changed && (disk.kind !== "text" || disk.text !== input.text)) {
+        } else if (disk.kind !== "text" || disk.text !== input.text) {
           await materialize([{ kind: "write", path, text: input.text }], policy);
-          changed = true;
         }
-        if (!current) throw new Error(`Generated Markdown did not materialize: ${path}`);
-        return { path, objectId: current.objectId, changed };
+        return { path, objectId: current.objectId };
       });
     },
 
@@ -9167,7 +9072,7 @@ export function createWorkspaceEngineCapture(
             await assertHistoryTakes(engine, versionId, policy, recoverPath);
             await writeIfChanged(engine, versionId, recoverPath, recoverDisk, {
               origin: "local-file",
-              summary: `Recovered generated ${pathBasename(recoverPath)}`,
+              summary: `Recovered generated ${posix.basename(recoverPath)}`,
               correlationId: `generated-recovery-${createId()}`,
             });
             source = await engine.readTextFile({ workspaceId, versionId, path: fromPath });
@@ -9234,7 +9139,7 @@ export function createWorkspaceEngineCapture(
             const canonical = destination.text;
             await writeIfChanged(engine, versionId, toPath, destinationDisk, {
               origin: "local-file",
-              summary: `Saved edits before repairing ${pathBasename(toPath)}`,
+              summary: `Saved edits before repairing ${posix.basename(toPath)}`,
             });
             const repaired = await engine.writeTextFile({
               workspaceId,
@@ -9242,9 +9147,9 @@ export function createWorkspaceEngineCapture(
               path: toPath,
               text: canonical,
               publish: true,
-              metadata: input.metadata ?? {
+              metadata: {
                 origin: "api",
-                summary: `Repaired archived ${pathBasename(toPath)}`,
+                summary: `Repaired archived ${posix.basename(toPath)}`,
               },
             });
             requirePublishedWrite(toPath, repaired);
@@ -9260,12 +9165,7 @@ export function createWorkspaceEngineCapture(
             ],
             policy,
           );
-          return {
-            fromPath,
-            path: toPath,
-            objectId: destination.objectId,
-            changed: false,
-          };
+          return { fromPath, path: toPath, objectId: destination.objectId };
         }
 
         if (
@@ -9294,16 +9194,16 @@ export function createWorkspaceEngineCapture(
           throw new Error("Generated Markdown archive paths are not safe to replace.");
         }
 
-        const metadata: ActorNeutralWriteMetadata = input.metadata ?? {
+        const metadata: ActorNeutralWriteMetadata = {
           origin: "api",
-          summary: `Archived ${pathBasename(fromPath)}`,
+          summary: `Archived ${posix.basename(fromPath)}`,
           correlationId: `generated-archive-${createId()}`,
         };
         const canonical = source.text;
         if (sourceDisk.kind === "text" && sourceDisk.text !== canonical) {
           await writeIfChanged(engine, versionId, fromPath, sourceDisk, {
             origin: "local-file",
-            summary: `Saved edits before archiving ${pathBasename(fromPath)}`,
+            summary: `Saved edits before archiving ${posix.basename(fromPath)}`,
             correlationId: metadata.correlationId,
           });
           const repaired = await engine.writeTextFile({
@@ -9314,12 +9214,10 @@ export function createWorkspaceEngineCapture(
             publish: true,
             metadata: {
               ...metadata,
-              summary: `Restored generated ${pathBasename(fromPath)} before archive`,
+              summary: `Restored generated ${posix.basename(fromPath)} before archive`,
             },
           });
           requirePublishedWrite(fromPath, repaired);
-          source = await engine.readTextFile({ workspaceId, versionId, path: fromPath });
-          if (!source) throw new Error(`Generated Markdown disappeared: ${fromPath}`);
         }
         const renamed = await engine.renameTextFile({
           workspaceId,
@@ -9339,12 +9237,7 @@ export function createWorkspaceEngineCapture(
           ],
           policy,
         );
-        return {
-          fromPath,
-          path: toPath,
-          objectId: renamed.object.id,
-          changed: true,
-        };
+        return { fromPath, path: toPath, objectId: renamed.object.id };
       }
     },
 
@@ -9502,70 +9395,78 @@ export function createWorkspaceEngineCapture(
           // quiescent relay tick does not need either one.
           const policy = await readPolicyForTask();
           const activeVersionId = await activeVersionIdOf(engine);
-          const materializations: MaterializeOperation[] = [];
           let locked: boolean | undefined;
-          for (const change of changed) {
+          const plan = async (
+            change: RelayMaterializedPath,
+          ): Promise<MaterializeOperation | null> => {
             // A failed disk materialization leaves the relay cursor behind.
             // If the user switches versions before the retry, the redelivered
             // path still belongs to the version that produced it. Never read
             // from or delete the newly active version's disk projection.
-            if (change.versionId !== activeVersionId) continue;
+            if (change.versionId !== activeVersionId) return null;
+            const { path } = change;
+            const target = { path, fits: change.placement !== undefined };
             if (change.operation === "delete") {
-              materializations.push({
+              return {
+                ...target,
                 kind: "delete",
-                path: change.path,
                 ...(change.contentKind === "secret" ? { protected: true } : {}),
-              });
-              continue;
+              };
             }
             if (change.contentKind === "secret") {
               locked ??= !(await secretKeyFileExists());
-              if (locked) continue;
+              if (locked) return null;
               const materialized = await secretStoreFor().materializeSecretFile({
                 workspaceId,
                 versionId: change.versionId,
-                path: change.path,
+                path,
               });
               if (!materialized.present) {
-                throw new Error(`Protected content for ${change.path} is no longer available.`);
+                throw new Error(`Protected content for ${path} is no longer available.`);
               }
-              materializations.push({
-                kind: "write",
-                path: change.path,
-                text: materialized.text,
-                protected: true,
-              });
-              continue;
+              return { ...target, kind: "write", text: materialized.text, protected: true };
             }
-            if (change.contentKind === "binary") {
-              const bytes = await engine.readBinaryFile({
-                workspaceId,
-                versionId: activeVersionId,
-                path: change.path,
-              });
-              if (!bytes) {
-                throw new Error(`Binary content for ${change.path} is no longer available.`);
-              }
-              materializations.push({ kind: "write-binary", path: change.path, bytes });
-              continue;
-            }
+            if (change.contentKind === "binary")
+              return materializeBinaryWrite(engine, activeVersionId, path, target.fits);
             const snapshot = await engine.readTextFile({
               workspaceId,
               versionId: change.versionId,
-              path: change.path,
+              path,
             });
-            if (!snapshot) continue;
-            materializations.push(await materializeWriteForSnapshot(engine, snapshot));
-          }
-          const heads: { path: string; diskSha256: string | null }[] = [];
-          await materialize(materializations, policy, "unrecorded", heads);
-          if (heads.length) {
+            if (!snapshot) return null;
+            if (snapshot.contentKind === "binary")
+              return materializeBinaryWrite(engine, snapshot.versionId, snapshot.path, target.fits);
+            return { path: snapshot.path, kind: "write", text: snapshot.text, fits: target.fits };
+          };
+          const nameTaken = reserveCopyNames(changed);
+          const write = async (operations: readonly MaterializeOperation[]) => {
+            const heads: { path: string; diskSha256: string | null }[] = [];
+            await materialize(operations, policy, "unrecorded", heads, nameTaken);
+            if (!heads.length) return;
             await engine.materializeHeads(heads).catch((error: unknown) => {
               const target = heads.length === 1 ? heads[0]!.path : `${heads.length} files`;
               throw new Error(`Could not update ${target} on disk: ${errorMessage(error)}`, {
                 cause: error,
               });
             });
+          };
+          const materializations: MaterializeOperation[] = [];
+          for (const change of changed) {
+            // The engine records a file set aside as missing here, not deleted.
+            if (change.placement === "setAside" || change.placement === "arriving") continue;
+            const operation = await plan(change);
+            if (operation) materializations.push(operation);
+          }
+          await write(materializations);
+          // One that can't be written stays set aside until a later page.
+          for (const change of changed) {
+            if (change.placement !== "arriving") continue;
+            try {
+              const operation = await plan(change);
+              if (operation) await write([operation]);
+            } catch (error) {
+              onError(`arrival of ${change.path}`, error);
+            }
           }
           if (locked !== undefined) options.onProtectedFilesLocked?.(locked);
           // The daemon watcher must manifest the pulled disk state before the
@@ -9586,7 +9487,11 @@ export function createWorkspaceEngineCapture(
         const activeVersionId = await activeVersionIdOf(engine);
         const absent: MaterializeOperation[] = [];
         for (const operation of await planSecretMaterialization(activeVersionId, activeVersionId))
-          if (operation.kind === "write" && !(await presentOnDisk(operation.path)))
+          if (
+            operation.kind === "write" &&
+            nameFitsDisk(operation.path) &&
+            !(await presentOnDisk(operation.path))
+          )
             absent.push(operation);
         await materialize(absent, policy);
         await engine.reconcileCapture?.();

@@ -10,6 +10,7 @@ import { setFrontmatterValue } from "./frontmatter-map.js";
 import { markdownToYDoc, yDocToMarkdown } from "./import-export.js";
 import { createLiveMarkdownRegistrationValidator } from "./liveDocumentValidation.js";
 import frontmatterFixtures from "../../../crates/dohc-engine-domain/tests/fixtures/collection-frontmatter.json";
+import { fixturePolicy as policy } from "./liveValidationTestPolicy.js";
 
 const fixture = new URL(
   "../../../crates/dohc-engine-collab/tests/live-bootstrap-fixtures/live-bootstrap.json",
@@ -536,15 +537,7 @@ type Vector = {
   bodyMarkdown?: string;
   editsRefused?: boolean;
 };
-const validate = createLiveMarkdownRegistrationValidator({
-  maxStructVisits: 1_000_000,
-  maxValueNodeVisits: 5_000_000,
-  maxDecodedPayloadByteVisits: 100_000_000,
-  maxStructClientGroupVisits: 1_000_000,
-  maxDeleteClientGroupVisits: 1_000_000,
-  maxDeleteIntervalVisits: 1_000_000,
-  maxIndexOperations: 10_000_000,
-});
+const validate = createLiveMarkdownRegistrationValidator(policy);
 function admitted(bytes: Uint8Array) {
   return (
     validate({

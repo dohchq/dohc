@@ -8,101 +8,102 @@ use dohc_engine_storage::hex_sha256;
 
 const TEXT: &str = "From a file.\n";
 
-/// A note seeded under `client` and edited before its workspace synced, with
-/// its log folded, and then the workspace's sync enrolment.
-fn enrolled(
-    client: impl Fn(&DocKey, &str) -> u32,
-    schema_version: u8,
-) -> (dohc_engine_testkit::ScratchDir, EngineStore) {
+/// Seed and edit a local note, fold its log, then enrol the workspace.
+fn enrolled(schema_version: u8) -> (dohc_engine_testkit::ScratchDir, EngineStore) {
     let (scratch, _path, mut store) = open_store();
-    {
-        VersionedTextStore::new(&mut store)
-            .ensure_main_version("ws", "main", 1, &NoFaults)
-            .unwrap();
-        VersionedTextStore::new(&mut store)
-            .write_text(
-                &WriteText {
-                    workspace_id: "ws".into(),
-                    version_id: "main".into(),
-                    object_id: "doc".into(),
-                    moment_id: "seed-moment".into(),
-                    path: "doc.md".into(),
-                    text: TEXT.into(),
-                    metadata_origin: "sync".into(),
-                    metadata_summary: None,
-                    metadata_correlation_id: None,
-                    author_json: None,
-                    now_ms: 10,
-                    request_id: None,
-                },
-                &NoFaults,
-            )
-            .unwrap();
-        let key = DocKey::new("ws", "main", "doc").unwrap();
-        let sha = hex_sha256(TEXT.as_bytes());
-        let append = |store: &mut EngineStore, update: &[u8], append: LocalAppend<'_>| {
-            dohc_engine_collab::record_local_update(
-                store,
-                &mut WriterDocCache::new(),
-                &key,
-                update,
-                append,
-                &NoFaults,
-                20,
-                |_, _, _| Ok(()),
-            )
-            .unwrap();
-        };
-        append(
-            &mut store,
-            &seed_for_test(client(&key, &sha), schema_version, TEXT),
-            LocalAppend {
-                marker: Some(MarkerCreation {
-                    path: Some("doc.md"),
-                    content_kind: ContentKind::Richdoc,
-                    regime: Regime::LocalOnly,
-                }),
-                is_seed: true,
-                seed_source_sha256: Some(&sha),
-                require_empty_lineage: true,
-                ..Default::default()
+    VersionedTextStore::new(&mut store)
+        .ensure_main_version("ws", "main", 1, &NoFaults)
+        .unwrap();
+    VersionedTextStore::new(&mut store)
+        .write_text(
+            &WriteText {
+                workspace_id: "ws".into(),
+                version_id: "main".into(),
+                object_id: "doc".into(),
+                moment_id: "seed-moment".into(),
+                path: "doc.md".into(),
+                text: TEXT.into(),
+                metadata_origin: "sync".into(),
+                metadata_summary: None,
+                metadata_correlation_id: None,
+                author_json: None,
+                now_ms: 10,
+                request_id: None,
             },
-        );
-        let doc = dohc_engine_collab::load_persisted(&store, &key)
-            .unwrap()
-            .unwrap()
-            .doc;
-        let edit = doc
-            .rewrite_content_to_markdown(ContentKind::Richdoc, "From a file.\n\nEdited.\n")
-            .unwrap();
-        append(&mut store, &edit, LocalAppend::default());
-        dohc_engine_collab::maybe_compact(&mut store, &key, 0, &NoFaults, 30).unwrap();
-        assert_eq!(
-            store
-                .read_with(|conn| conn.query_row(
-                    "SELECT COUNT(*) FROM ydoc_updates WHERE seq=1",
-                    [],
-                    |row| row.get::<_, i64>(0)
-                ))
-                .unwrap(),
-            0,
-            "the fold removed the seed update"
-        );
-        adopt_join_identity(
-            &mut store, "ws", "local", "epoch-1", "stream-1", 1, &NoFaults,
+            &NoFaults,
         )
         .unwrap();
-        store
-            .write_with(&NoFaults, |tx| {
-                tx.execute(
-                    "INSERT INTO sync_relay_push_state VALUES ('ws','local',-1)",
-                    [],
-                )
-                .map_err(SyncError::persist)?;
-                crate::enrolment::originate_unclaimed_ydoc_bases_in_tx(tx, "ws", &NoLiveLeases, 40)
-            })
-            .unwrap();
+    let key = DocKey::new("ws", "main", "doc").unwrap();
+    let sha = hex_sha256(TEXT.as_bytes());
+    let client = seed_client_id(
+        &key,
+        ContentKind::Richdoc,
+        schema_version,
+        "seed-moment",
+        &sha,
+    );
+    let append = |store: &mut EngineStore, update: &[u8], append: LocalAppend<'_>| {
+        dohc_engine_collab::record_local_update(
+            store,
+            &mut WriterDocCache::new(),
+            &key,
+            update,
+            append,
+            &NoFaults,
+            20,
+            |_, _, _| Ok(()),
+        )
+        .unwrap();
     };
+    append(
+        &mut store,
+        &seed_for_test(client, schema_version, TEXT),
+        LocalAppend {
+            marker: Some(MarkerCreation {
+                path: Some("doc.md"),
+                content_kind: ContentKind::Richdoc,
+                regime: Regime::LocalOnly,
+            }),
+            is_seed: true,
+            seed_source_sha256: Some(&sha),
+            require_empty_lineage: true,
+            ..Default::default()
+        },
+    );
+    let doc = dohc_engine_collab::load_persisted(&store, &key)
+        .unwrap()
+        .unwrap()
+        .doc;
+    let edit = doc
+        .rewrite_content_to_markdown(ContentKind::Richdoc, "From a file.\n\nEdited.\n")
+        .unwrap();
+    append(&mut store, &edit, LocalAppend::default());
+    dohc_engine_collab::maybe_compact(&mut store, &key, 0, &NoFaults, 30).unwrap();
+    assert_eq!(
+        store
+            .read_with(|conn| conn.query_row(
+                "SELECT COUNT(*) FROM ydoc_updates WHERE seq=1",
+                [],
+                |row| row.get::<_, i64>(0)
+            ))
+            .unwrap(),
+        0,
+        "the fold removed the seed update"
+    );
+    adopt_join_identity(
+        &mut store, "ws", "local", "epoch-1", "stream-1", 1, &NoFaults,
+    )
+    .unwrap();
+    store
+        .write_with(&NoFaults, |tx| {
+            tx.execute(
+                "INSERT INTO sync_relay_push_state VALUES ('ws','local',-1)",
+                [],
+            )
+            .map_err(SyncError::persist)?;
+            crate::enrolment::originate_unclaimed_ydoc_bases_in_tx(tx, "ws", &NoLiveLeases, 40)
+        })
+        .unwrap();
     (scratch, store)
 }
 
@@ -117,18 +118,6 @@ fn base_payload(store: &EngineStore) -> serde_json::Value {
         })
         .map(|payload| serde_json::from_str(&payload).unwrap())
         .unwrap()
-}
-
-fn engine_seed(schema_version: u8) -> impl Fn(&DocKey, &str) -> u32 {
-    move |key, sha| {
-        seed_client_id(
-            key,
-            ContentKind::Richdoc,
-            schema_version,
-            "seed-moment",
-            sha,
-        )
-    }
 }
 
 /// As an engine before bases named their seed journaled it, and once the
@@ -155,7 +144,7 @@ fn push(client: &RelaySyncClient<FakeRelay>, store: &mut EngineStore, now_ms: i6
 #[test]
 fn a_push_claims_the_seed_of_a_base_that_landed_naming_none_once_in_both_formats() {
     for schema_version in [1, 2] {
-        let (_scratch, mut store) = enrolled(engine_seed(schema_version), schema_version);
+        let (_scratch, mut store) = enrolled(schema_version);
         landed_without_seed_name(&mut store);
         assert!(base_payload(&store).get("seedMomentId").is_none());
         let lineage = base_payload(&store)["lineageClaimId"]

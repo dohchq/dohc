@@ -21,12 +21,8 @@ fn received_collection_projection_reads_pulls_incrementally_without_owner_side_e
                 [
                     (
                         0,
-                        ShareViewResponse {
-                            reach_signatures: None,
-                            work_references: Vec::new(),
-                            next_reference_after: None,
-                            reference_has_more: false,
-                            ops: vec![
+                        view_page(
+                            vec![
                                 share_view_write_op(
                                     0,
                                     "docs/tasks/collection.yaml",
@@ -45,21 +41,17 @@ fn received_collection_projection_reads_pulls_incrementally_without_owner_side_e
                                 ),
                                 share_view_write_op(4, "private/collection.yaml", &hash(&schema)),
                             ],
-                            next_cursor: 5,
-                            has_more: false,
-                        },
+                            5,
+                            false,
+                        ),
                     ),
                     (
                         5,
-                        ShareViewResponse {
-                            reach_signatures: None,
-                            work_references: Vec::new(),
-                            next_reference_after: None,
-                            reference_has_more: false,
-                            ops: vec![share_view_write_op(5, "docs/tasks/a.md", &hash(&second))],
-                            next_cursor: 6,
-                            has_more: false,
-                        },
+                        view_page(
+                            vec![share_view_write_op(5, "docs/tasks/a.md", &hash(&second))],
+                            6,
+                            false,
+                        ),
                     ),
                 ],
             )
@@ -208,12 +200,7 @@ fn share_view_secondary_path_out_of_boundary_is_rejected() {
         share_id: "share-view".to_owned(),
         surface: ShareSurface::ShareView,
         channel_wire_id: None,
-        granted: Some(ShareGrant {
-            reach: None,
-            scope: crate::ShareScope::Paths(vec!["shared/docs".to_owned()]),
-            version_id: None,
-            access: ShareAccess::View,
-        }),
+        granted: Some(tracked_grant(["shared/docs"])),
     };
     let crossing = envelope(
         "view-paths",
@@ -251,6 +238,7 @@ fn share_view_secondary_path_out_of_boundary_is_rejected() {
 
 fn share_view_write_op(seq: i64, path: &str, sha256: &str) -> ShareReplicationEnvelope {
     ShareReplicationEnvelope {
+        relay_seq: None,
         origin_id: "peer".to_owned(),
         origin_seq: seq,
         op_kind: "moment.append".to_owned(),
@@ -299,18 +287,7 @@ fn share_view_pull_refuses_a_moment_from_an_ungranted_version_before_requesting_
     let client = RelaySyncClient::new(
         PagedShareRelay::new(
             [],
-            [(
-                0,
-                ShareViewResponse {
-                    reach_signatures: None,
-                    work_references: Vec::new(),
-                    next_reference_after: None,
-                    reference_has_more: false,
-                    ops: vec![granted_op, ungranted_op],
-                    next_cursor: 2,
-                    has_more: false,
-                },
-            )],
+            [(0, view_page(vec![granted_op, ungranted_op], 2, false))],
         )
         .with_view_blobs([
             (granted_sha.clone(), granted_body),
@@ -378,18 +355,14 @@ fn share_view_pull_skips_a_secret_path_write_before_requesting_its_blob() {
             [],
             [(
                 0,
-                ShareViewResponse {
-                    reach_signatures: None,
-                    work_references: Vec::new(),
-                    next_reference_after: None,
-                    reference_has_more: false,
-                    ops: vec![
+                view_page(
+                    vec![
                         share_view_write_op(0, "docs/a.md", &tracked_sha),
                         share_view_write_op(1, "app/.env", &secret_sha),
                     ],
-                    next_cursor: 2,
-                    has_more: false,
-                },
+                    2,
+                    false,
+                ),
             )],
         )
         .with_view_blobs([(tracked_sha.clone(), tracked), (secret_sha, secret)]),
@@ -467,24 +440,9 @@ fn version_grant<'a>(paths: impl IntoIterator<Item = &'a str>, version_id: &str)
 }
 
 fn share_view_binary_write_op(seq: i64, path: &str, sha256: &str) -> ShareReplicationEnvelope {
-    ShareReplicationEnvelope {
-        origin_id: "peer".to_owned(),
-        origin_seq: seq,
-        op_kind: "moment.append".to_owned(),
-        payload: json!({
-            // The version the grant below follows. A served moment names its
-            // version, and the boundary refuses one that does not — without
-            // this the op is skipped there and the ceiling under test is
-            // never reached.
-            "versionId": "main",
-            "operation": "write",
-            "path": path,
-            "payloadAfterPath": path,
-            "payloadAfterBlobSha256": sha256,
-            "payloadAfterContentKind": "binary"
-        }),
-        recorded_at_ms: 10 + seq,
-    }
+    let mut op = share_view_write_op(seq, path, sha256);
+    op.payload["payloadAfterContentKind"] = json!("binary");
+    op
 }
 
 #[test]
@@ -502,18 +460,14 @@ fn a_refused_shared_blob_does_not_freeze_the_share() {
             [],
             [(
                 0,
-                ShareViewResponse {
-                    reach_signatures: None,
-                    work_references: Vec::new(),
-                    next_reference_after: None,
-                    reference_has_more: false,
-                    ops: vec![
+                view_page(
+                    vec![
                         share_view_binary_write_op(0, "docs/over-cap.bin", &over_cap_sha),
                         share_view_write_op(1, "docs/later.md", &later_sha),
                     ],
-                    next_cursor: 2,
-                    has_more: false,
-                },
+                    2,
+                    false,
+                ),
             )],
         )
         .with_view_blobs([(over_cap_sha.clone(), over_cap), (later_sha, later)]),
@@ -580,8 +534,8 @@ fn a_refused_shared_blob_does_not_freeze_the_share() {
     );
 }
 
-fn share_view_chat_fixture() -> (ScratchDir, std::path::PathBuf, EngineStore, ShareBoundary) {
-    let (scratch, path, mut engine) = open_store();
+fn share_view_chat_fixture() -> (ScratchDir, EngineStore, ShareBoundary) {
+    let (scratch, _, mut engine) = open_store();
     VersionedTextStore::new(&mut engine)
         .ensure_main_version("ws", "main", 1_000, &NoFaults)
         .expect("main version");
@@ -598,10 +552,10 @@ fn share_view_chat_fixture() -> (ScratchDir, std::path::PathBuf, EngineStore, Sh
             access: crate::ShareAccess::Comment,
         }),
     };
-    (scratch, path, engine, boundary)
+    (scratch, engine, boundary)
 }
 
-fn thread_message(seq: i64, thread_id: &str, message_id: &str) -> ReplicationEnvelope {
+pub(super) fn thread_message(seq: i64, thread_id: &str, message_id: &str) -> ReplicationEnvelope {
     envelope(
         "granter",
         seq,
@@ -620,7 +574,7 @@ fn thread_message(seq: i64, thread_id: &str, message_id: &str) -> ReplicationEnv
 
 #[test]
 fn share_view_refuses_a_thread_scoped_op_whose_thread_is_unknown_or_out_of_grant() {
-    let (_scratch, _path, mut engine, boundary) = share_view_chat_fixture();
+    let (_scratch, mut engine, boundary) = share_view_chat_fixture();
     // Unknown locally: the four thread-scoped kinds carry no file of their
     // own, so an unresolved thread is the boundary's answer, not a guess.
     assert!(matches!(
@@ -647,24 +601,20 @@ fn share_view_refuses_a_thread_scoped_op_whose_thread_is_unknown_or_out_of_grant
             Ok::<_, SyncError>(())
         })
         .expect("plant thread");
-    for (index, kind, payload) in [
+    for (kind, payload) in [
         (
-            0_i64,
             "chat.message.append",
             json!({"messageId":"m","threadId":"thread-out","authorKind":"human","authorDisplayName":"G","body":"x","createdAtMs":1}),
         ),
         (
-            0,
             "chat.reaction.set",
             json!({"reactionId":"r","messageId":"m","threadId":"thread-out","emoji":"👍","authorId":"u","authorKind":"human","authorDisplayName":"U","state":"added","atMs":1}),
         ),
         (
-            0,
             "chat.decision.set",
             json!({"threadId":"thread-out","messageId":"m","state":"open","atMs":1}),
         ),
         (
-            0,
             "chat.attachment.add",
             json!({"attachmentId":"a","threadId":"thread-out","messageId":"m","targetKind":"file","createdAtMs":1}),
         ),
@@ -674,7 +624,7 @@ fn share_view_refuses_a_thread_scoped_op_whose_thread_is_unknown_or_out_of_grant
                 apply_shared_envelope(
                     &mut engine,
                     &boundary,
-                    &envelope("granter", index, kind, payload),
+                    &envelope("granter", 0, kind, payload),
                     &NoFaults
                 ),
                 Err(SyncError::ShareBoundaryViolation)
@@ -688,7 +638,7 @@ const SHARED_FILE: &str =
     "share-object:v1:0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef";
 
 /// One page of a share's log, as the relay serves it to a named recipient.
-fn view_page(
+pub(super) fn view_page(
     ops: Vec<ShareReplicationEnvelope>,
     next_cursor: i64,
     has_more: bool,
@@ -704,13 +654,14 @@ fn view_page(
     }
 }
 
-fn served(
+pub(super) fn served(
     origin: &str,
     seq: i64,
     kind: &str,
     payload: serde_json::Value,
 ) -> ShareReplicationEnvelope {
     ShareReplicationEnvelope {
+        relay_seq: None,
         origin_id: origin.to_owned(),
         origin_seq: seq,
         op_kind: kind.to_owned(),
@@ -722,17 +673,11 @@ fn served(
 /// A View or Comment reader is served only a file's current version, so a file
 /// saved after it was commented on comes after its comments: here on the next
 /// page, under a new name, with a deleted comment and a personal agent's.
-/// Once the file has been here and left, comments on it are refused.
 #[test]
 fn a_new_copy_keeps_the_comments_that_come_before_their_file() {
     let (_scratch, _path, mut engine) = open_store();
     seed_replication_version(&mut engine, "main", "main");
-    let grant = ShareGrant {
-        reach: None,
-        scope: crate::ShareScope::Paths(vec!["docs".to_owned()]),
-        version_id: None,
-        access: crate::ShareAccess::View,
-    };
+    let grant = tracked_grant(["docs"]);
     let body = b"the plan, saved again".to_vec();
     let sha = dohc_engine_storage::hex_sha256(&body);
     let thread = |seq: i64, thread_id: &str, object: &str, path: &str| {
@@ -755,12 +700,13 @@ fn a_new_copy_keeps_the_comments_that_come_before_their_file() {
     let away = SHARED_FILE.replace("0123", "aaaa");
     let mut file = share_view_write_op(9, "docs/renamed.md", &sha);
     file.payload["objectId"] = json!(SHARED_FILE);
-    let mut deleted = file.clone();
-    deleted.origin_seq = 11;
-    deleted.payload["operation"] = json!("delete");
-    deleted.payload["payloadBeforePath"] = json!("docs/renamed.md");
-    deleted.payload["payloadBeforeBlobSha256"] = json!(sha);
     let agent = "p-aaaaaaaaaaaaaaaaaaaaaaaaaa";
+    let placed = |mut page: ShareViewResponse| {
+        for op in &mut page.ops {
+            op.relay_seq = Some(page.next_cursor);
+        }
+        page
+    };
     let client = RelaySyncClient::new(
         PagedShareRelay::new(
             [],
@@ -804,44 +750,56 @@ fn a_new_copy_keeps_the_comments_that_come_before_their_file() {
                     view_page(
                         vec![
                             file,
-                            message(10, "t", "after"),
-                            deleted,
-                            message(12, "t", "after the delete"),
+                            served(
+                                "owner",
+                                10,
+                                "chat.message.append",
+                                json!({"threadId":"t","messageId":"incomplete","body":"missing author","createdAtMs":2}),
+                            ),
+                            message(11, "t", "after"),
                         ],
-                        13,
+                        12,
                         false,
                     ),
                 ),
-            ],
+                (12, view_page(vec![], 12, false)),
+            ]
+            .map(|(from, page)| (from, placed(page))),
         )
         .with_view_blobs([(sha, body)]),
     );
 
     let mut refused = Vec::new();
-    loop {
+    // To the end, back to the thread's start, and to the end again.
+    for has_more in [true, true, true, false] {
         let pull = client
             .pull_share_view(&mut engine, "ws", "share", &grant, &NoFaults)
             .expect("share pull");
-        refused.extend(pull.refusals.iter().map(|refusal| refusal.origin_seq));
+        assert_eq!(pull.has_more, has_more);
+        refused.extend(
+            pull.refusals
+                .into_iter()
+                .map(|refusal| (refusal.origin_id, refusal.origin_seq, refusal.op_kind)),
+        );
         client
             .commit_share_view_cursor(&mut engine, "ws", &pull.pending_cursor, &NoFaults)
             .expect("commit cursor");
-        if !pull.has_more {
-            break;
-        }
     }
     assert_eq!(
         refused,
-        [5, 6, 12],
-        "the thread outside the grant, and the comment on a file that has left"
+        [
+            ("owner".to_owned(), 5, "chat.thread.create".to_owned()),
+            ("owner".to_owned(), 10, "chat.message.append".to_owned()),
+        ],
+        "out-of-grant thread and malformed message"
     );
+    assert!(message_body(&engine, "incomplete").is_none());
     for (id, expected) in [
         ("first", Some("hello")),
         ("personal-message:reply", Some("from the agent")),
         ("after", Some("hello")),
-        ("about the film", Some("hello")),
+        ("about the film", None),
         ("SECRET", None),
-        ("after the delete", None),
     ] {
         assert_eq!(message_body(&engine, id).as_deref(), expected, "{id}");
     }
@@ -871,7 +829,7 @@ fn a_new_copy_keeps_the_comments_that_come_before_their_file() {
 /// of main takes those on its files.
 #[test]
 fn share_view_takes_file_comments_only_through_a_share_of_main() {
-    let (_scratch, _path, mut engine, live) = share_view_chat_fixture();
+    let (_scratch, mut engine, live) = share_view_chat_fixture();
     let pinned_to = |paths: Option<Vec<String>>| {
         let mut pinned = live.clone();
         if let Some(grant) = pinned.granted.as_mut() {
@@ -954,7 +912,7 @@ fn share_view_takes_file_comments_only_through_a_share_of_main() {
 
 #[test]
 fn share_view_never_carries_the_readers_own_state_or_any_other_chat_kind() {
-    let (_scratch, _path, mut engine, boundary) = share_view_chat_fixture();
+    let (_scratch, mut engine, boundary) = share_view_chat_fixture();
     for (kind, payload) in [
         (
             "chat.follow.set",
@@ -988,38 +946,6 @@ fn share_view_never_carries_the_readers_own_state_or_any_other_chat_kind() {
     }
 }
 
-fn seed_share_view_cursor(engine: &mut EngineStore, share_id: &str) {
-    engine
-        .write_with(&NoFaults, |tx| {
-            tx.execute(
-                "INSERT INTO share_view_cursors (workspace_id,share_id,cursor) \
-                 VALUES ('ws',?1,'3')",
-                [share_id],
-            )
-            .map_err(SyncError::persist)?;
-            Ok::<(), SyncError>(())
-        })
-        .expect("share view cursor");
-}
-fn record(engine: &mut EngineStore, origin_id: &str) -> ShareViewIdentityOutcome {
-    match record_share_view_identity(
-        engine,
-        "ws",
-        ShareViewIdentity {
-            origin_id,
-            replication_epoch: "epoch-share",
-            stream_identity: "stream-share",
-        },
-        1_000,
-        &NoFaults,
-    )
-    .expect("record share view identity")
-    {
-        TxnOutcome::Committed(outcome) => outcome,
-        TxnOutcome::Crashed { .. } => panic!("recording crashed"),
-    }
-}
-
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum JournalLane {
     Owner,
@@ -1033,11 +959,32 @@ fn journal_lane_store(lane: JournalLane) -> (ScratchDir, std::path::PathBuf, Eng
         .ensure_main_version("ws", "main", 1_000, &NoFaults)
         .expect("main version");
     if lane == JournalLane::EditShare {
-        seed_share_view_cursor(&mut engine, "share-journal");
-        assert_eq!(
-            record(&mut engine, "local"),
-            ShareViewIdentityOutcome::Recorded
-        );
+        crate::cursor::commit_share_cursor(
+            &mut engine,
+            "ws",
+            &crate::cursor::ShareCursor {
+                kind: crate::cursor::CursorKind::ShareView,
+                share_id: "share-journal".into(),
+                cursor: 3,
+            },
+            &NoFaults,
+        )
+        .unwrap();
+        assert!(matches!(
+            record_share_view_identity(
+                &mut engine,
+                "ws",
+                ShareViewIdentity {
+                    origin_id: "local",
+                    replication_epoch: "epoch-share",
+                    stream_identity: "stream-share",
+                },
+                1_000,
+                &NoFaults,
+            )
+            .unwrap(),
+            TxnOutcome::Committed(ShareViewIdentityOutcome::Recorded)
+        ));
     } else {
         adopt_join_identity(
             &mut engine,
@@ -1080,20 +1027,8 @@ fn journal_lane_conflict(
 
     let current = "current";
     let result = "result";
-    let current_sha = dohc_engine_storage::hex_sha256(current.as_bytes());
-    let result_sha = dohc_engine_storage::hex_sha256(result.as_bytes());
-    engine
-        .write_with(&NoFaults, |tx| {
-            for (sha, text) in [(&current_sha, current), (&result_sha, result)] {
-                tx.execute(
-                    "INSERT INTO blobs (sha256,byte_length,text) VALUES (?1,?2,?3)",
-                    params![sha, text.len() as i64, text],
-                )
-                .map_err(SyncError::persist)?;
-            }
-            Ok::<_, SyncError>(())
-        })
-        .unwrap();
+    let current_sha = seed_blob(engine, current);
+    let result_sha = seed_blob(engine, result);
     let head = |moment: &str, sha: &str, text: &str, at_ms| {
         HeadV1::Present(PresentHeadV1 {
             path_ref: 0,
@@ -1538,7 +1473,8 @@ fn recovered_share_file_moment_survives_restart_and_submits_within_its_grant() {
     }
 }
 
-fn received_rename_retry_preserves_recreated_source(fallback: bool, quit: bool) {
+#[test]
+fn received_native_rename_retry_keeps_recreated_source_after_quit_before_cursor_commit() {
     for binary in [false, true] {
         let (_scratch, database, mut engine) = open_store();
         let token = format!("share-object:v1:{}", "e".repeat(64));
@@ -1564,53 +1500,28 @@ fn received_rename_retry_preserves_recreated_source(fallback: bool, quit: bool) 
         let pages = [
             (
                 0,
-                ShareViewResponse {
-                    reach_signatures: None,
-                    work_references: Vec::new(),
-                    next_reference_after: None,
-                    reference_has_more: false,
-                    ops: vec![write(0, "docs/a.md", &sha, &token)],
-                    next_cursor: 1,
-                    has_more: false,
-                },
+                view_page(vec![write(0, "docs/a.md", &sha, &token)], 1, false),
             ),
             (
                 1,
-                ShareViewResponse {
-                    reach_signatures: None,
-                    work_references: Vec::new(),
-                    next_reference_after: None,
-                    reference_has_more: false,
-                    ops: vec![
+                view_page(
+                    vec![
                         rename,
                         write(2, "docs/a.md", &recreated_sha, &new_token),
                         share_view_write_op(3, "docs/later.md", &later_sha),
                     ],
-                    next_cursor: 4,
-                    has_more: false,
-                },
+                    4,
+                    false,
+                ),
             ),
-            (
-                4,
-                ShareViewResponse {
-                    reach_signatures: None,
-                    work_references: Vec::new(),
-                    next_reference_after: None,
-                    reference_has_more: false,
-                    ops: vec![],
-                    next_cursor: 4,
-                    has_more: false,
-                },
-            ),
+            (4, view_page(vec![], 4, false)),
         ];
         let blobs = [
             (sha.clone(), body),
             (recreated_sha.clone(), recreated),
             (later_sha.clone(), later),
         ];
-        let client = RelaySyncClient::new(
-            PagedShareRelay::new([], pages.clone()).with_view_blobs(blobs.clone()),
-        );
+        let client = RelaySyncClient::new(PagedShareRelay::new([], pages).with_view_blobs(blobs));
         let grant = tracked_grant(["docs"]);
         let initial = client
             .pull_share_view(&mut engine, "ws", "share", &grant, &NoFaults)
@@ -1618,47 +1529,12 @@ fn received_rename_retry_preserves_recreated_source(fallback: bool, quit: bool) 
         client
             .commit_share_view_cursor(&mut engine, "ws", &initial.pending_cursor, &NoFaults)
             .unwrap();
-        if fallback {
-            VersionedTextStore::new(&mut engine)
-                .write_text(
-                    &dohc_engine_domain::WriteText {
-                        workspace_id: "ws".into(),
-                        version_id: "main".into(),
-                        object_id: token.clone(),
-                        path: "docs/a.md".into(),
-                        text: "unsubmitted recipient edit".into(),
-                        moment_id: "local-edit".into(),
-                        request_id: None,
-                        metadata_origin: "user".into(),
-                        metadata_summary: None,
-                        metadata_correlation_id: None,
-                        author_json: None,
-                        now_ms: 10,
-                    },
-                    &NoFaults,
-                )
-                .unwrap();
-        }
-        if quit {
-            client
-                .pull_share_view(&mut engine, "ws", "share", &grant, &NoFaults)
-                .unwrap();
-            // Quit after replay, before publishing the returned cursor.
-            drop(engine);
-            engine = EngineStore::open(&database, 20).unwrap();
-        } else {
-            let failed = RelaySyncClient::new(
-                PagedShareRelay::new([], pages)
-                    .with_view_blobs(blobs)
-                    .with_view_blob_errors([(later_sha, RelayError::InvalidResponse)]),
-            );
-            assert_eq!(
-                failed
-                    .pull_share_view(&mut engine, "ws", "share", &grant, &NoFaults)
-                    .unwrap_err(),
-                RelayError::InvalidResponse,
-            );
-        }
+        client
+            .pull_share_view(&mut engine, "ws", "share", &grant, &NoFaults)
+            .unwrap();
+        // Quit after replay, before publishing the returned cursor.
+        drop(engine);
+        engine = EngineStore::open(&database, 20).unwrap();
         let assert_heads = |engine: &EngineStore| {
             engine.read_with(|conn| {
                 for (path, expected_token, expected_sha) in [
@@ -1671,7 +1547,7 @@ fn received_rename_retry_preserves_recreated_source(fallback: bool, quit: bool) 
                          WHERE a.workspace_id='ws' AND a.version_id='main' AND a.path=?1",
                         [path], |row| Ok((row.get(0)?,row.get(1)?)),
                     ).optional()?;
-                    assert_eq!(head, Some((expected_token.clone(), expected_sha.clone())), "{path}, binary={binary}, fallback={fallback}");
+                    assert_eq!(head, Some((expected_token.clone(), expected_sha.clone())), "{path}, binary={binary}");
                 }
                 Ok::<_, rusqlite::Error>(())
             }).unwrap();
@@ -1681,7 +1557,7 @@ fn received_rename_retry_preserves_recreated_source(fallback: bool, quit: bool) 
             .pull_share_view(&mut engine, "ws", "share", &grant, &NoFaults)
             .unwrap();
         assert_heads(&engine);
-        assert_eq!(retry.applied, usize::from(!quit));
+        assert_eq!(retry.applied, 0);
         assert_eq!(retry.skipped, 0);
         client
             .commit_share_view_cursor(&mut engine, "ws", &retry.pending_cursor, &NoFaults)
@@ -1696,21 +1572,16 @@ fn received_rename_retry_preserves_recreated_source(fallback: bool, quit: bool) 
     }
 }
 
-#[test]
-fn received_native_rename_retry_keeps_recreated_source_after_quit_before_cursor_commit() {
-    received_rename_retry_preserves_recreated_source(false, true);
-}
-
 /// A membership's view: the chat fixture's store under a workspace grant.
-fn member_view_fixture() -> (ScratchDir, std::path::PathBuf, EngineStore, ShareBoundary) {
-    let (scratch, path, engine, mut boundary) = share_view_chat_fixture();
+fn member_view_fixture() -> (ScratchDir, EngineStore, ShareBoundary) {
+    let (scratch, engine, mut boundary) = share_view_chat_fixture();
     boundary.granted = Some(ShareGrant {
         reach: None,
         scope: crate::ShareScope::Workspace,
         version_id: None,
         access: crate::ShareAccess::Comment,
     });
-    (scratch, path, engine, boundary)
+    (scratch, engine, boundary)
 }
 
 fn channel_create(seq: i64, wire_id: &str, kind: &str, slug: &str) -> ReplicationEnvelope {
@@ -1760,7 +1631,7 @@ fn message_body(engine: &EngineStore, message_id: &str) -> Option<String> {
 
 #[test]
 fn a_member_view_refuses_general_agent_chats_and_direct_messages() {
-    let (_scratch, _path, mut engine, boundary) = member_view_fixture();
+    let (_scratch, mut engine, boundary) = member_view_fixture();
     for refused in [
         channel_create(0, GENERAL_CHANNEL_WIRE_ID, "channel", "general"),
         channel_create(0, AGENT_CHANNEL_WIRE_ID, "agent", "agent"),

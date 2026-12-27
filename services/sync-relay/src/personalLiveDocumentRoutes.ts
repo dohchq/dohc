@@ -1,22 +1,23 @@
 import type { LiveObjectBinding } from "@dohc/live-session-contract/live-object-binding";
-import { jsonResponse, readBoundedJson, type TokenBucketLimiter } from "@dohc/service-http";
+import { jsonResponse, type TokenBucketLimiter } from "@dohc/service-http";
 import { LINK_REFUSALS } from "@dohc/security-contract/link-refusal";
+import { openLivePage } from "./accountFileWrites";
+import { takeWaitSlot, releaseWaitSlot } from "./discussionActivity";
 import { badRequest, errorResponse, notFound, relayError } from "./errors";
-import type { LinkAuthorityResolver, PersonalAuthority } from "./linkAuthority";
+import type { LinkAuthorityResolver } from "./linkAuthority";
 import {
   HELD_OPEN_EVALUATE_MS,
   HELD_OPEN_MAX_MS,
   HELD_OPEN_MAX_PER_AGENT,
   HELD_OPEN_MAX_WAITERS,
 } from "./liveHostingLimits";
-import type { PersonalAgents } from "./personalAgents";
+import { personalCredential, readPersonalBody, type PersonalAgents } from "./personalAgents";
 import { observeRelayWrites } from "./relayWriteChanges";
 import { parseString, parseWorkspaceId } from "./requestInputs";
 import { serviceHostReadiness, type ServiceHostReadinessHost } from "./serviceHostEnrollmentRoutes";
-import { MAX_SHARE_PATH_CHARS } from "./shareFilter";
+import { MAX_SHARE_PATH_CHARS } from "@dohc/security-contract/share-selector";
 import type { SyncRelayStorage } from "./storage";
 import type { LiveJournalHistoryAuthority } from "./storage/liveJournalHistory";
-import type { PersonalCredential } from "./storage/personalAgentChat";
 import { LiveHostingRefusal, type ServiceHostEnrollment } from "./storage/serviceHostEnrollment";
 
 // share-web calls this over the relay exchange key when a personal agent reads
@@ -49,6 +50,7 @@ const REFUSAL_MESSAGES: Record<string, string> = {
     "Live editing would change this file's Markdown. The owner can edit the file and retry.",
   "live-edit-unadmitted": LINK_REFUSALS.link_live_stopped.error,
   "document-unavailable": "The document is no longer at this path.",
+  "session-host-diverged": "The server's live editing copy needs its operator.",
   "workspace-changed": "The workspace changed. The owner must open the document again.",
   "live-history-over-budget":
     "This document's edit history is too long for this server to check, so live editing can't start for it.",
@@ -58,16 +60,6 @@ const REFUSAL_MESSAGES: Record<string, string> = {
     "This document uses an old note format. It is rebuilt the next time its owner opens it in dohc.",
 };
 const REFUSED = "This server cannot continue this document until its owner tries again.";
-
-function take(counts: Map<string, number>, key: string): void {
-  counts.set(key, (counts.get(key) ?? 0) + 1);
-}
-
-function release(counts: Map<string, number>, key: string): void {
-  const count = (counts.get(key) ?? 1) - 1;
-  if (count === 0) counts.delete(key);
-  else counts.set(key, count);
-}
 
 function answerResponse(answer: PersonalLiveDocumentAnswer): Response {
   if (answer.status === "ready")
@@ -120,12 +112,6 @@ export function createPersonalLiveDocumentRoute(input: {
       !!live && control?.configuredMode === "service" && control.configuredHostId === live.hostId
     );
   };
-  const credential = (authority: PersonalAuthority): PersonalCredential => ({
-    check: authority.check,
-    connectionId: authority.connectionId,
-    fenceEpoch: authority.fenceEpoch,
-  });
-
   // The answer the document has now, or null while it is still starting.
   function evaluate(workspaceId: string, objectId: string): PersonalLiveDocumentAnswer | null {
     const row = storage.readServiceHostEnrollmentByObjectId(workspaceId, objectId);
@@ -210,25 +196,13 @@ export function createPersonalLiveDocumentRoute(input: {
     });
   }
 
-  async function readBody(request: Request): Promise<Record<string, unknown>> {
-    let body: unknown;
-    try {
-      body = await readBoundedJson(request, PERSONAL_LIVE_DOCUMENT_MAX_BODY_BYTES, request.signal);
-    } catch {
-      throw badRequest("invalid request");
-    }
-    if (!body || typeof body !== "object" || Array.isArray(body))
-      throw badRequest("invalid request");
-    return body as Record<string, unknown>;
-  }
-
   async function open(request: Request): Promise<Response> {
     if (request.method !== "POST") throw relayError("method_not_allowed");
     // The account's fence is read from Postgres first; while it can't answer, the open is 503.
     const authority = await linkAuthority.personal(request);
     if (!input.limiter.allow(authority.callerKey, nowMs()))
       throw relayError("link_read_rate_limited");
-    const body = await readBody(request);
+    const body = await readPersonalBody(request, PERSONAL_LIVE_DOCUMENT_MAX_BODY_BYTES);
     if (
       Object.keys(body).some((key) => key !== "workspaceId" && key !== "path") ||
       !("workspaceId" in body) ||
@@ -243,21 +217,23 @@ export function createPersonalLiveDocumentRoute(input: {
       return answerResponse({ status: "refused", reason: "live_hosting_unsupported" });
     // The body is in, so the fence is read again, and the transaction authorizes at that epoch.
     const current = await linkAuthority.freshPersonal(authority);
-    let row: ServiceHostEnrollment;
+    let row: ServiceHostEnrollment | null;
     try {
-      row = storage.ensureOwnedLiveDocument({
+      row = openLivePage(storage, {
         intent: "personal-open",
-        personal: credential(current),
+        personal: personalCredential(current),
         workspaceId,
         path,
         nowMs: nowMs(),
         guard: () => request.signal.throwIfAborted(),
+        diverged: readiness.diverged,
       });
     } catch (error) {
       if (error instanceof LiveHostingRefusal)
         return answerResponse({ status: "refused", reason: error.reason });
       throw error;
     }
+    if (!row) return answerResponse({ status: "preparing" });
     const now = evaluate(row.workspaceId, row.objectId);
     if (now !== null) return answerResponse(now);
     // Past either limit, or without the registry to end it, the open has still committed, and answers at once.
@@ -282,7 +258,7 @@ export function createPersonalLiveDocumentRoute(input: {
       return answerResponse({ status: "preparing" });
     }
     held++;
-    take(heldByAgent, agentId);
+    takeWaitSlot(heldByAgent, agentId);
     // The hold's slot and registration end with it, before anything else is read.
     const settled = await hold(
       row.workspaceId,
@@ -291,13 +267,13 @@ export function createPersonalLiveDocumentRoute(input: {
     ).finally(() => {
       unregister();
       held--;
-      release(heldByAgent, agentId);
+      releaseWaitSlot(heldByAgent, agentId);
     });
     if (request.signal.aborted) throw notFound();
     if (!ended.signal.aborted) return answerResponse(settled ?? { status: "preparing" });
     // Its access changed while it waited, so it is read again before any answer leaves.
     const fresh = await linkAuthority.freshPersonal(current);
-    const read = storage.readPersonalReach(credential(fresh), workspaceId, nowMs());
+    const read = storage.readPersonalReach(personalCredential(fresh), workspaceId, nowMs());
     if (!read.ok) throw relayError("personal_agent_out_of_reach");
     if (read.reach.listedLevel !== "edit") throw relayError("personal_agent_edit_needed");
     return answerResponse(evaluate(row.workspaceId, row.objectId) ?? { status: "preparing" });

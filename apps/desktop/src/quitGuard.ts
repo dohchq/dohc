@@ -233,10 +233,6 @@ export function createExitRounds<Participant>(options: {
   }
 
   return {
-    current(): { roundId: number; kind: ExitKind } | null {
-      return current ? { roundId: current.id, kind: current.kind } : null;
-    },
-
     approvedExit(): ExitKind | null {
       return approved;
     },
@@ -394,9 +390,6 @@ export function createQuitGuard(options: {
     },
     approve(): void {
       approved = true;
-    },
-    revoke(): void {
-      approved = false;
     },
   };
 }

@@ -13,7 +13,6 @@ vi.mock("../process/windowsSpawn", () => ({ resolveSpawnCommand: mocks.resolveSp
 
 class FakeStream extends EventEmitter {
   readonly setEncoding = vi.fn((_encoding: BufferEncoding): FakeStream => this);
-  readonly destroy = vi.fn();
 }
 
 class FakeStdin extends EventEmitter {
@@ -23,13 +22,11 @@ class FakeStdin extends EventEmitter {
 
 class FakeChild extends EventEmitter {
   readonly pid = 4321;
-  exitCode: number | null = null;
   readonly stdin = new FakeStdin();
   readonly stdout = new FakeStream();
   readonly stderr = new FakeStream();
 
   close(code: number): void {
-    this.exitCode = code;
     this.emit("close", code, null);
   }
 }

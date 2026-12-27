@@ -42,10 +42,10 @@ import {
 } from "./workspaceEngineCapture";
 import {
   historyExcludesSubtree,
+  historyAdmission,
   historyPathAdmission,
   policyAdmitsNewPath,
   readWorkspaceEnginePolicy,
-  type WorkspaceEnginePolicySnapshot,
 } from "./workspaceEnginePolicyFile";
 import {
   assertMoveParentCase,
@@ -240,7 +240,7 @@ async function admitTree(
       const checked = validateUserMaterializePath(path, { platform: process.platform });
       if (!checked.ok || checked.normalized !== path || (info.isFile() && !allowed(path))) {
         throw new Error(
-          `History cannot record ${under(spelled, sub)}. Choose a path with no reserved, secret, or excluded files.`,
+          `History cannot record ${under(base === target.relative ? spelled : base, sub)}. Choose a path with no reserved, secret, or excluded files.`,
         );
       }
     }
@@ -356,15 +356,6 @@ async function historyFilesUnder(
   };
   await walk(entry);
   return files;
-}
-
-// The policy the capture seam read for this change, once it left the queue.
-function historyAdmission(policy: WorkspaceEnginePolicySnapshot): (path: string) => boolean {
-  if (policy.errors.length)
-    throw new Error(
-      `dohc could not read the workspace file policy: ${policy.errors.join("; ")}. Fix the reported policy errors.`,
-    );
-  return historyPathAdmission(policy);
 }
 
 // An agent's change refuses a file the rules leave out, unless History has it.
@@ -704,6 +695,7 @@ export async function moveWorkspacePathByHand(
           prepared.physicalToPath,
         );
         markChanged();
+        options.markDeleted(prepared.physicalFromPath);
         await finishRename(true);
         void followShare?.();
         return {
@@ -892,6 +884,13 @@ async function prepareMoveWorkspacePath(
         const withoutHistory = fromFiles
           .filter((file) => !recorded.has(file))
           .map((file) => shownTo(rebase(file)));
+        // History can still have a file from before it grew too large. That
+        // older version moves along, or the move would delete it elsewhere.
+        const followed = new Set(recorded);
+        for (const [index, file] of fromFiles.entries()) {
+          if (recorded.has(file) || leaves.includes(from.files[index]!)) continue;
+          if (await engine?.hasPath(file)) followed.add(file);
+        }
         const replacedWithoutHistory = destFiles
           .filter((file) => !destRecorded.has(file))
           .map((file) => to.path + file.slice(destBase.length));
@@ -933,7 +932,8 @@ async function prepareMoveWorkspacePath(
             markChanged();
             for (const path of destFiles) {
               const sub = path.slice(destBase.length).replace(/^\//u, "");
-              if (!destRecorded.has(path)) continue;
+              // History can still have a file from before it grew too large.
+              if (!destRecorded.has(path) && !(await engine?.hasPath(path))) continue;
               change.destDeleted.push({ path, sub, momentId: await engine!.delete(path) });
             }
           }
@@ -993,7 +993,7 @@ async function prepareMoveWorkspacePath(
               .catch(() => null);
             checkCaseRename(spelling, target, input);
           }
-          for (const file of recorded) {
+          for (const file of followed) {
             await engine!.rename(file, rebase(file));
             change.renamed.push(file);
           }
@@ -1006,7 +1006,7 @@ async function prepareMoveWorkspacePath(
             change,
             from.relative,
             fromFiles,
-            recorded,
+            followed,
             rebase,
             source,
             target,
@@ -1017,6 +1017,7 @@ async function prepareMoveWorkspacePath(
           if (stopped)
             await removeRecoveryRecord(workspace, operationId, "replace").catch(() => undefined);
           gone = [...undone.destDeleted, ...undone.sourceDeleted];
+          for (const path of gone) options.markDeleted(path);
           const rowless = undone.rowlessSource.map(({ path, atTarget }) =>
             atTarget ? shownTo(rebase(path)) : from.path + path.slice(from.relative.length),
           );
@@ -1050,7 +1051,10 @@ async function prepareMoveWorkspacePath(
             },
           };
         }
+        // The watcher ignores removals while the move holds these paths. A
+        // replaced destination still exists on disk but its old document is gone.
         gone = [from.relative, ...(dest ? [destBase] : [])];
+        for (const path of gone) options.markDeleted(path);
         return {
           done: {
             fromPath: from.path,
@@ -1138,26 +1142,19 @@ async function prepareMoveWorkspacePath(
     return async () => {
       const { withoutHistory, replacedWithoutHistory, ...done } = changed.done;
       const staged = changed.trash;
-      const replaced =
-        staged === undefined
-          ? undefined
-          : {
-              path: done.toPath,
-              trashed: await toSystemTrash(options, staged),
-              withoutHistory: replacedWithoutHistory,
-            };
+      const trashed = staged !== undefined && (await toSystemTrash(options, staged));
       return {
         ok: true,
         ...done,
         ...(withoutHistory.length ? { withoutHistory } : {}),
-        ...(replaced === undefined
+        ...(staged === undefined
           ? {}
           : {
               replaced: {
-                ...replaced,
-                ...(replaced.trashed || staged === undefined
-                  ? {}
-                  : { trashPath: workspaceTrashPath(staged) }),
+                path: done.toPath,
+                trashed,
+                withoutHistory: replacedWithoutHistory,
+                ...(trashed ? {} : { trashPath: workspaceTrashPath(staged) }),
               },
             }),
       };
@@ -1463,7 +1460,11 @@ export async function prepareDeleteWorkspacePathAs<Workspace extends PathChangeW
           try {
             for (; at < files.length; at += 1) {
               const file = files[at]!;
-              if (!recorded.has(file)) continue;
+              // History can still have a file from before it grew too large.
+              if (!recorded.has(file)) {
+                if (await engine.hasPath(file)) await engine.delete(file);
+                continue;
+              }
               await engine.delete(file);
               deleted.push(file);
             }
@@ -1758,9 +1759,11 @@ export async function deleteWorkspacePathByHand(
         const recorded = await engine.recordDisk(endpoint, files);
         const trashed = await trash(recorded, engine.keepsProtectedBytes);
         gone = [endpoint];
-        for (const file of (await engine.orderFilePaths?.(recorded, true)) ?? recorded) {
+        const held = new Set(recorded);
+        for (const file of (await engine.orderFilePaths?.(files, true)) ?? files) {
           try {
-            await engine.delete(file);
+            // History can still have a file from before it grew too large.
+            if (held.has(file) || (await engine.hasPath(file))) await engine.delete(file);
           } catch (error) {
             return {
               ...trashed,

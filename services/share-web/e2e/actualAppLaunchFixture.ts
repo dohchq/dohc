@@ -4,19 +4,15 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { openSyncRelayStorage } from "../../sync-relay/src/storage";
 import { createSyncRelayHandler } from "../../sync-relay/src/server";
-import { hashLinkBearer, hashLinkProfileSecret } from "../../sync-relay/src/linkSecurity";
-import type { StorageContext } from "../../sync-relay/src/storage/context";
+import { seedAppFile, seedAppLink } from "./appFixtureStorage";
 import {
   parseAppPublicationCandidate,
   type AppCollectionCapability,
 } from "@dohc/security-contract/app-publication";
 import { createShareWebApplication } from "../src/server";
 
-export function actualAppLaunchFixture(
-  script: Uint8Array,
-  options: { appHosting?: boolean; collection?: boolean } = {},
-) {
-  const { appHosting = true, collection = false } = options;
+export function actualAppLaunchFixture(script: Uint8Array, options: { collection?: boolean } = {}) {
+  const { collection = false } = options;
   const root = mkdtempSync(join(tmpdir(), "dohc-app-launch-real-")),
     storage = openSyncRelayStorage(join(root, "relay.sqlite"));
   const key = "app-launch-fixture-key-with-more-than-thirty-two-bytes",
@@ -31,41 +27,14 @@ export function actualAppLaunchFixture(
   for (const [grantId, link] of [
     ["g", secret],
     ["wrong", wrongSecret],
-  ])
-    storage.createFileLinkShare({
-      share: {
-        shareId: grantId!,
-        workspaceId: "w",
-        granterUserId: "owner",
-        selectorJson: JSON.stringify({
-          paths: collection ? ["app", "responses"] : ["app"],
-          versionId: null,
-        }),
-        createdAtMs: 1,
-      },
-      grant: {
-        grantId: grantId!,
-        shareId: grantId!,
-        principalKind: "link",
-        principalUserId: null,
-        principalEmail: null,
-        access: "view",
-        generation: 1,
-        status: "active",
-        createdAtMs: 1,
-        revokedAtMs: null,
-        parentGrantId: null,
-      },
-      credential: {
-        credentialId: grantId!,
-        grantId: grantId!,
-        secretSealed: null,
-        secretHash: hashLinkBearer(link!, key),
-        generation: 1,
-        mintedAtMs: 1,
-        retiredAtMs: null,
-      },
-      guard: () => {},
+  ] as const)
+    seedAppLink(storage, {
+      shareId: grantId,
+      grantId,
+      credentialId: grantId,
+      paths: collection ? ["app", "responses"] : ["app"],
+      secret: link,
+      linkKey: key,
     });
   const candidate = parseAppPublicationCandidate(
     {
@@ -109,76 +78,39 @@ export function actualAppLaunchFixture(
   };
   if (collection) {
     candidate.capabilities = [capability];
-    storage.putBlob({
-      workspaceId: "w",
-      sha256: digest(schema),
-      content: Buffer.from(schema),
-      createdAtMs: 1,
-    });
-    storage.appendLogBatch({
+    seedAppFile(storage, {
       workspaceId: "w",
       originId: "owner",
-      ops: [
-        {
-          originSeq: 0,
-          opKind: "moment.append",
-          recordedAtMs: 1,
-          payloadJson: JSON.stringify({
-            momentId: "schema",
-            versionId: "main",
-            objectId: "schema",
-            path: "responses/collection.yaml",
-            recordedAtMs: 1,
-            operation: "write",
-            beforePresent: "null",
-            payloadBeforeBlobSha256: null,
-            payloadBeforePath: null,
-            payloadAfterBlobSha256: digest(schema),
-            payloadAfterPath: "responses/collection.yaml",
-            payloadAfterContentKind: "text",
-            payloadAfterByteLength: Buffer.byteLength(schema),
-            metadata: { origin: "api" },
-          }),
-        },
-      ],
+      momentId: "schema",
+      objectId: "schema",
+      path: "responses/collection.yaml",
+      content: Buffer.from(schema),
     });
   }
-  function publish(appRoot: string, sourceRevision = candidate.sourceRevision) {
-    const entryPath = `${appRoot}/index.js`;
-    const app = {
-      ...candidate,
-      sourceRevision,
-      appRoot,
-      entryPath,
-      dependencies: [entryPath],
-      inputs: candidate.inputs.map((input) => ({ ...input, path: entryPath })),
-    };
-    app.sourceDigest = record("dohc-app-source-v2", {
-      entry: entryPath,
-      files: app.inputs,
-      packages: [],
-    });
-    app.dependencyLockDigest = record("dohc-app-dependencies-v1", app.inputs);
-    app.bundleDigest = record("dohc-app-bundle-v1", app.files);
-    app.buildDigest = record("dohc-app-build-v1", {
-      sourceDigest: app.sourceDigest,
-      dependencyLockDigest: app.dependencyLockDigest,
-      compiler: app.compilerIdentity,
-      bundleDigest: app.bundleDigest,
-    });
-    return storage.publishAppPublication({
-      workspaceId: "w",
-      shareId: "g",
-      grantId: "g",
-      generation: 1,
-      ownerUserId: "owner",
-      candidate: app,
-      limits,
-      nowMs: Date.now(),
-      blobs: [{ sha256: digest(script), bytes: script }],
-    });
-  }
-  const published = publish("app");
+  candidate.sourceDigest = record("dohc-app-source-v2", {
+    entry: candidate.entryPath,
+    files: candidate.inputs,
+    packages: [],
+  });
+  candidate.dependencyLockDigest = record("dohc-app-dependencies-v1", candidate.inputs);
+  candidate.bundleDigest = record("dohc-app-bundle-v1", candidate.files);
+  candidate.buildDigest = record("dohc-app-build-v1", {
+    sourceDigest: candidate.sourceDigest,
+    dependencyLockDigest: candidate.dependencyLockDigest,
+    compiler: candidate.compilerIdentity,
+    bundleDigest: candidate.bundleDigest,
+  });
+  const published = storage.publishAppPublication({
+    workspaceId: "w",
+    shareId: "g",
+    grantId: "g",
+    generation: 1,
+    ownerUserId: "owner",
+    candidate,
+    limits,
+    nowMs: Date.now(),
+    blobs: [{ sha256: digest(script), bytes: script }],
+  });
   if (collection)
     storage.approveAppCollection({
       workspaceId: "w",
@@ -205,51 +137,14 @@ export function actualAppLaunchFixture(
     relayExchangeKey: exchangeKey,
     publicHosts: new Set(["viewer.example.com"]),
     newProfileSecret: () => profile,
-    appLaunch: appHosting ? { viewerOrigin, appDomain: "example.net" } : undefined,
+    appLaunch: { viewerOrigin, appDomain: "example.net" },
     fetchRelay: relay,
   });
   return {
     application,
-    publish,
-    moveApp(to: string) {
-      const { db } = storage as StorageContext;
-      db.prepare(
-        "INSERT OR IGNORE INTO sync_relay_log(workspace_id,origin_id,origin_seq,op_kind,payload_json,recorded_at_ms,relay_seq) VALUES ('w','owner',9000,'moment.append','{}',1,9000)",
-      ).run();
-      db.prepare("INSERT INTO sync_relay_current_files VALUES ('w','main',?,?,'text',9000)").run(
-        `${to}/index.js`,
-        digest(script),
-      );
-      storage.moveSharePath(
-        "g",
-        "owner",
-        "app",
-        to,
-        storage.getShare("g")!.selectorJson,
-        new Map([[`${to}/index.js`, digest(script)]]),
-        Date.now(),
-      );
-    },
     publicationId: published.publicationId,
     secret,
     wrongSecret,
-    blockProfile() {
-      (storage as StorageContext).db
-        .prepare(
-          "INSERT INTO sync_relay_link_principals(principal_id,grant_id,mint_generation,profile_token_hash,created_at_ms,blocked_at_ms,storage_bytes) VALUES('blocked','g',1,?,1,2,1)",
-        )
-        .run(hashLinkProfileSecret(profile, key));
-    },
-    restore(publicationId: string, expectedAuthorityRevision: number) {
-      storage.reactivateAppPublication({
-        workspaceId: "w",
-        ownerUserId: "owner",
-        publicationId,
-        expectedAuthorityRevision,
-        limits,
-        nowMs: Date.now(),
-      });
-    },
     withdraw() {
       storage.withdrawAppPublication({
         workspaceId: "w",

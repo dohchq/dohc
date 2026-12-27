@@ -86,10 +86,9 @@ impl EngineService {
             .ok_or_else(workspace_unavailable)?;
         let open = self.open(Some(workspace))?;
         let cancellation = OperationCancellation::new(&ctx);
-        let serial = tokio::select! {biased;
-            ()=cancellation.token.cancelled()=>return Err(cancellation.interruption("ordinary activation release")),
-            serial=Arc::clone(&open.session_ops).lock_owned()=>serial,
-        };
+        let serial = self
+            .mutation_session_guard(&open, &cancellation, "ordinary activation release")
+            .await?;
         let session = if self.sessions.contains(&params.session_id) {
             Some(self.ydoc_session(Some(workspace), &params.session_id)?.1)
         } else {
@@ -144,14 +143,10 @@ impl EngineService {
         if !Arc::ptr_eq(&open, &current) {
             return Err(workspace_unavailable());
         }
-        Ok(ServiceResponse {
-            response: Response {
-                id: request.id,
-                result: json!({"released":true}),
-            },
-            blob_egress: None,
-            output_guard: None,
-        })
+        Ok(ServiceResponse::response(Response {
+            id: request.id,
+            result: json!({"released":true}),
+        }))
     }
 
     pub(super) async fn capture_owner_activation(
@@ -195,10 +190,9 @@ impl EngineService {
         };
         let cancellation = OperationCancellation::new(&ctx);
         let open = self.open(Some(&workspace))?;
-        let serial = tokio::select! {biased;
-            ()=cancellation.token.cancelled()=>return Err(cancellation.interruption("ordinary activation capture")),
-            serial=Arc::clone(&open.session_ops).lock_owned()=>serial,
-        };
+        let serial = self
+            .mutation_session_guard(&open, &cancellation, "ordinary activation capture")
+            .await?;
         // A retired activation never loads here again.
         let is_retired = |id: &str| retired.as_ref().is_some_and(|retired| retired.contains(id));
         if params.activation_id.as_deref().is_some_and(is_retired) {
@@ -319,10 +313,8 @@ impl EngineService {
             self.sessions.insert(id.clone(), session);
             id
         };
-        let (_, session) = self.ydoc_session(Some(&workspace), &session_id)?;
-        if session.lineage_claim_id.as_deref() != Some(captured.source.lineage_claim_id.as_str()) {
-            return Err(workspace_unavailable());
-        }
+        // The session turn protects the lineage, but the workspace can still close.
+        self.ydoc_session(Some(&workspace), &session_id)?;
         drop(serial);
         let baseline_length = captured.baseline_bytes.len();
         let mut bytes = captured.baseline_bytes;
@@ -352,11 +344,22 @@ impl EngineService {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::rpc::configured_live_host::fixtures::{host_context, imported_owner_source};
+    use crate::rpc::test_common::request;
     use dohc_engine_collab::DocKey;
     use dohc_engine_collab::live_update_application::{
         ImportedOwnerActivation, ImportedOwnerSource,
     };
-    use dohc_engine_protocol::transport::RequestContext;
+
+    fn host_configuration(root: &std::path::Path, namespace: &str) -> serde_json::Value {
+        json!({
+            "version": 1, "relayNamespace": namespace,
+            "host": {"hostId":"host","hostEpoch":1,"instanceId":"instance","connectionId":"connection"},
+            "workspaces": [{"root":root,"workspaceId":"workspace","maxRegistrations":4,
+                "relay":{"baseUrl":"https://relay.invalid","bearerToken":"owner"}}],
+            "ingress": {"aggregateBytes":512*1024*1024,"applicationWorkingReserveBytes":8*1024*1024,"maxUploads":1,"uploadDeadlineMs":30_000}
+        })
+    }
 
     /// A capture naming an activation Phase A retired over RPC is refused
     /// before it looks the activation up or takes the document's lease, and
@@ -367,42 +370,14 @@ mod tests {
     async fn a_capture_naming_a_retired_activation_is_refused() {
         use dohc_engine_protocol::transport::EngineService as _;
         let scratch = dohc_engine_testkit::ScratchDir::new().unwrap();
-        let configuration = json!({
-            "version": 1, "relayNamespace": "capture-test",
-            "host": {"hostId":"host","hostEpoch":1,"instanceId":"instance","connectionId":"connection"},
-            "workspaces": [{"root":scratch.path(),"workspaceId":"workspace","maxRegistrations":4,
-                "relay":{"baseUrl":"https://relay.invalid","bearerToken":"owner"}}],
-            "ingress": {"aggregateBytes":512*1024*1024,"applicationWorkingReserveBytes":8*1024*1024,"maxUploads":1,"uploadDeadlineMs":30_000},
-            "settlement": {"maxApplicationsPerSettlement":4},
-            "sync":{"policy":{"maxClientVectorBytes":1024,"maxHostVectorBytes":4096,"maxOutputBytes":1_000_000,"maxReadBytes":10_000_000},"workingReserveBytes":16*1024*1024}
-        });
+        let mut configuration = host_configuration(scratch.path(), "capture-test");
+        configuration["settlement"] = json!({"maxApplicationsPerSettlement":4});
+        configuration["sync"] = json!({"policy":{"maxClientVectorBytes":1024,"maxHostVectorBytes":4096,"maxOutputBytes":1_000_000,"maxReadBytes":10_000_000},"workingReserveBytes":16*1024*1024});
         let key = DocKey::new("workspace", "main", "document").unwrap();
         let lineage = dohc_engine_storage::hex_sha256(b"lineage");
         let source = |activation: &str| ImportedOwnerActivation {
             activation_id: activation.into(),
-            source: ImportedOwnerSource {
-                version: 1,
-                reader_source: false,
-                relay_database_namespace: "capture-test".into(),
-                workspace_id: "workspace".into(),
-                main_version_id: "main".into(),
-                object_id: "document".into(),
-                lineage_claim_id: lineage.clone(),
-                current_path: "document.md".into(),
-                replication_epoch: "epoch".into(),
-                stream_identity: "stream".into(),
-                committed_cursor: 0,
-                base_origin_id: "origin".into(),
-                base_origin_seq: 0,
-                base_relay_seq: Some(0),
-                source_moment_id: "moment".into(),
-                source_digest: lineage.clone(),
-                source_byte_length: 0,
-                native_head_sequence: 0,
-                full_state_digest: lineage.clone(),
-                full_state_byte_length: 0,
-                predecessor_activation_id: None,
-            },
+            source: imported_owner_source("capture-test", "document", &lineage),
             baseline_bytes: Vec::new(),
             full_state: Vec::new(),
             restore_generation: None,
@@ -452,26 +427,14 @@ mod tests {
                 .sessions
                 .lock_for_test()
                 .insert("ydoc-other".into(), session);
-            let ctx = || {
-                let mut ctx = RequestContext::unbounded();
-                ctx.connection = Some(owner.handle());
-                ctx
-            };
-            let request = |method: &str, params: serde_json::Value| Request {
-                id: 9,
-                method: method.into(),
-                workspace: Some(workspace.clone()),
-                deadline_ms: None,
-                idempotency_key: None,
-                progress: false,
-                params,
-            };
             if !restarted {
                 let reconciled = service
                     .call(
-                        ctx(),
+                        host_context(&owner),
                         request(
+                            9,
                             "liveApplication.reconcileActivation",
+                            Some(workspace.clone()),
                             json!({"objectId":"document","lineageClaimId":lineage,"activationId":"retiring",
                                 "restoreFenceGeneration":0,"acceptedThrough":5,"afterReceipt":null,"maxApplications":4}),
                         ),
@@ -482,9 +445,11 @@ mod tests {
             }
             let capture = |activation: &str| {
                 service.call(
-                    ctx(),
+                    host_context(&owner),
                     request(
+                        9,
                         "liveApplication.captureOwnerActivation",
+                        Some(workspace.clone()),
                         json!({"path":"elsewhere.md","maxBytes":1_000_000,"activationId":activation}),
                     ),
                 )
@@ -519,47 +484,17 @@ mod tests {
     /// edit method reaches the departing activation there.
     #[tokio::test]
     async fn a_retirement_preparation_lasts_only_for_its_connection_and_engine() {
-        use dohc_engine_protocol::transport::{
-            ConnectionHandle, ConnectionOwner, EngineService as _,
-        };
+        use dohc_engine_protocol::transport::{ConnectionOwner, EngineService as _};
         let wire: serde_json::Value =
             serde_json::from_str(include_str!("../../tests/retirement-preparation.json")).unwrap();
         let scratch = dohc_engine_testkit::ScratchDir::new().unwrap();
-        let configuration = json!({
-            "version": 1, "relayNamespace": "prepare-test",
-            "host": {"hostId":"host","hostEpoch":1,"instanceId":"instance","connectionId":"connection"},
-            "workspaces": [{"root":scratch.path(),"workspaceId":"workspace","maxRegistrations":4,
-                "relay":{"baseUrl":"https://relay.invalid","bearerToken":"owner"}}],
-            "ingress": {"aggregateBytes":512*1024*1024,"applicationWorkingReserveBytes":8*1024*1024,"maxUploads":1,"uploadDeadlineMs":30_000},
-            "settlement": {"maxApplicationsPerSettlement":4}
-        });
+        let mut configuration = host_configuration(scratch.path(), "prepare-test");
+        configuration["settlement"] = json!({"maxApplicationsPerSettlement":4});
         let lineage = wire["params"]["lineageClaimId"]
             .as_str()
             .unwrap()
             .to_owned();
-        let source = ImportedOwnerSource {
-            version: 1,
-            reader_source: false,
-            relay_database_namespace: "prepare-test".into(),
-            workspace_id: "workspace".into(),
-            main_version_id: "main".into(),
-            object_id: "document".into(),
-            lineage_claim_id: lineage.clone(),
-            current_path: "document.md".into(),
-            replication_epoch: "epoch".into(),
-            stream_identity: "stream".into(),
-            committed_cursor: 0,
-            base_origin_id: "origin".into(),
-            base_origin_seq: 0,
-            base_relay_seq: Some(0),
-            source_moment_id: "moment".into(),
-            source_digest: lineage.clone(),
-            source_byte_length: 0,
-            native_head_sequence: 0,
-            full_state_digest: lineage.clone(),
-            full_state_byte_length: 0,
-            predecessor_activation_id: None,
-        };
+        let source = imported_owner_source("prepare-test", "document", &lineage);
         let key = wire["params"].clone();
         for restarted in [false, true] {
             let (service, owner, _ingress) = EngineService::configured_live_host(
@@ -587,24 +522,14 @@ mod tests {
                 )
                 .unwrap();
             }
-            let call = |connection: ConnectionHandle, method: &str, params: serde_json::Value| {
-                let mut ctx = RequestContext::unbounded();
-                ctx.connection = Some(connection);
+            let call = |caller: &ConnectionOwner, method: &str, params: serde_json::Value| {
                 service.call(
-                    ctx,
-                    Request {
-                        id: 9,
-                        method: method.into(),
-                        workspace: Some(workspace.clone()),
-                        deadline_ms: None,
-                        idempotency_key: None,
-                        progress: false,
-                        params,
-                    },
+                    host_context(caller),
+                    request(9, method, Some(workspace.clone()), params),
                 )
             };
             let answer = |method: &'static str| {
-                let request = call(owner.handle(), method, key.clone());
+                let request = call(&owner, method, key.clone());
                 async move { request.await.map(|answer| answer.response.result) }
             };
             let prepared = wire["prepared"].clone();
@@ -622,9 +547,7 @@ mod tests {
                     "liveApplication.prepareRetirement",
                     "liveApplication.releaseRetirementPreparation",
                 ] {
-                    let refused = call(stranger.handle(), method, key.clone())
-                        .await
-                        .unwrap_err();
+                    let refused = call(&stranger, method, key.clone()).await.unwrap_err();
                     assert_eq!(
                         serde_json::to_value(refused).unwrap(),
                         wire["errors"]["sessionExpired"],
@@ -637,27 +560,22 @@ mod tests {
                 ] {
                     let mut invalid = key.clone();
                     invalid["acceptedThrough"] = json!(0);
-                    let error = call(owner.handle(), method, invalid).await.unwrap_err();
+                    let error = call(&owner, method, invalid).await.unwrap_err();
                     assert_eq!(
                         serde_json::to_value(error).unwrap(),
                         wire["errors"]["invalidParams"]
                     );
-                    let mut ctx = RequestContext::unbounded();
-                    ctx.connection = Some(owner.handle());
                     let error = service
                         .call(
-                            ctx,
-                            Request {
-                                id: 9,
-                                method: method.into(),
-                                workspace: Some(dohc_engine_protocol::wire::WorkspaceHandle(
+                            host_context(&owner),
+                            request(
+                                9,
+                                method,
+                                Some(dohc_engine_protocol::wire::WorkspaceHandle(
                                     "missing".into(),
                                 )),
-                                deadline_ms: None,
-                                idempotency_key: None,
-                                progress: false,
-                                params: key.clone(),
-                            },
+                                key.clone(),
+                            ),
                         )
                         .await
                         .unwrap_err();
@@ -731,13 +649,9 @@ mod tests {
                 reconcile["acceptedThrough"] = json!(5);
                 reconcile["afterReceipt"] = json!(null);
                 reconcile["maxApplications"] = json!(4);
-                let reconciled = call(
-                    owner.handle(),
-                    "liveApplication.reconcileActivation",
-                    reconcile,
-                )
-                .await
-                .unwrap();
+                let reconciled = call(&owner, "liveApplication.reconcileActivation", reconcile)
+                    .await
+                    .unwrap();
                 assert_eq!(reconciled.response.result["status"], "reconciled");
                 assert_eq!(
                     answer("liveApplication.releaseRetirementPreparation")
@@ -754,7 +668,7 @@ mod tests {
                     wire["notReleased"],
                     "a restarted engine holds no preparation"
                 );
-                let edit = call(owner.handle(), "ydoc.recordUpdate", json!({}))
+                let edit = call(&owner, "ydoc.recordUpdate", json!({}))
                     .await
                     .unwrap_err();
                 assert_eq!(edit.code, ErrorCode::Forbidden);
@@ -779,14 +693,8 @@ mod tests {
     #[tokio::test]
     async fn a_release_for_another_activation_leaves_the_session_and_its_source() {
         let scratch = dohc_engine_testkit::ScratchDir::new().unwrap();
-        let configuration = serde_json::from_value(json!({
-            "version": 1, "relayNamespace": "release-test",
-            "host": {"hostId":"host","hostEpoch":1,"instanceId":"instance","connectionId":"connection"},
-            "workspaces": [{"root":scratch.path(),"workspaceId":"workspace","maxRegistrations":4,
-                "relay":{"baseUrl":"https://relay.invalid","bearerToken":"owner"}}],
-            "ingress": {"aggregateBytes":512*1024*1024,"applicationWorkingReserveBytes":8*1024*1024,"maxUploads":1,"uploadDeadlineMs":30_000}
-        }))
-        .unwrap();
+        let configuration =
+            serde_json::from_value(host_configuration(scratch.path(), "release-test")).unwrap();
         let (service, owner, _ingress) = EngineService::configured_live_host(configuration)
             .await
             .unwrap();
@@ -805,29 +713,7 @@ mod tests {
                 .unwrap();
             }
         }
-        let source = ImportedOwnerSource {
-            version: 1,
-            reader_source: false,
-            relay_database_namespace: "release-test".into(),
-            workspace_id: "workspace".into(),
-            main_version_id: "main".into(),
-            object_id: "document".into(),
-            lineage_claim_id: lineage.clone(),
-            current_path: "document.md".into(),
-            replication_epoch: "epoch".into(),
-            stream_identity: "stream".into(),
-            committed_cursor: 0,
-            base_origin_id: "origin".into(),
-            base_origin_seq: 0,
-            base_relay_seq: Some(0),
-            source_moment_id: "moment".into(),
-            source_digest: lineage.clone(),
-            source_byte_length: 0,
-            native_head_sequence: 0,
-            full_state_digest: lineage,
-            full_state_byte_length: 0,
-            predecessor_activation_id: None,
-        };
+        let source = imported_owner_source("release-test", "document", &lineage);
         let captured = ImportedOwnerActivation {
             activation_id: "tagged".into(),
             source,
@@ -848,19 +734,14 @@ mod tests {
             .lock_for_test()
             .insert("ydoc-tagged".into(), session);
         let release = |activation: &str| {
-            let mut ctx = RequestContext::unbounded();
-            ctx.connection = Some(owner.handle());
             service.release_owner_activation(
-                ctx,
-                Request {
-                    id: 7,
-                    method: "liveApplication.releaseOwnerActivation".into(),
-                    workspace: Some(workspace.clone()),
-                    deadline_ms: None,
-                    idempotency_key: None,
-                    progress: false,
-                    params: json!({"activationId": activation, "sessionId": "ydoc-tagged"}),
-                },
+                host_context(&owner),
+                request(
+                    7,
+                    "liveApplication.releaseOwnerActivation",
+                    Some(workspace.clone()),
+                    json!({"activationId": activation, "sessionId": "ydoc-tagged"}),
+                ),
             )
         };
         let sources = || -> Vec<String> {

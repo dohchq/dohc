@@ -62,12 +62,12 @@ const FORMAT_VERSION: u32 = 1;
 /// A healthy 5,000-file home writes about 0.5 MiB. Anything larger than this
 /// is not read and not written.
 pub(crate) const MAX_STAT_HINTS_FILE_BYTES: u64 = 32 * 1024 * 1024;
-/// At the 32 MiB bound and the 52-byte minimum entry, about 645,000 entries
-/// fit; this caps the count independently of the size check.
-const MAX_STAT_HINT_ENTRIES: usize = 1_000_000;
-const MAX_WORKSPACE_ID_BYTES: usize = 1_024;
-const MAX_PATH_BYTES: usize = dohc_engine_files::policy::MAX_CANONICAL_WORKSPACE_PATH_BYTES;
+pub(crate) const MAX_WORKSPACE_ID_BYTES: usize = 1_024;
+pub(crate) const MAX_PATH_BYTES: usize =
+    dohc_engine_files::policy::MAX_CANONICAL_WORKSPACE_PATH_BYTES;
 pub(crate) const DIGEST_BYTES: usize = 32;
+/// The path length, size, mtime and hash shared by both sidecars.
+pub(crate) const HINT_FIXED_BYTES: usize = 4 + 8 + 8 + DIGEST_BYTES;
 
 /// What capture last observed for one file: the bytes it hashed and the
 /// mtime the file had while it sat still.
@@ -78,8 +78,29 @@ pub(crate) struct StatHint {
     pub sha256: [u8; 32],
 }
 
-/// The sidecar's hints for one workspace, with the digest of the bytes they
-/// came from or encode to.
+impl StatHint {
+    pub(crate) fn from_entry(entry: &dohc_engine_files::StatHintEntry) -> Option<Self> {
+        Some(Self {
+            size: entry.size,
+            mtime_ms: entry.mtime_ms,
+            sha256: decode_sha256_hex(&entry.sha256)?,
+        })
+    }
+
+    pub(crate) fn matches(&self, path: &str, size: u64, sha256_hex: &str) -> bool {
+        self.size == size && is_tracked(path) && decode_sha256_hex(sha256_hex) == Some(self.sha256)
+    }
+
+    pub(crate) fn write_to(&self, path: &str, out: &mut Vec<u8>) {
+        out.extend_from_slice(&(path.len() as u32).to_le_bytes());
+        out.extend_from_slice(path.as_bytes());
+        out.extend_from_slice(&self.size.to_le_bytes());
+        out.extend_from_slice(&self.mtime_ms.to_le_bytes());
+        out.extend_from_slice(&self.sha256);
+    }
+}
+
+/// The sidecar's hints for one workspace.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub(crate) struct StatHints {
     entries: BTreeMap<String, StatHint>,
@@ -105,25 +126,17 @@ impl StatHints {
     /// caller handles policy narrowing (a narrowed path seeds a sentinel
     /// hash, which never matches).
     pub(crate) fn seed_mtime_ms(&self, path: &str, size: u64, sha256_hex: &str) -> i64 {
-        let Some(hint) = self.entries.get(path) else {
-            return 0;
-        };
-        if hint.mtime_ms <= 0 || hint.size != size || !is_tracked(path) {
-            return 0;
-        }
-        match decode_sha256_hex(sha256_hex) {
-            Some(sha256) if sha256 == hint.sha256 => hint.mtime_ms,
-            _ => 0,
-        }
+        self.entries
+            .get(path)
+            .filter(|hint| hint.mtime_ms > 0 && hint.matches(path, size, sha256_hex))
+            .map_or(0, |hint| hint.mtime_ms)
     }
 
     /// Whether capture last saw exactly these bytes at `path`.
     pub(crate) fn saw(&self, path: &str, size: u64, sha256_hex: &str) -> bool {
-        self.entries.get(path).is_some_and(|hint| {
-            hint.size == size
-                && is_tracked(path)
-                && decode_sha256_hex(sha256_hex) == Some(hint.sha256)
-        })
+        self.entries
+            .get(path)
+            .is_some_and(|hint| hint.matches(path, size, sha256_hex))
     }
 
     /// The same look with no mtimes, so a scan seeded with it reuses no hash.
@@ -136,7 +149,7 @@ impl StatHints {
 }
 
 /// Whether `path` is ordinary workspace content: not secret, not ignored.
-pub(crate) fn is_tracked(path: &str) -> bool {
+fn is_tracked(path: &str) -> bool {
     matches!(classify_engine_file_path(path), PathClassification::Tracked)
 }
 
@@ -161,17 +174,7 @@ pub(crate) fn seen(
 ) -> StatHints {
     let entries = entries
         .into_iter()
-        .filter_map(|entry| {
-            let sha256 = decode_sha256_hex(&entry.sha256)?;
-            Some((
-                entry.path,
-                StatHint {
-                    size: entry.size,
-                    mtime_ms: entry.mtime_ms,
-                    sha256,
-                },
-            ))
-        })
+        .filter_map(|entry| StatHint::from_entry(&entry).map(|hint| (entry.path, hint)))
         .collect();
     StatHints { entries }
 }
@@ -182,15 +185,17 @@ pub(crate) fn is_persistable(
     entry: &dohc_engine_files::StatHintEntry,
     narrowed: impl Fn(&str) -> bool,
 ) -> bool {
-    entry.mtime_ms > 0
-        && entry.path.len() <= MAX_PATH_BYTES
-        && is_tracked(&entry.path)
-        && !narrowed(&entry.path)
+    entry.mtime_ms > 0 && may_persist(&entry.path, narrowed)
+}
+
+/// Whether anything about the file at `path` may reach disk.
+pub(crate) fn may_persist(path: &str, narrowed: impl Fn(&str) -> bool) -> bool {
+    path.len() <= MAX_PATH_BYTES && is_tracked(path) && !narrowed(path)
 }
 
 /// A lowercase 64-digit hex SHA-256, as the store and scanner write it.
 /// Sentinels such as the secret and narrowed seeds never decode.
-pub(crate) fn decode_sha256_hex(hex: &str) -> Option<[u8; 32]> {
+fn decode_sha256_hex(hex: &str) -> Option<[u8; 32]> {
     let bytes = hex.as_bytes();
     if bytes.len() != 64 {
         return None;
@@ -210,7 +215,9 @@ pub(crate) fn decode_sha256_hex(hex: &str) -> Option<[u8; 32]> {
 /// Encode `hints` for `workspace_id`. `None` when the result would exceed
 /// the read bound, so a file that could never be read is never written.
 pub(crate) fn encode(workspace_id: &str, hints: &StatHints) -> Option<Vec<u8>> {
-    if workspace_id.len() > MAX_WORKSPACE_ID_BYTES || hints.len() > MAX_STAT_HINT_ENTRIES {
+    if workspace_id.len() > MAX_WORKSPACE_ID_BYTES
+        || hints.len() > MAX_STAT_HINTS_FILE_BYTES as usize / HINT_FIXED_BYTES
+    {
         return None;
     }
     let header_len = MAGIC.len() + 4 + 4 + workspace_id.len() + 4;
@@ -219,8 +226,7 @@ pub(crate) fn encode(workspace_id: &str, hints: &StatHints) -> Option<Vec<u8>> {
         if path.len() > MAX_PATH_BYTES {
             return None;
         }
-        // Each entry is: u32 path_len + path + u64 size + i64 mtime_ms + [u8; 32] sha256.
-        let entry_len = (4 + path.len() + 8 + 8 + 32) as u64;
+        let entry_len = (HINT_FIXED_BYTES + path.len()) as u64;
         total_len = total_len.checked_add(entry_len)?;
         if total_len > MAX_STAT_HINTS_FILE_BYTES {
             return None;
@@ -233,11 +239,7 @@ pub(crate) fn encode(workspace_id: &str, hints: &StatHints) -> Option<Vec<u8>> {
     out.extend_from_slice(workspace_id.as_bytes());
     out.extend_from_slice(&(hints.len() as u32).to_le_bytes());
     for (path, hint) in &hints.entries {
-        out.extend_from_slice(&(path.len() as u32).to_le_bytes());
-        out.extend_from_slice(path.as_bytes());
-        out.extend_from_slice(&hint.size.to_le_bytes());
-        out.extend_from_slice(&hint.mtime_ms.to_le_bytes());
-        out.extend_from_slice(&hint.sha256);
+        hint.write_to(path, &mut out);
     }
     let digest = Sha256::digest(&out);
     out.extend_from_slice(&digest);
@@ -273,32 +275,15 @@ pub(crate) fn decode(bytes: &[u8], workspace_id: &str) -> Option<StatHints> {
     let count = reader.u32()? as usize;
     // Each entry takes at least 52 bytes, so a count the remaining bytes
     // cannot hold is refused before anything is allocated for it.
-    if count > MAX_STAT_HINT_ENTRIES || count > reader.bytes.len() / 52 {
+    if count > reader.bytes.len() / HINT_FIXED_BYTES {
         return None;
     }
     let mut entries = BTreeMap::new();
     let mut previous: Option<&str> = None;
     for _ in 0..count {
-        let path_len = reader.u32()? as usize;
-        if path_len == 0 || path_len > MAX_PATH_BYTES {
-            return None;
-        }
-        let path = std::str::from_utf8(reader.take(path_len)?).ok()?;
-        if previous.is_some_and(|previous| previous >= path) {
-            return None;
-        }
+        let (path, hint) = reader.stat_hint(previous)?;
         previous = Some(path);
-        let size = u64::from_le_bytes(reader.take(8)?.try_into().ok()?);
-        let mtime_ms = i64::from_le_bytes(reader.take(8)?.try_into().ok()?);
-        let sha256: [u8; 32] = reader.take(32)?.try_into().ok()?;
-        entries.insert(
-            path.to_owned(),
-            StatHint {
-                size,
-                mtime_ms,
-                sha256,
-            },
-        );
+        entries.insert(path.to_owned(), hint);
     }
     if !reader.bytes.is_empty() {
         return None;
@@ -322,6 +307,24 @@ impl<'a> Reader<'a> {
 
     pub(crate) fn u32(&mut self) -> Option<u32> {
         Some(u32::from_le_bytes(self.take(4)?.try_into().ok()?))
+    }
+
+    /// Both formats store the same ordered hint before any file identity.
+    pub(crate) fn stat_hint(&mut self, previous: Option<&str>) -> Option<(&'a str, StatHint)> {
+        let path_len = self.u32()? as usize;
+        if path_len == 0 || path_len > MAX_PATH_BYTES {
+            return None;
+        }
+        let path = std::str::from_utf8(self.take(path_len)?).ok()?;
+        if previous.is_some_and(|previous| previous >= path) {
+            return None;
+        }
+        let hint = StatHint {
+            size: u64::from_le_bytes(self.take(8)?.try_into().ok()?),
+            mtime_ms: i64::from_le_bytes(self.take(8)?.try_into().ok()?),
+            sha256: self.take(DIGEST_BYTES)?.try_into().ok()?,
+        };
+        Some((path, hint))
     }
 }
 
@@ -366,7 +369,7 @@ pub(crate) fn read_sidecar(
         return Err(std::io::ErrorKind::InvalidData.into());
     }
     let path = store_folder.join(name);
-    let mut file = match open_no_follow(&path) {
+    let mut file = match open_no_follow(&path).map_err(OpenFailure::sidecar_error) {
         Ok(file) => file,
         Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(None),
         Err(error) => return Err(error),
@@ -484,8 +487,36 @@ fn is_reparse_point(_: &std::fs::Metadata) -> bool {
     false
 }
 
+pub(crate) enum OpenFailure {
+    Refused,
+    Open(std::io::Error),
+    // A failed handle inspection is never evidence that a tracked path is gone.
+    #[cfg(windows)]
+    Metadata(std::io::Error),
+}
+
+impl OpenFailure {
+    fn sidecar_error(self) -> std::io::Error {
+        match self {
+            Self::Open(error) => error,
+            #[cfg(windows)]
+            Self::Metadata(error) => error,
+            #[cfg(unix)]
+            Self::Refused => std::io::Error::new(
+                std::io::ErrorKind::InvalidData,
+                "a capture sidecar must not be a link",
+            ),
+            #[cfg(windows)]
+            Self::Refused => std::io::Error::new(
+                std::io::ErrorKind::InvalidData,
+                "a capture sidecar must not be a reparse point",
+            ),
+        }
+    }
+}
+
 #[cfg(unix)]
-fn open_no_follow(path: &Path) -> std::io::Result<std::fs::File> {
+pub(crate) fn open_no_follow(path: &Path) -> Result<std::fs::File, OpenFailure> {
     use std::os::unix::fs::OpenOptionsExt;
     // O_NOFOLLOW refuses a link at the leaf when it opens; O_NONBLOCK keeps a
     // FIFO put there from blocking the open, and the is_file check refuses it.
@@ -495,39 +526,27 @@ fn open_no_follow(path: &Path) -> std::io::Result<std::fs::File> {
         .open(path)
         .map_err(|error| {
             if error.raw_os_error() == Some(libc::ELOOP) {
-                std::io::Error::new(
-                    std::io::ErrorKind::InvalidData,
-                    "a capture sidecar must not be a link",
-                )
+                OpenFailure::Refused
             } else {
-                error
+                OpenFailure::Open(error)
             }
         })
 }
 
 #[cfg(windows)]
-fn open_no_follow(path: &Path) -> std::io::Result<std::fs::File> {
+pub(crate) fn open_no_follow(path: &Path) -> Result<std::fs::File, OpenFailure> {
     use std::os::windows::fs::OpenOptionsExt;
+    // Inspect the reparse point itself without opening its target.
     const FILE_FLAG_OPEN_REPARSE_POINT: u32 = 0x0020_0000;
     let file = std::fs::OpenOptions::new()
         .read(true)
         .custom_flags(FILE_FLAG_OPEN_REPARSE_POINT)
-        .open(path)?;
-    if is_reparse_point(&file.metadata()?) {
-        return Err(std::io::Error::new(
-            std::io::ErrorKind::InvalidData,
-            "a capture sidecar must not be a reparse point",
-        ));
+        .open(path)
+        .map_err(OpenFailure::Open)?;
+    if is_reparse_point(&file.metadata().map_err(OpenFailure::Metadata)?) {
+        return Err(OpenFailure::Refused);
     }
     Ok(file)
-}
-
-#[cfg(not(any(unix, windows)))]
-fn open_no_follow(path: &Path) -> std::io::Result<std::fs::File> {
-    if std::fs::symlink_metadata(path)?.file_type().is_symlink() {
-        return Err(std::io::ErrorKind::InvalidData.into());
-    }
-    std::fs::File::open(path)
 }
 
 fn create_new_no_follow(path: &Path) -> std::io::Result<std::fs::File> {
@@ -660,6 +679,7 @@ mod tests {
         );
         let planted = decode(&encode(WS, &StatHints { entries: planted }).unwrap(), WS).unwrap();
         assert_eq!(planted.seed_mtime_ms(".env", 9, &sha_hex(b"TOKEN=abc")), 0);
+        assert!(planted.saw("zero.md", 5, &sha));
         assert_eq!(planted.seed_mtime_ms("zero.md", 5, &sha), 0);
     }
 
@@ -689,7 +709,6 @@ mod tests {
         assert!(!folder.join(STAT_HINTS_PENDING_NAME).exists());
     }
 
-    #[cfg(any(unix, windows))]
     fn link_file(target: &Path, link: &Path) -> bool {
         #[cfg(unix)]
         return std::os::unix::fs::symlink(target, link).is_ok();
@@ -699,7 +718,6 @@ mod tests {
 
     /// A link at the file is never followed to read hints, and a write
     /// replaces the link instead of writing through it.
-    #[cfg(any(unix, windows))]
     #[test]
     fn a_linked_sidecar_is_never_followed() {
         let scratch = ScratchDir::new().unwrap();

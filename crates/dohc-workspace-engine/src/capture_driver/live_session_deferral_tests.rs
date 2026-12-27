@@ -9,29 +9,6 @@ const NOTE: &str = "notes/note.md";
 const SEED: &str = "Before.\n";
 const OUTSIDE: &str = "Changed outside the editor.\n";
 
-fn apply_context<'a>(
-    root: &'a Path,
-    actor: &'a ActorHandle,
-    leases: &'a LeaseRegistry,
-    status: &'a Arc<DriverStatus>,
-    self_writes: &'a SelfWriteSuppression,
-) -> ApplyRunContext<'a> {
-    ApplyRunContext {
-        root,
-        actor,
-        workspace_id: WORKSPACE_ID,
-        leases,
-        status,
-        self_writes,
-        author_json: None,
-        provenance: CaptureProvenance::default(),
-        events: EngineEvents::default(),
-        apply_probe: None,
-        import_priority: None,
-        layer_rules: None,
-    }
-}
-
 fn head_count(db: &Path, path: &str) -> i64 {
     rusqlite::Connection::open(db)
         .expect("open database observer")
@@ -65,7 +42,6 @@ struct Harness {
     leases: LeaseRegistry,
     status: Arc<DriverStatus>,
     self_writes: SelfWriteSuppression,
-    author_json: Option<String>,
     _store_scratch: ScratchDir,
     _capture_scratch: ScratchDir,
 }
@@ -88,7 +64,6 @@ impl Harness {
             leases: LeaseRegistry::new(),
             status: Arc::new(DriverStatus::default()),
             self_writes: SelfWriteSuppression::default(),
-            author_json: None,
             _store_scratch: store_scratch,
             _capture_scratch: capture_scratch,
         }
@@ -102,14 +77,14 @@ impl Harness {
         let run = reconcile_if_dirty_bound(&self.root, files, CancellationToken::new())
             .await
             .expect("reconcile");
-        let mut context = apply_context(
+        let mut context = test_apply_context(
+            WORKSPACE_ID,
             &self.root,
             &self.actor,
             &self.leases,
             &self.status,
             &self.self_writes,
         );
-        context.author_json = self.author_json.clone();
         context.events = self.events.clone();
         apply_run(context, files, run, &CancellationToken::new())
             .await
@@ -144,6 +119,7 @@ async fn a_deleted_file_a_live_session_holds_is_retired_once_released() {
         .acquire(&harness.key(&object_id))
         .expect("a person opens the file");
     let mut releases_seen = harness.leases.release_generation(WORKSPACE_ID);
+    let mut offer_seen = releases_seen;
 
     std::fs::remove_file(harness.root.join(path)).expect("deleted outside dohc");
     files.handle().request_rescan();
@@ -165,14 +141,17 @@ async fn a_deleted_file_a_live_session_holds_is_retired_once_released() {
     );
 
     drop(lease);
-    offer_unrecorded_after_release(
+    let release = offer_unrecorded_after_release(
         &harness.actor,
         &harness.leases,
         WORKSPACE_ID,
         &mut releases_seen,
+        &mut offer_seen,
         &files.handle(),
     )
     .await;
+    assert!(release.woke && !release.offer_pending);
+    assert_eq!(offer_seen, releases_seen);
     assert!(harness.capture(&files.handle()).await);
     assert_eq!(head_count(&harness.db, path), 0, "retired once released");
     assert_eq!(files.handle().stats().await.expect("stats").deferred, 0);
@@ -517,7 +496,8 @@ async fn capture_file_hold_capture_and_idle_cost() {
             let apply_start = std::time::Instant::now();
             assert!(
                 apply_bound_run_with_handle(
-                    apply_context(
+                    test_apply_context(
+                        WORKSPACE_ID,
                         &harness.root,
                         &harness.actor,
                         &harness.leases,
@@ -554,116 +534,6 @@ async fn capture_file_hold_capture_and_idle_cost() {
         println!(
             "capture_attempts held_files={count} attempts_before={count} attempts_after={attempts}"
         );
-        for (name, mut samples) in [("capture_pass", capture), ("idle_capture_tick", idle)] {
-            println!("{name}_samples held_files={count} ms={samples:?}");
-            samples.sort_by(f64::total_cmp);
-            println!(
-                "{name} held_files={count} files=101 warmups=3 samples=30 median_ms={:.6} p95_ms={:.6}",
-                (samples[14] + samples[15]) / 2.0,
-                samples[28]
-            );
-        }
-        files.close().await;
-        harness.close();
-    }
-}
-
-#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-#[ignore = "manual capture cost measurement"]
-async fn fix1_no_hold_capture_and_idle_cost() {
-    for count in [0] {
-        let harness = Harness::new();
-        let outside = format!("{} too deep\n", "> ".repeat(121));
-        let mut store = dohc_engine_storage::EngineStore::open(&harness.db, 1).unwrap();
-        dohc_engine_domain::VersionedTextStore::new(&mut store)
-            .ensure_main_version(WORKSPACE_ID, "main", 1, &NoFaults)
-            .unwrap();
-        for index in 0..100 {
-            let path = format!("notes/held-{index:03}.md");
-            let input = dohc_engine_domain::CaptureIngest {
-                workspace_id: WORKSPACE_ID.into(),
-                version_id: "main".into(),
-                path: path.clone(),
-                text: SEED.into(),
-                metadata_origin: "capture".into(),
-                metadata_summary: None,
-                metadata_correlation_id: None,
-                author_json: None,
-                now_ms: 2,
-                request_id: None,
-                claim_foreign_head: false,
-            };
-            let head = dohc_engine_domain::VersionedTextStore::new(&mut store)
-                .capture_ingest(&input, &NoFaults)
-                .unwrap()
-                .snapshot;
-            let key = harness.key(&head.object_id);
-            let doc = dohc_engine_collab::Ydoc::wire();
-            doc.rewrite_content_to_markdown_preserving_source(
-                dohc_engine_collab::ContentKind::Richdoc,
-                SEED,
-            )
-            .unwrap();
-            dohc_engine_collab::record_local_update(
-                &mut store,
-                &mut dohc_engine_collab::WriterDocCache::new(),
-                &key,
-                &doc.encode_full_state(),
-                dohc_engine_collab::LocalAppend {
-                    marker: Some(dohc_engine_collab::MarkerCreation {
-                        path: Some(&path),
-                        content_kind: dohc_engine_collab::ContentKind::Richdoc,
-                        regime: dohc_engine_collab::Regime::LocalOnly,
-                    }),
-                    is_seed: true,
-                    seed_source_sha256: Some(&head.blob_sha256),
-                    ..Default::default()
-                },
-                &NoFaults,
-                3,
-                |_tx, _outcome, _sha| Ok(()),
-            )
-            .unwrap();
-            std::fs::write(
-                harness.root.join(&path),
-                if count == 0 { SEED } else { &outside },
-            )
-            .unwrap();
-        }
-        drop(store);
-        let seed = manifest_seed(&harness.root, &harness.actor, WORKSPACE_ID, None, None)
-            .await
-            .unwrap();
-        let files = FilesActorCloseGuard::new(
-            FilesActor::spawn_async_with_manifest(
-                harness.root.clone(),
-                ScanBounds::default(),
-                seed.into_scan_seed(),
-            )
-            .await
-            .unwrap(),
-        );
-        assert!(harness.capture(&files.handle()).await);
-        let mut capture = Vec::new();
-        let mut idle = Vec::new();
-        for sample in 0..33 {
-            std::fs::write(
-                harness.root.join("notes/sibling.txt"),
-                format!("Sibling {sample}.\n"),
-            )
-            .unwrap();
-            files.handle().request_rescan();
-            let start = std::time::Instant::now();
-            assert!(harness.capture(&files.handle()).await);
-            let elapsed = start.elapsed().as_secs_f64() * 1000.0;
-            let start = std::time::Instant::now();
-            assert!(harness.capture(&files.handle()).await);
-            let idle_elapsed = start.elapsed().as_secs_f64() * 1000.0;
-            if sample >= 3 {
-                capture.push(elapsed);
-                idle.push(idle_elapsed);
-            }
-        }
         for (name, mut samples) in [("capture_pass", capture), ("idle_capture_tick", idle)] {
             println!("{name}_samples held_files={count} ms={samples:?}");
             samples.sort_by(f64::total_cmp);

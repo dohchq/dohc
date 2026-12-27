@@ -3,16 +3,20 @@ use yrs::types::text::{Diff, TextDiffChunk, YChange};
 use yrs::types::Attrs;
 use yrs::{Any, ArrayPrelim, Doc, Out, ReadTxn, Text, Transact};
 
-fn collected<T: ReadTxn, R: Text>(text: &R, txn: &T) -> Vec<Diff<YChange>> {
+pub(super) fn collected<T: ReadTxn, R: Text>(text: &R, txn: &T) -> Vec<Diff<YChange>> {
     let mut result: Vec<Diff<YChange>> = Vec::new();
     text.try_visit_diff(txn, |chunk| -> Result<(), Infallible> {
         match chunk {
             TextDiffChunk::Text {
                 text,
+                attributes,
                 continues_previous: true,
-                ..
             } => {
                 let previous = result.last_mut().expect("continuation follows text");
+                assert_eq!(
+                    previous.attributes.as_deref(),
+                    (!attributes.is_empty()).then_some(attributes)
+                );
                 let Out::Any(Any::String(value)) = &previous.insert else {
                     panic!("continuation follows a text insert");
                 };

@@ -2,11 +2,7 @@ use super::*;
 
 #[test]
 fn cloned_engines_capture_distinct_moments_and_converge_after_origin_recovery() {
-    let (source_scratch, source_path, mut source) = open_store();
-    seed_identity(&mut source);
-    VersionedTextStore::new(&mut source)
-        .ensure_main_version("ws", "main", 1_000, &NoFaults)
-        .expect("main version");
+    let (_source_scratch, source_path, mut source) = open_synced_store();
     let capture = |engine: &mut EngineStore, text: &str, now_ms: i64| {
         let result = VersionedTextStore::new(engine)
             .capture_ingest(
@@ -58,14 +54,11 @@ fn cloned_engines_capture_distinct_moments_and_converge_after_origin_recovery() 
         list_replication_ops(&left, "ws", "local", -1, 10).expect("original stream");
     let recovery = RelaySyncClient::new(PagedRelay::new([(
         0,
-        PullResponse {
-            work_references: Vec::new(),
-            next_reference_after: None,
-            reference_has_more: false,
-            next_cursor: i64::try_from(original_stream.len()).expect("stream cursor"),
-            has_more: false,
-            ops: original_stream.clone(),
-        },
+        page(
+            original_stream.clone(),
+            i64::try_from(original_stream.len()).expect("stream cursor"),
+            false,
+        ),
     )]));
     let recovered = recovery
         .recover_origin(&mut right, "ws", "recovered-clone", &NoFaults)
@@ -92,6 +85,16 @@ fn cloned_engines_capture_distinct_moments_and_converge_after_origin_recovery() 
 
     let (_peer_a_scratch, _peer_a_path, mut peer_a) = open_store();
     let (_peer_b_scratch, _peer_b_path, mut peer_b) = open_store();
+    #[track_caller]
+    fn apply_moment(engine: &mut EngineStore, op: &ReplicationEnvelope) {
+        applied(apply_moment_envelope(
+            engine,
+            op,
+            &NoFaults,
+            &NoLiveLeases,
+            &dohc_engine_collab::live_update_application::ReleasedTails::default(),
+        ));
+    }
     for engine in [&mut peer_a, &mut peer_b] {
         seed_replication_version(engine, "main", "main");
         engine
@@ -106,55 +109,18 @@ fn cloned_engines_capture_distinct_moments_and_converge_after_origin_recovery() 
                 Ok::<_, rusqlite::Error>(())
             })
             .expect("hydrate peer text");
-        assert!(matches!(
-            apply_envelope_with(engine, &shared_probe, &NoFaults, insert_probe),
-            Ok(ApplyOutcome {
-                primary: ApplyDisposition::Applied(()),
-                refusals: ref outcome_refusals,
-                sharing_declined: ref outcome_sharing_declined,
-            }) if outcome_refusals.is_empty() && outcome_sharing_declined.is_empty()
+        applied(apply_envelope_with(
+            engine,
+            &shared_probe,
+            &NoFaults,
+            insert_probe,
         ));
-        assert!(matches!(
-            apply_moment_envelope(engine, &shared_base, &NoFaults, &NoLiveLeases, &dohc_engine_collab::live_update_application::ReleasedTails::default()),
-            Ok(ApplyOutcome {
-                primary: ApplyDisposition::Applied(_),
-                refusals: ref outcome_refusals,
-                sharing_declined: ref outcome_sharing_declined,
-            }) if outcome_refusals.is_empty() && outcome_sharing_declined.is_empty()
-        ));
+        apply_moment(engine, &shared_base);
     }
-    assert!(matches!(
-        apply_moment_envelope(&mut peer_a, &original_op, &NoFaults, &NoLiveLeases, &dohc_engine_collab::live_update_application::ReleasedTails::default()),
-        Ok(ApplyOutcome {
-            primary: ApplyDisposition::Applied(_),
-            refusals: ref outcome_refusals,
-            sharing_declined: ref outcome_sharing_declined,
-        }) if outcome_refusals.is_empty() && outcome_sharing_declined.is_empty()
-    ));
-    assert!(matches!(
-        apply_moment_envelope(&mut peer_a, &recovered_op, &NoFaults, &NoLiveLeases, &dohc_engine_collab::live_update_application::ReleasedTails::default()),
-        Ok(ApplyOutcome {
-            primary: ApplyDisposition::Applied(_),
-            refusals: ref outcome_refusals,
-            sharing_declined: ref outcome_sharing_declined,
-        }) if outcome_refusals.is_empty() && outcome_sharing_declined.is_empty()
-    ));
-    assert!(matches!(
-        apply_moment_envelope(&mut peer_b, &recovered_op, &NoFaults, &NoLiveLeases, &dohc_engine_collab::live_update_application::ReleasedTails::default()),
-        Ok(ApplyOutcome {
-            primary: ApplyDisposition::Applied(_),
-            refusals: ref outcome_refusals,
-            sharing_declined: ref outcome_sharing_declined,
-        }) if outcome_refusals.is_empty() && outcome_sharing_declined.is_empty()
-    ));
-    assert!(matches!(
-        apply_moment_envelope(&mut peer_b, &original_op, &NoFaults, &NoLiveLeases, &dohc_engine_collab::live_update_application::ReleasedTails::default()),
-        Ok(ApplyOutcome {
-            primary: ApplyDisposition::Applied(_),
-            refusals: ref outcome_refusals,
-            sharing_declined: ref outcome_sharing_declined,
-        }) if outcome_refusals.is_empty() && outcome_sharing_declined.is_empty()
-    ));
+    apply_moment(&mut peer_a, &original_op);
+    apply_moment(&mut peer_a, &recovered_op);
+    apply_moment(&mut peer_b, &recovered_op);
+    apply_moment(&mut peer_b, &original_op);
     let conflict_ids = |engine: &EngineStore| {
         engine
             .read_with(|conn| {
@@ -169,9 +135,6 @@ fn cloned_engines_capture_distinct_moments_and_converge_after_origin_recovery() 
     };
     assert_eq!(conflict_ids(&peer_a), conflict_ids(&peer_b));
     assert_eq!(conflict_ids(&peer_a).len(), 1);
-
-    drop((left, right));
-    drop((source_scratch, clone_scratch));
 }
 
 #[test]
@@ -305,39 +268,15 @@ fn recover_origin_rebases_ydoc_suffix_coordinates_before_repair_and_arbitration(
 
     let shared_prefix = vec![
         ReplicationEnvelope {
-            settlement_admission: None,
-            admitted_author_snapshot: None,
-            workspace_id: "ws".to_owned(),
-            origin_id: "local".to_owned(),
-            origin_seq: 0,
-            relay_seq: Some(0),
-            op_kind: "probe.local".to_owned(),
-            payload: json!({}),
             recorded_at_ms: 1_000,
+            ..envelope("local", 0, "probe.local", json!({}))
         },
         ReplicationEnvelope {
-            settlement_admission: None,
-            admitted_author_snapshot: None,
-            workspace_id: "ws".to_owned(),
-            origin_id: "local".to_owned(),
-            origin_seq: 1,
-            relay_seq: Some(1),
-            op_kind: "probe.shared".to_owned(),
-            payload: json!({}),
             recorded_at_ms: 1_001,
+            ..envelope("local", 1, "probe.shared", json!({}))
         },
     ];
-    let relay = PagedRelay::new([(
-        0,
-        PullResponse {
-            work_references: Vec::new(),
-            next_reference_after: None,
-            reference_has_more: false,
-            ops: shared_prefix,
-            next_cursor: 2,
-            has_more: false,
-        },
-    )]);
+    let relay = PagedRelay::new([(0, page(shared_prefix, 2, false))]);
     let client = RelaySyncClient::new(relay);
     let recovered = client
         .recover_origin(&mut engine, "ws", "recovered-ydoc", &NoFaults)

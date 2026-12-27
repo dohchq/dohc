@@ -42,12 +42,14 @@ pub mod reconcile;
 pub mod scan;
 pub mod search_policy;
 pub mod search_text;
+pub mod set_aside;
 mod switch_check;
 pub mod watch;
 
 pub use actor::{FilesActor, FilesHandle, FilesStats, LifecycleState, StatHintSnapshot};
 pub use bounds::{
-    MAX_CAPTURE_BINARY_BYTES, MAX_CAPTURE_TEXT_BYTES, OverCapPolicy, ScanBounds, ScanBoundsBuilder,
+    MAX_CAPTURE_BINARY_BYTES, MAX_CAPTURE_SECRET_BYTES, MAX_CAPTURE_TEXT_BYTES, OverCapPolicy,
+    ScanBounds, ScanBoundsBuilder, exceeds_capture_caps, outgrows_history,
 };
 pub use capture::{
     BatchIngestResult, CaptureApplyResult, CaptureError, CaptureSink, CapturedIngest,
@@ -86,6 +88,9 @@ pub use reconcile::{is_access_marker, marker_step_order};
 pub use scan::{
     FailedPath, FileEntry, ScanIoFaultInjector, ScanIoOperation, ScanListing, ScanOutcome, Scanner,
     SkipReason, SkippedPath,
+};
+pub use set_aside::{
+    SetAsideReason, has_short_name, name_fits, name_is_impossible, set_aside_reason,
 };
 pub use switch_check::{ChangeBlock, PlannedChange, Unsaveable};
 pub use watch::{

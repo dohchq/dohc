@@ -6,9 +6,16 @@ import {
   type MouseEvent,
   type ReactNode,
 } from "react";
-import { useApp } from "dohc/app";
 import { Check, MessageSquare, Pencil, RotateCcw, Trash2 } from "dohc/icons";
-import { errorMessage, readName, refusalCode, saveName, type Note, type PhotoSource } from "./api";
+import {
+  errorMessage,
+  useLoader,
+  readName,
+  refusalCode,
+  saveName,
+  type Note,
+  type PhotoSource,
+} from "./api";
 import { useToast } from "./toast";
 
 const drafts = new Map<
@@ -49,16 +56,16 @@ function inOrder<T>(noteId: string, work: () => Promise<T>): Promise<T> {
 
 export interface NoteRules {
   load(photo: PhotoSource): Promise<Note[]>;
-  add?(
+  add(
     photo: PhotoSource,
     draft: { xPct: number; yPct: number; authorName: string; body: string },
     key: string,
   ): Promise<Note>;
   resolve?(note: Note, resolved: boolean): Promise<void>;
-  update?(note: Note, body: string): Promise<Note>;
-  remove?(note: Note): Promise<void>;
-  restore?(note: Note): Promise<Note>;
-  counted?(assetId: string, counts: { noteCount: number; openNoteCount: number }): void;
+  update(note: Note, body: string): Promise<Note>;
+  remove(note: Note): Promise<void>;
+  restore(note: Note): Promise<Note>;
+  counted(assetId: string, counts: { noteCount: number; openNoteCount: number }): void;
   closedReason?: string;
   authorName?: string;
   tick?: number;
@@ -88,7 +95,7 @@ export interface NotesState {
   readonly pinning: boolean;
   keepDraft(body: string, authorName: string): void;
   reload(): void;
-  add(body: string, authorName: string): Promise<boolean>;
+  add(body: string, authorName: string): Promise<void>;
   resolve(note: Note): void;
   edit(note: Note, body: string, view: EditView): Promise<void>;
   cancelEdit(note: Note): void;
@@ -111,16 +118,16 @@ export function pointOn(event: MouseEvent<HTMLElement>, element: HTMLElement): D
 }
 
 export function useNotes(photo: PhotoSource, rules: NoteRules, enabled = true): NotesState {
-  const client = useApp();
   const toast = useToast();
-  const [state, setState] = useState<{ id: string; list?: Note[]; error?: string }>({ id: "" });
+  const loaded = useLoader(enabled ? photo.id : null, () => rules.load(photo), rules.tick);
+  const { data, error, reload } = loaded;
+  const currentLoad = useRef(loaded);
+  currentLoad.current = loaded;
   const [hovered, setHovered] = useState<string | null>(null);
   const [selected, setSelected] = useState<{ id: string } | null>(null);
   const [, setDraftTick] = useState(0);
   const placed = useRef<Draft | null>(null);
   const [showResolved, setShowResolved] = useState(true);
-  const [version, setVersion] = useState(0);
-  const changes = useRef(0);
   const failures = useRef(new Map<string, () => void>());
   const turns = useRef(new Map<string, number>());
   const rulesRef = useRef(rules);
@@ -136,55 +143,19 @@ export function useNotes(photo: PhotoSource, rules: NoteRules, enabled = true): 
   }, []);
 
   useEffect(() => {
-    if (!enabled) return;
-    let current = true;
-    const started = changes.current;
-    rulesRef.current.load(photoRef.current).then(
-      (list) => {
-        if (!current) return;
-        if (changes.current === started) setState({ id: photo.id, list });
-        else setVersion((value) => value + 1);
-      },
-      (error: unknown) =>
-        current &&
-        setState((previous) => ({
-          id: photo.id,
-          list: previous.id === photo.id ? previous.list : undefined,
-          error: errorMessage(error),
-        })),
-    );
-    return () => {
-      current = false;
-    };
-  }, [photo.id, version, enabled, rules.tick]);
-
-  useEffect(() => {
     placed.current = null;
     setHovered(null);
     setSelected(null);
   }, [photo.id]);
 
   useEffect(() => {
-    if (!enabled || !client.subscribe) return;
-    let timer: ReturnType<typeof setTimeout> | undefined;
-    const stop = client.subscribe(() => {
-      clearTimeout(timer);
-      timer = setTimeout(() => setVersion((value) => value + 1), 300);
-    });
-    return () => {
-      clearTimeout(timer);
-      stop();
-    };
-  }, [client, enabled]);
-
-  useEffect(() => {
-    if (!state.list) return;
-    lists.set(state.id, state.list);
-    rulesRef.current.counted?.(state.id, countsOf(state.list));
-    const entry = drafts.get(state.id);
+    if (!data) return;
+    lists.set(photo.id, data);
+    rulesRef.current.counted(photo.id, countsOf(data));
+    const entry = drafts.get(photo.id);
     const sent = entry?.sent;
     if (!entry || !sent) return;
-    const landed = state.list.some(
+    const landed = data.some(
       (note) =>
         note.mine &&
         !sent.known.has(note.id) &&
@@ -199,16 +170,13 @@ export function useNotes(photo: PhotoSource, rules: NoteRules, enabled = true): 
       entry.sent = undefined;
       return;
     }
-    drafts.delete(state.id);
+    drafts.delete(photo.id);
     if (placed.current === entry.spot) placed.current = null;
     setDraftTick((tick) => tick + 1);
-  }, [state]);
+  }, [data, photo.id]);
 
-  const matched = state.id === photo.id;
-  const list = matched
-    ? (state.list ?? lists.get(photo.id) ?? null)
-    : (lists.get(photo.id) ?? null);
-  const canPin = Boolean(rules.add) && !rules.closedReason;
+  const list = data ?? lists.get(photo.id) ?? null;
+  const canPin = !rules.closedReason;
   const draft = canPin ? (drafts.get(photo.id)?.spot ?? null) : null;
 
   const pin = async (
@@ -217,9 +185,8 @@ export function useNotes(photo: PhotoSource, rules: NoteRules, enabled = true): 
     body: string,
     authorName: string,
     key: string = crypto.randomUUID(),
-  ): Promise<boolean> => {
+  ): Promise<void> => {
     const add = rulesRef.current.add;
-    if (!add) return false;
     const sending = drafts.get(target.id)?.sent;
     const mark = (on: boolean) => {
       if (sending?.key !== key) return;
@@ -232,36 +199,34 @@ export function useNotes(photo: PhotoSource, rules: NoteRules, enabled = true): 
       saveName(authorName);
       swap(target.id, (list) => [...list.filter((item) => item.id !== note.id), note]);
       const entry = drafts.get(target.id);
-      const cleared = entry?.sent?.key === key;
-      if (cleared) {
+      if (entry?.sent?.key === key) {
         entry.sent?.dismiss?.();
         drafts.delete(target.id);
       }
       setDraftTick((tick) => tick + 1);
-      return cleared;
     } catch (error) {
       const sent = drafts.get(target.id)?.sent;
-      if (sent?.key !== key) return false;
+      if (sent?.key !== key) return;
       sent.dismiss = toast(`Could not pin the note. ${errorMessage(error)}`, {
         tone: "danger",
         retry: retryable(error, () => void pin(target, spot, body, authorName, key)),
       });
-      return false;
     } finally {
       mark(false);
     }
   };
 
   const swap = (assetId: string, change: (list: Note[]) => Note[]) => {
-    changes.current += 1;
-    setState((current) =>
-      current.id === assetId ? { ...current, list: change(current.list ?? []) } : current,
-    );
+    if (photoRef.current.id === assetId) {
+      currentLoad.current.replace(change);
+      if (currentLoad.current.data) return;
+      reload();
+    }
     const cached = lists.get(assetId);
-    if (!cached || photoRef.current.id === assetId) return;
+    if (!cached) return;
     const next = change(cached);
     lists.set(assetId, next);
-    rulesRef.current.counted?.(assetId, countsOf(next));
+    rulesRef.current.counted(assetId, countsOf(next));
   };
 
   const takeTurn = (key: string) => {
@@ -274,14 +239,13 @@ export function useNotes(photo: PhotoSource, rules: NoteRules, enabled = true): 
 
   const edit = async (note: Note, body: string, view: EditView): Promise<void> => {
     const update = rulesRef.current.update;
-    if (!update) return;
     const key = `edit:${note.id}`;
     const latest = takeTurn(key);
     view.saving(true);
     try {
       const saved = await inOrder(note.id, () => update(note, body));
       if (!latest()) {
-        setVersion((value) => value + 1);
+        reload();
         return;
       }
       swap(note.assetId, (list) =>
@@ -303,14 +267,12 @@ export function useNotes(photo: PhotoSource, rules: NoteRules, enabled = true): 
 
   const remove = async (note: Note) => {
     const drop = rulesRef.current.remove;
-    if (!drop) return;
     takeTurn(`edit:${note.id}`);
     swap(note.assetId, (list) => list.filter((item) => item.id !== note.id));
     try {
       await inOrder(note.id, () => drop(note));
       swap(note.assetId, (list) => list.filter((item) => item.id !== note.id));
-      if (rulesRef.current.restore) toast("Note deleted.", { undo: () => void restore(note) });
-      else toast("Note deleted.");
+      toast("Note deleted.", { undo: () => void restore(note) });
     } catch (error) {
       putBack(note);
       toast(`Could not delete the note. ${errorMessage(error)}`, {
@@ -329,7 +291,6 @@ export function useNotes(photo: PhotoSource, rules: NoteRules, enabled = true): 
 
   const restore = async (note: Note) => {
     const back = rulesRef.current.restore;
-    if (!back) return;
     try {
       putBack(await inOrder(note.id, () => back(note)));
     } catch (error) {
@@ -357,7 +318,7 @@ export function useNotes(photo: PhotoSource, rules: NoteRules, enabled = true): 
     } catch (error) {
       if (!latest()) return;
       flip(!resolved);
-      setVersion((value) => value + 1);
+      reload();
       failures.current.set(
         key,
         toast(errorMessage(error), {
@@ -370,7 +331,7 @@ export function useNotes(photo: PhotoSource, rules: NoteRules, enabled = true): 
 
   return {
     list,
-    error: matched ? (state.error ?? null) : null,
+    error: error === undefined ? null : errorMessage(error),
     hovered,
     selected,
     draft,
@@ -407,14 +368,14 @@ export function useNotes(photo: PhotoSource, rules: NoteRules, enabled = true): 
         saved.sent.dismiss = undefined;
       }
     },
-    reload: () => setVersion((value) => value + 1),
+    reload,
     resolve: (note) => void resolve(note),
     edit,
     cancelEdit: (note) => void takeTurn(`edit:${note.id}`),
     remove: (note) => void remove(note),
     add: (body, authorName) => {
       const entry = drafts.get(photoRef.current.id);
-      if (!draft || !entry) return Promise.resolve(false);
+      if (!draft || !entry) return Promise.resolve();
       const same =
         entry.sent?.body === body && entry.sent.authorName === authorName ? entry.sent : undefined;
       if (!same) entry.sent?.dismiss?.();
@@ -430,7 +391,7 @@ export function useNotes(photo: PhotoSource, rules: NoteRules, enabled = true): 
   };
 }
 
-export function Pins({ notes, scale = 1 }: { notes: NotesState; scale?: number }) {
+export function Pins({ notes }: { notes: NotesState }) {
   const list = notes.list ?? [];
   const showResolved = notes.showResolved;
   return (
@@ -444,10 +405,8 @@ export function Pins({ notes, scale = 1 }: { notes: NotesState; scale?: number }
             style={{
               left: `${note.xPct}%`,
               top: `${note.yPct}%`,
-              ["--lb-pin-scale" as string]: String(1 / scale),
             }}
             aria-label={`Note ${position + 1} by ${note.authorName}: ${note.body}`}
-            data-pin={position + 1}
             onMouseEnter={() => notes.setHovered(note.id)}
             onMouseLeave={() => notes.setHovered(null)}
             onFocus={() => notes.setHovered(note.id)}
@@ -468,7 +427,6 @@ export function Pins({ notes, scale = 1 }: { notes: NotesState; scale?: number }
           style={{
             left: `${notes.draft.xPct}%`,
             top: `${notes.draft.yPct}%`,
-            ["--lb-pin-scale" as string]: String(1 / scale),
           }}
           aria-hidden="true"
         >
@@ -488,11 +446,10 @@ function Composer({ notes, number }: { notes: NotesState; number: number }) {
   useEffect(() => {
     (name.trim() ? bodyRef.current : document.getElementById("note-name"))?.focus();
   }, [notes.draft?.xPct, notes.draft?.yPct]);
-  const submit = async (event: FormEvent) => {
+  const submit = (event: FormEvent) => {
     event.preventDefault();
     if (!body.trim() || !name.trim() || saving) return;
-    const saved = await notes.add(body.trim(), name.trim());
-    if (saved) setBody("");
+    void notes.add(body.trim(), name.trim());
   };
   return (
     <form
@@ -503,7 +460,7 @@ function Composer({ notes, number }: { notes: NotesState; number: number }) {
           event.stopPropagation();
           notes.setDraft(null);
         }
-        if (event.key === "Enter" && (event.metaKey || event.ctrlKey)) void submit(event);
+        if (event.key === "Enter" && (event.metaKey || event.ctrlKey)) submit(event);
       }}
     >
       <div className="lb-composer-head">
@@ -626,18 +583,10 @@ function NoteEditor({ notes, note, onDone }: { notes: NotesState; note: Note; on
   );
 }
 
-export function NoteRail({
-  notes,
-  hint,
-  header,
-}: {
-  notes: NotesState;
-  hint: ReactNode;
-  header?: ReactNode;
-}) {
+export function NoteRail({ notes, hint }: { notes: NotesState; hint: ReactNode }) {
   const showResolved = notes.showResolved;
   const [editing, setEditing] = useState<string | null>(null);
-  const canChange = Boolean(notes.rules.update) && !notes.rules.closedReason;
+  const canChange = !notes.rules.closedReason;
   const rail = useRef<HTMLElement | null>(null);
   const list = notes.list ?? [];
   const resolvedCount = list.filter((note) => note.resolved).length;
@@ -651,11 +600,9 @@ export function NoteRail({
   return (
     <section className="lb-rail-notes" aria-label="Notes" ref={rail} tabIndex={-1}>
       <div className="lb-notes-head">
-        {header ?? (
-          <h2>
-            Notes <span className="lb-count">{list.length || ""}</span>
-          </h2>
-        )}
+        <h2>
+          Notes <span className="lb-count">{list.length || ""}</span>
+        </h2>
         {resolvedCount ? (
           <button
             type="button"
@@ -741,7 +688,7 @@ export function NoteRail({
                 {notes.rules.resolve ? (
                   <button
                     type="button"
-                    className={`lb-icon-button lb-resolve${note.resolved ? " lb-resolve-on" : ""}`}
+                    className={`lb-icon-button${note.resolved ? " lb-resolve-on" : ""}`}
                     aria-label={
                       note.resolved ? `Reopen note ${position + 1}` : `Resolve note ${position + 1}`
                     }

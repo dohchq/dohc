@@ -3,7 +3,6 @@ import { canvasListFolderOf } from "../canvasPaths";
 import { CANVAS_LIST_FOLDER_INSERT_SQL } from "./canvasListFolders";
 import {
   commitHostedSettlement,
-  settlementCommitted,
   settlementReplacesUnacceptedSave,
   settlementResponseIdentifier,
 } from "./hostedSettlement";
@@ -17,6 +16,7 @@ import {
   type SyncRelayLogInput,
   type AppendLogBatchGuardContext,
   type AppendLogBatchResult,
+  type FetchChatPageResult,
   type FetchLogPageResult,
   type SyncRelayLogRow,
   type SqliteDb,
@@ -31,13 +31,13 @@ import {
 import {
   recordLargeFileChangeInTransaction,
   recordNamedLargeFilesInTransaction,
-  recordOutdatedLargeFileOpInTransaction,
 } from "./largeFiles";
 import {
   OBJECT_PATH_LEFT_SQL,
   OBJECT_PATH_UPSERT_SQL,
   OBJECT_SEEN_SQL,
   OBJECT_MOMENT_INSERT_SQL,
+  REFUSED_CHANGE_INSERT_SQL,
   VERSION_SNAPSHOT_BLOB_INSERT_SQL,
   currentFileStatements,
   objectMomentFromMomentPayload,
@@ -152,6 +152,7 @@ export function appendLogBatch(
     confirm?: (ops: SyncRelayLogInput[]) => void;
     fileParts?: boolean;
     workReferences?: {
+      pendingLargeFiles?: boolean;
       userId: string;
       references: readonly import("@dohc/workspace-engine-client/daemon").WorkReferenceMapping[];
       datasetAccess?: import("./workReferences").DatasetReferenceAccess;
@@ -190,6 +191,7 @@ export function appendLogBatchInTransaction(
     admit?: (ops: SyncRelayLogInput[]) => void;
     confirm?: (ops: SyncRelayLogInput[]) => void;
     workReferences?: {
+      pendingLargeFiles?: boolean;
       userId: string;
       references: readonly import("@dohc/workspace-engine-client/daemon").WorkReferenceMapping[];
       datasetAccess?: import("./workReferences").DatasetReferenceAccess;
@@ -223,13 +225,7 @@ export function appendLogBatchInTransaction(
   if (input.fileParts === false) storage.largeFiles.refuseOldReader(input.workspaceId);
   let inserted = 0;
   let skipped = 0;
-  let addedLogBytes = 0;
   const newOps: SyncRelayLogInput[] = [];
-  const maxStmt = storage.db.prepare(
-    `SELECT COALESCE(MAX(origin_seq), -1) AS max_seq
-         FROM sync_relay_log
-         WHERE workspace_id = ? AND origin_id = ?`,
-  );
   const existingStmt = storage.db.prepare(
     `SELECT relay_seq, op_kind, payload_json, recorded_at_ms, settlement_admission_json, admitted_author_snapshot_json
          FROM sync_relay_log
@@ -238,7 +234,7 @@ export function appendLogBatchInTransaction(
   // Read the current MAX(origin_seq) once, then track it locally: each
   // insert is exactly currentMax + 1, so re-querying per op (was N extra
   // SELECTs per batch) is unnecessary. Skipped ops leave it unchanged.
-  let currentMax = Number(maxStmt.get(input.workspaceId, input.originId)?.max_seq ?? -1);
+  let currentMax = maxOriginSeq(storage, input.workspaceId, input.originId);
   const firstCreationStmt = storage.db.prepare(
     `SELECT l.relay_seq, l.payload_json
      FROM sync_relay_object_moments m JOIN sync_relay_log l ON l.relay_seq = m.relay_seq
@@ -332,10 +328,6 @@ export function appendLogBatchInTransaction(
     }
     currentMax = op.originSeq;
     newOps.push(op);
-    addedLogBytes += Buffer.byteLength(op.payloadJson, "utf8");
-    if (op.admittedAuthorSnapshot !== undefined) {
-      addedLogBytes += Buffer.byteLength(JSON.stringify(op.admittedAuthorSnapshot), "utf8");
-    }
   }
 
   admitIncomingWebhookOpsInTransaction(storage, input.workspaceId, newOps, Date.now());
@@ -396,12 +388,10 @@ export function appendLogBatchInTransaction(
       return true;
     return (
       op.opKind === "moment.append" &&
-      (settlementCommitted(op) ||
-        ydocRecovery(op.payloadJson) !== null ||
-        isDeleteMoment(op.payloadJson))
+      (ydocRecovery(op.payloadJson) !== null || isDeleteMoment(op.payloadJson))
     );
   };
-  addedLogBytes = newOps.reduce((bytes, op) => bytes + opBytes(op), 0);
+  const addedLogBytes = newOps.reduce((bytes, op) => bytes + opBytes(op), 0);
   const accountAddedLogBytes = newOps.reduce(
     (bytes, op) => (isAccountQuotaExempt(op) ? bytes : bytes + opBytes(op)),
     0,
@@ -497,6 +487,7 @@ export function appendLogBatchInTransaction(
   );
   const objectPathStmt = storage.db.prepare(OBJECT_PATH_UPSERT_SQL);
   const objectLeftStmt = storage.db.prepare(OBJECT_PATH_LEFT_SQL);
+  const refusedStmt = storage.db.prepare(REFUSED_CHANGE_INSERT_SQL);
   const objectSeenStmt = storage.db.prepare(OBJECT_SEEN_SQL);
   const objectMomentStmt = storage.db.prepare(OBJECT_MOMENT_INSERT_SQL);
   const canvasListFolderStmt = storage.db.prepare(CANVAS_LIST_FOLDER_INSERT_SQL);
@@ -523,12 +514,11 @@ export function appendLogBatchInTransaction(
     deletedCopies.get(op)?.(Number(result.lastInsertRowid));
     // A departed publication must move neither projection: either one
     // alone would bring the document back where it no longer is.
-    if (
-      op.settlementAdmission?.status === "refused" ||
-      op.relayAdmission !== undefined ||
-      duplicateRecovery(op)
-    )
+    if (op.settlementAdmission?.status === "refused" || op.relayAdmission !== undefined) continue;
+    if (duplicateRecovery(op)) {
+      refusedStmt.run(Number(result.lastInsertRowid));
       continue;
+    }
     if (op.opKind === "chat.message.append") chatMessages.push(Number(result.lastInsertRowid));
     if (op.opKind === "chat.decision.set") decisions.push(op.payloadJson);
     if (op.opKind === "ydoc.update" && owner !== undefined && op.admittedAuthorSnapshot)
@@ -564,47 +554,29 @@ export function appendLogBatchInTransaction(
         isOwnerSaveOfUnhostedNote(storage, ownerSave)
       );
     };
-    let landed: string | null = null;
-    if (op.opKind === "moment.append") {
-      // Keep "which moment produced this content?" answerable, which is what a
-      // proposal's base resolves to at accept.
-      const moment = objectMomentFromMomentPayload(op.payloadJson);
-      if (moment) {
-        if (moment.versionId === "main") {
-          landed = moment.path;
-          objectSeenStmt.run(input.workspaceId, moment.objectId);
-        }
-        updateWorkReferenceScopes(
-          storage,
-          input.workspaceId,
-          moment.objectId,
-          moment.versionId,
-          moment.path,
-        );
-        if (moment.versionId === "main" && moment.path !== null)
-          notifyDesktopReadiness(storage, { workspaceId: input.workspaceId, path: moment.path });
-        if (moment.versionId === "main") forgetCollectionFilePresence(storage, input.workspaceId);
-        if (moment.versionId === "main" && moment.deleted)
-          forgetDeletedOrdinaryCheckpoints(storage, input.workspaceId, moment.objectId);
-        objectMomentStmt.run(
-          input.workspaceId,
-          moment.objectId,
-          Number(result.lastInsertRowid),
-          moment.momentId,
-          moment.versionId,
-          moment.path,
-          moment.blobSha256,
-          moment.contentKind,
-          moment.byteLength,
-          moment.recordedAtMs,
-        );
-        recordMomentLayouts(storage.db, input.workspaceId, moment, op.payloadJson);
-        const listFolder =
-          moment.versionId === "main" && moment.path !== null
-            ? canvasListFolderOf(moment.path)
-            : null;
-        if (listFolder) canvasListFolderStmt.run(input.workspaceId, listFolder);
-      }
+    // Keep "which moment produced this content?" answerable, which is what a
+    // proposal's base resolves to at accept.
+    const moment =
+      op.opKind === "moment.append" ? objectMomentFromMomentPayload(op.payloadJson) : null;
+    if (moment) {
+      if (moment.versionId === "main") objectSeenStmt.run(input.workspaceId, moment.objectId);
+      if (moment.versionId === "main" && moment.path !== null)
+        notifyDesktopReadiness(storage, { workspaceId: input.workspaceId, path: moment.path });
+      if (moment.versionId === "main") forgetCollectionFilePresence(storage, input.workspaceId);
+      if (moment.versionId === "main" && moment.deleted)
+        forgetDeletedOrdinaryCheckpoints(storage, input.workspaceId, moment.objectId);
+      objectMomentStmt.run(
+        input.workspaceId,
+        moment.objectId,
+        Number(result.lastInsertRowid),
+        moment.momentId,
+        moment.versionId,
+        moment.path,
+        moment.blobSha256,
+        moment.contentKind,
+        moment.byteLength,
+        moment.recordedAtMs,
+      );
     }
     if (op.opKind === "version.create") {
       const versionId = versionIdFromVersionCreatePayload(op.payloadJson);
@@ -624,6 +596,12 @@ export function appendLogBatchInTransaction(
         }
       }
     }
+    // A share can have passed this reference while the file was too large.
+    // Compare with what the relay actually held, even for a conflict resolution.
+    const previous =
+      moment?.path && storage.largeFiles.wasLarge(input.workspaceId, moment.objectId)
+        ? currentFileStmt.get.get(input.workspaceId, moment.versionId, moment.path)?.blob_sha256
+        : null;
     const did = applyCurrentFileOp(
       currentFileStmt,
       input.workspaceId,
@@ -633,24 +611,42 @@ export function appendLogBatchInTransaction(
       storage.largeFiles,
       replacesStoredFile,
     );
+    if (moment) {
+      const becameShareable =
+        !did?.refused &&
+        typeof previous === "string" &&
+        moment.blobSha256 !== null &&
+        storage.largeFiles.holds(input.workspaceId, previous) &&
+        !storage.largeFiles.holds(input.workspaceId, moment.blobSha256);
+      updateWorkReferenceScopes(
+        storage,
+        input.workspaceId,
+        moment.objectId,
+        moment.versionId,
+        moment.path,
+        becameShareable,
+      );
+    }
     if (did?.taken) {
       const { left, at, objectId } = did.taken;
       for (const path of [left, at])
         if (path) objectLeftStmt.run(input.workspaceId, path, at ? objectId : null);
       if (at && objectId)
         objectPathStmt.run(input.workspaceId, objectId, at, Number(result.lastInsertRowid));
+      if (at) {
+        const listFolder = canvasListFolderOf(at);
+        if (listFolder) canvasListFolderStmt.run(input.workspaceId, listFolder);
+        endReplacedCollections(storage, input.workspaceId, at, Number(result.lastInsertRowid));
+      }
     }
     if (did?.large)
       recordLargeFileChangeInTransaction(storage.db, Number(result.lastInsertRowid), did.large);
-    else if (op.opKind === "moment.append")
-      recordOutdatedLargeFileOpInTransaction(
-        storage,
-        input.workspaceId,
-        op.payloadJson,
-        Number(result.lastInsertRowid),
-      );
-    if (landed !== null)
-      endReplacedCollections(storage, input.workspaceId, landed, Number(result.lastInsertRowid));
+    if (did?.refused) refusedStmt.run(Number(result.lastInsertRowid));
+    if (moment)
+      recordMomentLayouts(storage.db, input.workspaceId, moment, {
+        payloadJson: op.payloadJson,
+        relaySeq: Number(result.lastInsertRowid),
+      });
   }
   // A batch that took the workspace over rolls back.
   if (newOps.length > 0 && !input.quotaExempt)
@@ -847,7 +843,7 @@ export function fetchChatMessages(
     channelWireId: string;
     authorUserId?: string;
   },
-): FetchLogPageResult & { latestCursor: number } {
+): FetchChatPageResult {
   return fetchPlacedMessages(
     storage,
     input,
@@ -860,7 +856,7 @@ export function fetchChatMessages(
 export function fetchChannelMessages(
   storage: StorageContext,
   input: ChatPageInput,
-): FetchLogPageResult & { latestCursor: number } {
+): FetchChatPageResult {
   return fetchPlacedMessages(storage, input, {
     sql: "json_extract(create_json, '$.channelWireId') IS NOT NULL",
     params: [],
@@ -878,7 +874,7 @@ export function fetchCommentMessages(
     objectId: string;
     path: string;
   },
-): FetchLogPageResult & { latestCursor: number } {
+): FetchChatPageResult {
   return fetchPlacedMessages(storage, input, {
     sql: "(json_extract(create_json, '$.linkedObjectId') = ? OR json_extract(create_json, '$.linkedPath') = ?)",
     params: [input.objectId, input.path],
@@ -891,7 +887,7 @@ export function fetchThreadMessages(
   input: ChatPageInput & {
     threadId: string;
   },
-): FetchLogPageResult & { latestCursor: number } {
+): FetchChatPageResult {
   return fetchPlacedMessages(storage, input, { sql: "thread_id = ?", params: [input.threadId] });
 }
 
@@ -902,10 +898,12 @@ function fetchPlacedMessages(
   input: ChatPageInput,
   place: { sql: string; params: string[] },
   authorUserId?: string,
-): FetchLogPageResult & { latestCursor: number } {
+): FetchChatPageResult {
   const older = input.direction === "older";
   const coordinates = storage.db
-    .prepare(`SELECT relay_seq, octet_length(payload_json) AS payload_bytes FROM sync_relay_log
+    .prepare(`SELECT relay_seq, octet_length(payload_json) AS payload_bytes,
+      CASE op_kind WHEN 'chat.channel.create' THEN json_extract(payload_json, '$.wireId') END AS channel_wire_id
+    FROM sync_relay_log
     WHERE workspace_id = ? ${input.cursor === null ? "" : `AND relay_seq ${older ? "<" : ">"} ?`}
     ORDER BY relay_seq ${older ? "DESC" : "ASC"} LIMIT ?`)
     .iterate(
@@ -913,7 +911,8 @@ function fetchPlacedMessages(
       ...(input.cursor === null ? [] : [input.cursor]),
       CHAT_HISTORY_SCAN_WINDOW,
     );
-  const window: number[] = [];
+  const window: number[] = [],
+    createdChannels: string[] = [];
   let payloadBytes = 0,
     byteLimited = false;
   for (const row of coordinates) {
@@ -923,6 +922,7 @@ function fetchPlacedMessages(
       break;
     }
     window.push(Number(row.relay_seq));
+    if (typeof row.channel_wire_id === "string") createdChannels.push(row.channel_wire_id);
     payloadBytes += bytes;
     if (payloadBytes >= CHAT_HISTORY_SCAN_BYTES) {
       byteLimited = true;
@@ -935,6 +935,7 @@ function fetchPlacedMessages(
       nextCursor: input.cursor ?? 0,
       latestCursor: input.cursor ?? 0,
       hasMore: false,
+      createdChannels,
     };
   const first = window[0]!,
     edge = window[window.length - 1]!;
@@ -975,10 +976,13 @@ function fetchPlacedMessages(
     nextCursor: truncated ? rows[rows.length - 1]!.relaySeq : edge,
     latestCursor: Math.max(first, edge),
     hasMore: truncated || byteLimited || window.length === CHAT_HISTORY_SCAN_WINDOW,
+    createdChannels,
   };
 }
 
 // A deleted message keeps its coordinate as a tombstone, so a retry finds it.
+// Keep the `+` before relay_seq. Without it SQLite walks the whole workspace log,
+// file changes included, to avoid a sort. With it SQLite reads only this sender's rows.
 export function fetchChatMessage(
   storage: StorageContext,
   input: {
@@ -990,7 +994,7 @@ export function fetchChatMessage(
   const row = storage.db
     .prepare(`SELECT * FROM sync_relay_log
     WHERE workspace_id = ? AND origin_id = ? AND op_kind IN ('chat.message.append', 'chat.message.tombstone')
-      AND json_extract(payload_json, '$.messageId') = ? ORDER BY relay_seq LIMIT 1`)
+      AND json_extract(payload_json, '$.messageId') = ? ORDER BY +relay_seq LIMIT 1`)
     .get(input.workspaceId, input.originId, input.messageId);
   return row ? rowToLogRow(row) : null;
 }
@@ -1098,13 +1102,7 @@ export function appendBrowserChatBatch(
       }
       const firstSequence = existing
         ? existing.originSeq - input.ops.length + 1
-        : Number(
-            storage.db
-              .prepare(
-                `SELECT COALESCE(MAX(origin_seq), -1) AS seq FROM sync_relay_log WHERE workspace_id = ? AND origin_id = ?`,
-              )
-              .get(input.workspaceId, input.originId)?.seq ?? -1,
-          ) + 1;
+        : maxOriginSeq(storage, input.workspaceId, input.originId) + 1;
       const ops = input.ops.map((op, index) => {
         const payload = JSON.parse(op.payloadJson) as Record<string, unknown>;
         const recordedAtMs = existing?.recordedAtMs ?? op.recordedAtMs;

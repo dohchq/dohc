@@ -23,7 +23,7 @@ Get human approval before breaking a boundary or invariant.
 
 ## Verification
 
-- **JS/TS:** Run `pnpm fmt`, typecheck affected packages, run focused tests, and run `pnpm test:repo:source` (plus `pnpm qa:smoke` for desktop UI).
+- **JS/TS:** Run `pnpm fmt`, typecheck affected packages, run focused tests (`pnpm --filter <package> exec vitest run <file>`, never `npx`), and run `pnpm test:repo:source` (plus `pnpm qa:smoke` for desktop UI).
 - **Rust:** Use [rust-gate](.agents/skills/rust-gate/SKILL.md), never bare `cargo`.
 - **PRs:** Passing cloud checks on ready, non-fork PRs replace local `pnpm verify:pr`. Never run fork PR code on maintainer hosts. See [verify-agent-work.md](docs/engineering/verify-agent-work.md).
 

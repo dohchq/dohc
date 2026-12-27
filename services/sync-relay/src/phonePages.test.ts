@@ -1,16 +1,6 @@
 import { afterEach, expect, it, vi } from "vitest";
-import { TokenBucketLimiter } from "@dohc/service-http";
-import {
-  UnauthorizedError,
-  type ResolveAccountSession,
-  type StoredAccountSession,
-} from "@dohc/workspace-auth/session";
-import { createAccountFeedWaits } from "./accountFeed";
-import { createAccountOperationRoute } from "./accountOperationRoutes";
-import { createChatWakeWaits } from "./chatWakeRoutes";
-import { DiscussionActivityHub } from "./discussionActivity";
+import type { ResolveAccountSession, StoredAccountSession } from "@dohc/workspace-auth/session";
 import { errorResponse } from "./errors";
-import { hashRelayExchangeKey, verifyRelayExchangeKey } from "./linkSecurity";
 import type { LiveTicketScope } from "./liveBrowserContext";
 import { binding, scope } from "./liveTickets.test-helper";
 import { personalRouteFixture } from "./personalLiveDocumentRoutes.test-helper";
@@ -21,6 +11,12 @@ import { selfHostLiveProfile } from "./selfHostLiveProfile";
 import { fenceAccount, initializeAccountDeletion } from "./storage/accountDeletion";
 import type { StorageContext } from "./storage/context";
 import { createLiveJournalHistoryAuthority } from "./storage/liveJournalHistory";
+import {
+  browserHeaders,
+  sessionFromMatch,
+  testAccountRoute,
+  testBrowser,
+} from "./testing/accountRoute";
 
 const cleanup: Array<() => Promise<void> | void> = [];
 afterEach(async () => {
@@ -41,16 +37,8 @@ const resolveAccountSession: ResolveAccountSession = async (request) => {
     /^account=([\w-]+):([\w-]+):(phone|desktop|browser)$/u.exec(
       request.headers.get("cookie") ?? "",
     );
-  if (!match) throw new UnauthorizedError();
-  return {
-    userId: match[1]!,
-    sessionId: match[2]!,
-    expiresAtMs: Number.MAX_SAFE_INTEGER,
-    clientKind: match[3] as "phone" | "desktop" | "browser",
-  };
+  return sessionFromMatch(match);
 };
-const SHARE_WEB = "https://share.test",
-  EXCHANGE_KEY = "k".repeat(43);
 
 /**
  * The personal route fixture's workspace, with docs/a.md and the fake live
@@ -59,7 +47,6 @@ const SHARE_WEB = "https://share.test",
  */
 async function phone(
   options: {
-    waitMs?: number;
     blocked?: (doc: {
       workspaceId: string;
       objectId: string;
@@ -122,28 +109,15 @@ async function phone(
     sessions,
     nowMs: () => now,
     editorLimits,
-    ...(options.waitMs === undefined ? {} : { waitMs: options.waitMs }),
   });
-  const hub = new DiscussionActivityHub();
-  const route = createAccountOperationRoute({
+  const route = testAccountRoute({
     storage: f.storage,
     resolveAccountSession,
     // No copies: a page open never visits one.
     copies: () => undefined,
     nowMs: () => now,
-    limiter: new TokenBucketLimiter(1_000, 1_000, 4_096),
-    feedWaits: createAccountFeedWaits(f.storage, hub),
-    wakeWaits: createChatWakeWaits(f.storage, hub),
-    runs: { read: () => ({ digest: "0".repeat(32), active: [] }) },
     phonePages: () => pages,
-    browser: {
-      origin: SHARE_WEB,
-      hasExchangeKey: (request) =>
-        verifyRelayExchangeKey(
-          request.headers.get("x-dohc-relay-exchange-key"),
-          hashRelayExchangeKey(EXCHANGE_KEY),
-        ),
-    },
+    browser: testBrowser,
   });
   /** The phone's openPage, as `user:session:kind`, answered with its status and body. */
   async function open(path: string, as = "owner-1:phone-1:phone", expectedObjectId?: string) {
@@ -159,17 +133,10 @@ async function phone(
   }
   /** The owner's browser's openPage as share-web forwards it. An empty header in `headers` is left out. */
   async function browserOpen(path: string, headers: Record<string, string> = {}) {
-    const sent = {
-      cookie: "account=owner-1:browser-1:browser",
-      origin: SHARE_WEB,
-      "x-dohc-relay-exchange-key": EXCHANGE_KEY,
-      "content-type": "application/json",
-      ...headers,
-    };
     const response = await route(
       new Request(`http://relay.test/sync/${scope.workspaceId}/ops/openPage`, {
         method: "POST",
-        headers: Object.fromEntries(Object.entries(sent).filter(([, value]) => value !== "")),
+        headers: browserHeaders(headers),
         body: JSON.stringify({ path }),
       }),
       { route: "account-operation", workspaceId: scope.workspaceId, operation: "openPage" },

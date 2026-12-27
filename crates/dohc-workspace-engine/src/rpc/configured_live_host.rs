@@ -10,7 +10,7 @@ use dohc_engine_protocol::transport::{
     ConnectionHandle, ConnectionOwner, ProgressSink, RequestContext,
 };
 use dohc_engine_protocol::wire::{Envelope, Request, Response, WorkspaceHandle, encode_control};
-use serde::{Deserialize, Serialize};
+use serde::{Deserialize, de::DeserializeOwned};
 use serde_json::{Value, json};
 use std::collections::HashSet;
 use std::io::Read;
@@ -27,7 +27,7 @@ const MAX_CONFIG_BYTES: u64 = 1024 * 1024;
 pub struct ConfiguredLiveHostConfig {
     version: u32,
     relay_namespace: String,
-    host: HostCoordinate,
+    host: ApplicationHostCoordinate,
     workspaces: Vec<WorkspaceConfig>,
     ingress: IngressConfig,
     settlement: Option<SettlementConfig>,
@@ -48,26 +48,6 @@ pub(crate) struct ConfiguredOwnerAdoption {
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 struct SettlementConfig {
     max_applications_per_settlement: usize,
-}
-
-#[derive(Deserialize, Serialize)]
-#[serde(rename_all = "camelCase", deny_unknown_fields)]
-struct HostCoordinate {
-    host_id: String,
-    host_epoch: i64,
-    instance_id: String,
-    connection_id: String,
-}
-
-impl HostCoordinate {
-    fn coordinate(&self) -> ApplicationHostCoordinate {
-        ApplicationHostCoordinate {
-            host_id: self.host_id.clone(),
-            host_epoch: self.host_epoch,
-            instance_id: self.instance_id.clone(),
-            connection_id: self.connection_id.clone(),
-        }
-    }
 }
 
 #[derive(Deserialize)]
@@ -131,36 +111,31 @@ fn invalid(message: &str) -> WireError {
     WireError::new(ErrorCode::InvalidParams, message)
 }
 
+pub(super) fn read_config<T: DeserializeOwned>(path: &Path) -> Result<T, WireError> {
+    if !path.is_absolute() {
+        return Err(invalid("live host configuration path must be absolute"));
+    }
+    let invalid_file = |error: &dyn std::fmt::Display| {
+        invalid(&format!(
+            "live host configuration {}: {error}",
+            path.display()
+        ))
+    };
+    let file = std::fs::File::open(path).map_err(|error| invalid_file(&error))?;
+    let mut bytes = Vec::new();
+    file.take(MAX_CONFIG_BYTES + 1)
+        .read_to_end(&mut bytes)
+        .map_err(|error| invalid_file(&error))?;
+    if bytes.len() as u64 > MAX_CONFIG_BYTES {
+        return Err(invalid("live host configuration too large"));
+    }
+    serde_json::from_slice(&bytes).map_err(|error| invalid_file(&error))
+}
+
 impl ConfiguredLiveHostConfig {
     /// Read the complete operator configuration before starting any workspace.
     pub fn read(path: &Path) -> Result<Self, WireError> {
-        if !path.is_absolute() {
-            return Err(invalid("live host configuration path must be absolute"));
-        }
-        let file = std::fs::File::open(path).map_err(|error| {
-            invalid(&format!(
-                "live host configuration {}: {error}",
-                path.display()
-            ))
-        })?;
-        let mut bytes = Vec::new();
-        file.take(MAX_CONFIG_BYTES + 1)
-            .read_to_end(&mut bytes)
-            .map_err(|error| {
-                invalid(&format!(
-                    "live host configuration {}: {error}",
-                    path.display()
-                ))
-            })?;
-        if bytes.len() as u64 > MAX_CONFIG_BYTES {
-            return Err(invalid("live host configuration too large"));
-        }
-        serde_json::from_slice(&bytes).map_err(|error| {
-            invalid(&format!(
-                "live host configuration {}: {error}",
-                path.display()
-            ))
-        })
+        read_config(path)
     }
 
     fn canonicalize_and_validate(&mut self) -> Result<LiveApplicationIngressConfig, WireError> {
@@ -172,7 +147,6 @@ impl ConfiguredLiveHostConfig {
             return Err(invalid("invalid live host configuration"));
         }
         self.host
-            .coordinate()
             .validate()
             .map_err(|_| invalid("invalid live host coordinate"))?;
         let mut roots = HashSet::new();
@@ -204,7 +178,7 @@ impl ConfiguredLiveHostConfig {
 pub(crate) struct Discovery {
     connection: ConnectionHandle,
     namespace: String,
-    host: HostCoordinate,
+    host: ApplicationHostCoordinate,
     attached: Mutex<Vec<AttachedWorkspace>>,
     /// Serializes attach and detach. Other host methods do not wait on it.
     membership: tokio::sync::Mutex<()>,
@@ -313,17 +287,6 @@ pub(super) struct RecoveryRead {
     pub(super) _lease: tokio::sync::OwnedRwLockReadGuard<()>,
 }
 
-#[cfg(test)]
-struct PreparationGate {
-    root: PathBuf,
-    open: std::sync::mpsc::Receiver<()>,
-    waiting: Option<tokio::sync::oneshot::Sender<()>>,
-    began: Option<tokio::sync::oneshot::Sender<()>>,
-}
-
-#[cfg(test)]
-static PREPARATION_GATES: Mutex<Vec<PreparationGate>> = Mutex::new(Vec::new());
-
 #[derive(Deserialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 struct RecoveryStoreParams {
@@ -378,20 +341,6 @@ fn prepare_recovery(
 ) -> Preparation {
     use dohc_engine_storage::{RecoveryError, StorageError};
     use rusqlite::OptionalExtension;
-    #[cfg(test)]
-    {
-        let gate = {
-            let mut gates = lock(&PREPARATION_GATES);
-            let found = gates.iter().position(|gate| gate.root == root);
-            found.map(|index| gates.remove(index))
-        };
-        if let Some(mut gate) = gate {
-            if let Some(began) = gate.began.take() {
-                let _ = began.send(());
-            }
-            let _ = gate.open.recv();
-        }
-    }
     let (Ok(Some(token)), Ok(now_ms)) = (
         crate::root_binding::read_root_binding(root),
         super::request::now_ms(),
@@ -605,6 +554,19 @@ impl EngineService {
         Ok(discovery)
     }
 
+    /// Discovery, ordinary workspace access and settlement also require
+    /// every registered host to be current on this connection.
+    fn current_configured_host(&self, ctx: &RequestContext) -> Result<&Discovery, WireError> {
+        let discovery = self.configured_host_caller(ctx)?;
+        if !lock(&self.live_applications).hosts_current(&discovery.connection) {
+            return Err(WireError::new(
+                ErrorCode::SessionExpired,
+                "live host connection is not current",
+            ));
+        }
+        Ok(discovery)
+    }
+
     pub(super) async fn configured_attach_workspace(
         &self,
         ctx: &RequestContext,
@@ -779,14 +741,6 @@ impl EngineService {
         });
         let preparations = discovery.preparations.clone();
         tokio::spawn(async move {
-            #[cfg(test)]
-            if let Some(waiting) = lock(&PREPARATION_GATES)
-                .iter_mut()
-                .find(|gate| gate.root == root)
-                .and_then(|gate| gate.waiting.take())
-            {
-                let _ = waiting.send(());
-            }
             let permit = tokio::select! {
                 biased;
                 () = cancel.cancelled() => None,
@@ -969,9 +923,7 @@ impl EngineService {
                         ));
                     }
                     unfinished.push(entry.handle.clone());
-                } else if entry.root.starts_with(&workspace.root)
-                    || workspace.root.starts_with(&entry.root)
-                {
+                } else if overlaps(&entry.root, &workspace.root) {
                     // Capture and the engine store would cover another workspace's files.
                     return Err(invalid(
                         "live host workspace roots must not contain one another",
@@ -1064,7 +1016,7 @@ impl EngineService {
             LiveApplicationHostConfig {
                 workspace: handle.clone(),
                 namespace: discovery.namespace.clone(),
-                coordinate: discovery.host.coordinate(),
+                coordinate: discovery.host.clone(),
                 max_registrations: workspace.max_registrations,
             },
         )
@@ -1105,34 +1057,52 @@ impl EngineService {
             .ok_or_else(|| invalid("ordinary service namespace unavailable"))
     }
 
-    pub(crate) fn owner_adoption_config(
+    pub(super) fn owner_adoption_config(
         &self,
         connection: &ConnectionHandle,
         workspace: Option<&WorkspaceHandle>,
     ) -> Result<ConfiguredOwnerAdoption, WireError> {
+        let (config, access) = self.owner_adoption_upload(connection, workspace)?;
+        access?;
+        Ok(config)
+    }
+
+    /// A detached workspace can still have a queued upload. Its declaration
+    /// must respect the host's byte limit even when all input will be discarded.
+    pub(crate) fn owner_adoption_upload(
+        &self,
+        connection: &ConnectionHandle,
+        workspace: Option<&WorkspaceHandle>,
+    ) -> Result<(ConfiguredOwnerAdoption, Result<(), WireError>), WireError> {
         if let Some(host) = self.ordinary_live_host.get() {
             if !host.connection.same_connection(connection) || !connection.is_current() {
                 return Err(invalid("owner adoption connection retired"));
             }
-            return Ok(ConfiguredOwnerAdoption {
-                max_bytes: host.max_adoption_bytes,
-                max_events: host.max_adoption_events,
-                owner_outbox: host.owner_outbox.clone(),
-            });
+            return Ok((
+                ConfiguredOwnerAdoption {
+                    max_bytes: host.max_adoption_bytes,
+                    max_events: host.max_adoption_events,
+                    owner_outbox: host.owner_outbox.clone(),
+                },
+                Ok(()),
+            ));
         }
         let host = self
             .configured_live_host
             .get()
             .ok_or_else(|| invalid("owner adoption not configured"))?;
-        if !host.connection.same_connection(connection)
-            || !connection.is_current()
-            || !workspace.is_some_and(|workspace| host.is_ordinary(workspace))
-        {
+        if !host.connection.same_connection(connection) || !connection.is_current() {
             return Err(invalid("owner adoption connection retired"));
         }
-        host.adoption
-            .clone()
-            .ok_or_else(|| invalid("owner adoption not configured"))
+        let access = workspace
+            .filter(|workspace| host.is_ordinary(workspace))
+            .map(|_| ())
+            .ok_or_else(|| invalid("owner adoption connection retired"));
+        let Some(config) = &host.adoption else {
+            access?;
+            return Err(invalid("owner adoption not configured"));
+        };
+        Ok((config.clone(), access))
     }
 
     pub(super) fn configured_ordinary_request(
@@ -1162,13 +1132,7 @@ impl EngineService {
         ctx: &RequestContext,
         workspace: &WorkspaceHandle,
     ) -> Result<(), WireError> {
-        let discovery = self.configured_host_caller(ctx)?;
-        if !lock(&self.live_applications).hosts_current(&discovery.connection) {
-            return Err(WireError::new(
-                ErrorCode::SessionExpired,
-                "live host connection is not current",
-            ));
-        }
+        let discovery = self.current_configured_host(ctx)?;
         if !discovery.is_ordinary(workspace) {
             return Err(super::error::workspace_unavailable());
         }
@@ -1190,22 +1154,7 @@ impl EngineService {
                 "liveApplication.hosts requires empty params and no workspace",
             ));
         }
-        let discovery = self
-            .configured_live_host
-            .get()
-            .ok_or_else(|| WireError::new(ErrorCode::Forbidden, "live host is not configured"))?;
-        if !discovery.connection.is_current()
-            || !lock(&self.live_applications).hosts_current(&discovery.connection)
-            || !ctx
-                .connection
-                .as_ref()
-                .is_some_and(|connection| discovery.connection.same_connection(connection))
-        {
-            return Err(WireError::new(
-                ErrorCode::SessionExpired,
-                "live host connection is not current",
-            ));
-        }
+        let discovery = self.current_configured_host(ctx)?;
         let result = self.configured_discovery(discovery);
         validate_discovery(&result, request.id, ctx.max_frame_bytes)?;
         Ok(result)
@@ -1270,22 +1219,7 @@ impl EngineService {
                 host.settlement.1.reserve_reconstruction()?,
             ));
         }
-        let discovery = self
-            .configured_live_host
-            .get()
-            .ok_or_else(|| WireError::new(ErrorCode::Forbidden, "live host is not configured"))?;
-        if !discovery.connection.is_current()
-            || !lock(&self.live_applications).hosts_current(&discovery.connection)
-            || !ctx
-                .connection
-                .as_ref()
-                .is_some_and(|connection| discovery.connection.same_connection(connection))
-        {
-            return Err(WireError::new(
-                ErrorCode::SessionExpired,
-                "live host connection is not current",
-            ));
-        }
+        let discovery = self.current_configured_host(ctx)?;
         let (max, admission) = discovery.settlement.as_ref().ok_or_else(|| {
             WireError::new(ErrorCode::Forbidden, "live settlement is not configured")
         })?;
@@ -1334,7 +1268,11 @@ impl EngineService {
     }
 }
 
-fn discovery_json(namespace: &str, host: &HostCoordinate, workspaces: Vec<Value>) -> Value {
+fn discovery_json(
+    namespace: &str,
+    host: &ApplicationHostCoordinate,
+    workspaces: Vec<Value>,
+) -> Value {
     json!({"relayNamespace": namespace, "host": host, "workspaces": workspaces})
 }
 
@@ -1364,16 +1302,74 @@ fn validate_discovery(result: &Value, id: u64, max_frame_bytes: u32) -> Result<(
 }
 
 #[cfg(test)]
-mod tests {
+pub(super) mod fixtures {
     use super::*;
+    use dohc_engine_collab::live_update_application::ImportedOwnerSource;
 
-    fn config(roots: &[(&Path, &str)]) -> ConfiguredLiveHostConfig {
+    pub fn host_context(owner: &ConnectionOwner) -> RequestContext {
+        let mut ctx = RequestContext::unbounded();
+        ctx.connection = Some(owner.handle());
+        ctx
+    }
+
+    pub fn imported_owner_source(
+        namespace: &str,
+        object_id: &str,
+        lineage: &str,
+    ) -> ImportedOwnerSource {
+        ImportedOwnerSource {
+            version: 1,
+            reader_source: false,
+            relay_database_namespace: namespace.into(),
+            workspace_id: "workspace".into(),
+            main_version_id: "main".into(),
+            object_id: object_id.into(),
+            lineage_claim_id: lineage.into(),
+            current_path: format!("{object_id}.md"),
+            replication_epoch: "epoch".into(),
+            stream_identity: "stream".into(),
+            committed_cursor: 0,
+            base_origin_id: "origin".into(),
+            base_origin_seq: 0,
+            base_relay_seq: Some(0),
+            source_moment_id: "moment".into(),
+            source_digest: lineage.into(),
+            source_byte_length: 0,
+            native_head_sequence: 0,
+            full_state_digest: lineage.into(),
+            full_state_byte_length: 0,
+            predecessor_activation_id: None,
+        }
+    }
+
+    pub fn config(roots: &[(&Path, &str)]) -> ConfiguredLiveHostConfig {
         serde_json::from_value(json!({
             "version":1,"relayNamespace":"relay", "host":{"hostId":"host","hostEpoch":1,"instanceId":"instance","connectionId":"connection"},
             "workspaces": roots.iter().map(|(root,id)| json!({"root":root,"workspaceId":id,"maxRegistrations":4})).collect::<Vec<_>>(),
             "ingress":{"aggregateBytes":512*1024*1024,"applicationWorkingReserveBytes":8*1024*1024,"maxUploads":2,"uploadDeadlineMs":30_000}
         })).unwrap()
     }
+
+    pub fn attached_config(attached: &Path, private: Option<&Path>) -> ConfiguredLiveHostConfig {
+        let mut roots = vec![(attached, "attached")];
+        if let Some(private) = private {
+            roots.push((private, "private"));
+        }
+        let mut config = config(&roots);
+        config.workspaces[0].relay = Some(
+            serde_json::from_value(json!({
+                "baseUrl": "https://relay.example", "bearerToken": "actual-owner-credential"
+            }))
+            .unwrap(),
+        );
+        config
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::fixtures::{config, host_context};
+    use super::*;
 
     async fn close(service: &EngineService) {
         let handles: Vec<_> = lock(&service.handles).keys().cloned().collect();
@@ -1390,11 +1386,8 @@ mod tests {
         .unwrap()
     }
 
-    #[tokio::test]
-    async fn owner_adoption_is_limited_to_the_configured_connection_and_attached_workspace() {
-        let attached = dohc_engine_testkit::ScratchDir::new().unwrap();
-        let private = dohc_engine_testkit::ScratchDir::new().unwrap();
-        let mut config = config(&[(attached.path(), "attached"), (private.path(), "private")]);
+    fn adoption_config(attached: &Path, private: &Path) -> ConfiguredLiveHostConfig {
+        let mut config = config(&[(attached, "attached"), (private, "private")]);
         config.workspaces[0].relay = Some(
             serde_json::from_value(
                 json!({"baseUrl":"https://relay.invalid","bearerToken":"owner"}),
@@ -1409,6 +1402,14 @@ mod tests {
                 max_pending_age_ms: 60_000,
             },
         });
+        config
+    }
+
+    #[tokio::test]
+    async fn owner_adoption_is_limited_to_the_configured_connection_and_attached_workspace() {
+        let attached = dohc_engine_testkit::ScratchDir::new().unwrap();
+        let private = dohc_engine_testkit::ScratchDir::new().unwrap();
+        let config = adoption_config(attached.path(), private.path());
         let (service, owner, _ingress) = EngineService::configured_live_host(config).await.unwrap();
         let (attached, private) = (handle(&service, 0), handle(&service, 1));
         assert!(
@@ -1436,6 +1437,73 @@ mod tests {
         close(&service).await;
     }
 
+    #[tokio::test]
+    async fn detached_adoption_drains_within_the_configured_limit() {
+        use crate::live_application_ingress::UploadCompletion;
+        use dohc_engine_protocol::wire::BlobStart;
+
+        let attached = dohc_engine_testkit::ScratchDir::new().unwrap();
+        let private = dohc_engine_testkit::ScratchDir::new().unwrap();
+        let config = adoption_config(attached.path(), private.path());
+        let (service, owner, mut ingress) =
+            EngineService::configured_live_host(config).await.unwrap();
+        let ctx = host_context(&owner);
+        let detached = handle(&service, 0);
+        service
+            .configured_detach_workspace(
+                &ctx,
+                host_request(
+                    "liveApplication.detachWorkspace",
+                    Some(detached.clone()),
+                    json!({}),
+                ),
+            )
+            .await
+            .unwrap();
+        let bytes = b"queued";
+        let digest = dohc_engine_storage::hex_sha256(bytes);
+        let request = host_request(
+            "liveApplication.adoptOwner",
+            Some(detached),
+            json!({
+                "sessionId": "session", "registrationId": 1, "streamId": 1,
+                "byteLength": bytes.len(), "digest": digest,
+            }),
+        );
+        let error = ingress.begin(request.clone(), &owner.handle()).unwrap_err();
+        assert_eq!(error, invalid("owner adoption connection retired"));
+        let mut oversized = request.clone();
+        oversized.params["byteLength"] = json!(1_000_001);
+        assert_eq!(
+            ingress
+                .begin_framed(oversized, &owner.handle())
+                .unwrap_err(),
+            invalid("invalid-owner-adoption-bounds")
+        );
+        ingress.begin_framed(request, &owner.handle()).unwrap();
+        ingress
+            .start(BlobStart {
+                request_id: 1,
+                stream_id: 1,
+                total_bytes: Some(bytes.len() as u64),
+                sha256: Some(digest),
+            })
+            .unwrap();
+        let Some(UploadCompletion::Refused(1, refusal)) = ingress.chunk(1, true, bytes).unwrap()
+        else {
+            panic!("expected the membership refusal");
+        };
+        assert_eq!(refusal, error);
+        let hosts = service
+            .configured_live_hosts(
+                &ctx,
+                &host_request("liveApplication.hosts", None, json!({})),
+            )
+            .unwrap();
+        assert_eq!(hosts["workspaces"][0]["workspaceId"], "private");
+        close(&service).await;
+    }
+
     fn host_request(method: &str, workspace: Option<WorkspaceHandle>, params: Value) -> Request {
         Request {
             id: 1,
@@ -1457,8 +1525,7 @@ mod tests {
         let (service, owner, _ingress) = EngineService::configured_live_host(config(&[]))
             .await
             .unwrap();
-        let mut ctx = RequestContext::unbounded();
-        ctx.connection = Some(owner.handle());
+        let ctx = host_context(&owner);
         let attach = |root: &Path, id: &str| {
             host_request(
                 "liveApplication.attachWorkspace",
@@ -1646,8 +1713,7 @@ mod tests {
             EngineService::configured_live_host(recovering(copies.path()))
                 .await
                 .unwrap();
-        let mut ctx = RequestContext::unbounded();
-        ctx.connection = Some(owner.handle());
+        let ctx = host_context(&owner);
         detached_store(&service, &ctx, store.path()).await;
         host_identity(store.path(), "epoch");
         // With no versioned state, only its identity says whose store it is.
@@ -1787,8 +1853,7 @@ mod tests {
         let (service, owner, _ingress) = EngineService::configured_live_host(config(&[]))
             .await
             .unwrap();
-        let mut ctx = RequestContext::unbounded();
-        ctx.connection = Some(owner.handle());
+        let ctx = host_context(&owner);
         let attached: WorkspaceHandle = serde_json::from_value(
             service
                 .configured_attach_workspace(
@@ -1859,11 +1924,7 @@ mod tests {
             EngineService::configured_live_host(recovering(copies.path()))
                 .await
                 .unwrap();
-        let ctx = || {
-            let mut ctx = RequestContext::unbounded();
-            ctx.connection = Some(owner.handle());
-            ctx
-        };
+        let ctx = || host_context(&owner);
         let daemon = service
             .configured_live_host
             .get()
@@ -1954,8 +2015,7 @@ mod tests {
             EngineService::configured_live_host(recovering(copies.path()))
                 .await
                 .unwrap();
-        let mut ctx = RequestContext::unbounded();
-        ctx.connection = Some(owner.handle());
+        let ctx = host_context(&owner);
         detached_store(&service, &ctx, reference.path()).await;
         host_identity(reference.path(), "epoch");
         older_copy_of(reference.path(), store.path(), |db| {

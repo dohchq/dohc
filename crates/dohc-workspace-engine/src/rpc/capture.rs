@@ -3,6 +3,7 @@ use crate::capture_driver;
 use crate::capture_driver::SecretKeyStatus;
 use crate::lock;
 use crate::rpc::dispatch::initial_capture_phase_requires_fence;
+use crate::rpc::error::capture_unavailable;
 use crate::rpc::error::map_runtime;
 use crate::rpc::request::OperationCancellation;
 use crate::rpc::request::landed_wait_until;
@@ -100,7 +101,12 @@ struct CaptureMoveFileParams {
 struct FilesReplaceParams {
     path: String,
     temporary: String,
-    bytes_base64: String,
+    bytes_base64: Option<String>,
+    sha256: Option<String>,
+    disk_sha256: Option<String>,
+    disk_identity: Option<String>,
+    keep_as: Option<String>,
+    move_receipt_id: Option<String>,
 }
 
 #[derive(Deserialize)]
@@ -161,18 +167,6 @@ pub(super) fn capture_operation_id(
     Ok(holds.get(id).and_then(|hold| hold.operation_id.clone()))
 }
 
-pub(super) fn require_capture_hold(
-    open: &OpenWorkspace,
-    hold_id: Option<&str>,
-) -> Result<(), WireError> {
-    match hold_id {
-        Some(id) if !hold_is_live(&mut lock(&open.capture_holds), id, Instant::now()) => Err(
-            WireError::new(ErrorCode::InvalidParams, "capture-hold-ended"),
-        ),
-        _ => Ok(()),
-    }
-}
-
 /// Ends the hold when its lease runs out. A renewal moves the end later; the
 /// timer reads the current end each time it wakes, so it never ends a hold
 /// that was renewed since it was armed.
@@ -207,21 +201,13 @@ async fn replace_stopped_capture(
     mut params: capture_driver::CaptureDriverSpawnParams,
 ) -> bool {
     let _gate = Arc::clone(&params.apply_gate).lock_owned().await;
-    let (stopped, phase) = {
-        let mut slot = lock(&slot);
-        if !slot
-            .as_ref()
-            .is_some_and(|driver| driver.stopped() && !driver.shutdown_requested())
-        {
-            return false;
-        }
-        let Some(stopped) = slot.take() else {
-            return false;
-        };
-        let phase = stopped.replacement_phase();
-        params.initial_author_json = stopped.author_json();
-        (stopped, phase)
+    let Some(stopped) =
+        lock(&slot).take_if(|driver| driver.stopped() && !driver.shutdown_requested())
+    else {
+        return false;
     };
+    let phase = stopped.replacement_phase();
+    params.initial_author_json = stopped.author_json();
     if let Some(task) = stopped.begin_shutdown() {
         let _ = task.await;
     }
@@ -271,11 +257,6 @@ fn move_visible_file(root: &Path, from: &str, to: &str) -> Result<Option<NotMove
         };
         let resolved = std::fs::canonicalize(parent)
             .map_err(|_| invalid("capture.moveFile parent folder does not resolve"))?;
-        if !resolved.starts_with(root) {
-            return Err(invalid(
-                "capture.moveFile parent folder leads outside the workspace",
-            ));
-        }
         let relative = resolved
             .strip_prefix(root)
             .map_err(|_| invalid("capture.moveFile parent folder leads outside the workspace"))?;
@@ -371,8 +352,8 @@ async fn flush_through(
 }
 
 impl EngineService {
-    /// Write given bytes over a workspace file whole, through the
-    /// materializer's temp, and save nothing: capture sees the change as it
+    /// Write given bytes, or content the store holds, over a workspace file
+    /// whole through the materializer's temp. Capture sees the change as it
     /// sees any edit on disk. The desktop's sync writes use it on macOS, where
     /// a temp Node creates takes the folder's inherited ACL entries.
     pub(super) async fn files_replace(
@@ -390,15 +371,48 @@ impl EngineService {
                 "Replacing a file needs the owning handle",
             ));
         }
-        let bytes = base64::engine::general_purpose::STANDARD
-            .decode(&params.bytes_base64)
-            .map_err(|_| WireError::new(ErrorCode::InvalidParams, "invalid-input"))?;
-        if bytes.len() > dohc_engine_domain::MAX_TEXT_BYTES {
-            return Err(WireError::new(
-                ErrorCode::InvalidParams,
-                "content-exceeds-capture-cap",
-            ));
-        }
+        let invalid = || WireError::new(ErrorCode::InvalidParams, "invalid-input");
+        use dohc_engine_files::materialize::WholeFileTarget;
+        // A later arrival can take a kept original's name. Move it again
+        // before writing even when this arrival fits in one message.
+        let approved = match (
+            params.disk_sha256,
+            params.disk_identity,
+            params.keep_as,
+            params.move_receipt_id,
+        ) {
+            (Some(sha256), Some(identity), Some(name), receipt_id) => WholeFileTarget::Keep {
+                sha256,
+                identity,
+                name,
+                receipt_id,
+            },
+            (None, None, None, None) if params.sha256.is_some() => WholeFileTarget::Absent,
+            (None, None, None, None) => WholeFileTarget::Replace,
+            _ => return Err(invalid()),
+        };
+        let bytes = match (params.bytes_base64, params.sha256) {
+            (Some(bytes), None) => {
+                let bytes = base64::engine::general_purpose::STANDARD
+                    .decode(&bytes)
+                    .map_err(|_| invalid())?;
+                if bytes.len() > dohc_engine_domain::MAX_TEXT_BYTES {
+                    return Err(WireError::new(
+                        ErrorCode::InvalidParams,
+                        "content-exceeds-capture-cap",
+                    ));
+                }
+                bytes
+            }
+            (None, Some(sha256)) => open
+                .actor
+                .read_binary_blob_for_egress(open.workspace_id.clone(), sha256)
+                .await
+                .map_err(map_runtime)?
+                .and_then(|blob| blob.bytes)
+                .ok_or_else(|| WireError::new(ErrorCode::InvalidParams, "file-not-found"))?,
+            _ => return Err(invalid()),
+        };
         let root = open.root.clone();
         tokio::task::spawn_blocking(move || {
             dohc_engine_files::materialize::replace_file_whole(
@@ -406,6 +420,7 @@ impl EngineService {
                 &params.path,
                 &params.temporary,
                 &bytes,
+                approved,
             )
         })
         .await
@@ -608,7 +623,7 @@ impl EngineService {
             .actor
             .kept_materialization_files(open.workspace_id.clone(), open.root.clone())
             .await
-            .unwrap_or_default();
+            .map_err(map_runtime)?;
         let (capture_recoveries, holds, outside_changes, merge_removals) = open
             .actor
             .capture_notices(open.workspace_id.clone())
@@ -617,10 +632,39 @@ impl EngineService {
         let held_files = held_files_json(&holds);
         let outside_changes = outside_changes_json(&outside_changes);
         let retained_copies = crate::rpc::retained_copies::summary_json(
-            crate::rpc::retained_copies::retained_summary(&open)
-                .await
-                .unwrap_or_default(),
+            crate::rpc::retained_copies::retained_summary(&open).await?,
         );
+        let outgrown = lock(&open.capture)
+            .as_ref()
+            .map(|driver| driver.status().outgrown())
+            .unwrap_or_default();
+        let outgrown = if outgrown.is_empty() {
+            outgrown
+        } else {
+            let synced = open
+                .actor
+                .synced_files(open.workspace_id.clone(), outgrown)
+                .await
+                .map_err(map_runtime)?;
+            // Capture need not record a file that shrank or went away since.
+            let root = open.root.clone();
+            tokio::task::spawn_blocking(move || {
+                let still = |path: &String| capture_driver::outgrown_on_disk(&root, path);
+                synced.into_iter().filter(still).collect()
+            })
+            .await
+            .unwrap_or_default()
+        };
+        let set_aside: Vec<Value> = open
+            .actor
+            .set_aside_files(open.workspace_id.clone(), open.root.clone())
+            .await
+            .map_err(map_runtime)?
+            .into_iter()
+            .map(
+                |files| json!({"reason": files.reason, "count": files.count, "paths": files.paths}),
+            )
+            .collect();
         let guard = lock(&open.capture);
         Ok(match guard.as_ref() {
             Some(driver) => {
@@ -638,6 +682,8 @@ impl EngineService {
                     "mergeRemovals": merge_removals,
                     "heldFiles": held_files,
                     "outsideChanges": outside_changes,
+                    "outgrownFiles": outgrown,
+                    "setAsideFiles": set_aside,
                     "deferredWrites": driver.status().deferred_writes(),
                     "recoveryUnavailable": recovery_unavailable,
                     "retainedCopies": retained_copies,
@@ -662,6 +708,8 @@ impl EngineService {
                 "mergeRemovals": merge_removals,
                 "heldFiles": held_files,
                 "outsideChanges": outside_changes,
+                "outgrownFiles": outgrown,
+                "setAsideFiles": set_aside,
                 "deferredWrites": [],
                 "recoveryUnavailable": recovery_unavailable,
                 "retainedCopies": retained_copies,
@@ -762,16 +810,12 @@ impl EngineService {
         let mut landed = None;
         if dohc_engine_files::workspace_recovery_unavailable(&open.root) {
             let cancellation = OperationCancellation::new(ctx);
-            let _capture = tokio::select! {
-                biased;
-                () = cancellation.token.cancelled() => return Err(cancellation.interruption("file recovery")),
-                guard = Arc::clone(&open.capture_apply_gate).lock_owned() => guard,
-            };
-            let _sessions = tokio::select! {
-                biased;
-                () = cancellation.token.cancelled() => return Err(cancellation.interruption("file recovery")),
-                guard = Arc::clone(&open.session_ops).lock_owned() => guard,
-            };
+            let _capture = cancellation
+                .lock_gate(&open.capture_apply_gate, "file recovery")
+                .await?;
+            let _sessions = self
+                .mutation_session_guard(&open, &cancellation, "file recovery")
+                .await?;
             open.actor
                 .materialize_replay_pending_for_fence(
                     open.root.clone(),
@@ -854,20 +898,11 @@ impl EngineService {
         let author_json = validated_author(params.author.as_ref())?;
         let open = self.open(handle.as_ref())?;
         let cancellation = OperationCancellation::new(ctx);
-        let _apply = tokio::select! {
-            biased;
-            () = cancellation.token.cancelled() => {
-                return Err(cancellation.interruption("capture.setAuthor (queued)"));
-            }
-            guard = Arc::clone(&open.capture_apply_gate).lock_owned() => guard,
-        };
+        let _apply = cancellation
+            .lock_gate(&open.capture_apply_gate, "capture.setAuthor (queued)")
+            .await?;
         let capture = lock(&open.capture);
-        let driver = capture.as_ref().ok_or_else(|| {
-            WireError::new(
-                ErrorCode::WorkspaceUnavailable,
-                "capture driver unavailable",
-            )
-        })?;
+        let driver = capture.as_ref().ok_or_else(capture_unavailable)?;
         driver.set_author_json(author_json);
         Ok(json!({ "updated": true }))
     }
@@ -895,13 +930,9 @@ impl EngineService {
             ));
         }
         let cancellation = OperationCancellation::new(ctx);
-        let guard = tokio::select! {
-            biased;
-            () = cancellation.token.cancelled() => {
-                return Err(cancellation.interruption("capture.hold (queued)"));
-            }
-            guard = Arc::clone(&open.capture_apply_gate).lock_owned() => guard,
-        };
+        let guard = cancellation
+            .lock_gate(&open.capture_apply_gate, "capture.hold (queued)")
+            .await?;
         if let Some(operation) = &params.operation_id {
             open.actor
                 .admit_history_operation(open.workspace_id.clone(), operation.clone())
@@ -991,7 +1022,7 @@ impl EngineService {
                 "capture.moveFile needs the workspace's owning handle",
             ));
         }
-        require_capture_hold(&open, Some(&params.hold_id))?;
+        capture_operation_id(&open, Some(&params.hold_id))?;
         let from = tracked_relative_path(&params.from_path)?;
         let to = tracked_relative_path(&params.to_path)?;
         let root = open.root.clone();
@@ -1007,24 +1038,6 @@ impl EngineService {
 
 #[cfg(test)]
 mod tests {
-    #[tokio::test]
-    async fn duplicate_refuses_forged_operation_and_hold_ids() {
-        assert!(serde_json::from_value::<super::CaptureDuplicateParams>(serde_json::json!({"holdId":"hold-forged","fromPath":"a.md","toPath":"b.md","operationId":"dohc-operation:forged"})).is_err());
-        let scratch = dohc_engine_testkit::ScratchDir::new().unwrap();
-        let supervisor = Box::leak(Box::new(dohc_engine_runtime::WorkspaceSupervisor::new()));
-        let service = crate::EngineService::with_supervisor(supervisor);
-        let opened = service.workspace_open(&dohc_engine_protocol::transport::RequestContext::unbounded(), serde_json::json!({"rootDir":scratch.path().to_string_lossy(),"workspaceId":"duplicate-forged","captureMode":"none"})).await.unwrap();
-        let handle: dohc_engine_protocol::wire::WorkspaceHandle =
-            serde_json::from_value(opened["workspace"].clone()).unwrap();
-        let result = service
-            .capture_duplicate_file(
-                Some(handle.clone()),
-                serde_json::json!({"holdId":"hold-forged","fromPath":"a.md","toPath":"b.md"}),
-            )
-            .await;
-        assert!(result.is_err(), "an arbitrary id never admits a Duplicate");
-        service.workspace_close(Some(handle)).await.unwrap();
-    }
     use crate::EngineService;
     use crate::capture_driver;
     use crate::lock;
@@ -1054,7 +1067,7 @@ mod tests {
         probe: &capture_driver::CaptureApplyProbe,
     ) {
         let driver = lock(&open.capture).take().unwrap();
-        probe.stop_task_for_test(false);
+        probe.stop_task_for_test();
         tokio::time::timeout(std::time::Duration::from_secs(20), async {
             while !driver.is_finished() {
                 tokio::task::yield_now().await;
@@ -1167,7 +1180,7 @@ mod tests {
         assert!(!outside.path().join("target").exists());
     }
 
-    async fn lease_fixture() -> (ScratchDir, EngineService, WorkspaceHandle) {
+    async fn workspace_without_capture() -> (ScratchDir, EngineService, WorkspaceHandle) {
         let scratch = ScratchDir::new().expect("scratch");
         let supervisor: &'static WorkspaceSupervisor =
             Box::leak(Box::new(WorkspaceSupervisor::new()));
@@ -1177,7 +1190,7 @@ mod tests {
                 &RequestContext::unbounded(),
                 json!({
                     "rootDir": scratch.path().to_string_lossy(),
-                    "workspaceId": "capture-hold-lease",
+                    "workspaceId": "capture-test",
                     "captureMode": "none",
                 }),
             )
@@ -1187,9 +1200,52 @@ mod tests {
         (scratch, service, handle)
     }
 
+    #[tokio::test]
+    async fn watcher_status_reports_copy_read_failures() {
+        let (_scratch, service, handle) = workspace_without_capture().await;
+        let open = service.open(Some(&handle)).unwrap();
+        let db = rusqlite::Connection::open(open.actor.database_path()).unwrap();
+        // Keep the actor and other notice reads live while one query fails.
+        for table in [
+            "materialization_displacements",
+            #[cfg(unix)]
+            "materialization_retained",
+        ] {
+            db.execute_batch(&format!("ALTER TABLE {table} RENAME TO unavailable"))
+                .unwrap();
+            let error = service
+                .watcher_status(Some(handle.clone()))
+                .await
+                .unwrap_err();
+            assert_eq!(error.message, "state-corrupt", "{table}");
+            db.execute_batch(&format!("ALTER TABLE unavailable RENAME TO {table}"))
+                .unwrap();
+        }
+        let status = service.watcher_status(Some(handle.clone())).await.unwrap();
+        assert_eq!(status["keptFiles"], json!([]));
+        assert_eq!(status["retainedCopies"], json!({"count": 0, "bytes": 0}));
+        drop(db);
+        service.workspace_close(Some(handle)).await.unwrap();
+    }
+
+    #[tokio::test]
+    async fn duplicate_refuses_forged_operation_and_hold_ids() {
+        let params = json!({"holdId":"hold-forged","fromPath":"a.md","toPath":"b.md"});
+        let mut forged = params.clone();
+        forged["operationId"] = json!("dohc-operation:forged");
+        assert!(serde_json::from_value::<super::CaptureDuplicateParams>(forged).is_err());
+        let (_scratch, service, handle) = workspace_without_capture().await;
+        let error = service
+            .capture_duplicate_file(Some(handle.clone()), params)
+            .await
+            .unwrap_err();
+        assert_eq!(error.message, "capture-hold-ended");
+        service.workspace_close(Some(handle)).await.unwrap();
+    }
+
     #[tokio::test(start_paused = true)]
     async fn renewed_capture_hold_survives_its_first_deadline_then_expires() {
-        let (_scratch, service, handle) = lease_fixture().await;
+        let (_scratch, service, handle) = workspace_without_capture().await;
         let open = service.open(Some(&handle)).expect("open handle");
         let reply = service
             .capture_hold(
@@ -1221,7 +1277,7 @@ mod tests {
                 .expect("late renew"),
             json!({ "renewed": false })
         );
-        assert!(super::require_capture_hold(&open, reply["holdId"].as_str()).is_err());
+        assert!(super::capture_operation_id(&open, reply["holdId"].as_str()).is_err());
         service.workspace_close(Some(handle)).await.expect("close");
     }
 }

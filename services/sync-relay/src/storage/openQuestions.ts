@@ -13,8 +13,6 @@ import type { SqliteDb } from "./types";
 import { ownsWorkspace } from "./workspaceOwner";
 import { getEpochLogFloor } from "./workspaces";
 
-export { decisionApplies };
-
 /**
  * The most decisions one read takes, across the account's workspaces: a question is one, and its answer another. One
  * counts again for each further DECISION_BYTES it holds, which only a poll with long choices does.

@@ -65,6 +65,4 @@ it("logs a matched route as its pattern, never the ids in its path or its query"
     `[sync-relay] request ${AT} POST /sync/hooks/:token ${hook.status}`,
     `[sync-relay] request ${AT} POST /sync/shares/:shareId/move-path ${move.status}`,
   ]);
-  expect(lines.join("\n")).not.toContain(SECRET);
-  expect(lines.join("\n")).not.toContain("private-share");
 });

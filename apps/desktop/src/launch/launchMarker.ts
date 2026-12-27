@@ -112,9 +112,8 @@ export function beginLaunch(
   path: string,
   version: string,
   checkedPass: string | null,
-  fs: MarkerFileSystem = nodeFileSystem,
 ): LaunchRecord {
-  current = openLaunchMarker(path, version, checkedPass, fs);
+  current = openLaunchMarker(path, version, checkedPass);
   return current;
 }
 

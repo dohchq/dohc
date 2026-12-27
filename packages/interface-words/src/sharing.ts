@@ -151,9 +151,7 @@ export const sharingWords = {
   copyInvitation: "Copy invitation",
   endShareMenu: "End share…",
   endShare: "End share",
-  cancel: "Cancel",
   undo: "Undo",
-  unnamedPerson: "Unnamed person",
   /** The phone's alert names what it ends, where the desktop asks "End this share?" beside the row. */
   endTitle: (file: string) => `End the share of ${file}?`,
   endBody: (recipients: readonly string[]) =>
@@ -174,6 +172,4 @@ export const sharingWords = {
   alreadyEnded: (subject: string) =>
     `${subject[0]?.toUpperCase() ?? ""}${subject.slice(1)} has already ended.`,
   endFailed: (subject: string) => `dohc could not end ${subject}.`,
-  /** The Share hint: shares end from Sharing. */
-  endAnytime: "You can end this share anytime from Sharing.",
 } as const;

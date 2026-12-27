@@ -34,9 +34,9 @@ use self::graph::expand_graph_neighborhood;
 use self::rank::{RRF_K, ScoreDocument, rrf_fuse, score_document_bm25f};
 use self::text::{
     MAX_SNIPPET_CHARS, MAX_TITLE_CHARS, ParsedQuery, collapse_whitespace, escape_like_pattern,
-    extract_best_snippet, extract_markdown_heading, fallback_title_from_path, fts_match_and,
-    fts_match_or, normalize_filter_prefix, parse_query, path_matches_prefix,
-    redact_file_references, render_field_value_json, strip_markdown_frontmatter, truncate_chars,
+    extract_best_snippet, fallback_title_from_path, fts_match_and, fts_match_or,
+    normalize_filter_prefix, parse_query, path_matches_prefix, redact_file_references,
+    render_field_value_json, strip_markdown_frontmatter, truncate_chars,
 };
 
 pub const DEFAULT_RETRIEVAL_LIMIT: usize = 15;
@@ -201,6 +201,41 @@ pub struct RetrievalHit {
     pub related: Vec<RetrievalRelatedEdge>,
 }
 
+impl RetrievalHit {
+    fn new(
+        id: String,
+        kind: RetrievalKind,
+        title: String,
+        snippet: String,
+        matched_terms: Vec<String>,
+    ) -> Self {
+        Self {
+            id,
+            kind,
+            title,
+            snippet,
+            matched_terms,
+            related: Vec::new(),
+            path: None,
+            object_id: None,
+            collection_kind: None,
+            collection_path: None,
+            dataset_path: None,
+            record_id: None,
+            fields: None,
+            record_count: None,
+            matched_fields: None,
+            thread_id: None,
+            message_id: None,
+            author: None,
+            created_at_ms: None,
+            channel_name: None,
+            channel_wire_id: None,
+            linked_file_path: None,
+        }
+    }
+}
+
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct RetrievalNeighborVia {
@@ -290,10 +325,6 @@ pub(crate) fn resolve_live_file_head(
                SELECT content_kind, blob_sha256, 1 AS prio \
                FROM fork_base_snapshots \
                WHERE workspace_id = ?1 AND version_id = ?2 AND object_id = ?3 \
-                 AND NOT EXISTS ( \
-                   SELECT 1 FROM snapshots s \
-                   WHERE s.workspace_id = ?1 AND s.version_id = ?2 AND s.object_id = ?3 \
-                 ) \
              ) ORDER BY prio LIMIT 1",
         )?
         .query_row(params![workspace_id, version_id, object_id], |row| {
@@ -442,76 +473,44 @@ pub(crate) fn redact_text_for_policy(
     if !text.contains("[[") && !text.contains("](") && !text.contains("@[") {
         return text.to_owned();
     }
-    let policy_degraded = policy.is_degraded();
+    enum Reference {
+        Wiki,
+        Markdown,
+        Mention,
+    }
     let src = source_path.unwrap_or("");
+    let allowed = |target: &str, kind: Reference| {
+        if policy.is_degraded() {
+            return false;
+        }
+        let path = target.split(['#', '?']).next().unwrap_or(target).trim();
+        if path.is_empty() {
+            return true;
+        }
+        if let Some(resolved) = resolver.and_then(|res| match kind {
+            Reference::Wiki => res.resolve(src, path),
+            Reference::Markdown => res.resolve_markdown(src, path),
+            Reference::Mention => res.resolve("", path),
+        }) {
+            return path_is_search_indexed(policy, resolved);
+        }
+        if matches!(kind, Reference::Wiki) {
+            let candidate = path.trim_start_matches('/');
+            return path_is_search_indexed(policy, candidate)
+                && (candidate.contains('.')
+                    || path_is_search_indexed(policy, &format!("{candidate}.md")));
+        }
+        path_is_search_indexed(
+            policy,
+            path.trim_start_matches("./").trim_start_matches('/'),
+        )
+    };
     redact_file_references(
         text,
-        |target| {
-            if policy_degraded {
-                return false;
-            }
-            let target_path = target.split(['#', '?']).next().unwrap_or(target).trim();
-            if target_path.is_empty() {
-                return true;
-            }
-            if let Some(res) = resolver
-                && let Some(resolved) = res.resolve(src, target_path)
-            {
-                return path_is_search_indexed(policy, resolved);
-            }
-            let candidate = target_path.trim_start_matches('/');
-            let with_md = if candidate.contains('.') {
-                candidate.to_owned()
-            } else {
-                format!("{candidate}.md")
-            };
-            path_is_search_indexed(policy, candidate) && path_is_search_indexed(policy, &with_md)
-        },
-        |target| {
-            if policy_degraded {
-                return false;
-            }
-            let target_path = target.split(['#', '?']).next().unwrap_or(target).trim();
-            if target_path.is_empty() {
-                return true;
-            }
-            if let Some(res) = resolver
-                && let Some(resolved) = res.resolve_markdown(src, target_path)
-            {
-                return path_is_search_indexed(policy, resolved);
-            }
-            let normalized = target_path.trim_start_matches("./").trim_start_matches('/');
-            path_is_search_indexed(policy, normalized)
-        },
-        |target| {
-            if policy_degraded {
-                return false;
-            }
-            let target_path = target.split(['#', '?']).next().unwrap_or(target).trim();
-            if target_path.is_empty() {
-                return true;
-            }
-            if let Some(res) = resolver
-                && let Some(resolved) = res.resolve("", target_path)
-            {
-                return path_is_search_indexed(policy, resolved);
-            }
-            let normalized = target_path.trim_start_matches("./").trim_start_matches('/');
-            path_is_search_indexed(policy, normalized)
-        },
+        |target| allowed(target, Reference::Wiki),
+        |target| allowed(target, Reference::Markdown),
+        |target| allowed(target, Reference::Mention),
     )
-}
-
-fn extract_full_heading(body: &str) -> Option<String> {
-    if let Some(heading) = extract_markdown_heading(body) {
-        return Some(heading);
-    }
-    strip_markdown_frontmatter(body)
-        .lines()
-        .find_map(|line| line.strip_prefix("# "))
-        .map(|heading| heading.trim().trim_end_matches('#').trim())
-        .filter(|heading| !heading.is_empty())
-        .map(|heading| truncate_chars(heading, 4096))
 }
 
 pub(crate) fn resolve_live_file_title(
@@ -528,14 +527,20 @@ pub(crate) fn resolve_live_file_title(
             .prepare_cached(
                 "SELECT s.title FROM link_sources s \
                  WHERE s.workspace_id = ?1 AND s.version_id = ?2 AND s.object_id = ?3 \
-                   AND s.status = 'indexed' AND s.source_hash = ?4 \
+                   AND s.status = 'indexed' AND s.source_hash = ?4 AND s.parser_generation = ?5 \
                    AND NOT EXISTS(SELECT 1 FROM link_pending p \
                                   WHERE p.workspace_id = s.workspace_id \
                                     AND p.version_id = s.version_id \
                                     AND p.object_id = s.object_id)",
             )?
             .query_row(
-                params![workspace_id, version_id, head.object_id, source_hash],
+                params![
+                    workspace_id,
+                    version_id,
+                    head.object_id,
+                    source_hash,
+                    crate::links::PARSER_GENERATION
+                ],
                 |row| row.get(0),
             )
             .optional()?,
@@ -547,14 +552,14 @@ pub(crate) fn resolve_live_file_title(
     {
         title
     } else if let Some(body) = preloaded_body {
-        extract_full_heading(body).unwrap_or_else(|| fallback_title_from_path(&head.path))
+        crate::links::first_heading(body).unwrap_or_else(|| fallback_title_from_path(&head.path))
     } else {
         let fetched = load_file_body_capped(conn, head.blob_sha256.as_deref(), 16 * 1024)?;
         fetched
             .as_deref()
             .map(|text| extract_search_text(&head.path, text))
             .as_deref()
-            .and_then(extract_full_heading)
+            .and_then(crate::links::first_heading)
             .unwrap_or_else(|| fallback_title_from_path(&head.path))
     };
 
@@ -613,10 +618,6 @@ impl SurfaceMask {
             " AND substr({path},1,instr({path} || '/', '/') - 1) NOT IN (SELECT value FROM json_each(?{n}))"
         )
     }
-
-    fn wants_any_file_surface(&self) -> bool {
-        self.page || self.collection || self.record
-    }
 }
 
 struct ScoredCandidate {
@@ -624,6 +625,7 @@ struct ScoredCandidate {
     bm25f_score: f64,
 }
 
+#[derive(Default)]
 struct CandidatePool {
     items: HashMap<String, ScoredCandidate>,
     file_fts_order: Vec<String>,
@@ -633,24 +635,6 @@ struct CandidatePool {
 }
 
 impl CandidatePool {
-    fn new() -> Self {
-        Self {
-            items: HashMap::new(),
-            file_fts_order: Vec::new(),
-            chat_fts_order: Vec::new(),
-            scan_saturated: false,
-            hydrated_bytes: 0,
-        }
-    }
-
-    fn record_file_fts_rank(&mut self, id: &str) {
-        self.file_fts_order.push(id.to_owned());
-    }
-
-    fn record_chat_fts_rank(&mut self, id: &str) {
-        self.chat_fts_order.push(id.to_owned());
-    }
-
     fn insert_or_improve(&mut self, candidate: ScoredCandidate) {
         if let Some(existing) = self.items.get_mut(&candidate.hit.id) {
             if candidate.bm25f_score > existing.bm25f_score {
@@ -831,30 +815,6 @@ pub(crate) fn retrieve_workspace_on_conn(
     search_index_building: bool,
     token: &CancellationToken,
 ) -> Result<RetrievalResponse, RuntimeError> {
-    retrieve_workspace_on_conn_inner(
-        conn,
-        policy,
-        workspace_id,
-        version_id,
-        request,
-        resolver,
-        search_index_building,
-        token,
-    )
-    .map_err(|err| map_runtime_or_cancelled(err, token))
-}
-
-#[allow(clippy::too_many_arguments)]
-fn retrieve_workspace_on_conn_inner(
-    conn: &Connection,
-    policy: &SearchPolicySnapshot,
-    workspace_id: &str,
-    version_id: &str,
-    request: &RetrievalRequest,
-    resolver: Option<&Resolver>,
-    search_index_building: bool,
-    token: &CancellationToken,
-) -> Result<RetrievalResponse, RuntimeError> {
     if token.is_cancelled() {
         return Err(RuntimeError::Cancelled);
     }
@@ -895,9 +855,9 @@ fn retrieve_workspace_on_conn_inner(
         }
     };
 
-    let mut pool = CandidatePool::new();
+    let mut pool = CandidatePool::default();
 
-    if !policy_degraded && mask.wants_any_file_surface() {
+    if !policy_degraded {
         if mask.collection {
             collect_document_collections(
                 conn,
@@ -970,24 +930,11 @@ fn retrieve_workspace_on_conn_inner(
     bm25f_ranked.sort_by(|a, b| b.1.total_cmp(&a.1).then_with(|| a.0.cmp(&b.0)));
     let bm25f_ids: Vec<String> = bm25f_ranked.into_iter().map(|(id, _)| id).collect();
 
-    let file_fts_ids: Vec<String> = pool
-        .file_fts_order
-        .iter()
-        .filter(|id| pool.items.contains_key(id.as_str()))
-        .cloned()
-        .collect();
-    let chat_fts_ids: Vec<String> = pool
-        .chat_fts_order
-        .iter()
-        .filter(|id| pool.items.contains_key(id.as_str()))
-        .cloned()
-        .collect();
-
     let fused = rrf_fuse(
         &[
             (&bm25f_ids, 1.5),
-            (&file_fts_ids, 1.0),
-            (&chat_fts_ids, 1.0),
+            (&pool.file_fts_order, 1.0),
+            (&pool.chat_fts_order, 1.0),
         ],
         RRF_K,
     );
@@ -1146,24 +1093,11 @@ fn collect_document_collections(
         .collect::<rusqlite::Result<Vec<_>>>()
         .map_err(SearchError::from)?;
 
-    if rows.len() >= COLLECTION_SCAN_CAP {
-        pool.scan_saturated = true;
-    }
+    pool.scan_saturated |= rows.len() >= COLLECTION_SCAN_CAP;
 
     for (collection_path, schema_path) in rows {
         if token.is_cancelled() {
             return Err(RuntimeError::Cancelled);
-        }
-        if let Some(filter) = collection_filter
-            && collection_path != filter
-        {
-            continue;
-        }
-        if let Some(prefix) = path_prefix
-            && !path_matches_prefix(&collection_path, prefix)
-            && !path_matches_prefix(&schema_path, prefix)
-        {
-            continue;
         }
         let Some(head) =
             resolve_live_file_head_by_path(conn, policy, workspace_id, version_id, &schema_path)?
@@ -1240,36 +1174,25 @@ fn collect_document_collections(
             &collection_path,
             token,
         )?;
-        if count_saturated {
-            pool.scan_saturated = true;
-        }
+        pool.scan_saturated |= count_saturated;
 
         let snippet = build_collection_snippet(&description, &field_names);
         let id = format!("collection:document:{collection_path}");
         pool.insert_or_improve(ScoredCandidate {
             hit: RetrievalHit {
-                id,
-                kind: RetrievalKind::Collection,
-                title,
                 path: Some(schema_path),
                 object_id: Some(head.object_id),
                 collection_kind: Some(RetrievalCollectionKind::Document),
                 collection_path: Some(collection_path),
-                dataset_path: None,
-                record_id: None,
                 fields: Some(field_names),
                 record_count,
-                matched_fields: None,
-                thread_id: None,
-                message_id: None,
-                author: None,
-                created_at_ms: None,
-                channel_name: None,
-                channel_wire_id: None,
-                linked_file_path: None,
-                snippet,
-                matched_terms: scored.matched_terms,
-                related: Vec::new(),
+                ..RetrievalHit::new(
+                    id,
+                    RetrievalKind::Collection,
+                    title,
+                    snippet,
+                    scored.matched_terms,
+                )
             },
             bm25f_score: scored.score,
         });
@@ -1386,33 +1309,16 @@ fn collect_transactional_datasets(
         .collect::<rusqlite::Result<Vec<_>>>()
         .map_err(SearchError::from)?;
 
-    if rows.len() >= DATASET_SCAN_CAP {
-        pool.scan_saturated = true;
-    }
+    pool.scan_saturated |= rows.len() >= DATASET_SCAN_CAP;
 
     for (object_id, path) in rows {
         if token.is_cancelled() {
             return Err(RuntimeError::Cancelled);
         }
-        if path.starts_with("revisions/") || path.contains("/revisions/") {
-            continue;
-        }
         let parent_dir = path
             .rsplit_once('/')
             .map(|(dir, _)| dir.to_owned())
             .unwrap_or_else(|| ".".to_owned());
-        if let Some(filter) = collection_filter
-            && parent_dir != filter
-            && path != filter
-        {
-            continue;
-        }
-        if let Some(prefix) = path_prefix
-            && !path_matches_prefix(&path, prefix)
-            && !path_matches_prefix(&parent_dir, prefix)
-        {
-            continue;
-        }
         let Some(head) =
             resolve_live_file_head(conn, policy, workspace_id, version_id, &object_id)?
         else {
@@ -1443,18 +1349,21 @@ fn collect_transactional_datasets(
             continue;
         };
 
+        let clean = |value: &str| {
+            collapse_whitespace(&redact_text_for_policy(
+                value,
+                Some(&head.path),
+                policy,
+                resolver,
+            ))
+        };
         let mut table_names = Vec::new();
         let mut field_names = Vec::new();
         let mut seen_fields = HashSet::new();
         if let Some(tables) = parsed.get("tables").and_then(Value::as_array) {
             for table in tables.iter().take(DATASET_MAX_TABLES) {
                 if let Some(tname) = table.get("name").and_then(Value::as_str) {
-                    let clean_table = collapse_whitespace(&redact_text_for_policy(
-                        tname,
-                        Some(&head.path),
-                        policy,
-                        resolver,
-                    ));
+                    let clean_table = clean(tname);
                     if !clean_table.is_empty() {
                         table_names.push(clean_table);
                     }
@@ -1462,12 +1371,7 @@ fn collect_transactional_datasets(
                 if let Some(fields) = table.get("fields").and_then(Value::as_array) {
                     for field in fields.iter().take(DATASET_MAX_FIELDS) {
                         if let Some(fname) = field.get("name").and_then(Value::as_str) {
-                            let clean_field = collapse_whitespace(&redact_text_for_policy(
-                                fname,
-                                Some(&head.path),
-                                policy,
-                                resolver,
-                            ));
+                            let clean_field = clean(fname);
                             if !clean_field.is_empty() && seen_fields.insert(clean_field.clone()) {
                                 field_names.push(clean_field);
                             }
@@ -1480,12 +1384,7 @@ fn collect_transactional_datasets(
         if let Some(ops) = parsed.get("operations").and_then(Value::as_array) {
             for op in ops.iter().take(DATASET_MAX_OPERATIONS) {
                 if let Some(label) = op.get("label").and_then(Value::as_str) {
-                    let clean_label = collapse_whitespace(&redact_text_for_policy(
-                        label,
-                        Some(&head.path),
-                        policy,
-                        resolver,
-                    ));
+                    let clean_label = clean(label);
                     if !clean_label.is_empty() {
                         op_labels.push(clean_label);
                     }
@@ -1493,12 +1392,7 @@ fn collect_transactional_datasets(
             }
         }
 
-        let redacted_name = collapse_whitespace(&redact_text_for_policy(
-            name,
-            Some(&head.path),
-            policy,
-            resolver,
-        ));
+        let redacted_name = clean(name);
         let title = if redacted_name.is_empty() {
             fallback_title_from_path(&parent_dir)
         } else {
@@ -1532,28 +1426,19 @@ fn collect_transactional_datasets(
         let id = format!("collection:transactional:{}", head.path);
         pool.insert_or_improve(ScoredCandidate {
             hit: RetrievalHit {
-                id,
-                kind: RetrievalKind::Collection,
-                title,
                 path: Some(head.path.clone()),
                 object_id: Some(head.object_id),
                 collection_kind: Some(RetrievalCollectionKind::Transactional),
                 collection_path: Some(parent_dir),
                 dataset_path: Some(head.path),
-                record_id: None,
                 fields: Some(emitted_fields),
-                record_count: None,
-                matched_fields: None,
-                thread_id: None,
-                message_id: None,
-                author: None,
-                created_at_ms: None,
-                channel_name: None,
-                channel_wire_id: None,
-                linked_file_path: None,
-                snippet: truncate_chars(&summary, MAX_SNIPPET_CHARS),
-                matched_terms: scored.matched_terms,
-                related: Vec::new(),
+                ..RetrievalHit::new(
+                    id,
+                    RetrievalKind::Collection,
+                    title,
+                    truncate_chars(&summary, MAX_SNIPPET_CHARS),
+                    scored.matched_terms,
+                )
             },
             bm25f_score: scored.score,
         });
@@ -1599,9 +1484,7 @@ fn collect_file_and_record_candidates(
                 collection_filter,
                 FTS_AND_CANDIDATE_CAP,
             )?;
-            if saturated {
-                pool.scan_saturated = true;
-            }
+            pool.scan_saturated |= saturated;
             fts_rows.extend(rows);
         }
         if fts_rows.len() < 40
@@ -1617,9 +1500,7 @@ fn collect_file_and_record_candidates(
                 collection_filter,
                 FTS_OR_CANDIDATE_CAP,
             )?;
-            if saturated {
-                pool.scan_saturated = true;
-            }
+            pool.scan_saturated |= saturated;
             fts_rows.extend(rows);
         }
         for object_id in fts_rows {
@@ -1638,9 +1519,7 @@ fn collect_file_and_record_candidates(
             collection_filter,
             SHORT_QUERY_FILE_SCAN_CAP,
         )?;
-        if saturated {
-            pool.scan_saturated = true;
-        }
+        pool.scan_saturated |= saturated;
         for object_id in short_rows {
             if seen_objects.insert(object_id.clone()) {
                 candidate_objects.push((object_id, false));
@@ -1661,9 +1540,7 @@ fn collect_file_and_record_candidates(
         path_prefix,
         collection_filter,
     )?;
-    if path_saturated {
-        pool.scan_saturated = true;
-    }
+    pool.scan_saturated |= path_saturated;
     for object_id in path_title_rows {
         if seen_objects.insert(object_id.clone()) {
             candidate_objects.push((object_id, false));
@@ -1680,9 +1557,7 @@ fn collect_file_and_record_candidates(
             path_prefix,
             collection_filter,
         )?;
-        if fields_saturated {
-            pool.scan_saturated = true;
-        }
+        pool.scan_saturated |= fields_saturated;
         for object_id in field_rows {
             if seen_objects.insert(object_id.clone()) {
                 candidate_objects.push((object_id, false));
@@ -1818,7 +1693,7 @@ fn collect_file_and_record_candidates(
             None => format!("page:{}", head.object_id),
         };
         if from_fts {
-            pool.record_file_fts_rank(&id);
+            pool.file_fts_order.push(id.clone());
         }
 
         let matched_fields = if kind == RetrievalKind::Record {
@@ -1852,28 +1727,12 @@ fn collect_file_and_record_candidates(
 
         pool.insert_or_improve(ScoredCandidate {
             hit: RetrievalHit {
-                id,
-                kind,
-                title,
                 path: Some(head.path),
                 object_id: Some(head.object_id),
-                collection_kind: None,
                 collection_path,
-                dataset_path: None,
                 record_id,
-                fields: None,
-                record_count: None,
                 matched_fields,
-                thread_id: None,
-                message_id: None,
-                author: None,
-                created_at_ms: None,
-                channel_name: None,
-                channel_wire_id: None,
-                linked_file_path: None,
-                snippet,
-                matched_terms: scored.matched_terms,
-                related: Vec::new(),
+                ..RetrievalHit::new(id, kind, title, snippet, scored.matched_terms)
             },
             bm25f_score: scored.score,
         });
@@ -2060,16 +1919,11 @@ fn query_file_fts_short_scan(
     Ok((out, saw_oversized || inspected >= scan_cap))
 }
 
-#[allow(clippy::too_many_arguments)]
-fn query_path_and_title_candidates(
-    conn: &Connection,
-    workspace_id: &str,
-    version_id: &str,
+fn metadata_match_sql(
     query: &ParsedQuery,
-    mask: &SurfaceMask,
-    path_prefix: Option<&str>,
-    collection_filter: Option<&str>,
-) -> Result<(Vec<String>, bool), SearchError> {
+    bindings: &mut Vec<rusqlite::types::Value>,
+    [left, right]: [&'static str; 2],
+) -> Option<String> {
     let mut probe_terms: Vec<&str> = query
         .terms
         .iter()
@@ -2082,24 +1936,42 @@ fn query_path_and_title_candidates(
         })
         .take(6)
         .collect();
-    if probe_terms.is_empty() {
-        return Ok((Vec::new(), false));
-    }
     probe_terms.sort();
     probe_terms.dedup();
-
+    if probe_terms.is_empty() {
+        return None;
+    }
     let mut clauses = Vec::with_capacity(probe_terms.len());
+    for term in probe_terms {
+        bindings.push(escape_like_pattern(term).into());
+        let i = bindings.len();
+        clauses.push(format!(
+            "(lower({left}) LIKE ?{i} ESCAPE '\\' OR lower({right}) LIKE ?{i} ESCAPE '\\')"
+        ));
+    }
+    Some(clauses.join(" OR "))
+}
+
+fn query_path_and_title_candidates(
+    conn: &Connection,
+    workspace_id: &str,
+    version_id: &str,
+    query: &ParsedQuery,
+    mask: &SurfaceMask,
+    path_prefix: Option<&str>,
+    collection_filter: Option<&str>,
+) -> Result<(Vec<String>, bool), SearchError> {
     let mut bind_values: Vec<rusqlite::types::Value> = vec![
         rusqlite::types::Value::Text(workspace_id.to_owned()),
         rusqlite::types::Value::Text(version_id.to_owned()),
     ];
-    for term in &probe_terms {
-        let param_idx = bind_values.len() + 1;
-        clauses.push(format!(
-            "(lower(a.path) LIKE ?{param_idx} ESCAPE '\\' OR lower(coalesce(ls.title, '')) LIKE ?{param_idx} ESCAPE '\\')"
-        ));
-        bind_values.push(rusqlite::types::Value::Text(escape_like_pattern(term)));
-    }
+    let Some(conditions) = metadata_match_sql(
+        query,
+        &mut bind_values,
+        ["a.path", "coalesce(ls.title, '')"],
+    ) else {
+        return Ok((Vec::new(), false));
+    };
     let scope_sql =
         append_file_scope_sql(&mut bind_values, "a", mask, path_prefix, collection_filter);
     let limit_idx = bind_values.len() + 1;
@@ -2113,9 +1985,8 @@ fn query_path_and_title_candidates(
            ON ls.workspace_id = a.workspace_id AND ls.version_id = a.version_id \
           AND ls.object_id = a.object_id AND ls.status = 'indexed' \
          WHERE a.workspace_id = ?1 AND a.version_id = ?2{scope_sql} \
-           AND ({}) \
-         LIMIT ?{limit_idx}",
-        clauses.join(" OR ")
+           AND ({conditions}) \
+         LIMIT ?{limit_idx}"
     );
     let mut stmt = conn.prepare(&sql)?;
     let out = stmt
@@ -2136,36 +2007,15 @@ fn query_record_field_candidates(
     path_prefix: Option<&str>,
     collection_filter: Option<&str>,
 ) -> Result<(Vec<String>, bool), SearchError> {
-    let mut probe_terms: Vec<&str> = query
-        .terms
-        .iter()
-        .map(|term| {
-            if term.stem.chars().count() >= 3 {
-                term.stem.as_str()
-            } else {
-                term.raw.as_str()
-            }
-        })
-        .take(6)
-        .collect();
-    if probe_terms.is_empty() {
-        return Ok((Vec::new(), false));
-    }
-    probe_terms.sort();
-    probe_terms.dedup();
-
-    let mut clauses = Vec::with_capacity(probe_terms.len());
     let mut bind_values: Vec<rusqlite::types::Value> = vec![
         rusqlite::types::Value::Text(workspace_id.to_owned()),
         rusqlite::types::Value::Text(version_id.to_owned()),
     ];
-    for term in &probe_terms {
-        let param_idx = bind_values.len() + 1;
-        clauses.push(format!(
-            "(lower(f.field_name) LIKE ?{param_idx} ESCAPE '\\' OR lower(f.value_json) LIKE ?{param_idx} ESCAPE '\\')"
-        ));
-        bind_values.push(rusqlite::types::Value::Text(escape_like_pattern(term)));
-    }
+    let Some(conditions) =
+        metadata_match_sql(query, &mut bind_values, ["f.field_name", "f.value_json"])
+    else {
+        return Ok((Vec::new(), false));
+    };
     let mut extra = mask.exclude_roots(&mut bind_values, "a.path");
     if let Some(filter) = collection_filter {
         let idx = bind_values.len() + 1;
@@ -2191,9 +2041,8 @@ fn query_record_field_candidates(
            ON a.workspace_id = r.workspace_id AND a.version_id = r.version_id \
           AND a.object_id = r.object_id \
          WHERE f.workspace_id = ?1 AND f.version_id = ?2{extra} \
-           AND ({}) \
-         LIMIT ?{limit_idx}",
-        clauses.join(" OR ")
+           AND ({conditions}) \
+         LIMIT ?{limit_idx}"
     );
     let mut stmt = conn.prepare(&sql)?;
     let out = stmt
@@ -2341,17 +2190,9 @@ fn collect_chat_candidates(
         if query.fts_terms.len() >= 2
             && let Some(and_expr) = fts_match_and(&query.fts_terms)
         {
-            let (rows, saturated) = query_chat_fts_ranked(
-                conn,
-                workspace_id,
-                version_id,
-                &and_expr,
-                &scope,
-                CHAT_FTS_CANDIDATE_CAP,
-            )?;
-            if saturated {
-                pool.scan_saturated = true;
-            }
+            let (rows, saturated) =
+                query_chat_fts_ranked(conn, workspace_id, version_id, &and_expr, &scope)?;
+            pool.scan_saturated |= saturated;
             for (tid, mid) in rows {
                 if seen_pairs.insert((tid.clone(), mid.clone())) {
                     raw_hits.push((tid, mid, true));
@@ -2361,17 +2202,9 @@ fn collect_chat_candidates(
         if raw_hits.len() < 40
             && let Some(or_expr) = fts_match_or(&query.fts_terms)
         {
-            let (rows, saturated) = query_chat_fts_ranked(
-                conn,
-                workspace_id,
-                version_id,
-                &or_expr,
-                &scope,
-                CHAT_FTS_CANDIDATE_CAP,
-            )?;
-            if saturated {
-                pool.scan_saturated = true;
-            }
+            let (rows, saturated) =
+                query_chat_fts_ranked(conn, workspace_id, version_id, &or_expr, &scope)?;
+            pool.scan_saturated |= saturated;
             for (tid, mid) in rows {
                 if seen_pairs.insert((tid.clone(), mid.clone())) {
                     raw_hits.push((tid, mid, true));
@@ -2379,17 +2212,9 @@ fn collect_chat_candidates(
             }
         }
     } else {
-        let (rows, saturated) = query_chat_fts_short_scan(
-            conn,
-            workspace_id,
-            version_id,
-            query,
-            &scope,
-            SHORT_QUERY_CHAT_SCAN_CAP,
-        )?;
-        if saturated {
-            pool.scan_saturated = true;
-        }
+        let (rows, saturated) =
+            query_chat_fts_short_scan(conn, workspace_id, version_id, query, &scope)?;
+        pool.scan_saturated |= saturated;
         for (tid, mid) in rows {
             if seen_pairs.insert((tid.clone(), mid.clone())) {
                 raw_hits.push((tid, mid, false));
@@ -2399,9 +2224,7 @@ fn collect_chat_candidates(
 
     let (meta_tids, meta_saturated) =
         query_chat_metadata_candidates(conn, workspace_id, version_id, query, &scope)?;
-    if meta_saturated {
-        pool.scan_saturated = true;
-    }
+    pool.scan_saturated |= meta_saturated;
     for tid in meta_tids {
         let header_id = crate::search::THREAD_HEADER_MESSAGE_ID.to_owned();
         if seen_pairs.insert((tid.clone(), header_id.clone())) {
@@ -2461,9 +2284,7 @@ fn collect_chat_candidates(
         let Some((author, body, oversized, created_at_ms)) = msg_row else {
             continue;
         };
-        if oversized {
-            pool.scan_saturated = true;
-        }
+        pool.scan_saturated |= oversized;
         pool.hydrated_bytes = pool.hydrated_bytes.saturating_add(body.len());
 
         if entry.combined_messages.len() < CHAT_COMBINED_BODY_CAP_BYTES {
@@ -2611,24 +2432,12 @@ fn collect_chat_candidates(
 
         let id = format!("chat:{}", hit.thread_id);
         if hit.from_fts {
-            pool.record_chat_fts_rank(&id);
+            pool.chat_fts_order.push(id.clone());
         }
         let snippet = extract_best_snippet(&hit.best_body, query, MAX_SNIPPET_CHARS);
 
         pool.insert_or_improve(ScoredCandidate {
             hit: RetrievalHit {
-                id,
-                kind: RetrievalKind::Chat,
-                title,
-                path: None,
-                object_id: None,
-                collection_kind: None,
-                collection_path: None,
-                dataset_path: None,
-                record_id: None,
-                fields: None,
-                record_count: None,
-                matched_fields: None,
                 thread_id: Some(hit.thread_id),
                 message_id: hit.best_message_id,
                 author: hit.best_author.map(|a| truncate_chars(&a, 100)),
@@ -2636,9 +2445,13 @@ fn collect_chat_candidates(
                 channel_name: channel_name.map(|c| truncate_chars(&c, 100)),
                 channel_wire_id,
                 linked_file_path,
-                snippet,
-                matched_terms: scored.matched_terms,
-                related: Vec::new(),
+                ..RetrievalHit::new(
+                    id,
+                    RetrievalKind::Chat,
+                    title,
+                    snippet,
+                    scored.matched_terms,
+                )
             },
             bm25f_score: scored.score,
         });
@@ -2669,16 +2482,14 @@ impl ChatScope<'_> {
                             AND t.thread_id = engine_search_chat_messages_fts.thread_id");
         }
         let mut comment = "t.channel_id IS NULL AND t.linked_object_id IS NOT NULL".to_owned();
-        {
-            bindings.push(version.to_owned().into());
-            let n = bindings.len();
-            joins.push_str(&format!(
-                " LEFT JOIN path_aliases a ON a.workspace_id = t.workspace_id \
-                                AND a.version_id = ?{n} AND a.object_id = t.linked_object_id"
-            ));
-            comment.push_str(" AND a.path IS NOT NULL");
-            comment.push_str(&self.mask.exclude_roots(bindings, "a.path"));
-        }
+        bindings.push(version.to_owned().into());
+        let n = bindings.len();
+        joins.push_str(&format!(
+            " LEFT JOIN path_aliases a ON a.workspace_id = t.workspace_id \
+                            AND a.version_id = ?{n} AND a.object_id = t.linked_object_id"
+        ));
+        comment.push_str(" AND a.path IS NOT NULL");
+        comment.push_str(&self.mask.exclude_roots(bindings, "a.path"));
         if let Some(prefix) = self.path_prefix {
             let clause = append_path_prefix_sql(bindings, "a.path", prefix);
             return (joins, format!(" AND {comment} AND {clause}"));
@@ -2700,11 +2511,12 @@ fn query_chat_fts_ranked(
     version_id: &str,
     match_expr: &str,
     scope: &ChatScope<'_>,
-    limit: usize,
 ) -> Result<(Vec<(String, String)>, bool), SearchError> {
     let mut bind_values = vec![workspace_id.to_owned().into(), match_expr.to_owned().into()];
     let (joins, filter) = scope.sql(&mut bind_values, version_id, true);
-    bind_values.push(rusqlite::types::Value::Integer(limit as i64));
+    bind_values.push(rusqlite::types::Value::Integer(
+        CHAT_FTS_CANDIDATE_CAP as i64,
+    ));
     let limit_idx = bind_values.len();
     let sql = format!(
         "SELECT engine_search_chat_messages_fts.thread_id, engine_search_chat_messages_fts.message_id \
@@ -2718,7 +2530,7 @@ fn query_chat_fts_ranked(
             Ok((row.get::<_, String>(0)?, row.get::<_, String>(1)?))
         })?
         .collect::<rusqlite::Result<Vec<_>>>()?;
-    let saturated = rows.len() >= limit;
+    let saturated = rows.len() >= CHAT_FTS_CANDIDATE_CAP;
     Ok((rows, saturated))
 }
 
@@ -2728,7 +2540,6 @@ fn query_chat_fts_short_scan(
     version_id: &str,
     query: &ParsedQuery,
     scope: &ChatScope<'_>,
-    scan_cap: usize,
 ) -> Result<(Vec<(String, String)>, bool), SearchError> {
     let mut bind_values: Vec<rusqlite::types::Value> =
         vec![rusqlite::types::Value::Text(workspace_id.to_owned())];
@@ -2736,7 +2547,9 @@ fn query_chat_fts_short_scan(
     let cap_idx = bind_values.len() + 1;
     let limit_idx = cap_idx + 1;
     bind_values.push(rusqlite::types::Value::Integer(CHAT_BODY_CAP_BYTES));
-    bind_values.push(rusqlite::types::Value::Integer(scan_cap as i64));
+    bind_values.push(rusqlite::types::Value::Integer(
+        SHORT_QUERY_CHAT_SCAN_CAP as i64,
+    ));
     let sql = format!(
         "SELECT engine_search_chat_messages_fts.thread_id, \
                 engine_search_chat_messages_fts.message_id, \
@@ -2773,7 +2586,7 @@ fn query_chat_fts_short_scan(
             return Ok((out, true));
         }
     }
-    Ok((out, saw_oversized || inspected >= scan_cap))
+    Ok((out, saw_oversized || inspected >= SHORT_QUERY_CHAT_SCAN_CAP))
 }
 
 fn query_chat_metadata_candidates(
@@ -2783,34 +2596,15 @@ fn query_chat_metadata_candidates(
     query: &ParsedQuery,
     scope: &ChatScope<'_>,
 ) -> Result<(Vec<String>, bool), SearchError> {
-    let mut probe_terms: Vec<&str> = query
-        .terms
-        .iter()
-        .map(|term| {
-            if term.stem.chars().count() >= 3 {
-                term.stem.as_str()
-            } else {
-                term.raw.as_str()
-            }
-        })
-        .take(6)
-        .collect();
-    if probe_terms.is_empty() {
-        return Ok((Vec::new(), false));
-    }
-    probe_terms.sort();
-    probe_terms.dedup();
-
-    let mut clauses = Vec::with_capacity(probe_terms.len());
     let mut bind_values: Vec<rusqlite::types::Value> =
         vec![rusqlite::types::Value::Text(workspace_id.to_owned())];
-    for term in &probe_terms {
-        let param_idx = bind_values.len() + 1;
-        clauses.push(format!(
-            "(lower(t.title) LIKE ?{param_idx} ESCAPE '\\' OR lower(coalesce(ch.name, '')) LIKE ?{param_idx} ESCAPE '\\')"
-        ));
-        bind_values.push(rusqlite::types::Value::Text(escape_like_pattern(term)));
-    }
+    let Some(conditions) = metadata_match_sql(
+        query,
+        &mut bind_values,
+        ["t.title", "coalesce(ch.name, '')"],
+    ) else {
+        return Ok((Vec::new(), false));
+    };
     let (join_sql, where_extra) = scope.sql(&mut bind_values, version_id, false);
     let limit_idx = bind_values.len() + 1;
     bind_values.push(rusqlite::types::Value::Integer(
@@ -2822,9 +2616,8 @@ fn query_chat_metadata_candidates(
          LEFT JOIN chat_channels ch \
            ON ch.workspace_id = t.workspace_id AND ch.channel_id = t.channel_id{join_sql} \
          WHERE t.workspace_id = ?1{where_extra} \
-           AND ({}) \
-         ORDER BY t.updated_at_ms DESC LIMIT ?{limit_idx}",
-        clauses.join(" OR ")
+           AND ({conditions}) \
+         ORDER BY t.updated_at_ms DESC LIMIT ?{limit_idx}"
     );
     let mut stmt = conn.prepare(&sql)?;
     let out = stmt

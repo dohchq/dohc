@@ -1,3 +1,4 @@
+import { sha256Hex } from "@dohc/workspace-core/hash";
 import { createHash, randomBytes } from "node:crypto";
 import { createServer, type IncomingMessage, type ServerResponse } from "node:http";
 import { createAppDocument } from "@dohc/app-browser/document";
@@ -82,11 +83,7 @@ export interface LocalAppLaunchBackend {
     dataset: string | undefined,
   ): { dataset: string; readOnly: boolean } | null;
   /** Every record file in the app's document Collection. */
-  collectionFiles?(
-    publicationId: string,
-    authorityRevision: number,
-    signal: AbortSignal | undefined,
-  ): Promise<CollectionFile[]>;
+  collectionFiles?(publicationId: string, authorityRevision: number): Promise<CollectionFile[]>;
   external?(
     publicationId: string,
     input: { authorityRevision: number; operation: string; input: unknown },
@@ -261,7 +258,6 @@ const diffDatasetRevisions = (revisions: Record<string, number>, since: Record<s
   Object.entries(revisions)
     .filter(([dataset, rev]) => rev > (Object.hasOwn(since, dataset) ? since[dataset]! : 0))
     .map(([dataset, revision]) => ({ dataset, revision }));
-const digest = (value: string) => createHash("sha256").update(value).digest("hex");
 const token = () => randomBytes(32).toString("base64url");
 const exact = (
   value: unknown,
@@ -471,11 +467,11 @@ export async function createLocalAppLaunchHost(options: {
           fileRefillMs = highBudget ? LOCAL_BACKEND_REFILL_MS : FILE_REFILL_MS;
         const callBudget = { burst: backendBurst, refillMs: backendRefillMs, tokens: backendBurst },
           fileBudget = { burst: FILE_BURST, refillMs: fileRefillMs, tokens: FILE_BURST };
-        let handoffDigest: string | null = dev ? null : digest(handoff),
+        let handoffDigest: string | null = dev ? null : sha256Hex(handoff),
           origin = "",
           pending = 0,
           eventsPending = 0,
-          updated = Date.now();
+          updated = performance.now();
         const lasting = launchOptions?.keepAlive || dev !== undefined;
         let expires = dev ? Infinity : Date.now() + HANDOFF_MS,
           hardExpires = expires;
@@ -766,7 +762,7 @@ export async function createLocalAppLaunchHost(options: {
                 !exact(body, ["handoff"]) ||
                 typeof body.handoff !== "string" ||
                 body.handoff.length !== 43 ||
-                digest(body.handoff) !== handoffDigest
+                sha256Hex(body.handoff) !== handoffDigest
               )
                 return reply(response, 404);
               current();
@@ -785,7 +781,7 @@ export async function createLocalAppLaunchHost(options: {
             if (
               handoffDigest !== null ||
               typeof request.headers["x-dohc-app-proof"] !== "string" ||
-              digest(request.headers["x-dohc-app-proof"]) !== digest(proof)
+              sha256Hex(request.headers["x-dohc-app-proof"]) !== sha256Hex(proof)
             )
               return reply(response, 404);
             if (url.pathname === "/close") {
@@ -870,7 +866,7 @@ export async function createLocalAppLaunchHost(options: {
               return reply(response, 404);
             const fileRoute = url.pathname === "/file",
               lane = fileRoute ? fileBudget : callBudget;
-            const now = Date.now();
+            const now = performance.now();
             for (const bucket of [callBudget, fileBudget])
               bucket.tokens = Math.min(
                 bucket.burst,
@@ -986,10 +982,7 @@ export async function createLocalAppLaunchHost(options: {
             )
               return reply(response, 413);
             let result: unknown;
-            if (
-              row.op === "collection.list" &&
-              (exact(row, ["id", "op", "limit"]) || exact(row, ["id", "op", "limit", "afterPath"]))
-            ) {
+            if (row.op === "collection.list" && exact(row, ["id", "op", "limit"], ["afterPath"])) {
               if (!isAppCollectionPageRequest(row.limit, row.afterPath))
                 return reply(response, 400);
               result = await requestData(
@@ -1090,11 +1083,7 @@ export async function createLocalAppLaunchHost(options: {
               row.op === "backend.file" &&
               exact(row, ["id", "op", "fileId", "operation", "input"], ["dataset"])
             ) {
-              if (
-                typeof row.fileId !== "string" ||
-                row.fileId.length > 128 ||
-                !/^[A-Za-z0-9_-]{16,128}$/.test(row.fileId)
-              )
+              if (typeof row.fileId !== "string" || !/^[A-Za-z0-9_-]{16,128}$/.test(row.fileId))
                 return reply(response, 400);
               const input = parseAppBackendInvokeRequest({
                 authorityRevision: authorityRevision,

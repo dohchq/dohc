@@ -9,7 +9,7 @@ description = "Wire types, error taxonomy, bounds, framed codec, and transport s
 
 [features]
 default = ["supervisor"]
-# Tokio-based bounded request dispatch skeleton (replaces thread-per-request).
+# Bounded Tokio request dispatch.
 supervisor = ["dep:tokio"]
 # TypeScript binding generation (build tooling, not production).
 bindings = ["dep:ts-rs"]
@@ -20,7 +20,6 @@ serde_json = "1"
 ts-rs = { version = "12", features = ["serde-json-impl"], optional = true }
 tokio = { version = "1", features = [
   "rt",
-  "rt-multi-thread",
   "sync",
   "time",
   "macros",
@@ -28,18 +27,7 @@ tokio = { version = "1", features = [
 
 [dev-dependencies]
 # test-util enables start_paused deterministic-time supervisor tests.
-tokio = { version = "1", features = [
-  "rt",
-  "rt-multi-thread",
-  "sync",
-  "time",
-  "macros",
-  "test-util",
-] }
+tokio = { version = "1", features = ["test-util"] }
 
-[[example]]
-name = "update_fixtures"
-
-# Inherit the workspace Rust policy lints (unsafe_code = "forbid", clippy).
 [lints]
 workspace = true

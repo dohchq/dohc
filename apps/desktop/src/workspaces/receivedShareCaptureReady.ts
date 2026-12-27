@@ -8,7 +8,6 @@ type InitialCaptureStatus = Pick<WatcherStatusResult, "phase" | "terminal">;
 export async function waitForReceivedShareCaptureReady(input: {
   readStatus: (() => Promise<InitialCaptureStatus>) | undefined;
   assertCurrent(): void;
-  waitForPoll?: () => Promise<void>;
 }): Promise<void> {
   if (!input.readStatus) return;
   for (;;) {
@@ -18,6 +17,6 @@ export async function waitForReceivedShareCaptureReady(input: {
     if (status.terminal || (status.phase !== "starting" && status.phase !== "importing")) {
       return;
     }
-    await (input.waitForPoll?.() ?? delay(CAPTURE_READY_POLL_MS));
+    await delay(CAPTURE_READY_POLL_MS);
   }
 }

@@ -3,27 +3,11 @@ import type { EngineWorkspaceBinding, EngineWorkspace } from "@dohc/workspace-en
 import { EngineWorkspaceSessions } from "@dohc/workspace-engine-client/daemon";
 import { VERSIONED_METHOD, type Request, type Response } from "@dohc/workspace-engine-client";
 import { describe, expect, it, vi } from "vitest";
-import { createCaptureLiveStores as createAttachedCaptureLiveStores } from "./workspaceEngineCaptureLiveStore";
+import { createCaptureLiveStores } from "./workspaceEngineCaptureLiveStore";
 import { restoreDirectWrites, type StopAndRestoreDependencies } from "./stopAndRestore";
 
 const WORKSPACE_ID = "workspace";
 const WORKSPACE_HANDLE = "workspace-handle";
-
-function createCaptureLiveStores(
-  workspace: EngineWorkspace,
-  sessions: EngineWorkspaceSessions,
-  signal?: AbortSignal,
-) {
-  return createAttachedCaptureLiveStores(
-    {
-      ...workspace,
-      attachmentId:
-        workspace.attachmentId ?? Symbol(`test-workspace-attachment:${workspace.workspaceId}`),
-    },
-    sessions,
-    signal,
-  );
-}
 
 function sessionsFor(client: EngineDaemonClient): EngineWorkspaceSessions {
   const binding: EngineWorkspaceBinding = {
@@ -76,6 +60,56 @@ const moment = {
   beforeInbandLimitBytes: null,
 } as const;
 
+it("stops waiting for a capture flush while the daemon request is still pending", async () => {
+  const started = Promise.withResolvers<string>();
+  const response = Promise.withResolvers<Response>();
+  const client = clientFor((request) => {
+    started.resolve(request.method);
+    return response.promise;
+  });
+  const controller = new AbortController();
+  const { store } = createCaptureLiveStores(
+    { workspaceId: WORKSPACE_ID, rootPath: "C:/workspace", attachmentId: Symbol() },
+    sessionsFor(client),
+    controller.signal,
+  );
+  const flushing = store.flushCapture!();
+  expect(await started.promise).toBe("capture.flush");
+  controller.abort(new Error("Workspace closed"));
+  await expect(flushing).rejects.toBe(controller.signal.reason);
+  response.reject(new Error("Daemon closed"));
+});
+
+it("preserves live authors and refuses corrupt provenance on a separate request", async () => {
+  const authors = [
+    { kind: "human", humanId: "ana", humanName: "Ana", relayConfirmed: true },
+    { kind: "link", publicPrincipalId: "reader", label: "Guest" },
+  ];
+  const ids: number[] = [];
+  const client = clientFor(async ({ id }) => {
+    ids.push(id);
+    return {
+      id,
+      result: {
+        ...moment,
+        metadataOrigin: "ydoc",
+        metadataSummary: null,
+        authors: ids.length === 1 ? authors : [{ corrupt: true }],
+      },
+    };
+  });
+  const { store } = createCaptureLiveStores(
+    { workspaceId: WORKSPACE_ID, rootPath: "C:/workspace", attachmentId: Symbol() },
+    sessionsFor(client),
+  );
+  const read = () => store.getMoment({ workspaceId: WORKSPACE_ID, momentId: moment.momentId });
+  const first = await read();
+  expect(first?.authors).toEqual(authors);
+  expect(first?.metadata).toStrictEqual({ origin: "ydoc", correlationId: "conflict-1" });
+  await expect(read()).rejects.toMatchObject({ code: "state-corrupt" });
+  expect(new Set(ids).size).toBe(2);
+});
+
 describe("Stop and restore relay confirmation through the moment reader", () => {
   it("checks local live settlement authors from the daemon", async () => {
     const created = {
@@ -101,7 +135,7 @@ describe("Stop and restore relay confirmation through the moment reader", () => 
       };
     });
     const { store } = createCaptureLiveStores(
-      { workspaceId: WORKSPACE_ID, rootPath: "C:/workspace" },
+      { workspaceId: WORKSPACE_ID, rootPath: "C:/workspace", attachmentId: Symbol() },
       sessionsFor(client),
     );
     const restore = vi.fn<StopAndRestoreDependencies["restore"]>(async () => ({

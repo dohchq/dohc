@@ -5,7 +5,7 @@ export function connect(onDatasetChanged?: () => void) {
     string,
     {
       message: object;
-      transfer?: Transferable[];
+      transfer: Transferable[];
       resolve(value: any): void;
       reject(error: Error): void;
       timer: ReturnType<typeof setTimeout>;
@@ -39,10 +39,7 @@ export function connect(onDatasetChanged?: () => void) {
         );
     };
     port.start();
-    for (const request of pending.values()) {
-      if (request.transfer?.length) port.postMessage(request.message, request.transfer);
-      else port.postMessage(request.message);
-    }
+    for (const request of pending.values()) port.postMessage(request.message, request.transfer);
   };
   window.addEventListener("message", receive);
   window.addEventListener(
@@ -58,7 +55,7 @@ export function connect(onDatasetChanged?: () => void) {
     },
     { once: true },
   );
-  const request = (body: object, transfer?: Transferable[], timeoutMs = 90000): Promise<any> =>
+  const request = (body: object, transfer: Transferable[] = [], timeoutMs = 90000): Promise<any> =>
     new Promise((resolve, reject) => {
       const id = crypto.randomUUID(),
         message = { id, ...body };
@@ -67,10 +64,7 @@ export function connect(onDatasetChanged?: () => void) {
         reject(new Error("The response is unconfirmed. Try the same request again."));
       }, timeoutMs);
       pending.set(id, { message, transfer, resolve, reject, timer });
-      if (port) {
-        if (transfer?.length) port.postMessage(message, transfer);
-        else port.postMessage(message);
-      }
+      port?.postMessage(message, transfer);
     });
   return {
     invoke: async (operation: string, input: object = {}, key: string = crypto.randomUUID()) =>

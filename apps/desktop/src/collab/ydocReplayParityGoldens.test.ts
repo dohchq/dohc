@@ -14,6 +14,7 @@ import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { describe, expect, it } from "vitest";
 import * as Y from "yjs";
+import { canonicalContent, normalize } from "../../../../crates/yrs-interop/scripts/canonical";
 
 type Json = null | boolean | number | string | Json[] | { [key: string]: Json };
 
@@ -434,8 +435,8 @@ function buildCorpus(): {
       scenario.replayOrder,
       `${scenario.name}: replay order must differ from authored order`,
     ).not.toEqual(authoredOrder);
-    const authored = normalize(canonicalContent(replay(scenario, authoredOrder)));
-    const delivered = normalize(canonicalContent(replay(scenario, scenario.replayOrder)));
+    const authored = normalize(canonicalContent(replay(scenario, authoredOrder), SCHEMA));
+    const delivered = normalize(canonicalContent(replay(scenario, scenario.replayOrder), SCHEMA));
     expect(
       delivered,
       `${scenario.name}: yjs itself must converge across authored and replay order`,
@@ -463,172 +464,6 @@ function buildCorpus(): {
       scenarios: goldenScenarios,
     },
   };
-}
-
-function canonicalContent(doc: Y.Doc): Json {
-  const roots: Record<string, Json> = {};
-  for (const [name, kind] of Object.entries(SCHEMA)) {
-    if (kind === "map") {
-      const map = doc.getMap(name);
-      if (map.size === 0) continue;
-      const value: Record<string, Json> = {};
-      for (const [key, entry] of map.entries()) {
-        value[key] = { type: "any", value: plainJson(entry) };
-      }
-      roots[name] = { type: "map", value };
-    } else if (kind === "text") {
-      const text = doc.getText(name);
-      if (text.length === 0) continue;
-      roots[name] = {
-        type: "text",
-        delta: deltaJson(text.toDelta() as DeltaItem[]),
-      };
-    } else {
-      const fragment = doc.getXmlFragment(name);
-      if (fragment.length === 0) continue;
-      roots[name] = {
-        type: "xmlFragment",
-        children: xmlChildren(fragment),
-      };
-    }
-  }
-  for (const name of doc.share.keys()) {
-    if (!(name in SCHEMA)) {
-      roots[name] = { type: "undeclaredRoot" };
-    }
-  }
-  return roots;
-}
-
-interface DeltaItem {
-  insert: unknown;
-  attributes?: Record<string, unknown>;
-}
-
-function deltaJson(delta: DeltaItem[]): Json[] {
-  return delta.map((item) => {
-    const run: Record<string, Json> = {
-      insert: plainJson(item.insert),
-    };
-    if (item.attributes !== undefined) {
-      run.attrs = plainJson(item.attributes);
-    }
-    return run;
-  });
-}
-
-function xmlChildren(node: Y.XmlFragment | Y.XmlElement): Json[] {
-  const children: Json[] = [];
-  for (let index = 0; index < node.length; index += 1) {
-    children.push(xmlJson(node.get(index)));
-  }
-  return children;
-}
-
-function xmlJson(node: Y.XmlElement | Y.XmlText | Y.XmlHook | Y.XmlFragment): Json {
-  if (node instanceof Y.XmlElement) {
-    return {
-      type: "element",
-      tag: node.nodeName,
-      attrs: plainJson(node.getAttributes()),
-      children: xmlChildren(node),
-    };
-  }
-  if (node instanceof Y.XmlText) {
-    return {
-      type: "xmlText",
-      delta: deltaJson(node.toDelta() as DeltaItem[]),
-    };
-  }
-  if (node instanceof Y.XmlFragment) {
-    return { type: "xmlFragment", children: xmlChildren(node) };
-  }
-  return { type: "unsupported", debug: String(node) };
-}
-
-function plainJson(value: unknown): Json {
-  if (value === null || value === undefined) return null;
-  if (typeof value === "boolean" || typeof value === "number" || typeof value === "string") {
-    return value;
-  }
-  if (value instanceof Uint8Array) {
-    return { __bytes__: Buffer.from(value).toString("base64") };
-  }
-  if (Array.isArray(value)) return value.map(plainJson);
-  if (typeof value === "object") {
-    const object: Record<string, Json> = {};
-    for (const [key, entry] of Object.entries(value as Record<string, unknown>)) {
-      object[key] = plainJson(entry);
-    }
-    return object;
-  }
-  return String(value);
-}
-
-function normalize(value: Json): Json {
-  if (Array.isArray(value)) return value.map(normalize);
-  if (value === null || typeof value !== "object") return value;
-
-  const normalized: Record<string, Json> = {};
-  for (const key of Object.keys(value).sort()) {
-    const entry = normalize(value[key]!);
-    if (
-      key === "attrs" &&
-      entry !== null &&
-      typeof entry === "object" &&
-      !Array.isArray(entry) &&
-      Object.keys(entry).length === 0
-    ) {
-      continue;
-    }
-    normalized[key] = entry;
-  }
-  if (Array.isArray(normalized.delta)) {
-    normalized.delta = mergeDeltaRuns(normalized.delta);
-  }
-  return normalized;
-}
-
-function mergeDeltaRuns(delta: Json[]): Json[] {
-  const merged: Json[] = [];
-  for (const item of delta) {
-    const previous = merged.at(-1);
-    if (
-      isDeltaRun(previous) &&
-      isDeltaRun(item) &&
-      typeof previous.insert === "string" &&
-      typeof item.insert === "string" &&
-      stableStringify(previous.attrs ?? null) === stableStringify(item.attrs ?? null)
-    ) {
-      previous.insert += item.insert;
-    } else {
-      merged.push(item);
-    }
-  }
-  return merged;
-}
-
-function isDeltaRun(value: Json | undefined): value is { insert: Json; attrs?: Json } {
-  return (
-    value !== undefined &&
-    value !== null &&
-    typeof value === "object" &&
-    !Array.isArray(value) &&
-    "insert" in value
-  );
-}
-
-function stableStringify(value: Json): string {
-  if (Array.isArray(value)) {
-    return `[${value.map(stableStringify).join(",")}]`;
-  }
-  if (value !== null && typeof value === "object") {
-    return `{${Object.keys(value)
-      .sort()
-      .map((key) => `${JSON.stringify(key)}:${stableStringify(value[key]!)}`)
-      .join(",")}}`;
-  }
-  return JSON.stringify(value);
 }
 
 describe("yjs replay-parity oracle", () => {

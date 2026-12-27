@@ -1,7 +1,7 @@
 // @vitest-environment jsdom
 import { act, cleanup, fireEvent, render, screen } from "@testing-library/react";
 import { useState } from "react";
-import type { DatasetDescription } from "@dohc/security-contract/dataset";
+import { id, operation, stockList } from "./sharedList.testSupport";
 import { afterEach, beforeEach, expect, it, onTestFinished, vi } from "vitest";
 import type {
   CheckSharedViewAccessResult,
@@ -13,7 +13,7 @@ import "./canvas/SharedCanvasList";
 import { SharedWorkspaceView } from "./SharedWorkspaceView";
 
 // A list on a received canvas is read through the owner's server, which gives this person and their
-// agent 30 requests for each list, and one more each 2 s. So the window asks only when it must.
+// agent 60 requests for each list, and two more each second. So the window asks only when it must.
 vi.mock("./Titlebar", async (importOriginal) => ({
   ...(await importOriginal<typeof import("./Titlebar")>()),
   Titlebar: () => <header />,
@@ -45,31 +45,7 @@ vi.mock("./orphanedDrafts", async (importOriginal) => ({
   loadLiveDraftRecovery: async () => undefined,
 }));
 
-const id = (n: number) => `00000000-0000-4000-8000-${String(n).padStart(12, "0")}`;
-const operation = (n: number, kind: "read" | "edit") => ({
-  operationId: id(n),
-  tableId: id(2),
-  name: kind,
-  label: kind,
-  kind,
-  access: "owner" as const,
-  readOnly: kind === "read",
-  fieldIds: [id(3)],
-});
-const stock: DatasetDescription = {
-  datasetId: id(1),
-  name: "Stock",
-  revision: 1,
-  revisionSha256: "a".repeat(64),
-  tables: [
-    {
-      tableId: id(2),
-      name: "Stock",
-      fields: [{ fieldId: id(3), name: "Name", type: "text", required: true, unique: false }],
-    },
-  ],
-  operations: [operation(4, "read"), operation(5, "edit")],
-};
+const stock = stockList("Stock");
 const ID = "share-workspace";
 const canvasId = id(9);
 const folder = `canvas-${canvasId}`;

@@ -5,6 +5,7 @@ import {
   type RetainedCopiesSummary,
   type RetainedCopy,
 } from "../../ipc/bridgeContract";
+import { toldBefore } from "../../notices/noticeOwner";
 import { bridge } from "../bridge";
 import { ConfirmDialog } from "../ui/ConfirmDialog";
 import { useRequestSequence } from "../useRequestSequence";
@@ -58,14 +59,6 @@ export function forgetRetainedCopiesNoticesForTests(): void {
   dismissed.clear();
 }
 
-function toldBefore(key: string): boolean {
-  try {
-    return localStorage.getItem(key) !== null;
-  } catch {
-    return false;
-  }
-}
-
 function remember(key: string, told: boolean): void {
   try {
     if (told) localStorage.setItem(key, new Date().toISOString());
@@ -115,10 +108,8 @@ export function useRetainedCopiesNotice(input: {
 
   const start = useCallback(() => {
     const epoch = workspace.current();
-    const askedFor = workspaceId;
-    const name = workspaceName;
     bridge()
-      .listRetainedCopies({ workspaceId: askedFor })
+      .listRetainedCopies({ workspaceId })
       .then(
         (listed) => {
           if (!workspace.isCurrent(epoch)) return;
@@ -130,7 +121,7 @@ export function useRetainedCopiesNotice(input: {
             });
             return;
           }
-          setPending({ workspaceId: askedFor, workspaceName: name, copies: listed.copies });
+          setPending({ workspaceId, workspaceName, copies: listed.copies });
         },
         (error: unknown) => {
           if (!workspace.isCurrent(epoch)) return;
@@ -180,9 +171,7 @@ export function useRetainedCopiesNotice(input: {
       for (let at = 0; at < asked.copies.length; at += MAX_RETAINED_COPIES_PER_DELETE) {
         const answer = await bridge().deleteRetainedCopies({
           workspaceId: asked.workspaceId,
-          copies: asked.copies
-            .slice(at, at + MAX_RETAINED_COPIES_PER_DELETE)
-            .map(({ id, revision }) => ({ id, revision })),
+          copies: asked.copies.slice(at, at + MAX_RETAINED_COPIES_PER_DELETE),
           acceptLateWriteRisk: true,
         });
         // A window that changed workspaces stops asking: the person is no

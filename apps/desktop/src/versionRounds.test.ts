@@ -1,16 +1,15 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
 import type { VersionRoundMessage } from "./ipc/bridgeContract";
-import { createVersionRounds } from "./versionRounds";
+import { createVersionRounds, VERSION_ROUND_TIMEOUT_MS } from "./versionRounds";
 
 type Window = { id: number; gone?: boolean; heard: VersionRoundMessage[] };
 
-function rounds(windows: Window[], timeoutMs?: number, joined = windows) {
+function rounds(windows: Window[], joined = windows) {
   const made = createVersionRounds<Window>({
     windowsShowing: () => windows,
     windowId: (window) => window.id,
     isGone: (window) => window.gone === true,
     send: (window, message) => window.heard.push(message),
-    ...(timeoutMs === undefined ? {} : { timeoutMs }),
   });
   for (const { id } of joined) made.join(id, "workspace");
   return made;
@@ -79,11 +78,11 @@ describe("version rounds", () => {
   it("refuses when a window stays silent, and ignores its late answer", async () => {
     vi.useFakeTimers();
     const a = window(1);
-    const { run, answer } = rounds([a], 50);
+    const { run, answer } = rounds([a]);
     const change = vi.fn(async () => undefined);
     const result = run("workspace", change, { done: () => ({}) });
     const refused = expect(result).rejects.toThrow("didn't save its open edits in time");
-    await vi.advanceTimersByTimeAsync(50);
+    await vi.advanceTimersByTimeAsync(VERSION_ROUND_TIMEOUT_MS);
     await refused;
     answer(1, 1, { ready: true });
     expect(change).not.toHaveBeenCalled();
@@ -105,7 +104,7 @@ describe("version rounds", () => {
 
   it("doesn't ask a window that hasn't opened the canvas, or opened another workspace's", async () => {
     const [opening, elsewhere] = [window(1), window(2)];
-    const { run, join } = rounds([opening, elsewhere], undefined, []);
+    const { run, join } = rounds([opening, elsewhere], []);
     join(2, "another");
     await run("workspace", async () => undefined, { done: () => ({}) });
     expect(opening.heard).toEqual([]);
@@ -114,7 +113,7 @@ describe("version rounds", () => {
 
   it("asks a window that opens while the change waits, counts its answer, and tells it the end", async () => {
     const [a, b] = [window(1), window(2)];
-    const { run, answer, join } = rounds([a, b], undefined, [a]);
+    const { run, answer, join } = rounds([a, b], [a]);
     const change = vi.fn(async () => ({ activeVersionId: "draft" }));
     const result = run("workspace", change, { done: (value) => value });
     join(2, "workspace");
@@ -137,7 +136,7 @@ describe("version rounds", () => {
 
   it("tells a window that opens during the change itself where it ended", async () => {
     const a = window(1);
-    const { run, join } = rounds([a], undefined, []);
+    const { run, join } = rounds([a], []);
     await run(
       "workspace",
       async () => {

@@ -1,8 +1,7 @@
 import { copyFileSync, mkdirSync } from "node:fs";
 import { dirname, join } from "node:path";
-import { fileURLToPath } from "node:url";
 
-export const flakyFixtureFiles = [
+const flakyFixtureFiles = [
   "scripts/verification/flaky.mjs",
   "tools/rust-engine-program/reader-tests.mjs",
   "tools/rust-engine-program/reader-test-node.mjs",
@@ -11,13 +10,10 @@ export const flakyFixtureFiles = [
   "apps/desktop/scripts/pinned-node.mjs",
 ];
 
-export function copyFlakyFixture(
-  root,
-  sourceRoot = fileURLToPath(new URL("../../", import.meta.url)),
-) {
+export function copyFlakyFixture(root) {
   for (const file of flakyFixtureFiles) {
     const target = join(root, file);
     mkdirSync(dirname(target), { recursive: true });
-    copyFileSync(join(sourceRoot, file), target);
+    copyFileSync(new URL(`../../${file}`, import.meta.url), target);
   }
 }

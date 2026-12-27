@@ -767,6 +767,11 @@ class SqliteSyncRelayStorage implements SyncRelayStorage {
       });
     return result;
   }
+  releaseDeletedServiceHostEnrollment(
+    input: Parameters<typeof serviceHostEnrollmentStorage.releaseDeletedServiceHostEnrollment>[1],
+  ) {
+    return serviceHostEnrollmentStorage.releaseDeletedServiceHostEnrollment(this, input);
+  }
   clearDrainedDeletedServiceHostEnrollment(
     input: Parameters<
       typeof serviceHostEnrollmentStorage.clearDrainedDeletedServiceHostEnrollment
@@ -1864,6 +1869,10 @@ class SqliteSyncRelayStorage implements SyncRelayStorage {
     return blobsStorage.getBlob(this, workspaceId, sha256);
   }
 
+  getBlobWithin(input: { workspaceId: string; sha256: string; maxBytes: number }) {
+    return blobsStorage.getBlobWithin(this, input);
+  }
+
   missingBlobs(workspaceId: string, sha256s: string[]): string[] {
     return blobsStorage.missingBlobs(this, workspaceId, sha256s);
   }
@@ -2177,7 +2186,7 @@ class SqliteSyncRelayStorage implements SyncRelayStorage {
     return shareLabelsStorage.getShareLabels(this, shareId, reader, readerFiles);
   }
   setShareLabels(shareId: string, labels: ShareLabels, updatedAtMs: number): void {
-    shareLabelsStorage.setShareLabels(this, shareId, labels, updatedAtMs);
+    this.quietTx(() => shareLabelsStorage.setShareLabels(this, shareId, labels, updatedAtMs));
   }
   getShare(shareId: string): SyncRelayShareRow | null {
     return sharesStorage.getShare(this, shareId);
@@ -2356,6 +2365,10 @@ class SqliteSyncRelayStorage implements SyncRelayStorage {
     return objectIndexStorage.findThreadCreateFileBinding(this, workspaceId, threadId);
   }
 
+  threadsBeforeFile(workspaceId: string, objectId: string): SyncRelayLogRow[] {
+    return objectIndexStorage.threadsBeforeFile(this, workspaceId, objectId);
+  }
+
   objectIdAtPath(workspaceId: string, path: string): string | undefined {
     return objectIndexStorage.objectIdAtPath(this, workspaceId, path);
   }
@@ -2368,6 +2381,7 @@ class SqliteSyncRelayStorage implements SyncRelayStorage {
     workspaceId: string;
     versionId: string;
     path: string;
+    orRefused?: true;
   }): string | undefined {
     return objectIndexStorage.objectIdAtPathInVersion(this, input);
   }
@@ -2385,6 +2399,7 @@ class SqliteSyncRelayStorage implements SyncRelayStorage {
     objectId: string;
     versionId: string;
     blobSha256?: string;
+    orRefused?: true;
   }): ObjectMomentRow | null {
     return objectIndexStorage.objectMoment(this, input);
   }
@@ -2567,14 +2582,9 @@ class SqliteSyncRelayStorage implements SyncRelayStorage {
     return logStorage.hasRefusedSettlement(this, input);
   }
 
-  readCurrentFileState(input: {
-    workspaceId: string;
-    versionId: string;
-    selectorPaths: readonly string[];
-    limit: number;
-    /** Lists only files this passes, paging past the rest. */
-    visible?: (path: string, blobSha256: string) => boolean;
-  }): CurrentFileStateSnapshot {
+  readCurrentFileState(
+    input: Parameters<SyncRelayStorage["readCurrentFileState"]>[0],
+  ): CurrentFileStateSnapshot {
     return currentFilesStorage.readCurrentFileState(this, input);
   }
 
@@ -2681,12 +2691,8 @@ class SqliteSyncRelayStorage implements SyncRelayStorage {
     return readCanvasListFolders(this.db, workspaceId);
   }
 
-  currentFileRelaySeq(input: {
-    workspaceId: string;
-    versionId: string;
-    path: string;
-  }): number | null {
-    return currentFilesStorage.currentFileRelaySeq(this, input);
+  refusedChange(relaySeq: number): boolean {
+    return currentFilesStorage.refusedChange(this, relaySeq);
   }
 
   isCurrentFileState(input: {
@@ -3144,7 +3150,7 @@ class SqliteSyncRelayStorage implements SyncRelayStorage {
     seal: workspaceSecretStorage.WorkspaceSecretSeal,
     next: { readonly keyId: string; readonly sealedValue: string },
   ) {
-    return workspaceSecretStorage.replaceWorkspaceSecretSeal(this, seal, next);
+    return this.quietTx(() => workspaceSecretStorage.replaceWorkspaceSecretSeal(this, seal, next));
   }
 
   listWorkspaceHttpStepApprovals(workspaceId: string) {

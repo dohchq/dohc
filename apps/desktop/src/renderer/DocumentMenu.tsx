@@ -392,7 +392,7 @@ export function DocumentMenu(props: DocumentMenuProps) {
       // The save dialog's own cancel path never throws — a rejection here is
       // a real (uncommon) failure, and the menu is already closed.
       console.error(`Export as ${kind.toUpperCase()} failed`, error);
-      if (inWidget && actions.isCurrent(action)) reportExportFailure(error);
+      if (actions.isCurrent(action)) reportExportFailure(error);
     }
   }
 

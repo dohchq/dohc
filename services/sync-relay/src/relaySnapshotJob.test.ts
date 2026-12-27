@@ -18,9 +18,7 @@ function job(options: { heartbeatUrl?: string } = {}) {
     pings: string[] = [],
     stateAtEmail: string[] = [];
   let clock = Date.parse("2026-10-17T00:00:00Z"),
-    failing: string | undefined,
-    emailDown = false,
-    diskFull = false;
+    failing: string | undefined;
   const statePath = join(root, "notifications.json");
   const start = () =>
     createSnapshotJob(
@@ -31,7 +29,6 @@ function job(options: { heartbeatUrl?: string } = {}) {
           return "namespace/snapshot.dohc-snapshot";
         },
         sendEmail: async (message) => {
-          if (emailDown) throw new Error("SMTP down");
           emails.push(message);
           try {
             stateAtEmail.push(readFileSync(statePath, "utf8"));
@@ -42,23 +39,16 @@ function job(options: { heartbeatUrl?: string } = {}) {
         ping: async (url) => {
           pings.push(url);
         },
-        saveState: async (path, state) => {
-          if (diskFull)
-            throw Object.assign(new Error("ENOSPC: no space left on device, write"), {
-              code: "ENOSPC",
-            });
-          await saveSnapshotJobState(path, state);
-        },
+        saveState: saveSnapshotJobState,
         now: () => new Date(clock),
         log: () => {},
       },
     );
-  let running = start();
-  // By default every pass starts a new process that reads persisted state, as after a container restart.
-  const pass = async (advance = hour, restart = true) => {
-    clock += advance;
-    if (restart) running = start();
-    return running();
+  // Each hourly pass reads persisted state as after a container restart.
+  const pass = () => {
+    clock += hour;
+    const run = start();
+    return run();
   };
   return {
     emails,
@@ -68,12 +58,6 @@ function job(options: { heartbeatUrl?: string } = {}) {
     pass,
     fail: (reason?: string) => {
       failing = reason;
-    },
-    emailDown: (down: boolean) => {
-      emailDown = down;
-    },
-    diskFull: (full: boolean) => {
-      diskFull = full;
     },
   };
 }

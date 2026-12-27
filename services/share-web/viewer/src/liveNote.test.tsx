@@ -1,4 +1,5 @@
 // @vitest-environment jsdom
+import { initialLiveState } from "./liveTesting";
 import { act } from "react";
 import { createRoot, type Root } from "react-dom/client";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
@@ -30,20 +31,7 @@ afterEach(async () => {
 
 function session(text = "Note") {
   const listeners = new Set<(value: NamedLiveBrowserState) => void>();
-  let state: NamedLiveBrowserState = {
-    status: "authorizing",
-    reason: null,
-    binding: null,
-    hostEpoch: null,
-    pendingUpdates: 0,
-    unsent: false,
-    pendingBytes: 0,
-    lastApplied: null,
-    membership: null,
-    typingAhead: false,
-    typingStopped: false,
-    holds: false,
-  };
+  let state: NamedLiveBrowserState = { ...initialLiveState };
   const value = {
     id: crypto.randomUUID(),
     doc: markdownToYDoc(text),

@@ -1,17 +1,8 @@
 // @vitest-environment jsdom
 import { afterEach, beforeAll, describe, expect, it } from "vitest";
+import { stubRangeRects } from "./editorLayout.testSupport";
 import * as Y from "yjs";
 import { Editor, Extension } from "@tiptap/core";
-import { StarterKit } from "@tiptap/starter-kit";
-import { TableKit } from "@tiptap/extension-table";
-import {
-  DohcMarkdownTable,
-  DohcTaskItem,
-  MarkdownBulletList,
-  MarkdownListItem,
-  MarkdownOrderedList,
-  MarkdownTaskList,
-} from "@dohc/ydoc-projection/markdown-extensions";
 import {
   createBodySequenceHistory,
   isBodySequenceChange,
@@ -29,19 +20,12 @@ import {
   type Page,
 } from "@dohc/ydoc-projection/body-sequence-testing";
 import { makeEmojiPlugin } from "./emojiTrigger";
-import { desktopMarkdownExtensions } from "./extensions";
-import { ListConversions } from "./listEditing";
+import { liveEditorExtensions } from "./liveEditor.testSupport";
 import { makeTableControlsPlugin } from "./tableControls";
 
 afterEach(stopEveryone);
 
-beforeAll(() => {
-  Object.defineProperty(Range.prototype, "getClientRects", { configurable: true, value: () => [] });
-  Object.defineProperty(Range.prototype, "getBoundingClientRect", {
-    configurable: true,
-    value: () => new DOMRect(),
-  });
-});
+beforeAll(stubRangeRects);
 
 const EmojiTrigger = Extension.create({
   name: "emojiTrigger",
@@ -65,22 +49,7 @@ function desktopOn(base: Page, shared?: Y.UndoManager) {
   const editor = new Editor({
     element,
     extensions: [
-      ...desktopMarkdownExtensions,
-      StarterKit.configure({
-        trailingNode: false,
-        undoRedo: false,
-        bulletList: false,
-        orderedList: false,
-        listItem: false,
-      }),
-      ListConversions,
-      MarkdownBulletList,
-      MarkdownListItem,
-      MarkdownOrderedList,
-      MarkdownTaskList,
-      DohcTaskItem,
-      TableKit.configure({ table: false }),
-      DohcMarkdownTable,
+      ...liveEditorExtensions({ listConversions: true }),
       EmojiTrigger,
       TableControls,
       BodySequence.configure({ sequence: base.sequence, containers: base.containers, history }),

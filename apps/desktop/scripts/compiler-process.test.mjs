@@ -314,20 +314,25 @@ test("aggregate memory covers two sub-limit native allocations", owned, async (t
       : (error) => error.reason === "exit" && /\(42\)/.test(error.message),
   );
 });
+function input(path, text) {
+  const bytes = Buffer.from(text);
+  return { path, bytes, sha256: createHash("sha256").update(bytes).digest("hex") };
+}
+function compileRequest(text, maxOutputBytes = 4096) {
+  return {
+    entryPath: "main.js",
+    inputs: [input("main.js", text)],
+    bounds: { maxInputFiles: 8, maxInputBytes: 4096, maxOutputBytes },
+  };
+}
+
 test(
   "compiles captured app bytes in the job and snapshots before caller mutation",
   owned,
   async () => {
-    const bytes = Buffer.from('document.body.textContent="before";');
-    const request = {
-      entryPath: "main.js",
-      inputs: [
-        { path: "main.js", bytes, sha256: createHash("sha256").update(bytes).digest("hex") },
-      ],
-      bounds: { maxInputFiles: 8, maxInputBytes: 4096, maxOutputBytes: 4096 },
-    };
+    const request = compileRequest('document.body.textContent="before";');
     const pending = compileClosedAppInProcess(runtimeFor(compilerWorker()), request, compileBounds);
-    bytes.fill(0);
+    request.inputs[0].bytes.fill(0);
     request.entryPath = "changed.js";
     const result = await pending;
     assert.equal(result.compiler.recipe, "dohc-closed-app-v6");
@@ -342,10 +347,6 @@ test(
   "Tailwind builds an app at its bounds inside the job and refuses one past either",
   { ...owned, timeout: 200000 },
   async () => {
-    const input = (path, text) => {
-      const bytes = Buffer.from(text);
-      return { path, bytes, sha256: createHash("sha256").update(bytes).digest("hex") };
-    };
     // The first `utilities` words are distinct arbitrary-value utilities, which become rules in both stylesheets.
     const request = (count, utilities) => ({
       entryPath: "main.js",
@@ -398,14 +399,7 @@ test(
   "an unchanged request reuses the verified build and starts no second owner",
   { ...owned, timeout: 60000 },
   async () => {
-    const bytes = Buffer.from('document.body.textContent="cached";');
-    const request = (maxOutputBytes = 4096) => ({
-      entryPath: "main.js",
-      inputs: [
-        { path: "main.js", bytes, sha256: createHash("sha256").update(bytes).digest("hex") },
-      ],
-      bounds: { maxInputFiles: 8, maxInputBytes: 4096, maxOutputBytes },
-    });
+    const request = (limit) => compileRequest('document.body.textContent="cached";', limit);
     let spawns = 0;
     const runtime = { ...runtimeFor(compilerWorker()), onOwnerSpawn: () => spawns++ };
     const first = await compileClosedAppInProcess(runtime, request(), compileBounds);
@@ -425,25 +419,42 @@ test(
     assert.equal(spawns, 2);
   },
 );
+async function startCaller(t, context, limits, { frame = 0, block = false } = {}) {
+  const { directory, runtime } = context;
+  const ownerMarker = join(directory, "owner.json");
+  const callerPath = join(directory, "caller.mjs");
+  const supervisor = new URL("../src/workspaces/compilerProcessSupervisor.ts", import.meta.url)
+    .href;
+  const workerRuntime = confined
+    ? runtime
+    : { ...runtime, workerArgs: [join(directory, "ready.json")] };
+  await writeFile(
+    callerPath,
+    `import {runOwnedCompilerProcess} from ${JSON.stringify(supervisor)};
+import {writeFileSync} from "node:fs";
+const runtime=${JSON.stringify(workerRuntime)};
+runtime.onOwnerSpawn=pid=>{
+ writeFileSync(${JSON.stringify(ownerMarker)},JSON.stringify({pid}));
+ if (${block}) Atomics.wait(new Int32Array(new SharedArrayBuffer(4)),0,0);
+};
+await runOwnedCompilerProcess(runtime,{input:Buffer.alloc(${frame}),bounds:${JSON.stringify(limits)}});`,
+  );
+  const caller = spawn(process.execPath, [callerPath], { windowsHide: true, stdio: "ignore" });
+  t.after(() => caller.kill("SIGKILL"));
+  const closed = once(caller, "close");
+  return {
+    caller,
+    closed,
+    worker: await waitForMarker(context),
+    owner: await waitForFile(ownerMarker),
+  };
+}
 test("abrupt caller death closes its job and descendants", owned, async (t) => {
   const context = await fixture(
     t,
     `import{spawn}from'node:child_process';import{writeFileSync}from'node:fs';${markerLine}const child=spawn(process.execPath,['-e','console.log(process.pid);setInterval(()=>{},1000)'],{windowsHide:true,stdio:['ignore','pipe','ignore']});child.stdout.once('data',chunk=>writeFileSync(marker,JSON.stringify({worker:process.pid,descendant:Number(chunk.toString())})));setInterval(()=>{},1000);`,
   );
-  const { directory, runtime } = context;
-  const ownerMarker = join(directory, "owner.json"),
-    callerPath = join(directory, "caller.mjs");
-  const supervisor = new URL("../src/workspaces/compilerProcessSupervisor.ts", import.meta.url)
-    .href;
-  await writeFile(
-    callerPath,
-    `import{runOwnedCompilerProcess}from${JSON.stringify(supervisor)};import{writeFileSync}from'node:fs';const runtime=${JSON.stringify({ ...runtime, workerArgs: [join(directory, "ready.json")] })};runtime.onOwnerSpawn=pid=>writeFileSync(${JSON.stringify(ownerMarker)},JSON.stringify({pid}));await runOwnedCompilerProcess(runtime,{input:Buffer.alloc(0),bounds:${JSON.stringify(bounds)}});`,
-  );
-  const caller = spawn(process.execPath, [callerPath], { windowsHide: true, stdio: "ignore" });
-  t.after(() => caller.kill());
-  const closed = once(caller, "close");
-  const ids = await waitForMarker(context),
-    owner = await waitForFile(ownerMarker);
+  const { caller, closed, worker: ids, owner } = await startCaller(t, context, bounds);
   caller.kill("SIGKILL");
   await closed;
   for (const pid of [owner.pid, ids.worker, ids.descendant])
@@ -459,20 +470,9 @@ test(
       t,
       `import{writeFileSync}from'node:fs';${markerLine}writeFileSync(marker,JSON.stringify({pid:process.pid}));setInterval(()=>{},1000);`,
     );
-    const { directory, runtime } = context;
-    const ownerMarker = join(directory, "owner.json"),
-      callerPath = join(directory, "blocked-caller.mjs");
-    const supervisor = new URL("../src/workspaces/compilerProcessSupervisor.ts", import.meta.url)
-      .href;
-    await writeFile(
-      callerPath,
-      `import{runOwnedCompilerProcess}from${JSON.stringify(supervisor)};import{writeFileSync}from'node:fs';const runtime=${JSON.stringify({ ...runtime, workerArgs: [join(directory, "ready.json")] })};runtime.onOwnerSpawn=pid=>{writeFileSync(${JSON.stringify(ownerMarker)},JSON.stringify({pid}));Atomics.wait(new Int32Array(new SharedArrayBuffer(4)),0,0);};void runOwnedCompilerProcess(runtime,{input:Buffer.alloc(0),bounds:${JSON.stringify(timeoutBounds)}});`,
-    );
-    const caller = spawn(process.execPath, [callerPath], { windowsHide: true, stdio: "ignore" });
-    t.after(() => caller.kill());
-    const closed = once(caller, "close");
-    const worker = await waitForMarker(context),
-      owner = await waitForFile(ownerMarker);
+    const { caller, closed, worker, owner } = await startCaller(t, context, timeoutBounds, {
+      block: true,
+    });
     // The blocked caller cannot reap its owner, which stays a zombie on macOS.
     for (const pid of [owner.pid, worker.pid])
       assert.equal(await exited(pid, 40000), true, `process ${pid} exited`);
@@ -487,14 +487,7 @@ test(
   "parent rejects forged worker file and build identities",
   { ...owned, timeout: 150000 },
   async (t) => {
-    const bytes = Buffer.from('document.body.textContent="identity";');
-    const request = {
-      entryPath: "main.js",
-      inputs: [
-        { path: "main.js", bytes, sha256: createHash("sha256").update(bytes).digest("hex") },
-      ],
-      bounds: { maxInputFiles: 8, maxInputBytes: 4096, maxOutputBytes: 4096 },
-    };
+    const request = compileRequest('document.body.textContent="identity";');
     const good = await compileClosedAppInProcess(
       runtimeFor(compilerWorker()),
       request,
@@ -814,22 +807,14 @@ test("owner notices a dead caller while the worker never reads its input", owner
     t,
     `import{writeFileSync}from'node:fs';${markerLine}writeFileSync(marker,JSON.stringify({pid:process.pid}));setInterval(()=>{},1000);`,
   );
-  const { directory, runtime } = context;
-  const ownerMarker = join(directory, "owner.json"),
-    callerPath = join(directory, "caller.mjs");
-  const supervisor = new URL("../src/workspaces/compilerProcessSupervisor.ts", import.meta.url)
-    .href;
   // 4 MiB fills the pipe to the worker, so the owner holds a pending chunk.
   const frame = 4 * 1024 * 1024;
-  await writeFile(
-    callerPath,
-    `import{runOwnedCompilerProcess}from${JSON.stringify(supervisor)};import{writeFileSync}from'node:fs';const runtime=${JSON.stringify(runtime)};runtime.onOwnerSpawn=pid=>writeFileSync(${JSON.stringify(ownerMarker)},JSON.stringify({pid}));await runOwnedCompilerProcess(runtime,{input:Buffer.alloc(${frame}),bounds:${JSON.stringify({ ...bounds, timeoutMs: 60000, maxInputBytes: frame })}});`,
+  const { caller, closed, worker, owner } = await startCaller(
+    t,
+    context,
+    { ...bounds, timeoutMs: 60000, maxInputBytes: frame },
+    { frame },
   );
-  const caller = spawn(process.execPath, [callerPath], { stdio: "ignore" });
-  t.after(() => caller.kill("SIGKILL"));
-  const closed = once(caller, "close");
-  const worker = await waitForMarker(context),
-    owner = await waitForFile(ownerMarker);
   const started = Date.now();
   caller.kill("SIGKILL");
   await closed;

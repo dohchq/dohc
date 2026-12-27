@@ -19,19 +19,19 @@ import type {
   CollectionValue,
 } from "@dohc/workspace-contracts";
 import { deriveColumns } from "../columns";
-import { DATE_VALUE_FORMAT, day, nearestDay } from "./dates";
-import { recordLabel } from "../recordLabel";
+import { DATE_VALUE_FORMAT, parseIsoDate, nearestDay } from "./dates";
 import { fieldDisplayText } from "../table/cells";
 import type { CollectionCellChange, TableCellStatus, TableCellStatuses } from "../table/TableView";
 import {
   NO_STATUSES,
   seenValue,
+  shownRecordName,
   shownValue,
   StatusMark,
   useStatusesChange,
 } from "../table/TableView";
 import { refuseDrag } from "../motion";
-import { optionColor, optionTone } from "../values";
+import { optionColor, TONES } from "../values";
 import "react-big-calendar/lib/css/react-big-calendar.css";
 import "react-big-calendar/lib/addons/dragAndDrop/styles.css";
 import "./calendar.css";
@@ -119,6 +119,9 @@ const drillToWeek = (_date: Date, currentView: string) =>
 const iconButtonClass =
   "grid size-6 place-items-center rounded-md text-subtle transition-colors duration-75 hover:bg-hover hover:text-ink";
 
+// A leading or trailing week can include days outside the stored four-digit years.
+const storableDay = (day: Date) => day.getFullYear() >= 1 && day.getFullYear() <= 9999;
+
 function CalendarEventPill({ event }: EventProps<CalendarRecordEvent>) {
   return (
     <span
@@ -173,7 +176,7 @@ export function CalendarView({
       event: CalendarEventPill,
       month: {
         dateHeader: ({ date: day, label }: DateHeaderProps) =>
-          offersNew ? (
+          offersNew && storableDay(day) ? (
             <span className="flex items-center justify-between gap-1">
               <button
                 type="button"
@@ -228,6 +231,7 @@ export function CalendarView({
   const shown = date ?? ownDate;
   const navigate = useCallback(
     (next: Date) => {
+      if (!storableDay(next)) return;
       placed.current = true;
       if (date === undefined) setOwnDate(next);
       onNavigate?.(next);
@@ -244,51 +248,31 @@ export function CalendarView({
   const { events, undated } = useMemo(() => {
     const dated: CalendarRecordEvent[] = [];
     const missing: Array<{ record: CollectionRecord; title: string }> = [];
-    const titleFieldName = titleField?.name;
-    const selectFieldName = selectField?.name;
     for (const record of records) {
-      let titleEntry: CollectionRecord["values"][number] | undefined;
-      let dateEntry: CollectionRecord["values"][number] | undefined;
-      let selectEntry: CollectionRecord["values"][number] | undefined;
-      for (const entry of record.values) {
-        if (dateEntry === undefined && entry.field === dateField) dateEntry = entry;
-        if (
-          titleEntry === undefined &&
-          titleFieldName !== undefined &&
-          entry.field === titleFieldName
-        ) {
-          titleEntry = entry;
-        }
-        if (
-          selectEntry === undefined &&
-          selectFieldName !== undefined &&
-          entry.field === selectFieldName
-        ) {
-          selectEntry = entry;
-        }
-      }
+      const dateEntry = record.values.find((entry) => entry.field === dateField);
+      const titleEntry = record.values.find((entry) => entry.field === titleField?.name);
       const title = titleField
         ? fieldDisplayText(
             titleField,
             shownValue(titleField.name, titleEntry, statuses.get(record.id, titleField.name)),
             personLabel,
-          )
+          ) || shownRecordName(record, statuses)
         : record.id;
       const dateStatus = statuses.get(record.id, dateField);
       const indexed = shownValue(dateField, dateEntry, dateStatus);
       const start =
         indexed && indexed.validation.status === "valid" && typeof indexed.value === "string"
-          ? day(indexed.value)
+          ? parseIsoDate(indexed.value)
           : null;
       if (!start) {
-        missing.push({ record, title: title || recordLabel(record) });
+        missing.push({ record, title });
         continue;
       }
       let dotClass: string | undefined;
       if (selectField) {
         const selectIndexed = shownValue(
           selectField.name,
-          selectEntry,
+          record.values.find((entry) => entry.field === selectField.name),
           statuses.get(record.id, selectField.name),
         );
         if (
@@ -297,7 +281,7 @@ export function CalendarView({
           typeof selectIndexed.value === "string" &&
           selectIndexed.value !== ""
         ) {
-          dotClass = optionTone(optionColor(selectField, selectIndexed.value)).dot;
+          dotClass = TONES[optionColor(selectField, selectIndexed.value)].dot;
         }
       }
       dated.push({
@@ -344,7 +328,7 @@ export function CalendarView({
     (args: EventInteractionArgs<CalendarRecordEvent>) => {
       if (!onCellChange) return;
       const day = args.start instanceof Date ? args.start : new Date(args.start);
-      if (!isValid(day)) return;
+      if (!isValid(day) || !storableDay(day)) return;
       const value = format(day, DATE_VALUE_FORMAT);
       const { record, start, seen } = args.event;
       if (value === format(start, DATE_VALUE_FORMAT)) return;
@@ -363,7 +347,7 @@ export function CalendarView({
     () =>
       nearestDay(shown, [
         ...events.map((event) => event.start),
-        ...(nearbyDates ?? []).flatMap((value) => day(value) ?? []),
+        ...(nearbyDates ?? []).flatMap((value) => parseIsoDate(value) ?? []),
       ]),
     [shown, events, nearbyDates],
   );
@@ -491,7 +475,6 @@ export function CalendarView({
           onNavigate={navigate}
           toolbar={false}
           formats={DAY_FORMATS}
-          defaultView="month"
           views={CALENDAR_VIEWS}
           getDrilldownView={drillToWeek}
           resizable={false}

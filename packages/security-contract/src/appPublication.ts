@@ -1,3 +1,4 @@
+import type { AppAccess } from "./appAccess";
 import { validateUserWritePath } from "@dohc/workspace-core";
 import { classifyEngineFilePath } from "./enginePathFloor";
 import { SHA256_HEX_PATTERN } from "./wirePatterns";
@@ -14,12 +15,8 @@ export {
   parseAppCollectionCreateRequest,
   parseAppCollectionReadQuery,
   APP_COLLECTION_REQUEST_BYTES,
-  APP_COLLECTION_FIELDS_BYTES,
   APP_COLLECTION_CURSOR_BYTES,
-  APP_COLLECTION_PAGE_BYTES,
   APP_COLLECTION_RESPONSE_BYTES,
-  type AppCollectionCreateRequest,
-  type AppCollectionReadRequest,
   type AppCollectionReceipt,
   type AppCollectionPage,
 } from "./appCollection";
@@ -87,16 +84,7 @@ export const exactCapabilityJson = (value: unknown) =>
       : entry,
   );
 
-export function diffAppCapabilities(
-  previous: Pick<
-    AppPublicationCandidate,
-    "capabilities" | "external" | "workSummary" | "agent" | "signIn"
-  >,
-  next: Pick<
-    AppPublicationCandidate,
-    "capabilities" | "external" | "workSummary" | "agent" | "signIn"
-  >,
-): AppCapabilityDiff {
+export function diffAppCapabilities(previous: AppAccess, next: AppAccess): AppCapabilityDiff {
   const previousDatasets = new Map(
     previous.capabilities.flatMap((capability) =>
       capability.kind === "dataset" ? [[capability.datasetId, capability] as const] : [],
@@ -165,9 +153,8 @@ function size(value: unknown): number {
     throw new Error("Invalid publication byte length.");
   return value;
 }
-function path(value: unknown, max: number): string {
-  const raw = text(value, max),
-    checked = validateUserWritePath(raw);
+function path(raw: string): string {
+  const checked = validateUserWritePath(raw);
   if (!checked.ok || checked.normalized !== raw || classifyEngineFilePath(raw).kind !== "tracked")
     throw new Error("Invalid publication source path.");
   return raw;
@@ -235,7 +222,7 @@ export function parseAppPublicationCandidate(
     remainingTextBytes -= bytes(result);
     return result;
   };
-  const readPath = (value: unknown) => path(readText(value), limits.maxMetadataBytes);
+  const readPath = (value: unknown) => path(readText(value));
   const appRoot = readPath(row.appRoot);
   const seen = new Set<string>();
   const inputs = row.inputs

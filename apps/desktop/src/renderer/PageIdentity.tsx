@@ -1,5 +1,6 @@
 import { isComposingKey } from "./ui/keys";
 import {
+  FRONTMATTER_FIELD,
   FRONTMATTER_SOURCE_META_KEY,
   frontmatterEditsRefused,
   markdownFrontmatterEditsRefused,
@@ -32,11 +33,6 @@ import {
 import { lexesAsH1, opensWithH1 } from "./markdown/firstBlock";
 import { type OpenExternallyTarget, ReadOnlyPropertiesFlag } from "./fileInspectorUi";
 import { IconPicker } from "./IconPicker";
-
-// The frontmatter Y.Map field name shared with PropertiesPanel. Title + icon
-// are reserved keys the document system owns — this
-// surface edits them directly instead of exposing them as user properties.
-const FRONTMATTER_FIELD = "frontmatter";
 
 // One title: a page with no `title` whose body opens with an H1 shows that
 // H1 as its title, and the title field folds into the row beside the icon.

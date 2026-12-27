@@ -2,6 +2,19 @@ import { EngineRequestError, type EngineClient } from "@dohc/workspace-engine-cl
 
 type DraftReader = Pick<EngineClient, "ownerYDocListDrafts" | "ownerYDocOpenDraft">;
 
+function lacksOwnerDelivery(error: unknown): boolean {
+  // The client rejects an unconfigured transport before sending a request.
+  if (error instanceof TypeError)
+    return error.message === "Private live application transport is not configured.";
+  if (!(error instanceof EngineRequestError)) return false;
+  const wire = error.wireError;
+  return (
+    (wire?.code === "OVERLOADED" && wire.message === "owner delivery capacity") ||
+    (wire?.code === "FORBIDDEN" &&
+      wire.message === "this engine hosts live editing, so it cannot also run owner calls")
+  );
+}
+
 /**
  * The owner's current text of a shared note that no editor holds: the
  * server's accepted state plus the edits still waiting to reach it. The file
@@ -31,10 +44,11 @@ export async function readOwnerDraftState(
         );
         after = page.next;
       } while (!draft && after);
-    } catch {
-      // Without owner delivery there is no draft to read, and a note that was
-      // never shared reads from its file as before.
-      return null;
+    } catch (error) {
+      // After any successful page we know the engine supports drafts.
+      // A failed lookup then leaves us unable to tell whether the file is current.
+      if (attempt === 0 && after === null && lacksOwnerDelivery(error)) return null;
+      throw error;
     }
     // Drafts belong to main; another active version keeps its own file.
     if (!draft || (await activeVersionId()) !== draft.binding.mainVersionId) return null;

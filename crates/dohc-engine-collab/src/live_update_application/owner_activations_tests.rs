@@ -6,12 +6,6 @@ fn root_adoption(f: &Fixture) -> String {
         .unwrap()
 }
 
-fn chain_tail(f: &Fixture, namespace: &str) -> Result<Option<String>, ApplicationError> {
-    f.store.read_with(|conn| {
-        owner_activations::released_chain_tail(conn, namespace, &f.key, &f.binding.lineage_claim_id)
-    })
-}
-
 fn binding_activation(f: &Fixture) -> (Option<String>, i64) {
     f.store
         .read_with(|conn| {
@@ -26,13 +20,7 @@ fn binding_activation(f: &Fixture) -> (Option<String>, i64) {
 
 /// A released activation of `object` in `namespace` that never adopted. It
 /// records no baseline, as a capture has none before its relay registers it.
-fn release_unadopted(
-    f: &mut Fixture,
-    namespace: &str,
-    object: &str,
-    id: &str,
-    predecessor: Option<&str>,
-) {
+fn release_unadopted(f: &mut Fixture, id: &str, predecessor: &str) {
     let binding = serde_json::to_string(&f.binding).unwrap();
     let (moment, digest, length) = (
         f.cut.source_moment_id.clone(),
@@ -46,8 +34,8 @@ fn release_unadopted(
                     main_version_id,object_id,lineage_claim_id,predecessor_activation_id,binding_json,
                     source_moment_id,source_digest,source_byte_length,host_coordinate_json,released_at_ms,
                     released_restore_generation,released_accepted_cursor,released_boundary_json,carried_manifest_json)
-                 VALUES (?1,?2,'workspace','main',?3,?4,?5,?6,?7,?8,?9,'{}',20,0,0,'null','[]')",
-                params![namespace, id, object, f.binding.lineage_claim_id, predecessor, binding, moment, digest, length],
+                 VALUES ('namespace',?1,'workspace','main','object',?2,?3,?4,?5,?6,?7,'{}',20,0,0,'null','[]')",
+                params![id, f.binding.lineage_claim_id, predecessor, binding, moment, digest, length],
             )
             .map_err(write_sql)?;
             Ok::<_, ApplicationError>(())

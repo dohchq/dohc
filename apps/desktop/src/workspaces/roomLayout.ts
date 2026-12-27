@@ -44,18 +44,9 @@ export async function listCanvasLayouts(rootPath: string): Promise<ListedCanvasL
   const unreadable: string[] = [];
   for (const entry of entries) {
     if (!entry.isDirectory() || !isCanvasFolder(entry.name)) continue;
-    let record: CanvasLayoutRecord | null;
-    try {
-      record = await readCanvasLayout(rootPath, entry.name);
-    } catch {
-      unreadable.push(entry.name);
-      continue;
-    }
-    if (!record) {
-      unreadable.push(entry.name);
-      continue;
-    }
-    if (!record.layout.deleted) canvases.push(record);
+    const record = await readCanvasLayout(rootPath, entry.name).catch(() => null);
+    if (!record) unreadable.push(entry.name);
+    else if (!record.layout.deleted) canvases.push(record);
   }
   canvases.sort(
     (a, b) => a.layout.title.localeCompare(b.layout.title) || a.folder.localeCompare(b.folder),

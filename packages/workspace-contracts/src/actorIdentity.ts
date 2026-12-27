@@ -385,22 +385,6 @@ function nonempty(value: unknown): value is string {
 }
 
 function decodeOwnerKey(value: unknown): ActorOwnerKey | null {
-  if (
-    typeof value !== "object" ||
-    value === null ||
-    !("kind" in value) ||
-    (value.kind !== "account" && value.kind !== "installation" && value.kind !== "legacy-human")
-  )
-    return null;
-  const key = decodeActorKey(value);
-  return key &&
-    (key.kind === "account" || key.kind === "installation" || key.kind === "legacy-human")
-    ? key
-    : null;
-}
-
-// Reconstruct every variant in canonical order. Serialized fields contain no brand or assurance.
-function decodeActorKey(value: unknown): ActorKey | null {
   if (typeof value !== "object" || value === null || Array.isArray(value)) return null;
   const row = value as Record<string, unknown>;
   switch (row.kind) {
@@ -425,6 +409,20 @@ function decodeActorKey(value: unknown): ActorKey | null {
       const key = legacyOwner(row.humanId);
       return key.identityKind === row.identityKind ? key : null;
     }
+    default:
+      return null;
+  }
+}
+
+// Reconstruct every variant in canonical order. Serialized fields contain no brand or assurance.
+function decodeActorKey(value: unknown): ActorKey | null {
+  if (typeof value !== "object" || value === null || Array.isArray(value)) return null;
+  const row = value as Record<string, unknown>;
+  switch (row.kind) {
+    case "account":
+    case "installation":
+    case "legacy-human":
+      return decodeOwnerKey(row);
     case "agent": {
       if (!hasFields(row, ["kind", "ownerKey", "claimedName"]) || !nonempty(row.claimedName))
         return null;
@@ -515,18 +513,13 @@ export function parseActorKey(serialized: string): ActorKey | null {
   }
 }
 
-/** Compare identity independently of object or serialized field order. */
-export function actorKeysEqual(left: ActorKey, right: ActorKey): boolean {
-  return serializeActorKey(left) === serializeActorKey(right);
-}
-
 /** A value object prevents hue input from being passed as a string principalKey. */
 function hueInput(value: string): ActorHueInput {
   return { value } as ActorHueInput;
 }
 
 /** Color input only; equal colors never make two identities equal. Hash the returned value. */
-export function actorHueInput(key: ActorKey): ActorHueInput | null {
+export function actorHueInput(key: ActorOwnerKey): ActorHueInput {
   switch (key.kind) {
     case "account":
       return hueInput(key.userId);
@@ -534,29 +527,5 @@ export function actorHueInput(key: ActorKey): ActorHueInput | null {
       return hueInput(key.installationId);
     case "legacy-human":
       return hueInput(key.humanId);
-    case "agent":
-      return hueInput(
-        JSON.stringify(["agent", actorHueInput(key.ownerKey)?.value, key.claimedName]),
-      );
-    case "automation":
-      return hueInput(
-        JSON.stringify([
-          "automation",
-          key.ownerKey ? actorHueInput(key.ownerKey)?.value : null,
-          key.workspaceId,
-          key.automationId,
-        ]),
-      );
-    case "remote-automation":
-      return hueInput(JSON.stringify(["remote-automation", actorHueInput(key.ownerKey)?.value]));
-    // Link sessions remain distinct; their hues share the grant input.
-    case "link":
-      return hueInput(
-        JSON.stringify(["link", "publicPrincipalId" in key ? key.publicPrincipalId : key.grantId]),
-      );
-    case "public":
-      return hueInput(JSON.stringify(["public", key.grantId, key.principalId]));
-    case "unknown":
-      return null;
   }
 }

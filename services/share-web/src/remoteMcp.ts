@@ -1,3 +1,4 @@
+import { MAX_RELAY_RESPONSE_BYTES } from "./relayLimits";
 import {
   createMcpHandler,
   isLegacyRequest,
@@ -7,13 +8,18 @@ import {
 } from "@modelcontextprotocol/server";
 import * as z from "zod/v4";
 import { createSharedAutomationControls } from "./automationControls";
-import { readBoundedJson } from "@dohc/service-http";
+import { readBoundedBytes, readBoundedJson } from "@dohc/service-http";
 import {
   LINK_REFUSALS,
   linkRefusalBody,
   parseLinkRefusal,
 } from "@dohc/security-contract/link-refusal";
-import { linkChatRefusalBody, relayLinkRefusal, unavailableLinkRefusal } from "./linkRefusal";
+import {
+  LINK_CHAT_REFUSALS,
+  linkChatRefusalBody,
+  relayLinkRefusal,
+  unavailableLinkRefusal,
+} from "./linkRefusal";
 import { asRecord } from "@dohc/workspace-core/records";
 import { normalizeShareDiscussionBody } from "@dohc/security-contract/share-discussion";
 import { remoteLiveDocument } from "./remoteLiveDocument";
@@ -42,7 +48,7 @@ const MCP_WRITE_TOOLS = new Set(
   ),
 );
 const MCP_REFUSAL_CODES = new Set(
-  "out_of_reach view_only edit_needed not_collection rate_limited conflict quota_exceeded oauth_required".split(
+  "out_of_reach view_only edit_needed not_collection rate_limited conflict quota_exceeded oauth_required room_shared link_read_rate_limited link_view_access".split(
     " ",
   ),
 );
@@ -149,7 +155,7 @@ const waitSchema = z.object({
     .min(1)
     .max(MAX_WAIT_CURSOR_CHARS)
     .optional()
-    .describe("The cursor the last call returned. Omit it to wait for messages after now."),
+    .describe("The cursor the last call returned. Omit it to start from when you signed in."),
   thread: z
     .string()
     .min(1)
@@ -274,15 +280,16 @@ export const COLLECTION_WRITE_GUIDE =
   "stale means the file changed since you read it: read it again, merge your change, and send it with a new submitId. " +
   "refused gives the reason. unknown means the answer was lost: send the same request again. " +
   "accepted means the change is in the owner's workspace history; the owner's computer applies it when it next syncs.";
+const receivedObject = z
+  .string()
+  .regex(/^share-object:v1:[0-9a-f]{64}$/u)
+  .optional();
 export const fileInventorySchema = z.object({
   ok: z.literal(true),
   files: z.array(
     z.object({
       path: z.string(),
-      objectId: z
-        .string()
-        .regex(/^share-object:v1:[0-9a-f]{64}$/u)
-        .optional(),
+      objectId: receivedObject,
       blobSha256: z.string(),
       contentKind: z.enum(["text", "binary"]),
       automationSwitchable: z.boolean().optional(),
@@ -290,10 +297,6 @@ export const fileInventorySchema = z.object({
   ),
 });
 
-const receivedObject = z
-  .string()
-  .regex(/^share-object:v1:[0-9a-f]{64}$/u)
-  .optional();
 const logSha = z.string().regex(/^[0-9a-f]{64}$/u);
 const logPath = z.string().min(1);
 const linkLogSchema = z.object({
@@ -390,6 +393,21 @@ const text = (value: unknown): CallToolResult => {
       : {}),
   };
 };
+export const settled = (bytes: Buffer, binary: boolean) => {
+  if (!binary) {
+    try {
+      const content = new TextDecoder("utf-8", { fatal: true, ignoreBOM: true }).decode(bytes);
+      return text({ ok: true, source: "settled", encoding: "utf8", content });
+    } catch {}
+  }
+  return text({
+    ok: true,
+    source: "settled",
+    encoding: "base64",
+    content: bytes.toString("base64"),
+  });
+};
+
 const error = (message: string): CallToolResult => ({
   isError: true,
   content: [{ type: "text", text: message }],
@@ -404,14 +422,18 @@ export const sentPost = async (send: () => Promise<Response>): Promise<Response 
 };
 const postUnknown = (): CallToolResult =>
   text({ ok: false, code: "link_unavailable", error: POST_UNKNOWN });
-const json = async (response: Response, signal: AbortSignal): Promise<unknown> => {
+const json = async (
+  response: Response,
+  signal: AbortSignal,
+  maxBytes = MAX_TOOL_RESULT_BYTES,
+): Promise<unknown> => {
   if (!response.ok) {
     const value = await readBoundedJson(response, 4096, signal).catch(() => null);
     await response.body?.cancel().catch(() => undefined);
     const code = parseLinkRefusal(value, response.status);
     throw new Error(code ? LINK_REFUSALS[code].error : "not found");
   }
-  return readBoundedJson(response, 1024 * 1024, signal);
+  return readBoundedJson(response, maxBytes, signal);
 };
 
 function buildServer(
@@ -420,6 +442,8 @@ function buildServer(
   channel: LinkChannel | null,
 ): McpServer {
   const jsonResponse = (response: Response) => json(response, options.signal);
+  const inventory = async () =>
+    json(await options.request("/api/view/current"), options.signal, MAX_RELAY_RESPONSE_BYTES);
   const server = new McpServer(
     { name: "dohc-share", version: "0.1.0" },
     { capabilities: { tools: {} } },
@@ -484,12 +508,33 @@ function buildServer(
   server.registerTool(
     "dohc_list_files",
     {
-      description: "List files visible through this shared link. Paths are relative to the share.",
-      inputSchema: z.object({}),
+      description:
+        "List files visible through this shared link. Paths are relative to the share. If nextOffset is present, pass it as offset to continue. Restart if nextCursor changes between pages.",
+      inputSchema: z.object({ offset: z.number().int().nonnegative().optional() }),
     },
-    async () => {
+    async ({ offset = 0 }) => {
       try {
-        return text(await jsonResponse(await options.request("/api/view/current")));
+        const current = await inventory();
+        const page = z.looseObject({ files: z.array(z.unknown()) }).parse(current);
+        // Keep the relay's log cursor and any other inventory fields on every page.
+        const { files, ...metadata } = page;
+        const remaining = files.slice(offset);
+        if (
+          Buffer.byteLength(JSON.stringify({ ...metadata, files: remaining })) <=
+          MAX_TOOL_RESULT_BYTES
+        )
+          return text({ ...metadata, files: remaining });
+        const batch = [];
+        let bytes = Buffer.byteLength(
+          JSON.stringify({ ...metadata, files: [], nextOffset: files.length }),
+        );
+        for (const file of remaining) {
+          bytes += Buffer.byteLength(JSON.stringify(file)) + (batch.length ? 1 : 0);
+          if (bytes > MAX_TOOL_RESULT_BYTES) break;
+          batch.push(file);
+        }
+        if (!batch.length) return error("The first file exceeds the 1 MiB response limit.");
+        return text({ ...metadata, files: batch, nextOffset: offset + batch.length });
       } catch (e) {
         return error(e instanceof Error ? e.message : String(e));
       }
@@ -540,42 +585,18 @@ function buildServer(
     async ({ blobSha256 }) => {
       try {
         const response = await options.request(`/api/view/blob/${blobSha256}`);
-        if (!response.ok) {
-          await json(response, options.signal);
-          return error("not found");
-        }
+        if (!response.ok) await jsonResponse(response);
         const kind = response.headers.get("x-dohc-content-kind");
         const bytes = await boundedBytes(response, 256 * 1024, options.signal);
         const binary =
           kind === "binary" ||
           (kind !== "text" &&
             fileInventorySchema
-              .parse(await jsonResponse(await options.request("/api/view/current")))
+              .parse(await inventory())
               .files.some(
                 (file) => file.blobSha256 === blobSha256 && file.contentKind === "binary",
               ));
-        if (binary)
-          return text({
-            ok: true,
-            source: "settled",
-            encoding: "base64",
-            content: bytes.toString("base64"),
-          });
-        try {
-          return text({
-            ok: true,
-            source: "settled",
-            encoding: "utf8",
-            content: new TextDecoder("utf-8", { fatal: true, ignoreBOM: true }).decode(bytes),
-          });
-        } catch {
-          return text({
-            ok: true,
-            source: "settled",
-            encoding: "base64",
-            content: bytes.toString("base64"),
-          });
-        }
+        return settled(bytes, binary);
       } catch (e) {
         return error(e instanceof Error ? e.message : String(e));
       }
@@ -817,13 +838,7 @@ function buildServer(
         }
       },
     );
-  const selector = metadata.effectiveSelector as { versionId?: string | null } | undefined;
-  if (
-    metadata.access === "edit" &&
-    selector?.versionId === null &&
-    options.live &&
-    options.liveLimits
-  ) {
+  if (collectionWritesAllowed(metadata) && options.live && options.liveLimits) {
     registerLiveDocumentTools(
       server,
       "Read the current live Markdown document before editing. Requires an online document host and an Edit link.",
@@ -904,15 +919,14 @@ export async function serveRemoteMcp(
   if (!metadataResponse.ok) {
     const result = await relayLinkRefusal(metadataResponse, options.signal);
     await metadataResponse.body?.cancel().catch(() => {});
-    return { body: result.body, status: result.status, headers: result.headers };
+    return result;
   }
   // The share's answer names the tools, so one lost mid-body fails the request instead of dropping any.
   let metadata: Record<string, unknown>;
   try {
     metadata = (await json(metadataResponse, options.signal)) as Record<string, unknown>;
   } catch {
-    const result = unavailableLinkRefusal();
-    return { body: result.body, status: result.status, headers: result.headers };
+    return unavailableLinkRefusal();
   }
   if (metadata.ok !== true) throw new Error("Share is unavailable.");
   // Only a Group share's link has a channel.
@@ -966,12 +980,11 @@ export function refuseBatchedWrite(
     : undefined;
   if (!batchedWrite) return null;
   const name = String(asRecord(asRecord(batchedWrite)?.params)?.name);
-  const result = Response.json({
+  return Response.json({
     jsonrpc: "2.0",
     id: null,
     error: { code: -32600, message: `Send ${name} in a request of its own, not in a batch.` },
   });
-  return { body: result.body, status: result.status, headers: result.headers };
 }
 
 function reportMcpAnalytics(
@@ -1029,7 +1042,8 @@ function reportMcpAnalytics(
       const switchStatus = asRecord(structured?.result)?.status;
       if (result?.isError === true) {
         outcome =
-          (typeof code === "string" && MCP_REFUSAL_CODES.has(code)) ||
+          (typeof code === "string" &&
+            (MCP_REFUSAL_CODES.has(code) || Object.hasOwn(LINK_CHAT_REFUSALS, code))) ||
           writeOutcome === "refused" ||
           writeOutcome === "rate-limited" ||
           writeOutcome === "stale"
@@ -1062,8 +1076,7 @@ export async function answerMcp(
   onEvent?: (event: McpAnalyticsEvent) => void,
 ): Promise<{ body: BodyInit | null; status: number; headers: Headers }> {
   const rpcError = (code: number, message: string, id: unknown = null, status = 200) => {
-    const r = Response.json({ jsonrpc: "2.0", id, error: { code, message } }, { status });
-    return { body: r.body, status: r.status, headers: r.headers };
+    return Response.json({ jsonrpc: "2.0", id, error: { code, message } }, { status });
   };
   if (
     parsedBody &&
@@ -1162,39 +1175,20 @@ function collectionWritesAllowed(metadata: Record<string, unknown>): boolean {
   return metadata.access === "edit" && selector?.versionId === null;
 }
 
-export class ResponseTooLargeError extends Error {
-  constructor() {
-    super("The response exceeds the size limit.");
-  }
-}
+export class ResponseTooLargeError extends Error {}
 
 export async function boundedBytes(
   response: Response,
   maxBytes: number,
   signal: AbortSignal,
 ): Promise<Buffer<ArrayBuffer>> {
-  const reader = response.body?.getReader();
-  if (!reader) throw new Error("The response has no content.");
-  const chunks: Uint8Array[] = [];
-  let size = 0;
-  const abort = () => {
-    void reader.cancel().catch(() => {});
-  };
-  signal.addEventListener("abort", abort, { once: true });
   try {
-    signal.throwIfAborted();
-    while (true) {
-      const next = await reader.read();
-      signal.throwIfAborted();
-      if (next.done) break;
-      size += next.value.length;
-      if (size > maxBytes) throw new ResponseTooLargeError();
-      chunks.push(next.value);
-    }
-    return Buffer.concat(chunks, size);
-  } finally {
-    signal.removeEventListener("abort", abort);
-    await reader.cancel().catch(() => {});
-    reader.releaseLock();
+    const bytes = await readBoundedBytes(response, maxBytes, signal);
+    return bytes.buffer instanceof ArrayBuffer
+      ? Buffer.from(bytes.buffer, bytes.byteOffset, bytes.byteLength)
+      : Buffer.from(bytes);
+  } catch (cause) {
+    if (cause instanceof RangeError) throw new ResponseTooLargeError(cause.message, { cause });
+    throw cause;
   }
 }

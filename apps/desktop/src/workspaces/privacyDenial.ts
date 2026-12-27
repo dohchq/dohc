@@ -44,14 +44,11 @@ export function withPrivacyDenial(
  * Fails an open whose root macOS refuses, since every file and engine call in
  * it would fail. Anything else the root answers is left to the open.
  */
-export async function assertRootNotPrivacyDenied(
-  rootPath: string,
-  platform: NodeJS.Platform = process.platform,
-): Promise<void> {
-  if (platform !== "darwin") return;
+export async function assertRootNotPrivacyDenied(rootPath: string): Promise<void> {
+  if (process.platform !== "darwin") return;
   try {
     await (await opendir(rootPath)).close();
   } catch (error) {
-    if (isPrivacyDenial(error, platform)) throw error;
+    if (isPrivacyDenial(error)) throw error;
   }
 }

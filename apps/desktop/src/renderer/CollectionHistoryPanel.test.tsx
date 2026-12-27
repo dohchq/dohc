@@ -32,7 +32,6 @@ function HistoryOwner(
   },
 ) {
   const [open, setOpen] = useState(true),
-    [opened, setOpened] = useState(1),
     [version, setVersion] = useState(0);
   const undo = useCollectionHistoryUndo({
     workspaceId: props.workspaceId,
@@ -46,32 +45,20 @@ function HistoryOwner(
       props.onChanged?.();
     },
   });
-  return (
-    <>
-      <button
-        onClick={() => {
-          setOpen(true);
-          setOpened((value) => value + 1);
-        }}
-      >
-        Open history
-      </button>
-      {open && (
-        <CollectionHistoryPanel
-          {...props}
-          opened={opened}
-          focus
-          refreshVersion={version}
-          onClose={() => setOpen(false)}
-          onUndo={(input) => {
-            void undo.run(input);
-          }}
-          pendingUndo={undo.pending}
-          undoBusy={undo.busy}
-        />
-      )}
-    </>
-  );
+  return open ? (
+    <CollectionHistoryPanel
+      {...props}
+      opened={1}
+      focus
+      refreshVersion={version}
+      onClose={() => setOpen(false)}
+      onUndo={(input) => {
+        void undo.run(input);
+      }}
+      pendingUndo={undo.pending}
+      undoBusy={undo.busy}
+    />
+  ) : null;
 }
 afterEach(cleanup);
 describe("CollectionHistoryPanel", () => {

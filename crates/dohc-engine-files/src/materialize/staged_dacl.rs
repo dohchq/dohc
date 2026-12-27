@@ -28,7 +28,7 @@
 //! adding a name to a file, so a name added between the check on the handle
 //! that changes the DACL and the change is restricted with it.
 
-use super::{MaterializeError, is_staged_name};
+use super::{MaterializeError, SIBLING_STAGING_DIR, is_staged_name};
 use dohc_engine_storage::{EngineStore, StagedDacl};
 use dohc_windows_files::{
     LeftReason, Restricted, ensure_private_staging_dir, hold_staging_dir, make_staged_private,
@@ -38,9 +38,6 @@ use std::collections::HashSet;
 use std::ffi::OsStr;
 use std::io::ErrorKind;
 use std::path::{Path, PathBuf};
-
-/// The folder dohc stages into beside the workspace.
-const SIBLING: &str = ".dohc-write-displaced";
 
 fn left(reason: LeftReason) -> StagedDacl {
     StagedDacl::Left(reason.code().to_owned())
@@ -117,7 +114,7 @@ pub(super) fn keep_all_private(
                 continue;
             }
         };
-        if dir.file_name() == Some(OsStr::new(SIBLING))
+        if dir.file_name() == Some(OsStr::new(SIBLING_STAGING_DIR))
             && let Err(err) = ensure_private_staging_dir(dir)
         {
             eprintln!("staging folder privacy {}: {err}", dir.display());

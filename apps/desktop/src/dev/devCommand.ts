@@ -1,7 +1,10 @@
-import { realpath, stat } from "node:fs/promises";
-import { dirname, join, resolve } from "node:path";
+import { lstat, mkdir, readdir, realpath, stat, writeFile } from "node:fs/promises";
+import { basename, dirname, join, relative, resolve, sep } from "node:path";
 import { parseArgs } from "node:util";
+import { isShareablePath } from "@dohc/security-contract/share-selector";
+import { isAppSourcePath, nameByteLength } from "@dohc/workspace-contracts/names";
 import { isInside } from "../security/pathContainment";
+import { writeAppTypes, type KitTypes } from "./appTypes";
 import {
   checkApp,
   DEV_DEFAULT_PORT,
@@ -11,6 +14,8 @@ import {
   type DevEvent,
   type DevRecords,
 } from "./devRunner";
+import { newAppFiles } from "./newApp";
+import type { AppCollection } from "./operationTypes";
 
 export const DEV_HELP = `Usage: dohc-dev [app folder] [options]
 
@@ -20,6 +25,8 @@ open page reloads.
 
 The app folder needs an app.publish.json. Without a folder, dohc-dev uses this one.
 
+  --new                  First write a small working app into the folder, which
+                         must be new or empty.
   --root <folder>        The workspace folder that paths in app.publish.json start
                          at. Default: the workspace around the app folder, or
                          the folder that holds it.
@@ -56,6 +63,7 @@ export function parseDevArgs(argv: readonly string[]) {
         root: { type: "string" },
         call: { type: "string", multiple: true },
         check: { type: "boolean" },
+        new: { type: "boolean" },
         port: { type: "string" },
         "allow-network": { type: "boolean" },
         migration: { type: "string", multiple: true },
@@ -71,6 +79,8 @@ export function parseDevArgs(argv: readonly string[]) {
   const { values, positionals } = parsed;
   if (positionals.length > 1)
     throw new DevUsageError(`Choose one app folder, not ${positionals.length}.`);
+  if (values.new && !positionals.length)
+    throw new DevUsageError("--new needs the new app's folder, for example dohc-dev my-app --new.");
   const port = values.port === undefined ? undefined : Number(values.port);
   if (port !== undefined && !(Number.isInteger(port) && port >= 1024 && port <= 65_535))
     throw new DevUsageError(`--port needs a number from 1024 to 65535, not "${values.port}".`);
@@ -107,6 +117,7 @@ export function parseDevArgs(argv: readonly string[]) {
     port,
     calls,
     check: values.check === true,
+    create: values.new === true,
     allowNetwork: values["allow-network"] === true,
     migrations: Object.fromEntries(migrations),
     empty: values.empty === true,
@@ -126,6 +137,8 @@ const from = (records: readonly DevRecords[]) =>
 
 export function describeDevEvent(event: DevEvent): string {
   switch (event.event) {
+    case "created":
+      return plain(`Wrote a new app to ${event.folder}. Start with src/App.tsx.`);
     case "ready":
       return plain(
         `Built in ${seconds(event.ms)}. Operations: ${listed(event.operations)}.${event.records.length ? `\nRecords from this private copy: ${from(event.records)}.` : ""}\n\n  ${event.url}\n\nSave a file to rebuild. Press Ctrl+C to stop.`,
@@ -177,24 +190,68 @@ async function workspaceAround(folder: string): Promise<string | null> {
 }
 
 /** The app's folder, its workspace, and the folder its paths start at: that workspace or the one above the app, unless --root names another. */
-async function devFolders(cwd: string, args: { folder: string; root?: string }) {
+async function devFolders(cwd: string, args: { folder: string; root?: string; create: boolean }) {
   const real = async (name: string) => {
     const path = resolve(cwd, name);
     if (!(await stat(path).catch(() => null))?.isDirectory())
       throw new DevUsageError(`There is no folder at ${name}.`);
     return realpath(path);
   };
-  const folder = await real(args.folder);
+  const folder = args.create ? await newFolder(cwd, args.folder) : await real(args.folder);
   const above = dirname(folder);
   const workspace = await workspaceAround(above);
-  const root = args.root === undefined ? (workspace ?? above) : await real(args.root);
+  const usual = workspace ?? above;
+  const root = args.root === undefined ? usual : await real(args.root);
   if (folder === root)
     throw new DevUsageError(`The app folder must be a folder inside ${root}, not ${root} itself.`);
   if (!isInside(root, folder))
     throw new DevUsageError(
       `${folder} is not inside ${root}. Choose a --root that holds the app folder.`,
     );
-  return { folder, root, workspace };
+  return { folder, root, workspace, needsRoot: root !== usual };
+}
+
+const ifMissing =
+  <T>(value: T) =>
+  (error: NodeJS.ErrnoException): T => {
+    if (error.code === "ENOENT") return value;
+    throw error;
+  };
+
+/** Where a new app goes: a folder that is empty, or not there yet. */
+async function newFolder(cwd: string, name: string): Promise<string> {
+  const path = resolve(cwd, name);
+  const present = await lstat(path).catch(ifMissing(null));
+  // `git init` may come first.
+  if (present && !(present.isDirectory() && (await readdir(path)).every((e) => e === ".git")))
+    throw new DevUsageError(`--new needs a new or empty folder, and ${name} is neither.`);
+  return withoutLinks(path);
+}
+
+async function withoutLinks(path: string): Promise<string> {
+  const real = await realpath(path).catch(ifMissing(null));
+  if (real !== null || dirname(path) === path) return real ?? path;
+  return join(await withoutLinks(dirname(path)), basename(path));
+}
+
+/** Writes a new app's files, once dohc could build them there. */
+async function createApp(folder: string, root: string, needsRoot: boolean): Promise<void> {
+  const appRoot = relative(root, folder).split(sep).join("/");
+  const files = newAppFiles(appRoot, needsRoot);
+  const paths = [appRoot, ...Object.keys(files).map((file) => `${appRoot}/${file}`)];
+  // The folder's name is its Collection's too.
+  if (
+    !paths.every((path) => isShareablePath(path) && isAppSourcePath(path)) ||
+    nameByteLength(basename(folder)) > 128
+  )
+    throw new DevUsageError(
+      `dohc can't keep an app at ${appRoot}. Its name can have up to 128 bytes, with only letters, digits, spaces, - and _. Each file's path can have up to 1,024 bytes.`,
+    );
+  for (const [path, content] of Object.entries(files)) {
+    const file = join(folder, path);
+    await mkdir(dirname(file), { recursive: true });
+    await writeFile(file, content, { flag: "wx" });
+  }
 }
 
 /** Runs the command and returns its exit code. */
@@ -205,6 +262,8 @@ export async function runDevCommand(
     print(line: string): void;
     printError(line: string): void;
     runtime?: { child: string; persistentChild: string };
+    /** Where the installed package has the declarations an app's editor reads. */
+    types?: KitTypes;
     signal: AbortSignal;
   },
 ): Promise<number> {
@@ -219,15 +278,34 @@ export async function runDevCommand(
       io.print(DEV_HELP);
       return 0;
     }
+    const report = (event: DevEvent) =>
+      io.print(args.json ? JSON.stringify(event) : describeDevEvent(event));
+    const { needsRoot, ...folders } = await devFolders(io.cwd, args);
+    const { folder, root } = folders;
+    if (args.create) {
+      await createApp(folder, root, needsRoot);
+      report({ event: "created", folder });
+    }
+    const { types } = io;
+    const writeTypes =
+      types &&
+      ((collections?: readonly AppCollection[]) =>
+        writeAppTypes(folder, types, collections).catch((error: unknown) =>
+          report({
+            event: "warning",
+            message: `Could not write the app's types: ${error instanceof Error ? error.message : String(error)}`,
+          }),
+        ));
+    await writeTypes?.();
     const options = {
-      ...(await devFolders(io.cwd, args)),
+      ...folders,
       calls: args.calls,
       allowNetwork: args.allowNetwork,
       migrations: args.migrations,
       empty: args.empty,
       runtime: io.runtime,
-      report: (event: DevEvent) =>
-        io.print(args.json ? JSON.stringify(event) : describeDevEvent(event)),
+      built: writeTypes,
+      report,
       signal: io.signal,
     };
     await removeLeftStores();

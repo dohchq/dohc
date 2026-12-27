@@ -76,6 +76,8 @@ const HOLD_BACKFILL = `INSERT INTO sync_relay_app_publishing_holds(publication_i
   SELECT t.publication_id,p.owner_user_id,t.disabled_at_ms FROM sync_relay_app_publication_takedowns t
   JOIN sync_relay_app_publications p USING(publication_id)`;
 
+const normalizeSql = (sql: string) => sql.trim().replace(/\s+/g, " ");
+
 export function initializeMarkedTable(
   db: SqliteDb,
   migration: string,
@@ -90,9 +92,8 @@ export function initializeMarkedTable(
   const existing = db
     .prepare("SELECT sql FROM sqlite_schema WHERE name=? AND type='table'")
     .get(table);
-  const normalize = (sql: string) => sql.trim().replace(/\s+/g, " ");
   if (marked) {
-    if (!existing || normalize(String(existing.sql)) !== normalize(sql))
+    if (!existing || normalizeSql(String(existing.sql)) !== normalizeSql(sql))
       throw new Error(`${label} schema is missing or damaged.`);
     return;
   }
@@ -159,8 +160,7 @@ function assertPublicationSchema(db: SqliteDb, sql: string): void {
   const current = db
     .prepare("SELECT sql FROM sqlite_schema WHERE name=? AND type='table'")
     .get(PUBLICATIONS);
-  const normalize = (sql: string) => sql.trim().replace(/\s+/g, " ");
-  if (!current || normalize(String(current.sql)) !== normalize(sql))
+  if (!current || normalizeSql(String(current.sql)) !== normalizeSql(sql))
     throw new Error("App publication schema is missing or damaged.");
 }
 

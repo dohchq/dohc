@@ -1,8 +1,53 @@
-use super::super::{EngineDbIdentity, WorkspaceActor};
+use super::super::{ActorOpenMode, EngineDbIdentity, WorkspaceActor};
 use super::*;
 use dohc_engine_storage::{EngineStore, RetainedDisplacement, hex_sha256};
 use dohc_engine_testkit::ScratchDir;
 use std::os::unix::fs::MetadataExt;
+#[test]
+fn failed_unlink_keeps_its_error_and_observes_the_retry_delay() {
+    let mut backoff = std::collections::HashMap::new();
+    let failed = || {
+        Err(RuntimeError::Materialize(
+            dohc_engine_files::MaterializeError::Io {
+                path: "retained".into(),
+                kind: std::io::ErrorKind::PermissionDenied,
+                raw_os_error: None,
+                privacy_denied: false,
+            },
+        ))
+    };
+    for (now, retry_at) in [(100, 30_100), (30_100, 90_100)] {
+        assert!(matches!(
+            finish_release(&mut backoff, 1, now, failed(), || Ok(true)),
+            Err(RuntimeError::Materialize(_))
+        ));
+        assert_eq!(backoff.get(&1).map(|entry| entry.1), Some(retry_at));
+    }
+    assert!(matches!(
+        finish_release(&mut backoff, 1, 90_100, failed(), || Ok(false)),
+        Err(RuntimeError::Materialize(_))
+    ));
+    assert!(backoff.is_empty());
+    finish_release(
+        &mut backoff,
+        1,
+        100_000,
+        Ok(Released::Refused),
+        || unreachable!(),
+    )
+    .unwrap();
+    assert_eq!(backoff[&1].1, 130_000);
+    finish_release(
+        &mut backoff,
+        1,
+        130_000,
+        Ok(Released::Done),
+        || unreachable!(),
+    )
+    .unwrap();
+    assert!(backoff.is_empty());
+}
+
 fn actor(scratch: &ScratchDir) -> WorkspaceActor {
     let db = scratch.path().join("engine.db");
     drop(EngineStore::open(&db, 0).unwrap());
@@ -10,9 +55,7 @@ fn actor(scratch: &ScratchDir) -> WorkspaceActor {
         db.clone(),
         EngineDbIdentity::of_existing(&db).unwrap(),
         1,
-        0,
-        None,
-        Default::default(),
+        ActorOpenMode::ReadWrite,
     )
     .unwrap()
 }
@@ -30,25 +73,9 @@ fn staged(job: &str) -> String {
 
 /// A retained original of job `job` for `target`, on an unchecked volume.
 fn add_source(actor: &WorkspaceActor, scratch: &ScratchDir, job: &str, target: &str) -> i64 {
-    add_source_at(
-        actor,
-        scratch,
-        job,
-        target,
-        &format!(".dohc/engine/displaced/{}", staged(job)),
-        b"known",
-    )
-}
-
-fn add_source_at(
-    actor: &WorkspaceActor,
-    scratch: &ScratchDir,
-    job: &str,
-    target: &str,
-    source: &str,
-    bytes: &[u8],
-) -> i64 {
-    let path = scratch.path().join(source);
+    let source = format!(".dohc/engine/displaced/{}", staged(job));
+    let bytes = b"known";
+    let path = scratch.path().join(&source);
     std::fs::create_dir_all(path.parent().unwrap()).unwrap();
     std::fs::write(&path, bytes).unwrap();
     let m = std::fs::metadata(&path).unwrap();
@@ -58,7 +85,7 @@ fn add_source_at(
         job_id: job.into(),
         workspace_id: "ws".into(),
         target_path: target.into(),
-        source_path: source.into(),
+        source_path: source,
         device: m.dev().to_string(),
         inode: m.ino().to_string(),
         digest: hex_sha256(bytes),
@@ -143,7 +170,7 @@ fn an_explicit_delete_removes_only_eligible_originals() {
     }
     let commit = Arc::new(std::sync::Barrier::new(2));
     let (ready, checked_sources) = std::sync::mpsc::sync_channel(1);
-    actor.retention_root.0.0.lock().unwrap().unlink_gate = Some((ready, commit.clone()));
+    actor.handle.retained_root.0.0.lock().unwrap().unlink_gate = Some((ready, commit.clone()));
     let (handle, root) = (actor.handle(), scratch.path().to_path_buf());
     let deleting = std::thread::spawn(move || {
         runtime().block_on(handle.delete_retained_copies(root, "ws".into(), requested))

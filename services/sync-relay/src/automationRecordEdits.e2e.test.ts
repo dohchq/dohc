@@ -1,4 +1,3 @@
-import { DiscussionActivityHub } from "./discussionActivity";
 import * as Y from "yjs";
 import { DatabaseSync } from "node:sqlite";
 import { parseHostEpoch } from "@dohc/live-session-contract/host-control";
@@ -25,7 +24,6 @@ import type { AddressInfo } from "node:net";
 import { join } from "node:path";
 import { afterEach, expect, it, onTestFailed, vi } from "vitest";
 import { serveFetchHandler } from "@dohc/service-http";
-import { UnauthorizedError, type ResolveActor } from "@dohc/workspace-auth/session";
 import type { CollectionGetRecordResult } from "@dohc/workspace-contracts";
 import type { VersionedTextMoment } from "@dohc/workspace-contracts/engine";
 import type { JsonValue } from "@dohc/workspace-engine-client";
@@ -42,19 +40,15 @@ import { OwnerKnownRefusals } from "@dohc/workspace-engine-client/owner-ydoc-dra
 import { restoreDirectWrites } from "../../../apps/desktop/src/workspaces/stopAndRestore";
 import { replicaAutomationChat, replicaChatStore } from "./automationChatWrites";
 import { replicaRecordEditContext, replicaRecordEngine } from "./automationRecordEdits";
-import {
-  AUTOMATION_REPLICA_BEARER_PREFIX,
-  authorizeAutomationReplication,
-  deriveAutomationReplicaBearer,
-} from "./automationReplicaCredential";
+import { deriveAutomationReplicaBearer } from "./automationReplicaCredential";
 import { createSyncRelayHandler } from "./server";
 import { streamsRequestBody } from "./relayRoutes";
-import { createServiceHostReplication } from "./serviceHostReplication";
 import {
   ServiceOrdinaryReplication,
   type ServiceOrdinaryReplicationConfig,
 } from "./serviceOrdinaryReplication";
-import { closeTestStorages, tempRoot, testStorage } from "./testing";
+import { closeTestStorages, resolveTestActor, tempRoot, testStorage } from "./testing";
+import { startAutomationRelay } from "./testing/automationRelay";
 
 const engine = requireEngineBinaryOrSkip();
 const WORKSPACE = "workspace-trip";
@@ -83,14 +77,6 @@ async function closeTestComputers() {
   if (failures.length > 1) throw new AggregateError(failures, "Automation test cleanup failed");
 }
 afterEach(closeTestComputers);
-
-const testActor: ResolveActor = (request, workspaceId) => {
-  const match = /^Bearer test:([A-Za-z0-9_.:-]+)$/u.exec(
-    request.headers.get("authorization") ?? "",
-  );
-  if (!match) throw new UnauthorizedError();
-  return { userId: match[1]!, workspaceId };
-};
 
 async function computer(input: {
   root: string;
@@ -240,37 +226,13 @@ it.skipIf(engine.missing)(
     const key = new Uint8Array(32).fill(7),
       namespace = "automation-record-e2e";
     // The relay as main.ts mounts it, with the automation replica's credential beside the owner's.
-    const relay = createSyncRelayHandler({ storage, resolveActor: testActor });
-    const replicas = createServiceHostReplication({
-      activity: new DiscussionActivityHub(),
-      storage,
-      prefix: AUTOMATION_REPLICA_BEARER_PREFIX,
-      authorize: (credential) =>
-        authorizeAutomationReplication(storage, { key, namespace, ...credential }),
-    });
-    const http = serveFetchHandler({
-      handler: (request) =>
-        request.headers
-          .get("authorization")
-          ?.startsWith(`Bearer ${AUTOMATION_REPLICA_BEARER_PREFIX}`)
-          ? replicas(request)
-          : relay(request),
-      streamBody: streamsRequestBody,
-      maxBodyBytes: () => 21 * 1024 * 1024,
-      oversized: () => new Response(null, { status: 413 }),
-      failure: () => new Response(null, { status: 500 }),
-    });
-    await new Promise<void>((resolve) => http.listen(0, "127.0.0.1", resolve));
-    cleanup.push(async () => {
-      http.closeAllConnections();
-      await new Promise<void>((resolve) => http.close(() => resolve()));
-    });
-    const relayUrl = `http://127.0.0.1:${(http.address() as AddressInfo).port}`;
+    const relay = createSyncRelayHandler({ storage, resolveActor: resolveTestActor });
+    const relayUrl = await startAutomationRelay({ storage, relay, key, namespace, cleanup });
 
     const owner = await computer({
       root: join(root, "owner"),
       relayUrl,
-      bearerToken: "test:owner",
+      bearerToken: "user:owner",
       identity: { kind: "claim" },
     });
     const main = await owner.request("versions.ensureMain", {}, owner.workspace);
@@ -453,7 +415,7 @@ it.skipIf(engine.missing).each(["recipient-only", "owner-and-recipient"] as cons
     const serverHost = { label: "Test server" };
     const relay = createSyncRelayHandler({
       storage,
-      resolveActor: testActor,
+      resolveActor: resolveTestActor,
       automationServer: serverHost,
     });
     const http = serveFetchHandler({
@@ -472,7 +434,7 @@ it.skipIf(engine.missing).each(["recipient-only", "owner-and-recipient"] as cons
     const owner = await computer({
       root: join(root, "owner"),
       relayUrl,
-      bearerToken: "test:owner",
+      bearerToken: "user:owner",
       identity: { kind: "claim" },
     });
     await owner.request(
@@ -514,7 +476,7 @@ it.skipIf(engine.missing).each(["recipient-only", "owner-and-recipient"] as cons
     const upload = await relay(
       new Request(`${relayUrl}/sync/shares/native-share/blobs/${digest}`, {
         method: "PUT",
-        headers: { authorization: "Bearer test:reader" },
+        headers: { authorization: "Bearer user:reader" },
         body: text,
       }),
     );
@@ -522,7 +484,7 @@ it.skipIf(engine.missing).each(["recipient-only", "owner-and-recipient"] as cons
     const created = await relay(
       new Request(`${relayUrl}/sync/shares/native-share/collection-writes`, {
         method: "POST",
-        headers: { authorization: "Bearer test:reader", "content-type": "application/json" },
+        headers: { authorization: "Bearer user:reader", "content-type": "application/json" },
         body: JSON.stringify({
           submitId: "recipient-record",
           changes: [
@@ -903,7 +865,7 @@ it.skipIf(engine.missing).each(["recipient-only", "owner-and-recipient"] as cons
     const peer = await computer({
       root: join(root, "peer"),
       relayUrl,
-      bearerToken: "test:owner",
+      bearerToken: "user:owner",
       identity: {
         kind: "join",
         replicationEpoch: identity.replicationEpoch,

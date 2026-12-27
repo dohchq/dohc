@@ -15,7 +15,7 @@ import {
 } from "@dohc/workspace-auth/session";
 import type { AccountFeedWaits } from "./accountFeed";
 import { bearerAccountSession } from "./accountWorkspaceRoutes";
-import { notFound, RelayError, relayError } from "./errors";
+import { notFound, sessionRateLimited, relayError } from "./errors";
 import { admitBrowserCaller } from "./namedCollectionsRoute";
 import { accountIsFenced } from "./storage/accountDeletion";
 import type { SyncRelayStorage } from "./storage";
@@ -141,10 +141,7 @@ export function createAccountSessionRoutes(options: AccountSessionOptions) {
       request,
     );
     if (options.limiter && !options.limiter.allow(limiterKey(caller.sessionId), options.nowMs())) {
-      throw new RelayError(
-        "server_busy",
-        "This sign-in is asking faster than your server answers. Try again shortly.",
-      );
+      throw sessionRateLimited();
     }
     return jsonResponse(
       route.route === "account-session-revoke"

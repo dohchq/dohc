@@ -1,5 +1,16 @@
 import { z } from "zod";
 
+export function boundedLinkPage(label: string) {
+  return (
+    page: { entries: unknown[]; unchecked: unknown[]; files?: unknown[] },
+    ctx: z.RefinementCtx,
+  ) => {
+    if (page.entries.length + page.unchecked.length + (page.files?.length ?? 0) > 100)
+      ctx.addIssue({ code: "custom", message: `${label} page exceeds 100 records.` });
+    if (new TextEncoder().encode(JSON.stringify(page)).byteLength > 64 * 1024)
+      ctx.addIssue({ code: "custom", message: `${label} page exceeds 64 KiB.` });
+  };
+}
 const path = z.string().min(1).max(4096);
 const LinkSubject = z.union([
   z.object({ path }).strict(),
@@ -93,12 +104,7 @@ export const LinksEdgesResult = z
     nextCursor: z.string().max(32768).nullable(),
   })
   .strict()
-  .superRefine((page, ctx) => {
-    if (page.files.length + page.entries.length + page.unchecked.length > 100)
-      ctx.addIssue({ code: "custom", message: "Link page exceeds 100 records." });
-    if (new TextEncoder().encode(JSON.stringify(page)).byteLength > 64 * 1024)
-      ctx.addIssue({ code: "custom", message: "Link page exceeds 64 KiB." });
-  });
+  .superRefine(boundedLinkPage("Link"));
 export type LinksEdgesInput = z.infer<typeof LinksEdgesInput>;
 export type LinksEdgesResult = z.infer<typeof LinksEdgesResult>;
 

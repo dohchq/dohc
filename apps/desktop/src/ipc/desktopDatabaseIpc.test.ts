@@ -2,6 +2,7 @@ import { existsSync, realpathSync } from "node:fs";
 import { readFile, rm, symlink, writeFile } from "node:fs/promises";
 import { join } from "node:path";
 import { afterEach, describe, expect, it, vi } from "vitest";
+import { emptyRendererRetirement } from "../testing/emptyRendererRetirement";
 import { registerDesktopDatabaseIpcHandlers } from "./desktopDatabaseIpc";
 import { CHANNELS } from "./channels";
 import { createWorkspaceAuthorityOwner } from "../workspaces/workspaceAuthorityOwner";
@@ -10,15 +11,8 @@ import { createRendererWorkspaceOperationRunner } from "../window/rendererWorksp
 import { createRegistryStore, type RegistryEntry } from "../workspaces/registryStore";
 import type { ShareViewFiles } from "../workspaces/shareViewFiles";
 import { workspaceWriteRefusal } from "../workspaces/shareWriteGate";
-import {
-  createWorkspaceDatabaseAccess,
-  createWorkspaceDatabaseWorkerOwner,
-  readPreparedDatabaseSnapshot,
-  readDatabaseSnapshotFromBytes,
-  readPreparedDatabasePage,
-  readDatabasePageFromBytes,
-} from "../workspaces/workspaceDatabase";
-import type { OwnedWorkspaceDatabaseReader } from "../workspaces/ownedWorkspaceFileReader";
+import { createWorkspaceDatabaseAccess } from "../workspaces/workspaceDatabase";
+import { createWorkspaceDatabaseWorkerOwner } from "../workspaces/workspaceDatabaseWorker";
 import { createTestScratch } from "../workspaces/testTemp";
 import { openedLocalState } from "../testing/preparedLocalState";
 import { deleteWorkspacePathByHand } from "../workspaces/workspaceFileMoves";
@@ -37,17 +31,12 @@ class Sender {
 
 const cleanups: Array<() => Promise<void>> = [];
 afterEach(async () => {
-  try {
-    for (const close of cleanups.splice(0).reverse()) await close();
-  } finally {
-    vi.restoreAllMocks();
-  }
+  for (const close of cleanups.splice(0).reverse()) await close();
 });
 
 const undoChannel = "desktop:undo-database-import";
 
 const readPayload = { workspaceId: "workspace-a", relativePath: "data.sqlite" };
-const pagePayload = { ...readPayload, table: "items", offset: 0 };
 const editPayload = {
   ...readPayload,
   edit: {
@@ -64,16 +53,6 @@ const importPayload = {
   databaseRelativePath: "data.sqlite",
   tableName: "items",
 };
-const payloadFor = (channel: string) =>
-  channel === undoChannel
-    ? { workspaceId: "workspace-a", operationId: "unknown" }
-    : channel === databaseImportOperations.importToDatabase.channel
-      ? importPayload
-      : channel === CHANNELS.applyDatabaseEdit
-        ? editPayload
-        : channel === CHANNELS.readWorkspaceDatabasePage
-          ? pagePayload
-          : readPayload;
 const sharedView = {
   shareId: "share-db",
   granterEmail: null,
@@ -102,16 +81,9 @@ async function harness() {
   const physical = { ...workspace, attachmentId: lease.binding.attachmentId };
   lease.release();
   const renderers = new RendererWorkspaceSessionOwner<Sender>({
-    retirement: {
-      retireSender: () => ({
-        requiredForAdmission: Promise.resolve(),
-        detachedFromAdmission: Promise.resolve(),
-      }),
-      retireWorkspace: async () => undefined,
-    },
+    retirement: emptyRendererRetirement,
   });
   await renderers.open(sender, physical, "document-1");
-  const signals: AbortSignal[] = [];
   const withRendererWorkspaceOperation = createRendererWorkspaceOperationRunner<
     Sender,
     RegistryEntry & { attachmentId: symbol },
@@ -119,35 +91,18 @@ async function harness() {
     NonNullable<ReturnType<typeof renderers.current>>
   >({
     currentSession: (value) => renderers.current(value),
-    withPhysicalOperation: (id, work) =>
-      authority.withOperation(id, (operation) => {
-        signals.push(operation.signal);
-        return work(operation);
-      }),
+    withPhysicalOperation: (id, work) => authority.withOperation(id, work),
   });
   const worker = createWorkspaceDatabaseWorkerOwner();
   cleanups.push(async () => {
     await worker.dispose();
     await authority.close();
   });
-  const workerRead = vi.spyOn(worker, "readPath");
-  const workerPage = vi.spyOn(worker, "readPagePath");
-  const workerBytes = vi.spyOn(worker, "readBytes");
-  const workerPageBytes = vi.spyOn(worker, "readPageBytes");
-  const reader = vi.fn((signal?: AbortSignal): OwnedWorkspaceDatabaseReader => ({
-    readPrepared: (path, source) => readPreparedDatabaseSnapshot(path, source, { worker, signal }),
-    readBytes: (path, bytes) => readDatabaseSnapshotFromBytes(path, bytes, { worker, signal }),
-    readPagePrepared: (path, source, table, offset) =>
-      readPreparedDatabasePage(path, source, table, offset, { worker, signal }),
-    readPageBytes: (path, bytes, table, offset) =>
-      readDatabasePageFromBytes(path, bytes, table, offset, { worker, signal }),
-  }));
+  const access = createWorkspaceDatabaseAccess(worker);
   type Dependencies = Parameters<
     typeof registerDesktopDatabaseIpcHandlers<Sender, { sender: Sender }, RegistryEntry>
   >[0];
-  const edit = vi.fn<Dependencies["editWorkspaceDatabaseInWorker"]>(
-    createWorkspaceDatabaseAccess(worker).editWorkspaceDatabaseInWorker,
-  );
+  const edit = vi.fn(access.editWorkspaceDatabaseInWorker);
   const readOwner = vi.fn<ShareViewFiles["read"]>(async () => ({
     kind: "asset",
     bytes: Buffer.from("id,value\n1,owner value\n"),
@@ -161,14 +116,12 @@ async function harness() {
     string,
     (event: { sender: Sender }, payload: unknown) => Promise<unknown>
   >();
-  const deleted = vi.fn();
-  const captureDeletes = vi.fn();
   const capture = {
     changePathsAs: vi.fn(async (_paths, _author, work) =>
       work({
         policy: await readWorkspaceEnginePolicy(rootPath),
         recordDisk: async () => ["data.sqlite"],
-        delete: captureDeletes,
+        delete: async () => undefined,
       }),
     ),
   } as unknown as NonNullable<Parameters<typeof deleteWorkspacePathByHand>[3]["capture"]>;
@@ -181,7 +134,7 @@ async function harness() {
         {
           capture,
           requestId: "undo-import",
-          markDeleted: deleted,
+          markDeleted: () => undefined,
           trashItem: async () => {
             throw new Error("No system trash in test");
           },
@@ -201,15 +154,15 @@ async function harness() {
     withRendererWorkspaceOperation,
     assertWritableWorkspace: writable,
     shareViewFiles: { read: readOwner },
-    workerDatabaseReader: reader,
+    workerDatabaseReader: access.workerDatabaseReader,
     editWorkspaceDatabaseInWorker: edit,
     deleteDatabaseImport: remove,
   });
-  const invoke = (channel: string, payload: unknown = payloadFor(channel), value = sender) =>
+  const invoke = (channel: string, payload: unknown) =>
     Promise.resolve().then(() => {
       const handler = handlers.get(channel);
       if (!handler) throw new Error("Unknown channel");
-      return handler({ sender: value }, payload);
+      return handler({ sender }, payload);
     });
   return {
     workspace,
@@ -217,32 +170,15 @@ async function harness() {
     authority,
     renderers,
     sender,
-    signals,
-    worker,
-    reader,
     edit,
     remove,
-    deleted,
-    capture,
-    captureDeletes,
-    workerRead,
-    workerPage,
-    workerBytes,
-    workerPageBytes,
     readOwner,
     writable,
-    handlers,
     invoke,
     seed: async () => {
       await writeFile(join(rootPath, "data.csv"), "id,value\n1,local value\n2,next value\n");
-      return invoke(databaseImportOperations.importToDatabase.channel);
+      return invoke(databaseImportOperations.importToDatabase.channel, importPayload);
     },
-    switchWorkspace: () =>
-      renderers.open(
-        sender,
-        { ...physical, workspaceId: "workspace-b", attachmentId: Symbol("other") },
-        "document-1",
-      ),
   };
 }
 
@@ -251,7 +187,7 @@ describe("desktop database IPC composition", () => {
     const channel = CHANNELS.applyDatabaseEdit;
     const h = await harness();
     h.registry.setShareView(h.workspace.workspaceId, sharedView);
-    await expect(h.invoke(channel)).rejects.toThrow("shared view");
+    await expect(h.invoke(channel, editPayload)).rejects.toThrow("shared view");
     expect(h.writable).toHaveBeenCalledTimes(1);
     expect(h.edit).not.toHaveBeenCalled();
     expect(h.readOwner).not.toHaveBeenCalled();

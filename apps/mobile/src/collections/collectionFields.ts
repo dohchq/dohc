@@ -11,6 +11,7 @@ import {
   type RecordValue,
   type RelationLabels,
 } from "../server/phoneCollections";
+import { formatDay } from "../dateFormat";
 import { routeParam } from "../workspace/fileRoute";
 
 // How the phone shows a record's values, read-only and plain, by field type.
@@ -19,24 +20,37 @@ export type ShownValue =
   | { readonly kind: "empty" }
   | { readonly kind: "text"; readonly text: string }
   | { readonly kind: "check"; readonly checked: boolean }
-  /** A web address, which opens through the external-link rule (src/apps/appNavigation.ts). */
+  /** A web address, which opens through the external-link rule (@dohc/workspace-contracts/browser-url). */
   | { readonly kind: "link"; readonly url: string }
   | { readonly kind: "attachment"; readonly fileId: string; readonly name: string };
 
+export const initialDrafts = (
+  fields: readonly CreateCollectionField[],
+  submitted?: Readonly<Record<string, RecordValue>>,
+): Record<string, Draft> =>
+  Object.fromEntries(
+    fields.map((field) => [
+      field.fieldId,
+      draftOf(
+        field,
+        submitted && Object.hasOwn(submitted, field.fieldId)
+          ? submitted[field.fieldId]
+          : field.default,
+        { emptyDate: true },
+      ),
+    ]),
+  );
+
 const EMPTY: ShownValue = { kind: "empty" };
+const isEmpty = (value: RecordValue) =>
+  value === null || value === "" || (Array.isArray(value) && value.length === 0);
 const DAY = /^(\d{4})-(\d{2})-(\d{2})$/;
 let fieldOffset = Number.NaN;
-let dayFormat: Intl.DateTimeFormat;
 let momentFormat: Intl.DateTimeFormat;
 function ensureFieldFormats() {
   const offset = new Date().getTimezoneOffset();
   if (offset === fieldOffset) return;
   fieldOffset = offset;
-  dayFormat = new Intl.DateTimeFormat(undefined, {
-    year: "numeric",
-    month: "short",
-    day: "numeric",
-  });
   momentFormat = new Intl.DateTimeFormat(undefined, {
     year: "numeric",
     month: "short",
@@ -55,12 +69,10 @@ const plain = (value: RecordValue): string =>
 
 /** A date as the phone's locale writes it: a day alone, or a day and time. Anything else as it is. */
 function date(value: string): string {
+  const day = dateOf(value);
+  if (day) return formatDay(day);
+  if (DAY.test(value)) return value;
   ensureFieldFormats();
-  const day = DAY.exec(value);
-  if (day) {
-    const shown = new Date(Number(day[1]), Number(day[2]) - 1, Number(day[3]));
-    return dayFormat.format(shown);
-  }
   const moment = new Date(value);
   return Number.isNaN(moment.getTime()) ? value : momentFormat.format(moment);
 }
@@ -73,13 +85,7 @@ export function shownValue(
   relationLabels?: Readonly<Record<string, string>>,
 ): ShownValue {
   if (field.type === "checkbox") return { kind: "check", checked: value === true };
-  if (
-    value === undefined ||
-    value === null ||
-    value === "" ||
-    (Array.isArray(value) && value.length === 0)
-  )
-    return EMPTY;
+  if (value === undefined || isEmpty(value)) return EMPTY;
   switch (field.type) {
     case "date":
       return { kind: "text", text: typeof value === "string" ? date(value) : plain(value) };
@@ -164,23 +170,8 @@ export const fieldEditorRoute = (field: string, value?: RecordValue) => ({
   params: { field, ...(value === undefined ? {} : { value: routeParam(JSON.stringify(value)) }) },
 });
 
-export type EditorKind =
-  | "text"
-  | "number"
-  | "url"
-  | "checkbox"
-  | "select"
-  | "multi-select"
-  | "date"
-  | "relation"
-  | "attachment";
-
-export function editorKind(field: Pick<CollectionField, "type" | "relation">): EditorKind | null {
-  if (field.type === "relation") return field.relation ? "relation" : null;
-  // Reads never list a vector, so the phone never edits one.
-  if (field.type === "vector") return null;
-  return field.type;
-}
+export const hasFieldEditor = (field: Pick<CollectionField, "type" | "relation">) =>
+  field.type !== "vector" && (field.type !== "relation" || !!field.relation);
 
 /**
  * A date field's day, `YYYY-MM-DD` as the Collection takes it, at local midnight; null for anything else. Read in local
@@ -214,11 +205,15 @@ export function materialPickerDate(date: Date): Date {
 
 /** The UTC calendar day a UTC-pinned picker returned, as a date field stores it. */
 export function utcDayOf(date: Date): string {
-  const pad = (part: number, width = 2) => String(part).padStart(width, "0");
-  return `${pad(date.getUTCFullYear(), 4)}-${pad(date.getUTCMonth() + 1)}-${pad(date.getUTCDate())}`;
+  return date.toISOString().slice(0, 10);
 }
 
 export type Draft = string | boolean | readonly RecordId[];
+
+/** Keep schema order and include choices that disappeared after the value was saved. */
+export function selectOptions(options: readonly string[], chosen: readonly string[]) {
+  return [...new Set([...options, ...chosen])];
+}
 
 /** A date starts from today when editing alone and empty, or empty in a multi-field form. */
 export function draftOf(
@@ -265,7 +260,11 @@ export function valueOf(
 ): { readonly value: RecordValue } | null {
   if (field.type === "checkbox") return { value: draft === true };
   if (field.type === "select" || field.type === "multi-select") {
-    const chosen = Array.isArray(draft) ? field.options.filter((item) => draft.includes(item)) : [];
+    // Keep unlisted choices visible to validation until the person explicitly clears them.
+    const selected = Array.isArray(draft)
+      ? draft.filter((item): item is string => typeof item === "string")
+      : [];
+    const chosen = selectOptions(field.options, selected).filter((item) => selected.includes(item));
     return { value: field.type === "multi-select" ? chosen : (chosen[0] ?? null) };
   }
   if (field.type === "relation") {
@@ -319,8 +318,7 @@ export function draftProblem(
   const parsed = valueOf(field, draft);
   if (!parsed) return collectionWords.enterNumber;
   const v = parsed.value;
-  const empty = v === null || v === "" || (Array.isArray(v) && v.length === 0);
-  if (empty) {
+  if (isEmpty(v)) {
     if (!field.required) return null;
     return ["relation", "select", "multi-select", "date", "attachment"].includes(field.type)
       ? collectionWords.chooseField(field.name)

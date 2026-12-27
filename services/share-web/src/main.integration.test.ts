@@ -1,7 +1,7 @@
 import { spawn, type ChildProcessWithoutNullStreams } from "node:child_process";
 import { mkdtemp, rm, writeFile } from "node:fs/promises";
 import { createServer, type Server } from "node:http";
-import { connect } from "node:net";
+import { connect, type Socket } from "node:net";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
@@ -15,8 +15,7 @@ const CAPABILITY_TOKEN = Buffer.alloc(32, 12).toString("base64url");
 // Waits for a response or exit that must happen, not for a deadline: a loaded
 // gate host can take seconds to pass bytes between these processes.
 const CHILD_RESPONSE_WAIT_MS = 10_000;
-// Stays below share-web's default 10 s grace, so a forced exit inside it shows
-// the 250 ms test grace applied.
+// Allow share-web its full 10 s shutdown grace before forcing an exit.
 const STOP_SHARE_WEB_DEADLINE_MS = 13_000;
 // tsx compiles share-web on startup. A loaded run missed a 20 s bound, so this
 // matches sync-relay's 45 s tsx startup bound. A test starts share-web and
@@ -31,7 +30,6 @@ const relayServers = new Set<Server>();
 const viewerAssetRoots = new Set<string>();
 
 interface RunningShareWeb {
-  child: ChildProcessWithoutNullStreams;
   port: number;
   stderr: () => string;
 }
@@ -114,11 +112,9 @@ async function startShareWeb(): Promise<RunningShareWeb> {
   // seam so the suite never depends on a Vite build artifact.
   const viewerAssetsDir = await createViewerAssets();
   const env = { ...process.env };
-  delete env.DOHC_SHARE_WEB_DEV;
   delete env.DOHC_PUBLIC_EDIT_RELEASE;
   delete env.DOHC_SHARE_WEB_LINK_LIVE_LIMITS;
   delete env.DOHC_SHARE_WEB_TEST_SHUTDOWN_GRACE_PERIOD_MS;
-  delete env.DOHC_SHARE_WEB_TEST_VIEWER_ASSETS_DIR;
   delete env.DOHC_SHARE_WEB_TRUSTED_PROXIES;
   delete env.DOHC_SHARE_WEB_RELAY_EXCHANGE_KEY;
   delete env.DOHC_SHARE_WEB_INTERNAL_HOSTS;
@@ -188,7 +184,7 @@ async function startShareWeb(): Promise<RunningShareWeb> {
     });
   });
 
-  return { child, port, stderr: () => stderr };
+  return { port, stderr: () => stderr };
 }
 
 async function createViewerAssets(): Promise<string> {
@@ -288,9 +284,6 @@ async function stopShareWeb(child: ChildProcessWithoutNullStreams): Promise<void
 function waitForExit(
   child: ChildProcessWithoutNullStreams,
 ): Promise<{ code: number | null; signal: NodeJS.Signals | null }> {
-  if (child.exitCode !== null || child.signalCode !== null) {
-    return Promise.resolve({ code: child.exitCode, signal: child.signalCode });
-  }
   return new Promise((resolve) => {
     child.once("exit", (code, signal) => resolve({ code, signal }));
   });
@@ -318,29 +311,27 @@ function sendExchange(port: number, forwardedFor: string): Promise<RawSocketResu
   );
 }
 
-function sendRawRequest(port: number, request: string): Promise<RawSocketResult> {
+function readResponse(socket: Socket, streaming = false): Promise<RawSocketResult> {
   return new Promise((resolve) => {
-    const socket = connect({ host: "127.0.0.1", port });
     const chunks: Buffer[] = [];
-    let settled = false;
-    const settle = (result: RawSocketResult): void => {
-      if (settled) return;
-      settled = true;
-      resolve(result);
-    };
-    socket.once("connect", () => socket.write(request));
+    let socketError: string | undefined;
     socket.on("data", (chunk: Buffer) => chunks.push(Buffer.from(chunk)));
     socket.once("error", (error) => {
-      settle({ kind: "socket-error", error: error.message });
+      if (!streaming) resolve({ kind: "socket-error", error: error.message });
+      socketError = error.message;
     });
     socket.once("close", () => {
       if (chunks.length === 0) {
-        settle({ kind: "socket-close" });
+        resolve(
+          socketError === undefined
+            ? { kind: "socket-close" }
+            : { kind: "socket-error", error: socketError },
+        );
         return;
       }
       const raw = Buffer.concat(chunks).toString("utf8");
       const status = /^HTTP\/1\.1 (\d{3})/u.exec(raw);
-      settle({
+      resolve({
         kind: "response",
         raw,
         status: status ? Number(status[1]) : null,
@@ -349,21 +340,16 @@ function sendRawRequest(port: number, request: string): Promise<RawSocketResult>
   });
 }
 
+function sendRawRequest(port: number, request: string): Promise<RawSocketResult> {
+  const socket = connect({ host: "127.0.0.1", port });
+  socket.once("connect", () => socket.write(request));
+  return readResponse(socket);
+}
+
 function streamChunkedRequestWithoutEnd(port: number, body: Buffer): StreamingRequest {
   const socket = connect({ host: "127.0.0.1", port });
-  const chunks: Buffer[] = [];
-  let settled = false;
+  const response = readResponse(socket, true);
   let finishedBody = false;
-  let socketError: string | undefined;
-  let resolveResponse: (result: RawSocketResult) => void = () => undefined;
-  const response = new Promise<RawSocketResult>((resolve) => {
-    resolveResponse = resolve;
-  });
-  const settle = (result: RawSocketResult): void => {
-    if (settled) return;
-    settled = true;
-    resolveResponse(result);
-  };
   socket.once("connect", () => {
     socket.write(
       "POST /api/exchange HTTP/1.1\r\n" +
@@ -375,27 +361,6 @@ function streamChunkedRequestWithoutEnd(port: number, body: Buffer): StreamingRe
     );
     socket.write(body);
     socket.write("\r\n");
-  });
-  socket.on("data", (chunk: Buffer) => chunks.push(Buffer.from(chunk)));
-  socket.once("error", (error) => {
-    socketError = error.message;
-  });
-  socket.once("close", () => {
-    if (chunks.length === 0) {
-      settle(
-        socketError === undefined
-          ? { kind: "socket-close" }
-          : { kind: "socket-error", error: socketError },
-      );
-      return;
-    }
-    const raw = Buffer.concat(chunks).toString("utf8");
-    const status = /^HTTP\/1\.1 (\d{3})/u.exec(raw);
-    settle({
-      kind: "response",
-      raw,
-      status: status ? Number(status[1]) : null,
-    });
   });
   return {
     destroy: () => socket.destroy(),

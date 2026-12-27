@@ -13,6 +13,22 @@ export interface RelayMaterializedPath {
   path: string;
   operation: "write" | "delete";
   contentKind: "text" | "binary" | "secret";
+  // What a page does with a file this computer may not hold, as the engine
+  // decided. "setAside": the disk can't use its name, or this computer's rules
+  // leave it out, so the page leaves the disk alone. "arriving": it was set
+  // aside and fits now, and a failure to write it must not stop the page.
+  // "stored": its name looks like one Windows makes for a longer name, but the
+  // disk has a file under exactly that name.
+  placement?: "setAside" | "arriving" | "stored";
+}
+
+// Files History has that are missing from this computer's folder: the disk
+// can't use their names, this computer's rules leave them out, or they fit now
+// and wait for the next sync. `paths` names the first few.
+export interface SetAsideFiles {
+  reason: "name" | "rules" | "waiting";
+  count: number;
+  paths: string[];
 }
 
 // Called once for each relay pull page. The pull commits that page's cursor
@@ -44,6 +60,8 @@ export interface PullWorkspaceFromRelayResult {
   // A page was fetched again after its first try failed. Changes that try
   // applied count as skipped, so `applied` can be 0 though some arrived.
   refetched: boolean;
+  // A widget's target can arrive independently of its file.
+  referencesChanged?: boolean;
   sharingDeclined: SharingDeclined[];
   fastForwardedPaths: RelayMaterializedPath[];
   // The last cursor durably committed by this pull. Every page has already
@@ -65,7 +83,6 @@ export interface PushWorkspaceToRelayResult {
   hasMore: boolean;
   ownerAdmissionPending: OwnerAdmissionPending[];
   pushed: number;
-  originsPushed: string[];
   // Every decline that stands when the push ends, not only the ones it found.
   sharingDeclined: SharingDeclined[];
   // One file is still on its way, so this push says nothing else. The next goes on.
@@ -129,7 +146,6 @@ export class RelayConflictError extends Error {
 // is ahead of local reality, or holds the same origin seq with different
 // content). That means the local engine.db was restored/cloned from an older
 // snapshot — pushing must fail closed rather than silently drop local ops.
-// Recovering via an origin reset is follow-up work.
 export class RelayOriginDivergedError extends Error {
   constructor(message = "Relay log for this origin diverged from the local journal.") {
     super(message);
@@ -182,10 +198,6 @@ export interface RecoverRelayOriginResult {
   preservedOps: number;
 }
 
-export interface ProbeRelayWorkspaceResult {
-  hasContent: boolean;
-}
-
 export interface RelayWorkspaceIdentity {
   replicationEpoch: string;
   streamIdentity: string;
@@ -197,14 +209,14 @@ export interface RelayWorkspaceBootstrapResult {
 }
 
 const MAX_RELAY_IDENTITY_BYTES = 512;
-const RELAY_IDENTITY_CONTROL_CHARS = /[\u0000-\u001f\u007f]/u;
+const CONTROL_CHARS = /[\u0000-\u001f\u007f]/u;
 
 function relayIdentityValue(value: unknown): string | null {
   if (
     typeof value !== "string" ||
     value.length === 0 ||
     value !== value.trim() ||
-    RELAY_IDENTITY_CONTROL_CHARS.test(value) ||
+    CONTROL_CHARS.test(value) ||
     new TextEncoder().encode(value).byteLength > MAX_RELAY_IDENTITY_BYTES
   ) {
     return null;
@@ -592,7 +604,6 @@ export const NOTICE_UNREAD_RETENTION_MS = 180 * DAY_MS;
 export const NOTICE_READ_RETENTION_MS = 90 * DAY_MS;
 export const NOTICE_DISMISSED_RETENTION_MS = 30 * DAY_MS;
 
-const CONTROL_CHARS = /[\u0000-\u001f\u007f]/u;
 // A body may carry tabs and line feeds, and no other control character.
 const BODY_CONTROL_CHARS = /[\u0000-\u0008\u000b-\u001f\u007f]/u;
 

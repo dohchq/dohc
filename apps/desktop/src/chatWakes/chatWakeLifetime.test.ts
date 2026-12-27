@@ -1,8 +1,11 @@
+import { join } from "node:path";
 import { describe, expect, it, vi } from "vitest";
+import { createTestScratch } from "../workspaces/testTemp";
+import { chatWakeSession } from "../testing/chatWakeSession";
 import { deferred } from "../testing/deferred";
 import { ChatWakeMissingError, type ChatWakeClient } from "./chatWakeClient";
 import type { ChatWakeWorkspace } from "./chatWakeConsumer";
-import type { ChatWakeIntent, ChatWakeIntents } from "./chatWakeIntents";
+import { createChatWakeIntents, type ChatWakeIntent } from "./chatWakeIntents";
 import {
   chatWakeBackoffMs,
   createChatWakeLifetime,
@@ -10,26 +13,10 @@ import {
   type ChatWakeSession,
 } from "./chatWakeLifetime";
 
-// The relay, the intent store, and the workspace are fakes. Each wait is on a
+// The relay and the workspace are fakes. Each wait is on a
 // barrier: a read parking, or a report.
 
 const WAKE = `wake-${"a".repeat(32)}`;
-
-function session(scope: string) {
-  let current = true;
-  const value = {
-    account: { scope, userId: "ana", installId: "mac" },
-    relay: { baseUrl: "https://relay.test", token: `token-${scope}` },
-    isCurrent: () => current,
-    unauthorized: vi.fn(() => {
-      current = false;
-    }),
-    end: () => {
-      current = false;
-    },
-  } satisfies ChatWakeSession & { end(): void };
-  return value;
-}
 
 const candidate = {
   installId: "mac",
@@ -84,21 +71,6 @@ function fakeRelay() {
   };
 }
 
-function memoryIntents(initial: ChatWakeIntent[]): ChatWakeIntents {
-  let rows = initial;
-  const same = (a: ChatWakeIntent, b: ChatWakeIntent) =>
-    a.account === b.account && a.installId === b.installId && a.wakeId === b.wakeId;
-  return {
-    list: async () => [...rows],
-    save: async (intent) => {
-      rows = [...rows.filter((row) => !same(row, intent)), intent];
-    },
-    remove: async (intent) => {
-      rows = rows.filter((row) => !same(row, intent));
-    },
-  };
-}
-
 const readyWorkspace: ChatWakeWorkspace = {
   current: () => true,
   requestSync: () => undefined,
@@ -123,8 +95,12 @@ describe("rows a person sees", () => {
     const cleared = deferred<void>();
     const relay = fakeRelay();
     const clear = vi.fn(() => cleared.resolve());
+    const intents = createChatWakeIntents(
+      join(await createTestScratch("dohc-wakes-"), "intents.json"),
+    );
+    await intents.save(pending);
     const deps: ChatWakeLifetimeDeps = {
-      intents: memoryIntents([pending]),
+      intents,
       roster: {
         reconcile: async () => undefined,
         withdraw: async () => undefined,
@@ -145,13 +121,13 @@ describe("rows a person sees", () => {
       log: () => undefined,
     };
     const lifetime = createChatWakeLifetime(deps);
-    const a = session("A");
+    const a = chatWakeSession("A", "ana");
     lifetime.credentialsChanged(a, true);
     lifetime.start();
     await reported.promise;
     await relay.untilReads(1);
     a.end();
-    lifetime.credentialsChanged(session("B"), true);
+    lifetime.credentialsChanged(chatWakeSession("B", "ana"), true);
     await cleared.promise;
     await relay.untilReads(2);
     expect(relay.reads).toEqual(["A", "B"]);

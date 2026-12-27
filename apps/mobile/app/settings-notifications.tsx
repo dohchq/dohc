@@ -1,3 +1,4 @@
+import { sameChatDay } from "@dohc/workspace-contracts/conversation";
 import { accountWords } from "@dohc/interface-words/account";
 import { workspaceWords } from "@dohc/interface-words/workspace";
 import {
@@ -10,7 +11,7 @@ import {
 import DateTimePicker, { DateTimePickerAndroid } from "@react-native-community/datetimepicker";
 import { Bell, BellOff } from "../src/icons";
 import { useEffect, useMemo, useRef, useState, useSyncExternalStore } from "react";
-import { Linking, Platform, Pressable, ScrollView, StyleSheet, Text, View } from "react-native";
+import { Linking, Platform, Pressable, StyleSheet, Text, View } from "react-native";
 import { useAccount, useAccountStores, useSignIn } from "../src/account/AccountProvider";
 import { workspaceName } from "../src/chats/workspaceName";
 import { choose } from "../src/confirm";
@@ -26,6 +27,7 @@ import {
   SettingsLinkRow,
   SettingsProblem,
   SettingsRow,
+  SettingsPage,
   settingsStyles,
   SettingsSwitch,
   SettingsWorkspaceMark,
@@ -72,12 +74,7 @@ const fixedTimeDate = (minute: number) =>
 
 function formatPauseUntil(untilMs: number, nowMs: number): string {
   const target = new Date(untilMs);
-  const current = new Date(nowMs);
-  const sameDay =
-    target.getFullYear() === current.getFullYear() &&
-    target.getMonth() === current.getMonth() &&
-    target.getDate() === current.getDate();
-  return sameDay
+  return sameChatDay(untilMs, nowMs)
     ? target.toLocaleTimeString(undefined, { hour: "numeric", minute: "2-digit" })
     : target.toLocaleString(undefined, { weekday: "short", hour: "numeric", minute: "2-digit" });
 }
@@ -101,26 +98,18 @@ function NotificationsContent({ alerts }: { alerts: Alerts }) {
 
   if (state.status === "loading") {
     return (
-      <ScrollView
-        contentInsetAdjustmentBehavior="automatic"
-        style={{ backgroundColor: theme.bg }}
-        contentContainerStyle={settingsStyles.page}
-      >
+      <SettingsPage>
         <SettingsGroup>
           <View style={settingsStyles.holdSlot}>
             <HoldRow />
           </View>
         </SettingsGroup>
-      </ScrollView>
+      </SettingsPage>
     );
   }
   if (state.status === "unavailable") {
     return (
-      <ScrollView
-        contentInsetAdjustmentBehavior="automatic"
-        style={{ backgroundColor: theme.bg }}
-        contentContainerStyle={settingsStyles.page}
-      >
+      <SettingsPage>
         <SettingsGroup>
           <SettingsRow
             lead={<SettingsIconWell icon={BellOff} color={theme.muted} />}
@@ -132,7 +121,7 @@ function NotificationsContent({ alerts }: { alerts: Alerts }) {
             }
           />
         </SettingsGroup>
-      </ScrollView>
+      </SettingsPage>
     );
   }
 
@@ -147,11 +136,7 @@ function NotificationsContent({ alerts }: { alerts: Alerts }) {
   const prefs = state.preferences;
   const busy = state.preferencesBusy;
   return (
-    <ScrollView
-      contentInsetAdjustmentBehavior="automatic"
-      style={{ backgroundColor: theme.bg }}
-      contentContainerStyle={settingsStyles.page}
-    >
+    <SettingsPage>
       <SettingsGroup
         title={accountWords.alertsThisPhone}
         footer={state.denied ? undefined : accountWords.alertsDetail}
@@ -315,7 +300,7 @@ function NotificationsContent({ alerts }: { alerts: Alerts }) {
           ) : null}
         </>
       ) : null}
-    </ScrollView>
+    </SettingsPage>
   );
 }
 

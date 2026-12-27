@@ -1,3 +1,4 @@
+use crate::capture_after_switch::stamp;
 use crate::common;
 
 use common::*;
@@ -6,11 +7,13 @@ use dohc_engine_protocol::{
     transport::{EngineTransport, InProcessTransport, RequestContext},
     wire::WorkspaceHandle,
 };
-use dohc_engine_testkit::ScratchDir;
+use dohc_engine_storage::EngineStore;
+use dohc_engine_testkit::{ScratchDir, bytes_contain};
 use dohc_workspace_engine::{
     CAPTURE_INITIAL_SETTLED_EVENT, CaptureApplyProbe, EARLY_IMPORT_MIN_ADDED_FILES,
     EngineEventNotice, EngineService, root_binding::write_root_binding,
 };
+use serde_json::json;
 use std::path::Path;
 use std::sync::Arc;
 use std::time::Duration;
@@ -24,49 +27,12 @@ async fn open_workspace(
     scratch: &ScratchDir,
     id: u64,
 ) -> WorkspaceHandle {
-    let opened = call_with_busy_retry(
+    common::open_workspace(
         transport,
-        RequestContext::unbounded(),
-        request(
-            id,
-            "workspace.open",
-            None,
-            json!({
-                "rootDir": scratch.path().to_string_lossy(),
-                "workspaceId": WORKSPACE_ID,
-            }),
-        ),
+        id,
+        json!({"rootDir": scratch.path().to_string_lossy(), "workspaceId": WORKSPACE_ID}),
     )
     .await
-    .expect("workspace open");
-    serde_json::from_value(opened.result["workspace"].clone()).expect("workspace handle")
-}
-
-async fn wait_until_capture_ready(
-    transport: &InProcessTransport<EngineService>,
-    handle: &WorkspaceHandle,
-    mut id: u64,
-) {
-    let deadline = tokio::time::Instant::now() + WAIT;
-    loop {
-        let status = call_with_busy_retry(
-            transport,
-            RequestContext::unbounded(),
-            request(id, "watcher.status", Some(handle.clone()), json!({})),
-        )
-        .await
-        .expect("watcher.status");
-        id += 1;
-        if status.result["phase"] == json!("ready") {
-            return;
-        }
-        assert!(
-            tokio::time::Instant::now() < deadline,
-            "capture never became ready: {}",
-            status.result
-        );
-        tokio::task::yield_now().await;
-    }
 }
 
 async fn read_text(
@@ -75,27 +41,23 @@ async fn read_text(
     id: u64,
     path: &str,
 ) -> Option<String> {
-    let response = call_with_busy_retry(
+    let read = call(
         transport,
-        RequestContext::unbounded(),
-        request(
-            id,
-            "versionedText.read",
-            Some(handle.clone()),
-            json!({ "versionId": "main", "path": path }),
-        ),
+        handle,
+        id,
+        "versionedText.read",
+        json!({"versionId": "main", "path": path}),
     )
     .await;
-    // Before the first capture lands, the main version does not exist yet and
-    // the read errors — that is simply "not captured yet" for the poll.
-    let Ok(response) = response else {
+    if read.is_null() {
         return None;
-    };
-    if response.result.is_null() {
-        None
-    } else {
-        response.result["text"].as_str().map(str::to_owned)
     }
+    Some(
+        read["text"]
+            .as_str()
+            .unwrap_or_else(|| panic!("missing text at {path}: {read}"))
+            .to_owned(),
+    )
 }
 
 /// Poll until a successful read matches `expected`. Retirement requires a
@@ -183,7 +145,7 @@ async fn close_workspace(
             request(id, "workspace.close", Some(handle), json!({})),
         )
         .await
-        .expect("close");
+        .unwrap_or_else(|error| panic!("workspace.close request {id} failed: {error:?}"));
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
@@ -193,7 +155,7 @@ async fn a_home_that_recorded_a_change_can_be_moved_once_it_closes() {
     write_file(scratch.path(), "note.md", b"first");
     let transport = InProcessTransport::new(Arc::new(EngineService::new()));
     let handle = open_workspace(&transport, &scratch, 1).await;
-    wait_until_capture_ready(&transport, &handle, 2).await;
+    common::wait_until_capture_ready(&transport, &handle, 2, WAIT).await;
     write_file(scratch.path(), "note.md", b"second");
     wait_for_text(&transport, &handle, "note.md", Some("second")).await;
     close_workspace(&transport, handle, 9_000).await;
@@ -212,13 +174,7 @@ async fn policy_narrowed_while_closed_retires_on_reopen() {
     let transport = InProcessTransport::new(Arc::new(EngineService::new()));
     let handle = open_workspace(&transport, &scratch, 1).await;
     wait_for_text(&transport, &handle, "private/journal.md", Some("personal")).await;
-    transport
-        .call(
-            RequestContext::unbounded(),
-            request(2, "workspace.close", Some(handle), json!({})),
-        )
-        .await
-        .expect("close");
+    close_workspace(&transport, handle, 2).await;
 
     // files.toml narrowed while the daemon was down: the policy-aware seed
     // must re-offer the unchanged path so the sink retires it on reopen.
@@ -230,13 +186,7 @@ async fn policy_narrowed_while_closed_retires_on_reopen() {
 
     let handle = open_workspace(&transport, &scratch, 3).await;
     wait_for_text(&transport, &handle, "private/journal.md", None).await;
-    transport
-        .call(
-            RequestContext::unbounded(),
-            request(9_000, "workspace.close", Some(handle), json!({})),
-        )
-        .await
-        .expect("close");
+    close_workspace(&transport, handle, 9_000).await;
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
@@ -251,18 +201,11 @@ async fn foreign_origin_secret_tip_is_never_claimed_or_retired_by_capture() {
     write_file(scratch.path(), "witness.md", b"anchor");
 
     // Establish the workspace first (open binds the store to the root),
-    // then inject the foreign tip — the realistic sequence for an
-    // API/replication write into a live workspace.
+    // then close it so we can seed a foreign API or replication tip.
     let transport = InProcessTransport::new(Arc::new(EngineService::new()));
     let handle = open_workspace(&transport, &scratch, 1).await;
     wait_for_text(&transport, &handle, "witness.md", Some("anchor")).await;
-    transport
-        .call(
-            RequestContext::unbounded(),
-            request(2, "workspace.close", Some(handle), json!({})),
-        )
-        .await
-        .expect("close before seeding");
+    close_workspace(&transport, handle, 2).await;
 
     let db_path = scratch.path().join(".dohc/engine/engine.db");
     let key = create_key_file(&scratch.path().join(".dohc/engine")).expect("mint key");
@@ -285,7 +228,7 @@ async fn foreign_origin_secret_tip_is_never_claimed_or_retired_by_capture() {
                     now_ms: 5,
                 },
                 SecretDiskIntent::Materialize {
-                    check: &|_, _, _, _| Ok(dohc_engine_storage::Preimage::Absent),
+                    check: &|_, _, _, _| Ok(Some(dohc_engine_storage::Preimage::Absent)),
                 },
                 &NoFaults,
             )
@@ -308,13 +251,7 @@ async fn foreign_origin_secret_tip_is_never_claimed_or_retired_by_capture() {
     write_file(scratch.path(), "witness.md", b"third cycle");
     wait_for_text(&transport, &handle, "witness.md", Some("third cycle")).await;
 
-    transport
-        .call(
-            RequestContext::unbounded(),
-            request(9_000, "workspace.close", Some(handle), json!({})),
-        )
-        .await
-        .expect("close");
+    close_workspace(&transport, handle, 9_000).await;
 
     let mut store = EngineStore::open(&db_path, 100).expect("reopen");
     let (origin, moment_id): (String, String) = store
@@ -375,52 +312,37 @@ async fn fresh_import_opens_early_fences_partial_reads_and_preserves_foreign_hea
         .await
         .expect("initial apply must reach the pause seam");
 
-    let status = transport
-        .call(
-            RequestContext::unbounded(),
-            request(2, "watcher.status", Some(handle.clone()), json!({})),
-        )
+    // Check the first response at the import boundary, without a busy retry.
+    let call_once = async |id, method: &str, params| {
+        transport
+            .call(
+                RequestContext::unbounded(),
+                request(id, method, Some(handle.clone()), params),
+            )
+            .await
+    };
+
+    let status = call_once(2, "watcher.status", json!({}))
         .await
         .expect("watcher.status");
     assert_eq!(status.result["phase"], json!("importing"));
     assert_no_initial_settled_event(&mut events);
 
-    let flush = transport
-        .call(
-            RequestContext::unbounded(),
-            request(3, "capture.flush", Some(handle.clone()), json!({})),
-        )
+    let flush = call_once(3, "capture.flush", json!({}))
         .await
         .expect("capture.flush answers while importing");
     assert_eq!(flush.result["settled"], json!(false));
 
-    let main = transport
-        .call(
-            RequestContext::unbounded(),
-            request(4, "versions.ensureMain", Some(handle.clone()), json!({})),
-        )
+    let main = call_once(4, "versions.ensureMain", json!({}))
         .await
         .expect("idempotent main bootstrap stays available while importing");
     assert_eq!(main.result["id"], json!("main"));
     assert_eq!(main.result["kind"], json!("main"));
-    let active = transport
-        .call(
-            RequestContext::unbounded(),
-            request(58, "versions.active", Some(handle.clone()), json!({})),
-        )
+    let active = call_once(58, "versions.active", json!({}))
         .await
         .expect("a document open reads the active version while importing");
     assert_eq!(active.result["id"], json!("main"));
-    let versions = transport
-        .call(
-            RequestContext::unbounded(),
-            request(
-                59,
-                "versions.list",
-                Some(handle.clone()),
-                json!({ "includeArchived": true }),
-            ),
-        )
+    let versions = call_once(59, "versions.list", json!({ "includeArchived": true }))
         .await
         .expect("the app names the open version before it shows a home that is importing");
     let listed = versions.result["versions"].as_array().unwrap();
@@ -440,119 +362,90 @@ async fn fresh_import_opens_early_fences_partial_reads_and_preserves_foreign_hea
         (53, "collections.getRecord"),
         (54, "collections.listPendingAdoptions"),
     ] {
-        let error = transport
-            .call(
-                RequestContext::unbounded(),
-                request(id, method, Some(handle.clone()), json!({})),
-            )
+        let error = call_once(id, method, json!({}))
             .await
             .expect_err("partial baseline read must be fenced");
         assert_eq!(error.code, ErrorCode::Overloaded, "{method}");
         assert_eq!(error.message, "Workspace is still updating. Try again.");
     }
 
-    let secret_delete = transport
-        .call(
-            RequestContext::unbounded(),
-            request(
-                55,
-                "secrets.delete",
-                Some(handle.clone()),
-                json!({
-                    "workspaceId": WORKSPACE_ID,
-                    "versionId": "main",
-                    "path": ".env",
-                    "origin": "api",
-                    "momentId": "secret-delete-during-import"
-                }),
-            ),
-        )
-        .await
-        .expect_err("a secret delete must not race the pending baseline");
+    let secret_delete = call_once(
+        55,
+        "secrets.delete",
+        json!({
+            "workspaceId": WORKSPACE_ID,
+            "versionId": "main",
+            "path": ".env",
+            "origin": "api",
+            "momentId": "secret-delete-during-import"
+        }),
+    )
+    .await
+    .expect_err("a secret delete must not race the pending baseline");
     assert_eq!(secret_delete.code, ErrorCode::Overloaded);
     assert_eq!(
         secret_delete.message,
         "Workspace is still updating. Try again."
     );
 
-    let secret_materialize = transport
-        .call(
-            RequestContext::unbounded(),
-            request(
-                56,
-                "secrets.materialize",
-                Some(handle.clone()),
-                json!({ "versionId": "main", "path": ".env" }),
-            ),
-        )
-        .await
-        .expect_err("secret materialization must not read a partial baseline");
+    let secret_materialize = call_once(
+        56,
+        "secrets.materialize",
+        json!({ "versionId": "main", "path": ".env" }),
+    )
+    .await
+    .expect_err("secret materialization must not read a partial baseline");
     assert_eq!(secret_materialize.code, ErrorCode::Overloaded);
     assert_eq!(
         secret_materialize.message,
         "Workspace is still updating. Try again."
     );
 
-    let secret_write = transport
-        .call(
-            RequestContext::unbounded(),
-            request(
-                57,
-                "secrets.write",
-                Some(handle.clone()),
-                json!({
-                    "workspaceId": WORKSPACE_ID,
-                    "versionId": "main",
-                    "path": ".env",
-                    "text": "TOKEN=rpc",
-                    "origin": "api",
-                    "momentId": "secret-write-during-import"
-                }),
-            ),
-        )
-        .await
-        .expect("a secret write may establish a foreign head during import");
+    let secret_write = call_once(
+        57,
+        "secrets.write",
+        json!({
+            "workspaceId": WORKSPACE_ID,
+            "versionId": "main",
+            "path": ".env",
+            "text": "TOKEN=rpc",
+            "origin": "api",
+            "momentId": "secret-write-during-import"
+        }),
+    )
+    .await
+    .expect("a secret write may establish a foreign head during import");
     assert_eq!(secret_write.result["changed"], json!(true));
     assert_eq!(
         secret_write.result["moment"]["id"],
         json!("secret-write-during-import")
     );
 
-    let existing_ydoc = transport
-        .call(
-            RequestContext::unbounded(),
-            request(
-                8,
-                "ydoc.open",
-                Some(handle.clone()),
-                json!({
-                    "versionId": "main",
-                    "path": "same.md",
-                    "contentKind": "plaintext"
-                }),
-            ),
-        )
-        .await
-        .expect_err("a scanned artifact must not mint an absent lease");
+    let existing_ydoc = call_once(
+        8,
+        "ydoc.open",
+        json!({
+            "versionId": "main",
+            "path": "same.md",
+            "contentKind": "plaintext"
+        }),
+    )
+    .await
+    .expect_err("a scanned artifact must not mint an absent lease");
     assert_eq!(existing_ydoc.code, ErrorCode::Overloaded);
     assert_eq!(existing_ydoc.retry, Retryability::AfterBackoff);
 
-    let absent_ydoc = transport
-        .call(
-            RequestContext::unbounded(),
-            request(
-                9,
-                "ydoc.open",
-                Some(handle.clone()),
-                json!({
-                    "versionId": "main",
-                    "path": "new-live.md",
-                    "contentKind": "plaintext"
-                }),
-            ),
-        )
-        .await
-        .expect("a proven absent path stays available");
+    let absent_ydoc = call_once(
+        9,
+        "ydoc.open",
+        json!({
+            "versionId": "main",
+            "path": "new-live.md",
+            "contentKind": "plaintext"
+        }),
+    )
+    .await
+    .expect("a proven absent path stays available");
     assert_eq!(absent_ydoc.result["head"], json!("absent"));
 
     for (id, path, text, object, moment) in [
@@ -565,43 +458,30 @@ async fn fresh_import_opens_early_fences_partial_reads_and_preserves_foreign_hea
             "moment-different",
         ),
     ] {
-        transport
-            .call(
-                RequestContext::unbounded(),
-                request(
-                    id,
-                    "versionedText.write",
-                    Some(handle.clone()),
-                    json!({
-                        "versionId": "main",
-                        "objectId": object,
-                        "path": path,
-                        "text": text,
-                        "momentId": moment,
-                        "origin": "api"
-                    }),
-                ),
-            )
-            .await
-            .expect("first RPC write while importing");
+        call_once(
+            id,
+            "versionedText.write",
+            json!({
+                "versionId": "main",
+                "objectId": object,
+                "path": path,
+                "text": text,
+                "momentId": moment,
+                "origin": "api"
+            }),
+        )
+        .await
+        .expect("first RPC write while importing");
     }
 
     assert_no_initial_settled_event(&mut events);
     probe.release();
     wait_for_initial_settled_event(&mut events).await;
-    let status = transport
-        .call(
-            RequestContext::unbounded(),
-            request(19, "watcher.status", Some(handle.clone()), json!({})),
-        )
+    let status = call_once(19, "watcher.status", json!({}))
         .await
         .expect("capture status is readable after settlement");
     assert_eq!(status.result["phase"], json!("ready"));
-    transport
-        .call(
-            RequestContext::unbounded(),
-            request(20, "versions.active", Some(handle.clone()), json!({})),
-        )
+    call_once(20, "versions.active", json!({}))
         .await
         .expect("the advisory event follows the read admission transition");
     assert_eq!(
@@ -617,25 +497,12 @@ async fn fresh_import_opens_early_fences_partial_reads_and_preserves_foreign_hea
         Some("rpc bytes"),
         "a later Added capture must not claim or overwrite a foreign head"
     );
-    let collections = transport
-        .call(
-            RequestContext::unbounded(),
-            request(32, "collections.list", Some(handle.clone()), json!({})),
-        )
+    let collections = call_once(32, "collections.list", json!({}))
         .await
         .expect("collections become readable after the import");
     assert_eq!(collections.result["collections"][0]["path"], json!("tasks"));
 
-    let captured_secrets = transport
-        .call(
-            RequestContext::unbounded(),
-            request(
-                34,
-                "secrets.list",
-                Some(handle.clone()),
-                json!({ "versionId": "main" }),
-            ),
-        )
+    let captured_secrets = call_once(34, "secrets.list", json!({ "versionId": "main" }))
         .await
         .expect("baseline secret becomes readable after the import");
     assert_eq!(captured_secrets.result["secrets"][0]["path"], json!(".env"));
@@ -645,63 +512,38 @@ async fn fresh_import_opens_early_fences_partial_reads_and_preserves_foreign_hea
         "the baseline capture must not overwrite the RPC head"
     );
 
-    let materialized_secret = transport
-        .call(
-            RequestContext::unbounded(),
-            request(
-                33,
-                "secrets.materialize",
-                Some(handle.clone()),
-                json!({ "versionId": "main", "path": ".env" }),
-            ),
-        )
-        .await
-        .expect("the authoritative secret materializes after the import");
+    let materialized_secret = call_once(
+        33,
+        "secrets.materialize",
+        json!({ "versionId": "main", "path": ".env" }),
+    )
+    .await
+    .expect("the authoritative secret materializes after the import");
     assert_eq!(materialized_secret.result["text"], json!("TOKEN=rpc"));
 
-    let deleted = transport
-        .call(
-            RequestContext::unbounded(),
-            request(
-                35,
-                "secrets.delete",
-                Some(handle.clone()),
-                json!({
-                    "workspaceId": WORKSPACE_ID,
-                    "versionId": "main",
-                    "path": ".env",
-                    "origin": "api",
-                    "momentId": "secret-delete-after-import"
-                }),
-            ),
-        )
-        .await
-        .expect("secret delete succeeds after the import");
+    let deleted = call_once(
+        35,
+        "secrets.delete",
+        json!({
+            "workspaceId": WORKSPACE_ID,
+            "versionId": "main",
+            "path": ".env",
+            "origin": "api",
+            "momentId": "secret-delete-after-import"
+        }),
+    )
+    .await
+    .expect("secret delete succeeds after the import");
     assert_eq!(
         deleted.result["moment"]["id"],
         json!("secret-delete-after-import")
     );
-    let secrets_after_delete = transport
-        .call(
-            RequestContext::unbounded(),
-            request(
-                36,
-                "secrets.list",
-                Some(handle.clone()),
-                json!({ "versionId": "main" }),
-            ),
-        )
+    let secrets_after_delete = call_once(36, "secrets.list", json!({ "versionId": "main" }))
         .await
         .expect("secrets remain readable after deletion");
     assert_eq!(secrets_after_delete.result["secrets"], json!([]));
 
-    transport
-        .call(
-            RequestContext::unbounded(),
-            request(37, "workspace.close", Some(handle), json!({})),
-        )
-        .await
-        .expect("close");
+    close_workspace(&transport, handle, 37).await;
 }
 
 const FIRST_IMPORT_SUMMARY: &str = "Added existing files";
@@ -802,7 +644,7 @@ async fn a_reopen_finishes_an_interrupted_first_import_under_its_id() {
     let import_id = single_import_id(&prefix);
 
     let reopened = open_workspace(&transport, &scratch, 3).await;
-    wait_until_capture_ready(&transport, &reopened, 4).await;
+    common::wait_until_capture_ready(&transport, &reopened, 4, WAIT).await;
     write_file(scratch.path(), "live.md", b"after the import");
     wait_for_text(&transport, &reopened, "live.md", Some("after the import")).await;
     close_workspace(&transport, reopened, 9_100).await;
@@ -830,30 +672,251 @@ async fn a_reopen_finishes_an_interrupted_first_import_under_its_id() {
     assert_eq!(summary.as_deref(), Some("Changed while dohc was closed"));
 }
 
+/// While the first import runs, a reference answers for one file named by its
+/// path, from that file's own record. Everything else keeps waiting.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_file_named_by_its_path_gets_a_reference_while_the_import_runs() {
+    let scratch = ScratchDir::new().expect("scratch");
+    write_file(
+        scratch.path(),
+        ".dohc/files.toml",
+        b"[[rule]]\npath = \"private/**\"\ntracked = false\n",
+    );
+    write_file(scratch.path(), "private/plan.md", b"left out by a rule");
+    write_file(scratch.path(), "node_modules/app/index.html", b"left out");
+    write_file(scratch.path(), ".env", b"TOKEN=protected");
+    write_file(scratch.path(), "film.mp4", b"");
+    std::fs::File::options()
+        .write(true)
+        .open(scratch.path().join("film.mp4"))
+        .and_then(|film| film.set_len(dohc_engine_files::MAX_CAPTURE_BINARY_BYTES + 1))
+        .expect("a file too large for History");
+    let elsewhere = ScratchDir::new().expect("a folder elsewhere");
+    write_file(elsewhere.path(), "plan.md", b"outside the workspace");
+    link_folder(&scratch.path().join("linked"), elsewhere.path());
+    let probe = CaptureApplyProbe::default();
+    let (transport, handle, mut events) = open_paused_import(&scratch, &probe).await;
+    let make = async |id: u64, target: serde_json::Value| {
+        transport
+            .call(
+                RequestContext::unbounded(),
+                request(
+                    id,
+                    "workReferences.make",
+                    Some(handle.clone()),
+                    json!({ "target": target }),
+                ),
+            )
+            .await
+            .map(|answer| answer.result)
+    };
+
+    // The file waits for its own record, then answers while the rest imports,
+    // however its path is written.
+    let last = format!("bulk/seed-{:04}.md", EARLY_IMPORT_MIN_ADDED_FILES - 1);
+    let vanished = format!("bulk/seed-{:04}.md", EARLY_IMPORT_MIN_ADDED_FILES - 2);
+    let file = json!({ "kind": "file", "path": last });
+    let written_otherwise = json!({ "kind": "file", "path": format!("./{last}") });
+    for (id, target) in [(100, written_otherwise.clone()), (101, written_otherwise)] {
+        let waits = make(id, target).await.expect_err("the file has no record");
+        assert_eq!(waits.code, ErrorCode::Overloaded);
+        assert_eq!(waits.retry, Retryability::AfterBackoff);
+    }
+    // What someone saves while it waits is what gets recorded.
+    write_file(scratch.path(), &last, b"saved while it waited");
+    probe.pause_after_next_import_commit();
+    probe.release_import_commit();
+    tokio::time::timeout(WAIT, probe.wait_until_import_commit_paused())
+        .await
+        .expect("the named file is the next unit");
+    let made = make(102, file.clone()).await.expect("the file is recorded");
+    assert_eq!(made["created"], json!(true));
+    let again = make(103, file.clone()).await.expect("the same file again");
+    assert_eq!(again["reference"], made["reference"]);
+    assert_eq!(again["created"], json!(false));
+
+    // A file dohc just wrote has a record too, before the import reads it.
+    call(
+        &transport,
+        &handle,
+        104,
+        "versionedText.write",
+        json!({
+            "versionId": "main", "objectId": "new-note", "path": "New note.md",
+            "text": "typed", "momentId": "new-note", "origin": "api",
+        }),
+    )
+    .await;
+    make(105, json!({ "kind": "file", "path": "New note.md" }))
+        .await
+        .expect("a file dohc wrote is recorded at once");
+
+    // Nothing will record these, so nobody waits for them.
+    let waits = make(110, json!({ "kind": "file", "path": vanished })).await;
+    assert_eq!(waits.expect_err("not recorded").code, ErrorCode::Overloaded);
+    std::fs::remove_file(scratch.path().join(&vanished)).expect("the file goes away");
+    for (id, path) in [
+        (111, vanished.as_str()),
+        (112, "missing.md"),
+        (113, "bulk"),
+        (114, "private/plan.md"),
+        (115, "./private//plan.md"),
+        (116, ".env"),
+        (117, "film.mp4"),
+        (118, "linked/plan.md"),
+        (119, "bulk/seed-0000.md/plan.md"),
+        // Another name for a file on a disk that ignores case, and none on others.
+        (120, "Bulk/Seed-0500.md"),
+    ] {
+        for kind in ["file", "app"] {
+            let refused = make(id, json!({ "kind": kind, "path": path })).await;
+            let refused = refused.expect_err(path);
+            assert_eq!(refused.code, ErrorCode::InvalidParams, "{path}");
+            assert_eq!(refused.message, "work-target-not-found", "{path}");
+        }
+    }
+    let ignored = json!({ "kind": "file", "path": "node_modules/app/index.html" });
+    let refused = make(121, ignored).await.expect_err("an ignored folder");
+    assert_eq!(refused.code, ErrorCode::InvalidParams);
+
+    // Any other target could need a record that is still to come.
+    for (id, target) in [
+        (
+            122,
+            json!({ "kind": "file", "path": last, "versionId": "draft" }),
+        ),
+        (123, json!({ "kind": "file", "objectId": "new-note" })),
+        (124, json!({ "kind": "app", "objectId": "new-note" })),
+        (125, json!({ "kind": "documentCollection", "path": "bulk" })),
+        (126, json!({ "kind": "documentRecord", "recordId": "r" })),
+        (127, json!({ "kind": "message", "messageId": "m" })),
+        (128, json!({ "kind": "chat", "channelId": "c" })),
+        (129, json!({ "kind": "thread", "threadId": "t" })),
+        (
+            130,
+            json!({ "kind": "transactionalCollection", "datasetId": "d", "tableId": "t" }),
+        ),
+        (
+            131,
+            json!({
+                "kind": "transactionalRecord", "datasetId": "d", "tableId": "t", "recordId": 1,
+            }),
+        ),
+    ] {
+        let refused = make(id, target.clone()).await.expect_err("fenced");
+        assert_eq!(refused.code, ErrorCode::Overloaded, "{target}");
+    }
+    let resolve = transport
+        .call(
+            RequestContext::unbounded(),
+            request(
+                132,
+                "workReferences.resolve",
+                Some(handle.clone()),
+                json!({ "reference": made["reference"] }),
+            ),
+        )
+        .await
+        .expect_err("resolving waits for the import");
+    assert_eq!(resolve.code, ErrorCode::Overloaded);
+
+    assert_no_initial_settled_event(&mut events);
+    probe.release_import_commit();
+    wait_for_initial_settled_event(&mut events).await;
+    let settled = make(140, file).await.expect("after the import");
+    assert_eq!(settled["reference"], made["reference"]);
+    assert_eq!(settled["created"], json!(false));
+    for (id, path, text) in [
+        (141, "New note.md", "typed"),
+        (142, last.as_str(), "saved while it waited"),
+    ] {
+        let held = read_text(&transport, &handle, id, path).await;
+        assert_eq!(held.as_deref(), Some(text), "{path}");
+    }
+    close_workspace(&transport, handle, 150).await;
+}
+
 const STAT_HINTS: &str = ".dohc/engine/capture-stat-hints";
+
+/// A new file is made at once while the first import runs, and the import
+/// leaves it alone. A name with a file on disk is taken, recorded or not.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_new_file_made_while_the_import_runs_never_replaces_one_on_disk() {
+    let scratch = ScratchDir::new().expect("scratch");
+    let probe = CaptureApplyProbe::default();
+    let (transport, handle, mut events) = open_paused_import(&scratch, &probe).await;
+    let on_disk = |path: &str| std::fs::read_to_string(scratch.path().join(path));
+    let create = async |id: u64, path: &str, text: &str| {
+        let made = json!({
+            "versionId": "main", "objectId": format!("object-{id}"), "path": path,
+            "text": text, "momentId": format!("moment-{id}"), "origin": "api",
+            "publish": true, "createOnly": true,
+        });
+        transport
+            .call(
+                RequestContext::unbounded(),
+                request(id, "versionedText.write", Some(handle.clone()), made),
+            )
+            .await
+    };
+
+    // One waits for its record. The other came after the import's walk.
+    let waiting = format!("bulk/seed-{:04}.md", EARLY_IMPORT_MIN_ADDED_FILES - 1);
+    write_file(scratch.path(), "Late.md", b"made outside dohc");
+    create(10, "Untitled.md", "typed")
+        .await
+        .expect("a new file");
+    let mut taken = vec![waiting.as_str(), "Late.md", "Untitled.md"];
+    if scratch.path().join("LATE.md").exists() {
+        taken.extend(["LATE.md", "UNTITLED.md", "Bulk/Seed-0999.md"]);
+    }
+    for (id, path) in (20..).zip(&taken) {
+        let refused = create(id, path, "new").await.expect_err(path);
+        assert_eq!(refused.message, "target-path-exists", "{path}");
+    }
+    assert_eq!(on_disk(&waiting).expect("waiting"), "seed");
+    assert_eq!(on_disk("Late.md").expect("late"), "made outside dohc");
+
+    let edit = json!({
+        "versionId": "main", "path": "Untitled.md", "text": "typed more",
+        "momentId": "edit", "origin": "api", "publish": true,
+    });
+    call(&transport, &handle, 40, "versionedText.write", edit).await;
+    assert_no_initial_settled_event(&mut events);
+    probe.release_import_commit();
+    wait_for_initial_settled_event(&mut events).await;
+    wait_for_text(&transport, &handle, "Late.md", Some("made outside dohc")).await;
+    for (id, path, text) in [(50, "Untitled.md", "typed more"), (51, &waiting, "seed")] {
+        let recorded = read_text(&transport, &handle, id, path).await;
+        assert_eq!(recorded.as_deref(), Some(text), "{path}");
+        assert_eq!(on_disk(path).expect(path), text, "{path}");
+    }
+    assert_eq!(
+        history_of(&transport, &handle, 52, "object-10").await.len(),
+        2,
+        "the import adds nothing to a file dohc made"
+    );
+    close_workspace(&transport, handle, 60).await;
+}
 
 /// Write `bytes` at `path` with an mtime well past the scanner's 2s racy-write
 /// fence, so the scan that hashes it may pair the two.
 fn write_settled_file(root: &Path, path: &str, bytes: &[u8]) {
     write_file(root, path, bytes);
-    std::fs::File::options()
-        .write(true)
-        .open(root.join(path))
-        .expect("open settled file")
-        .set_modified(std::time::SystemTime::now() - Duration::from_secs(3_600))
-        .expect("backdate settled file");
+    stamp(
+        &root.join(path),
+        std::time::SystemTime::now() - Duration::from_secs(3_600),
+    );
 }
 
 /// Write `bytes` at `path` with an mtime ahead of the clock so it is
 /// deterministically inside the scanner's racy-write fence even on slow CI.
 fn write_fenced_file(root: &Path, path: &str, bytes: &[u8]) {
     write_file(root, path, bytes);
-    std::fs::File::options()
-        .write(true)
-        .open(root.join(path))
-        .expect("open fenced file")
-        .set_modified(std::time::SystemTime::now() + Duration::from_secs(60))
-        .expect("future-stamp fenced file");
+    stamp(
+        &root.join(path),
+        std::time::SystemTime::now() + Duration::from_secs(60),
+    );
 }
 
 /// Open, wait for capture to settle, and return how many files the opening
@@ -865,29 +928,8 @@ async fn open_and_count_hashed(
     id: u64,
 ) -> (WorkspaceHandle, u64) {
     let handle = open_workspace(transport, scratch, id).await;
-    wait_until_capture_ready(transport, &handle, id + 1).await;
+    common::wait_until_capture_ready(transport, &handle, id + 1, WAIT).await;
     (handle, probe.layer_start_hashed())
-}
-
-async fn flush_until_settled(
-    transport: &InProcessTransport<EngineService>,
-    handle: &WorkspaceHandle,
-    mut id: u64,
-) {
-    let deadline = tokio::time::Instant::now() + WAIT;
-    while call(transport, handle, id, "capture.flush", json!({})).await["settled"] != json!(true) {
-        assert!(
-            tokio::time::Instant::now() < deadline,
-            "capture never settled"
-        );
-        id += 1;
-    }
-}
-
-fn contains(haystack: &[u8], needle: &[u8]) -> bool {
-    haystack
-        .windows(needle.len())
-        .any(|window| window == needle)
 }
 
 /// A reopen after a clean close reuses the hash of every file nobody
@@ -950,8 +992,11 @@ async fn an_untouched_reopen_hashes_nothing_and_a_change_hashes_only_itself() {
     wait_for_text(&transport, &handle, "fresh.md", Some("just written")).await;
     close_workspace(&transport, handle, 700).await;
     let hints = std::fs::read(scratch.path().join(STAT_HINTS)).expect("hints");
-    assert!(contains(&hints, b"notes/note-005.md"));
-    assert!(!contains(&hints, b"fresh.md"), "a fenced file was paired");
+    assert!(bytes_contain(&hints, b"notes/note-005.md"));
+    assert!(
+        !bytes_contain(&hints, b"fresh.md"),
+        "a fenced file was paired"
+    );
     let (handle, hashed) = open_and_count_hashed(&transport, &probe, &scratch, 800).await;
     assert_eq!(hashed, 1, "the fenced file is hashed again");
     close_workspace(&transport, handle, 900).await;
@@ -967,10 +1012,10 @@ async fn an_untouched_reopen_hashes_nothing_and_a_change_hashes_only_itself() {
     close_workspace(&transport, handle, 960).await;
     let hints_after_narrow = std::fs::read(scratch.path().join(STAT_HINTS)).expect("hints");
     assert!(
-        !contains(&hints_after_narrow, b"notes/note-005.md"),
+        !bytes_contain(&hints_after_narrow, b"notes/note-005.md"),
         "narrowed path stayed in hints after close"
     );
-    assert!(contains(&hints_after_narrow, b"notes/note-006.md"));
+    assert!(bytes_contain(&hints_after_narrow, b"notes/note-006.md"));
     std::fs::remove_file(scratch.path().join(".dohc/files.toml")).expect("restore policy");
 
     // Damaged hints cost a full hash and nothing else.
@@ -1010,10 +1055,13 @@ async fn file_ids_name_each_settled_file_across_reopens() {
     wait_for_text(&transport, &handle, "fresh.md", Some("just written")).await;
     close_workspace(&transport, handle, 100).await;
     let first = read_file_ids();
-    assert!(contains(&first, b"notes/a.md") && contains(&first, b"notes/b.md"));
-    assert!(!contains(&first, b".env"), "a secret path was persisted");
+    assert!(bytes_contain(&first, b"notes/a.md") && bytes_contain(&first, b"notes/b.md"));
     assert!(
-        !contains(&first, b"fresh.md"),
+        !bytes_contain(&first, b".env"),
+        "a secret path was persisted"
+    );
+    assert!(
+        !bytes_contain(&first, b"fresh.md"),
         "a fenced file was persisted"
     );
 
@@ -1027,7 +1075,7 @@ async fn file_ids_name_each_settled_file_across_reopens() {
     std::fs::remove_file(scratch.path().join(FILE_IDS)).expect("lose the file ids");
     let (handle, hashed) = open_and_count_hashed(&transport, &probe, &scratch, 400).await;
     assert_eq!(hashed, 4, "reopen without file ids");
-    flush_until_settled(&transport, &handle, 500).await;
+    settle(&transport, &handle, 500).await;
     close_workspace(&transport, handle, 600).await;
     assert_eq!(read_file_ids(), first);
 }
@@ -1099,16 +1147,12 @@ async fn a_file_replaced_while_closed_is_remembered_as_itself() {
         .expect("mtime");
     std::fs::rename(&a, scratch.path().join("notes/moved.md")).expect("move away");
     std::fs::write(&a, b"# A\n").expect("copy back");
-    std::fs::File::options()
-        .write(true)
-        .open(&a)
-        .and_then(|file| file.set_modified(mtime))
-        .expect("keep the mtime");
+    stamp(&a, mtime);
     let copy = identity_of("notes/a.md");
     assert_ne!(copy, moved);
 
     let (handle, _) = open_and_count_hashed(&transport, &probe, &scratch, 200).await;
-    flush_until_settled(&transport, &handle, 300).await;
+    settle(&transport, &handle, 300).await;
     close_workspace(&transport, handle, 400).await;
     let file_ids = std::fs::read(scratch.path().join(FILE_IDS)).expect("file ids");
     assert_eq!(
@@ -1131,11 +1175,7 @@ async fn a_file_moved_over_one_of_the_same_size_and_mtime_is_captured() {
     let unpacked = std::time::SystemTime::now() - Duration::from_secs(3_600);
     for (path, text) in [("a.md", "one\n"), ("b.md", "two\n"), ("c.md", "six\n")] {
         write_file(scratch.path(), path, text.as_bytes());
-        std::fs::File::options()
-            .write(true)
-            .open(scratch.path().join(path))
-            .and_then(|file| file.set_modified(unpacked))
-            .expect("give each the same mtime");
+        stamp(&scratch.path().join(path), unpacked);
     }
     let move_over_a =
         |path| std::fs::rename(scratch.path().join(path), scratch.path().join("a.md"));
@@ -1151,7 +1191,7 @@ async fn a_file_moved_over_one_of_the_same_size_and_mtime_is_captured() {
 
     move_over_a("c.md").expect("move while closed");
     let handle = open_workspace(&transport, &scratch, 200).await;
-    flush_until_settled(&transport, &handle, 300).await;
+    settle(&transport, &handle, 300).await;
     let text = read_text(&transport, &handle, 400, "a.md").await;
     close_workspace(&transport, handle, 500).await;
     assert_eq!(text.as_deref(), Some("six\n"));
@@ -1350,19 +1390,9 @@ async fn measure_initial_capture(measure_typing: bool) {
         }
         assert_eq!(observer.table_row_count("link_sources").unwrap(), 5_000);
         drop(observer);
-        transport
-            .call(
-                RequestContext::unbounded(),
-                request(100, "workspace.close", Some(handle), json!({})),
-            )
-            .await
-            .unwrap();
+        close_workspace(&transport, handle, 100).await;
     }
 }
-
-use dohc_engine_storage::EngineStore;
-
-use serde_json::json;
 
 /// Flush capture until a pass settles.
 async fn settle(transport: &InProcessTransport<EngineService>, handle: &WorkspaceHandle, id: u64) {
@@ -1437,7 +1467,7 @@ async fn a_folder_moved_outside_dohc_keeps_each_files_history() {
     write_settled_file(scratch.path(), "solo.md", b"Solo v1\n");
     let transport = InProcessTransport::new(Arc::new(EngineService::new()));
     let handle = open_workspace(&transport, &scratch, 1).await;
-    wait_until_capture_ready(&transport, &handle, 2).await;
+    common::wait_until_capture_ready(&transport, &handle, 2, WAIT).await;
     write_settled_file(scratch.path(), "notes/plan.md", b"Plan v2\n");
     wait_for_text(&transport, &handle, "notes/plan.md", Some("Plan v2\n")).await;
     settle(&transport, &handle, 100).await;
@@ -1508,7 +1538,7 @@ async fn a_new_file_renamed_after_a_quiet_while_keeps_its_history() {
     write_root_binding(scratch.path(), TOKEN).expect("root binding");
     let transport = InProcessTransport::new(Arc::new(EngineService::new()));
     let handle = open_workspace(&transport, &scratch, 1).await;
-    wait_until_capture_ready(&transport, &handle, 2).await;
+    common::wait_until_capture_ready(&transport, &handle, 2, WAIT).await;
     write_file(scratch.path(), "flyer.txt", b"Doors at 6\n");
     wait_for_text(&transport, &handle, "flyer.txt", Some("Doors at 6\n")).await;
     let flyer = object_at(&transport, &handle, 100, "flyer.txt").await;
@@ -1546,7 +1576,7 @@ async fn a_collection_moved_outside_dohc_keeps_its_records() {
     );
     let transport = InProcessTransport::new(Arc::new(EngineService::new()));
     let handle = open_workspace(&transport, &scratch, 1).await;
-    wait_until_capture_ready(&transport, &handle, 2).await;
+    common::wait_until_capture_ready(&transport, &handle, 2, WAIT).await;
     settle(&transport, &handle, 100).await;
     let before = call(
         &transport,
@@ -1599,7 +1629,7 @@ async fn a_folder_moved_while_dohc_was_closed_keeps_each_files_history() {
     write_settled_file(scratch.path(), "notes/todo.md", b"Todo v1\n");
     let transport = InProcessTransport::new(Arc::new(EngineService::new()));
     let handle = open_workspace(&transport, &scratch, 1).await;
-    wait_until_capture_ready(&transport, &handle, 2).await;
+    common::wait_until_capture_ready(&transport, &handle, 2, WAIT).await;
     settle(&transport, &handle, 100).await;
     let plan = object_at(&transport, &handle, 200, "notes/plan.md").await;
     let todo = object_at(&transport, &handle, 201, "notes/todo.md").await;
@@ -1612,7 +1642,7 @@ async fn a_folder_moved_while_dohc_was_closed_keeps_each_files_history() {
     )
     .expect("move the folder");
     let handle = open_workspace(&transport, &scratch, 400).await;
-    wait_until_capture_ready(&transport, &handle, 401).await;
+    common::wait_until_capture_ready(&transport, &handle, 401, WAIT).await;
     settle(&transport, &handle, 500).await;
     assert_eq!(
         object_at(&transport, &handle, 600, "archive/notes/plan.md").await,
@@ -1630,7 +1660,7 @@ async fn a_folder_moved_while_dohc_was_closed_keeps_each_files_history() {
 
     write_settled_file(scratch.path(), "archive/notes/plan.md", b"Plan v2\n");
     let handle = open_workspace(&transport, &scratch, 800).await;
-    wait_until_capture_ready(&transport, &handle, 801).await;
+    common::wait_until_capture_ready(&transport, &handle, 801, WAIT).await;
     wait_for_text(
         &transport,
         &handle,
@@ -1664,7 +1694,7 @@ async fn a_save_that_renames_the_old_file_aside_edits_the_same_file() {
         EngineService::with_capture_apply_probe_for_harness(probe.clone()),
     ));
     let handle = open_workspace(&transport, &scratch, 1).await;
-    wait_until_capture_ready(&transport, &handle, 2).await;
+    common::wait_until_capture_ready(&transport, &handle, 2, WAIT).await;
     settle(&transport, &handle, 100).await;
     let plan = object_at(&transport, &handle, 200, "plan.md").await;
 

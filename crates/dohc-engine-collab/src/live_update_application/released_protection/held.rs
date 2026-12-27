@@ -1,4 +1,3 @@
-use super::binding::MAX_ARTIFACT_BYTES;
 use super::*;
 use crate::ContentKind;
 use dohc_engine_storage::{HeldReader, WalPressure};
@@ -78,10 +77,6 @@ struct ProofState<K, T> {
     deadline: Duration,
     /// How long close waits for proofs' readers to close.
     close_bound: Duration,
-    /// The largest contribution artifact a proof admitted now encodes.
-    artifact_cap: usize,
-    #[cfg(any(test, feature = "test-support"))]
-    admitted: u64,
 }
 
 /// One admitted proof, and everyone waiting for it.
@@ -338,13 +333,6 @@ impl HeldProofLimit {
         })
     }
 
-    /// The bytes running proofs reserve and results keep charged.
-    #[cfg(any(test, feature = "test-support"))]
-    #[doc(hidden)]
-    pub fn reserved_bytes(&self) -> u64 {
-        lock(&self.0).reserved
-    }
-
     /// The most bytes ever reserved and charged at once.
     #[cfg(any(test, feature = "test-support"))]
     #[doc(hidden)]
@@ -489,9 +477,6 @@ impl<K, T> HeldProofs<K, T> {
                 closed: false,
                 deadline: HELD_PROOF_DEADLINE,
                 close_bound: HELD_PROOF_CLOSE_BOUND,
-                artifact_cap: MAX_ARTIFACT_BYTES,
-                #[cfg(any(test, feature = "test-support"))]
-                admitted: 0,
             }),
             readers: Arc::default(),
             limit,
@@ -557,7 +542,6 @@ impl<K: PartialEq, T> HeldProofs<K, T> {
                     Some(store.wal_pressure()),
                 )),
                 memory: Some(Arc::clone(&permit.memory)),
-                artifact_cap: state.artifact_cap,
                 readers: Arc::clone(&self.0.readers),
                 #[cfg(any(test, feature = "test-support"))]
                 gate: Arc::clone(&self.0.gate),
@@ -573,10 +557,6 @@ impl<K: PartialEq, T> HeldProofs<K, T> {
         state
             .running
             .insert(workspace_id.to_owned(), Arc::clone(&proof));
-        #[cfg(any(test, feature = "test-support"))]
-        {
-            state.admitted += 1;
-        }
         let wait = proof.wait();
         Ok(HeldProofAdmission::Started(
             HeldProofRun {
@@ -652,8 +632,6 @@ impl<K: PartialEq, T> Proof<K, T> {
             return None;
         }
         let waiter = outcome.add_waiter();
-        drop(outcome);
-        self.job.wake();
         Some(HeldProofWait {
             proof: Some(Arc::clone(self)),
             waiter,
@@ -674,7 +652,6 @@ impl<K, T> Proof<K, T> {
     /// The caller that admitted this proof.
     fn wait(self: &Arc<Self>) -> HeldProofWait<K, T> {
         let waiter = lock(&self.outcome).add_waiter();
-        self.job.wake();
         HeldProofWait {
             proof: Some(Arc::clone(self)),
             waiter,
@@ -896,7 +873,6 @@ pub struct HeldProofJob {
     /// What it holds of its daemon's proof memory; none for a proof nothing
     /// limits.
     memory: Option<Arc<ProofMemory>>,
-    artifact_cap: usize,
     /// The readers its store's proofs hold open, its own among them.
     readers: Arc<OpenReaders>,
     #[cfg(any(test, feature = "test-support"))]
@@ -912,7 +888,6 @@ impl HeldProofJob {
             path: store.database_path().to_owned(),
             halt: Arc::new(Halt::new(None, None)),
             memory: None,
-            artifact_cap: MAX_ARTIFACT_BYTES,
             readers: Arc::default(),
             #[cfg(any(test, feature = "test-support"))]
             gate: Arc::default(),
@@ -955,8 +930,6 @@ impl HeldProofJob {
     /// its one reader closed, and one that opened as the proof stopped closes
     /// again. A store that is busy or cannot open is locked, never corrupt.
     pub fn reader(&self) -> Result<ProofReader, ApplicationError> {
-        #[cfg(any(test, feature = "test-support"))]
-        self.gate.before_open();
         let closed = {
             let mut open = lock(&self.readers.open);
             if self.halt.stopped().is_some() || self.halt.read() {
@@ -968,8 +941,6 @@ impl HeldProofJob {
                 readers: Arc::clone(&self.readers),
             }
         };
-        #[cfg(any(test, feature = "test-support"))]
-        self.gate.inside_open();
         let mut conn = open_reader(&self.path)?;
         conn.busy_timeout(READER_BUSY_TIMEOUT)
             .map_err(open_failure)?;
@@ -981,8 +952,6 @@ impl HeldProofJob {
         }
         let held = self.halt.pressure.as_ref().map(WalPressure::hold);
         self.halt.reading.store(true, Ordering::Relaxed);
-        #[cfg(any(test, feature = "test-support"))]
-        self.gate.opened();
         Ok(ProofReader {
             conn,
             _held: held,
@@ -1001,8 +970,6 @@ impl HeldProofJob {
     ) -> Result<(Transaction<'c>, String), ApplicationError> {
         let tx = reader.transaction().map_err(open_failure)?;
         let engine = identity(&tx, open_failure)?;
-        #[cfg(any(test, feature = "test-support"))]
-        self.gate.stall(&tx)?;
         self.stop().check(ProofStage::Snapshot)?;
         Ok((tx, engine))
     }
@@ -1094,8 +1061,6 @@ impl<'a> Stop<'a> {
             job.gate.linger();
             return Err(ApplicationError::Cancelled);
         }
-        #[cfg(any(test, feature = "test-support"))]
-        job.gate.passed();
         Ok(())
     }
 
@@ -1122,7 +1087,7 @@ impl<'a> Stop<'a> {
 
     /// The largest contribution artifact the proof encodes.
     pub fn artifact_cap(self) -> usize {
-        self.0.map_or(MAX_ARTIFACT_BYTES, |job| job.artifact_cap)
+        super::binding::MAX_ARTIFACT_BYTES
     }
 
     fn memory(self) -> Option<&'a ProofMemory> {
@@ -1298,33 +1263,11 @@ struct Gate {
 struct GateState {
     /// Where proofs hold until resumed.
     pause: Option<ProofStage>,
-    /// Checks there to pass before the pause holds.
-    skip: u64,
     waiting: usize,
-    /// Whether proofs hold just before their reader opens, as a thread
-    /// descheduled there would, until resumed.
-    pause_open: bool,
-    /// Proofs holding there.
-    opening: usize,
-    /// Whether proofs hold once their reader counts as open, before its
-    /// connection opens, as a thread descheduled inside a slow open would,
-    /// until resumed.
-    pause_inside_open: bool,
-    /// Proofs holding there.
-    inside_open: usize,
-    /// Readers proofs opened.
-    opened: u64,
-    /// Whether the next proof runs, once its snapshot is fixed, a statement
-    /// only its progress handler ends.
-    stall: bool,
-    /// A proof runs that statement.
-    stalling: bool,
     /// Whether a stopped proof holds at the check that found it stopped.
     linger: bool,
     /// Close waits for a reader to close.
     closing: bool,
-    /// Checks proofs passed without stopping.
-    passed: u64,
     /// Tasks waiting for any of this to change.
     wakers: Vec<Waker>,
 }
@@ -1350,10 +1293,6 @@ impl Gate {
         if state.pause != Some(stage) || halt.reason().is_some() {
             return;
         }
-        if state.skip > 0 {
-            state.skip -= 1;
-            return;
-        }
         state.waiting += 1;
         Self::notify(&mut state);
         self.changed.notify_all();
@@ -1364,53 +1303,6 @@ impl Gate {
                 .unwrap_or_else(PoisonError::into_inner);
         }
         state.waiting -= 1;
-    }
-
-    /// Hold a proof just before its reader opens while proofs pause there.
-    /// Stopping the proof does not release it.
-    fn before_open(&self) {
-        let mut state = lock(&self.state);
-        if !state.pause_open {
-            return;
-        }
-        state.opening += 1;
-        Self::notify(&mut state);
-        self.changed.notify_all();
-        while state.pause_open {
-            state = self
-                .changed
-                .wait(state)
-                .unwrap_or_else(PoisonError::into_inner);
-        }
-        state.opening -= 1;
-    }
-
-    /// Hold a proof once its reader counts as open, before its connection
-    /// opens, while proofs pause there. Stopping the proof does not release
-    /// it.
-    fn inside_open(&self) {
-        let mut state = lock(&self.state);
-        if !state.pause_inside_open {
-            return;
-        }
-        state.inside_open += 1;
-        Self::notify(&mut state);
-        self.changed.notify_all();
-        while state.pause_inside_open {
-            state = self
-                .changed
-                .wait(state)
-                .unwrap_or_else(PoisonError::into_inner);
-        }
-        state.inside_open -= 1;
-    }
-
-    fn opened(&self) {
-        lock(&self.state).opened += 1;
-    }
-
-    fn passed(&self) {
-        lock(&self.state).passed += 1;
     }
 
     /// Hold a stopped proof while stopped proofs linger.
@@ -1427,27 +1319,6 @@ impl Gate {
     fn closing(&self) {
         lock(&self.state).closing = true;
         self.wake();
-    }
-
-    /// Run the stalled statement on `conn` when one is asked for: a count
-    /// of steps no proof could finish, which only its progress handler ends.
-    fn stall(&self, conn: &Connection) -> Result<(), ApplicationError> {
-        {
-            let mut state = lock(&self.state);
-            if !std::mem::take(&mut state.stall) {
-                return Ok(());
-            }
-            state.stalling = true;
-        }
-        self.wake();
-        conn.query_row(
-            "WITH RECURSIVE steps(n) AS (SELECT 1 UNION ALL SELECT n+1 FROM steps WHERE n<10000000000)
-             SELECT count(*) FROM steps",
-            [],
-            |row| row.get::<_, i64>(0),
-        )
-        .map_err(read_sql)?;
-        Ok(())
     }
 
     /// Block until `ready` holds of the gate.
@@ -1489,31 +1360,7 @@ impl<K, T> HeldProofs<K, T> {
     /// [`Self::resume_proofs`] or it stops.
     #[doc(hidden)]
     pub fn pause_proofs_at(&self, stage: ProofStage) {
-        self.pause_proofs_at_check(stage, 1);
-    }
-
-    /// Hold the next proof at its `nth` check of `stage`, counting from one,
-    /// until [`Self::resume_proofs`] or it stops.
-    #[doc(hidden)]
-    pub fn pause_proofs_at_check(&self, stage: ProofStage, nth: u64) {
-        let mut state = lock(&self.0.gate.state);
-        state.pause = Some(stage);
-        state.skip = nth.saturating_sub(1);
-    }
-
-    /// Hold every proof just before its reader opens until
-    /// [`Self::resume_proofs`], whether or not it stopped meanwhile.
-    #[doc(hidden)]
-    pub fn pause_reader_opens(&self) {
-        lock(&self.0.gate.state).pause_open = true;
-    }
-
-    /// Hold every proof once its reader counts as open, before its
-    /// connection opens, until [`Self::resume_proofs`], whether or not it
-    /// stopped meanwhile.
-    #[doc(hidden)]
-    pub fn pause_inside_reader_opens(&self) {
-        lock(&self.0.gate.state).pause_inside_open = true;
+        lock(&self.0.gate.state).pause = Some(stage);
     }
 
     /// Let every held proof go on, and stopped proofs end.
@@ -1522,9 +1369,6 @@ impl<K, T> HeldProofs<K, T> {
         {
             let mut state = lock(&self.0.gate.state);
             state.pause = None;
-            state.skip = 0;
-            state.pause_open = false;
-            state.pause_inside_open = false;
             state.linger = false;
         }
         self.0.gate.wake();
@@ -1536,43 +1380,11 @@ impl<K, T> HeldProofs<K, T> {
         self.0.gate.block_until(|state| state.waiting > 0);
     }
 
-    /// Block until a proof holds just before its reader opens.
-    #[doc(hidden)]
-    pub fn wait_for_paused_open(&self) {
-        self.0.gate.block_until(|state| state.opening > 0);
-    }
-
-    /// Block until a proof holds once its reader counts as open, before its
-    /// connection opens.
-    #[doc(hidden)]
-    pub fn wait_for_paused_inside_open(&self) {
-        self.0.gate.block_until(|state| state.inside_open > 0);
-    }
-
-    /// How many readers proofs opened.
-    #[doc(hidden)]
-    pub fn readers_opened(&self) -> u64 {
-        lock(&self.0.gate.state).opened
-    }
-
     /// Completes once a proof holds at the pause, for a task that must not
     /// block its thread.
     #[doc(hidden)]
     pub fn paused_proof(&self) -> impl std::future::Future<Output = ()> + '_ {
         self.0.gate.until(|state| state.waiting > 0)
-    }
-
-    /// Have the next proof run, once its snapshot is fixed, a statement only
-    /// its reader's progress handler ends.
-    #[doc(hidden)]
-    pub fn stall_next_proof(&self) {
-        lock(&self.0.gate.state).stall = true;
-    }
-
-    /// Completes once a proof runs that statement.
-    #[doc(hidden)]
-    pub fn stalled_proof(&self) -> impl std::future::Future<Output = ()> + '_ {
-        self.0.gate.until(|state| state.stalling)
     }
 
     /// Keep each stopped proof at the check that found it stopped, its
@@ -1588,20 +1400,6 @@ impl<K, T> HeldProofs<K, T> {
         self.0.gate.block_until(|state| state.closing);
     }
 
-    /// Block until every reader a proof opened closed.
-    #[doc(hidden)]
-    pub fn wait_for_drained(&self) {
-        let mut open = lock(&self.0.readers.open);
-        while *open > 0 {
-            open = self
-                .0
-                .readers
-                .closed
-                .wait(open)
-                .unwrap_or_else(PoisonError::into_inner);
-        }
-    }
-
     /// Let proofs admitted from now on run for `deadline`.
     #[doc(hidden)]
     pub fn set_proof_deadline(&self, deadline: Duration) {
@@ -1612,13 +1410,6 @@ impl<K, T> HeldProofs<K, T> {
     #[doc(hidden)]
     pub fn set_close_bound(&self, bound: Duration) {
         lock(&self.0.state).close_bound = bound;
-    }
-
-    /// Let proofs admitted from now on encode contribution artifacts of at
-    /// most `bytes`.
-    #[doc(hidden)]
-    pub fn set_artifact_cap(&self, bytes: usize) {
-        lock(&self.0.state).artifact_cap = bytes;
     }
 
     /// Whether the store of `workspace_id`'s running proof presses on its
@@ -1639,49 +1430,10 @@ impl<K, T> HeldProofs<K, T> {
             .unwrap_or(false)
     }
 
-    /// How many checks proofs passed without stopping.
-    #[doc(hidden)]
-    pub fn checks_passed(&self) -> u64 {
-        lock(&self.0.gate.state).passed
-    }
-
-    /// How many proofs were admitted to run.
-    #[doc(hidden)]
-    pub fn proofs_admitted(&self) -> u64 {
-        lock(&self.0.state).admitted
-    }
-
     /// How many readers proofs hold open.
     #[doc(hidden)]
     pub fn open_readers(&self) -> usize {
         *lock(&self.0.readers.open)
-    }
-
-    /// Completes once the running proof of `workspace_id` has `count`
-    /// callers.
-    #[doc(hidden)]
-    pub fn callers<'p>(
-        &'p self,
-        workspace_id: &'p str,
-        count: usize,
-    ) -> impl std::future::Future<Output = ()> + 'p {
-        let proofs = &self.0;
-        std::future::poll_fn(move |context| {
-            // Listen before counting, without the gate's lock: admission
-            // takes the gate's after the proofs'.
-            lock(&proofs.gate.state)
-                .wakers
-                .push(context.waker().clone());
-            let callers = lock(&proofs.state)
-                .running
-                .get(workspace_id)
-                .map_or(0, |proof| lock(&proof.outcome).waiters.len());
-            if callers >= count {
-                Poll::Ready(())
-            } else {
-                Poll::Pending
-            }
-        })
     }
 }
 
@@ -1704,28 +1456,9 @@ mod tests {
         Held::new(HeldProofLimit::default())
     }
 
-    fn block_on<F: std::future::Future + Unpin>(mut future: F) -> F::Output {
-        struct Unpark(std::thread::Thread);
-        impl std::task::Wake for Unpark {
-            fn wake(self: Arc<Self>) {
-                self.0.unpark();
-            }
-        }
-        let waker = Waker::from(Arc::new(Unpark(std::thread::current())));
-        let mut context = std::task::Context::from_waker(&waker);
-        loop {
-            if let Poll::Ready(output) =
-                std::future::Future::poll(std::pin::Pin::new(&mut future), &mut context)
-            {
-                return output;
-            }
-            std::thread::park();
-        }
-    }
-
     /// What a wait answers: the proof's value, or why it has none.
     fn answer(wait: Wait) -> Result<u32, HeldProofError> {
-        block_on(wait).map(|answer| **answer)
+        dohc_engine_testkit::block_on(wait).map(|answer| **answer)
     }
 
     fn admit(

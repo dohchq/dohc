@@ -15,7 +15,7 @@ export type ResolvedPageLink =
   | { readonly kind: "sketch"; readonly path: string }
   | { readonly kind: "file"; readonly path: string };
 
-const decoded = (text: string): string => {
+export const decoded = (text: string): string => {
   try {
     return decodeURIComponent(text);
   } catch {

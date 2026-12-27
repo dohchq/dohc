@@ -2,7 +2,7 @@
 import { spawnSync } from "node:child_process";
 import { mkdir, stat } from "node:fs/promises";
 import { basename, dirname, resolve } from "node:path";
-import { fileURLToPath, pathToFileURL } from "node:url";
+import { fileURLToPath } from "node:url";
 import {
   apnsKeysInStorage,
   composeArgs,
@@ -315,7 +315,7 @@ export async function runRecovery(options, run = docker, log = console.log, comp
   } else log("Services remain stopped. Start the deployment after checking the result.");
 }
 
-if (process.argv[1] && pathToFileURL(resolve(process.argv[1])).href === import.meta.url) {
+if (import.meta.main) {
   if (process.argv.slice(2).join() === "--help") console.log(usage);
   else
     Promise.resolve()

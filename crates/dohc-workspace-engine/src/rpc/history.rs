@@ -26,32 +26,13 @@ use serde_json::Value;
 use serde_json::json;
 use std::time::Duration;
 
-/// Approximate serialized-bytes budget for one moments.list page: a row
-/// can legitimately carry 64 KiB strings (authorJson), so a row COUNT can
-/// never bound the frame — the page cuts when the running estimate would
-/// pass this, well under the 1 MiB frame limit.
+/// Moments and aggregate history share a byte budget. A row count alone
+/// cannot bound the frame because authorJson can reach 64 KiB per row.
 pub(super) const MOMENTS_PAGE_BYTE_BUDGET: usize = 256 * 1024;
 
 const HISTORY_PAGE_FLUSH_RETRIES: usize = 50;
 
 const HISTORY_PAGE_FLUSH_RETRY_DELAY: Duration = Duration::from_millis(20);
-
-struct EncodedMomentPage {
-    rows: Vec<Value>,
-    included: usize,
-    next_before_moment_order: Option<i64>,
-    latest_moment_order: i64,
-}
-
-impl EncodedMomentPage {
-    fn into_json(self) -> Value {
-        json!({
-            "moments": self.rows[..self.included].to_vec(),
-            "nextBeforeMomentOrder": self.next_before_moment_order,
-            "latestMomentOrder": self.latest_moment_order,
-        })
-    }
-}
 
 #[derive(Deserialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
@@ -196,18 +177,13 @@ pub(super) fn withheld_moment_json(moment: &MomentRecord) -> Value {
 fn encode_moment_page_with_bodies(
     page: &MomentPage,
     bodies: MomentBodies,
-) -> Result<EncodedMomentPage, WireError> {
-    // A row COUNT cannot bound the frame: authorJson alone may be a 64 KiB
-    // string. The measured serialized cut is shared by moments.list and the
-    // aggregate history page so their text page and cursor stay identical.
+) -> Result<Value, WireError> {
     let mut rows: Vec<Value> = page
         .moments
         .iter()
         .map(|moment| moment_wire_json(moment, bodies))
         .collect();
-    // A first row may legitimately exceed the page budget. Degrade that row
-    // to metadata so the cursor still makes progress, exactly as moments.list
-    // did before the history aggregate existed.
+    // Send an oversized first row as metadata so the cursor still advances.
     if let (Some(first), Some(moment)) = (rows.first_mut(), page.moments.first())
         && serde_json::to_string(first).map_or(0, |s| s.len()) > MOMENTS_PAGE_BYTE_BUDGET
     {
@@ -227,13 +203,13 @@ fn encode_moment_page_with_bodies(
     } else {
         page.next_before_moment_order
     };
-    Ok(EncodedMomentPage {
-        rows,
-        included,
-        next_before_moment_order,
+    rows.truncate(included);
+    Ok(json!({
+        "moments": rows,
+        "nextBeforeMomentOrder": next_before_moment_order,
         // The TS contract uses -1 for an empty timeline, never null.
-        latest_moment_order: page.latest_moment_order.unwrap_or(-1),
-    })
+        "latestMomentOrder": page.latest_moment_order.unwrap_or(-1),
+    }))
 }
 
 fn history_moment_json(moment: &HistoryMomentMetadata) -> Value {
@@ -367,7 +343,7 @@ fn parsed_moment_authors(raw: &str) -> Value {
     }
 }
 
-/// Fail-closed author parsing (parity with the TS wire `MomentAuthorSchema`):
+/// Fail-closed author parsing (parity with the TS wire `MomentAuthorsSchema`):
 /// only a supported author shape renders as an author. Anything
 /// else, such as a hand-edited shape, surfaces as an explicit corrupt
 /// marker, never a valid-looking attribution.
@@ -501,8 +477,7 @@ struct AgentAuthorWire<'a> {
     agent_name: Option<&'a str>,
     #[serde(skip_serializing_if = "Option::is_none")]
     on_behalf_of: Option<&'a str>,
-    // The contract field is OPTIONAL (`agentRunId?: string`), never
-    // nullable — omit it when absent, exactly as pickMomentAuthor does.
+    // The wire contract omits agentRunId when absent and rejects null.
     #[serde(skip_serializing_if = "Option::is_none")]
     agent_run_id: Option<&'a str>,
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -581,8 +556,6 @@ impl EngineService {
             // Clamped: an unbounded page would load a workspace's whole
             // history in one actor turn and then fail the wire's
             // collection cap at encode anyway.
-            // TS normalizeMomentListLimit contract: default 200, cap 500
-            // — page boundaries and cursors must match across engines.
             limit: params.limit.unwrap_or(200).min(500),
             before_moment_order: params.before_moment_order,
         };
@@ -598,7 +571,7 @@ impl EngineService {
                 .list_moments_with_bodies(query, !params.metadata_only),
         )
         .await?;
-        Ok(encode_moment_page_with_bodies(&page, bodies)?.into_json())
+        encode_moment_page_with_bodies(&page, bodies)
     }
 
     pub(super) async fn history_operation(

@@ -33,15 +33,6 @@ const validateJournal: OwnerOutboxAdmission["validate"] = ({
   retainStateUpdate: _retainStateUpdate,
   ...input
 }) => validateProjection(input);
-function deferred() {
-  let resolve!: () => void;
-  return {
-    promise: new Promise<void>((done) => {
-      resolve = done;
-    }),
-    resolve: () => resolve(),
-  };
-}
 
 function fixture(
   edit: (doc: Y.Doc) => void = (doc) => doc.getMap("frontmatter").set("owner", "Owner edit"),
@@ -78,11 +69,7 @@ function fixture(
     quarantineReason: null as string | null,
     retryDeliveryId: null as string | null,
   };
-  // A fault fails a native write, or commits it and loses the response.
-  const faults = {
-    quarantine: [] as Array<"failed" | "lost">,
-    acknowledge: [] as Array<"failed" | "lost">,
-  };
+  let loseAcknowledgement = false;
   let recordedRefusal: unknown;
   const cursor = (part: string) => ({
     snapshot: "a".repeat(64),
@@ -103,13 +90,11 @@ function fixture(
           },
         };
       if (request.method === "liveApplication.quarantineOwnerOutbox") {
-        const fault = faults.quarantine.shift(),
-          { reason, deliveryId, refusalKey } = request.params as {
-            reason: string;
-            deliveryId: string;
-            refusalKey: string;
-          };
-        if (fault === "failed") throw new Error("Engine unavailable.");
+        const { reason, deliveryId, refusalKey } = request.params as {
+          reason: string;
+          deliveryId: string;
+          refusalKey: string;
+        };
         // Like native, a refusal records once, and only while it is its head's own attempt.
         if (
           refusalKey !== recordedRefusal &&
@@ -122,13 +107,11 @@ function fixture(
           quarantines.push(reason);
           recordedRefusal = refusalKey;
         }
-        if (fault === "lost") throw new Error("Engine response lost.");
         return { id: request.id, result: { state: "quarantined" } };
       }
       if (request.method === "liveApplication.acknowledgeOwnerOutbox") {
-        const fault = faults.acknowledge.shift(),
-          receipt = (request.params as unknown as { receipts: LiveUpdateReceipt[] }).receipts[0]!;
-        if (fault === "failed") throw new Error("Engine unavailable.");
+        const receipt = (request.params as unknown as { receipts: LiveUpdateReceipt[] })
+          .receipts[0]!;
         if (native.state === "quarantined" && native.retryDeliveryId !== receipt.deliveryId)
           throw new Error("A quarantined owner outbox refuses acknowledgement.");
         Object.assign(native, { state: "active", quarantineReason: null, retryDeliveryId: null });
@@ -138,7 +121,10 @@ function fixture(
         });
         receipts.push(receipt);
         pending.shift();
-        if (fault === "lost") throw new Error("Engine response lost.");
+        if (loseAcknowledgement) {
+          loseAcknowledgement = false;
+          throw new Error("Engine response lost.");
+        }
         return {
           id: request.id,
           result: { acknowledged: 1, pendingBytes: 0, oldestEntryAtMs: null },
@@ -204,11 +190,7 @@ function fixture(
   const validate = vi.fn<OwnerOutboxAdmission["validate"]>((input) => validateJournal(input));
   const commit = vi.spyOn(relay.storage, "commitLiveUpdateJournal");
   let requestId = 0;
-  // The relay process's delivery state, which a pass or reconnect keeps and a crash loses.
-  let refusals = new OwnerKnownRefusals();
-  const crash = () => {
-    refusals = new OwnerKnownRefusals();
-  };
+  const refusals = new OwnerKnownRefusals();
   // Each drain builds its delivery objects and engine connection afresh, as a new relay pass does.
   const run = (admit = validate) =>
     drainOwnerOutbox({
@@ -239,7 +221,6 @@ function fixture(
     live.close = () => reopened.close();
     return reopened;
   };
-  const known = () => refusals.get(JSON.stringify([host.mode, host.hostId, "outbox"]));
   return {
     relay,
     document,
@@ -251,22 +232,22 @@ function fixture(
     receipts,
     quarantines,
     native,
-    faults,
+    loseNextAcknowledgement() {
+      loseAcknowledgement = true;
+    },
     engine,
     applyThrough,
     validate,
     commit,
     run,
     restart,
-    crash,
-    known,
   };
 }
 
 it("retries the retained owner head when a named submission advances its validated journal cut", async () => {
   const f = fixture(),
-    entered = deferred(),
-    release = deferred();
+    entered = Promise.withResolvers<void>(),
+    release = Promise.withResolvers<void>();
   f.validate.mockImplementationOnce(async (input) => {
     entered.resolve();
     await release.promise;
@@ -374,8 +355,8 @@ it("retries the retained owner head when a named submission advances its validat
 
 it("refuses an owner outbox entry validated before the document's last Edit share was deleted", async () => {
   const f = fixture(),
-    entered = deferred(),
-    release = deferred();
+    entered = Promise.withResolvers<void>(),
+    release = Promise.withResolvers<void>();
   f.relay.storage.claimWorkspaceIdentity({
     workspaceId: f.document.workspaceId,
     replicationEpoch: "epoch",
@@ -507,27 +488,21 @@ const olderValidator = () =>
     reason: "invalid-schema",
     source: "final",
   }));
-const journalRows = (f: ReturnType<typeof fixture>) => {
-  const raw = new DatabaseSync(f.relay.path, { readOnly: true });
-  cleanup.push(() => raw.close());
-  return raw.prepare("SELECT delivery_id,principal_kind FROM sync_relay_live_update_journal").all();
-};
 
-it.each(["lost"] as const)(
-  "recovers an accepted Try again whose acknowledgement %s under its original delivery, without a duplicate",
-  async (fault) => {
-    const f = fixture();
-    expect(await f.run(olderValidator())).toEqual({ admittedEntries: 0, hasMore: false });
-    f.native.retryDeliveryId = f.entry.deliveryId;
-    f.faults.acknowledge.push(fault);
-    await expect(f.run()).rejects.toThrow();
-    expect(await f.run()).toEqual({ admittedEntries: 0, hasMore: false, empty: true });
-    expect(new Set(f.commit.mock.calls.map(([input]) => input.metadata.deliveryId))).toEqual(
-      new Set([f.entry.deliveryId]),
-    );
-    expect(journalRows(f)).toEqual([{ delivery_id: f.entry.deliveryId, principal_kind: "owner" }]);
-    expect(f.receipts).toHaveLength(1);
-    expect(f.pending).toEqual([]);
-    expect(f.native).toEqual({ state: "active", quarantineReason: null, retryDeliveryId: null });
-  },
-);
+it("recovers a lost acknowledgement for an accepted Try again without duplicating delivery", async () => {
+  const f = fixture();
+  expect(await f.run(olderValidator())).toEqual({ admittedEntries: 0, hasMore: false });
+  f.native.retryDeliveryId = f.entry.deliveryId;
+  f.loseNextAcknowledgement();
+  await expect(f.run()).rejects.toThrow("Engine response lost.");
+  expect(await f.run()).toEqual({ admittedEntries: 0, hasMore: false, empty: true });
+  expect(new Set(f.commit.mock.calls.map(([input]) => input.metadata.deliveryId))).toEqual(
+    new Set([f.entry.deliveryId]),
+  );
+  expect(f.relay.journalRows().journal).toMatchObject([
+    { delivery_id: f.entry.deliveryId, principal_kind: "owner" },
+  ]);
+  expect(f.receipts).toHaveLength(1);
+  expect(f.pending).toEqual([]);
+  expect(f.native).toEqual({ state: "active", quarantineReason: null, retryDeliveryId: null });
+});

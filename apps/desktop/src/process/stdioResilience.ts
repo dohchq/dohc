@@ -9,11 +9,8 @@ import type { Writable } from "node:stream";
  * logging. In Electron's main process an uncaught throw is a
  * "A JavaScript error occurred in the main process" dialog, so a dead log pipe
  * could take the whole app down mid-recovery.
- *
- * Returns a restore function.
  */
-export function makeStreamWriteNonFatal(stream: Writable): () => void {
-  const hadOwnWrite = Object.hasOwn(stream, "write");
+export function makeStreamWriteNonFatal(stream: Writable): void {
   const original = stream.write as (this: Writable, ...args: unknown[]) => boolean;
   const guarded = (...args: unknown[]): boolean => {
     try {
@@ -29,21 +26,10 @@ export function makeStreamWriteNonFatal(stream: Writable): () => void {
   stream.write = guarded;
   // A pipe can also fail asynchronously; without a listener that is an
   // uncaught 'error' event.
-  const swallow = (): void => undefined;
-  stream.on("error", swallow);
-  return () => {
-    if (hadOwnWrite) stream.write = original;
-    else Reflect.deleteProperty(stream, "write");
-    stream.off("error", swallow);
-  };
+  stream.on("error", () => {});
 }
 
-/** Applies {@link makeStreamWriteNonFatal} to this process's stdout + stderr. */
-export function makeProcessDiagnosticsNonFatal(): () => void {
-  const restores = [process.stdout, process.stderr].map((stream) =>
-    makeStreamWriteNonFatal(stream),
-  );
-  return () => {
-    for (const restore of restores) restore();
-  };
+export function makeProcessDiagnosticsNonFatal(): void {
+  makeStreamWriteNonFatal(process.stdout);
+  makeStreamWriteNonFatal(process.stderr);
 }

@@ -23,11 +23,9 @@ export function svgDataUrl(
   const normalized = /\bxmlns\s*=/i.test(openTag[0])
     ? trimmed
     : `${trimmed.slice(0, openTag.index)}<svg xmlns="http://www.w3.org/2000/svg"${trimmed.slice(openTag.index + 4)}`;
-  if (typeof DOMParser !== "undefined") {
-    const doc = new DOMParser().parseFromString(normalized, "image/svg+xml");
-    if (doc.querySelector("parsererror") || doc.documentElement?.localName?.toLowerCase() !== "svg")
-      return { ok: false, reason: "This SVG could not be parsed." };
-  }
+  const doc = new DOMParser().parseFromString(normalized, "image/svg+xml");
+  if (doc.querySelector("parsererror") || doc.documentElement?.localName?.toLowerCase() !== "svg")
+    return { ok: false, reason: "This SVG could not be parsed." };
   return { ok: true, url: `data:image/svg+xml;charset=utf-8,${encodeURIComponent(normalized)}` };
 }
 

@@ -57,8 +57,8 @@ function liveTextReplacements(type: SharedType): number {
 
 export interface Utf16Verdict {
   readonly illFormed: boolean;
-  /** U+FFFD the transaction added, as a split surrogate pair leaves in text. */
-  readonly newReplacement: boolean;
+  /** A split rewrote an existing surrogate pair to replacement characters. */
+  readonly splitExistingText: boolean;
 }
 
 /** Checks each transaction's UTF-16 from what it inserted, deleted and split, never the whole note. */
@@ -90,22 +90,19 @@ export class Utf16Ledger {
     return verdict;
   }
 
-  private readRootNames(): number {
-    let added = 0;
+  private readRootNames(): void {
     for (const name of this.doc.share.keys()) {
       if (this.rootNames.has(name)) continue;
       this.rootNames.add(name);
       if (!isWellFormedUtf16(name)) this.illFormedRoot = true;
-      added += replacements(name);
     }
-    return added;
   }
 
   // Runs before Yjs collects deleted content, so a deleted string still holds its text.
   private readonly observe = (transaction: Y.Transaction): void => {
-    const added = this.doc.share.size === this.rootNames.size ? 0 : this.readRootNames();
+    if (this.doc.share.size !== this.rootNames.size) this.readRootNames();
     let illFormed = this.illFormedRoot;
-    const net = new Map<SharedType, number>();
+    const insertedText = new Map<SharedType, number>();
     const deletedText = new Map<SharedType, number>();
     const recount = new Set<SharedType>();
     const tally = (counts: Map<SharedType, number>, type: SharedType, count: number) => {
@@ -121,11 +118,14 @@ export class Utf16Ledger {
         const parent = struct.parent as SharedType;
         if (struct.content instanceof Y.ContentString) {
           if (!isWellFormedUtf16(struct.content.str)) illFormed = true;
-          if (struct.content.str.includes(REPLACEMENT)) recount.add(parent);
+          const count = replacements(struct.content.str);
+          if (count > 0) {
+            recount.add(parent);
+            tally(insertedText, parent, count);
+          }
         }
         visitValueStrings(struct, (value) => {
           if (!isWellFormedUtf16(value)) illFormed = true;
-          tally(net, parent, replacements(value));
         });
       }
     });
@@ -138,7 +138,6 @@ export class Utf16Ledger {
         if (count > 0) recount.add(parent);
         tally(deletedText, parent, count);
       }
-      visitValueStrings(struct, (value) => tally(net, parent, -replacements(value)));
     });
     for (const right of transaction._mergeStructs) {
       if (!(right instanceof Y.Item) || !(right.content instanceof Y.ContentString)) continue;
@@ -147,14 +146,16 @@ export class Utf16Ledger {
       if (left instanceof Y.Item && left.content instanceof Y.ContentString)
         if (left.content.str.endsWith(REPLACEMENT)) recount.add(right.parent as SharedType);
     }
-    let newReplacement = added > 0;
+    // A literal U+FFFD in new text is carried in the update. Only a change
+    // to existing text can leave the engine and the editor disagreeing.
+    let splitExistingText = false;
     for (const type of recount) {
       const after = liveTextReplacements(type);
       const before = this.textReplacements.get(type) ?? 0;
-      if (after - before + (deletedText.get(type) ?? 0) > 0) newReplacement = true;
+      if (after + (deletedText.get(type) ?? 0) > before + (insertedText.get(type) ?? 0))
+        splitExistingText = true;
       this.textReplacements.set(type, after);
     }
-    for (const count of net.values()) if (count > 0) newReplacement = true;
-    this.verdicts.set(transaction, { illFormed, newReplacement });
+    this.verdicts.set(transaction, { illFormed, splitExistingText });
   };
 }

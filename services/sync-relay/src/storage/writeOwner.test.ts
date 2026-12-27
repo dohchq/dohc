@@ -51,6 +51,42 @@ describe("relay write confirmation", () => {
     }
   });
 
+  it("refuses everything after it was told to fail, and keeps the first reason", () => {
+    const { db } = fixture();
+    const owner = new RelayWriteOwner(db);
+    const reason = new Error("another server took over");
+    owner.fail(reason);
+    owner.fail(new Error("later"));
+    expect(owner.failure).toBe(reason);
+    expect(owner.unavailable.aborted).toBe(true);
+    expect(() => owner.write(() => 1)).toThrow("unavailable");
+    owner.close();
+
+    const closed = new RelayWriteOwner(fixture().db);
+    closed.close();
+    closed.fail(reason);
+    expect(closed.failure).toBeUndefined();
+  });
+
+  it("raises the commit number without another change, and confirms it like any commit", () => {
+    const { raw, db } = fixture();
+    const confirmed: number[] = [];
+    const owner = new RelayWriteOwner(
+      db,
+      { confirm: (stamp) => void confirmed.push(stamp), close: () => {} },
+      0,
+      "initial",
+    );
+    owner.raise();
+    owner.raise();
+    expect(confirmed).toEqual([1, 2]);
+    expect(raw.prepare("SELECT stamp FROM sync_relay_continuity").get()?.stamp).toBe(2);
+    expect(raw.prepare("SELECT count(*) AS count FROM work").get()?.count).toBe(0);
+    expect(() => owner.write(() => owner.raise())).toThrow("Nested");
+    expect(() => new RelayWriteOwner(fixture().db).raise()).toThrow("no commit number");
+    owner.close();
+  });
+
   it("retires an uncertain confirmation without acknowledging", () => {
     const { raw, db } = fixture();
     const owner = new RelayWriteOwner(

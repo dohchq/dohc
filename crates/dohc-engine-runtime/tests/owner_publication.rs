@@ -26,40 +26,12 @@ struct Fixture {
 
 impl Fixture {
     fn new() -> Self {
-        Self::with_size(0)
-    }
-
-    fn with_size(size: usize) -> Self {
-        Self::with_source(size, false)
-    }
-
-    fn with_source(size: usize, canonical: bool) -> Self {
         let source: serde_json::Value = serde_json::from_str(include_str!(
             "../../dohc-engine-collab/tests/owner-source/owner-source-seed.json"
         ))
         .unwrap();
-        let mut text = source[if canonical { "canonical" } else { "markdown" }]
-            .as_str()
-            .unwrap()
-            .to_owned();
-        let mut bytes: Vec<u8> = serde_json::from_value(source["bytes"].clone()).unwrap();
-        if canonical {
-            let doc = Ydoc::wire();
-            doc.rewrite_content_to_markdown(ContentKind::Richdoc, &text)
-                .unwrap();
-            bytes = doc.encode_full_state();
-        }
-        if size > 0 {
-            let doc = Ydoc::wire();
-            doc.apply(&bytes).unwrap();
-            doc.richdoc_append_paragraph(&"x".repeat(size));
-            text = doc.project(ContentKind::Richdoc).unwrap().content;
-            bytes = doc.encode_full_state();
-        }
-        Self::with_seed(text, bytes)
-    }
-
-    fn with_seed(text: String, bytes: Vec<u8>) -> Self {
+        let text = source["markdown"].as_str().unwrap().to_owned();
+        let bytes: Vec<u8> = serde_json::from_value(source["bytes"].clone()).unwrap();
         let root = ScratchDir::new().unwrap();
         let db = engine_db_path(&root).unwrap();
         let mut store = EngineStore::open(&db, 0).unwrap();
@@ -140,17 +112,7 @@ impl Fixture {
         owner: &dohc_engine_runtime::actor::ActorLiveApplicationOwner,
         expected_local_sequence: i64,
     ) -> dohc_engine_runtime::actor::ActorLiveApplicationHandle {
-        self.adopt_cut(owner, self.cut(expected_local_sequence, vec![], None))
-            .await
-    }
-
-    fn cut(
-        &self,
-        expected_local_sequence: i64,
-        events: Vec<AdmittedLiveUpdate>,
-        terminal_receipt: Option<LiveUpdateReceipt>,
-    ) -> OwnerAdoptionCut {
-        OwnerAdoptionCut {
+        let cut = OwnerAdoptionCut {
             relay_database_namespace: "relay".into(),
             adoption_id: "adoption".into(),
             source_moment_id: "original".into(),
@@ -160,48 +122,70 @@ impl Fixture {
             baseline_registered_at_ms: 3,
             baseline_bytes: self.bytes.clone(),
             expected_local_sequence,
-            events,
-            terminal_receipt,
+            events: vec![],
+            terminal_receipt: None,
             retained_prefix: None,
             reconstruction: adoption_reconstruction(),
             outbox_limits: dohc_engine_collab::OwnerOutboxLimits {
                 max_pending_bytes: 1_000_000,
                 max_pending_age_ms: 100_000,
             },
-        }
-    }
-
-    async fn adopt_cut(
-        &self,
-        owner: &dohc_engine_runtime::actor::ActorLiveApplicationOwner,
-        cut: OwnerAdoptionCut,
-    ) -> dohc_engine_runtime::actor::ActorLiveApplicationHandle {
-        let handle = self.register(owner, "instance").await;
-        handle
-            .adopt_owner(cut, 1_000_000, 100, Arc::new(NoFaults), Arc::new(()))
-            .await
-            .unwrap();
+        };
+        let handle = self.register(owner).await;
+        adopt(&handle, cut).await;
         handle
     }
 
     async fn register(
         &self,
         owner: &dohc_engine_runtime::actor::ActorLiveApplicationOwner,
-        instance: &str,
     ) -> dohc_engine_runtime::actor::ActorLiveApplicationHandle {
         owner
             .register(
                 "relay".into(),
-                ApplicationHostCoordinate {
-                    host_id: "host".into(),
-                    host_epoch: 1,
-                    instance_id: instance.into(),
-                    connection_id: "connection".into(),
-                },
+                window_host_coordinate(),
                 self.binding.clone(),
             )
             .await
             .unwrap()
+    }
+
+    async fn append_draft(
+        &self,
+        actor: &ActorHandle,
+        append_key: String,
+        update: Vec<u8>,
+    ) -> dohc_engine_collab::OwnerOutboxAppendResult {
+        actor
+            .owner_ydoc_append_draft(
+                "workspace".into(),
+                dohc_engine_collab::owner_outbox::draft::OwnerDraftAppendInput {
+                    person_edit: true,
+                    binding: self.binding.clone(),
+                    expected_revision: Some(1),
+                    append_key,
+                    update,
+                    now_ms: 10,
+                    agent_declaration: None,
+                    agent_run_id: None,
+                    automation_declaration: None,
+                },
+                CancellationToken::new(),
+                Arc::new(()),
+            )
+            .await
+            .unwrap()
+            .unwrap()
+    }
+
+    fn pending_refusal(&self) -> dohc_engine_collab::owner_outbox::OwnerOutboxRefuseInput {
+        let (outbox_id, delivery_id, update_digest) = latest_pending(&self.store);
+        dohc_engine_collab::owner_outbox::OwnerOutboxRefuseInput {
+            outbox_id,
+            delivery_id,
+            update_digest,
+            reason: "terminal-source-refused".into(),
+        }
     }
 
     async fn record(&self, actor: &ActorHandle, update: Vec<u8>, request: &str, now_ms: i64) {
@@ -232,33 +216,28 @@ impl Fixture {
         handle: &dohc_engine_runtime::actor::ActorLiveApplicationHandle,
         terminal: Option<LiveUpdateReceipt>,
     ) -> LiveSettlementResult {
-        self.settle_with_limit(handle, terminal, 100).await
+        self.try_settle(handle, terminal).await.unwrap()
     }
 
-    async fn settle_with_limit(
+    async fn try_settle(
         &self,
         handle: &dohc_engine_runtime::actor::ActorLiveApplicationHandle,
         terminal: Option<LiveUpdateReceipt>,
-        max_applications: usize,
-    ) -> LiveSettlementResult {
+    ) -> Result<LiveSettlementResult, dohc_engine_runtime::RuntimeError> {
         handle
             .settle(
                 terminal,
-                max_applications,
+                100,
                 self.root.path().to_owned(),
                 30,
                 Arc::new(NoFaults),
                 CancellationToken::new(),
-                dohc_engine_collab::live_update_application::AdmittedNativeHistoryReconstruction {
-                    policy:
-                        dohc_engine_collab::live_update_application::NativeHistoryReconstruction {
-                            working_reserve_bytes: 8 * 1024 * 1024,
-                        },
+                AdmittedNativeHistoryReconstruction {
+                    policy: adoption_reconstruction(),
                     reservation: Arc::new(()),
                 },
             )
             .await
-            .unwrap()
     }
 
     fn file(&self) -> String {
@@ -338,7 +317,7 @@ fn client_busy_budget() -> std::time::Duration {
 /// write admission refuses it, the delivery goes again once the checkpoint
 /// admission waited on has finished, as the sync server sends a refused
 /// delivery again, within the client's busy budget. The delivery names no
-/// new content; `deliver_seen` names what the relay found new.
+/// new content.
 async fn deliver_declared(
     actor: &ActorHandle,
     handle: &dohc_engine_runtime::actor::ActorLiveApplicationHandle,
@@ -346,21 +325,6 @@ async fn deliver_declared(
     cursor: i64,
     bytes: &[u8],
     declaration: AgentDeclaration,
-) -> (LiveUpdateReceipt, ApplicationResult) {
-    let unseen = (vec![], vec![]);
-    deliver_seen(actor, handle, binding, cursor, bytes, declaration, unseen).await
-}
-
-/// `deliver_declared` with the struct and delete ranges the relay, holding
-/// its accepted state, found new in `bytes`.
-async fn deliver_seen(
-    actor: &ActorHandle,
-    handle: &dohc_engine_runtime::actor::ActorLiveApplicationHandle,
-    binding: &dohc_engine_collab::LiveObjectBinding,
-    cursor: i64,
-    bytes: &[u8],
-    declaration: AgentDeclaration,
-    (first_seen, first_seen_deletes): (Vec<LiveUpdateStructRange>, Vec<LiveUpdateStructRange>),
 ) -> (LiveUpdateReceipt, ApplicationResult) {
     let receipt = LiveUpdateReceipt {
         delivery_id: format!("remote-{cursor}"),
@@ -378,7 +342,7 @@ async fn deliver_seen(
                 },
                 received_at_ms: 20 + cursor,
             },
-            first_seen,
+            first_seen: vec![],
 
             canonical_version: Some(2),
 
@@ -389,7 +353,7 @@ async fn deliver_seen(
                     .collect(),
             ),
 
-            first_seen_deletes: Some(first_seen_deletes),
+            first_seen_deletes: Some(vec![]),
 
             checkpoint_coverage: None,
         },
@@ -457,101 +421,24 @@ async fn configured_pending_edits_do_not_escape_through_ordinary_index_journal_o
     let refused = f.ordinary_settle(&actor).await.err().unwrap();
     assert_eq!(refused.code(), "owner-outbox-frozen");
     assert_eq!(f.counts(), before);
-    assert_eq!(
-        std::fs::read_to_string(f.root.path().join(&f.binding.current_path)).unwrap(),
-        f.text
-    );
-    let prefix = handle
-        .settle(
-            None,
-            100,
-            f.root.path().to_owned(),
-            30,
-            Arc::new(NoFaults),
-            CancellationToken::new(),
-            dohc_engine_collab::live_update_application::AdmittedNativeHistoryReconstruction {
-                policy: dohc_engine_collab::live_update_application::NativeHistoryReconstruction {
-                    working_reserve_bytes: 8 * 1024 * 1024,
-                },
-                reservation: Arc::new(()),
-            },
-        )
-        .await
-        .unwrap();
+    assert_eq!(f.file(), f.text);
+    let prefix = f.settle(&handle, None).await;
     assert_eq!(prefix.application_count, 0);
-    assert!(
-        !std::fs::read_to_string(f.root.path().join(&f.binding.current_path))
-            .unwrap()
-            .contains("pending-only")
-    );
-    let (outbox,delivery,digest):(String,String,String)=f.store.read_with(|conn|conn.query_row("SELECT outbox_id,delivery_id,update_digest FROM owner_ydoc_outbox_entries WHERE pending=1",[],|r|Ok((r.get(0)?,r.get(1)?,r.get(2)?)))).unwrap();
+    assert!(!f.file().contains("pending-only"));
+    let (_, delivery_id, update_digest) = latest_pending(&f.store);
     let receipt = LiveUpdateReceipt {
-        delivery_id: delivery.clone(),
-        update_digest: digest.clone(),
+        delivery_id,
+        update_digest,
         journal_cursor: 7,
         accepting_host_epoch: 1,
     };
-    let applied = handle
-        .apply(
-            AdmittedLiveUpdate {
-                metadata: AdmittedLiveUpdateMetadata {
-                    accepted: RelayAcceptedLiveUpdate {
-                        receipt: receipt.clone(),
-                        binding: f.binding.clone(),
-                        authority: ServerDerivedLiveUpdateAuthority::Owner {
-                            principal_id: "owner".into(),
-                        },
-                        received_at_ms: 21,
-                    },
-                    first_seen: vec![],
-                    canonical_version: Some(2),
-                    author_snapshot: Some(vec![]),
-                    first_seen_deletes: Some(vec![]),
-                    checkpoint_coverage: None,
-                },
-                update_bytes: update,
-            },
-            Arc::new(NoFaults),
-            100_000_000,
-        )
-        .await
-        .unwrap();
+    let applied = deliver_owned(&handle, &f.binding, &receipt, update, 21).await;
     assert!(matches!(applied, ApplicationResult::Applied(..)));
-    actor
-        .owner_ydoc_outbox_acknowledge(
-            "workspace".into(),
-            outbox,
-            vec![dohc_engine_collab::OwnerDeliveryReceipt {
-                delivery_id: delivery,
-                update_digest: digest,
-                journal_cursor: 7,
-                accepting_host_epoch: 1,
-            }],
-            CancellationToken::new(),
-        )
-        .await
-        .unwrap()
-        .unwrap();
-    let settled = handle
-        .settle(
-            Some(receipt),
-            100,
-            f.root.path().to_owned(),
-            30,
-            Arc::new(NoFaults),
-            CancellationToken::new(),
-            dohc_engine_collab::live_update_application::AdmittedNativeHistoryReconstruction {
-                policy: dohc_engine_collab::live_update_application::NativeHistoryReconstruction {
-                    working_reserve_bytes: 8 * 1024 * 1024,
-                },
-                reservation: Arc::new(()),
-            },
-        )
-        .await
-        .unwrap();
+    assert_eq!(accept_latest(&actor, &f.store, 7).await, receipt);
+    let settled = f.settle(&handle, Some(receipt)).await;
     assert!(settled.materialized);
     assert_eq!(
-        std::fs::read_to_string(f.root.path().join(&f.binding.current_path)).unwrap(),
+        f.file(),
         f.doc.project(ContentKind::Richdoc).unwrap().content
     );
     owner.close().await.unwrap();
@@ -582,26 +469,8 @@ async fn terminal_native_seed_publishes_only_accepted_content_and_unblocks_ordin
         .await
         .unwrap();
     let handle = f.adopt_at(&owner, head).await;
-    let settle = |terminal| {
-        handle.settle(
-            terminal,
-            100,
-            f.root.path().to_owned(),
-            30,
-            Arc::new(NoFaults),
-            CancellationToken::new(),
-            AdmittedNativeHistoryReconstruction {
-                policy: NativeHistoryReconstruction {
-                    working_reserve_bytes: 8 * 1024 * 1024,
-                },
-                reservation: Arc::new(()),
-            },
-        )
-    };
-    assert!(settle(None).await.is_err());
-    let input = f.store.read_with(|conn| conn.query_row("SELECT outbox_id,delivery_id,update_digest FROM owner_ydoc_outbox_entries WHERE pending=1", [], |r| Ok(dohc_engine_collab::owner_outbox::OwnerOutboxRefuseInput {
-        outbox_id:r.get(0)?, delivery_id:r.get(1)?, update_digest:r.get(2)?, reason:"terminal-source-refused".into()
-    }))).unwrap();
+    assert!(f.try_settle(&handle, None).await.is_err());
+    let input = f.pending_refusal();
     let refused_digest = input.update_digest.clone();
     actor
         .owner_ydoc_refuse_entry(
@@ -630,7 +499,7 @@ async fn terminal_native_seed_publishes_only_accepted_content_and_unblocks_ordin
         },
     )
     .await;
-    let result = settle(Some(receipt.clone())).await.unwrap();
+    let result = f.settle(&handle, Some(receipt.clone())).await;
     assert!(!f.file().contains("Private refused seed"));
     assert!(f.file().contains("Accepted collaborator work"));
     let op = f.store.read_with(|conn| conn.query_row("SELECT origin_id,origin_seq,payload_json,recorded_at_ms FROM replication_log WHERE imported=0 AND op_kind='moment.append' AND json_extract(payload_json,'$.momentId')=?1", [&result.moment_id], |r| Ok(ReplicationEnvelope {
@@ -677,7 +546,7 @@ async fn terminal_native_seed_publishes_only_accepted_content_and_unblocks_ordin
     assert!(f.store.get_binary_blob(&refused_digest).unwrap().is_some());
     let counts = f.counts();
     assert_eq!(
-        settle(Some(receipt)).await.unwrap().settlement_id,
+        f.settle(&handle, Some(receipt)).await.settlement_id,
         result.settlement_id
     );
     assert_eq!(f.counts(), counts);
@@ -701,7 +570,7 @@ async fn terminal_native_seed_publishes_only_accepted_content_and_unblocks_ordin
         },
     )
     .await;
-    let next_result = settle(Some(next_receipt)).await.unwrap();
+    let next_result = f.settle(&handle, Some(next_receipt)).await;
     assert_eq!(next_result.previous_cursor, 0);
     assert_eq!(next_result.terminal_cursor, 2);
     let next_payload: serde_json::Value = f.store.read_with(|conn|conn.query_row("SELECT payload_json FROM replication_log WHERE op_kind='moment.append' AND json_extract(payload_json,'$.momentId')=?1",[&next_result.moment_id],|r|r.get::<_,String>(0))).map(|s|serde_json::from_str(&s).unwrap()).unwrap();
@@ -777,7 +646,7 @@ async fn native_refusal_rejects_wrong_digest_stale_binding_and_accepted_delivery
         10,
     )
     .await;
-    let input=f.store.read_with(|conn|conn.query_row("SELECT outbox_id,delivery_id,update_digest FROM owner_ydoc_outbox_entries WHERE pending=1",[],|r|Ok(dohc_engine_collab::owner_outbox::OwnerOutboxRefuseInput {outbox_id:r.get(0)?,delivery_id:r.get(1)?,update_digest:r.get(2)?,reason:"terminal-source-refused".into()}))).unwrap();
+    let input = f.pending_refusal();
     let mut wrong = input.clone();
     wrong.update_digest = "ab".repeat(32);
     assert!(
@@ -796,16 +665,7 @@ async fn native_refusal_rejects_wrong_digest_stale_binding_and_accepted_delivery
     let mut stale = f.binding.clone();
     stale.selector_paths = vec!["notes".into()];
     let _new_handle = owner
-        .register(
-            "relay".into(),
-            ApplicationHostCoordinate {
-                host_id: "host".into(),
-                host_epoch: 1,
-                instance_id: "instance".into(),
-                connection_id: "connection".into(),
-            },
-            stale,
-        )
+        .register("relay".into(), window_host_coordinate(), stale)
         .await
         .unwrap();
     assert!(
@@ -821,19 +681,7 @@ async fn native_refusal_rejects_wrong_digest_stale_binding_and_accepted_delivery
             .unwrap()
             .is_err()
     );
-    let handle = owner
-        .register(
-            "relay".into(),
-            ApplicationHostCoordinate {
-                host_id: "host".into(),
-                host_epoch: 1,
-                instance_id: "instance".into(),
-                connection_id: "connection".into(),
-            },
-            f.binding.clone(),
-        )
-        .await
-        .unwrap();
+    let handle = f.register(&owner).await;
     let receipt = LiveUpdateReceipt {
         delivery_id: input.delivery_id.clone(),
         update_digest: input.update_digest.clone(),
@@ -841,35 +689,17 @@ async fn native_refusal_rejects_wrong_digest_stale_binding_and_accepted_delivery
         accepting_host_epoch: 1,
     };
     assert!(matches!(
-        handle
-            .apply(
-                AdmittedLiveUpdate {
-                    metadata: AdmittedLiveUpdateMetadata {
-                        accepted: RelayAcceptedLiveUpdate {
-                            receipt: receipt.clone(),
-                            binding: f.binding.clone(),
-                            authority: ServerDerivedLiveUpdateAuthority::Owner {
-                                principal_id: "owner".into()
-                            },
-                            received_at_ms: 20
-                        },
-                        first_seen: vec![],
-                        canonical_version: Some(2),
-                        author_snapshot: Some(vec![]),
-                        first_seen_deletes: Some(vec![]),
-                        checkpoint_coverage: None
-                    },
-                    update_bytes: f
-                        .store
-                        .get_binary_blob(&input.update_digest)
-                        .unwrap()
-                        .unwrap()
-                },
-                Arc::new(NoFaults),
-                100_000_000
-            )
-            .await
-            .unwrap(),
+        deliver_owned(
+            &handle,
+            &f.binding,
+            &receipt,
+            f.store
+                .get_binary_blob(&input.update_digest)
+                .unwrap()
+                .unwrap(),
+            20
+        )
+        .await,
         ApplicationResult::Applied(..)
     ));
     // Delivery acceptance is authoritative even before its owner ACK arrives.
@@ -900,14 +730,10 @@ async fn native_refusal_rejects_wrong_digest_stale_binding_and_accepted_delivery
 }
 
 fn observed_release_fixture() -> Fixture {
-    observed_release_fixture_with_size(0)
-}
-
-fn observed_release_fixture_with_size(size: usize) -> Fixture {
     use dohc_engine_collab::owner_outbox::draft::{
         ObservedOwnerBinding, install_observed_binding_in_tx,
     };
-    let mut f = Fixture::with_size(size);
+    let mut f = Fixture::new();
     let key = DocKey::new("workspace", "main", "object").unwrap();
     let state = dohc_engine_collab::load_persisted(&f.store, &key)
         .unwrap()
@@ -939,41 +765,23 @@ fn observed_release_fixture_with_size(size: usize) -> Fixture {
     f
 }
 
-fn release_snapshot(f: &Fixture) -> Vec<Vec<String>> {
-    f.store
-        .read_with(|conn| {
-            [
-                "owner_live_stops",
-                "ydoc_owner_bindings",
-                "ydoc_owner_applied_frames",
-                "owner_ydoc_outboxes",
-                "owner_ydoc_outbox_entries",
-                "binary_blobs",
-                "ydoc_docs",
-                "ydoc_updates",
-                "ydoc_snapshots",
-                "replication_log",
-                "moments",
-            ]
-            .iter()
-            .map(|table| {
-                let mut stmt = conn.prepare(&format!("SELECT * FROM {table}")).unwrap();
-                let columns = stmt.column_count();
-                let mut rows = stmt
-                    .query_map([], |row| {
-                        (0..columns)
-                            .map(|i| row.get::<_, rusqlite::types::Value>(i))
-                            .collect::<rusqlite::Result<Vec<_>>>()
-                    })
-                    .unwrap()
-                    .map(|row| format!("{:?}", row.unwrap()))
-                    .collect::<Vec<_>>();
-                rows.sort();
-                Ok::<_, dohc_engine_storage::StorageError>(rows)
-            })
-            .collect()
-        })
-        .unwrap()
+fn release_snapshot(f: &Fixture) -> Vec<String> {
+    table_rows(
+        &f.store,
+        &[
+            "owner_live_stops",
+            "ydoc_owner_bindings",
+            "ydoc_owner_applied_frames",
+            "owner_ydoc_outboxes",
+            "owner_ydoc_outbox_entries",
+            "binary_blobs",
+            "ydoc_docs",
+            "ydoc_updates",
+            "ydoc_snapshots",
+            "replication_log",
+            "moments",
+        ],
+    )
 }
 
 const OWNER_PERSON: &str = "owner-account";
@@ -982,18 +790,6 @@ async fn stop_action(
     actor: &ActorHandle,
     f: &Fixture,
     action: &str,
-) -> Result<
-    Vec<dohc_engine_collab::owner_outbox::release::OwnerLiveStop>,
-    dohc_engine_collab::OwnerOutboxError,
-> {
-    stop_action_at_cursor(actor, f, action, 0).await
-}
-
-async fn stop_action_at_cursor(
-    actor: &ActorHandle,
-    f: &Fixture,
-    action: &str,
-    accepted_cursor: i64,
 ) -> Result<
     Vec<dohc_engine_collab::owner_outbox::release::OwnerLiveStop>,
     dohc_engine_collab::OwnerOutboxError,
@@ -1012,7 +808,7 @@ async fn stop_action_at_cursor(
                 None
             },
             None,
-            Some(accepted_cursor),
+            Some(0),
             None,
             Some(OWNER_PERSON.into()),
             action.into(),
@@ -1036,26 +832,7 @@ async fn stop_releases_current_owner_edits_with_credit_and_preserves_remote_edit
             .doc
             .frontmatter_set("pending", "Owner pending edit")
             .unwrap();
-        let entry = actor
-            .owner_ydoc_append_draft(
-                "workspace".into(),
-                dohc_engine_collab::owner_outbox::draft::OwnerDraftAppendInput {
-                    person_edit: true,
-                    binding: f.binding.clone(),
-                    expected_revision: Some(1),
-                    append_key: "pending".into(),
-                    update: pending,
-                    now_ms: 10,
-                    agent_declaration: None,
-                    agent_run_id: None,
-                    automation_declaration: None,
-                },
-                CancellationToken::new(),
-                Arc::new(()),
-            )
-            .await
-            .unwrap()
-            .unwrap();
+        let entry = f.append_draft(&actor, "pending".into(), pending).await;
         let remote = Ydoc::wire();
         remote.apply(&f.bytes).unwrap();
         let update = remote
@@ -1129,7 +906,7 @@ async fn stop_releases_current_owner_edits_with_credit_and_preserves_remote_edit
                 .unwrap()
                 .materialized
         );
-        let text = std::fs::read_to_string(f.root.path().join(&f.binding.current_path)).unwrap();
+        let text = f.file();
         assert!(
             text.contains("Owner pending edit")
                 && text.contains("Accepted remote edit")
@@ -1157,26 +934,7 @@ async fn stop_waits_for_current_restore_and_refuses_a_desktop_host() {
         .doc
         .frontmatter_set("pending", "Frozen restore work")
         .unwrap();
-    let entry = actor
-        .owner_ydoc_append_draft(
-            "workspace".into(),
-            dohc_engine_collab::owner_outbox::draft::OwnerDraftAppendInput {
-                person_edit: true,
-                binding: f.binding.clone(),
-                expected_revision: Some(1),
-                append_key: "pending".into(),
-                update,
-                now_ms: 10,
-                agent_declaration: None,
-                agent_run_id: None,
-                automation_declaration: None,
-            },
-            CancellationToken::new(),
-            Arc::new(()),
-        )
-        .await
-        .unwrap()
-        .unwrap();
+    let entry = f.append_draft(&actor, "pending".into(), update).await;
     actor
         .owner_ydoc_outbox_quarantine(
             "workspace".into(),
@@ -1252,26 +1010,8 @@ async fn stop_release_is_atomic_at_both_commit_faults_and_survives_restart() {
                 let update = f
                     .doc
                     .richdoc_append_paragraph(&format!("Atomic pending edit {index}"));
-                actor
-                    .owner_ydoc_append_draft(
-                        "workspace".into(),
-                        dohc_engine_collab::owner_outbox::draft::OwnerDraftAppendInput {
-                            person_edit: true,
-                            binding: f.binding.clone(),
-                            expected_revision: Some(1),
-                            append_key: format!("atomic-{index}"),
-                            update,
-                            now_ms: 10,
-                            agent_declaration: None,
-                            agent_run_id: None,
-                            automation_declaration: None,
-                        },
-                        CancellationToken::new(),
-                        Arc::new(()),
-                    )
-                    .await
-                    .unwrap()
-                    .unwrap();
+                f.append_draft(&actor, format!("atomic-{index}"), update)
+                    .await;
             }
             stop_action(&actor, &f, "request").await.unwrap();
             let before = release_snapshot(&f);
@@ -1387,26 +1127,9 @@ async fn pending_release_fixture_updates(
     support::configure_witness_reader(&actor, &f.root).await;
     let count = updates.len();
     if let Some(first) = updates.first() {
-        let entry = actor
-            .owner_ydoc_append_draft(
-                "workspace".into(),
-                dohc_engine_collab::owner_outbox::draft::OwnerDraftAppendInput {
-                    person_edit: true,
-                    binding: f.binding.clone(),
-                    expected_revision: Some(1),
-                    append_key: "pending-0".into(),
-                    update: first.clone(),
-                    now_ms: 10,
-                    agent_declaration: None,
-                    agent_run_id: None,
-                    automation_declaration: None,
-                },
-                CancellationToken::new(),
-                Arc::new(()),
-            )
-            .await
-            .unwrap()
-            .unwrap();
+        let entry = f
+            .append_draft(&actor, "pending-0".into(), first.clone())
+            .await;
         f.store.write_with(&NoFaults, |tx| {
             let mut total = first.len();
             for (index, update) in updates.iter().enumerate().skip(1) {
@@ -1794,6 +1517,16 @@ async fn measure_stop_release_of_a_collection_record() {
     }
 }
 
+async fn adopt(
+    handle: &dohc_engine_runtime::actor::ActorLiveApplicationHandle,
+    cut: OwnerAdoptionCut,
+) {
+    handle
+        .adopt_owner(cut, 1_000_000, 100, Arc::new(NoFaults), Arc::new(()))
+        .await
+        .unwrap();
+}
+
 fn imported_cut(
     captured: &ImportedOwnerActivation,
     prefix: Option<RetainedPrefix>,
@@ -1826,6 +1559,7 @@ async fn deliver_owned(
     binding: &dohc_engine_collab::LiveObjectBinding,
     receipt: &LiveUpdateReceipt,
     bytes: Vec<u8>,
+    received_at_ms: i64,
 ) -> ApplicationResult {
     handle
         .apply(
@@ -1837,7 +1571,7 @@ async fn deliver_owned(
                         authority: ServerDerivedLiveUpdateAuthority::Owner {
                             principal_id: "owner".into(),
                         },
-                        received_at_ms: 20 + receipt.journal_cursor,
+                        received_at_ms,
                     },
                     first_seen: vec![],
                     canonical_version: Some(2),
@@ -1865,28 +1599,14 @@ async fn import_envelope(
 ) {
     let digest = store.put_binary_blob(update).unwrap();
     let op = dohc_engine_sync::ReplicationEnvelope {
-        settlement_admission: None,
-        admitted_author_snapshot: None,
-        workspace_id: "workspace".into(),
-        origin_id: origin.into(),
-        origin_seq: 0,
         relay_seq: Some(relay_seq),
-        op_kind: "ydoc.update".into(),
-        payload: serde_json::json!({
-            "versionId":"main", "objectId":"object", "path":"notes/plan.md", "contentKind":"richdoc",
-            "updateBlobSha256":digest, "lineageClaimId":lineage, "isBaseState":base
-        }),
         recorded_at_ms: 10 + relay_seq,
+        ..ydoc_row(origin, update, lineage, WINDOW_PATH, base)
     };
+    assert_eq!(op.payload["updateBlobSha256"], digest);
     let mut cache = witness_cache(root).await;
     let applied = loop {
-        match settled_apply(
-            store,
-            &mut cache,
-            &op,
-            &NoFaults,
-            &dohc_engine_sync::NoLiveLeases,
-        ) {
+        match settled_apply(store, &mut cache, &op) {
             Ok(applied) => break applied,
             Err(dohc_engine_sync::SyncError::MarkdownWitnessCheckPending { pending, .. }) => {
                 pending.resolve().await;
@@ -1954,6 +1674,8 @@ struct HostWindow {
     lineage: String,
     base: Vec<u8>,
     covered_bytes: Vec<u8>,
+    activation_id: String,
+    covered: LiveUpdateReceipt,
     root: ScratchDir,
 }
 
@@ -1969,30 +1691,14 @@ struct WindowHost {
 }
 
 async fn window_host() -> WindowHost {
-    let root = ScratchDir::new().unwrap();
-    let db = engine_db_path(&root).unwrap();
-    let mut store = EngineStore::open(&db, 0).unwrap();
-    let source: serde_json::Value = serde_json::from_str(include_str!(
-        "../../dohc-engine-collab/tests/owner-source/owner-source-seed.json"
-    ))
-    .unwrap();
-    let base: Vec<u8> = serde_json::from_value(source["bytes"].clone()).unwrap();
+    let base = owner_source_base();
     let lineage = hex_sha256(&base);
-    dohc_engine_domain::VersionedTextStore::new(&mut store)
-        .ensure_main_version("workspace", "main", 0, &NoFaults)
-        .unwrap();
-    execute(&mut store, "INSERT INTO sync_identity (workspace_id,origin_id,replication_epoch,stream_identity,created_at_ms) VALUES ('workspace','origin','epoch','stream',1);
-        INSERT INTO sync_relay_push_state (workspace_id,origin_id,pushed_seq) VALUES ('workspace','origin',0);
-        INSERT INTO sync_relay_cursors (workspace_id,cursor,replication_epoch,stream_identity) VALUES ('workspace','1','epoch','stream')");
-    import_envelope(&root, &mut store, "owner-peer", 1, &base, &lineage, true).await;
-    std::fs::create_dir(root.path().join("notes")).unwrap();
-    let supervisor = WorkspaceSupervisor::new();
-    let actor = supervisor.open(&db, 3).unwrap().actor;
-    configure_window_witness(&actor, &root).await;
-    actor
-        .materialize_replay_pending(root.path().to_owned(), "workspace".into(), 20)
-        .await
-        .unwrap();
+    let Desktop {
+        actor,
+        supervisor,
+        store,
+        root,
+    } = replica_of("origin", &base, &lineage, &[]).await;
     WindowHost {
         actor,
         supervisor,
@@ -2012,18 +1718,7 @@ async fn adopt_window(host: WindowHost, carried: bool) -> HostWindow {
         base,
         root,
     } = host;
-    let first = actor
-        .capture_imported_owner_activation(
-            "relay".into(),
-            window_key(),
-            WINDOW_PATH.into(),
-            1_000_000,
-            None,
-            CancellationToken::new(),
-            Arc::new(()),
-        )
-        .await
-        .unwrap();
+    let first = capture_window(&actor, "relay").await.unwrap();
     let coordinate = window_host_coordinate();
     let binding = window_binding(&lineage);
     let owner = actor
@@ -2034,23 +1729,21 @@ async fn adopt_window(host: WindowHost, carried: bool) -> HostWindow {
         .register("relay".into(), coordinate.clone(), binding.clone())
         .await
         .unwrap();
-    handle
-        .adopt_owner(
-            imported_cut(&first, None),
-            1_000_000,
-            100,
-            Arc::new(NoFaults),
-            Arc::new(()),
-        )
-        .await
-        .unwrap();
+    adopt(&handle, imported_cut(&first, None)).await;
     let owned = Ydoc::wire();
     owned.apply(&base).unwrap();
     let covered_bytes = owned.richdoc_append_paragraph("Covered paragraph");
     record_owned(&actor, &lineage, covered_bytes.clone(), "covered").await;
     let covered = accept_latest(&actor, &store, 2).await;
     assert!(matches!(
-        deliver_owned(&handle, &binding, &covered, covered_bytes.clone()).await,
+        deliver_owned(
+            &handle,
+            &binding,
+            &covered,
+            covered_bytes.clone(),
+            20 + covered.journal_cursor
+        )
+        .await,
         ApplicationResult::Applied(..)
     ));
     if carried {
@@ -2075,8 +1768,82 @@ async fn adopt_window(host: WindowHost, carried: bool) -> HostWindow {
         lineage,
         base,
         covered_bytes,
+        activation_id: first.activation_id,
+        covered,
         root,
     }
+}
+
+#[tokio::test]
+async fn retirement_resolves_a_cold_witness_before_returning_settlement_capacity() {
+    let host = window_host().await;
+    let actor = host.actor.clone();
+    let w = adopt_window(host, false).await;
+    let scope = dohc_engine_runtime::actor::OwnedRetirementScope {
+        namespace: "relay".into(),
+        max_deliveries: 8,
+        max_applications: 8,
+    };
+    let key = RetirementKey {
+        object_id: "object".into(),
+        lineage_claim_id: w.lineage.clone(),
+        activation_id: w.activation_id.clone(),
+        restore_fence_generation: 0,
+        accepted_through: 10,
+    };
+    w.owner
+        .begin_retirement(scope.clone(), window_host_coordinate(), key.clone(), false)
+        .await
+        .unwrap();
+    // Adoption used a prepared witness. Retirement must resolve its own.
+    support::configure_witness_reader(&actor, &w.root).await;
+    let slot = Arc::new(());
+    let observed = Arc::downgrade(&slot);
+    w.owner
+        .settle_retirement(
+            scope,
+            window_host_coordinate(),
+            key,
+            Some(w.covered.clone()),
+            100,
+            w.root.path().to_owned(),
+            30,
+            Arc::new(NoFaults),
+            CancellationToken::new(),
+            AdmittedNativeHistoryReconstruction {
+                policy: adoption_reconstruction(),
+                reservation: slot,
+            },
+        )
+        .await
+        .unwrap();
+    assert!(
+        observed.upgrade().is_none(),
+        "retirement still holds the settlement slot"
+    );
+    assert!(
+        std::fs::read_to_string(w.root.path().join(WINDOW_PATH))
+            .unwrap()
+            .contains("Covered paragraph")
+    );
+    w.close().await;
+}
+
+async fn capture_window(
+    actor: &ActorHandle,
+    namespace: &str,
+) -> Result<ImportedOwnerActivation, dohc_engine_runtime::RuntimeError> {
+    actor
+        .capture_imported_owner_activation(
+            namespace.into(),
+            window_key(),
+            WINDOW_PATH.into(),
+            1_000_000,
+            None,
+            CancellationToken::new(),
+            Arc::new(()),
+        )
+        .await
 }
 
 fn window_key() -> DocKey {
@@ -2227,7 +1994,13 @@ async fn configure_window_witness(actor: &ActorHandle, root: &ScratchDir) {
         .unwrap();
 }
 
-async fn window_store(root: &ScratchDir, origin: &str, base: &[u8], lineage: &str) -> EngineStore {
+async fn window_store(
+    root: &ScratchDir,
+    origin: &str,
+    base: &[u8],
+    lineage: &str,
+    synced: &[Vec<u8>],
+) -> EngineStore {
     let mut store = EngineStore::open(&engine_db_path(root).unwrap(), 0).unwrap();
     dohc_engine_domain::VersionedTextStore::new(&mut store)
         .ensure_main_version("workspace", "main", 0, &NoFaults)
@@ -2237,6 +2010,18 @@ async fn window_store(root: &ScratchDir, origin: &str, base: &[u8], lineage: &st
         INSERT INTO sync_relay_cursors (workspace_id,cursor,replication_epoch,stream_identity) VALUES ('workspace','1','epoch','stream')"));
     import_envelope(root, &mut store, "owner-peer", 1, base, lineage, true).await;
     std::fs::create_dir(root.path().join("notes")).unwrap();
+    for (index, update) in synced.iter().enumerate() {
+        import_envelope(
+            root,
+            &mut store,
+            &format!("peer-{index}"),
+            2 + index as i64,
+            update,
+            lineage,
+            false,
+        )
+        .await;
+    }
     store
 }
 
@@ -2244,7 +2029,6 @@ async fn retained_window(retained: Retained) -> RetainedWindow {
     let root = ScratchDir::new().unwrap();
     let base = owner_source_base();
     let lineage = hex_sha256(&base);
-    let mut store = window_store(&root, "origin", &base, &lineage).await;
     let edited = Ydoc::wire();
     edited.apply(&base).unwrap();
     let inside = edited
@@ -2257,19 +2041,8 @@ async fn retained_window(retained: Retained) -> RetainedWindow {
         let scratch = edited.richdoc_append_paragraph("Scratch");
         let removed = edited.richdoc_remove_block(2);
         synced = vec![inside.clone(), scratch, removed];
-        for (index, update) in synced.iter().enumerate() {
-            import_envelope(
-                &root,
-                &mut store,
-                &format!("peer-{index}"),
-                2 + index as i64,
-                update,
-                &lineage,
-                false,
-            )
-            .await;
-        }
     }
+    let mut store = window_store(&root, "origin", &base, &lineage, &synced).await;
     let supervisor = WorkspaceSupervisor::new();
     let actor = supervisor
         .open(&engine_db_path(&root).unwrap(), 3)
@@ -2285,41 +2058,18 @@ async fn retained_window(retained: Retained) -> RetainedWindow {
         .materialize_replay_pending(root.path().to_owned(), "workspace".into(), 20)
         .await
         .unwrap();
-    let first = actor
-        .capture_imported_owner_activation(
-            "relay".into(),
-            window_key(),
-            WINDOW_PATH.into(),
-            1_000_000,
-            None,
-            CancellationToken::new(),
-            Arc::new(()),
-        )
-        .await
-        .unwrap();
-    let coordinate = ApplicationHostCoordinate {
-        host_id: "host".into(),
-        host_epoch: 1,
-        instance_id: "instance".into(),
-        connection_id: "connection".into(),
-    };
+    let first = capture_window(&actor, "relay").await.unwrap();
+    let coordinate = window_host_coordinate();
     let owner = actor
         .live_application_owner("workspace".into())
         .await
         .unwrap();
-    owner
+    let handle = owner
         .register("relay".into(), coordinate.clone(), window_binding(&lineage))
         .await
-        .unwrap()
-        .adopt_owner(
-            imported_cut(&first, None),
-            1_000_000,
-            100,
-            Arc::new(NoFaults),
-            Arc::new(()),
-        )
-        .await
         .unwrap();
+    adopt(&handle, imported_cut(&first, None)).await;
+    drop(handle);
     if retained != Retained::Seed {
         record_owned(&actor, &lineage, inside, "retained").await;
     }
@@ -2452,8 +2202,8 @@ impl RetainedWindow {
     }
 }
 
-fn ingress_rows(store: &EngineStore) -> Vec<String> {
-    table_rows(
+fn document_rows(store: &EngineStore) -> Vec<String> {
+    let mut rows = table_rows(
         store,
         &[
             "moments",
@@ -2470,23 +2220,13 @@ fn ingress_rows(store: &EngineStore) -> Vec<String> {
             "live_device_settlements",
             "live_device_update_applications",
             "live_accepted_updates",
-        ],
-    )
-}
-
-fn document_rows(store: &EngineStore) -> Vec<String> {
-    let mut rows = ingress_rows(store);
-    rows.extend(table_rows(
-        store,
-        &[
             "path_aliases",
             "owner_ydoc_outboxes",
             "engine_requests",
             "materialization_jobs",
         ],
-    ));
+    );
     rows.retain(|row| !row.contains("neighbour"));
-    rows.sort();
     rows
 }
 
@@ -2541,19 +2281,7 @@ async fn desktop_of(base: &[u8], lineage: &str, synced: &[Vec<u8>]) -> Desktop {
 
 async fn replica_of(origin: &str, base: &[u8], lineage: &str, synced: &[Vec<u8>]) -> Desktop {
     let root = ScratchDir::new().unwrap();
-    let mut store = window_store(&root, origin, base, lineage).await;
-    for (index, update) in synced.iter().enumerate() {
-        import_envelope(
-            &root,
-            &mut store,
-            &format!("peer-{index}"),
-            2 + index as i64,
-            update,
-            lineage,
-            false,
-        )
-        .await;
-    }
+    let store = window_store(&root, origin, base, lineage, synced).await;
     let supervisor = WorkspaceSupervisor::new();
     let actor = supervisor
         .open(&engine_db_path(&root).unwrap(), 3)
@@ -2758,7 +2486,7 @@ impl Desktop {
 }
 
 struct HostedFeed {
-    scope: std::sync::Mutex<dohc_engine_sync::HostedScope>,
+    scope: dohc_engine_sync::HostedScope,
     rows: std::sync::Mutex<Vec<dohc_engine_sync::ReplicationEnvelope>>,
     blobs: std::sync::Mutex<std::collections::BTreeMap<String, Vec<u8>>>,
     placed: Vec<dohc_engine_sync::ReplicationEnvelope>,
@@ -2768,24 +2496,20 @@ struct HostedFeed {
 impl HostedFeed {
     fn new(documents: &[(&str, &str)]) -> Self {
         Self {
-            scope: std::sync::Mutex::new(Self::scope("scope", documents)),
+            scope: dohc_engine_sync::HostedScope {
+                token: "scope".into(),
+                documents: documents
+                    .iter()
+                    .map(|(object_id, path)| dohc_engine_sync::HostedScopeDocument {
+                        object_id: (*object_id).into(),
+                        path: (*path).into(),
+                    })
+                    .collect(),
+            },
             rows: Default::default(),
             blobs: Default::default(),
             placed: Vec::new(),
             first: 10,
-        }
-    }
-
-    fn scope(token: &str, documents: &[(&str, &str)]) -> dohc_engine_sync::HostedScope {
-        dohc_engine_sync::HostedScope {
-            token: token.into(),
-            documents: documents
-                .iter()
-                .map(|(object_id, path)| dohc_engine_sync::HostedScopeDocument {
-                    object_id: (*object_id).into(),
-                    path: (*path).into(),
-                })
-                .collect(),
         }
     }
 
@@ -2807,17 +2531,7 @@ impl HostedFeed {
         path: &str,
         text: &str,
     ) -> dohc_engine_sync::ReplicationEnvelope {
-        self.write(object_id, path, None, text)
-    }
-
-    fn write(
-        &self,
-        object_id: &str,
-        path: &str,
-        before: Option<&str>,
-        text: &str,
-    ) -> dohc_engine_sync::ReplicationEnvelope {
-        self.write_as("neighbour", object_id, path, before, text)
+        self.write_as("neighbour", object_id, path, text)
     }
 
     fn write_as(
@@ -2825,7 +2539,6 @@ impl HostedFeed {
         origin: &str,
         object_id: &str,
         path: &str,
-        before: Option<&str>,
         text: &str,
     ) -> dohc_engine_sync::ReplicationEnvelope {
         let origin_seq = self
@@ -2836,34 +2549,13 @@ impl HostedFeed {
             .filter(|op| op.origin_id == origin)
             .count() as i64;
         let sha = hex_sha256(text.as_bytes());
-        let mut payload = serde_json::json!({
+        let payload = serde_json::json!({
             "momentId": format!("moment-{origin}-{origin_seq}"), "versionId": "main",
             "objectId": object_id, "objectCreatedAtMs": 1, "path": path, "recordedAtMs": 2_000,
             "operation": "write", "payloadBeforeBlobSha256": null, "payloadBeforePath": null,
             "payloadAfterBlobSha256": sha, "payloadAfterPath": path,
             "metadata": {"origin": "sync"}, "beforePresent": "absent"
         });
-        if let Some(before) = before {
-            let before_sha = hex_sha256(before.as_bytes());
-            let fields = payload.as_object_mut().unwrap();
-            for (name, value) in [
-                ("payloadBeforeBlobSha256", serde_json::json!(before_sha)),
-                ("payloadBeforePath", serde_json::json!(path)),
-                ("beforePresent", serde_json::json!("present")),
-                ("beforeObjectId", serde_json::json!(object_id)),
-                ("beforeVersionId", serde_json::json!("main")),
-                ("beforePath", serde_json::json!(path)),
-                ("beforeBlobSha256", serde_json::json!(before_sha)),
-                ("beforeContentKind", serde_json::json!("text")),
-                ("beforeUpdatedAtMs", serde_json::json!(2_000)),
-                (
-                    "beforeLatestMomentId",
-                    serde_json::json!(format!("moment-{origin}-{}", origin_seq - 1)),
-                ),
-            ] {
-                fields.insert(name.into(), value);
-            }
-        }
         self.serve(
             dohc_engine_sync::ReplicationEnvelope {
                 settlement_admission: None,
@@ -2894,7 +2586,7 @@ impl dohc_engine_sync::RelayTransport for HostedFeed {
         &self,
         req: dohc_engine_sync::HostedPullRequest,
     ) -> Result<dohc_engine_sync::HostedPullResponse, dohc_engine_sync::RelayError> {
-        let scope = self.scope.lock().unwrap().clone();
+        let scope = self.scope.clone();
         let current = req.scope_token.as_deref() == Some(scope.token.as_str());
         let ops: Vec<_> = self
             .rows
@@ -2972,24 +2664,19 @@ impl dohc_engine_sync::RelayTransport for HostedFeed {
     }
 }
 
-/// One hosted pass of the host over `client`'s feed, in the relay namespace
-/// its owner activations ran in, run to its end as the actor's relay
-/// coordinator runs it: each released-tail validation it waits for completes
-/// on the worker, and the pass goes on from where it stopped.
+/// Run a hosted pass in the caller's relay namespace. As in the actor's relay
+/// coordinator, wait for each released-tail validation on the worker and
+/// resume the pass where it stopped.
 fn hosted_pass(
     store: &mut EngineStore,
     client: &dohc_engine_sync::RelaySyncClient<HostedFeed>,
     cache: &mut dohc_engine_collab::WriterDocCache,
+    namespace: &str,
+    leases: &dyn dohc_engine_sync::LeaseProbe,
 ) -> dohc_engine_sync::HostedPassOutcome {
     loop {
-        match client.pull_hosted_workspace(
-            store,
-            cache,
-            "workspace",
-            "relay",
-            &NoFaults,
-            &dohc_engine_sync::NoLiveLeases,
-        ) {
+        match client.pull_hosted_workspace(store, cache, "workspace", namespace, &NoFaults, leases)
+        {
             Err(dohc_engine_sync::RelayError::ValidationPending(pending)) => {
                 pending.validate().wait().unwrap();
             }
@@ -3002,14 +2689,18 @@ fn settled_apply(
     store: &mut EngineStore,
     cache: &mut dohc_engine_collab::WriterDocCache,
     op: &dohc_engine_sync::ReplicationEnvelope,
-    faults: &dyn dohc_engine_storage::FaultInjector,
-    leases: &dyn dohc_engine_sync::LeaseProbe,
 ) -> Result<
     dohc_engine_sync::ApplyOutcome<dohc_engine_sync::RoutedApply>,
     dohc_engine_sync::SyncError,
 > {
     loop {
-        match dohc_engine_sync::apply_replication_envelope(store, cache, op, faults, leases) {
+        match dohc_engine_sync::apply_replication_envelope(
+            store,
+            cache,
+            op,
+            &NoFaults,
+            &dohc_engine_sync::NoLiveLeases,
+        ) {
             Err(dohc_engine_sync::SyncError::ValidationPending(pending)) => {
                 pending.validate().wait().unwrap();
             }
@@ -3063,7 +2754,13 @@ async fn a_safe_desktop_append_applies_in_the_released_window_and_the_successor_
     let append = feed.serve(append, bytes);
     let client = dohc_engine_sync::RelaySyncClient::new(feed);
     let mut cache = w.cache();
-    let pass = hosted_pass(&mut w.store, &client, &mut cache);
+    let pass = hosted_pass(
+        &mut w.store,
+        &client,
+        &mut cache,
+        "relay",
+        &dohc_engine_sync::NoLiveLeases,
+    );
     assert_eq!(pass.applied, 1, "{:?}", pass.pending_cursor);
     assert!(journaled(&w.store, &append));
     let text = w.text();
@@ -3076,7 +2773,13 @@ async fn a_safe_desktop_append_applies_in_the_released_window_and_the_successor_
         .await;
     let native = w.native();
     client.transport().serve(fold, bytes);
-    hosted_pass(&mut w.store, &client, &mut cache);
+    hosted_pass(
+        &mut w.store,
+        &client,
+        &mut cache,
+        "relay",
+        &dohc_engine_sync::NoLiveLeases,
+    );
     assert_eq!(w.native(), native);
     let cached = w
         .store
@@ -3100,14 +2803,7 @@ async fn a_safe_desktop_append_applies_in_the_released_window_and_the_successor_
     w.store.put_binary_blob(&safe).unwrap();
     let mut after = ydoc_row("after", &safe, &w.lineage, WINDOW_PATH, false);
     after.relay_seq = Some(30);
-    let applied = settled_apply(
-        &mut w.store,
-        &mut cache,
-        &after,
-        &NoFaults,
-        &dohc_engine_sync::NoLiveLeases,
-    )
-    .unwrap();
+    let applied = settled_apply(&mut w.store, &mut cache, &after).unwrap();
     assert!(
         matches!(
             applied.primary,
@@ -3117,36 +2813,12 @@ async fn a_safe_desktop_append_applies_in_the_released_window_and_the_successor_
         applied.primary
     );
     assert!(w.text().contains("After the held fold") && w.text().contains(RETAINED));
-    let committed = client
-        .commit_hosted_cursor(
-            &mut w.store,
-            "workspace",
-            pass.pending_cursor.as_ref().unwrap(),
-            &ReleasedTails::uncached(),
-            &NoFaults,
-        )
-        .unwrap();
-    assert!(matches!(
-        committed,
-        dohc_engine_storage::TxnOutcome::Committed(_)
-    ));
+    pass_commit(&mut w.store, &client, &pass);
     w.actor
         .materialize_replay_pending(w.root.path().to_owned(), "workspace".into(), 50)
         .await
         .unwrap();
-    let next = w
-        .actor
-        .capture_imported_owner_activation(
-            "relay".into(),
-            window_key(),
-            WINDOW_PATH.into(),
-            1_000_000,
-            None,
-            CancellationToken::new(),
-            Arc::new(()),
-        )
-        .await
-        .unwrap();
+    let next = capture_window(&w.actor, "relay").await.unwrap();
     assert_eq!(
         next.source.predecessor_activation_id.as_deref(),
         Some(w.first.activation_id.as_str())
@@ -3155,7 +2827,8 @@ async fn a_safe_desktop_append_applies_in_the_released_window_and_the_successor_
         .boundary
         .clone()
         .expect("an adopted chain keeps its boundary");
-    w.owner
+    let handle = w
+        .owner
         .register_activation(
             "relay".into(),
             w.coordinate.clone(),
@@ -3163,24 +2836,21 @@ async fn a_safe_desktop_append_applies_in_the_released_window_and_the_successor_
             next.activation_id.clone(),
         )
         .await
-        .unwrap()
-        .adopt_owner(
-            imported_cut(
-                &next,
-                Some(RetainedPrefix {
-                    terminal_receipt: boundary.terminal_receipt,
-                    event_count: boundary.event_count,
-                    history_evidence_digest: boundary.history_evidence_digest,
-                    predecessor_activation_id: w.first.activation_id.clone(),
-                }),
-            ),
-            1_000_000,
-            100,
-            Arc::new(NoFaults),
-            Arc::new(()),
-        )
-        .await
         .unwrap();
+    adopt(
+        &handle,
+        imported_cut(
+            &next,
+            Some(RetainedPrefix {
+                terminal_receipt: boundary.terminal_receipt,
+                event_count: boundary.event_count,
+                history_evidence_digest: boundary.history_evidence_digest,
+                predecessor_activation_id: w.first.activation_id.clone(),
+            }),
+        ),
+    )
+    .await;
+    drop(handle);
     assert!(w.text().contains(RETAINED));
     desktop.close().await;
     drop(cache);
@@ -3218,28 +2888,6 @@ impl dohc_engine_sync::LeaseProbe for WindowLive {
     }
 }
 
-fn live_hosted_pass(
-    store: &mut EngineStore,
-    client: &dohc_engine_sync::RelaySyncClient<HostedFeed>,
-) -> dohc_engine_sync::HostedPassOutcome {
-    let mut cache = dohc_engine_collab::WriterDocCache::new();
-    loop {
-        match client.pull_hosted_workspace(
-            store,
-            &mut cache,
-            "workspace",
-            "relay",
-            &NoFaults,
-            &WindowLive,
-        ) {
-            Err(dohc_engine_sync::RelayError::ValidationPending(pending)) => {
-                pending.validate().wait().unwrap();
-            }
-            pass => return pass.unwrap(),
-        }
-    }
-}
-
 fn settled_drain(w: &mut RetainedWindow) -> dohc_engine_sync::YdocDrainResult {
     let mut cache = w.cache();
     let store = &mut w.store;
@@ -3256,19 +2904,6 @@ fn settled_drain(w: &mut RetainedWindow) -> dohc_engine_sync::YdocDrainResult {
             None => return drained,
         }
     }
-}
-
-fn queued_updates(store: &EngineStore) -> Vec<(String, i64, String, Option<String>)> {
-    store
-        .read_with(|conn| {
-            conn.prepare(
-                "SELECT origin_id,origin_seq,ingress_kind,relay_namespace FROM ydoc_deferred_updates \
-                 ORDER BY relay_seq",
-            )?
-            .query_map([], |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?, row.get(3)?)))?
-            .collect::<Result<Vec<_>, _>>()
-        })
-        .unwrap()
 }
 
 fn pass_commit(
@@ -3296,17 +2931,7 @@ async fn held_for_a_queued_fold() -> (
     Desktop,
     dohc_engine_sync::RelaySyncClient<HostedFeed>,
 ) {
-    held_for_a_queued_fold_of(Retained::Carried).await
-}
-
-async fn held_for_a_queued_fold_of(
-    retained: Retained,
-) -> (
-    RetainedWindow,
-    Desktop,
-    dohc_engine_sync::RelaySyncClient<HostedFeed>,
-) {
-    let mut w = retained_window(retained).await;
+    let mut w = retained_window(Retained::Carried).await;
     let desktop = desktop_of(&w.base, &w.lineage, &[]).await;
     let (fold, fold_bytes) = desktop
         .fold(&format!("{}\nA desktop edit.\n", desktop.file()))
@@ -3314,7 +2939,13 @@ async fn held_for_a_queued_fold_of(
     let feed = HostedFeed::new(&[("object", WINDOW_PATH)]);
     feed.serve(fold, fold_bytes);
     let client = dohc_engine_sync::RelaySyncClient::new(feed);
-    let live = live_hosted_pass(&mut w.store, &client);
+    let live = hosted_pass(
+        &mut w.store,
+        &client,
+        &mut dohc_engine_collab::WriterDocCache::new(),
+        "relay",
+        &WindowLive,
+    );
     assert!(pass_commit(&mut w.store, &client, &live).committed);
     let hold = settled_drain(&mut w)
         .released_hold
@@ -3323,7 +2954,7 @@ async fn held_for_a_queued_fold_of(
         hosted_status(&w.store, "object"),
         dohc_engine_sync::HostedDocumentStatus::Held(hold)
     );
-    assert_eq!(queued_updates(&w.store).len(), 1);
+    assert_eq!(w.store.table_row_count("ydoc_deferred_updates").unwrap(), 1);
     (w, desktop, client)
 }
 
@@ -3333,17 +2964,13 @@ fn inspected_window(store: &EngineStore) -> dohc_engine_sync::HeldDocumentInspec
         .expect("the window document is held")
 }
 
-/// Queue, past the store's checks, an owner edit only the released lineage's
-/// outbox holds: a pending entry beside the retained delivery's, whose bytes
-/// add `text` to the head, with `stored` under its digest. Answers its
-/// contribution.
-fn outbox_only(w: &mut RetainedWindow, text: &str) -> RetainedContribution {
+/// Queue an unattributed edit only the released lineage's outbox holds.
+fn outbox_only(w: &mut RetainedWindow, text: &str) {
     let writer = Ydoc::wire();
     writer.apply(&w.native()).unwrap();
     let update = writer.richdoc_append_paragraph(text);
-    let digest = hex_sha256(&update);
-    w.store.put_binary_blob(&update).unwrap();
-    write_unchecked(
+    let digest = w.store.put_binary_blob(&update).unwrap();
+    let inserted = write_unchecked(
         w,
         &format!(
             "CREATE TEMP TABLE drafted AS SELECT * FROM owner_ydoc_outbox_entries WHERE delivery_id='{}';
@@ -3356,27 +2983,10 @@ fn outbox_only(w: &mut RetainedWindow, text: &str) -> RetainedContribution {
             update.len()
         ),
     );
-    let (outbox_id, sequence): (String, i64) = w
-        .store
-        .read_with(|conn| {
-            conn.query_row(
-                "SELECT outbox_id,sequence FROM owner_ydoc_outbox_entries WHERE delivery_id='outbox-only'",
-                [],
-                |row| Ok((row.get(0)?, row.get(1)?)),
-            )
-        })
-        .unwrap();
-    RetainedContribution::Outbox {
-        outbox_id,
-        sequence,
-        delivery_id: "outbox-only".into(),
-        update_digest: digest,
-        // The draft declares no one, as the unattributed edit it copies.
-        authors: RetainedAuthors::credited(None, None).unwrap(),
-    }
+    assert_eq!(inserted, 1, "one draft was inserted");
 }
 
-fn rebound(w: &mut RetainedWindow) -> Box<ReleasedLineageBinding> {
+fn rebound(w: &mut RetainedWindow) {
     let Some(dohc_engine_sync::HostedHold::ReleasedLineageUnsettled {
         binding,
         binding_stale: false,
@@ -3389,7 +2999,6 @@ fn rebound(w: &mut RetainedWindow) -> Box<ReleasedLineageBinding> {
         inspected_window(&w.store).document.binding_digest,
         binding.digest()
     );
-    binding
 }
 
 fn seed_head(store: &mut EngineStore, object_id: &str, path: &str, text: &str) {
@@ -3414,12 +3023,17 @@ fn seed_head(store: &mut EngineStore, object_id: &str, path: &str, text: &str) {
         .unwrap();
 }
 
-fn write_unchecked(w: &RetainedWindow, sql: &str) {
+fn write_unchecked(w: &RetainedWindow, sql: &str) -> u64 {
     let raw = rusqlite::Connection::open(engine_db_path(&w.root).unwrap()).unwrap();
+    raw.busy_timeout(std::time::Duration::from_millis(u64::from(
+        dohc_engine_storage::ENGINE_SQLITE_BUSY_TIMEOUT_MS,
+    )))
+    .unwrap();
     raw.execute_batch(&format!(
         "PRAGMA foreign_keys=OFF; PRAGMA ignore_check_constraints=ON; {sql}"
     ))
     .unwrap();
+    raw.changes()
 }
 
 const APPLIED_EXACTLY: &str = "INSERT INTO live_device_update_applications (relay_database_namespace,
@@ -3565,6 +3179,8 @@ async fn held_pass() -> HeldPass {
         &mut w.store,
         &client,
         &mut dohc_engine_collab::WriterDocCache::new(),
+        "relay",
+        &dohc_engine_sync::NoLiveLeases,
     );
     assert!(stopped_before(&pass, &fold), "{:?}", pass.pending_cursor);
     (w, desktop, client, pass)
@@ -3730,11 +3346,7 @@ async fn a_desktop_delete_rename_or_binary_write_never_retires_what_a_released_c
     ] {
         let case = format!("{change:?}, {retained:?}");
         let mut w = retained_window(retained).await;
-        execute(
-            &mut w.store,
-            "INSERT INTO hosted_documents(workspace_id,object_id,path,state,scope_generation)
-            VALUES ('workspace','neighbour','notes/neighbour.md','ready',1)",
-        );
+        add_neighbour(&mut w.store);
         let desktop = desktop_of(&w.base, &w.lineage, &[]).await;
         let updates = desktop.updates_journaled();
         let (op, bytes) = desktop.change(change).await;
@@ -3761,6 +3373,8 @@ async fn a_desktop_delete_rename_or_binary_write_never_retires_what_a_released_c
             &mut w.store,
             &client,
             &mut dohc_engine_collab::WriterDocCache::new(),
+            "relay",
+            &dohc_engine_sync::NoLiveLeases,
         );
         unchanged(&w, "the pass");
         assert_eq!(pass.applied, 1, "{case}: the neighbour");
@@ -3771,26 +3385,12 @@ async fn a_desktop_delete_rename_or_binary_write_never_retires_what_a_released_c
             "{case}: {:?}",
             pass.pending_cursor
         );
-        let committed = client
-            .commit_hosted_cursor(
-                &mut w.store,
-                "workspace",
-                pass.pending_cursor.as_ref().unwrap(),
-                &ReleasedTails::uncached(),
-                &NoFaults,
-            )
-            .unwrap();
-        assert!(
-            matches!(committed, dohc_engine_storage::TxnOutcome::Committed(_)),
-            "{case}"
-        );
+        pass_commit(&mut w.store, &client, &pass);
         w.store.put_binary_blob(&bytes).unwrap();
         let held = settled_apply(
             &mut w.store,
             &mut dohc_engine_collab::WriterDocCache::new(),
             &op,
-            &NoFaults,
-            &dohc_engine_sync::NoLiveLeases,
         );
         assert!(
             matches!(
@@ -3808,8 +3408,6 @@ async fn a_desktop_delete_rename_or_binary_write_never_retires_what_a_released_c
             &mut w.store,
             &mut dohc_engine_collab::WriterDocCache::new(),
             &unplaced,
-            &NoFaults,
-            &dohc_engine_sync::NoLiveLeases,
         );
         assert!(
             matches!(
@@ -3821,18 +3419,7 @@ async fn a_desktop_delete_rename_or_binary_write_never_retires_what_a_released_c
             "{case}: {refused:?}"
         );
         unchanged(&w, "no relay position");
-        let captured = w
-            .actor
-            .capture_imported_owner_activation(
-                "relay".into(),
-                window_key(),
-                WINDOW_PATH.into(),
-                1_000_000,
-                None,
-                CancellationToken::new(),
-                Arc::new(()),
-            )
-            .await;
+        let captured = capture_window(&w.actor, "relay").await;
         assert!(captured.is_err(), "{case}: a held document is not ready");
         desktop.close().await;
         w.close().await;
@@ -3860,36 +3447,37 @@ fn hosted_status(store: &EngineStore, object_id: &str) -> dohc_engine_sync::Host
 
 fn host_write(
     store: &EngineStore,
-    path: &str,
-    text: &str,
-) -> (dohc_engine_sync::ReplicationEnvelope, Vec<u8>) {
+    binding: &dohc_engine_collab::LiveObjectBinding,
+    origin: &str,
+    moment: &str,
+    after_sha: &str,
+) -> dohc_engine_sync::ReplicationEnvelope {
     let (sha, latest, updated): (String, String, i64) = store
         .read_with(|conn| {
             conn.query_row(
-                "SELECT blob_sha256,latest_moment_id,updated_at_ms FROM snapshots WHERE object_id='object'",
-                [],
+                "SELECT blob_sha256,latest_moment_id,updated_at_ms FROM snapshots WHERE object_id=?1",
+                [&binding.object_id],
                 |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?)),
             )
         })
         .unwrap();
-    let op = dohc_engine_sync::ReplicationEnvelope {
+    dohc_engine_sync::ReplicationEnvelope {
         settlement_admission: None,
         admitted_author_snapshot: None,
         workspace_id: "workspace".into(),
-        origin_id: "writer".into(),
+        origin_id: origin.into(),
         origin_seq: 0,
         relay_seq: None,
         op_kind: "moment.append".into(),
         payload: serde_json::json!({
-            "momentId": "host-write", "versionId": "main", "objectId": "object",
-            "path": path, "recordedAtMs": 2_000, "operation": "write",
-            "payloadBeforeBlobSha256": sha, "payloadBeforePath": WINDOW_PATH,
-            "payloadAfterBlobSha256": hex_sha256(text.as_bytes()), "payloadAfterPath": path,
-            "metadata": {"origin": "sync"}, "beforePresent": "present", "beforeObjectId": "object",
-            "beforeVersionId": "main", "beforePath": WINDOW_PATH, "beforeBlobSha256": sha,
+            "momentId": moment, "versionId": "main", "objectId": binding.object_id,
+            "path": binding.current_path, "recordedAtMs": 2_000, "operation": "write",
+            "payloadBeforeBlobSha256": sha, "payloadBeforePath": binding.current_path,
+            "payloadAfterBlobSha256": after_sha, "payloadAfterPath": binding.current_path,
+            "metadata": {"origin": "sync"}, "beforePresent": "present", "beforeObjectId": binding.object_id,
+            "beforeVersionId": "main", "beforePath": binding.current_path, "beforeBlobSha256": sha,
             "beforeContentKind": "text", "beforeUpdatedAtMs": updated, "beforeLatestMomentId": latest
         }),
         recorded_at_ms: 2_000,
-    };
-    (op, text.as_bytes().to_vec())
+    }
 }

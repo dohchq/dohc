@@ -6,12 +6,7 @@ const FIRST: &str = "# Late\n\nTyped before.\n";
 const SECOND: &str = "# Late\n\nTyped before.\n\nTyped after.\n";
 
 fn replica(origin: &str) -> (ScratchDir, EngineStore) {
-    let (scratch, _path, mut store) = open_store();
-    seed_replication_version(&mut store, "main", "main");
-    adopt_join_identity(
-        &mut store, "ws", origin, "epoch-1", "stream-1", 1_000, &NoFaults,
-    )
-    .expect("identity");
+    let (scratch, mut store) = super::record_file_edit::device(origin);
     journal_local_replication_op(
         &mut store,
         "ws",
@@ -25,16 +20,6 @@ fn replica(origin: &str) -> (ScratchDir, EngineStore) {
     )
     .expect("probe");
     seed_text_head(&mut store, "late", PATH, "# Late\n");
-    store
-        .write_with(&NoFaults, |tx| {
-            tx.execute(
-                "INSERT OR IGNORE INTO sync_relay_push_state (workspace_id,origin_id,pushed_seq) \
-                 VALUES ('ws',?1,-1)",
-                [origin],
-            )
-            .map_err(SyncError::persist)
-        })
-        .expect("push lane");
     (scratch, store)
 }
 
@@ -67,6 +52,23 @@ fn recovered_twice(origin: &str, by: &str) -> (ScratchDir, EngineStore) {
     recover(&mut store, FIRST, "", "state-1", by);
     recover(&mut store, SECOND, FIRST, "state-2", by);
     (scratch, store)
+}
+
+#[test]
+fn later_recovery_still_names_the_original_file() {
+    // Keep these local. Publishing unproved names would independently
+    // replace the summary with the attribution notice.
+    let (_scratch, _path, mut store) = open_store();
+    seed_replication_version(&mut store, "main", "main");
+    seed_text_head(&mut store, "late", PATH, "# Late\n");
+    recover(&mut store, FIRST, "", "state-1", "owner");
+    recover(&mut store, SECOND, FIRST, "state-2", "owner");
+    let summaries = store.read_with(|conn| {
+        conn.prepare("SELECT metadata_summary FROM moments WHERE moment_id GLOB 'ydoc-*recovery-*' ORDER BY moment_order")?
+            .query_map([], |row| row.get(0))?.collect::<rusqlite::Result<Vec<String>>>()
+    }).unwrap();
+    let expected = format!("Recovered from {PATH} after this file was created on two machines.");
+    assert_eq!(summaries, [expected.clone(), expected]);
 }
 
 fn moments(store: &EngineStore) -> Vec<String> {

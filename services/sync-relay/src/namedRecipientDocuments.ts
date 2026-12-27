@@ -9,6 +9,7 @@ import { inSharedCollection } from "./shareFilter";
 import { hashRelayExchangeKey, verifyRelayExchangeKey } from "./linkSecurity";
 import {
   parseNamedLiveBrowserHttpLimits,
+  runNamedRequest,
   type NamedLiveBrowserHttpLimits,
 } from "./namedLiveBrowserHttp";
 import type { SyncRelayStorage } from "./storage";
@@ -56,17 +57,9 @@ export function createNamedRecipientDocuments(options: {
     )
       return refuse();
     pending++;
-    const controller = new AbortController(),
-      abort = () => controller.abort();
-    request.signal.addEventListener("abort", abort, { once: true });
-    if (request.signal.aborted) abort();
-    const timer = setTimeout(abort, limits.timeoutMs);
-    const cancelled = new Promise<Response>((resolve) =>
-      controller.signal.addEventListener("abort", () => resolve(refuse()), { once: true }),
-    );
-    const work = (async () => {
+    return runNamedRequest(request, limits.timeoutMs, refuse, async (signal) => {
       try {
-        const input = await readBoundedJson(request, limits.maxRequestBytes, controller.signal);
+        const input = await readBoundedJson(request, limits.maxRequestBytes, signal);
         if (
           !input ||
           typeof input !== "object" ||
@@ -81,11 +74,11 @@ export function createNamedRecipientDocuments(options: {
         const context = await resolveBrowser(
           new Request(request.url, {
             headers: { cookie: request.headers.get("cookie") ?? "" },
-            signal: controller.signal,
+            signal,
           }),
           { workspaceId: share.workspaceId, shareId: share.shareId, grantId },
         );
-        controller.signal.throwIfAborted();
+        signal.throwIfAborted();
         if (!context) return refuse();
         const authority = authorizeNamedLiveEditShareGrant({
           storage,
@@ -102,23 +95,22 @@ export function createNamedRecipientDocuments(options: {
         )
           return refuse();
         const selector = authority.effectiveSelector;
-        const visible = (path: string) =>
-          visibleSharePath(selector, path) !== null && !inSharedCollection(selector, path);
         const snapshot = storage.readCurrentFileState({
           workspaceId: context.workspaceId,
           versionId: "main",
           selectorPaths: selector.paths,
           limit: options.maxFiles,
-          // Only files the page shows count toward the limit. It shows the canvas's files alone:
-          // the server takes an included list's record only once the desktop app opens it.
-          visible: (path, sha256) =>
-            visible(path) && !storage.largeFiles.holds(context.workspaceId, sha256),
+          // Skip non-pages and shared list records before counting the invitation's pages.
+          visible: (path, sha256, kind) =>
+            kind === "text" &&
+            /\.md$/i.test(path) &&
+            visibleSharePath(selector, path) !== null &&
+            !inSharedCollection(selector, path) &&
+            !storage.largeFiles.holds(context.workspaceId, sha256),
         });
         if (snapshot.tooMany) return refuse();
         const files: { objectId: string; path: string }[] = [];
         for (const file of snapshot.files) {
-          if (file.contentKind !== "text" || !/\.md$/i.test(file.path) || !visible(file.path))
-            continue;
           const objectId = storage.objectIdAtPathInVersion({
             workspaceId: context.workspaceId,
             versionId: "main",
@@ -153,7 +145,7 @@ export function createNamedRecipientDocuments(options: {
             throw relayError("share_access_removed");
           return refuse();
         }
-        controller.signal.throwIfAborted();
+        signal.throwIfAborted();
         const body = JSON.stringify({
           userId: context.userId,
           workspaceId: `named:${context.grantId}`,
@@ -178,10 +170,7 @@ export function createNamedRecipientDocuments(options: {
         return isServerBusy(error) ? privateBusy() : refuse();
       } finally {
         pending--;
-        clearTimeout(timer);
-        request.signal.removeEventListener("abort", abort);
       }
-    })();
-    return Promise.race([work, cancelled]);
+    });
   };
 }

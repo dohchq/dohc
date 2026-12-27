@@ -1,6 +1,6 @@
 import { afterEach, expect, it } from "vitest";
 import { DiscussionActivityHub } from "./discussionActivity";
-import { observeLogAppends } from "./relayWriteChanges";
+import { notifyLogAppends, observeLogAppends } from "./relayWriteChanges";
 import type { StorageContext } from "./storage/context";
 import { appendLogBatchInTransaction } from "./storage/log";
 import { claimWorkspace, closeTestStorages, testHandler, testStorage } from "./testing";
@@ -48,6 +48,27 @@ it("hears each Workspace a committed write appended to once, from either write p
   });
   expect(heard.sort()).toEqual(["other", "workspace", "workspace"]);
   stop();
+});
+
+it("keeps a replacement subscription when the previous cleanup runs twice", () => {
+  const storage = {};
+  const heard: string[] = [];
+  const listen = (id: string) => heard.push(id);
+  const stop = observeLogAppends(storage, listen);
+  stop();
+  const replacement = observeLogAppends(storage, listen);
+  stop();
+  notifyLogAppends(storage, ["first"]);
+
+  // A second listener keeps the same group alive across the next replacement.
+  const other = observeLogAppends(storage, () => {});
+  replacement();
+  const current = observeLogAppends(storage, listen);
+  replacement();
+  notifyLogAppends(storage, ["second"]);
+  expect(heard).toEqual(["first", "second"]);
+  current();
+  other();
 });
 
 it("wakes every hub following the storage, only for the Workspace that grew, past a failing listener", async () => {

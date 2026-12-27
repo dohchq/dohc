@@ -1,0 +1,13 @@
+<!doctype html>
+<meta charset="utf-8">
+<title>dohc avatars and marks</title>
+<script>document.documentElement.className = location.hash.slice(1)</script>
+<style>
+  body { margin: 0; height: 100vh; display: grid; place-items: center; }
+  img { width: 80%; }
+  .avatar-light body { background: #f7f6f1; }
+  .avatar-dark body { background: #100f0e; }
+  .avatar-light img, .avatar-dark img { width: 46%; }
+  .avatar-dark img, .mark-bone img { content: url("mark.svg#bone"); }
+</style>
+<img src="mark.svg" alt="dohc">

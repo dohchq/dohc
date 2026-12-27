@@ -1,17 +1,18 @@
 // @vitest-environment jsdom
+import { testBrowserLimits } from "../../src/testing/liveLimits";
 import { act } from "react";
 import { createRoot, type Root } from "react-dom/client";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import { markdownToYDoc } from "@dohc/ydoc-projection";
 import { type NamedLiveBrowserState } from "@dohc/ydoc-projection/named-live-browser-transport";
 import NamedRecipientApp from "./NamedRecipientApp";
-import { jsonResponse, settle, setControlValue } from "./testing";
+import { initialLiveState } from "./liveTesting";
+import { jsonResponse, settle, setControlValue, stubDialogs } from "./testing";
 
 const sessions: {
   state: NamedLiveBrowserState;
-  close: ReturnType<typeof vi.fn>;
+  close(): void;
   notify(): void;
-  path: string;
 }[] = [];
 vi.mock("@dohc/ydoc-projection/named-live-browser-transport", async (importOriginal) => {
   const actual =
@@ -26,20 +27,8 @@ vi.mock("@dohc/ydoc-projection/named-live-browser-transport", async (importOrigi
           close();
           const doc = markdownToYDoc(`Draft ${selection.objectId}`),
             listeners = new Set<(state: NamedLiveBrowserState) => void>();
-          const row = {
-            path: selection.objectId,
-            state: {
-              status: "syncing",
-              reason: null,
-              binding: null,
-              hostEpoch: null,
-              pendingUpdates: 0,
-              unsent: false,
-              pendingBytes: 0,
-              lastApplied: null,
-              typingAhead: false,
-              typingStopped: false,
-            } as NamedLiveBrowserState,
+          const row: (typeof sessions)[number] = {
+            state: { ...initialLiveState, status: "syncing" },
             close: vi.fn(),
             notify() {
               for (const listener of listeners) listener(current());
@@ -76,31 +65,7 @@ vi.mock("@dohc/ydoc-projection/named-live-browser-transport", async (importOrigi
     }),
   };
 });
-const limits = {
-  provider: {
-    frames: {
-      receive: {
-        maxFrameBytes: 1024,
-        maxStateVectorBytes: 4096,
-        maxUpdateBytes: 8192,
-        maxSyncBytes: 16384,
-      },
-      maxQueuedBytes: 16384,
-      maxQueuedFrames: 64,
-      maxControlBytes: 4096,
-      maxControlFrames: 8,
-      maxAssemblyBytes: 16384,
-    },
-    maxPendingUpdateBytes: 16384,
-    maxPendingUpdates: 8,
-    maxDeliveryAttempts: 4,
-  },
-  maxHttpResponseBytes: 16384,
-  maxSocketBufferedBytes: 16384,
-  connectTimeoutMs: 2000,
-  sendTimeoutMs: 500,
-  drainPollMs: 10,
-};
+const limits = testBrowserLimits();
 const files = (grantId = "grant", userId = "alice") => ({
   subjectName: "Trip",
   sharerName: "Ana (ana@example.test)",
@@ -116,34 +81,19 @@ const files = (grantId = "grant", userId = "alice") => ({
   ],
 });
 let container: HTMLDivElement, root: Root;
+beforeEach(stubDialogs);
 beforeEach(() => {
   sessions.length = 0;
   container = document.createElement("div");
   document.body.append(container);
   root = createRoot(container);
   Object.assign(globalThis, { IS_REACT_ACT_ENVIRONMENT: true });
-  Object.defineProperties(HTMLDialogElement.prototype, {
-    showModal: {
-      configurable: true,
-      value: function (this: HTMLDialogElement) {
-        this.open = true;
-      },
-    },
-    close: {
-      configurable: true,
-      value: function (this: HTMLDialogElement) {
-        this.open = false;
-      },
-    },
-  });
 });
 afterEach(async () => {
   await act(async () => root.unmount());
   container.remove();
   vi.restoreAllMocks();
   vi.unstubAllGlobals();
-  Reflect.deleteProperty(HTMLDialogElement.prototype, "showModal");
-  Reflect.deleteProperty(HTMLDialogElement.prototype, "close");
 });
 const ready = () =>
   !container.textContent?.includes("Checking your account") &&
@@ -294,7 +244,10 @@ function listInvitation(state: {
     const results: Record<string, unknown> = {
       collections: { collections: [{ datasetId: "trip", name: "Trip budget" }], nextCursor: null },
       collection: {
+        datasetId: "trip",
         revision: 1,
+        supportsDeleteHistory: true,
+        history: "1".repeat(64),
         revisionSha256: "a".repeat(64),
         tables: [
           {
@@ -315,12 +268,13 @@ function listInvitation(state: {
       },
       collectionRecords: {
         status: "ready",
+        history: "1".repeat(64),
         rows: [{ id: "hotel", version: 4, values: { [AMOUNT]: 960 } }],
         nextCursor: null,
         files: {},
       },
       collectionEdit: { saved: { version: 5 } },
-      collectionDelete: { saved: { version: 5 } },
+      collectionDelete: { saved: {} },
     };
     if (body.operation === "collectionEdit") state.edits.push(body.args);
     return jsonResponse({ ok: true, result: results[body.operation] });
@@ -379,36 +333,100 @@ it("keeps an unsaved List edit through signing in again", async () => {
   expect(state.edits).toEqual([refused]);
 });
 
-it("keeps an unconfirmed List delete through signing in again", async () => {
-  const state = {
-    user: "alice" as string | null,
+it("checks the invited account after a 404 and only retries the same delete on request", async () => {
+  const answer = listInvitation({
+    user: "alice",
     refusal: () => jsonResponse({ ok: false }, 404),
-    edits: [] as never[],
-  };
-  const answer = listInvitation(state);
-  let answerCheck = () => {};
-  const held = new Promise<void>((resolve) => (answerCheck = resolve));
+    edits: [],
+  });
+  let confirmAccount = () => {};
+  const held = new Promise<void>((resolve) => (confirmAccount = resolve));
+  const deletes: unknown[] = [];
+  let checking = false;
   vi.stubGlobal("fetch", async (input: RequestInfo | URL, init?: RequestInit) => {
-    if (!state.user && String(input) === "/api/account/session") await held;
+    const body = init?.body ? JSON.parse(String(init.body)) : null;
+    if (body?.operation === "collectionDelete") {
+      deletes.push(body);
+      if (deletes.length === 1) return jsonResponse({ ok: false }, 404);
+    }
+    if (deletes.length && String(input) === "/api/account/session") {
+      checking = true;
+      await held;
+    }
     return answer(input, init);
   });
   await render();
   await click("Trip budget");
   await settle(() => named("Delete") !== undefined);
   await click("Delete");
-  state.user = null;
   await click("Confirm delete");
-  // The account check answers after the page shows the delete as unconfirmed.
-  await settle(() => container.textContent!.includes("dohc could not confirm the delete."));
-  await act(async () => answerCheck());
-  await settle(() => alertText() !== undefined);
-  await signInAs("alice@example.test");
-  expect(container.querySelector(".named-sign-in")).toBeNull();
+  await settle(() => checking);
+  expect(named("Confirm delete")).toBeUndefined();
+  expect(container.textContent).not.toContain("960");
+  expect(container.textContent).not.toContain("dohc could not confirm");
+  await act(async () => confirmAccount());
+  await settle(() => named("Confirm delete") !== undefined);
   expect(container.textContent).toContain("dohc could not confirm the delete.");
+  expect(deletes).toHaveLength(1);
   await click("Confirm delete");
-  await settle(() => named("Confirm delete") === undefined);
-  expect(named("Edit Amount: 960")).toBeUndefined();
+  await settle(() => named("Edit Amount: 960") === undefined);
+  expect(deletes).toHaveLength(2);
+  expect(deletes[1]).toEqual(deletes[0]);
+  expect(deletes[0]).toMatchObject({ args: { history: "1".repeat(64), expectedVersion: 4 } });
 });
+
+it("keeps the old record hidden when another account encounters the discard question", async () => {
+  const state = { user: "alice", refusal: () => jsonResponse({ ok: false }, 404), edits: [] };
+  vi.stubGlobal("fetch", listInvitation(state));
+  await render();
+  await click("Trip budget");
+  await settle(() => named("Delete") !== undefined);
+  await click("Delete");
+  state.user = "bob";
+  await click("Confirm delete");
+  await settle(() => container.querySelector("dialog") !== null);
+  expect(container.textContent).not.toContain("960");
+  expect(named("Confirm delete")).toBeUndefined();
+});
+
+it.each(["alice", "bob"])(
+  "hides an unconfirmed List delete through signing back in as %s",
+  async (user) => {
+    const state = {
+      user: "alice" as string | null,
+      refusal: () => jsonResponse({ ok: false }, 404),
+      edits: [] as never[],
+    };
+    const answer = listInvitation(state);
+    let answerCheck = () => {};
+    const held = new Promise<void>((resolve) => (answerCheck = resolve));
+    vi.stubGlobal("fetch", async (input: RequestInfo | URL, init?: RequestInit) => {
+      if (!state.user && String(input) === "/api/account/session") await held;
+      return answer(input, init);
+    });
+    await render();
+    await click("Trip budget");
+    await settle(() => named("Delete") !== undefined);
+    await click("Delete");
+    state.user = null;
+    await click("Confirm delete");
+    await settle(() => named("Confirm delete") === undefined);
+    expect(container.textContent).not.toContain("dohc could not confirm");
+    await act(async () => answerCheck());
+    await settle(() => alertText() !== undefined);
+    expect(container.textContent).not.toContain("960");
+    await signInAs(`${user}@example.test`);
+    if (user === "bob") {
+      expect(container.textContent).not.toContain("960");
+      expect(container.textContent).not.toContain("dohc could not confirm");
+      return;
+    }
+    expect(container.querySelector(".named-sign-in")).toBeNull();
+    expect(container.textContent).toContain("dohc could not confirm this change.");
+    expect(named("Confirm delete")).toBeUndefined();
+    expect(named("Edit Amount: 960")).toBeDefined();
+  },
+);
 
 it("warns before an unsaved List edit goes when another account signs in, and sends nothing", async () => {
   const state = {

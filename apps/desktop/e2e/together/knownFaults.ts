@@ -21,11 +21,11 @@ export const LEFT_OUT: Readonly<Record<string, number>> = {};
  * case's known fault looks like on the page, and is unused for a case with no known fault.
  */
 export function judge<Outcome>(
-  name: string,
   outcome: Outcome,
   wanted: (outcome: Outcome) => void,
   symptom?: (outcome: Outcome) => void,
 ): void {
+  const name = test.info().title;
   const issue = KNOWN_FAULTS[name];
   test
     .info()

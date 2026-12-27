@@ -73,10 +73,9 @@ export async function confirmRestartDialog(
   dialog: MessageDialog,
   failure: UpdateFailure,
   version: string,
-  platform: NodeJS.Platform = process.platform,
 ): Promise<boolean> {
   const quits = failure === "startup" || failure === "unfinished-launch";
-  const onQuit = installsOnQuit(platform)
+  const onQuit = installsOnQuit(process.platform)
     ? " If you quit, the update installs as dohc closes."
     : "";
   const { response } = await dialog.showMessageBox({

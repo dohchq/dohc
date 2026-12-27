@@ -1,47 +1,51 @@
 import { createHash } from "node:crypto";
 import { join } from "node:path";
 import { resolveAppDatasetCapability } from "@dohc/security-contract/dataset-authorization";
-import { type SourceCreationProgress } from "../workspaces/datasetSourceCreation";
 import { invalidateDatasetAddresses } from "../workspaces/datasetAddress";
 import { sourceCaptureAdapter } from "../testing/sourceCaptureAdapter";
 import { describe, expect, it, vi } from "vitest";
 import { CollectionServerUnreachableError, isDatasetOwnerOnly, readError } from "./errorWords";
-import { createDatasetHandler } from "./datasetIpc";
+import { createDatasetHandler, type HeldDatasetCall } from "./datasetIpc";
 import { type LocalDatasetHost, type LocalDatasetInvocation } from "../workspaces/localDatasetHost";
+import type { SentAction } from "../workspaces/actionApprovals";
 import { generateDatasetSources } from "../workspaces/datasetGenerator";
-import { type AppDatasetCapability, type DatasetDefinition } from "@dohc/security-contract/dataset";
+import { datasetDefinitionFromDrafts } from "../renderer/collections/datasetDefinitionFromDrafts";
+import {
+  DATASET_METADATA_MAX_BYTES,
+  parseDatasetDefinition,
+  type AppDatasetCapability,
+  type DatasetDefinition,
+} from "@dohc/security-contract/dataset";
 import { describeDatasetRevision } from "@dohc/security-contract/dataset-artifacts";
 import { onServer, reachingServer, type OwnerDatasetData } from "../workspaces/remoteDataset";
 import type { NamedDatasetData } from "../workspaces/namedDataset";
-import { DatasetResult, type DatasetPlace } from "@dohc/cli/dataset";
-import { AppBackendRuntimeError } from "@dohc/app-backend-runtime";
+import { DatasetResult } from "@dohc/cli/dataset";
+import { AppBackendRuntimeError, type AppOperationRefusal } from "@dohc/app-backend-runtime";
 import { LET_GO, NothingSent } from "./changeAccount";
 import { PersistentRuntimeError } from "@dohc/app-backend-runtime/persistent";
 
 const datasetId = "00000000-0000-4000-8000-000000000001";
 
-function fixture(
-  remote?: OwnerDatasetData,
-  named?: NamedDatasetData,
-  automationName?: (
-    workspace: { workspaceId: string },
-    automationId: string,
-  ) => Promise<string | null>,
-  // Main's own host, which export opens first as main's does.
-  localHost?: () => Promise<LocalDatasetHost>,
-  collectionPlace?: () => Promise<DatasetPlace>,
-  extra: Pick<
-    Parameters<typeof createDatasetHandler>[0],
-    | "historyPeople"
-    | "readShareLinkPublication"
-    | "withMainVersionLock"
-    | "governanceForWorkspace"
-    | "callerKey"
-    | "signedInAccount"
-    | "dataForWorkspace"
-    | "collectionRulesChanged"
-  > = {},
-) {
+type Overrides = Pick<
+  Parameters<typeof createDatasetHandler>[0],
+  | "readShareLinkPublication"
+  | "signedInAccount"
+  | "dataForWorkspace"
+  | "collectionRulesChanged"
+  | "collectionPlace"
+  | "approvals"
+  | "recorded"
+>;
+function fixture({
+  remote,
+  named,
+  localHost,
+  ...extra
+}: Overrides & {
+  remote?: OwnerDatasetData;
+  named?: NamedDatasetData;
+  localHost?: () => Promise<LocalDatasetHost>;
+} = {}) {
   const abort = new AbortController();
   const workspace = { workspaceId: "workspace", shareView: undefined as unknown };
   let current = true;
@@ -111,7 +115,6 @@ function fixture(
       revision,
     })),
     claimRecovery: vi.fn(),
-    discardRecovery: vi.fn(async () => {}),
     list: vi.fn(() => ({ datasets: [], nextCursor: null })),
     invoke: vi.fn(async (_request: { signal: AbortSignal }) => ({
       result: [],
@@ -125,34 +128,12 @@ function fixture(
       operationSource: "OPERATIONS",
     })),
   };
-  const createSources = vi.fn(
-    async (
-      _workspace: typeof workspace,
-      files: Record<string, string>,
-      _signal: AbortSignal,
-      _progress?: SourceCreationProgress,
-    ) => {
-      for (const [path, source] of Object.entries(files)) sources.set(path, source);
-      invalidateDatasetAddresses({ workspaceId: "workspace" });
-    },
-  );
-  const flushSourceCapture = vi.fn(
-    async (
-      _workspace: typeof workspace,
-      _signal: AbortSignal,
-    ): Promise<import("../workspaces/datasetSourceCapture").SourceCaptureStatus> => ({
-      heldFiles: [],
-      deferredWrites: [],
-    }),
-  );
   const sources = new Map([["data/dataset.json", JSON.stringify(definition)]]);
-  const sourceRequests: Array<{ method: string; params: Record<string, unknown> }> = [];
-  const adapter = sourceCaptureAdapter(sources, {
-    workspaceId: "workspace",
-    onRequest(method, params) {
-      sourceRequests.push({ method, params });
-    },
+  const createSources = vi.fn(async (target: typeof workspace, files: Record<string, string>) => {
+    for (const [path, source] of Object.entries(files)) sources.set(path, source);
+    invalidateDatasetAddresses(target);
   });
+  const adapter = sourceCaptureAdapter(sources, { workspaceId: "workspace" });
   // Production reads null as an unavailable engine.
   const withAdapter = vi.fn(async (_workspace, work) => {
     const result = await work(adapter);
@@ -160,7 +141,7 @@ function fixture(
     return result;
   });
   const handler = createDatasetHandler({
-    flushSourceCapture,
+    flushSourceCapture: async () => ({ heldFiles: [], deferredWrites: [] }),
     async withWorkspaceOperation(_caller: string, workspaceId, work) {
       if (workspaceId !== workspace.workspaceId) throw Error("wrong workspace");
       const result = await work({
@@ -186,38 +167,44 @@ function fixture(
     ...(named ? { namedDataForWorkspace: async () => named } : {}),
     withAdapter,
     createSources,
-    ...(automationName ? { automationName } : {}),
-    ...(collectionPlace ? { collectionPlace } : {}),
     ...extra,
   });
-  const createForm = {
-    action: "createForm",
-    workspaceId: "workspace",
-    datasetPath: "data/dataset.json",
-    revision: 1,
-    revisionSha256: revision.revisionSha256,
-    tableId: definition.tables[0]!.tableId,
-    createOperationId: definition.operations[0]!.operationId,
-    appRoot: "apps/form",
-    fieldIds: definition.operations[0]!.fieldIds,
-  };
   return {
     revision,
     sources,
-    sourceRequests,
     handler,
     host,
     workspace,
-    abort,
     createSources,
-    createForm,
-    flushSourceCapture,
-    withAdapter,
     stale() {
       current = false;
     },
   };
 }
+
+it("writes no file of a new Collection until a new home's files are recorded", async () => {
+  let settle!: PromiseWithResolvers<void>;
+  const recorded = vi.fn(() => (settle = Promise.withResolvers<void>()).promise);
+  const f = fixture({ recorded });
+  const definition = datasetDefinitionFromDrafts({
+    name: "Tasks",
+    schemaPath: "Tasks/schema.sql",
+    operationsPath: "Tasks/operations.js",
+    fields: [{ name: "Name", type: "text", required: true, unique: false }],
+  });
+  const create = () =>
+    f.handler("person", { action: "create", workspaceId: "workspace", definition });
+  const refused = create();
+  await vi.waitFor(() => expect(recorded).toHaveBeenCalledOnce());
+  settle.reject(new Error("Workspace is still updating. Try again."));
+  await expect(refused).rejects.toThrow("Workspace is still updating. Try again.");
+  const left = create();
+  await vi.waitFor(() => expect(recorded).toHaveBeenCalledTimes(2));
+  f.stale();
+  settle.resolve();
+  await expect(left).rejects.toThrow("stale workspace");
+  expect(f.createSources).not.toHaveBeenCalled();
+});
 
 it("does not treat a descriptor's ID as a grant", async () => {
   const remote = {
@@ -225,7 +212,7 @@ it("does not treat a descriptor's ID as a grant", async () => {
       throw Error("Dataset access denied");
     }),
   } as unknown as OwnerDatasetData;
-  const f = fixture(remote);
+  const f = fixture({ remote });
   await expect(
     f.handler("agent", {
       action: "invoke",
@@ -246,7 +233,7 @@ it("refuses a Collection named by a path under shared-with-me, even when that pa
   const exportHost = vi.fn(async () => {
     throw Error("export opened the host");
   });
-  for (const f of [fixture(), fixture(undefined, undefined, undefined, exportHost)]) {
+  for (const f of [fixture(), fixture({ localHost: exportHost })]) {
     f.sources.set(shared, f.sources.get("data/dataset.json")!);
     f.sources.delete("data/dataset.json");
     invalidateDatasetAddresses({ workspaceId: "workspace" });
@@ -282,7 +269,7 @@ it("routes pending submission review to current authority and rejects acknowledg
     pendingAttempts: vi.fn(async () => ({ datasetId, entries: [], nextAfter: null })),
     reconcileAttempt: vi.fn(async () => ({ cleared: true })),
   } as unknown as OwnerDatasetData;
-  const f = fixture(remote);
+  const f = fixture({ remote });
   expect(
     await f.handler("window", {
       workspaceId: "workspace",
@@ -400,12 +387,17 @@ describe("a call by name", () => {
       fieldIds: [1, 2].map((n) => `00000000-0000-4000-8000-00000000001${n}`),
     })),
   });
-  const approved = describeDatasetRevision({
-    definition: generatedDefinition,
-    revision: 3,
-    schemaSql: files["data/schema.sql"]!,
-    operationSource: files["data/operations.js"]!,
+  const schemaSql = files["data/schema.sql"]!;
+  const rulesOf = (
+    definition: DatasetDefinition,
+    revision: number,
+    operationSource = files["data/operations.js"]!,
+  ) => ({
+    revision: describeDatasetRevision({ definition, revision, schemaSql, operationSource }),
+    schemaSql,
+    operationSource,
   });
+  const approved = rulesOf(generatedDefinition, 3);
   const title = "00000000-0000-4000-8000-000000000011";
   const maker = "00000000-0000-4000-8000-000000000012";
   const request = {
@@ -417,12 +409,20 @@ describe("a call by name", () => {
     idempotencyKey: "ship-1",
   };
   const answer = { result: { id: "a", version: 1 }, revision: 7, replayed: false };
-  function calls(invoke: (input: LocalDatasetInvocation) => Promise<unknown>) {
+  function calls(
+    invoke: (input: LocalDatasetInvocation) => Promise<unknown>,
+    rules = approved,
+    extra: Overrides = {},
+  ) {
     const remote = {
-      approvedRevision: vi.fn(async () => approved),
+      approvedRules: vi.fn(async () => rules),
+      describe: vi.fn(async () => rules.revision.definition),
+      approvedArtifacts: vi.fn(async () => rules),
+      deleteDataset: vi.fn(async () => ({ deleted: true, datasetId })),
       invoke: vi.fn(invoke),
     };
-    return { remote, f: fixture(remote as unknown as OwnerDatasetData) };
+    const data = remote as unknown as OwnerDatasetData;
+    return { remote, f: fixture({ remote: data, ...extra }) };
   }
 
   it("runs the approved operation with ids and answers with names", async () => {
@@ -450,13 +450,139 @@ describe("a call by name", () => {
       datasetId,
       operationId: "00000000-0000-4000-8000-000000000022",
       revision: 3,
-      revisionSha256: approved.revisionSha256,
+      revisionSha256: approved.revision.revisionSha256,
       input: { id: "a", expectedVersion: 1, values: { [title]: "Ship" } },
       idempotencyKey: "ship-1",
       agent: { depth: 1 },
     });
     // The owner's data answers, never this computer's own store.
     expect(f.host.invoke).not.toHaveBeenCalled();
+  });
+
+  describe("of an action that needs a person's yes", () => {
+    const [create, ...others] = generatedDefinition.operations;
+    const rules = rulesOf(
+      {
+        ...generatedDefinition,
+        operations: [{ ...create!, kind: "action", needsApproval: true }, ...others],
+      },
+      3,
+      'globalThis.operations = { createTask: () => "saved" };',
+    );
+    const refuses = new AppBackendRuntimeError({ code: "needs_approval", message: "Ask Ana." });
+    const saves = async ({ approved }: LocalDatasetInvocation) => {
+      if (approved) return { ...answer, result: "saved" };
+      throw refuses;
+    };
+    const yes = (mock: { calls: Array<[LocalDatasetInvocation]> }) =>
+      mock.calls.map(([{ approved }]) => approved);
+    const door = () => ({
+      declined: vi.fn((_call: SentAction): AppOperationRefusal | null => null),
+      saved: vi.fn((_call: SentAction) => {}),
+      ask: vi.fn(async (_call: HeldDatasetCall) => ({
+        code: "needs_approval",
+        message: "Asking.",
+      })),
+    });
+
+    it("asks a person about a command's call, and runs the same call once they said yes", async () => {
+      const approvals = door();
+      const { remote, f } = calls(saves, rules, { approvals });
+      const agent = { depth: 0, agentId: "codex" };
+      const asking = { kind: "refused", code: "needs_approval", message: "Asking." };
+      expect(await f.handler("agent", request, agent)).toEqual(asking);
+      const held = approvals.ask.mock.calls[0]![0];
+      expect(held).toMatchObject({
+        ...{ collection: "Tasks", action: "createTask", agent, agentId: "codex" },
+        ...{ operation: "createTask", datasetPath: request.datasetPath },
+        rulesSha256: rules.revision.revisionSha256,
+      });
+      // A caller can't say yes for a person.
+      await expect(f.handler("agent", { ...held.request, approved: true }, agent)).rejects.toThrow(
+        /Unrecognized key/,
+      );
+      expect(await f.handler("agent", held.request, agent)).toEqual(asking);
+      expect(approvals.ask.mock.calls[1]![0]).toEqual(held);
+      // A yes under other rules is no yes to these, so nothing is sent.
+      expect(await f.handler("agent", held.request, agent, "0".repeat(64))).toMatchObject({
+        ...{ kind: "refused", code: "rules_changed" },
+      });
+      expect(yes(remote.invoke.mock)).toEqual([undefined, undefined]);
+
+      expect(await f.handler("agent", held.request, held.agent, held.rulesSha256)).toMatchObject({
+        ...{ kind: "invoked", result: "saved" },
+      });
+      expect(remote.invoke.mock.lastCall![0]).toMatchObject({
+        ...{ approved: true, agent, input: request.input, idempotencyKey: "ship-1" },
+      });
+      expect(approvals.ask).toHaveBeenCalledTimes(2);
+    });
+
+    it("tells a command what a person decided, before the action can say anything else", async () => {
+      const approvals = door();
+      const { remote, f } = calls(async () => answer, rules, { approvals });
+      expect(await f.handler("agent", request)).toMatchObject({ kind: "invoked" });
+      expect(approvals.saved).toHaveBeenCalledExactlyOnceWith(
+        expect.objectContaining({ agentId: null, idempotencyKey: "ship-1" }),
+      );
+      approvals.declined.mockReturnValue({ code: "declined", message: "No." });
+      expect(await f.handler("agent", request)).toEqual({
+        ...{ kind: "refused", code: "declined", message: "No." },
+      });
+      expect(remote.invoke).toHaveBeenCalledOnce();
+    });
+
+    it("takes a person's own click in the window as their yes", async () => {
+      const { remote, f } = calls(saves, rules);
+      expect(await f.handler("window", request)).toMatchObject({ kind: "invoked" });
+      expect(yes(remote.invoke.mock)).toEqual([undefined, true]);
+    });
+
+    it("leaves an action's own refusal alone when it uses the same code", async () => {
+      const approvals = door();
+      for (const extra of [{ approvals }, {}]) {
+        const { remote, f } = calls(saves, approved, extra);
+        expect(await f.handler("anyone", request)).toEqual({
+          ...{ kind: "refused", code: "needs_approval", message: "Ask Ana." },
+        });
+        expect(yes(remote.invoke.mock)).toEqual([undefined]);
+      }
+      expect(approvals.ask).not.toHaveBeenCalled();
+    });
+
+    it("lets only the window delete its Collection", async () => {
+      const cursor = {
+        ...{ workspaceId: "workspace", datasetId, hostEpoch: "epoch", revision: 7 },
+        ...{ approvedRevisionHash: rules.revision.revisionSha256, digest: "b".repeat(64) },
+      };
+      const remove = {
+        ...{ action: "delete", workspaceId: "workspace", datasetPath: "data/dataset.json" },
+        ...{ expected: cursor, reviewToken: "c".repeat(64), acknowledge: true },
+      };
+      const command = calls(saves, rules, { approvals: door() });
+      await expect(command.f.handler("agent", remove)).rejects.toThrow(/only a person can change/);
+      expect(command.remote.deleteDataset).not.toHaveBeenCalled();
+      const inWindow = calls(saves, rules);
+      expect(await inWindow.f.handler("window", remove)).toMatchObject({ kind: "deleted" });
+    });
+  });
+
+  it("takes names for what dohc wrote beside someone's own code, which gets its input as sent", async () => {
+    const own = `${files["data/operations.js"]!}
+globalThis.operations.editTask = (ctx, input) => input;`;
+    const { remote, f } = calls(
+      async () => ({ ...answer, result: { rows: [{ id: "a", values: { [title]: "Ship" } }] } }),
+      rulesOf(generatedDefinition, 3, own),
+    );
+    const input = { sort: { field: "Title", direction: "asc" } };
+    expect(await f.handler("agent", { ...request, operation: "listTasks", input })).toMatchObject({
+      result: { rows: [{ values: { Title: "Ship" } }] },
+    });
+    expect(remote.invoke.mock.calls[0]![0].input).toEqual({
+      sort: { fieldId: title, direction: "asc" },
+    });
+    await f.handler("agent", { ...request, operation: "editTask" });
+    expect(remote.invoke.mock.calls[1]![0].input).toEqual(request.input);
   });
 
   it("asks for a key before a change and makes one for a read", async () => {
@@ -511,16 +637,11 @@ describe("a call by name", () => {
       fields.find((field) => field.fieldId === fieldId)!,
     );
     [first!.name, second!.name] = [second!.name, first!.name];
-    const onServer = describeDatasetRevision({
-      definition: swapped,
-      revision: 4,
-      schemaSql: files["data/schema.sql"]!,
-      operationSource: files["data/operations.js"]!,
-    });
+    const onServer = rulesOf(swapped, 4);
     function behind(server: () => Promise<typeof approved>) {
       const made = calls(async () => ({ ...answer, result: { rows: [], nextCursor: null } }));
       const asked = vi.fn(server);
-      made.remote.approvedRevision.mockImplementation((async (
+      made.remote.approvedRules.mockImplementation((async (
         _id: string,
         options?: { current?: boolean },
       ) => (options?.current ? asked() : approved)) as never);
@@ -533,7 +654,7 @@ describe("a call by name", () => {
       expect(asked).toHaveBeenCalledOnce();
       expect(remote.invoke.mock.calls[0]![0]).toMatchObject({
         revision: 4,
-        revisionSha256: onServer.revisionSha256,
+        revisionSha256: onServer.revision.revisionSha256,
         input: { values: { [maker]: "Ship" } },
       });
     });
@@ -542,12 +663,7 @@ describe("a call by name", () => {
       const { remote, f, asked } = behind(async () => {
         const later = structuredClone(swapped);
         later.tables[0]!.fields.find(({ fieldId }) => fieldId === title)!.name = "Owner";
-        return describeDatasetRevision({
-          definition: later,
-          revision: 5,
-          schemaSql: files["data/schema.sql"]!,
-          operationSource: files["data/operations.js"]!,
-        });
+        return rulesOf(later, 5);
       });
       const read = (field: string) =>
         f.handler("agent", {
@@ -642,9 +758,66 @@ it("keeps recovery owner-only and rejects mismatched approval scope", async () =
   expect(f.host.prepareRecovery).toHaveBeenCalledOnce();
 });
 
+it("keeps a recovered Collection addressable when indentation would put its descriptor over the limit", async () => {
+  const f = fixture();
+  f.sources.clear();
+  const original = f.revision.definition;
+  const [id, text] = original.tables[0]!.fields;
+  let next = 10;
+  const uuid = () => "00000000-0000-4000-8000-" + String(next++).padStart(12, "0");
+  const tables = Array.from({ length: 10 }, (_, i) => ({
+    tableId: uuid(),
+    name: "List " + i,
+    sqlName: "list_" + i,
+    primaryKey: "id",
+    fields: [
+      { ...id!, fieldId: uuid() },
+      ...Array.from({ length: 120 }, (_, j) => ({
+        ...text!,
+        fieldId: uuid(),
+        name: "Field " + j,
+        sqlColumn: "field_" + j,
+      })),
+    ],
+  }));
+  const definition = parseDatasetDefinition({
+    ...original,
+    tables: [...original.tables, ...tables],
+  });
+  expect(Buffer.byteLength(JSON.stringify(definition, null, 2))).toBeGreaterThan(
+    DATASET_METADATA_MAX_BYTES,
+  );
+  const prepared = await f.handler("window", {
+    workspaceId: "workspace",
+    action: "prepareRecovery",
+    sourcePath: "C:/private/backup.dohc-recovery",
+  });
+  if (prepared.kind !== "recovery-prepared" || !prepared.recovery)
+    throw Error("missing preparation");
+  const { revision: _, ...claim } = prepared.recovery;
+  f.host.claimRecovery.mockResolvedValueOnce({ targetCursor: claim.sourceCursor });
+  f.host.approvedArtifacts.mockReturnValueOnce({
+    active: true,
+    revision: { ...f.revision, definition },
+    schemaSql: "SCHEMA",
+    operationSource: "OPERATIONS",
+  });
+  await expect(
+    f.handler("window", {
+      workspaceId: "workspace",
+      action: "claimRecovery",
+      ...claim,
+      oldHostStopped: true,
+    }),
+  ).resolves.toMatchObject({ datasetPath: "data/dataset.json" });
+  const saved = f.sources.get("data/dataset.json")!;
+  expect(Buffer.byteLength(saved)).toBeLessThanOrEqual(DATASET_METADATA_MAX_BYTES);
+  expect(JSON.parse(saved)).toEqual(definition);
+});
+
 it("says a Collection changed when a recovery brings back an earlier one", async () => {
   const collectionRulesChanged = vi.fn();
-  const f = fixture(undefined, undefined, undefined, undefined, undefined, {
+  const f = fixture({
     collectionRulesChanged,
   });
   const prepared = await f.handler("window", {
@@ -756,7 +929,7 @@ it("names a list by its id only in a received share, where the share's own data 
       replayed: false,
     })),
   };
-  const f = fixture(undefined, named as unknown as NamedDatasetData);
+  const f = fixture({ named: named as unknown as NamedDatasetData });
   const byId = { workspaceId: "workspace", datasetId };
   const invoke = {
     ...byId,
@@ -793,6 +966,57 @@ it("names a list by its id only in a received share, where the share's own data 
     })
     .catch((error) => error);
   expect(isDatasetOwnerOnly(historyRefusal)).toBe(true);
+});
+
+it("checks a local form against the saved operation code when showing Collection access", async () => {
+  const f = fixture({ collectionPlace: async () => ({ kind: "here" }) });
+  const { definition, files } = generateDatasetSources(f.revision.definition);
+  const schemaSql = files[definition.schemaPath]!;
+  const operationSource = files[definition.operationsPath]!;
+  const revision = describeDatasetRevision({ definition, revision: 1, schemaSql, operationSource });
+  const local = {
+    kind: "dataset",
+    datasetId,
+    revision: 1,
+    revisionSha256: revision.revisionSha256,
+    operationIds: [definition.operations[0]!.operationId],
+  };
+  const form = {
+    deploymentId: "form",
+    appRoot: "apps/responses",
+    phase: "live",
+    local,
+    fields: [{ fieldId: definition.tables[0]!.fields[1]!.fieldId, name: "Name", required: true }],
+  };
+  Object.assign(f.host, {
+    intakes: { list: () => [form] },
+    permissions: async () => ({
+      permissions: [{ kind: "app", principal: "intake:form", current: true, metadata: local }],
+      nextCursor: null,
+    }),
+  });
+  const read = (source: string) => {
+    f.host.approvedArtifacts.mockReturnValue({
+      active: true,
+      revision,
+      schemaSql,
+      operationSource: source,
+    });
+    return f.handler("window", {
+      action: "permissions",
+      workspaceId: "workspace",
+      datasetPath: "data/dataset.json",
+      limit: 1,
+    });
+  };
+  await expect(read(operationSource)).resolves.toMatchObject({
+    boundApps: [{ scope: "form", status: "compatible" }],
+  });
+  await expect(read(operationSource + "\n// edited")).resolves.toMatchObject({
+    boundApps: [
+      { scope: "form", status: "incompatible", reasons: [expect.stringContaining("custom rules")] },
+    ],
+  });
 });
 
 it("checks the connected apps on every page of a Collection's access, not just the first", async () => {
@@ -835,8 +1059,8 @@ it("checks the connected apps on every page of a Collection's access, not just t
     grantId: "grant-1",
     candidate: appCandidate(publicationId === first ? "apps/first" : "apps/second", [capability]),
   }));
-  const f = fixture(
-    {
+  const f = fixture({
+    remote: {
       permissions,
       approvedArtifacts: vi.fn(async () => ({
         active: true,
@@ -845,12 +1069,8 @@ it("checks the connected apps on every page of a Collection's access, not just t
         operationSource: "OPERATIONS",
       })),
     } as unknown as OwnerDatasetData,
-    undefined,
-    undefined,
-    undefined,
-    undefined,
-    { readShareLinkPublication },
-  );
+    readShareLinkPublication,
+  });
   const read = (after?: string) =>
     f.handler("window", {
       action: "permissions",
@@ -911,7 +1131,7 @@ describe("a change and the account it was made in", () => {
     const invoke = vi.fn(async (_input: object) => answer);
     const invokeMany = vi.fn(async (_input: object) => ({ rows: [] }));
     const upload = vi.fn();
-    const f = fixture(undefined, undefined, undefined, undefined, undefined, {
+    const f = fixture({
       signedInAccount: () => state.signedIn,
       dataForWorkspace:
         data ?? (async () => ({ invoke, invokeMany, upload }) as unknown as OwnerDatasetData),
@@ -974,6 +1194,9 @@ describe("a change and the account it was made in", () => {
       kind: "invoked",
     });
     expect(f.invoke.mock.calls[0]![0]).not.toHaveProperty("account");
+    // The data for a server refuses one the window took for this computer's alone, so it hears of it.
+    await f.handler("window", { ...change, onlyHere: true });
+    expect(f.invoke.mock.calls[1]![0]).toHaveProperty("onlyHere", true);
   });
 
   it("asks again right before it sends, after its last wait", async () => {

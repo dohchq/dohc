@@ -38,9 +38,12 @@ import {
   RetryExhaustedError,
   SESSION_HEADER,
   StatePage,
+  VersionMismatchPage,
   VIEW_LOG_HOLD_MS,
   VersionMismatchError,
   ViewResponseError,
+  api,
+  currentState,
   fileTitle,
   fileTree,
   isCanvasDrawing,
@@ -48,13 +51,16 @@ import {
   loadCurrentState,
   loadLog,
   loadMeta,
+  untilVisible,
   useBlobPreviewCache,
+  useFileHeading,
   useNarrow,
   versionMismatch,
   waitForRetry,
   withBoundedRetry,
   withoutCanvasFolder,
   type LoadedCurrentState,
+  type LoadedLog,
 } from "./viewFiles";
 
 type LinkEditor = typeof import("./LinkDocumentEditor").LinkDocumentEditor;
@@ -99,6 +105,7 @@ type ViewerState =
       files: SharedFile[];
       nextCursor: number;
       epochLogFloor: number;
+      resetting?: boolean;
     };
 
 type ReadyState = Extract<ViewerState, { status: "ready" }>;
@@ -195,7 +202,7 @@ async function establishSession(
   pending: { secret: string | null },
   agentLink: { secret: string | null },
   signal?: AbortSignal,
-): Promise<string> {
+): Promise<{ session: string; current?: unknown }> {
   const fragment = location.hash.slice(1);
   if (/^[A-Za-z0-9_-]{43}$/u.test(fragment)) pending.secret = fragment;
   const secret = pending.secret;
@@ -206,7 +213,7 @@ async function establishSession(
         fetchShareWeb("/api/exchange", {
           method: "POST",
           credentials: "same-origin",
-          headers: { "content-type": "application/json" },
+          headers: { "content-type": "application/json", "x-dohc-link-files": "1" },
           body: JSON.stringify({ secret }),
           ...(signal ? { signal } : {}),
         }),
@@ -221,19 +228,19 @@ async function establishSession(
       if (response.status >= 400 && response.status < 500) pending.secret = null;
       throw (await versionMismatch(response)) ?? new Error("refused");
     }
-    const body = (await response.json()) as { session?: unknown };
+    const body = (await response.json()) as { session?: unknown; current?: unknown };
     if (typeof body.session !== "string" || !/^[A-Za-z0-9_-]{12}$/u.test(body.session)) {
       throw new Error("refused");
     }
     agentLink.secret = secret;
     pending.secret = null;
     history.replaceState(null, "", `/s/${body.session}${location.search}`);
-    return body.session;
+    return { session: body.session, current: body.current };
   }
   if (location.hash) scrubFragment();
   const pathSession = SESSION_PATH.exec(location.pathname)?.[1];
   if (!pathSession) throw new Error("refused");
-  return pathSession;
+  return { session: pathSession };
 }
 
 function relativeTime(timestamp: number, now: number): string {
@@ -417,9 +424,12 @@ function OpenInDohc(props: { session: string }) {
 
 export function App() {
   const [state, setState] = useState<ViewerState>({ status: "loading" });
-  const blobCache = useBlobPreviewCache(
-    state.status === "ready" ? `${state.session}:${state.meta.access}` : null,
-  );
+  const previewScope =
+    state.status === "ready" && !state.resetting
+      ? JSON.stringify([state.session, state.meta.access, state.epochLogFloor])
+      : null;
+  const blobCache = useBlobPreviewCache(previewScope);
+  const heading = useFileHeading(previewScope);
   const [loadAttempt, setLoadAttempt] = useState(0);
   const pendingExchange = useRef<{ secret: string | null }>({ secret: null });
   const agentLink = useRef<{ secret: string | null }>({ secret: null });
@@ -517,12 +527,15 @@ export function App() {
     const controller = new AbortController();
     void (async () => {
       try {
-        const session = await establishSession(
+        const opened = await establishSession(
           pendingExchange.current,
           agentLink.current,
           controller.signal,
         );
-        const log = await loadCurrentState(session, controller.signal);
+        const { session } = opened;
+        // A short list comes with the answer that opened the link. Any other is asked for.
+        const log =
+          currentState(opened.current) ?? (await loadCurrentState(session, controller.signal));
         const files = filesFromAccumulator(log.fileAccumulator);
         if (current) {
           setSelectedPath(fileInHistory());
@@ -620,6 +633,7 @@ export function App() {
           : metaAtAccess(loaded.meta, latest.meta.access);
       const nextState: ReadyState = {
         ...previous,
+        resetting: false,
         meta,
         fileAccumulator: loaded.fileAccumulator,
         files: filesFromAccumulator(loaded.fileAccumulator),
@@ -660,8 +674,20 @@ export function App() {
     refreshReadyStateRef.current = refresh;
     void (async () => {
       let retryDelayMs = RETRY_INITIAL_MS;
+      let holdMs = VIEW_LOG_HOLD_MS;
+      let reload = false;
+      // What was read of a long catch-up. A file can be missing halfway, so the list waits for the end.
+      let halfway: { shown: ReadyState; log: LoadedLog } | null = null;
       for (;;) {
         if (!current) return;
+        // Everyone on a link shares a few waiting reads, so a hidden tab starts none.
+        if (document.visibilityState === "hidden") {
+          await untilVisible(sessionController.signal);
+          // Reads what was missed at once, then waits for more.
+          holdMs = 0;
+          retryDelayMs = RETRY_INITIAL_MS;
+          continue;
+        }
         if (refreshInFlight) {
           // oxlint-disable-next-line typescript/await-thenable -- await needed: refresh() assigns refreshInFlight, which TypeScript's narrowing misses
           await refreshInFlight;
@@ -669,6 +695,17 @@ export function App() {
         }
         const previous = readyStateRef.current;
         if (!previous || previous.session !== readySession) return;
+        if (reload) {
+          if (await refresh()) {
+            reload = false;
+            retryDelayMs = RETRY_INITIAL_MS;
+          } else {
+            await waitForRetry(retryDelayMs, sessionController.signal).catch(() => undefined);
+            retryDelayMs = Math.min(retryDelayMs * 2, RETRY_MAX_MS);
+          }
+          continue;
+        }
+        const start = halfway?.shown === previous ? halfway.log : previous;
         const expectedVersion = operationVersion;
         const requestController = new AbortController();
         followerController = requestController;
@@ -677,24 +714,30 @@ export function App() {
         try {
           const log = await loadLog(
             readySession,
-            previous.nextCursor,
-            new Map(previous.fileAccumulator),
+            start.nextCursor,
+            new Map(start.fileAccumulator),
             MAX_LOG_PAGES,
             requestController.signal,
-            previous.epochLogFloor,
-            VIEW_LOG_HOLD_MS,
+            start.epochLogFloor,
+            holdMs,
             previous.meta.access !== "edit",
+            // This loop tries again itself, so a tab hidden meanwhile stops asking.
+            api,
           );
           readingLog = false;
           const accessVersionAtStart = accessVersionRef.current;
           const meta = await loadMeta(readySession, requestController.signal);
-          if (commit(previous, { ...log, meta }, expectedVersion, accessVersionAtStart) === null) {
-            continue;
-          }
+          const loaded = { ...(log.hasMore ? previous : log), meta };
+          const shown = commit(previous, loaded, expectedVersion, accessVersionAtStart);
+          if (shown === null) continue;
+          // Edit reads another kind of log, so changing to or from it starts again from the list shown.
+          const sameLog = (shown.meta.access === "edit") === (previous.meta.access === "edit");
+          halfway = log.hasMore && sameLog ? { shown, log } : null;
           retryDelayMs = RETRY_INITIAL_MS;
-          const elapsedMs = Date.now() - requestStartedAtMs;
-          if (log.nextCursor === previous.nextCursor && elapsedMs < VIEW_LOG_HOLD_MS) {
-            await waitForRetry(VIEW_LOG_HOLD_MS - elapsedMs, sessionController.signal);
+          const remainingMs = holdMs - (Date.now() - requestStartedAtMs);
+          holdMs = VIEW_LOG_HOLD_MS;
+          if (log.nextCursor === previous.nextCursor && remainingMs > 0) {
+            await waitForRetry(remainingMs, sessionController.signal);
           }
         } catch (error: unknown) {
           if (!current || operationVersion !== expectedVersion) continue;
@@ -706,25 +749,21 @@ export function App() {
           ) {
             try {
               const meta = await loadMeta(readySession, sessionController.signal);
-              if (meta.access !== "edit" && (await refresh())) continue;
+              if (meta.access !== "edit") {
+                applyDiscussionAccess(readySession, meta.access);
+                reload = true;
+                continue;
+              }
             } catch {
               /* The terminal response below handles removed access. */
             }
           }
           if (error instanceof EpochFloorChangedError) {
-            const reloaded = await refresh();
-            if (reloaded) {
-              retryDelayMs = RETRY_INITIAL_MS;
-              continue;
-            }
-            const latest = readyStateRef.current;
-            if (!latest || latest.session !== readySession) return;
-            try {
-              await waitForRetry(retryDelayMs, sessionController.signal);
-            } catch {
-              return;
-            }
-            retryDelayMs = Math.min(retryDelayMs * 2, RETRY_MAX_MS);
+            if (error.reason === "epoch")
+              setState((value) =>
+                value.status === "ready" ? { ...value, resetting: true } : value,
+              );
+            reload = true;
             continue;
           }
           if (refuseIfTerminal(error)) return;
@@ -750,7 +789,7 @@ export function App() {
       followerController?.abort();
       sessionController.abort();
     };
-  }, [readySession]);
+  }, [readySession, applyDiscussionAccess]);
 
   const ready = state.status === "ready" ? state : null;
   const meta = ready?.meta ?? null;
@@ -848,16 +887,7 @@ export function App() {
     if (state.status === "version-mismatch") {
       return (
         // The server serves this page, so a reload brings the version it expects, whichever side is older.
-        <StatePage icon="refresh" title="This page does not match its server.">
-          <p>Reload it to get the version the server expects.</p>
-          <button
-            className="handoff-button secondary"
-            type="button"
-            onClick={() => location.reload()}
-          >
-            Reload
-          </button>
-        </StatePage>
+        <VersionMismatchPage />
       );
     }
     if (state.status === "loading") return <Opening />;
@@ -866,7 +896,8 @@ export function App() {
   const tree = withoutCanvasFolder(fullTree);
   const several = files.length > 1;
   const filesShown = several && !editing && !appLanding && (narrow ? filesToggled : !filesToggled);
-  const selectFile = (path: string) => {
+  const selectFile = (path: string, hash?: string) => {
+    heading.select(path, hash);
     if (path !== selected?.path) history.pushState({ file: path }, "", location.href);
     setSelectedPath(path);
     if (narrow) setFilesToggled(false);
@@ -950,6 +981,25 @@ export function App() {
   // A link that holds only apps leads with them, unless a direct ?app= link already leads with its launch card.
   const appsLead = appToOpen === null && files.length === 0 && apps === "some" && !editing;
   const discussion = meta?.channel ? "Channel" : "Comments";
+  const discussionButton = (
+    <button
+      className={surface === "comments" ? "icon-button on" : "icon-button"}
+      type="button"
+      aria-label={discussion}
+      title={discussion}
+      aria-expanded={surface === "comments"}
+      aria-controls="link-discussion"
+      onClick={toggle("comments")}
+    >
+      <Icon name="message" />
+      {!meta?.channel && comments.count > 0 ? (
+        <span>
+          {comments.count}
+          {comments.more ? "+" : ""}
+        </span>
+      ) : null}
+    </button>
+  );
   return (
     <div className={editing ? "viewer link-page editing" : "viewer link-page"}>
       {several && !editing && !appLanding ? (
@@ -1016,25 +1066,7 @@ export function App() {
           </div>
           {editing ? (
             <div className="header-actions">
-              {ready ? (
-                <button
-                  className={surface === "comments" ? "icon-button on" : "icon-button"}
-                  type="button"
-                  aria-label={discussion}
-                  title={discussion}
-                  aria-expanded={surface === "comments"}
-                  aria-controls="link-discussion"
-                  onClick={toggle("comments")}
-                >
-                  <Icon name="message" />
-                  {!meta?.channel && comments.count > 0 ? (
-                    <span>
-                      {comments.count}
-                      {comments.more ? "+" : ""}
-                    </span>
-                  ) : null}
-                </button>
-              ) : null}
+              {ready ? discussionButton : null}
               <div className="editor-bar-slot" ref={setBarSlot}>
                 {editing.linkEditor === "loading" && (
                   <button type="button" className="handoff-button secondary" onClick={stopEditing}>
@@ -1046,23 +1078,7 @@ export function App() {
           ) : (
             <div className="header-actions">
               <span className="freshness">{updated}</span>
-              <button
-                className={surface === "comments" ? "icon-button on" : "icon-button"}
-                type="button"
-                aria-label={discussion}
-                title={discussion}
-                aria-expanded={surface === "comments"}
-                aria-controls="link-discussion"
-                onClick={toggle("comments")}
-              >
-                <Icon name="message" />
-                {!meta?.channel && comments.count > 0 ? (
-                  <span>
-                    {comments.count}
-                    {comments.more ? "+" : ""}
-                  </span>
-                ) : null}
-              </button>
+              {discussionButton}
               {apps === "some" ? (
                 <button
                   className={surface === "apps" ? "icon-button on" : "icon-button"}
@@ -1225,14 +1241,13 @@ export function App() {
                   ) : null}
                   {reads && ready && selected ? (
                     <FileView
-                      // A new file starts with empty preview state, so one file's text
-                      // never renders under another file's kind.
-                      key={`${ready.session}\n${selected.path}\n${selected.blobSha256}`}
+                      scope={previewScope}
                       session={ready.session}
                       file={selected}
                       files={files}
                       cache={blobCache}
                       onSelect={selectFile}
+                      takeHeading={() => heading.take(selected.path)}
                       onStaleBlob={refreshStaleBlob}
                     />
                   ) : !editing && apps === "none" ? (
@@ -1302,6 +1317,7 @@ export function App() {
               hidden={surface !== "apps" && !appsLead}
             >
               <PublishedApps
+                key={ready.session}
                 session={ready.session}
                 onState={setApps}
                 onPublications={reportPublications}

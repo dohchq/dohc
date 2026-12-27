@@ -121,7 +121,6 @@ function fixture(
     onBeforeRestore: vi.fn(async () => release),
     onRestored: vi.fn(),
     onOpenFile: vi.fn(),
-    onOpenCollection: vi.fn(),
     onError:
       vi.fn<(fallback: string, error: unknown, retry: () => void, identity: string) => void>(),
     onSettled: vi.fn<(identity: string) => void>(),
@@ -210,9 +209,12 @@ it("stops the chosen person after one confirm, lists files to check with why, an
       ],
       runsUndone: 2,
       runsLeft: 0,
-      keptFields: [],
+      keptFields: [
+        { id: "record", recordId: 5, field: "Title", path: "trip/schedule" },
+        { id: "document", recordId: null, field: "Title", path: "trip/packing/Tent.md" },
+      ],
       fieldsMissing: 0,
-      runChangesKept: 0,
+      runChangesKept: 2,
       wroteAutomations: false,
       sendsMessages: false,
       unfinished: null,
@@ -243,6 +245,10 @@ it("stops the chosen person after one confirm, lists files to check with why, an
   expect(f.release).toHaveBeenCalledTimes(1);
   expect(f.props.onRestored).toHaveBeenCalledTimes(1);
   expect(screen.getByText("Undid 2 runs of automations ana@example.com changed.")).toBeTruthy();
+  fireEvent.click(screen.getByRole("button", { name: "trip/schedule" }));
+  expect(f.props.onOpenFile).toHaveBeenLastCalledWith("trip/schedule/dataset.json");
+  fireEvent.click(screen.getByRole("button", { name: "trip/packing/Tent.md" }));
+  expect(f.props.onOpenFile).toHaveBeenLastCalledWith("trip/packing/Tent.md");
   fireEvent.click(screen.getByText("trip/packing/automations.yaml"));
   expect(f.props.onOpenFile).toHaveBeenCalledWith("trip/packing/automations.yaml");
   expect(screen.getByText("Changed after ana@example.com by another author.")).toBeTruthy();

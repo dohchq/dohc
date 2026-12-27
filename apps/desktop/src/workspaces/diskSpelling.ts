@@ -81,7 +81,7 @@ export function lookAlikeSpelling(name: string): string {
   return name.replaceAll(";", "\u037e").replaceAll("`", "\u1fef").replaceAll("K", "\u212a");
 }
 
-function swapAsciiCase(name: string): string {
+export function swapAsciiCase(name: string): string {
   return name.replace(/[A-Za-z]/gu, (letter) =>
     letter === letter.toLowerCase() ? letter.toUpperCase() : letter.toLowerCase(),
   );
@@ -91,6 +91,11 @@ export function absentAsNull(error: unknown): null {
   const code = (error as NodeJS.ErrnoException).code;
   if (code === "ENOENT" || code === "ENOTDIR") return null;
   throw error;
+}
+
+/** A dangling link still occupies its name. */
+export async function entryExists(path: string): Promise<boolean> {
+  return (await lstat(path).catch(absentAsNull)) !== null;
 }
 
 // Exact names win. Among identity matches, prefer names that fold like the

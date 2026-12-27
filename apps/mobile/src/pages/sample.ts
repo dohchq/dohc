@@ -212,7 +212,7 @@ export function createSampleRelay(workspaceId: string, arrivals = false): OpenSo
     let arriving: ReturnType<typeof setTimeout> | undefined;
     const socket = new RelaySocket(
       (bytes) => {
-        work = work.then(() => take(bytes)).catch(() => socket.end());
+        work = work.then(() => take(bytes)).catch(() => socket.close());
       },
       () => {
         clearTimeout(arriving);
@@ -234,7 +234,7 @@ export function createSampleRelay(workspaceId: string, arrivals = false): OpenSo
             await transfer({ purpose: "applied-update", journalCursor: cursor }, update);
             flush();
           })
-          .catch(() => socket.end());
+          .catch(() => socket.close());
       }, ms);
     }
 
@@ -369,12 +369,8 @@ class RelaySocket implements LiveSocket {
     });
   }
 
-  close() {
-    this.end();
-  }
-
   /** Either side ends the connection; the page hears the close at once, as the test socket in liveFixtures.ts does. */
-  end() {
+  close() {
     if (this.readyState === 3) return;
     this.readyState = 3;
     this.ended();

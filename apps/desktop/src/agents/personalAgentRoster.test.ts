@@ -26,15 +26,13 @@ interface FakeRelay {
   revision: number;
   agents: RelayAgent[];
   requests: string[];
-  bodies: unknown[];
   refuse: number | null;
   holdReads: boolean;
   held: Array<() => void>;
-  offline: boolean;
   fetch: typeof fetch;
 }
 
-function relayAgent(overrides: Partial<RelayAgent> = {}): RelayAgent {
+function relayAgent(): RelayAgent {
   return {
     agentId: AGENT_ID,
     name: "Grok Bot",
@@ -46,25 +44,21 @@ function relayAgent(overrides: Partial<RelayAgent> = {}): RelayAgent {
     signedInAtMs: 5,
     lastActionAtMs: null,
     reach: [{ workspaceId: "ws-1", level: "view" }],
-    ...overrides,
   };
 }
 
-function fakeRelay(agents: RelayAgent[] = [relayAgent()]): FakeRelay {
+function fakeRelay(): FakeRelay {
   const relay: FakeRelay = {
     revision: 3,
-    agents,
+    agents: [relayAgent()],
     requests: [],
-    bodies: [],
     refuse: null,
     holdReads: false,
     held: [],
-    offline: false,
     fetch: async (input, init) => {
       const request = new Request(input, init);
       const path = new URL(request.url).pathname;
       relay.requests.push(`${request.method} ${path}`);
-      if (relay.offline) throw new TypeError("fetch failed");
       if (request.method === "GET" && path === "/sync/personal-agents") {
         const answer = {
           ok: true,
@@ -80,19 +74,9 @@ function fakeRelay(agents: RelayAgent[] = [relayAgent()]): FakeRelay {
       const [, id, kind] = /^\/sync\/personal-agents\/([^/]+)\/([a-z-]+)$/u.exec(path) ?? [];
       const agent = relay.agents.find((entry) => entry.agentId === decodeURIComponent(id ?? ""));
       if (!agent) return Response.json({ ok: false, error: "not found" }, { status: 404 });
-      const body =
-        request.method === "PUT"
-          ? ((await request.json()) as Partial<RelayAgent> & { revision?: number })
-          : {};
-      if (request.method === "PUT") relay.bodies.push(body);
-      if (kind === "reach" && body.revision !== relay.revision)
-        return Response.json({ ok: false, error: "conflict" }, { status: 409 });
-      if (kind === "name" && body.name) agent.name = body.name;
-      if (kind === "hue" && body.hue) agent.hue = body.hue;
-      if (kind === "reach" && body.reach) agent.reach = body.reach;
-      if (kind === "sign-out") agent.status = "signed_out";
-      if (kind === "remove") agent.status = "removed";
-      if (kind === "restore") agent.status = "signed_out";
+      if (request.method !== "PUT" || kind !== "name") throw Error("Unexpected roster change");
+      const { name } = (await request.json()) as { name: string };
+      agent.name = name;
       relay.revision += 1;
       return Response.json({ ok: true, revision: relay.revision, agent: { ...agent } });
     },
@@ -100,17 +84,16 @@ function fakeRelay(agents: RelayAgent[] = [relayAgent()]): FakeRelay {
   return relay;
 }
 
-function setup(relay: FakeRelay, signedIn: { key: string } | null = { key: KEY }) {
+function setup(relay: FakeRelay) {
   const pushed: PersonalAgentsEvent[] = [];
   const unauthorized = vi.fn(async () => {});
-  const session = (): PersonalAgentSession | null =>
-    signedIn && {
-      key: signedIn.key,
-      origin: "https://relay.test",
-      relay: { baseUrl: "https://relay.test", token: "user:ana", fetch: relay.fetch },
-      isCurrent: () => true,
-      unauthorized,
-    };
+  const session = (): PersonalAgentSession => ({
+    key: KEY,
+    origin: "https://relay.test",
+    relay: { baseUrl: "https://relay.test", token: "user:ana", fetch: relay.fetch },
+    isCurrent: () => true,
+    unauthorized,
+  });
   const roster = createPersonalAgentRoster({
     session: async () => session(),
     onChanged: (view) => {

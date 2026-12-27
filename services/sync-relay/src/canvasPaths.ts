@@ -1,5 +1,5 @@
 import { CanvasFolder, inkPath } from "@dohc/workspace-contracts/canvas";
-import { pathCollisionKey } from "./pathCollisionKey";
+import { pathCollisionKey } from "@dohc/workspace-contracts/path-floor";
 
 // Paths a canvas folder gives meaning to. A canvas folder sits at the workspace root.
 

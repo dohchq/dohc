@@ -1,4 +1,6 @@
+import { chatMessage } from "../server/testMessages";
 import { describe, expect, it } from "vitest";
+import { deferred } from "../server/testServer";
 import type { AccountWorkspace } from "../server/api";
 import type { NoticeRecord } from "../server/notices";
 import type { WorkspaceList } from "../server/workspaceList";
@@ -35,24 +37,13 @@ const listed: WorkspaceList = {
   pending: new Set(),
 };
 
-const message = (fields: Partial<ChatMessage> = {}): ChatMessage => ({
-  id: "m1",
-  threadId: "t1",
-  authorKind: "human",
-  authorName: "Maya Chen",
-  body: "Can you check the train times?",
-  createdAtMs: 1,
-  parentMessageId: null,
-  attachments: [],
-  needsDecision: false,
-  decisionState: null,
-  options: [],
-  optionDetails: [],
-  chosenOption: null,
-  resolvedByMessageId: null,
-  reactions: [],
-  ...fields,
-});
+const message = (fields: Partial<ChatMessage> = {}): ChatMessage =>
+  chatMessage({
+    id: "m1",
+    threadId: "t1",
+    body: "Can you check the train times?",
+    ...fields,
+  });
 const thread = (messages: readonly ChatMessage[], id = "t1"): ChatThread => ({
   kind: "thread",
   id,
@@ -70,6 +61,21 @@ const actionFor = (record: NoticeRecord, read: TargetRead) =>
   });
 
 describe("which Notice offers Reply", () => {
+  it("does not label phone targets as computer-only when the workspace list failed", () => {
+    const context = {
+      list: { status: "failed", problem: "offline" } as const,
+      signIn: null,
+      reads: new Map(),
+    };
+    expect(noticeAction(mention, context).kind).toBe("pending");
+    expect(noticeAction({ ...mention, target: { path: "notes.md" } }, context).kind).toBe(
+      "pending",
+    );
+    expect(noticeAction({ ...mention, target: { path: "archive.zip" } }, context).kind).toBe(
+      "elsewhere",
+    );
+  });
+
   it("checks the exact message ID and thread, never another message or its author", () => {
     // Another message in the thread, even by the same author, isn't the one the Notice names.
     expect(actionFor(mention, readOf(thread([message({ id: "m2" })]))).kind).toBe("open");
@@ -88,13 +94,6 @@ describe("which Notice offers Reply", () => {
   });
 });
 
-function deferred<T>() {
-  let resolve!: (value: T) => void;
-  const promise = new Promise<T>((yes) => {
-    resolve = yes;
-  });
-  return { promise, resolve };
-}
 const settle = () => new Promise((resolve) => setTimeout(resolve, 0));
 const answer = (value: ChatThread): Read<ChatThread | MissingChat> => ({
   value,
@@ -110,6 +109,7 @@ function harness(isCurrent = () => true) {
   }[] = [];
   const targets = createNoticeTargets({
     signIn: { isCurrent },
+    readChats: async () => ({ value: [], cursor: "0.0.0" }),
     read: (workspaceId, threadId, signal) => {
       const next = deferred<Read<ChatThread | MissingChat>>();
       calls.push({ workspaceId, threadId, signal, answer: next });

@@ -1,5 +1,6 @@
 import { useEffect, useId, useRef, useState } from "react";
 import { Check, ChevronDown, FileDown, Trash2 } from "lucide-react";
+import type { DatasetDeletePreview } from "@dohc/cli/dataset";
 import type { DatasetCursor } from "@dohc/app-backend-runtime/journal";
 import { sameCursor } from "../datasetCursor";
 import { Overlay } from "./Overlay";
@@ -17,17 +18,6 @@ import {
 import { CollectionAffectedApps } from "./CollectionAffectedApps";
 import { CollectionRecoveryExportDialog } from "./CollectionRecoveryExportDialog";
 
-export interface CollectionDeletePreview {
-  cursor: DatasetCursor;
-  reviewToken: string;
-  name: string;
-  archived: boolean;
-  generation: number;
-  reason: string;
-  apps: Array<{ appId: string; binding: { operationIds: string[] } }>;
-  nextCursor: string | null;
-  irreversible: true;
-}
 export interface CollectionDeleteDialogProps {
   workspaceId: string;
   datasetId: string;
@@ -37,7 +27,7 @@ export interface CollectionDeleteDialogProps {
   onLoad(
     input: { workspaceId: string; datasetId: string; after?: string; limit: number },
     signal: AbortSignal,
-  ): Promise<CollectionDeletePreview>;
+  ): Promise<DatasetDeletePreview>;
   onDelete(
     input: {
       workspaceId: string;
@@ -48,8 +38,8 @@ export interface CollectionDeleteDialogProps {
     },
     signal: AbortSignal,
   ): Promise<{ deleted: true; datasetId: string }>;
-  onExport?(signal: AbortSignal): Promise<string | null>;
-  onSaved?(path: string): void;
+  onExport(signal: AbortSignal): Promise<string | null>;
+  onSaved(path: string): void;
   onClose(): void;
   onDeleted(): void;
   onError(message: string, error: unknown, retry?: (() => void) | null): void;
@@ -59,7 +49,7 @@ export function CollectionDeleteDialog(props: CollectionDeleteDialogProps) {
   return <Delete key={`${props.workspaceId}:${props.datasetId}`} {...props} />;
 }
 function Delete(props: CollectionDeleteDialogProps) {
-  const [page, setPage] = useState<CollectionDeletePreview | null>(null),
+  const [page, setPage] = useState<DatasetDeletePreview | null>(null),
     [busy, setBusy] = useState(false);
   const [acknowledged, setAcknowledged] = useState(false),
     [exported, setExported] = useState(false),
@@ -72,7 +62,7 @@ function Delete(props: CollectionDeleteDialogProps) {
     lock = useRef(false),
     lifetime = useRef(new AbortController()),
     panelRef = useRef<HTMLDivElement>(null);
-  // The first control: Save recovery file, which works while the apps load, or else Cancel.
+  // Save recovery file works while the apps load.
   useOpeningFocus(() => panelRef.current && modalFocusableElements(panelRef.current)[0]);
   const scope = { workspaceId: props.workspaceId, datasetId: props.datasetId };
   async function load(after?: string) {
@@ -82,14 +72,7 @@ function Delete(props: CollectionDeleteDialogProps) {
     try {
       const result = await props.onLoad({ ...scope, after, limit: 50 }, lifetime.current.signal);
       if (!alive.current || request.current !== token) return;
-      if (
-        !result.irreversible ||
-        !/^[a-f0-9]{64}$/.test(result.reviewToken) ||
-        result.cursor.datasetId !== props.datasetId ||
-        result.cursor.workspaceId !== props.workspaceId ||
-        result.name !== props.name
-      )
-        throw Error("dohc returned a different Collection.");
+      if (result.name !== props.name) throw Error("dohc returned a different Collection.");
       // Delete sends the first page's cursor and review token, so a later page from another state starts the review again.
       if (
         after &&
@@ -185,50 +168,48 @@ function Delete(props: CollectionDeleteDialogProps) {
             </p>
             <p className="text-danger">This cannot be undone on this host.</p>
           </ConfirmationHead>
-          {props.onExport && (
-            <div className="flex flex-col gap-1">
-              <ConfirmEscape
-                action={
-                  <SecondaryButton
-                    size="row"
-                    className={FOCUS_RING}
-                    disabled={deleting}
-                    onClick={() => setExporting(true)}
-                  >
-                    <FileDown size={13} aria-hidden />
-                    {exported ? "Save again" : "Save recovery file"}
-                  </SecondaryButton>
-                }
-              >
-                A recovery file can restore it on another host. To restore it there, ask your agent.
-                {exported && (
-                  <span className="mt-1 flex items-center gap-1 text-[12px] text-success">
-                    <Check size={12} aria-hidden />
-                    Recovery file saved
-                  </span>
-                )}
-              </ConfirmEscape>
-              <div>
-                <GhostButton
-                  className={`-ml-2 ${FOCUS_RING}`}
-                  aria-expanded={details}
-                  aria-controls={detailsId}
-                  onClick={() => setDetails((open) => !open)}
+          <div className="flex flex-col gap-1">
+            <ConfirmEscape
+              action={
+                <SecondaryButton
+                  size="row"
+                  className={FOCUS_RING}
+                  disabled={deleting}
+                  onClick={() => setExporting(true)}
                 >
-                  {details ? "Hide details" : "Details"}
-                  <ChevronDown
-                    size={12}
-                    aria-hidden
-                    className={`transition-transform ${details ? "rotate-180" : ""}`}
-                  />
-                </GhostButton>
-                <p id={detailsId} hidden={!details} className="m-0 mt-1 text-[13px] text-muted">
-                  The host needs this workspace's identity and must never have stored or deleted
-                  this Collection.
-                </p>
-              </div>
+                  <FileDown size={13} aria-hidden />
+                  {exported ? "Save again" : "Save recovery file"}
+                </SecondaryButton>
+              }
+            >
+              A recovery file can restore it on another host. To restore it there, ask your agent.
+              {exported && (
+                <span className="mt-1 flex items-center gap-1 text-[12px] text-success">
+                  <Check size={12} aria-hidden />
+                  Recovery file saved
+                </span>
+              )}
+            </ConfirmEscape>
+            <div>
+              <GhostButton
+                className={`-ml-2 ${FOCUS_RING}`}
+                aria-expanded={details}
+                aria-controls={detailsId}
+                onClick={() => setDetails((open) => !open)}
+              >
+                {details ? "Hide details" : "Details"}
+                <ChevronDown
+                  size={12}
+                  aria-hidden
+                  className={`transition-transform ${details ? "rotate-180" : ""}`}
+                />
+              </GhostButton>
+              <p id={detailsId} hidden={!details} className="m-0 mt-1 text-[13px] text-muted">
+                The host needs this workspace's identity and must never have stored or deleted this
+                Collection.
+              </p>
             </div>
-          )}
+          </div>
           <CollectionAffectedApps
             page={page}
             failed={failed !== null}
@@ -264,7 +245,7 @@ function Delete(props: CollectionDeleteDialogProps) {
           </div>
         </ConfirmationCard>
       </Overlay>
-      {exporting && props.onExport && (
+      {exporting && (
         <CollectionRecoveryExportDialog
           collectionName={props.name}
           onExport={props.onExport}
@@ -273,7 +254,7 @@ function Delete(props: CollectionDeleteDialogProps) {
           onSaved={(path) => {
             if (!alive.current) return;
             setExported(true);
-            props.onSaved?.(path);
+            props.onSaved(path);
           }}
         />
       )}

@@ -1,5 +1,4 @@
 import {
-  chmod,
   mkdir,
   mkdtemp,
   readFile,
@@ -18,7 +17,9 @@ import { describeDatasetRevision } from "@dohc/security-contract/dataset-artifac
 import type { DatasetDefinition } from "@dohc/security-contract/dataset";
 import { fixture, limits } from "../../../../services/sync-relay/src/datasetTestFixture";
 import { createSyncRelayHandler } from "../../../../services/sync-relay/src/server";
+import { openAppSession } from "../testing/openAppSession";
 import { sourceCaptureAdapter } from "../testing/sourceCaptureAdapter";
+import { withUnreadablePath } from "../testing/withUnreadablePath";
 import { createOwnerAppPublicationHandler } from "../ipc/ownerAppPublicationIpc";
 import { OwnerAppPublicationResult } from "../ipc/ownerAppPublicationContract";
 import { compileClosedApp } from "./closedAppCompiler";
@@ -212,8 +213,7 @@ async function memberWorkspace() {
     reach: undefined as unknown,
   };
   const workspace = { workspaceId: "local", shareView, rootPath: "D:/Team Drive/ws" };
-  const memberCalls: string[] = [];
-  const named = () =>
+  const data = () =>
     createNamedDatasetData({
       workspaceId: "local",
       shareView,
@@ -235,17 +235,6 @@ async function memberWorkspace() {
         return readDatasetResponse(response, path.split("/").at(-1)!, AbortSignal.timeout(30_000));
       },
     });
-  const data = () => {
-    const member = named();
-    return {
-      ...member,
-      describe: (datasetId: string) => (memberCalls.push("describe"), member.describe(datasetId)),
-      invoke: ((input) => (
-        memberCalls.push("invoke"),
-        member.invoke(input)
-      )) as typeof member.invoke,
-    };
-  };
   const synced: string[] = [];
   const sources = new Map([
     ["trips/dataset.json", JSON.stringify(trips)],
@@ -255,9 +244,6 @@ async function memberWorkspace() {
     ["budget/schema.sql", schemaSql],
     ["budget/actions.js", operationSource],
   ]);
-  const compileDataset = vi.fn((source: string, path: string) =>
-    compileDatasetOperations(source, path),
-  );
   const runBrowser = vi.fn(async (_input: AppFrontendBrowserVerifyInput) => ({
     ok: true,
     stage: "complete" as const,
@@ -282,10 +268,7 @@ async function memberWorkspace() {
     databasePath: join(directory, "local.approvals.sqlite"),
     lifetime: lifetime.signal,
     data: async () => data(),
-    edits: async (datasetId) =>
-      personalAppEdits(shareView, async () =>
-        datasetId === id(1) ? "trips/dataset.json" : "budget/dataset.json",
-      ),
+    edits: () => personalAppEdits(shareView),
   });
   cleanups.push(() => apps.close());
   const launcher = await createLocalAppLaunchHost({
@@ -325,7 +308,11 @@ async function memberWorkspace() {
       if (asks === null) waiting.delete(appRoot);
       else waiting.set(appRoot, asks.words);
     },
-    verify: () => ({ compileDataset, datasetRuntime: {}, runBrowser }),
+    verify: () => ({
+      compileDataset: (source, path) => compileDatasetOperations(source, path),
+      datasetRuntime: {},
+      runBrowser,
+    }),
   });
   const doorway = {
     sharesChanged() {},
@@ -433,30 +420,17 @@ async function memberWorkspace() {
     });
     sources.set("trips/dataset.json", JSON.stringify(definition));
   };
-  const grantBudget = () =>
-    host.setDataGrant(actor, {
-      workspaceId: "w",
-      datasetId: budget.datasetId,
-      grantId: "ana-grant",
-      grant: {
-        revision: 1,
-        revisionSha256: revisions[1]!.revisionSha256,
-        operationIds: [id(25)],
-        discover: true,
-      },
-    });
   return {
     f,
     directory,
     shareView,
     workspace,
     propose,
-    grantBudget,
     renameTrips,
-    sources,
-    operationSource,
-    memberCalls,
-    compileDataset,
+    shareByName(paths: string[], access: "view" | "edit") {
+      shareView.grantedSelector = { paths, versionId: null, access, wholeWorkspace: undefined };
+      shareView.fromLink = false;
+    },
     runBrowser,
     apps,
     synced,
@@ -478,13 +452,7 @@ const APP_ACCESS = "in dohc: open Your apps on that canvas and choose App access
 /** An app on the shared list that Ana can change in what it asks for and what it shows. */
 async function tripApp() {
   const m = await memberWorkspace();
-  m.shareView.grantedSelector = {
-    paths: ["canvas-1"],
-    versionId: null,
-    access: "edit",
-    wholeWorkspace: undefined,
-  };
-  m.shareView.fromLink = false;
+  m.shareByName(["canvas-1"], "edit");
   let edits = 0;
   const save = async (operations: string[]) => {
     const folder = await m.writeApp("trip", { datasetId: id(1), operations });
@@ -735,20 +703,11 @@ it("lets a member compile, approve, and launch a Personal app that runs a grante
   });
   const launched = await m.invoke({ action: "launchLocal", publicationId });
   if (launched.kind !== "localLaunched") throw new Error("Not launched");
-  const url = new URL(launched.url);
-  const post = (path: string, body: unknown, headers: Record<string, string> = {}) =>
-    fetch(url.origin + path, {
-      method: "POST",
-      headers: { origin: url.origin, "content-type": "application/json", ...headers },
-      body: JSON.stringify(body),
-    });
-  const session = (await (await post("/session", { handoff: url.hash.slice(1) })).json()) as {
-    proof: string;
-  };
+  const { post, proof } = await openAppSession(launched.url);
   const read = await post(
     "/backend",
     { id: "one", op: "backend.invoke", operation: "read", idempotencyKey: "read-1", input: {} },
-    { "x-dohc-app-proof": session.proof },
+    { "x-dohc-app-proof": proof },
   );
   expect(read.status).toBe(200);
   expect(await read.json()).toMatchObject({
@@ -767,11 +726,12 @@ it("refuses a Personal app actions the member's grant does not show, owner actio
       { operationIds: [id(5)], linkReads: [{ operationId: id(5), fieldIds: [id(4)] }] },
       /cannot use linkReads/,
     ],
+    ["names", { operations: ["read"], fieldNames: true }, /cannot use fieldNames/],
     ["hidden", { datasetPath: "budget/dataset.json", operations: ["read"] }, /not found/],
     [
       "by-id",
       { datasetId: id(1), operations: ["read", "edit"] },
-      /edit changes records\. Name Trips by its dataset\.json path in app\.publish\.json to change records\./,
+      "edit changes records, and you can only view Trips. Remove it from app.publish.json.",
     ],
   ] as const) {
     await m.writeApp(appRoot, dataset);
@@ -800,21 +760,14 @@ it("refuses a Personal app actions the member's grant does not show, owner actio
 
 it("runs only read-only actions in a Personal app while the share is at View", async () => {
   const m = await memberWorkspace();
-  const share = (access: string) => ({
-    paths: ["trips"],
-    versionId: null,
-    access,
-    wholeWorkspace: undefined,
-  });
-  m.shareView.fromLink = false;
-  m.shareView.grantedSelector = share("view");
+  m.shareByName(["trips"], "view");
   await m.writeApp("trip", { operations: ["read", "edit"] });
   await expect(m.invoke({ action: "prepareLocal", appRoot: "trip" })).rejects.toThrow(
     /edit changes records, and you can only view Trips/,
   );
-  m.shareView.grantedSelector = share("edit");
+  m.shareByName(["trips"], "edit");
   const { publicationId } = await m.approve("trip");
-  m.shareView.grantedSelector = share("view");
+  m.shareByName(["trips"], "view");
   const request = async (operation: string) =>
     m.apps.backend.request(publicationId, "invoke", {
       authorityRevision: 1,
@@ -838,13 +791,7 @@ it("keeps the owner's publishing actions refused in a joined workspace, and Pers
     { action: "revokeCollection", publicationId: hash, expectedAuthorityRevision: 1 },
   ])
     await expect(m.invoke(request)).rejects.toThrow("Only the original workspace");
-  m.shareView.grantedSelector = {
-    paths: ["trips"],
-    versionId: null,
-    access: "edit",
-    wholeWorkspace: undefined,
-  };
-  m.shareView.fromLink = false;
+  m.shareByName(["trips"], "edit");
   // A named share builds them too, until it ends. A copy that lost its recipient builds none.
   expect(await m.invoke({ action: "personalFolder" })).toMatchObject({ kind: "personalFolder" });
   m.shareView.recipientUserId = undefined;
@@ -883,13 +830,7 @@ it("keeps the owner's publishing actions refused in a joined workspace, and Pers
 
 it("builds a Personal app in a canvas share on a list the share includes, named by its id", async () => {
   const m = await memberWorkspace();
-  m.shareView.grantedSelector = {
-    paths: ["canvas-1"],
-    versionId: null,
-    access: "view",
-    wholeWorkspace: undefined,
-  };
-  m.shareView.fromLink = false;
+  m.shareByName(["canvas-1"], "view");
   for (const [appRoot, dataset, refusal] of [
     ["writes", { datasetId: id(1), operations: ["read", "edit"] }, /you can only view Trips/],
     ["ungranted", { datasetId: id(1), operations: ["remove"] }, /remove is not an action/],
@@ -939,13 +880,7 @@ it("builds a Personal app in a canvas share on a list the share includes, named 
 
 it("keeps the receiving account's Personal apps from another account signed in here", async () => {
   const m = await memberWorkspace();
-  m.shareView.grantedSelector = {
-    paths: ["canvas-1"],
-    versionId: null,
-    access: "edit",
-    wholeWorkspace: undefined,
-  };
-  m.shareView.fromLink = false;
+  m.shareByName(["canvas-1"], "edit");
   await m.writeApp("trip", { datasetId: id(1), operations: ["read"] });
   const { publicationId } = await m.approve("trip");
   const refusal =
@@ -969,7 +904,7 @@ it("keeps the receiving account's Personal apps from another account signed in h
   });
 }, 60_000);
 
-it("looks up a Collection's folder for its edit level only in a joined workspace", async () => {
+it("keeps a membership copy read-only even with an old Edit grant and honors a named Edit share", async () => {
   const m = await memberWorkspace();
   m.shareView.reach = {
     signature: "s1",
@@ -979,19 +914,9 @@ it("looks up a Collection's folder for its edit level only in a joined workspace
     groupDefault: "edit",
     groups: [],
   };
-  const path = vi.fn(async () => "trips/dataset.json");
-  expect(await personalAppEdits(m.shareView, path)).toBe(false);
-  expect(path).toHaveBeenCalledOnce();
-  path.mockClear();
-  m.shareView.grantedSelector = {
-    paths: ["canvas-1"],
-    versionId: null,
-    access: "edit",
-    wholeWorkspace: undefined,
-  };
-  m.shareView.fromLink = false;
-  expect(await personalAppEdits(m.shareView, path)).toBe(true);
-  expect(path).not.toHaveBeenCalled();
+  expect(personalAppEdits(m.shareView)).toBe(false);
+  m.shareByName(["canvas-1"], "edit");
+  expect(personalAppEdits(m.shareView)).toBe(true);
 });
 
 it("refuses to verify a Personal app's view-only writes, owner actions, or anything but its folder on Main", async () => {
@@ -1027,16 +952,7 @@ it("checks a Personal app at View access in a copy left from a membership", asyn
   m.runBrowser.mockImplementationOnce(async (input) => {
     const started = await input.startSession();
     try {
-      const url = new URL(started.url);
-      const post = (path: string, body: unknown, headers: Record<string, string> = {}) =>
-        fetch(url.origin + path, {
-          method: "POST",
-          headers: { origin: url.origin, "content-type": "application/json", ...headers },
-          body: JSON.stringify(body),
-        });
-      const { proof } = (await (await post("/session", { handoff: url.hash.slice(1) })).json()) as {
-        proof: string;
-      };
+      const { post, proof } = await openAppSession(started.url);
       caller = await (
         await post(
           "/backend",
@@ -1070,13 +986,7 @@ const CANVAS = `canvas-${id(70)}`;
 /** A canvas shared with Ana by name at Edit, and one app they built on its list. */
 async function sharedCanvas() {
   const m = await memberWorkspace();
-  m.shareView.grantedSelector = {
-    paths: [CANVAS],
-    versionId: null,
-    access: "edit",
-    wholeWorkspace: undefined,
-  };
-  m.shareView.fromLink = false;
+  m.shareByName([CANVAS], "edit");
   m.workspace.rootPath = join(m.directory, "synced");
   await mkdir(join(m.workspace.rootPath, CANVAS), { recursive: true });
   const folder = await m.writeApp("trip", { datasetId: id(1), operations: ["read"] });
@@ -1207,7 +1117,7 @@ it("takes an offer only from a person the canvas is shared with by name at Edit"
     [{ ended: true }, /by name/],
     [
       { grantedSelector: { ...selector, paths: [], wholeWorkspace: true } },
-      /share the app with its members instead/,
+      /only to a canvas its owner shares with you by name/,
     ],
   ] as Array<[Partial<typeof m.shareView>, RegExp]>) {
     Object.assign(m.shareView, change);
@@ -1269,11 +1179,8 @@ it("keeps a Personal app's wait while its folder can't be read", async () => {
   await m.save(["read", "edit"]);
   await expect(m.approve("trip", "agent")).rejects.toThrow(APP_ACCESS);
   const folder = join(m.directory, "personal-apps", "local", "trip");
-  await chmod(folder, 0o000);
-  try {
+  await withUnreadablePath(folder, async () => {
     expect((await m.check()).source).toBeUndefined();
     expect(m.waiting.size).toBe(1);
-  } finally {
-    await chmod(folder, 0o755);
-  }
+  });
 }, 60_000);

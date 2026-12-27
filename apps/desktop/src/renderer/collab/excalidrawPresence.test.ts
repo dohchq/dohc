@@ -1,6 +1,7 @@
 import type { ExcalidrawImperativeAPI } from "@excalidraw/excalidraw/types";
 import { describe, expect, it, vi } from "vitest";
 import * as Y from "yjs";
+import { deferred } from "../../testing/deferred";
 import { bindDocPresence } from "./docPresence";
 import { bindExcalidrawPresence } from "./excalidrawPresence";
 import type { PresencePeer, PresenceSnapshot, PresenceTransport } from "./presenceChannel";
@@ -9,7 +10,6 @@ function sharedRelay() {
   const entries = new Map<string, PresencePeer>();
   let version = 0;
   const waiters = new Set<(snapshot: PresenceSnapshot) => void>();
-  let publishes = 0;
   const snapshot = (): PresenceSnapshot => ({
     version,
     peers: [...entries.values()].map((peer) => ({ ...peer })),
@@ -22,7 +22,6 @@ function sharedRelay() {
   };
   const make = (): PresenceTransport => ({
     async publish({ clientId, state }) {
-      publishes += 1;
       entries.set(clientId, {
         faceToken: `user-${clientId}`,
         sessionToken: clientId,
@@ -54,7 +53,7 @@ function sharedRelay() {
       });
     },
   });
-  return { make, publishes: () => publishes };
+  return { make };
 }
 
 function fakeApi() {
@@ -70,6 +69,77 @@ async function flush(): Promise<void> {
 }
 
 describe("Excalidraw presence", () => {
+  it("shows a collaborator on the first update after rejoining the same drawing", async () => {
+    const relay = sharedRelay();
+    const { api, updateScene } = fakeApi();
+    const transport = relay.make();
+    const delayed = deferred();
+    const localDoc = new Y.Doc();
+    const remoteDoc = new Y.Doc();
+    const local = bindExcalidrawPresence({
+      doc: localDoc,
+      transport,
+      topic: "scene-1",
+      clientId: "bob",
+      displayName: "Bob",
+      getApi: () => api,
+    });
+    const join = () =>
+      bindExcalidrawPresence({
+        doc: remoteDoc,
+        transport: relay.make(),
+        topic: "scene-1",
+        clientId: "alice",
+        displayName: "Alice",
+        getApi: () => null,
+      });
+    const alice = () => updateScene.mock.lastCall![0].collaborators.get("alice");
+    let remote = join();
+    try {
+      await flush();
+      remote.updatePointer({ pointer: { x: 8, y: 4, tool: "pointer" }, button: "up" });
+      await flush();
+      expect(alice()?.pointer).toEqual({ x: 8, y: 4, tool: "pointer" });
+
+      // Bob's own pointer update takes a snapshot while Alice is still here.
+      // Hold that reply until the poll has reported her departure.
+      const publish = transport.publish;
+      vi.spyOn(transport, "publish").mockImplementationOnce(async (input) => {
+        const snapshot = await publish(input);
+        await delayed.promise;
+        return snapshot;
+      });
+      local.updatePointer({ pointer: { x: 1, y: 2, tool: "pointer" }, button: "up" });
+      await flush();
+      expect(transport.publish).toHaveBeenCalledOnce();
+      await remote.destroy();
+      await flush();
+      expect(alice()).toBeUndefined();
+
+      delayed.resolve();
+      await flush();
+      expect(alice()).toBeUndefined();
+
+      // The same document starts a fresh awareness clock, with no pointer yet.
+      remote = join();
+      await flush();
+      expect(alice()?.username).toBe("Alice");
+      expect(alice()?.pointer).toBeUndefined();
+
+      // A new request can legitimately see a lower version after the relay restarts.
+      vi.mocked(transport.publish).mockResolvedValueOnce({ version: 1, peers: [] });
+      local.updateSelection({ rectangle: true });
+      await flush();
+      expect(alice()).toBeUndefined();
+    } finally {
+      delayed.resolve();
+      await remote.destroy();
+      await local.destroy();
+      remoteDoc.destroy();
+      localDoc.destroy();
+    }
+  });
+
   it("sanitizes malformed remote display state without unsupported colour overrides", async () => {
     const relay = sharedRelay();
     const api = fakeApi();

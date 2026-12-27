@@ -95,12 +95,11 @@ export async function fileOrigin(
   workspace: SharedPlaces,
   registered: readonly SharedPlaces[],
   realTarget: string,
-  resolve: (path: string) => Promise<string> = realpath,
 ): Promise<"own" | "received"> {
   if (shareViewIsPresent(workspace.shareView)) return "received";
   const holds = async (place: string) => {
     try {
-      return await isInsideOrUnknown(await resolve(place), realTarget);
+      return await isInsideOrUnknown(await realpath(place), realTarget);
     } catch (error) {
       return !(error instanceof Error && "code" in error && error.code === "ENOENT");
     }

@@ -85,11 +85,6 @@ dohc-linux-files = { path = "../dohc-linux-files" }
 dohc-macos-files = { path = "../dohc-macos-files" }
 
 [dev-dependencies]
-# The differential harness parses the workspace-kernel golden fixtures under tests/fixtures
-# (independently-computed hashes) and the crate's extended goldens.
-# Drives the async FilesActor traces (cancellation + deadline through the tokio
-# loop). Also recomputes expected hashes via a second code path (non-tautology).
-sha2 = "0.11"
 tokio = { version = "1", features = ["rt", "rt-multi-thread", "time", "macros"] }
 dohc-engine-testkit = { path = "../dohc-engine-testkit" }
 dohc-test-scratch = { path = "../dohc-test-scratch" }

@@ -22,12 +22,10 @@ export function createShareSkipRecorder<T extends { skippedOps?: ShareSkippedOps
    * the record is gone.
    */
   update: (change: (current: T) => T) => Promise<void>;
-  now?: () => number;
 }): (refusals: readonly ShareViewRefusal[]) => Promise<void> {
-  const now = target.now ?? (() => Date.now());
   return async (refusals) => {
     if (refusals.length === 0) return;
-    const skipped = refusals.map((refusal) => ({ ...refusal, atMs: now() }));
+    const skipped = refusals.map((refusal) => ({ ...refusal, atMs: Date.now() }));
     await target.update((current) => ({
       ...current,
       skippedOps: mergeShareSkippedOps(current.skippedOps, skipped),

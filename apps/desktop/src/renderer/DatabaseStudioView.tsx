@@ -50,18 +50,23 @@ type Row = Record<string, unknown>;
 type SortState = { column: string; direction: "asc" | "desc" } | null;
 type EditKey = { pkColumn: string; rowId: string | number };
 
-// Identity a row edit keys on. SQLite rowid (carried by the snapshot as
-// __dohc_rowid) is always unique; a guessed "id" column may not be — editing
-// one visible row must never update several. Without rowid tables fall back to
-// a single-column declared primary key; with neither, edits are disabled.
 function editKeyFor(table: Table, row: Row): EditKey | null {
-  const rowid = row.__dohc_rowid;
-  if (typeof rowid === "number" || typeof rowid === "bigint") {
-    return { pkColumn: "rowid", rowId: Number(rowid) };
+  if (table.rowIdColumn) {
+    const rowId = row[table.rowIdColumn];
+    if (typeof rowId === "number" && Number.isSafeInteger(rowId)) {
+      return { pkColumn: table.rowIdColumn, rowId };
+    }
+    return null;
   }
   const declared = table.columns.filter((c) => c.primaryKey);
-  if (declared.length === 1) {
-    return { pkColumn: declared[0].name, rowId: String(row[declared[0].name]) };
+  if (declared.length !== 1) return null;
+  const pkColumn = declared[0]!.name;
+  const rowId = row[pkColumn];
+  if (
+    (typeof rowId === "number" && Number.isFinite(rowId)) ||
+    (typeof rowId === "string" && rowId.trim())
+  ) {
+    return { pkColumn, rowId };
   }
   return null;
 }
@@ -70,11 +75,12 @@ function editKeyFor(table: Table, row: Row): EditKey | null {
 function rowLabelOf(table: Table, row: Row, index: number): string {
   const display =
     table.columns.find((c) => c.primaryKey)?.name ??
-    table.columns.find((c) => c.name.toLowerCase() === "id")?.name;
-  return display ? String(row[display]) : String(row.__dohc_rowid ?? index);
+    table.columns.find((c) => c.name.toLowerCase() === "id")?.name ??
+    table.rowIdColumn;
+  return cellText(display ? row[display] : index);
 }
 
-export interface EditingCell {
+interface EditingCell {
   rowKey: string;
   column: string;
   key: EditKey;
@@ -82,11 +88,20 @@ export interface EditingCell {
   value: unknown;
 }
 
-// The edit a cell takes, or null where it takes none: a row without a unique
-// key, and the key column itself (when it's a real column, not rowid).
-export function editOf(table: Table, row: Row, column: string): EditingCell | null {
+function editableCell(key: EditKey | null, column: string, value: unknown): boolean {
+  // A single-line input removes line breaks even when editing another character.
+  return (
+    key !== null &&
+    key.pkColumn !== column &&
+    (value === null ||
+      typeof value === "number" ||
+      (typeof value === "string" && !/[\r\n]/.test(value)))
+  );
+}
+
+function editOf(table: Table, row: Row, column: string): EditingCell | null {
   const key = editKeyFor(table, row);
-  if (!key || column === key.pkColumn) return null;
+  if (!key || !editableCell(key, column, row[column])) return null;
   return { rowKey: editIdentity(key), column, key, value: row[column] };
 }
 
@@ -98,16 +113,16 @@ interface CellWrite {
   table: string;
   key: EditKey;
   column: string;
-  to: string;
+  to: string | number;
 }
 
 function editIdentity(key: EditKey): string {
-  return `${key.pkColumn}\0${String(key.rowId)}`;
+  return JSON.stringify([key.pkColumn, key.rowId]);
 }
 
 function cellText(value: unknown): string {
   if (value === null || value === undefined) return "NULL";
-  if (typeof value === "boolean") return value ? "true" : "false";
+  if (typeof value === "object" && "preview" in value) return String(value.preview);
   return String(value);
 }
 
@@ -140,8 +155,6 @@ function columnDetails(column: Column): string {
 }
 
 function compareCells(a: unknown, b: unknown, numeric: boolean): number {
-  if (a === null || a === undefined) return b === null || b === undefined ? 0 : 1;
-  if (b === null || b === undefined) return -1;
   if (numeric) {
     const left = Number(a);
     const right = Number(b);
@@ -154,18 +167,15 @@ function compareCells(a: unknown, b: unknown, numeric: boolean): number {
 }
 
 function mergeEditPage(snapshot: Snapshot, result: DatabaseEditResult): Snapshot {
-  if (result.path !== snapshot.path || result.page.offset !== 0) return snapshot;
-  let changed = false;
   const tables = snapshot.tables.map((table) => {
     if (table.name !== result.table) return table;
-    changed = true;
     return {
       ...table,
       rows: result.page.rows,
       nextOffset: result.page.nextOffset,
     };
   });
-  return changed ? { ...snapshot, tables } : snapshot;
+  return { ...snapshot, tables };
 }
 
 function withWrite(snapshot: Snapshot, write: CellWrite): Snapshot {
@@ -233,28 +243,14 @@ export function DatabaseStudioView(props: {
     bridge()
       .readWorkspaceDatabase({ workspaceId, relativePath: path })
       .then((result) => {
-        const current = currentSnapshotRef.current;
-        if (
-          current.workspaceId !== workspaceId ||
-          current.path !== path ||
-          current.loadId !== loadId
-        ) {
-          return;
-        }
+        if (currentSnapshotRef.current.loadId !== loadId) return;
         // Writes over an older load leave with it.
         setSnapshot(result);
         setPending((writes) => writes.filter((write) => write.loadId === loadId));
         setError(false);
       })
       .catch(() => {
-        const current = currentSnapshotRef.current;
-        if (
-          current.workspaceId !== workspaceId ||
-          current.path !== path ||
-          current.loadId !== loadId
-        ) {
-          return;
-        }
+        if (currentSnapshotRef.current.loadId !== loadId) return;
         setSnapshot(null);
         setError(true);
       });
@@ -407,13 +403,21 @@ export function DatabaseStudioView(props: {
     if (!editing) return;
     setEditing(null);
     if (draft === editText(editing.value)) return;
+    // Preserve numbers even in columns with no SQLite type affinity. Keep
+    // the literal text if converting it would round or reformat the input.
+    const number = Number(draft);
+    const numeric =
+      typeof editing.value === "number" &&
+      Number.isFinite(number) &&
+      String(number) === draft &&
+      (!Number.isInteger(number) || Number.isSafeInteger(number));
     writeCell({
       workspaceId,
       path,
       table: table.name,
       key: editing.key,
       column: editing.column,
-      to: draft,
+      to: numeric ? number : draft,
     });
   }
 
@@ -632,7 +636,7 @@ function placeOf(target: EventTarget): GridPlace | null {
 // The table as a grid with one tab stop: the active cell. Arrow keys move it,
 // Enter or F2 opens its editor, and Tab leaves the grid. In the header, Enter
 // or Space sorts by the column.
-export function DatabaseGrid(props: {
+function DatabaseGrid(props: {
   table: Table;
   rows: Array<{ row: Row; sourceIndex: number }>;
   readOnly: boolean;
@@ -652,7 +656,8 @@ export function DatabaseGrid(props: {
     () =>
       rows.map(({ row, sourceIndex }) => {
         const label = rowLabelOf(table, row, sourceIndex);
-        return { label, key: String(row.__dohc_rowid ?? `${label}-${sourceIndex}`) };
+        const key = editKeyFor(table, row);
+        return { label, key: key ? editIdentity(key) : `${label}-${sourceIndex}` };
       }),
     [table, rows],
   );
@@ -890,7 +895,7 @@ const DatabaseRow = memo(function DatabaseRow(props: {
       {table.columns.map((column, index) => {
         const value = row[column.name];
         const text = cellText(value);
-        const editable = editKey !== null && column.name !== editKey.pkColumn;
+        const editable = editableCell(editKey, column.name, value);
         return (
           <DataGridCell
             key={column.name}

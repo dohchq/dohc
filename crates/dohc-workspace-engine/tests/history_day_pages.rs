@@ -1,7 +1,7 @@
 use crate::common;
 
 use common::*;
-use dohc_engine_protocol::transport::{InProcessTransport, RequestContext};
+use dohc_engine_protocol::{ErrorCode, transport::InProcessTransport};
 use dohc_engine_testkit::ScratchDir;
 use dohc_workspace_engine::{EngineService, root_binding::write_root_binding};
 use serde_json::{Value, json};
@@ -12,19 +12,12 @@ async fn day_pages_report_each_main_page_once_with_its_sizes_and_authors() {
     let scratch = ScratchDir::new().unwrap();
     write_root_binding(scratch.path(), TOKEN).expect("root binding");
     let transport = InProcessTransport::new(Arc::new(EngineService::new()));
-    let opened = call_with_busy_retry(
+    let handle = common::open_workspace(
         &transport,
-        RequestContext::unbounded(),
-        request(
-            1,
-            "workspace.open",
-            None,
-            json!({"rootDir": scratch.path().to_string_lossy(), "workspaceId": "day"}),
-        ),
+        1,
+        json!({"rootDir": scratch.path().to_string_lossy(), "workspaceId": "day"}),
     )
-    .await
-    .expect("open");
-    let handle = serde_json::from_value(opened.result["workspace"].clone()).expect("handle");
+    .await;
     let alice = json!({"kind":"human","humanId":"alice"});
     let agent = json!({"kind":"agent","agentId":"helper","onBehalfOf":"alice"});
     let mut id = 10;
@@ -87,16 +80,17 @@ async fn day_pages_report_each_main_page_once_with_its_sizes_and_authors() {
     );
     assert!(pages.iter().all(|page| page["objectId"].is_string()));
 
-    let refused = call_with_busy_retry(
+    let refused = call_error(
         &transport,
-        RequestContext::unbounded(),
-        request(
-            92,
-            "history.dayPages",
-            Some(handle.clone()),
-            json!({"startMs": 0, "endMs": 27 * 3_600_000}),
-        ),
+        &handle,
+        92,
+        "history.dayPages",
+        json!({"startMs": 0, "endMs": 27 * 3_600_000}),
     )
     .await;
-    assert!(refused.is_err(), "a window over 26 hours is refused");
+    assert_eq!(refused.code, ErrorCode::InvalidParams);
+    assert_eq!(
+        refused.message, "invalid-input",
+        "a window over 26 hours is refused"
+    );
 }

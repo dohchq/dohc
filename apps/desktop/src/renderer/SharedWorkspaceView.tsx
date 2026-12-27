@@ -32,6 +32,9 @@ import { bridge } from "./bridge";
 import { marker, markerId } from "./canvas/canvasStore";
 import { listGrant } from "./canvas/listGrant";
 import { useCanvasListChanges } from "./canvas/canvasListChanges";
+import { DialogBoundary } from "./DialogBoundary";
+import { dialogPanel, Overlay } from "./Overlay";
+import { LazyCloudLogin } from "./canvas/lazyModals";
 import { SharedCanvas } from "./canvas/SharedCanvas";
 import { CollectionFieldMarksProvider } from "./collections/collectionFieldMarks";
 import {
@@ -40,10 +43,8 @@ import {
   useCollectionWriteLineage,
   useCollectionWritesBlockingAdmission,
 } from "./collections/recordFieldWrites";
-import {
-  documentCollectionFolder,
-  useCreateCollectionRecord,
-} from "./collections/useCreateCollectionRecord";
+import { documentCollectionFolder } from "@dohc/workspace-contracts/collection";
+import { useCreateCollectionRecord } from "./collections/useCreateCollectionRecord";
 import { advanceReopenKey, useReopenKey, watchLiveSessions } from "./documentVersionKey";
 import { forwardEditHistory } from "./editHistory";
 import { ExternalLinkConfirm } from "./ExternalLinkConfirm";
@@ -292,10 +293,7 @@ function View(props: SharedWorkspaceViewProps) {
     key: `datasets:${listsOf ?? ""}`,
     manual: true,
     load: async (signal) => {
-      const collected: Extract<
-        Awaited<ReturnType<ReturnType<typeof bridge>["dataset"]>>,
-        { kind: "list" }
-      >["datasets"] = [];
+      const collected: typeof NO_LISTS = [];
       let after: string | undefined;
       const seen = new Set<string>();
       for (;;) {
@@ -399,16 +397,12 @@ function View(props: SharedWorkspaceViewProps) {
   const pressedRefresh = useRef(0);
   const listSince = useRef(0);
   const [excluded, setExcluded] = useState<Parameters<typeof shareUnjournalableNotice>[0]>([]);
-  const [skipped, setSkipped] = useState(
-    hasUnacknowledgedShareSkips(view.skippedOps) ? view.skippedOps : null,
-  );
-  const reloadSkipped = useCallback(async () => {
-    const entry = (await props.refreshWorkspaceRegistry()).find(
-      (candidate) => candidate.workspaceId === workspaceId,
-    );
-    const next = entry?.shareView?.skippedOps;
-    if (!admission.superseded) setSkipped(hasUnacknowledgedShareSkips(next) ? next : null);
-  }, [props.refreshWorkspaceRegistry, workspaceId, admission]);
+  const [dismissedGeneration, setDismissedGeneration] = useState<number | null>(null);
+  const skipped =
+    hasUnacknowledgedShareSkips(view.skippedOps) &&
+    view.skippedOps.generation !== dismissedGeneration
+      ? view.skippedOps
+      : null;
 
   const [keptVersions, setKeptVersions] = useState<readonly KeptShareEdit[] | null>(null);
   const reportKeptEdits = useCallback(
@@ -500,7 +494,7 @@ function View(props: SharedWorkspaceViewProps) {
         // A live session already shows what the pull wrote.
         if (outcome.shownLive) await reload();
         else if (outcome.changedPaths > 0) await repaint();
-        if (!background) await reloadSkipped().catch(NOOP);
+        if (!background) await props.refreshWorkspaceRegistry().catch(NOOP);
         if (outcome.status === "ended") return "ended";
         if (outcome.held) return "held";
         return background && outcome.changedPaths > 0 ? "changed" : "current";
@@ -528,7 +522,7 @@ function View(props: SharedWorkspaceViewProps) {
       endedRefusal,
       reloadFiles,
       lookAgain,
-      reloadSkipped,
+      props.refreshWorkspaceRegistry,
       reportKeptEdits,
     ],
   );
@@ -832,6 +826,9 @@ function View(props: SharedWorkspaceViewProps) {
     clearIdentity,
   });
   useAccessSavedNotice(workspaceId, view.accessSaved, reportShellFailure);
+  const [showAccount, setShowAccount] = useState(false);
+  const openAccount = useCallback(() => setShowAccount(true), []);
+  const closeAccount = () => setShowAccount(false);
   const openManager = useCallback(() => {
     void bridge()
       .openWorkspaceManager()
@@ -1092,6 +1089,7 @@ function View(props: SharedWorkspaceViewProps) {
         }
         recordsOnly={onList}
         receivedShare
+        canSendChanges={canSendChanges}
         accessEnded={ended}
         writeRefusal={onList ? recordsRefusal : selectedRefusal}
         activeViewName={collectionViews[folder] ?? null}
@@ -1173,6 +1171,11 @@ function View(props: SharedWorkspaceViewProps) {
               <span id="share-delivery" className="min-w-40 flex-1">
                 {status}
               </span>
+              {otherAccount ? (
+                <SecondaryButton size="compact" onClick={openAccount}>
+                  Switch account
+                </SecondaryButton>
+              ) : null}
               {excluded.length > 0 ? (
                 <span className="text-warning">{shareUnjournalableNotice(excluded)}</span>
               ) : null}
@@ -1186,13 +1189,16 @@ function View(props: SharedWorkspaceViewProps) {
                   type="button"
                   className="rounded px-1 hover:text-ink"
                   onClick={() => {
-                    const seen = skipped;
-                    setSkipped(null);
+                    const { generation } = skipped;
+                    setDismissedGeneration(generation);
                     void bridge()
-                      .dismissShareSkips({ workspaceId, generation: seen.generation })
-                      .then(reloadSkipped)
+                      .dismissShareSkips({ workspaceId, generation })
+                      .then(() => props.refreshWorkspaceRegistry())
                       .catch((error: unknown) => {
-                        setSkipped(seen);
+                        if (admission.superseded) return;
+                        setDismissedGeneration((current) =>
+                          current === generation ? null : current,
+                        );
                         reportShellError("dohc could not dismiss the warning.", error);
                       });
                   }}
@@ -1327,6 +1333,7 @@ function View(props: SharedWorkspaceViewProps) {
               </div>
             ) : canvasId && !showFiles ? (
               <SharedCanvas
+                onSwitchAccount={openAccount}
                 key={canvasId}
                 workspaceId={workspaceId}
                 canvasId={canvasId}
@@ -1486,6 +1493,7 @@ function View(props: SharedWorkspaceViewProps) {
                           onOpenPath={selectFile}
                           {...(heading ? { headingTarget: heading } : {})}
                           levelMark={mark}
+                          onSwitchAccount={openAccount}
                           onButtonError={report}
                           onButtonNotice={showSuccessNotice}
                         />
@@ -1512,6 +1520,7 @@ function View(props: SharedWorkspaceViewProps) {
                         onOpenPath={selectFile}
                         {...(heading ? { headingTarget: heading } : {})}
                         levelMark={mark}
+                        onSwitchAccount={openAccount}
                         onButtonError={report}
                         onButtonNotice={showSuccessNotice}
                       />
@@ -1555,6 +1564,13 @@ function View(props: SharedWorkspaceViewProps) {
             <ExternalLinkConfirm workspaceId={workspaceId} alwaysConfirm />
           </div>
         </CollectionFieldMarksProvider>
+        {showAccount ? (
+          <Overlay onClose={closeAccount} panelProps={dialogPanel("Sync and sharing")}>
+            <DialogBoundary onClose={closeAccount}>
+              <LazyCloudLogin onClose={closeAccount} onConnected={closeAccount} />
+            </DialogBoundary>
+          </Overlay>
+        ) : null}
       </ShellNoticeClear.Provider>
     </ShellErrorReporter.Provider>
   );

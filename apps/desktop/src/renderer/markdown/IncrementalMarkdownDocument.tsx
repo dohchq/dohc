@@ -1,5 +1,6 @@
 import {
   createContext,
+  createElement,
   memo,
   useContext,
   useEffect,
@@ -11,7 +12,7 @@ import {
   type RefObject,
 } from "react";
 import type { Nodes, Parents, Root, RootContent } from "mdast";
-import Markdown, { type Components } from "react-markdown";
+import Markdown, { type Components, type ExtraProps } from "react-markdown";
 import remarkGfm from "remark-gfm";
 import {
   TABLE_ROW_HEIGHTS_COMMENT,
@@ -20,12 +21,7 @@ import {
 } from "@dohc/ydoc-projection/table-row-heights";
 import { assertSupportedListMarkdown } from "@dohc/ydoc-projection/list-markdown";
 import { activateLinkHref, type WorkspaceLinkTarget } from "../linkActivation";
-import {
-  BLOCKED_IMAGE_SRC,
-  isWorkspaceRelativeSrc,
-  resolveWorkspaceImageSrc,
-  type ImageSrcContext,
-} from "../editor/imageSrc";
+import { resolveWorkspaceImageSrc, type ImageSrcContext } from "../editor/imageSrc";
 import { numberColumns, OBJECT } from "../editor/tableNumbers";
 import { MARKDOWN_COMPONENTS } from "./markdownComponents";
 import { MarkdownVisualContext } from "./VisualBlock";
@@ -203,26 +199,27 @@ const OpenWorkspaceLink = createContext<
   RefObject<((target: WorkspaceLinkTarget) => void) | undefined>
 >({ current: undefined });
 
+// The same cached chunk can appear on different lines in different notes.
+// Setext headings point at the text immediately above the underline.
+const LineOffset = createContext(0);
+function ReadOnlyHeading({
+  node,
+  ...props
+}: React.HTMLAttributes<HTMLHeadingElement> & ExtraProps) {
+  const offset = useContext(LineOffset);
+  const position = node?.position;
+  const line = position && offset + Math.max(position.start.line, position.end.line - 1);
+  return createElement(node!.tagName, { ...props, "data-heading-line": line });
+}
+
 const ForceExternalLinkConfirm = createContext(false);
 
 const ReadOnlyImageContext = createContext<ImageSrcContext | null>(null);
 
-function resolveReadOnlyImageSrc(imageContext: ImageSrcContext, raw: string): string {
-  if (!isWorkspaceRelativeSrc(raw)) return resolveWorkspaceImageSrc(imageContext, raw);
-  let decoded = raw;
-  try {
-    decoded = decodeURIComponent(raw);
-  } catch {
-    decoded = raw;
-  }
-  if (!isWorkspaceRelativeSrc(decoded)) return BLOCKED_IMAGE_SRC;
-  return resolveWorkspaceImageSrc(imageContext, decoded);
-}
-
 function ReadOnlyImage({ src, alt, title, ...rest }: React.ImgHTMLAttributes<HTMLImageElement>) {
   const imageContext = useContext(ReadOnlyImageContext);
   const raw = typeof src === "string" ? src : "";
-  const resolved = imageContext ? resolveReadOnlyImageSrc(imageContext, raw) : raw;
+  const resolved = imageContext ? resolveWorkspaceImageSrc(imageContext, raw) : raw;
   return (
     <img {...rest} src={resolved.length > 0 ? resolved : undefined} alt={alt ?? ""} title={title} />
   );
@@ -261,39 +258,45 @@ function ReadOnlyLink({ children, href }: { children?: ReactNode; href?: string 
 
 // Reopening a document mounts every chunk again. Keep the rendered elements
 // of recent chunks so a reopen skips parsing the text it already parsed,
-// oldest evicted first once their source passes `maxBytes`. Elements name
+// oldest evicted first once their source passes `CHUNK_CACHE_BYTES`. Elements name
 // their components, so a hit needs the same map.
-export function createMarkdownChunkRenderer(maxBytes: number) {
-  const cache = new Map<string, { components: Components; element: ReactElement }>();
-  let cachedBytes = 0;
-  return (source: string, components: Components): ReactElement => {
-    const cached = cache.get(source);
-    if (cached) {
-      cache.delete(source);
-      cachedBytes -= source.length;
+const cache = new Map<string, { components: Components; element: ReactElement }>();
+let cachedBytes = 0;
+function renderChunk(source: string, components: Components): ReactElement {
+  const cached = cache.get(source);
+  if (cached) {
+    cache.delete(source);
+    cachedBytes -= source.length;
+  }
+  const element =
+    cached?.components === components
+      ? cached.element
+      : Markdown({
+          children: source,
+          components: {
+            h1: ReadOnlyHeading,
+            h2: ReadOnlyHeading,
+            h3: ReadOnlyHeading,
+            h4: ReadOnlyHeading,
+            h5: ReadOnlyHeading,
+            h6: ReadOnlyHeading,
+            ...components,
+            a: ReadOnlyLink,
+            img: ReadOnlyImage,
+          },
+          remarkPlugins: REMARK_PLUGINS,
+        });
+  if (source.length <= CHUNK_CACHE_BYTES) {
+    cache.set(source, { components, element });
+    cachedBytes += source.length;
+    for (const oldest of cache.keys()) {
+      if (cachedBytes <= CHUNK_CACHE_BYTES) break;
+      cache.delete(oldest);
+      cachedBytes -= oldest.length;
     }
-    const element =
-      cached?.components === components
-        ? cached.element
-        : Markdown({
-            children: source,
-            components: { ...components, a: ReadOnlyLink, img: ReadOnlyImage },
-            remarkPlugins: REMARK_PLUGINS,
-          });
-    if (source.length <= maxBytes) {
-      cache.set(source, { components, element });
-      cachedBytes += source.length;
-      for (const oldest of cache.keys()) {
-        if (cachedBytes <= maxBytes) break;
-        cache.delete(oldest);
-        cachedBytes -= oldest.length;
-      }
-    }
-    return element;
-  };
+  }
+  return element;
 }
-
-const renderChunk = createMarkdownChunkRenderer(CHUNK_CACHE_BYTES);
 
 const MarkdownChunk = memo(function MarkdownChunk(props: {
   source: string;
@@ -307,18 +310,15 @@ export function IncrementalMarkdownDocument(props: {
   components: Components;
   onOpenWorkspaceLink?: (target: WorkspaceLinkTarget) => void;
   imageContext?: ImageSrcContext;
-  workspaceId?: string;
   documentKey?: string;
   receivedShare?: boolean;
 }) {
   const onOpenWorkspaceLinkRef = useRef(props.onOpenWorkspaceLink);
   onOpenWorkspaceLinkRef.current = props.onOpenWorkspaceLink;
-  const visualWorkspaceId = props.workspaceId ?? props.imageContext?.workspaceId ?? null;
+  const visualWorkspaceId = props.imageContext?.workspaceId;
   const visualDocumentKey =
     props.documentKey ??
-    (props.imageContext
-      ? `${props.imageContext.workspaceId}:${props.imageContext.docPath}`
-      : (visualWorkspaceId ?? ""));
+    (props.imageContext ? `${props.imageContext.workspaceId}:${props.imageContext.docPath}` : "");
   const visualScope = useMemo(
     () =>
       visualWorkspaceId ? { workspaceId: visualWorkspaceId, documentKey: visualDocumentKey } : null,
@@ -327,7 +327,7 @@ export function IncrementalMarkdownDocument(props: {
   const chunks = useMemo(
     () =>
       props.body.length <= INCREMENTAL_THRESHOLD_BYTES
-        ? [props.body]
+        ? [{ source: props.body, lineOffset: 0 }]
         : splitMarkdownBlocks(props.body),
     [props.body],
   );
@@ -366,7 +366,9 @@ export function IncrementalMarkdownDocument(props: {
             {chunks.slice(0, visibleCount).map((chunk, i) => (
               // Chunks are content-stable for a given body; index keys are correct
               // because a body change rebuilds the whole list.
-              <MarkdownChunk key={i} source={chunk} components={props.components} />
+              <LineOffset.Provider key={i} value={chunk.lineOffset}>
+                <MarkdownChunk source={chunk.source} components={props.components} />
+              </LineOffset.Provider>
             ))}
           </MarkdownVisualContext.Provider>
         </OpenWorkspaceLink.Provider>
@@ -379,7 +381,6 @@ export type MarkdownReadViewProps = {
   body: string;
   onOpenWorkspaceLink?: (target: WorkspaceLinkTarget) => void;
   imageContext?: ImageSrcContext;
-  workspaceId?: string;
   documentKey?: string;
   receivedShare?: boolean;
   onRendered?: () => void;
@@ -398,7 +399,6 @@ export default function MarkdownReadView(props: MarkdownReadViewProps) {
       components={MARKDOWN_COMPONENTS}
       onOpenWorkspaceLink={props.onOpenWorkspaceLink}
       imageContext={props.imageContext}
-      workspaceId={props.workspaceId}
       documentKey={props.documentKey}
       receivedShare={props.receivedShare}
     />

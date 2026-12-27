@@ -121,14 +121,25 @@ export type Created = "opened" | "saved" | "kept" | "restored" | "unchecked" | "
 /** A new record per table, or a deletion per record; a saved deletion stays until its record shows again. */
 export type RecordAction = (
   | { readonly kind: "create"; readonly request: RecordCreate; readonly kept?: KeptChange }
-  | { readonly kind: "delete"; readonly request: RecordDelete }
+  | {
+      readonly kind: "delete";
+      readonly request: RecordDelete;
+      readonly retired?: boolean;
+      readonly needsServerUpdate?: boolean;
+      readonly uncertain?: boolean;
+      readonly edit?: KeptChange;
+    }
 ) & {
   readonly state:
     | { readonly kind: "saving" }
     | { readonly kind: "saved" }
+    | { readonly kind: "recordChanged" }
+    | { readonly kind: "unconfirmed" }
+    | HistoryChanged
     | WriteRefusal
     | { readonly kind: "failed"; readonly problem: ReadProblem | null };
 };
+export type DeleteAction = Extract<RecordAction, { kind: "delete" }>;
 
 /** What came of Try again: `opened` for a new record that saved and opened, `ask` when the person must agree first. */
 export type Again = "saved" | "opened" | "kept" | "ask";
@@ -159,17 +170,14 @@ const newest = (read: CollectionRecord, held: CollectionRecord | undefined): Col
   held && (held.version ?? 0) > (read.version ?? 0) ? held : read;
 
 /** Undo's change: the prior value, at the saved version, under the rules the edit ran under, with a new key. */
-export function undoChange(
-  last: RecordChange,
-  newKey: () => string = () => crypto.randomUUID(),
-): FieldChange | null {
+export function undoChange(last: RecordChange): FieldChange | null {
   const { state } = last;
   if (!canUndo(last) || state.kind !== "saved") return null;
   return {
     ...last.change,
     value: state.priorValue ?? null,
     expectedVersion: state.version,
-    idempotencyKey: newKey(),
+    idempotencyKey: crypto.randomUUID(),
   };
 }
 
@@ -245,8 +253,9 @@ function supportsWidget(table: CollectionTable, target: TableTarget) {
   return true;
 }
 
+const NO_ROWS = { rows: [], files: {}, relations: {}, next: null } as const;
+
 export interface WorkspaceCollections {
-  readonly signIn: object;
   readonly workspaceId: string;
   view(): CollectionView | null;
   subscribe(listener: () => void): () => void;
@@ -270,9 +279,14 @@ export interface WorkspaceCollections {
   /** Reads the next page, unless the table has none or a read is running. */
   more(): Promise<void>;
   /** Keeps a record of the table on screen for its own screen. */
-  openRecord(record: CollectionRecord): void;
+  openRecord(record: CollectionRecord): boolean;
   /** Puts `datasetId` on screen at `tableId` and keeps its record `id` for its own screen, as an app asked. True once open. */
-  openRecordAt(datasetId: string, tableId: string, id: RecordId): Promise<boolean>;
+  openRecordAt(
+    datasetId: string,
+    tableId: string,
+    id: RecordId,
+    current: () => boolean,
+  ): Promise<boolean>;
   /** The record's screen closed, so a Reload on its way no longer lands. */
   closeRecord(): void;
   /** Each record's last change, by `recordKey`. */
@@ -323,9 +337,11 @@ export interface WorkspaceCollections {
     shown?: Pick<Submission, "relationLabels" | "fileNames">,
     agreed?: string,
   ): Promise<Created>;
-  remove(): void;
-  retryAction(key: string): Promise<boolean>;
-  discardAction(key: string): Promise<boolean>;
+  canDelete(opened: OpenRecord): boolean;
+  /** Capture the record before asking. A later confirmation can only use that choice. */
+  deleteIntent(opened: OpenRecord, active: () => boolean): (() => Promise<boolean>) | null;
+  retryAction(action: DeleteAction, active: () => boolean): Promise<boolean>;
+  discardAction(key: string, seen: DeleteAction): void;
   /** The workspace's edits and new records that haven't saved, in every Collection. */
   unsent(): readonly KeptChange[];
   /** The phone couldn't read every change it kept. */
@@ -344,7 +360,6 @@ export interface WorkspaceCollections {
 
 interface PrefetchedCollection {
   readonly datasetId: string;
-  readonly signal: AbortSignal;
   readonly own: AbortController;
   readonly done: Promise<void>;
   readonly promise: Promise<{
@@ -415,6 +430,95 @@ export function createWorkspaceCollections(
   // Saved edits, for their Undo, Undos, deletions, and new records being read after they saved.
   let changes: ReadonlyMap<string, RecordChange> = new Map();
   let actions: ReadonlyMap<string, RecordAction> = new Map();
+  // A retained page or record can outlive its description. Never assign it a newer stamp.
+  const origins = new WeakMap<CollectionRecord, CollectionDescription>();
+  let authorized: CollectionDescription | null = null;
+  // Descriptions and single-record reads can overlap. An earlier read can never
+  // reauthorize a delete after a different read has withdrawn permission.
+  let authorityEpoch = {};
+  let deleteEpoch = {};
+  const permits = (rules: CollectionDescription | null | undefined, tableId: string) =>
+    !!rules?.supportsDeleteHistory &&
+    !!rules.history &&
+    rules.tables.some((table) => table.tableId === tableId && table.canRead && table.canDelete);
+  const matches = (
+    rules: CollectionDescription | null | undefined,
+    request: Omit<RecordDelete, "idempotencyKey">,
+  ) =>
+    rules?.datasetId === request.datasetId &&
+    permits(rules, request.tableId) &&
+    rules.revision === request.revision &&
+    rules.revisionSha256 === request.revisionSha256 &&
+    rules.history === request.history;
+  function endDeletes() {
+    deleteEpoch = {};
+    actions = new Map([...actions].filter(([, a]) => a.kind !== "delete"));
+    merged = null;
+  }
+  function invalidateDelete(
+    datasetId: string,
+    reason:
+      | "historyChanged"
+      | "rulesChanged"
+      | "recordChanged"
+      | "unconfirmed"
+      | CollectionDescription = "unconfirmed",
+  ) {
+    if (view?.datasetId !== datasetId) return;
+    authorized = null;
+    authorityEpoch = {};
+    described = null;
+    deleteEpoch = {};
+    for (const [key, a] of actions) {
+      if (
+        a.kind !== "delete" ||
+        a.request.datasetId !== datasetId ||
+        a.retired ||
+        a.state.kind === "saved"
+      )
+        continue;
+      const observed = typeof reason === "string" ? undefined : reason;
+      const kind =
+        typeof reason === "string"
+          ? reason
+          : reason.history && reason.history !== a.request.history
+            ? "historyChanged"
+            : reason.revision !== a.request.revision ||
+                reason.revisionSha256 !== a.request.revisionSha256
+              ? "rulesChanged"
+              : "unconfirmed";
+      setAction(key, {
+        ...a,
+        retired: true,
+        needsServerUpdate:
+          observed &&
+          !observed.supportsDeleteHistory &&
+          observed.tables.some((t) => t.tableId === a.request.tableId && t.canRead && t.canDelete),
+        uncertain: a.uncertain || a.state.kind === "saving" || a.state.kind === "failed",
+        state: { kind },
+      });
+    }
+  }
+  function observeDelete(rules: CollectionDescription) {
+    if (view?.datasetId !== rules.datasetId) return;
+    const last = authorized ?? view.description;
+    const table = view.opened?.tableId ?? view.tableId;
+    if (
+      last &&
+      (last.history !== rules.history ||
+        last.revision !== rules.revision ||
+        last.revisionSha256 !== rules.revisionSha256 ||
+        (table && !permits(rules, table)))
+    ) {
+      invalidateDelete(rules.datasetId, rules);
+      return;
+    }
+    for (const a of actions.values())
+      if (a.kind === "delete" && !a.retired && !matches(rules, a.request)) {
+        invalidateDelete(rules.datasetId, rules);
+        return;
+      }
+  }
   /** The record's version that Reload read for an unsaved edit, and of which history, by the edit's key. */
   const reread = new Map<
     string,
@@ -501,9 +605,10 @@ export function createWorkspaceCollections(
     viewReads.next();
     recordReads.next();
     view = null;
+    authorized = null;
+    deleteEpoch = {};
     held.clear();
     latestRead.clear();
-    prefetched?.own.abort();
     prefetched = null;
     changes = new Map();
     actions = new Map();
@@ -521,12 +626,17 @@ export function createWorkspaceCollections(
   };
   /** The Collection's records are of another history now, so nothing read or changed before shows or reverses. */
   const restarted = (datasetId: string) => {
+    invalidateDelete(datasetId, "historyChanged");
     recordReads.next();
     const others = <T>(map: ReadonlyMap<string, T>) =>
       new Map([...map].filter(([key]) => (JSON.parse(key) as unknown[])[0] !== datasetId));
     changes = others(changes);
-    actions = others(actions);
-    update(datasetId, { rows: [], files: {}, relations: {}, next: null, opened: null });
+    actions = new Map(
+      [...actions].filter(
+        ([, a]) => a.request.datasetId !== datasetId || (a.kind === "delete" && a.retired),
+      ),
+    );
+    update(datasetId, { ...NO_ROWS, opened: null });
   };
   const saved = (
     { datasetId, tableId, recordId, fieldId, value, history }: FieldChange,
@@ -538,10 +648,13 @@ export function createWorkspaceCollections(
     if (now?.datasetId !== datasetId) return;
     if (now.description?.history !== history) return void read("refresh", true);
     // A replayed receipt can be older than what a later read showed; that read wins.
-    const patch = (record: CollectionRecord) =>
-      record.id === recordId && (record.version ?? 0) < version
-        ? { ...record, version, values: { ...record.values, [fieldId]: value } }
-        : record;
+    const patch = (record: CollectionRecord) => {
+      if (record.id !== recordId || (record.version ?? 0) >= version) return record;
+      const next = { ...record, version, values: { ...record.values, [fieldId]: value } };
+      const origin = origins.get(record);
+      if (origin) origins.set(next, origin);
+      return next;
+    };
     const added: RelationLabels =
       relationLabels && Object.keys(relationLabels).length ? { [fieldId]: relationLabels } : {};
     const { opened } = now;
@@ -604,35 +717,114 @@ export function createWorkspaceCollections(
   };
   const shown = (datasetId: string, tableId: string) =>
     view?.datasetId === datasetId && view.tableId === tableId ? view : null;
-  // As `send`: an answer lands only while its deletion is still the key's.
-  async function act(
-    key: string,
-    entry: Extract<RecordAction, { readonly kind: "delete" }>,
-  ): Promise<boolean> {
-    if (!isLive() || busy(key)) return false;
-    const sent = { ...entry, state: { kind: "saving" as const } };
-    setAction(key, sent);
-    const lands = () => isLive() && actions.get(key) === sent;
-    try {
-      const { datasetId, tableId, recordId } = sent.request;
-      const answer = await operations.remove(sent.request);
-      if (!lands()) return false;
-      setAction(key, { ...sent, state: answer });
-      if (answer.kind !== "saved") return false;
-      setChange(key, null);
-      const edit = all().changes.get(key)?.kept;
-      if (edit) void kept.discard(place, edit.id);
-      const now = shown(datasetId, tableId);
-      if (now) {
-        update(datasetId, { rows: now.rows.filter((row) => row.id !== recordId) });
-        readAgain(now.reading);
-      }
-      return true;
-    } catch (error) {
-      const problem = shownProblem(error);
-      if (lands() && problem !== null)
-        setAction(key, { ...sent, state: { kind: "failed", problem } });
+  async function act(entry: DeleteAction, active: () => boolean): Promise<boolean> {
+    const { request } = entry;
+    const { datasetId, tableId, recordId, expectedVersion } = request;
+    const key = recordKey(datasetId, tableId, recordId);
+    const retry = entry.state.kind === "failed";
+    if (
+      !active() ||
+      !isLive() ||
+      entry.retired ||
+      busy(key) ||
+      (retry ? actions.get(key) !== entry : actions.has(key))
+    )
       return false;
+    const epoch = deleteEpoch;
+    const sent: DeleteAction = { ...entry, state: { kind: "saving" }, uncertain: retry };
+    // A hidden screen can still learn that a retry is no longer valid.
+    const owns = () =>
+      isLive() &&
+      view?.datasetId === datasetId &&
+      deleteEpoch === epoch &&
+      actions.get(key) === sent;
+    const current = () => owns() && active();
+    const lost = () => {
+      if (owns())
+        setAction(key, { ...sent, state: { kind: "failed", problem: null }, uncertain: true });
+      return false;
+    };
+    const compatible = () => {
+      const opened = view?.opened;
+      const row = view?.tableId === tableId ? view.rows.find((row) => row.id === recordId) : null;
+      return (
+        (!row || row.version === expectedVersion) &&
+        (opened
+          ? opened.tableId === tableId &&
+            opened.record.id === recordId &&
+            opened.record.version === expectedVersion
+          : retry)
+      );
+    };
+    setAction(key, sent);
+    if (!current()) return lost();
+    let checking = retry;
+    try {
+      if (retry) {
+        // A transport failure can follow commit. Recheck access and the record before replay,
+        // including when it disappeared from the list.
+        const fresh = await operations.describe(datasetId);
+        if (!owns()) return false;
+        observeDelete(fresh);
+        const table = fresh.tables.find((t) => t.tableId === tableId);
+        if (!current() || !table || !matches(fresh, request)) return lost();
+        const result = await operations.record(datasetId, table, recordId);
+        if (!owns()) return false;
+        if (
+          result.history !== request.history ||
+          (result.record && result.record.version !== expectedVersion)
+        ) {
+          invalidateDelete(
+            datasetId,
+            result.history === request.history
+              ? "recordChanged"
+              : result.history
+                ? "historyChanged"
+                : "unconfirmed",
+          );
+          return false;
+        }
+        if (!current()) return lost();
+        authorized = fresh;
+        checking = false;
+      }
+      if (!current() || !matches(authorized, request) || !compatible()) return lost();
+      const answer = await operations.remove(request);
+      if (!owns()) return false;
+      if (answer.kind === "historyChanged" || answer.kind === "rulesChanged") {
+        invalidateDelete(datasetId, answer.kind);
+        return false;
+      }
+      if (!matches(authorized, request) || !compatible()) return lost();
+      if (answer.kind === "refused") {
+        setAction(key, {
+          ...sent,
+          retired: true,
+          state: retry ? { kind: "failed", problem: null } : answer,
+        });
+        return false;
+      }
+      if (!current()) return lost();
+      const edit = all().changes.get(key)?.kept;
+      if (edit?.change !== sent.edit?.change) return lost();
+      // Apply the answer before notifying any subscriber that could open a different record.
+      const remaining = new Map(changes);
+      remaining.delete(key);
+      changes = remaining;
+      const now = shown(datasetId, tableId);
+      if (now) view = { ...now, rows: now.rows.filter((row) => row.id !== recordId) };
+      const saved: DeleteAction = { ...sent, state: { kind: "saved" }, uncertain: false };
+      setAction(key, saved);
+      const remains = () =>
+        active() && isLive() && epoch === deleteEpoch && actions.get(key) === saved;
+      if (!remains()) return false;
+      if (edit && all().changes.get(key)?.kept?.change === edit.change)
+        void kept.discard(place, edit.id);
+      if (remains() && now) readAgain(now.reading);
+      return remains();
+    } catch (error) {
+      if (checking && owns() && shownProblem(error) === "refused") invalidateDelete(datasetId);
+      return lost();
     }
   }
 
@@ -698,9 +890,8 @@ export function createWorkspaceCollections(
       if (landing && actions.get(key) === landing) setAction(key, null);
       return opened ? "opened" : "saved";
     };
-    const table = shown(datasetId, tableId)?.description?.tables.find(
-      (each) => each.tableId === tableId,
-    );
+    const original = shown(datasetId, tableId)?.description;
+    const table = original?.tables.find((each) => each.tableId === tableId);
     if (!isLive() || !table) return done(false);
     try {
       // The record as it is now: with the rules' defaults, and any change since, if this answer was a replay.
@@ -710,11 +901,13 @@ export function createWorkspaceCollections(
       if (!isLive()) return done(false);
       const now = shown(datasetId, tableId);
       if (now && current.history !== now.description?.history) {
+        invalidateDelete(datasetId, "historyChanged");
         void read("refresh", true);
         return done(false);
       }
       // A deletion that saved while this read was on its way wins over what the read saw.
       if (!now || !current.record || actions.get(created) !== deletionBefore) return done(false);
+      if (original && original.history === current.history) origins.set(current.record, original);
       forget(created);
       const record = newest(
         current.record,
@@ -722,6 +915,7 @@ export function createWorkspaceCollections(
       );
       const queried = queriedRows(now);
       const opens = recordReads.isLatest(screen);
+      if (opens) endDeletes();
       update(datasetId, {
         rows: queried ? now.rows : [record, ...now.rows.filter((row) => row.id !== record.id)],
         files: { ...now.files, ...current.files },
@@ -751,6 +945,7 @@ export function createWorkspaceCollections(
     if (!now) return;
     const { datasetId } = now;
     const request = viewReads.next();
+    let authority = authorityEpoch;
     const lands = () => isLive() && viewReads.isLatest(request) && view?.datasetId === datasetId;
     const more = mode === "more";
     const reuse =
@@ -759,8 +954,7 @@ export function createWorkspaceCollections(
       describe &&
       now.search === "" &&
       now.sort === null &&
-      prefetched?.datasetId === datasetId &&
-      prefetched.signal === controller.signal
+      prefetched?.datasetId === datasetId
         ? prefetched.promise
         : null;
     if (reuse) prefetched = null;
@@ -783,6 +977,9 @@ export function createWorkspaceCollections(
             ? await operations.describe(datasetId)
             : now.description;
         if (!lands()) return;
+        const crossed = authority !== authorityEpoch;
+        observeDelete(description);
+        if (!crossed) authority = authorityEpoch;
         table = description.tables.find((each) => each.tableId === now.tableId);
         if (!table && now.target) throw new ServerError("refused");
         table ??= description.tables[0];
@@ -817,17 +1014,18 @@ export function createWorkspaceCollections(
         if (again) throw new ServerError("server-busy");
         return await read("first", true, true);
       }
-      if (before !== history) restarted(datasetId);
-      described = datasetId;
+      if (before !== history) {
+        const crossed = authority !== authorityEpoch;
+        restarted(datasetId);
+        if (!crossed) authority = authorityEpoch;
+      }
+      described = authority === authorityEpoch ? datasetId : null;
       if (page?.status === "unsupported-query") {
         update(datasetId, {
           description,
           tableId: table?.tableId ?? null,
           sort: now.sort,
-          rows: [],
-          files: {},
-          relations: {},
-          next: null,
+          ...NO_ROWS,
           refused: false,
           queryUnsupported: true,
           opened: null,
@@ -837,6 +1035,19 @@ export function createWorkspaceCollections(
         return;
       }
       const ready = page?.status === "ready" ? page : null;
+      if (ready) {
+        if (authority === authorityEpoch) authorized = description;
+        for (const row of ready.rows) origins.set(row, description);
+        for (const a of actions.values())
+          if (
+            a.kind === "delete" &&
+            a.request.tableId === table?.tableId &&
+            ready.rows.some(
+              (row) => row.id === a.request.recordId && row.version !== a.request.expectedVersion,
+            )
+          )
+            invalidateDelete(datasetId, "recordChanged");
+      } else invalidateDelete(datasetId);
       const { opened } = view;
       const held = new Map(
         view.tableId === table?.tableId ? view.rows.map((row) => [recordRowKey(row), row]) : [],
@@ -888,15 +1099,13 @@ export function createWorkspaceCollections(
       if (!lands()) return;
       const refused =
         cause === "refused" && !(error instanceof ServerError && error.status === 413);
+      if (refused) invalidateDelete(datasetId);
       if (refused && !now.target) held.delete(datasetId);
       update(datasetId, {
         ...(refused
           ? {
               description: null,
-              rows: [],
-              files: {},
-              relations: {},
-              next: null,
+              ...NO_ROWS,
               queryUnsupported: false,
               opened: null,
             }
@@ -907,31 +1116,39 @@ export function createWorkspaceCollections(
     }
   }
 
+  // Reserve the request before reading the list. An earlier launch may finish after a new one.
+  function recordRequest(current?: () => boolean) {
+    const asked = recordAsks.next();
+    return () => isLive() && recordAsks.isLatest(asked) && (!current || current());
+  }
+
   /** Opens a record of the list on screen, whichever of its tables shows. */
   async function show(
     datasetId: string,
     tableId: string,
     id: RecordId,
-    again?: number,
+    current = recordRequest(),
+    again = false,
   ): Promise<"opened" | "gone" | "failed"> {
-    const asked = again ?? recordAsks.next();
-    const table = view?.description?.tables.find((table) => table.tableId === tableId);
-    if (view?.datasetId !== datasetId || !table) return "failed";
+    const original = view?.description;
+    const table = original?.tables.find((table) => table.tableId === tableId);
+    if (!current() || view?.datasetId !== datasetId || !table) return "failed";
     const request = recordReads.next();
-    const lands = () => isLive() && recordReads.isLatest(request) && view?.datasetId === datasetId;
+    const lands = () => current() && recordReads.isLatest(request) && view?.datasetId === datasetId;
     try {
       const answer = await operations.record(datasetId, table, id);
       if (!lands()) return "failed";
       if (answer.history !== view?.description?.history) {
+        invalidateDelete(datasetId, "historyChanged");
         // The list was restored since it was read, so the record opens once the list is read again.
         const refreshed = read("refresh", true);
-        if (again !== undefined) return "failed";
+        if (again) return "failed";
         await refreshed;
-        return isLive() && recordAsks.isLatest(asked) && !view?.problem
-          ? await show(datasetId, tableId, id, asked)
-          : "failed";
+        return view?.problem ? "failed" : show(datasetId, tableId, id, current, true);
       }
       if (!answer.record) return "gone";
+      endDeletes();
+      if (original && original.history === answer.history) origins.set(answer.record, original);
       forget(recordKey(datasetId, tableId, id));
       update(datasetId, {
         opened: {
@@ -950,7 +1167,6 @@ export function createWorkspaceCollections(
   }
 
   return {
-    signIn,
     workspaceId,
     view: () => view,
     subscribe(listener) {
@@ -960,8 +1176,7 @@ export function createWorkspaceCollections(
     prefetch(datasetId) {
       if (!isLive() || view?.datasetId === datasetId) return Promise.resolve();
       const signal = controller.signal;
-      if (prefetched && prefetched.datasetId === datasetId && prefetched.signal === signal)
-        return prefetched.done;
+      if (prefetched?.datasetId === datasetId) return prefetched.done;
       prefetched?.own.abort();
       const readId = nextRead(datasetId);
       const own = new AbortController();
@@ -976,39 +1191,28 @@ export function createWorkspaceCollections(
         const page = table ? await ops.records(datasetId, table, null) : null;
         return { description, table, page };
       })();
+      const settle = (refused: boolean) => {
+        signal.removeEventListener("abort", abort);
+        if (prefetched === entry) prefetched = null;
+        if (refused && !own.signal.aborted && isLive() && latestRead.get(datasetId) === readId)
+          held.delete(datasetId);
+      };
       const done = promise.then(
-        ({ page }) => {
-          signal.removeEventListener("abort", abort);
-          if (prefetched === entry) prefetched = null;
-          if (
-            !own.signal.aborted &&
-            !signal.aborted &&
-            isLive() &&
-            latestRead.get(datasetId) === readId &&
-            page?.status === "refused"
-          )
-            held.delete(datasetId);
-        },
-        (error: unknown) => {
-          signal.removeEventListener("abort", abort);
-          if (prefetched === entry) prefetched = null;
-          if (
-            !own.signal.aborted &&
-            !signal.aborted &&
-            isLive() &&
-            latestRead.get(datasetId) === readId &&
+        ({ page }) => settle(page?.status === "refused"),
+        (error: unknown) =>
+          settle(
             shownProblem(error) === "refused" &&
-            !(error instanceof ServerError && error.status === 413)
-          )
-            held.delete(datasetId);
-        },
+              !(error instanceof ServerError && error.status === 413),
+          ),
       );
-      const entry: PrefetchedCollection = { datasetId, signal, own, promise, done };
+      const entry: PrefetchedCollection = { datasetId, own, promise, done };
       prefetched = entry;
       return done;
     },
     open(datasetId, target) {
       if (!isLive()) return Promise.resolve();
+      endDeletes();
+      authorized = null;
       void kept.load(place);
       // A widget can change rows. Keep only the table selected in All work until it reads again.
       const previous = held.get(datasetId);
@@ -1019,7 +1223,7 @@ export function createWorkspaceCollections(
       view = last
         ? {
             ...last,
-            ...(queried ? { rows: [], files: {}, relations: {}, next: null } : {}),
+            ...(queried ? NO_ROWS : {}),
             search: "",
             sort: null,
             queryUnsupported: false,
@@ -1031,10 +1235,7 @@ export function createWorkspaceCollections(
             target,
             description: null,
             tableId: target?.tableId ?? previous?.tableId ?? null,
-            rows: [],
-            files: {},
-            relations: {},
-            next: null,
+            ...NO_ROWS,
             search: target?.search ?? "",
             sort: target?.sort ?? null,
             reading: null,
@@ -1048,6 +1249,8 @@ export function createWorkspaceCollections(
     },
     close(datasetId) {
       if (view?.datasetId !== datasetId) return;
+      endDeletes();
+      authorized = null;
       viewReads.next();
       if (!view.target && view.refused) held.delete(datasetId);
       else if (!view.target) held.set(datasetId, { ...view, reading: null });
@@ -1060,12 +1263,12 @@ export function createWorkspaceCollections(
     },
     chooseTable(tableId) {
       if (!view || view.target?.kind || view.tableId === tableId) return Promise.resolve();
+      endDeletes();
+      authorized = null;
       update(view.datasetId, {
+        opened: null,
         tableId,
-        rows: [],
-        files: {},
-        relations: {},
-        next: null,
+        ...NO_ROWS,
         search: "",
         sort: null,
         refused: false,
@@ -1088,7 +1291,7 @@ export function createWorkspaceCollections(
         sort,
         next: null,
         queryUnsupported: false,
-        ...(view.target?.kind ? { rows: [], files: {}, relations: {} } : {}),
+        ...(view.target?.kind ? NO_ROWS : {}),
       });
       return read("first", false);
     },
@@ -1101,21 +1304,25 @@ export function createWorkspaceCollections(
         ? read("more", false)
         : Promise.resolve(),
     openRecord(record) {
+      if (!isLive() || !view?.tableId || !view.rows.includes(record)) return false;
+      endDeletes();
       recordReads.next();
       recordAsks.next();
-      if (!view?.tableId) return;
       forget(recordKey(view.datasetId, view.tableId, record.id));
       update(view.datasetId, {
         opened: { tableId: view.tableId, record, files: view.files, relations: view.relations },
       });
+      return true;
     },
-    async openRecordAt(datasetId, tableId, id) {
+    async openRecordAt(datasetId, tableId, id, active) {
+      const current = recordRequest(active);
       await this.open(datasetId);
-      if (view?.datasetId === datasetId && view.tableId !== tableId)
-        await this.chooseTable(tableId);
-      return (await show(datasetId, tableId, id)) === "opened";
+      if (!current() || view?.datasetId !== datasetId) return false;
+      if (view.tableId !== tableId) await this.chooseTable(tableId);
+      return (await show(datasetId, tableId, id, current)) === "opened";
     },
     closeRecord() {
+      endDeletes();
       recordReads.next();
       recordAsks.next();
     },
@@ -1240,6 +1447,7 @@ export function createWorkspaceCollections(
       const id = opened.record.id;
       nextRead(datasetId);
       const request = recordReads.next();
+      const before = authorityEpoch;
       const lands = () =>
         isLive() &&
         recordReads.isLatest(request) &&
@@ -1249,11 +1457,15 @@ export function createWorkspaceCollections(
       try {
         const description = await operations.describe(datasetId);
         if (!lands()) return false;
+        const crossed = before !== authorityEpoch;
+        observeDelete(description);
+        if (crossed) return false;
+        const authority = authorityEpoch;
         const table = description.tables.find((table) => table.tableId === tableId);
         const result = table
           ? await operations.record(datasetId, table, id)
           : { record: null, files: {}, relations: {}, history: description.history };
-        if (!lands() || !view?.opened) return false;
+        if (!lands() || !view?.opened || authority !== authorityEpoch) return false;
         if (
           result.history !== description.history ||
           description.history !== view.description?.history
@@ -1263,6 +1475,12 @@ export function createWorkspaceCollections(
           return false;
         }
         const held = view.opened.record;
+        if (result.record) origins.set(result.record, description);
+        authorized = description;
+        if (result.record && result.record.version !== held.version) {
+          invalidateDelete(datasetId, "recordChanged");
+          authorized = description;
+        }
         const record = result.record && newest(result.record, held);
         const shown = view.tableId === tableId;
         const recheck = shown && queriedRows(view);
@@ -1290,6 +1508,7 @@ export function createWorkspaceCollections(
         return record !== null;
       } catch (error) {
         const cause = collectionProblem(error);
+        if (lands() && cause === "refused") invalidateDelete(datasetId);
         if (lands() && cause) update(datasetId, { problem: { cause, more: false } });
         return false;
       }
@@ -1388,39 +1607,83 @@ export function createWorkspaceCollections(
           : kept.submit(place, submission, sender(), form.id),
       );
     },
-    remove() {
+    canDelete(opened) {
       const now = view;
-      const opened = now?.opened;
       const description = now?.description;
-      const table = description?.tables.find((table) => table.tableId === opened?.tableId);
-      if (!now || !opened || !description || !table?.canDelete || opened.record.version === null)
-        return;
-      void act(recordKey(now.datasetId, table.tableId, opened.record.id), {
-        kind: "delete",
-        request: {
-          datasetId: now.datasetId,
-          tableId: table.tableId,
-          recordId: opened.record.id,
-          expectedVersion: opened.record.version,
-          revision: description.revision,
-          revisionSha256: description.revisionSha256,
-          idempotencyKey: crypto.randomUUID(),
-        },
-        state: { kind: "saving" },
-      });
+      if (
+        !now ||
+        now.opened !== opened ||
+        !description?.history ||
+        opened.record.version === null ||
+        now.problem ||
+        now.refused ||
+        now.queryUnsupported ||
+        !isLive()
+      )
+        return false;
+      const target = {
+        datasetId: now.datasetId,
+        tableId: opened.tableId,
+        recordId: opened.record.id,
+        expectedVersion: opened.record.version,
+        revision: description.revision,
+        revisionSha256: description.revisionSha256,
+        history: description.history,
+      };
+      return (
+        matches(description, target) &&
+        matches(authorized, target) &&
+        matches(origins.get(opened.record), target)
+      );
     },
-    retryAction(key) {
-      const last = actions.get(key);
-      return last?.kind === "delete" && last.state.kind === "failed"
-        ? act(key, last)
-        : Promise.resolve(false);
+    deleteIntent(opened, active) {
+      const now = view;
+      const description = now?.description;
+      const { tableId, record } = opened;
+      if (
+        !active() ||
+        !this.canDelete(opened) ||
+        !now ||
+        !description?.history ||
+        record.version === null
+      )
+        return null;
+      const request: RecordDelete = {
+        datasetId: now.datasetId,
+        tableId,
+        recordId: record.id,
+        expectedVersion: record.version,
+        revision: description.revision,
+        revisionSha256: description.revisionSha256,
+        history: description.history,
+        idempotencyKey: crypto.randomUUID(),
+      };
+      const key = recordKey(now.datasetId, tableId, record.id);
+      const edit = all().changes.get(key)?.kept;
+      const epoch = deleteEpoch;
+      const valid = () =>
+        active() &&
+        epoch === deleteEpoch &&
+        view?.opened === opened &&
+        !view.problem &&
+        matches(origins.get(record), request) &&
+        matches(view.description, request) &&
+        matches(authorized, request) &&
+        !busy(key) &&
+        !actions.has(key) &&
+        all().changes.get(key)?.kept?.change === edit?.change;
+      if (!valid()) return null;
+      return () =>
+        valid()
+          ? act({ kind: "delete", request, edit, state: { kind: "saving" } }, active)
+          : Promise.resolve(false);
     },
-    discardAction(key) {
-      const last = all().actions.get(key);
-      if (last?.kind === "create" && last.kept) return kept.discard(place, last.kept.id);
-      const kind = last?.state.kind;
-      if (kind !== undefined && kind !== "saving" && kind !== "saved") setAction(key, null);
-      return Promise.resolve(true);
+    retryAction(action, active) {
+      return action.state.kind === "failed" ? act(action, active) : Promise.resolve(false);
+    },
+    discardAction(key, seen) {
+      if (actions.get(key) !== seen) return;
+      if (seen.state.kind !== "saving" && seen.state.kind !== "saved") setAction(key, null);
     },
     unsent,
     unsentUnread: () => kept.loaded(place) === "unread",
@@ -1448,9 +1711,11 @@ export function createWorkspaceCollections(
         try {
           const now = await operations.describe(datasetId);
           if (!isLive()) return { why: null, check: false };
+          observeDelete(now);
           return now.history === history ? null : { why: { kind: "historyChanged" }, check: true };
         } catch (error) {
           const problem = isLive() ? shownProblem(error) : null;
+          if (problem === "refused") invalidateDelete(datasetId);
           return {
             why: problem && { kind: "problem", problem },
             check: problem === "refused",

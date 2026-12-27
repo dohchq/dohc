@@ -2,7 +2,8 @@ import { useLocalSearchParams, useRouter } from "expo-router";
 import { useEffect } from "react";
 import { useAccountStatus, useAccountStores } from "../account/AccountProvider";
 import { AgentCardSheet, readAgentCard } from "./AgentCardSheet";
-import { agentCard, agentCardWords } from "./agentCard";
+import { agentCardWords } from "@dohc/interface-words/notices";
+import { agentCard } from "./agentCard";
 
 // An agent's card from a message's byline, in a signed-in build: looks up the tapped author in memory scoped to the
 // active workspace store instance, so URL params or account/workspace switches cannot spoof or reopen another card.

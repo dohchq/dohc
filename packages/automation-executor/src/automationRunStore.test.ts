@@ -1,3 +1,4 @@
+import { storedRun } from "./testStoredRun";
 import { createHash } from "node:crypto";
 import { appendFile, chmod, link, lstat, readdir, readFile, writeFile } from "node:fs/promises";
 import { dirname, join } from "node:path";
@@ -31,12 +32,7 @@ function run(
   settled = state === "done",
 ): StoredRun {
   return {
-    durableEffects: 0,
-    version: 13,
-    claimId,
-    automationId: AUTOMATION,
-    definitionHash: "0123456789abcdef",
-    keySeed: "0123456789abcdef",
+    ...storedRun(claimId, AUTOMATION),
     startedAtMs: atMs,
     finishedAtMs: state === null ? null : atMs,
     steps: [{ ordinal: 0, effects: [setA, setA] }],
@@ -55,17 +51,6 @@ function run(
         ],
       },
     ],
-    created: [],
-    replans: [],
-    undoRequests: [],
-    undoCalls: [],
-    undoCovers: [],
-    readableFields: null,
-    collections: [],
-    rules: null,
-    superseded: false,
-    undo: null,
-    undoKept: [],
     settled,
     outcome:
       state === null
@@ -174,6 +159,14 @@ describe("the automation run store", () => {
       "original-1",
       "original-2",
     ]);
+    // The first file never wrote. Retrying it after another file must update
+    // its position on disk without losing the unrelated second intent.
+    await restart.recordRestoreIntents("restore", ["original-3", "original-1"]);
+    expect(
+      (await createAutomationRunStore(testStoreFolder(root)).pendingRestores())[0]?.session
+        ?.intents,
+    ).toEqual(["original-2", "original-3", "original-1"]);
+    await restart.undoRestoreReceipts("restore", [], ["original-3"]);
     await restart.recordRestoreReceipts(
       "restore",
       [{ path: "one.txt", restoredMomentId: "restore-1" }],

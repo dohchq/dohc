@@ -9,6 +9,7 @@ import {
   parseAppBackendJson,
 } from "@dohc/security-contract/app-backend";
 import { parseDatasetRevision, type DatasetRevision } from "@dohc/security-contract/dataset";
+import { contractRefusal } from "@dohc/security-contract/dataset-contract";
 import {
   JOURNAL_RECORD_BYTES,
   type DatasetCursor,
@@ -42,7 +43,7 @@ export {
   type DatasetTraceEntry,
 } from "./dataset-trace.js";
 export type { PersistentSqlParam, PersistentSqlResult } from "./persistent.js";
-import type { JsonValue } from "./protocol.js";
+import { AppBackendRuntimeError, type JsonValue } from "./protocol.js";
 import type { DatasetReplicaCapture, DatasetReplicaPage } from "./replica-host.js";
 import {
   createReplayBatch,
@@ -993,6 +994,12 @@ export async function createDatasetReplica(options: {
             : APP_BACKEND_INPUT_BYTES,
           operation.profile,
         );
+        // Checked beside the revision it runs under, which an update may have just replaced.
+        const refuse = (side: "input" | "output", value: JsonValue) => {
+          const refusal = contractRefusal(operation, side, value, "owner");
+          if (refusal) throw new AppBackendRuntimeError(refusal);
+        };
+        refuse("input", parsedInput);
         return withReadWorker(state, input.signal, async (active) => {
           const value = await active.prepare({
             expected: state.cursor,
@@ -1007,6 +1014,7 @@ export async function createDatasetReplica(options: {
             requestId: randomUUID(),
             readOnly: true,
           });
+          refuse("output", value.result);
           return {
             ...(operation.profile === "bulk" ? { profile: operation.profile } : {}),
             result: value.result,

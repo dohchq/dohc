@@ -7,10 +7,9 @@ import {
   type PointerEvent,
   type ReactNode,
 } from "react";
-import { EyeOff, Heart, Info, Lock, MessageSquare, PenLine } from "dohc/icons";
+import { ArrowLeftRight, EyeOff, Heart, Info, Lock, MessageSquare, PenLine } from "dohc/icons";
 import { describeExposure } from "./camera";
 import type { StudioAsset } from "./portal/api";
-import { SwapGlyph } from "./portal/glyphs";
 import { Pins, type NotesState } from "./portal/notes";
 import { Photo, useSize } from "./portal/photo";
 import {
@@ -579,7 +578,7 @@ export function CompareView({
           title="Swap select and candidate (X)"
           onClick={onSwap}
         >
-          <SwapGlyph size={14} />
+          <ArrowLeftRight size={14} strokeWidth={1.75} aria-hidden="true" />
           <span>Swap</span>
         </button>
         <button

@@ -7,6 +7,7 @@ import {
   Cloud,
   FileArchive,
   FilePen,
+  FileText,
   Folder,
   Info,
   Keyboard,
@@ -70,14 +71,12 @@ export type TimelineItem =
 // The Collections a timeline can name and open on their History, with each
 // operation's label by its name. A Collection this computer cannot open has
 // no `openHistory`.
-export type HistoryCollections = ReadonlyMap<
-  string,
-  {
-    name: string;
-    operationLabels?: ReadonlyMap<string, string>;
-    openHistory?: () => void;
-  }
->;
+export type HistoryCollection = {
+  name: string;
+  operationLabels?: ReadonlyMap<string, string>;
+  openHistory?: (operation: string | undefined) => void;
+};
+export type HistoryCollections = ReadonlyMap<string, HistoryCollection>;
 
 // Whether main's status shows the Notices row "History paused": capture
 // failed, and not because the store was refused, which has its own notice.
@@ -135,6 +134,18 @@ export function engineMomentSummary(
   > &
     Partial<Pick<EngineMomentRecord, "origin" | "correlationId">>,
 ): string {
+  const undo = undoSummary(moment);
+  if (undo) return undo;
+  if (moment.summary) return writtenSummary(moment.summary, moment.path);
+  if (moment.operation === "rename") return `Renamed to ${fileDisplayName(moment.path)}`;
+  if (moment.operation === "delete") return `Deleted ${fileDisplayName(moment.path)}`;
+  if (moment.contentKind === "binary") {
+    return `Updated ${fileDisplayName(moment.path)} (${moment.byteLength ?? 0} bytes)`;
+  }
+  return `Edited ${fileDisplayName(moment.path)}`;
+}
+
+function undoSummary(moment: Partial<Pick<EngineMomentRecord, "origin" | "correlationId">>) {
   if (
     moment.origin === "restore" &&
     moment.correlationId?.startsWith(AGENT_RUN_UNDO_CORRELATION_PREFIX)
@@ -147,19 +158,6 @@ export function engineMomentSummary(
   ) {
     return "Undid restore";
   }
-  if (moment.summary) return writtenSummary(moment.summary, moment.path);
-  if (moment.operation === "rename") return `Renamed to ${fileDisplayName(moment.path)}`;
-  if (moment.operation === "delete") return `Deleted ${fileDisplayName(moment.path)}`;
-  if (moment.contentKind === "binary") {
-    return `Updated ${fileDisplayName(moment.path)} (${moment.byteLength ?? 0} bytes)`;
-  }
-  return `Edited ${fileDisplayName(moment.path)}`;
-}
-
-function engineOperationLabel(moment: EngineMomentRecord): string {
-  if (moment.operation === "delete") return "Deleted";
-  if (moment.operation === "rename") return "Renamed";
-  return "Changed";
 }
 
 // One human label for where a moment came from. Engine moments are
@@ -234,6 +232,10 @@ function personalAuthorId(
     : undefined;
 }
 
+function agentLabel(name: string, id: string | undefined) {
+  return chatAuthorLabel({ authorKind: "agent", authorDisplayName: name, authorAgentId: id });
+}
+
 function isHeldChangeMoment(moment: SourcedMoment): boolean {
   return (
     moment.origin === "capture-recovery-cleared" &&
@@ -266,11 +268,7 @@ function sourceName(moment: SourcedMoment): string | undefined {
   }
   if (moment.namedAuthor) return moment.namedAuthor.label;
   return moment.agentAuthorName !== undefined
-    ? chatAuthorLabel({
-        authorKind: "agent",
-        authorDisplayName: moment.agentAuthorName,
-        authorAgentId: personalAuthorId(moment),
-      })
+    ? agentLabel(moment.agentAuthorName, personalAuthorId(moment))
     : undefined;
 }
 
@@ -384,9 +382,9 @@ function continuesBurst(newer: EngineMomentRecord, older: EngineMomentRecord): b
 
 function continuesAgentRun(newer: EngineMomentRecord, older: EngineMomentRecord): boolean {
   const runId = soleAgentRunId(newer);
+  if (runId === undefined) return false;
   const author = soleAuthorKey(newer);
   return (
-    runId !== undefined &&
     author !== undefined &&
     runId === soleAgentRunId(older) &&
     author === soleAuthorKey(older) &&
@@ -463,19 +461,9 @@ export function groupTimeline(loaded: readonly TimelineEntry[]): TimelineItem[] 
       previous.group.agentRunId === runId
     ) {
       previous.group.moments.push(moment);
-      if (
-        moment.origin === "restore" &&
-        moment.correlationId.startsWith(AGENT_RUN_UNDO_CORRELATION_PREFIX)
-      ) {
-        previous.group.summary = "Undid agent run";
-      } else if (
-        moment.origin === "restore" &&
-        moment.correlationId.startsWith(REVERSE_AGENT_RUN_UNDO_CORRELATION_PREFIX)
-      ) {
-        previous.group.summary = "Undid restore";
-      } else if (previous.group.agentRunId !== undefined) {
-        previous.group.summary = "Agent run";
-      }
+      const undo = undoSummary(moment);
+      if (undo) previous.group.summary = undo;
+      else if (runId !== undefined) previous.group.summary = "Agent run";
       continue;
     }
     const next = entries[index + 1];
@@ -488,16 +476,11 @@ export function groupTimeline(loaded: readonly TimelineEntry[]): TimelineItem[] 
     ) {
       previous.group.moments.push(moment);
       previous.group.run = true;
-      if (previous.group.agentRunId !== undefined && runId !== previous.group.agentRunId) {
-        delete previous.group.agentRunId;
-      }
       previous.key = previous.group.key = moment.id;
       continue;
     }
     if (
       previous?.kind === "files" &&
-      previous.group.agentRunId !== undefined &&
-      previous.group.agentRunId === runId &&
       continuesAgentRun(previous.group.moments[previous.group.moments.length - 1]!, moment)
     ) {
       previous.group.moments.push(moment);
@@ -509,8 +492,7 @@ export function groupTimeline(loaded: readonly TimelineEntry[]): TimelineItem[] 
     }
     if (
       previous?.kind === "files" &&
-      (previous.group.burst === true ||
-        (previous.group.moments.length === 1 && previous.group.agentRunId === undefined)) &&
+      (previous.group.burst === true || previous.group.moments.length === 1) &&
       !startsPass &&
       !(
         next?.kind === "file" &&
@@ -636,15 +618,6 @@ function itemPlacement(item: TimelineItem): number | null {
   return item.entry.change.recordedAtMs;
 }
 
-// The oldest item with a time. A page that follows it lists older dated
-// changes, which sort in after it; undated ones stay last.
-function oldestDated(items: readonly TimelineItem[]): TimelineItem | undefined {
-  for (let index = items.length - 1; index >= 0; index -= 1) {
-    if (itemPlacement(items[index]!) !== null) return items[index];
-  }
-  return undefined;
-}
-
 function dayKey(recordedAtMs: number): string {
   const recordedAt = new Date(recordedAtMs);
   const month = String(recordedAt.getMonth() + 1).padStart(2, "0");
@@ -671,27 +644,16 @@ export function collectionListPhrase(names: readonly string[], total: number): s
   return shown.length === 1 ? shown[0]! : `${shown.slice(0, -1).join(", ")} and ${shown.at(-1)}`;
 }
 
-// What a partial timeline's warning row shows; its sentence is the tooltip.
-function missingSourcesShort(
-  unavailable: readonly { datasetId: string }[],
-  nameOf: (datasetId: string) => string | undefined,
-): string | null {
-  const names = unavailable.flatMap((source) => nameOf(source.datasetId) ?? []);
-  return unavailable.length
-    ? `dohc could not load ${collectionListPhrase(names, unavailable.length)}.`
-    : null;
-}
-
 export function missingSourcesWords(
   unavailable: readonly { datasetId: string }[],
   omitted: number,
   nameOf: (datasetId: string) => string | undefined,
-): { unavailable: string | null; omitted: string | null } {
+) {
   const names = unavailable.flatMap((source) => nameOf(source.datasetId) ?? []);
+  const items = unavailable.length ? collectionListPhrase(names, unavailable.length) : null;
   return {
-    unavailable: unavailable.length
-      ? `dohc could not load changes from ${collectionListPhrase(names, unavailable.length)}.`
-      : null,
+    unavailable: items ? `dohc could not load changes from ${items}.` : null,
+    short: items ? `dohc could not load ${items}.` : null,
     omitted:
       omitted > 0
         ? `History includes ${countFormat.format(HISTORY_MAX_SOURCES)} of ${countFormat.format(HISTORY_MAX_SOURCES + omitted)} Collections. For another Collection, open it and choose History.`
@@ -743,21 +705,12 @@ export function MomentAuthor(props: { moment: CreditedMoment; fallback: ReactNod
   const presentation = moment.authorPresentations?.[0] ?? neutralPresentation;
   if (moment.agentAuthorName !== undefined) {
     const personal = personalAuthorId(moment);
-    return personal === undefined ? (
+    return (
       <ChatAvatar
-        presentation={presentation}
-        name={moment.agentAuthorName}
-        kind="agent"
-        size="strip"
-      />
-    ) : (
-      <ChatAvatar
-        presentation={{ ...presentation, agentId: personal }}
-        name={chatAuthorLabel({
-          authorKind: "agent",
-          authorDisplayName: moment.agentAuthorName,
-          authorAgentId: personal,
-        })}
+        presentation={
+          personal === undefined ? presentation : { ...presentation, agentId: personal }
+        }
+        name={agentLabel(moment.agentAuthorName, personal)}
         kind="agent"
         size="strip"
       />
@@ -1052,9 +1005,8 @@ function HiddenWords(props: { id: string; children: string }) {
 const HOLDS_OPEN = "Includes the open change";
 
 // One change, in the workspace's History or in one file's. Selecting it
-// opens that change. The states page and About render it too. A run's head
-// carries `fold`: its count opens the run's earlier edits, and `holdsOpen`
-// marks a collapsed run whose open change is one of them.
+// opens that change. A run's head carries `fold`. Its count opens earlier
+// edits, and `holdsOpen` marks a collapsed run that contains the open change.
 export function HistoryRow(props: {
   moment: EngineMomentRecord;
   // One file's History leaves the file's name out and dates each row.
@@ -1127,7 +1079,9 @@ export function HistoryRow(props: {
           {/* A pass's files share their group's time. Most passes change
               files, so only a rename or a delete says what it did. */}
           {nested !== "run" && moment.operation !== "write" ? (
-            <span className="shrink-0 text-[12px] text-subtle">{engineOperationLabel(moment)}</span>
+            <span className="shrink-0 text-[12px] text-subtle">
+              {moment.operation === "delete" ? "Deleted" : "Renamed"}
+            </span>
           ) : null}
           {nested === "pass" ? null : time(WHEN)}
         </button>
@@ -1208,6 +1162,21 @@ export function HistoryRow(props: {
   );
 }
 
+function UndoRow({ batch = false, onClick }: { batch?: boolean; onClick: () => void }) {
+  return (
+    <div className="flex items-center px-2 py-1">
+      <SecondaryButton
+        size="row"
+        data-testid={batch ? "engine-moment-undo-restore-batch" : "engine-moment-undo-run"}
+        onClick={onClick}
+      >
+        <RotateCcw size={12} strokeWidth={1.9} aria-hidden />
+        {batch ? "Undo restore batch…" : "Undo run…"}
+      </SecondaryButton>
+    </div>
+  );
+}
+
 // One author's run of edits to one file: its newest edit, with the count that
 // lists the earlier ones under it.
 function RunRow(props: {
@@ -1224,11 +1193,7 @@ function RunRow(props: {
   const agentAuthorName = groupAgentAuthorName(props.group.moments);
   const resolvedAgentName =
     agentAuthorName !== undefined
-      ? chatAuthorLabel({
-          authorKind: "agent",
-          authorDisplayName: agentAuthorName,
-          authorAgentId: personalAuthorId(props.group.moments[0] ?? {}),
-        })
+      ? agentLabel(agentAuthorName, personalAuthorId(props.group.moments[0] ?? {}))
       : null;
   return (
     <div data-testid="engine-moment-run">
@@ -1248,16 +1213,9 @@ function RunRow(props: {
       {props.expanded ? (
         <div data-testid="engine-moment-run-earlier" className="ml-4 border-l border-line pl-1">
           {props.group.agentRunId !== undefined && props.onUndoAgentRun ? (
-            <div className="flex items-center px-2 py-1">
-              <SecondaryButton
-                size="row"
-                data-testid="engine-moment-undo-run"
-                onClick={() => props.onUndoAgentRun!(props.group.agentRunId!, resolvedAgentName)}
-              >
-                <RotateCcw size={12} strokeWidth={1.9} aria-hidden />
-                Undo run…
-              </SecondaryButton>
-            </div>
+            <UndoRow
+              onClick={() => props.onUndoAgentRun!(props.group.agentRunId!, resolvedAgentName)}
+            />
           ) : null}
           {earlier.map((moment) => (
             <HistoryRow
@@ -1295,11 +1253,7 @@ function GroupRow(props: {
   const agentAuthorName = groupAgentAuthorName(group.moments);
   const resolvedAgentName =
     agentAuthorName !== undefined
-      ? chatAuthorLabel({
-          authorKind: "agent",
-          authorDisplayName: agentAuthorName,
-          authorAgentId: personalAuthorId(group.moments[0] ?? {}),
-        })
+      ? agentLabel(agentAuthorName, personalAuthorId(group.moments[0] ?? {}))
       : null;
   const groupConnected =
     agentAuthorName !== undefined && group.moments.every((moment) => connectedAuthor(moment, 0));
@@ -1380,30 +1334,12 @@ function GroupRow(props: {
       {expanded ? (
         <div data-testid="engine-moment-group-files" className="ml-4 border-l border-line pl-1">
           {group.agentRunId !== undefined && props.onUndoAgentRun ? (
-            <div className="flex items-center px-2 py-1">
-              <SecondaryButton
-                size="row"
-                data-testid="engine-moment-undo-run"
-                onClick={() => props.onUndoAgentRun!(group.agentRunId!, resolvedAgentName)}
-              >
-                <RotateCcw size={12} strokeWidth={1.9} aria-hidden />
-                Undo run…
-              </SecondaryButton>
-            </div>
+            <UndoRow onClick={() => props.onUndoAgentRun!(group.agentRunId!, resolvedAgentName)} />
           ) : group.correlationId !== undefined &&
             group.moments[0] !== undefined &&
             reversibleRestoreBatchId(group.moments[0]) !== undefined &&
             props.onUndoRestoreBatch ? (
-            <div className="flex items-center px-2 py-1">
-              <SecondaryButton
-                size="row"
-                data-testid="engine-moment-undo-restore-batch"
-                onClick={() => props.onUndoRestoreBatch!(group.correlationId!)}
-              >
-                <RotateCcw size={12} strokeWidth={1.9} aria-hidden />
-                Undo restore batch…
-              </SecondaryButton>
-            </div>
+            <UndoRow batch onClick={() => props.onUndoRestoreBatch!(group.correlationId!)} />
           ) : null}
           {group.moments.map((moment) => (
             <HistoryRow
@@ -1450,7 +1386,7 @@ function VersionMarkerRow(props: { version: VersionEntry["version"] }) {
 function CollectionChangeRow(props: {
   entry: CollectionEntry;
   label?: string;
-  openHistory?: () => void;
+  openHistory?: HistoryCollection["openHistory"];
 }) {
   const { name, change } = props.entry;
   const agent = approvalAgentName(change);
@@ -1545,7 +1481,8 @@ function CollectionChangeRow(props: {
       )}
     </>
   );
-  return props.openHistory ? (
+  const { openHistory } = props;
+  return openHistory ? (
     <>
       <button
         type="button"
@@ -1553,7 +1490,7 @@ function CollectionChangeRow(props: {
         aria-describedby={descriptionId}
         aria-label={`Open Collection History for ${name}`}
         title={author ? description : `Open Collection History for ${name}`}
-        onClick={props.openHistory}
+        onClick={() => openHistory(change.schema ? undefined : change.operation)}
         className={`${frame} text-muted hover:bg-hover`}
       >
         {body}
@@ -1567,10 +1504,9 @@ function CollectionChangeRow(props: {
 
 function HistorySourcesNotice(props: {
   words: ReturnType<typeof missingSourcesWords>;
-  short: string | null;
   onRetry: () => void;
 }) {
-  const { words, short } = props;
+  const { words } = props;
   return (
     <div data-testid="history-sources-notice" className="flex shrink-0 flex-col gap-1 px-1 pb-1">
       {words.unavailable ? (
@@ -1589,7 +1525,7 @@ function HistorySourcesNotice(props: {
             data-testid="history-sources-unavailable-words"
             className="min-w-0 flex-1 break-words py-1"
           >
-            {short}
+            {words.short}
           </span>
           <span data-testid="history-sources-unavailable" className="sr-only">
             {words.unavailable}
@@ -1627,16 +1563,19 @@ function HistorySourcesNotice(props: {
 export type HistoryScope = {
   pathPrefix: string;
   label?: string;
+  /** One file, not a folder. */
+  file?: boolean;
 };
 
 function HistoryScopeBar(props: { scope: HistoryScope; onClear?: () => void }) {
   const title = props.scope.label ?? props.scope.pathPrefix;
+  const Icon = props.scope.file ? FileText : Folder;
   return (
     <div
       data-testid="history-scope-bar"
-      className="flex shrink-0 items-center gap-1.5 px-2 pb-1 text-[12px] text-muted"
+      className="flex shrink-0 items-center gap-1.5 px-2 pt-2 pb-1 text-[12px] text-muted"
     >
-      <Folder size={12} aria-hidden className="shrink-0 text-subtle" />
+      <Icon size={12} aria-hidden className="shrink-0 text-subtle" />
       <span
         data-testid="history-scope-label"
         title={props.scope.pathPrefix}
@@ -1660,8 +1599,6 @@ function HistoryScopeBar(props: { scope: HistoryScope; onClear?: () => void }) {
   );
 }
 
-// The timeline body (side panel History view and the history tab render
-// this over the same root-owned page state).
 export function EngineHistoryView(props: {
   entries: TimelineEntry[];
   hasMore: boolean;
@@ -1691,7 +1628,9 @@ export function EngineHistoryView(props: {
   // While earlier changes remain, the oldest dated row may continue on the
   // next page, so its count is only a lower bound. Undated changes list
   // after it.
-  const moreKey = props.hasMore ? (oldestDated(items)?.key ?? null) : null;
+  const moreKey = props.hasMore
+    ? (items.findLast((item) => itemPlacement(item) !== null)?.key ?? null)
+    : null;
   const labelOf = useCallback(
     (entry: CollectionEntry) =>
       collections?.get(entry.datasetId)?.operationLabels?.get(entry.change.operation),
@@ -1718,7 +1657,7 @@ export function EngineHistoryView(props: {
     }
     return result;
   }, [filteredItems]);
-  const [words, shortWords] = useMemo(() => {
+  const words = useMemo(() => {
     const nameOf = (datasetId: string) =>
       collections?.get(datasetId)?.name ??
       entries.find(
@@ -1727,10 +1666,7 @@ export function EngineHistoryView(props: {
       )?.name;
     const unavailable = props.unavailableSources ?? [];
     const omitted = props.omittedSources ?? 0;
-    return [
-      missingSourcesWords(unavailable, omitted, nameOf),
-      missingSourcesShort(unavailable, nameOf),
-    ] as const;
+    return missingSourcesWords(unavailable, omitted, nameOf);
   }, [props.unavailableSources, props.omittedSources, collections, entries]);
   const retry = props.onRetry ?? (() => undefined);
   const stickyHeaderIndices = useMemo(
@@ -1743,15 +1679,13 @@ export function EngineHistoryView(props: {
     focusedIndex < 0
       ? []
       : rows.slice(Math.max(0, focusedIndex - 2), focusedIndex + 3).map((row) => row.key);
-  const headerItemCount = 0;
-  const listItemCount = headerItemCount + rows.length + (props.hasMore ? 1 : 0);
+  const listItemCount = rows.length + (props.hasMore ? 1 : 0);
   const openMomentId = props.openMomentId ?? null;
   // Personal agents' names come from the roster, so a rename repaints the rows.
   const personalNames = usePersonalAgentNames();
   const rowPresentation = useMemo(
     () => ({
       expandedGroups,
-      headerItemCount,
       listItemCount,
       onOpenMoment: props.onOpenMoment,
       onUndoAgentRun: props.onUndoAgentRun,
@@ -1763,7 +1697,6 @@ export function EngineHistoryView(props: {
     }),
     [
       expandedGroups,
-      headerItemCount,
       listItemCount,
       props.onOpenMoment,
       props.onUndoAgentRun,
@@ -1891,7 +1824,7 @@ export function EngineHistoryView(props: {
           </button>
         ) : null}
       </div>
-      {partial ? <HistorySourcesNotice words={words} short={shortWords} onRetry={retry} /> : null}
+      {partial ? <HistorySourcesNotice words={words} onRetry={retry} /> : null}
       {props.paused ? (
         <HistoryPaused testId="history-paused" className="h-7 shrink-0 px-3" />
       ) : null}
@@ -1946,7 +1879,7 @@ export function EngineHistoryView(props: {
             item.day ? (
               <li
                 role="listitem"
-                aria-posinset={headerItemCount + index + 1}
+                aria-posinset={index + 1}
                 aria-setsize={listItemCount}
                 // The day's label sits over its first row, on the panel, so a
                 // stuck label covers the rows that scroll under it.
@@ -1972,7 +1905,7 @@ export function EngineHistoryView(props: {
             ) : (
               <li
                 role="listitem"
-                aria-posinset={headerItemCount + index + 1}
+                aria-posinset={index + 1}
                 aria-setsize={listItemCount}
                 data-testid={
                   item.item.kind === "files"

@@ -160,6 +160,12 @@ const gatewayBufferMaximum =
   config.namedLiveGatewayLimits?.maxBufferedBytes ?? config.linkLive?.gateway.maxBufferedBytes;
 const gatewayBuffers =
   gatewayBufferMaximum === undefined ? undefined : createLiveBufferBudget(gatewayBufferMaximum);
+function onShutdown(close: () => void) {
+  process.once("SIGINT", close);
+  process.once("SIGTERM", close);
+  server.once("close", close);
+}
+
 function accountGateway(limits: NonNullable<typeof config.namedLiveGatewayLimits>, owner: boolean) {
   const gateway = createLiveGateway({
     bufferBudget: gatewayBuffers,
@@ -186,9 +192,7 @@ function accountGateway(limits: NonNullable<typeof config.namedLiveGatewayLimits
       owner,
     }),
   });
-  process.once("SIGINT", gateway.close);
-  process.once("SIGTERM", gateway.close);
-  server.once("close", gateway.close);
+  onShutdown(gateway.close);
   return gateway;
 }
 let namedGateway: ReturnType<typeof createLiveGateway> | undefined,
@@ -210,9 +214,7 @@ const linkGateway =
       })
     : undefined;
 if (linkGateway) {
-  process.once("SIGINT", linkGateway.close);
-  process.once("SIGTERM", linkGateway.close);
-  server.once("close", linkGateway.close);
+  onShutdown(linkGateway.close);
 }
 if (deviceControl || namedGateway || linkGateway)
   server.on("upgrade", (request, socket, head) => {
@@ -229,9 +231,7 @@ if (deviceControl || namedGateway || linkGateway)
     else socket.destroy();
   });
 if (deviceControl) {
-  process.once("SIGINT", deviceControl.close);
-  process.once("SIGTERM", deviceControl.close);
-  server.once("close", deviceControl.close);
+  onShutdown(deviceControl.close);
 }
 
 server.listen(config.port, config.bind, () => {

@@ -1,7 +1,7 @@
 use super::*;
 use dohc_engine_collab::live_update_application::ReleasedTails;
 use dohc_engine_collab::live_update_application::owner_activations::ACTIVATE_ADOPTION;
-use std::sync::atomic::{AtomicBool, AtomicI64};
+use std::sync::atomic::AtomicBool;
 
 const HOST: &str = "service-host:host";
 
@@ -18,13 +18,7 @@ fn hosted_store() -> (ScratchDir, std::path::PathBuf, EngineStore) {
 }
 
 fn retained(store: &EngineStore) -> i64 {
-    store
-        .read_with(|conn| {
-            conn.query_row("SELECT COUNT(*) FROM relay_deferred_ops", [], |row| {
-                row.get(0)
-            })
-        })
-        .unwrap()
+    store.table_row_count("relay_deferred_ops").unwrap()
 }
 
 #[test]
@@ -227,40 +221,29 @@ fn a_hosted_replica_journals_only_its_documents_live_work() {
 
 /// The relay's scoped feed, in memory. It serves `workspace.init` and the
 /// rows of shared documents with their original coordinates, withholds every
-/// other row, and examines `raw_rows_per_page` rows per page as the relay
-/// bounds its scan, so its cursor passes withheld rows. Under a stale scope
-/// token it serves nothing and keeps the cursor. It reads above
-/// `epoch_log_floor`, as the relay does after an epoch rotation.
+/// other row, and advances the cursor over withheld rows. A stale
+/// scope token serves nothing and keeps the cursor.
 struct HostedFeed {
     log: Mutex<Vec<ReplicationEnvelope>>,
-    epoch_log_floor: AtomicI64,
     shared: Mutex<BTreeMap<String, String>>,
     revision: AtomicUsize,
     blobs: Mutex<BTreeMap<String, Vec<u8>>>,
-    raw_rows_per_page: AtomicUsize,
     pulls: Mutex<Vec<HostedPullRequest>>,
     pushes: Mutex<Vec<PushRequest>>,
     /// Documents whose new host ops the relay refuses, each kept as a refusal at its coordinate.
     refusing: Mutex<BTreeSet<String>>,
-    /// Corrupts each push response after the relay recorded the batch.
-    garble: Mutex<Option<fn(&mut PushResponse)>>,
-    downloads: Mutex<Vec<String>>,
 }
 
 impl HostedFeed {
     fn new() -> Self {
         Self {
             log: Mutex::new(Vec::new()),
-            epoch_log_floor: AtomicI64::new(0),
             shared: Mutex::new(BTreeMap::new()),
             revision: AtomicUsize::new(0),
             blobs: Mutex::new(BTreeMap::new()),
-            raw_rows_per_page: AtomicUsize::new(usize::MAX),
             pulls: Mutex::new(Vec::new()),
             pushes: Mutex::new(Vec::new()),
             refusing: Mutex::new(BTreeSet::new()),
-            garble: Mutex::new(None),
-            downloads: Mutex::new(Vec::new()),
         }
     }
 
@@ -396,19 +379,12 @@ impl RelayTransport for HostedFeed {
         {
             return Err(RelayError::BadRequest);
         }
-        let since = req.cursor.max(self.epoch_log_floor.load(Ordering::SeqCst));
         let log = self.log.lock().unwrap();
-        let rows = log
-            .iter()
-            .filter(|row| row.relay_seq.unwrap() > since)
-            .collect::<Vec<_>>();
-        let raw = self.raw_rows_per_page.load(Ordering::SeqCst);
-        let (mut ops, mut scanned, mut next_cursor) = (Vec::new(), 0, since);
-        for row in &rows {
-            if scanned == raw || ops.len() == req.limit {
-                break;
-            }
-            scanned += 1;
+        let mut ops = Vec::new();
+        let mut next_cursor = req.cursor;
+        let mut rows = log.iter().filter(|row| row.relay_seq.unwrap() > req.cursor);
+        while ops.len() < req.limit {
+            let Some(row) = rows.next() else { break };
             next_cursor = row.relay_seq.unwrap();
             let admitted = match (crate::hosted::hosted_document(row), &req.object_id) {
                 (Some(object_id), Some(filter)) => object_id == filter.as_str(),
@@ -417,18 +393,14 @@ impl RelayTransport for HostedFeed {
                 (None, Some(_)) => false,
             };
             if admitted {
-                ops.push((*row).clone());
+                ops.push(row.clone());
             }
         }
         Ok(HostedPullResponse {
             scope,
             ops,
-            next_cursor: if next_cursor == since {
-                req.cursor
-            } else {
-                next_cursor
-            },
-            has_more: scanned < rows.len(),
+            next_cursor,
+            has_more: rows.next().is_some(),
         })
     }
 
@@ -495,7 +467,7 @@ impl RelayTransport for HostedFeed {
             .map(|row| row.origin_seq)
             .max()
             .unwrap_or(-1);
-        let mut response = PushResponse {
+        Ok(PushResponse {
             registered_references: Vec::new(),
             settlement_refusals: Vec::new(),
             hosted_refusals,
@@ -503,11 +475,7 @@ impl RelayTransport for HostedFeed {
             inserted,
             skipped: accepted - inserted,
             current_max_origin_seq,
-        };
-        if let Some(garble) = *self.garble.lock().unwrap() {
-            garble(&mut response);
-        }
-        Ok(response)
+        })
     }
 
     fn lookup_log_coordinate(
@@ -560,10 +528,6 @@ impl RelayTransport for HostedFeed {
         req: BlobDownloadBatchRequest,
     ) -> Result<BlobDownloadBatchResponse, RelayError> {
         let blobs = self.blobs.lock().unwrap();
-        self.downloads
-            .lock()
-            .unwrap()
-            .extend(req.blobs.iter().map(|blob| blob.sha256.clone()));
         Ok(BlobDownloadBatchResponse {
             results: req
                 .blobs
@@ -646,12 +610,20 @@ fn pass(
     store: &mut EngineStore,
     faults: &dyn dohc_engine_storage::FaultInjector,
 ) -> Result<HostedPassOutcome, RelayError> {
+    pass_with_leases(client, store, faults, &NoLiveLeases)
+}
+
+fn pass_with_leases(
+    client: &RelaySyncClient<HostedFeed>,
+    store: &mut EngineStore,
+    faults: &dyn dohc_engine_storage::FaultInjector,
+    leases: &dyn LeaseProbe,
+) -> Result<HostedPassOutcome, RelayError> {
     // As the actor's relay coordinator runs it: each released-tail
     // validation the pass waits for completes, and the pass goes on.
     let mut cache = WriterDocCache::new();
     loop {
-        match client.pull_hosted_workspace(store, &mut cache, "ws", "relay", faults, &NoLiveLeases)
-        {
+        match client.pull_hosted_workspace(store, &mut cache, "ws", "relay", faults, leases) {
             Err(RelayError::ValidationPending(pending)) => {
                 pending.validate().wait().unwrap();
             }
@@ -733,7 +705,7 @@ async fn a_hosted_pull_goes_on_from_where_a_note_check_stopped_it() {
             "beforeLatestMomentId":"source", "beforeMetadata":{"origin":"api"},
         }),
     ));
-    sync(&client, &mut store);
+    sync(&client, &mut store, &NoLiveLeases);
     assert_eq!(count(&store, "SELECT COUNT(*) FROM ydoc_docs"), 0);
     let refused = recorded_refusals(&store);
     assert!(refused.iter().all(|row| row.1 != 2), "{refused:?}");
@@ -756,9 +728,9 @@ fn commit(
     }
 }
 
-fn sync(client: &RelaySyncClient<HostedFeed>, store: &mut EngineStore) {
+fn sync(client: &RelaySyncClient<HostedFeed>, store: &mut EngineStore, leases: &dyn LeaseProbe) {
     for _ in 0..64 {
-        let outcome = pass(client, store, &NoFaults).unwrap();
+        let outcome = pass_with_leases(client, store, &NoFaults, leases).unwrap();
         commit(client, store, &outcome);
         if !outcome.has_more {
             return;
@@ -846,23 +818,16 @@ fn coordinates(store: &EngineStore) -> Vec<(String, i64)> {
         .unwrap()
 }
 
-fn content(store: &EngineStore) -> (BTreeMap<String, String>, BTreeMap<String, i64>) {
+fn content(store: &EngineStore) -> BTreeMap<String, String> {
     store
         .read_with(|conn| {
             let mut heads = conn.prepare(
                 "SELECT s.object_id,b.text FROM snapshots s JOIN blobs b ON b.sha256=s.blob_sha256 \
                  WHERE s.workspace_id='ws' AND s.version_id='main'",
             )?;
-            let heads = heads
+            heads
                 .query_map([], |row| Ok((row.get(0)?, row.get(1)?)))?
-                .collect::<Result<_, _>>()?;
-            let mut moments = conn.prepare(
-                "SELECT moment_id,COUNT(*) FROM moments WHERE workspace_id='ws' GROUP BY moment_id",
-            )?;
-            let moments = moments
-                .query_map([], |row| Ok((row.get(0)?, row.get(1)?)))?
-                .collect::<Result<_, _>>()?;
-            Ok::<_, rusqlite::Error>((heads, moments))
+                .collect::<Result<_, rusqlite::Error>>()
         })
         .unwrap()
 }
@@ -894,7 +859,7 @@ fn a_pass_fetched_under_an_older_scope_cannot_commit() {
         })
     );
 
-    sync(&client, &mut store);
+    sync(&client, &mut store, &NoLiveLeases);
     let main = pass(&client, &mut store, &NoFaults).unwrap();
     let cursor = replica(&store).main_cursor;
     client
@@ -915,16 +880,7 @@ fn a_pass_fetched_under_an_older_scope_cannot_commit() {
     assert_eq!(replica(&store).main_cursor, cursor);
 }
 
-fn journal_live_update(store: &mut EngineStore, object_id: &str, update: &[u8]) -> (String, i64) {
-    journal_live_lineage(store, object_id, &"0".repeat(64), update)
-}
-
-fn journal_live_lineage(
-    store: &mut EngineStore,
-    object_id: &str,
-    lineage: &str,
-    update: &[u8],
-) -> (String, i64) {
+fn journal_live_update(store: &mut EngineStore, object_id: &str, update: &[u8]) {
     let key = dohc_engine_collab::DocKey::new("ws", "main", object_id).unwrap();
     let path = format!("{object_id}.md");
     let outcome = store
@@ -936,7 +892,7 @@ fn journal_live_lineage(
                 &path,
                 dohc_engine_collab::ContentKind::Richdoc,
                 &sha,
-                lineage,
+                &"0".repeat(64),
                 None,
                 None,
                 false,
@@ -944,10 +900,10 @@ fn journal_live_lineage(
             crate::journal::journal_live_update_in_tx(tx, "ws", &payload, 3_000)
         })
         .unwrap();
-    let TxnOutcome::Committed(coordinate) = outcome else {
-        panic!("journal must commit")
-    };
-    coordinate
+    assert!(
+        matches!(outcome, TxnOutcome::Committed(_)),
+        "journal must commit"
+    );
 }
 
 fn recorded_refusals(store: &EngineStore) -> Vec<(String, i64, String, String)> {
@@ -1108,26 +1064,16 @@ fn departing_b() -> (
     EngineStore,
     RelaySyncClient<HostedFeed>,
 ) {
-    departing_b_at("a.md")
-}
-
-fn departing_b_at(
-    at: &str,
-) -> (
-    ScratchDir,
-    std::path::PathBuf,
-    EngineStore,
-    RelaySyncClient<HostedFeed>,
-) {
+    let at = "a.md";
     let (scratch, path, mut store) = hosted_store();
     let client = RelaySyncClient::new(HostedFeed::new());
     let feed = client.transport();
     feed.append(envelope("owner", 0, "workspace.init", json!({})));
     feed.create("owner", 1, "doc-b", at, "hosted b");
     feed.share("doc-b", at);
-    sync(&client, &mut store);
+    sync(&client, &mut store, &NoLiveLeases);
     assert_eq!(
-        content(&store).0,
+        content(&store),
         BTreeMap::from([("doc-b".to_owned(), "hosted b".to_owned())])
     );
     (scratch, path, store, client)
@@ -1140,16 +1086,10 @@ fn heads(entries: &[(&str, &str)]) -> BTreeMap<String, String> {
         .collect()
 }
 
-fn accept_live_update(
-    store: &mut EngineStore,
-    object_id: &str,
-    lineage: &str,
-    bytes: &[u8],
-) -> String {
-    let update = dohc_engine_storage::hex_sha256(bytes);
+fn accept_live_update(store: &mut EngineStore, object_id: &str, lineage: &str, bytes: &[u8]) {
     store
         .write_with(&NoFaults, |tx| {
-            dohc_engine_storage::put_binary_blob(tx, bytes).map_err(SyncError::Storage)?;
+            let update = dohc_engine_storage::put_binary_blob(tx, bytes).map_err(SyncError::Storage)?;
             tx.execute_batch(&format!(
                 "INSERT INTO live_device_application_bindings VALUES \
                    ('relay','ws','main','{object_id}','{lineage}','a.md','[]',0,'host',1,'instance', \
@@ -1170,30 +1110,20 @@ fn accept_live_update(
             Ok::<_, SyncError>(())
         })
         .unwrap();
-    update
 }
 
 fn baseless_ydoc_delta(feed: &HostedFeed, object_id: &str, path: &str) -> String {
     let ydoc = dohc_engine_collab::Ydoc::wire();
     ydoc.plaintext_insert(0, "waits for a base");
-    let update = ydoc.encode_full_state();
-    let sha = dohc_engine_storage::hex_sha256(&update);
-    feed.blobs.lock().unwrap().insert(sha.clone(), update);
-    feed.append(envelope(
-        "peer",
+    peer_update(
+        feed,
+        "plaintext",
         0,
-        "ydoc.update",
-        json!({
-            "versionId": "main",
-            "objectId": object_id,
-            "path": path,
-            "contentKind": "plaintext",
-            "updateBlobSha256": sha,
-            "lineageClaimId": "1".repeat(64),
-            "isBaseState": false
-        }),
-    ));
-    sha
+        object_id,
+        path,
+        ydoc.encode_full_state(),
+        &"1".repeat(64),
+    )
 }
 
 fn pending_outbox(store: &mut EngineStore, object_id: &str) {
@@ -1226,7 +1156,7 @@ fn parking_keeps_journaled_deferred_updates_and_waits_for_accepted_work() {
     let (_scratch, _path, mut store, client) = departing_b();
     let feed = client.transport();
     let update = baseless_ydoc_delta(feed, "doc-b", "a.md");
-    sync(&client, &mut store);
+    sync(&client, &mut store, &NoLiveLeases);
     let deferred = "SELECT COUNT(*) FROM ydoc_deferred_updates WHERE object_id='doc-b'";
     assert_eq!(count(&store, deferred), 1);
     pending_outbox(&mut store, "doc-b");
@@ -1245,7 +1175,7 @@ fn parking_keeps_journaled_deferred_updates_and_waits_for_accepted_work() {
     feed.unshare("doc-b");
     sync_parking(&client, &mut store);
     assert_eq!(
-        content(&store).0,
+        content(&store),
         heads(&[("doc-b", "hosted b")]),
         "its outbox bytes hold it"
     );
@@ -1271,9 +1201,9 @@ fn parking_keeps_journaled_deferred_updates_and_waits_for_accepted_work() {
 
     let journal = coordinates(&store);
     feed.share("doc-b", "a.md");
-    sync(&client, &mut store);
+    sync(&client, &mut store, &NoLiveLeases);
     assert!(ready(&store, "doc-b"));
-    assert_eq!(content(&store).0, heads(&[("doc-b", "hosted b")]));
+    assert_eq!(content(&store), heads(&[("doc-b", "hosted b")]));
     assert_eq!(
         count(&store, deferred),
         1,
@@ -1296,7 +1226,7 @@ fn parking_keeps_a_conflict_and_the_bytes_of_its_sides() {
     feed.create("peer", 0, "doc-b", "x.md", "hosted b");
     feed.share("doc-a", "b.md");
     feed.share("doc-b", "x.md");
-    sync(&client, &mut store);
+    sync(&client, &mut store, &NoLiveLeases);
     feed.rename(
         "peer",
         1,
@@ -1306,7 +1236,7 @@ fn parking_keeps_a_conflict_and_the_bytes_of_its_sides() {
         "hosted b",
         "moment-peer-0",
     );
-    sync(&client, &mut store);
+    sync(&client, &mut store, &NoLiveLeases);
     let conflict = "SELECT COUNT(*) FROM conflicts WHERE current_object_id='doc-a' \
                     AND incoming_object_id='doc-b'";
     assert_eq!(count(&store, conflict), 1);
@@ -1325,13 +1255,6 @@ fn parking_keeps_a_conflict_and_the_bytes_of_its_sides() {
     assert_eq!(count(&store, conflict), 1);
     assert!(has_blob(&store, &text_sha("hosted a")));
     assert!(has_blob(&store, &text_sha("hosted b")));
-}
-
-fn hold(store: &EngineStore, object_id: &str) -> Option<HostedHold> {
-    match document(store, object_id).unwrap().status {
-        HostedDocumentStatus::Held(hold) => Some(hold),
-        HostedDocumentStatus::Backfilling | HostedDocumentStatus::Ready => None,
-    }
 }
 
 #[test]
@@ -1376,9 +1299,9 @@ fn a_return_interrupted_at_its_unparking_finishes_once_after_a_restart() {
             "{unparked}: its file is named again"
         );
         assert!(commit(&client, &mut store, &again));
-        sync(&client, &mut store);
+        sync(&client, &mut store, &NoLiveLeases);
         assert!(ready(&store, "doc-b"), "{unparked}");
-        assert_eq!(content(&store).0, heads(&[("doc-b", "hosted b")]));
+        assert_eq!(content(&store), heads(&[("doc-b", "hosted b")]));
         assert_eq!(coordinates(&store), journal, "{unparked}");
         assert_eq!(count(&store, parked_heads), 0);
         assert_eq!(count(&store, searchable), 1, "{unparked}");
@@ -1421,7 +1344,7 @@ fn peer_update(
     path: &str,
     update: Vec<u8>,
     lineage: &str,
-) {
+) -> String {
     let sha = dohc_engine_storage::hex_sha256(&update);
     let base = sha == lineage;
     feed.blobs.lock().unwrap().insert(sha.clone(), update);
@@ -1439,6 +1362,7 @@ fn peer_update(
             "isBaseState": base
         }),
     ));
+    sha
 }
 
 fn total_changes(store: &EngineStore) -> u64 {
@@ -1482,19 +1406,16 @@ fn the_origin_probe_refuses_a_relay_past_what_the_replica_numbered() {
     ));
 }
 
-/// [`ready_bound_b`] for a richdoc `doc-b` at `base`, whose session admitted
-/// `echo`, a later edit of its lineage the replica has not pulled.
+/// A richdoc at its base with one accepted edit the replica has not pulled.
 #[allow(clippy::type_complexity)]
 fn ready_bound_richdoc_b() -> (
     ScratchDir,
-    std::path::PathBuf,
     EngineStore,
     RelaySyncClient<HostedFeed>,
     Vec<u8>,
-    Vec<u8>,
     String,
 ) {
-    let (scratch, path, mut store) = hosted_store();
+    let (scratch, _, mut store) = hosted_store();
     let client = RelaySyncClient::new(HostedFeed::new());
     let feed = client.transport();
     feed.append(envelope("owner", 0, "workspace.init", json!({})));
@@ -1504,19 +1425,11 @@ fn ready_bound_richdoc_b() -> (
     let lineage = dohc_engine_storage::hex_sha256(&base);
     peer_update(feed, "richdoc", 0, "doc-b", "a.md", base.clone(), &lineage);
     feed.share("doc-b", "a.md");
-    sync(&client, &mut store);
+    sync(&client, &mut store, &NoLiveLeases);
     assert!(ready(&store, "doc-b"));
     let echo = ydoc.richdoc_append_paragraph("accepted");
     accept_live_update(&mut store, "doc-b", &lineage, &echo);
-    (scratch, path, store, client, base, echo, lineage)
-}
-
-struct LiveSession(&'static str);
-
-impl LeaseProbe for LiveSession {
-    fn is_live(&self, key: &dohc_engine_collab::DocKey) -> bool {
-        key.object_id == self.0
-    }
+    (scratch, store, client, base, lineage)
 }
 
 mod device_update;

@@ -1,10 +1,7 @@
-//! Native watcher lifecycle plus the injectable event vocabulary.
+//! Native watcher lifecycle and bounded change hints.
 //!
-//! `notify` and the debounce state live on one dedicated OS thread. The actor's
-//! blocking scan/command loop is never run from an OS callback. Every settled
-//! burst (including a backend error/overflow) reduces to the actor's sticky
-//! [`FilesHandle::notify_overflow`](crate::FilesHandle::notify_overflow) bit;
-//! the dirty-generation model then performs a full bounded rescan.
+//! A dedicated thread coalesces events and publishes settled paths. Any
+//! uncertainty triggers a full rescan. OS callbacks never run the scan.
 //!
 //! Ordinary events strictly below `.dohc/engine` do not enter the debounce
 //! queue, except `secret.key`: restoring it must retry secret capture. Data
@@ -21,7 +18,7 @@ use notify::event::{
     RenameMode,
 };
 use notify::{EventKind, RecursiveMode, Watcher};
-use std::collections::{BTreeSet, VecDeque};
+use std::collections::BTreeSet;
 use std::path::{Component, Path, PathBuf};
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
@@ -136,7 +133,8 @@ pub fn apply_event(controller: &mut ReconcileController, _event: &WatchEvent) {
 /// then drains into a controller. Stands in for the real native watcher.
 #[derive(Debug, Default)]
 pub struct StubWatchSource {
-    queue: VecDeque<WatchEvent>,
+    // Every event has the same effect when drained. Only the count matters.
+    queued: usize,
     capacity: usize,
 }
 
@@ -146,7 +144,7 @@ impl StubWatchSource {
     /// into an `Overflow`, never silently dropped).
     pub fn new(capacity: usize) -> Self {
         StubWatchSource {
-            queue: VecDeque::new(),
+            queued: 0,
             capacity: capacity.max(1),
         }
     }
@@ -154,33 +152,32 @@ impl StubWatchSource {
     /// Push an event. If the bounded queue is full, the queue is collapsed to a
     /// single `Overflow` — coalescing under pressure, never dropping the
     /// evidence that *something* changed.
-    pub fn push(&mut self, event: WatchEvent) {
-        if self.queue.len() >= self.capacity {
-            self.queue.clear();
-            self.queue.push_back(WatchEvent::Overflow);
-            return;
-        }
-        self.queue.push_back(event);
+    pub fn push(&mut self, _event: WatchEvent) {
+        self.queued = if self.queued >= self.capacity {
+            1
+        } else {
+            self.queued + 1
+        };
     }
 
     /// Number of queued events.
     pub fn len(&self) -> usize {
-        self.queue.len()
+        self.queued
     }
 
     /// Whether the source is empty.
     pub fn is_empty(&self) -> bool {
-        self.queue.is_empty()
+        self.queued == 0
     }
 
     /// Drain every queued event into the controller, marking it dirty if any
     /// event was present. Returns whether the controller was marked dirty.
     pub fn drain_into(&mut self, controller: &mut ReconcileController) -> bool {
-        let had_events = !self.queue.is_empty();
-        for event in self.queue.drain(..) {
-            apply_event(controller, &event);
+        let count = std::mem::take(&mut self.queued);
+        for _ in 0..count {
+            controller.mark_dirty();
         }
-        had_events
+        count != 0
     }
 }
 
@@ -372,6 +369,7 @@ impl WatchMonitor {
     pub fn is_unavailable(&self) -> bool {
         self.0.unavailable.load(Ordering::Acquire)
     }
+    /// Counts backend errors and root replacements, including successful reattachments.
     pub fn disruption_count(&self) -> u64 {
         self.0.disruptions.load(Ordering::Acquire)
     }
@@ -1403,26 +1401,10 @@ mod callback_tests {
     }
 }
 
-/// Bounded re-attach and the startup deadline.
-/// [`attempt_reattach`] and [`await_ready_with_deadline`] are exercised
-/// directly (white-box) here because deterministically forcing a real
-/// `notify` backend to hang, specifically, is not practical in a fast unit
-/// test; the end-to-end wiring (a deleted watched root eventually surfacing
-/// as [`NativeWatcher::is_unavailable`]) is covered separately in
-/// `tests/watch.rs` against the real backend.
 #[cfg(test)]
 mod tests {
     use super::*;
     use dohc_test_scratch::ScratchDir;
-
-    /// A fresh, existing, watchable temp directory (removed on drop).
-    struct TempRoot(ScratchDir);
-
-    impl TempRoot {
-        fn new() -> Self {
-            TempRoot(ScratchDir::new_named("r14-watch").expect("create temp root"))
-        }
-    }
 
     /// The defect [`WatchedRoot`]'s pin exists for: on ext4, `rmdir` followed
     /// by `mkdir` at the same path is handed the same inode number, so an
@@ -1431,18 +1413,18 @@ mod tests {
     /// with no error and no event, forever.
     #[test]
     fn a_recreated_root_is_never_reported_as_the_object_the_watch_is_bound_to() {
-        let root = TempRoot::new();
-        let bound = WatchedRoot::bind(&root.0);
+        let root = ScratchDir::new_named("r14-watch").expect("create temp root");
+        let bound = WatchedRoot::bind(&root);
         assert!(
-            bound.still_bound(&root.0),
+            bound.still_bound(&root),
             "an untouched root must stay bound, or the poll would reattach forever"
         );
 
-        std::fs::remove_dir_all(&root.0).expect("delete root");
-        std::fs::create_dir(&root.0).expect("recreate root");
+        std::fs::remove_dir_all(&root).expect("delete root");
+        std::fs::create_dir(&root).expect("recreate root");
 
         assert!(
-            !bound.still_bound(&root.0),
+            !bound.still_bound(&root),
             "a recreated root must not be mistaken for the directory object the watch is bound to"
         );
     }

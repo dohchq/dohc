@@ -19,6 +19,7 @@ import {
   useMemo,
   useRef,
   useState,
+  type ComponentProps,
   type DragEvent,
   type ReactNode,
   type Ref,
@@ -46,6 +47,7 @@ import {
   type WorkspaceHeadingRecord,
   type CurrentWorkTarget,
 } from "../../ipc/bridgeContract";
+import { fileKindForPath } from "@dohc/workspace-contracts/kinds";
 import { useDraftHasTarget } from "./workReferences";
 import { AgentOffer } from "./AgentOffer";
 import { ChatAvatar } from "./ChatAvatar";
@@ -85,6 +87,9 @@ import { refuse } from "../reducedMotion";
 import { useToastsAbove } from "./toastClearance";
 import type { TextDraft } from "./textDraft";
 import { ComposerFiles } from "./ComposerFiles";
+import { useShownWorkspaceId, useWorkspaceSession } from "../workspace/workspaceSession";
+import { useWorkspaceQuery } from "../workspace/useWorkspaceQuery";
+import { bridge } from "../bridge";
 import { chatFileLook, chatFolderWords } from "./chatFileLook";
 import { joinComposerDraft, splitComposerDraft } from "@dohc/workspace-contracts/chat-draft";
 
@@ -149,6 +154,29 @@ export function matchCatalogRows(
   ).map((row) => row.id);
 }
 
+function MenuOption({
+  active,
+  onPick,
+  ...button
+}: ComponentProps<"button"> & { active: boolean; onPick: () => void }) {
+  return (
+    <button
+      {...button}
+      type="button"
+      role="option"
+      aria-selected={active}
+      data-active={active || undefined}
+      tabIndex={-1}
+      // Keep the textarea focused while repositioning its caret.
+      onMouseDown={(event) => {
+        event.preventDefault();
+        onPick();
+      }}
+      className={OPTION_CLASS}
+    />
+  );
+}
+
 // The catalog's rows. The textarea keeps focus, so a row is picked on mouse
 // down and the active row draws the outline Enter acts on.
 export function ComposerCatalogOptions(props: {
@@ -166,28 +194,20 @@ export function ComposerCatalogOptions(props: {
         const Icon = row.icon;
         return (
           <li key={id} role="presentation">
-            <button
-              type="button"
-              role="option"
+            <MenuOption
               id={`${props.listboxId}-catalog-${id}`}
-              aria-selected={index === props.highlight}
-              data-active={index === props.highlight || undefined}
+              active={index === props.highlight}
               data-testid={`${props.testIdPrefix}-catalog-option`}
               data-row={id}
-              tabIndex={-1}
-              onMouseDown={(event) => {
-                event.preventDefault();
-                props.onPick(id);
-              }}
+              onPick={() => props.onPick(id)}
               onMouseMove={props.onHover(index)}
-              className={OPTION_CLASS}
             >
               <span className={`${MENU_ICON} text-subtle`}>
                 <Icon size={14} aria-hidden />
               </span>
               <span className={MENU_LABEL}>{row.label}</span>
               {row.keyHint ? <kbd className={MENU_SHORTCUT}>{row.keyHint}</kbd> : null}
-            </button>
+            </MenuOption>
           </li>
         );
       })}
@@ -203,8 +223,6 @@ function menuQueryAt(value: string, caret: number): boolean {
 
 const BAR_BUTTON =
   "grid size-7 shrink-0 place-items-center rounded-md text-muted hover:bg-hover hover:text-ink disabled:opacity-40";
-// A person or agent's role, such as "your agent", reads as words, not a hint.
-const ROLE_DETAIL = "min-w-0 flex-1 truncate text-[12px] text-muted";
 const COMPOSER_INSET = {
   stream: "mx-5 mb-4 mt-1",
   thread: "mx-4 mb-4 mt-1",
@@ -221,6 +239,25 @@ export type CurrentTabReference =
       failed(error: unknown, retry: () => void): void;
     };
 export const CurrentTabReferenceContext = createContext<CurrentTabReference | null>(null);
+
+function RoomHeadings({
+  workspaceId,
+  path,
+  onLoaded,
+}: {
+  workspaceId: string;
+  path: string;
+  onLoaded: (headings: readonly WorkspaceHeadingRecord[]) => void;
+}) {
+  const { value, error } = useWorkspaceQuery(useWorkspaceSession(), {
+    key: path,
+    load: async () => (await bridge().listWorkspaceHeadings({ workspaceId, path })).headings,
+  });
+  useEffect(() => {
+    if (value !== undefined || error !== null) onLoaded(value ?? []);
+  }, [value, error, onLoaded]);
+  return null;
+}
 
 export function MentionComposer(props: {
   testIdPrefix: string;
@@ -319,9 +356,11 @@ export function MentionComposer(props: {
   const [menuOpen, setMenuOpen] = useState(false);
   const [addOpen, setAddOpen] = useState(false);
   const [highlight, setHighlight] = useState(0);
+  const workspaceId = useShownWorkspaceId();
   const [fileStage, setFileStage] = useState<{
     path: string;
     label: string;
+    room?: { workspaceId: string; path: string; start: number; query: string };
     headings: readonly WorkspaceHeadingRecord[];
     loading: boolean;
   } | null>(null);
@@ -342,11 +381,11 @@ export function MentionComposer(props: {
   const addRequest = useRef(0);
   const latest = useRef(props);
   latest.current = props;
-  const sendNow = useCallback(() => {
+  const sendNow = () => {
     addRequest.current += 1;
     workRequest.current += 1;
     latest.current.onSend();
-  }, []);
+  };
   const currentFileLoader = useRef(props.loadFileHeadings);
   currentFileLoader.current = props.loadFileHeadings;
   // When we complete a mention we must reposition the caret after React commits
@@ -395,6 +434,9 @@ export function MentionComposer(props: {
     [props.candidates, text, changeText, props.onRosterPick],
   );
   const highlightFileOnOpen = useRef(false);
+  // Only the slash menu promises headings. Direct @ completions and Link a file
+  // in a Room still insert the whole file in one step.
+  const headingAt = useRef<number | null>(null);
   const pollRef = useRef<HTMLFieldSetElement | null>(null);
   const focusPollOnOpen = useRef(false);
 
@@ -402,6 +444,15 @@ export function MentionComposer(props: {
     () => (menuOpen ? activeMentionQuery(text, caret) : null),
     [caret, menuOpen, text],
   );
+  // The heading list belongs to the @ query that opened it. Typing or
+  // moving to another mention retires its read before Enter can use it.
+  useLayoutEffect(() => {
+    const room = fileStage?.room;
+    if (room && (!active || room.start !== active.start || room.query !== active.query)) {
+      setFileStage(null);
+      setHighlight(0);
+    }
+  }, [active, fileStage]);
   const catalogQuery = useMemo(
     () => (menuOpen && !active ? activeCatalogQuery(text, caret) : null),
     [active, caret, menuOpen, text],
@@ -507,7 +558,9 @@ export function MentionComposer(props: {
   }, [menuLength, fileLoading]);
 
   useLayoutEffect(() => {
-    if (!highlightFileOnOpen.current || pendingCaret.current !== null || !active) return;
+    if (pendingCaret.current !== null) return;
+    if (headingAt.current !== active?.start) headingAt.current = null;
+    if (!highlightFileOnOpen.current || !active) return;
     highlightFileOnOpen.current = false;
     setHighlight(fileMatches.length > 0 ? matches.length : 0);
   }, [active, fileMatches.length, matches.length]);
@@ -532,64 +585,77 @@ export function MentionComposer(props: {
     pollRef.current?.querySelector("input")?.focus();
   }, [poll]);
 
-  useEffect(() => {
+  useLayoutEffect(() => {
     // The loader is scoped to the active workspace. A response started with
     // the previous callback must never populate the next workspace's menu.
     fileRequest.current += 1;
+    headingAt.current = null;
     setFileStage(null);
     setHighlight(0);
-  }, [props.loadFileHeadings]);
+  }, [props.loadFileHeadings, workspaceId]);
 
-  const syncCaret = useCallback(() => {
+  const syncCaret = () => {
     const node = textareaRef.current;
     if (node) setCaret(node.selectionStart ?? 0);
-  }, []);
+  };
 
-  const openMenuFromCaret = useCallback(() => {
+  const openMenuFromCaret = () => {
     const node = textareaRef.current;
     const nextCaret = node?.selectionStart ?? 0;
     setCaret(nextCaret);
     setHighlight(0);
     setMenuOpen(true);
-  }, []);
+  };
 
-  const complete = useCallback(
-    (candidate: MentionCandidate) => {
-      const current = activeMentionQuery(text, caret);
-      if (!current) return;
-      const result = applyMentionCompletion(text, current, candidate);
-      pendingCaret.current = result.caret;
-      setMenuOpen(false);
-      const pick = !props.onRosterPick
-        ? null
-        : candidate.kind === "agent"
-          ? { candidate, from: current.start, to: result.caret - 1 }
-          : mapAgentRosterPick(rosterPick.current, {
-              from: current.start,
-              to: current.start + 1 + current.query.length,
-              insertedLength: result.caret - current.start,
-            });
-      rosterPick.current = pick;
-      changeText(result.value);
-      props.onRosterPick?.(pick);
-    },
-    [caret, changeText, text, props.onRosterPick],
-  );
+  const replaceText = (
+    from: number,
+    to: number,
+    insert: string,
+    caretAfter = from + insert.length,
+  ) => {
+    pendingCaret.current = caretAfter;
+    const pick = rosterPick.current;
+    const next = mapAgentRosterPick(pick, { from, to, insertedLength: insert.length });
+    rosterPick.current = next;
+    const value = text.slice(0, from) + insert + text.slice(to);
+    changeText(value);
+    if (pick !== next) props.onRosterPick?.(next);
+    return value;
+  };
 
-  const completeFile = useCallback(
-    (reference: { path: string; headingAnchor?: string }) => {
-      const current = activeMentionQuery(text, caret);
-      if (!current) return;
-      const token = `${formatChatFileReferenceToken(reference)} `;
-      const end = current.start + 1 + current.query.length;
-      const next = `${text.slice(0, current.start)}${token}${text.slice(end)}`;
-      pendingCaret.current = current.start + token.length;
-      setFileStage(null);
-      setMenuOpen(false);
-      changeText(next);
-    },
-    [caret, changeText, text],
-  );
+  const complete = (candidate: MentionCandidate) => {
+    const current = activeMentionQuery(text, caret);
+    if (!current) return;
+    const result = applyMentionCompletion(text, current, candidate);
+    pendingCaret.current = result.caret;
+    setMenuOpen(false);
+    const pick = !props.onRosterPick
+      ? null
+      : candidate.kind === "agent"
+        ? { candidate, from: current.start, to: result.caret - 1 }
+        : mapAgentRosterPick(rosterPick.current, {
+            from: current.start,
+            to: current.start + 1 + current.query.length,
+            insertedLength: result.caret - current.start,
+          });
+    rosterPick.current = pick;
+    changeText(result.value);
+    props.onRosterPick?.(pick);
+  };
+
+  const completeFile = (reference: { path: string; headingAnchor?: string }) => {
+    const current = activeMentionQuery(text, caret);
+    if (!current) return;
+    const token = `${formatChatFileReferenceToken(reference)} `;
+    const end = current.start + 1 + current.query.length;
+    setFileStage(null);
+    setMenuOpen(false);
+    replaceText(
+      current.start,
+      rosterPick.current?.from === end + 1 && text[end] === " " ? end + 1 : end,
+      token,
+    );
+  };
 
   const currentTabLimitReached =
     workScope === null && extractChatFileReferences(props.value).length >= CHAT_FILE_REFERENCES_MAX;
@@ -633,176 +699,141 @@ export function MentionComposer(props: {
     changeText(next);
   };
 
-  const chooseFile = useCallback(
-    (candidate: FileMentionCandidate) => {
-      if (props.backgroundDraft && !props.loadFileHeadings) {
-        completeFile({ path: candidate.path });
+  const chooseFile = (candidate: FileMentionCandidate) => {
+    const { path, label } = candidate;
+    const load = props.loadFileHeadings;
+    const readPath = candidate.readPath ?? path;
+    const request = ++fileRequest.current;
+    setHighlight(0);
+    if (props.backgroundDraft && !load) {
+      if (
+        !active ||
+        headingAt.current !== active.start ||
+        !workspaceId ||
+        fileKindForPath(readPath).displayKind !== "markdown"
+      ) {
+        completeFile({ path });
         return;
       }
-      const request = ++fileRequest.current;
-      setHighlight(0);
-      setFileStage({ path: candidate.path, label: candidate.label, headings: [], loading: true });
-      const load = props.loadFileHeadings;
-      if (!load) {
-        setFileStage({
-          path: candidate.path,
-          label: candidate.label,
-          headings: [],
-          loading: false,
-        });
-        return;
-      }
-      void load(candidate.readPath ?? candidate.path)
-        .then((headings) => {
-          if (request !== fileRequest.current || load !== currentFileLoader.current) return;
-          setFileStage({
-            path: candidate.path,
-            label: candidate.label,
-            headings,
-            loading: false,
-          });
-        })
-        .catch(() => {
-          if (request !== fileRequest.current || load !== currentFileLoader.current) return;
-          setFileStage({
-            path: candidate.path,
-            label: candidate.label,
-            headings: [],
-            loading: false,
-          });
-        });
-    },
-    [props.loadFileHeadings, props.backgroundDraft, completeFile],
-  );
+      setFileStage({
+        path,
+        label,
+        headings: [],
+        loading: true,
+        room: { workspaceId, path: readPath, ...active },
+      });
+      return;
+    }
+    setFileStage({ path, label, headings: [], loading: !!load });
+    if (!load) return;
+    void load(readPath)
+      .catch(() => [])
+      .then((headings) => {
+        if (request !== fileRequest.current || load !== currentFileLoader.current) return;
+        setFileStage({ path, label, headings, loading: false });
+      });
+  };
 
   // Removing a poll keeps its choices, and opening one brings them back, or
   // starts two empty ones. Focus goes to the first choice when the message
   // already holds the question, and otherwise stays on the question.
-  const togglePoll = useCallback(
-    (question: string) => {
-      if (!props.onPollChange) return;
-      if (poll) {
-        props.onPollChange({ choices: poll, open: false });
-        return;
-      }
-      focusPollOnOpen.current = question.trim().length > 0;
-      props.onPollChange({ choices: pollDraft?.choices ?? NEW_POLL, open: true });
-    },
-    [poll, pollDraft, props.onPollChange],
-  );
+  const togglePoll = (question: string) => {
+    if (!props.onPollChange) return;
+    if (poll) {
+      props.onPollChange({ choices: poll, open: false });
+      return;
+    }
+    focusPollOnOpen.current = question.trim().length > 0;
+    props.onPollChange({ choices: pollDraft?.choices ?? NEW_POLL, open: true });
+  };
 
-  const pickCatalogRow = useCallback(
-    (id: CatalogRowId) => {
-      const current = activeCatalogQuery(text, caret);
-      if (!current) return;
-      const before = text.slice(0, current.start);
-      const after = text.slice(current.start + 1 + current.query.length);
-      setHighlight(0);
-      if (id === "poll") {
-        pendingCaret.current = current.start;
+  const pickCatalogRow = (id: CatalogRowId) => {
+    const current = activeCatalogQuery(text, caret);
+    if (!current) return;
+    const end = current.start + 1 + current.query.length;
+    setHighlight(0);
+    if (id === "poll") {
+      setMenuOpen(false);
+      const question = replaceText(current.start, end, "");
+      if (!poll) togglePoll(question);
+      return;
+    }
+    // The other rows are the @ menu: the / becomes an @ and the menu stays
+    // open on the roster, or on the files for File or heading.
+    headingAt.current = id === "file" ? current.start : null;
+    highlightFileOnOpen.current = id === "file";
+    replaceText(current.start, end, "@");
+  };
+
+  const onKeyDown = (event: React.KeyboardEvent<HTMLTextAreaElement>) => {
+    // IME guard first: Enter during composition confirms the composed
+    // characters — it must never accept a mention candidate or send, even
+    // when the mention menu is open. Let the browser handle the keystroke.
+    if (isComposingKey(event)) return;
+    if (showMenu) {
+      if (isOptionReturn(event)) {
+        // ⌥↩ starts a new line here too, so it closes the menu and leaves
+        // the key to the textarea.
+        fileRequest.current += 1;
+        setFileStage(null);
         setMenuOpen(false);
-        changeText(`${before}${after}`);
-        if (!poll) togglePoll(`${before}${after}`);
         return;
       }
-      // The other rows are the @ menu: the / becomes an @ and the menu stays
-      // open on the roster, or on the files for File or heading.
-      highlightFileOnOpen.current = id === "file";
-      pendingCaret.current = current.start + 1;
-      changeText(`${before}@${after}`);
-    },
-    [caret, poll, changeText, text, togglePoll],
-  );
-
-  const onKeyDown = useCallback(
-    (event: React.KeyboardEvent<HTMLTextAreaElement>) => {
-      // IME guard first: Enter during composition confirms the composed
-      // characters — it must never accept a mention candidate or send, even
-      // when the mention menu is open. Let the browser handle the keystroke.
-      if (isComposingKey(event)) return;
-      if (showMenu) {
-        if (isOptionReturn(event)) {
-          // ⌥↩ starts a new line here too, so it closes the menu and leaves
-          // the key to the textarea.
-          fileRequest.current += 1;
-          setFileStage(null);
-          setMenuOpen(false);
-          return;
-        }
-        if (event.key === "ArrowDown") {
-          event.preventDefault();
-          setHighlight((value) => (value + 1) % menuLength);
-          return;
-        }
-        if (event.key === "ArrowUp") {
-          event.preventDefault();
-          setHighlight((value) => (value - 1 + menuLength) % menuLength);
-          return;
-        }
-        if (event.key === "Enter" || event.key === "Tab") {
-          event.preventDefault();
-          const index = Math.min(highlight, menuLength - 1);
-          if (fileStage) {
-            if (index === 0) completeFile({ path: fileStage.path });
-            else {
-              const heading = fileStage.headings[index - 1];
-              if (heading) completeFile({ path: fileStage.path, headingAnchor: heading.anchor });
-            }
-          } else if (catalogQuery) {
-            const row = catalogRows[index];
-            if (row) pickCatalogRow(row);
-          } else if (index < matches.length) {
-            const candidate = matches[index];
-            if (candidate) complete(candidate);
-          } else {
-            const candidate = fileMatches[index - matches.length];
-            if (candidate) chooseFile(candidate);
-          }
-          return;
-        }
-        if (event.key === "Escape") {
-          // Close the menu first; a second Escape reaches the parent (back-out).
-          event.stopPropagation();
-          fileRequest.current += 1;
-          if (fileStage) {
-            setFileStage(null);
-            setHighlight(0);
-            return;
-          }
-          setMenuOpen(false);
-          return;
-        }
-      }
-      // Matches the shared ChatComposer contract.
-      if (isSendKey(event)) {
+      if (event.key === "ArrowDown") {
         event.preventDefault();
-        if (adding === 0 && !latest.current.sendDisabled && !event.repeat) sendNow();
+        setHighlight((value) => (value + 1) % menuLength);
         return;
       }
-      if (event.key === "Escape" && props.onEscape) {
-        event.stopPropagation();
-        props.onEscape();
+      if (event.key === "ArrowUp") {
+        event.preventDefault();
+        setHighlight((value) => (value - 1 + menuLength) % menuLength);
+        return;
       }
-    },
-    [
-      adding,
-      sendNow,
-      catalogQuery,
-      catalogRows,
-      chooseFile,
-      complete,
-      completeFile,
-      fileMatches,
-      fileStage,
-      highlight,
-      matches,
-      menuLength,
-      pickCatalogRow,
-      props.onEscape,
-      props.onSend,
-      showMenu,
-    ],
-  );
+      if (event.key === "Enter" || event.key === "Tab") {
+        event.preventDefault();
+        const index = Math.min(highlight, menuLength - 1);
+        if (fileStage) {
+          if (index === 0) completeFile({ path: fileStage.path });
+          else {
+            const heading = fileStage.headings[index - 1];
+            if (heading) completeFile({ path: fileStage.path, headingAnchor: heading.anchor });
+          }
+        } else if (catalogQuery) {
+          const row = catalogRows[index];
+          if (row) pickCatalogRow(row);
+        } else if (index < matches.length) {
+          const candidate = matches[index];
+          if (candidate) complete(candidate);
+        } else {
+          const candidate = fileMatches[index - matches.length];
+          if (candidate) chooseFile(candidate);
+        }
+        return;
+      }
+      if (event.key === "Escape") {
+        // Close the menu first; a second Escape reaches the parent (back-out).
+        event.stopPropagation();
+        fileRequest.current += 1;
+        if (fileStage) {
+          setFileStage(null);
+          setHighlight(0);
+          return;
+        }
+        setMenuOpen(false);
+        return;
+      }
+    }
+    // Matches the shared ChatComposer contract.
+    if (isSendKey(event)) {
+      event.preventDefault();
+      if (adding === 0 && !latest.current.sendDisabled && !event.repeat) sendNow();
+      return;
+    }
+    if (event.key === "Escape" && props.onEscape) {
+      event.stopPropagation();
+      props.onEscape();
+    }
+  };
 
   const listboxId = `${props.composerId}-mentions`;
   const boundedHighlight = Math.min(highlight, Math.max(0, menuLength - 1));
@@ -828,17 +859,14 @@ export function MentionComposer(props: {
           ? `${listboxId}-${matches[boundedHighlight]?.id}`
           : `${listboxId}-file-${boundedHighlight - matches.length}`;
 
-  const insertAtCaret = (insert: string) => {
+  const startMention = () => {
     const node = textareaRef.current;
     if (!node) return;
     const at = node.selectionStart ?? text.length;
-    const before = text.slice(0, at);
-    // A trigger glued to a word is not a mention; give it its own word.
-    const separator =
-      insert.startsWith("@") && before.length > 0 && !/\s$/u.test(before) ? " " : "";
-    const next = `${before}${separator}${insert}${text.slice(at)}`;
-    pendingCaret.current = at + separator.length + insert.length;
-    changeText(next);
+    // A trigger glued to a word is not a mention. Give it its own word.
+    const trigger = at > 0 && !/\s/u.test(text[at - 1]!) ? " @" : "@";
+    const separator = at === rosterPick.current?.from ? " " : "";
+    replaceText(at, at, trigger + separator, at + trigger.length);
     openMenuFromCaret();
   };
 
@@ -948,7 +976,7 @@ export function MentionComposer(props: {
             icon: <AtSign size={14} aria-hidden />,
             onSelect: () => {
               textareaRef.current?.focus();
-              insertAtCaret("@");
+              startMention();
             },
           },
         ]
@@ -974,7 +1002,7 @@ export function MentionComposer(props: {
             onSelect: () => {
               textareaRef.current?.focus();
               highlightFileOnOpen.current = true;
-              insertAtCaret("@");
+              startMention();
             },
           },
         ]
@@ -1082,30 +1110,34 @@ export function MentionComposer(props: {
                 </button>
               </li>
               <li role="presentation">
-                <button
-                  type="button"
-                  role="option"
+                <MenuOption
                   id={`${listboxId}-file-section-0`}
-                  aria-selected={boundedHighlight === 0}
-                  data-active={boundedHighlight === 0 || undefined}
+                  active={boundedHighlight === 0}
                   data-testid={`${props.testIdPrefix}-file-mention-whole`}
-                  tabIndex={-1}
-                  onMouseDown={(event) => {
-                    event.preventDefault();
-                    completeFile({ path: fileStage.path });
-                  }}
+                  onPick={() => completeFile({ path: fileStage.path })}
                   onMouseMove={hover(0)}
-                  className={OPTION_CLASS}
                 >
                   <span className={`${MENU_ICON} text-subtle`}>
                     <FileText size={14} aria-hidden />
                   </span>
                   <span className={MENU_TITLE}>Whole file</span>
                   <span className={MENU_DETAIL}>{fileStage.path}</span>
-                </button>
+                </MenuOption>
               </li>
               {fileStage.loading ? (
                 <li role="presentation" className="px-2 py-1.5">
+                  {fileStage.room && fileStage.room.workspaceId === workspaceId && (
+                    <RoomHeadings
+                      {...fileStage.room}
+                      onLoaded={(headings) =>
+                        setFileStage((current) =>
+                          current === fileStage
+                            ? { ...current, headings, loading: false }
+                            : current,
+                        )
+                      }
+                    />
+                  )}
                   <PendingState label="Loading headings…" />
                 </li>
               ) : null}
@@ -1113,27 +1145,21 @@ export function MentionComposer(props: {
                 const index = headingIndex + 1;
                 return (
                   <li key={`${heading.anchor}:${heading.occurrence}`} role="presentation">
-                    <button
-                      type="button"
-                      role="option"
+                    <MenuOption
                       id={`${listboxId}-file-section-${index}`}
-                      aria-selected={boundedHighlight === index}
-                      data-active={boundedHighlight === index || undefined}
+                      active={boundedHighlight === index}
                       data-testid={`${props.testIdPrefix}-file-mention-heading`}
-                      tabIndex={-1}
-                      onMouseDown={(event) => {
-                        event.preventDefault();
-                        completeFile({ path: fileStage.path, headingAnchor: heading.anchor });
-                      }}
+                      onPick={() =>
+                        completeFile({ path: fileStage.path, headingAnchor: heading.anchor })
+                      }
                       onMouseMove={hover(index)}
-                      className={OPTION_CLASS}
                       style={{ paddingLeft: `${8 + (heading.level - 1) * 8}px` }}
                     >
                       <span className={`${MENU_ICON} text-subtle`}>
                         <Hash size={14} aria-hidden />
                       </span>
                       <span className={MENU_LABEL}>{heading.text}</span>
-                    </button>
+                    </MenuOption>
                   </li>
                 );
               })}
@@ -1147,23 +1173,13 @@ export function MentionComposer(props: {
               ) : null}
               {matches.map((candidate, index) => (
                 <li key={`mention:${candidate.id}`} role="presentation">
-                  <button
-                    type="button"
-                    role="option"
+                  <MenuOption
                     id={`${listboxId}-${candidate.id}`}
-                    aria-selected={index === boundedHighlight}
-                    data-active={index === boundedHighlight || undefined}
+                    active={index === boundedHighlight}
                     data-testid={`${props.testIdPrefix}-mention-option`}
                     data-candidate-id={candidate.id}
-                    tabIndex={-1}
-                    // Mouse down (not click) so the textarea never loses focus
-                    // before we reposition the caret.
-                    onMouseDown={(event) => {
-                      event.preventDefault();
-                      complete(candidate);
-                    }}
+                    onPick={() => complete(candidate)}
                     onMouseMove={hover(index)}
-                    className={OPTION_CLASS}
                   >
                     <ChatAvatar
                       size="strip"
@@ -1179,11 +1195,11 @@ export function MentionComposer(props: {
                     </span>
                     {(candidate.description ?? candidate.label).toLocaleLowerCase() ===
                     candidate.handle.toLocaleLowerCase() ? null : (
-                      <span className={ROLE_DETAIL}>
+                      <span className={MENU_DETAIL}>
                         {candidate.description ?? candidate.label}
                       </span>
                     )}
-                  </button>
+                  </MenuOption>
                 </li>
               ))}
               {matches.length > 0 && fileMatches.length > 0 ? (
@@ -1195,28 +1211,20 @@ export function MentionComposer(props: {
                 const index = matches.length + fileIndex;
                 return (
                   <li key={`file:${candidate.path}`} role="presentation">
-                    <button
-                      type="button"
-                      role="option"
+                    <MenuOption
                       id={`${listboxId}-file-${fileIndex}`}
-                      aria-selected={index === boundedHighlight}
-                      data-active={index === boundedHighlight || undefined}
+                      active={index === boundedHighlight}
                       data-testid={`${props.testIdPrefix}-file-mention-option`}
                       data-path={candidate.path}
-                      tabIndex={-1}
-                      onMouseDown={(event) => {
-                        event.preventDefault();
-                        chooseFile(candidate);
-                      }}
+                      onPick={() => chooseFile(candidate)}
                       onMouseMove={hover(index)}
-                      className={OPTION_CLASS}
                     >
                       <span className={`${MENU_ICON} text-subtle`}>
                         <FileText size={14} aria-hidden />
                       </span>
                       <span className={MENU_TITLE}>{candidate.label}</span>
                       <span className={MENU_DETAIL}>{candidate.path}</span>
-                    </button>
+                    </MenuOption>
                   </li>
                 );
               })}
@@ -1430,7 +1438,7 @@ export function MentionComposer(props: {
             onMouseDown={(event) => {
               // Insert "@" and open the roster without stealing textarea focus.
               event.preventDefault();
-              insertAtCaret("@");
+              startMention();
             }}
             className={BAR_BUTTON}
           >

@@ -26,6 +26,7 @@ export const secretNames = [
   "DOHC_RELAY_EXCHANGE_KEY",
   "DOHC_RELAY_PUBLICATION_FEED_KEY",
   "DOHC_RELAY_ACCOUNT_PLAN_KEY",
+  "DOHC_RELAY_PUSH_VAPID_PRIVATE_KEY",
   "DOHC_SHARE_WEB_SESSION_SEAL_KEY",
   "DOHC_SNAPSHOT_KEY",
   "DOHC_SMTP_USER",
@@ -596,7 +597,7 @@ export async function runDrive(options, host = systemHost) {
   }
 }
 
-if (process.argv[1] && pathToFileURL(posix.resolve(process.argv[1])).href === import.meta.url) {
+if (import.meta.main) {
   const args = process.argv.slice(2);
   if (!args.length || args.includes("--help")) console.log(usage);
   else {

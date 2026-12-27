@@ -5,30 +5,15 @@ use dohc_engine_collab::owner_outbox::{
     draft::append_draft_in_tx,
     enrollment::{OwnerEnrollmentPreparation, prepare_in},
     list_restore_fenced_in,
-    publication::{PublicationContentKind, PublicationProof, contains_in},
+    publication::{PublicationContentKind, PublicationProof, PublicationReader},
     read_pending, refuse_entry_in_tx,
     retirement::{RETIRED_REASON, close_retired_in_tx, retired_in, stranded_in},
 };
-use dohc_engine_storage::{FaultAction, FaultInjector, FaultPoint, TxnOutcome};
-
-struct CrashBeforePersist;
-impl FaultInjector for CrashBeforePersist {
-    fn poll(&self, point: FaultPoint) -> FaultAction {
-        if point == FaultPoint::StorageBeforePersist {
-            FaultAction::Crash
-        } else {
-            FaultAction::Continue
-        }
-    }
-}
+use dohc_engine_storage::{FaultPoint, TxnOutcome};
+use dohc_engine_testkit::ScriptedFaults;
 
 fn key() -> DocKey {
     DocKey::new("ws", "main", "object").unwrap()
-}
-
-fn append(owner: &mut RestoreOwner, append_key: &str, paragraph: &str) -> OwnerOutboxAppendResult {
-    let update = edit(owner, paragraph);
-    append_update(owner, append_key, update)
 }
 
 /// An edit made on the owner's accepted checkpoint.
@@ -99,23 +84,6 @@ fn close_stranded(tx: &rusqlite::Transaction<'_>) -> Result<usize, OwnerOutboxEr
     Ok(keys.len())
 }
 
-/// Every owner binding left has a text head in its main version, at its
-/// object and its current path.
-fn assert_bindings_have_text_heads(store: &EngineStore) {
-    let headless: i64 = store
-        .read_with(|conn| {
-            conn.query_row(
-                "SELECT COUNT(*) FROM ydoc_owner_bindings b WHERE NOT EXISTS(SELECT 1 FROM snapshots s \
-                 WHERE s.workspace_id=b.workspace_id AND s.version_id=b.main_version_id AND s.object_id=b.object_id \
-                   AND s.content_kind='text' AND s.path=json_extract(b.binding_json,'$.currentPath'))",
-                [],
-                |row| row.get(0),
-            )
-        })
-        .unwrap();
-    assert_eq!(headless, 0, "an owner binding outlived its text head");
-}
-
 type Queue = (String, String, Option<String>, Option<String>, i64);
 
 /// Each queue: id, state, reason, kept checkpoint, pending entries.
@@ -144,16 +112,6 @@ fn pending_digests(store: &EngineStore) -> Vec<String> {
             )?;
             let rows = stmt.query_map([], |row| row.get::<_, String>(0))?;
             rows.collect::<Result<Vec<_>, _>>()
-        })
-        .unwrap()
-}
-
-fn count(store: &EngineStore, table: &str) -> i64 {
-    store
-        .read_with(|conn| {
-            conn.query_row(&format!("SELECT COUNT(*) FROM {table}"), [], |row| {
-                row.get(0)
-            })
         })
         .unwrap()
 }
@@ -192,9 +150,17 @@ fn recovery_copy(store: &EngineStore, outbox_id: &str) -> (Vec<Vec<u8>>, String)
 
 /// The closed generation is save-only, unbound, and skipped by delivery.
 fn assert_retired(owner: &RestoreOwner, outbox_id: &str, checkpoint_digest: &str, pending: i64) {
-    assert_eq!(count(&owner.store, "ydoc_owner_bindings"), 0);
-    assert_bindings_have_text_heads(&owner.store);
-    assert_eq!(count(&owner.store, "ydoc_owner_applied_frames"), 0);
+    assert_eq!(
+        owner.store.table_row_count("ydoc_owner_bindings").unwrap(),
+        0
+    );
+    assert_eq!(
+        owner
+            .store
+            .table_row_count("ydoc_owner_applied_frames")
+            .unwrap(),
+        0
+    );
     assert_eq!(
         queues(&owner.store),
         vec![(
@@ -221,8 +187,7 @@ fn assert_retired(owner: &RestoreOwner, outbox_id: &str, checkpoint_digest: &str
         .store
         .read_with(|conn| {
             assert_eq!(
-                contains_in(
-                    conn,
+                PublicationReader::new(&conn.unchecked_transaction().unwrap()).contains(
                     &key(),
                     &binding.current_path,
                     Some(&binding.lineage_claim_id),
@@ -266,10 +231,16 @@ fn retiring_an_owner_bound_page_closes_its_generation_and_keeps_every_edit() {
             )
         })
         .unwrap();
-    let settlements = count(&owner.store, "owner_pending_settlements");
-    let devices = count(&owner.store, "live_device_application_bindings");
+    let settlements = owner
+        .store
+        .table_row_count("owner_pending_settlements")
+        .unwrap();
+    let devices = owner
+        .store
+        .table_row_count("live_device_application_bindings")
+        .unwrap();
     retire(&mut owner.store).unwrap();
-    assert_eq!(count(&owner.store, "ydoc_docs"), 0);
+    assert_eq!(owner.store.table_row_count("ydoc_docs").unwrap(), 0);
     // The refused edit is pending again, so the recovery copy holds both.
     assert_eq!(
         pending_digests(&owner.store),
@@ -294,11 +265,17 @@ fn retiring_an_owner_bound_page_closes_its_generation_and_keeps_every_edit() {
         expected.project(YdocContentKind::Richdoc).unwrap().content
     );
     assert_eq!(
-        count(&owner.store, "owner_pending_settlements"),
+        owner
+            .store
+            .table_row_count("owner_pending_settlements")
+            .unwrap(),
         settlements
     );
     assert_eq!(
-        count(&owner.store, "live_device_application_bindings"),
+        owner
+            .store
+            .table_row_count("live_device_application_bindings")
+            .unwrap(),
         devices
     );
 }
@@ -308,21 +285,34 @@ fn retiring_an_owner_bound_page_closes_its_generation_and_keeps_every_edit() {
 #[test]
 fn the_open_sweep_closes_a_stranded_owner_binding_once_and_a_crash_keeps_it() {
     let mut owner = restore_owner();
-    let unsent = append(&mut owner, "unsent", "unsent edit");
+    let update = edit(&owner, "unsent edit");
+    let unsent = append_update(&mut owner, "unsent", update);
     let before = queues(&owner.store);
     strand(&mut owner.store);
-    assert_eq!(count(&owner.store, "ydoc_owner_bindings"), 1);
-    let adoptions = count(&owner.store, "live_owner_adoptions");
-    let activations = count(&owner.store, "live_owner_activations");
+    assert_eq!(
+        owner.store.table_row_count("ydoc_owner_bindings").unwrap(),
+        1
+    );
+    let adoptions = owner.store.table_row_count("live_owner_adoptions").unwrap();
+    let activations = owner
+        .store
+        .table_row_count("live_owner_activations")
+        .unwrap();
 
     assert!(matches!(
         owner
             .store
-            .write_with(&CrashBeforePersist, close_stranded)
+            .write_with(
+                ScriptedFaults::crash_at(FaultPoint::StorageBeforePersist).as_ref(),
+                close_stranded
+            )
             .unwrap(),
         TxnOutcome::Crashed { .. }
     ));
-    assert_eq!(count(&owner.store, "ydoc_owner_bindings"), 1);
+    assert_eq!(
+        owner.store.table_row_count("ydoc_owner_bindings").unwrap(),
+        1
+    );
     assert_eq!(queues(&owner.store), before);
 
     let mut closed = Vec::new();
@@ -346,6 +336,15 @@ fn the_open_sweep_closes_a_stranded_owner_binding_once_and_a_crash_keeps_it() {
         &owner.observed.checkpoint_digest,
         1,
     );
-    assert_eq!(count(&owner.store, "live_owner_adoptions"), adoptions);
-    assert_eq!(count(&owner.store, "live_owner_activations"), activations);
+    assert_eq!(
+        owner.store.table_row_count("live_owner_adoptions").unwrap(),
+        adoptions
+    );
+    assert_eq!(
+        owner
+            .store
+            .table_row_count("live_owner_activations")
+            .unwrap(),
+        activations
+    );
 }

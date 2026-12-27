@@ -589,7 +589,7 @@ function requireOwner(storage: StorageContext, scope: OwnerScope): void {
   if (!storage.workspaces.isOwnedBy(scope.workspaceId, scope.ownerUserId)) throw notFound();
 }
 
-function readHost(storage: StorageContext, workspaceId: string): RelayAutomationHost | null {
+export function readHost(storage: StorageContext, workspaceId: string): RelayAutomationHost | null {
   const row = storage.db
     .prepare(
       `SELECT install_id, generation, handover_from, released_through_ms

@@ -1,7 +1,4 @@
-//! The durable-layer invariants: two regimes (local-only prune vs replicated
-//! never-prune), base-once, replication idempotency + echo suppression, leases,
-//! and the yjs-non-atomic boundary (never journal invalid bytes). Crash-recovery
-//! / exactly-once tests use the storage fault seam enabled by testkit.
+//! Durable lineage changes, replay, and recovery of committed writes after a lost acknowledgement.
 
 use crate::common;
 
@@ -9,16 +6,14 @@ use common::*;
 use dohc_engine_collab::ContentKind;
 use dohc_engine_collab::WriterDocCache;
 use dohc_engine_collab::{
-    apply_remote_update, claim_base, claim_base_at_relay, close_session, ensure_marker,
-    fresh_successor_base, load_persisted, maybe_compact, read_marker, record_base_coordinate_in_tx,
-    record_local_update, replace_lineage_with_successor,
-    replace_reviewed_lineage_with_successor_in_tx, BaseCoordinateRecord, BaseRelayCoordinate,
-    ClaimOutcome, CloseOutcome, CollabError, DocKey, LineageClaimStatus, LineageGuard, LocalAppend,
-    MarkerCreation, Regime, RemoteUpdate, SuccessorAuthor, SuccessorIdentity,
-    SuccessorIdentityInput, SuccessorInstallOutcome, SuccessorReplacement, Ydoc,
+    claim_base, claim_base_at_relay, close_session, ensure_marker, fresh_successor_base,
+    load_persisted, maybe_compact, read_marker, record_base_coordinate_in_tx, record_local_update,
+    replace_lineage_with_successor, replace_reviewed_lineage_with_successor_in_tx,
+    BaseCoordinateRecord, BaseRelayCoordinate, ClaimOutcome, CloseOutcome, CollabError, DocKey,
+    LineageClaimStatus, LineageGuard, LocalAppend, MarkerCreation, Regime, SuccessorAuthor,
+    SuccessorIdentity, SuccessorIdentityInput, SuccessorInstallOutcome, SuccessorReplacement, Ydoc,
 };
 use dohc_engine_storage::{EngineStore, NoFaults, TxnOutcome};
-use rusqlite::OptionalExtension;
 
 fn committed<T>(o: TxnOutcome<T>) -> T {
     match o {
@@ -37,108 +32,27 @@ fn plaintext_base_and_delta() -> (Vec<u8>, Vec<u8>) {
     (base, delta)
 }
 
-#[derive(Debug, PartialEq, Eq)]
-struct StoredMarkerFingerprint {
-    content_kind: String,
-    regime: String,
-    updated_at_ms: i64,
-    base_origin_id: Option<String>,
-    base_origin_seq: Option<i64>,
-    base_relay_seq: Option<i64>,
-    base_relay_confirmed_absent: i64,
-}
-
-#[derive(Debug, PartialEq, Eq)]
-struct LineageStorageFingerprint {
-    active_claim: Option<String>,
-    marker: Option<StoredMarkerFingerprint>,
-    base: Option<(String, String)>,
-    updates: i64,
-    snapshots: i64,
-    inactive_lineages: i64,
-    blobs: i64,
-}
-
-fn lineage_storage_fingerprint(store: &EngineStore, key: &DocKey) -> LineageStorageFingerprint {
-    store
-        .read_with(|conn| -> Result<_, CollabError> {
-            let active_claim = conn
-                .query_row(
-                    "SELECT lineage_claim_id FROM ydoc_docs \
-                     WHERE workspace_id=?1 AND version_id=?2 AND object_id=?3",
-                    rusqlite::params![key.workspace_id, key.version_id, key.object_id],
-                    |row| row.get(0),
-                )
-                .map_err(|error| CollabError::Corrupt {
-                    reason: error.to_string(),
-                })?;
-            let marker = conn
-                .query_row(
-                    "SELECT content_kind,regime,updated_at_ms,base_origin_id,
-                            base_origin_seq,base_relay_seq,base_relay_confirmed_absent
-                       FROM ydoc_docs
-                      WHERE workspace_id=?1 AND version_id=?2 AND object_id=?3",
-                    rusqlite::params![key.workspace_id, key.version_id, key.object_id],
-                    |row| {
-                        Ok(StoredMarkerFingerprint {
-                            content_kind: row.get(0)?,
-                            regime: row.get(1)?,
-                            updated_at_ms: row.get(2)?,
-                            base_origin_id: row.get(3)?,
-                            base_origin_seq: row.get(4)?,
-                            base_relay_seq: row.get(5)?,
-                            base_relay_confirmed_absent: row.get(6)?,
-                        })
-                    },
-                )
-                .optional()
-                .map_err(|error| CollabError::Corrupt {
-                    reason: error.to_string(),
-                })?;
-            let count = |table: &str| -> Result<i64, CollabError> {
-                conn.query_row(
-                    &format!(
-                        "SELECT COUNT(*) FROM {table} \
-                         WHERE workspace_id=?1 AND version_id=?2 AND object_id=?3"
-                    ),
-                    rusqlite::params![key.workspace_id, key.version_id, key.object_id],
-                    |row| row.get(0),
-                )
-                .map_err(|error| CollabError::Corrupt {
-                    reason: error.to_string(),
-                })
-            };
-            let snapshot: (Option<String>, Option<String>) = conn
-                .query_row(
-                    "SELECT MAX(snapshot_blob_sha256), MAX(state_vector_blob_sha256) \
-                     FROM ydoc_snapshots \
-                     WHERE workspace_id=?1 AND version_id=?2 AND object_id=?3 \
-                       AND up_to_seq=0",
-                    rusqlite::params![key.workspace_id, key.version_id, key.object_id],
-                    |row| Ok((row.get(0)?, row.get(1)?)),
-                )
-                .map_err(|error| CollabError::Corrupt {
-                    reason: error.to_string(),
-                })?;
-            let blob_count = conn
-                .query_row("SELECT COUNT(*) FROM binary_blobs", [], |row| row.get(0))
-                .map_err(|error| CollabError::Corrupt {
-                    reason: error.to_string(),
-                })?;
-            Ok(LineageStorageFingerprint {
-                active_claim,
-                marker,
-                base: snapshot.0.zip(snapshot.1),
-                updates: count("ydoc_updates")?,
-                snapshots: count("ydoc_snapshots")?,
-                inactive_lineages: count("ydoc_inactive_lineages")?,
-                blobs: blob_count,
+fn set_base_digest(store: &mut EngineStore, key: &DocKey, column: &str, sha: &str) {
+    committed(
+        store
+            .write_with(&NoFaults, |tx| {
+                let changed = tx
+                    .execute(
+                        &format!(
+                            "UPDATE ydoc_snapshots SET {column}=?4 \
+                WHERE workspace_id=?1 AND version_id=?2 AND object_id=?3 AND up_to_seq=0"
+                        ),
+                        rusqlite::params![key.workspace_id, key.version_id, key.object_id, sha],
+                    )
+                    .map_err(sql_err)?;
+                assert_eq!(changed, 1, "set base {column}");
+                Ok::<_, CollabError>(())
             })
-        })
-        .expect("lineage storage fingerprint")
+            .expect("set base digest"),
+    );
 }
 
-fn record_update_transaction_fingerprint(store: &EngineStore, key: &DocKey) -> Vec<String> {
+fn storage_fingerprint(store: &EngineStore, key: &DocKey) -> Vec<String> {
     store
         .read_with(|conn| -> Result<Vec<String>, CollabError> {
             let mut statement = conn
@@ -147,8 +61,15 @@ fn record_update_transaction_fingerprint(store: &EngineStore, key: &DocKey) -> V
                      SELECT 'doc|' || quote(path) || '|' || content_kind || '|' || regime || '|' || \
                             head_update_seq || '|' || head_snapshot_seq || '|' || \
                             lineage_claim_status || '|' || quote(lineage_claim_id) || '|' || \
+                            quote(base_origin_id) || '|' || quote(base_origin_seq) || '|' || \
+                            quote(base_relay_seq) || '|' || base_relay_confirmed_absent || '|' || \
                             updated_at_ms AS row_state \
                      FROM ydoc_docs \
+                     WHERE workspace_id=?1 AND version_id=?2 AND object_id=?3 \
+                     UNION ALL \
+                     SELECT 'inactive|' || lineage_claim_id || '|' || disposition || '|' || \
+                            full_state_blob_sha256 || '|' || state_vector_blob_sha256 \
+                     FROM ydoc_inactive_lineages \
                      WHERE workspace_id=?1 AND version_id=?2 AND object_id=?3 \
                      UNION ALL \
                      SELECT 'update|' || seq || '|' || update_blob_sha256 || '|' || \
@@ -162,7 +83,7 @@ fn record_update_transaction_fingerprint(store: &EngineStore, key: &DocKey) -> V
                      WHERE workspace_id=?1 AND version_id=?2 AND object_id=?3 \
                      UNION ALL \
                      SELECT 'request|' || request_id || '|' || payload_hash || '|' || \
-                            result_seq || '|' || committed_at || '|' || kind \
+                            result_seq || '|' || committed_at || '|' || quote(kind) \
                      FROM engine_requests \
                      UNION ALL \
                      SELECT 'binary|' || sha256 || '|' || byte_length || '|' || hex(bytes) \
@@ -173,47 +94,32 @@ fn record_update_transaction_fingerprint(store: &EngineStore, key: &DocKey) -> V
                      FROM replication_log \
                      ) ORDER BY row_state",
                 )
-                .map_err(|error| CollabError::Corrupt {
-                    reason: error.to_string(),
-                })?;
+                .map_err(sql_err)?;
             let rows = statement
                 .query_map(
                     rusqlite::params![key.workspace_id, key.version_id, key.object_id],
                     |row| row.get(0),
                 )
-                .map_err(|error| CollabError::Corrupt {
-                    reason: error.to_string(),
-                })?
+                .map_err(sql_err)?
                 .collect::<Result<Vec<_>, _>>()
-                .map_err(|error| CollabError::Corrupt {
-                    reason: error.to_string(),
-                })?;
+                .map_err(sql_err)?;
             Ok(rows)
         })
-        .expect("recordUpdate transaction fingerprint")
+        .expect("storage fingerprint")
 }
 
-/// Seed a head for the object: the version row, the text blob, and the
-/// `snapshots` row that points at it.
-///
-/// `engine_write_status` separates the two directions and picks the
-/// realistic `metadata_origin` for each, because `captured_head_sha` reads
-/// that column directly. `None` is the disk -> engine direction — a
-/// capture read the file, so no materialization job exists, the head's
-/// origin is `"capture"`, and the bytes are the disk's. `Some(status)` is the
-/// engine -> disk direction: a job was minted to put these bytes on the file
-/// (origin `"ydoc"`, the real settle write's own origin), and only that
-/// job's outcome says whether the disk ever received them.
+/// Seed an engine write with a job, then a capture of the same bytes.
+/// Both moments name the path checked for pending disk writes on close.
 fn seed_head(
     store: &mut dohc_engine_storage::EngineStore,
     key: &DocKey,
     text: &str,
     engine_write_status: Option<&str>,
 ) {
-    let metadata_origin = if engine_write_status.is_some() {
-        "ydoc"
+    let (order, moment, metadata_origin) = if engine_write_status.is_some() {
+        (1, "head-moment", "ydoc")
     } else {
-        "capture"
+        (2, "captured-moment", "capture")
     };
     store
         .write_with(&NoFaults, |tx| {
@@ -231,15 +137,24 @@ fn seed_head(
             )
             .map_err(dohc_engine_storage::StorageError::persist_public)?;
             tx.execute(
+                "INSERT INTO moments (workspace_id, version_id, object_id, path, moment_id, \
+                 moment_order, recorded_at_ms, operation, after_blob_sha256, before_present, metadata_origin) \
+                 VALUES (?1, ?2, ?3, 'notes/doc.md', ?4, ?5, ?5, 'write', ?6, 0, ?7)",
+                rusqlite::params![key.workspace_id, key.version_id, key.object_id, moment, order, sha, metadata_origin],
+            )
+            .map_err(dohc_engine_storage::StorageError::persist_public)?;
+            tx.execute(
                 "INSERT OR REPLACE INTO snapshots \
                  (workspace_id, version_id, object_id, path, blob_sha256, updated_at_ms, \
                   latest_moment_id, metadata_origin) \
-                 VALUES (?1, ?2, ?3, 'notes/doc.md', ?4, 1, 'head-moment', ?5)",
+                 VALUES (?1, ?2, ?3, 'notes/doc.md', ?4, ?5, ?6, ?7)",
                 rusqlite::params![
                     key.workspace_id,
                     key.version_id,
                     key.object_id,
                     sha,
+                    order,
+                    moment,
                     metadata_origin
                 ],
             )
@@ -262,95 +177,57 @@ fn seed_head(
 
 #[test]
 fn a_head_the_engine_wrote_but_never_landed_still_refuses_the_local_close() {
-    let mut ts = fresh_store("engine-head-never-landed");
-    let key = test_key();
-    seed_parents(&mut ts.store, &key, 1_000);
-    committed(
-        ensure_marker(
-            &mut ts.store,
-            &key,
-            ContentKind::Plaintext,
-            Regime::LocalOnly,
-            &NoFaults,
-            1_000,
-        )
-        .expect("marker"),
-    );
-    let doc = Ydoc::wire();
-    let delta = doc.plaintext_insert(0, "what the user typed");
-    committed(
-        record_local_update(
-            &mut ts.store,
-            &mut ts.cache,
-            &key,
-            &delta,
-            LocalAppend::default(),
-            &NoFaults,
-            1_100,
-            |_tx, _outcome, _update_sha| Ok(()),
-        )
-        .expect("rec"),
-    );
-    seed_head(&mut ts.store, &key, "what the user typed", Some("conflict"));
+    for status in ["conflict", "complete"] {
+        let mut ts = fresh_store("engine-head-never-landed");
+        let key = test_key();
+        seed_parents(&mut ts.store, &key, 1_000);
+        committed(
+            ensure_marker(
+                &mut ts.store,
+                &key,
+                ContentKind::Plaintext,
+                Regime::LocalOnly,
+                &NoFaults,
+                1_000,
+            )
+            .expect("marker"),
+        );
+        let doc = Ydoc::wire();
+        let delta = doc.plaintext_insert(0, "what the user typed");
+        committed(append_local(&mut ts.store, &mut ts.cache, &key, &delta, 1_100).expect("rec"));
+        // Isolate the origin guard. Unresolved authors would independently
+        // prevent pruning even if the captured bytes matched.
+        committed(
+            ts.store
+                .write_with(&NoFaults, |tx| {
+                    dohc_engine_collab::author_coverage::reset_in(tx, &key, false)
+                })
+                .expect("clear the pending author"),
+        );
+        seed_head(&mut ts.store, &key, "what the user typed", Some(status));
+        assert!(
+            matches!(
+                close_session(&mut ts.store, &key, false, None, &NoFaults, 1_400),
+                Err(CollabError::UnsettledClose)
+            ),
+            "an engine write ({status}) needs a settle marker"
+        );
+        assert_eq!(count(&ts.store, "ydoc_updates", &key), 1);
 
-    assert!(
-        matches!(
-            close_session(&mut ts.store, &key, false, None, &NoFaults, 1_400),
-            Err(CollabError::UnsettledClose)
-        ),
-        "a head whose materialization conflicted is not on disk, whatever it holds"
-    );
-    assert_eq!(
-        count(&ts.store, "ydoc_updates", &key),
-        1,
-        "the refused close kept the cache"
-    );
-
-    // A completed job is the same direction and refuses here too. That path
-    // has its own proof — `last_settled_sha`, which a completed settle keeps
-    // — and this fallback deliberately answers for captures only.
-    let mut settled = fresh_store("engine-head-that-landed");
-    let key2 = test_key();
-    seed_parents(&mut settled.store, &key2, 1_000);
-    committed(
-        ensure_marker(
-            &mut settled.store,
-            &key2,
-            ContentKind::Plaintext,
-            Regime::LocalOnly,
-            &NoFaults,
-            1_000,
-        )
-        .expect("marker"),
-    );
-    let doc2 = Ydoc::wire();
-    let delta2 = doc2.plaintext_insert(0, "what the user typed");
-    committed(
-        record_local_update(
-            &mut settled.store,
-            &mut settled.cache,
-            &key2,
-            &delta2,
-            LocalAppend::default(),
-            &NoFaults,
-            1_100,
-            |_tx, _outcome, _update_sha| Ok(()),
-        )
-        .expect("rec"),
-    );
-    seed_head(
-        &mut settled.store,
-        &key2,
-        "what the user typed",
-        Some("complete"),
-    );
-    assert!(
-        matches!(
-            close_session(&mut settled.store, &key2, false, None, &NoFaults, 1_400,),
-            Err(CollabError::UnsettledClose)
-        ),
-        "an engine-written head answers through the settle marker, not this fallback"
-    );
+        // Same bytes, with a capture proving they were read from disk.
+        // The terminal job from the earlier write must not prevent pruning.
+        seed_head(&mut ts.store, &key, "what the user typed", None);
+        assert!(matches!(
+            committed(
+                close_session(&mut ts.store, &key, false, None, &NoFaults, 1_500)
+                    .expect("matching capture covers this close")
+            ),
+            CloseOutcome::Pruned {
+                removed_updates: 1,
+                removed_snapshots: 0
+            }
+        ));
+    }
 }
 
 #[test]
@@ -405,22 +282,9 @@ fn base_is_claimed_exactly_once() {
         "identical base retry → resume"
     );
     committed(
-        apply_remote_update(
-            &mut ts.store,
-            &mut WriterDocCache::new(),
-            &key,
-            &RemoteUpdate {
-                origin_id: "peer-compact-base".to_owned(),
-                origin_seq: 1,
-                bytes: delta,
-            },
-            None,
-            None,
-            &NoFaults,
-            1_450,
-        )
-        .expect("append before base-proof compaction")
-        .outcome,
+        apply_remote(&mut ts.store, &key, "peer-compact-base", 1, delta, 1_450)
+            .expect("append before base-proof compaction")
+            .outcome,
     );
     let compacted = committed(
         close_session(&mut ts.store, &key, false, None, &NoFaults, 1_475)
@@ -482,12 +346,93 @@ fn base_is_claimed_exactly_once() {
                 rusqlite::params![key.workspace_id, key.version_id, key.object_id],
                 |r| r.get(0),
             )
-            .map_err(|e| CollabError::Corrupt {
-                reason: e.to_string(),
-            })
+            .map_err(sql_err)
         })
         .expect("sha");
     assert_eq!(base_sha_now, first_sha, "first base survives");
+}
+
+#[test]
+fn a_competing_base_waits_for_relay_order_then_the_earliest_base_wins() {
+    let mut ts = fresh_store("base-order");
+    let store = &mut ts.store;
+    let key = test_key();
+    let kind = ContentKind::Plaintext;
+    seed_parents(store, &key, 1_000);
+    let (local, _) = plaintext_base_and_delta();
+    let ClaimOutcome::Claimed { base_snapshot_sha } = committed(
+        claim_base(store, &key, kind, &local, &NoFaults, 1_001).expect("claim local base"),
+    ) else {
+        panic!("expected a new base")
+    };
+    let remote = Ydoc::wire();
+    remote.plaintext_insert(0, "remote");
+    let rival = remote.encode_full_state();
+    let claim = |store: &mut EngineStore, bytes: &[u8], origin: &str, seq| {
+        let coordinate = BaseRelayCoordinate::new(origin, 1, seq).expect("relay position");
+        claim_base_at_relay(store, &key, kind, bytes, &coordinate, &NoFaults, 1_010).map(committed)
+    };
+
+    let pending = storage_fingerprint(store, &key);
+    assert!(matches!(
+        claim(store, &rival, "peer", 8),
+        Err(CollabError::BaseRelaySequencePending)
+    ));
+    assert_eq!(storage_fingerprint(store, &key), pending);
+    committed(
+        store
+            .write_with(&NoFaults, |tx| {
+                record_base_coordinate_in_tx(
+                    tx,
+                    BaseCoordinateRecord {
+                        key: &key,
+                        lineage_claim_id: &base_snapshot_sha,
+                        origin_id: "local",
+                        origin_seq: 1,
+                        relay_seq: None,
+                        now_ms: 1_005,
+                    },
+                )?;
+                dohc_engine_collab::mark_base_coordinate_absent_in_tx(
+                    tx,
+                    &key,
+                    &base_snapshot_sha,
+                    "local",
+                    1,
+                    1_006,
+                )
+            })
+            .expect("the local base never reached the relay"),
+    );
+    let ClaimOutcome::Replaced {
+        losing_lineage_claim_id,
+        winner,
+    } = claim(store, &rival, "peer", 8).expect("replace absent base")
+    else {
+        panic!("the confirmed absent base must lose")
+    };
+    assert_eq!(losing_lineage_claim_id, base_snapshot_sha);
+    assert_eq!(winner.place(), Some(8));
+    let reload = |store: &EngineStore| {
+        load_persisted(store, &key)
+            .expect("reload")
+            .expect("winning base")
+    };
+    assert_eq!(reload(store).doc.encode_full_state(), rival);
+    let held = storage_fingerprint(store, &key);
+    assert!(matches!(
+        claim(store, &local, "third", 8),
+        Err(CollabError::BaseRelaySequenceCollision { relay_seq: 8 })
+    ));
+    let later = claim(store, &local, "third", 9).expect("later base");
+    assert!(matches!(later, ClaimOutcome::AlreadyWon { winner } if winner.place() == Some(8)));
+    assert_eq!(storage_fingerprint(store, &key), held);
+    let earlier = claim(store, &local, "third", 7).expect("earlier base");
+    assert!(matches!(earlier, ClaimOutcome::Replaced { winner, .. } if winner.place() == Some(7)));
+    let loaded = reload(store);
+    assert_eq!(loaded.marker.lineage_claim_id, Some(base_snapshot_sha));
+    assert_eq!(loaded.doc.encode_full_state(), local);
+    assert_eq!(count(store, "ydoc_snapshots", &key), 1);
 }
 
 #[test]
@@ -513,22 +458,9 @@ fn successor_cas_archives_the_exact_predecessor_and_replays_without_mutation() {
         other => panic!("local first claim cannot arbitrate: {other:?}"),
     };
     committed(
-        apply_remote_update(
-            &mut store,
-            &mut WriterDocCache::new(),
-            &key,
-            &RemoteUpdate {
-                origin_id: "peer-a".to_owned(),
-                origin_seq: 1,
-                bytes: delta,
-            },
-            None,
-            None,
-            &NoFaults,
-            1_100,
-        )
-        .expect("extend predecessor")
-        .outcome,
+        apply_remote(&mut store, &key, "peer-a", 1, delta, 1_100)
+            .expect("extend predecessor")
+            .outcome,
     );
     committed(
         store
@@ -592,7 +524,7 @@ fn successor_cas_archives_the_exact_predecessor_and_replays_without_mutation() {
     });
     let cross_bound = fresh_successor_base(&cross_bound_identity, cross_bound_text)
         .expect("construct cross-bound successor");
-    let before_cross_bound = lineage_storage_fingerprint(&store, &key);
+    let before_cross_bound = storage_fingerprint(&store, &key);
     let cross_bound_error = replace_lineage_with_successor(
         &mut store,
         SuccessorReplacement {
@@ -621,7 +553,7 @@ fn successor_cas_archives_the_exact_predecessor_and_replays_without_mutation() {
         "unexpected cross-binding error: {cross_bound_error:?}"
     );
     assert_eq!(
-        lineage_storage_fingerprint(&store, &key),
+        storage_fingerprint(&store, &key),
         before_cross_bound,
         "a cross-bound descriptor must not mutate any lineage row"
     );
@@ -687,18 +619,12 @@ fn successor_cas_archives_the_exact_predecessor_and_replays_without_mutation() {
     let successor_delta =
         successor_peer.plaintext_insert(successor_text.chars().count() as u32, "after install\n");
     committed(
-        apply_remote_update(
+        apply_remote(
             &mut store,
-            &mut WriterDocCache::new(),
             &key,
-            &RemoteUpdate {
-                origin_id: "peer-successor".to_owned(),
-                origin_seq: 2,
-                bytes: successor_delta,
-            },
-            None,
-            None,
-            &NoFaults,
+            "peer-successor",
+            2,
+            successor_delta,
             1_225,
         )
         .expect("append to the successor")
@@ -760,9 +686,7 @@ fn successor_cas_archives_the_exact_predecessor_and_replays_without_mutation() {
                     })
                 },
             )
-            .map_err(|error| CollabError::Corrupt {
-                reason: error.to_string(),
-            })
+            .map_err(sql_err)
         })
         .expect("read archived lineage after reopen");
     assert_eq!(archived.claim_id, predecessor_claim_id);
@@ -800,26 +724,13 @@ fn successor_cas_archives_the_exact_predecessor_and_replays_without_mutation() {
 
     let successor_state_vector_sha256 = dohc_engine_collab::hex_sha256(&successor.state_vector);
     assert_ne!(archived.full_state_blob_sha256, successor.lineage_claim_id);
-    committed(
-        store
-            .write_with(&NoFaults, |tx| {
-                tx.execute(
-                    "UPDATE ydoc_snapshots SET snapshot_blob_sha256=?4 \
-                     WHERE workspace_id=?1 AND version_id=?2 AND object_id=?3 \
-                       AND up_to_seq=0",
-                    rusqlite::params![
-                        key.workspace_id,
-                        key.version_id,
-                        key.object_id,
-                        archived.full_state_blob_sha256,
-                    ],
-                )
-                .map_err(dohc_engine_storage::StorageError::persist_public)?;
-                Ok::<_, dohc_engine_storage::StorageError>(())
-            })
-            .expect("corrupt replay base digest fixture"),
+    set_base_digest(
+        &mut store,
+        &key,
+        "snapshot_blob_sha256",
+        &archived.full_state_blob_sha256,
     );
-    let before_wrong_base_replay = lineage_storage_fingerprint(&store, &key);
+    let before_wrong_base_replay = storage_fingerprint(&store, &key);
     let wrong_base_replay = replace_lineage_with_successor(
         &mut store,
         SuccessorReplacement {
@@ -837,53 +748,27 @@ fn successor_cas_archives_the_exact_predecessor_and_replays_without_mutation() {
     .expect_err("marker-only replay must not accept a different seq-0 base");
     assert!(matches!(wrong_base_replay, CollabError::Corrupt { .. }));
     assert_eq!(
-        lineage_storage_fingerprint(&store, &key),
+        storage_fingerprint(&store, &key),
         before_wrong_base_replay,
         "replay validation must not rewrite the divergent snapshot"
     );
-    committed(
-        store
-            .write_with(&NoFaults, |tx| {
-                tx.execute(
-                    "UPDATE ydoc_snapshots SET snapshot_blob_sha256=?4 \
-                     WHERE workspace_id=?1 AND version_id=?2 AND object_id=?3 \
-                       AND up_to_seq=0",
-                    rusqlite::params![
-                        key.workspace_id,
-                        key.version_id,
-                        key.object_id,
-                        successor.lineage_claim_id,
-                    ],
-                )
-                .map_err(dohc_engine_storage::StorageError::persist_public)?;
-                Ok::<_, dohc_engine_storage::StorageError>(())
-            })
-            .expect("restore replay base digest"),
+    set_base_digest(
+        &mut store,
+        &key,
+        "snapshot_blob_sha256",
+        &successor.lineage_claim_id,
     );
     assert_ne!(
         archived.state_vector_blob_sha256,
         successor_state_vector_sha256
     );
-    committed(
-        store
-            .write_with(&NoFaults, |tx| {
-                tx.execute(
-                    "UPDATE ydoc_snapshots SET state_vector_blob_sha256=?4 \
-                     WHERE workspace_id=?1 AND version_id=?2 AND object_id=?3 \
-                       AND up_to_seq=0",
-                    rusqlite::params![
-                        key.workspace_id,
-                        key.version_id,
-                        key.object_id,
-                        archived.state_vector_blob_sha256,
-                    ],
-                )
-                .map_err(dohc_engine_storage::StorageError::persist_public)?;
-                Ok::<_, dohc_engine_storage::StorageError>(())
-            })
-            .expect("corrupt replay state-vector fixture"),
+    set_base_digest(
+        &mut store,
+        &key,
+        "state_vector_blob_sha256",
+        &archived.state_vector_blob_sha256,
     );
-    let before_wrong_vector_replay = lineage_storage_fingerprint(&store, &key);
+    let before_wrong_vector_replay = storage_fingerprint(&store, &key);
     let wrong_vector_replay = replace_lineage_with_successor(
         &mut store,
         SuccessorReplacement {
@@ -901,31 +786,18 @@ fn successor_cas_archives_the_exact_predecessor_and_replays_without_mutation() {
     .expect_err("marker-only replay must not accept a different seq-0 state vector");
     assert!(matches!(wrong_vector_replay, CollabError::Corrupt { .. }));
     assert_eq!(
-        lineage_storage_fingerprint(&store, &key),
+        storage_fingerprint(&store, &key),
         before_wrong_vector_replay,
         "replay validation must not rewrite the divergent state vector"
     );
-    committed(
-        store
-            .write_with(&NoFaults, |tx| {
-                tx.execute(
-                    "UPDATE ydoc_snapshots SET state_vector_blob_sha256=?4 \
-                     WHERE workspace_id=?1 AND version_id=?2 AND object_id=?3 \
-                       AND up_to_seq=0",
-                    rusqlite::params![
-                        key.workspace_id,
-                        key.version_id,
-                        key.object_id,
-                        successor_state_vector_sha256,
-                    ],
-                )
-                .map_err(dohc_engine_storage::StorageError::persist_public)?;
-                Ok::<_, dohc_engine_storage::StorageError>(())
-            })
-            .expect("restore replay state-vector digest"),
+    set_base_digest(
+        &mut store,
+        &key,
+        "state_vector_blob_sha256",
+        &successor_state_vector_sha256,
     );
 
-    let before_replay = lineage_storage_fingerprint(&store, &key);
+    let before_replay = storage_fingerprint(&store, &key);
     let replay = committed(
         replace_lineage_with_successor(
             &mut store,
@@ -949,7 +821,7 @@ fn successor_cas_archives_the_exact_predecessor_and_replays_without_mutation() {
             successor_claim_id: successor.lineage_claim_id.clone(),
         }
     );
-    assert_eq!(lineage_storage_fingerprint(&store, &key), before_replay);
+    assert_eq!(storage_fingerprint(&store, &key), before_replay);
 
     let next_text = "must wait for the exact predecessor state\n";
     let wrong_state_vector = "0".repeat(64);
@@ -973,7 +845,7 @@ fn successor_cas_archives_the_exact_predecessor_and_replays_without_mutation() {
             .encode_state_vector(),
     );
     assert_ne!(wrong_state_vector, actual_state_vector);
-    let before_state_mismatch = lineage_storage_fingerprint(&store, &key);
+    let before_state_mismatch = storage_fingerprint(&store, &key);
     let state_mismatch = replace_lineage_with_successor(
         &mut store,
         SuccessorReplacement {
@@ -997,10 +869,7 @@ fn successor_cas_archives_the_exact_predecessor_and_replays_without_mutation() {
         ),
         "unexpected state-vector mismatch: {state_mismatch:?}"
     );
-    assert_eq!(
-        lineage_storage_fingerprint(&store, &key),
-        before_state_mismatch
-    );
+    assert_eq!(storage_fingerprint(&store, &key), before_state_mismatch);
 
     let wrong_predecessor = "f".repeat(64);
     let other_text = "must not land\n";
@@ -1017,7 +886,7 @@ fn successor_cas_archives_the_exact_predecessor_and_replays_without_mutation() {
         result_sha256: &other_result,
     });
     let other = fresh_successor_base(&other_identity, other_text).expect("construct other base");
-    let before_mismatch = lineage_storage_fingerprint(&store, &key);
+    let before_mismatch = storage_fingerprint(&store, &key);
     let mismatch = replace_lineage_with_successor(
         &mut store,
         SuccessorReplacement {
@@ -1043,76 +912,64 @@ fn successor_cas_archives_the_exact_predecessor_and_replays_without_mutation() {
         ),
         "unexpected predecessor mismatch: {mismatch:?}"
     );
-    assert_eq!(lineage_storage_fingerprint(&store, &key), before_mismatch);
+    assert_eq!(storage_fingerprint(&store, &key), before_mismatch);
 }
-
-// ---- crash recovery / exactly-once (needs the shared storage fault seam) -----
 
 mod crash {
     use super::*;
     use dohc_engine_storage::FaultPoint;
+    use dohc_engine_testkit::ScriptedFaults;
 
     #[test]
     fn append_crash_after_commit_before_ack_is_exactly_once() {
         let dir = unique_dir("crash-append");
         let key = test_key();
-        {
-            let mut store = open_at(&dir, 1_000);
-            seed_parents(&mut store, &key, 1_000);
-            committed(
-                ensure_marker(
-                    &mut store,
-                    &key,
-                    ContentKind::Plaintext,
-                    Regime::LocalOnly,
-                    &NoFaults,
-                    1_000,
-                )
-                .expect("m"),
-            );
-            let doc = Ydoc::wire();
-            let update = doc.plaintext_insert(0, "committed-but-unacked");
-            let faults = OneShotCrash::at(FaultPoint::StorageAfterCommitBeforeAck);
-            let out = record_local_update(
+        let mut store = open_at(&dir, 1_000);
+        seed_parents(&mut store, &key, 1_000);
+        committed(
+            ensure_marker(
                 &mut store,
-                &mut WriterDocCache::new(),
                 &key,
-                &update,
-                LocalAppend::default(),
-                &faults,
-                1_000,
-                |_tx, _outcome, _update_sha| Ok(()),
-            )
-            .expect("rec");
-            assert_eq!(out, TxnOutcome::Crashed { committed: true });
-            drop(store);
-            let mut store = reopen(&dir);
-            assert_eq!(
-                count(&store, "ydoc_updates", &key),
-                1,
-                "append durable after reopen"
-            );
-            let retry = record_local_update(
-                &mut store,
-                &mut WriterDocCache::new(),
-                &key,
-                &update,
-                LocalAppend::default(),
+                ContentKind::Plaintext,
+                Regime::LocalOnly,
                 &NoFaults,
                 1_000,
-                |_tx, _outcome, _update_sha| Ok(()),
             )
+            .expect("m"),
+        );
+        let doc = Ydoc::wire();
+        let update = doc.plaintext_insert(0, "committed-but-unacked");
+        let faults = ScriptedFaults::crash_at(FaultPoint::StorageAfterCommitBeforeAck);
+        let out = record_local_update(
+            &mut store,
+            &mut WriterDocCache::new(),
+            &key,
+            &update,
+            LocalAppend::default(),
+            faults.as_ref(),
+            1_000,
+            |_tx, _outcome, _update_sha| Ok(()),
+        )
+        .expect("rec");
+        assert_eq!(out, TxnOutcome::Crashed { committed: true });
+        drop(store);
+        let mut store = reopen(&dir);
+        assert_eq!(
+            count(&store, "ydoc_updates", &key),
+            1,
+            "append durable after reopen"
+        );
+        let retry = append_local(&mut store, &mut WriterDocCache::new(), &key, &update, 1_000)
             .expect("retry");
-            assert!(
-                matches!(retry, TxnOutcome::Committed(a) if a.deduped),
-                "retry deduped"
-            );
-            assert_eq!(
-                count(&store, "ydoc_updates", &key),
-                1,
-                "no duplicate append"
-            );
-        }
+        assert!(
+            matches!(retry, TxnOutcome::Committed(a) if a.deduped),
+            "retry deduped"
+        );
+        assert_eq!(
+            count(&store, "ydoc_updates", &key),
+            1,
+            "no duplicate append"
+        );
     }
 }
 
@@ -1323,7 +1180,7 @@ fn original_record_replay_after_compaction_and_restart_binds_complete_attributio
     drop(store);
     let mut store = reopen(dir.path());
     let mut cache = WriterDocCache::new();
-    let before = record_update_transaction_fingerprint(&store, &key);
+    let before = storage_fingerprint(&store, &key);
     let replay = committed(
         record_local_update(
             &mut store,
@@ -1346,7 +1203,26 @@ fn original_record_replay_after_compaction_and_restart_binds_complete_attributio
     );
     assert!(replay.deduped);
     assert_eq!(replay.seq, first.seq);
-    assert_eq!(record_update_transaction_fingerprint(&store, &key), before);
+    assert_eq!(storage_fingerprint(&store, &key), before);
+
+    let recovered = committed(
+        store
+            .write_with(&NoFaults, |tx| {
+                dohc_engine_collab::durable::record_recovery_update_in_tx(
+                    tx,
+                    &key,
+                    "notes/original.txt",
+                    "original-request",
+                    &update,
+                    Some("automation-a"),
+                    Some(&attribution),
+                    2_125,
+                )
+            })
+            .expect("recovery retries the original live request"),
+    );
+    assert_eq!(recovered, replay);
+    assert_eq!(storage_fingerprint(&store, &key), before);
 
     let delete_replay = committed(
         record_local_update(
@@ -1363,7 +1239,7 @@ fn original_record_replay_after_compaction_and_restart_binds_complete_attributio
     );
     assert!(delete_replay.deduped);
     assert_eq!(delete_replay.seq, deleted.seq);
-    assert_eq!(record_update_transaction_fingerprint(&store, &key), before);
+    assert_eq!(storage_fingerprint(&store, &key), before);
     assert_eq!(
         load_persisted(&store, &key)
             .unwrap()
@@ -1430,10 +1306,101 @@ fn original_record_replay_after_compaction_and_restart_binds_complete_attributio
             matches!(error, CollabError::IdempotencyKeyReused),
             "{change}"
         );
-        assert_eq!(
-            record_update_transaction_fingerprint(&store, &key),
-            before,
-            "{change}"
-        );
+        assert_eq!(storage_fingerprint(&store, &key), before, "{change}");
     }
+}
+
+/// Rot the canonical stored blob for `bytes` out-of-band (bit-rot
+/// simulation). Returns the blob's sha.
+fn rot_stored_blob(store: &mut EngineStore, bytes: &[u8]) -> String {
+    let sha = dohc_engine_collab::hex_sha256(bytes);
+    let outcome = store
+        .write_with(&NoFaults, |tx| -> Result<usize, CollabError> {
+            tx.execute(
+                "UPDATE binary_blobs SET bytes = ?2, byte_length = ?3 WHERE sha256 = ?1",
+                rusqlite::params![sha, b"rotted".as_slice(), 6_i64],
+            )
+            .map_err(sql_err)
+        })
+        .expect("rot blob");
+    assert_eq!(committed(outcome), 1, "the canonical blob row must exist");
+    sha
+}
+
+fn claimed_plaintext(tag: &str) -> (TempStore, DocKey, Vec<u8>) {
+    let mut ts = fresh_store(tag);
+    let key = test_key();
+    seed_parents(&mut ts.store, &key, 1_000);
+    let (base, delta) = plaintext_base_and_delta();
+    committed(
+        claim_base(
+            &mut ts.store,
+            &key,
+            ContentKind::Plaintext,
+            &base,
+            &NoFaults,
+            1_000,
+        )
+        .expect("claim base"),
+    );
+    (ts, key, delta)
+}
+
+#[test]
+fn remote_edits_record_the_supplied_actor_or_fall_back_to_the_peer() {
+    use dohc_engine_collab::{apply_remote_update, RemoteUpdate, ReplicationApplyOutcome};
+
+    for (actor, expected) in [(Some("writer"), "writer"), (None, "peer-A")] {
+        let (mut ts, key, bytes) = claimed_plaintext("remote-actor");
+        let remote = RemoteUpdate {
+            origin_id: "peer-A".into(),
+            origin_seq: 1,
+            bytes,
+        };
+        let applied = apply_remote_update(
+            &mut ts.store,
+            &mut ts.cache,
+            &key,
+            &remote,
+            actor,
+            None,
+            &NoFaults,
+            1_100,
+        )
+        .unwrap();
+        let ReplicationApplyOutcome::Applied { seq, emit_outbound } = committed(applied.outcome)
+        else {
+            panic!("expected a new remote edit");
+        };
+        assert!(!emit_outbound);
+        let stored: String = ts
+            .store
+            .read_with(|conn| {
+                conn.query_row(
+                    "SELECT actor_origin_id FROM ydoc_updates WHERE seq=?1",
+                    [seq],
+                    |row| row.get(0),
+                )
+            })
+            .unwrap();
+        assert_eq!(stored, expected);
+    }
+}
+
+#[test]
+fn a_rotted_canonical_blob_fails_the_remote_dedup_as_corrupt() {
+    let (mut ts, key, delta) = claimed_plaintext("dedupe-hoist-rot-remote");
+    let apply =
+        |store: &mut EngineStore, at| apply_remote(store, &key, "peer-A", 1, delta.clone(), at);
+    assert!(matches!(
+        committed(apply(&mut ts.store, 1_100).expect("apply").outcome),
+        dohc_engine_collab::ReplicationApplyOutcome::Applied { .. }
+    ));
+    let sha = rot_stored_blob(&mut ts.store, &delta);
+    let refused = apply(&mut ts.store, 1_200)
+        .expect_err("a redelivery over a rotted blob must surface Corrupt, not a false ack");
+    assert!(
+        matches!(&refused, CollabError::Corrupt { reason } if reason.contains(&sha)),
+        "expected Corrupt naming the sha: {refused:?}"
+    );
 }

@@ -110,31 +110,16 @@ export function createPhoneApps(options: {
    * The app backend's own lookup, as it runs on every launch call: its Collections are installed here at compatible
    * revisions. It starts no worker and runs no app code. Throws when it would refuse.
    */
-  served(auth: AppBackendAuth, publicationId: string, reviewing: boolean): Served;
+  served(auth: AppBackendAuth, publicationId: string): Served;
 }) {
   const { storage } = options;
   const context = storage as StorageContext;
-  function served(
-    userId: string,
-    workspaceId: string,
-    id: string,
-    reviewing: boolean,
-    phone: boolean,
-  ): Served {
-    try {
-      return options.served(
-        { kind: "named", workspaceId, userId, ...(phone ? { device: "phone" as const } : {}) },
-        id,
-        reviewing,
-      );
-    } catch (error) {
-      if (storage.unavailable.aborted) throw error;
-      throw notFound();
-    }
-  }
   function servable(userId: string, workspaceId: string, id: string, phone: boolean): boolean {
     try {
-      const published = served(userId, workspaceId, id, false, phone);
+      const published = options.served(
+        { kind: "named", workspaceId, userId, ...(phone ? { device: "phone" as const } : {}) },
+        id,
+      );
       return !!published && !published.local;
     } catch (error) {
       if (storage.unavailable.aborted) throw error;
@@ -282,22 +267,6 @@ export function createPhoneApps(options: {
         if (cursor !== undefined && (typeof cursor !== "string" || !PUBLICATION.test(cursor)))
           throw badRequest("Invalid app cursor.");
         if (!options.limits) return phoneWire("apps", { apps: [], nextCursor: null });
-        const listed = (row: {
-          publicationId: string;
-          audience: "link" | "owner";
-          authorityRevision: number;
-          createdAtMs: number;
-          appRoot: string;
-          sourceRevision: string;
-        }) => ({
-          publicationId: row.publicationId,
-          audience: row.audience,
-          authorityRevision: row.authorityRevision,
-          createdAtMs: row.createdAtMs,
-          appRoot: row.appRoot,
-          sourceRevision: row.sourceRevision,
-          approved: true,
-        });
         if (!storage.workspaces.isOwnedBy(workspaceId, userId)) throw notFound();
         const page = storage.listAppPublications({
           workspaceId,
@@ -322,7 +291,17 @@ export function createPhoneApps(options: {
             // Serves only a dataset app or one that requests nothing; a Collection awaiting approval is neither.
             !servable(userId, workspaceId, row.publicationId, caller.clientKind === "phone")
               ? []
-              : [listed(row)],
+              : [
+                  {
+                    publicationId: row.publicationId,
+                    audience: row.audience,
+                    authorityRevision: row.authorityRevision,
+                    createdAtMs: row.createdAtMs,
+                    appRoot: row.appRoot,
+                    sourceRevision: row.sourceRevision,
+                    approved: true,
+                  },
+                ],
           ),
           nextCursor: page.nextCursor,
           ...(unsent.length

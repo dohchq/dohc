@@ -1,7 +1,6 @@
-import { Client } from "@modelcontextprotocol/sdk/client/index.js";
-import { InMemoryTransport } from "@modelcontextprotocol/sdk/inMemory.js";
+import type { Client } from "@modelcontextprotocol/sdk/client/index.js";
+import { connectInMemory } from "./testTransport";
 import { expect, it, vi } from "vitest";
-import { createDohcMcpServer } from "./server";
 import type { ToolContext } from "./tools";
 
 const UPDATE_TOOLS = ["dohc_check_for_update", "dohc_download_update", "dohc_restart_to_update"];
@@ -14,15 +13,11 @@ const ready = {
 };
 
 async function withClient<T>(ctx: ToolContext, use: (client: Client) => Promise<T>): Promise<T> {
-  const server = createDohcMcpServer(ctx);
-  const client = new Client({ name: "desktop-update", version: "1" });
-  const [clientTransport, serverTransport] = InMemoryTransport.createLinkedPair();
+  const { client, close } = await connectInMemory(ctx, "desktop-update");
   try {
-    await Promise.all([server.connect(serverTransport), client.connect(clientTransport)]);
     return await use(client);
   } finally {
-    await client.close();
-    await server.close();
+    await close();
   }
 }
 

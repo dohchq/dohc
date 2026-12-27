@@ -9,6 +9,7 @@ import type { ShareRemovalNotices } from "../shell/useShareRemovalNotices";
 import type { AboutNotices } from "../workbench/AccessStatus";
 import type { AccessContext } from "../workbench/accessReason";
 import type { OpenedShare, ShareMount, SharingFocus } from "../workbench/SharingView";
+import { IconButton } from "../ui/controls";
 import { LazySharingView } from "./lazyModals";
 
 export type CanvasSyncTab = "sync" | "sharing";
@@ -26,6 +27,7 @@ export function CanvasSyncSheet(props: {
   conflictCount: number | null;
   onReviewConflicts: () => void;
   proposals: readonly ShareProposalRow[];
+  notSentWhileOpen: readonly string[];
   onReviewChanges: (proposalId: string) => void;
   mounts: readonly ShareMount[];
   onMountsChanged: () => void;
@@ -86,6 +88,7 @@ export function CanvasSyncSheet(props: {
             conflictCount={props.conflictCount}
             onReviewConflicts={props.onReviewConflicts}
             proposals={props.proposals}
+            notSentWhileOpen={props.notSentWhileOpen}
             onReviewChanges={props.onReviewChanges}
             mounts={props.mounts}
             onMountsChanged={props.onMountsChanged}
@@ -124,14 +127,9 @@ export function CanvasSyncSheet(props: {
           <h2 className="m-0 text-base font-semibold text-ink">Sync and sharing</h2>
           {tabs}
         </div>
-        <button
-          type="button"
-          className="grid size-7 place-items-center rounded-md text-subtle transition-colors hover:bg-hover hover:text-ink"
-          aria-label="Close"
-          onClick={props.onClose}
-        >
+        <IconButton aria-label="Close" onClick={props.onClose} className="size-7 shrink-0">
           <X size={16} aria-hidden />
-        </button>
+        </IconButton>
       </header>
       {body}
     </Overlay>

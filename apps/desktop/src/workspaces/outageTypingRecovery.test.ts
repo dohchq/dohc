@@ -4,10 +4,16 @@ import { expect, it, vi } from "vitest";
 import { createTestScratch } from "./testTemp";
 import {
   writeTypingCheckpoint,
+  writeTypingCheckpointSync,
   readTypingCheckpoints,
   importTypingCheckpoints,
   type OutageTypingCheckpoint,
 } from "./outageTypingRecovery";
+const rename = vi.hoisted(() => vi.fn<typeof import("node:fs").renameSync>());
+vi.mock("node:fs", async (original) => {
+  const fs = await original<typeof import("node:fs")>();
+  return { ...fs, renameSync: rename.mockImplementation(fs.renameSync) };
+});
 const checkpoint: OutageTypingCheckpoint = {
   version: 2,
   checkpointId: "session-checkpoint",
@@ -30,10 +36,35 @@ const checkpoint: OutageTypingCheckpoint = {
     },
   ],
 };
+it.skipIf(process.platform !== "win32")(
+  "retries a busy checkpoint without replacing a newer quit flush",
+  async () => {
+    const directory = await createTestScratch("typing-retry-");
+    const busy = () => {
+      throw Object.assign(new Error("busy"), { code: "EPERM" });
+    };
+    rename.mockImplementationOnce(busy);
+    await writeTypingCheckpoint(directory, checkpoint);
+    expect((await readTypingCheckpoints(directory, "workspace"))[0]!.checkpoint.text).toBe(
+      "typing",
+    );
+    rename.mockImplementationOnce(() => {
+      rename.mockImplementationOnce(busy);
+      writeTypingCheckpointSync(directory, { ...checkpoint, text: "quit" });
+      busy();
+    });
+    await writeTypingCheckpoint(directory, { ...checkpoint, text: "before quit" });
+    expect((await readTypingCheckpoints(directory, "workspace"))[0]!.checkpoint.text).toBe("quit");
+  },
+);
+
 const cutOff = (content: string) => content.slice(0, content.indexOf('"updateBase64"'));
-it.each([["a record cut off on disk", cutOff]])(
+it.each([
+  ["a record cut off on disk", cutOff, "note.md"],
+  ["a record without a path", (text: string) => text.slice(0, text.search(/"path"/u)), ""],
+] as const)(
   "keeps %s from the engine and still recovers the others",
-  async (_name, damage) => {
+  async (_name, damage, path) => {
     const directory = await createTestScratch("typing-invalid-");
     await writeTypingCheckpoint(directory, checkpoint);
     const { file } = (await readTypingCheckpoints(directory, "workspace"))[0]!;
@@ -55,7 +86,7 @@ it.each([["a record cut off on disk", cutOff]])(
     expect(importer).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({ path: "other.md" }));
     expect(failure).toHaveBeenCalledExactlyOnceWith({
       kind: "import",
-      path: "note.md",
+      path,
       detail: "Invalid typing recovery record.",
       checkpointId: basename(file, ".json"),
     });

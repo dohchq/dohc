@@ -2,12 +2,8 @@
 //! policy-filtered visibility, a fail-closed FILE policy, and read-your-writes
 //! semantics on the single writer.
 //!
-//! This ports the TS search index (FTS maintenance + policy-filtered query)
-//! and the pure preview slice of `workspaceSearch.ts`. The FTS tables are
-//! created by the storage baseline migration; this module
-//! is the logic that fills and reads them, composed through the storage seams
-//! (`EngineStore::write_with` / `read_with`) exactly like the versioning and
-//! chat domains — the connection never leaves the actor thread.
+//! The storage baseline defines the FTS tables. The actor maintains and queries
+//! them through the same store connection as the versioning and chat domains.
 //!
 //! Layers:
 //! - [`policy`] — the path floor, the `.dohc/*.toml` rule parser, the
@@ -20,8 +16,7 @@
 //! A `.dohc/files.toml` / `.dohc/visibility.toml` that exists but cannot be read
 //! or parsed never widens search: FILE results go empty (a hidden/secret/`.dohc`
 //! path can never appear), while CHAT search — which the FILE policy does not
-//! govern — stays fully available. An absent policy file is defaults. This is
-//! the TS posture after its fail-open→fail-closed fix, preserved here verbatim.
+//! govern — stays fully available. An absent policy file uses the defaults.
 
 pub mod index;
 pub mod policy;
@@ -69,11 +64,10 @@ pub const MAX_GRANULAR_CHAT_RESULT_LIMIT: usize = 50_000;
 /// clamped to this).
 pub const MAX_FTS_FETCH: usize = 20_000;
 
-/// Default result limit when the caller supplies none (`workspaceSearch.ts`).
+/// Default result limit when the caller supplies none.
 pub const DEFAULT_SEARCH_LIMIT: i64 = 100;
 
-/// Preview-window width in JavaScript UTF-16 code units
-/// (`WORKSPACE_ENGINE_SEARCH_MAX_PREVIEW_CHARS` in the TypeScript oracle).
+/// Preview-window width in JavaScript UTF-16 code units.
 pub const WORKSPACE_ENGINE_SEARCH_MAX_PREVIEW_CHARS: usize = 180;
 
 /// File candidate source is bounded before text is copied out of SQLite. Short
@@ -313,7 +307,7 @@ pub fn normalize_query(query: &str) -> String {
     query.trim_matches(is_js_trim_ws).to_lowercase()
 }
 
-/// Split `text` into lines the way `workspaceSearch.ts` does: `\r\n` and a lone
+/// Split lines after normalizing line endings. `\r\n` and a lone
 /// `\r` both become `\n`, then split on `\n`.
 fn split_lines(text: &str) -> impl Iterator<Item = &str> {
     let mut remaining = Some(text);
@@ -334,7 +328,7 @@ fn split_lines(text: &str) -> impl Iterator<Item = &str> {
     })
 }
 
-/// A single line's preview window (`previewForLine`). The window is centered by
+/// A single line's preview window. The window is centered by
 /// UTF-16 code units, so even an all-astral preview stays within the renderer's
 /// string-length contract. Boundaries remain Unicode scalar boundaries; the
 /// returned offsets are UTF-8 bytes into the resulting Rust string.
@@ -408,9 +402,8 @@ pub struct PreviewMatch {
 }
 
 /// Line-level substring matches within `text` for a normalized (lowercased)
-/// `query`, capped at `remaining`. Ports `textMatches` (`workspaceSearch.ts`):
-/// case-insensitive per line via first-occurrence, windowed preview centered on
-/// the match. Pure. `match_start`/`match_end` are UTF-8 **byte** offsets into
+/// `query`, capped at `remaining`. Center each preview on the first match
+/// in its line. `match_start`/`match_end` are UTF-8 **byte** offsets into
 /// each hit's `preview` — `&preview[match_start..match_end]` is the matched text
 /// and is always on a char boundary.
 pub fn preview_line_matches(text: &str, query: &str, remaining: usize) -> Vec<PreviewMatch> {
@@ -550,17 +543,8 @@ pub(crate) fn search_indexed_page(
     options: &SearchOptions,
 ) -> Result<SearchPageBatch, SearchError> {
     let normalized = normalize_query(query);
-    if normalized.is_empty() {
-        return Ok(SearchPageBatch {
-            disposition: SearchPageDisposition::Results,
-            generation: dohc_engine_storage::search_generation(conn)?,
-            results: Vec::new(),
-            has_more: false,
-            continuation: None,
-        });
-    }
     let limit = limit.unwrap_or(DEFAULT_SEARCH_LIMIT);
-    if limit <= 0 {
+    if normalized.is_empty() || limit <= 0 {
         return Ok(SearchPageBatch {
             disposition: SearchPageDisposition::Results,
             generation: dohc_engine_storage::search_generation(conn)?,
@@ -612,69 +596,25 @@ pub(crate) fn search_indexed_page(
     let mut has_more = false;
     let mut continuation: Option<SearchResultKey> = None;
     let mut processed_through: Option<SearchResultKey> = None;
-    let mut processed_all_candidates = true;
     let mut chat_source_bytes = 0usize;
     for (candidate_index, candidate) in candidates.into_iter().enumerate() {
-        if results.len() >= cap {
-            has_more = true;
-            continuation = processed_through.or_else(|| results.last().map(|row| row.key));
-            processed_all_candidates = false;
-            break;
-        }
-        match candidate {
+        let chat;
+        let source = match &candidate {
             SearchCandidate::File {
                 rowid,
                 path,
                 object_id,
                 text,
-            } => {
-                let remaining = cap.saturating_sub(results.len());
-                let anchored_lines = after.filter(|anchor| {
-                    anchor.surface == SearchSurface::File
-                        && anchor.rowid == rowid
-                        && anchor.line > 0
-                });
-                let hits = preview_line_matches_after(
-                    &text,
-                    &normalized,
-                    remaining.saturating_add(1),
-                    anchored_lines.map_or(0, |anchor| anchor.line),
-                    options,
-                );
-                let candidate_has_more_lines = hits.len() > remaining;
-                for hit in hits.into_iter().take(remaining) {
-                    let key = SearchResultKey {
-                        surface: SearchSurface::File,
-                        rowid,
-                        line: hit.line,
-                    };
-                    results.push(KeyedSearchResult {
-                        key,
-                        result: SearchResult {
-                            surface: SearchSurface::File,
-                            path: path.clone(),
-                            title: path.clone(),
-                            line: hit.line,
-                            preview: hit.preview,
-                            match_start: hit.match_start,
-                            match_end: hit.match_end,
-                            thread_id: None,
-                            object_id: Some(object_id.clone()),
-                        },
-                    });
-                }
-                if candidate_has_more_lines {
-                    has_more = true;
-                    continuation = results.last().map(|row| row.key);
-                    processed_all_candidates = false;
-                    break;
-                }
-                processed_through = Some(SearchResultKey {
-                    surface: SearchSurface::File,
-                    rowid,
-                    line: 0,
-                });
-            }
+            } => SearchSource {
+                surface: SearchSurface::File,
+                rowid: *rowid,
+                path,
+                title: path,
+                text,
+                line_offset: 0,
+                thread_id: None,
+                object_id: Some(object_id),
+            },
             SearchCandidate::Chat {
                 rowid,
                 thread_id,
@@ -682,16 +622,16 @@ pub(crate) fn search_indexed_page(
             } => {
                 let remaining_source =
                     CHAT_SEARCH_PAGE_SOURCE_BYTE_BUDGET.saturating_sub(chat_source_bytes);
-                let fragment = match hydrate_chat_search_fragment(
+                chat = match hydrate_chat_search_fragment(
                     conn,
                     workspace_id,
-                    &thread_id,
-                    &message_id,
-                    query,
+                    thread_id,
+                    message_id,
+                    &normalized,
                     options,
                     chat_projection_offsets
-                        .get(&thread_id)
-                        .and_then(|offsets| offsets.get(&message_id))
+                        .get(thread_id)
+                        .and_then(|offsets| offsets.get(message_id))
                         .copied(),
                     remaining_source,
                 )? {
@@ -699,78 +639,80 @@ pub(crate) fn search_indexed_page(
                     ChatHydration::Missing | ChatHydration::Oversized => {
                         processed_through = Some(SearchResultKey {
                             surface: SearchSurface::Chat,
-                            rowid,
+                            rowid: *rowid,
                             line: 0,
                         });
                         continue;
                     }
                     ChatHydration::PageFull => {
                         has_more = true;
-                        continuation =
-                            processed_through.or_else(|| results.last().map(|row| row.key));
-                        processed_all_candidates = false;
+                        continuation = processed_through;
                         break;
                     }
                 };
-                chat_source_bytes = chat_source_bytes.saturating_add(fragment.source_bytes);
-                let remaining = cap.saturating_sub(results.len());
-                let anchored_lines = after.filter(|anchor| {
-                    anchor.surface == SearchSurface::Chat
-                        && anchor.rowid == rowid
-                        && anchor.line > 0
-                });
-                let hits = preview_line_matches_after(
-                    &fragment.text,
-                    &normalized,
-                    remaining.saturating_add(1),
-                    anchored_lines.map_or(0, |anchor| anchor.line),
-                    options,
-                );
-                let candidate_has_more_lines = hits.len() > remaining;
-                for hit in hits.into_iter().take(remaining) {
-                    let key = SearchResultKey {
-                        surface: SearchSurface::Chat,
-                        rowid,
-                        line: hit.line,
-                    };
-                    results.push(KeyedSearchResult {
-                        key,
-                        result: SearchResult {
-                            surface: SearchSurface::Chat,
-                            path: fragment.path.clone(),
-                            title: fragment.title.clone(),
-                            line: fragment.line_offset.saturating_add(hit.line),
-                            preview: hit.preview,
-                            match_start: hit.match_start,
-                            match_end: hit.match_end,
-                            thread_id: Some(thread_id.clone()),
-                            object_id: None,
-                        },
-                    });
-                }
-                if candidate_has_more_lines {
-                    has_more = true;
-                    continuation = results.last().map(|row| row.key);
-                    processed_all_candidates = false;
-                    break;
-                }
-                processed_through = Some(SearchResultKey {
+                chat_source_bytes = chat_source_bytes.saturating_add(chat.source_bytes);
+                SearchSource {
                     surface: SearchSurface::Chat,
-                    rowid,
-                    line: 0,
-                });
+                    rowid: *rowid,
+                    path: &chat.path,
+                    title: &chat.title,
+                    text: &chat.text,
+                    line_offset: chat.line_offset,
+                    thread_id: Some(thread_id),
+                    object_id: None,
+                }
             }
+        };
+        let remaining = cap.saturating_sub(results.len());
+        let SearchSource { surface, rowid, .. } = source;
+        let anchor = after.filter(|a| a.surface == surface && a.rowid == rowid);
+        let hits = preview_line_matches_after(
+            source.text,
+            &normalized,
+            remaining.saturating_add(1),
+            anchor.map_or(0, |a| a.line),
+            options,
+        );
+        let candidate_has_more_lines = hits.len() > remaining;
+        for hit in hits.into_iter().take(remaining) {
+            results.push(KeyedSearchResult {
+                key: SearchResultKey {
+                    surface,
+                    rowid,
+                    line: hit.line,
+                },
+                result: SearchResult {
+                    surface,
+                    path: source.path.to_owned(),
+                    title: source.title.to_owned(),
+                    line: source.line_offset.saturating_add(hit.line),
+                    preview: hit.preview,
+                    match_start: hit.match_start,
+                    match_end: hit.match_end,
+                    thread_id: source.thread_id.map(str::to_owned),
+                    object_id: source.object_id.map(str::to_owned),
+                },
+            });
         }
+        if candidate_has_more_lines {
+            has_more = true;
+            continuation = results.last().map(|row| row.key);
+            break;
+        }
+        processed_through = Some(SearchResultKey {
+            surface,
+            rowid,
+            line: 0,
+        });
         if results.len() >= cap
             && (candidate_index.saturating_add(1) < candidate_count || batch_has_more)
         {
             has_more = true;
             continuation = processed_through;
-            processed_all_candidates = false;
             break;
         }
     }
-    if processed_all_candidates && batch_has_more {
+    if !has_more && batch_has_more {
         has_more = true;
         continuation = batch_resume_after.map(|anchor| SearchResultKey {
             surface: anchor.surface,
@@ -783,7 +725,6 @@ pub(crate) fn search_indexed_page(
             "search page made no progress while continuation was required",
         ));
     }
-    results.truncate(cap);
     Ok(SearchPageBatch {
         disposition: SearchPageDisposition::Results,
         generation,
@@ -791,6 +732,17 @@ pub(crate) fn search_indexed_page(
         has_more,
         continuation,
     })
+}
+
+struct SearchSource<'a> {
+    surface: SearchSurface,
+    rowid: i64,
+    path: &'a str,
+    title: &'a str,
+    text: &'a str,
+    line_offset: usize,
+    thread_id: Option<&'a str>,
+    object_id: Option<&'a str>,
 }
 
 struct ChatSearchFragment {
@@ -875,7 +827,7 @@ fn hydrate_chat_search_fragment(
     workspace_id: &str,
     thread_id: &str,
     message_id: &str,
-    query: &str,
+    normalized: &str,
     options: &SearchOptions,
     prior_projection_lines: Option<usize>,
     remaining_page_bytes: usize,
@@ -926,12 +878,7 @@ fn hydrate_chat_search_fragment(
             && first_body
                 .as_deref()
                 .and_then(|body| split_lines(body).next())
-                .is_some_and(|line| match options.find_in_line(line) {
-                    Some(found) => found.is_some(),
-                    None => line
-                        .to_ascii_lowercase()
-                        .contains(&query.trim_matches(is_js_trim_ws).to_ascii_lowercase()),
-                })
+                .is_some_and(|line| options.text_matches(line, normalized))
             && first_message_bytes
                 .and_then(|bytes| usize::try_from(bytes).ok())
                 .is_some_and(|bytes| {
@@ -988,7 +935,7 @@ fn hydrate_chat_search_fragment(
     let body: String = row.get(3)?;
     let author = match author_kind.as_str() {
         "human" => author_display_name,
-        "agent" => format!("{author_display_name} (agent)"),
+        "agent" | "automation" => format!("{author_display_name} ({author_kind})"),
         "link" => format!("{author_display_name} (link holder)"),
         _ => {
             return Err(SearchError::Corrupt(

@@ -1,6 +1,6 @@
 import { PHONE_READS } from "@dohc/workspace-contracts/phone-reads";
 import { z } from "zod";
-import { accountOperations, each, isFields, text, type Model } from "./api";
+import { count, accountOperations, each, isFields, text, type Model } from "./api";
 import { exchange, ServerError, statusProblem, type Fetch, type ServerClient } from "./client";
 
 // The account operations for a workspace's published apps (the relay's phoneApps.ts), and the launch exchange with the
@@ -91,8 +91,6 @@ const audience = (value: unknown): AppAudience => (value === "owner" ? value : "
 
 const PUBLICATION = /^[0-9a-f]{64}$/;
 const SECRET = /^[A-Za-z0-9_-]{43}$/;
-const revision = (value: unknown): value is number =>
-  typeof value === "number" && Number.isSafeInteger(value) && value >= 1;
 const isPublication = (value: unknown): value is string =>
   typeof value === "string" && PUBLICATION.test(value);
 /** A catalog read gives up past this many pages, as failed: the server pages stored publications 25 at a time. */
@@ -145,10 +143,10 @@ function readReview(result: unknown, publicationId: string): AppReview | null {
   if (
     !isFields(result) ||
     result.publicationId !== publicationId ||
-    !revision(result.authorityRevision) ||
+    !count(result.authorityRevision, 1) ||
     !text(result.appRoot) ||
     !text(result.sourceRevision, 128) ||
-    !revision(result.createdAtMs) ||
+    !count(result.createdAtMs, 1) ||
     (result.approved !== undefined && typeof result.approved !== "boolean") ||
     (result.approval !== null && !isFields(result.approval)) ||
     typeof result.revocable !== "boolean" ||
@@ -198,7 +196,7 @@ function readReview(result: unknown, publicationId: string): AppReview | null {
           isFields(item) &&
           isPublication(item.publicationId) &&
           text(item.sourceRevision, 128) &&
-          revision(item.approvedAtMs)
+          count(item.approvedAtMs, 1)
             ? {
                 publicationId: item.publicationId,
                 sourceRevision: item.sourceRevision,

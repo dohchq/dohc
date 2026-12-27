@@ -1,9 +1,7 @@
 export * from "./liveAuthorship.js";
 export {
   HOST_CONTROL_IDENTIFIER_MAX_BYTES,
-  HOST_MODE_VALUES,
   nextHostEpoch,
-  nextHostTransitionGeneration,
   parseHostControlIdentifier,
   parseHostEpoch,
   parseHostMode,
@@ -27,7 +25,6 @@ export {
   LIVE_UPDATE_IDENTIFIER_MAX_BYTES,
   LIVE_UPDATE_REFUSAL_VALUES,
   LIVE_UPDATE_RETRY_VALUES,
-  LIVE_UPDATE_SHA256_HEX_LENGTH,
   LIVE_UPDATE_YJS_CLIENT_ID_MAX,
   LIVE_UPDATE_YJS_END_CLOCK_MAX,
   LIVE_UPDATE_YJS_START_CLOCK_MAX,
@@ -46,7 +43,6 @@ export {
   parseLiveUpdateRetry,
   parseLiveUpdateStructRange,
   parseLiveUpdateStructRanges,
-  parseLiveUpdateSubmission,
   parseLiveUpdateSubmissionMetadata,
   parseRelayAcceptedLiveUpdate,
   parseServerDerivedLiveUpdateAuthority,
@@ -61,14 +57,12 @@ export {
   type LiveUpdateRefusal,
   type LiveUpdateRetry,
   type LiveUpdateStructRange,
-  type LiveUpdateSubmission,
   type LiveUpdateSubmissionMetadata,
   type RelayAcceptedLiveUpdate,
   type ServerDerivedLiveUpdateAuthority,
 } from "./liveUpdateAdmission.js";
 export {
   LIVE_TICKET_ENTROPY_BYTES,
-  LIVE_TICKET_TOKEN_PATTERN,
   LIVE_TICKET_LIFETIME_MS,
   parseLiveTicketClaims,
   parseRedeemedLiveTicket,

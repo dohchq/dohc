@@ -8,6 +8,7 @@ import {
   type DatasetReplicaSource,
 } from "@dohc/app-backend-runtime/replica";
 import { JOURNAL_RECORD_BYTES, type DatasetCursor } from "@dohc/app-backend-runtime/journal";
+import { DATASET_COPY_CHANGES_HEADER } from "@dohc/security-contract/app-backend";
 import type { CloudCredentials } from "./cloudCredentialStore";
 import { credentialScopedOperation } from "./credentialScopedOperation";
 
@@ -101,6 +102,7 @@ export function createRemoteDatasetReplicaSource(input: {
             headers: {
               authorization: `Bearer ${input.credentials.token}`,
               ...(body === undefined ? {} : { "content-type": "application/json" }),
+              ...(path.endsWith("/page") ? { [DATASET_COPY_CHANGES_HEADER]: "1" } : {}),
             },
             ...(body === undefined ? {} : { body: JSON.stringify(body) }),
           });
@@ -175,6 +177,7 @@ export function createRemoteDatasetReplicaSource(input: {
           through: z.unknown(),
           after: z.unknown(),
           records: z.array(z.unknown()).max(limit),
+          changes: z.array(z.string().nullable()).max(limit).optional(),
         })
         .strict()
         .parse(
@@ -189,15 +192,25 @@ export function createRemoteDatasetReplicaSource(input: {
         after = scoped(parseRecoveryCursor(value.after));
       if (!equalRecoveryCursor(through, page.through) || !equalRecoveryCursor(after, page.after))
         throw Error("The server returned another Collection history page.");
-      return {
-        through,
-        after,
-        records: value.records.map((raw) => {
-          const record = parseRecoveryJournalRecord(raw);
-          scoped(record.cursor);
-          return record;
-        }),
-      };
+      const records = value.records.map((raw) => {
+        const record = parseRecoveryJournalRecord(raw);
+        scoped(record.cursor);
+        return record;
+      });
+      if (!value.changes) return { through, after, records };
+      const changes = value.changes.map((text) =>
+        text === null ? null : Buffer.from(text, "base64"),
+      );
+      // The copy checks each change's hash as it applies it.
+      if (
+        changes.length !== records.length ||
+        records.some(({ kind, byteLength }, index) => {
+          const change = changes[index];
+          return change && (kind !== "event" || change.length !== byteLength);
+        })
+      )
+        throw Error("The server sent changes that do not match this Collection's history.");
+      return { through, after, records, changes };
     },
     async blob(chunk) {
       scoped(chunk.record.cursor);

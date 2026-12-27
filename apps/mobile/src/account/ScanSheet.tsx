@@ -8,7 +8,7 @@ import { AppState, Linking, Modal, Platform, StyleSheet, Text, View } from "reac
 import { useSafeAreaInsets } from "react-native-safe-area-context";
 import { useTheme } from "../theme";
 import { Button } from "./Button";
-import { cameraAccess, scanReader } from "./scan";
+import { scanReader } from "./scan";
 import { pressOpacity, ripple, TOUCH } from "../touch";
 import { SpringPressable } from "../SpringPressable";
 
@@ -189,11 +189,10 @@ function ScanContent({
 async function openCamera(): Promise<Step> {
   try {
     const camera = await import("expo-camera");
-    const access = await cameraAccess({
-      get: () => camera.Camera.getCameraPermissionsAsync(),
-      request: () => camera.Camera.requestCameraPermissionsAsync(),
-    });
-    return { kind: access === "granted" ? "scanning" : "denied", camera };
+    let access = await camera.Camera.getCameraPermissionsAsync();
+    if (!access.granted && access.canAskAgain)
+      access = await camera.Camera.requestCameraPermissionsAsync();
+    return { kind: access.granted ? "scanning" : "denied", camera };
   } catch {
     return { kind: "failed" };
   }

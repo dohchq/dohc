@@ -21,6 +21,9 @@ export {
 
 const Text = Schema.String.check(Schema.isMinLength(1));
 const Count = Schema.Number.check(Schema.isInt(), Schema.isGreaterThanOrEqualTo(0));
+const FileRefusals = Schema.mutable(
+  Schema.Array(mutableStruct({ versionId: Text, objectId: Text, sha256: Text, code: Text })),
+);
 const SharingDeclined = mutableStruct({
   objectId: Text,
   versionId: Text,
@@ -45,6 +48,7 @@ const ChangedPath = mutableStruct({
   path: Text,
   operation: Schema.Literals(["write", "delete"]),
   contentKind: Schema.Literals(["text", "binary", "secret"]),
+  placement: Schema.optionalKey(Schema.Literals(["setAside", "arriving", "stored"])),
 });
 const Refusal = mutableStruct({
   workspaceId: Text,
@@ -69,6 +73,18 @@ const OrdinarySyncResultSchemas = {
       sharingDeclined: Schema.mutable(Schema.Array(SharingDeclined)),
     }),
   ]),
+  "sync.sendLargeFiles": Schema.Union([
+    /** No multipart uploads. A smaller replacement can still hit quota. */
+    mutableStruct({ accepted: Schema.Literal(false), refused: Schema.optionalKey(FileRefusals) }),
+    mutableStruct({
+      accepted: Schema.Literal(true),
+      /** The next push has new changes to send. */
+      hasChanges: Schema.Boolean,
+      /** The next call goes on. */
+      hasMore: Schema.Boolean,
+      refused: FileRefusals,
+    }),
+  ]),
   "sync.fetchPull": Schema.Union([
     /** Large files are still arriving. Nothing can apply yet, and the next fetch goes on. */
     mutableStruct({ filesArriving: Schema.Literal(true) }),
@@ -85,6 +101,7 @@ const OrdinarySyncResultSchemas = {
       conflictsOpened: Count,
       nextCursor: Count,
       hasMore: Schema.Boolean,
+      referencesChanged: Schema.optionalKey(Schema.Literal(true)),
       /** Pulled work waits to apply. Applying it can change files with nothing new to pull. */
       holdsWork: Schema.Boolean,
       pendingCursor: mutableStruct({ kind: Schema.Literal("relay"), token: Text }),

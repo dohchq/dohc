@@ -1,5 +1,6 @@
 import { setImmediate } from "node:timers/promises";
 import { createHash } from "node:crypto";
+import { sha256Hex as sha } from "@dohc/workspace-core/hash";
 import { isDeepStrictEqual } from "node:util";
 import type { StorageContext } from "./context";
 import type { SyncRelayLogInput } from "./types";
@@ -22,7 +23,6 @@ const CANCELLED_RESTORE_BYTES =
   2 * 1024;
 const RECORD_OVERHEAD_BYTES = MAX_CANCELLED_RESTORES * (CANCELLED_RESTORE_BYTES + 1) + 32_768;
 const CHUNK_BYTES = 4 * 1024 * 1024;
-const sha = (bytes: Uint8Array) => createHash("sha256").update(bytes).digest("hex");
 function require(value: unknown): asserts value {
   if (!value) throw new Error("Unconfirmed live application.");
 }

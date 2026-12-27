@@ -1,8 +1,9 @@
 import { createHash, randomUUID } from "node:crypto";
-import { mkdir, readFile, rename } from "node:fs/promises";
+import { mkdir } from "node:fs/promises";
+import { readAgentState } from "./readAgentState";
 import { dirname } from "node:path";
 import { z } from "zod";
-import { atomicWriteFile, type DurableFileOperations } from "../atomicReplaceFile";
+import { atomicWriteFile } from "../atomicReplaceFile";
 import { profileTool, ToolSessionId, type ProfileTool } from "./agentToolCatalog";
 
 const Memory = z.object({
@@ -98,21 +99,18 @@ export interface AgentMemory {
 const holds = (memory: Memory, workspaceId: string, agents: ReadonlyMap<string, string>) =>
   memory.workspaceId === workspaceId && agents.get(memory.agentId) === memory.memoryId;
 
-export function createAgentMemory(
-  path: () => string,
-  fileOperations?: DurableFileOperations,
-): AgentMemory {
+export function createAgentMemory(path: () => string): AgentMemory {
   const instance = randomUUID();
   let loaded: Promise<Memory[]> | null = null;
   let writes: Promise<unknown> = Promise.resolve();
   const change = <Result>(update: (memories: Memory[]) => [Memory[] | null, Result]) => {
     const next = writes.then(async () => {
-      const memories = await (loaded ??= read(path()));
+      const memories = await (loaded ??= readAgentState(path(), Memory));
       const [changed, result] = update(memories);
       if (changed === null) return result;
       const destination = path();
       await mkdir(dirname(destination), { recursive: true });
-      await atomicWriteFile(destination, JSON.stringify(changed), fileOperations);
+      await atomicWriteFile(destination, JSON.stringify(changed));
       memories.splice(0, memories.length, ...changed);
       return result;
     });
@@ -251,20 +249,4 @@ export function createAgentMemory(
         ];
       }),
   };
-}
-
-async function read(path: string): Promise<Memory[]> {
-  let raw: string;
-  try {
-    raw = await readFile(path, "utf8");
-  } catch (error) {
-    if ((error as NodeJS.ErrnoException).code === "ENOENT") return [];
-    throw error;
-  }
-  try {
-    const parsed = z.array(Memory).safeParse(JSON.parse(raw));
-    if (parsed.success) return parsed.data;
-  } catch {}
-  await rename(path, `${path}.damaged`);
-  return [];
 }

@@ -1,7 +1,4 @@
-// The one Markdown image-src sanitizer. The projection pipeline and the
-// desktop editor both import it (the desktop through the
-// @dohc/ydoc-projection/image-src subpath) so the image-src contract cannot
-// drift between the two adapters.
+// Sanitize Markdown image sources before projecting or rendering them.
 export function sanitizeImageSrc(src: string): string {
   const trimmed = src.trim();
   if (trimmed.length === 0) return "";
@@ -43,4 +40,40 @@ export function sanitizeImageSrc(src: string): string {
   // stays blocked here (backslashes are folded to '/' first).
   if (compact.includes("\\") && /(^|\/)\.\.(\/|$)/.test(forCheck)) return "";
   return trimmed;
+}
+
+export function renderMarkdownImage(attrs: {
+  alt?: unknown;
+  src?: unknown;
+  title?: unknown;
+}): string {
+  const alt = escapeMarkdownLineBreaks(
+    String(attrs.alt ?? "")
+      .replaceAll("\\", "\\\\")
+      .replaceAll("[", "\\[")
+      .replaceAll("]", "\\]"),
+  );
+  const sanitizedSrc = sanitizeImageSrc(String(attrs.src ?? ""));
+  // A destination with spaces is only valid CommonMark inside angle
+  // brackets — without them the src would not re-parse and the round-trip
+  // would break. Line breaks are handled by escapeMarkdownLineBreaks (they
+  // become a literal "\n" sequence), so only inline whitespace matters here.
+  const src = /[ \t]/.test(sanitizedSrc)
+    ? `<${escapeMarkdownLineBreaks(
+        sanitizedSrc.replaceAll("\\", "\\\\").replaceAll("<", "\\<").replaceAll(">", "\\>"),
+      )}>`
+    : escapeMarkdownLineBreaks(
+        sanitizedSrc.replaceAll("\\", "\\\\").replaceAll("(", "\\(").replaceAll(")", "\\)"),
+      );
+  const title =
+    typeof attrs.title === "string" && attrs.title.length > 0
+      ? ` "${escapeMarkdownLineBreaks(
+          attrs.title.replaceAll("\\", "\\\\").replaceAll('"', '\\"'),
+        )}"`
+      : "";
+  return `![${alt}](${src}${title})`;
+}
+
+export function escapeMarkdownLineBreaks(value: string): string {
+  return value.replaceAll("\n", "\\n").replaceAll("\r", "\\r");
 }

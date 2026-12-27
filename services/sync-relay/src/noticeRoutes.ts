@@ -32,12 +32,17 @@ import { accountDisplayName } from "./accountDisplayName";
 import { bearerAccountSession } from "./accountWorkspaceRoutes";
 import { conditionalJsonResponse } from "./conditionalJson";
 import { DiscussionActivityCapacityError, type DiscussionActivityHub } from "./discussionActivity";
-import { badRequest, notFound, RelayError, relayError } from "./errors";
+import { badRequest, notFound, sessionRateLimited, relayError } from "./errors";
 import { observeNoticeChanges } from "./relayWriteChanges";
-import { parseString, parseWorkspaceId, readJsonObject } from "./requestInputs";
+import {
+  isShareId,
+  parseLimit,
+  parseString,
+  parseWorkspaceId,
+  readJsonObject,
+} from "./requestInputs";
 import type { SyncRelayStorage } from "./storage";
 import { parseNoticeCursor, type NoticeCursor, type PostNoticeInput } from "./storage/notices";
-import { MAX_SHARE_ID_CHARS } from "./wireLimits";
 
 export type NoticeRoute = { route: "notices" } | { route: "notice-marks" };
 
@@ -49,7 +54,6 @@ export const NOTICE_POST_MAX_SENDERS = 10_000;
 // Account ids as share creation accepts them; install ids are uuids with room to spare.
 const MAX_USER_ID_CHARS = 256;
 const MAX_INSTALL_ID_CHARS = 256;
-const DEFAULT_NOTICE_PAGE = 100;
 // A marks body arrives within this, or the request ends.
 export const NOTICE_MARKS_RECEIPT_MS = 10_000;
 
@@ -175,10 +179,7 @@ export function createNoticeRoutes(
     const session = () => bearerAccountSession(storage, resolveAccountSession, request);
     const caller = await session();
     if (!account.limiter.allow(caller.sessionId, nowMs())) {
-      throw new RelayError(
-        "server_busy",
-        "This sign-in is asking faster than your server answers. Try again shortly.",
-      );
+      throw sessionRateLimited();
     }
     const userId = caller.userId;
     const deadlineAtMs = Date.now() + waitMs;
@@ -231,10 +232,7 @@ export function createNoticeRoutes(
     const session = () => bearerAccountSession(storage, resolveAccountSession, request);
     const caller = await session();
     if (!account.limiter.allow(caller.sessionId, nowMs())) {
-      throw new RelayError(
-        "server_busy",
-        "This sign-in is asking faster than your server answers. Try again shortly.",
-      );
+      throw sessionRateLimited();
     }
     const body = await readMarksBody(request);
     if (Object.keys(body).length !== 1 || !Object.hasOwn(body, "marks"))
@@ -406,13 +404,7 @@ function parseReach(body: Record<string, unknown>): NoticeReach {
   }
   if (body.workspaceId !== undefined) return { workspaceId: parseWorkspaceId(body.workspaceId) };
   const shareId = body.shareId;
-  if (
-    typeof shareId !== "string" ||
-    shareId.length > MAX_SHARE_ID_CHARS ||
-    !/^[a-z0-9][a-z0-9-]*$/u.test(shareId)
-  ) {
-    throw badRequest("shareId is invalid");
-  }
+  if (!isShareId(shareId)) throw badRequest("shareId is invalid");
   return { shareId };
 }
 
@@ -508,8 +500,5 @@ function parseWait(value: string | null): number {
 }
 
 function parseNoticePageLimit(value: string | null): number {
-  if (value === null || value === "") return DEFAULT_NOTICE_PAGE;
-  const limit = Number(value);
-  if (!Number.isInteger(limit) || limit < 1) throw badRequest("limit must be a positive integer");
-  return Math.min(limit, NOTICE_PAGE_MAX);
+  return Math.min(parseLimit(value), NOTICE_PAGE_MAX);
 }

@@ -134,14 +134,7 @@ fn files_toml_tracked_false_narrows_and_retires() {
         b"[[rule]]\npath = \"private/**\"\ntracked = false\n",
     );
     // The policy snapshot is read at construction: a fresh sink sees it.
-    let actor = supervisor.open(&db, 1).expect("reopen actor").actor;
-    let mut sink = StoreCaptureSink::new(bound_sink_params(
-        actor,
-        WORKSPACE_ID,
-        VERSION_ID,
-        scratch.path(),
-        20,
-    ));
+    let (_, mut sink) = sink_at(&scratch, &supervisor, 20);
     assert_eq!(
         ingest(&mut sink, "private/journal.md").expect("narrowed"),
         IngestOutcome::NotOwned

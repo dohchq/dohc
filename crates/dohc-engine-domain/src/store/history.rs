@@ -482,11 +482,9 @@ fn text_query(cursor: &HistoryCursor, limit: usize) -> (String, Vec<Box<dyn rusq
     }
     if let Some(operation_id) = &cursor.operation_id {
         sql.push_str(&format!(
-            " AND m.metadata_correlation_id=?{} AND coalesce(m.sync_record_only,0)=0
-            AND NOT EXISTS (SELECT 1 FROM replication_log r WHERE r.workspace_id=m.workspace_id
-                AND r.imported=1 AND r.op_kind='moment.append'
-                AND json_extract(r.payload_json,'$.momentId')=m.moment_id)",
-            binds.len() + 1
+            " AND m.metadata_correlation_id=?{} AND coalesce(m.sync_record_only,0)=0 AND NOT {}",
+            binds.len() + 1,
+            imported("m")
         ));
         binds.push(Box::new(operation_id.clone()));
     } else {
@@ -497,12 +495,8 @@ fn text_query(cursor: &HistoryCursor, limit: usize) -> (String, Vec<Box<dyn rusq
                 AND m.payload_before_blob_sha256=m.payload_after_blob_sha256), 0)",
         );
         sql.push_str(&format!(
-            " AND NOT (COALESCE(m.sync_record_only,0)=1 AND EXISTS (SELECT 1 FROM moments l \
-                WHERE l.workspace_id=m.workspace_id AND l.moment_order=(SELECT MAX(p.moment_order) \
-                    FROM moments p WHERE p.workspace_id=m.workspace_id AND p.object_id=m.object_id \
-                    AND p.moment_order<m.moment_order) \
-                AND {}))",
-            relay_copy("l", "m")
+            " AND NOT (COALESCE(m.sync_record_only,0)=1 AND {})",
+            relay_of_previous("m")
         ));
     }
     if let Some(position) = &cursor.text {
@@ -520,6 +514,43 @@ fn text_query(cursor: &HistoryCursor, limit: usize) -> (String, Vec<Box<dyn rusq
     ));
     binds.push(Box::new(limit as i64));
     (sql, binds)
+}
+
+#[test]
+fn operation_history_looks_up_imports_by_workspace_and_moment() {
+    let (_scratch, _, store) = dohc_engine_testkit::open_store();
+    let cursor = HistoryCursor {
+        format: 1,
+        engine_uuid: "engine".into(),
+        workspace_id: "ws".into(),
+        version_id: "main".into(),
+        operation_id: Some("operation".into()),
+        object_id: None,
+        path_prefix: None,
+        text_fence: 10,
+        protected_fence: -1,
+        marker_fence: -1,
+        text: None,
+        protected: None,
+        marker: None,
+    };
+    let (sql, binds) = text_query(&cursor, 50);
+    let plan = store
+        .read_with(|conn| {
+            let mut statement = conn.prepare(&format!("EXPLAIN QUERY PLAN {sql}"))?;
+            let rows = statement.query_map(rusqlite::params_from_iter(binds.iter()), |row| {
+                row.get::<_, String>(3)
+            })?;
+            rows.collect::<rusqlite::Result<Vec<_>>>()
+        })
+        .unwrap();
+    assert!(
+        plan.iter()
+            .any(|step| step.contains("replication_log_moment ")
+                && step.contains("workspace_id=?")
+                && step.contains("<expr>=?")),
+        "{plan:?}"
+    );
 }
 
 /// `moment` arrived by sync.

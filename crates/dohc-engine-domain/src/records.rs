@@ -195,8 +195,7 @@ pub struct InbandText {
     pub metadata_correlation_id: Option<String>,
 }
 
-/// A secret whose plaintext hydrates only under the caller's in-band cap
-/// (an over-cap tip is never decrypted).
+/// An authenticated tip with text omitted above the caller's in-band cap.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct InbandSecret {
     pub text: Option<String>,
@@ -415,11 +414,7 @@ pub struct CaptureRetire {
     pub metadata_correlation_id: Option<String>,
     pub now_ms: i64,
     pub request_id: Option<String>,
-    /// Retire only when the current head is text. The plaintext capture sink
-    /// sets this on its binary-deferral path so it can clear a stale TEXT
-    /// head without ever deleting a live binary head it does not own (binary
-    /// heads exist via mirrored resolve / the binary capture path). A binary
-    /// head under this flag is a no-op, not an error.
+    /// When set, leave binary heads in place and report no retirement.
     pub only_if_text_head: bool,
     /// Retire only when the current head was itself written by CAPTURE. The
     /// capture sink sets this so a head that arrived by another route (an
@@ -486,6 +481,9 @@ pub enum CaptureMoveRefusal {
     NotActiveVersion,
     /// A path is not a tracked plain file, or is a folder's access rules.
     NotTrackable,
+    /// The new name is for text, and a person had dohc keep the file at a size
+    /// only other files have.
+    TextName,
     /// History has no file at the old path.
     NoHead,
     /// History does not count the moved file's head as on disk.
@@ -626,7 +624,7 @@ pub struct DeleteResult {
 }
 
 /// The result of [`crate::VersionedTextStore::capture_retire`].
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct CaptureRetireResult {
     /// Capture observed an outstanding placement or released a file hold.
     pub pending_placement: bool,

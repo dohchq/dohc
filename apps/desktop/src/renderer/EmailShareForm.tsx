@@ -40,8 +40,7 @@ const NO_LISTS: CanvasListsRead = {
   missed: false,
   retry: async () => undefined,
   pending: false,
-  room: null,
-  roomRead: undefined,
+  roomRead: { wire: null },
   roomFailed: false,
   retryRoom: () => undefined,
   readRoom: async () => null,
@@ -136,8 +135,8 @@ export function EmailShareForm(props: {
   }, [lists.collections]);
   // After a fresh Room read, its own status replaces any preflight warning.
   useEffect(() => {
-    if (lists.room !== undefined) setError((now) => (now?.words === NO_ROOM ? null : now));
-  }, [lists.room, lists.roomRead]);
+    if (lists.roomRead) setError((now) => (now?.words === NO_ROOM ? null : now));
+  }, [lists.roomRead]);
   // The lists a refusal was made under, until a read of them answers.
   const [refusedUnder, setRefusedUnder] = useState<CanvasListsRead["lists"] | null>(null);
   useLayoutEffect(() => {
@@ -164,7 +163,7 @@ export function EmailShareForm(props: {
   const includedCount = included.length + collections.length;
   const overLimit = includedCount > MAX_CANVAS_SHARE_LISTS;
   const busy = phase !== "idle";
-  const noRoom = !!canvas && lists.room === null;
+  const noRoom = !!canvas && lists.roomRead?.wire === null;
   // Lists read again after a refusal hold Share, so it can't send the rules they replace.
   const waiting =
     noRoom ||
@@ -320,12 +319,7 @@ export function EmailShareForm(props: {
             testId="share-access"
             width={288}
             align="end"
-            onPick={(next) =>
-              edit(() => {
-                setAccess(next);
-                setPicked((now) => pickedAt(lists.lists, now, next));
-              })
-            }
+            onPick={(next) => edit(() => setAccess(next))}
           />
           <PrimaryButton
             type="button"

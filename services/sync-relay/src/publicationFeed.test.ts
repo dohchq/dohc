@@ -3,10 +3,8 @@ import { mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, expect, it, vi } from "vitest";
-import {
-  parseAppPublicationCandidate,
-  type AppPublicationCandidate,
-} from "@dohc/security-contract/app-publication";
+import { publicationCandidate } from "./testing/publicationCandidate";
+import { seedNamedShare } from "./testing/seedNamedShare";
 import { PUBLICATION_FEED_KEY_HEADER } from "./publicationFeedRoutes";
 import { startRelay } from "./relay";
 import { openSyncRelayStorage, type SyncRelayStorage } from "./storage";
@@ -19,58 +17,16 @@ const script = Buffer.from("document.body.textContent='Trip poll';");
 const style = Buffer.from("body { color: red }");
 const link = { workspaceId: "w", shareId: "s", grantId: "g", generation: 1, ownerUserId: "owner" };
 
-function candidate(root: string, revision = "1"): AppPublicationCandidate {
-  const value = parseAppPublicationCandidate(
-    {
-      versionId: "main",
-      appRoot: root,
-      entryPath: `${root}/index.ts`,
-      packageMap: {},
-      sourceRevision: revision.repeat(64),
-      sourceDigest: "2".repeat(64),
-      dependencyLockDigest: "6".repeat(64),
-      bundleDigest: "7".repeat(64),
-      buildDigest: "8".repeat(64),
-      compilerIdentity: {
-        recipe: "closed-esbuild",
-        version: "0.28.1",
-        binarySha256: "3".repeat(64),
-      },
-      inputs: [{ path: `${root}/index.ts`, sha256: "4".repeat(64), byteLength: 20 }],
-      dependencies: [`${root}/index.ts`],
-      files: [
-        {
-          path: "bundle.js",
-          sha256: digest(script),
-          byteLength: script.byteLength,
-          contentType: "text/javascript; charset=utf-8",
-        },
-        {
-          path: "bundle.css",
-          sha256: digest(style),
-          byteLength: style.byteLength,
-          contentType: "text/css; charset=utf-8",
-        },
-      ],
-      capabilities: [],
-    },
+function candidate(appRoot: string, revision = "1") {
+  return publicationCandidate({
+    appRoot,
+    script,
+    style,
     limits,
-  );
-  const record = (domain: string, input: unknown) => digest(JSON.stringify([domain, input]));
-  value.sourceDigest = record("dohc-app-source-v2", {
-    entry: value.entryPath,
-    files: value.inputs,
-    packages: Object.entries(value.packageMap),
+    sourceRevision: revision.repeat(64),
+    binarySha256: "3".repeat(64),
+    inputs: [{ path: `${appRoot}/index.ts`, sha256: "4".repeat(64), byteLength: 20 }],
   });
-  value.dependencyLockDigest = record("dohc-app-dependencies-v1", value.inputs);
-  value.bundleDigest = record("dohc-app-bundle-v1", value.files);
-  value.buildDigest = record("dohc-app-build-v1", {
-    sourceDigest: value.sourceDigest,
-    dependencyLockDigest: value.dependencyLockDigest,
-    compiler: value.compilerIdentity,
-    bundleDigest: value.bundleDigest,
-  });
-  return value;
 }
 const publish = (
   storage: SyncRelayStorage,
@@ -108,27 +64,15 @@ function seededStorage() {
   });
   let closed = false;
   storage.workspaces.claim({ workspaceId: "w", ownerUserId: "owner", createdAtMs: 1 });
-  storage.createShare({
-    share: {
-      shareId: "s",
-      workspaceId: "w",
-      granterUserId: "owner",
-      selectorJson: JSON.stringify({ paths: ["app", "poll", "own"], versionId: null }),
-      createdAtMs: 1,
-    },
-    grant: {
-      grantId: "g",
-      shareId: "s",
-      principalKind: "user",
-      principalUserId: "reader",
-      principalEmail: null,
-      access: "view",
-      generation: 1,
-      status: "active",
-      createdAtMs: 1,
-      revokedAtMs: null,
-      parentGrantId: null,
-    },
+  seedNamedShare(storage, {
+    shareId: "s",
+    workspaceId: "w",
+    granterUserId: "owner",
+    selectorJson: JSON.stringify({ paths: ["app", "poll", "own"], versionId: null }),
+    createdAtMs: 1,
+    grantId: "g",
+    principalUserId: "reader",
+    access: "view",
   });
   const raw = (storage as StorageContext).db;
   // An anyone-with-the-link grant, as the link enrollment leaves it.
@@ -283,27 +227,15 @@ it("serves only the files a public app's manifest lists, and only with the key",
 
 it("excludes named-reader share grants from changes, files, and backfill, and records move withdrawals", async () => {
   const { storage, raw, path, close } = seededStorage();
-  storage.createShare({
-    share: {
-      shareId: "s-named",
-      workspaceId: "w",
-      granterUserId: "owner",
-      selectorJson: JSON.stringify({ paths: ["private-app"], versionId: null }),
-      createdAtMs: 1,
-    },
-    grant: {
-      grantId: "g-named",
-      shareId: "s-named",
-      principalKind: "user",
-      principalUserId: "reader",
-      principalEmail: null,
-      access: "view",
-      generation: 1,
-      status: "active",
-      createdAtMs: 1,
-      revokedAtMs: null,
-      parentGrantId: null,
-    },
+  seedNamedShare(storage, {
+    shareId: "s-named",
+    workspaceId: "w",
+    granterUserId: "owner",
+    selectorJson: JSON.stringify({ paths: ["private-app"], versionId: null }),
+    createdAtMs: 1,
+    grantId: "g-named",
+    principalUserId: "reader",
+    access: "view",
   });
   const named = publish(
     storage,

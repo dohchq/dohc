@@ -484,11 +484,9 @@ export function createPhoneAppSender<Workspace extends { workspaceId: string }>(
     const activePublished = new Set(published.keys());
     if (!(await deps.sync(workspace))) return void (entry.parked = true);
     entry.parked = false;
-    const mainPaths = async () =>
-      (
-        await engine((adapter) => adapter.listTextFileMetadata({ workspaceId, versionId: "main" }))
-      ).map((file) => file.path);
-    const paths = await mainPaths();
+    const paths = (
+      await engine((adapter) => adapter.listTextFileMetadata({ workspaceId, versionId: "main" }))
+    ).map((file) => file.path);
     const apps = sendableRoots(paths);
     await admit();
     entry.roots = [...apps, ...published.keys()];
@@ -591,10 +589,8 @@ export function createPhoneAppSender<Workspace extends { workspaceId: string }>(
       }
     }
     entry.inputs = inputs;
-    const gone = (folder: readonly string[], appRoot: string) =>
-      !folder.some((path) => path.startsWith(`${appRoot}/`));
     for (const [appRoot, versions] of published) {
-      if (!gone(paths, appRoot)) continue;
+      if (paths.some((path) => path.startsWith(`${appRoot}/`))) continue;
       const left = await engine((adapter) =>
         adapter.listTextFileMetadata({ workspaceId, versionId: "main", under: appRoot }),
       );
@@ -618,7 +614,7 @@ export function createPhoneAppSender<Workspace extends { workspaceId: string }>(
     filesChanged(workspaceId: string, changed: readonly string[]) {
       const { roots, inputs } = watch(workspaceId);
       const touches = (path: string) =>
-        /(?:^|\/)(?:index\.html|app\.publish\.json)$/.test(path) ||
+        SIGNALS.has(path.slice(path.lastIndexOf("/") + 1)) ||
         inputs.has(path) ||
         roots.some(
           (root) => path === root || path.startsWith(`${root}/`) || root.startsWith(`${path}/`),

@@ -1,19 +1,5 @@
-//! Fuzz coverage for IPC framing.
-//!
-//! Surface under test: `dohc_engine_protocol::frame::FrameDecoder`
-//! (incremental frame decode over a byte stream fed in arbitrary chunks --
-//! simulating a hostile/corrupt client over stdio).
-//!
-//! Properties asserted:
-//! - **No unbounded growth**: an oversized/adversarial length claim in the
-//!   frame header is refused from the header alone, before any payload is
-//!   buffered (frame.rs's own documented contract) -- the decoder's internal
-//!   buffer never grows past what has actually been pushed to it.
-//! - **Fail-closed, and POISONED**: `FrameDecoder` is documented as
-//!   poisoning itself on any error -- once `next_frame()` returns `Err`,
-//!   every subsequent call must return the identical error, never silently
-//!   resynchronize onto a different (and therefore potentially desynced)
-//!   frame boundary.
+//! IPC framing tests cover header-only decisions, chunk boundaries and
+//! whether the decoder keeps returning the first terminal error.
 
 use dohc_engine_protocol::error::FrameDecodeError;
 use dohc_engine_protocol::frame::{
@@ -72,26 +58,20 @@ fn encode_frames(frames: &[Frame]) -> Vec<u8> {
 }
 
 proptest! {
-    /// An over-limit payload-length claim in a tiny 12-byte header (with NO
-    /// payload bytes following) must be rejected immediately with an `Err`,
-    /// decided from the header alone rather than waiting for the claimed bytes
-    /// to arrive. (This asserts header-driven rejection; it does not directly
-    /// measure the decoder's internal buffer size, which is private.)
     #[test]
-    fn oversized_length_claim_is_refused_from_the_header(claimed_len in any::<u32>()) {
-        let mut header = Vec::with_capacity(12);
-        header.extend_from_slice(b"DOP1");
-        header.push(1); // control frame type
-        header.push(0); // flags
-        header.extend_from_slice(&[0, 0]); // reserved
-        header.extend_from_slice(&claimed_len.to_le_bytes());
-
-        let mut decoder = FrameDecoder::new(WireLimits::default());
-        decoder.push(&header);
-        let outcome = decoder.next_frame();
-        if u64::from(claimed_len) > u64::from(WireLimits::default().max_frame_bytes) {
-            prop_assert!(outcome.is_err(), "an oversized length claim must be refused immediately");
-        }
+    fn control_header_decides_whether_to_wait_for_a_payload(
+        len in prop_oneof![Just(0u32), 1..=WireLimits::default().max_frame_bytes, any::<u32>()],
+    ) {
+        let limits = WireLimits::default();
+        let max = limits.max_frame_bytes;
+        let mut header = encode_control_frame(&[], &limits).unwrap();
+        header[8..].copy_from_slice(&len.to_le_bytes());
+        let expected = match len {
+            0 => (vec![Frame::Control(Vec::new())], None),
+            _ if len <= max => (vec![], None),
+            _ => (vec![], Some(FrameDecodeError::ControlFrameTooLarge { len, max })),
+        };
+        prop_assert_eq!(decode_schedule([header]), expected);
     }
 }
 

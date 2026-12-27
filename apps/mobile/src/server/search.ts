@@ -12,7 +12,6 @@ export interface SearchHit {
 export interface SearchAnswer {
   readonly results: readonly SearchHit[];
   readonly indexBuilding: boolean;
-  readonly truncated: boolean;
   readonly complete: boolean;
 }
 
@@ -81,7 +80,6 @@ export function readSearchAnswer(body: unknown): SearchAnswer | null {
     ? {
         results,
         indexBuilding: result.indexBuilding,
-        truncated: result.truncated,
         complete: result.complete,
       }
     : null;

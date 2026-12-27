@@ -42,23 +42,11 @@ async function hangRoot(rootPath: string) {
   const root = resolve(rootPath);
   const gate = Promise.withResolvers<void>();
   releases.push(() => gate.resolve());
-  let settled = false,
-    error: Error | undefined;
   vi.mocked(lstat).mockImplementation((async (path: PathLike) => {
-    if (String(path) === root && !settled) {
-      await gate.promise;
-      if (error) throw error;
-    }
+    if (String(path) === root) await gate.promise;
     return await actual.lstat(path);
   }) as typeof lstat);
-  return {
-    calls: () => vi.mocked(lstat).mock.calls.filter(([path]) => String(path) === root).length,
-    settle(failure?: Error) {
-      settled = true;
-      error = failure;
-      gate.resolve();
-    },
-  };
+  return gate.resolve;
 }
 
 class OpenClient implements EngineDaemonClient {
@@ -105,13 +93,13 @@ it("opens another workspace while one workspace's folder does not answer", async
   const healthy = await tempWorkspace("healthy-folder");
   const client = new OpenClient();
   const sessions = sessionsFor(client);
-  const root = await hangRoot(stuck.rootPath);
+  const release = await hangRoot(stuck.rootPath);
 
   const waiting = sessions.run(stuck, async () => "ran");
   await expect(sessions.run(healthy, async () => "ran")).resolves.toBe("ran");
   expect(client.opens).toEqual(["healthy-folder"]);
   expect(await outcomeOf(waiting)).toBeInstanceOf(EngineWorkspaceFolderTimeoutError);
 
-  root.settle();
+  release();
   await sessions.closeAll();
 });

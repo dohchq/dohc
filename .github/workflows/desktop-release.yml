@@ -55,11 +55,14 @@ permissions:
   contents: read
 
 jobs:
+  # Every other job needs this one, so nothing starts for another ref or commit.
+  # It installs no packages. The desktop tests run beside packaging, and Publish
+  # needs both. `pnpm release:macos` finds this job by its name.
   preflight:
     name: Preflight
     if: github.ref == 'refs/heads/main'
-    runs-on: ${{ inputs.platforms == 'linux' && 'ubuntu-24.04' || 'windows-2025' }}
-    timeout-minutes: 90
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
     outputs:
       release_channel: ${{ steps.release.outputs.release_channel }}
       version: ${{ steps.release.outputs.version }}
@@ -83,6 +86,49 @@ jobs:
             exit 1
           fi
 
+      - name: Checkout
+        uses: actions/checkout@34e114876b0b11c390a56381ad16ebd13914f8d5 # v4
+        with:
+          persist-credentials: false
+
+      - name: Setup Node
+        uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4
+        with:
+          node-version-file: .node-version
+
+      - id: release
+        name: Resolve release metadata
+        shell: bash
+        env:
+          DISPATCH_CHANNEL: ${{ inputs.channel }}
+          DISPATCH_VERSION: ${{ inputs.version }}
+          DISPATCH_PLATFORMS: ${{ inputs.platforms }}
+        run: |
+          set -euo pipefail
+          version_arg=()
+          if [[ -n "${DISPATCH_VERSION:-}" ]]; then
+            version_arg=(--version "${DISPATCH_VERSION}")
+          fi
+
+          nightly_date="$(date -u +%Y%m%d)"
+          node scripts/resolve-desktop-release.mjs \
+            --channel "$DISPATCH_CHANNEL" \
+            --platforms "$DISPATCH_PLATFORMS" \
+            "${version_arg[@]}" \
+            --date "$nightly_date" \
+            --run-number "$GITHUB_RUN_NUMBER" \
+            --run-attempt "$GITHUB_RUN_ATTEMPT" \
+            --sha "$GITHUB_SHA" \
+            --github-output
+
+  # These take as long as packaging, so they run beside it. Nothing publishes
+  # unless they pass: Publish needs this job, and it has no secrets.
+  desktop-tests:
+    name: Desktop tests
+    needs: preflight
+    runs-on: ${{ inputs.platforms == 'linux' && 'ubuntu-24.04' || 'windows-2025' }}
+    timeout-minutes: 90
+    steps:
       - name: Checkout
         uses: actions/checkout@34e114876b0b11c390a56381ad16ebd13914f8d5 # v4
         with:
@@ -120,34 +166,9 @@ jobs:
       - name: Install
         run: pnpm install --frozen-lockfile
 
-      - id: release
-        name: Resolve release metadata
-        shell: bash
-        env:
-          DISPATCH_CHANNEL: ${{ inputs.channel }}
-          DISPATCH_VERSION: ${{ inputs.version }}
-          DISPATCH_PLATFORMS: ${{ inputs.platforms }}
-        run: |
-          set -euo pipefail
-          version_arg=()
-          if [[ -n "${DISPATCH_VERSION:-}" ]]; then
-            version_arg=(--version "${DISPATCH_VERSION}")
-          fi
-
-          nightly_date="$(date -u +%Y%m%d)"
-          node scripts/resolve-desktop-release.mjs \
-            --channel "$DISPATCH_CHANNEL" \
-            --platforms "$DISPATCH_PLATFORMS" \
-            "${version_arg[@]}" \
-            --date "$nightly_date" \
-            --run-number "$GITHUB_RUN_NUMBER" \
-            --run-attempt "$GITHUB_RUN_ATTEMPT" \
-            --sha "$GITHUB_SHA" \
-            --github-output
-
       - name: Stamp desktop package version
         env:
-          DESKTOP_VERSION: ${{ steps.release.outputs.version }}
+          DESKTOP_VERSION: ${{ needs.preflight.outputs.version }}
         run: node scripts/update-desktop-package-version.mjs
 
       - name: Release helper tests
@@ -178,8 +199,7 @@ jobs:
   # The release action reuses an existing release with the same tag, published
   # or draft, and turns it back into a draft while it uploads. A dispatch must
   # therefore use a version that has no tag and no release. This is its own job
-  # because only a token with push access lists draft releases, and preflight
-  # runs pnpm install.
+  # because only a token with push access lists draft releases.
   unused-version:
     name: Check release publication
     needs: preflight
@@ -573,6 +593,7 @@ jobs:
     environment: desktop-release
     needs:
       - preflight
+      - desktop-tests
       - build
       - dohc-dev
       - packaged-sync

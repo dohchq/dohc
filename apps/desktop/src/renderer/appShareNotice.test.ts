@@ -64,9 +64,6 @@ const files: Record<string, string> = {
     schemaPath: "schema.sql",
     operationsPath: "operations.js",
   }),
-  "tournament/dataset.json": v2Dataset("Tournament"),
-  "control-tower/expenses/dataset.json": v2Dataset("Expenses"),
-  "control-tower/workouts/dataset.json": v2Dataset("Workouts"),
 };
 
 const read = async (path: string) => {
@@ -96,28 +93,17 @@ const sites: DeclaredAppSite[] = [
     root: "lightbox/portal",
     declaredCollections: { datasetPaths: ["lightbox/proofing/dataset.json"], collectionPaths: [] },
   },
-  {
-    root: "tournament",
-    declaredCollections: {
-      datasetPaths: ["tournament/dataset.json", "budget/dataset.json"],
-      collectionPaths: [],
-    },
-  },
-  {
-    root: "tournament/spectator",
-    declaredCollections: { datasetPaths: ["tournament/dataset.json"], collectionPaths: [] },
-  },
-  {
-    root: "control-tower",
-    declaredCollections: {
-      datasetPaths: ["control-tower/expenses/dataset.json", "control-tower/workouts/dataset.json"],
-      collectionPaths: [],
-    },
-  },
   { root: "plain" },
 ];
 
 describe("appShareNotices", () => {
+  it("ignores empty selections and treats equivalent paths as one folder", async () => {
+    expect(await appShareNotices(["", ".", "trip/.."], sites, read)).toEqual([]);
+    expect(
+      await appShareNotices(["trip\\app", "./trip/app/", "trip/other/../app"], sites, read),
+    ).toEqual(await appShareNotices(["trip/app"], sites, read));
+  });
+
   it("reports shared and unshared rules files for v1 and v2 Collections", async () => {
     expect(await appShareNotices(["trip/app"], sites, read)).toEqual([
       {

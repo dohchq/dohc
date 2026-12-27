@@ -2,7 +2,7 @@
 //!
 //! This ports the win32-safe classification of the shared TypeScript path
 //! floor (`packages/security-contract/src/enginePathFloor.ts`). The reference
-//! output is `tests/fixtures/workspace-kernel/`. A path is
+//! output is `tests/fixtures/path-floor.json`. A path is
 //! excluded if any segment is reserved (`.dohc`, `.git`, `node_modules`), a
 //! segment carries an ignored write-temp prefix (`.dohc-write-`), a segment is
 //! metadata the OS writes beside user files (`.DS_Store`, `._*`, `Thumbs.db`),
@@ -18,9 +18,6 @@ pub const ENGINE_STORAGE_SEGMENT: &str = ".dohc";
 
 /// Reserved directory/segment names, matched case- and alias-insensitively at
 /// any depth. `.dohc` at any depth is the engine's own storage floor.
-///
-/// This is public so filesystem tooling which must mirror the capture floor
-/// can consume the canonical names instead of copying the list.
 pub const RESERVED_SEGMENTS: &[&str] = &[ENGINE_STORAGE_SEGMENT, ".git", "node_modules"];
 
 /// Write-temp file prefixes: an in-progress `.dohc-write-*` staging file is

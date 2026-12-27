@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
-
 import { SHARED_BUTTON_DENIED } from "@dohc/automation-executor/button-presser";
+import { deferred } from "../testing/deferred";
 import { datasetAutomationFixture } from "./collectionAutomationDatasetTestSupport";
 
 const {
@@ -91,76 +91,51 @@ describe("named shared document Buttons on the desktop host", () => {
 });
 
 describe("pressing a button on a dataset record", () => {
-  const PRESSER = "user-ana";
   const BUTTON_AUTOMATION = `collection:${BUDGET}#mark-paid`;
-  const markPaid = (
-    step = '      - set:\n          Status: \'="Paid by " + person.name + " with " + trigger.field\'\n        operation: invoices.status\n',
-    button = "Mark paid",
-  ) => `  - id: mark-paid
+  const markPaid = `  - id: mark-paid
     name: Mark paid
     when:
-      button: ${button}
+      button: Mark paid
     do:
-${step}`;
-  const pressId = (number: number) => `4f2d3c1a-9b8e-4c7d-a6f5-${String(number).padStart(12, "0")}`;
-  const owner = (f: Awaited<ReturnType<typeof world>>) => f.host.describe(definition.datasetId);
-  const press = (
-    f: Awaited<ReturnType<typeof world>>,
-    input: {
-      recordId: string;
-      pressId: string;
-      pressedBy?: string;
-      field?: string;
-      confirmed?: string[];
-    },
-    description = owner(f),
-  ) =>
-    f.executor.pressDataset(
-      {
-        datasetId: definition.datasetId,
-        table: "Invoices",
-        field: "Mark paid",
-        pressedBy: PRESSER,
-        by: { kind: "human" },
-        confirmed: [],
-        ...input,
-        recordId: JSON.stringify(input.recordId),
-      },
-      async () => description,
-      () => undefined,
-    );
-
-  const settle =
-    "      - invoke: invoices.settle\n        input:\n          id: '=record.id'\n          note: pressed\n";
+      - invoke: invoices.settle
+        input:
+          id: '=record.id'
+          note: pressed
+`;
   it("runs a button's action once when dohc stops after the action committed and before the run recorded it", async () => {
-    let started: () => void = () => undefined,
-      release: () => void = () => undefined;
-    const committed = new Promise<void>((resolve) => {
-      started = resolve;
-    });
+    const committed = deferred();
+    const release = deferred();
     const f = await world({
       descriptor: ACTION_DESCRIPTOR,
       operations: ACTION_OPERATIONS,
       afterInvoke: async () => {
-        started();
-        await new Promise<void>((resolve) => {
-          release = resolve;
-        });
+        committed.resolve();
+        await release.promise;
         throw new Error("The workspace closed.");
       },
     });
-    await f.writeAutomations(markPaid(settle));
+    await f.writeAutomations(markPaid);
     await f.executor.open();
     const { id: invoice } = await f.create({ [STATUS]: "Open" });
-    const pressed = await press(f, {
-      recordId: invoice,
-      pressId: pressId(22),
-      confirmed: ["invoices.settle"],
-    });
-    if (pressed.busy) throw new Error("The press ran.");
-    await committed;
+    const description = f.host.describe(definition.datasetId);
+    const pressed = await f.executor.pressDataset(
+      {
+        datasetId: definition.datasetId,
+        table: "Invoices",
+        field: "Mark paid",
+        pressedBy: "user-ana",
+        by: { kind: "human" },
+        recordId: JSON.stringify(invoice),
+        pressId: "4f2d3c1a-9b8e-4c7d-a6f5-000000000022",
+        confirmed: ["invoices.settle"],
+      },
+      async () => description,
+      () => undefined,
+    );
+    if (pressed.busy) throw new Error("Expected a claim");
+    await committed.promise;
     const disposed = f.executor.dispose();
-    release();
+    release.resolve();
     await disposed;
     expect(f.host.automations.claims(BUTTON_AUTOMATION).claims).toMatchObject([
       { state: "pending" },

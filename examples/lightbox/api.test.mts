@@ -3,33 +3,14 @@ import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import * as appKit from "../../packages/app-kit/src/app.tsx";
 import type { AppClient, InvokeReply } from "../../packages/app-kit/src/app.tsx";
 
-interface LightboxApiModule {
-  invoke<T>(client: AppClient, operation: string, input: unknown): Promise<T>;
-  acquirePhotoFileUrl(
-    client: AppClient,
-    fileId: string,
-    operation: string,
-    input: Record<string, unknown>,
-    mimeType: string,
-    priority?: "high" | "low",
-  ): { promise: Promise<string>; release(): void };
-  uploadPhoto(
-    client: AppClient,
-    file: File,
-    key: string,
-  ): Promise<{ fileId: string; width: number; height: number; bytes: number; ms: number }>;
-}
+type LightboxApiModule = typeof import("./portal/api.ts");
 
 const LIGHTBOX_API = resolve(import.meta.dirname, "portal/api.ts");
 
-async function loadLightboxApi(): Promise<{
-  api: LightboxApiModule;
-  AppBackendError: typeof appKit.AppBackendError;
-}> {
+async function loadLightboxApi(): Promise<LightboxApiModule> {
   vi.doMock("react", () => ({}));
   vi.doMock("dohc/app", () => appKit);
-  const api = (await import(/* @vite-ignore */ LIGHTBOX_API)) as LightboxApiModule;
-  return { api, AppBackendError: appKit.AppBackendError };
+  return import(/* @vite-ignore */ LIGHTBOX_API);
 }
 
 function thumb(
@@ -48,7 +29,8 @@ function thumb(
   );
 }
 
-function makeThrottledBroker(AppBackendError: typeof appKit.AppBackendError) {
+function makeThrottledBroker() {
+  const { AppBackendError } = appKit;
   const burst = 30;
   const refillMs = 2000;
   const maxPending = 4;
@@ -182,8 +164,8 @@ afterEach(() => {
 });
 
 it("waits out a share link's retry time, sends a click before queued thumbnails, and promotes a requested one", async () => {
-  const { api, AppBackendError } = await loadLightboxApi();
-  const { client, started } = makeThrottledBroker(AppBackendError);
+  const api = await loadLightboxApi();
+  const { client, started } = makeThrottledBroker();
   const files = () => started.filter((entry) => entry.startsWith("file:"));
 
   const thumbs = Array.from({ length: 34 }, (_, index) => thumb(api, client, `photo_${index}`));
@@ -206,8 +188,8 @@ it("waits out a share link's retry time, sends a click before queued thumbnails,
 });
 
 it("paces 18 sequential photo uploads and registrations across the 30-token burst and reuses idempotency key on 429", async () => {
-  const { api, AppBackendError } = await loadLightboxApi();
-  const { client, uploadKeys } = makeThrottledBroker(AppBackendError);
+  const api = await loadLightboxApi();
+  const { client, uploadKeys } = makeThrottledBroker();
 
   const run = (async () => {
     const ids: string[] = [];

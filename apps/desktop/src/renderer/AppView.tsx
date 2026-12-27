@@ -6,6 +6,7 @@ import {
   KEEPABLE_COLLECTIONS_REFUSALS,
   readCollectionsRefusal,
 } from "../ipc/errorWords";
+import { LoadingBar } from "./ui/PendingState";
 import { bridge } from "./bridge";
 import { useSeenWidget } from "./canvas/seen";
 import { ipcErrorMessage } from "./ipcError";
@@ -39,7 +40,6 @@ export type AppViewNotices = {
 
 export const APP_OPEN_FAILED = "dohc could not open this app.";
 export const APP_CRASHED = "This app stopped working.";
-export const APP_LIMIT = APP_VIEW_LIMIT;
 export const APP_SESSION_ENDED = "This app lost its connection to dohc.";
 export const APP_DOWNLOAD_BLOCKED =
   "Apps in dohc cannot save files. Download it from your browser.";
@@ -189,7 +189,6 @@ export function useAppView(options: {
       const mine = ++request.current;
       const { workspaceId, appRoot, versionId, notices } = latest.current;
       const openAgentId = latest.current.agentId;
-      sentAgent.current = openAgentId;
       const current = () =>
         alive.current &&
         mine === request.current &&
@@ -238,6 +237,9 @@ export function useAppView(options: {
         }
         if (result.kind !== "opened" || result.viewId !== viewId || !localLaunchUrl(result.url))
           throw new Error(APP_OPEN_FAILED);
+        // The new guest started with the agent from its open request.
+        // The effect below sends any change made while it was opening.
+        sentAgent.current = openAgentId;
         opened.current = !result.temporary;
         notices?.clear(failureId);
         notices?.clear(sessionId);
@@ -254,17 +256,6 @@ export function useAppView(options: {
           visitors: result.visitors,
           temporary: result.temporary === true,
         });
-        if (!result.temporary && latest.current.agentId !== openAgentId) {
-          sentAgent.current = latest.current.agentId;
-          void bridge()
-            .appView({
-              action: "agent",
-              workspaceId,
-              viewId,
-              agentId: latest.current.agentId ?? null,
-            })
-            .catch(() => undefined);
-        }
       } catch (error) {
         if (cancelled()) return;
         const refusal = readCollectionsRefusal(error);
@@ -282,7 +273,7 @@ export function useAppView(options: {
           return;
         }
         const detail = ipcErrorMessage(error, "");
-        fail(detail.includes(APP_LIMIT) ? detail : APP_OPEN_FAILED, error);
+        fail(detail.includes(APP_VIEW_LIMIT) ? detail : APP_OPEN_FAILED, error);
       }
     },
     [fail, failureId, sessionId, viewId],
@@ -519,7 +510,7 @@ export function useAppView(options: {
         agentId: options.agentId ?? null,
       })
       .catch(() => undefined);
-  }, [enabled, options.agentId, state.status, viewId, workspaceId]);
+  }, [enabled, options.agentId, state, viewId, workspaceId]);
 
   // Switching to the tab puts focus in the app. Focus that only makes the app's group the focused one, such as Tab
   // onto the group's tabs or a click on its toolbar, stays where it went. Focus that went nowhere when the other group
@@ -669,13 +660,7 @@ export function AppViewBody(props: { view: AppView; onReview: () => void }) {
   if (state.status === "checking")
     return (
       <div data-testid="app-view-checking" className="relative flex-1 bg-bg">
-        <div
-          role="progressbar"
-          aria-label="Opening app"
-          className="dohc-reveal-if-slow pointer-events-none absolute inset-x-0 top-0 z-10 h-0.5 overflow-hidden"
-        >
-          <div className="dohc-progress-slide h-full bg-accent" />
-        </div>
+        <LoadingBar label="Opening app" />
       </div>
     );
   if (state.status === "failed") {
@@ -763,16 +748,7 @@ export function AppViewBody(props: { view: AppView; onReview: () => void }) {
         partition={state.partition}
         className={`min-h-0 flex-1 bg-bg ${view.painted ? "" : "opacity-0"}`}
       />
-      {view.loading ? (
-        <div
-          data-testid="app-view-loading"
-          role="progressbar"
-          aria-label="Loading app"
-          className="dohc-reveal-if-slow pointer-events-none absolute inset-x-0 top-0 z-10 h-0.5 overflow-hidden"
-        >
-          <div className="dohc-progress-slide h-full bg-accent" />
-        </div>
-      ) : null}
+      {view.loading ? <LoadingBar label="Loading app" testId="app-view-loading" /> : null}
     </div>
   );
 }

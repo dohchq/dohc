@@ -166,14 +166,9 @@ pub fn rebase_switch_jobs_in(
     preimage: &crate::Preimage,
 ) -> Result<(), StorageError> {
     let jobs = crate::pending_switch_jobs_in(tx, workspace)?;
-    let (present, sha) = match preimage {
-        crate::Preimage::Absent => (0, None),
-        crate::Preimage::Present(sha) => (1, Some(sha.as_str())),
-    };
     for (id, target) in jobs {
         if names_path(&target) {
-            tx.execute("UPDATE materialization_jobs SET preimage_present=?2,preimage_sha256=?3 WHERE job_id=?1",
-                params![id,present,sha]).map_err(StorageError::persist_public)?;
+            crate::set_job_preimage(tx, &id, preimage)?;
         }
     }
     Ok(())

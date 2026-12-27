@@ -1,4 +1,4 @@
-import { createHash } from "node:crypto";
+import { sha256Hex } from "@dohc/workspace-core/hash";
 import { isShareablePath } from "@dohc/security-contract/share-selector";
 import { appGrantRefusal } from "@dohc/security-contract/app-grants";
 import { MAX_VERSIONED_BINARY_FILE_BYTES } from "@dohc/workspace-contracts/engine";
@@ -8,7 +8,6 @@ import { validateUserMaterializePath } from "@dohc/workspace-core";
 import { parseAppPublicationDeclaration } from "../workspaces/ownerAppPublication";
 
 const mebibytes = (bytes: number) => (bytes / 1024 / 1024).toFixed(1);
-const sha256 = (bytes: Uint8Array) => createHash("sha256").update(bytes).digest("hex");
 const MANIFEST = "app.publish.json";
 
 export type SourceFile = { path: string; bytes: Uint8Array; sha256: string };
@@ -26,7 +25,7 @@ function placeAppSource(appRoot: string, files: ReadonlyArray<SourceFile>) {
     const rest = file.path.slice(root.length);
     if (!rest || !isShareablePath(`${appRoot}/${rest}`))
       throw new Error(`${file.path} is not a file dohc can copy.`);
-    if (sha256(file.bytes) !== file.sha256)
+    if (sha256Hex(file.bytes) !== file.sha256)
       throw new Error(`${file.path} changed while dohc read it. Try again.`);
     return { path: `${appRoot}/${rest}`, rest, bytes: file.bytes };
   });

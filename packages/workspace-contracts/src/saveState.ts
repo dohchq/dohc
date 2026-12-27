@@ -9,6 +9,9 @@ export const SAVED_HERE: SaveState = { kind: "saved-here" };
 export const SAVED_TO_HOST: SaveState = { kind: "saved-to-host" };
 export const PENDING_SHARE: SaveState = { kind: "pending-share" };
 
+/** How long after its last change a sketch in this home is saved to its file. */
+export const SKETCH_SAVE_DELAY_MS = 10_000;
+
 export function saveStateEqual(a: SaveState, b: SaveState): boolean {
   return (
     a.kind === b.kind &&

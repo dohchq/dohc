@@ -4,8 +4,10 @@ import type { WorkspaceFileEntry } from "../../ipc/bridgeContract";
 import { isPathTaken, isUnanswered } from "../../ipc/errorWords";
 import { refuse } from "../reducedMotion";
 import { bridge } from "../bridge";
+import { IconButton, SecondaryButton } from "../ui/controls";
 import { ipcErrorMessage } from "../ipcError";
 import { dialogPanel, Overlay } from "../Overlay";
+import { useRevisionChange } from "../workspace/useRevisionChange";
 import { useWorkspaceQuery } from "../workspace/useWorkspaceQuery";
 import { useWorkspaceSession } from "../workspace/workspaceSession";
 import { foldCase } from "../workbench/quick-open-rank";
@@ -39,16 +41,10 @@ export function CanvasHomeFilesModal(props: {
   // not flash back to the desk's files and rebuild every row. If the previous
   // read failed, bump the key epoch instead so a pending retry stays on the
   // desk's files rather than flashing the stale pre-error result.
-  const readRevision = useRef(props.revision);
-  const listedFailed = useRef(false);
-  listedFailed.current = Boolean(listed.error);
-  const { retry: retryListed } = listed;
-  useEffect(() => {
-    if (readRevision.current === props.revision) return;
-    readRevision.current = props.revision;
-    if (listedFailed.current) setErrorEpoch((epoch) => epoch + 1);
-    else void retryListed();
-  }, [props.revision, retryListed]);
+  useRevisionChange(props.revision, () => {
+    if (listed.error) setErrorEpoch((epoch) => epoch + 1);
+    else void listed.retry();
+  });
   // A failed read falls back to the desk's files, which keep up with changes,
   // rather than holding the last good list.
   const liveFiles = listed.error ? props.files : (listed.value?.files ?? props.files);
@@ -77,21 +73,13 @@ export function CanvasHomeFilesModal(props: {
     return !needle ? indexedFiles : indexedFiles.filter((item) => item.folded.includes(needle));
   }, [indexedFiles, query]);
 
-  // Rows shown belong to one home and filter, so a new filter paints from the
-  // first rows on its first frame instead of an earlier filter's expanded list.
-  const scope = `${props.workspaceId}\0${query}`;
-  const [limitState, setLimitState] = useState({ scope, limit: INITIAL_VISIBLE_FILES });
-  const visibleLimit = limitState.scope === scope ? limitState.limit : INITIAL_VISIBLE_FILES;
+  const [visibleLimit, setVisibleLimit] = useState(INITIAL_VISIBLE_FILES);
   const hiddenCount = Math.max(0, visibleFiles.length - visibleLimit);
-  const showMore = () =>
-    setLimitState((current) => ({
-      scope,
-      limit: (current.scope === scope ? current.limit : INITIAL_VISIBLE_FILES) + VISIBLE_FILES_STEP,
-    }));
+  const showMore = () => setVisibleLimit((limit) => limit + VISIBLE_FILES_STEP);
   const listRef = useRef<HTMLDivElement>(null);
   useLayoutEffect(() => {
     if (listRef.current) listRef.current.scrollTop = 0;
-  }, [scope]);
+  }, [query]);
 
   async function createNote() {
     if (busy) return;
@@ -140,25 +128,20 @@ export function CanvasHomeFilesModal(props: {
       <header className="flex shrink-0 items-center justify-between gap-2 border-b border-line px-4 py-3">
         <h2 className="m-0 text-base font-semibold text-ink">Files</h2>
         <div className="flex items-center gap-1.5">
-          <button
+          <SecondaryButton
+            size="compact"
+            className="inline-flex items-center gap-1"
             ref={newNote}
-            type="button"
             data-testid="home-new-note"
             disabled={busy}
             onClick={() => void createNote()}
-            className="inline-flex h-7 cursor-pointer items-center gap-1 rounded-md border border-line px-2 text-[12px] text-ink transition-colors hover:bg-hover"
           >
             <Plus size={13} aria-hidden />
             New note
-          </button>
-          <button
-            type="button"
-            aria-label="Close"
-            onClick={props.onClose}
-            className="grid size-7 place-items-center rounded-md text-subtle transition-colors hover:bg-hover hover:text-ink"
-          >
+          </SecondaryButton>
+          <IconButton aria-label="Close" onClick={props.onClose} className="size-7 shrink-0">
             <X size={16} aria-hidden />
-          </button>
+          </IconButton>
         </div>
       </header>
 
@@ -177,9 +160,8 @@ export function CanvasHomeFilesModal(props: {
           placeholder="Find a file…"
           value={query}
           onChange={(event) => {
-            const next = event.target.value;
-            setQuery(next);
-            setLimitState({ scope: `${props.workspaceId}\0${next}`, limit: INITIAL_VISIBLE_FILES });
+            setQuery(event.target.value);
+            setVisibleLimit(INITIAL_VISIBLE_FILES);
           }}
           className="h-7 min-w-0 flex-1 border-0 bg-transparent text-[13px] text-ink outline-none placeholder:text-subtle"
         />

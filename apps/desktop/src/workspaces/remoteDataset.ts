@@ -1,5 +1,5 @@
 import { z } from "zod";
-import { createHash } from "node:crypto";
+import { sha256Hex } from "@dohc/workspace-core/hash";
 import {
   DatasetCursor as CursorSchema,
   DatasetBatchOutcome,
@@ -37,8 +37,14 @@ import {
 import type { DatasetCursor } from "@dohc/app-backend-runtime/journal";
 import type { RecoveryImportReceipt } from "@dohc/app-backend-runtime/recovery-install";
 import { isAppBackendRuntimeError } from "@dohc/app-backend-runtime";
-import type { LocalDatasetBatch, LocalDatasetInvocation } from "./localDatasetHost";
+import type {
+  LocalDatasetBatch,
+  LocalDatasetHost,
+  LocalDatasetInvocation,
+} from "./localDatasetHost";
 import type { CloudCredentials } from "./cloudCredentialStore";
+import { sameCursor } from "../datasetCursor";
+import { datasetOrigin } from "./datasetOrigin";
 import { credentialScopedOperation } from "./credentialScopedOperation";
 import { RELAY_FETCH_TIMEOUT_MS } from "./sharedChannels";
 import { RelaySessionError } from "../mainChatIpcHandlers";
@@ -74,17 +80,22 @@ export const DatasetCatalogPage = z
 interface FromWindow {
   onlyHere?: boolean;
 }
+export interface DatasetRules {
+  revision: DatasetRevision;
+  schemaSql: string;
+  operationSource: string;
+}
 export interface OwnerDatasetData {
-  prepareMigrationCandidate?(
+  prepareMigrationCandidate(
     input: Parameters<RuntimeDatasetHost["prepareMigration"]>[1],
   ): Promise<DatasetMigrationCandidate>;
-  approveMigrationCandidate?(
+  approveMigrationCandidate(
     input: Parameters<RuntimeDatasetHost["approveMigration"]>[1],
   ): ReturnType<RuntimeDatasetHost["approveMigration"]>;
-  migrationPreviewPage?(
+  migrationPreviewPage(
     input: Parameters<RuntimeDatasetHost["migrationPreviewPage"]>[1],
   ): Promise<DatasetMigrationPreviewPage>;
-  discardMigrationCandidate?(
+  discardMigrationCandidate(
     input: Parameters<RuntimeDatasetHost["discardMigration"]>[1],
   ): Promise<void>;
   inspect?(
@@ -95,7 +106,7 @@ export interface OwnerDatasetData {
     copy?: import("@dohc/cli/dataset").DatasetCopyStatus;
     place?: DatasetPlace;
   }>;
-  historyRevision?(input: {
+  historyRevision(input: {
     datasetId: string;
     revisionSha256: string;
   }): Promise<DatasetHistoryRevision>;
@@ -114,36 +125,36 @@ export interface OwnerDatasetData {
     includeArchived?: boolean;
   }): Promise<{ datasets: DatasetDescription[]; nextCursor: string | null }>;
   describe(datasetId: string, input?: { includeArchived?: boolean }): Promise<DatasetDescription>;
-  lifecycle?(input: {
+  lifecycle(input: {
     datasetId: string;
     after?: string;
     limit?: number;
   }): Promise<DatasetLifecyclePage>;
-  deletionStatus?(input: { datasetId: string }): Promise<{ deleted: boolean }>;
-  deletePreview?(input: {
+  deletionStatus(input: { datasetId: string }): Promise<{ deleted: boolean }>;
+  deletePreview(input: {
     datasetId: string;
     after?: string;
     limit?: number;
   }): Promise<DatasetDeletePreview>;
-  deleteDataset?(input: {
+  deleteDataset(input: {
     datasetId: string;
     expected: DatasetCursor;
     reviewToken: string;
     acknowledge: true;
   }): Promise<DatasetDeleted>;
-  archive?(input: { datasetId: string }): Promise<DatasetLifecycleState>;
-  restore?(input: { datasetId: string }): Promise<DatasetLifecycleState>;
-  pendingAttempts?(input: {
+  archive(input: { datasetId: string }): Promise<DatasetLifecycleState>;
+  restore(input: { datasetId: string }): Promise<DatasetLifecycleState>;
+  pendingAttempts(input: {
     datasetId: string;
     after?: number;
     limit?: number;
   }): Promise<DatasetPendingAttemptsPage>;
-  reconcileAttempt?(input: {
+  reconcileAttempt(input: {
     datasetId: string;
     reference: string;
     acknowledge: true;
   }): Promise<{ cleared: true }>;
-  cancelAttempt?(input: {
+  cancelAttempt(input: {
     datasetId: string;
     reference: string;
     acknowledge: true;
@@ -157,10 +168,14 @@ export interface OwnerDatasetData {
     checkpointSha256: string;
   }>;
   /**
-   * The approved rules without their source. A synced Collection's copy answers with the ones it
-   * has, also offline. With `current`, its server does.
+   * The approved rules and the source they run. A synced Collection's copy answers with the ones it
+   * has, also offline. With `current`, its server does. A copy that lacks the source's text still answers
+   * when `operation` is an action, with the compiled source it runs.
    */
-  approvedRevision(datasetId: string, options?: { current?: boolean }): Promise<DatasetRevision>;
+  approvedRules(
+    datasetId: string,
+    options?: { current?: boolean; operation?: string },
+  ): Promise<DatasetRules>;
   /**
    * With `after`, the owner's server returns the journal from there, when it fits.
    */
@@ -168,7 +183,7 @@ export interface OwnerDatasetData {
     input: LocalDatasetInvocation & { after?: DatasetCursor } & FromWindow,
   ): Promise<DatasetInvocationResult & { catchUp?: DatasetCatchUp; place?: DatasetPlace }>;
   /** Runs one write on many records. Each row answers its own outcome, in order. */
-  invokeMany?(
+  invokeMany(
     input: LocalDatasetBatch & FromWindow,
   ): Promise<{ rows: DatasetRowOutcome[]; place?: DatasetPlace }>;
   upload(
@@ -244,6 +259,15 @@ const PressAnswer = z.union([
 ]);
 const identity = z.string().uuid();
 const sha256 = z.string().regex(/^[a-f0-9]{64}$/);
+const pageLimit = z.number().int().min(1).max(100).optional();
+
+function search(fields: Record<string, string | number | boolean | undefined>) {
+  const query = new URLSearchParams();
+  for (const [key, value] of Object.entries(fields))
+    if (value !== undefined) query.set(key, String(value));
+  return query.size ? `?${query}` : "";
+}
+
 const artifacts = z
   .object({
     revision: z.unknown().transform((value) => parseDatasetRevision(value)),
@@ -256,16 +280,11 @@ const artifacts = z
       .min(1)
       .max(256 * 1024),
     active: z.boolean(),
-    cursor: z
-      .object({
-        workspaceId: z.string().min(1),
-        datasetId: identity,
-        hostEpoch: z.string().min(1),
-        approvedRevisionHash: sha256,
-        revision: z.number().int().nonnegative(),
-        digest: sha256,
-      })
-      .strict(),
+    // Keep the relay's existing identity lengths when reading approved source.
+    cursor: CursorSchema.extend({
+      workspaceId: z.string().min(1),
+      hostEpoch: z.string().min(1),
+    }),
     checkpointSha256: sha256,
   })
   .strict();
@@ -309,16 +328,16 @@ export function createRemoteDatasetData(input: {
     host: new URL(input.credentials.relayUrl ?? input.credentials.serverUrl).host,
   };
   const path = (datasetId: string) => `${base}/${identity.parse(datasetId)}`;
-  const confirmationSignal = () =>
-    AbortSignal.any([input.signal, AbortSignal.timeout(RELAY_FETCH_TIMEOUT_MS)]);
+  const confirmationSignal = () => AbortSignal.timeout(RELAY_FETCH_TIMEOUT_MS);
   const request = (
     url: string,
     body?: unknown,
-    signal = input.signal,
+    caller?: AbortSignal,
     headers: Record<string, string> = {},
     bytes?: Uint8Array,
   ) =>
     session.run(async () => {
+      const signal = caller ? AbortSignal.any([input.signal, caller]) : input.signal;
       signal.throwIfAborted();
       const value = await input.relayJson(input.credentials, url, {
         signal,
@@ -369,9 +388,6 @@ export function createRemoteDatasetData(input: {
   const invoke: OwnerDatasetData["invoke"] = async (invocation) => {
     const { datasetId, revision, revisionSha256, operationId, idempotencyKey, after, agent } =
       invocation;
-    const signal = invocation.signal
-      ? AbortSignal.any([input.signal, invocation.signal])
-      : input.signal;
     // Nothing waits between this and the request, so what a window let go of by now never leaves this computer.
     if (wasLetGo(idempotencyKey)) throw new NothingSent(LET_GO);
     const { catchUp, ...result } = z.record(z.string(), z.unknown()).parse(
@@ -384,8 +400,9 @@ export function createRemoteDatasetData(input: {
           input: invocation.input,
           idempotencyKey,
           ...sentAgent(agent),
+          ...(invocation.approved ? { approved: true } : {}),
         },
-        signal,
+        invocation.signal,
         after === undefined || input.shareId !== undefined
           ? {}
           : { [APP_BACKEND_CATCH_UP_HEADER]: JSON.stringify(after) },
@@ -401,15 +418,13 @@ export function createRemoteDatasetData(input: {
   };
   return {
     async lifecycle(value) {
-      const query = new URLSearchParams();
-      if (value.after) query.set("after", value.after);
-      if (value.limit) query.set("limit", String(value.limit));
+      const query = search({ after: value.after || undefined, limit: value.limit || undefined });
       return DatasetLifecyclePage.parse(
-        await request(`${path(value.datasetId)}/lifecycle${query.size ? `?${query}` : ""}`),
+        await request(`${path(value.datasetId)}/lifecycle${query}`),
       );
     },
     async trace(value) {
-      const query = value.limit === undefined ? "" : `?limit=${value.limit}`;
+      const query = search({ limit: value.limit });
       return DatasetTracePage.parse(await request(`${path(value.datasetId)}/trace${query}`));
     },
     async deletionStatus(value) {
@@ -429,13 +444,12 @@ export function createRemoteDatasetData(input: {
     async deletePreview(value) {
       if (input.shareId !== undefined)
         throw new Error("Open the original workspace to delete this Collection.");
-      const query = new URLSearchParams();
-      if (value.after !== undefined)
-        query.set("after", z.string().min(1).max(256).parse(value.after));
-      if (value.limit !== undefined)
-        query.set("limit", String(z.number().int().min(1).max(100).parse(value.limit)));
+      const query = search({
+        after: z.string().min(1).max(256).optional().parse(value.after),
+        limit: pageLimit.parse(value.limit),
+      });
       const result = DatasetDeletePreview.parse(
-        await request(`${path(value.datasetId)}/delete-preview${query.size ? `?${query}` : ""}`),
+        await request(`${path(value.datasetId)}/delete-preview${query}`),
       );
       if (
         result.cursor.workspaceId !== input.workspaceId ||
@@ -477,11 +491,9 @@ export function createRemoteDatasetData(input: {
       return DatasetLifecycleState.parse(await request(`${path(value.datasetId)}/restore`, {}));
     },
     async pendingAttempts(value) {
-      const query = new URLSearchParams();
-      if (value.after !== undefined) query.set("after", String(value.after));
-      if (value.limit) query.set("limit", String(value.limit));
+      const query = search({ after: value.after, limit: value.limit || undefined });
       const result = DatasetPendingAttemptsPage.parse(
-        await request(`${path(value.datasetId)}/pending-attempts${query.size ? `?${query}` : ""}`),
+        await request(`${path(value.datasetId)}/pending-attempts${query}`),
       );
       if (
         result.datasetId !== value.datasetId ||
@@ -513,14 +525,10 @@ export function createRemoteDatasetData(input: {
         );
     },
     async permissions(value) {
-      const query = new URLSearchParams();
-      if (value.after) query.set("after", value.after);
-      if (value.limit) query.set("limit", String(value.limit));
+      const query = search({ after: value.after || undefined, limit: value.limit || undefined });
       const page = z
         .looseObject({})
-        .parse(
-          await request(`${path(value.datasetId)}/permissions${query.size ? `?${query}` : ""}`),
-        );
+        .parse(await request(`${path(value.datasetId)}/permissions${query}`));
       // A server from before workspace membership ended still sends its members' defaults.
       delete page.defaults;
       return DatasetPermissionsPage.parse(page);
@@ -568,18 +576,13 @@ export function createRemoteDatasetData(input: {
       return result;
     },
     async history(page) {
-      const query = new URLSearchParams();
-      if (page.metadataOnly !== undefined) query.set("metadataOnly", String(page.metadataOnly));
-      if (page.beforeRevision !== undefined)
-        query.set("beforeRevision", String(z.number().int().positive().parse(page.beforeRevision)));
-      if (page.limit !== undefined)
-        query.set("limit", String(z.number().int().min(1).max(100).parse(page.limit)));
+      const query = search({
+        metadataOnly: page.metadataOnly,
+        beforeRevision: z.number().int().positive().optional().parse(page.beforeRevision),
+        limit: pageLimit.parse(page.limit),
+      });
       const result = DatasetHistoryPage.parse(
-        await request(
-          `${path(page.datasetId)}/history${query.size ? `?${query}` : ""}`,
-          undefined,
-          page.signal ? AbortSignal.any([input.signal, page.signal]) : input.signal,
-        ),
+        await request(`${path(page.datasetId)}/history${query}`, undefined, page.signal),
       );
       if (
         result.datasetId !== page.datasetId ||
@@ -597,13 +600,12 @@ export function createRemoteDatasetData(input: {
       return { ...result, place };
     },
     async list(page) {
-      const query = new URLSearchParams();
-      if (page.includeArchived !== undefined)
-        query.set("includeArchived", String(page.includeArchived));
-      if (page.after) query.set("after", identity.parse(page.after));
-      if (page.limit !== undefined)
-        query.set("limit", String(z.number().int().min(1).max(100).parse(page.limit)));
-      const raw = await request(`${base}${query.size ? `?${query}` : ""}`);
+      const query = search({
+        includeArchived: page.includeArchived,
+        after: page.after ? identity.parse(page.after) : undefined,
+        limit: pageLimit.parse(page.limit),
+      });
+      const raw = await request(`${base}${query}`);
       const result = DatasetCatalogPage.parse(raw);
       if (
         result.datasets.some(
@@ -626,7 +628,7 @@ export function createRemoteDatasetData(input: {
       return result;
     },
     approvedArtifacts,
-    approvedRevision: async (datasetId) => (await approvedArtifacts(datasetId)).revision,
+    approvedRules: approvedArtifacts,
     async activate({ revision, schemaSql, operationSource, approvalAgent }) {
       if (input.shareId !== undefined)
         throw new Error("Only the Owner or an Admin can create a Collection.");
@@ -671,7 +673,6 @@ export function createRemoteDatasetData(input: {
       )
         throw new Error("This change belongs to another Collection.");
       verifyDatasetArtifacts(value);
-      const signal = value.signal ? AbortSignal.any([input.signal, value.signal]) : input.signal;
       const raw = await request(
         `${path(value.revision.datasetId)}/prepare-migration`,
         {
@@ -682,17 +683,13 @@ export function createRemoteDatasetData(input: {
           migrationSql: value.migrationSql,
           ...(value.restore ? { restore: true } : {}),
         },
-        signal,
+        value.signal,
       );
       const result = DatasetMigrationCandidate.parse(raw);
       if (
         result.approvedRevisionHash !== value.revision.revisionSha256 ||
         Boolean(result.restore) !== Boolean(value.restore) ||
-        Object.keys(value.expected).some(
-          (key) =>
-            result.expected[key as keyof typeof result.expected] !==
-            value.expected[key as keyof typeof value.expected],
-        )
+        !sameCursor(result.expected, value.expected)
       ) {
         throw new Error(
           "The server returned a different Collection review. Prepare the change again.",
@@ -703,7 +700,6 @@ export function createRemoteDatasetData(input: {
     async approveMigrationCandidate(value) {
       if (input.shareId !== undefined || value.workspaceId !== input.workspaceId)
         throw new Error("Only the Collection owner can change its rules.");
-      const signal = value.signal ? AbortSignal.any([input.signal, value.signal]) : input.signal;
       const raw = await request(
         `${path(value.datasetId)}/approve-migration`,
         {
@@ -712,7 +708,7 @@ export function createRemoteDatasetData(input: {
           changeSha256: value.changeSha256,
           approvalAgent: value.approvalAgent,
         },
-        signal,
+        value.signal,
       );
       const result = DatasetResult.parse({ ...(raw as object), kind: "migrated" });
       if (
@@ -731,26 +727,24 @@ export function createRemoteDatasetData(input: {
     async migrationPreviewPage(value) {
       if (input.shareId !== undefined || value.workspaceId !== input.workspaceId)
         throw new Error("Only the Collection owner can review its data changes.");
-      const signal = value.signal ? AbortSignal.any([input.signal, value.signal]) : input.signal;
       return DatasetMigrationPreviewPage.parse(
         await request(
           `${path(value.datasetId)}/migration-preview-page`,
           { candidateId: value.candidateId, after: value.after, limit: value.limit },
-          signal,
+          value.signal,
         ),
       );
     },
     async discardMigrationCandidate(value) {
       if (input.shareId !== undefined || value.workspaceId !== input.workspaceId)
         throw new Error("Only the Collection owner can review its data changes.");
-      const signal = value.signal ? AbortSignal.any([input.signal, value.signal]) : input.signal;
       z.object({ discarded: z.literal(true) })
         .strict()
         .parse(
           await request(
             `${path(value.datasetId)}/discard-migration`,
             { candidateId: value.candidateId },
-            signal,
+            value.signal,
           ),
         );
     },
@@ -758,7 +752,6 @@ export function createRemoteDatasetData(input: {
     async invokeMany(batch) {
       if (input.shareId !== undefined)
         throw new Error("Open the original workspace to save many records at once.");
-      const signal = batch.signal ? AbortSignal.any([input.signal, batch.signal]) : input.signal;
       try {
         return {
           ...DatasetBatchOutcome.parse(
@@ -774,7 +767,7 @@ export function createRemoteDatasetData(input: {
                 })),
                 ...sentAgent(batch.agent),
               },
-              signal,
+              batch.signal,
             ),
           ),
           place,
@@ -810,7 +803,6 @@ export function createRemoteDatasetData(input: {
       };
     },
     async upload(upload) {
-      const signal = upload.signal ? AbortSignal.any([input.signal, upload.signal]) : input.signal;
       const result = DatasetResult.parse({
         ...((await request(
           `${path(upload.datasetId)}/upload`,
@@ -823,7 +815,7 @@ export function createRemoteDatasetData(input: {
             byteLength: upload.bytes.byteLength,
             ...(input.shareId !== undefined ? { fieldId: upload.fieldId } : {}),
           },
-          signal,
+          upload.signal,
           {},
           upload.bytes,
         )) as object),
@@ -834,7 +826,7 @@ export function createRemoteDatasetData(input: {
         result.file.name !== upload.name ||
         result.file.contentType !== upload.contentType ||
         result.file.byteLength !== upload.bytes.byteLength ||
-        result.file.sha256 !== createHash("sha256").update(upload.bytes).digest("hex")
+        result.file.sha256 !== sha256Hex(upload.bytes)
       )
         throw new Error("The server returned a different Collection file.");
       return { file: result.file, replayed: result.replayed };
@@ -842,7 +834,6 @@ export function createRemoteDatasetData(input: {
     async file(file) {
       if (input.shareId !== undefined && !file.read)
         throw new Error("Choose an approved Collection read action to open this file.");
-      const signal = file.signal ? AbortSignal.any([input.signal, file.signal]) : input.signal;
       const result = DesktopDatasetResult.parse({
         ...((await request(
           `${path(file.datasetId)}/file`,
@@ -852,7 +843,7 @@ export function createRemoteDatasetData(input: {
             fileId: file.fileId,
             ...(input.shareId !== undefined ? { read: file.read } : {}),
           },
-          signal,
+          file.signal,
         )) as object),
         kind: "file",
       });
@@ -860,7 +851,7 @@ export function createRemoteDatasetData(input: {
       if (
         result.file.fileId !== file.fileId ||
         result.file.byteLength !== result.bytes.byteLength ||
-        result.file.sha256 !== createHash("sha256").update(result.bytes).digest("hex")
+        result.file.sha256 !== sha256Hex(result.bytes)
       )
         throw new Error("The server returned a different Collection file.");
       return { file: result.file, bytes: result.bytes };
@@ -879,18 +870,9 @@ export function createRemoteDatasetTransferTarget(input: {
   signal: AbortSignal;
   assertCurrent(): void;
   relayStream(credentials: CloudCredentials, path: string, init: RequestInit): Promise<unknown>;
-}): DatasetTransferTarget & { status(transferId: string): Promise<RecoveryImportReceipt | null> } {
-  const origin = new URL(input.origin);
-  if (
-    !["http:", "https:"].includes(origin.protocol) ||
-    origin.username ||
-    origin.password ||
-    origin.pathname !== "/" ||
-    origin.search ||
-    origin.hash
-  )
-    throw new Error("Choose a configured sharing server.");
-  if (!input.credentials.relayUrl || new URL(input.credentials.relayUrl).origin !== origin.origin)
+}): DatasetTransferTarget {
+  const origin = datasetOrigin(input.origin);
+  if (!input.credentials.relayUrl || new URL(input.credentials.relayUrl).origin !== origin)
     throw new Error("Reconnect to this Collection's sharing server before transferring it.");
   const session = credentialScopedOperation({
     capturedGeneration: input.credentialGeneration,
@@ -924,7 +906,7 @@ export function createRemoteDatasetTransferTarget(input: {
       throw new Error("The sharing server returned another transfer receipt.");
     return result;
   };
-  const status = async (transferId: string, signal = input.signal) =>
+  const status = async (transferId: string, signal: AbortSignal) =>
     receipt(
       await session.run(() =>
         input.relayStream(input.credentials, path(transferId), { method: "GET", signal }),
@@ -944,8 +926,7 @@ export function createRemoteDatasetTransferTarget(input: {
         if (!result) return null;
         if (
           result.manifestSha256 !== value.manifestSha256 ||
-          JSON.stringify(result.sourceCursor) !==
-            JSON.stringify(CursorSchema.parse(value.sourceCursor))
+          !sameCursor(result.sourceCursor, CursorSchema.parse(value.sourceCursor))
         ) {
           throw new Error("The sharing server returned another transfer receipt.");
         }
@@ -1012,7 +993,6 @@ export function createRemoteDatasetTransferTarget(input: {
         await chunks.return?.();
       }
     },
-    status,
   };
 }
 
@@ -1049,38 +1029,13 @@ export interface DatasetAuthorityRoute {
   remote(origin: string, datasetId: string): Promise<OwnerDatasetData>;
 }
 
+type DatasetAuthority =
+  | OwnerDatasetData
+  | Pick<LocalDatasetHost, keyof LocalDatasetHost & keyof OwnerDatasetData>;
+
 /** Routes every operation for a transferred dataset to its target origin. Fenced transfers never fall back locally. */
 export function createDatasetAuthorityRouter(
-  local:
-    | OwnerDatasetData
-    | Pick<
-        import("./localDatasetHost").LocalDatasetHost,
-        | "list"
-        | "describe"
-        | "approvedArtifacts"
-        | "approvedRevision"
-        | "prepareMigrationCandidate"
-        | "approveMigrationCandidate"
-        | "discardMigrationCandidate"
-        | "migrationPreviewPage"
-        | "invoke"
-        | "invokeMany"
-        | "upload"
-        | "file"
-        | "history"
-        | "historyRevision"
-        | "lifecycle"
-        | "archive"
-        | "restore"
-        | "deletePreview"
-        | "deleteDataset"
-        | "deletionStatus"
-        | "pendingAttempts"
-        | "reconcileAttempt"
-        | "cancelAttempt"
-        | "querySql"
-        | "trace"
-      >,
+  local: DatasetAuthority,
   route: DatasetAuthorityRoute,
 ): OwnerDatasetData {
   const target = async (datasetId: string) => {
@@ -1110,7 +1065,6 @@ export function createDatasetAuthorityRouter(
         after = row.datasetId;
         if (
           authority !== local &&
-          authority.deletionStatus &&
           (await authority.deletionStatus({ datasetId: row.datasetId })).deleted
         )
           continue;
@@ -1156,7 +1110,6 @@ export function onServer(data: OwnerDatasetData, host: string): OwnerDatasetData
         });
       return send(input as Input);
     };
-  const { invokeMany } = data;
   return {
     ...data,
     inspect: async (datasetId, options) => ({
@@ -1167,7 +1120,7 @@ export function onServer(data: OwnerDatasetData, host: string): OwnerDatasetData
     }),
     invoke: refusing((input) => data.invoke(input)),
     upload: refusing((input) => data.upload(input)),
-    ...(invokeMany && { invokeMany: refusing((input) => invokeMany.call(data, input)) }),
+    invokeMany: refusing((input) => data.invokeMany(input)),
   };
 }
 
@@ -1185,114 +1138,47 @@ export const failedBeforeServer = (error: unknown) => error instanceof Error && 
 
 /** Sends each Collection's work to the data `target` gives for it, and the list to `list`. */
 export function routeEachDataset(
-  target: (datasetId: string) => Promise<Parameters<typeof createDatasetAuthorityRouter>[0]>,
+  target: (datasetId: string) => Promise<DatasetAuthority>,
   list: OwnerDatasetData["list"],
 ): OwnerDatasetData {
   return {
     list,
     describe: async (datasetId, options) => (await target(datasetId)).describe(datasetId, options),
-    deletionStatus: async (value) => {
-      const authority = await target(value.datasetId);
-      if (!authority.deletionStatus)
-        throw new Error("Collection deletion status is unavailable. Update dohc and try again.");
-      return authority.deletionStatus(value);
-    },
-    deletePreview: async (value) => {
-      const authority = await target(value.datasetId);
-      if (!authority.deletePreview)
-        throw new Error("Collection deletion is unavailable. Update dohc and try again.");
-      return authority.deletePreview(value);
-    },
-    deleteDataset: async (value) => {
-      const authority = await target(value.datasetId);
-      if (!authority.deleteDataset)
-        throw new Error("Collection deletion is unavailable. Update dohc and try again.");
-      return authority.deleteDataset(value);
-    },
-    lifecycle: async (value) => {
-      const authority = await target(value.datasetId);
-      if (!authority.lifecycle) throw new Error("Collection archive controls are unavailable.");
-      return authority.lifecycle(value);
-    },
-    archive: async (value) => {
-      const authority = await target(value.datasetId);
-      if (!authority.archive) throw new Error("Collection archive controls are unavailable.");
-      return authority.archive(value);
-    },
-    restore: async (value) => {
-      const authority = await target(value.datasetId);
-      if (!authority.restore) throw new Error("Collection restore controls are unavailable.");
-      return authority.restore(value);
-    },
-    pendingAttempts: async (value) => {
-      const authority = await target(value.datasetId);
-      if (!authority.pendingAttempts) throw new Error("Pending submission review is unavailable.");
-      return authority.pendingAttempts(value);
-    },
-    reconcileAttempt: async (value) => {
-      const authority = await target(value.datasetId);
-      if (!authority.reconcileAttempt) throw new Error("Pending submission review is unavailable.");
-      return authority.reconcileAttempt(value);
-    },
-    cancelAttempt: async (value) => {
-      const authority = await target(value.datasetId);
-      if (!authority.cancelAttempt)
-        throw new Error("Pending submission cancellation is unavailable.");
-      return authority.cancelAttempt(value);
-    },
+    deletionStatus: async (value) => (await target(value.datasetId)).deletionStatus(value),
+    deletePreview: async (value) => (await target(value.datasetId)).deletePreview(value),
+    deleteDataset: async (value) => (await target(value.datasetId)).deleteDataset(value),
+    lifecycle: async (value) => (await target(value.datasetId)).lifecycle(value),
+    archive: async (value) => (await target(value.datasetId)).archive(value),
+    restore: async (value) => (await target(value.datasetId)).restore(value),
+    pendingAttempts: async (value) => (await target(value.datasetId)).pendingAttempts(value),
+    reconcileAttempt: async (value) => (await target(value.datasetId)).reconcileAttempt(value),
+    cancelAttempt: async (value) => (await target(value.datasetId)).cancelAttempt(value),
     inspect: async (datasetId, options) => {
       const authority = await target(datasetId);
       return "inspect" in authority && authority.inspect
         ? authority.inspect(datasetId, options)
         : { dataset: await authority.describe(datasetId, options) };
     },
-    historyRevision: async (value) => {
-      const authority = await target(value.datasetId);
-      if (!authority.historyRevision)
-        throw new Error("Saved Collection rules are unavailable. Update the host and try again.");
-      return authority.historyRevision(value);
-    },
+    historyRevision: async (value) => (await target(value.datasetId)).historyRevision(value),
     history: async (value) => (await target(value.datasetId)).history(value),
     approvedArtifacts: async (datasetId) => (await target(datasetId)).approvedArtifacts(datasetId),
-    approvedRevision: async (datasetId, options) =>
-      (await target(datasetId)).approvedRevision(datasetId, options),
-    prepareMigrationCandidate: async (value) => {
-      const authority = await target(value.revision.datasetId);
-      if (!authority.prepareMigrationCandidate)
-        throw new Error("Collection rule changes are unavailable on this host.");
-      return authority.prepareMigrationCandidate(value);
-    },
-    approveMigrationCandidate: async (value) => {
-      const authority = await target(value.datasetId);
-      if (!authority.approveMigrationCandidate)
-        throw new Error("Collection rule changes are unavailable on this host.");
-      return authority.approveMigrationCandidate(value);
-    },
-    migrationPreviewPage: async (value) => {
-      const authority = await target(value.datasetId);
-      if (!authority.migrationPreviewPage)
-        throw new Error("Collection rule changes are unavailable on this host.");
-      return authority.migrationPreviewPage(value);
-    },
-    discardMigrationCandidate: async (value) => {
-      const authority = await target(value.datasetId);
-      if (!authority.discardMigrationCandidate)
-        throw new Error("Collection rule changes are unavailable on this host.");
-      return authority.discardMigrationCandidate(value);
-    },
+    approvedRules: async (datasetId, options) =>
+      (await target(datasetId)).approvedRules(datasetId, options),
+    prepareMigrationCandidate: async (value) =>
+      (await target(value.revision.datasetId)).prepareMigrationCandidate(value),
+    approveMigrationCandidate: async (value) =>
+      (await target(value.datasetId)).approveMigrationCandidate(value),
+    migrationPreviewPage: async (value) =>
+      (await target(value.datasetId)).migrationPreviewPage(value),
+    discardMigrationCandidate: async (value) =>
+      (await target(value.datasetId)).discardMigrationCandidate(value),
     invoke: async (value) => (await target(value.datasetId)).invoke(value),
-    invokeMany: async (value) => {
-      const authority = await target(value.datasetId);
-      if (!authority.invokeMany)
-        throw new Error("Changing many records at once is unavailable for this Collection.");
-      return authority.invokeMany(value);
-    },
+    invokeMany: async (value) => (await target(value.datasetId)).invokeMany(value),
     upload: async (value) => (await target(value.datasetId)).upload(value),
     file: async (value) => (await target(value.datasetId)).file(value),
     permissions: async (value) => {
       const authority = await target(value.datasetId);
-      if (!("permissions" in authority) || !authority.permissions)
-        throw new Error("Collection permissions are unavailable.");
+      if (!authority.permissions) throw new Error("Collection permissions are unavailable.");
       return authority.permissions(value);
     },
     setGrant: async (value) => {

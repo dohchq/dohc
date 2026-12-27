@@ -3,7 +3,7 @@ import { chatWords, noticesWords } from "@dohc/interface-words/notices";
 import { sharingWords as words } from "@dohc/interface-words/sharing";
 import { randomUUID } from "expo-crypto";
 import { usePreventRemove } from "expo-router";
-import { useRef, useState } from "react";
+import { useRef, useState, useSyncExternalStore } from "react";
 import { Text, View } from "react-native";
 import {
   KeyboardAwareScrollView,
@@ -11,7 +11,7 @@ import {
 } from "react-native-keyboard-controller";
 import { useSignIn } from "../account/AccountProvider";
 import { useBackCloses } from "../backCloses";
-import { askDiscardEdits, confirm } from "../confirm";
+import { useAskDiscardEdits, confirm } from "../confirm";
 import { useShowing } from "../conversation/useVisible";
 import { ActionPill } from "../notices/ActionPill";
 import type {
@@ -29,8 +29,9 @@ import {
 import { useTheme } from "../theme";
 import {
   draftOf,
+  initialDrafts,
   draftProblem,
-  editorKind,
+  hasFieldEditor,
   draftText,
   leadField,
   recordName,
@@ -41,8 +42,10 @@ import {
 } from "./collectionFields";
 import { undoChange } from "./collectionStore";
 import { FieldInput } from "./FieldInput";
+import { receivedDeletion } from "./receivedDeletion";
 
 type Table = Extract<ListResult, { kind: "records" }>;
+type Change = Exclude<ListWrite, { operation: "collectionDelete" }>;
 type Form = {
   writeRevision: string;
   args: Omit<
@@ -63,7 +66,7 @@ type Form = {
 };
 
 const supported = (field: CollectionField | CreateCollectionField) =>
-  editorKind(field) !== null && field.type !== "relation" && field.type !== "attachment";
+  hasFieldEditor(field) && field.type !== "relation" && field.type !== "attachment";
 
 export function useListChanges(
   shareId: string,
@@ -73,8 +76,12 @@ export function useListChanges(
 ) {
   const signIn = useSignIn();
   const theme = useTheme();
+  const askDiscardEdits = useAskDiscardEdits(visible);
   const [form, setForm] = useState<Form | null>(null);
-  const [pending, setPending] = useState<ListWrite | null>(null);
+  const [pending, setPending] = useState<Change | null>(null);
+  const [deletion] = useState(() => receivedDeletion(signIn, shareId));
+  const outcome = useSyncExternalStore(deletion.subscribe, deletion.snapshot);
+  const activePage = useSyncExternalStore(deletion.subscribe, deletion.page);
   const [undo, setUndo] = useState<Extract<ListWrite, { operation: "collectionEdit" }> | null>(
     null,
   );
@@ -87,18 +94,20 @@ export function useListChanges(
       ? result
       : null;
   const revision = tableResult?.description.writeRevision;
-  const editing = !!(form || pending || problem);
+  const editing = !!(form || pending || problem || outcome);
   function close() {
-    if (showing()() && !busy) {
+    if (showing()() && !busy && signIn.isCurrent()) {
+      if (outcome) return deletion.close(outcome);
       setForm(null);
       setPending(null);
       setProblem(null);
     }
   }
   async function discard() {
-    if (busy) return;
+    if (busy || outcome?.sending) return;
+    const current = showing();
     if (
-      pending
+      pending || outcome?.retry
         ? await confirm({
             title: words.discardListChange,
             message: words.discardListBody,
@@ -107,14 +116,14 @@ export function useListChanges(
           })
         : !form || JSON.stringify(form.drafts) === form.opened || (await askDiscardEdits())
     )
-      close();
+      if (current()) close();
   }
   useBackCloses(editing, () => void discard());
   usePreventRemove(editing, () => void discard());
 
   // A change on its way outlasts the screen being hidden: the server answers it, or it times out.
   const sending = useRef(false);
-  async function send(write: ListWrite, reversible = false) {
+  async function send(write: Change, reversible = false) {
     if (!showing()() || sending.current || write.writeRevision !== revision || !signIn.isCurrent())
       return;
     const sizeProblem = listWriteProblem(write);
@@ -132,7 +141,7 @@ export function useListChanges(
       if (answer.kind === "saved") {
         setForm(null);
         if (reversible && write.operation === "collectionEdit" && "version" in answer) {
-          const args = undoChange({ change: write.args, state: answer, reversible }, randomUUID);
+          const args = undoChange({ change: write.args, state: answer, reversible });
           if (args) setUndo({ ...write, args });
         }
       } else if (answer.kind === "rulesChanged") setProblem(fields.rulesChanged);
@@ -201,8 +210,44 @@ export function useListChanges(
           ? fields.recordChanged
           : fields.recordMissing;
   const warning = [problem, changed].filter(Boolean).join("\n\n");
+  const unsupported =
+    tableResult?.table.canDelete && !tableResult.description.supportsDeleteHistory;
+  const deleteNotice = outcome ? (
+    <KeyboardAwareScrollView
+      contentInsetAdjustmentBehavior="automatic"
+      contentContainerStyle={{ padding: 20, gap: 16 }}
+    >
+      <Text accessibilityRole="alert" style={{ color: theme.ink }}>
+        {outcome.sending ? fields.saving : outcome.notice}
+      </Text>
+      {unsupported && <Text style={{ color: theme.muted }}>{fields.deleteServerUpdate}</Text>}
+      {typeof result === "string" && <Text style={{ color: theme.muted }}>{result}</Text>}
+      {!outcome.sending && (
+        <View style={{ flexDirection: "row", flexWrap: "wrap", gap: 16 }}>
+          {outcome.retry && tableResult && activePage === tableResult ? (
+            <ActionPill
+              label={noticesWords.tryAgain}
+              onPress={() => void deletion.retry(tableResult, outcome, showing(), reload)}
+            />
+          ) : (
+            <ActionPill
+              label={fields.reload}
+              onPress={() => {
+                if (!showing()() || !signIn.isCurrent() || deletion.snapshot() !== outcome) return;
+                if (!outcome.retry) close();
+                reload();
+              }}
+            />
+          )}
+          {outcome.retry && (
+            <ActionPill label={chatWords.discard} onPress={() => void discard()} destructive />
+          )}
+        </View>
+      )}
+    </KeyboardAwareScrollView>
+  ) : null;
   const editor =
-    editing && result !== null ? (
+    !outcome && editing && result !== null ? (
       <KeyboardAwareScrollView
         ref={scroll}
         contentInsetAdjustmentBehavior="automatic"
@@ -304,7 +349,8 @@ export function useListChanges(
       </KeyboardAwareScrollView>
     ) : null;
 
-  function controls({ description, table, page }: Table) {
+  function controls(records: Table) {
+    const { description, table, page } = records;
     const { datasetId, revision: rules, revisionSha256, writeRevision } = description;
     if (!writeRevision || page?.status !== "ready") return null;
     const args = { datasetId, tableId: table.tableId, revision: rules, revisionSha256 };
@@ -320,12 +366,7 @@ export function useListChanges(
         table.canCreate && table.createFields.every(supported)
           ? () => {
               const inputs = table.createFields;
-              const drafts = Object.fromEntries(
-                inputs.map((field) => [
-                  field.fieldId,
-                  draftOf(field, field.default, { emptyDate: true }),
-                ]),
-              );
+              const drafts = initialDrafts(inputs);
               setForm({ args, writeRevision, inputs, drafts, opened: JSON.stringify(drafts) });
             }
           : undefined,
@@ -353,27 +394,41 @@ export function useListChanges(
         };
       },
       remove: (row: CollectionRecord) => {
-        const expectedVersion = row.version;
-        if (!table.canDelete || expectedVersion === null) return undefined;
-        return async () => {
-          const stillShown = showing();
-          if (
-            (await confirm({
-              title: fields.deleteRecordTitle,
-              message: fields.deleteRecordBody,
-              confirm: fields.deleteRecord,
-              destructive: true,
-            })) &&
-            stillShown()
-          )
-            void send({
-              operation: "collectionDelete",
-              writeRevision,
-              args: { ...args, recordId: row.id, expectedVersion, idempotencyKey: randomUUID() },
-            });
+        if (
+          !table.canDelete ||
+          !description.supportsDeleteHistory ||
+          row.version === null ||
+          activePage !== records
+        )
+          return undefined;
+        return () => {
+          if (sending.current) return;
+          void deletion.ask(
+            records,
+            row,
+            randomUUID(),
+            () =>
+              confirm({
+                title: fields.deleteRecordTitle,
+                message: fields.deleteRecordBody,
+                confirm: fields.deleteRecord,
+                destructive: true,
+              }),
+            showing(),
+            () => {
+              setUndo(null);
+              reload();
+            },
+          );
         };
       },
     };
   }
-  return { editor, busy, controls };
+  return {
+    editor: deleteNotice ?? editor,
+    busy: busy || !!outcome?.sending,
+    controls,
+    deletion,
+    unsupported,
+  };
 }

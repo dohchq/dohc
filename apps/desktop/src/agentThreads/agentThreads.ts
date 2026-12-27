@@ -24,7 +24,8 @@ import { createForwarding, type ForwardingDependencies, type ServedAgent } from 
 import type { T3CodeConnection } from "./t3CodeConnection";
 import type { RoomWorkspace } from "../workspaces/room";
 import { agentRooms } from "../workspaces/sharedRoomRequests";
-import { createThreadStates, type AgentThreadLine } from "./threadStates";
+import type { AgentThreadLine } from "../ipc/bridgeContract";
+import { createThreadStates } from "./threadStates";
 import type { RoomThreads, RoomWaits } from "./threadWaits";
 
 // What the desktop does with agents that have a thread: it forwards each

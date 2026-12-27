@@ -1,7 +1,6 @@
-import { chromium, expect, test, type Browser, type Page } from "@playwright/test";
-import { createHash } from "node:crypto";
-import { mkdtempSync, readdirSync, readFileSync, rmSync } from "node:fs";
-import https from "node:https";
+import { expect, test, type Page } from "@playwright/test";
+import { mkdtempSync, rmSync } from "node:fs";
+import { applyMigrations } from "../../../scripts/lib/apply-migrations.mjs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
@@ -19,11 +18,11 @@ import {
   prepareOwnerAppPublication,
 } from "../../../apps/desktop/src/workspaces/ownerAppPublication";
 import { compileDatasetOperations } from "../../sync-relay/src/datasetCompiler";
-import { hashLinkBearer } from "../../sync-relay/src/linkSecurity";
+import { seedAppFile, seedAppLink } from "./appFixtureStorage";
 import { createSyncRelayHandler } from "../../sync-relay/src/server";
 import { openSyncRelayStorage } from "../../sync-relay/src/storage";
 import { createShareWebApplication } from "../src/server";
-import { testCertificate } from "./testCertificate";
+import { serveAppHttps } from "./appHttps";
 
 // App sign-ins live in Postgres. Set POSTGRES_URL to a database this run may add a schema to.
 const postgresUrl = process.env.POSTGRES_URL;
@@ -188,67 +187,21 @@ async function fixture(pool: Pool) {
     secret = "S".repeat(43);
   storage.workspaces.claim({ workspaceId: "w", ownerUserId: "owner", createdAtMs: 1 });
   // The relay serves a Collection's apps only while the owner's synced files hold its dataset.json.
-  const datasetSha = createHash("sha256").update(datasetFile).digest("hex"),
-    datasetPath = `${datasetBaseFolder(definition)}/dataset.json`;
-  storage.putBlob({ workspaceId: "w", sha256: datasetSha, content: datasetFile, createdAtMs: 1 });
-  storage.appendLogBatch({
+  seedAppFile(storage, {
     workspaceId: "w",
     originId: "owner-desktop",
-    ops: [
-      {
-        originSeq: 0,
-        opKind: "moment.append",
-        recordedAtMs: 1,
-        payloadJson: JSON.stringify({
-          momentId: "dataset-file",
-          versionId: "main",
-          objectId: "dataset-file",
-          path: datasetPath,
-          recordedAtMs: 1,
-          operation: "write",
-          beforePresent: "null",
-          payloadBeforeBlobSha256: null,
-          payloadBeforePath: null,
-          payloadAfterBlobSha256: datasetSha,
-          payloadAfterPath: datasetPath,
-          payloadAfterContentKind: "text",
-          payloadAfterByteLength: datasetFile.byteLength,
-          metadata: { origin: "api" },
-        }),
-      },
-    ],
+    momentId: "dataset-file",
+    objectId: "dataset-file",
+    path: `${datasetBaseFolder(definition)}/dataset.json`,
+    content: datasetFile,
   });
-  storage.createFileLinkShare({
-    share: {
-      shareId: "s",
-      workspaceId: "w",
-      granterUserId: "owner",
-      selectorJson: JSON.stringify({ paths: ["orders"], versionId: null }),
-      createdAtMs: 1,
-    },
-    grant: {
-      grantId: "g",
-      shareId: "s",
-      principalKind: "link",
-      principalUserId: null,
-      principalEmail: null,
-      access: "view",
-      generation: 1,
-      status: "active",
-      createdAtMs: 1,
-      revokedAtMs: null,
-      parentGrantId: null,
-    },
-    credential: {
-      credentialId: "credential",
-      grantId: "g",
-      secretSealed: null,
-      secretHash: hashLinkBearer(secret, linkKey),
-      generation: 1,
-      mintedAtMs: 1,
-      retiredAtMs: null,
-    },
-    guard() {},
+  seedAppLink(storage, {
+    shareId: "s",
+    grantId: "g",
+    credentialId: "credential",
+    paths: ["orders"],
+    secret,
+    linkKey,
   });
   const sent: EmailMessage[] = [];
   const relay = createSyncRelayHandler({
@@ -322,59 +275,33 @@ test.skip(!postgresUrl, "Set POSTGRES_URL to run app sign-in against Postgres.")
 test("a link visitor signs in on the link's page, and row rules keep each visitor's orders", async () => {
   const schema = `app_sign_in_e2e_${Date.now()}`;
   const pool = new Pool({ connectionString: postgresUrl, options: `-c search_path=${schema}` });
-  await pool.query(`create schema "${schema}"`);
-  const migrations = new URL(
-    "../../../packages/workspace-postgres/src/db/migrations/",
-    import.meta.url,
-  );
-  for (const file of readdirSync(migrations)
-    .filter((name) => name.endsWith(".sql"))
-    .sort())
-    await pool.query(readFileSync(new URL(file, migrations), "utf8"));
-  const f = await fixture(pool);
-  const { tls, spki } = testCertificate("dohc-app-sign-in", [
-    "viewer.example.com",
-    "*.example.net",
-  ]);
-  const server = https.createServer(tls, async (request, response) => {
-    const chunks: Buffer[] = [];
-    for await (const chunk of request) chunks.push(Buffer.from(chunk));
-    const headers = new Headers();
-    for (const [name, value] of Object.entries(request.headers))
-      if (value !== undefined) headers.set(name, Array.isArray(value) ? value.join(",") : value);
-    // As share-web's listener does, the visitor's network address comes from the socket.
-    headers.set("x-dohc-share-web-client-ip", "127.0.0.1");
-    const result = await f.application.handle(
-      new Request(`https://${request.headers.host}${request.url}`, {
-        method: request.method,
-        headers,
-        ...(request.method === "POST" ? { body: Buffer.concat(chunks) } : {}),
-      }),
-    );
-    response.writeHead(result.status, {
-      ...Object.fromEntries(result.headers),
-      ...(result.headers.has("set-cookie") ? { "set-cookie": result.headers.getSetCookie() } : {}),
-    });
-    response.end(Buffer.from(await result.arrayBuffer()));
-  });
-  await new Promise<void>((resolve) => server.listen(0, "127.0.0.1", resolve));
-  const address = server.address();
-  if (!address || typeof address === "string") throw Error("Listener unavailable");
-  let browser: Browser | undefined;
-  const shots = process.env.DOHC_APP_SIGN_IN_SHOTS;
+  const cleanup = new AsyncDisposableStack();
+  cleanup.defer(() => pool.end());
   try {
-    browser = await chromium.launch({
-      headless: true,
-      args: [
-        `--ignore-certificate-errors-spki-list=${spki}`,
-        `--host-resolver-rules=MAP viewer.example.com 127.0.0.1:${address.port},MAP *.example.net 127.0.0.1:${address.port}`,
-        "--no-proxy-server",
-      ],
+    await pool.query(`create schema "${schema}"`);
+    cleanup.defer(async () => {
+      await pool.query(`drop schema if exists "${schema}" cascade`);
     });
+    const client = await pool.connect();
+    try {
+      await applyMigrations(client);
+    } finally {
+      client.release();
+    }
+    const f = await fixture(pool);
+    cleanup.defer(f.close);
+    const { browser, close } = await serveAppHttps(async (request) => {
+      // As share-web's listener does, provide the visitor's loopback address.
+      request.headers.set("x-dohc-share-web-client-ip", "127.0.0.1");
+      return f.application.handle(request);
+    });
+    cleanup.defer(close);
+    const shots = process.env.DOHC_APP_SIGN_IN_SHOTS;
     const visit = async (opened?: Page) => {
-      const page = opened ?? (await (await browser!.newContext()).newPage());
+      const page = opened ?? (await (await browser.newContext()).newPage());
       await page.goto(`${viewerOrigin}/s/?app=${f.publicationId}#${f.secret}`);
-      await page.getByRole("button", { name: "Open app" }).click();
+      // The first visit acknowledges this app. A return in the same tab launches it automatically.
+      if (!opened) await page.getByRole("button", { name: "Open app" }).click();
       await expect(page).toHaveURL(/^https:\/\/[a-f0-9]{48}\.example\.net\/bootstrap$/);
       return page;
     };
@@ -390,13 +317,14 @@ test("a link visitor signs in on the link's page, and row rules keep each visito
       const message = f.sent.at(-1)!;
       expect(message.to).toBe(email);
       expect(message.text).toContain("to sign in to an app. It works for");
-      await page.getByLabel("Code").fill("000000");
+      const code = /^\d{6}$/m.exec(message.text)![0];
+      await page.getByLabel("Code").fill(code === "000000" ? "000001" : "000000");
       await page.getByRole("button", { name: "Sign in" }).click();
       await expect(page.getByRole("alert")).toHaveText(
         "That code is wrong or has expired. Ask for a new code.",
       );
       if (shot) await page.screenshot({ path: join(shot, "sign-in-form.png") });
-      await page.getByLabel("Code").fill(/^\d{6}$/m.exec(message.text)![0]);
+      await page.getByLabel("Code").fill(code);
       await page.getByRole("button", { name: "Sign in" }).click();
       await expect(page).toHaveURL(/^https:\/\/[a-f0-9]{48}\.example\.net\/bootstrap$/);
       await expect(app(page).locator("#who")).toHaveText(`Signed in as ${email}`);
@@ -464,11 +392,6 @@ test("a link visitor signs in on the link's page, and row rules keep each visito
     await order(bob, "Soup");
     await expect(app(bob).locator("#items")).toHaveText("Soup");
   } finally {
-    await browser?.close();
-    server.closeAllConnections();
-    await new Promise<void>((resolve) => server.close(() => resolve()));
-    await f.close();
-    await pool.query(`drop schema if exists "${schema}" cascade`).catch(() => undefined);
-    await pool.end();
+    await cleanup.disposeAsync();
   }
 });

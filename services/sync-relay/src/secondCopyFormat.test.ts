@@ -26,10 +26,11 @@ const place = (over: Partial<LogPlace> = {}): LogPlace => ({
   namespace: NAMESPACE,
   generation: 1,
   index: 1,
-  writer: "a-writer",
   previous: "",
   stamp: 10,
   nonce: "nonce-10",
+  fingerprint: "9-ab",
+  fullCopy: 1,
   ...over,
 });
 const FULL: LogContent = { kind: "full", parts: [{ name: "full/1", sha256: "ab" }] };
@@ -50,7 +51,7 @@ describe("sealed objects", () => {
     expect(again.subarray(-20).equals(sealed.subarray(-20))).toBe(false);
 
     const log = await sealLogObject(KEY, { ...place(), ...FULL });
-    for (const text of ["a-relay-namespace", "a-writer", "nonce-10", "full/1"])
+    for (const text of ["a-relay-namespace", "nonce-10", "9-ab", "full/1"])
       expect(log.includes(text)).toBe(false);
   });
 
@@ -211,18 +212,16 @@ describe("the order of the log", () => {
     commits: Array.from({ length: count }, (_, n) => commit(n + 1, n)),
   });
   const full = (over: Partial<LogPlace>): LogObject => ({
-    ...place({ index: 2, previous: previous.hash, ...over }),
+    ...place({ index: 2, previous: previous.hash, fullCopy: 2, ...over }),
     ...FULL,
   });
 
   it("accepts commits, a full copy after missed commits, and an object without changes", () => {
     assertFollows(NAMESPACE, null, start);
     assertFollows(NAMESPACE, previous, next());
-    assertFollows(NAMESPACE, previous, next({ writer: "a later start" }));
+    assertFollows(NAMESPACE, previous, next({ fingerprint: "10-cd" }));
     assertFollows(NAMESPACE, previous, next({ stamp: 10, nonce: "nonce-10" }, 10, 0));
     assertFollows(NAMESPACE, previous, full({ stamp: 40, nonce: "nonce-40" }));
-    // A restored database has the same commit number as before.
-    assertFollows(NAMESPACE, previous, full({}));
   });
 
   it.each<[string, LogObject | null, LogObject]>([
@@ -239,8 +238,17 @@ describe("the order of the log", () => {
     ["don't add up", start, next({}, 10, 1)],
     ["don't add up", start, next({}, 10, 3)],
     ["older commit", start, full({ stamp: 9, nonce: "nonce-9" })],
-    ["different commit", start, full({ nonce: "other" })],
+    ["no commit number of its own", start, full({})],
+    ["no commit number of its own", start, full({ nonce: "other" })],
+    ["names another full copy", null, { ...start, fullCopy: 2 }],
+    ["names another full copy", start, next({ fullCopy: 2 })],
+    ["names another full copy", start, full({ stamp: 40, fullCopy: 1 })],
     ["different commit", start, next({ stamp: 10, nonce: "other" }, 10, 0)],
+    [
+      "changed without a commit",
+      start,
+      next({ stamp: 10, nonce: "nonce-10", fingerprint: "9-cd" }, 10, 0),
+    ],
   ])("refuses a log where %s", (problem, before, object) => {
     expect(() => assertFollows(NAMESPACE, before && previous, object)).toThrow(problem);
   });

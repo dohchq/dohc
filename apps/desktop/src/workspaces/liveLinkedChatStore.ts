@@ -31,14 +31,6 @@ export interface DesktopLinkedChatStore extends LinkedChatStore {
   }): Promise<HomeOpenQuestions>;
 }
 
-export interface DesktopLinkedChatStoreOptions {
-  sessions: EngineWorkspaceSessions;
-  runWithAuthority?<Result>(work: () => Promise<Result>): Promise<Result>;
-  // The owner's account when this computer holds the owner's replication
-  // context for the workspace. Its read places replace local counts.
-  accountReadOwner?(): string | undefined;
-}
-
 function toStoreChannel(channel: LiveChatChannel): ChatChannel {
   const { channelId, ...rest } = channel;
   return { ...rest, id: channelId } as ChatChannel;
@@ -74,6 +66,8 @@ export function createLiveLinkedChatStore(
   sessions: EngineWorkspaceSessions,
   options: {
     runWithAuthority?<Result>(work: () => Promise<Result>): Promise<Result>;
+    // The owner's account when this computer holds its replication context.
+    // Account read places replace local counts.
     accountReadOwner?(): string | undefined;
   } = {},
 ): DesktopLinkedChatStore {
@@ -93,6 +87,7 @@ export function createLiveLinkedChatStore(
         seedLocal: true,
       });
     } catch (error) {
+      accountReadsTried.delete(accountUserId);
       console.error("[desktop] account read seed:", error);
     }
   };
@@ -225,18 +220,7 @@ export function createLiveLinkedChatStore(
       await invokeRead(async (adapter) => await adapter.listAgentRequestsPage(input)),
     listMentionsForHandle: async (workspaceId, handle) =>
       await invokeRead(async (adapter) => await adapter.listMentionsForHandle(workspaceId, handle)),
-    setReaction: async (input) =>
-      await invoke(
-        async (adapter) =>
-          await adapter.setReaction({
-            ...input,
-            author: {
-              authorId: input.author.authorId,
-              kind: input.author.kind,
-              displayName: input.author.displayName,
-            },
-          }),
-      ),
+    setReaction: async (input) => await invoke((adapter) => adapter.setReaction(input)),
     listReactions: async (input) =>
       await invokeRead(async (adapter) => await adapter.listReactions(input)),
     setFollow: async (input) => await invoke(async (adapter) => await adapter.setFollow(input)),
@@ -274,11 +258,4 @@ export function createLiveLinkedChatStore(
       await sessions.closeWorkspace(workspace);
     },
   };
-}
-
-export function createDesktopLinkedChatStore(
-  workspace: EngineWorkspace,
-  options: DesktopLinkedChatStoreOptions,
-): DesktopLinkedChatStore {
-  return createLiveLinkedChatStore(workspace, options.sessions, options);
 }

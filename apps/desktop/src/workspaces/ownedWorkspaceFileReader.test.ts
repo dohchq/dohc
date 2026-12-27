@@ -1,4 +1,4 @@
-import { createRequire } from "node:module";
+import { DatabaseSync } from "node:sqlite";
 import { mkdir, readFile, rm, symlink, writeFile } from "node:fs/promises";
 import { join } from "node:path";
 import { describe, expect, it, vi } from "vitest";
@@ -6,15 +6,7 @@ import { createOwnedWorkspaceFileReader } from "./ownedWorkspaceFileReader";
 import type { ShareViewFileReadRequest, ShareViewFilesTarget } from "./shareViewFiles";
 import { prepareShareProjectionRead } from "./shareMounts";
 import { createTestScratch } from "./testTemp";
-import { readDatabaseSnapshot } from "./workspaceDatabase";
-
-const requireModule = createRequire(import.meta.url);
-const { DatabaseSync } = requireModule("node:sqlite") as {
-  DatabaseSync: new (path: string) => {
-    exec(sql: string): void;
-    close(): void;
-  };
-};
+import { workspaceDatabaseWorker } from "./workspaceDatabase";
 
 function seedDatabase(path: string, marker: string): void {
   const database = new DatabaseSync(path);
@@ -71,7 +63,10 @@ describe("owned workspace database reads", () => {
     projection.exec("PRAGMA journal_mode = WAL; UPDATE sentinel SET marker = 'projection wal';");
     await expect(readFile(`${projectionPath}-wal`)).resolves.not.toHaveLength(0);
     await expect(
-      readDatabaseSnapshot(root, "shared-with-me/healthy/canonical.sqlite"),
+      workspaceDatabaseWorker.readPath({
+        absolutePath: projectionPath,
+        path: "shared-with-me/healthy/canonical.sqlite",
+      }),
     ).resolves.toMatchObject({
       tables: [
         {

@@ -6,7 +6,11 @@ use dohc_engine_collab::{DocKey, Ydoc};
 
 /// The relay's frame of the device's edit, as the computer bound to the
 /// note's live session receives it.
-fn receive_frame(store: &mut EngineStore, observed: &ObservedOwnerBinding, update: Vec<u8>) {
+pub(super) fn receive_frame(
+    store: &mut EngineStore,
+    observed: &ObservedOwnerBinding,
+    update: Vec<u8>,
+) {
     store
         .write_with(&NoFaults, |tx| {
             apply_frame_in_tx(
@@ -58,16 +62,7 @@ fn head(store: &EngineStore) -> (String, String) {
 /// `text`.
 fn device_change(store: &mut EngineStore, origin: &str, text: &str) -> ReplicationEnvelope {
     let (before_sha, before_moment) = head(store);
-    let sha = dohc_engine_storage::hex_sha256(text.as_bytes());
-    store
-        .write_with(&NoFaults, |tx| {
-            tx.execute(
-                "INSERT OR IGNORE INTO blobs (sha256,byte_length,text) VALUES (?1,?2,?3)",
-                params![sha, text.len() as i64, text],
-            )
-            .map_err(SyncError::persist)
-        })
-        .unwrap();
+    let sha = seed_blob(store, text);
     envelope(
         origin,
         0,

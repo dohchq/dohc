@@ -8,8 +8,6 @@ export interface Backend {
 }
 
 export interface WriterEvents {
-  // A write landed and the ledger was read again.
-  committed(things: Thing[], write: Write): void;
   // The ledger refused a write (usually the person changed that line in the table first), or a read failed.
   refused(write: Write | null, error: unknown): void;
   // The queue is empty and the island is settled on the latest read.
@@ -45,10 +43,6 @@ export class Writer {
 
   get busy(): boolean {
     return this.running || this.queue.length > 0;
-  }
-
-  get things(): Thing[] {
-    return this.latest;
   }
 
   // The visitor did something. It is checked against the freshest read when its turn comes.
@@ -99,7 +93,6 @@ export class Writer {
           continue;
         }
         this.latest = await this.backend.read();
-        this.events.committed(this.latest, write);
         // Someone else changed the ledger meanwhile: whatever the visitor queued was planned on a picture that's gone.
         if (!sameLedger(expected, this.latest)) this.queue.length = 0;
       }
@@ -110,7 +103,6 @@ export class Writer {
     } finally {
       this.running = false;
     }
-    if (this.queue.length) return void this.pump();
     this.events.idle(this.latest);
   }
 }

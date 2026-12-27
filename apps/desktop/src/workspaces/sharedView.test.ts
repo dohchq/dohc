@@ -1,4 +1,5 @@
-import { createHash } from "node:crypto";
+import { FakeShareRelay, SHARE_ID } from "../testing/fakeShareRelay";
+import { sha256Hex as sha256 } from "@dohc/workspace-core/hash";
 import {
   chmod,
   lstat,
@@ -12,6 +13,7 @@ import {
   writeFile,
 } from "node:fs/promises";
 import { join } from "node:path";
+import { unusedReconcilePorts } from "../testing/unusedReconcilePorts";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import {
   createShareViewDaemonHarness,
@@ -20,6 +22,7 @@ import {
 import {
   createShareViewLifecycle,
   readSharedViewProjectionDebt,
+  shareViewFilesProjection,
   type ShareViewPullCommitted,
   withShareViewRefreshLifecycleLock,
 } from "./sharedView";
@@ -33,11 +36,7 @@ import {
 import type { ShareViewFilesOwnerCapability } from "./shareViewFilesOwner";
 import type { KeptShareEdit } from "./shareViewKeptEdits";
 import { withStaleSensitiveWorkspaceOperation } from "./workspaceAssets";
-import {
-  SharedFileReadOnlyError,
-  type PullShareViewResult,
-  type ShareViewRefusal,
-} from "@dohc/workspace-contracts/relay";
+import { SharedFileReadOnlyError, type ShareViewRefusal } from "@dohc/workspace-contracts/relay";
 import { createTestScratch } from "./testTemp";
 import type { ImportCopyOutcome } from "./workspaceFiles";
 import type { CaptureVersionedTextStore } from "./workspaceEngineCaptureLiveStore";
@@ -80,11 +79,13 @@ vi.mock("./shareViewFilesOwner", () => {
   };
 });
 
-const testLifecycle = createShareViewLifecycle({} as ShareViewFilesOwnerCapability);
+const testOwner = {} as ShareViewFilesOwnerCapability;
+const testLifecycle = createShareViewLifecycle(testOwner);
+const materializeSharedViewPaths = shareViewFilesProjection(testOwner).materialize;
 const captureStandaloneShareViewDivergence = testLifecycle.captureStandalone;
 const captureStandaloneShareViewRefresh = testLifecycle.captureStandaloneRefresh;
 const reconcileStandaloneShareView = testLifecycle.reconcileStandalone;
-const refreshSharedViewOnceWithPull = testLifecycle.refreshOnce;
+const refreshCapturedShareView = testLifecycle.refreshCaptured;
 
 let failRenameToPathOnce: { path: string; error: Error } | null = null;
 let beforeOpen: ((path: string) => Promise<void>) | null = null;
@@ -130,17 +131,16 @@ const PINNED_SELECTOR = {
 } as const;
 
 const WORKSPACE = "shared-view-ws";
-const SHARE_ID = "share-1";
-const TOKEN = "test:recipient";
 
 function stubStore(
   readTextFile: () => Promise<{ text: string }>,
 ): Parameters<typeof materializeSharedViewPaths>[3] {
   return {
     ensureMainVersion: async () => ({ id: "main" }),
+    listTextFileMetadata: async () => [],
     readTextFile,
     readBinaryFile: async () => {
-      throw new Error("stubStore: binary reads are not part of these two tests");
+      throw new Error("stubStore: unexpected binary read");
     },
     close: async () => undefined,
   } as unknown as Parameters<typeof materializeSharedViewPaths>[3];
@@ -178,11 +178,7 @@ function daemonHarness(relay: FakeShareRelay): ShareViewDaemonHarness {
   return harness;
 }
 
-// One refresh pass over the production daemon path: EngineRelayClient's
-// share.view.pull for the pull, createCaptureLiveStores for the store. The
-// store is opened and closed per pass exactly as the legacy fixture did, so a
-// cursor that only survived inside one open session would fail the
-// "unchanged" assertions below.
+// Reopen the store on every refresh so the cursor has to survive closing the session.
 async function refreshSharedViewOnce(
   harness: ShareViewDaemonHarness,
   input: {
@@ -197,7 +193,8 @@ async function refreshSharedViewOnce(
   const pull = harness.pullFor(target);
   const store = harness.openStore(target);
   try {
-    return await refreshSharedViewOnceWithPull({
+    return await refreshCapturedShareView({
+      captured: { capturedPaths: 0, repairedPaths: 0, unjournalablePaths: [] },
       rootDir: input.rootDir,
       workspaceId: input.workspaceId,
       relay: harness.relay,
@@ -210,37 +207,6 @@ async function refreshSharedViewOnce(
   } finally {
     await store.close();
   }
-}
-
-function sha256(content: string): string {
-  return createHash("sha256").update(content).digest("hex");
-}
-
-async function materializeSharedViewPaths(
-  rootDir: string,
-  workspaceId: string,
-  changedPaths: PullShareViewResult["changedPaths"],
-  store: CaptureVersionedTextStore,
-): Promise<void> {
-  await refreshSharedViewOnceWithPull({
-    rootDir,
-    workspaceId,
-    relay: new FakeShareRelay().connection(),
-    shareId: SHARE_ID,
-    pinnedSelector: { paths: [], versionId: "main", access: "view" },
-    recordRefusals: async () => undefined,
-    store,
-    pull: async () => ({
-      fetched: changedPaths.length,
-      applied: changedPaths.length,
-      skipped: 0,
-      nextCursor: changedPaths.length,
-      refusalCount: 0,
-      refusals: [],
-      changedPaths,
-      commitCursor: async () => undefined,
-    }),
-  });
 }
 
 interface OwnedChangeScope {
@@ -286,20 +252,9 @@ function ownedShareViewFiles(
     ended: scope.ended ?? false,
   };
   const files = createShareViewFiles({
-    signedInAccount: { settle: async () => undefined, current: () => null },
+    ...unusedReconcilePorts,
     resolveTarget: () => resolved,
     openStore: () => scope.shareViewStore(),
-    resolveRelay: async () => null,
-    pull: async () => {
-      throw new Error("Unexpected pull");
-    },
-    recordRefusals: async () => undefined,
-    updateUnsavedPaths: async () => undefined,
-    markEnded: async () => undefined,
-    retireTarget: async () => undefined,
-    assertProjectionRoot: async () => undefined,
-    createMount: async () => undefined,
-    removeMount: async () => ({ folderLeft: false }),
     ...relay,
   });
   return { files, requested };
@@ -328,122 +283,6 @@ async function momentIds(store: {
   return (await store.listMoments({ workspaceId: WORKSPACE, limit: 200 })).moments.map(
     (moment) => moment.id,
   );
-}
-
-class FakeShareRelay {
-  ops: Array<Record<string, unknown>> = [];
-  blobs = new Map<string, Buffer>();
-  ended = false;
-  pageSize: number | null = null;
-  logRequests = 0;
-  // What the grant's own route answers while the share stands.
-  access: () => Response = () => Response.json({ status: "current", access: "view" });
-  // Runs as a file download arrives, before the relay looks for its contents.
-  beforeBlob: () => void = () => undefined;
-  private nextSeq = 1;
-
-  addWrite(path: string, content: string): void {
-    const relaySeq = this.nextSeq++;
-    this.blobs.set(sha256(content), Buffer.from(content, "utf8"));
-    this.ops.push({
-      relaySeq,
-      originId: "origin-granter",
-      originSeq: relaySeq,
-      opKind: "moment.append",
-      payload: {
-        momentId: `moment-${relaySeq}`,
-        versionId: "main",
-        objectId: `object-${path}`,
-        path,
-        recordedAtMs: 1000 + relaySeq,
-        operation: "write",
-        payloadBeforeBlobSha256: null,
-        payloadBeforePath: null,
-        payloadAfterBlobSha256: sha256(content),
-        payloadAfterPath: path,
-        metadata: { origin: "local-file" },
-        beforePresent: "null",
-      },
-      recordedAtMs: 1000 + relaySeq,
-    });
-  }
-
-  // Below Edit the relay serves current contents only, so a later save drops
-  // the earlier version from both the log and the download door.
-  replaceWrite(path: string, before: string, content: string): void {
-    this.blobs.delete(sha256(before));
-    this.ops = this.ops.filter(
-      (op) => (op.payload as Record<string, unknown>).payloadAfterBlobSha256 !== sha256(before),
-    );
-    this.addWrite(path, content);
-  }
-
-  addDelete(path: string): void {
-    const relaySeq = this.nextSeq++;
-    this.ops.push({
-      relaySeq,
-      originId: "origin-granter",
-      originSeq: relaySeq,
-      opKind: "moment.append",
-      payload: {
-        momentId: `moment-${relaySeq}`,
-        versionId: "main",
-        objectId: `object-${path}`,
-        path,
-        recordedAtMs: 1000 + relaySeq,
-        operation: "delete",
-        payloadBeforeBlobSha256: null,
-        payloadBeforePath: null,
-        payloadAfterBlobSha256: sha256(""),
-        payloadAfterPath: path,
-        metadata: { origin: "local-file" },
-        beforePresent: "present",
-      },
-      recordedAtMs: 1000 + relaySeq,
-    });
-  }
-
-  fetch = async (url: string | URL | Request, init?: RequestInit): Promise<Response> => {
-    const href = typeof url === "string" ? url : url instanceof URL ? url.href : url.url;
-    const parsed = new URL(href);
-    const auth = new Headers(init?.headers).get("authorization");
-    if (auth !== `Bearer ${TOKEN}`) {
-      return Response.json({ ok: false, error: "unauthorized" }, { status: 401 });
-    }
-    const notFound = () =>
-      Response.json({ ok: false, error: "not found", code: "not_found" }, { status: 404 });
-    if (this.ended) return notFound();
-    const parts = parsed.pathname.split("/").filter(Boolean);
-    if (parts[0] !== "sync" || parts[1] !== "shares" || parts[2] !== SHARE_ID) return notFound();
-    if (parts.length === 3) {
-      return notFound();
-    }
-    if (parts.length === 4 && parts[3] === "access") return this.access();
-    if (parts.length === 4 && parts[3] === "log") {
-      this.logRequests += 1;
-      const since = Number(parsed.searchParams.get("since") ?? 0);
-      const remaining = this.ops.filter((op) => Number(op.relaySeq) > since);
-      const rows = this.pageSize === null ? remaining : remaining.slice(0, this.pageSize);
-      const last = rows[rows.length - 1];
-      return Response.json({
-        ok: true,
-        ops: rows,
-        nextCursor: Number(last?.relaySeq ?? since),
-        hasMore: rows.length < remaining.length,
-      });
-    }
-    if (parts.length === 5 && parts[3] === "blobs") {
-      this.beforeBlob();
-      const blob = this.blobs.get(parts[4]!);
-      if (!blob) return notFound();
-      return new Response(new Uint8Array(blob), { status: 200 });
-    }
-    return notFound();
-  };
-
-  connection() {
-    return { baseUrl: "http://relay.test", token: TOKEN, fetch: this.fetch };
-  }
 }
 
 describe("shared view refresh", () => {
@@ -525,44 +364,18 @@ describe("shared view refresh", () => {
   );
 
   describe("materialization through an in-view alias", () => {
-    const store = {
-      ensureMainVersion: async () => ({ id: "main" }),
-      listTextFileMetadata: async () => [],
-      readTextFile: async () => ({ text: "relay bytes" }),
-      readBinaryFile: async () => {
-        throw new Error("not part of this test");
-      },
-      close: async () => undefined,
-    } as unknown as Parameters<typeof refreshSharedViewOnceWithPull>[0]["store"];
-
-    const write = (rootDir: string, path: string) =>
-      refreshSharedViewOnceWithPull({
-        rootDir,
-        workspaceId: WORKSPACE,
-        relay: new FakeShareRelay().connection(),
-        shareId: SHARE_ID,
-        pinnedSelector: { paths: [], versionId: "main", access: "view" },
-        recordRefusals: async () => undefined,
-        store,
-        pull: async () => ({
-          fetched: 1,
-          applied: 1,
-          skipped: 0,
-          nextCursor: 1,
-          refusalCount: 0,
-          refusals: [],
-          changedPaths: [{ path, operation: "write", contentKind: "text" }],
-          commitCursor: async () => undefined,
-        }),
-      });
-
     it("refuses relay bytes that land in the view's own metadata", async () => {
       const rootDir = await createTestScratch("dohc-shared-view-desktop-");
       await mkdir(join(rootDir, ".dohc"), { recursive: true });
       await symlink(join(rootDir, ".dohc"), join(rootDir, "meta"), "dir");
-      await expect(write(rootDir, "meta/owned.md")).rejects.toThrow(
-        /Shared view path leads to a reserved area/,
-      );
+      await expect(
+        materializeSharedViewPaths(
+          rootDir,
+          WORKSPACE,
+          [{ path: "meta/owned.md", operation: "write", contentKind: "text" }],
+          stubStore(async () => ({ text: "relay bytes" })),
+        ),
+      ).rejects.toThrow(/Shared view path leads to a reserved area/);
       await expect(lstat(join(rootDir, ".dohc", "owned.md"))).rejects.toMatchObject({
         code: "ENOENT",
       });
@@ -833,11 +646,7 @@ describe("shared view refresh", () => {
         rootDir,
         WORKSPACE,
         [{ path: "../escape.md", operation: "write", contentKind: "text" }],
-        // The refusal happens before any content read, so a store whose
-        // readTextFile throws still yields the escape error. It is not before
-        // every store call — `ensureMainVersion` does run first; making that
-        // throw changes the error, which is how this was checked rather than
-        // assumed.
+        // Opening the main version is allowed. Reading file contents must come after the path check.
         stubStore(async () => {
           throw new Error("stubStore: must not be read for an escaping path");
         }),
@@ -876,7 +685,7 @@ describe("a shared view refresh that stops partway", () => {
       ...preserved
     }: {
       preservedPaths?: readonly string[] | null;
-      pull?: Parameters<typeof refreshSharedViewOnceWithPull>[0]["pull"];
+      pull?: Parameters<typeof refreshCapturedShareView>[0]["pull"];
     } = {}) =>
       withShareViewRefreshLifecycleLock(rootDir, async () => {
         const captured = await captureStandaloneShareViewRefresh({ ...input, ...preserved });
@@ -955,7 +764,23 @@ describe("a shared view refresh that stops partway", () => {
   // The store has the owner's writes, and only the marker says so.
   async function stopBeforeRecording(share: StoppedShare): Promise<void> {
     failRenameToPathOnce = { path: share.record(PENDING), error: new Error("stopped") };
-    expect(await share.refresh()).toMatchObject({ ok: false });
+    const events: string[] = [];
+    const outcome = await share.refresh({
+      pull: (request) =>
+        share.pull({
+          ...request,
+          recordChangedPaths: async (paths) => {
+            events.push("changed");
+            await request.recordChangedPaths?.(paths);
+          },
+          recordCollisions: async (paths) => {
+            events.push("collisions");
+            await request.recordCollisions?.(paths);
+          },
+        }),
+    });
+    expect(outcome).toMatchObject({ ok: false });
+    expect(events).toEqual(["changed"]);
     expect(await share.stored(TWO)).toBe("two-C");
   }
 

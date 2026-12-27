@@ -4,23 +4,25 @@ import * as Y from "yjs";
 import { markdownToYDoc } from "@dohc/ydoc-projection";
 import type { NamedLiveBrowserState } from "@dohc/ydoc-projection/named-live-browser-transport";
 
+export const initialLiveState: NamedLiveBrowserState = {
+  status: "authorizing",
+  reason: null,
+  binding: null,
+  hostEpoch: null,
+  pendingUpdates: 0,
+  unsent: false,
+  pendingBytes: 0,
+  lastApplied: null,
+  membership: null,
+  typingStopped: false,
+  typingAhead: false,
+  holds: false,
+};
+
 export function liveSession() {
   const doc = markdownToYDoc("Leave at nine."),
     listeners = new Set<(value: NamedLiveBrowserState) => void>();
-  let state: NamedLiveBrowserState = {
-    status: "authorizing",
-    reason: null,
-    binding: null,
-    hostEpoch: null,
-    pendingUpdates: 0,
-    unsent: false,
-    pendingBytes: 0,
-    lastApplied: null,
-    membership: null,
-    typingStopped: false,
-    typingAhead: false,
-    holds: false,
-  };
+  let state: NamedLiveBrowserState = { ...initialLiveState };
   const notify = () => {
     for (const listener of listeners) listener(state);
   };

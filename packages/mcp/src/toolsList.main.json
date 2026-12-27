@@ -582,7 +582,7 @@
       "owner"
     ],
     "name": "dohc_call",
-    "description": "Read or change a Data Collection's records in the owning workspace, by running one of its approved operations by name. Address it with datasetPath, its dataset.json path relative to the MCP server folder, such as tasks/dataset.json. Use the names of its operations and fields, not their IDs. If you don't know them, call it with your best guess: where dohc made every operation, a wrong operation, field, or value changes nothing and answers with what the Collection takes. Where someone wrote the code for any of them, your input reaches it unchanged, so fields go by ID and a guess may save. Read that code first. Edits and deletes need the record's id, and its version as expectedVersion, from a read. Each change needs a new idempotencyKey. An answer with replayed: true means an earlier call with that key saved it, and this one changed nothing. For many records at once, use dohc_dataset action invokeMany.",
+    "description": "Read or change a Data Collection's records in the owning workspace, by running one of its approved operations by name. Address it with datasetPath, its dataset.json path relative to the MCP server folder, such as tasks/dataset.json. Use the names of its operations and fields, not their IDs. If you don't know them, call it with your best guess: a wrong operation name changes nothing and answers with the ones the Collection has, and so does a wrong field or value where dohc wrote the operation. An operation someone wrote gets your input unchanged and a guess may save, so read its code first. Edits and deletes need the record's id, and its version as expectedVersion, from a read. Each change needs a new idempotencyKey. An answer with replayed: true means an earlier call with that key saved it, and this one changed nothing. For many records at once, use dohc_dataset action invokeMany.",
     "inputSchema": {
       "type": "object",
       "properties": {
@@ -3185,7 +3185,7 @@
                               "items": {
                                 "type": "string",
                                 "minLength": 1,
-                                "maxLength": 128
+                                "maxLength": 200
                               }
                             }
                           },
@@ -5231,7 +5231,7 @@
       "owner"
     ],
     "name": "dohc_list_version_conflicts",
-    "description": "Read one page of open conflicts from merges and from sync, with each side's text. origin sync means two computers changed the file; waiting says another computer's newer version waits until that conflict is resolved. Files History does not track are left out. Continue with afterConflictId set to nextAfterConflictId until it is null. Owner workspace only.",
+    "description": "Read one page of open conflicts from merges and from sync, with each side's text. origin sync means two computers changed the file; waiting says another computer's newer version waits until that conflict is resolved. When two computers changed one note, dohc asks only about words both changed in different ways, and this computer's own text from before is in the note's history: call dohc_list_changes with its path. Files History does not track are left out. Continue with afterConflictId set to nextAfterConflictId until it is null. Owner workspace only.",
     "inputSchema": {
       "type": "object",
       "properties": {
@@ -9444,8 +9444,7 @@
         },
         "expectedSha256": {
           "type": "string",
-          "minLength": 64,
-          "maxLength": 64
+          "pattern": "^[a-f0-9]{64}$"
         }
       },
       "required": [

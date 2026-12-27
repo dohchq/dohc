@@ -22,7 +22,7 @@ function fixture() {
   let generation = 1;
   const credentials = {
     serverUrl: "https://account",
-    relayUrl: "https://relay",
+    relayUrl: "https://relay/sync",
     token: "token",
     userId: "owner",
     email: "owner@example.test",
@@ -82,7 +82,6 @@ function fixture() {
     relay,
     input,
     transfer,
-    controller,
     closed: () => closed,
     switchCredentials() {
       generation++;
@@ -122,7 +121,8 @@ it("refuses a wrong server, another dataset receipt, and credentials changed in 
     ...receipt,
     sourceCursor: { ...sourceCursor, datasetId: id(9) },
   });
-  await expect(f.target.status(id(2))).rejects.toThrow(/another transfer/);
+  await expect(f.target.importRecovery(f.transfer)).rejects.toThrow(/another transfer/);
+  expect(f.relay.mock.calls.map((call) => call[2].method)).toEqual(["GET"]);
   f.relay.mockImplementationOnce(async () => {
     f.switchCredentials();
     return receipt;
@@ -130,10 +130,13 @@ it("refuses a wrong server, another dataset receipt, and credentials changed in 
   await expect(f.target.importRecovery(f.transfer)).rejects.toThrow(/session changed/);
 });
 
-it("does not resume an installed receipt for different archive bytes", async () => {
+it.each([
+  { field: "archive bytes", change: { manifestSha256: "e".repeat(64) } },
+  { field: "source cursor", change: { sourceCursor: { ...sourceCursor, digest: "e".repeat(64) } } },
+])("does not resume an installed receipt when the $field changed", async ({ change }) => {
   const f = fixture();
   const { targetCursor: _target, ...installed } = receipt;
-  f.relay.mockResolvedValueOnce({ ...installed, manifestSha256: "e".repeat(64) });
+  f.relay.mockResolvedValueOnce({ ...installed, ...change });
   await expect(f.target.importRecovery(f.transfer)).rejects.toThrow(/another transfer/);
   expect(f.relay.mock.calls.map((call) => call[2].method)).toEqual(["GET"]);
 });

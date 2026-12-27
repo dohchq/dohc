@@ -3,6 +3,7 @@ import type { ElementContent } from "hast";
 import type { ExtraProps } from "react-markdown";
 import { CODE_LANGUAGE_OPTIONS, cleanCodeLanguage } from "../editor/codeLanguages";
 import { TABLE_CELL_MIN_WIDTH } from "../editor/tableSizing";
+import { codeSource } from "./codeSource";
 import { CopyButton } from "../ui/CopyButton";
 import { MarkdownVisualContext, VisualBlock } from "./VisualBlock";
 
@@ -19,11 +20,6 @@ function columnCount(table: ExtraProps["node"]): number {
     : 0;
 }
 
-function hastText(node: ElementContent): string {
-  if (node.type === "text") return node.value;
-  return node.type === "element" ? node.children.map(hastText).join("") : "";
-}
-
 function codeLanguage(code: ElementContent | undefined): string {
   if (code?.type !== "element") return "";
   const classes = code.properties.className;
@@ -38,7 +34,7 @@ function CodeBlock({ node, ...pre }: ComponentProps<"pre"> & ExtraProps) {
   const code = node?.children.find((child) => child.type === "element");
   const language = codeLanguage(code);
   const normalized = language.toLowerCase();
-  const source = code ? hastText(code).replace(/\n$/u, "") : "";
+  const source = codeSource(code);
   const copyButton = <CopyButton iconOnly label="Copy code" getText={() => source} />;
   const label =
     CODE_LANGUAGE_OPTIONS.find((option) => option.value === language)?.label ?? language;
@@ -52,7 +48,6 @@ function CodeBlock({ node, ...pre }: ComponentProps<"pre"> & ExtraProps) {
             <span className="border border-transparent pl-1 text-muted">{label}</span>
           ) : null}
         </div>
-        {/* remark ends a fence's text with a newline the editor's block does not hold. */}
         {copyButton}
       </div>
       <pre {...pre} />

@@ -223,6 +223,13 @@ pub struct YdocCloseMaterialization {
     pub self_writes: Arc<dyn SelfWriteRecorder>,
 }
 
+fn owner_commit<T>(result: Result<TxnOutcome<T>, OwnerOutboxError>) -> Result<T, OwnerOutboxError> {
+    match result? {
+        TxnOutcome::Committed(value) => Ok(value),
+        TxnOutcome::Crashed { .. } => Err(OwnerOutboxError::Corrupt),
+    }
+}
+
 impl ActorHandle {
     #[allow(clippy::too_many_arguments)]
     pub async fn owner_ydoc_stop(
@@ -280,7 +287,7 @@ impl ActorHandle {
                 _=>Err(OwnerOutboxError::InvalidInput("invalid Stop action")),
             });
             if action=="release" && !matches!(&outcome,Ok(TxnOutcome::Committed(rows)) if rows.iter().all(|row|row.state=="requested")) {cache.remove(&key);}
-            Ok(match outcome {Ok(TxnOutcome::Committed(rows))=>Ok(rows),Ok(TxnOutcome::Crashed{..})=>Err(OwnerOutboxError::Corrupt),Err(error)=>Err(error)})
+            Ok(owner_commit(outcome))
         }).await
     }
 
@@ -298,11 +305,8 @@ impl ActorHandle {
         >,
         RuntimeError,
     > {
-        self.run(move |store, _cache| {
+        self.run_unless_cancelled(token, move |store, _cache| {
             let _reservation = reservation;
-            if token.is_cancelled() {
-                return Err(RuntimeError::Cancelled);
-            }
             Ok(store.read_with(|conn| {
                 dohc_engine_collab::owner_outbox::enrollment::prepare_in(
                     conn, &binding, &namespace, recovery,
@@ -325,32 +329,23 @@ impl ActorHandle {
         Result<dohc_engine_collab::owner_outbox::draft::OwnerDraftDescriptor, OwnerOutboxError>,
         RuntimeError,
     > {
-        self.run(move |store, cache| {
+        self.run_unless_cancelled(token, move |store, cache| {
             let _reservation = reservation;
-            if token.is_cancelled() {
-                return Err(RuntimeError::Cancelled);
-            }
             let key = DocKey::new(
                 &input.binding.workspace_id,
                 &input.binding.main_version_id,
                 &input.binding.object_id,
             )?;
             cache.remove(&key);
-            Ok(
-                match store.write_with(&NoFaults, |tx| {
-                    dohc_engine_collab::owner_outbox::enrollment::enroll_in_tx(
-                        tx,
-                        &workspace_id,
-                        &input,
-                        &limits,
-                        now_ms,
-                    )
-                }) {
-                    Ok(TxnOutcome::Committed(result)) => Ok(result),
-                    Ok(TxnOutcome::Crashed { .. }) => Err(OwnerOutboxError::Corrupt),
-                    Err(error) => Err(error),
-                },
-            )
+            Ok(owner_commit(store.write_with(&NoFaults, |tx| {
+                dohc_engine_collab::owner_outbox::enrollment::enroll_in_tx(
+                    tx,
+                    &workspace_id,
+                    &input,
+                    &limits,
+                    now_ms,
+                )
+            })))
         })
         .await
     }
@@ -366,10 +361,7 @@ impl ActorHandle {
         >,
         RuntimeError,
     > {
-        self.run(move |store, _cache| {
-            if token.is_cancelled() {
-                return Err(RuntimeError::Cancelled);
-            }
+        self.run_unless_cancelled(token, move |store, _cache| {
             Ok(store.read_with(|conn| {
                 dohc_engine_collab::owner_outbox::draft::descriptor_for_key_in(conn, &key)
             }))
@@ -384,11 +376,8 @@ impl ActorHandle {
         token: CancellationToken,
         reservation: Arc<dyn Send + Sync>,
     ) -> Result<Result<Vec<String>, OwnerOutboxError>, RuntimeError> {
-        self.run(move |store, _cache| {
+        self.run_unless_cancelled(token, move |store, _cache| {
             let _reservation = reservation;
-            if token.is_cancelled() {
-                return Err(RuntimeError::Cancelled);
-            }
             Ok(store.read_with(|conn| {
                 dohc_engine_collab::owner_outbox::draft::write_states_in(
                     conn,
@@ -410,10 +399,7 @@ impl ActorHandle {
         Result<Vec<dohc_engine_collab::owner_outbox::OwnerOutboxRestoreFenced>, OwnerOutboxError>,
         RuntimeError,
     > {
-        self.run(move |store, _cache| {
-            if token.is_cancelled() {
-                return Err(RuntimeError::Cancelled);
-            }
+        self.run_unless_cancelled(token, move |store, _cache| {
             Ok(store.read_with(|conn| {
                 dohc_engine_collab::owner_outbox::list_restore_fenced_in(
                     conn,
@@ -441,11 +427,8 @@ impl ActorHandle {
         >,
         RuntimeError,
     > {
-        self.run(move |store, _cache| {
+        self.run_unless_cancelled(token, move |store, _cache| {
             let _reservation = reservation;
-            if token.is_cancelled() {
-                return Err(RuntimeError::Cancelled);
-            }
             Ok(store.read_with(|conn| {
                 dohc_engine_collab::owner_outbox::draft::list_drafts_in(
                     conn,
@@ -467,25 +450,16 @@ impl ActorHandle {
         token: CancellationToken,
         reservation: Arc<dyn Send + Sync>,
     ) -> Result<Result<dohc_engine_collab::LiveObjectBinding, OwnerOutboxError>, RuntimeError> {
-        self.run(move |store, _cache| {
+        self.run_unless_cancelled(token, move |store, _cache| {
             let _reservation = reservation;
-            if token.is_cancelled() {
-                return Err(RuntimeError::Cancelled);
-            }
-            Ok(
-                match store.write_with(&NoFaults, |tx| {
-                    dohc_engine_collab::owner_outbox::refuse_entry_in_tx(
-                        tx,
-                        &workspace_id,
-                        &input,
-                        now_ms,
-                    )
-                }) {
-                    Ok(TxnOutcome::Committed(binding)) => Ok(binding),
-                    Ok(TxnOutcome::Crashed { .. }) => Err(OwnerOutboxError::Corrupt),
-                    Err(error) => Err(error),
-                },
-            )
+            Ok(owner_commit(store.write_with(&NoFaults, |tx| {
+                dohc_engine_collab::owner_outbox::refuse_entry_in_tx(
+                    tx,
+                    &workspace_id,
+                    &input,
+                    now_ms,
+                )
+            })))
         })
         .await
     }
@@ -500,11 +474,8 @@ impl ActorHandle {
         Result<dohc_engine_collab::owner_outbox::draft::OwnerDraftSnapshot, OwnerOutboxError>,
         RuntimeError,
     > {
-        self.run(move |store, cache| {
+        self.run_unless_cancelled(token, move |store, cache| {
             let _reservation = reservation;
-            if token.is_cancelled() {
-                return Err(RuntimeError::Cancelled);
-            }
             Ok(dohc_engine_collab::owner_outbox::draft::open_draft_cached(
                 store, cache, &binding, revision,
             ))
@@ -519,11 +490,8 @@ impl ActorHandle {
         token: CancellationToken,
         reservation: Arc<dyn Send + Sync>,
     ) -> Result<Result<OwnerOutboxAppendResult, OwnerOutboxError>, RuntimeError> {
-        self.run(move |store, cache| {
+        self.run_unless_cancelled(token, move |store, cache| {
             let _reservation = reservation;
-            if token.is_cancelled() {
-                return Err(RuntimeError::Cancelled);
-            }
             Ok(
                 dohc_engine_collab::owner_outbox::draft::append_draft_cached(
                     store,
@@ -613,11 +581,8 @@ impl ActorHandle {
         >,
         RuntimeError,
     > {
-        self.run(move |store, cache| {
+        self.run_unless_cancelled(token, move |store, cache| {
             let _reservation = reservation;
-            if token.is_cancelled() {
-                return Err(RuntimeError::Cancelled);
-            }
             let key = DocKey::new(
                 &input.binding.workspace_id,
                 &input.binding.main_version_id,
@@ -642,11 +607,7 @@ impl ActorHandle {
                     )
                 }
             });
-            let result = match result {
-                Ok(TxnOutcome::Committed(result)) => Ok(result),
-                Ok(TxnOutcome::Crashed { .. }) => Err(OwnerOutboxError::Corrupt),
-                Err(error) => Err(error),
-            };
+            let result = owner_commit(result);
             if result.is_ok() {
                 if let Some(through) = rows_through {
                     cache.drop_owner_rows_through(&key, through);
@@ -672,11 +633,8 @@ impl ActorHandle {
         Result<dohc_engine_collab::owner_outbox::draft::OwnerRowOutcome, OwnerOutboxError>,
         RuntimeError,
     > {
-        self.run(move |store, cache| {
+        self.run_unless_cancelled(token, move |store, cache| {
             let _reservation = reservation;
-            if token.is_cancelled() {
-                return Err(RuntimeError::Cancelled);
-            }
             Ok(dohc_engine_collab::owner_outbox::draft::put_committed_row(
                 store, cache, &binding, cursor, bytes,
             ))
@@ -713,10 +671,7 @@ impl ActorHandle {
         Result<dohc_engine_collab::owner_outbox::release::OwnerLiveStop, OwnerOutboxError>,
         RuntimeError,
     > {
-        self.run(move |store, cache| {
-            if token.is_cancelled() {
-                return Err(RuntimeError::Cancelled);
-            }
+        self.run_unless_cancelled(token, move |store, cache| {
             Ok(dohc_engine_collab::owner_outbox::release::pause_cached(
                 store,
                 cache,
@@ -743,10 +698,7 @@ impl ActorHandle {
         >,
         RuntimeError,
     > {
-        self.run(move |store, _cache| {
-            if token.is_cancelled() {
-                return Err(RuntimeError::Cancelled);
-            }
+        self.run_unless_cancelled(token, move |store, _cache| {
             Ok(store.read_with(|conn| {
                 dohc_engine_collab::owner_outbox::release::paused_copy_in(conn, &key)
             }))
@@ -766,21 +718,12 @@ impl ActorHandle {
         Result<dohc_engine_collab::owner_outbox::release::OwnerLiveStop, OwnerOutboxError>,
         RuntimeError,
     > {
-        self.run(move |store, _cache| {
-            if token.is_cancelled() {
-                return Err(RuntimeError::Cancelled);
-            }
-            Ok(
-                match store.write_with(faults.as_ref(), |tx| {
-                    dohc_engine_collab::owner_outbox::release::copy_written_in_tx(
-                        tx, &key, &copy_path, now_ms,
-                    )
-                }) {
-                    Ok(TxnOutcome::Committed(stop)) => Ok(stop),
-                    Ok(TxnOutcome::Crashed { .. }) => Err(OwnerOutboxError::Corrupt),
-                    Err(error) => Err(error),
-                },
-            )
+        self.run_unless_cancelled(token, move |store, _cache| {
+            Ok(owner_commit(store.write_with(faults.as_ref(), |tx| {
+                dohc_engine_collab::owner_outbox::release::copy_written_in_tx(
+                    tx, &key, &copy_path, now_ms,
+                )
+            })))
         })
         .await
     }
@@ -796,11 +739,8 @@ impl ActorHandle {
         Result<dohc_engine_collab::owner_outbox::accepted::OwnerAcceptedState, OwnerOutboxError>,
         RuntimeError,
     > {
-        self.run(move |store, _cache| {
+        self.run_unless_cancelled(token, move |store, _cache| {
             let _reservation = reservation;
-            if token.is_cancelled() {
-                return Err(RuntimeError::Cancelled);
-            }
             Ok(store.read_with(|conn| {
                 dohc_engine_collab::owner_outbox::accepted::read_state_in(
                     conn,
@@ -821,11 +761,8 @@ impl ActorHandle {
         token: CancellationToken,
         reservation: Arc<dyn Send + Sync>,
     ) -> Result<Result<bool, OwnerOutboxError>, RuntimeError> {
-        self.run(move |store, _cache| {
+        self.run_unless_cancelled(token, move |store, _cache| {
             let _reservation = reservation;
-            if token.is_cancelled() {
-                return Err(RuntimeError::Cancelled);
-            }
             Ok(store.read_with(|conn| {
                 dohc_engine_collab::owner_outbox::accepted::is_receipt_applied_in(
                     conn,
@@ -844,12 +781,8 @@ impl ActorHandle {
         input: OwnerOutboxAppendInput,
         token: CancellationToken,
     ) -> Result<Result<OwnerOutboxAppendResult, OwnerOutboxError>, RuntimeError> {
-        self.run(move |store, _cache| {
-            if token.is_cancelled() {
-                Err(RuntimeError::Cancelled)
-            } else {
-                Ok(append_owner_outbox(store, &workspace_id, input))
-            }
+        self.run_unless_cancelled(token, move |store, _cache| {
+            Ok(append_owner_outbox(store, &workspace_id, input))
         })
         .await
     }
@@ -861,17 +794,13 @@ impl ActorHandle {
         receipts: Vec<OwnerDeliveryReceipt>,
         token: CancellationToken,
     ) -> Result<Result<OwnerOutboxAcknowledgeResult, OwnerOutboxError>, RuntimeError> {
-        self.run(move |store, _cache| {
-            if token.is_cancelled() {
-                Err(RuntimeError::Cancelled)
-            } else {
-                Ok(acknowledge_owner_outbox(
-                    store,
-                    &workspace_id,
-                    &outbox_id,
-                    &receipts,
-                ))
-            }
+        self.run_unless_cancelled(token, move |store, _cache| {
+            Ok(acknowledge_owner_outbox(
+                store,
+                &workspace_id,
+                &outbox_id,
+                &receipts,
+            ))
         })
         .await
     }
@@ -885,18 +814,14 @@ impl ActorHandle {
         receipt: OwnerDeliveryReceipt,
         token: CancellationToken,
     ) -> Result<Result<OwnerOutboxAcknowledgeResult, OwnerOutboxError>, RuntimeError> {
-        self.run(move |store, cache| {
-            if token.is_cancelled() {
-                Err(RuntimeError::Cancelled)
-            } else {
-                Ok(dohc_engine_collab::owner_outbox::acknowledge_taken(
-                    store,
-                    cache,
-                    &workspace_id,
-                    &outbox_id,
-                    &receipt,
-                ))
-            }
+        self.run_unless_cancelled(token, move |store, cache| {
+            Ok(dohc_engine_collab::owner_outbox::acknowledge_taken(
+                store,
+                cache,
+                &workspace_id,
+                &outbox_id,
+                &receipt,
+            ))
         })
         .await
     }
@@ -908,12 +833,8 @@ impl ActorHandle {
         now_ms: i64,
         token: CancellationToken,
     ) -> Result<Result<(), OwnerOutboxError>, RuntimeError> {
-        self.run(move |store, _cache| {
-            if token.is_cancelled() {
-                Err(RuntimeError::Cancelled)
-            } else {
-                Ok(quarantine_owner_outbox(store, &workspace_id, input, now_ms))
-            }
+        self.run_unless_cancelled(token, move |store, _cache| {
+            Ok(quarantine_owner_outbox(store, &workspace_id, input, now_ms))
         })
         .await
     }
@@ -926,18 +847,14 @@ impl ActorHandle {
         now_ms: i64,
         token: CancellationToken,
     ) -> Result<Result<(), OwnerOutboxError>, RuntimeError> {
-        self.run(move |store, _cache| {
-            if token.is_cancelled() {
-                Err(RuntimeError::Cancelled)
-            } else {
-                Ok(record_owner_outbox_refusal(
-                    store,
-                    &workspace_id,
-                    input,
-                    refusal,
-                    now_ms,
-                ))
-            }
+        self.run_unless_cancelled(token, move |store, _cache| {
+            Ok(record_owner_outbox_refusal(
+                store,
+                &workspace_id,
+                input,
+                refusal,
+                now_ms,
+            ))
         })
         .await
     }
@@ -948,16 +865,12 @@ impl ActorHandle {
         outbox_id: String,
         token: CancellationToken,
     ) -> Result<Result<(), OwnerOutboxError>, RuntimeError> {
-        self.run(move |store, _cache| {
-            if token.is_cancelled() {
-                Err(RuntimeError::Cancelled)
-            } else {
-                Ok(prepare_owner_outbox_recovery_checkpoint(
-                    store,
-                    &workspace_id,
-                    &outbox_id,
-                ))
-            }
+        self.run_unless_cancelled(token, move |store, _cache| {
+            Ok(prepare_owner_outbox_recovery_checkpoint(
+                store,
+                &workspace_id,
+                &outbox_id,
+            ))
         })
         .await
     }
@@ -968,12 +881,8 @@ impl ActorHandle {
         input: OwnerOutboxRetryInput,
         token: CancellationToken,
     ) -> Result<Result<String, OwnerOutboxError>, RuntimeError> {
-        self.run(move |store, _cache| {
-            if token.is_cancelled() {
-                Err(RuntimeError::Cancelled)
-            } else {
-                Ok(retry_owner_outbox(store, &workspace_id, input))
-            }
+        self.run_unless_cancelled(token, move |store, _cache| {
+            Ok(retry_owner_outbox(store, &workspace_id, input))
         })
         .await
     }
@@ -1098,13 +1007,8 @@ impl ActorHandle {
                         store,
                         &root_dir,
                         MaterializationReplayScope {
-                            holds: None,
-                            workspace_id: &workspace_id,
                             self_writes: Some(self_writes.as_ref()),
-                            progress: None,
-                            file_outcomes_settled: false,
-                            released_hold_paths: None,
-                            planned_against_active_heads: false,
+                            ..MaterializationReplayScope::new(&workspace_id)
                         },
                         now_ms,
                         &NoFaults,
@@ -1216,10 +1120,7 @@ impl ActorHandle {
         source_sha256: String,
         token: CancellationToken,
     ) -> Result<Arc<MarkdownConversionConsent>, RuntimeError> {
-        self.run(move |store, _| {
-            if token.is_cancelled() {
-                return Err(RuntimeError::Cancelled);
-            }
+        self.run_unless_cancelled(token, move |store, _| {
             let marker = dohc_engine_collab::read_marker(store, &key)?;
             if marker
                 .as_ref()
@@ -1230,14 +1131,7 @@ impl ActorHandle {
             {
                 return Err(DomainError::ConflictStaleTarget.into());
             }
-            store.read_with(|conn| {
-                dohc_engine_collab::owner_outbox::draft::require_ordinary_write(conn, &key)?;
-                dohc_engine_collab::live_update_application::require_restore_generation(
-                    conn,
-                    &key,
-                    restore_generation,
-                )
-            })?;
+            store.read_with(|conn| require_ordinary_settle(conn, &key, restore_generation))?;
             let head = VersionedTextStore::new(store).read_text(
                 &key.workspace_id,
                 &key.version_id,
@@ -1477,10 +1371,7 @@ impl ActorHandle {
         now_ms: i64,
         token: CancellationToken,
     ) -> Result<(Option<String>, Option<SharingDeclined>), RuntimeError> {
-        self.run(move |store, doc_cache| {
-            if token.is_cancelled() {
-                return Err(RuntimeError::Cancelled);
-            }
+        self.run_unless_cancelled(token, move |store, doc_cache| {
             let Some(marker) = dohc_engine_collab::read_marker(store, &key)? else {
                 return Ok((None, None));
             };
@@ -1674,13 +1565,8 @@ impl ActorHandle {
                 store,
                 &materialization.root_dir,
                 MaterializationReplayScope {
-                    holds: None,
-                    workspace_id: &key.workspace_id,
                     self_writes: Some(materialization.self_writes.as_ref()),
-                    progress: None,
-                    file_outcomes_settled: false,
-                    released_hold_paths: None,
-                    planned_against_active_heads: false,
+                    ..MaterializationReplayScope::new(&key.workspace_id)
                 },
                 now_ms,
                 &NoFaults,
@@ -2003,6 +1889,11 @@ fn plan_scene_seed_assets(
         .collect()
 }
 
+fn invalid_scene(error: dohc_engine_collab::SceneImportError) -> RuntimeError {
+    let dohc_engine_collab::SceneImportError::Invalid { reason } = error;
+    RuntimeError::Domain(DomainError::InvalidInput { reason })
+}
+
 /// Where a Sketch's image belongs, derived from the Sketch and the image's
 /// own bytes.
 fn scene_asset_descriptor(
@@ -2018,11 +1909,7 @@ fn scene_asset_descriptor(
             &sha256,
             &file.mime_type,
         )
-        .map_err(|error| DomainError::InvalidInput {
-            reason: match error {
-                dohc_engine_collab::SceneImportError::Invalid { reason } => reason,
-            },
-        })?,
+        .map_err(invalid_scene)?,
     )?;
     Ok(ArtifactAssetDescriptor {
         id: file.id.clone(),
@@ -2044,10 +1931,7 @@ fn scene_asset_records(
             let descriptor = &asset.descriptor;
             encode_scene_asset_record(descriptor)
                 .map(|record| (descriptor.id.clone(), record))
-                .map_err(|error| {
-                    let dohc_engine_collab::SceneImportError::Invalid { reason } = error;
-                    RuntimeError::Domain(DomainError::InvalidInput { reason })
-                })
+                .map_err(invalid_scene)
         })
         .collect()
 }
@@ -2085,18 +1969,16 @@ fn validate_folded_scene_artifact_assets_on_store(
             if live_asset_ids.contains(asset.id.as_str()) {
                 continue;
             }
-            let folded_asset = folded
-                .assets
-                .get(&asset.id)
-                .ok_or(RuntimeError::YdocArtifactAssetsInvalid)?;
-            dohc_engine_sync::validate_scene_asset_with_store(conn, key, folded_asset)
+            dohc_engine_sync::validate_scene_asset_with_store(conn, key, asset)
                 .map_err(map_scene_asset_validation_error)?;
         }
         pending_scene_asset_jobs(conn, key, assets)
     })
 }
 
-/// The jobs that still owe these images their files.
+/// The jobs that still owe these images their files. Undo can restore an
+/// image with a newer write after deletion cancelled its first one. Switch
+/// job generations are timestamps and cannot supersede a moment order.
 fn pending_scene_asset_jobs(
     conn: &rusqlite::Connection,
     key: &DocKey,
@@ -2108,11 +1990,19 @@ fn pending_scene_asset_jobs(
     }
     let mut statement = conn
         .prepare_cached(
-            "SELECT job_id,status FROM materialization_jobs \
-             WHERE workspace_id = ?1 AND target_path = ?2 \
-               AND content_sha256 = ?3 AND operation = 'write' \
-               AND status != 'complete' \
-             ORDER BY job_id",
+            "SELECT j.job_id, j.status FROM materialization_jobs j
+             WHERE j.workspace_id = ?1 AND j.target_path = ?2
+               AND j.content_sha256 = ?3 AND j.operation = 'write'
+               AND j.status != 'complete'
+               AND (j.status != 'cancelled' OR j.job_id GLOB 'version-switch-*' OR NOT EXISTS (
+                   SELECT 1 FROM materialization_jobs newer
+                   WHERE newer.workspace_id = j.workspace_id AND newer.target_path = j.target_path
+                     AND newer.content_sha256 = j.content_sha256 AND newer.operation = 'write'
+                     AND newer.status IN ('pending','complete')
+                     AND newer.job_id NOT GLOB 'version-switch-*'
+                     AND newer.target_generation > j.target_generation
+               ))
+             ORDER BY j.job_id",
         )
         .map_err(|error| DomainError::Storage(StorageError::corrupt_public(error)))?;
     for asset in assets {
@@ -2245,17 +2135,6 @@ fn install_scene_asset_in_tx(
             reason: "scene asset path is already bound to different content".to_owned(),
         });
     }
-    let version_is_active: bool = tx
-        .query_row(
-            "SELECT ?2 = COALESCE( \
-                 (SELECT version_id FROM active_versions WHERE workspace_id = ?1), \
-                 (SELECT main_version_id FROM versioned_workspaces WHERE workspace_id = ?1))",
-            params![key.workspace_id, key.version_id],
-            |row| row.get(0),
-        )
-        .map_err(|error| CollabError::Corrupt {
-            reason: format!("scene asset active-version lookup failed: {error}"),
-        })?;
     dohc_engine_domain::write_binary_file_in_tx(
         tx,
         &dohc_engine_domain::WriteBinaryFile {
@@ -2269,7 +2148,8 @@ fn install_scene_asset_in_tx(
             metadata_summary: Some(summary.to_owned()),
             metadata_correlation_id: correlation_id.map(str::to_owned),
             author_json: None,
-            materialize: version_is_active.then_some(Preimage::Absent),
+            // The domain only queues a write for the active version.
+            materialize: Some(Preimage::Absent),
             now_ms,
         },
     )
@@ -2413,20 +2293,12 @@ fn seed_scene_from_artifact_on_store(
     } else {
         artifact
     })
-    .map_err(|error| match error {
-        dohc_engine_collab::SceneImportError::Invalid { reason } => {
-            RuntimeError::Domain(DomainError::InvalidInput { reason })
-        }
-    })?;
+    .map_err(invalid_scene)?;
     let assets = plan_scene_seed_assets(key, path, artifact_moment_id, imported.files)?;
-    let asset_update = encode_scene_asset_records(&scene_asset_records(&assets)?).map_err(
-        |error| match error {
-            dohc_engine_collab::SceneImportError::Invalid { reason } => {
-                RuntimeError::Domain(DomainError::InvalidInput { reason })
-            }
-        },
-    )?;
+    let asset_update =
+        encode_scene_asset_records(&scene_asset_records(&assets)?).map_err(invalid_scene)?;
     let seed_update = dohc_engine_collab::merge_updates(&[imported.initial_update, asset_update])?;
+    let artifact_sha256 = hex_sha256(artifact.as_bytes());
     // Groups the asset moments in history. Not an idempotency key: archive
     // deletes the lineage, but a request ledger row would outlive it.
     let correlation_id = format!(
@@ -2438,7 +2310,7 @@ fn seed_scene_from_artifact_on_store(
                 key.version_id,
                 key.object_id,
                 artifact_moment_id,
-                hex_sha256(artifact.as_bytes())
+                artifact_sha256
             )
             .as_bytes()
         )
@@ -2464,6 +2336,7 @@ fn seed_scene_from_artifact_on_store(
             ensure_parent_row: true,
             require_empty_lineage: true,
             is_seed: true,
+            seed_source_sha256: Some(&artifact_sha256),
             ..Default::default()
         },
         faults,
@@ -2612,7 +2485,6 @@ fn conflict_open_for_key(store: &EngineStore, key: &DocKey) -> Result<bool, Runt
 
 struct PreparedYdocOpen {
     head: Option<dohc_engine_domain::TextSnapshot>,
-    head_sha: Option<String>,
     key: DocKey,
     expected_key_matches: bool,
     restore_generation: Option<i64>,
@@ -2645,7 +2517,6 @@ fn prepare_ydoc_open_prefix(
     ensure_mutation_version_on_store(store, workspace_id, version_id, now_ms, &NoFaults)?;
     let head =
         VersionedTextStore::new(store).read_text(workspace_id, version_id, &canonical_path)?;
-    let head_sha = head.as_ref().map(|snapshot| snapshot.blob_sha256.clone());
     let object_id = match head.as_ref() {
         Some(snapshot) => snapshot.object_id.clone(),
         None => {
@@ -2705,7 +2576,6 @@ fn prepare_ydoc_open_prefix(
     }
     Ok(PreparedYdocOpen {
         head,
-        head_sha,
         key,
         expected_key_matches,
         restore_generation,
@@ -2733,7 +2603,7 @@ fn ydoc_open_probe_on_store(
     )?;
     Ok(YdocOpenProbe {
         key: prepared.key,
-        head_blob_sha256: prepared.head_sha,
+        head_blob_sha256: prepared.head.map(|snapshot| snapshot.blob_sha256),
     })
 }
 
@@ -2753,7 +2623,6 @@ pub(super) fn ydoc_open_state_on_store(
 ) -> Result<YdocOpenState, RuntimeError> {
     let PreparedYdocOpen {
         head,
-        head_sha,
         key,
         expected_key_matches,
         restore_generation,
@@ -2825,7 +2694,8 @@ pub(super) fn ydoc_open_state_on_store(
         let unsaved = match head.as_ref() {
             Some(snapshot) if !ydoc_file_holds_head(store, &key, Some(snapshot))? => {
                 loaded_for_reset
-                    .and_then(|persisted| persisted.doc.project(ContentKind::Richdoc).ok())
+                    .map(|persisted| persisted.doc.project(ContentKind::Richdoc))
+                    .transpose()?
                     .map(|projection| (snapshot.path.clone(), projection.content))
             }
             _ => None,
@@ -2849,16 +2719,8 @@ pub(super) fn ydoc_open_state_on_store(
                 .map_err(StorageError::persist_public)?;
             dohc_engine_collab::author_coverage::reset_in(tx, &key, false)
                 .map_err(StorageError::persist_public)?;
-            tx.execute(
-                "DELETE FROM ydoc_updates                  WHERE workspace_id = ?1 AND version_id = ?2 AND object_id = ?3",
-                params![key.workspace_id, key.version_id, key.object_id],
-            )
-            .map_err(StorageError::persist_public)?;
-            tx.execute(
-                "DELETE FROM ydoc_snapshots                  WHERE workspace_id = ?1 AND version_id = ?2 AND object_id = ?3",
-                params![key.workspace_id, key.version_id, key.object_id],
-            )
-            .map_err(StorageError::persist_public)?;
+            dohc_engine_collab::durable::delete_lineage_rows_in_tx(tx, &key)
+                .map_err(StorageError::persist_public)?;
             tx.execute(
                 "UPDATE ydoc_docs SET head_update_seq = 0, head_snapshot_seq = 0,                  last_settled_sha = NULL, settled_update_seq = NULL, seed_source_sha256 = NULL, updated_at_ms = ?4                  WHERE workspace_id = ?1 AND version_id = ?2 AND object_id = ?3",
                 params![key.workspace_id, key.version_id, key.object_id, now_ms],
@@ -3150,7 +3012,7 @@ pub(super) fn ydoc_open_state_on_store(
                 blob_sha256: snapshot.blob_sha256.clone(),
             }
         }),
-        head_blob_sha256: head_sha,
+        head_blob_sha256: head.as_ref().map(|snapshot| snapshot.blob_sha256.clone()),
         key,
         content_kind,
         regime,
@@ -3213,9 +3075,6 @@ pub(super) fn ydoc_record_update_on_store(
     // transaction as the append. This keeps blob-before-log order and TS
     // parity. Local-only lineages journal nothing; their workspace file is the
     // artifact.
-    let journal_key = key.clone();
-    let journal_path = path.to_owned();
-    let journal_kind = content_kind;
     match dohc_engine_collab::record_local_update(
         store,
         doc_cache,
@@ -3266,9 +3125,9 @@ pub(super) fn ydoc_record_update_on_store(
             }
             if !journal_local_append_in_tx(
                 tx,
-                &journal_key,
-                &journal_path,
-                journal_kind,
+                key,
+                path,
+                content_kind,
                 update,
                 actor_origin_id.as_deref(),
                 attribution.as_ref(),
@@ -3293,7 +3152,7 @@ pub(super) fn ydoc_record_update_on_store(
             if let (true, Some(facts)) = (claim_triggers, outcome.record_facts.as_ref()) {
                 automation_claims = dohc_engine_domain::claim_automation_triggers_in_tx(
                     tx,
-                    &journal_key.workspace_id,
+                    &key.workspace_id,
                     facts,
                     now_ms,
                 )
@@ -3461,12 +3320,9 @@ fn send_unchanged_owner_save(
     if !publishes {
         return Ok(());
     }
-    match store.write_with(faults, |tx| {
+    super::committed(store.write_with(faults, |tx| {
         journal_owner_save_outbound_in_tx(tx, key, moment_id)
-    })? {
-        TxnOutcome::Committed(()) => Ok(()),
-        TxnOutcome::Crashed { .. } => Err(RuntimeError::OperationCrashed),
-    }
+    })?)
 }
 
 /// Record that the workspace file holds this lineage up to its current head,
@@ -3565,10 +3421,7 @@ fn record_file_holds_head(
         }
         settled_collection_record_reconcile_required_in_tx(tx, key, path, richdoc).map_err(Into::into)
     })?;
-    match recorded {
-        TxnOutcome::Committed(required) => Ok(required),
-        TxnOutcome::Crashed { .. } => Err(RuntimeError::OperationCrashed),
-    }
+    super::committed(recorded)
 }
 
 fn reconcile_author_coverage(
@@ -3591,12 +3444,22 @@ fn reconcile_author_coverage(
     if !unresolved {
         return Ok(true);
     }
-    match store.write_with(faults, |tx| {
+    super::committed(store.write_with(faults, |tx| {
         dohc_engine_collab::author_coverage::reconcile_in(tx, key, now_ms)
-    })? {
-        TxnOutcome::Committed(resolved) => Ok(resolved),
-        TxnOutcome::Crashed { .. } => Err(RuntimeError::OperationCrashed),
-    }
+    })?)
+}
+
+/// Leave a page that is set aside out of the folder. History has its text, so
+/// its writes end as done rather than failed, and its authors stay credited.
+fn end_write_of_page_set_aside(
+    store: &mut EngineStore,
+    key: &DocKey,
+    now_ms: i64,
+    faults: &dyn FaultInjector,
+) -> Result<(), RuntimeError> {
+    super::committed(store.write_with(faults, |tx| {
+        dohc_engine_collab::author_coverage::supersede_in(tx, key, now_ms)
+    })?)
 }
 
 fn compensate_author_coverage(
@@ -3606,12 +3469,9 @@ fn compensate_author_coverage(
     now_ms: i64,
     faults: &dyn FaultInjector,
 ) -> Result<(), RuntimeError> {
-    match store.write_with(faults, |tx| {
+    super::committed(store.write_with(faults, |tx| {
         dohc_engine_collab::author_coverage::compensate_in(tx, key, Some(moment_id), now_ms)
-    })? {
-        TxnOutcome::Committed(()) => Ok(()),
-        TxnOutcome::Crashed { .. } => Err(RuntimeError::OperationCrashed),
-    }
+    })?)
 }
 
 /// `taken_sha256` is an outside save the owner draft took in, which the
@@ -3755,12 +3615,9 @@ fn settled_collection_record_reconcile_required(
     richdoc: bool,
     faults: &dyn FaultInjector,
 ) -> Result<bool, RuntimeError> {
-    match store.write_with(faults, |tx| {
+    super::committed(store.write_with(faults, |tx| {
         settled_collection_record_reconcile_required_in_tx(tx, key, path, richdoc)
-    })? {
-        TxnOutcome::Committed(required) => Ok(required),
-        TxnOutcome::Crashed { .. } => Err(RuntimeError::OperationCrashed),
-    }
+    })?)
 }
 
 /// One settle of a note: what the caller expects of it, and why it settles.
@@ -3864,81 +3721,75 @@ pub(super) fn ydoc_settle_on_store(
         // Persist the retry before the async driver starts the requested preparation.
         let head = dohc_engine_collab::read_last_settled_sha(store, key)?
             .or_else(|| request.expected_head_sha.clone());
-        match store.write_with(&NoFaults, |tx| -> Result<(), RuntimeError> {
-            let marker =
-                dohc_engine_collab::read_marker_in(tx, key)?.ok_or(CollabError::NoMarker)?;
-            if marker.lineage_claim_id.as_deref() != expected_lineage_claim_id {
-                return Err(CollabError::LineageWriteStale {
-                    expected: expected_lineage_claim_id.map(ToOwned::to_owned),
-                    observed: marker.lineage_claim_id,
+        super::committed(
+            store.write_with(&NoFaults, |tx| -> Result<(), RuntimeError> {
+                let marker =
+                    dohc_engine_collab::read_marker_in(tx, key)?.ok_or(CollabError::NoMarker)?;
+                if marker.lineage_claim_id.as_deref() != expected_lineage_claim_id {
+                    return Err(CollabError::LineageWriteStale {
+                        expected: expected_lineage_claim_id.map(ToOwned::to_owned),
+                        observed: marker.lineage_claim_id,
+                    }
+                    .into());
                 }
-                .into());
-            }
-            let mut retry = SettleRetry {
-                expected_head_sha256: head.clone(),
-                restore_generation,
-                use_reader: request.use_reader,
-                head_update_seq: None,
-            };
-            let mut owed = WriteObligation {
-                order: 0,
-                key: key.clone(),
-                lineage_claim_id: marker.lineage_claim_id.clone().unwrap_or_default(),
-                operation_id: operation_id.clone(),
-                kind: purpose.obligation_kind(),
-                path: path.to_owned(),
-                retry_inputs: live_audit
-                    .map_or_else(|| retry.to_value(), |audit| audit.markdown_retry_inputs()),
-                held_checkpoint_sha256: None,
-                held_head_sha256: head.clone(),
-                source_sha256: None,
-                settled_head_sha256: None,
-            };
-            if live_audit.is_none() {
-                dohc_engine_collab::owner_outbox::draft::require_ordinary_write(tx, key)?;
-                dohc_engine_collab::live_update_application::require_restore_generation(
-                    tx,
-                    key,
+                let mut retry = SettleRetry {
+                    expected_head_sha256: head.clone(),
                     restore_generation,
-                )?;
-                if let Some(retry) = write_obligations::AuditedRetry::adopted_owner_in(
-                    tx,
-                    key,
-                    marker.head_update_seq,
-                )? {
-                    owed.kind = WriteObligationKind::AuditedSettle;
-                    owed.operation_id = retry.operation_id();
-                    owed.retry_inputs =
-                        serde_json::to_value(retry).map_err(StorageError::persist_public)?;
+                    use_reader: request.use_reader,
+                    head_update_seq: None,
+                };
+                let mut owed = WriteObligation {
+                    order: 0,
+                    key: key.clone(),
+                    lineage_claim_id: marker.lineage_claim_id.clone().unwrap_or_default(),
+                    operation_id: operation_id.clone(),
+                    kind: purpose.obligation_kind(),
+                    path: path.to_owned(),
+                    retry_inputs: live_audit
+                        .map_or_else(|| retry.to_value(), |audit| audit.markdown_retry_inputs()),
+                    held_checkpoint_sha256: None,
+                    held_head_sha256: head.clone(),
+                    source_sha256: None,
+                    settled_head_sha256: None,
+                };
+                if live_audit.is_none() {
+                    require_ordinary_settle(tx, key, restore_generation)?;
+                    if let Some(retry) = write_obligations::AuditedRetry::adopted_owner_in(
+                        tx,
+                        key,
+                        marker.head_update_seq,
+                    )? {
+                        owed.kind = WriteObligationKind::AuditedSettle;
+                        owed.operation_id = retry.operation_id();
+                        owed.retry_inputs =
+                            serde_json::to_value(retry).map_err(StorageError::persist_public)?;
+                    }
                 }
-            }
-            // A preparation retry must not erase a previously confirmed hold or its dismissal identity.
-            if let Some(previous) = write_obligations::pending_in(tx, &key.workspace_id)?
-                .into_iter()
-                .find(|row| {
-                    row.key == *key
-                        && row.lineage_claim_id == owed.lineage_claim_id
-                        && row.kind == owed.kind
-                        && row.operation_id == owed.operation_id
-                })
-            {
-                if owed.kind != WriteObligationKind::AuditedSettle {
-                    retry.head_update_seq = previous.settle_retry()?.head_update_seq;
-                    owed.retry_inputs = retry.to_value();
+                // A preparation retry must not erase a previously confirmed hold or its dismissal identity.
+                if let Some(previous) = write_obligations::pending_in(tx, &key.workspace_id)?
+                    .into_iter()
+                    .find(|row| {
+                        row.key == *key
+                            && row.lineage_claim_id == owed.lineage_claim_id
+                            && row.kind == owed.kind
+                            && row.operation_id == owed.operation_id
+                    })
+                {
+                    if owed.kind != WriteObligationKind::AuditedSettle {
+                        retry.head_update_seq = previous.settle_retry()?.head_update_seq;
+                        owed.retry_inputs = retry.to_value();
+                    }
+                    owed.held_checkpoint_sha256 = previous.held_checkpoint_sha256;
+                    owed.held_head_sha256 = previous.held_head_sha256;
                 }
-                owed.held_checkpoint_sha256 = previous.held_checkpoint_sha256;
-                owed.held_head_sha256 = previous.held_head_sha256;
-            }
-            if owed.kind == WriteObligationKind::AuditedSettle {
-                write_obligations::record_audited_in(tx, &owed, now_ms)?;
-            } else {
-                write_obligations::record_in(tx, &owed, now_ms)?;
-            }
-            Ok(())
-        })? {
-            TxnOutcome::Committed(()) => {}
-            TxnOutcome::Crashed { .. } => return Err(RuntimeError::OperationCrashed),
-        }
+                if owed.kind == WriteObligationKind::AuditedSettle {
+                    write_obligations::record_audited_in(tx, &owed, now_ms)?;
+                } else {
+                    write_obligations::record_in(tx, &owed, now_ms)?;
+                }
+                Ok(())
+            })?,
+        )?;
     } else if matches!(&result, Ok(YdocSettleOutcome::Settled(_))) && live_audit.is_none() {
         // Equality and replay can complete a preparation intent without entering the write transaction.
         let lineage_claim_id = expected_lineage_claim_id.unwrap_or("");
@@ -3976,12 +3827,9 @@ pub(super) fn ydoc_settle_on_store(
                     && owed.operation_id == operation_id
                     && owed.kind == obligation_kind
             }) {
-                match store.write_with(&NoFaults, |tx| {
+                super::committed(store.write_with(&NoFaults, |tx| {
                     write_obligations::complete_in(tx, &owed, now_ms)
-                })? {
-                    TxnOutcome::Committed(()) => {}
-                    TxnOutcome::Crashed { .. } => return Err(RuntimeError::OperationCrashed),
-                }
+                })?)?;
             }
         }
     }
@@ -4114,7 +3962,16 @@ fn ydoc_settle_attempt_on_store(
             }
         }
     }
-    reconcile_author_coverage(store, key, now_ms, faults)?;
+    // What is at the path of a page that is set aside is the person's own, so
+    // the page is saved in History only.
+    let aside = store.read_with(|conn| {
+        dohc_engine_domain::is_set_aside_in(conn, &key.workspace_id, &key.version_id, path)
+    })?;
+    if aside {
+        end_write_of_page_set_aside(store, key, now_ms, faults)?;
+    } else {
+        reconcile_author_coverage(store, key, now_ms, faults)?;
+    }
     let witness_resolver = doc_cache.reader_resolver.clone();
     let reader_resolver = if use_reader {
         doc_cache.reader_resolver.clone()
@@ -4274,13 +4131,8 @@ fn ydoc_settle_attempt_on_store(
                     store,
                     root_dir,
                     MaterializationReplayScope {
-                        holds: None,
-                        workspace_id: &key.workspace_id,
                         self_writes: Some(self_writes),
-                        progress: None,
-                        file_outcomes_settled: false,
-                        released_hold_paths: None,
-                        planned_against_active_heads: false,
+                        ..MaterializationReplayScope::new(&key.workspace_id)
                     },
                     now_ms,
                     faults,
@@ -4326,9 +4178,7 @@ fn ydoc_settle_attempt_on_store(
                         path: current.path.clone(),
                     });
                 }
-                JobOutcome::Completed | JobOutcome::AlreadyMaterialized => {
-                    reconcile_author_coverage(store, key, now_ms, faults)?;
-                }
+                JobOutcome::Completed | JobOutcome::AlreadyMaterialized => {}
                 JobOutcome::Blocked => {
                     // Disk did not move and the committed marker still
                     // describes the durable pending job. Preserve it so the
@@ -4368,14 +4218,16 @@ fn ydoc_settle_attempt_on_store(
     // probe that materialization uses. This must precede the settle transaction:
     // compensating only the marker after a rival is found would leave the new
     // head, moment, search row, and materialization job committed.
-    let bootstrap_absent = live_audit.is_some_and(|audit| {
-        head_probe.as_ref().is_some_and(|head| {
-            audit.permits_absent_bootstrap(&head.latest_moment_id, &head.blob_sha256)
+    let bootstrap_absent = !aside
+        && live_audit.is_some_and(|audit| {
+            head_probe.as_ref().is_some_and(|head| {
+                audit.permits_absent_bootstrap(&head.latest_moment_id, &head.blob_sha256)
+            })
         })
-    }) && matches!(
-        probe_projection_target(root_dir, path, ProjectionTargetKind::Plaintext),
-        ProjectionTargetState::Absent
-    );
+        && matches!(
+            probe_projection_target(root_dir, path, ProjectionTargetKind::Plaintext),
+            ProjectionTargetState::Absent
+        );
     let taken = if bootstrap_absent {
         None
     } else {
@@ -4388,6 +4240,8 @@ fn ydoc_settle_attempt_on_store(
     };
     let disk_preimage = if bootstrap_absent {
         Some(Preimage::Absent)
+    } else if aside {
+        probe_sha.clone().map(Preimage::Present)
     } else {
         ydoc_settle_disk_preimage(
             root_dir,
@@ -4443,7 +4297,7 @@ fn ydoc_settle_attempt_on_store(
             sha256: current.blob_sha256,
             // Any pending job for this head was replayed above, and a Blocked
             // replay returns Err rather than reaching here.
-            materialized: true,
+            materialized: !aside,
             collection_reconcile_required,
             projection,
         })));
@@ -4481,7 +4335,7 @@ fn ydoc_settle_attempt_on_store(
             path: current.path,
             content: inband_settled_content(current.text),
             sha256: current.blob_sha256,
-            materialized: true,
+            materialized: !aside,
             collection_reconcile_required,
             projection,
         })));
@@ -4519,8 +4373,7 @@ fn ydoc_settle_attempt_on_store(
         witness_source_sha256,
     } = projection;
     let projected_text = settled_content_override.unwrap_or(ydoc_projected_text);
-    let pending_temp = root_guard
-        .is_none()
+    let pending_temp = (root_guard.is_none() && !aside)
         .then(|| {
             let previous_moment = head_probe
                 .as_ref()
@@ -4714,6 +4567,10 @@ fn ydoc_settle_attempt_on_store(
             coverage: Coverage::AwaitingWrite { moment_id: &result.moment.moment_id, accepted_prefix: settles_prefix },
         }, now_ms)
         .map_err(|error| DomainError::Storage(StorageError::persist_public(error)))?;
+        if aside {
+            dohc_engine_collab::author_coverage::supersede_in(tx, key, now_ms)
+                .map_err(|error| DomainError::Storage(StorageError::persist_public(error)))?;
+        }
         if uses_consent {
             write_obligations::record_in(tx, &WriteObligation {
                 kind: WriteObligationKind::WitnessRefresh,
@@ -4841,20 +4698,31 @@ fn ydoc_settle_attempt_on_store(
     );
     let prepared =
         pending_temp.map_or_else(PreparedTemps::default, |temp| temp.finish(store, &job));
-    let job_outcome = materialize_one_prepared(
-        store,
-        root_dir,
-        &job,
-        &MaterializeOptions {
-            holds: None,
-            policy: DurabilityPolicy::per_os(),
-            replacer: &StdReplacer,
-            backoff: &StdBackoff,
-            now_ms,
-            faults,
-        },
-        &prepared,
-    );
+    let job_outcome = if aside {
+        Ok(JobOutcome::Blocked)
+    } else {
+        materialize_one_prepared(
+            store,
+            root_dir,
+            &job,
+            &MaterializeOptions {
+                holds: None,
+                policy: DurabilityPolicy::per_os(),
+                replacer: &StdReplacer,
+                backoff: &StdBackoff,
+                now_ms,
+                faults,
+            },
+            &prepared,
+        )
+    };
+    let retract = || {
+        self_writes.retract(
+            &key.workspace_id,
+            &write.snapshot.path,
+            &write.snapshot.blob_sha256,
+        )
+    };
     let job_outcome = match job_outcome {
         Ok(outcome) => outcome,
         Err(error) => {
@@ -4869,22 +4737,14 @@ fn ydoc_settle_attempt_on_store(
             // retry through the idempotent no-op branch, which replays the
             // pending job. Only the in-memory suppression identity is
             // retracted; the no-op replay re-records it before the replace.
-            self_writes.retract(
-                &key.workspace_id,
-                &write.snapshot.path,
-                &write.snapshot.blob_sha256,
-            );
+            retract();
             return Err(error.into());
         }
     };
     let mut materialized = true;
     match job_outcome {
         JobOutcome::Parked => {
-            self_writes.retract(
-                &key.workspace_id,
-                &write.snapshot.path,
-                &write.snapshot.blob_sha256,
-            );
+            retract();
             return Err(RuntimeError::CaptureFileHeld {
                 path: write.snapshot.path.clone(),
             });
@@ -4899,21 +4759,14 @@ fn ydoc_settle_attempt_on_store(
             // report the committed settle — but say plainly that disk did not
             // move, so no caller reports the document as saved over an
             // artifact that never changed. The retry records the suppression
-            // identity again before its replace.
-            self_writes.retract(
-                &key.workspace_id,
-                &write.snapshot.path,
-                &write.snapshot.blob_sha256,
-            );
+            // identity again before its replace. A page set aside has no write
+            // pending, and it is as true of it that the disk did not move.
+            retract();
             materialized = false;
         }
         JobOutcome::Conflict | JobOutcome::Superseded => {
             compensate_author_coverage(store, key, &write.moment.moment_id, now_ms, faults)?;
-            self_writes.retract(
-                &key.workspace_id,
-                &write.snapshot.path,
-                &write.snapshot.blob_sha256,
-            );
+            retract();
             return Err(dohc_engine_domain::DomainError::ConflictStaleTarget.into());
         }
         JobOutcome::Crashed(_) => return Err(RuntimeError::OperationCrashed),
@@ -4987,12 +4840,7 @@ pub(super) fn refresh_markdown_witnesses_on_store(
         });
         if source.as_deref() != owed.source_sha256.as_deref() {
             match store.write_with(&dohc_engine_storage::NoFaults, |tx| {
-                dohc_engine_collab::owner_outbox::draft::require_ordinary_write(tx, key)?;
-                dohc_engine_collab::live_update_application::require_restore_generation(
-                    tx,
-                    key,
-                    restore_generation,
-                )?;
+                require_ordinary_settle(tx, key, restore_generation)?;
                 let current_marker =
                     dohc_engine_collab::read_marker_in(tx, key)?.ok_or(CollabError::NoMarker)?;
                 if current_marker.lineage_claim_id != marker.lineage_claim_id
@@ -5584,13 +5432,8 @@ fn materialize_ydoc_drain(
         Ok::<_, StorageError>((writes, selected))
     })?;
     let scope = MaterializationReplayScope {
-        holds: None,
-        workspace_id: &key.workspace_id,
         self_writes: Some(materialization.self_writes.as_ref()),
-        progress: None,
-        file_outcomes_settled: false,
-        released_hold_paths: None,
-        planned_against_active_heads: false,
+        ..MaterializationReplayScope::new(&key.workspace_id)
     };
     // Every write the document still owes its file, not only the head's: an
     // earlier write that did not land stays owed, and the head's write
@@ -5720,13 +5563,8 @@ fn ydoc_write_state_on_store(
         store,
         &materialization.root_dir,
         MaterializationReplayScope {
-            holds: None,
-            workspace_id: &key.workspace_id,
             self_writes: Some(materialization.self_writes.as_ref()),
-            progress: None,
-            file_outcomes_settled: false,
-            released_hold_paths: None,
-            planned_against_active_heads: false,
+            ..MaterializationReplayScope::new(&key.workspace_id)
         },
         now_ms,
         faults,
@@ -5786,6 +5624,67 @@ mod scene_seed_transaction_tests {
     use super::*;
     use dohc_engine_storage::FaultPoint;
     use dohc_engine_testkit::{ScratchDir, ScriptedFaults};
+
+    #[test]
+    fn restored_asset_supersedes_its_earlier_cancelled_write() {
+        use dohc_engine_storage::{
+            MaterializationJobSpec, cancel_pending_jobs_for_path, enqueue_job, mark_job_complete,
+        };
+        let (_scratch, _, mut store) = dohc_engine_testkit::open_store();
+        let key = DocKey::new("ws", "main", "scene").unwrap();
+        let asset = ArtifactAssetDescriptor {
+            id: "photo".into(),
+            path: "assets/photo.png".into(),
+            sha256: store.put_binary_blob(b"photo").unwrap(),
+            mime_type: "image/png".into(),
+            created: 1,
+            last_retrieved: None,
+            version: None,
+        };
+        let job = |generation| MaterializationJobSpec {
+            job_id: format!("binary-mat_photo-{generation}"),
+            workspace_id: key.workspace_id.clone(),
+            target_path: asset.path.clone(),
+            content_sha256: asset.sha256.clone(),
+            preimage: Preimage::Absent,
+            target_generation: generation,
+            now_ms: generation,
+        };
+        store
+            .write_with(&NoFaults, |tx| {
+                let pending = || pending_scene_asset_jobs(tx, &key, std::slice::from_ref(&asset));
+                enqueue_job(tx, &job(1))?;
+                cancel_pending_jobs_for_path(tx, &key.workspace_id, &asset.path, 2)?;
+                assert!(matches!(
+                    pending(),
+                    Err(RuntimeError::YdocArtifactAssetsInvalid)
+                ));
+                // A switch uses a timestamp, even when its file is older.
+                let switch = MaterializationJobSpec {
+                    job_id: "version-switch-mat_photo".into(),
+                    now_ms: 2,
+                    ..job(10_000)
+                };
+                enqueue_job(tx, &switch)?;
+                mark_job_complete(tx, &switch.job_id, 2)?;
+                assert!(matches!(
+                    pending(),
+                    Err(RuntimeError::YdocArtifactAssetsInvalid)
+                ));
+                enqueue_job(tx, &job(3))?;
+                assert_eq!(pending()?, vec![job(3).job_id]);
+                mark_job_complete(tx, &job(3).job_id, 4)?;
+                assert!(pending()?.is_empty());
+                enqueue_job(tx, &job(5))?;
+                cancel_pending_jobs_for_path(tx, &key.workspace_id, &asset.path, 6)?;
+                assert!(matches!(
+                    pending(),
+                    Err(RuntimeError::YdocArtifactAssetsInvalid)
+                ));
+                Ok::<_, RuntimeError>(())
+            })
+            .unwrap();
+    }
 
     #[test]
     fn scene_seed_rolls_back_lineage_assets_and_outbound_work_as_one_unit() {
@@ -6466,6 +6365,178 @@ mod wave2_open_and_cache_tests {
         supervisor.close(&db).unwrap();
     }
 
+    #[test]
+    fn ydoc_open_keeps_unsaved_legacy_edits_when_projection_fails() {
+        use yrs::{Map, ReadTxn, StateVector, Transact};
+
+        let (_scratch, _, mut store) = dohc_engine_testkit::open_store();
+        let key = DocKey::new("ws", "main", "note").unwrap();
+        let mut text = VersionedTextStore::new(&mut store);
+        text.ensure_main_version("ws", "main", 1, &NoFaults)
+            .unwrap();
+        text.write_text(
+            &write_text_input("ws", "main", "note", "note.md", "Saved", "saved", 2),
+            &NoFaults,
+        )
+        .unwrap();
+
+        // A legacy note kept the previous body with its frontmatter. It
+        // cannot safely reuse that source when projecting the new body.
+        let legacy = yrs::Doc::new();
+        let meta = legacy.get_or_insert_map("meta");
+        meta.insert(
+            &mut legacy.transact_mut(),
+            "dohcFrontmatterSource",
+            "---\ntitle: Plan\n---\n\nSaved",
+        );
+        let draft = Ydoc::wire();
+        draft
+            .apply(
+                &legacy
+                    .transact()
+                    .encode_state_as_update_v1(&StateVector::default()),
+            )
+            .unwrap();
+        draft.richdoc_append_paragraph("Not yet saved");
+        let mut cache = WriterDocCache::new();
+        dohc_engine_collab::record_local_update(
+            &mut store,
+            &mut cache,
+            &key,
+            &draft.encode_full_state(),
+            LocalAppend {
+                marker: Some(MarkerCreation {
+                    path: Some("note.md"),
+                    content_kind: ContentKind::Richdoc,
+                    regime: Regime::LocalOnly,
+                }),
+                ..Default::default()
+            },
+            &NoFaults,
+            3,
+            |_, _, _| Ok(()),
+        )
+        .unwrap();
+        let load = |store: &EngineStore| {
+            dohc_engine_collab::load_persisted(store, &key)
+                .unwrap()
+                .unwrap()
+        };
+        let before = load(&store);
+        assert_eq!(before.doc.note_schema_version(), 1);
+        assert_eq!(
+            before.marker.lineage_claim_status,
+            LineageClaimStatus::Unclaimed
+        );
+        assert!(matches!(
+            before.doc.project(ContentKind::Richdoc),
+            Err(CollabError::FrontmatterEditRefused)
+        ));
+
+        let opened = ydoc_open_state_on_store(
+            &mut store,
+            &mut cache,
+            "ws",
+            4,
+            true,
+            Some(&key),
+            "main",
+            "note.md",
+            Some(ContentKind::Richdoc),
+            true,
+            &CancellationToken::new(),
+        );
+        assert!(
+            matches!(
+                opened,
+                Err(RuntimeError::Collab(CollabError::FrontmatterEditRefused))
+            ),
+            "{opened:?}"
+        );
+        let after = load(&store);
+        assert_eq!(after.marker, before.marker);
+        assert_eq!(
+            after.doc.encode_full_state(),
+            before.doc.encode_full_state()
+        );
+    }
+
+    fn append_retired(
+        store: &mut EngineStore,
+        cache: &mut WriterDocCache,
+        key: &DocKey,
+        path: &str,
+        content_kind: ContentKind,
+        update: &[u8],
+    ) -> Result<(), RuntimeError> {
+        VersionedTextStore::new(store).ensure_main_version(
+            &key.workspace_id,
+            &key.version_id,
+            1,
+            &NoFaults,
+        )?;
+        store.write_with(&NoFaults, |tx| {
+            tx.execute("INSERT INTO file_objects (workspace_id, object_id, created_at_ms) VALUES (?1, ?2, 1)",
+                params![key.workspace_id, key.object_id]).map_err(StorageError::persist_public)?;
+            Ok::<_, StorageError>(())
+        })?;
+        dohc_engine_collab::record_local_update(
+            store,
+            cache,
+            key,
+            update,
+            LocalAppend {
+                marker: Some(MarkerCreation {
+                    path: Some(path),
+                    content_kind,
+                    regime: Regime::LocalOnly,
+                }),
+                ..Default::default()
+            },
+            &NoFaults,
+            2,
+            |_, _, _| Ok(()),
+        )?;
+        Ok(())
+    }
+
+    fn mark_settled(
+        tx: &rusqlite::Transaction<'_>,
+        key: &DocKey,
+        bytes: &[u8],
+    ) -> Result<(), StorageError> {
+        tx.execute(
+            "UPDATE ydoc_docs SET last_settled_sha=?4 WHERE workspace_id=?1 AND version_id=?2 AND object_id=?3",
+            params![key.workspace_id, key.version_id, key.object_id, hex_sha256(bytes)],
+        )
+        .map_err(StorageError::persist_public)?;
+        Ok(())
+    }
+
+    async fn lineage_counts(actor: &ActorHandle, key: DocKey) -> (i64, i64, i64) {
+        const COUNTS: &str = "SELECT head_update_seq,
+            (SELECT COUNT(*) FROM ydoc_updates
+             WHERE workspace_id=?1 AND version_id=?2 AND object_id=?3),
+            (SELECT COUNT(*) FROM ydoc_deferred_updates
+             WHERE workspace_id=?1 AND version_id=?2 AND object_id=?3)
+            FROM ydoc_docs WHERE workspace_id=?1 AND version_id=?2 AND object_id=?3";
+        actor
+            .run(move |store, _| {
+                store
+                    .read_with(|conn| {
+                        conn.query_row(
+                            COUNTS,
+                            params![key.workspace_id, key.version_id, key.object_id],
+                            |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?)),
+                        )
+                        .map_err(StorageError::corrupt_public)
+                    })
+                    .map_err(RuntimeError::from)
+            })
+            .await
+            .unwrap()
+    }
+
     #[tokio::test]
     async fn ydoc_open_retired_corrupt_lineage_still_surfaces_corruption() {
         let scratch = ScratchDir::new().unwrap();
@@ -6484,52 +6555,16 @@ mod wave2_open_and_cache_tests {
         let key_setup = key.clone();
         actor
             .run(move |store, cache| {
-                VersionedTextStore::new(store).ensure_main_version(
-                    "ws-corrupt",
-                    "main",
-                    1,
-                    &NoFaults,
-                )?;
-                store.write_with(&NoFaults, |tx| {
-                    tx.execute(
-                        "INSERT INTO file_objects (workspace_id, object_id, created_at_ms) \
-                         VALUES (?1, ?2, 1)",
-                        params![key_setup.workspace_id, key_setup.object_id],
-                    )
-                    .map_err(StorageError::persist_public)?;
-                    Ok::<_, StorageError>(())
-                })?;
-                dohc_engine_collab::record_local_update(
+                append_retired(
                     store,
                     cache,
                     &key_setup,
+                    "gone.md",
+                    ContentKind::Plaintext,
                     &update,
-                    LocalAppend {
-                        marker: Some(MarkerCreation {
-                            path: Some("gone.md"),
-                            content_kind: ContentKind::Plaintext,
-                            regime: Regime::LocalOnly,
-                        }),
-                        ..Default::default()
-                    },
-                    &NoFaults,
-                    2,
-                    |_tx, _outcome, _sha| Ok(()),
                 )?;
-                // Mark as settled (so absent file triggers retired_artifact) and
-                // corrupt the update blob bytes so load_persisted must reject it.
                 store.write_with(&NoFaults, |tx| {
-                    tx.execute(
-                        "UPDATE ydoc_docs SET last_settled_sha=?4 \
-                         WHERE workspace_id=?1 AND version_id=?2 AND object_id=?3",
-                        params![
-                            key_setup.workspace_id,
-                            key_setup.version_id,
-                            key_setup.object_id,
-                            hex_sha256(b"gone")
-                        ],
-                    )
-                    .map_err(StorageError::persist_public)?;
+                    mark_settled(tx, &key_setup, b"gone")?;
                     tx.execute(
                         "UPDATE binary_blobs SET bytes = X'deadbeef', byte_length = 4 \
                          WHERE sha256 IN (\
@@ -6584,27 +6619,7 @@ mod wave2_open_and_cache_tests {
             ),
             "post-lease retired_artifact reset must surface torn/corrupt lineage instead of erasing it: {opened:?}"
         );
-        let key_check = key.clone();
-        let remaining_updates: i64 = actor
-            .run(move |store, _| {
-                store
-                    .read_with(|conn| {
-                        conn.query_row(
-                            "SELECT COUNT(*) FROM ydoc_updates \
-                         WHERE workspace_id=?1 AND version_id=?2 AND object_id=?3",
-                            params![
-                                key_check.workspace_id,
-                                key_check.version_id,
-                                key_check.object_id
-                            ],
-                            |row| row.get(0),
-                        )
-                        .map_err(StorageError::corrupt_public)
-                    })
-                    .map_err(RuntimeError::from)
-            })
-            .await
-            .unwrap();
+        let (_, remaining_updates, _) = lineage_counts(&actor, key).await;
         assert_eq!(
             remaining_updates, 1,
             "corrupt retired lineage rows must remain untouched on error"
@@ -6733,41 +6748,7 @@ mod wave2_open_and_cache_tests {
             "torn replicated lineage must fail before draining deferred updates: {opened:?}"
         );
 
-        let key_check = key.clone();
-        let (head_seq, deferred_count): (i64, i64) = actor
-            .run(move |store, _| {
-                store
-                    .read_with(|conn| {
-                        let head_seq: i64 = conn
-                            .query_row(
-                                "SELECT head_update_seq FROM ydoc_docs \
-                                 WHERE workspace_id=?1 AND version_id=?2 AND object_id=?3",
-                                params![
-                                    key_check.workspace_id,
-                                    key_check.version_id,
-                                    key_check.object_id
-                                ],
-                                |row| row.get(0),
-                            )
-                            .map_err(StorageError::corrupt_public)?;
-                        let deferred_count: i64 = conn
-                            .query_row(
-                                "SELECT COUNT(*) FROM ydoc_deferred_updates \
-                                 WHERE workspace_id=?1 AND version_id=?2 AND object_id=?3",
-                                params![
-                                    key_check.workspace_id,
-                                    key_check.version_id,
-                                    key_check.object_id
-                                ],
-                                |row| row.get(0),
-                            )
-                            .map_err(StorageError::corrupt_public)?;
-                        Ok::<_, StorageError>((head_seq, deferred_count))
-                    })
-                    .map_err(RuntimeError::from)
-            })
-            .await
-            .unwrap();
+        let (head_seq, _, deferred_count) = lineage_counts(&actor, key).await;
         assert_eq!(head_seq, 1, "marker head_update_seq must remain untouched");
         assert_eq!(deferred_count, 1, "deferred delta must remain queued");
         supervisor.close(&db).unwrap();
@@ -6823,47 +6804,16 @@ mod wave2_open_and_cache_tests {
         let key_setup = key.clone();
         actor
             .run(move |store, cache| {
-                VersionedTextStore::new(store)
-                    .ensure_main_version("ws-scene", "main", 1, &NoFaults)?;
-                store.write_with(&NoFaults, |tx| {
-                    tx.execute(
-                        "INSERT INTO file_objects (workspace_id, object_id, created_at_ms) \
-                         VALUES (?1, ?2, 1)",
-                        params![key_setup.workspace_id, key_setup.object_id],
-                    )
-                    .map_err(StorageError::persist_public)?;
-                    Ok::<_, StorageError>(())
-                })?;
-                dohc_engine_collab::record_local_update(
+                append_retired(
                     store,
                     cache,
                     &key_setup,
+                    "board.excalidraw",
+                    ContentKind::Scene,
                     &full_update,
-                    LocalAppend {
-                        marker: Some(MarkerCreation {
-                            path: Some("board.excalidraw"),
-                            content_kind: ContentKind::Scene,
-                            regime: Regime::LocalOnly,
-                        }),
-                        ..Default::default()
-                    },
-                    &NoFaults,
-                    2,
-                    |_tx, _outcome, _sha| Ok(()),
                 )?;
                 store.write_with(&NoFaults, |tx| {
-                    tx.execute(
-                        "UPDATE ydoc_docs SET last_settled_sha=?4 \
-                         WHERE workspace_id=?1 AND version_id=?2 AND object_id=?3",
-                        params![
-                            key_setup.workspace_id,
-                            key_setup.version_id,
-                            key_setup.object_id,
-                            hex_sha256(b"settled-scene")
-                        ],
-                    )
-                    .map_err(StorageError::persist_public)?;
-                    Ok::<_, StorageError>(())
+                    mark_settled(tx, &key_setup, b"settled-scene")
                 })?;
                 Ok(())
             })
@@ -6891,41 +6841,7 @@ mod wave2_open_and_cache_tests {
             "retired local scene with unavailable asset must fail before deletion: {opened:?}"
         );
 
-        let key_check = key.clone();
-        let (head_seq, update_rows): (i64, i64) = actor
-            .run(move |store, _| {
-                store
-                    .read_with(|conn| {
-                        let head_seq: i64 = conn
-                            .query_row(
-                                "SELECT head_update_seq FROM ydoc_docs \
-                                 WHERE workspace_id=?1 AND version_id=?2 AND object_id=?3",
-                                params![
-                                    key_check.workspace_id,
-                                    key_check.version_id,
-                                    key_check.object_id
-                                ],
-                                |row| row.get(0),
-                            )
-                            .map_err(StorageError::corrupt_public)?;
-                        let update_rows: i64 = conn
-                            .query_row(
-                                "SELECT COUNT(*) FROM ydoc_updates \
-                                 WHERE workspace_id=?1 AND version_id=?2 AND object_id=?3",
-                                params![
-                                    key_check.workspace_id,
-                                    key_check.version_id,
-                                    key_check.object_id
-                                ],
-                                |row| row.get(0),
-                            )
-                            .map_err(StorageError::corrupt_public)?;
-                        Ok::<_, StorageError>((head_seq, update_rows))
-                    })
-                    .map_err(RuntimeError::from)
-            })
-            .await
-            .unwrap();
+        let (head_seq, update_rows, _) = lineage_counts(&actor, key).await;
         assert_eq!(
             head_seq, 1,
             "retired scene marker head_update_seq must survive"

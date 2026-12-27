@@ -5,8 +5,9 @@ import { PeekCard } from "../ui/PeekCard";
 import type { ActorPresentation, ChatReportedAgentRecord } from "../../ipc/bridgeContract";
 import { listAgents, type DesktopUserSettings } from "../../settings/userSettings";
 import { AGENT_TOOLS, launchCommand } from "../../agents/agentToolCatalog";
+import { AgentColorAvatar, useHasAgentColorPicker } from "./AgentColorPicker";
 import { useAgentInk } from "./ChatAvatar";
-import { AS_REPORTED, reportedAgentLine } from "./reportedAgent";
+import { AS_REPORTED, agentCardWords, reportedClaim } from "@dohc/interface-words/notices";
 
 export const AgentSettingsContext = createContext<DesktopUserSettings | null>(null);
 
@@ -24,7 +25,6 @@ export function AgentSettingsProvider(props: {
 type AgentAuthor = {
   authorDisplayName: string;
   authorOwnerDisplayName?: string;
-  authorUserId?: string;
   authorReported?: ChatReportedAgentRecord;
   // Your agent's run records its id. A name an agent gives itself never makes it yours.
   authorAgentId?: string;
@@ -38,13 +38,13 @@ export function AgentBadge(props: {
   // The agent's token where its avatar shows, so the glyph takes the avatar's hue.
   // Its `self` says the message is your person's, which a name alone never proves.
   presentation?: ActorPresentation;
-  // Whether the agent gave the name shown. Left out, "Agent" is dohc's word
-  // for an agent that gave none, since a chat post stores the two alike.
-  named?: boolean;
   // What shows in place of the agent glyph, such as the agent's face, which
   // then says whose agent it is on hover or focus.
   children?: ReactNode;
 }) {
+  // When this badge wraps the avatar, the color button owns the click
+  // and the one keyboard stop. A standalone badge still opens its card.
+  const colorTrigger = useHasAgentColorPicker() && props.children != null;
   const settings = useContext(AgentSettingsContext);
   const ink = useAgentInk(props.author.linkAgent ? undefined : props.presentation);
   const { author } = props;
@@ -53,7 +53,7 @@ export function AgentBadge(props: {
   // it takes the plug and its card claims no kind.
   const plug = props.presentation?.connected;
   const connected = plug === true;
-  const label = connected ? "Connected agent" : "Agent";
+  const label = connected ? agentCardWords.connected : agentCardWords.unnamed;
   const Mark = plug ? Plug : AgentGlyph;
   const ownAgent =
     !plug && props.presentation?.self && settings && author.authorAgentId
@@ -71,14 +71,14 @@ export function AgentBadge(props: {
       : "tool" in launch
         ? `${AGENT_TOOLS.find((tool) => tool.id === launch.tool)?.name ?? "Its tool"} on this computer`
         : "Your runner command";
-  const reported = reportedAgentLine(author.authorReported);
+  const reported = reportedClaim(author.authorReported);
   // A plug card says "(as reported)" once: on the reported line when it has
   // one, else on a name the agent gave.
   const nameAsReported =
-    Boolean(plug) && !reported && (props.named ?? author.authorDisplayName !== "Agent");
+    Boolean(plug) && !reported && author.authorDisplayName !== agentCardWords.unnamed;
   return (
     <PeekCard
-      openOnClick
+      openOnClick={!colorTrigger}
       className={ink}
       content={() => (
         <>
@@ -89,10 +89,10 @@ export function AgentBadge(props: {
           {author.linkAgent || plug === "unknown" ? null : (
             <span className="text-muted">
               {connected
-                ? "Connected agent"
+                ? agentCardWords.connected
                 : author.authorOwnerDisplayName
-                  ? `Owned by ${author.authorOwnerDisplayName}`
-                  : "Owner name unavailable"}
+                  ? agentCardWords.ownedBy(author.authorOwnerDisplayName)
+                  : agentCardWords.ownerUnavailable}
             </span>
           )}
           {runsWith ? (
@@ -109,25 +109,31 @@ export function AgentBadge(props: {
               data-testid={`${props.testIdPrefix}-agent-reported`}
               className="wrap-anywhere text-muted"
             >
-              {reported.slice(0, -AS_REPORTED.length)}
-              <span className="whitespace-nowrap">{AS_REPORTED}</span>
+              {reported} <span className="whitespace-nowrap">{AS_REPORTED}</span>
             </span>
           ) : null}
         </>
       )}
     >
-      {({ descriptionId }) => (
-        <span
-          data-testid={`${props.testIdPrefix}-agent-badge`}
-          tabIndex={0}
-          aria-label={label}
-          aria-describedby={descriptionId}
-          className="inline-flex rounded"
-        >
-          {props.children ?? <Mark size={12} strokeWidth={1.9} aria-hidden />}
-          <span className="sr-only">{label}</span>
-        </span>
-      )}
+      {({ descriptionId }) => {
+        const badge = (
+          <span
+            data-testid={`${props.testIdPrefix}-agent-badge`}
+            tabIndex={colorTrigger ? undefined : 0}
+            aria-label={label}
+            aria-describedby={colorTrigger ? undefined : descriptionId}
+            className="inline-flex rounded"
+          >
+            {props.children ?? <Mark size={12} strokeWidth={1.9} aria-hidden />}
+            <span className="sr-only">{label}</span>
+          </span>
+        );
+        return colorTrigger ? (
+          <AgentColorAvatar descriptionId={descriptionId}>{badge}</AgentColorAvatar>
+        ) : (
+          badge
+        );
+      }}
     </PeekCard>
   );
 }

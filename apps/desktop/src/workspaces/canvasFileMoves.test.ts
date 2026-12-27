@@ -103,6 +103,7 @@ async function home(at = "Trips/Menu.md") {
     asked.push(ask);
     return !world.unsaved;
   });
+  const retiredPaths: string[] = [];
   const owner = createWorkspaceFileMutationOwner<object, typeof workspace>({
     historyFor: () => ({}) as never,
     assertTrustedSender: () => undefined,
@@ -116,7 +117,10 @@ async function home(at = "Trips/Menu.md") {
             run(null),
           beginFileRename: async () => async () => undefined,
         } as never,
-        yDocSessions: {} as never,
+        yDocSessions: {
+          withDocumentUnowned: async (_id, _path, work) => work(),
+          markDeletedUnderPath: (_id, path) => retiredPaths.push(path),
+        },
         assertCurrent: () => undefined,
       }),
     shareViewFiles: {} as never,
@@ -167,6 +171,7 @@ async function home(at = "Trips/Menu.md") {
     asked,
     sharesNow,
     draftsSaved,
+    retiredPaths,
     moves,
     move,
     check,
@@ -187,6 +192,7 @@ describe("a file the owner moves into a canvas before sharing it", () => {
     expect(await h.check(menuBack)).toBeNull();
     expect(await h.move(menuBack)).toEqual({ path: "Trips/Menu.md" });
     expect(h.has(`${folder}/Menu.md`)).toBe(false);
+    expect(h.retiredPaths).toEqual(["Trips/Menu.md", `${folder}/Menu.md`]);
   });
 
   describe("who can open it", () => {
@@ -568,15 +574,6 @@ describe("a file the owner moves into a canvas before sharing it", () => {
   });
 
   describe("its unsaved text", () => {
-    it("is saved before the move waits for its turn", async () => {
-      const h = await home();
-      await h.move();
-      const [first, ...later] = h.asked;
-      expect(first).toMatchObject({ save: true, path: "Trips/Menu.md" });
-      expect(later.length).toBeGreaterThan(0);
-      expect(later.every(({ save }) => !save)).toBe(true);
-    });
-
     it("keeps the file where it is when it can't be saved", async () => {
       const h = await home();
       h.world.unsaved = true;
@@ -667,6 +664,7 @@ describe("a file the owner moves into a canvas before sharing it", () => {
   it("asks the windows once more, right before the file moves", async () => {
     const h = await home();
     await h.move();
+    expect(h.asked[0]?.path).toBe("Trips/Menu.md");
     expect(h.asked.map(({ save }) => save)).toEqual([true, false]);
   });
 

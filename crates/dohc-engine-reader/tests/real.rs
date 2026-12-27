@@ -10,7 +10,7 @@ fn config() -> Config {
         return serde_json::from_str(&value).unwrap();
     }
     Config {
-        node: runtime().0,
+        node: test_support::runtime().0,
         bundle: directory().join("bundle/reader.cjs"),
         manifest: directory().join("bundle/manifest.json"),
     }

@@ -360,6 +360,7 @@ impl RelayError {
             | RelayError::OriginDiverged
             | RelayError::NoProgress
             | RelayError::WorkspaceUnavailable
+            | RelayError::LargeFilesUnsupported
             | RelayError::KeyEnvelopeMissing
             | RelayError::ShareUnavailable
             | RelayError::EpochSuperseded
@@ -424,6 +425,9 @@ pub enum RelayError {
     NoProgress,
     #[error("relay workspace is unavailable")]
     WorkspaceUnavailable,
+    /// An older relay, or one that was not set up to store them.
+    #[error("relay does not store files this large")]
+    LargeFilesUnsupported,
     #[error("relay blob is missing")]
     BlobMissing,
     #[error("relay log references a missing blob")]

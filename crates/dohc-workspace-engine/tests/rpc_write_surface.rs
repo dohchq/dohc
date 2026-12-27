@@ -1,9 +1,9 @@
 //! Mutation guards exercised through the real in-process transport and
 //! actor-owned store.
 
-use crate::common;
-
-use common::*;
+use crate::common::{
+    TOKEN, call, call_keyed, keyed_request, open_workspace, request, secrets::Workspace,
+};
 use dohc_engine_protocol::{
     transport::{EngineTransport, InProcessTransport, RequestContext},
     wire::WorkspaceHandle,
@@ -23,22 +23,15 @@ async fn fixture(
     let scratch = ScratchDir::new().expect("scratch");
     write_root_binding(scratch.path(), TOKEN).expect("root binding");
     let transport = InProcessTransport::new(Arc::new(EngineService::new()));
-    let opened = call_with_busy_retry(
+    let handle = open_workspace(
         &transport,
-        RequestContext::unbounded(),
-        request(
-            1,
-            "workspace.open",
-            None,
-            json!({
-                "rootDir": scratch.path().to_string_lossy(),
-                "workspaceId": format!("ws-rpcd-{name}"),
-            }),
-        ),
+        1,
+        json!({
+            "rootDir": scratch.path().to_string_lossy(),
+            "workspaceId": format!("ws-rpcd-{name}"),
+        }),
     )
-    .await
-    .expect("open");
-    let handle = serde_json::from_value(opened.result["workspace"].clone()).expect("handle");
+    .await;
     (scratch, transport, handle)
 }
 
@@ -86,229 +79,106 @@ async fn moments(
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn non_active_secret_write_survives_until_activation_and_reopen() {
-    let (scratch, transport, handle) = fixture("secret-non-active-write").await;
-    let workspace = "ws-rpcd-secret-non-active-write";
-    call(
-        &transport,
-        &handle,
-        20,
-        "versions.ensureMain",
-        json!({ "workspaceId": workspace }),
-    )
-    .await;
-    call(
-        &transport,
-        &handle,
-        2,
-        "secrets.write",
-        json!({
-            "workspaceId": workspace,
-            "versionId": "main",
-            "path": ".env",
-            "text": "ACTIVE=main\n",
-            "origin": "api",
-            "momentId": "active-main-write",
-        }),
-    )
-    .await;
-    let named = call(
-        &transport,
-        &handle,
-        3,
-        "versions.createNamed",
-        json!({
-            "workspaceId": workspace,
-            "name": "other",
-            "fromVersionId": "main",
-        }),
-    )
-    .await;
-    call(
-        &transport,
-        &handle,
-        4,
-        "secrets.fork",
-        json!({
-            "workspaceId": workspace,
-            "fromVersionId": "main",
-            "toVersionId": named["id"],
-        }),
-    )
-    .await;
-    call(
-        &transport,
-        &handle,
-        5,
-        "secrets.write",
-        json!({
-            "workspaceId": workspace,
-            "versionId": named["id"],
-            "path": ".env",
-            "text": "INACTIVE=other\n",
-            "origin": "api",
-            "momentId": "non-active-newer-write",
-        }),
-    )
-    .await;
-    call(&transport, &handle, 6, "workspace.close", json!({})).await;
-    let reopened = call_with_busy_retry(
-        &transport,
-        RequestContext::unbounded(),
-        request(
-            7,
-            "workspace.open",
-            None,
+    let mut workspace = Workspace::open_new("ws-rpcd-secret-non-active-write", 1, 20).await;
+    workspace
+        .write_main(2, ".env", "ACTIVE=main\n", "active-main-write")
+        .await;
+    let named = workspace
+        .call(
+            3,
+            "versions.createNamed",
             json!({
-                "rootDir": scratch.path().to_string_lossy(),
-                "workspaceId": workspace,
+                "name": "other",
+                "fromVersionId": "main",
             }),
-        ),
-    )
-    .await
-    .expect("open replay");
-    let reopened_handle: WorkspaceHandle =
-        serde_json::from_value(reopened.result["workspace"].clone()).expect("handle");
-    assert_eq!(
-        std::fs::read_to_string(scratch.path().join(".env")).expect("active secret"),
-        "ACTIVE=main\n"
-    );
-    let connection =
-        rusqlite::Connection::open(scratch.path().join(".dohc/engine/engine.db")).expect("sqlite");
-    let status: String = connection
-        .query_row(
-            "SELECT status FROM materialization_jobs \
-             WHERE job_id = 'secret-mat_non-active-newer-write'",
-            [],
-            |row| row.get(0),
         )
+        .await;
+    workspace
+        .call(
+            4,
+            "secrets.fork",
+            json!({
+                "fromVersionId": "main",
+                "toVersionId": named["id"],
+            }),
+        )
+        .await;
+    workspace
+        .call(
+            5,
+            "secrets.write",
+            json!({
+                "versionId": named["id"],
+                "path": ".env",
+                "text": "INACTIVE=other\n",
+                "origin": "api",
+                "momentId": "non-active-newer-write",
+            }),
+        )
+        .await;
+    workspace.reopen(6, "open replay").await;
+    assert_eq!(workspace.env().expect("active secret"), "ACTIVE=main\n");
+    let status = workspace
+        .job_status("non-active-newer-write")
         .expect("inactive secret job");
     assert_eq!(
         status, "pending",
         "inactive disk intent must survive for future activation"
     );
-    drop(connection);
-    call(
-        &transport,
-        &reopened_handle,
-        8,
-        "versions.setActive",
-        json!({
-            "workspaceId": workspace,
-            "versionId": named["id"],
-        }),
-    )
-    .await;
-    call(
-        &transport,
-        &reopened_handle,
-        9,
-        "workspace.close",
-        json!({}),
-    )
-    .await;
-    let activated = call_with_busy_retry(
-        &transport,
-        RequestContext::unbounded(),
-        request(
-            10,
-            "workspace.open",
-            None,
+    workspace
+        .call(
+            8,
+            "versions.setActive",
             json!({
-                "rootDir": scratch.path().to_string_lossy(),
-                "workspaceId": workspace,
+                "versionId": named["id"],
             }),
-        ),
-    )
-    .await
-    .expect("active version replays its pending secret");
-    let activated_handle: WorkspaceHandle =
-        serde_json::from_value(activated.result["workspace"].clone()).expect("handle");
+        )
+        .await;
+    workspace
+        .reopen(9, "active version replays its pending secret")
+        .await;
     assert_eq!(
-        std::fs::read_to_string(scratch.path().join(".env")).expect("activated secret"),
+        workspace.env().expect("activated secret"),
         "INACTIVE=other\n"
     );
-    let connection =
-        rusqlite::Connection::open(scratch.path().join(".dohc/engine/engine.db")).expect("sqlite");
-    let status: String = connection
-        .query_row(
-            "SELECT status FROM materialization_jobs \
-             WHERE job_id = 'secret-mat_non-active-newer-write'",
-            [],
-            |row| row.get(0),
-        )
+    let status = workspace
+        .job_status("non-active-newer-write")
         .expect("activated secret job");
     assert_eq!(status, "complete");
-    drop(connection);
-    call(
-        &transport,
-        &activated_handle,
-        11,
-        "workspace.close",
-        json!({}),
-    )
-    .await;
+    workspace.close(11).await;
 }
 
 #[cfg(unix)]
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn planted_secret_temp_symlink_is_never_followed() {
-    let (scratch, transport, handle) = fixture("secret-replay-temp-symlink").await;
-    let workspace = "ws-rpcd-secret-replay-temp-symlink";
-    call(
-        &transport,
-        &handle,
-        20,
-        "versions.ensureMain",
-        json!({ "workspaceId": workspace }),
-    )
-    .await;
-    call(
-        &transport,
-        &handle,
-        2,
-        "secrets.write",
-        json!({
-            "workspaceId": workspace,
-            "versionId": "main",
-            "path": ".env",
-            "text": "TOKEN=must-not-follow-temp\n",
-            "origin": "api",
-            "momentId": "temp-symlink-secret-write",
-        }),
-    )
-    .await;
-    call(&transport, &handle, 3, "workspace.close", json!({})).await;
+    let mut workspace = Workspace::open_new("ws-rpcd-secret-replay-temp-symlink", 1, 20).await;
+    workspace
+        .write_main(
+            2,
+            ".env",
+            "TOKEN=must-not-follow-temp\n",
+            "temp-symlink-secret-write",
+        )
+        .await;
+    workspace.close(3).await;
 
     let outside = ScratchDir::new().expect("external directory");
     let outside_file = outside.path().join("outside.txt");
     std::fs::write(&outside_file, "outside stays intact\n").expect("outside sentinel");
-    let temp = scratch
+    let temp = workspace
+        .scratch
         .path()
         .join(".dohc-write-secret-mat-temp-symlink-secret-write.tmp");
     std::os::unix::fs::symlink(&outside_file, &temp).expect("planted temp symlink");
-    let reopened = call_with_busy_retry(
-        &transport,
-        RequestContext::unbounded(),
-        request(
-            4,
-            "workspace.open",
-            None,
-            json!({
-                "rootDir": scratch.path().to_string_lossy(),
-                "workspaceId": workspace,
-            }),
-        ),
-    )
-    .await
-    .expect("temp refusal only skips the secret replay job");
-    let reopened_handle: WorkspaceHandle =
-        serde_json::from_value(reopened.result["workspace"].clone()).expect("handle");
+    workspace
+        .open(4, "temp refusal only skips the secret replay job")
+        .await;
     assert_eq!(
         std::fs::read_to_string(&outside_file).expect("outside content"),
         "outside stays intact\n",
         "secret plaintext must not be written through the planted temp symlink"
     );
-    assert!(!scratch.path().join(".env").exists());
+    assert!(!workspace.scratch.path().join(".env").exists());
     assert!(
         std::fs::symlink_metadata(&temp)
             .expect("temp symlink metadata")
@@ -316,105 +186,46 @@ async fn planted_secret_temp_symlink_is_never_followed() {
             .is_symlink(),
         "exclusive-create refusal must not clobber the planted entry"
     );
-    let connection =
-        rusqlite::Connection::open(scratch.path().join(".dohc/engine/engine.db")).expect("sqlite");
-    let status: String = connection
-        .query_row(
-            "SELECT status FROM materialization_jobs \
-             WHERE job_id = 'secret-mat_temp-symlink-secret-write'",
-            [],
-            |row| row.get(0),
-        )
+    let status = workspace
+        .job_status("temp-symlink-secret-write")
         .expect("temp-symlink job status");
     assert_eq!(status, "pending");
-    drop(connection);
-    call(
-        &transport,
-        &reopened_handle,
-        5,
-        "workspace.close",
-        json!({}),
-    )
-    .await;
+    workspace.close(5).await;
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn crashed_secret_write_recovers_after_reopen() {
-    let (scratch, transport, handle) = fixture("secret-replay-crashed-temp").await;
-    let workspace = "ws-rpcd-secret-replay-crashed-temp";
-    call(
-        &transport,
-        &handle,
-        20,
-        "versions.ensureMain",
-        json!({ "workspaceId": workspace }),
-    )
-    .await;
-    call(
-        &transport,
-        &handle,
-        2,
-        "secrets.write",
-        json!({
-            "workspaceId": workspace,
-            "versionId": "main",
-            "path": ".env",
-            "text": "TOKEN=recovered-after-crash\n",
-            "origin": "api",
-            "momentId": "crashed-temp-secret-write",
-        }),
-    )
-    .await;
-    call(&transport, &handle, 3, "workspace.close", json!({})).await;
+    let mut workspace = Workspace::open_new("ws-rpcd-secret-replay-crashed-temp", 1, 20).await;
+    workspace
+        .write_main(
+            2,
+            ".env",
+            "TOKEN=recovered-after-crash\n",
+            "crashed-temp-secret-write",
+        )
+        .await;
+    workspace.close(3).await;
 
-    let temp = scratch
+    let temp = workspace
+        .scratch
         .path()
         .join(".dohc-write-secret-mat-crashed-temp-secret-write.tmp");
     std::fs::write(&temp, "TOKEN=recovered-after-crash\n")
         .expect("model durable temp left after flush-before-rename crash");
 
-    let reopened = call_with_busy_retry(
-        &transport,
-        RequestContext::unbounded(),
-        request(
-            4,
-            "workspace.open",
-            None,
-            json!({
-                "rootDir": scratch.path().to_string_lossy(),
-                "workspaceId": workspace,
-            }),
-        ),
-    )
-    .await
-    .expect("reopen recovers the durable crashed temp");
-    let reopened_handle: WorkspaceHandle =
-        serde_json::from_value(reopened.result["workspace"].clone()).expect("handle");
+    workspace
+        .open(4, "reopen recovers the durable crashed temp")
+        .await;
     assert_eq!(
-        std::fs::read_to_string(scratch.path().join(".env")).expect("materialized secret"),
+        workspace.env().expect("materialized secret"),
         "TOKEN=recovered-after-crash\n"
     );
     assert!(!temp.exists(), "crashed temp must be consumed by recovery");
-    let connection =
-        rusqlite::Connection::open(scratch.path().join(".dohc/engine/engine.db")).expect("sqlite");
-    let status: String = connection
-        .query_row(
-            "SELECT status FROM materialization_jobs \
-             WHERE job_id = 'secret-mat_crashed-temp-secret-write'",
-            [],
-            |row| row.get(0),
-        )
+    let status = workspace
+        .job_status("crashed-temp-secret-write")
         .expect("crashed-temp job status");
     assert_eq!(status, "complete");
-    drop(connection);
-    call(
-        &transport,
-        &reopened_handle,
-        5,
-        "workspace.close",
-        json!({}),
-    )
-    .await;
+    workspace.close(5).await;
 }
 
 // Windows runtime coverage for the ancestor-reparse rejection. A junction
@@ -423,35 +234,19 @@ async fn crashed_secret_write_recovers_after_reopen() {
 #[cfg(windows)]
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn secret_junctioned_parent_never_writes_outside_workspace() {
-    let (scratch, transport, handle) = fixture("secret-replay-parent-junction").await;
-    let workspace = "ws-rpcd-secret-replay-parent-junction";
-    call(
-        &transport,
-        &handle,
-        20,
-        "versions.ensureMain",
-        json!({ "workspaceId": workspace }),
-    )
-    .await;
-    call(
-        &transport,
-        &handle,
-        2,
-        "secrets.write",
-        json!({
-            "workspaceId": workspace,
-            "versionId": "main",
-            "path": "config/.env",
-            "text": "TOKEN=must-stay-in-workspace\n",
-            "origin": "api",
-            "momentId": "parent-junction-secret-write",
-        }),
-    )
-    .await;
-    call(&transport, &handle, 3, "workspace.close", json!({})).await;
+    let mut workspace = Workspace::open_new("ws-rpcd-secret-replay-parent-junction", 1, 20).await;
+    workspace
+        .write_main(
+            2,
+            "config/.env",
+            "TOKEN=must-stay-in-workspace\n",
+            "parent-junction-secret-write",
+        )
+        .await;
+    workspace.close(3).await;
 
     let outside = ScratchDir::new().expect("external directory");
-    let link = scratch.path().join("config");
+    let link = workspace.scratch.path().join("config");
     let status = std::process::Command::new("cmd")
         .arg("/C")
         .arg("mklink")
@@ -464,47 +259,21 @@ async fn secret_junctioned_parent_never_writes_outside_workspace() {
         status.success(),
         "junction creation must succeed without elevation"
     );
-    let reopened = call_with_busy_retry(
-        &transport,
-        RequestContext::unbounded(),
-        request(
+    workspace
+        .open(
             4,
-            "workspace.open",
-            None,
-            json!({
-                "rootDir": scratch.path().to_string_lossy(),
-                "workspaceId": workspace,
-            }),
-        ),
-    )
-    .await
-    .expect("ancestor reparse refusal only skips the secret replay job");
-    let reopened_handle: WorkspaceHandle =
-        serde_json::from_value(reopened.result["workspace"].clone()).expect("handle");
+            "ancestor reparse refusal only skips the secret replay job",
+        )
+        .await;
     assert!(
         !outside.path().join(".env").exists(),
         "plaintext must not escape through the junctioned parent"
     );
-    let connection =
-        rusqlite::Connection::open(scratch.path().join(".dohc/engine/engine.db")).expect("sqlite");
-    let status: String = connection
-        .query_row(
-            "SELECT status FROM materialization_jobs \
-             WHERE job_id = 'secret-mat_parent-junction-secret-write'",
-            [],
-            |row| row.get(0),
-        )
+    let status = workspace
+        .job_status("parent-junction-secret-write")
         .expect("parent-junction job status");
     assert_eq!(status, "pending");
-    drop(connection);
-    call(
-        &transport,
-        &reopened_handle,
-        5,
-        "workspace.close",
-        json!({}),
-    )
-    .await;
+    workspace.close(5).await;
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]

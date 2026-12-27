@@ -1,6 +1,6 @@
 import { describe, expect, it, vi } from "vitest";
 import type { AccountWorkspace } from "./api";
-import { createServerClient } from "./client";
+import { signedIn as testSignIn } from "./testApps";
 import { createOpenWorkspace } from "./openWorkspace";
 import { deferred, testServer, type Answer } from "./testServer";
 import { cacheScope, createReadCache, views } from "./workspaceData";
@@ -49,18 +49,7 @@ function opening(resumeHome: string | undefined, ...lists: Answer[]) {
       body: { ok: true, result: files, cursor: "0.5.2" },
     });
   }
-  const signIn = {
-    resumeHome,
-    client: createServerClient({
-      origin: server.origin,
-      token: "tok",
-      fetch: server.fetch,
-      signal: new AbortController().signal,
-    }),
-    isCurrent: () => true,
-    origin: server.origin,
-    userId: "u-1",
-  };
+  const signIn = { ...testSignIn(server), resumeHome };
   const list = createWorkspaceList(signIn);
   const cache = createReadCache();
   const listReads = () => server.paths().filter((path) => path === "GET /sync/account/workspaces");

@@ -119,14 +119,13 @@ export function useAcknowledgedSelection({
       }),
     [subscribeToDiscardedWrites],
   );
-  const observed = ids;
   let current = selection;
   if (
     acknowledgedWriteId !== selection.acknowledgedWriteId ||
-    !sameSelection(observed, selection.observed)
+    !sameSelection(ids, selection.observed)
   ) {
     current = {
-      observed,
+      observed: ids,
       acknowledgedWriteId,
       pending: selection.pending.filter((change) => change.writeId > acknowledgedWriteId),
     };
@@ -135,18 +134,13 @@ export function useAcknowledgedSelection({
   const { selected, previousValues } = replayedSelection(value, current.observed, current.pending);
   /**
    * Saves `next`. `send` replaces `emit` for a save that goes another way,
-   * such as one that adds an option first. A save that returns no edit id
-   * is not replayed.
+   * such as one that adds an option first.
    */
   const select = (
     next: string[],
-    send: (
-      value: CollectionValue,
-      previousValues: readonly CollectionValue[],
-    ) => number | void = emit,
+    send: (value: CollectionValue, previousValues: readonly CollectionValue[]) => number = emit,
   ) => {
     const writeId = send(next, previousValues);
-    if (typeof writeId !== "number") return;
     const pending = [
       ...current.pending,
       {
@@ -158,5 +152,5 @@ export function useAcknowledgedSelection({
     if (carried) carried.pending = pending;
     setSelection({ ...current, pending });
   };
-  return { selected, select, previousValues };
+  return { selected, select };
 }

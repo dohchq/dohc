@@ -1,11 +1,16 @@
 // @vitest-environment jsdom
 import { act, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
+import userEvent from "@testing-library/user-event";
 import type { ComponentProps } from "react";
 import { beforeEach, expect, it, vi } from "vitest";
-import type { DohcDesktopBridge } from "../../ipc/bridgeContract";
+import type { WorkspaceSummary, DohcDesktopBridge } from "../../ipc/bridgeContract";
 import { settingsWithAgent } from "../../testing/agentSettings";
 import { deferred } from "../../testing/deferred";
 import { bridgeMock, channel } from "../workbench/chatBridgeMock.testHarness";
+import { canvasContext } from "./canvasContext.testSupport";
+import { CanvasShell } from "./CanvasShell";
+import { CanvasRuntimeHost } from "./CanvasRuntimeHost";
+import { personalAgentName, settingsAgentHue } from "../workbench/chosenColors";
 import { useChatThreadReads } from "../workbench/chatThreadView";
 import { inMemoryChat } from "../workbench/chatThreadView.testHarness";
 import { ReactionStoreProvider } from "../workbench/reactionStore";
@@ -26,6 +31,8 @@ import {
   EarlierChats,
   useRoomQuestion,
 } from "./CanvasRoom";
+
+vi.mock("./CanvasRuntimeHost", () => ({ CanvasRuntimeHost: vi.fn() }));
 
 const nova = {
   settings: settingsWithAgent({
@@ -51,15 +58,13 @@ function DeskRoom(props: Omit<ComponentProps<typeof CanvasRoom>, "reads">) {
 }
 
 // `shared`: a share of the Room's own channel, or one that reaches only its canvas.
-function room(id: string, shared: boolean | "canvas" = false) {
+function room(id: string, shared: boolean | "canvas" = false, paths = ["Notes.md"]) {
   return (
     <WorkspaceSessionProvider workspaceId="home">
       <ReactionStoreProvider workspaceId="home">
         <PendingSendsProvider workspaceId="home">
           <DeskRoom
-            ctx={{
-              workspaceId: "home",
-              title: id,
+            ctx={canvasContext({
               canvasTitles: new Map([["shop-folder", "Shop"]]),
               folder: id,
               channel: channel({
@@ -68,17 +73,9 @@ function room(id: string, shared: boolean | "canvas" = false) {
                 ...(shared === true && { fileLinks: { kind: "shared", shares: [[id]] } }),
                 ...(shared === "canvas" && { roomShared: true }),
               }),
-              revision: 0,
-              files: [{ kind: "file", path: "Notes.md" }],
-              folders: [],
+              files: paths.map((path) => ({ kind: "file", path })),
               settings: nova,
-              report: vi.fn(),
-              refuseAdd: vi.fn(),
-              notice: vi.fn(),
-              openSettings: vi.fn(),
-              open: vi.fn(),
-              refresh: vi.fn(),
-            }}
+            })}
           />
         </PendingSendsProvider>
       </ReactionStoreProvider>
@@ -97,6 +94,129 @@ beforeEach(() => {
   localStorage.clear();
   chat = inMemoryChat("home");
   vi.stubGlobal("dohcDesktop", { ...bridgeMock, ...chat.port });
+});
+
+// Draw just a Room under the real shell providers.
+function shell(sync: WorkspaceSummary["sync"], shared = false) {
+  vi.mocked(CanvasRuntimeHost).mockImplementation(() => room("Shop", shared));
+  const workspace: WorkspaceSummary = {
+    workspaceId: "home",
+    rootPath: "/home",
+    kind: "personal",
+    mode: "local-first",
+    sync,
+  };
+  return (
+    <CanvasShell
+      workspace={workspace}
+      workspaces={[workspace]}
+      settings={null}
+      onSwitchWorkspace={vi.fn()}
+      accountDeletion={{ attach: () => () => undefined, reviewing: () => false } as never}
+      refreshWorkspaceRegistry={async () => [workspace]}
+    />
+  );
+}
+function setupRoster() {
+  const cached = deferred<{ accounts: [] }>();
+  let push: ((state: unknown) => void) | undefined;
+  const readPersonalAgents = vi.fn(() => cached.promise);
+  const subscribe = () => () => undefined;
+  Object.assign(window.dohcDesktop!, {
+    onCollectionAutomationsChanged: subscribe,
+    onCollectionRecordsChanged: subscribe,
+    onCollectionRulesChanged: subscribe,
+    onCollectionCopyChanged: subscribe,
+    onAutomationRunsChanged: subscribe,
+    openWorkspace: () => new Promise(() => {}),
+    readPersonalAgents,
+    onPersonalAgents: (listener: typeof push) => {
+      push = listener;
+      return () => {
+        push = undefined;
+      };
+    },
+  });
+  return { cached, readPersonalAgents, update: (state: unknown) => push?.(state) };
+}
+
+it("offers owner actions for synced Rooms and links while sync is active", async () => {
+  setupRoster();
+  chat.addThread("shop-talk", "Shop");
+  chat.post("shop-talk", "message-1", "From the owner");
+  const view = render(shell(undefined));
+  await screen.findByText("From the owner");
+  expect(screen.queryByTestId("chats-lane-delete")).toBeNull();
+  expect(screen.queryByTestId("chats-lane-copy-link")).toBeNull();
+  view.rerender(shell("on"));
+  expect(screen.getByTestId("chats-lane-delete")).toBeTruthy();
+  expect(screen.getByTestId("chats-lane-copy-link")).toBeTruthy();
+  view.rerender(shell("paused"));
+  expect(screen.getByTestId("chats-lane-delete")).toBeTruthy();
+  expect(screen.queryByTestId("chats-lane-copy-link")).toBeNull();
+});
+
+it("uses current personal agents in private Rooms only and retires their names and colors", async () => {
+  const { cached, readPersonalAgents, update } = setupRoster();
+  const view = render(shell("on"));
+  await emptyRoom();
+  expect(readPersonalAgents).toHaveBeenCalledWith({ refresh: false });
+  const helper = {
+    agentId: "p-fixture",
+    name: "Helper",
+    hue: "blue",
+    status: "active",
+    reach: [{ workspaceId: "home" }],
+  };
+  act(() =>
+    update({
+      accounts: [
+        {
+          roster: {
+            agents: [
+              helper,
+              { ...helper, agentId: "p-away", name: "Helpaway", reach: [] },
+              { ...helper, agentId: "p-off", name: "Helpoff", status: "signed_out" },
+            ],
+          },
+        },
+      ],
+    }),
+  );
+  await act(async () => cached.resolve({ accounts: [] }));
+  expect(personalAgentName("p-fixture")).toBe("Helper");
+  expect(settingsAgentHue("p-fixture")).toBe("blue");
+  await userEvent.type(input(), "@Hel");
+  const options = await screen.findAllByTestId("chats-lane-mention-option");
+  expect(options).toHaveLength(1);
+  expect(options[0]?.textContent).toContain("Helper");
+  view.rerender(shell("on", true));
+  expect(screen.queryByTestId("chats-lane-mention-option")).toBeNull();
+  view.unmount();
+  expect(personalAgentName("p-fixture")).toBeNull();
+});
+
+it("shows record fields for a Room work link to a Markdown file in a Collection", async () => {
+  const reference = "T".repeat(43);
+  const path = "Guests/sam.md";
+  const getCollection = vi.fn(async () => ({
+    schema: { name: "Party guests", fields: [{ name: "City", type: "text" }] },
+  }));
+  Object.assign(window.dohcDesktop!, {
+    getCollection,
+    readWorkspaceText: async () => ({ text: "---\nCity: Singapore\n---\n# Sam" }),
+    describeWorkReferences: async () => ({
+      links: [{ reference, kind: "file", label: path, open: { to: "file", path } }],
+    }),
+  });
+  chat.addThread("shop-talk", "Shop");
+  chat.post("shop-talk", "message-1", "Guest @[work:" + reference + "]");
+  render(room("Shop", false, [path, "Guests/collection.yaml"]));
+  fireEvent.focus(await screen.findByRole("button", { name: "Open sam.md" }));
+  const card = await screen.findByTestId("work-ref-peek-card");
+  await waitFor(() => expect(card.textContent).toContain("Party guests"));
+  expect(card.textContent).toContain("Singapore");
+  expect(getCollection).toHaveBeenCalledWith({ workspaceId: "home", collectionPath: "Guests" });
 });
 
 it("keeps a web page from naming people, agents, files or work in the Room draft", () => {

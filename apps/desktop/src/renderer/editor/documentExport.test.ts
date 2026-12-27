@@ -1,8 +1,17 @@
 // @vitest-environment jsdom
+import katex from "katex";
 import { describe, expect, it } from "vitest";
 import { buildStandaloneDocumentHtml } from "./documentExport";
 
 describe("buildStandaloneDocumentHtml", () => {
+  it("uses matching offline styles for exported math", () => {
+    const html = buildStandaloneDocumentHtml("Area: $x^2$", "Math");
+    expect(html).toContain('class="katex"');
+    expect(html).toContain(`content:"${katex.version}"`);
+    expect(html).not.toMatch(/@font-face|url\(/i);
+    expect(html).toContain("KaTeX_Main,'Times New Roman',serif");
+  });
+
   it("escapes an untrusted title so it cannot break out of <title> or an attribute", () => {
     const malicious = buildStandaloneDocumentHtml(
       '---\ntitle: "</title><script>evil()</script>"\n---\nbody',

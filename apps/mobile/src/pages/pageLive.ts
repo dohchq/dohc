@@ -45,6 +45,8 @@ export interface PageLive {
   start(): void;
   /** Opens the page again after a lost connection. */
   retry(): void;
+  /** Gives up an open whose page isn't live yet, as lost for `reason`. */
+  giveUp(reason: string): void;
   /** A message the web view posted. */
   receive(message: unknown): void;
   /** Closes the socket, stops the page's editing, and ignores every later message. */
@@ -179,15 +181,13 @@ export function createPageLive(options: {
   }
 
   async function begin() {
-    const confirming =
-      Boolean(state.confirming) || (Boolean(open?.connected) && !isSettled(state.facts));
     void close();
     const held = { controller: new AbortController() };
     open = held;
     // The last connection's reports say nothing of this one.
     retired = stream ?? retired;
     stream = null;
-    set({ phase: "opening", reason: null, facts: null, confirming });
+    set({ phase: "opening", reason: null, facts: null });
     const current = () => open === held;
     let delay = FIRST_RETRY_MS;
     try {
@@ -338,6 +338,10 @@ export function createPageLive(options: {
         (state.phase === "refused" && state.reason === "live_host_full")
       )
         void begin();
+    },
+    giveUp(reason) {
+      const { phase, facts } = state;
+      if (phase === "opening" || (phase === "open" && facts?.status !== "live")) lose(reason);
     },
     receive,
     end() {

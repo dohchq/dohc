@@ -6,10 +6,7 @@ use dohc_engine_testkit::{ScratchDir, engine_db_path};
 use std::collections::{HashMap, VecDeque};
 use std::sync::{Mutex, OnceLock};
 
-enum Change {
-    Remote(DocKey),
-}
-type Hooks = Mutex<HashMap<PathBuf, VecDeque<Change>>>;
+type Hooks = Mutex<HashMap<PathBuf, VecDeque<DocKey>>>;
 fn hooks() -> &'static Hooks {
     static HOOKS: OnceLock<Hooks> = OnceLock::new();
     HOOKS.get_or_init(Default::default)
@@ -24,47 +21,19 @@ pub(super) async fn after_prepare(
         .unwrap()
         .get_mut(root)
         .and_then(VecDeque::pop_front);
-    match change {
-        Some(Change::Remote(key)) => {
-            actor
-                .run(move |store, _| {
-                    let doc =
-                        store.read_with(|conn| dohc_engine_collab::load_doc_in(conn, &key))?;
-                    let delta = doc.richdoc_append_paragraph("Remote update");
-                    store.write_with(&NoFaults, |tx| {
-                        dohc_engine_collab::record_update_in_tx(tx, &key, &delta, None, None, 4)
-                    })?;
-                    Ok(())
-                })
-                .await?
-        }
-        None => {}
-    }
-    Ok(())
-}
-
-type NativeHooks = Mutex<HashMap<PathBuf, VecDeque<(DocKey, Vec<u8>)>>>;
-fn native_hooks() -> &'static NativeHooks {
-    static HOOKS: OnceLock<NativeHooks> = OnceLock::new();
-    HOOKS.get_or_init(Default::default)
-}
-
-pub(super) fn after_native_fold(actor: &ActorHandle) {
-    let change = native_hooks()
-        .lock()
-        .unwrap()
-        .get_mut(actor.database_path())
-        .and_then(VecDeque::pop_front);
-    if let Some((key, update)) = change {
+    if let Some(key) = change {
         actor
-            .run_blocking(move |store, _| {
+            .run(move |store, _| {
+                let doc = store.read_with(|conn| dohc_engine_collab::load_doc_in(conn, &key))?;
+                let delta = doc.richdoc_append_paragraph("Remote update");
                 store.write_with(&NoFaults, |tx| {
-                    dohc_engine_collab::record_update_in_tx(tx, &key, &update, None, None, 4)
+                    dohc_engine_collab::record_update_in_tx(tx, &key, &delta, None, None, 4)
                 })?;
                 Ok(())
             })
-            .unwrap();
+            .await?
     }
+    Ok(())
 }
 
 fn input(text: &str) -> CaptureIngest {
@@ -91,10 +60,6 @@ fn fixture_with_source(joined: bool, source: &str) -> (ScratchDir, EngineStore, 
     let doc = Ydoc::wire();
     doc.rewrite_content_to_markdown(ContentKind::Richdoc, "Before\n\n- parent\n  - child\n")
         .unwrap();
-    fixture_of(joined, source, &doc)
-}
-
-fn fixture_of(joined: bool, source: &str, doc: &Ydoc) -> (ScratchDir, EngineStore, DocKey) {
     let scratch = ScratchDir::new().unwrap();
     let mut store = EngineStore::open(&engine_db_path(&scratch).unwrap(), 1).unwrap();
     VersionedTextStore::new(&mut store)
@@ -335,24 +300,14 @@ async fn outside_reader_fold_owner_and_joined_keep_tree_marks_settle_and_history
     }
 }
 
-async fn refuse_stale_preparation(change_file: bool) {
+#[tokio::test]
+#[ignore = "the Rust gate's reader phase runs it with DOHC_ENGINE_READER_CONFIG"]
+async fn outside_reader_fold_refuses_file_staleness() {
     let (scratch, mut store, key) = fixture(false);
     let source = "Changed\n\n- parent\n  - child\n";
     std::fs::write(scratch.path().join("note.md"), source).unwrap();
     let prepared = fold(&store, &key, source).await;
-    if change_file {
-        std::fs::write(scratch.path().join("note.md"), "second outside edit").unwrap();
-    } else {
-        let doc = store
-            .read_with(|conn| dohc_engine_collab::load_doc_in(conn, &key))
-            .unwrap();
-        let delta = doc.richdoc_append_paragraph("Remote update");
-        store
-            .write_with(&NoFaults, |tx| {
-                dohc_engine_collab::record_update_in_tx(tx, &key, &delta, None, None, 4)
-            })
-            .unwrap();
-    }
+    std::fs::write(scratch.path().join("note.md"), "second outside edit").unwrap();
     assert!(is_stale(&commit(
         &mut store,
         scratch.path(),
@@ -364,12 +319,6 @@ async fn refuse_stale_preparation(change_file: bool) {
         .unwrap()
         .unwrap();
     assert_eq!(snapshot.text, "Before\n\n- parent\n  - child\n");
-}
-
-#[tokio::test]
-#[ignore = "the Rust gate's reader phase runs it with DOHC_ENGINE_READER_CONFIG"]
-async fn outside_reader_fold_refuses_file_staleness() {
-    refuse_stale_preparation(true).await;
 }
 
 #[tokio::test]
@@ -410,43 +359,6 @@ async fn outside_reader_fold_unavailable_and_cap_preserve_strict_hold() {
             .regime,
         Regime::Replicated
     );
-}
-
-fn scripted_reader(
-    scratch: &ScratchDir,
-    edit: impl FnOnce(String) -> String,
-) -> dohc_engine_reader::Config {
-    let node = std::env::var_os("DOHC_READER_TEST_NODE").unwrap_or_else(|| "node".into());
-    let output = std::process::Command::new(node).args(["-p", "JSON.stringify({path:process.execPath,version:process.versions.node,platform:process.platform,arch:process.arch,unicode:process.versions.unicode,icu:process.versions.icu})"]).output().unwrap();
-    assert!(output.status.success());
-    let mut runtime: serde_json::Value = serde_json::from_slice(&output.stdout).unwrap();
-    let node = PathBuf::from(
-        runtime
-            .as_object_mut()
-            .unwrap()
-            .remove("path")
-            .unwrap()
-            .as_str()
-            .unwrap(),
-    );
-    runtime["sha256"] = dohc_engine_storage::hex_sha256(&std::fs::read(&node).unwrap()).into();
-    let mut manifest = serde_json::json!({"version":1,"runtime":runtime,"buildSha256":"test","parentCwd":std::env::current_dir().unwrap()});
-    let script = edit(
-        include_str!("../../../dohc-engine-reader/src/fake.cjs")
-            .replace("MANIFEST", &manifest.to_string())
-            .replace("MODE", "\"normal\""),
-    );
-    let bundle = scratch.path().join("failing-reader.cjs");
-    std::fs::write(&bundle, &script).unwrap();
-    manifest["bundleSha256"] = dohc_engine_storage::hex_sha256(script.as_bytes()).into();
-    manifest["sources"] = serde_json::json!([]);
-    let path = scratch.path().join("failing-manifest.json");
-    std::fs::write(&path, manifest.to_string()).unwrap();
-    dohc_engine_reader::Config {
-        node,
-        bundle,
-        manifest: path,
-    }
 }
 
 #[tokio::test]
@@ -661,10 +573,10 @@ async fn outside_reader_fold_round1_later_batch_failure_keeps_committed_receipts
     sibling.path = "sibling.md".into();
     std::fs::write(scratch.path().join("note.md"), &rich.text).unwrap();
     std::fs::write(scratch.path().join("sibling.md"), &sibling.text).unwrap();
-    hooks().lock().unwrap().insert(
-        scratch.path().to_owned(),
-        VecDeque::from([Change::Remote(key)]),
-    );
+    hooks()
+        .lock()
+        .unwrap()
+        .insert(scratch.path().to_owned(), VecDeque::from([key]));
     let results = round1_batch(
         actor,
         scratch.path().to_owned(),
@@ -691,12 +603,12 @@ async fn outside_reader_fold_requires_engine_serialization_to_match_the_file() {
         let delta = fold(&store, &key, canonical).await.delta;
         let source = format!("{}{ending}", canonical.trim_end());
         std::fs::write(scratch.path().join("note.md"), &source).unwrap();
-        let config = scripted_reader(&scratch, |script| {
-            script
-            .replace("r.method === 'construct'", "r.method !== 'prove'")
-            .replace("const delta = fault === 'declaration' ? Buffer.alloc(20 * 1024 * 1024 + 1) : Buffer.from([0, 0]);",
-                &format!("const delta = Buffer.from({});", serde_json::to_string(&delta).unwrap()))
-        });
+        let config = dohc_engine_reader::test_support::write_fake_reader(
+            scratch.path().join("failing-reader.cjs"),
+            scratch.path().join("failing-manifest.json"),
+            "normal",
+            Some(&delta),
+        );
         let resolver = reader_resolver::ReaderResolver::new(Arc::new(Reader::new(Some(config))));
         let prepared = store
             .read_with(|conn| reader_resolver::prepare_fold(conn, &key, "note.md", &source))

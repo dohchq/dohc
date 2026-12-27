@@ -55,6 +55,26 @@ function shown(list: ReturnType<typeof createWorkspaceList>) {
   };
 }
 
+it("uses the newer list when a foreground reload overtakes an alert tap", async () => {
+  const server = testServer();
+  const first = deferred<Answer>();
+  const second = deferred<Answer>();
+  server.on(
+    "GET",
+    "/sync/account/workspaces",
+    listed(A),
+    () => first.promise,
+    () => second.promise,
+  );
+  const list = await ready(server);
+  const tap = list.fresh();
+  list.reload();
+  first.resolve(listed(A));
+  await settled();
+  second.resolve(listed(A, B));
+  expect((await tap).map((item) => item.workspaceId)).toEqual(["ws-a", "ws-b"]);
+});
+
 describe("Show on phone", () => {
   it("takes one change per workspace at a time, and keeps each answer when they arrive in reverse order", async () => {
     const server = testServer();

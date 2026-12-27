@@ -232,7 +232,7 @@ async function recordSession(
     options: Parameters<RecordEditSession["applyDecidedLocalUpdate"]>[2],
   ) => Promise<void>,
 ): Promise<RecordEditSession> {
-  try {
+  async function settlePending() {
     if (provider.head === "absent") {
       throw new Error(`${path} is not a record in this server's copy of the workspace.`);
     }
@@ -244,6 +244,9 @@ async function recordSession(
         if (!(error instanceof YdocOwnerDraftPendingError)) throw error;
       }
     }
+  }
+  try {
+    await settlePending();
   } catch (error) {
     await provider.evict();
     throw error;
@@ -279,16 +282,7 @@ async function recordSession(
             await provider.evict();
             signal.throwIfAborted();
             provider = await reopen();
-            if (provider.head === "absent")
-              throw new Error(`${path} is not a record in this server's copy of the workspace.`);
-            signal.throwIfAborted();
-            if (provider.unsettled) {
-              try {
-                await provider.settleNow({ summary: `Updated ${posix.basename(path)}` });
-              } catch (error) {
-                if (!(error instanceof YdocOwnerDraftPendingError)) throw error;
-              }
-            }
+            await settlePending();
             failed = false;
             throw error;
           }

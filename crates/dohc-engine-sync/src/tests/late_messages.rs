@@ -98,17 +98,7 @@ fn pull_with(
 ) -> Result<SyncPassOutcome, RelayError> {
     let ops = in_relay_order(ops);
     let cursor = i64::try_from(ops.len()).unwrap();
-    let relay = PagedRelay::new([(
-        0,
-        PullResponse {
-            work_references: Vec::new(),
-            next_reference_after: None,
-            reference_has_more: false,
-            ops,
-            next_cursor: cursor,
-            has_more: false,
-        },
-    )]);
+    let relay = PagedRelay::new([(0, page(ops, cursor, false))]);
     let client = RelaySyncClient::new(relay);
     let page = client.fetch_pull(engine, "ws", &NoFaults).unwrap();
     client.apply_pull(
@@ -138,18 +128,23 @@ pub(super) fn unread(engine: &mut EngineStore) -> (i64, i64) {
 
 /// A copy whose thread holds only its opening message, which nobody read.
 fn unread_thread() -> (ScratchDir, EngineStore) {
-    let (scratch, _path, mut engine) = open_store();
-    seed_identity(&mut engine);
-    seed_owner_account(&mut engine, "owner");
-    imported_chat_fixture(&mut engine, "peer");
+    let (scratch, _, engine) = owner_thread(true);
     (scratch, engine)
 }
 
-/// The owner's copy, with the opening message and `newer` read.
-fn read_through_newer() -> (ScratchDir, EngineStore) {
-    let (scratch, _path, mut engine) = open_store();
+fn owner_thread(with_identity: bool) -> (ScratchDir, std::path::PathBuf, EngineStore) {
+    let (scratch, path, mut engine) = open_store();
+    if with_identity {
+        seed_identity(&mut engine);
+    }
     seed_owner_account(&mut engine, "owner");
     imported_chat_fixture(&mut engine, "peer");
+    (scratch, path, engine)
+}
+
+/// The owner's copy, with the opening message and the newer message read.
+fn read_through_newer() -> (ScratchDir, EngineStore) {
+    let (scratch, _, mut engine) = owner_thread(false);
     apply(
         &mut engine,
         [
@@ -418,9 +413,7 @@ fn an_older_dohcs_mark_reads_late_messages_as_it_shows_them() {
 /// read after the update writes one that does, so other copies keep them.
 #[test]
 fn a_mark_from_before_the_update_is_renewed_once() {
-    let (_scratch, _path, mut engine) = open_store();
-    seed_owner_account(&mut engine, "owner");
-    imported_chat_fixture(&mut engine, "peer");
+    let (_scratch, _, mut engine) = owner_thread(false);
     apply(
         &mut engine,
         [
@@ -523,14 +516,7 @@ fn a_malformed_record_that_waits_does_not_stop_later_messages() {
             ],
         );
         assert_eq!(account_thread_mark(&engine, THREAD), None);
-        let waiting: i64 = engine
-            .read_with(|conn| {
-                conn.query_row("SELECT COUNT(*) FROM chat_pending_replication", [], |row| {
-                    row.get(0)
-                })
-            })
-            .unwrap();
-        assert_eq!(waiting, 0);
+        assert_eq!(super::chat::pending_chat_coordinate_count(&engine), 0);
     }
 }
 
@@ -573,9 +559,7 @@ fn a_late_message_from_a_link_is_read_on_every_copy() {
             }),
         )
     };
-    let (_scratch, _path, mut engine) = open_store();
-    seed_owner_account(&mut engine, "owner");
-    imported_chat_fixture(&mut engine, "peer");
+    let (_scratch, _, mut engine) = owner_thread(false);
     apply(
         &mut engine,
         [
@@ -609,9 +593,7 @@ fn marks_at_one_place_keep_late_messages_when_either_does() {
     };
     let new = || read("my-laptop", 0, (2_000, "newer"), &[]);
     for marks in [[old(), new()], [new(), old()]] {
-        let (_scratch, _path, mut engine) = open_store();
-        seed_owner_account(&mut engine, "owner");
-        imported_chat_fixture(&mut engine, "peer");
+        let (_scratch, _, mut engine) = owner_thread(false);
         apply(&mut engine, [newer()]);
         apply(&mut engine, marks);
         apply(&mut engine, [post("ana-laptop", 0, "late", 1_000)]);
@@ -624,10 +606,7 @@ fn marks_at_one_place_keep_late_messages_when_either_does() {
 #[test]
 fn a_page_tells_a_read_message_from_a_late_one_by_the_relays_order() {
     for (seen_made_at, late_made_at) in [(100, 200), (400, 400)] {
-        let (_scratch, _path, mut engine) = open_store();
-        seed_identity(&mut engine);
-        seed_owner_account(&mut engine, "owner");
-        imported_chat_fixture(&mut engine, "peer");
+        let (_scratch, mut engine) = unread_thread();
         pull(
             &mut engine,
             vec![
@@ -654,10 +633,7 @@ fn a_page_tells_a_read_message_from_a_late_one_by_the_relays_order() {
 /// for it. The page's order still says which message came after the mark.
 #[test]
 fn a_page_whose_mark_waits_for_its_message_keeps_the_late_one_unread() {
-    let (_scratch, _path, mut engine) = open_store();
-    seed_identity(&mut engine);
-    seed_owner_account(&mut engine, "owner");
-    imported_chat_fixture(&mut engine, "peer");
+    let (_scratch, mut engine) = unread_thread();
     pull(
         &mut engine,
         vec![
@@ -672,10 +648,7 @@ fn a_page_whose_mark_waits_for_its_message_keeps_the_late_one_unread() {
 /// Every record of a thread waits when the thread's own record applies last.
 #[test]
 fn a_page_whose_thread_applies_last_tells_a_read_message_from_a_late_one() {
-    let (_scratch, _path, mut engine) = open_store();
-    seed_identity(&mut engine);
-    seed_owner_account(&mut engine, "owner");
-    imported_chat_fixture(&mut engine, "peer");
+    let (_scratch, mut engine) = unread_thread();
     apply(
         &mut engine,
         [read("my-laptop", 0, (20, "message-imported"), &[])],
@@ -712,19 +685,12 @@ fn a_page_that_stopped_partway_comes_out_the_same() {
         ]
     };
     for applied in 0..=3 {
-        let (_scratch, path, mut engine) = open_store();
-        seed_identity(&mut engine);
-        seed_owner_account(&mut engine, "owner");
-        imported_chat_fixture(&mut engine, "peer");
+        let (_scratch, path, mut engine) = owner_thread(true);
         apply(
             &mut engine,
             [read("my-laptop", 0, (20, "message-imported"), &[])],
         );
-        let stop = CrashAt {
-            point: FaultPoint::SyncBeforeApplyCommit,
-            nth: applied,
-            seen: AtomicUsize::new(0),
-        };
+        let stop = CrashAt::nth(FaultPoint::SyncBeforeApplyCommit, applied);
         assert!(pull_with(&mut engine, page(), &stop).is_err());
         drop(engine);
         let mut engine = EngineStore::open(&path, 3_000).unwrap();
@@ -753,10 +719,7 @@ fn a_page_does_not_read_a_message_by_a_mark_that_does_not_apply() {
         read("service-host:1", 0, (3_000, "newest"), &[]),
         another,
     ] {
-        let (_scratch, _path, mut engine) = open_store();
-        seed_identity(&mut engine);
-        seed_owner_account(&mut engine, "owner");
-        imported_chat_fixture(&mut engine, "peer");
+        let (_scratch, mut engine) = unread_thread();
         apply(
             &mut engine,
             [
@@ -909,19 +872,9 @@ fn a_refused_mark_stays_refused_when_this_copy_recovers_its_origin() {
         ],
     );
     assert_eq!(unread(&mut engine).0, 1);
-    RelaySyncClient::new(PagedRelay::new([(
-        0,
-        PullResponse {
-            work_references: Vec::new(),
-            next_reference_after: None,
-            reference_has_more: false,
-            ops: Vec::new(),
-            next_cursor: 0,
-            has_more: false,
-        },
-    )]))
-    .recover_origin(&mut engine, "ws", "recovered", &NoFaults)
-    .expect("recover this copy's origin");
+    RelaySyncClient::new(PagedRelay::new([(0, page(Vec::new(), 0, false))]))
+        .recover_origin(&mut engine, "ws", "recovered", &NoFaults)
+        .expect("recover this copy's origin");
     assert_eq!(
         account_thread_mark(&engine, THREAD),
         Some((2_500, "newer-2".to_owned()))
@@ -1119,11 +1072,7 @@ fn a_page_that_stopped_after_repeating_a_late_message_leaves_it_unread() {
             page.push((4_000, read("my-phone", 0, (3_000, "newest"), &[])));
             page
         };
-        let stop = CrashAt {
-            point: FaultPoint::SyncBeforeApplyCommit,
-            nth: 1,
-            seen: AtomicUsize::new(0),
-        };
+        let stop = CrashAt::nth(FaultPoint::SyncBeforeApplyCommit, 1);
         assert!(pull_with(&mut engine, page(), &stop).is_err());
         pull(&mut engine, page());
         assert_eq!(unread(&mut engine).0, 1, "{repeats:?}");
@@ -1143,15 +1092,8 @@ fn a_page_that_stopped_after_a_repeated_message_comes_out_the_same() {
         ]
     };
     for applied in 0..=3 {
-        let (_scratch, path, mut engine) = open_store();
-        seed_identity(&mut engine);
-        seed_owner_account(&mut engine, "owner");
-        imported_chat_fixture(&mut engine, "peer");
-        let stop = CrashAt {
-            point: FaultPoint::SyncBeforeApplyCommit,
-            nth: applied,
-            seen: AtomicUsize::new(0),
-        };
+        let (_scratch, path, mut engine) = owner_thread(true);
+        let stop = CrashAt::nth(FaultPoint::SyncBeforeApplyCommit, applied);
         assert!(pull_with(&mut engine, page(), &stop).is_err());
         drop(engine);
         let mut engine = EngineStore::open(&path, 3_000).unwrap();
@@ -1228,10 +1170,7 @@ fn a_page_with_this_copys_own_mark_leaves_an_unseen_message_late() {
 /// Over two pages, the same messages come out the same.
 #[test]
 fn a_late_message_on_a_later_page_is_unread() {
-    let (_scratch, _path, mut engine) = open_store();
-    seed_identity(&mut engine);
-    seed_owner_account(&mut engine, "owner");
-    imported_chat_fixture(&mut engine, "peer");
+    let (_scratch, mut engine) = unread_thread();
     pull(
         &mut engine,
         vec![

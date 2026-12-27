@@ -1,3 +1,4 @@
+import type { AutomationScheduleMark } from "./automationScheduler";
 import { writeConfirmed } from "./automationRunStore";
 import { datasetBaseFolder } from "@dohc/security-contract/dataset";
 import { createHash, randomUUID } from "node:crypto";
@@ -58,6 +59,7 @@ import type { WatcherEvent } from "@dohc/workspace-core";
 import {
   isInvalidInputRefusal,
   isEngineStoreBusyRefusal,
+  isWorkspaceUpdatingRefusal,
   type AutomationClaim,
   type AutomationClaimSummary,
   type SharedChangeAuthor,
@@ -80,9 +82,9 @@ import {
 import type { AutomationFormulaEvaluator } from "./automationEvaluatorHost";
 import {
   codeFilesOf,
+  runFilesOf,
   collectionAutomationId,
   COLLECTION_AUTOMATION_PREFIX,
-  datasetSubscriptionFor,
   definitionDigest,
   definitionHash,
   fieldWritesOf,
@@ -91,6 +93,7 @@ import {
   parseCollectionAutomationId,
   scheduleHash,
   stepsInOrder,
+  reachByStep,
   subscriptionFor,
 } from "./automationPlan";
 import { noticeListOf } from "./automationNoticeList";
@@ -116,7 +119,6 @@ import type {
   StoredCircuitBreaker,
   StoredRun,
   StoredSubscription,
-  UndoKeptField,
   UndoWrite,
 } from "./automationRunStore";
 import { sharedFileUpdateKey, sharedReversalsOf, recordedReversalsOf } from "./automationRunStore";
@@ -126,6 +128,7 @@ import {
   UNDONE_RUN_ERROR,
   UNFINISHED_UNDO_ERROR,
   sendsMessages,
+  readsChats,
   RECORD_NOT_FOUND,
   RETIRED_DIRECT_MESSAGE_ERROR,
   UNREADABLE_RUN_ERROR,
@@ -162,13 +165,14 @@ import { automationUndoReach, undoAutomationRuns } from "./automationUndo";
 import {
   locate as locateRecord,
   PERSON,
-  RecordConflictError,
+  recordConflict,
   undoCollectionAutomationRuns,
   type CollectionAutomationUndone,
 } from "./collectionAutomationUndo";
 import {
   datasetFieldWritesOf,
   datasetTableNamed,
+  datasetSubscriptionFor,
   GENERATED_ONLY,
   recordStepDestinations,
   datasetUndoDeletes,
@@ -192,7 +196,7 @@ import {
   type DatasetUndoHost,
   type DatasetUndoPreview,
 } from "./datasetAutomationUndo";
-import { createAutomationTargets } from "./automationTargets";
+import { createAutomationTargets, datasetIdIn } from "./automationTargets";
 import {
   definitionKey,
   mergedReachVerdict,
@@ -281,16 +285,13 @@ const MAX_HISTORY_KEEP = 10_000;
 // The engine bounds a settle error at 4096 bytes; stay well under it.
 const MAX_SETTLE_ERROR_CHARS = 1000;
 
-/** The engine RPC subset the executor drives. VersionedLiveAdapter satisfies it. */
 type AutomationPressResult = Awaited<ReturnType<VersionedLiveAdapter["pressAutomation"]>>;
 
 type AutomationClaimScheduleResult = Awaited<
   ReturnType<VersionedLiveAdapter["claimAutomationSchedule"]>
 >;
-type AutomationScheduleMark = Awaited<
-  ReturnType<VersionedLiveAdapter["listAutomationScheduleMarks"]>
->["marks"][number];
 
+/** The engine RPC subset the executor drives. VersionedLiveAdapter satisfies it. */
 export interface CollectionAutomationEngine extends CollectionAutomationReads {
   sharedFileUpdateStates(writes: readonly SharedFileUpdate[]): Promise<SharedFileUpdateState[]>;
   listCollections(): Promise<CollectionListResult>;
@@ -384,13 +385,6 @@ type RelayAnswers = {
   reach?: PromiseSettledResult<ReachRelayRecord>;
   handover?: PromiseSettledResult<AutomationGroupRelayRecord>;
 };
-
-function settled<T>(read: Promise<T>): Promise<PromiseSettledResult<T>> {
-  return read.then(
-    (value) => ({ status: "fulfilled", value }),
-    (reason: unknown) => ({ status: "rejected", reason }),
-  );
-}
 
 function answered<T>(answer: PromiseSettledResult<T>): T {
   if (answer.status === "rejected") throw answer.reason;
@@ -692,9 +686,9 @@ export type CollectionAutomationSummary =
        * run yet, or a field its Collection does not have.
        */
       cannotRun: string | null;
-      /** Each step's reach in step order, or why dohc cannot check who can edit yet. */
+      /** Verdicts in inventory order. byStep lists their indexes for each depth-first step. */
       reach:
-        | { kind: "checked"; steps: CollectionAutomationStepReach[] }
+        | { kind: "checked"; steps: CollectionAutomationStepReach[]; byStep?: number[][] }
         | { kind: "waiting"; reason: string };
       /** Its newest run on this computer, or null when it has not run here. */
       lastRun: { state: AutomationClaimSummary["state"]; atMs: number } | null;
@@ -837,7 +831,7 @@ export interface CollectionAutomationHold {
  */
 export interface CollectionAutomationHolds {
   holds: CollectionAutomationHold[];
-  stops: CollectionAutomationStop[];
+  stops: CollectionAutomationHold[];
   /** reach.json cannot be read, so every automation waits until someone resets the holds. */
   unreadable: boolean;
   /** Collections whose automations wait because one version does not say which Collection their file belongs to. */
@@ -852,9 +846,6 @@ export type AutomationPlace = {
 
 export const UNREADABLE_REACH =
   "dohc cannot read which automation steps were allowed, so every automation waits. Reset holds in Notices to allow each step again.";
-/** A switched-on step a share stopped: the same facts as a hold. */
-export type CollectionAutomationStop = CollectionAutomationHold;
-
 /** A step a share would stop, for the share dialog to say before the share is made. */
 export interface CollectionAutomationShareStop {
   automationId: string;
@@ -1041,7 +1032,7 @@ export type CollectionAutomationApply =
  * reverses and deletes to save before it sends any; or what it answers instead.
  */
 type DatasetUndoChecked =
-  | { collection: ReachCollection; covers: StoredRun[]; calls: DatasetUndoCall[] }
+  | { covers: StoredRun[]; calls: DatasetUndoCall[] }
   | Extract<CollectionAutomationUndo, { status: "confirm" | "refused" }>;
 
 function documentUndoKept(runs: readonly StoredRun[]) {
@@ -1205,13 +1196,13 @@ function startDeadline(abort: () => void): () => void {
   return () => clearTimeout(timer);
 }
 
-// A relayed press's engine id: the relay's id and the definition hash the
-// presser saw. The relay mints UUIDs, so the first "." ends it.
 /** Names the folder a relayed press's relay allowed, as its engine press id carries it. */
 function placeHash(collectionPath: string): string {
   return createHash("sha256").update(collectionPath).digest("hex").slice(0, 16);
 }
 
+// A relayed press's engine id: the relay's id and the definition hash the
+// presser saw. The relay mints UUIDs, so the first "." ends it.
 function relayedPressId(pressId: string, hash: string, collectionPath: string): string {
   return `${pressId}.${hash}.${placeHash(collectionPath)}`;
 }
@@ -1247,6 +1238,31 @@ function rosterProblem(
   return waiting !== undefined && !waiting.allowed
     ? waiting.reason
     : `dohc could not check who can edit ${collection.name}.`;
+}
+
+function tablesWithoutUndo(
+  dataset: IndexedDataset | undefined,
+  roster: ReachRoster,
+  collection: ReachCollection,
+  entries: readonly AutomationEntry[],
+) {
+  if (!dataset || roster.kind === "unknown") return [];
+  const codeFiles = entries.flatMap((entry) =>
+    entry.status === "valid" ? codeFilesOf(entry.automation, collection.path) : [],
+  );
+  return dataset.definition.tables
+    .filter(
+      (table) =>
+        datasetUndoDeletes(
+          roster,
+          collection,
+          dataset.definition,
+          table.tableId,
+          dataset.grants,
+          codeFiles,
+        ).length === 0,
+    )
+    .map((table) => table.name);
 }
 
 type OwnedAutomation = { automationId: string; collectionPath: string; automation: Automation };
@@ -1302,7 +1318,6 @@ function stopOf(
   return { neverStarted, chainStopped: neverStarted && claim.error === AUTOMATION_CHAIN_STOPPED };
 }
 
-/** One automation's run history and the failure its notice offers, whichever ledger holds its claims. */
 type HistoryClaim = Pick<
   AutomationClaimSummary,
   "claimId" | "state" | "createdAtMs" | "updatedAtMs" | "attempts"
@@ -1338,8 +1353,8 @@ function newerFirst(
 }
 
 /** Claims from both ledgers, merged newest first, in the order both page them. */
-function newestFirst(claims: HistoryClaim[]): HistoryClaim[] {
-  return claims.sort(newerFirst);
+function newestRun(runs: readonly StoredRun[]) {
+  return runs.reduce((latest, run) => (run.startedAtMs > latest.startedAtMs ? run : latest));
 }
 
 function engineHistoryClaim(claim: AutomationClaimSummary): HistoryClaim {
@@ -1581,6 +1596,8 @@ export class CollectionAutomations {
   private verdictChain: Promise<unknown> = Promise.resolve();
   private verdictsDirty = false;
   private opened: Promise<void> | null = null;
+  /** Why the last open failed, when the engine was still reading a new workspace's files. */
+  private unread: unknown = null;
   private state: "closed" | "open" | "paused" | "disposed" = "closed";
   /** Rises at each pause and close, so an open that began before one stops. */
   private generation = 0;
@@ -1677,6 +1694,7 @@ export class CollectionAutomations {
       if (missing && (await this.options.holdUnprovenWithoutHistory?.())) {
         await this.updateVerdicts(() => this.holdUnproven(), true);
       }
+      if (!current()) return;
       this.noteEnabledSchedules(true);
       this.state = "open";
       this.waitingFor.clear();
@@ -1686,6 +1704,7 @@ export class CollectionAutomations {
     }).then(
       () => {
         if (!current()) return;
+        this.unread = null;
         this.options.onAutomationsChanged();
         this.rosterChanged();
         this.options.onSchedulesChanged?.();
@@ -1695,7 +1714,10 @@ export class CollectionAutomations {
       },
       (error: unknown) => {
         // A later open tries again.
-        if (current()) this.opened = null;
+        if (current()) {
+          this.opened = null;
+          this.unread = isWorkspaceUpdatingRefusal(error) ? error : null;
+        }
         if (current() && isEngineStoreBusyRefusal(error)) this.scheduleBusyRetry(true);
         else this.options.onError("open Collection automations", error);
       },
@@ -1708,7 +1730,11 @@ export class CollectionAutomations {
    * that failed, so it tries again once any open under way settles.
    */
   workspaceOpened(): Promise<void> {
-    return this.open().then(() => this.open());
+    const generation = this.generation;
+    return this.open().then(() => {
+      // Closed since: only the next open of the workspace starts them again.
+      if (generation === this.generation) return this.open();
+    });
   }
 
   /** The settled watcher batch: re-read the Collections whose automations or schema changed. */
@@ -1780,7 +1806,10 @@ export class CollectionAutomations {
               (await this.options.pathExists(`${folder}/${DATASET_FILE_NAME}`)) &&
               (await this.options.pathExists(`${folder}/${AUTOMATIONS_FILE_NAME}`));
             const knownDatasets = await (datasets ??= this.datasetFolders(open));
-            if (knownDatasets === null) continue;
+            if (knownDatasets === null) {
+              if (!this.datasets.has(folder)) this.files.delete(folder);
+              continue;
+            }
             const dataset = knownDatasets.get(folder);
             if (dataset === undefined) {
               this.datasets.delete(folder);
@@ -1876,6 +1905,7 @@ export class CollectionAutomations {
         this.datasets.set(path, dataset);
         await this.readFile(path);
       }
+      await this.readNamedSchemas();
       this.targetRevision += 1;
       await this.noteSwitches();
       // A schedule found now counts from now, as one switched on does.
@@ -2024,12 +2054,12 @@ export class CollectionAutomations {
     if (busy.reach === null) this.readingRelay.reach = reach ? generation : null;
     if (busy.handover === null) this.readingRelay.handover = handover ? generation : null;
     const readHandover = () =>
-      settled(this.options.groupRelayRecord(generation, reads))
-        .then((answer) => reconcile({ generation, handover: answer }))
+      Promise.allSettled([this.options.groupRelayRecord(generation, reads)])
+        .then(([answer]) => reconcile({ generation, handover: answer }))
         .finally(() => (this.readingRelay.handover = null));
     if (reach)
-      void settled(this.options.reachRelayRecord(generation, reads))
-        .then(async (answer) => {
+      void Promise.allSettled([this.options.reachRelayRecord(generation, reads)])
+        .then(async ([answer]) => {
           if (handover && answer.status === "fulfilled") void readHandover();
           else if (handover) this.readingRelay.handover = null;
           await reconcile({ generation, reach: answer });
@@ -2134,6 +2164,11 @@ export class CollectionAutomations {
     if (this.state !== "open") {
       // A close during an engine restart also cancels its reopen.
       this.reopenAfterRestart = false;
+      // An open still reading, or about to try again, would otherwise finish after this close.
+      if (this.state === "closed") {
+        this.generation += 1;
+        this.opened = null;
+      }
       this.stopRuns();
       return;
     }
@@ -2270,11 +2305,6 @@ export class CollectionAutomations {
     if (claimed === null) return null;
     if (claimed.claims.length > 0) this.notifyClaimed();
     return claimed.mark;
-  }
-
-  /** Whether any Collection has an automation dohc can run, switched on or not. */
-  hasAutomations(): boolean {
-    return this.everyAutomation().length > 0;
   }
 
   /**
@@ -2417,29 +2447,14 @@ export class CollectionAutomations {
             }
           : { verdict: "allowed" };
       });
-      return { ...summary, reach: { kind: "checked", steps } };
+      return {
+        ...summary,
+        reach: { kind: "checked", steps, byStep: reachByStep(automation, reachSteps) },
+      };
     });
     const dataset =
       unapproved || roster.kind === "unknown" ? undefined : this.datasets.get(collectionPath);
-    const codeFiles = indexed.file.entries.flatMap((entry) =>
-      entry.status === "valid" ? codeFilesOf(entry.automation, collectionPath) : [],
-    );
-    const addsStay =
-      dataset === undefined
-        ? []
-        : dataset.definition.tables
-            .filter(
-              (table) =>
-                datasetUndoDeletes(
-                  roster,
-                  collection,
-                  dataset.definition,
-                  table.tableId,
-                  dataset.grants,
-                  codeFiles,
-                ).length === 0,
-            )
-            .map((table) => table.name);
+    const addsStay = tablesWithoutUndo(dataset, roster, collection, indexed.file.entries);
     return { status: "read", contentHash: indexed.contentHash, automations, addsStay, ...you };
   }
 
@@ -2728,13 +2743,7 @@ export class CollectionAutomations {
    */
   async missingCodeFiles(collectionPath: string, automation: Automation): Promise<string[]> {
     // Only a path the file contract takes, so a lookup stays inside the Collection's folder by name.
-    const files = [
-      ...new Set(
-        stepsInOrder(automation).flatMap(({ step }) =>
-          step.kind === "run-file" && isNormalizedRelativePath(step.file) ? [step.file] : [],
-        ),
-      ),
-    ];
+    const files = runFilesOf(automation).filter((file) => isNormalizedRelativePath(file));
     const found = await Promise.all(
       files.map((file) => this.options.pathExists(`${collectionPath}/${file}`)),
     );
@@ -2795,12 +2804,20 @@ export class CollectionAutomations {
     const roster = await this.options.cachedRoster();
     if (roster.kind === "unknown") return "roster-unknown";
     await this.loadChat(roster);
+    const owned = this.everyAutomation();
+    const inventories = new Map(
+      owned.map(
+        ({ automationId, collectionPath, automation }) =>
+          [automationId, this.reachSteps(collectionPath, automation)] as const,
+      ),
+    );
+    const approvals = await this.httpApprovalStatesFor(owned, inventories);
     await this.updateVerdicts(() => {
       this.verdicts.clear();
-      for (const { automationId, collectionPath, automation } of this.everyAutomation()) {
+      for (const { automationId, collectionPath, automation } of owned) {
         const collection = collectionNamed(collectionPath);
         const hash = definitionHash(automation);
-        const steps = this.reachSteps(collectionPath, automation);
+        const steps = inventories.get(automationId)!;
         checkAutomationReach(roster, {
           id: automation.id,
           collection,
@@ -2812,7 +2829,10 @@ export class CollectionAutomations {
           const accounted = reach.allowed
             ? (reach.formerStops ?? []).map((stop) => stop.evidence).sort()
             : [];
-          this.verdicts.set(reachVerdictKey(automationId, hash, step), {
+          const key = reachVerdictKey(automationId, hash, step);
+          const httpApprovalDigest = approvals.get(key)?.approvalDigest;
+          this.verdicts.set(key, {
+            ...(httpApprovalDigest ? { httpApprovalDigest } : {}),
             automationId,
             definitionHash: hash,
             step,
@@ -3179,7 +3199,7 @@ export class CollectionAutomations {
    * Every switched-on step a narrower share stopped whose notice nobody
    * dismissed, one per step.
    */
-  stops(): CollectionAutomationStop[] {
+  stops(): CollectionAutomationHold[] {
     return this.stepsWhere(
       (verdict, automation) =>
         automation.enabled && verdict.verdict === "stopped" && verdict.narrowed === true,
@@ -3552,7 +3572,7 @@ export class CollectionAutomations {
     await this.ready();
     // A file change the watcher or a panel write already queued lands first.
     await this.chain;
-    if (await this.maybeDataset(collectionPath)) await this.enqueue(() => this.indexDatasets(true));
+    await this.openDataset(collectionPath);
   }
 
   private async maybeDataset(collectionPath: string): Promise<boolean> {
@@ -3620,7 +3640,6 @@ export class CollectionAutomations {
   async listedRun(automationId: string, claimId: string): Promise<CollectionAutomationRun | null> {
     await this.indexAutomation(automationId);
     const found = await this.findClaim(automationId, claimId, false);
-    if (found === null) throw new Error("The workspace engine is not running.");
     return found === "missing"
       ? null
       : await this.runRow(automationId, found.history, this.currentHash(automationId));
@@ -3630,7 +3649,6 @@ export class CollectionAutomations {
   async hasRun(automationId: string, claimId: string): Promise<boolean> {
     await this.indexAutomation(automationId);
     const found = await this.findClaim(automationId, claimId, false);
-    if (found === null) throw new Error("The workspace engine is not running.");
     return found !== "missing";
   }
 
@@ -3652,7 +3670,7 @@ export class CollectionAutomations {
   }
 
   private async readSharedSettlement(
-    entries: Array<{ stored: StoredRun[]; row: CollectionAutomationRun }>,
+    entries: Array<{ stored: StoredRun[]; row?: CollectionAutomationRun }>,
   ): Promise<void> {
     const key = sharedFileUpdateKey;
     const known = new Map<string, SharedFileUpdateState>();
@@ -3699,6 +3717,7 @@ export class CollectionAutomations {
           }
         }
       }
+      if (!row) continue;
       const applied = new Map(
         stored
           .flatMap((run) => run.appliedWrites ?? [])
@@ -3832,29 +3851,14 @@ export class CollectionAutomations {
   async run(automationId: string, claimId: string): Promise<CollectionAutomationRunDetail | null> {
     await this.indexAutomation(automationId);
     const found = await this.findClaim(automationId, claimId, false);
-    if (found === null) throw new Error("The workspace engine is not running.");
     if (found === "missing") return null;
     const claim = found.history;
     const automation = this.definitionFor(automationId);
-    const { stored, run } = await this.runOf(
-      automationId,
-      claim,
-      automation ? definitionHash(automation) : null,
-    );
-    const row: CollectionAutomationRun = {
-      ...run,
-      writes: stepWritesOf(stored).map(({ write }) => write),
-    };
-    await this.readSharedSettlement([{ stored, row }]);
-    Object.assign(run, {
-      sharedSettlementPending: row.sharedSettlementPending,
-      sharedSettlementNotAccepted: row.sharedSettlementNotAccepted,
-      undoSettlementPending: row.undoSettlementPending,
-      undoSettlementNotAccepted: row.undoSettlementNotAccepted,
-      reversals: row.reversals,
-      undone: row.undone,
-      undoUnfinished: row.undoUnfinished,
-    });
+    const batch: Array<{ stored: StoredRun[]; row: CollectionAutomationRun }> = [];
+    await this.runRow(automationId, claim, automation ? definitionHash(automation) : null, batch);
+    await this.readSharedSettlement(batch);
+    const { stored, row: settled } = batch[0]!;
+    const { writes: _ignored, ...run } = settled;
     if (run.state !== "failed" || run.neverStarted)
       return {
         ...run,
@@ -3965,7 +3969,6 @@ export class CollectionAutomations {
     let press = false;
     try {
       const known = await this.findClaim(input.automationId, input.claimId, false);
-      if (known === null) throw new Error("The workspace engine is not running.");
       // Without its run history, dohc cannot tell what the run already did.
       if (known === "missing") {
         return {
@@ -4068,14 +4071,6 @@ export class CollectionAutomations {
     return { status: "queued", press };
   }
 
-  /**
-   * What each Button field shows in one Collection. A button is ready when
-   * one switched-on automation uses it, dohc can run that automation, and
-   * no step is stopped or waits for an editor to allow it. States read the
-   * roster the last listing left, so showing a Collection never waits on
-   * the relay. A roster dohc cannot read yet does not stop a press: the
-   * run checks reach again before it writes, and waits for the roster.
-   */
   async buttons(
     collectionPath: string,
     fields: readonly string[],
@@ -4110,6 +4105,7 @@ export class CollectionAutomations {
       pressedBy: string;
       by: AutomationPressActor;
       confirmed: readonly string[];
+      relayed?: boolean;
     },
     watch: (claimId: string, waiting: PressWaitReason | null) => void,
     /** Checks a new press the way the caller must, such as that the field is still a button. */
@@ -4152,7 +4148,8 @@ export class CollectionAutomations {
       }
       // Admission must still name this Collection before the engine receives a press.
       checkMoved();
-      if (state.kind !== "ready") throw new Error(describe ? SHARED_BUTTON_DENIED : state.reason);
+      if (state.kind !== "ready")
+        throw new Error(input.relayed ? SHARED_BUTTON_DENIED : state.reason);
       if ((state.irreversible ?? []).some((action) => !input.confirmed.includes(action.name)))
         throw new Error(changedSincePressed(input.field));
       automationId = state.automationId;
@@ -4261,6 +4258,14 @@ export class CollectionAutomations {
     return known;
   }
 
+  /**
+   * What each Button field shows in one Collection. A button is ready when
+   * one switched-on automation uses it, dohc can run that automation, and
+   * no step is stopped or waits for an editor to allow it. States read the
+   * roster the last listing left, so showing a Collection never waits on
+   * the relay. A roster dohc cannot read yet does not stop a press: the
+   * run checks reach again before it writes, and waits for the roster.
+   */
   async datasetButtons(
     datasetId: string,
     buttons: ReadonlyArray<{ field: string; table: string }>,
@@ -4383,14 +4388,6 @@ export class CollectionAutomations {
     return await this.answerPress(pressed.claim, watch);
   }
 
-  /**
-   * One dataset button's state, and for a ready one, the automation and the
-   * table and field ids it was checked with. Access comes first: the host
-   * must let the person write the button's table and use every operation a
-   * run of its automation calls, the reads the run makes as the owner
-   * included, and a person who cannot learns nothing about the automation.
-   * The rest is as for a document Collection's button.
-   */
   private buttonDescriptions(describe: (datasetId: string) => Promise<DatasetDescription>) {
     const descriptions = new Map<string, Promise<DatasetDescription>>();
     return (datasetId: string) => {
@@ -4403,6 +4400,14 @@ export class CollectionAutomations {
     };
   }
 
+  /**
+   * One dataset button's state, and for a ready one, the automation and the
+   * table and field ids it was checked with. Access comes first: the host
+   * must let the person write the button's table and use every operation a
+   * run of its automation calls, the reads the run makes as the owner
+   * included, and a person who cannot learns nothing about the automation.
+   * The rest is as for a document Collection's button.
+   */
   private async datasetButton(
     collectionPath: string,
     button: { field: string; table: string | null; pressedBy?: string },
@@ -4632,27 +4637,12 @@ export class CollectionAutomations {
       }).map((step): CollectionAutomationStepReach =>
         step.allowed ? { verdict: "allowed" } : { verdict: "stopped", reason: step.reason },
       );
-      return { ...summary, reach: { kind: "checked", steps: reach } };
+      return {
+        ...summary,
+        reach: { kind: "checked", steps: reach, byStep: reachByStep(automation, steps) },
+      };
     });
-    const codeFiles = indexed.file.entries.flatMap((entry) =>
-      entry.status === "valid" ? codeFilesOf(entry.automation, collectionPath) : [],
-    );
-    const addsStay =
-      roster.kind === "unknown"
-        ? []
-        : dataset.definition.tables
-            .filter(
-              (table) =>
-                datasetUndoDeletes(
-                  roster,
-                  collection,
-                  dataset.definition,
-                  table.tableId,
-                  dataset.grants,
-                  codeFiles,
-                ).length === 0,
-            )
-            .map((table) => table.name);
+    const addsStay = tablesWithoutUndo(dataset, roster, collection, indexed.file.entries);
     return {
       status: "read",
       contentHash: indexed.contentHash,
@@ -4748,11 +4738,7 @@ export class CollectionAutomations {
 
   /** A dataset Collection the index lacks, whose host may not be open yet: a person is asking about it, so open it. */
   private async openDataset(collectionPath: string): Promise<void> {
-    if (
-      !this.collections.has(collectionPath) &&
-      !this.datasets.has(collectionPath) &&
-      (await this.options.pathExists(`${collectionPath}/${DATASET_FILE_NAME}`))
-    ) {
+    if (await this.maybeDataset(collectionPath)) {
       await this.enqueue(() => this.indexDatasets(true));
     }
   }
@@ -4911,6 +4897,7 @@ export class CollectionAutomations {
         pressedBy: authority.userId,
         by: { kind: "human" },
         confirmed: authority.confirmed,
+        relayed: true,
       },
       watch,
       async () => {
@@ -5199,7 +5186,7 @@ export class CollectionAutomations {
     collectionPath: string,
     automation: Automation,
     roster: ReachRoster,
-    inventory?: readonly ReachStep[],
+    steps: readonly ReachStep[],
   ): Promise<
     AutomationButtonState & {
       denialCause?:
@@ -5209,17 +5196,8 @@ export class CollectionAutomations {
         | "held-step";
     }
   > {
-    const unsupported = inventory === undefined ? this.cannotRun(collectionPath, automation) : null;
-    if (unsupported !== null)
-      return { kind: "disabled", reason: unsupported, denialCause: "unsupported-operation" };
     const automationId = this.automationIdIn(collectionPath, automation.id);
     if (roster.kind === "unknown") return { kind: "ready", automationId };
-    let steps: readonly ReachStep[];
-    try {
-      steps = inventory ?? this.reachSteps(collectionPath, automation);
-    } catch (error) {
-      return { kind: "disabled", reason: errorText(error), denialCause: "inventory-unavailable" };
-    }
     for (const [index, reach] of checkAutomationReach(roster, {
       id: automation.id,
       collection: collectionNamed(collectionPath),
@@ -5284,7 +5262,6 @@ export class CollectionAutomations {
     try {
       await this.historyBatch;
       const claim = await this.findClaim(input.automationId, input.claimId, true);
-      if (claim === null) throw new Error("The workspace engine is not running.");
       if (claim === "missing") return refused("dohc no longer has this run on this computer.");
       if (claim.state !== "done" && claim.state !== "failed")
         return refused("This run has not finished. Apply its changes once it finishes.");
@@ -5338,7 +5315,7 @@ export class CollectionAutomations {
         return refused(errorText(error));
       }
       if (found === null) return refused("This record is no longer in its Collection.");
-      if (found.conflicted) return refused(new RecordConflictError(found.path).message);
+      if (found.conflicted) return refused(recordConflict(found.path));
       const name = posix.basename(found.path);
       const earlier = stored
         .flatMap((run) => run.appliedWrites ?? [])
@@ -5366,9 +5343,7 @@ export class CollectionAutomations {
       if (draft === undefined && !Object.hasOwn(written.replaced, input.field))
         return refused(`${name} already shows this value.`);
       await this.makeWritesDurable();
-      const holder = stored.reduce((latest, run) =>
-        run.startedAtMs > latest.startedAtMs ? run : latest,
-      );
+      const holder = newestRun(stored);
       await this.options.store.recordAppliedWrite(holder, { of, ...(draft ? { draft } : {}) });
       this.options.onRunsChanged();
       return {
@@ -5405,7 +5380,6 @@ export class CollectionAutomations {
       // An expiry batch already sent may not know this claim is being undone.
       await this.historyBatch;
       const claim = await this.findClaim(input.automationId, input.claimId, true);
-      if (claim === null) throw new Error("The workspace engine is not running.");
       if (claim === "missing")
         return { status: "refused", reason: "dohc no longer has this run on this computer." };
       if (claim.state !== "done" && claim.state !== "failed") {
@@ -5427,21 +5401,7 @@ export class CollectionAutomations {
             "dohc could not read this run's saved changes in .dohc/local/automations, so it undid nothing.",
         };
       }
-      const statusRow: CollectionAutomationRun = {
-        claimId: input.claimId,
-        state: claim.state,
-        error: null,
-        createdAtMs: 0,
-        updatedAtMs: 0,
-        trigger: claim.history.trigger,
-        definitionChanged: false,
-        neverStarted: false,
-        chainStopped: false,
-        undone: false,
-        undoUnfinished: runs.some((run) => run.undo === "started"),
-        writes: stepWritesOf(runs).map((entry) => entry.write),
-      };
-      await this.readSharedSettlement([{ stored: runs, row: statusRow }]);
+      await this.readSharedSettlement([{ stored: runs }]);
       const hasDatasets = runs.some(
         (run) =>
           run.steps.some((step) => step.effects.some((effect) => "rules" in effect)) ||
@@ -5530,11 +5490,9 @@ export class CollectionAutomations {
       // A dataset's Undo replays the receipts of what it sent, so it cannot try a kept field again.
       if (kept.length > 0 && documentUndoKept(runs).length === 0)
         return { status: "refused", reason: DATASET_UNDO_KEPT };
-      if (kept.length > 0)
-        return { status: "undone", ...(await this.undoKeptFields(kept, trash)).undone };
+      if (kept.length > 0) return { status: "undone", ...(await this.undoKeptFields(kept, trash)) };
       // Kept with the newest run this Undo reverses.
-      const newest = () =>
-        pending.reduce((latest, run) => (run.startedAtMs > latest.startedAtMs ? run : latest));
+      const newest = () => newestRun(pending);
       // Dataset Undo checks everything before anything below is saved or
       // sent. It reads every run of the claim, those saved undone too, so a
       // retry after only some were saved done sends the same requests as
@@ -5576,9 +5534,7 @@ export class CollectionAutomations {
       // covers, before the first is sent, so an Undo that stops part way
       // never chooses again. They are kept with the newest of those runs.
       if (checked !== null && checked.covers.length > 0) {
-        const holder = checked.covers.reduce((latest, run) =>
-          run.startedAtMs > latest.startedAtMs ? run : latest,
-        );
+        const holder = newestRun(checked.covers);
         const covers = checked.covers.map((run) => run.keySeed);
         await this.options.store.recordUndoCalls(holder, covers, checked.calls);
         holder.undoCovers.push(...covers);
@@ -5680,25 +5636,16 @@ export class CollectionAutomations {
     runs: readonly StoredRun[],
     writes: readonly UndoWrite[],
   ): Promise<void> {
-    const holder = runs.reduce((latest, run) =>
-      run.startedAtMs > latest.startedAtMs ? run : latest,
-    );
+    const holder = newestRun(runs);
     await this.options.store.recordUndoWrites(holder, writes);
-    holder.undoWrites = [
-      ...new Map(
-        [...(holder.undoWrites ?? []), ...writes].map((write) => [
-          JSON.stringify([write.recordId, write.field]),
-          write,
-        ]),
-      ).values(),
-    ];
+    holder.undoWrites = recordedReversalsOf([holder], writes);
   }
 
   /** Undo again, for runs already undone, of only the fields it kept. */
   private async undoKeptFields(
     runs: readonly StoredRun[],
     trash: (path: string) => Promise<void>,
-  ): Promise<{ undone: CollectionAutomationUndone; keptFields: UndoKeptField[] }> {
+  ): Promise<CollectionAutomationUndone> {
     const only = documentUndoKept(runs);
     const documentKeys = new Set(
       only.map(({ recordId, field }) => JSON.stringify([recordId, field])),
@@ -5746,7 +5693,7 @@ export class CollectionAutomations {
     }
     const sharedReversals = sharedReversalsOf(runs);
     if (sharedReversals.length > 0) undone.sharedReversals = sharedReversals;
-    return { undone, keptFields };
+    return undone;
   }
 
   /**
@@ -5785,7 +5732,7 @@ export class CollectionAutomations {
         return { status: "refused", reason: DATASET_UNDO_RULES_CHANGED };
       const lost = datasetUndoLostRun(host, claimRuns);
       if (lost !== null) return { status: "refused", reason: lost };
-      if (unplanned.length === 0) return { collection, covers: [], calls: [] };
+      if (unplanned.length === 0) return { covers: [], calls: [] };
       const codeFiles = runs.flatMap((run) => {
         const definition = this.definitionFor(run.automationId);
         return definition === null ? [] : codeFilesOf(definition, collection.path);
@@ -5803,7 +5750,7 @@ export class CollectionAutomations {
         confirmed?.token === planned.preview.token ? planned.send(confirmed.chosen) : null;
       return calls === null
         ? { status: "confirm", preview: planned.preview }
-        : { collection, covers: unplanned, calls };
+        : { covers: unplanned, calls };
     }, true);
     if (checked === null)
       throw new Error("dohc could not open this Collection. Reopen the workspace, then try again.");
@@ -6076,16 +6023,17 @@ export class CollectionAutomations {
     );
   }
 
-  /** The name an engine automation id's automation has in its file, or null. */
-  nameOf(automationId: string): string | null {
-    return this.definitionFor(automationId)?.name ?? null;
-  }
-
   /** Waits for the open that reads the index. Only the workspace's own open starts one. */
   private async ready(): Promise<void> {
-    if (this.opened === null)
-      throw new Error("dohc is still opening this workspace's automations. Try again in a moment.");
-    await this.opened;
+    for (let opened = this.opened; opened !== null; opened = this.opened) {
+      await opened;
+      // One that failed is gone by now, and a later one may have taken its place.
+      if (opened === this.opened) return;
+    }
+    throw (
+      this.unread ??
+      new Error("dohc is still opening this workspace's automations. Try again in a moment.")
+    );
   }
 
   private enqueue(work: () => Promise<void>): Promise<void> {
@@ -6140,7 +6088,7 @@ export class CollectionAutomations {
       pages.push(dataset);
     }
     // Both ledgers page by when a claim was made, so either goes on after the last claim shown.
-    const merged = newestFirst(pages.flatMap((listed) => listed.claims));
+    const merged = pages.flatMap((listed) => listed.claims).sort(newerFirst);
     const claims = merged.slice(0, page.limit);
     const last = claims.at(-1);
     const more = merged.length > page.limit || pages.some((listed) => listed.next !== null);
@@ -6172,7 +6120,7 @@ export class CollectionAutomations {
     automationId: string,
     claimId: string,
     open: boolean,
-  ): Promise<LedgerClaim | "missing" | null> {
+  ): Promise<LedgerClaim | "missing"> {
     const id = this.locate(automationId);
     if (id !== null && this.datasets.has(id.collectionPath)) {
       const inLedger = await this.withLiveHost((ledger): LedgerClaim | "missing" => {
@@ -6186,10 +6134,11 @@ export class CollectionAutomations {
           history: datasetHistoryClaim(claim),
         };
       }, open);
+      if (inLedger === null) throw new Error("The workspace engine is not running.");
       if (inLedger !== "missing") return inLedger;
     }
     const found = await this.withLiveEngine((engine) => engine.getAutomationClaim({ claimId }));
-    if (found === null) return null;
+    if (found === null) throw new Error("The workspace engine is not running.");
     const claim = found.claim;
     if (claim === null || claim.automationId !== automationId) return "missing";
     return {
@@ -6383,21 +6332,7 @@ export class CollectionAutomations {
             versionId: version.id,
             path: `${path}/${DATASET_FILE_NAME}`,
           });
-          let data: unknown = null;
-          try {
-            data =
-              descriptor?.contentKind === "text" && descriptor.text !== null
-                ? JSON.parse(descriptor.text)
-                : null;
-          } catch {
-            return null;
-          }
-          return typeof data === "object" &&
-            data !== null &&
-            "datasetId" in data &&
-            typeof data.datasetId === "string"
-            ? data.datasetId
-            : null;
+          return descriptor?.contentKind === "text" ? datasetIdIn(descriptor.text) : null;
         };
         let versionFolder = folder;
         if (folder !== undefined) {
@@ -6468,13 +6403,10 @@ export class CollectionAutomations {
             versionId: version.id,
             path: `${collectionPath}/${COLLECTION_SCHEMA_FILENAME}`,
           });
-          let collectionId = schema?.objectId;
-          if (collectionId === undefined) {
-            collectionId = (await datasetId(collectionPath)) ?? undefined;
-          }
+          const collectionId = schema?.objectId ?? (await datasetId(collectionPath));
           files.push({
             folder: collectionPath,
-            collectionId: collectionId ?? null,
+            collectionId,
             text: read?.contentKind === "text" ? read.text : null,
           });
         }
@@ -6589,21 +6521,9 @@ export class CollectionAutomations {
   /** The dataset id a folder's dataset.json names, or null. */
   private async describedDatasetId(folder: string): Promise<string | null> {
     const read = await this.options.readText(`${folder}/${DATASET_FILE_NAME}`);
-    let described: unknown = null;
-    try {
-      described = read === null || read.truncated ? null : JSON.parse(read.text);
-    } catch {
-      // A descriptor that is not JSON names no dataset.
-    }
-    return typeof described === "object" &&
-      described !== null &&
-      "datasetId" in described &&
-      typeof described.datasetId === "string"
-      ? described.datasetId
-      : null;
+    return !read || read.truncated ? null : datasetIdIn(read.text);
   }
 
-  /** Why dohc cannot run an automation in this indexed Collection yet, or null. */
   private inventory(collectionPath: string, automation: Automation): AutomationInventory {
     const cached = this.inventories.get(automation);
     if (
@@ -7182,22 +7102,11 @@ export class CollectionAutomations {
     this.notifyClaimed();
   }
 
-  /**
-   * Records each step's verdict under the roster. Returns whether any step
-   * of these automations is held. A step that starts to wait raises its
-   * notice once.
-   */
   private async codeFileHashesFor(
     collectionPath: string,
     automation: Automation,
   ): Promise<Array<{ file: string; sha256: string }> | null> {
-    const uniqueFiles = [
-      ...new Set(
-        stepsInOrder(automation).flatMap(({ step }) =>
-          step.kind === "run-file" ? [step.file] : [],
-        ),
-      ),
-    ].sort((left, right) => (left < right ? -1 : left > right ? 1 : 0));
+    const uniqueFiles = runFilesOf(automation).sort();
     const hashes: Array<{ file: string; sha256: string }> = [];
     for (const file of uniqueFiles) {
       const read = await this.options.readText(`${collectionPath}/${file}`);
@@ -7303,11 +7212,15 @@ export class CollectionAutomations {
           .digest("hex");
   }
 
+  /**
+   * Records each step's verdict under the roster. Returns whether any step
+   * of these automations is held. A step that starts to wait raises its
+   * notice once.
+   */
   private async recordVerdicts(
     roster: Exclude<ReachRoster, { kind: "unknown" }>,
     automations?: readonly OwnedAutomation[],
     resolved?: readonly ReachStep[],
-    freshRoster = false,
     verifiedCodeDigest?: string,
   ): Promise<"held" | "unchecked" | null> {
     await this.loadChat(roster);
@@ -7350,7 +7263,7 @@ export class CollectionAutomations {
           const key = reachVerdictKey(automationId, hash, step);
           const previous = this.verdicts.get(key);
           const allowDigestUpdate =
-            freshRoster && (verifiedCodeDigest === undefined || codeDigest === verifiedCodeDigest);
+            verifiedCodeDigest !== undefined && codeDigest === verifiedCodeDigest;
           let next = this.unprovenHold(
             automationId,
             hash,
@@ -7502,11 +7415,7 @@ export class CollectionAutomations {
     if (this.handoverUnreadAt === generation && ahead?.status !== "fulfilled") return;
     const input = {
       generation,
-      subscriptions: wanted.map(({ automationId, groupId, startsWith }) =>
-        startsWith === undefined
-          ? { automationId, groupId }
-          : { automationId, groupId, startsWith },
-      ),
+      subscriptions: wanted,
     };
     let answer = await this.withLiveEngine((engine) => engine.watchAutomationGroups(input));
     if (answer?.needsHandover) {
@@ -7793,11 +7702,6 @@ export class CollectionAutomations {
   }
 
   /**
-   * Runs one claim this drain holds, and says what the engine must hear.
-   * Null leaves the claim running for the engine's recovery: a write that
-   * outlived the deadline may still land.
-   */
-  /**
    * Whether an engine claim may be this document Collection's, now at
    * `collectionPath`. A press names only its automation. An added or changed
    * record runs only if the Collection holds it now, which the run reads
@@ -7879,12 +7783,7 @@ export class CollectionAutomations {
           },
           finishedAtMs: this.nowMs(),
         });
-        return {
-          kind: "settle",
-          input: { state: "failed", error: RETIRED_DIRECT_MESSAGE_ERROR },
-          outcome: "failed",
-          settled: () => this.afterSettle(),
-        };
+        return this.failedClaim(RETIRED_DIRECT_MESSAGE_ERROR);
       }
       if (recovered) {
         await this.options.store.save({
@@ -7897,6 +7796,11 @@ export class CollectionAutomations {
     return null;
   }
 
+  /**
+   * Runs one claim this drain holds, and says what the engine must hear.
+   * Null leaves the claim running for the engine's recovery: a write that
+   * outlived the deadline may still land.
+   */
   private async execute(held: HeldClaim, stop: AbortSignal): Promise<ClaimAction | null> {
     try {
       return await this.executeHeld(held, stop);
@@ -8014,6 +7918,15 @@ export class CollectionAutomations {
     );
   }
 
+  private failedClaim(error: string): ClaimAction {
+    return {
+      kind: "settle",
+      input: { state: "failed", error },
+      outcome: "failed",
+      settled: () => this.afterSettle(),
+    };
+  }
+
   private async executeHeld(held: HeldClaim, stop: AbortSignal): Promise<ClaimAction | null> {
     const release = { kind: "release" } as const;
     const { claim } = held;
@@ -8030,12 +7943,7 @@ export class CollectionAutomations {
     const locationChanged = (): ClaimAction | null => {
       const current = this.locate(claim.automationId);
       if (bound !== null && current !== null && bound.place !== placeHash(current.collectionPath)) {
-        return {
-          kind: "settle",
-          input: { state: "failed", error: MOVED_SINCE_PRESSED },
-          outcome: "failed",
-          settled: () => this.afterSettle(),
-        };
+        return this.failedClaim(MOVED_SINCE_PRESSED);
       }
       if (current === null && id !== null) return release;
       return current?.collectionPath !== id?.collectionPath ? release : null;
@@ -8103,12 +8011,7 @@ export class CollectionAutomations {
       bound.definition !== definitionHash(automation) &&
       automation.when.kind === "button"
     ) {
-      return {
-        kind: "settle",
-        input: { state: "failed", error: changedSincePressed(automation.when.field) },
-        outcome: "failed",
-        settled: () => this.afterSettle(),
-      };
+      return this.failedClaim(changedSincePressed(automation.when.field));
     }
     // A claim this version cannot run, or that names a field its Collection
     // lacks, fails with the reason the panel shows, so it reaches the failure
@@ -8131,12 +8034,7 @@ export class CollectionAutomations {
       if (unsupported !== null) {
         moved = locationChanged();
         if (moved !== null) return moved;
-        return {
-          kind: "settle",
-          input: { state: "failed", error: unsupported },
-          outcome: "failed",
-          settled: () => this.afterSettle(),
-        };
+        return this.failedClaim(unsupported);
       }
     }
     // Every step needs the roster, even one inside the Collection: someone
@@ -8157,24 +8055,8 @@ export class CollectionAutomations {
       // A step that acts as you needs to know who you are now; waiting could
       // mean waiting for a sign-in, so it fails with the reason instead.
       if (hasPersonalStep(automation)) {
-        const collection = collectionNamed(id.collectionPath);
-        const steps = this.reachSteps(id.collectionPath, automation);
-        const stopped = checkAutomationReach(roster, {
-          id: automation.id,
-          collection,
-          codeFiles: codeFilesOf(automation, id.collectionPath),
-          steps,
-        }).find((reach) => !reach.allowed);
-        const error =
-          stopped && !stopped.allowed
-            ? stopped.reason
-            : "dohc could not check who can edit this Collection.";
-        return {
-          kind: "settle",
-          input: { state: "failed", error },
-          outcome: "failed",
-          settled: () => this.afterSettle(),
-        };
+        const error = rosterProblem(roster, collectionNamed(id.collectionPath));
+        return this.failedClaim(error);
       }
       return { kind: "release", waitsFor: "roster" };
     }
@@ -8200,15 +8082,9 @@ export class CollectionAutomations {
     if (bound !== null && this.options.holdForHost) {
       const taken = this.options.holdForHost();
       if (taken === null) {
-        return {
-          kind: "settle",
-          input: {
-            state: "failed",
-            error: "This workspace's automations moved to another computer before this press ran.",
-          },
-          outcome: "failed",
-          settled: () => this.afterSettle(),
-        };
+        return this.failedClaim(
+          "This workspace's automations moved to another computer before this press ran.",
+        );
       }
       hostHold = taken;
     }
@@ -8294,12 +8170,7 @@ export class CollectionAutomations {
         };
       case "failed-before":
         // Its run was counted when it failed.
-        return {
-          kind: "settle",
-          input: { state: "failed", error: outcome.error },
-          outcome: "failed",
-          settled: () => this.afterSettle(),
-        };
+        return this.failedClaim(outcome.error);
       case "failed": {
         let error = outcome.error;
         if (
@@ -8310,12 +8181,7 @@ export class CollectionAutomations {
           if (note === null) return release;
           error = `${note} ${error}`;
         }
-        return {
-          kind: "settle",
-          input: { state: "failed", error },
-          outcome: "failed",
-          settled: () => this.afterSettle(),
-        };
+        return this.failedClaim(error);
       }
     }
   }
@@ -8468,7 +8334,6 @@ export class CollectionAutomations {
   ): Promise<CollectionAutomationRunOutcome | null> {
     const controller = new AbortController();
     const abort = () => controller.abort();
-    let started = false;
     stopped.addEventListener("abort", abort, { once: true });
     const cancelDeadline = (this.options.deadline ?? startDeadline)(abort);
     let grace: ReturnType<typeof setTimeout> | undefined;
@@ -8491,7 +8356,6 @@ export class CollectionAutomations {
         );
       // The hold ends only when the run's writes have really stopped, even
       // after the deadline's grace, or a close, gave up waiting for them.
-      started = true;
       void run.finally(() => onStopped?.());
       const outcome = await Promise.race([run, outlived]);
       if (outcome === "outlived") {
@@ -8506,7 +8370,6 @@ export class CollectionAutomations {
       cancelDeadline();
       clearTimeout(grace);
       stopped.removeEventListener("abort", abort);
-      if (!started) onStopped?.();
     }
   }
 
@@ -8556,9 +8419,7 @@ export class CollectionAutomations {
             )
           : [],
       )
-      .filter(
-        (automation) => sendsMessages(automation) || automation.when.kind === "group-message",
-      );
+      .filter(readsChats);
     if (sending.length === 0) return;
     try {
       this.chat = (await this.options.chat.directory(roster, chatNeedsOf(sending))) ?? this.chat;
@@ -8578,7 +8439,7 @@ export class CollectionAutomations {
   }
 
   private runDependencies(
-    owned?: OwnedAutomation,
+    owned: OwnedAutomation,
     hostPressId?: string,
     verifiedCodeDigest?: string,
   ): CollectionAutomationRunDependencies {
@@ -8590,7 +8451,6 @@ export class CollectionAutomations {
             checkPresser: async () => {
               const authority = await this.pressAuthority(hostPressId);
               if (
-                !owned ||
                 authority.automationId !== owned.automationId ||
                 authority.collectionPath !== owned.collectionPath ||
                 authority.definitionHash !== definitionHash(owned.automation)
@@ -8608,7 +8468,7 @@ export class CollectionAutomations {
               const result = await this.withLiveHost((host) => {
                 const authorize: DatasetOperationCeiling = (targetId, targetOperationId) => {
                   const currentAuthority = authority.current?.() ?? authority;
-                  if (!owned || targetId !== datasetId) throw new Error(SHARED_BUTTON_DENIED);
+                  if (targetId !== datasetId) throw new Error(SHARED_BUTTON_DENIED);
                   const described = describeButtonPresser(host, currentAuthority, targetId);
                   if (
                     !described.operations.some(
@@ -8620,7 +8480,7 @@ export class CollectionAutomations {
                     operation = revision.definition.operations.find(
                       (value) => value.operationId === targetOperationId,
                     );
-                  if (!operation || !owned) throw new Error(SHARED_BUTTON_DENIED);
+                  if (!operation) throw new Error(SHARED_BUTTON_DENIED);
                   const target: ReachStep = {
                     kind: "dataset-operation",
                     collection: collectionNamed(datasetBaseFolder(revision.definition)),
@@ -8652,12 +8512,10 @@ export class CollectionAutomations {
       cachedRoster: () => this.options.cachedRoster(),
       checkReach: async (steps, roster, freshRoster = false) => {
         return (
-          owned !== undefined &&
           (await this.recordVerdicts(
             roster,
             [owned],
             steps,
-            freshRoster && verifiedCodeDigest !== undefined,
             freshRoster ? verifiedCodeDigest : undefined,
           )) !== null
         );
@@ -8671,10 +8529,7 @@ export class CollectionAutomations {
       collectionIdOf: (path) => this.collections.get(path) ?? null,
       collectionPathOf: (collectionId) => this.collectionPathOf(collectionId),
       isIndexReading: () => this.indexReads > 0,
-      readCode: async (path) => {
-        const read = await this.options.readText(path);
-        return read === null ? null : { text: read.text, truncated: read.truncated };
-      },
+      readCode: (path) => this.options.readText(path),
       personName: this.options.personName,
       localPersonId: this.options.localPersonId,
       evaluator: this.options.evaluator,
@@ -8721,6 +8576,7 @@ export class CollectionAutomations {
   ): Promise<string | null> {
     const path = `${collectionPath}/${AUTOMATIONS_FILE_NAME}`;
     const name = `"${automation.name}"`;
+    const collectionId = this.collectionIdOf(collectionPath);
     let switchedOff = false;
     try {
       const read = await this.options.readText(path);
@@ -8762,10 +8618,10 @@ export class CollectionAutomations {
             });
           }
           // Its own switch off is no person's, so no notice names one.
-          const saved = this.enabledSaved?.get(collectionPath);
-          if (saved?.includes(automation.id)) {
+          const saved = collectionId === null ? undefined : this.enabledSaved?.get(collectionId);
+          if (collectionId !== null && saved?.includes(automation.id)) {
             this.enabledSaved!.set(
-              collectionPath,
+              collectionId,
               saved.filter((id) => id !== automation.id),
             );
           }

@@ -1,3 +1,4 @@
+import { threadRoute } from "../workspace/threadRoute";
 import { accountWords } from "@dohc/interface-words/account";
 import { noticeStorageWords, noticesWords } from "@dohc/interface-words/notices";
 import { useRouter } from "expo-router";
@@ -44,7 +45,13 @@ import {
   type MessageTarget,
   type TargetRead,
 } from "./noticeWrites";
-import { phoneTarget, presentNotice, type PhoneNotice, type PhoneTarget } from "./phoneNotice";
+import {
+  phoneTarget,
+  failureNotice,
+  presentNotice,
+  type PhoneNotice,
+  type PhoneTarget,
+} from "./phoneNotice";
 import { useHideToast, useShowToast } from "./Toast";
 import { markDone } from "./toastSlots";
 
@@ -55,8 +62,6 @@ interface NoticesState {
   readonly confirmed: boolean;
   /** The latest read from the server failed. */
   readonly readFailed: boolean;
-  /** A new failure held on this phone goes on top, unread, replacing an earlier one with its id. */
-  add(notice: PhoneNotice): void;
   /** Done for a Notice from the server, with Undo on a toast; Dismiss for a failure held on this phone. */
   dismiss(id: string): void;
   /** Marks a Notice from the server read or unread. */
@@ -73,11 +78,9 @@ interface NoticesState {
   answered(question: Omit<MessageTarget, "answer">): void;
 }
 
-interface NoticesActions {
+interface NoticesActions extends Pick<NoticesState, "dismiss"> {
   /** A new failure held on this phone goes on top, unread, replacing an earlier one with its id. */
   add(notice: PhoneNotice): void;
-  /** Done for a Notice from the server, with Undo on a toast; Dismiss for a failure held on this phone. */
-  dismiss(id: string): void;
 }
 
 const State = createContext<NoticesState | null>(null);
@@ -85,8 +88,13 @@ const Unread = createContext<number>(0);
 const Actions = createContext<NoticesActions | null>(null);
 
 /** Failures held on this phone, newest first. */
-function useLocalNotices() {
+function useLocalNotices(instance: number | undefined) {
   const [notices, setNotices] = useState<readonly PhoneNotice[]>([]);
+  useEffect(() => {
+    setNotices((previous) =>
+      previous.filter((notice) => notice.instance === undefined || notice.instance === instance),
+    );
+  }, [instance]);
   const add = useCallback(
     (notice: PhoneNotice) =>
       setNotices((previous) => [notice, ...previous.filter((entry) => entry.id !== notice.id)]),
@@ -122,6 +130,7 @@ const sameIds = (a: readonly string[], b: readonly string[]) =>
 export function NoticesProvider({ children }: { children: ReactNode }) {
   const {
     notices: store,
+    data,
     workspaces,
     currentWorkspaceId,
     chooseWorkspace,
@@ -131,7 +140,7 @@ export function NoticesProvider({ children }: { children: ReactNode }) {
     questions,
   } = useAccount();
   const relay = useSyncExternalStore(store?.subscribe ?? noSubscribe, store?.state ?? noState);
-  const local = useLocalNotices();
+  const local = useLocalNotices(data?.instance);
   const router = useRouter();
   const showToast = useShowToast();
   const signIn = useSignIn();
@@ -210,15 +219,13 @@ export function NoticesProvider({ children }: { children: ReactNode }) {
       chooseWorkspace(target.workspaceId);
       if (target.kind === "page" || target.kind === "sketch" || target.kind === "file")
         return router.push(fileRoute(target.kind, target.workspaceId, target.path));
-      router.push({
-        pathname: "/chat/[id]",
-        params: {
-          id: target.threadId,
-          thread: "1",
-          workspace: target.workspaceId,
-          ...(target.messageId === null ? {} : { message: target.messageId }),
-        },
-      });
+      router.push(
+        threadRoute(
+          target.workspaceId,
+          target.threadId,
+          target.messageId === null ? {} : { message: target.messageId },
+        ),
+      );
     },
     [store, router, chooseWorkspace],
   );
@@ -240,16 +247,7 @@ export function NoticesProvider({ children }: { children: ReactNode }) {
       const { workspaceId, threadId, messageId } = action.target;
       if (record.readAtMs === null) void store?.mark(record.noticeId, "read");
       chooseWorkspace(workspaceId);
-      router.push({
-        pathname: "/chat/[id]",
-        params: {
-          id: threadId,
-          thread: "1",
-          workspace: workspaceId,
-          message: messageId,
-          reply: messageId,
-        },
-      });
+      router.push(threadRoute(workspaceId, threadId, { message: messageId, reply: messageId }));
     },
     [signIn, targets, open, store, chooseWorkspace, router],
   );
@@ -577,7 +575,6 @@ export function NoticesProvider({ children }: { children: ReactNode }) {
       unread,
       confirmed,
       readFailed,
-      add: local.add,
       dismiss,
       setRead,
       markAllRead,
@@ -585,19 +582,7 @@ export function NoticesProvider({ children }: { children: ReactNode }) {
       see,
       answered,
     }),
-    [
-      notices,
-      unread,
-      confirmed,
-      readFailed,
-      local.add,
-      dismiss,
-      setRead,
-      markAllRead,
-      refresh,
-      see,
-      answered,
-    ],
+    [notices, unread, confirmed, readFailed, dismiss, setRead, markAllRead, refresh, see, answered],
   );
   const pollDrafts = useMemo(() => createPollDraftStore(), [signIn]);
   return (
@@ -653,25 +638,10 @@ function useReport(
       body: words.body,
       ...(retries ? { action: { label: noticesWords.tryAgain, onPress: retry } } : {}),
     });
-    add({
-      id,
-      senderKind: null,
-      senderLabel: "",
-      title: words.title,
-      body: words.body,
-      minutesAgo: 0,
-      atMs: Date.now(),
-      read: false,
-      retry: retries,
-      onRetry: retries ? retry : undefined,
-      dismissible: true,
-      failed: true,
-    });
+    add(failureNotice(id, words.title, words.body, retries ? retry : undefined));
   }, [id, title, state, instance, cover, retry, server, showToast, hideToast, add, remove]);
 }
 
-export const useOptionalNotices = (): NoticesState | null => useContext(State);
-export const useOptionalNoticesActions = (): NoticesActions | null => useContext(Actions);
 export const useNoticesUnread = (): number => useContext(Unread);
 
 export function useNoticesActions(): NoticesActions {

@@ -14,7 +14,6 @@ export type AutomationDeliveryStatus = {
   state: AutomationDefinitionList["sync"];
   reason?: string;
 };
-export type AutomationControlsTarget = { collectionPath: string; automation: string };
 
 /** Definition reads and switches use the same file owner for windows and agents. */
 export function createAutomationControls(dependencies: {

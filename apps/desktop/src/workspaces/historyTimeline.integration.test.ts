@@ -112,15 +112,10 @@ async function fixture() {
     heads.set(datasetId, result.event.cursor);
   };
   let clock = 1;
-  const sessions = mockLiveSessions(
-    new VersionedLoopbackEngine(),
-    undefined,
-    undefined,
-    (request) => {
-      if (request.method === "versionedText.write")
-        (request.params as Record<string, unknown>).nowMs = clock;
-    },
-  );
+  const sessions = mockLiveSessions(new VersionedLoopbackEngine(), undefined, (request) => {
+    if (request.method === "versionedText.write")
+      (request.params as Record<string, unknown>).nowMs = clock;
+  });
   const store = createCaptureLiveStores(
     { workspaceId: "workspace", rootPath: root, attachmentId: Symbol() },
     sessions,

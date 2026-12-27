@@ -6,7 +6,7 @@
 //! transport encodes them as JSON control frames in protocol v2.
 
 use crate::error::{EnvelopeDecodeError, LimitKind, LimitViolation, WireError};
-use crate::limits::{MAX_WIRE_INTEGER, WireLimits};
+use crate::limits::{MAX_WIRE_INTEGER, WireLimits, check_max};
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
@@ -246,14 +246,12 @@ pub fn encode_control(
     // payload.
     let mut writer = BoundedWriter::new(limits.max_frame_bytes as usize);
     if let Err(error) = serde_json::to_writer(&mut writer, envelope) {
-        if writer.overflowed {
-            return Err(EnvelopeDecodeError::Limit(LimitViolation {
-                limit: LimitKind::FrameBytes,
-                field: "control frame payload",
-                actual: writer.attempted as u64,
-                max: u64::from(limits.max_frame_bytes),
-            }));
-        }
+        check_max(
+            LimitKind::FrameBytes,
+            "control frame payload",
+            writer.attempted as u64,
+            writer.max as u64,
+        )?;
         return Err(EnvelopeDecodeError::Json {
             line: error.line(),
             column: error.column(),
@@ -269,7 +267,6 @@ struct BoundedWriter {
     buf: Vec<u8>,
     max: usize,
     attempted: usize,
-    overflowed: bool,
 }
 
 impl BoundedWriter {
@@ -278,7 +275,6 @@ impl BoundedWriter {
             buf: Vec::new(),
             max,
             attempted: 0,
-            overflowed: false,
         }
     }
 }
@@ -287,7 +283,6 @@ impl std::io::Write for BoundedWriter {
     fn write(&mut self, data: &[u8]) -> std::io::Result<usize> {
         self.attempted = self.attempted.saturating_add(data.len());
         if self.attempted > self.max {
-            self.overflowed = true;
             return Err(std::io::Error::new(
                 std::io::ErrorKind::WriteZero,
                 "control frame payload bound exceeded",
@@ -368,14 +363,12 @@ impl Envelope {
                 Ok(())
             }
             Envelope::Batch(batch) => {
-                if batch.envelopes.len() as u64 > u64::from(limits.max_batch_len) {
-                    return Err(LimitViolation {
-                        limit: LimitKind::BatchLen,
-                        field: "batch.envelopes",
-                        actual: batch.envelopes.len() as u64,
-                        max: u64::from(limits.max_batch_len),
-                    });
-                }
+                check_max(
+                    LimitKind::BatchLen,
+                    "batch.envelopes",
+                    batch.envelopes.len() as u64,
+                    u64::from(limits.max_batch_len),
+                )?;
                 for envelope in &batch.envelopes {
                     if matches!(envelope, Envelope::Batch(_)) {
                         return Err(LimitViolation {
@@ -391,14 +384,6 @@ impl Envelope {
             }
         }
     }
-
-    /// Convenience: a terminal `error` envelope for a request id.
-    pub fn request_error(id: RequestId, error: WireError) -> Envelope {
-        Envelope::Error(ErrorEnvelope {
-            id: Some(id),
-            error,
-        })
-    }
 }
 
 fn check_string(
@@ -406,15 +391,12 @@ fn check_string(
     field: &'static str,
     limits: &WireLimits,
 ) -> Result<(), LimitViolation> {
-    if value.len() as u64 > u64::from(limits.max_string_bytes) {
-        return Err(LimitViolation {
-            limit: LimitKind::StringBytes,
-            field,
-            actual: value.len() as u64,
-            max: u64::from(limits.max_string_bytes),
-        });
-    }
-    Ok(())
+    check_max(
+        LimitKind::StringBytes,
+        field,
+        value.len() as u64,
+        u64::from(limits.max_string_bytes),
+    )
 }
 
 fn check_capabilities(
@@ -422,14 +404,12 @@ fn check_capabilities(
     field: &'static str,
     limits: &WireLimits,
 ) -> Result<(), LimitViolation> {
-    if capabilities.len() as u64 > u64::from(limits.max_collection_len) {
-        return Err(LimitViolation {
-            limit: LimitKind::CollectionLen,
-            field,
-            actual: capabilities.len() as u64,
-            max: u64::from(limits.max_collection_len),
-        });
-    }
+    check_max(
+        LimitKind::CollectionLen,
+        field,
+        capabilities.len() as u64,
+        u64::from(limits.max_collection_len),
+    )?;
     for capability in capabilities {
         check_string(capability, field, limits)?;
     }
@@ -437,15 +417,7 @@ fn check_capabilities(
 }
 
 fn check_integer(value: u64, field: &'static str) -> Result<(), LimitViolation> {
-    if value > MAX_WIRE_INTEGER {
-        return Err(LimitViolation {
-            limit: LimitKind::IntegerRange,
-            field,
-            actual: value,
-            max: MAX_WIRE_INTEGER,
-        });
-    }
-    Ok(())
+    check_max(LimitKind::IntegerRange, field, value, MAX_WIRE_INTEGER)
 }
 
 fn check_opt_integer(value: Option<u64>, field: &'static str) -> Result<(), LimitViolation> {
@@ -464,14 +436,12 @@ fn check_json(
 ) -> Result<(), LimitViolation> {
     let mut stack: Vec<(&Value, u32)> = vec![(value, 1)];
     while let Some((value, depth)) = stack.pop() {
-        if depth > limits.max_json_depth {
-            return Err(LimitViolation {
-                limit: LimitKind::JsonDepth,
-                field,
-                actual: u64::from(depth),
-                max: u64::from(limits.max_json_depth),
-            });
-        }
+        check_max(
+            LimitKind::JsonDepth,
+            field,
+            u64::from(depth),
+            u64::from(limits.max_json_depth),
+        )?;
         match value {
             Value::Null | Value::Bool(_) => {}
             Value::Number(number) => {
@@ -496,27 +466,23 @@ fn check_json(
             }
             Value::String(string) => check_string(string, field, limits)?,
             Value::Array(items) => {
-                if items.len() as u64 > u64::from(limits.max_collection_len) {
-                    return Err(LimitViolation {
-                        limit: LimitKind::CollectionLen,
-                        field,
-                        actual: items.len() as u64,
-                        max: u64::from(limits.max_collection_len),
-                    });
-                }
+                check_max(
+                    LimitKind::CollectionLen,
+                    field,
+                    items.len() as u64,
+                    u64::from(limits.max_collection_len),
+                )?;
                 for item in items {
                     stack.push((item, depth + 1));
                 }
             }
             Value::Object(entries) => {
-                if entries.len() as u64 > u64::from(limits.max_collection_len) {
-                    return Err(LimitViolation {
-                        limit: LimitKind::CollectionLen,
-                        field,
-                        actual: entries.len() as u64,
-                        max: u64::from(limits.max_collection_len),
-                    });
-                }
+                check_max(
+                    LimitKind::CollectionLen,
+                    field,
+                    entries.len() as u64,
+                    u64::from(limits.max_collection_len),
+                )?;
                 for (key, item) in entries {
                     check_string(key, field, limits)?;
                     stack.push((item, depth + 1));

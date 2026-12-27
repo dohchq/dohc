@@ -25,7 +25,7 @@ const STAYS: Record<CanvasFileStay, string> = {
   "kept-out": "Kept out of sharing",
   "part-of": "Part of a list or app",
   "other-sketch": "Another canvas’s sketch",
-  "too-large": "Over 10 MB, too large to sync",
+  "too-large": "Over 10 MB, too large to share",
   "name-taken": "A file there has the same name",
   "was-list": "This canvas held a list, so a share would leave the file out",
   rules: "Folder rules differ there",

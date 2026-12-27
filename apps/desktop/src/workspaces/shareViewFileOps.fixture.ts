@@ -1,14 +1,12 @@
 import { lstat, mkdir, rm, writeFile } from "node:fs/promises";
 import { createRequire } from "node:module";
 import { dirname, join } from "node:path";
-import { afterEach, expect } from "vitest";
-import { VersionedLiveAdapter } from "@dohc/workspace-engine-client";
+import { unusedReconcilePorts } from "../testing/unusedReconcilePorts";
+import { afterEach } from "vitest";
 import type {
   EngineDaemonLifecycle,
-  EngineWorkspace,
   EngineWorkspaceSessions,
 } from "@dohc/workspace-engine-client/daemon";
-import type { ListedReach } from "@dohc/security-contract/listed-reach";
 import { requireEngineBinaryOrSkip } from "../testing/engineBinary";
 import {
   createRealDaemonLifecycle,
@@ -17,24 +15,20 @@ import {
 } from "../testing/realDaemonWorkspaceSessions";
 import {
   EngineRelayClient,
-  type EngineRelayWorkspaceClient,
   RelayConfiguredDaemonClientSource,
   RelayTransportRouteGuard,
 } from "./engineRelayClient";
 import { createReceivedShareEngineAccess } from "./receivedShareEngineAccess";
-import { createDesktopLinkedChatStore } from "./liveLinkedChatStore";
 import {
   createCaptureLiveStores,
   type CaptureVersionedTextStore,
 } from "./workspaceEngineCaptureLiveStore";
 import { createTestScratch } from "./testTemp";
 import { readLocalStateFrom } from "./workspaceLocalState";
-import type { GrantedSelector } from "./shareViewRecords";
 import {
   createShareViewFiles,
   type ResolvedShareViewFilesTarget,
   type ShareViewAccount,
-  type ShareViewSignedInAccount,
   type ShareViewFileChange,
   type ShareViewFileChangeValue,
 } from "./shareViewFiles";
@@ -43,31 +37,21 @@ import {
   type WorkspaceTextWriteResult,
 } from "./workspaceAssets";
 
-// The four remaining writes a share view admits, driven the way
-// `shareViewTextWrite.e2e.test.ts` drives the text save.
-//
-// "The recipient can send this change" is not a UI state: it is a moment in
-// this replica's engine store and a row in its `replication_log`, because the
-// submit lane reads exactly that log. So every case here asserts the journal
-// and the projection, never the return value alone.
-
+// A recipient can propose an edit once it reaches both the engine store and the replication log.
 export const engine = requireEngineBinaryOrSkip();
 export const SHARE_ID = "share-e2e";
 
-export const requireModule = createRequire(import.meta.url);
+const requireModule = createRequire(import.meta.url);
 
 export interface Harness {
   workspaceId: string;
   rootPath: string;
-  engineWorkspace: EngineWorkspace;
   store: CaptureVersionedTextStore;
-  sessions: EngineWorkspaceSessions;
-  directClient?: EngineRelayWorkspaceClient;
 }
 
-export const lifecycles: EngineDaemonLifecycle[] = [];
-export const sessionSets: EngineWorkspaceSessions[] = [];
-export const roots: string[] = [];
+const lifecycles: EngineDaemonLifecycle[] = [];
+const sessionSets: EngineWorkspaceSessions[] = [];
+const roots: string[] = [];
 
 afterEach(async () => {
   await Promise.all(
@@ -85,15 +69,7 @@ afterEach(async () => {
  * a file moment only for a workspace that replicates, and for a share view the
  * `share_view_file_lane` row recorded here is what makes that true.
  */
-export async function harness(
-  prefix: string,
-  access?: "comment" | "edit",
-  options: {
-    chatFirst?: boolean;
-    relayUrl?: string;
-    joined?: { grantedSelector: GrantedSelector; reach: ListedReach };
-  } = {},
-): Promise<Harness> {
+export async function harness(prefix: string): Promise<Harness> {
   const rootPath = await createTestScratch(prefix);
   roots.push(rootPath);
   const workspaceId = `${prefix}${process.pid}-${Date.now()}`;
@@ -109,11 +85,6 @@ export async function harness(
   sessionSets.push(sessions);
   // Writers of `.dohc/local` ask the engine's open, as the desktop's do.
   readLocalStateFrom(sessions);
-  const workspace = {
-    workspaceId,
-    rootPath,
-    attachmentId: Symbol("test-workspace-attachment"),
-  };
   const receivedShareLocation = { engineWorkspaceId: workspaceId, rootPath };
   const relayClient = new EngineRelayClient({
     sessions,
@@ -126,41 +97,15 @@ export async function harness(
     createStores: createCaptureLiveStores,
     relayClient: () => relayClient,
   });
-  const engineWorkspace = access
-    ? receivedShareEngine.workspaceFor(receivedShareLocation)
-    : workspace;
-  if (options.chatFirst) {
-    await createDesktopLinkedChatStore(engineWorkspace, {
-      sessions,
-    }).ensureOpen();
-  }
-  let directClient: EngineRelayWorkspaceClient | undefined;
-  if (access) {
-    const client = receivedShareEngine.relayFor({
-      ...receivedShareLocation,
-      relay: { baseUrl: options.relayUrl ?? "http://127.0.0.1:9", token: "share-view-test-token" },
-    });
-    directClient = client;
-    await client.recordShareViewIdentity(
-      options.joined ?? {
-        grantedSelector: { paths: ["docs"], versionId: null, access },
-      },
-    );
-  }
-  const store = access
-    ? receivedShareEngine.storeFor(receivedShareLocation)
-    : createCaptureLiveStores(workspace, sessions).store;
-  return { workspaceId, rootPath, engineWorkspace, store, sessions, directClient };
-}
-
-export async function flushCapture(harnessed: Harness) {
-  return await harnessed.sessions.run(
-    harnessed.engineWorkspace,
-    async ({ client, workspace }) =>
-      await new VersionedLiveAdapter(client, workspace, {
-        workspaceId: harnessed.workspaceId,
-      }).flushCapture(),
-  );
+  // Recording the identity is local. The daemon needs a relay configured but never contacts it.
+  const client = receivedShareEngine.relayFor({
+    ...receivedShareLocation,
+    relay: { baseUrl: "http://127.0.0.1:9", token: "share-view-test-token" },
+  });
+  await client.recordShareViewIdentity({
+    grantedSelector: { paths: ["docs"], versionId: null, access: "edit" },
+  });
+  return { workspaceId, rootPath, store: receivedShareEngine.storeFor(receivedShareLocation) };
 }
 
 /**
@@ -202,11 +147,7 @@ export const JOINED_RELAY_URL = "https://relay.example";
 export function shareViewFilesOwner(
   harnessed: Pick<Harness, "workspaceId" | "rootPath">,
   store: CaptureVersionedTextStore,
-  // The account signed in now, or main's whole credential session. Without it
-  // nobody is signed in. recipient-a received this share on JOINED_RELAY_URL.
-  signedIn?:
-    | { account: () => ShareViewAccount | null }
-    | { signedInAccount: ShareViewSignedInAccount },
+  signedIn?: { account: () => ShareViewAccount | null },
   pin: Pick<Partial<ResolvedShareViewFilesTarget>, "grantedSelector" | "relayUrl"> = {},
 ) {
   const requested = {
@@ -229,28 +170,19 @@ export function shareViewFilesOwner(
   return {
     requested,
     files: createShareViewFiles({
-      signedInAccount:
-        signedIn && "signedInAccount" in signedIn
-          ? signedIn.signedInAccount
-          : { settle: async () => undefined, current: signedIn?.account ?? (() => null) },
+      ...unusedReconcilePorts,
+      signedInAccount: {
+        settle: async () => undefined,
+        current: signedIn?.account ?? (() => null),
+      },
       resolveTarget: (candidate) =>
         candidate.kind === requested.kind && candidate.workspaceId === requested.workspaceId
           ? resolved
           : null,
       openStore: () => store,
-      resolveRelay: async () => null,
-      pull: async () => {
-        throw new Error("Unexpected pull");
-      },
-      recordRefusals: async () => undefined,
       updateUnsavedPaths: async () => {
         throw new Error("Mounted shares have no unsaved paths");
       },
-      markEnded: async () => undefined,
-      retireTarget: async () => undefined,
-      assertProjectionRoot: async () => undefined,
-      createMount: async () => undefined,
-      removeMount: async () => ({ folderLeft: false }),
     }),
   };
 }
@@ -270,114 +202,7 @@ export async function settleShareViewThroughOwner(
   return captured;
 }
 
-export interface StoreMutationBoundaryObservation {
-  events: Array<"ensure-main" | "list-file-metadata" | "read-text-file" | "replace">;
-  replacement: {
-    afterEventIndex: number;
-    lastContentReadEventIndex: number;
-    metadataOnlyPassEventIndex: number;
-  } | null;
-}
-
-export function storeReplacingLeafAtMutationBoundary(
-  store: CaptureVersionedTextStore,
-  replace: () => Promise<void>,
-): {
-  store: CaptureVersionedTextStore;
-  observation: StoreMutationBoundaryObservation;
-} {
-  const observation: StoreMutationBoundaryObservation = {
-    events: [],
-    replacement: null,
-  };
-  // Scoped capture reads the tracked content. The move/delete snapshot then
-  // lists metadata without reading content. The next metadata list belongs to
-  // the file-change primitive, immediately before its final disk-type check.
-  let currentPassReadContent = false;
-  let currentPassLastMetadataEventIndex: number | null = null;
-  let sawContentRead = false;
-  let mutationPass = false;
-  let metadataOnlyPassEventIndex = -1;
-  const proxied = new Proxy(store, {
-    get(target, property, receiver) {
-      const value = Reflect.get(target, property, receiver) as unknown;
-      if (typeof value !== "function") return value;
-      if (property === "ensureMainVersion") {
-        return async (...args: unknown[]) => {
-          mutationPass =
-            sawContentRead && currentPassLastMetadataEventIndex !== null && !currentPassReadContent;
-          if (mutationPass && currentPassLastMetadataEventIndex !== null) {
-            metadataOnlyPassEventIndex = currentPassLastMetadataEventIndex;
-          }
-          currentPassReadContent = false;
-          currentPassLastMetadataEventIndex = null;
-          observation.events.push("ensure-main");
-          return (value as (...inner: unknown[]) => unknown).apply(target, args);
-        };
-      }
-      if (property === "readTextFile") {
-        return async (...args: unknown[]) => {
-          const result = await (value as (...inner: unknown[]) => Promise<unknown>).apply(
-            target,
-            args,
-          );
-          currentPassReadContent = true;
-          sawContentRead = true;
-          observation.events.push("read-text-file");
-          return result;
-        };
-      }
-      if (property === "listTextFileMetadata") {
-        return async (...args: unknown[]) => {
-          const result = await (value as (...inner: unknown[]) => Promise<unknown>).apply(
-            target,
-            args,
-          );
-          const afterEventIndex = observation.events.push("list-file-metadata") - 1;
-          currentPassLastMetadataEventIndex = afterEventIndex;
-          if (mutationPass && observation.replacement === null) {
-            observation.replacement = {
-              afterEventIndex,
-              lastContentReadEventIndex: observation.events.lastIndexOf("read-text-file"),
-              metadataOnlyPassEventIndex,
-            };
-            observation.events.push("replace");
-            await replace();
-          }
-          return result;
-        };
-      }
-      return value;
-    },
-  }) as CaptureVersionedTextStore;
-  return { store: proxied, observation };
-}
-
-export function expectLeafReplacementAtMutationBoundary(
-  observation: StoreMutationBoundaryObservation,
-): void {
-  const replacement = observation.replacement;
-  expect(replacement).not.toBeNull();
-  if (replacement === null) return;
-  expect(replacement.lastContentReadEventIndex).toBeGreaterThanOrEqual(0);
-  expect(replacement.lastContentReadEventIndex).toBeLessThan(
-    replacement.metadataOnlyPassEventIndex,
-  );
-  expect(replacement.metadataOnlyPassEventIndex).toBeLessThan(replacement.afterEventIndex);
-  expect({
-    contentRead: observation.events[replacement.lastContentReadEventIndex],
-    metadataOnlyPass: observation.events[replacement.metadataOnlyPassEventIndex],
-    mutationMetadata: observation.events[replacement.afterEventIndex],
-    replacement: observation.events[replacement.afterEventIndex + 1],
-  }).toEqual({
-    contentRead: "read-text-file",
-    metadataOnlyPass: "list-file-metadata",
-    mutationMetadata: "list-file-metadata",
-    replacement: "replace",
-  });
-}
-
-export async function applyOwnedShareViewChange(
+async function applyOwnedShareViewChange(
   input: ReturnType<typeof scope>,
   change: ShareViewFileChange,
 ): Promise<ShareViewFileChangeValue> {
@@ -404,19 +229,6 @@ export function applyShareViewTextWrite(
   }) as Promise<WorkspaceTextWriteResult>;
 }
 
-export function applyShareViewFileCreate(
-  input: ReturnType<typeof scope> & {
-    relativePath: string;
-    initialText: string;
-  },
-) {
-  return applyOwnedShareViewChange(input, {
-    kind: "create",
-    path: input.relativePath,
-    initialText: input.initialText,
-  }) as Promise<string>;
-}
-
 export function applyShareViewPathMove(
   input: ReturnType<typeof scope> & { fromPath: string; toPath: string },
 ) {
@@ -434,21 +246,6 @@ export function applyShareViewPathDelete(
     kind: "delete",
     path: input.relativePath,
   }) as Promise<{ trashed: boolean }>;
-}
-
-export function applyShareViewFileImport(
-  input: ReturnType<typeof scope> & {
-    absolutePaths: string[];
-    screenAgainstRoots: string[] | null;
-    targetDir: string | undefined;
-  },
-) {
-  return applyOwnedShareViewChange(input, {
-    kind: "import",
-    absolutePaths: input.absolutePaths,
-    screenAgainstRoots: input.screenAgainstRoots,
-    targetDir: input.targetDir,
-  }) as Promise<{ imported: string[]; skipped: number }>;
 }
 
 export async function storePaths(harnessed: Harness): Promise<string[]> {
@@ -481,30 +278,6 @@ export function replicationLogRows(rootPath: string): number {
   try {
     const row = database.prepare("SELECT COUNT(*) AS rows FROM replication_log").get();
     return Number(row?.rows ?? 0);
-  } finally {
-    database.close();
-  }
-}
-
-// What each journal row records, to tell which paths a change journaled.
-export function replicationLogPayloads(rootPath: string): string[] {
-  const { DatabaseSync } = requireModule("node:sqlite") as {
-    DatabaseSync: new (
-      path: string,
-      options?: { readOnly?: boolean },
-    ) => {
-      prepare(sql: string): { all(): Record<string, unknown>[] };
-      close(): void;
-    };
-  };
-  const database = new DatabaseSync(join(rootPath, ".dohc", "engine", "engine.db"), {
-    readOnly: true,
-  });
-  try {
-    return database
-      .prepare("SELECT payload_json FROM replication_log")
-      .all()
-      .map((row) => String(row.payload_json));
   } finally {
     database.close();
   }

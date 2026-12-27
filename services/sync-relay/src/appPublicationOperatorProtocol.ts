@@ -38,10 +38,17 @@ export function operatorSocketPath(env: NodeJS.ProcessEnv = process.env): string
   return join(tmpdir(), `dohc-relay-${key.slice(0, 16)}`, "control.sock");
 }
 
-export function parseDisableRequest(value: unknown): DisablePublicationRequest {
+function requestObject(value: unknown) {
   if (!value || typeof value !== "object" || Array.isArray(value))
     throw new Error("Invalid takedown request.");
-  const row = value as Record<string, unknown>;
+  return value as Record<string, unknown>;
+}
+
+export function parseDisableRequest(value: unknown): DisablePublicationRequest {
+  return disableRequest(requestObject(value));
+}
+
+function disableRequest(row: Record<string, unknown>): DisablePublicationRequest {
   if (
     Object.keys(row).sort().join() !== "publicationId,reason,type" ||
     row.type !== "disable-publication" ||
@@ -50,7 +57,6 @@ export function parseDisableRequest(value: unknown): DisablePublicationRequest {
     typeof row.reason !== "string" ||
     !row.reason.trim() ||
     row.reason.length > 1024 ||
-    Buffer.byteLength(row.reason) > 4096 ||
     row.reason.includes("\0")
   )
     throw new Error(
@@ -60,11 +66,8 @@ export function parseDisableRequest(value: unknown): DisablePublicationRequest {
 }
 
 export function parseOperatorRequest(value: unknown): OperatorRequest {
-  const row =
-    value && typeof value === "object" && !Array.isArray(value)
-      ? (value as Record<string, unknown>)
-      : undefined;
-  if (row?.type !== "lift-publishing-hold") return parseDisableRequest(value);
+  const row = requestObject(value);
+  if (row.type !== "lift-publishing-hold") return disableRequest(row);
   if (
     Object.keys(row).sort().join() !== "publicationId,type" ||
     typeof row.publicationId !== "string" ||

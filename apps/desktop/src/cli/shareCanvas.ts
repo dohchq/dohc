@@ -19,10 +19,15 @@ export async function shareCanvas(
   const { dataset, canvasShares } = context;
   if (context.readOnly || !canvasShares || !dataset)
     throw new CliCommandError("Open the original workspace to share its canvases.");
-  const { canvases } = await listCanvasLayouts(context.rootPath);
+  const { canvases, unreadable } = await listCanvasLayouts(context.rootPath);
+  const byFolder = isCanvasFolder(input.canvas);
+  if (unreadable.length && !byFolder)
+    throw new CliCommandError(
+      "Could not inspect all canvases in this workspace. Pass the exact canvas folder.",
+    );
   const named = input.canvas.toLowerCase();
   const found = canvases.filter(({ folder, layout }) =>
-    isCanvasFolder(input.canvas)
+    byFolder
       ? folder === input.canvas
       : layout.id === input.canvas || layout.title.toLowerCase() === named,
   );

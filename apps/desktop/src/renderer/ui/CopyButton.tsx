@@ -5,7 +5,6 @@ import { ShellErrorReporter, type ReportShellFailure } from "../shell/useShellEr
 import { ACK_MS } from "../reducedMotion";
 import { PRESS, PrimaryButton } from "./controls";
 
-export const COPY_FEEDBACK_MS = ACK_MS;
 export const COPY_FAILURE = "dohc could not copy to the clipboard.";
 export type CopyFeedback = "copied" | "failed";
 export const COPY_WORDS: Record<CopyFeedback, string> = {
@@ -34,12 +33,8 @@ const WORDS_SIZE = {
 
 // A missing clipboard is a failure like any other. The write starts in the
 // task that called it, so a click with its text at hand writes at once.
-function write(text: string): Promise<void> {
-  try {
-    return navigator.clipboard.writeText(text);
-  } catch (error) {
-    return Promise.reject(error);
-  }
+async function write(text: string): Promise<void> {
+  return navigator.clipboard.writeText(text);
 }
 
 // What a secret copy is called in its failure, and where a person copies it
@@ -100,7 +95,7 @@ function retryAfter<Choice>(
 }
 
 // One control's copy. `show` hears each answer, then null once the answer
-// has shown for COPY_FEEDBACK_MS. `dispose` when the control goes away.
+// has shown for ACK_MS. `dispose` when the control goes away.
 // `secret` marks text such as a share link or a code: no copy of it is kept
 // to retry with, and the control lets go of its text source when it goes.
 // A control that offers more than one text names the one to copy as `choice`,
@@ -125,7 +120,7 @@ export function createCopy<Choice = void>(options: {
     reset = setTimeout(() => {
       reset = null;
       show(null);
-    }, COPY_FEEDBACK_MS);
+    }, ACK_MS);
   }
 
   function fail(error: unknown, text: string | null, choice: Choice) {
@@ -184,7 +179,7 @@ export function createCopy<Choice = void>(options: {
 /**
  * One control's copy for an owner that shows the answer itself, such as a
  * menu row that answers in its own row. `feedback` holds the answer for
- * COPY_FEEDBACK_MS, and `announcement` is the same answer for a status
+ * ACK_MS, and `announcement` is the same answer for a status
  * region the owner keeps mounted.
  */
 export function useCopy<Choice = void>(options: {

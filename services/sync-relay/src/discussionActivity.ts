@@ -1,6 +1,16 @@
 import { WaiterRegistry } from "@dohc/service-http";
 import { observeLogAppends } from "./relayWriteChanges";
 
+export function takeWaitSlot(counts: Map<string, number>, key: string): void {
+  counts.set(key, (counts.get(key) ?? 0) + 1);
+}
+
+export function releaseWaitSlot(counts: Map<string, number>, key: string): void {
+  const count = (counts.get(key) ?? 1) - 1;
+  if (count === 0) counts.delete(key);
+  else counts.set(key, count);
+}
+
 export interface DiscussionActivityWaitOptions {
   holdMs: number;
   signal?: AbortSignal;
@@ -46,6 +56,11 @@ export function ownerLogWaitGroup(workspaceId: string): string {
 /** An account's change feed for one workspace waits apart from both. */
 export function accountFeedWaitGroup(workspaceId: string): string {
   return `account-feed:${workspaceId}`;
+}
+
+/** An account's change feed gathering live edits waits here, where the next edit doesn't wake it. */
+export function accountFeedGatherGroup(workspaceId: string): string {
+  return `account-feed-gather:${workspaceId}`;
 }
 
 // This hub is only a bounded wake signal. SQLite owns revisions and activity
@@ -104,6 +119,7 @@ export class DiscussionActivityHub {
     this.waiters.wake(ownerLogWaitGroup(workspaceId), undefined);
     this.personal.wake(ownerLogWaitGroup(workspaceId), undefined);
     this.waiters.wake(accountFeedWaitGroup(workspaceId), undefined);
+    this.waiters.wake(accountFeedGatherGroup(workspaceId), undefined);
   }
 
   stats(): { shares: number; waiters: number } {

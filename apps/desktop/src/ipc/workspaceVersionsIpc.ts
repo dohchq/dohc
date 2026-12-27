@@ -17,9 +17,7 @@ import type { WorkspaceEngineCapture } from "../workspaces/workspaceEngineCaptur
 type VersionOperations = Pick<
   WorkspaceEngineCapture,
   | "listVersions"
-  | "switchVersion"
   | "listOpenConflictsPage"
-  | "resolveConflict"
   | "listKeptCopies"
   | "saveKeptCopy"
   | "restoreProtectedCopy"

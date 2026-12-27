@@ -9,6 +9,7 @@ import {
   useState,
   type KeyboardEvent,
   type ReactNode,
+  type MouseEvent,
 } from "react";
 import type { Ended } from "./ChatChannel";
 import { createPortal, flushSync } from "react-dom";
@@ -26,15 +27,12 @@ import {
   useListChanges,
 } from "./KeptListChanges";
 import { ListChanges } from "./listChanges";
-import {
-  CollectionList,
-  CollectionTable,
-  type Collection,
-  type CollectionTarget,
-} from "./NamedCollections";
+import { CollectionList, CollectionTable, type Collection } from "./NamedCollections";
+import { DiscardDraft } from "./DiscardDraft";
+import type { CollectionTarget } from "./collectionCall";
 import { Toast } from "./Toast";
 import { UnsentEditsRow } from "./UnsentEdits";
-import { LaunchFailure } from "./OpenSharedApp";
+import { LaunchFailure, SwitchAccount } from "./OpenSharedApp";
 import { readDraft, writeDraft } from "./drafts";
 import {
   filesFromAccumulator,
@@ -63,8 +61,11 @@ import {
   loadMeta,
   MAX_LOG_PAGES,
   StatePage,
+  VersionMismatchPage,
+  Opening,
   TooManyFilesError,
   useBlobPreviewCache,
+  useFileHeading,
   useNarrow,
   VersionMismatchError,
   VIEW_LOG_HOLD_MS,
@@ -81,14 +82,34 @@ import { WorkspaceList, WorkspacesOpening } from "./WorkspaceList";
 import "./join.css";
 import "./workspace.css";
 
-// Someone reading files never loads the canvas.
-const OwnerCanvas = lazy(() => import("./OwnerCanvas"));
+type Canvas = typeof import("./OwnerCanvas").default;
+let ownerCanvas: Promise<Canvas> | undefined;
+// On its own, because Vite treats a `then` on an import as part of it, and a failed stylesheet would skip the handler.
+const importCanvas = () => import("./OwnerCanvas");
+/**
+ * The canvas, or the page that says it didn't download. Someone reading files never loads it.
+ * It is imported once: after a failed stylesheet, a second import would draw the canvas without one.
+ */
+const loadOwnerCanvas = () =>
+  (ownerCanvas ??= importCanvas().then(
+    (module) => module.default,
+    () => CanvasNotLoaded,
+  ));
+// A browser can keep a failed import failed until the page reloads, so trying again here could not work.
+// Unsent text stays off this page, which never learns whether someone else signed in since. A reload asks the server.
+function CanvasNotLoaded({ kept }: { kept: ReactNode }) {
+  return (
+    <StatePage icon="alert" failed title="dohc could not open this canvas.">
+      <p>Check your connection, then choose Reload.</p>
+      <button className="handoff-button secondary" type="button" onClick={() => location.reload()}>
+        Reload
+      </button>
+      {kept && <p>This tab keeps unsent edits. Reload shows them again.</p>}
+    </StatePage>
+  );
+}
 // The live editor loads only once a page opens for editing.
 const MemberLivePage = lazy(() => import("./MemberLivePage"));
-const DiscardDraft = lazy(() =>
-  import("./DiscardDraft").then((module) => ({ default: module.DiscardDraft })),
-);
-
 type Account = { id: string; name: string };
 type Files = {
   meta: ViewMeta;
@@ -101,7 +122,7 @@ type Files = {
 };
 type View =
   | { status: "loading" }
-  | { status: "ready"; files: Files }
+  | { status: "ready"; files: Files; resetting?: boolean }
   // Another account signed in on this browser, as in another tab.
   | { status: "other-account"; name: string }
   | { status: "refused" | "ended" | "too-large" | "load-failed" | "version-mismatch" };
@@ -134,8 +155,6 @@ const CHECK_FAILED = "dohc could not open this workspace. Check your connection.
 const SIGN_OUT_FAILED = "dohc could not sign you out. Retry sign-out.";
 const SIGN_IN = `/account/sign-in?next=${encodeURIComponent(WORKSPACES_PATH)}`;
 const SIGN_UP = `/account/sign-up?next=${encodeURIComponent(WORKSPACES_PATH)}`;
-// On the page for another account, the control that signs out is Switch account.
-const SWITCH_FAILED = "dohc could not sign you out. Choose Switch account to try again.";
 const CHECK_CONNECTION = "Check your connection.";
 // While the held read of the files fails, what shows is the last version that arrived. The desktop's words for an old list.
 const DATED = "May be out of date",
@@ -150,7 +169,7 @@ const refusedStatus = (error: unknown) =>
  * Live text that never reached the workspace, from a page that closed while the person could not keep editing it.
  * Each item names the account that wrote it, so another account signed in on the same tab never sees it.
  */
-type Unsent = { id: number; accountId: string; path: string; text: string; discarded?: true };
+type Unsent = { id: number; accountId: string; path: string; text: string; discarded?: boolean };
 const UNSENT_KEY = "unsent-edits";
 
 // The tab's session storage keeps the text through a reload, as it keeps drafts. A discarded item stays only for its Undo.
@@ -171,9 +190,7 @@ function readUnsent(): Unsent[] {
   }
 }
 function writeUnsent(list: readonly Unsent[]): void {
-  const kept = list
-    .filter((item) => !item.discarded)
-    .map(({ id, accountId, path, text }) => ({ id, accountId, path, text }));
+  const kept = list.filter((item) => !item.discarded);
   writeDraft(UNSENT_KEY, kept.length ? JSON.stringify(kept) : "");
 }
 
@@ -315,20 +332,14 @@ export default function WorkspaceApp({ target }: { target: WorkspaceTarget | nul
           accountId,
           path,
           text,
-          ...(discarded ? { discarded: true as const } : {}),
+          discarded,
         },
       ]),
     [],
   );
   const discarded = (id: number, value: boolean) =>
     setUnsent((list) =>
-      list.map((item) =>
-        item.id !== id
-          ? item
-          : value
-            ? { ...item, discarded: true }
-            : { id: item.id, accountId: item.accountId, path: item.path, text: item.text },
-      ),
+      list.map((item) => (item.id === id ? { ...item, discarded: value } : item)),
     );
   const shown = unsent.filter((item) => item.accountId === signedIn);
   useEffect(() => writeUnsent(unsent), [unsent]);
@@ -533,6 +544,13 @@ function MemberEntry({
     if (targetKey) check();
     return () => request.current?.abort();
   }, [targetKey]);
+  // The canvas downloads while the account is checked. It is state, not `lazy`, because React holds a lazy
+  // component back for up to 300 ms after its fallback, even one already downloaded.
+  const opensCanvas = target?.kind === "owner" && target.canvas !== undefined;
+  const [OwnerCanvas, setOwnerCanvas] = useState<Canvas | null>(null);
+  useEffect(() => {
+    if (opensCanvas) void loadOwnerCanvas().then((canvas) => setOwnerCanvas(() => canvas));
+  }, [opensCanvas]);
   const signIn = (credentials: { email: string; password: string }) => {
     const controller = start("sign-in");
     lists.forgetDeleted();
@@ -642,17 +660,21 @@ function MemberEntry({
     return (
       <StatePage icon="unlink" title="This workspace link isn't valid.">
         <p>
-          Open it again from your invitation or <a href={WORKSPACES_PATH}>your workspaces</a>.
+          Ask the owner for a new share link or open <a href={WORKSPACES_PATH}>your workspaces</a>.
         </p>
       </StatePage>
     );
   if (account === undefined)
-    return target.kind === "list" ? <WorkspacesOpening /> : <WorkspaceOpening />;
+    return target.kind === "list" ? (
+      <WorkspacesOpening />
+    ) : (
+      <Opening label="Opening the workspace" />
+    );
   const hint =
     error === SESSION_ENDED
       ? SESSION_ENDED
       : target.kind === "member"
-        ? "Use the account the owner invited."
+        ? "Use an account with access, or ask the owner for a new share link."
         : target.kind === "owner"
           ? "Use the account that owns this workspace."
           : null;
@@ -707,15 +729,11 @@ function MemberEntry({
     return (
       <StatePage icon="users" title={`This browser is now signed in as ${other}.`}>
         <p>Sign in as {account.name} to keep working here.</p>
-        <button
-          className="handoff-button secondary"
-          type="button"
-          disabled={pending === "sign-out"}
-          onClick={() => void signOut()}
-        >
-          {pending === "sign-out" ? "Signing out…" : "Switch account"}
-        </button>
-        {error === SIGN_OUT_FAILED && <LaunchFailure role="alert" message={SWITCH_FAILED} />}
+        <SwitchAccount
+          pending={pending === "sign-out"}
+          failed={error === SIGN_OUT_FAILED}
+          signOut={signOut}
+        />
       </StatePage>
     );
   if (target.kind === "list")
@@ -729,26 +747,26 @@ function MemberEntry({
         onSessionEnded={sessionEnded}
       />
     );
-  if (target.kind === "owner" && target.canvas !== undefined)
+  if (target.kind === "owner" && target.canvas !== undefined) {
+    if (!OwnerCanvas) return <Opening label="Opening the workspace" />;
     return (
-      <Suspense fallback={<WorkspaceOpening />}>
-        <OwnerCanvas
-          key={`${account.id}\n${targetKey}`}
-          workspaceId={target.workspaceId}
-          asked={target.canvas}
-          account={account}
-          signingOut={closing || pending === "sign-out"}
-          signOutError={error === SIGN_OUT_FAILED ? error : null}
-          onSignOut={(through) => void signOut(through)}
-          onSessionEnded={sessionEnded}
-          onCollectionDirty={onCollectionDirty}
-          onUnsent={(path, text, discarded) => onUnsent(account.id, path, text, discarded)}
-          nameFor={nameFor}
-          toastSlot={toastSlot}
-          kept={kept}
-        />
-      </Suspense>
+      <OwnerCanvas
+        key={`${account.id}\n${targetKey}`}
+        workspaceId={target.workspaceId}
+        asked={target.canvas}
+        account={account}
+        signingOut={closing || pending === "sign-out"}
+        signOutError={error === SIGN_OUT_FAILED ? error : null}
+        onSignOut={(through) => void signOut(through)}
+        onSessionEnded={sessionEnded}
+        onCollectionDirty={onCollectionDirty}
+        onUnsent={(path, text, discarded) => onUnsent(account.id, path, text, discarded)}
+        nameFor={nameFor}
+        toastSlot={toastSlot}
+        kept={kept}
+      />
     );
+  }
   return (
     <MemberWorkspace
       key={`${account.id}\n${targetKey}`}
@@ -889,7 +907,13 @@ function useMemberFiles(
             // A rule changed since the files were read, so the log's cursor may skip files that just became visible.
             // A file at a new path has no level yet. Either way the current files say.
             stale ||= meta.reach !== files.meta.reach;
+            // A file can be missing halfway through a long catch-up, so the list waits for the end.
+            if (log.hasMore && !stale) {
+              files = { ...files, ...log };
+              continue;
+            }
             if (stale || next.files.some((file) => !files.levels.has(file.path))) {
+              if (stale) setView({ status: "ready", files, resetting: true });
               reload = true;
               continue;
             }
@@ -919,6 +943,8 @@ function useMemberFiles(
             tooLarge();
             return;
           }
+          if (error instanceof EpochFloorChangedError && error.reason === "epoch")
+            setView({ status: "ready", files, resetting: true });
           let granted: ViewMeta | undefined;
           if (reading && refusedStatus(error)) {
             const confirmed = await confirm();
@@ -930,6 +956,7 @@ function useMemberFiles(
             granted ??= await loadMeta(session, stepSignal).catch(() => undefined);
             if (signal.aborted) return;
             stale = granted !== undefined && granted.reach !== files.meta.reach;
+            if (stale) setView({ status: "ready", files, resetting: true });
           }
           // A new epoch starts again from the current files. So do a refusal and a level change: a rule change
           // refuses a held read as a lost membership does, and only a refused read of the current files ends the membership.
@@ -967,22 +994,6 @@ function useMemberFiles(
     retry: useCallback(() => interrupt.current?.(false), []),
     recheck: useCallback(() => interrupt.current?.(true), []),
   };
-}
-
-function WorkspaceOpening() {
-  return (
-    <div className="state-page workspace-opening" aria-busy="true">
-      <span className="bar-mark">
-        <DohcMark />
-      </span>
-      <main className="state">
-        <div className="pending-state">
-          <span className="pending-ring" aria-hidden="true" />
-          <span>Opening the workspace</span>
-        </div>
-      </main>
-    </div>
-  );
 }
 
 function MemberWorkspace({
@@ -1061,9 +1072,12 @@ function MemberWorkspace({
   const [sideNode, setSideNode] = useState<HTMLDivElement | null>(null);
   useCornerAboveComposer(narrow ? sideNode : null, toastSlot?.parentElement ?? null);
   const files = view.status === "ready" ? view.files : null;
-  const blobCache = useBlobPreviewCache(
-    files ? `${session}:${files.meta.access}:${files.meta.reach ?? ""}` : null,
-  );
+  const previewScope =
+    files && view.status === "ready" && !view.resetting
+      ? JSON.stringify([session, files.meta.access, files.meta.reach, files.epochLogFloor])
+      : null;
+  const blobCache = useBlobPreviewCache(previewScope);
+  const heading = useFileHeading(previewScope);
   const name = files?.meta.subjectName ?? (owner ? "Unnamed workspace" : "Shared workspace");
   // An ended membership reads nothing more, so its page names the workspace as it was last read.
   const lastName = useRef<string | null>(null);
@@ -1152,6 +1166,12 @@ function MemberWorkspace({
     setTableReset((n) => n + 1);
     guardLeave(go, true);
   };
+  const leaveLink = (event: MouseEvent<HTMLAnchorElement>) => {
+    if (event.button || event.metaKey || event.ctrlKey || event.shiftKey || event.altKey) return;
+    event.preventDefault();
+    void leaveTo(event.currentTarget.getAttribute("href")!);
+  };
+
   const signOut = () => onSignOut(guardLeave);
   // A file whose text is gone has changed. The follow brings its new text; this says whether to wait for it.
   const refreshStale = useCallback(
@@ -1208,8 +1228,7 @@ function MemberWorkspace({
             : "Your membership ended."
         }
       >
-        <p>Ask the owner to invite you again to keep working in it.</p>
-        {/* The one step a browser can take here: another account the owner invited. */}
+        <p>Ask the owner for a new share link.</p>
         <p className="join-aside">
           Signed in as <span className="join-name">{account.name}</span> ·{" "}
           <button
@@ -1231,16 +1250,7 @@ function MemberWorkspace({
         <p>
           Sign in as {account.name} to keep working in {lastName.current ?? "this workspace"}.
         </p>
-        <button
-          className="handoff-button secondary"
-          type="button"
-          disabled={signingOut}
-          onClick={() => onSignOut()}
-        >
-          {signingOut ? "Signing out…" : "Switch account"}
-        </button>
-        {/* The browser now names another account, so it shows none of this one's kept edits. */}
-        {signOutError && <LaunchFailure role="alert" message={SWITCH_FAILED} />}
+        <SwitchAccount pending={signingOut} failed={!!signOutError} signOut={onSignOut} />
       </StatePage>
     );
   if (view.status === "too-large")
@@ -1267,17 +1277,9 @@ function MemberWorkspace({
           This browser is signed in as {account.name}.{" "}
           {owner
             ? "Switch to the account that owns this workspace."
-            : "Ask the owner to invite this account, or switch to another."}
+            : "Ask the owner for a new share link, or switch accounts."}
         </p>
-        <button
-          className="handoff-button secondary"
-          type="button"
-          disabled={signingOut}
-          onClick={() => onSignOut()}
-        >
-          {signingOut ? "Signing out…" : "Switch account"}
-        </button>
-        {signOutError && <LaunchFailure role="alert" message={SWITCH_FAILED} />}
+        <SwitchAccount pending={signingOut} failed={!!signOutError} signOut={onSignOut} />
         {kept}
       </StatePage>
     );
@@ -1295,21 +1297,8 @@ function MemberWorkspace({
         {kept}
       </StatePage>
     );
-  if (view.status === "version-mismatch")
-    return (
-      <StatePage icon="refresh" title="This page does not match its server.">
-        <p>Reload it to get the version the server expects.</p>
-        <button
-          className="handoff-button secondary"
-          type="button"
-          onClick={() => location.reload()}
-        >
-          Reload
-        </button>
-        {kept}
-      </StatePage>
-    );
-  if (!files) return <WorkspaceOpening />;
+  if (view.status === "version-mismatch") return <VersionMismatchPage>{kept}</VersionMismatchPage>;
+  if (!files) return <Opening label="Opening the workspace" />;
 
   const selected = files.files.find((file) => file.path === selectedPath) ?? files.files[0];
   const tree = fileTree(files.files);
@@ -1321,8 +1310,9 @@ function MemberWorkspace({
     selected !== undefined &&
     selected.contentKind === "text" &&
     isMarkdown(selected.path);
-  const choose = (path: string) => {
+  const choose = (path: string, hash?: string) => {
     const go = () => {
+      heading.select(path, hash);
       setSelectedCollection(null);
       setSelectedPath(path);
       if (narrow) setTab("page");
@@ -1340,12 +1330,13 @@ function MemberWorkspace({
   };
   const readView = selected ? (
     <FileView
-      key={`${selected.path}\n${selected.blobSha256}`}
+      scope={previewScope && JSON.stringify([previewScope, level])}
       session={session}
       file={selected}
       files={files.files}
       cache={blobCache}
       onSelect={choose}
+      takeHeading={() => heading.take(selected.path)}
       onStaleBlob={refreshStale}
     />
   ) : null;
@@ -1422,18 +1413,7 @@ function MemberWorkspace({
             <a
               className="icon-button workspace-canvas"
               href={ownerCanvasPath(target.workspaceId)}
-              onClick={(event) => {
-                if (
-                  event.button === 0 &&
-                  !event.metaKey &&
-                  !event.ctrlKey &&
-                  !event.shiftKey &&
-                  !event.altKey
-                ) {
-                  event.preventDefault();
-                  void leaveTo(ownerCanvasPath(target.workspaceId));
-                }
-              }}
+              onClick={leaveLink}
             >
               Canvas
             </a>
@@ -1443,18 +1423,7 @@ function MemberWorkspace({
             href={WORKSPACES_PATH}
             aria-label="All workspaces"
             title="All workspaces"
-            onClick={(event) => {
-              if (
-                event.button === 0 &&
-                !event.metaKey &&
-                !event.ctrlKey &&
-                !event.shiftKey &&
-                !event.altKey
-              ) {
-                event.preventDefault();
-                void leaveTo(WORKSPACES_PATH);
-              }
-            }}
+            onClick={leaveLink}
           >
             <Icon name="grid" size={16} />
           </a>
@@ -1532,7 +1501,7 @@ function MemberWorkspace({
                   key={`${selectedCollection.datasetId}:${tableReset}`}
                   target={collectionTarget}
                   collection={selectedCollection}
-                  onRefused={owner ? lists.refused : undefined}
+                  onRefused={owner ? lists.refused : recheckFiles}
                   onDirty={(dirty) => {
                     tableDirty.current = dirty;
                     onCollectionDirty(dirty);
@@ -1722,19 +1691,17 @@ function MemberWorkspace({
           toastSlot,
         )}
       {leavingCollection && (
-        <Suspense fallback={null}>
-          <DiscardDraft
-            cancel={() => setLeavingCollection(null)}
-            confirm={() => {
-              const action = leavingCollection;
-              tableDirty.current = false;
-              onCollectionDirty(false);
-              setTableReset((n) => n + 1);
-              setLeavingCollection(null);
-              action();
-            }}
-          />
-        </Suspense>
+        <DiscardDraft
+          cancel={() => setLeavingCollection(null)}
+          confirm={() => {
+            const action = leavingCollection;
+            tableDirty.current = false;
+            onCollectionDirty(false);
+            setTableReset((n) => n + 1);
+            setLeavingCollection(null);
+            action();
+          }}
+        />
       )}
     </div>
   );

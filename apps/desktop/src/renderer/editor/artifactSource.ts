@@ -55,36 +55,25 @@ function closed(doc: Y.Doc): void {
 /** Only the worker may decide whether a retained witness is fresh and verified. */
 export function prepareArtifactSource(doc: Y.Doc): (() => void) | undefined {
   const meta = doc.getMap("meta");
-  if (!canPreserveMarkdownSource(meta.get("dohcMarkdownSource"))) return;
+  const source = meta.get("dohcMarkdownSource");
   if (
-    !["dohcMarkdownSource", "dohcMarkdownSourceSha256", "dohcMarkdownSourceProjectionSha256"].every(
-      (key) => typeof meta.get(key) === "string",
-    )
+    !canPreserveMarkdownSource(source) ||
+    typeof meta.get("dohcMarkdownSourceSha256") !== "string" ||
+    typeof meta.get("dohcMarkdownSourceProjectionSha256") !== "string"
   )
     return;
-  let cancelled = false;
-  const prepare = async () => {
-    if (!cancelled && !doc.isDestroyed) await projectArtifactSource(doc);
-  };
   const run = () => {
-    void prepare().catch(() => {});
+    if (!doc.isDestroyed) void prepare().catch(() => {});
   };
+  // A worker can fail during synchronous startup as well as during projection.
+  const prepare = async () => projectArtifactSource(doc);
   // Small proofs can wait for idle; large proofs overlap the editor's construction.
-  if (
-    (meta.get("dohcMarkdownSource") as string).length <= 64 * 1024 &&
-    typeof requestIdleCallback === "function"
-  ) {
+  if (source.length <= 64 * 1024 && typeof requestIdleCallback === "function") {
     const idle = requestIdleCallback(run);
-    return () => {
-      cancelled = true;
-      cancelIdleCallback(idle);
-    };
+    return () => cancelIdleCallback(idle);
   }
   const timer = setTimeout(run, 0);
-  return () => {
-    cancelled = true;
-    clearTimeout(timer);
-  };
+  return () => clearTimeout(timer);
 }
 
 function startWorker(): Worker {

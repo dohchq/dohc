@@ -1,34 +1,36 @@
 import { DatabaseSync, constants } from "node:sqlite";
-import { authorize, insertsImplicitRowid, sqlTokens } from "./guest.js";
+import {
+  authorize,
+  insertsImplicitRowid,
+  isRowidAlias,
+  sqlTokens,
+  unsafeFunctions,
+} from "./guest.js";
 import { databaseBytes, reject, unbudgeted } from "./persistent-protocol.js";
 import type { CpuBudgets } from "./persistent-protocol.js";
 import type { RuntimeLimits } from "./protocol.js";
 
 export const datasetSchema =
-  "SELECT type,name,tbl_name,sql FROM sqlite_schema WHERE name NOT LIKE 'sqlite_%' AND name != 'dohc_applied' ORDER BY type,name";
+  "SELECT type,name,tbl_name,sql FROM sqlite_schema WHERE name NOT GLOB 'sqlite_*' AND name != 'dohc_applied' ORDER BY type,name";
 const options = {
   allowExtension: false,
   enableForeignKeyConstraints: true,
   enableDoubleQuotedStringLiterals: false,
 };
-const unsafeFunctions = new Set([
-  "load_extension",
-  "readfile",
-  "writefile",
-  "edit",
-  "fts3_tokenizer",
-]);
 
 function predicatesReadRowid(sql: string): boolean {
   const tokens = sqlTokens(sql);
   for (let index = 0; index < tokens.length; index++) {
     const token = tokens[index];
-    if (token.quoted || !["check", "default", "as"].includes(token.value)) continue;
+    if (token.quoted) continue;
+    const indexPredicate = token.value === "where";
+    if (!indexPredicate && !["check", "default", "as"].includes(token.value)) continue;
     let depth = 0;
     for (let next = index + 1; next < tokens.length; next++) {
       const expression = tokens[next];
       const identifier = !expression.literal || tokens[next - 1]?.value === ".";
       if (identifier && ["rowid", "oid", "_rowid_"].includes(expression.value)) return true;
+      if (indexPredicate) continue;
       if (expression.value === "(" && !expression.quoted) depth++;
       else if (expression.value === ")" && !expression.quoted) {
         depth--;
@@ -90,15 +92,6 @@ export function verifyDatasetSchema(
     authorize(expected, { tables }, { initializing: true });
     appCode(() => expected.exec(schemaSql));
     expected.setAuthorizer(null);
-    if (
-      expected
-        .prepare("SELECT 1 FROM sqlite_schema WHERE type='table' AND name='sqlite_sequence'")
-        .get()
-    )
-      reject(
-        "invalid_schema",
-        "Collections cannot use AUTOINCREMENT. Use an INTEGER PRIMARY KEY or an explicit ID.",
-      );
     const schema = expected.prepare(datasetSchema).all();
     const declaredTables = schema.filter((row) => row.type === "table");
     if (
@@ -114,19 +107,20 @@ export function verifyDatasetSchema(
     for (const table of tables) {
       const columns = expected.prepare(`PRAGMA table_info("${table}")`).all();
       const primary = columns.filter((column) => Number(column.pk) > 0);
-      const rowid =
-        primary.length === 1 &&
-        String(primary[0].type).toUpperCase() === "INTEGER" &&
-        !expected
-          .prepare(`PRAGMA index_list("${table}")`)
-          .all()
-          .some((index) => index.origin === "pk");
+      const rowid = isRowidAlias(expected, table, primary);
       if (!primary.length || (!rowid && primary.some((column) => Number(column.notnull) !== 1)))
         reject("invalid_schema", "Every Collection table needs a NOT NULL primary key.");
       if (rowid) capturedRowidTables.add(table.toLowerCase());
       if (
         !rowid &&
-        predicatesReadRowid(String(declaredTables.find((row) => row.name === table)!.sql))
+        (predicatesReadRowid(String(declaredTables.find((row) => row.name === table)!.sql)) ||
+          (validateNewPredicates &&
+            schema.some(
+              (row) =>
+                row.type === "index" &&
+                row.tbl_name === table &&
+                predicatesReadRowid(String(row.sql)),
+            )))
       )
         reject(
           "invalid_schema",

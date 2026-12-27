@@ -1,14 +1,5 @@
 import { afterEach, expect, it } from "vitest";
-import { hashLinkBearer } from "./linkSecurity";
-import {
-  closeTestStorages,
-  LINK_KEY,
-  request,
-  seedDependentGrant,
-  seedLinkGrant,
-  testHandler,
-  testStorage,
-} from "./testing";
+import { closeTestStorages, request, seedJoinedLink, testHandler, testStorage } from "./testing";
 
 afterEach(closeTestStorages);
 
@@ -36,18 +27,11 @@ async function fixture() {
     share: share("s", { paths: ["notes"], versionId: null }),
     grant: { ...GRANT, grantId: "reader", shareId: "s", principalUserId: "reader", access: "edit" },
   });
-  seedLinkGrant(storage, {
+  seedJoinedLink(storage, {
     shareId: "s",
-    grantId: "link",
-    secretHash: hashLinkBearer("a".repeat(43), LINK_KEY),
     access: "view",
-  });
-  seedDependentGrant(storage, {
-    shareId: "s",
-    parentGrantId: "link",
     grantId: "other",
     principalUserId: "other",
-    createdAtMs: 3,
   });
   storage.createShare({
     share: share("members", { kind: "workspace" }),

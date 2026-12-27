@@ -1,10 +1,6 @@
-import * as nativePath from "node:path";
+import * as path from "node:path";
 
-export function shortNamePairs(
-  base: string,
-  leaf: string,
-  path: Pick<typeof nativePath, "join"> = nativePath,
-) {
+export function shortNamePairs(base: string, leaf: string) {
   return [
     {
       name: "short child at parent depth",

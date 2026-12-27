@@ -1,5 +1,5 @@
 import { useMemo, useState } from "react";
-import { ChevronDown } from "./Icons";
+import { ChevronDown } from "dohc/icons";
 import { liveCourts, signed, stageLabel, type Snapshot, type Standing } from "./model";
 
 type SortKey = "place" | "name" | "record" | "diff" | "rating" | "delta";

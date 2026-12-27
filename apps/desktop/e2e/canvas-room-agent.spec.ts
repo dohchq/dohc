@@ -1,3 +1,4 @@
+import { runInApp } from "./helpers/appFrame";
 import { askInRoom } from "./helpers/agentTools";
 import { expect, test, type Page } from "@playwright/test";
 import { writeFile, readFile, readdir, realpath } from "node:fs/promises";
@@ -26,15 +27,6 @@ async function ask(page: Page, name: string, prompt: string) {
   await box.fill(prompt);
   await box.press("Enter");
   await expect(box).toHaveValue("");
-}
-async function closeDesktop(desktop: Awaited<ReturnType<typeof launchDesktopApp>>) {
-  // Also handle builds that warn before closing a live app.
-  const confirm = desktop.page
-    .getByTestId("recovery-close-anyway")
-    .click()
-    .catch(() => {});
-  await desktop.close();
-  await confirm;
 }
 test("@canvas-room-agent two scripted agents build and revise one working form in separate Rooms", async () => {
   test.setTimeout(240_000);
@@ -65,11 +57,7 @@ test("@canvas-room-agent two scripted agents build and revise one working form i
     await page.getByRole("button", { name: "Create folder and canvas" }).click();
     await expect(page.getByRole("button", { name: "New canvas", exact: true })).toBeVisible();
     const root = await page.evaluate(async () => {
-      const api = (
-        window as unknown as {
-          dohcDesktop: { getWorkspaceRegistry(): Promise<{ workspaces: { rootPath: string }[] }> };
-        }
-      ).dohcDesktop;
+      const api = window.dohcDesktop!;
       const { workspaces } = await api.getWorkspaceRegistry();
       return workspaces[0]!.rootPath;
     });
@@ -109,20 +97,12 @@ test("@canvas-room-agent two scripted agents build and revise one working form i
     await expect(box).toBeFocused();
     await expect(box).toHaveValue("Hold this thought");
     await expect(page.getByTestId("app-publication-dialog")).toHaveCount(0);
-    const inForm = async (script: string) => {
-      const view = desktop!.page.getByTestId("app-view-webview").filter({ visible: true });
-      const id = await view.evaluate((el) =>
-        (el as HTMLElement & { getWebContentsId(): number }).getWebContentsId(),
+    const inForm = (script: string) =>
+      runInApp(
+        desktop!.app,
+        desktop!.page.getByTestId("app-view-webview").filter({ visible: true }),
+        script,
       );
-      return desktop!.app.evaluate(
-        ({ webContents }, { id, script }) =>
-          webContents
-            .fromId(id)
-            ?.mainFrame.framesInSubtree.find((f) => f.url === "about:srcdoc")
-            ?.executeJavaScript(script, true),
-        { id, script },
-      );
-    };
     const heading = () => inForm("document.querySelector('h1')?.textContent");
     await expect.poll(heading).toBe("Ask the garden team");
     const guestElement = page.getByTestId("app-view-webview").filter({ visible: true });
@@ -280,7 +260,7 @@ test("@canvas-room-agent two scripted agents build and revise one working form i
     expect(refs[0]).toHaveLength(3);
     expect(refs[0]).toEqual(refs[1]);
     expect(desktop.logs.filter((e) => e.level === "pageerror")).toEqual([]);
-    await closeDesktop(desktop);
+    await desktop.close();
     desktop = null;
     desktop = await launch();
     await expect(active(desktop.page)).toHaveText("Garden Requests");
@@ -288,6 +268,6 @@ test("@canvas-room-agent two scripted agents build and revise one working form i
     await expect.poll(heading).toBe("Garden requests");
     expect(desktop.logs.filter((e) => e.level === "pageerror")).toEqual([]);
   } finally {
-    await cleanupDesktopWorkspace(desktop && { close: () => closeDesktop(desktop!) }, workspace);
+    await cleanupDesktopWorkspace(desktop, workspace);
   }
 });

@@ -1,10 +1,8 @@
-import { expect, test, type Page } from "@playwright/test";
-import { once } from "node:events";
-import { createServer, type RequestListener } from "node:http";
-import type { AddressInfo } from "node:net";
+import { guestUrls, press } from "./helpers/browserGuest";
+import { listen, html } from "./helpers/htmlServer";
+import { expect, test } from "@playwright/test";
 import { launchDesktopApp, type LaunchedDesktopApp } from "./helpers/desktopApp";
 import {
-  cameraStill,
   cleanupDesktopWorkspace,
   createCanvas,
   createSiblingWorkspaceDir,
@@ -20,24 +18,6 @@ const UNAVAILABLE = "This web address is not available for browser automation.";
 const NOT_OPEN = "No matching canvas browser is open.";
 const basic = (user: string, password: string) =>
   `Basic ${Buffer.from(`${user}:${password}`).toString("base64")}`;
-
-async function listen(handler: RequestListener) {
-  const hits: string[] = [];
-  const server = createServer((request, response) => {
-    hits.push(request.url ?? "");
-    handler(request, response);
-  });
-  server.listen(0, "127.0.0.1");
-  await once(server, "listening");
-  return { hits, server, base: `http://127.0.0.1:${(server.address() as AddressInfo).port}` };
-}
-
-const html =
-  (body: string): RequestListener =>
-  (_request, response) => {
-    response.writeHead(200, { "content-type": "text/html; charset=utf-8" });
-    response.end("<!doctype html>" + body);
-  };
 
 type Snapshot = {
   untrusted: true;
@@ -272,37 +252,6 @@ function automation(app: LaunchedDesktopApp["app"]) {
     expect(result.error, `${verb} failed`).toBeUndefined();
     return result.ok!;
   };
-  const guests = () =>
-    app.evaluate(({ webContents }) =>
-      webContents
-        .getAllWebContents()
-        .filter((contents) => contents.getType() === "webview")
-        .map((contents) => contents.getURL()),
-    );
+  const guests = () => guestUrls(app);
   return { drive, ok, guests };
-}
-
-// A real click into the page, as the person makes it.
-async function press(page: Page, app: LaunchedDesktopApp["app"], url: string, id: string) {
-  await cameraStill(page);
-  const view = await page
-    .locator('[data-cv-kind="browser"]')
-    .first()
-    .getByTestId("browser-view-webview")
-    .boundingBox();
-  const at = (await app.evaluate(
-    ({ webContents }, { url, id }) =>
-      webContents
-        .getAllWebContents()
-        .find((contents) => contents.getType() === "webview" && contents.getURL() === url)
-        ?.executeJavaScript(
-          `(() => { const el = document.getElementById(${JSON.stringify(id)});
-            el.scrollIntoView({ block: "nearest" });
-            const r = el.getBoundingClientRect();
-            return { x: r.x + r.width / 2, y: r.y + r.height / 2, width: innerWidth }; })()`,
-        ),
-    { url, id },
-  )) as { x: number; y: number; width: number };
-  const scale = view!.width / at.width;
-  await page.mouse.click(view!.x + at.x * scale, view!.y + at.y * scale);
 }

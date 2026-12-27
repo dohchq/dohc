@@ -31,6 +31,7 @@ import {
 import {
   parseCursor,
   parseLimit,
+  parseLinkLogHold as parseLogHold,
   parseString,
   parseWorkspaceId,
   readJsonObject,
@@ -43,10 +44,11 @@ import type {
 } from "./storage";
 import { readRefusal } from "./storage/relayAdmission";
 import {
-  MAX_DISCUSSION_ACTIVITY_HOLD_MS,
   MAX_HELD_READ_KNOWN_ROWS,
   MAX_OPS_PER_REQUEST,
   MAX_ORIGIN_ID_CHARS,
+  MAX_PAGE_UPDATE_BYTES,
+  MAX_PAGE_UPDATES_BYTES,
 } from "./wireLimits";
 
 export type WorkspaceReplicationRoute =
@@ -114,6 +116,7 @@ export function createWorkspaceReplicationRoutes(
     | "logHasMoreThan"
     | "fetchLogCoordinate"
     | "getWorkspaceIdentity"
+    | "getBlobWithin"
     | "largeFiles"
     | "verifyWorkspaceIdentity"
     | "getEpochLogFloor"
@@ -386,7 +389,13 @@ export function createWorkspaceReplicationRoutes(
         ...(route.serviceHost
           ? {}
           : {
-              workReferences: { userId: actor.userId, references, datasetAccess },
+              workReferences: {
+                userId: actor.userId,
+                references,
+                datasetAccess,
+                pendingLargeFiles:
+                  input.pendingLargeFiles === true && !ops.length && readsFileParts(request),
+              },
               fileParts: readsFileParts(request),
             }),
         ...(route.serviceHost
@@ -397,7 +406,7 @@ export function createWorkspaceReplicationRoutes(
         // rolls back a first-adopt claim together with the batch.
         guard: ({ enforceWorkspaceIdentity: enforceInAppend }) => {
           guard();
-          enforceWorkspaceIdentity(storage, route.workspaceId, identity, enforceInAppend);
+          assertWorkspaceIdentityResult(enforceInAppend(identity));
         },
       });
       const refusals = route.serviceHost
@@ -508,7 +517,10 @@ export function createWorkspaceReplicationRoutes(
                 referenceHasMore: mappings.hasMore,
               }
             : {}),
-          ops: page.rows.map(servedLogOp),
+          ops:
+            url.searchParams.get("updates") === "true"
+              ? opsWithUpdates(route.workspaceId, page.rows)
+              : page.rows.map(servedLogOp),
           // A hidden epoch floor is a read filter, not a served log row. An
           // empty response therefore cannot advance the caller's cursor: the
           // strict page contract requires nextCursor to equal the final
@@ -539,6 +551,22 @@ export function createWorkspaceReplicationRoutes(
     }
 
     throw relayError("method_not_allowed");
+  }
+
+  /** The owner's rows, with the bytes of small typed updates, so that each needs no download of its own. */
+  function opsWithUpdates(workspaceId: string, rows: SyncRelayLogRow[]) {
+    let bytesLeft = MAX_PAGE_UPDATES_BYTES;
+    return rows.map((row) => {
+      const op = servedLogOp(row);
+      if (op.opKind !== "ydoc.update" || bytesLeft === 0) return op;
+      const { isBaseState, updateBlobSha256: sha256 } = op.payload as Record<string, unknown>;
+      if (isBaseState !== false || typeof sha256 !== "string") return op;
+      const maxBytes = Math.min(MAX_PAGE_UPDATE_BYTES, bytesLeft);
+      const bytes = storage.getBlobWithin({ workspaceId, sha256, maxBytes })?.bytes;
+      if (!bytes) return op;
+      bytesLeft -= bytes.byteLength;
+      return { ...op, update: Buffer.from(bytes).toString("base64") };
+    });
   }
 
   async function waitForLogChange(
@@ -655,18 +683,7 @@ export function logCoordinateAnswer(row: SyncRelayLogRow | null, epochLogFloor: 
   };
 }
 
-export function parseLogHold(value: string): number {
-  if (!/^(?:0|[1-9]\d*)$/u.test(value)) {
-    throw badRequest("hold must be a non-negative integer");
-  }
-  const hold = Number(value);
-  if (!Number.isSafeInteger(hold) || hold > MAX_DISCUSSION_ACTIVITY_HOLD_MS) {
-    throw badRequest(
-      `hold must be a non-negative integer no greater than ${String(MAX_DISCUSSION_ACTIVITY_HOLD_MS)}`,
-    );
-  }
-  return hold;
-}
+export { parseLogHold };
 
 function parseHeldReadKnown(value: string): number {
   if (!/^(?:0|[1-9]\d*)$/u.test(value) || !Number.isSafeInteger(Number(value))) {
@@ -726,12 +743,7 @@ export function enforceWorkspaceIdentity(
   >,
   workspaceId: string,
   identity: OptionalWorkspaceIdentity | null,
-  claimInAppend?: (identity: OptionalWorkspaceIdentity | null) => EnforceWorkspaceIdentityResult,
 ): number {
-  if (claimInAppend) {
-    assertWorkspaceIdentityResult(claimInAppend(identity));
-    return 0;
-  }
   if (identity === null) {
     if (storage.getWorkspaceIdentity(workspaceId) !== null) {
       throw relayError("identity_required");

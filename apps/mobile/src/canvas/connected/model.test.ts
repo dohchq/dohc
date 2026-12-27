@@ -1,13 +1,5 @@
-import {
-  canvasFolder,
-  createdRoomId,
-  marker,
-  type Layout,
-  type KnownCard,
-  type WorkCard,
-  type BrowserCard,
-} from "@dohc/workspace-contracts/canvas";
-import { expect, expectTypeOf, it, vi } from "vitest";
+import { canvasFolder, createdRoomId, marker, type Layout } from "@dohc/workspace-contracts/canvas";
+import { expect, it, vi } from "vitest";
 import { createAccount } from "../../server/account";
 import { createServerClient } from "../../server/client";
 import { createCacheRows } from "../../server/cacheRows";
@@ -364,6 +356,7 @@ it("keeps a saved canvas through an outage, and clears it once the account signs
   await expect.poll(() => first.model.snapshot().canvases[0]?.status).toBe("ready");
   await first.rows.flush();
   first.end();
+  disk.crash(); // Close the first launch's SQLite connection before reopening the same file.
 
   for (const read of ["listFiles", "groupsFull"]) server.on("POST", prefix + read, "offline");
   const out = await launch();
@@ -613,7 +606,6 @@ it("recovers on refresh without waiting for a change in an idle home", async () 
 
 it("shows every known placement and leaves future cards opaque", async () => {
   const { open, server } = fixture();
-  expectTypeOf<KnownCard>().toEqualTypeOf<WorkCard | BrowserCard>();
   const browser = {
     id: crypto.randomUUID(),
     reference: "browser",

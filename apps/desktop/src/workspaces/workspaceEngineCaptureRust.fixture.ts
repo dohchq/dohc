@@ -1,16 +1,11 @@
-import { open, readdir, rename, rm, writeFile } from "node:fs/promises";
+import { rm, writeFile } from "node:fs/promises";
 import { spawn } from "node:child_process";
-import { setTimeout as delay } from "node:timers/promises";
 import { join } from "node:path";
 import { expect, vi } from "vitest";
 import * as Y from "yjs";
-import type {
-  AttachedEngineWorkspace,
-  EngineWorkspaceSessions,
-} from "@dohc/workspace-engine-client/daemon";
 import { VersionedLiveAdapter, isWorkspaceUpdatingRefusal } from "@dohc/workspace-engine-client";
 import {
-  createWorkspaceEngineCapture as createAttachedWorkspaceEngineCapture,
+  createWorkspaceEngineCapture,
   type WorkspaceEngineCaptureFailure,
   type WorkspaceEngineCaptureOptions,
 } from "./workspaceEngineCapture";
@@ -27,90 +22,7 @@ import { waitForPathMoments } from "./waitForPathMoments";
 // The person a restore names, as desktop main reads them.
 export const RESTORER = { kind: "human", humanId: "local-person" } as const;
 
-export function createWorkspaceEngineCapture(
-  options: Omit<WorkspaceEngineCaptureOptions, "attachmentId">,
-) {
-  return createAttachedWorkspaceEngineCapture({
-    ...options,
-    attachmentId: Symbol(`test-workspace-attachment:${options.workspaceId}`),
-  });
-}
-
-export function decodePipelineFixtureValue(value: unknown): unknown {
-  if (Array.isArray(value)) return value.map(decodePipelineFixtureValue);
-  if (value !== null && typeof value === "object") {
-    const entries = Object.entries(value);
-    if (
-      entries.length === 1 &&
-      entries[0]?.[0] === "$dohcInt64" &&
-      typeof entries[0][1] === "string"
-    ) {
-      return BigInt(entries[0][1]);
-    }
-    return Object.fromEntries(
-      entries.map(([key, child]) => [key, decodePipelineFixtureValue(child)]),
-    );
-  }
-  return value;
-}
-
-// This suite looked only under the repo root, so it skipped everywhere from the
-// day it was written and its coverage came and went with whoever last ran
-// `cargo build`. The shared gate also checks apps/desktop/target/debug,
-// which is where the app under test and the staged-binary harnesses put it.
 export const engine = requireEngineBinaryOrSkip();
-
-export async function waitForDaemonCaptureDeferral(
-  sessions: EngineWorkspaceSessions,
-  workspace: AttachedEngineWorkspace,
-): Promise<void> {
-  const deadline = performance.now() + REAL_DAEMON_DEADLINE_MS;
-  while (performance.now() < deadline) {
-    const status = await sessions.run(workspace, async ({ client, workspace: handle }) => {
-      const engine = new VersionedLiveAdapter(client, handle, {
-        workspaceId: workspace.workspaceId,
-      });
-      expect(await engine.flushCapture()).toMatchObject({ settled: true, degraded: false });
-      return engine.watcherStatus();
-    });
-    if (status.deferredWrites.length > 0) return;
-    await delay(25);
-  }
-  throw new Error("Daemon capture did not report its live-session deferral.");
-}
-
-// The one `<stem> (recovered …).md` beside `<stem>.md` at the workspace root,
-// once the reopened daemon has written it. Same bounded poll as the moment
-// waits: the file lands after the open-time replay, not on a fixed clock.
-export async function waitForRecoveredSibling(root: string, stem: string): Promise<string> {
-  const prefix = `${stem} (recovered `;
-  let matches: string[] = [];
-  for (let attempt = 0; attempt < 40; attempt += 1) {
-    matches = (await readdir(root)).filter(
-      (name) => name.startsWith(prefix) && name.endsWith(".md"),
-    );
-    if (matches.length === 1) return matches[0]!;
-    await delay(25);
-  }
-  throw new Error(
-    `Expected exactly one recovered sibling of ${stem}.md, found ${JSON.stringify(matches)}.`,
-  );
-}
-
-export async function listDaemonPathMoments(
-  sessions: EngineWorkspaceSessions,
-  workspace: AttachedEngineWorkspace,
-  path: string,
-) {
-  const page = await sessions.run(
-    workspace,
-    async ({ client, workspace: handle }) =>
-      await new VersionedLiveAdapter(client, handle, {
-        workspaceId: workspace.workspaceId,
-      }).listMoments({ workspaceId: workspace.workspaceId, limit: 100 }),
-  );
-  return page.moments.filter((moment) => moment.path === path);
-}
 
 // Another app holds the
 // `.md` open without FILE_SHARE_DELETE, so every attempt to replace it fails
@@ -164,7 +76,7 @@ export async function openRealCapture(
   await lifecycle.start();
   const sessions = createRealDaemonWorkspaceSessions(lifecycle);
   const outcomes: WorkspaceEngineCaptureFailure[] = [];
-  const capture = createAttachedWorkspaceEngineCapture({
+  const capture = createWorkspaceEngineCapture({
     ...workspace,
     rustEngineSessions: sessions,
     onError: () => undefined,
@@ -211,26 +123,6 @@ export async function openRealCapture(
   };
 }
 
-// An agent replaces an open note's file, by rename or in place.
-export async function writeOutside(
-  absolute: string,
-  text: string,
-  style: "rename" | "in-place",
-): Promise<void> {
-  if (style === "rename") {
-    await writeFile(`${absolute}.tmp`, text, "utf8");
-    await rename(`${absolute}.tmp`, absolute);
-    return;
-  }
-  const file = await open(absolute, "r+");
-  try {
-    await file.truncate(0);
-    await file.writeFile(text, "utf8");
-  } finally {
-    await file.close();
-  }
-}
-
 // The editor's part of an open note: its Y.Doc, the save states main
 // reports, and what main says when the file changed outside dohc.
 export async function openNote(
@@ -247,20 +139,10 @@ export async function openNote(
     onChangedOutside: (unsaved) => changedOutside.push(unsaved),
   });
   Y.applyUpdate(editor, session.initialUpdate);
-  // An agent's edit through dohc reaches the same session with its origin.
-  const type = (text: string, author: "person" | "agent" = "person") => {
+  const type = (text: string) => {
     const vector = Y.encodeStateVector(editor);
     editor.getText("plainText").insert(0, text);
-    session.applyLocalUpdate(
-      Y.encodeStateAsUpdate(editor, vector),
-      undefined,
-      author === "agent"
-        ? {
-            actorOriginId: "test-agent",
-            attribution: { actorKind: "agent", onBehalfOf: "local-person", depth: 0 },
-          }
-        : undefined,
-    );
+    session.applyLocalUpdate(Y.encodeStateAsUpdate(editor, vector));
   };
   return {
     editor,
@@ -276,21 +158,15 @@ export const RECOVERED_COPY = /^note \(recovered [0-9a-f]{4}\)\.md$/;
 
 // An open document whose file was deleted outside dohc. The engine
 // refuses every save over the missing file, so nothing writes it back until
-// the person chooses Save it again. `shape` is a file capture recorded and
-// saved over, or one New File left empty and deleted before its first save.
-// Drafts go to a real draft store, as the app keeps them. The store refuses
-// the first `failedDiscards` removals.
-export async function openDeletedDocument(shape: "recorded" | "new", failedDiscards = 0) {
+// the person chooses Save it again. Drafts go to the app's real draft store.
+export async function openDeletedDocument() {
   const draftStore = await createTestScratch("dohc-deleted-file-drafts-");
-  const workspaceId = `deleted-file-${shape}`;
+  const workspaceId = "deleted-file-recorded";
   const store = workspaceDraftStore(draftStore, workspaceId, () => {});
   const { root, sessions, capture, health, stop } = await openRealCapture(workspaceId, {
     settleDebounceMs: 60_000,
     preserveUnsentState: store.preserveUnsentState,
-    discardUnsentState: async (draftId) => {
-      if (failedDiscards-- > 0) throw new Error("The draft store is busy.");
-      await store.discardUnsentState(draftId);
-    },
+    discardUnsentState: store.discardUnsentState,
   });
   const absolute = join(root, "note.md");
   const states: string[] = [];
@@ -299,12 +175,8 @@ export async function openDeletedDocument(shape: "recorded" | "new", failedDisca
       ({ path, text }) => `${path}: ${text}`,
     );
   try {
-    if (shape === "recorded") {
-      await writeFile(absolute, "base\n", "utf8");
-      await waitForPathMoments(capture, "note.md", 1);
-    } else {
-      await writeFile(absolute, "", { flag: "wx" });
-    }
+    await writeFile(absolute, "base\n", "utf8");
+    await waitForPathMoments(capture, "note.md", 1);
     const session = await capture.openYDocSession({
       path: "note.md",
       contentKind: "plaintext",
@@ -318,10 +190,8 @@ export async function openDeletedDocument(shape: "recorded" | "new", failedDisca
       editor.getText("plainText").insert(0, text);
       session.applyLocalUpdate(Y.encodeStateAsUpdate(editor, before));
     };
-    if (shape === "recorded") {
-      type("saved\n");
-      await session.settleNow();
-    }
+    type("saved\n");
+    await session.settleNow();
     expect(await drafts()).toEqual([]);
     await rm(absolute);
     capture.observeFileEvents([{ path: "note.md", operation: "delete" }]);

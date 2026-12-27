@@ -179,12 +179,9 @@ const takesWrites = (scope: ShareViewWriteScope) =>
 
 /** Whether a share view takes the recipient's posts anywhere. */
 export function shareViewTakesPosts(scope: ShareViewWriteScope): boolean {
-  if (!takesWrites(scope)) return false;
-  const somewhere = shareViewWriteLevel(scope, "somewhere");
   return (
-    somewhere === "comment" ||
-    somewhere === "edit" ||
-    (scope.postsInSomeGroup ?? (scope.access === "comment" || scope.access === "edit"))
+    takesWrites(scope) &&
+    (scope.access === "comment" || scope.access === "edit" || scope.postsInSomeGroup === true)
   );
 }
 

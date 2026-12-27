@@ -8,10 +8,6 @@ import { EngineDaemonLifecycle, type EngineDaemonClient } from "./engineDaemonLi
 
 const WAIT = { timeout: 15_000 } as const;
 
-function deferred() {
-  return Promise.withResolvers<void>();
-}
-
 class FakeClient implements EngineDaemonClient {
   readonly requests: Request[] = [];
   readonly cancelledRequestIds: number[] = [];
@@ -113,8 +109,6 @@ function fakeBinary(): string {
 }
 
 afterEach(() => {
-  vi.restoreAllMocks();
-  vi.useRealTimers();
   for (const path of scratchPaths.splice(0)) {
     rmSync(path, { recursive: true, force: true });
   }
@@ -159,9 +153,9 @@ describe("Rust engine daemon lifecycle", () => {
   });
 
   it("keeps the replacement client unavailable until previous hosts have stopped", async () => {
-    const retiring = deferred();
-    const retired = deferred();
-    const published = deferred();
+    const retiring = Promise.withResolvers<void>();
+    const retired = Promise.withResolvers<void>();
+    const published = Promise.withResolvers<void>();
     const exits: EngineClientSpawnOptions["onExit"][] = [];
     const clients: FakeClient[] = [];
     let publications = 0;
@@ -201,10 +195,7 @@ describe("Rust engine daemon lifecycle", () => {
   it("bounds restart attempts when every replacement fails", async () => {
     let exit: EngineClientSpawnOptions["onExit"];
     let launchCount = 0;
-    let resolveTerminal!: () => void;
-    const terminal = new Promise<void>((resolve) => {
-      resolveTerminal = resolve;
-    });
+    const { promise: terminal, resolve: resolveTerminal } = Promise.withResolvers<void>();
     const lifecycle = new EngineDaemonLifecycle({
       command: fakeBinary(),
       maxRestarts: 3,
@@ -287,14 +278,9 @@ describe("Rust engine daemon lifecycle", () => {
   });
 
   it("waits for an in-flight launch and leaves no daemon starting on shutdown", async () => {
-    let resolveLaunch!: (client: EngineDaemonClient) => void;
-    let resolveExit!: () => void;
-    const launched = new Promise<EngineDaemonClient>((resolve) => {
-      resolveLaunch = resolve;
-    });
-    const exited = new Promise<void>((resolve) => {
-      resolveExit = resolve;
-    });
+    const { promise: launched, resolve: resolveLaunch } =
+      Promise.withResolvers<EngineDaemonClient>();
+    const { promise: exited, resolve: resolveExit } = Promise.withResolvers<void>();
     let launchSignal: AbortSignal | undefined;
     const client = new FakeClient();
     client.waitForExit = () => exited;

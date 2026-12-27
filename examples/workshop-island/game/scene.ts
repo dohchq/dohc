@@ -1,5 +1,5 @@
-import type { Facing } from "./art.ts";
-import { SPOT_TILES, TILE, type Tile } from "./map.ts";
+import { move, rewrite } from "./laws.ts";
+import { SPOT_TILES, TILE, type Facing, type Tile } from "./map.ts";
 import { applyWrite, type Thing, type Write } from "./types.ts";
 import { isFloor, isShore, isSpot, isWater, type SHORES } from "./world.ts";
 
@@ -22,8 +22,7 @@ export type Motion =
   | "blown" // wind or draught
   | "morph" // a rewrite
   | "burn" // a rewrite to ash
-  | "break" // a rewrite to sticks
-  | "slide"; // a change made somewhere else
+  | "break"; // a rewrite to sticks
 
 export interface Step {
   readonly write: Write;
@@ -60,13 +59,12 @@ const DURATION: Readonly<Record<Motion, number>> = {
   morph: 620,
   burn: 520,
   break: 420,
-  slide: 420,
 };
 
-export function motionOf(write: Write, before: Thing | undefined): Motion {
+export function motionOf(write: Write, before: Thing): Motion {
   if (write.kind === "rewrite")
     return write.word === "ash" ? "burn" : write.word === "sticks" ? "break" : "morph";
-  const from = before?.where ?? write.from;
+  const from = before.where;
   const to = write.to;
   if (write.law === "gull" || (to === "ledge" && isWater(from))) return "carried";
   if (from === "pack" || to === "pack") return "hop";
@@ -75,8 +73,7 @@ export function motionOf(write: Write, before: Thing | undefined): Motion {
   if ((from === "nest" || from === "ledge") && to === "bay") return "fall";
   if (write.law === "draught" || (from === "ledge" && to === "beach")) return "blown";
   if (isWater(from)) return "drift";
-  if (write.law === "visitor") return "toss";
-  return "slide";
+  return "toss";
 }
 
 export class Scene {
@@ -127,23 +124,8 @@ export class Scene {
       if (!was) continue;
       const off = thing.version - was.version - (was.word === thing.word ? 0 : 1);
       if (off) drift.set(thing.line, off);
-      if (was.word !== thing.word)
-        writes.push({
-          kind: "rewrite",
-          line: thing.line,
-          version: was.version,
-          word: thing.word,
-          law: "visitor",
-        });
-      if (was.where !== thing.where)
-        writes.push({
-          kind: "move",
-          line: thing.line,
-          version: was.version,
-          from: was.where,
-          to: thing.where,
-          law: "visitor",
-        });
+      if (was.word !== thing.word) writes.push(rewrite(was, thing.word, "visitor"));
+      if (was.where !== thing.where) writes.push(move(was, thing.where, "visitor"));
     }
     this.play(writes);
     // New lines appear at once (the wash-up effect is the renderer's); lines that vanished leave.
@@ -270,8 +252,6 @@ function stepPose(thing: Thing, step: Step, now: number, hand: Point): Shown {
       word = t < 0.5 ? step.fromWord : (step.write as { word: string }).word;
       x = step.from.x;
       y = step.from.y;
-      break;
-    case "slide":
       break;
   }
   return { line: thing.line, word, where, x, y, z, under, alpha, step };

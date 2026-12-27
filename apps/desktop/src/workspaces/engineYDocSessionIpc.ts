@@ -5,6 +5,7 @@ import {
   isCaptureFileHeldRefusal,
   isUnanswered,
 } from "../ipc/errorWords";
+import { sameArtifactAssetDescriptor } from "../renderer/excalidrawAssets";
 import { engineSaveState } from "./engineYDocSaveState";
 import { createHash, randomUUID } from "node:crypto";
 import { accessSync, constants as fsConstants } from "node:fs";
@@ -18,6 +19,7 @@ import {
   liveDocumentKindForPath,
   type LiveDocumentKind,
 } from "@dohc/workspace-contracts/live-documents";
+import { SKETCH_SAVE_DELAY_MS } from "@dohc/workspace-contracts/save-state";
 import {
   isNoteFormatOneLiveRefusal,
   isNoteFormatOneWaitingRefusal,
@@ -262,7 +264,7 @@ interface LineageReplacement {
 
 interface EngineYDocIpcOwnedSession {
   readonly readOnlyCause: ReadOnlyTransitionCause;
-  ownerHandoff?: { ready(): void; fail(error: unknown): void; done: Promise<void>; finish(): void };
+  ownerHandoff?: { ready(): void; end(error: unknown): void; done: Promise<void> };
   workspace: EngineYDocWorkspace;
   provider: EngineYDocSessionProvider;
   saveSeq: EngineYDocSaveSeqState;
@@ -311,20 +313,8 @@ interface Arrival {
  * last update included, is bounded per workspace attachment and goes with it.
  * The records are all there is: nothing else is kept per renderer session.
  */
-export class EngineYDocArrivals {
+class EngineYDocArrivals {
   readonly #byAuthority = new Map<symbol, Map<string, Arrival>>();
-  readonly #limit: number;
-
-  constructor(limit = YDOC_PENDING_MAX_RECORDS) {
-    this.#limit = limit;
-  }
-
-  /** How many updates are remembered, across every workspace attachment. */
-  get size(): number {
-    let size = 0;
-    for (const arrivals of this.#byAuthority.values()) size += arrivals.size;
-    return size;
-  }
 
   person(
     input: {
@@ -355,7 +345,7 @@ export class EngineYDocArrivals {
     }
     const person = current();
     arrivals.set(key, { person, source: input.source });
-    if (arrivals.size > this.#limit) arrivals.delete(arrivals.keys().next().value!);
+    if (arrivals.size > YDOC_PENDING_MAX_RECORDS) arrivals.delete(arrivals.keys().next().value!);
     return person;
   }
 
@@ -478,18 +468,6 @@ type SessionOutbound = EngineYDocSessionOutbound<
   LineageReplacement
 >;
 
-function sameArtifactAsset(left: ArtifactAssetDescriptor, right: ArtifactAssetDescriptor): boolean {
-  return (
-    left.id === right.id &&
-    left.mimeType === right.mimeType &&
-    left.created === right.created &&
-    left.ref === right.ref &&
-    left.sha256 === right.sha256 &&
-    left.lastRetrieved === right.lastRetrieved &&
-    left.version === right.version
-  );
-}
-
 interface DocumentReservationState {
   openings: number;
   mutations: number;
@@ -503,10 +481,6 @@ class LiveDocumentOwnedError extends Error {
   }
 }
 
-function liveDocumentMutationRefusal(): Error {
-  return new LiveDocumentOwnedError();
-}
-
 /** Atomic admission shared by canonical Y.Doc opens and direct mutations. */
 class DocumentMutationReservations {
   readonly #states = new Map<symbol, Map<string, DocumentReservationState>>();
@@ -516,10 +490,7 @@ class DocumentMutationReservations {
     const admittedMutations = state.tail;
     state.openings += 1;
     await admittedMutations;
-    let released = false;
     return () => {
-      if (released) return;
-      released = true;
       state.openings -= 1;
       this.#deleteIdle(authorityId, path, state);
     };
@@ -534,18 +505,15 @@ class DocumentMutationReservations {
     const state = this.#state(authorityId, path);
     if (state.openings > 0 || ownsDocument()) {
       this.#deleteIdle(authorityId, path, state);
-      return Promise.reject(liveDocumentMutationRefusal());
+      return Promise.reject(new LiveDocumentOwnedError());
     }
     state.mutations += 1;
     const previous = state.tail;
-    let releaseTurn!: () => void;
-    const turn = new Promise<void>((resolve) => {
-      releaseTurn = resolve;
-    });
+    const { promise: turn, resolve: releaseTurn } = Promise.withResolvers<void>();
     state.tail = previous.then(() => turn);
     return previous
       .then(async () => {
-        if (ownsDocument()) throw liveDocumentMutationRefusal();
+        if (ownsDocument()) throw new LiveDocumentOwnedError();
         return mutation();
       })
       .finally(() => {
@@ -1043,9 +1011,7 @@ class EngineYDocSessionIpc implements LiveDocumentSessions {
               lastSaveState === "saved" ||
               lastSaveState === "saved-to-host"),
           close: (options) => {
-            owned.ownerHandoff?.fail(new Error("Owner session closed."));
-            owned.ownerHandoff?.finish();
-            owned.ownerHandoff = undefined;
+            owned.ownerHandoff?.end(new Error("Owner session closed."));
             return provider.close(options);
           },
         };
@@ -1063,7 +1029,7 @@ class EngineYDocSessionIpc implements LiveDocumentSessions {
           delivery = "discarded";
           pending.length = 0;
         }
-        return { session: owned, value: owned };
+        return owned;
       },
     });
 
@@ -1128,7 +1094,8 @@ class EngineYDocSessionIpc implements LiveDocumentSessions {
         const requested = input.descriptor;
         const pinned = () =>
           [owned.artifactAssetsById.get(requested.id), ...owned.retiredArtifactAssets].find(
-            (candidate) => candidate !== undefined && sameArtifactAsset(candidate, requested),
+            (candidate) =>
+              candidate !== undefined && sameArtifactAssetDescriptor(candidate, requested),
           );
         let descriptor = pinned();
         if (!descriptor) {
@@ -1344,6 +1311,8 @@ class EngineYDocSessionIpc implements LiveDocumentSessions {
           objectId !== undefined &&
           lineageClaimId != null &&
           this.#livePaused?.(owned.workspace.workspaceId, { objectId, lineageClaimId }) === true;
+        const pausedDelayMs = paused ? PAUSED_SAVE_DELAY_MS : undefined;
+        const sketch = owned.provider.contentKind === "scene";
         try {
           owned.provider.applyLocalUpdate(
             input.update,
@@ -1357,7 +1326,11 @@ class EngineYDocSessionIpc implements LiveDocumentSessions {
                   idempotencyKey: input.requestId,
                   actorOriginId: person,
                   attribution: { actorKind: "human", onBehalfOf: person, depth: 0 },
-                  ...(paused ? { settleDelayMs: PAUSED_SAVE_DELAY_MS } : {}),
+                  settleTiming: {
+                    delayMs: sketch ? SKETCH_SAVE_DELAY_MS : pausedDelayMs,
+                    maxWaitMs: sketch ? 60_000 : undefined,
+                    retryFloorMs: pausedDelayMs,
+                  },
                 },
           );
           owned.noteEditReceived(input.seq);
@@ -1758,21 +1731,19 @@ class EngineYDocSessionIpc implements LiveDocumentSessions {
           assertCurrent();
           signal.throwIfAborted();
           if (owned.ownerHandoff) throw new Error("Owner handoff is already active.");
-          let ready!: () => void, fail!: (error: unknown) => void, finish!: () => void;
-          const prepared = new Promise<void>((resolve, reject) => {
-            ready = resolve;
-            fail = reject;
-          });
-          const done = new Promise<void>((resolve) => {
-            finish = resolve;
-          });
-          const handoff = { ready, fail, done, finish };
-          owned.ownerHandoff = handoff;
-          const abort = () => {
-            fail(signal.reason);
-            finish();
-            if (owned.ownerHandoff === handoff) owned.ownerHandoff = undefined;
+          const prepared = Promise.withResolvers<void>();
+          const { promise: done, resolve: finish } = Promise.withResolvers<void>();
+          const handoff = {
+            ready: prepared.resolve,
+            done,
+            end(error: unknown) {
+              prepared.reject(error);
+              finish();
+              if (owned.ownerHandoff === handoff) owned.ownerHandoff = undefined;
+            },
           };
+          owned.ownerHandoff = handoff;
+          const abort = () => handoff.end(signal.reason);
           signal.addEventListener("abort", abort, { once: true });
           void done.finally(() => signal.removeEventListener("abort", abort));
           try {
@@ -1784,19 +1755,13 @@ class EngineYDocSessionIpc implements LiveDocumentSessions {
               }),
             );
           } catch (error) {
-            fail(error);
-            finish();
-            if (owned.ownerHandoff === handoff) owned.ownerHandoff = undefined;
+            handoff.end(error);
           }
-          await prepared;
+          await prepared.promise;
           assertCurrent();
         },
         finishHandoff: async (_adopted: boolean) => {
-          const handoff = owned.ownerHandoff;
-          if (!handoff) return;
-          owned.ownerHandoff = undefined;
-          handoff.fail(new Error("Owner handoff ended."));
-          handoff.finish();
+          owned.ownerHandoff?.end(new Error("Owner handoff ended."));
         },
         remoteApplied: async (update: Uint8Array) => {
           assertCurrent();
@@ -1861,9 +1826,7 @@ class EngineYDocSessionIpc implements LiveDocumentSessions {
       handoff.ready();
       await handoff.done;
     } catch (error) {
-      handoff.fail(error);
-      handoff.finish();
-      if (owned.ownerHandoff === handoff) owned.ownerHandoff = undefined;
+      handoff.end(error);
       throw error;
     }
   }
@@ -1882,7 +1845,9 @@ class EngineYDocSessionIpc implements LiveDocumentSessions {
       (owned, replacement) => {
         for (const descriptor of owned.artifactAssetsById.values()) {
           if (
-            !owned.retiredArtifactAssets.some((retired) => sameArtifactAsset(retired, descriptor))
+            !owned.retiredArtifactAssets.some((retired) =>
+              sameArtifactAssetDescriptor(retired, descriptor),
+            )
           ) {
             owned.retiredArtifactAssets.push(descriptor);
           }

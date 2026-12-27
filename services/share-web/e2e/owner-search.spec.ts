@@ -1,7 +1,7 @@
-import { expect, test, type Browser, type Page, type TestInfo } from "@playwright/test";
+import { expect, test, type Browser, type TestInfo } from "@playwright/test";
 import { marker, newCanvas } from "@dohc/workspace-contracts/canvas";
 import type { ServerCopies } from "../../sync-relay/src/serverCopies";
-import { openWorkspaceFixture } from "./workspaceFixture";
+import { openWorkspaceFixture, screenshots } from "./workspaceFixture";
 
 // Ana searches their home in a browser, from a canvas and from Files, at laptop and phone widths. Real viewer,
 // share-web and relay; only the engine's own search is replaced. `accountOperations.e2e.test.ts` runs the real one.
@@ -112,16 +112,7 @@ async function openHome(browser: Browser, testInfo: TestInfo) {
       ],
     }),
   });
-  const shoot = async (page: Page, name: string) => {
-    for (const colorScheme of ["light", "dark"] as const) {
-      await page.emulateMedia({ colorScheme });
-      await page.screenshot({
-        path: testInfo.outputPath(`${name}-${colorScheme}.png`),
-        animations: "disabled",
-      });
-    }
-    await page.emulateMedia({ colorScheme: "light" });
-  };
+  const shoot = screenshots(testInfo);
   return { ...fixture, copy, shoot };
 }
 

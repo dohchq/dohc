@@ -4,27 +4,30 @@ import { readFileSync } from "node:fs";
 import { join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import test from "node:test";
-import { gateInputMessage, isGateReader, uncoveredGateInputs } from "./selection.mjs";
+import {
+  gateInputMessage,
+  isGateReader,
+  scriptCommand,
+  uncoveredGateInputs,
+} from "./selection.mjs";
 
 const root = fileURLToPath(new URL("../..", import.meta.url));
 
 test("canonical repository checks include every script contract except the Docker proofs", () => {
-  const manifest = JSON.parse(readFileSync(join(root, "package.json"), "utf8"));
-  const tree = manifest.scripts["test:repo:tree"];
+  const { scripts } = JSON.parse(readFileSync(join(root, "package.json"), "utf8"));
+  const command = (name) => scriptCommand(scripts, name);
+  const tree = command("test:repo:tree");
   for (const script of ["test:repo", "test:repo:tree"])
     assert.ok(
-      manifest.scripts[script].startsWith("pnpm test:repo:source && "),
+      command(script).startsWith("pnpm test:repo:source && "),
       `${script} runs the source checks first`,
     );
   for (const [path] of tree.matchAll(/[^\s]+\.test\.mjs/gu))
-    assert.ok(
-      manifest.scripts["test:repo"].split(/\s+/u).includes(path),
-      `test:repo omits ${path}`,
-    );
+    assert.ok(command("test:repo").split(/\s+/u).includes(path), `test:repo omits ${path}`);
   const listed = new Set(
     [
-      ...manifest.scripts["test:repo"].matchAll(/[^\s]+\.test\.mjs/gu),
-      ...manifest.scripts["test:repo:source"].matchAll(/[^\s]+\.test\.mjs/gu),
+      ...command("test:repo").matchAll(/[^\s]+\.test\.mjs/gu),
+      ...command("test:repo:source").matchAll(/[^\s]+\.test\.mjs/gu),
     ].map(([path]) => path),
   );
   const optIn = new Set([

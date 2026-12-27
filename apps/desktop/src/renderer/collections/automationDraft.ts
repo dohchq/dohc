@@ -12,8 +12,10 @@ import type { Automation, AutomationStep, AutomationValue } from "./automationSe
 // in the shape rows write reads back as rows; anything else stays a formula.
 
 // Mirrors of the file contract, which the renderer never loads.
-const MAX_ID_LENGTH = 64;
+export const MAX_ID_LENGTH = 64;
 export const MAX_NAME_LENGTH = 120;
+// The longest delay setTimeout keeps. A longer one fires at once.
+export const LONGEST_TIMEOUT_MS = 2 ** 31 - 1;
 // Steps in one automation, counting each If and the steps inside it.
 export const MAX_STEPS = 25;
 // About 100 lines of inline code; longer code belongs in its own file.
@@ -311,9 +313,8 @@ export function newAutomation(all: readonly FieldDefinition[], table: string | n
 }
 
 /**
- * For each top-level step, the places of its reach verdicts among all of an
- * automation's verdicts, in the order the executor walks the steps: a
- * step, then the steps an If runs, then its otherwise steps.
+ * Fallback for older summaries without a step index. Document checks follow
+ * step order, with the two branches of an If immediately after it.
  */
 export function reachPlaces(steps: readonly AutomationStep[], first = 0): number[][] {
   let next = first;

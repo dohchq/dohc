@@ -27,7 +27,11 @@ mod journal;
 mod kept_replay;
 pub use kept_replay::replay_kept_format_two;
 mod large_file_names;
+mod large_file_send;
+mod large_file_upload;
 pub use large_file_names::settle_file_moves;
+pub use large_file_send::{LargeFile, RequiredFileCopy, UnsentLargeFile, unsent_large_files};
+pub use large_file_upload::{LargeFileRefusal, LargeFilesSent};
 mod live_audit;
 mod model;
 mod moment_apply;
@@ -53,6 +57,7 @@ pub use refusal_notices::{
 mod router;
 mod secret_apply;
 mod share;
+mod share_comments;
 mod share_grant;
 mod version_apply;
 mod ydoc_apply;
@@ -133,21 +138,22 @@ pub use relay::{
     BlobHaveRequest, BlobHaveResponse, BlobUploadRequest, ClaimRequest, ClaimResponse,
     DirectWritePushOutcome, DirectWriteReport, DirectWriteResult, DirectWriteState,
     DirectWriteStatus, DirectWritesWaiting, EpochRequest, EpochResponse, FileParts,
-    HostedPassOutcome, HostedPullRequest, HostedPullResponse, HostedPushRefusal, HostedScope,
-    HostedScopeDocument, KeyEnvelopeDownloadRequest, KeyEnvelopeDownloadResponse,
-    KeyEnvelopeRequest, KeyEnvelopeResponse, LogCoordinateRequest, LogCoordinateResponse,
-    MAX_BASE_REPAIR_LOOKUPS, MAX_BLOB_DOWNLOAD_BATCH, MAX_BLOB_UPLOAD_BATCH, MAX_SHARE_BLOB_BATCH,
-    PreparedOrdinaryPull, ProbeRequest, ProbeResponse, PullContinuation, PullRequest, PullResponse,
-    PushRequest, PushResponse, PushWorkspaceProgress, RecoverResponse, RelaySyncClient,
-    RelayTransport, RoomPushMode, SHARE_CHAT_REFUSED, SHARE_CHAT_WITHHELD,
-    SHARE_COMMENT_LEVEL_LOWERED, SMALL_BLOB_BYTES, SettlementPublicationRefusal, ShareBlobRequest,
-    ShareBlobUploadRequest, ShareCollectionWriteRequest, ShareCollectionWriteResponse,
-    ShareLogPushRequest, ShareProposalChange, ShareProposalSubmitOutcome,
-    ShareProposalSubmitRequest, ShareProposalSubmitResponse, ShareReachSignatures, ShareRefusals,
-    ShareReplicationEnvelope, ShareViewChangedPath, ShareViewPullOutcome, ShareViewRefusal,
-    ShareViewRequest, ShareViewResponse, SharedChannelPullOutcome, SharedChannelPush,
-    SharedChannelPushOutcome, SharedChannelRejection, SharedChannelRequest, SharedChannelResponse,
-    SharedPost, SharedPostState, SyncPassOutcome, WholeFiles, WorkReferenceMapping, collision_key,
+    FileUploadRequest, FileUploadResponse, HostedPassOutcome, HostedPullRequest,
+    HostedPullResponse, HostedPushRefusal, HostedScope, HostedScopeDocument,
+    KeyEnvelopeDownloadRequest, KeyEnvelopeDownloadResponse, KeyEnvelopeRequest,
+    KeyEnvelopeResponse, LogCoordinateRequest, LogCoordinateResponse, MAX_BASE_REPAIR_LOOKUPS,
+    MAX_BLOB_DOWNLOAD_BATCH, MAX_BLOB_UPLOAD_BATCH, MAX_SHARE_BLOB_BATCH, PreparedOrdinaryPull,
+    ProbeRequest, ProbeResponse, PullContinuation, PullRequest, PullResponse, PushRequest,
+    PushResponse, PushWorkspaceProgress, RecoverResponse, RelaySyncClient, RelayTransport,
+    RoomPushMode, SHARE_CHAT_REFUSED, SHARE_CHAT_WITHHELD, SHARE_COMMENT_LEVEL_LOWERED,
+    SMALL_BLOB_BYTES, SettlementPublicationRefusal, ShareBlobRequest, ShareBlobUploadRequest,
+    ShareCollectionWriteRequest, ShareCollectionWriteResponse, ShareLogPushRequest,
+    ShareProposalChange, ShareProposalSubmitOutcome, ShareProposalSubmitRequest,
+    ShareProposalSubmitResponse, ShareReachSignatures, ShareRefusals, ShareReplicationEnvelope,
+    ShareViewChangedPath, ShareViewPullOutcome, ShareViewRefusal, ShareViewRequest,
+    ShareViewResponse, SharedChannelPullOutcome, SharedChannelPush, SharedChannelPushOutcome,
+    SharedChannelRejection, SharedChannelRequest, SharedChannelResponse, SharedPost,
+    SharedPostState, SyncPassOutcome, WholeFiles, WorkReferenceMapping, collision_key,
     hosted_feed_only, no_hosted_feed, read_direct_write_status, read_direct_writes_waiting,
     read_record_creation_statuses,
 };

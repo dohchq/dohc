@@ -1,4 +1,5 @@
 // @vitest-environment jsdom
+import { SYNCED as SYNC_STATUS } from "../../testing/syncStatus";
 import { act, cleanup, fireEvent, render, screen, waitFor } from "@testing-library/react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type {
@@ -16,21 +17,15 @@ import { deferred } from "../../testing/deferred";
 import { WorkspaceSessionProvider } from "../workspace/workspaceSession";
 import { CloudSyncSettings, type CloudSettings } from "./CloudSyncSettings";
 
-type SessionEvent = { sessionKey: string | null; phase: "changing" | "ready" };
-const sessionListeners = new Set<(event: SessionEvent) => void>();
 const bridgeMock = {
+  openExternalUrl: vi.fn(async () => {}),
+  readServerAccountUsage: vi.fn(),
   previewWorkspaceCopy: vi.fn(),
   copyWorkspace: vi.fn(),
   cloudEnableSync: vi.fn(),
   cloudStopSync: vi.fn(),
-  cloudLogout: vi.fn(),
-  cloudStatus: vi.fn(),
   cloudLoginStart: vi.fn(),
   cloudLoginPoll: vi.fn(),
-  onCloudSessionChanged: vi.fn((listener: (event: SessionEvent) => void) => {
-    sessionListeners.add(listener);
-    return () => sessionListeners.delete(listener);
-  }),
 };
 
 vi.mock("../bridge", () => ({
@@ -75,13 +70,9 @@ const stopped = (workspaceId: string, syncPause = PAUSE_BY_YOU): CloudStopSyncRe
   workspaceSynced: false,
   syncPause,
   status: {
+    ...SYNC_STATUS,
     state: "local-changes",
     syncPause,
-    pendingChangeCount: 0,
-    lastSyncedAtMs: null,
-    historyRecordingUnavailable: false,
-    historyShareView: false,
-    liveSessionsGeneration: 0,
   },
 });
 
@@ -104,22 +95,59 @@ function cloud(
 const syncSwitch = () => screen.getByRole("switch", { name: "Sync this workspace" });
 
 beforeEach(() => {
-  // The row's session listener lives as long as the window, so it is kept
-  // across tests, as it is across Disconnect attempts.
   vi.clearAllMocks();
   bridgeMock.cloudEnableSync.mockReset().mockResolvedValue(undefined);
   bridgeMock.cloudStopSync.mockReset().mockResolvedValue(stopped("ws-1"));
-  bridgeMock.cloudLogout.mockReset().mockResolvedValue(undefined);
-  bridgeMock.cloudStatus.mockReset().mockResolvedValue(SIGNED_IN);
   lease.stop.mockReset().mockReturnValue(lease.keepAgain);
 });
 
-afterEach(() => {
-  cleanup();
-  document.documentElement.removeAttribute("data-theme");
-});
+afterEach(cleanup);
 
 describe("CloudSyncSettings", () => {
+  it("uses the workspace's usual link opener for Manage plan", async () => {
+    const { CloudUsageRow } =
+      await vi.importActual<typeof import("./CloudUsageRow")>("./CloudUsageRow");
+
+    const billingUrl = "https://example.test/plan";
+    bridgeMock.readServerAccountUsage.mockResolvedValueOnce({
+      status: "available",
+      usage: {
+        billingUrl,
+        storageBytes: 1,
+        storageLimitBytes: 20,
+        workspaces: 1,
+        workspaceLimit: 2,
+        publications: 0,
+        publicationLimit: 0,
+      },
+    });
+    render(
+      <WorkspaceSessionProvider workspaceId="ws-1">
+        <CloudUsageRow sessionKey="one" />
+      </WorkspaceSessionProvider>,
+    );
+    fireEvent.click(await screen.findByRole("button", { name: "Manage plan" }));
+    expect(opened).toHaveBeenCalledWith(billingUrl);
+    expect(bridgeMock.openExternalUrl).not.toHaveBeenCalled();
+  });
+  const liveStatus = { ...stopped("ws-1").status, syncPause: undefined, state: "synced" as const };
+  const missing: SyncStatusResult = {
+    ...liveStatus,
+    state: "sync-failed",
+    syncFailure: { cause: "workspace-unavailable", detail: "", sinceMs: 1, attempts: 1 },
+  };
+  it.each([
+    { ...liveStatus, state: "conflict" as const, conflictCount: 1, signInExpired: true },
+    { ...liveStatus, state: "sign-in-expired" as const },
+  ])("keeps Sign in again available when sync reports $state", (syncStatus) => {
+    const onSignInAgain = vi.fn();
+    render(
+      <CloudSyncSettings workspaceId="ws-1" cloud={cloud(SYNCED, { syncStatus, onSignInAgain })} />,
+    );
+    fireEvent.click(screen.getByRole("button", { name: "Sign in again" }));
+    expect(onSignInAgain).toHaveBeenCalledOnce();
+  });
+
   it("says how far this home's files are, and that nothing is lost while offline", () => {
     const status = {
       pendingChangeCount: 0,
@@ -201,7 +229,7 @@ describe("CloudSyncSettings", () => {
 
   it("offers a copy when a synced workspace's server no longer has it", () => {
     const { rerender } = render(
-      <CloudSyncSettings workspaceId="ws-1" cloud={cloud(SYNCED, { notOnServer: true })} />,
+      <CloudSyncSettings workspaceId="ws-1" cloud={cloud(SYNCED, { syncStatus: missing })} />,
     );
     expect(screen.getByTestId("settings-row-copy-workspace")).toBeTruthy();
     rerender(<CloudSyncSettings workspaceId="ws-1" cloud={cloud(SYNCED)} />);
@@ -231,7 +259,10 @@ describe("CloudSyncSettings", () => {
     bridgeMock.copyWorkspace.mockReturnValue(deferred<never>().promise);
     const settings = (workspaceId: string) => (
       <WorkspaceSessionProvider workspaceId={workspaceId}>
-        <CloudSyncSettings workspaceId={workspaceId} cloud={cloud(SYNCED, { notOnServer: true })} />
+        <CloudSyncSettings
+          workspaceId={workspaceId}
+          cloud={cloud(SYNCED, { syncStatus: missing })}
+        />
       </WorkspaceSessionProvider>
     );
     const { rerender } = render(settings("ws-1"));
@@ -344,7 +375,7 @@ describe("CloudSyncSettings", () => {
         workspaceId="ws-1"
         cloud={cloud(
           { ...SYNCED, workspaceSecretState: "protected-key-present" },
-          { protectedFiles: "need-passphrase" },
+          { syncStatus: { ...liveStatus, protectedFiles: "need-passphrase" } },
         )}
       />,
     );
@@ -358,7 +389,7 @@ describe("CloudSyncSettings", () => {
         workspaceId="ws-1"
         cloud={cloud(
           { ...SYNCED, workspaceSecretState: "protected-key-present" },
-          { protectedFilesConfirmed: true },
+          { syncStatus: { ...liveStatus, protectedFilesConfirmed: true } },
         )}
       />,
     );
@@ -375,7 +406,7 @@ describe("CloudSyncSettings", () => {
         workspaceId="ws-1"
         cloud={cloud(
           { ...SYNCED, workspaceSecretState: "none" },
-          { protectedFiles: "need-passphrase" },
+          { syncStatus: { ...liveStatus, protectedFiles: "need-passphrase" } },
         )}
       />,
     );
@@ -384,7 +415,10 @@ describe("CloudSyncSettings", () => {
     rerender(
       <CloudSyncSettings
         workspaceId="ws-1"
-        cloud={cloud({ ...SYNCED, workspaceSecretState: "none" }, { protectedFiles: "locked" })}
+        cloud={cloud(
+          { ...SYNCED, workspaceSecretState: "none" },
+          { syncStatus: { ...liveStatus, protectedFiles: "locked" } },
+        )}
       />,
     );
     expect(screen.getByTestId("cloud-unlock-secrets").textContent).toBe("Unlock protected files");
@@ -398,7 +432,7 @@ describe("CloudSyncSettings", () => {
         workspaceId="ws-1"
         cloud={cloud(
           { ...SYNCED, workspaceSecretState: "protected-key-present" },
-          { protectedFilesConfirmed: true, onError },
+          { syncStatus: { ...liveStatus, protectedFilesConfirmed: true }, onError },
         )}
       />,
     );
@@ -475,13 +509,6 @@ describe("CloudSyncSettings", () => {
       expect(screen.queryByTestId("cloud-sync-stopped")).toBeNull();
     },
   );
-
-  // Disconnect reaches every workspace, so its failure goes through the
-  // installation-wide report, never the workspace-guarded one. The shell's
-  // tests follow it through a workspace switch.
-
-  // Main announces the logout before the step that fails. The shell then
-  // drops its status, and the page swaps the account row for loading lines.
 });
 
 describe("Turn on dohc Drive", () => {
@@ -499,20 +526,11 @@ describe("Turn on dohc Drive", () => {
 
   it("signs in to dohc Drive in the browser, then syncs this workspace", async () => {
     vi.useFakeTimers();
-    bridgeMock.cloudLoginStart.mockResolvedValue({
-      userCode: "ABCD-EFGH",
-      verificationUri: "https://drive.dohc.computer/device?user_code=ABCD-EFGH",
-      attempt: 7,
-    });
+    const settings = cloud(SIGNED_OUT);
+    await startDrive(settings);
     bridgeMock.cloudLoginPoll
       .mockResolvedValueOnce({ status: "pending" })
       .mockResolvedValueOnce({ status: "complete", email: "sam@hollis.studio" });
-    const settings = cloud(SIGNED_OUT);
-    render(<CloudSyncSettings workspaceId="ws-1" cloud={settings} />);
-
-    await act(async () => {
-      fireEvent.click(screen.getByTestId("settings-cloud-drive"));
-    });
     expect(bridgeMock.cloudLoginStart).toHaveBeenCalledWith({
       serverUrl: "https://drive.dohc.computer",
     });
@@ -556,16 +574,9 @@ describe("Turn on dohc Drive", () => {
 
   it("says so when the browser denies the sign-in, and syncs nothing", async () => {
     vi.useFakeTimers();
-    bridgeMock.cloudLoginStart.mockResolvedValue({
-      userCode: "ABCD-EFGH",
-      verificationUri: "https://drive.dohc.computer/device?user_code=ABCD-EFGH",
-      attempt: 7,
-    });
+    await startDrive(cloud(SIGNED_OUT));
     bridgeMock.cloudLoginPoll.mockResolvedValueOnce({ status: "denied" });
-    render(<CloudSyncSettings workspaceId="ws-1" cloud={cloud(SIGNED_OUT)} />);
-
     await act(async () => {
-      fireEvent.click(screen.getByTestId("settings-cloud-drive"));
       await vi.advanceTimersByTimeAsync(3000);
     });
     expect(screen.getByTestId("settings-drive-refused").textContent).toBe(
@@ -741,7 +752,7 @@ describe("Turn on dohc Drive", () => {
     });
     expect(bridgeMock.cloudLoginPoll).toHaveBeenCalledWith({ attempt: 7 });
     expect(bridgeMock.cloudEnableSync).not.toHaveBeenCalled();
-    expect(settings.onError).toHaveBeenCalledWith(
+    expect(settings.onError).toHaveBeenCalledExactlyOnceWith(
       expect.objectContaining({ message: "Server sign-in was cancelled." }),
     );
     expect(screen.queryByText(/paused or unavailable right now/)).toBeNull();
@@ -803,18 +814,6 @@ describe("Turn on dohc Drive", () => {
         );
       },
     );
-
-    it("says nothing about it when another server's sign-in took over", async () => {
-      const settings = cloud(SIGNED_OUT);
-      await startDrive(settings);
-      bridgeMock.cloudLoginPoll.mockRejectedValueOnce(new Error("Server sign-in was cancelled."));
-      await act(async () => {
-        await vi.advanceTimersByTimeAsync(3000);
-      });
-      expect(settings.onError).toHaveBeenCalledExactlyOnceWith(
-        expect.objectContaining({ message: "Server sign-in was cancelled." }),
-      );
-    });
   });
 
   it("offers the workspace's own server, not Drive, when it syncs with another one", () => {

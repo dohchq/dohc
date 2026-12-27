@@ -148,10 +148,7 @@ function presentationFor(
   const serialized = serializeActorKey(key);
   const unknown = key.kind === "unknown";
   const group = groupFor(workspaceId, unknown ? unknownIdentity() : serialized, unknown);
-  const ownerKey = key.kind === "agent" ? serializeActorKey(key.ownerKey) : serialized;
-  const human =
-    key.kind === "account" || key.kind === "installation" || key.kind === "legacy-human";
-  const self = (human || key.kind === "agent") && own.includes(ownerKey);
+  const self = own.includes(key.kind === "agent" ? serializeActorKey(key.ownerKey) : serialized);
   return {
     group,
     hue: key.kind === "agent" ? (colors.get(serialized) ?? null) : humanHue(key),

@@ -1,13 +1,13 @@
 import { copyFileSync, cpSync, existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { homedir } from "node:os";
 import { join, resolve } from "node:path";
-import { createHash } from "node:crypto";
 import { sourceFingerprint } from "./build.mjs";
 import { git, pnpm, repoRoot, run } from "./process.mjs";
 import { MANIFEST_SCHEMA, fileSha256, hashTree } from "./preview-launch.mjs";
 
 const launcherSource = join(import.meta.dirname, "preview-launch.mjs");
 const unpacked = join(repoRoot, "apps/desktop/release/win-unpacked");
+const SMOKE_SCENARIO = "canvas-smoke";
 export const CRITICAL_FILES = {
   executable: "dohc.exe",
   asar: "resources/app.asar",
@@ -39,11 +39,9 @@ export function parseArgs(argv) {
   if (!options.base) throw new Error(`--base is required.\n${usage}`);
   if (options.pr !== undefined && !/^[1-9]\d*$/u.test(options.pr))
     throw new Error("--pr must be a pull request number.");
-  const scenario = "canvas-smoke";
   const id = `${options.pr ? `pr-${options.pr}-` : ""}${options.commit.slice(0, 12)}`;
   return {
     ...options,
-    scenario,
     pr: options.pr ? Number(options.pr) : null,
     id,
     output: resolve(options.output ?? join(homedir(), "dohc-previews", id)),
@@ -88,10 +86,10 @@ export function engineBuildEnvironment(source) {
 }
 
 // The smoke must have finished against these exact package files.
-export function checkSmoke(result, critical, scenario = "canvas-smoke") {
+export function checkSmoke(result, critical) {
   const problems = [];
   if (result?.status !== "complete") problems.push(`status is ${result?.status ?? "missing"}`);
-  if (result?.settings?.scenario !== scenario) problems.push(`expected ${scenario}`);
+  if (result?.settings?.scenario !== SMOKE_SCENARIO) problems.push(`expected ${SMOKE_SCENARIO}`);
   if (result?.runs?.length !== 1 || result.runs[0]?.restartHasSavedInput !== true)
     problems.push("missing saved edit after restart");
   for (const [field, name] of [
@@ -296,13 +294,13 @@ async function main(options) {
       "--runs",
       "1",
       "--scenario",
-      options.scenario,
+      SMOKE_SCENARIO,
       "--keystrokes",
       "5",
     ];
     manifest.smoke = {
       status: "failed",
-      scenario: options.scenario,
+      scenario: SMOKE_SCENARIO,
       command: ["node", ...smokeArgs].join(" "),
       result: "evidence/smoke/result.json",
     };
@@ -317,11 +315,7 @@ async function main(options) {
       if (existsSync(resultPath)) manifest.smoke.resultSha256 = await fileSha256(resultPath);
       save();
     }
-    checkSmoke(
-      JSON.parse(readFileSync(join(smokeOutput, "result.json"), "utf8")),
-      critical,
-      options.scenario,
-    );
+    checkSmoke(JSON.parse(readFileSync(join(smokeOutput, "result.json"), "utf8")), critical);
     const smoked = await hashTree(packageDir);
     if (smoked.sha256 !== copied.sha256) throw new Error("The package changed during its smoke.");
     Object.assign(manifest.smoke, { status: "passed", packageTreeSha256: smoked.sha256 });
@@ -333,7 +327,7 @@ async function main(options) {
     save();
     throw error;
   }
-  const manifestSha256 = createHash("sha256").update(readFileSync(manifestPath)).digest("hex");
+  const manifestSha256 = await fileSha256(manifestPath);
   console.log("\n" + tryItText({ output: options.output, manifestSha256, manifest }));
 }
 

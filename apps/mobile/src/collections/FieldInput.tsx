@@ -12,13 +12,17 @@ import {
   Platform,
   Pressable,
   StyleSheet,
-  Switch,
   Text,
   TextInput,
   View,
 } from "react-native";
+import { SettingsSwitch } from "../settings/SettingsChrome";
 import { ActionPill } from "../notices/ActionPill";
-import { MAX_ATTACHMENT_UPLOAD_BYTES, pickAttachment } from "../server/binaryFiles";
+import {
+  discardPickedFile,
+  MAX_ATTACHMENT_UPLOAD_BYTES,
+  pickAttachment,
+} from "../server/binaryFiles";
 import { shownProblem } from "../server/client";
 import type { CollectionRelation, RecordId } from "../server/phoneCollections";
 import { useTheme } from "../theme";
@@ -29,6 +33,7 @@ import {
   dayOf,
   materialPickerDate,
   rowText,
+  selectOptions,
   shownValue,
   utcDayOf,
   type Draft,
@@ -43,11 +48,6 @@ type PendingAttachment = {
   readonly byteLength: number;
   /** The picker's copy, sent from disk and kept for Try again until the upload is done with it. */
   readonly file: File;
-};
-const discard = (file: File | undefined) => {
-  try {
-    if (file?.exists) file.delete();
-  } catch {}
 };
 
 export function useAttachmentUpload(options: {
@@ -64,7 +64,7 @@ export function useAttachmentUpload(options: {
   const [retryable, setRetryableState] = useState<PendingAttachment | null>(null);
   const retryRef = useRef<PendingAttachment | null>(null);
   const setRetryable = useCallback((next: PendingAttachment | null) => {
-    if (retryRef.current !== next) discard(retryRef.current?.file);
+    if (retryRef.current !== next) discardPickedFile(retryRef.current?.file);
     retryRef.current = next;
     setRetryableState(next);
   }, []);
@@ -75,13 +75,12 @@ export function useAttachmentUpload(options: {
     () => () => {
       genRef.current += 1;
       abortRef.current?.abort();
-      discard(retryRef.current?.file);
+      discardPickedFile(retryRef.current?.file);
     },
     [],
   );
   const send = useCallback(
     async (payload: PendingAttachment, gen: number) => {
-      if (genRef.current !== gen) return;
       setUploadingField(payload.fieldId);
       setErrors((cur) => {
         const next = { ...cur };
@@ -131,7 +130,7 @@ export function useAttachmentUpload(options: {
       } finally {
         if (abortRef.current === controller) abortRef.current = null;
         if (genRef.current === gen) setUploadingField(null);
-        if (retryRef.current !== payload) discard(payload.file);
+        if (retryRef.current !== payload) discardPickedFile(payload.file);
       }
     },
     [onUploaded, problemText, revision, revisionSha256, setRetryable, store, tableId],
@@ -144,7 +143,7 @@ export function useAttachmentUpload(options: {
       try {
         const picked = await pickAttachment(MAX_ATTACHMENT_UPLOAD_BYTES);
         if (genRef.current !== gen) {
-          if (picked.ok) discard(picked.file);
+          if (picked.ok) discardPickedFile(picked.file);
           return;
         }
         if (!picked.ok) {
@@ -204,12 +203,20 @@ export function useAttachmentUpload(options: {
   return { uploadingField, errors, retryable, pick, retry, clearField, reset };
 }
 
+const rowPress = (theme: ReturnType<typeof useTheme>) => ({
+  android_ripple: ripple(theme),
+  style: ({ pressed }: { pressed: boolean }) => [
+    styles.row,
+    { borderColor: theme.line },
+    pressFill(theme, pressed),
+  ],
+});
+
 export interface FieldInputSpec {
   readonly name: string;
   readonly type: DatasetColumnFieldType;
   readonly options?: readonly string[];
   readonly relation?: CollectionRelation;
-  readonly required?: boolean;
 }
 
 export interface FieldInputProps {
@@ -244,19 +251,11 @@ export const FieldInput = memo(function FieldInput(props: FieldInputProps) {
     control = (
       <View style={[styles.row, { borderColor: theme.line }]}>
         <Text style={[styles.text, { color: theme.ink }]}>{field.name}</Text>
-        <Switch
+        <SettingsSwitch
           value={draft === true}
-          onValueChange={(next) => {
-            haptics.toggled(next);
-            onChange(next);
-          }}
+          onValueChange={onChange}
           disabled={disabled}
           accessibilityLabel={field.name}
-          trackColor={{ false: theme.line, true: theme.accent }}
-          thumbColor={
-            Platform.OS === "android" ? (draft === true ? theme.bg : theme.muted) : undefined
-          }
-          ios_backgroundColor={theme.line}
         />
       </View>
     );
@@ -275,7 +274,7 @@ export const FieldInput = memo(function FieldInput(props: FieldInputProps) {
   else if (field.type === "select" || field.type === "multi-select") {
     const chosen = Array.isArray(draft) ? (draft as readonly string[]) : [];
     const many = field.type === "multi-select";
-    control = (field.options ?? []).map((option) => {
+    control = selectOptions(field.options ?? [], chosen).map((option) => {
       const on = chosen.includes(option);
       return (
         <Pressable
@@ -287,12 +286,7 @@ export const FieldInput = memo(function FieldInput(props: FieldInputProps) {
               on ? chosen.filter((x) => x !== option) : many ? [...chosen, option] : [option],
             );
           }}
-          android_ripple={ripple(theme)}
-          style={({ pressed }) => [
-            styles.row,
-            { borderColor: theme.line },
-            pressFill(theme, pressed),
-          ]}
+          {...rowPress(theme)}
           accessibilityRole={many ? "checkbox" : "radio"}
           accessibilityState={many ? { checked: on, disabled } : { selected: on, disabled }}
         >
@@ -313,12 +307,7 @@ export const FieldInput = memo(function FieldInput(props: FieldInputProps) {
       <Pressable
         onPress={props.onPickRelation}
         disabled={disabled || !props.onPickRelation}
-        android_ripple={ripple(theme)}
-        style={({ pressed }) => [
-          styles.row,
-          { borderColor: theme.line },
-          pressFill(theme, pressed),
-        ]}
+        {...rowPress(theme)}
         accessibilityRole="button"
         accessibilityState={{ disabled: disabled || !props.onPickRelation }}
         accessibilityLabel={`${field.name}, ${summary || placeholder}`}
@@ -342,12 +331,7 @@ export const FieldInput = memo(function FieldInput(props: FieldInputProps) {
           <Pressable
             disabled={!props.onOpenAttachment}
             onPress={props.onOpenAttachment ?? undefined}
-            android_ripple={ripple(theme)}
-            style={({ pressed }) => [
-              styles.row,
-              { borderColor: theme.line },
-              pressFill(theme, pressed),
-            ]}
+            {...rowPress(theme)}
             accessibilityRole={props.onOpenAttachment ? "button" : "text"}
             accessibilityLabel={shownName ?? collectionWords.attachedFile}
           >
@@ -366,12 +350,7 @@ export const FieldInput = memo(function FieldInput(props: FieldInputProps) {
         <Pressable
           disabled={disabled || busy || !props.onPickAttachment}
           onPress={props.onPickAttachment}
-          android_ripple={ripple(theme)}
-          style={({ pressed }) => [
-            styles.row,
-            { borderColor: theme.line },
-            pressFill(theme, pressed),
-          ]}
+          {...rowPress(theme)}
           accessibilityRole="button"
         >
           <Text style={[styles.text, { color: disabled || busy ? theme.subtle : theme.accent }]}>
@@ -386,12 +365,7 @@ export const FieldInput = memo(function FieldInput(props: FieldInputProps) {
         {fileId && props.onClearAttachment && !disabled && !busy ? (
           <Pressable
             onPress={props.onClearAttachment}
-            android_ripple={ripple(theme)}
-            style={({ pressed }) => [
-              styles.row,
-              { borderColor: theme.line },
-              pressFill(theme, pressed),
-            ]}
+            {...rowPress(theme)}
             accessibilityRole="button"
           >
             <Text style={[styles.text, { color: theme.danger }]}>{collectionWords.clearValue}</Text>
@@ -522,12 +496,7 @@ function DateInput(props: {
               setExpanded(true);
             }
           }}
-          android_ripple={ripple(theme)}
-          style={({ pressed }) => [
-            styles.row,
-            { borderColor: theme.line },
-            pressFill(theme, pressed),
-          ]}
+          {...rowPress(theme)}
           accessibilityRole="button"
           accessibilityState={{ disabled: props.disabled }}
           accessibilityLabel={props.name}
@@ -548,12 +517,7 @@ function DateInput(props: {
             if (!props.inline) setExpanded(false);
             props.onClear?.();
           }}
-          android_ripple={ripple(theme)}
-          style={({ pressed }) => [
-            styles.row,
-            { borderColor: theme.line },
-            pressFill(theme, pressed),
-          ]}
+          {...rowPress(theme)}
           accessibilityRole="button"
         >
           <Text style={[styles.text, { color: theme.accent }]}>{collectionWords.clearValue}</Text>

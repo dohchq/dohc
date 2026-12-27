@@ -23,8 +23,14 @@ describe("workspace headings", () => {
       { text: "Pricing & Regions", level: 2, anchor: "pricing-regions-1", occurrence: 1 },
       { text: "Appendix", level: 1, anchor: "appendix", occurrence: 0 },
     ]);
-    const { startOffset, endOffset } = headings[1]!;
-    expect(markdown.slice(startOffset, endOffset).trimEnd()).toBe("## Pricing & Regions\nfirst");
+    expect(headings.map((heading) => heading.line)).toEqual([1, 3, 5, 7]);
+  });
+
+  it("skips note properties and preserves escaped punctuation and file line numbers", () => {
+    const markdown = "---\r\nStatus: New\r\n---\r\n\r\n# foo\\_bar and 5 \\* 3\r\n";
+    expect(extractWorkspaceHeadings(markdown)).toMatchObject([
+      { text: "foo_bar and 5 * 3", level: 1, line: 5 },
+    ]);
   });
 
   it("finds a section linked by its heading's own words", () => {

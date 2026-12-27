@@ -72,7 +72,7 @@ interface PhoneSignIn {
 }
 
 /** Refuses a sign-in that has ended, in the transaction that binds it. */
-function assertMayBind(storage: StorageContext, input: PhoneSignIn): void {
+export function assertMayBind(storage: StorageContext, input: PhoneSignIn): void {
   // Deletion fences the account in its own transaction; a bind that waited on it must not land after.
   if (accountIsFenced(storage, input.userId)) throw notFound();
   // A session the account is revoking, or has revoked, must not take a token back, even
@@ -108,10 +108,10 @@ export function readPushDevice(
   return row ? rowFrom(row) : null;
 }
 
-/** Ends every phone binding whose sign-in has expired, and forgets revoked sign-ins that have too. */
+/** Ends expired phone and browser bindings and forgets expired sign-in revocations. */
 export function sweepExpiredPushDevices(storage: StorageContext, nowMs: number): void {
   storage.tx(() => {
-    endBindings(storage, "kind = 'apns' AND expires_at_ms <= ?", nowMs);
+    endBindings(storage, "expires_at_ms <= ?", nowMs);
     endAndroidBindings(storage, "expires_at_ms <= ?", nowMs);
     storage.db.prepare(`DELETE FROM ${PUSH_REVOKED_SESSIONS} WHERE expires_at_ms <= ?`).run(nowMs);
   });
@@ -125,10 +125,6 @@ export function sweepExpiredPushDevices(storage: StorageContext, nowMs: number):
  */
 export function bindPushDevice(storage: StorageContext, input: BindPushDeviceInput): PushDeviceRow {
   const named = (row: PushDeviceRow): PushDeviceRow => {
-    storage.db
-      .prepare(`INSERT INTO sync_relay_push_device_names (generation, account_name) VALUES (?, ?)
-        ON CONFLICT(generation) DO UPDATE SET account_name = excluded.account_name`)
-      .run(row.generation, (input.accountName ?? "").slice(0, 1024));
     // Mentions match the account's name, as a browser's subscription keeps it.
     saveAccountName(storage, input.userId, input.accountName ?? null, input.nowMs);
     return row;

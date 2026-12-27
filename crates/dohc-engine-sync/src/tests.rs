@@ -29,8 +29,63 @@ fn envelope(origin: &str, seq: i64, kind: &str, payload: serde_json::Value) -> R
     }
 }
 
+macro_rules! refused {
+    ($($method:ident($request:ty) -> $response:ty;)*) => {
+        $(fn $method(&self, _req: $request) -> Result<$response, RelayError> {
+            Err(RelayError::InvalidResponse)
+        })*
+    };
+}
+
+pub(crate) use refused;
+
+fn head_text(b: &EngineStore, object: &str) -> Option<String> {
+    b.read_with(|conn| {
+        conn.query_row(
+            "SELECT bl.text FROM snapshots s JOIN blobs bl ON bl.sha256=s.blob_sha256 \
+             WHERE s.workspace_id='ws' AND s.version_id='main' AND s.object_id=?1",
+            [object],
+            |row| row.get(0),
+        )
+        .optional()
+    })
+    .expect("head text")
+}
+
+/// A base carries its own claim as the update hash. Later updates name both.
+fn plaintext_update(
+    origin: &str,
+    sequence: i64,
+    object: &str,
+    path: &str,
+    claim: &str,
+    delta: Option<&str>,
+) -> ReplicationEnvelope {
+    envelope(
+        origin,
+        sequence,
+        "ydoc.update",
+        json!({
+            "versionId": "main", "objectId": object, "path": path, "contentKind": "plaintext",
+            "updateBlobSha256": delta.unwrap_or(claim), "lineageClaimId": claim, "isBaseState": delta.is_none(),
+        }),
+    )
+}
+
+#[track_caller]
+fn applied<T: std::fmt::Debug>(result: Result<ApplyOutcome<T>, SyncError>) -> T {
+    match result {
+        Ok(ApplyOutcome {
+            primary: ApplyDisposition::Applied(value),
+            refusals,
+            sharing_declined,
+        }) if refusals.is_empty() && sharing_declined.is_empty() => value,
+        other => panic!("expected clean application, got {other:?}"),
+    }
+}
+
 macro_rules! assert_invalid_refusal {
-    ($result:expr) => {
+    ($result:expr $(, $message:literal)?) => {
         assert!(matches!(
             $result,
             Ok(ApplyOutcome {
@@ -41,16 +96,66 @@ macro_rules! assert_invalid_refusal {
                 refusals: ref outcome_refusals,
                 sharing_declined: ref outcome_sharing_declined,
             }) if outcome_refusals.is_empty() && outcome_sharing_declined.is_empty()
-        ))
+        ) $(, $message)?)
     };
 }
 
-pub(crate) fn seed_text_head(
-    engine: &mut EngineStore,
-    object_id: &str,
+pub(crate) fn claim_observed_owner(
+    store: &mut EngineStore,
+    object: &str,
     path: &str,
-    text: &str,
-) -> String {
+    original: &[u8],
+) -> (
+    dohc_engine_collab::owner_outbox::draft::ObservedOwnerBinding,
+    Vec<u8>,
+) {
+    use dohc_engine_collab::owner_outbox::{OwnerOutboxLimits, draft::ObservedOwnerBinding};
+    use dohc_engine_collab::{ContentKind, DocKey, LiveObjectBinding};
+    let key = DocKey::new("ws", "main", object).unwrap();
+    dohc_engine_collab::claim_base(store, &key, ContentKind::Richdoc, original, &NoFaults, 2)
+        .unwrap();
+    let checkpoint = store
+        .read_with(|conn| dohc_engine_collab::load_doc_in(conn, &key))
+        .unwrap()
+        .encode_full_state();
+    let observed = ObservedOwnerBinding {
+        binding: LiveObjectBinding {
+            workspace_id: "ws".into(),
+            main_version_id: "main".into(),
+            object_id: object.into(),
+            lineage_claim_id: dohc_engine_storage::hex_sha256(original),
+            current_path: path.into(),
+            selector_paths: vec![path.into()],
+            restore_fence_generation: 0,
+        },
+        relay_database_namespace: "relay".into(),
+        revision: 1,
+        accepted_cursor: 0,
+        native_head_sequence: store
+            .read_with(|conn| dohc_engine_collab::read_marker_in(conn, &key))
+            .unwrap()
+            .unwrap()
+            .head_update_seq,
+        checkpoint_digest: dohc_engine_storage::hex_sha256(&checkpoint),
+        limits: OwnerOutboxLimits {
+            max_pending_bytes: 1_000_000,
+            max_pending_age_ms: 60_000,
+        },
+    };
+    (observed, checkpoint)
+}
+
+/// A store with the local identity journaled at sequence zero and a main version.
+fn open_synced_store() -> (ScratchDir, std::path::PathBuf, EngineStore) {
+    let (scratch, path, mut engine) = open_store();
+    seed_identity(&mut engine);
+    VersionedTextStore::new(&mut engine)
+        .ensure_main_version("ws", "main", 1_000, &NoFaults)
+        .expect("main version");
+    (scratch, path, engine)
+}
+
+fn seed_blob(engine: &mut EngineStore, text: &str) -> String {
     let sha = dohc_engine_storage::hex_sha256(text.as_bytes());
     engine
         .write_with(&NoFaults, |tx| {
@@ -59,6 +164,39 @@ pub(crate) fn seed_text_head(
                 params![sha, text.len() as i64, text],
             )
             .map_err(SyncError::persist)?;
+            Ok::<(), SyncError>(())
+        })
+        .expect("seed blob");
+    sha
+}
+
+pub(crate) fn seed_text_head(
+    engine: &mut EngineStore,
+    object_id: &str,
+    path: &str,
+    text: &str,
+) -> String {
+    seed_text_head_at(
+        engine,
+        object_id,
+        path,
+        text,
+        1,
+        &format!("seed-{object_id}"),
+    )
+}
+
+fn seed_text_head_at(
+    engine: &mut EngineStore,
+    object_id: &str,
+    path: &str,
+    text: &str,
+    updated_at_ms: i64,
+    moment: &str,
+) -> String {
+    let sha = seed_blob(engine, text);
+    engine
+        .write_with(&NoFaults, |tx| {
             tx.execute(
                 "INSERT INTO file_objects (workspace_id,object_id,created_at_ms) \
                  VALUES ('ws',?1,1)",
@@ -68,8 +206,8 @@ pub(crate) fn seed_text_head(
             tx.execute(
                 "INSERT INTO snapshots \
                  (workspace_id,version_id,object_id,path,blob_sha256,updated_at_ms,latest_moment_id,metadata_origin,content_kind,binary_sha256) \
-                 VALUES ('ws','main',?1,?2,?3,1,?4,'api','text',NULL)",
-                params![object_id, path, sha, format!("seed-{object_id}")],
+                 VALUES ('ws','main',?1,?2,?3,?4,?5,'api','text',NULL)",
+                params![object_id, path, sha, updated_at_ms, moment],
             )
             .map_err(SyncError::persist)?;
             tx.execute(
@@ -207,12 +345,29 @@ fn refuse_larger_push<'a>(
     }
 }
 
+fn read_at(store: &mut EngineStore, path: &str) -> Option<String> {
+    VersionedTextStore::new(store)
+        .read_text("ws", "main", path)
+        .unwrap()
+        .map(|snapshot| snapshot.text)
+}
+
+pub(crate) fn page(ops: Vec<ReplicationEnvelope>, cursor: i64, more: bool) -> PullResponse {
+    PullResponse {
+        work_references: Vec::new(),
+        next_reference_after: None,
+        reference_has_more: false,
+        ops,
+        next_cursor: cursor,
+        has_more: more,
+    }
+}
+
 #[derive(Default)]
 pub(crate) struct FakeRelay {
-    refuse_oversized_proofs: bool,
-    unprovable_dataset: Option<String>,
+    claims: Mutex<Vec<ClaimRequest>>,
+    claim_refusal: Mutex<Option<RelayError>>,
     reference_bindings: Mutex<BTreeMap<String, WorkReferenceMapping>>,
-    push_budget_limit: Option<usize>,
     /// The largest request the way to the relay carries, and what a larger
     /// one ends with: no answer in time on a slow link, or a refusal.
     pub(crate) largest_push: Option<(usize, RelayError)>,
@@ -251,61 +406,25 @@ impl RelayTransport for FakeRelay {
     fn push(&self, req: PushRequest) -> Result<PushResponse, RelayError> {
         refuse_larger_push(&self.largest_push, req.ops.iter().map(|op| &op.payload))?;
         self.pushes.lock().expect("push lock").push(req.clone());
-        let mut settlement_refusals = Vec::new();
-        if self.refuse_oversized_proofs
-            && let Some(op) = req
-                .ops
-                .iter()
-                .find(|op| op.payload.get("settlementReference").is_some())
-        {
-            if req.ops.len() > 1 {
-                return Err(RelayError::SettlementProofBudget);
-            }
-            settlement_refusals.push(SettlementPublicationRefusal {
-                origin_id: req.origin_id.clone(),
-                origin_seq: op.origin_seq,
-                moment_id: op.payload["momentId"].as_str().unwrap().into(),
-                settlement_id: op.payload["settlementReference"]["record"]["settlementId"]
-                    .as_str()
-                    .unwrap()
-                    .into(),
-                reason: "authorship-mismatch".into(),
-            });
-        }
-        if self
-            .push_budget_limit
-            .is_some_and(|limit| req.ops.len() > limit)
-        {
-            return Err(RelayError::SettlementProofBudget);
-        }
         let accepted = req.ops.len();
         let current_max_origin_seq = req.ops.last().map_or(req.after_seq, |op| op.origin_seq);
         let mut bindings = self.reference_bindings.lock().unwrap();
         let registered_references = req
             .work_references
             .iter()
-            .filter_map(|mapping| {
-                use dohc_engine_domain::work_references::WorkTarget;
-                let dataset = match &mapping.target {
-                    WorkTarget::TransactionalRecord { dataset_id, .. }
-                    | WorkTarget::TransactionalCollection { dataset_id, .. } => Some(dataset_id),
-                    _ => None,
-                };
-                if dataset.is_some() && dataset == self.unprovable_dataset.as_ref() {
-                    return None;
-                }
+            .map(|mapping| {
                 if let Some(existing) = bindings.get(&mapping.reference) {
                     assert_eq!(&existing.target, &mapping.target);
                 }
                 bindings
                     .entry(mapping.reference.clone())
                     .or_insert_with(|| mapping.clone());
-                Some(mapping.reference.clone())
+                mapping.reference.clone()
             })
             .collect();
         Ok(PushResponse {
             registered_references,
-            settlement_refusals,
+            settlement_refusals: Vec::new(),
             hosted_refusals: Vec::new(),
             accepted,
             inserted: accepted,
@@ -323,20 +442,15 @@ impl RelayTransport for FakeRelay {
         assign_fixture_relay_sequences(&mut page);
         Ok(page)
     }
-    fn lookup_log_coordinate(
-        &self,
-        _req: LogCoordinateRequest,
-    ) -> Result<LogCoordinateResponse, RelayError> {
-        Err(RelayError::InvalidResponse)
-    }
     fn probe(&self, _req: ProbeRequest) -> Result<ProbeResponse, RelayError> {
         Ok(ProbeResponse { has_content: false })
     }
-    fn claim_workspace(&self, _req: ClaimRequest) -> Result<ClaimResponse, RelayError> {
-        Ok(ClaimResponse)
-    }
-    fn rotate_epoch(&self, _req: EpochRequest) -> Result<EpochResponse, RelayError> {
-        Err(RelayError::InvalidResponse)
+    fn claim_workspace(&self, req: ClaimRequest) -> Result<ClaimResponse, RelayError> {
+        self.claims.lock().unwrap().push(req);
+        match self.claim_refusal.lock().unwrap().clone() {
+            Some(error) => Err(error),
+            None => Ok(ClaimResponse),
+        }
     }
     fn blobs_have(&self, _req: BlobHaveRequest) -> Result<BlobHaveResponse, RelayError> {
         Ok(BlobHaveResponse {
@@ -372,43 +486,23 @@ impl RelayTransport for FakeRelay {
     ) -> Result<KeyEnvelopeDownloadResponse, RelayError> {
         Err(RelayError::KeyEnvelopeMissing)
     }
-    fn shared_channel_pull(
-        &self,
-        _req: SharedChannelRequest,
-    ) -> Result<SharedChannelResponse, RelayError> {
-        Err(RelayError::InvalidResponse)
-    }
-    fn share_log_push(&self, _req: ShareLogPushRequest) -> Result<PushResponse, RelayError> {
-        Err(RelayError::InvalidResponse)
-    }
-    fn share_view_pull(&self, _req: ShareViewRequest) -> Result<ShareViewResponse, RelayError> {
-        Err(RelayError::InvalidResponse)
-    }
     fn share_blob(&self, _req: ShareBlobRequest) -> Result<BlobDownloadResponse, RelayError> {
         Err(RelayError::ShareUnavailable)
     }
 
-    fn share_blob_upload(&self, _req: ShareBlobUploadRequest) -> Result<(), RelayError> {
-        Err(RelayError::InvalidResponse)
-    }
-
-    fn share_proposal_submit(
-        &self,
-        _req: ShareProposalSubmitRequest,
-    ) -> Result<ShareProposalSubmitResponse, RelayError> {
-        Err(RelayError::InvalidResponse)
-    }
-
-    fn share_collection_write(
-        &self,
-        _req: ShareCollectionWriteRequest,
-    ) -> Result<ShareCollectionWriteResponse, RelayError> {
-        Err(RelayError::InvalidResponse)
+    refused! {
+        lookup_log_coordinate(LogCoordinateRequest) -> LogCoordinateResponse;
+        rotate_epoch(EpochRequest) -> EpochResponse;
+        shared_channel_pull(SharedChannelRequest) -> SharedChannelResponse;
+        share_log_push(ShareLogPushRequest) -> PushResponse;
+        share_view_pull(ShareViewRequest) -> ShareViewResponse;
+        share_blob_upload(ShareBlobUploadRequest) -> ();
+        share_proposal_submit(ShareProposalSubmitRequest) -> ShareProposalSubmitResponse;
+        share_collection_write(ShareCollectionWriteRequest) -> ShareCollectionWriteResponse;
     }
 }
 
 pub(super) struct PagedRelay {
-    relay_seq_offset: i64,
     origin_max_probe_elapsed: Mutex<Vec<std::time::Duration>>,
     pub(super) pages: BTreeMap<i64, PullResponse>,
     blobs: BTreeMap<String, Vec<u8>>,
@@ -419,11 +513,9 @@ pub(super) struct PagedRelay {
     outside: Mutex<Option<(usize, std::path::PathBuf, String)>>,
     coordinates: Mutex<BTreeMap<(String, i64), LogCoordinateResponse>>,
     pulls: Mutex<Vec<(i64, usize)>>,
-    reference_pulls: Mutex<Vec<(Option<String>, bool)>>,
     pub(super) coordinate_lookups: Mutex<Vec<(String, i64)>>,
     pushes: Mutex<Vec<PushRequest>>,
     download_batches: Mutex<Vec<BlobDownloadBatchRequest>>,
-    push_conflicts: Mutex<usize>,
 }
 
 impl PagedRelay {
@@ -437,7 +529,6 @@ impl PagedRelay {
             .collect();
         Self {
             pages,
-            relay_seq_offset: 100,
             origin_max_probe_elapsed: Mutex::new(Vec::new()),
             blobs: BTreeMap::new(),
             large_files: BTreeMap::new(),
@@ -445,11 +536,9 @@ impl PagedRelay {
             outside: Mutex::default(),
             coordinates: Mutex::new(BTreeMap::new()),
             pulls: Mutex::new(Vec::new()),
-            reference_pulls: Mutex::new(Vec::new()),
             coordinate_lookups: Mutex::new(Vec::new()),
             pushes: Mutex::new(Vec::new()),
             download_batches: Mutex::new(Vec::new()),
-            push_conflicts: Mutex::new(0),
         }
     }
 
@@ -527,14 +616,13 @@ impl RelayTransport for PagedRelay {
                     || existing.payload != op.payload
                     || existing.recorded_at_ms != op.recorded_at_ms)
             {
-                *self.push_conflicts.lock().unwrap() += 1;
                 return Err(RelayError::Conflict);
             }
         }
         let mut inserted = 0;
         for op in req.ops {
             let mut pulled = op;
-            pulled.relay_seq = Some(self.relay_seq_offset + pulled.origin_seq);
+            pulled.relay_seq = Some(100 + pulled.origin_seq);
             let coordinate = (pulled.origin_id.clone(), pulled.origin_seq);
             if !matches!(
                 coordinates.get(&coordinate),
@@ -582,10 +670,6 @@ impl RelayTransport for PagedRelay {
             .lock()
             .expect("pull calls")
             .push((req.cursor, req.limit));
-        self.reference_pulls
-            .lock()
-            .unwrap()
-            .push((req.reference_after.clone(), req.include_work_references));
         let mut page = self
             .pages
             .get(&req.cursor)
@@ -621,10 +705,6 @@ impl RelayTransport for PagedRelay {
 
     fn claim_workspace(&self, _req: ClaimRequest) -> Result<ClaimResponse, RelayError> {
         Ok(ClaimResponse)
-    }
-
-    fn rotate_epoch(&self, _req: EpochRequest) -> Result<EpochResponse, RelayError> {
-        Err(RelayError::InvalidResponse)
     }
 
     fn blobs_have(&self, _req: BlobHaveRequest) -> Result<BlobHaveResponse, RelayError> {
@@ -663,13 +743,6 @@ impl RelayTransport for PagedRelay {
         })
     }
 
-    fn upload_key_envelope(
-        &self,
-        _req: KeyEnvelopeRequest,
-    ) -> Result<KeyEnvelopeResponse, RelayError> {
-        Err(RelayError::InvalidResponse)
-    }
-
     fn download_key_envelope(
         &self,
         _req: KeyEnvelopeDownloadRequest,
@@ -677,48 +750,29 @@ impl RelayTransport for PagedRelay {
         Err(RelayError::KeyEnvelopeMissing)
     }
 
-    fn shared_channel_pull(
-        &self,
-        _req: SharedChannelRequest,
-    ) -> Result<SharedChannelResponse, RelayError> {
-        Err(RelayError::InvalidResponse)
-    }
-
-    fn share_log_push(&self, _req: ShareLogPushRequest) -> Result<PushResponse, RelayError> {
-        Err(RelayError::InvalidResponse)
-    }
-
-    fn share_view_pull(&self, _req: ShareViewRequest) -> Result<ShareViewResponse, RelayError> {
-        Err(RelayError::InvalidResponse)
-    }
-
     fn share_blob(&self, _req: ShareBlobRequest) -> Result<BlobDownloadResponse, RelayError> {
         Err(RelayError::ShareUnavailable)
     }
 
-    fn share_blob_upload(&self, _req: ShareBlobUploadRequest) -> Result<(), RelayError> {
-        Err(RelayError::InvalidResponse)
-    }
-
-    fn share_proposal_submit(
-        &self,
-        _req: ShareProposalSubmitRequest,
-    ) -> Result<ShareProposalSubmitResponse, RelayError> {
-        Err(RelayError::InvalidResponse)
-    }
-
-    fn share_collection_write(
-        &self,
-        _req: ShareCollectionWriteRequest,
-    ) -> Result<ShareCollectionWriteResponse, RelayError> {
-        Err(RelayError::InvalidResponse)
+    refused! {
+        rotate_epoch(EpochRequest) -> EpochResponse;
+        upload_key_envelope(KeyEnvelopeRequest) -> KeyEnvelopeResponse;
+        shared_channel_pull(SharedChannelRequest) -> SharedChannelResponse;
+        share_log_push(ShareLogPushRequest) -> PushResponse;
+        share_view_pull(ShareViewRequest) -> ShareViewResponse;
+        share_blob_upload(ShareBlobUploadRequest) -> ();
+        share_proposal_submit(ShareProposalSubmitRequest) -> ShareProposalSubmitResponse;
+        share_collection_write(ShareCollectionWriteRequest) -> ShareCollectionWriteResponse;
     }
 }
+
+type ViewLog = Box<dyn Fn(i64) -> Result<ShareViewResponse, RelayError>>;
 
 struct PagedShareRelay {
     shared_pages: BTreeMap<i64, SharedChannelResponse>,
     view_pages: BTreeMap<i64, ShareViewResponse>,
-    shared_pulls: Mutex<Vec<i64>>,
+    /// Answers a view's pull from this cursor in place of `view_pages`.
+    view_log: Option<ViewLog>,
     reference_pulls: Mutex<Vec<(bool, Option<String>)>>,
     shared_pushes: Mutex<Vec<ShareLogPushRequest>>,
     view_pulls: Mutex<Vec<(i64, usize)>>,
@@ -729,9 +783,8 @@ struct PagedShareRelay {
     /// `BlobTooLarge` on a body it never finished (`blob_body_overflow`), and
     /// nothing else in this file can produce that shape.
     view_blob_errors: BTreeMap<String, RelayError>,
-    share_blob_calls: Mutex<Vec<String>>,
-    share_blob_batches: Mutex<Vec<usize>>,
     view_blobs_answered_per_batch: usize,
+    share_blob_calls: Mutex<Vec<String>>,
     /// `proposal_calls` records the ORDER the submit lane touches
     /// the transport in, which is the property the blob ordering test needs
     /// and neither typed vector can state on its own.
@@ -743,9 +796,6 @@ struct PagedShareRelay {
     /// end is written.
     collection_write_answers:
         Mutex<std::collections::VecDeque<Result<ShareCollectionWriteResponse, RelayError>>>,
-    /// What the relay answers each blob upload, in order. An upload past the
-    /// end is stored.
-    blob_upload_errors: Mutex<std::collections::VecDeque<RelayError>>,
     /// Threads the share log refuses. As the relay does, it refuses a whole
     /// batch that holds an op on one of them and stores nothing of it.
     refused_threads: std::collections::BTreeSet<String>,
@@ -775,22 +825,20 @@ impl PagedShareRelay {
         Self {
             shared_pages: shared_pages.into_iter().collect(),
             view_pages: view_pages.into_iter().collect(),
-            shared_pulls: Mutex::new(Vec::new()),
+            view_log: None,
             reference_pulls: Mutex::new(Vec::new()),
             shared_pushes: Mutex::new(Vec::new()),
             view_pulls: Mutex::new(Vec::new()),
             after_view_pull: None,
             view_blobs: BTreeMap::new(),
             view_blob_errors: BTreeMap::new(),
-            share_blob_calls: Mutex::new(Vec::new()),
-            share_blob_batches: Mutex::new(Vec::new()),
             view_blobs_answered_per_batch: crate::MAX_SHARE_BLOB_BATCH,
+            share_blob_calls: Mutex::new(Vec::new()),
             proposal_calls: Mutex::new(Vec::new()),
             blob_uploads: Mutex::new(Vec::new()),
             proposal_submits: Mutex::new(Vec::new()),
             collection_writes: Mutex::new(Vec::new()),
             collection_write_answers: Mutex::new(std::collections::VecDeque::new()),
-            blob_upload_errors: Mutex::new(std::collections::VecDeque::new()),
             refused_threads: std::collections::BTreeSet::new(),
             threads_required: false,
             read_only: std::sync::atomic::AtomicBool::new(false),
@@ -826,62 +874,6 @@ impl PagedShareRelay {
 }
 
 impl RelayTransport for PagedShareRelay {
-    fn push(&self, _req: PushRequest) -> Result<PushResponse, RelayError> {
-        Err(RelayError::InvalidResponse)
-    }
-
-    fn pull(&self, _req: PullRequest) -> Result<PullResponse, RelayError> {
-        Err(RelayError::InvalidResponse)
-    }
-
-    fn lookup_log_coordinate(
-        &self,
-        _req: LogCoordinateRequest,
-    ) -> Result<LogCoordinateResponse, RelayError> {
-        Err(RelayError::InvalidResponse)
-    }
-
-    fn probe(&self, _req: ProbeRequest) -> Result<ProbeResponse, RelayError> {
-        Err(RelayError::InvalidResponse)
-    }
-
-    fn claim_workspace(&self, _req: ClaimRequest) -> Result<ClaimResponse, RelayError> {
-        Err(RelayError::InvalidResponse)
-    }
-
-    fn rotate_epoch(&self, _req: EpochRequest) -> Result<EpochResponse, RelayError> {
-        Err(RelayError::InvalidResponse)
-    }
-
-    fn blobs_have(&self, _req: BlobHaveRequest) -> Result<BlobHaveResponse, RelayError> {
-        Err(RelayError::InvalidResponse)
-    }
-
-    fn upload_blob(&self, _req: BlobUploadRequest) -> Result<(), RelayError> {
-        Err(RelayError::InvalidResponse)
-    }
-
-    fn download_blobs(
-        &self,
-        _req: BlobDownloadBatchRequest,
-    ) -> Result<BlobDownloadBatchResponse, RelayError> {
-        Err(RelayError::InvalidResponse)
-    }
-
-    fn upload_key_envelope(
-        &self,
-        _req: KeyEnvelopeRequest,
-    ) -> Result<KeyEnvelopeResponse, RelayError> {
-        Err(RelayError::InvalidResponse)
-    }
-
-    fn download_key_envelope(
-        &self,
-        _req: KeyEnvelopeDownloadRequest,
-    ) -> Result<KeyEnvelopeDownloadResponse, RelayError> {
-        Err(RelayError::InvalidResponse)
-    }
-
     fn shared_channel_pull(
         &self,
         req: SharedChannelRequest,
@@ -890,10 +882,6 @@ impl RelayTransport for PagedShareRelay {
             .lock()
             .unwrap()
             .push((req.include_work_references, req.reference_after.clone()));
-        self.shared_pulls
-            .lock()
-            .expect("shared pull calls")
-            .push(req.cursor);
         self.shared_pages
             .get(&req.cursor)
             .cloned()
@@ -981,6 +969,9 @@ impl RelayTransport for PagedShareRelay {
         if let Some(after_view_pull) = &self.after_view_pull {
             after_view_pull();
         }
+        if let Some(log) = &self.view_log {
+            return log(req.cursor);
+        }
         self.view_pages
             .get(&req.cursor)
             .cloned()
@@ -1006,10 +997,6 @@ impl RelayTransport for PagedShareRelay {
         &self,
         requests: Vec<ShareBlobRequest>,
     ) -> Result<Vec<Result<BlobDownloadResponse, RelayError>>, RelayError> {
-        self.share_blob_batches
-            .lock()
-            .expect("share blob batches")
-            .push(requests.len());
         Ok(requests
             .into_iter()
             .take(self.view_blobs_answered_per_batch)
@@ -1018,14 +1005,6 @@ impl RelayTransport for PagedShareRelay {
     }
 
     fn share_blob_upload(&self, req: ShareBlobUploadRequest) -> Result<(), RelayError> {
-        if let Some(error) = self
-            .blob_upload_errors
-            .lock()
-            .expect("upload errors")
-            .pop_front()
-        {
-            return Err(error);
-        }
         self.proposal_calls
             .lock()
             .expect("proposal calls")
@@ -1075,6 +1054,20 @@ impl RelayTransport for PagedShareRelay {
             .expect("collection write answers")
             .pop_front()
             .unwrap_or(Ok(ShareCollectionWriteResponse::Written { paths }))
+    }
+
+    refused! {
+        push(PushRequest) -> PushResponse;
+        pull(PullRequest) -> PullResponse;
+        lookup_log_coordinate(LogCoordinateRequest) -> LogCoordinateResponse;
+        probe(ProbeRequest) -> ProbeResponse;
+        claim_workspace(ClaimRequest) -> ClaimResponse;
+        rotate_epoch(EpochRequest) -> EpochResponse;
+        blobs_have(BlobHaveRequest) -> BlobHaveResponse;
+        upload_blob(BlobUploadRequest) -> ();
+        download_blobs(BlobDownloadBatchRequest) -> BlobDownloadBatchResponse;
+        upload_key_envelope(KeyEnvelopeRequest) -> KeyEnvelopeResponse;
+        download_key_envelope(KeyEnvelopeDownloadRequest) -> KeyEnvelopeDownloadResponse;
     }
 }
 
@@ -1285,6 +1278,7 @@ mod chat;
 mod enrolment_seed;
 mod file_export_lane;
 mod hosted_replica;
+mod large_file_changes;
 mod late_messages;
 mod markdown_write_hold;
 mod moved_question;
@@ -1303,8 +1297,11 @@ pub(crate) mod relay_pull;
 mod relay_pull_bench;
 mod remote_changes;
 mod secret;
+mod sent_large_files;
+mod share_comments;
 mod share_direct_write;
 mod share_proposal;
+mod share_restarts;
 mod share_view;
 mod shared_channel;
 mod two_renames;
@@ -1315,7 +1312,6 @@ mod ydoc_drain;
 mod ydoc_projection_authors;
 mod ydoc_restore;
 
-#[cfg(test)]
 mod nested_contract_production_folds {
     use super::*;
     #[test]

@@ -16,11 +16,8 @@
 // dropped from received, where an invitation whose grant cannot be read
 // offers the recipient nothing to accept.
 //
-// A membership the owner granted belongs to the Members page, which ends
-// it. A membership this account holds stays in received: the member opens
-// it from there, and an agent finds it in the same listing.
-// A received one whose role the relay could not read arrives damaged, with
-// only its kind, and offers nothing to open, so it leaves received.
+// Memberships ended under ADR 0023. Omit granted memberships and unreadable
+// received ones. Older servers still send readable received memberships.
 
 type ShareRow = Record<string, unknown>;
 
@@ -30,7 +27,6 @@ export function isReadableChatChannelRow(row: ShareRow): boolean {
   return kind === "chat" || kind === "group";
 }
 
-/** A membership of a whole workspace. The Members page manages a granted one. */
 function isMembershipRow(row: ShareRow): boolean {
   return (row.selector as { kind?: unknown } | null | undefined)?.kind === "workspace";
 }

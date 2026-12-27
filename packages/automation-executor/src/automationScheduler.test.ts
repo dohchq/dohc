@@ -10,6 +10,7 @@ import {
   MAX_RUNS_PER_STEP,
   MAX_TIMER_MS,
   planScheduleStep,
+  type AutomationSchedulerOptions,
   type ScheduleHost,
   type ScheduleSource,
 } from "./automationScheduler";
@@ -104,7 +105,6 @@ function fakeSource(schedules: ScheduledAutomation[], initial: AutomationSchedul
   };
 }
 
-const idle = (scheduler: AutomationScheduler) => scheduler.idle();
 const here: ScheduleHost = {
   runsHere: async () => true,
   stillRuns: () => true,
@@ -173,18 +173,26 @@ describe("planScheduleStep", () => {
   });
 });
 
+function schedulerFor(
+  time: ReturnType<typeof fakeClock>,
+  openInBackground?: AutomationSchedulerOptions["openInBackground"],
+) {
+  return new AutomationScheduler({
+    clock: time.clock,
+    openInBackground,
+    onError: (_, error) => {
+      throw error;
+    },
+  });
+}
+
 describe("AutomationScheduler", () => {
   it("skips what was due while the computer slept, and runs what was due before it slept", async () => {
     const time = fakeClock(NINE - 30 * MINUTE);
-    const scheduler = new AutomationScheduler({
-      clock: time.clock,
-      onError: (_, error) => {
-        throw error;
-      },
-    });
+    const scheduler = schedulerFor(time);
     const work = fakeSource([hourly], [markOf(hourly, NINE - 30 * MINUTE)]);
     scheduler.add("ws", work.source, here);
-    await idle(scheduler);
+    await scheduler.idle();
     expect(work.steps).toEqual([]);
 
     time.advance(31 * MINUTE);
@@ -192,7 +200,7 @@ describe("AutomationScheduler", () => {
     expect(time.timerAt(), "no timer while asleep").toBeNull();
     time.advance(3 * HOUR);
     scheduler.resumed();
-    await idle(scheduler);
+    await scheduler.idle();
     expect(work.steps).toEqual([
       { automationId: hourly.automationId, run: [NINE], throughMs: NINE + 1 * MINUTE + 3 * HOUR },
     ]);
@@ -201,12 +209,7 @@ describe("AutomationScheduler", () => {
 
   it("claims nothing once the workspace starts to sync during a step", async () => {
     const time = fakeClock(NINE + 3 * MINUTE);
-    const scheduler = new AutomationScheduler({
-      clock: time.clock,
-      onError: (_, error) => {
-        throw error;
-      },
-    });
+    const scheduler = schedulerFor(time);
     const work = fakeSource([hourly], [markOf(hourly, NINE - 30 * MINUTE)]);
     let local = true;
     const marks = work.source.scheduleMarks;
@@ -220,7 +223,7 @@ describe("AutomationScheduler", () => {
       stillRuns: () => local,
       asksAgain: () => false,
     });
-    await idle(scheduler);
+    await scheduler.idle();
     expect(work.steps).toEqual([]);
     expect(time.timerAt(), "no timer for a workspace it does not run").toBeNull();
     scheduler.dispose();
@@ -228,15 +231,10 @@ describe("AutomationScheduler", () => {
 
   it("runs nothing for a workspace this computer does not run, and no timer", async () => {
     const time = fakeClock(NINE);
-    const scheduler = new AutomationScheduler({
-      clock: time.clock,
-      onError: (_, error) => {
-        throw error;
-      },
-    });
+    const scheduler = schedulerFor(time);
     const work = fakeSource([hourly]);
     scheduler.add("ws", work.source, elsewhere);
-    await idle(scheduler);
+    await scheduler.idle();
     expect(work.steps).toEqual([]);
     expect(time.timerAt()).toBeNull();
     scheduler.dispose();
@@ -257,46 +255,36 @@ describe("AutomationScheduler with an automation host", () => {
   it("starts without a release no earlier than the host's recorded progress", async () => {
     // This computer's clock reads 9:59; an earlier host recorded 10:00:30.
     const time = fakeClock(NINE + 59 * MINUTE);
-    const scheduler = new AutomationScheduler({
-      clock: time.clock,
-      onError: (_, error) => {
-        throw error;
-      },
-    });
+    const scheduler = schedulerFor(time);
     const host = movableHost();
     const work = fakeSource([hourly], [markOf(hourly, NINE)]);
     scheduler.add("ws", work.source, host);
-    await idle(scheduler);
+    await scheduler.idle();
     host.runs = true;
     scheduler.startedHere("ws", null, NINE + HOUR + 30_000);
-    await idle(scheduler);
+    await scheduler.idle();
     time.advance(2 * MINUTE);
     scheduler.wake();
-    await idle(scheduler);
+    await scheduler.idle();
     expect(
       work.steps.flatMap((step) => step.run),
       "ten o'clock may have run there",
     ).toEqual([]);
     time.advance(HOUR);
     scheduler.wake();
-    await idle(scheduler);
+    await scheduler.idle();
     expect(work.steps.flatMap((step) => step.run)).toEqual([NINE + 2 * HOUR]);
     scheduler.dispose();
   });
 
   it("hands over with every schedule stepped through one cutoff, past the engine's bound", async () => {
     const time = fakeClock(NINE);
-    const scheduler = new AutomationScheduler({
-      clock: time.clock,
-      onError: (_, error) => {
-        throw error;
-      },
-    });
+    const scheduler = schedulerFor(time);
     const host = movableHost();
     host.runs = true;
     const work = fakeSource([hourly, daily], [markOf(hourly, NINE), markOf(daily, NINE)]);
     scheduler.add("ws", work.source, host);
-    await idle(scheduler);
+    await scheduler.idle();
     time.advance(150 * HOUR);
     host.runs = false;
     expect(await scheduler.finishHere("ws")).toBe(NINE + 150 * HOUR);
@@ -321,37 +309,31 @@ describe("AutomationScheduler with closed workspaces", () => {
     };
     const opened: string[] = [];
     let background: Promise<void> = Promise.resolve();
-    const scheduler: AutomationScheduler = new AutomationScheduler({
-      clock: time.clock,
-      onError: (_, error) => {
-        throw error;
-      },
-      openInBackground: (workspaceId) => {
-        opened.push(workspaceId);
-        background = (async () => {
-          open = true;
-          scheduler.wake();
-          await scheduler.idle();
-          open = false;
-        })();
-        return background;
-      },
+    const scheduler: AutomationScheduler = schedulerFor(time, (workspaceId) => {
+      opened.push(workspaceId);
+      background = (async () => {
+        open = true;
+        scheduler.wake();
+        await scheduler.idle();
+        open = false;
+      })();
+      return background;
     });
     scheduler.watch("ws", { schedules: [{ ...hourly, throughMs: NINE - 10 * MINUTE }] });
-    await idle(scheduler);
+    await scheduler.idle();
     expect(opened).toEqual([]);
     expect(time.timerAt(), "wakes at the recorded due time").toBe(NINE);
     expect(scheduler.runningSchedules()).toBe(1);
 
     open = false;
     scheduler.add("ws", source, here);
-    await idle(scheduler);
+    await scheduler.idle();
     time.advance(10 * MINUTE);
     time.fire();
-    await idle(scheduler);
+    await scheduler.idle();
     await background;
     scheduler.wake();
-    await idle(scheduler);
+    await scheduler.idle();
     expect(opened).toEqual(["ws"]);
     expect(work.steps).toEqual([
       { automationId: hourly.automationId, run: [NINE], throughMs: NINE },

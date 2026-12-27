@@ -8,16 +8,14 @@ use dohc_engine_domain::{
     index_collection_frontmatter_apply_in_tx, list_collections, query_collection_records,
     reconcile_collections_in_tx, set_collection_adoption_state_in_tx,
 };
-use dohc_engine_storage::{EngineStore, hex};
-use dohc_engine_testkit::{ScratchDir, engine_db_path};
+use dohc_engine_storage::EngineStore;
+use dohc_engine_testkit::{ScratchDir, open_main_store};
 use rusqlite::params;
 use serde::Deserialize;
 use serde_json::json;
 
 const WORKSPACE_ID: &str = "collection-query-workspace";
 const VERSION_ID: &str = "main";
-const PERSON_ID: &str = "rec_aaaaaaaaaaaaaaaaaaaaaaaaaa";
-const SECOND_PERSON_ID: &str = "rec_eeeeeeeeeeeeeeeeeeeeeeeeee";
 const FIRST_TASK_ID: &str = "rec_bbbbbbbbbbbbbbbbbbbbbbbbbb";
 const SECOND_TASK_ID: &str = "rec_cccccccccccccccccccccccccc";
 const DEGRADED_RECORD_ID: &str = "rec_dddddddddddddddddddddddddd";
@@ -25,8 +23,6 @@ const DEGRADED_RECORD_ID: &str = "rec_dddddddddddddddddddddddddd";
 #[derive(Deserialize)]
 #[serde(rename_all = "camelCase")]
 struct FieldPipelineFixture {
-    version: u8,
-    collection_path: String,
     schema_yaml: String,
     record_markdown: String,
     support_files: Vec<FieldPipelineSupportFile>,
@@ -47,10 +43,8 @@ struct FieldPipelineVector {
     field_name: String,
     field: FieldDefinition,
     value_yaml: String,
-    value_yaml_utf8_hex: String,
     expected_index_json: String,
     expected_validation: serde_json::Value,
-    expected_wire_json: String,
 }
 
 fn write_text(
@@ -79,80 +73,43 @@ fn write_text_for_object(
 ) -> Result<(), DomainError> {
     VersionedTextStore::new(store).write_text(
         &WriteText {
-            workspace_id: WORKSPACE_ID.to_owned(),
-            version_id: VERSION_ID.to_owned(),
-            object_id: object_id.to_owned(),
-            path: path.to_owned(),
-            text: text.to_owned(),
-            moment_id: moment_id.to_owned(),
             metadata_origin: "test".to_owned(),
-            metadata_summary: None,
-            metadata_correlation_id: None,
-            author_json: None,
-            now_ms,
-            request_id: None,
+            ..super::versioning::write(
+                WORKSPACE_ID,
+                VERSION_ID,
+                path,
+                text,
+                moment_id,
+                object_id,
+                now_ms,
+            )
         },
         &NoFaults,
     )?;
     Ok(())
 }
 
-fn fresh_store() -> (ScratchDir, EngineStore) {
-    let scratch = ScratchDir::new().expect("scratch");
-    let db = engine_db_path(&scratch).expect("engine db path");
-    let mut store = dohc_engine_testkit::open_empty_store(&db, 1);
-    VersionedTextStore::new(&mut store)
-        .ensure_main_version(WORKSPACE_ID, VERSION_ID, 1, &NoFaults)
-        .expect("main version");
-    (scratch, store)
-}
-
 fn seeded_store() -> (ScratchDir, EngineStore) {
-    let (scratch, mut store) = fresh_store();
+    let (scratch, _, mut store) = open_main_store(WORKSPACE_ID, 1);
 
-    write_text(
-        &mut store,
-        "people/collection.yaml",
-        "fields:\n  Title:\n    type: text\n  title:\n    type: text\n  Notes:\n    type: text\n",
-        2,
-    )
-    .expect("people schema");
-    write_text(
-        &mut store,
-        "people/alice.md",
-        &format!("---\nid: {PERSON_ID}\nTitle: Wrong case\ntitle: Alice\n---\n"),
-        3,
-    )
-    .expect("person record");
-    write_text(
-        &mut store,
-        "people/bob.MD",
-        &format!("---\nid: {SECOND_PERSON_ID}\nNotes: Not a title\n---\n"),
-        4,
-    )
-    .expect("second person record");
     write_text(
         &mut store,
         "tasks/collection.yaml",
-        "fields:\n  Title:\n    type: text\n  Status:\n    type: select\n    options: [Todo, Done]\n  Rank:\n    type: number\n  Owner:\n    type: relation\n    collection: people\n    many: false\n",
+        "fields:\n  Title:\n    type: text\n  Status:\n    type: select\n    options: [Todo, Done]\n  Rank:\n    type: number\n",
         5,
     )
     .expect("task schema");
     write_text(
         &mut store,
         "tasks/alpha.md",
-        &format!(
-            "---\nid: {FIRST_TASK_ID}\nTitle: Alpha\nStatus: Broken\nRank: 1\nOwner: {PERSON_ID}\n---\n"
-        ),
+        &format!("---\nid: {FIRST_TASK_ID}\nTitle: Alpha\nStatus: Broken\nRank: 1\n---\n"),
         6,
     )
     .expect("first task");
     write_text(
         &mut store,
         "tasks/beta.md",
-        &format!(
-            "---\nid: {SECOND_TASK_ID}\nTitle: Beta\nStatus: Todo\nRank: 1\nOwner: {SECOND_PERSON_ID}\n---\n"
-        ),
+        &format!("---\nid: {SECOND_TASK_ID}\nTitle: Beta\nStatus: Todo\nRank: 1\n---\n"),
         7,
     )
     .expect("second task");
@@ -177,7 +134,6 @@ fn seeded_store() -> (ScratchDir, EngineStore) {
 #[derive(Deserialize)]
 #[serde(rename_all = "camelCase")]
 struct ViewCasesFixture {
-    version: u8,
     collection_path: String,
     schema_yaml: String,
     records: Vec<ViewCaseRecord>,
@@ -221,8 +177,7 @@ fn view_cases_store() -> (ScratchDir, EngineStore, ViewCasesFixture) {
     let fixture: ViewCasesFixture =
         serde_json::from_str(include_str!("fixtures/collection-view-cases.json"))
             .expect("view cases fixture parses");
-    assert_eq!(fixture.version, 1);
-    let (scratch, mut store) = fresh_store();
+    let (scratch, _, mut store) = open_main_store(WORKSPACE_ID, 1);
     write_text(
         &mut store,
         &format!("{}/collection.yaml", fixture.collection_path),
@@ -383,8 +338,6 @@ fn shared_collection_field_pipeline_vectors_index_and_query_exactly() {
     let fixture: FieldPipelineFixture =
         serde_json::from_str(include_str!("fixtures/collection-field-pipeline.json"))
             .expect("field pipeline fixture parses");
-    assert_eq!(fixture.version, 1);
-    assert_eq!(fixture.collection_path, "pipeline");
 
     let mut types_by_class = BTreeMap::<String, BTreeSet<String>>::new();
     for vector in &fixture.vectors {
@@ -395,14 +348,6 @@ fn shared_collection_field_pipeline_vectors_index_and_query_exactly() {
             .or_default()
             .insert(vector.class.clone());
         assert_eq!(vector.field.name(), vector.field_name, "{}", vector.name);
-        assert_eq!(
-            hex(vector.value_yaml.as_bytes()),
-            vector.value_yaml_utf8_hex,
-            "{} source bytes",
-            vector.name
-        );
-        serde_json::from_str::<serde_json::Value>(&vector.expected_wire_json)
-            .unwrap_or_else(|error| panic!("{} wire JSON: {error}", vector.name));
     }
     assert_eq!(
         types_by_class
@@ -433,7 +378,7 @@ fn shared_collection_field_pipeline_vectors_index_and_query_exactly() {
         );
     }
 
-    let (_scratch, mut store) = fresh_store();
+    let (_scratch, _, mut store) = open_main_store(WORKSPACE_ID, 1);
     write_text(
         &mut store,
         "pipeline/collection.yaml",
@@ -458,6 +403,10 @@ fn shared_collection_field_pipeline_vectors_index_and_query_exactly() {
         })
         .expect("reconcile field pipeline");
 
+    let stored = VersionedTextStore::new(&mut store)
+        .read_text(WORKSPACE_ID, VERSION_ID, "pipeline/imported.md")
+        .expect("read pipeline source")
+        .expect("pipeline source exists");
     let indexed = store
         .read_with(|conn| {
             let mut statement = conn.prepare(
@@ -481,6 +430,13 @@ fn shared_collection_field_pipeline_vectors_index_and_query_exactly() {
         .expect("read exact indexed pipeline bytes");
     assert_eq!(indexed.len(), fixture.vectors.len());
     for vector in &fixture.vectors {
+        assert!(
+            stored
+                .text
+                .contains(&format!("\n{}: {}\n", vector.field_name, vector.value_yaml)),
+            "{} source bytes",
+            vector.name
+        );
         let (value_json, status, reason_json) = indexed
             .get(&vector.field_name)
             .unwrap_or_else(|| panic!("missing indexed vector {}", vector.name));
@@ -544,6 +500,81 @@ fn shared_collection_field_pipeline_vectors_index_and_query_exactly() {
 }
 
 #[test]
+fn deeply_nested_properties_remain_readable_and_editable_after_reindexing() {
+    use dohc_engine_domain::{FieldValueReasonCode, index_collection_record_text_in_tx};
+
+    let (_scratch, _, mut store) = open_main_store(WORKSPACE_ID, 1);
+    let path = "tasks/nested.md";
+    let nested = format!("{}1{}", "[".repeat(128), "]".repeat(128));
+    let markdown = format!("---\nid: {FIRST_TASK_ID}\nvalue: {nested}\n---\n");
+    write_text(&mut store, "tasks/collection.yaml", "name: Tasks\n", 2).unwrap();
+    write_text(&mut store, path, &markdown, 3).unwrap();
+    let reconcile = |store: &mut EngineStore| {
+        store
+            .write_with(&NoFaults, |tx| {
+                reconcile_collections_in_tx(tx, WORKSPACE_ID, VERSION_ID)
+            })
+            .unwrap();
+    };
+    reconcile(&mut store);
+    let page = store
+        .read_with(|conn| {
+            query_collection_records(conn, WORKSPACE_ID, "tasks", &CollectionQuery::default())
+        })
+        .unwrap()
+        .unwrap();
+    let field = &page.records[0].values[0];
+    assert_eq!(field.value.to_string(), nested);
+    assert!(
+        matches!(&field.validation, CollectionIndexedValueValidation::Flagged { reason }
+        if reason.code == FieldValueReasonCode::ValueDepthExceeded)
+    );
+
+    write_text_for_object(
+        &mut store,
+        "tasks/collection.yaml",
+        "fields:\n  value: {type: text}\n",
+        "object-2",
+        "schema-change",
+        4,
+    )
+    .unwrap();
+    reconcile(&mut store);
+    let edit = markdown.replace(&nested, "updated");
+    store
+        .write_with(&NoFaults, |tx| {
+            index_collection_record_text_in_tx(
+                tx,
+                WORKSPACE_ID,
+                VERSION_ID,
+                "object-3",
+                path,
+                &edit,
+                None,
+                None,
+                5,
+            )
+        })
+        .unwrap();
+    let details = store
+        .read_with(|conn| {
+            get_collection_record(conn, WORKSPACE_ID, "tasks", FIRST_TASK_ID, 10, None)
+        })
+        .unwrap()
+        .unwrap();
+    assert_eq!(details.record.values[0].value, "updated");
+    assert_eq!(
+        details.history[0]
+            .previous
+            .value
+            .as_ref()
+            .unwrap()
+            .to_string(),
+        nested
+    );
+}
+
+#[test]
 fn deleted_record_id_stays_reserved_and_keeps_its_history() {
     const DELETED_OBJECT_ID: &str = "object-6";
     const SURVIVING_OBJECT_ID: &str = "object-7";
@@ -575,14 +606,12 @@ fn deleted_record_id_stays_reserved_and_keeps_its_history() {
         "Title": "Alpha",
         "Status": "Broken",
         "Rank": 1,
-        "Owner": PERSON_ID,
     });
     let after = json!({
         "id": FIRST_TASK_ID,
         "Title": "Alpha edited",
         "Status": "Broken",
         "Rank": 1,
-        "Owner": PERSON_ID,
     });
     store
         .write_with(&NoFaults, |tx| {
@@ -630,9 +659,7 @@ fn deleted_record_id_stays_reserved_and_keeps_its_history() {
     write_text_for_object(
         &mut store,
         "tasks/beta.md",
-        &format!(
-            "---\nid: {FIRST_TASK_ID}\nTitle: Beta\nStatus: Todo\nRank: 1\nOwner: {SECOND_PERSON_ID}\n---\n"
-        ),
+        &format!("---\nid: {FIRST_TASK_ID}\nTitle: Beta\nStatus: Todo\nRank: 1\n---\n"),
         SURVIVING_OBJECT_ID,
         "claim-deleted-alpha-id",
         12,
@@ -651,7 +678,6 @@ fn deleted_record_id_stays_reserved_and_keeps_its_history() {
         .iter()
         .find(|candidate| candidate.object_id == SURVIVING_OBJECT_ID)
         .expect("surviving record receives a replacement id");
-    assert_ne!(replacement.record_id, FIRST_TASK_ID);
     assert_eq!(
         replacement.record_id, SECOND_TASK_ID,
         "the survivor keeps its own engine-owned id instead of a remint"

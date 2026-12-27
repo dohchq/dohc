@@ -14,13 +14,14 @@ use dohc_engine_files::{
     search_policy::SearchPolicySnapshot,
 };
 use dohc_engine_storage::text;
-use dohc_engine_storage::{EngineStore, FaultInjector, Preimage, StorageError, TxnOutcome};
+use dohc_engine_storage::{EngineStore, FaultInjector, Preimage, TxnOutcome};
 use rusqlite::{OptionalExtension, params};
 
 use crate::error::local_corruption;
 use crate::file_search::{
     search_policy_for_connection, search_policy_for_store, upsert_file_search_index,
 };
+use crate::ydoc_apply::{map_collab_hard_error, map_domain_hard_error};
 use crate::{MomentMaterializationChange, ReplicationEnvelope, SyncError};
 
 /// An incoming creation, as the moment it would apply.
@@ -96,7 +97,6 @@ pub(crate) fn same_recovery_in_tx(
 }
 
 const MAX_RECOVERED_NAME_BYTES: usize = 255;
-const MAX_RECOVERED_NAME_UTF16_UNITS: usize = 255;
 const LOCAL_RECOVERY_CORRELATION_PREFIX: &str = "ydoc-local-recovery:v1:";
 
 #[derive(Debug, Clone)]
@@ -121,7 +121,6 @@ pub struct YdocRecoveryMaterialization {
     pub materialization_job_id: String,
 }
 
-#[derive(Debug, Clone, PartialEq, Eq)]
 struct RecoveryDecision {
     version_id: String,
     object_id: String,
@@ -137,13 +136,6 @@ struct RecoveryDecision {
     recovery_moment_id: String,
     recorded_at_ms: i64,
     recovery_author_json: Option<String>,
-}
-
-struct RecoveryDecisionInsert<'a> {
-    workspace_id: &'a str,
-    origin_id: &'a str,
-    origin_seq: i64,
-    decision: &'a RecoveryDecision,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -206,73 +198,41 @@ fn read_decision(
     origin_id: &str,
     origin_seq: i64,
 ) -> Result<Option<RecoveryDecision>, SyncError> {
-    let row = conn
-        .query_row(
+    let mut statement = conn
+        .prepare(
             "SELECT version_id,object_id,original_path,incoming_content_kind,
                     incoming_update_blob_sha256,incoming_lineage_claim_id,
                     incoming_is_base_state,recovered_path,losing_claim_id,
-                    recovery_collision_ordinal,recovery_object_id,recovery_moment_id,recorded_at_ms,recovery_author_json
+                    recovery_collision_ordinal,recovery_object_id,recovery_moment_id,
+                    recorded_at_ms,recovery_author_json
                FROM ydoc_recovery_decisions
               WHERE workspace_id=?1 AND origin_id=?2 AND origin_seq=?3",
-            params![workspace_id, origin_id, origin_seq],
-            |row| {
-                Ok((
-                    row.get::<_, String>(0)?,
-                    row.get::<_, String>(1)?,
-                    row.get::<_, String>(2)?,
-                    row.get::<_, String>(3)?,
-                    row.get::<_, String>(4)?,
-                    row.get::<_, String>(5)?,
-                    row.get::<_, i64>(6)?,
-                    row.get::<_, String>(7)?,
-                    row.get::<_, String>(8)?,
-                    row.get::<_, String>(9)?,
-                    row.get::<_, String>(10)?,
-                    row.get::<_, String>(11)?,
-                    row.get::<_, i64>(12)?,
-                    row.get::<_, Option<String>>(13)?,
-                ))
-            },
         )
-        .optional()
         .map_err(SyncError::corrupt)?;
-    let Some((
-        version_id,
-        object_id,
-        original_path,
-        incoming_content_kind,
-        incoming_update_blob_sha256,
-        incoming_lineage_claim_id,
-        incoming_is_base_state,
-        recovered_path,
-        losing_claim_id,
-        collision_ordinal,
-        recovery_object_id,
-        recovery_moment_id,
-        recorded_at_ms,
-        recovery_author_json,
-    )) = row
-    else {
+    let mut rows = statement
+        .query(params![workspace_id, origin_id, origin_seq])
+        .map_err(SyncError::corrupt)?;
+    let Some(row) = rows.next().map_err(SyncError::corrupt)? else {
         return Ok(None);
     };
-    let collision_ordinal = collision_ordinal
-        .parse::<u64>()
-        .map_err(|_| local_corruption("recorded Y.Doc recovery ordinal is malformed"))?;
+    let text = |column: usize| row.get::<_, String>(column).map_err(SyncError::corrupt);
     Ok(Some(RecoveryDecision {
-        version_id,
-        object_id,
-        original_path,
-        incoming_content_kind,
-        incoming_update_blob_sha256,
-        incoming_lineage_claim_id,
-        incoming_is_base_state: incoming_is_base_state == 1,
-        recovered_path,
-        losing_claim_id,
-        collision_ordinal,
-        recovery_object_id,
-        recovery_moment_id,
-        recorded_at_ms,
-        recovery_author_json,
+        version_id: text(0)?,
+        object_id: text(1)?,
+        original_path: text(2)?,
+        incoming_content_kind: text(3)?,
+        incoming_update_blob_sha256: text(4)?,
+        incoming_lineage_claim_id: text(5)?,
+        incoming_is_base_state: row.get::<_, i64>(6).map_err(SyncError::corrupt)? == 1,
+        recovered_path: text(7)?,
+        losing_claim_id: text(8)?,
+        collision_ordinal: text(9)?
+            .parse()
+            .map_err(|_| local_corruption("recorded Y.Doc recovery ordinal is malformed"))?,
+        recovery_object_id: text(10)?,
+        recovery_moment_id: text(11)?,
+        recorded_at_ms: row.get(12).map_err(SyncError::corrupt)?,
+        recovery_author_json: row.get(13).map_err(SyncError::corrupt)?,
     }))
 }
 
@@ -388,32 +348,12 @@ fn recovery_summary(cause: RecoveryCause, original_path: &str) -> String {
     let marker = format!("… [path sha256 {digest}]");
     let budget = dohc_engine_domain::MAX_METADATA_FIELD_BYTES
         .saturating_sub(prefix.len() + marker.len() + suffix.len());
-    let visible = truncate_stem(original_path, budget, usize::MAX);
+    let visible = &original_path[..original_path.floor_char_boundary(budget)];
     format!("{prefix}{visible}{marker}{suffix}")
 }
 
-fn truncate_stem(stem: &str, max_bytes: usize, max_units: usize) -> String {
-    let mut result = String::new();
-    let mut bytes = 0;
-    let mut units = 0;
-    for character in stem.chars() {
-        let next_bytes = character.len_utf8();
-        let next_units = character.len_utf16();
-        if bytes + next_bytes > max_bytes || units + next_units > max_units {
-            break;
-        }
-        result.push(character);
-        bytes += next_bytes;
-        units += next_units;
-    }
-    result
-}
-
 fn file_parts(file_name: &str) -> (&str, &str) {
-    let extension_start = file_name
-        .rfind('.')
-        .filter(|index| *index > 0)
-        .filter(|_| !file_name.starts_with('.') || file_name[1..].contains('.'));
+    let extension_start = file_name.rfind('.').filter(|index| *index > 0);
     extension_start.map_or((file_name, ""), |index| {
         (&file_name[..index], &file_name[index..])
     })
@@ -432,9 +372,7 @@ impl<'a> RecoveredNameParts<'a> {
     fn of_original(original_path: &'a str) -> Self {
         let (parent, file_name) = original_path
             .rsplit_once('/')
-            .map_or(("", original_path), |(parent, file_name)| {
-                (parent, file_name)
-            });
+            .unwrap_or(("", original_path));
         let (stem, extension) = file_parts(file_name);
         Self {
             parent,
@@ -452,7 +390,7 @@ impl<'a> RecoveredNameParts<'a> {
     ) -> Option<Self> {
         let (parent, name) = recovered_path
             .rsplit_once('/')
-            .map_or(("", recovered_path), |(parent, name)| (parent, name));
+            .unwrap_or(("", recovered_path));
         RecoveryFormat::ALL.into_iter().find_map(|format| {
             let names = format.split_name(name, losing_claim_id, projection_sha256);
             names.first().map(|&(stem, _, extension)| Self {
@@ -512,37 +450,19 @@ fn recovered_path_from_parts(
     // A valid original can leave less room than the recovery marker in its
     // directory. Keep the sibling beside it whenever possible; otherwise the
     // workspace root is the only canonical location that can preserve it.
-    let parent = if suffix.len() <= same_parent_name_bytes {
-        parent
+    let (parent, room) = if suffix.len() <= same_parent_name_bytes {
+        (parent, same_parent_name_bytes)
+    } else {
+        ("", MAX_CANONICAL_WORKSPACE_PATH_BYTES)
+    };
+    // The byte cap also bounds UTF-16 units. A recovery suffix fits on its own.
+    let available = MAX_RECOVERED_NAME_BYTES.min(room) - suffix.len();
+    let extension = if extension.len() <= available {
+        extension
     } else {
         ""
     };
-    let parent_bytes = if parent.is_empty() {
-        0
-    } else {
-        parent.len() + 1
-    };
-    let max_name_bytes = MAX_RECOVERED_NAME_BYTES.min(
-        MAX_CANONICAL_WORKSPACE_PATH_BYTES
-            .checked_sub(parent_bytes)
-            .ok_or_else(|| local_corruption("Y.Doc recovery parent path is invalid"))?,
-    );
-    let extension_fits = suffix.len() + extension.len() <= max_name_bytes
-        && suffix.encode_utf16().count() + extension.encode_utf16().count()
-            <= MAX_RECOVERED_NAME_UTF16_UNITS;
-    let extension = if extension_fits { extension } else { "" };
-    let fixed_bytes = suffix.len() + extension.len();
-    let fixed_units = suffix.encode_utf16().count() + extension.encode_utf16().count();
-    if fixed_bytes > max_name_bytes {
-        return Err(local_corruption(
-            "Y.Doc recovery parent path has no room for a recovery name",
-        ));
-    }
-    let stem = truncate_stem(
-        stem,
-        max_name_bytes - fixed_bytes,
-        MAX_RECOVERED_NAME_UTF16_UNITS - fixed_units,
-    );
+    let stem = &stem[..stem.floor_char_boundary(available - extension.len())];
     let name = format!("{stem}{suffix}{extension}");
     let candidate = if parent.is_empty() {
         name
@@ -760,47 +680,77 @@ pub(crate) fn recorded_recovery_in_tx(
     }))
 }
 
+/// Returns false if the recorded copy is no longer the head at this path.
+fn verify_current_recovery_in_tx(
+    tx: &rusqlite::Transaction<'_>,
+    key: &DocKey,
+    decision: &RecoveryDecision,
+) -> Result<bool, SyncError> {
+    let current: Option<String> = tx
+        .query_row(
+            "SELECT blob.sha256 FROM snapshots AS snapshot
+             JOIN blobs AS blob ON blob.sha256=snapshot.blob_sha256
+             WHERE snapshot.workspace_id=?1 AND snapshot.version_id=?2
+               AND snapshot.object_id=?3 AND snapshot.path=?4
+               AND snapshot.latest_moment_id=?5",
+            params![
+                key.workspace_id,
+                key.version_id,
+                decision.recovery_object_id,
+                decision.recovered_path,
+                decision.recovery_moment_id,
+            ],
+            |row| text::from_row(tx, row, 0),
+        )
+        .optional()
+        .map_err(SyncError::corrupt)?;
+    let Some(current) = current else {
+        return Ok(false);
+    };
+    verify_recovery(tx, key, decision, &current)?;
+    Ok(true)
+}
+
 fn record_decision(
     tx: &rusqlite::Transaction<'_>,
-    insert: &RecoveryDecisionInsert<'_>,
+    workspace_id: &str,
+    origin_id: &str,
+    origin_seq: i64,
+    decision: &RecoveryDecision,
 ) -> Result<(), SyncError> {
-    let decision = insert.decision;
-    tx.execute(
-        "INSERT OR IGNORE INTO ydoc_recovery_decisions (
-             workspace_id,origin_id,origin_seq,version_id,object_id,original_path,
-             incoming_content_kind,incoming_update_blob_sha256,
-             incoming_lineage_claim_id,incoming_is_base_state,
-             losing_claim_id,recovered_path,recovery_collision_ordinal,
-             recovery_object_id,recovery_moment_id,recorded_at_ms,recovery_author_json
-         ) VALUES (?1,?2,?3,?4,?5,?6,?7,?8,?9,?10,?11,?12,?13,?14,?15,?16,?17)",
-        params![
-            insert.workspace_id,
-            insert.origin_id,
-            insert.origin_seq,
-            decision.version_id,
-            decision.object_id,
-            decision.original_path,
-            decision.incoming_content_kind,
-            decision.incoming_update_blob_sha256,
-            decision.incoming_lineage_claim_id,
-            if decision.incoming_is_base_state {
-                1_i64
-            } else {
-                0_i64
-            },
-            decision.losing_claim_id,
-            decision.recovered_path,
-            decision.collision_ordinal.to_string(),
-            decision.recovery_object_id,
-            decision.recovery_moment_id,
-            decision.recorded_at_ms,
-            decision.recovery_author_json,
-        ],
-    )
-    .map_err(SyncError::persist)?;
-    let stored = read_decision(tx, insert.workspace_id, insert.origin_id, insert.origin_seq)?
-        .ok_or(SyncError::CoordinateDiverged)?;
-    if stored != *decision {
+    // This transaction already checked the coordinate. An ignored constraint
+    // means we could not record the new decision.
+    let inserted = tx
+        .execute(
+            "INSERT OR IGNORE INTO ydoc_recovery_decisions (
+                 workspace_id,origin_id,origin_seq,version_id,object_id,original_path,
+                 incoming_content_kind,incoming_update_blob_sha256,
+                 incoming_lineage_claim_id,incoming_is_base_state,
+                 losing_claim_id,recovered_path,recovery_collision_ordinal,
+                 recovery_object_id,recovery_moment_id,recorded_at_ms,recovery_author_json
+             ) VALUES (?1,?2,?3,?4,?5,?6,?7,?8,?9,?10,?11,?12,?13,?14,?15,?16,?17)",
+            params![
+                workspace_id,
+                origin_id,
+                origin_seq,
+                decision.version_id,
+                decision.object_id,
+                decision.original_path,
+                decision.incoming_content_kind,
+                decision.incoming_update_blob_sha256,
+                decision.incoming_lineage_claim_id,
+                i64::from(decision.incoming_is_base_state),
+                decision.losing_claim_id,
+                decision.recovered_path,
+                decision.collision_ordinal.to_string(),
+                decision.recovery_object_id,
+                decision.recovery_moment_id,
+                decision.recorded_at_ms,
+                decision.recovery_author_json,
+            ],
+        )
+        .map_err(SyncError::persist)?;
+    if inserted != 1 {
         return Err(SyncError::CoordinateDiverged);
     }
     Ok(())
@@ -827,27 +777,7 @@ pub(crate) fn recover_lineage_in_tx(
         }
         // A decision is authoritative even if a later user action has renamed
         // or deleted the sibling. Never recreate it on redelivery.
-        let current: Option<String> = tx
-            .query_row(
-                "SELECT blob.sha256 FROM snapshots AS snapshot
-                 JOIN blobs AS blob ON blob.sha256=snapshot.blob_sha256
-                 WHERE snapshot.workspace_id=?1 AND snapshot.version_id=?2
-                   AND snapshot.object_id=?3 AND snapshot.path=?4
-                   AND snapshot.latest_moment_id=?5",
-                params![
-                    key.workspace_id,
-                    key.version_id,
-                    decision.recovery_object_id,
-                    decision.recovered_path,
-                    decision.recovery_moment_id,
-                ],
-                |row| text::from_row(tx, row, 0),
-            )
-            .optional()
-            .map_err(SyncError::corrupt)?;
-        if let Some(current) = current {
-            verify_recovery(tx, key, &decision, &current)?;
-        }
+        verify_current_recovery_in_tx(tx, key, &decision)?;
         return Ok(CreatedRecovery {
             path: decision.recovered_path,
             object_id: decision.recovery_object_id,
@@ -886,19 +816,10 @@ pub(crate) fn recover_lineage_in_tx(
         recovery_author_json: author_json.map(str::to_owned),
     };
     verify_recovery(tx, key, &decision, markdown)?;
-    record_decision(
-        tx,
-        &RecoveryDecisionInsert {
-            workspace_id: &key.workspace_id,
-            origin_id,
-            origin_seq,
-            decision: &decision,
-        },
-    )?;
+    record_decision(tx, &key.workspace_id, origin_id, origin_seq, &decision)?;
     Ok(created)
 }
 
-#[allow(clippy::too_many_arguments)]
 pub(crate) fn create_recovery_in_tx(
     tx: &rusqlite::Transaction<'_>,
     key: &DocKey,
@@ -1069,6 +990,7 @@ fn create_recovery_with_correlation_in_tx(
         key,
         &identity,
         &recovered_path,
+        Preimage::Absent,
         markdown,
         author_json,
         recorded_at_ms,
@@ -1152,21 +1074,26 @@ fn free_recovered_path(
     }
 }
 
-/// Write the recovered text as a moment of a new object at `recovered_path`,
-/// with its search row, its absent-preimage materialization and, where the
-/// workspace journals file moments, its outbound entry.
+/// Create or update a recovery copy with its search row and optional journal
+/// entry. The disk write expects an absent file for a new copy or the previous
+/// contents for an update.
 #[allow(clippy::too_many_arguments)]
 fn write_recovery_in_tx(
     tx: &rusqlite::Transaction<'_>,
     key: &DocKey,
     identity: &RecoveryIdentity,
     recovered_path: &str,
+    preimage: Preimage,
     markdown: &str,
     author_json: Option<&str>,
     recorded_at_ms: i64,
     cause: RecoveryCause,
     search_policy: Option<&SearchPolicySnapshot>,
 ) -> Result<(), SyncError> {
+    let failure = match &preimage {
+        Preimage::Absent => "Y.Doc recovery write failed",
+        _ => "Y.Doc recovery update failed",
+    };
     let result = write_text_in_tx(
         tx,
         &WriteText {
@@ -1184,7 +1111,7 @@ fn write_recovery_in_tx(
             request_id: None,
         },
     )
-    .map_err(|error| map_domain_payload_error(error, "Y.Doc recovery write failed"))?;
+    .map_err(|error| map_domain_payload_error(error, failure))?;
     if !result.deduped {
         upsert_file_search_index(
             tx,
@@ -1195,7 +1122,7 @@ fn write_recovery_in_tx(
             Some(&result.snapshot.text),
             search_policy,
         )?;
-        enqueue_write(tx, &result, Preimage::Absent, "sync").map_err(map_domain_hard_error)?;
+        enqueue_write(tx, &result, preimage, "sync").map_err(map_domain_hard_error)?;
         if crate::journal::workspace_journals_file_moments_in_tx(tx, &key.workspace_id)? {
             crate::outbound::journal_moment_append_in_tx(
                 tx,
@@ -1244,7 +1171,7 @@ pub(crate) fn recover_inactive_projection_in_tx(
           AND d.version_id=snapshots.version_id AND d.object_id=snapshots.object_id) ORDER BY updated_at_ms DESC LIMIT 1",
         params![key.workspace_id,key.version_id,correlation,previous_sha],|row| Ok((row.get(0)?,row.get(1)?,row.get(2)?)),
     ).optional().map_err(SyncError::corrupt)?;
-    let Some((object_id, path, previous)) = existing else {
+    let Some((object_id, recovered_path, previous)) = existing else {
         create_recovery_with_correlation_in_tx(
             tx,
             key,
@@ -1262,48 +1189,24 @@ pub(crate) fn recover_inactive_projection_in_tx(
     };
     let moment =
         dohc_engine_storage::hex_sha256(format!("{identity}\0{object_id}\0{state_sha}").as_bytes());
-    let result = write_text_in_tx(
+    let recovery = RecoveryIdentity {
+        object_id,
+        moment_id: format!("{INACTIVE_RECOVERY_MOMENT_PREFIX}{moment}"),
+        summary: recovery_summary(RecoveryCause::RelayArbitration, path),
+        correlation_id: correlation,
+    };
+    write_recovery_in_tx(
         tx,
-        &WriteText {
-            workspace_id: key.workspace_id.clone(),
-            version_id: key.version_id.clone(),
-            object_id,
-            path: path.clone(),
-            text: content.to_owned(),
-            moment_id: format!("{INACTIVE_RECOVERY_MOMENT_PREFIX}{moment}"),
-            metadata_origin: "sync".to_owned(),
-            metadata_summary: Some(recovery_summary(
-                RecoveryCause::RelayArbitration,
-                path.as_str(),
-            )),
-            metadata_correlation_id: Some(correlation),
-            author_json: author_json.map(str::to_owned),
-            now_ms,
-            request_id: None,
-        },
+        key,
+        &recovery,
+        &recovered_path,
+        Preimage::Present(previous),
+        content,
+        author_json,
+        now_ms,
+        RecoveryCause::RelayArbitration,
+        search_policy,
     )
-    .map_err(|error| map_domain_payload_error(error, "Y.Doc recovery update failed"))?;
-    if !result.deduped {
-        enqueue_write(tx, &result, Preimage::Present(previous), "sync")
-            .map_err(map_domain_hard_error)?;
-        upsert_file_search_index(
-            tx,
-            &key.workspace_id,
-            &key.version_id,
-            &result.snapshot.object_id,
-            &result.snapshot.path,
-            Some(content),
-            search_policy,
-        )?;
-        if crate::journal::workspace_journals_file_moments_in_tx(tx, &key.workspace_id)? {
-            crate::outbound::journal_moment_append_in_tx(
-                tx,
-                &key.workspace_id,
-                &result.moment.moment_id,
-            )?;
-        }
-    }
-    Ok(())
 }
 
 /// Select the recovery jobs that must reach disk before their paths are
@@ -1554,6 +1457,7 @@ fn relocate_collided_local_recovery_in_tx(
         &key,
         &identity,
         &recovered_path,
+        Preimage::Absent,
         &markdown,
         author_json.as_deref(),
         recorded_at_ms,
@@ -1703,48 +1607,23 @@ fn relocate_conflicted_recovery_in_tx(
                 && moment_id == decision.recovery_moment_id =>
         {
             if job_status == "pending" {
-                let markdown: String = tx
-                    .query_row(
-                        "SELECT blob.sha256 FROM snapshots AS snapshot
-                         JOIN blobs AS blob ON blob.sha256=snapshot.blob_sha256
-                         WHERE snapshot.workspace_id=?1 AND snapshot.version_id=?2
-                           AND snapshot.object_id=?3 AND snapshot.path=?4
-                           AND snapshot.latest_moment_id=?5",
-                        params![
-                            workspace_id,
-                            key.version_id,
-                            decision.recovery_object_id,
-                            decision.recovered_path,
-                            decision.recovery_moment_id,
-                        ],
-                        |row| text::from_row(tx, row, 0),
-                    )
-                    .map_err(SyncError::corrupt)?;
-                verify_recovery(tx, &key, &decision, &markdown)?;
+                if !verify_current_recovery_in_tx(tx, &key, &decision)? {
+                    return Err(SyncError::corrupt(rusqlite::Error::QueryReturnedNoRows));
+                }
                 return Ok(Some(YdocRecoveryMaterialization {
                     path: decision.recovered_path,
                     materialization_job_id: format!("sync-mat_{}", decision.recovery_moment_id),
                 }));
             }
-            if job_status != "conflict" {
-                return Err(local_corruption(
-                    "Y.Doc recovery materialization status is invalid",
-                ));
-            }
             return Err(SyncError::RetryableState {
                 reason: "recovery disk occupant has not been captured",
             });
         }
-        None if job_status == "conflict"
+        // A different occupant may have arrived after the user moved the
+        // copy. Only capture over the recovery moment calls for relocation.
+        _ if job_status == "conflict"
             && captured_over(tx, workspace_id, &decision.recovery_moment_id)? => {}
-        None => return Ok(None),
-        Some(_) if job_status == "pending" => return Ok(None),
-        Some(_) if job_status == "conflict" => {}
-        Some(_) => {
-            return Err(local_corruption(
-                "Y.Doc recovery materialization status is invalid",
-            ));
-        }
+        _ => return Ok(None),
     }
     verify_recovery(tx, &key, &decision, &recovery_markdown)?;
     let first_collision_ordinal = decision
@@ -1852,20 +1731,6 @@ fn map_domain_payload_error(error: DomainError, reason: &'static str) -> SyncErr
     }
 }
 
-fn map_collab_hard_error(error: dohc_engine_collab::CollabError) -> SyncError {
-    match error {
-        dohc_engine_collab::CollabError::Storage(storage) => SyncError::Storage(storage),
-        hard => SyncError::Storage(StorageError::corrupt_public(hard)),
-    }
-}
-
-fn map_domain_hard_error(error: DomainError) -> SyncError {
-    match error {
-        DomainError::Storage(storage) => SyncError::Storage(storage),
-        hard => SyncError::Storage(StorageError::corrupt_public(hard)),
-    }
-}
-
 #[cfg(test)]
 mod tests {
     use dohc_engine_collab::DocKey;
@@ -1908,6 +1773,25 @@ mod tests {
             assert_eq!(
                 classify_engine_file_path_normalized(&recovered),
                 (PathClassification::Tracked, Some(recovered.clone()))
+            );
+
+            // Leave two bytes for a three-byte character at the cut.
+            let prefix = "a"
+                .repeat(MAX_CANONICAL_WORKSPACE_PATH_BYTES - parent.len() - 1 - marker.len() - 2);
+            let unicode = format!("{parent}/{prefix}界.md");
+            assert_eq!(
+                recovered_path_candidate(format, &unicode, CLAIM, &projection, 1).unwrap(),
+                format!("{parent}/{prefix}{marker}")
+            );
+
+            // The original still fits, but even the short marker needs more room.
+            let segment = "x".repeat(252);
+            let deep = [segment.as_str(); 4].join("/");
+            let original = format!("{deep}/plan.md");
+            assert!(original.len() <= MAX_CANONICAL_WORKSPACE_PATH_BYTES);
+            assert_eq!(
+                recovered_path_candidate(format, &original, CLAIM, &projection, 1).unwrap(),
+                format!("plan{marker}")
             );
         }
     }

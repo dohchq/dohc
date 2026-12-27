@@ -166,7 +166,6 @@ function everyPageShowsOneOf(end: Ending, boxes: string, ...notes: string[][]): 
 }
 
 test("same new empty line, the line's maker first", async ({ scene }) => {
-  const name = "same new empty line, the line's maker first";
   const { one, two, watcher } = scene;
   // The first person makes a new empty last line, and it reaches the second person's page.
   const before = await lines(two.page).count();
@@ -182,14 +181,13 @@ test("same new empty line, the line's maker first", async ({ scene }) => {
   await clickAt(lines(two.page).last());
   await type(two, "OTHERWORD");
 
-  judge(name, await ending(scene, two), (end) => nothingLost(end, "MAKERWORD", "OTHERWORD"));
+  judge(await ending(scene, two), (end) => nothingLost(end, "MAKERWORD", "OTHERWORD"));
 });
 
 // Two people each add a line after the same last line, one a moment after the other. The second
 // person presses Enter at the end of the last line of text when the first person's new empty line
 // is already below it. Each then types, expecting a line of their own.
 test("both add a line after the same last line, one just after the other", async ({ scene }) => {
-  const name = "both add a line after the same last line, one just after the other";
   const { one, two, watcher } = scene;
   const before = await lines(two.page).count();
   await clickEndOf(line(one.page, "Omega ends the note."));
@@ -205,7 +203,7 @@ test("both add a line after the same last line, one just after the other", async
   await waitToSee(watcher, "ONEWORD");
   await type(two, "TWOWORD");
 
-  judge(name, await ending(scene, two), (end) => {
+  judge(await ending(scene, two), (end) => {
     nothingLost(end, "ONEWORD", "TWOWORD");
     // Each word on a line of its own.
     for (const word of ["ONEWORD", "TWOWORD"]) expect(end.one.lines).toContain(word);
@@ -226,7 +224,7 @@ test("both join the same line", async ({ scene }) => {
   await clickStartOf(line(two.page, "Bravo Banana"));
   await two.page.keyboard.press("Backspace");
 
-  judge("both join the same line", await ending(scene, two), (end) => nothingLost(end));
+  judge(await ending(scene, two), (end) => nothingLost(end));
 });
 
 test("a join and a split of one line", async ({ scene }) => {
@@ -238,7 +236,7 @@ test("a join and a split of one line", async ({ scene }) => {
   await move(two, ...Array.from("Bravo", () => "ArrowRight"));
   await two.page.keyboard.press("Enter");
 
-  judge("a join and a split of one line", await ending(scene, two), (end) => nothingLost(end));
+  judge(await ending(scene, two), (end) => nothingLost(end));
 });
 
 test("a join and typing in the joined line", async ({ scene }) => {
@@ -248,9 +246,7 @@ test("a join and typing in the joined line", async ({ scene }) => {
   await clickEndOf(line(two.page, "Bravo Banana"));
   await type(two, " TYPEDWORD");
 
-  judge("a join and typing in the joined line", await ending(scene, two), (end) =>
-    nothingLost(end, "TYPEDWORD"),
-  );
+  judge(await ending(scene, two), (end) => nothingLost(end, "TYPEDWORD"));
 });
 
 /** Deletes a line as a person does: its text, then the empty line it leaves. */
@@ -271,7 +267,7 @@ test("typing in a paragraph someone deletes", async ({ scene }) => {
   await type(two, " TYPEDWORD");
 
   // The paragraph goes, and the word stays, at the end of the paragraph above.
-  judge("typing in a paragraph someone deletes", await ending(scene, two), (end) =>
+  judge(await ending(scene, two), (end) =>
     everyPageShows(
       end,
       without("Charlie Cherry").map((text) =>
@@ -294,16 +290,13 @@ test("one starts a new line in a to-do while the other types at the end of it", 
   await clickEndOf(line(two.page, "task Fig"));
   await type(two, " TYPEDWORD");
 
-  judge(
-    "one starts a new line in a to-do while the other types at the end of it",
-    await ending(scene, two),
-    (end) =>
-      everyPageShowsOneOf(
-        end,
-        "___",
-        [...START.slice(0, -2), "task Fig TYPEDWORD", "NEWLINE", ...START.slice(-1)],
-        [...START.slice(0, -2), "task Fig", "NEWLINE TYPEDWORD", ...START.slice(-1)],
-      ),
+  judge(await ending(scene, two), (end) =>
+    everyPageShowsOneOf(
+      end,
+      "___",
+      [...START.slice(0, -2), "task Fig TYPEDWORD", "NEWLINE", ...START.slice(-1)],
+      [...START.slice(0, -2), "task Fig", "NEWLINE TYPEDWORD", ...START.slice(-1)],
+    ),
   );
 });
 

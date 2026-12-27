@@ -70,13 +70,8 @@ export function computeMatches(
 
   const flush = () => {
     if (!runText) return;
-    re.lastIndex = 0;
     let m: RegExpExecArray | null;
     while ((m = re.exec(runText)) !== null) {
-      if (m[0].length === 0) {
-        re.lastIndex += 1;
-        continue;
-      }
       matches.push({ from: runStart + m.index, to: runStart + m.index + m[0].length });
     }
     runText = "";
@@ -95,23 +90,6 @@ export function computeMatches(
   flush();
 
   return matches;
-}
-
-/** Pure: wrapping "next match" index. -1 (nothing active yet) starts at 0;
- *  0 matches always yields -1. */
-export function nextMatchIndex(count: number, activeIndex: number): number {
-  if (count === 0) return -1;
-  if (activeIndex < 0) return 0;
-  return (activeIndex + 1) % count;
-}
-
-/** Pure: wrapping "previous match" index — from -1/nothing-active wraps to
- *  the last match, matching how Shift+Enter behaves before any match is
- *  selected. */
-export function prevMatchIndex(count: number, activeIndex: number): number {
-  if (count === 0) return -1;
-  if (activeIndex < 0) return count - 1;
-  return (activeIndex - 1 + count) % count;
 }
 
 function recomputeMatches(state: FindReplaceState, doc: ProseMirrorNode): FindReplaceState {
@@ -155,9 +133,12 @@ export function findReplaceReducer(
     case "toggleReplace":
       return { ...state, replaceOpen: !state.replaceOpen };
     case "next":
-      return { ...state, activeIndex: nextMatchIndex(state.matches.length, state.activeIndex) };
-    case "prev":
-      return { ...state, activeIndex: prevMatchIndex(state.matches.length, state.activeIndex) };
+    case "prev": {
+      const count = state.matches.length;
+      if (count === 0) return state;
+      const step = action.type === "next" ? 1 : -1;
+      return { ...state, activeIndex: (state.activeIndex + step + count) % count };
+    }
     case "sync": {
       // The doc changed underneath an open search (typing, a paste, a
       // replace-active) — recompute, and keep the search progressing
@@ -167,7 +148,6 @@ export function findReplaceReducer(
       // wrapping to the first only when nothing follows. This makes
       // repeated single "Replace" clicks walk down the document instead of
       // snapping back to the top.
-      if (!state.query) return state;
       const matches = computeMatches(doc, state.query, state.caseSensitive);
       const prevFrom = state.matches[state.activeIndex]?.from;
       let activeIndex: number;
@@ -182,8 +162,6 @@ export function findReplaceReducer(
       }
       return { ...state, matches, activeIndex };
     }
-    default:
-      return state;
   }
 }
 
@@ -217,13 +195,13 @@ export function buildReplaceActiveTransaction(
 export function buildReplaceAllTransaction(
   state: EditorState,
   find: Pick<FindReplaceState, "matches" | "replacement">,
-): { tr: Transaction; count: number } {
+): Transaction {
   const tr = state.tr;
-  const ordered = [...find.matches].sort((a, b) => b.from - a.from);
-  for (const match of ordered) {
+  for (let index = find.matches.length - 1; index >= 0; index--) {
+    const match = find.matches[index]!;
     tr.insertText(find.replacement, match.from, match.to);
   }
-  return { tr, count: find.matches.length };
+  return tr;
 }
 
 function matchDecoration(match: FindMatch, active: boolean): Decoration {
@@ -329,10 +307,7 @@ export function runFindCommand(editor: Editor, command: EditorMenuCommand): bool
   return true;
 }
 
-/** The Tiptap extension: wires Find and Replace, and registers the
- *  decoration plugin. A ready-made singleton (like `MARKDOWN_EXTENSION`
- *  next to it in MarkdownEditor.tsx) — stateless, safe to share across
- *  editor instances. */
+/** The stateless extension can be shared across editor instances. */
 export const findReplaceExtension = Extension.create({
   name: "dohcFindReplace",
   addProseMirrorPlugins() {

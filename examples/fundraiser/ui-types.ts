@@ -1,4 +1,4 @@
-// Frontend copies of the operation types in ./types.ts. The backend owns the originals.
+// Inputs and results of the fundraiser operations in backend.ts.
 export type SessionId = "s1" | "s2";
 export type RegistrationStatus = "pending_verification" | "verified" | "rejected" | "pay_at_venue";
 export type PaymentMethod = "gcash" | "bdo" | "unionbank" | "bpi" | "cash";

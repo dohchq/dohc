@@ -43,7 +43,6 @@ export function linkHost(url: string): string | null {
   } catch {
     return null;
   }
-  if (host === "") return null;
   return host.length > HOST_MAX_CHARS ? `…${host.slice(1 - HOST_MAX_CHARS)}` : host;
 }
 

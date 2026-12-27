@@ -1,4 +1,5 @@
 import assert from "node:assert/strict";
+import { createECDH } from "node:crypto";
 import { readFileSync } from "node:fs";
 import { posix } from "node:path";
 import { parseEnv } from "node:util";
@@ -58,8 +59,7 @@ const baseSettings = () => ({
 const stat = (kind, { mode = kind === "dir" ? 0o700 : 0o600, uid = 0, gid = 0, dev = 2 } = {}) => ({
   isFile: () => kind === "file",
   isDirectory: () => kind === "dir",
-  isSymbolicLink: () => kind === "link",
-  mode: (kind === "dir" ? 0o040000 : kind === "file" ? 0o100000 : 0o120000) | mode,
+  mode: (kind === "dir" ? 0o040000 : 0o100000) | mode,
   uid,
   gid,
   dev,
@@ -68,8 +68,7 @@ const stat = (kind, { mode = kind === "dir" ? 0o700 : 0o600, uid = 0, gid = 0, d
 /**
  * An in-memory Drive host. The volume starts mounted unless `mounted` is false; a successful `mount` call mounts it.
  * `child` is the raw output of the release command. Every command the wrapper runs is recorded in `calls`.
- * `disk` is the volume's statfs result. Each ping to the disk check is recorded in `pings` and answered with `pingStatus`,
- * or with its next entry when it is a list.
+ * `disk` is the volume's statfs result. Each disk check ping gets the next response in `pingStatuses`.
  */
 function driveHost({
   settings = baseSettings(),
@@ -78,14 +77,12 @@ function driveHost({
   devices = ["/dev/sda"],
   mountPoint = [],
   mountStatus = 0,
-  ipv6 = [],
-  folders = {},
   stats = {},
   accounts = "missing",
   child = "",
   childStatus = 0,
   disk = { blocks: 1000, bfree: 800, bavail: 750 },
-  pingStatus = 200,
+  pingStatuses = [200],
 } = {}) {
   const calls = [],
     written = [],
@@ -101,8 +98,6 @@ function driveHost({
     files,
     archive: "services.tar",
   };
-  const folderStats = (name) =>
-    folders[name] === undefined ? stat("dir", { uid: 1000, gid: 1000 }) : folders[name];
   const host = {
     platform: "linux",
     arch: "x64",
@@ -118,8 +113,8 @@ function driveHost({
       if (path === "/mnt/drive") return stat("dir", { mode: 0o755, dev: state.mounted ? 2 : 1 });
       if (!state.mounted) return undefined;
       if (path === "/mnt/drive/dohc") return stat("dir", { mode: 0o755 });
-      const folder = deploymentFolders.find((name) => path === `/mnt/drive/dohc/${name}`);
-      return folder ? folderStats(folder) : undefined;
+      if (deploymentFolders.some((name) => path === `/mnt/drive/dohc/${name}`))
+        return stat("dir", { uid: 1000, gid: 1000 });
     },
     readFile(path) {
       if (path === envFile)
@@ -140,9 +135,8 @@ function driveHost({
     },
     async ping(url, body) {
       pings.push({ url, body });
-      if (!Array.isArray(pingStatus)) return pingStatus;
-      assert.ok(pings.length <= pingStatus.length, "one ping too many");
-      return pingStatus[pings.length - 1];
+      assert.ok(pings.length <= pingStatuses.length, "one ping too many");
+      return pingStatuses[pings.length - 1];
     },
     loadConfig(path) {
       assert.equal(path, bundle);
@@ -185,11 +179,7 @@ function driveHost({
           ? { status: 0, stdout: devices.map((device) => `${device}\n`).join("") }
           : { status: 2, stdout: "" };
       }
-      if (command === "ip")
-        return {
-          status: 0,
-          stdout: JSON.stringify(ipv6.length ? [{ ifname: "eth0", addr_info: ipv6 }] : []),
-        };
+      if (command === "ip") return { status: 0, stdout: "[]" };
       if (command === "findmnt") {
         const list = [
           {
@@ -373,7 +363,14 @@ test("move refuses without the attached volume, or with anything else at the mou
 });
 
 test("no secret reaches the terminal, in release output or in errors", async () => {
-  const settings = baseSettings(),
+  const vapid = createECDH("prime256v1");
+  vapid.setPrivateKey(Buffer.alloc(32, 1));
+  const settings = {
+      ...baseSettings(),
+      DOHC_RELAY_PUSH_VAPID_PRIVATE_KEY: vapid.getPrivateKey("base64url"),
+      DOHC_RELAY_PUSH_VAPID_PUBLIC_KEY: vapid.getPublicKey("base64url"),
+      DOHC_RELAY_PUSH_VAPID_SUBJECT: "mailto:admin@team.invalid",
+    },
     secrets = secretNames.map((name) => settings[name]).filter(Boolean);
   assert.equal(secrets.length, secretNames.length);
   const child = `${secrets.join(" ")}\npostgres://dohc:${encodeURIComponent(settings.POSTGRES_PASSWORD)}@db.provider.invalid/dohc\nlast line without newline`;
@@ -384,6 +381,7 @@ test("no secret reaches the terminal, in release output or in errors", async () 
   assert.match(output, /\[redacted\]/);
   assert.match(output, /last line without newline\n$/);
   const redact = redactor(settings);
+  assert.equal(redact(settings.DOHC_RELAY_PUSH_VAPID_PRIVATE_KEY), "[redacted]");
   assert.equal(
     redact(`token ${settings.DOHC_SMTP_PASSWORD} and ${settings.DOHC_SNAPSHOT_HEARTBEAT_URL}`),
     "token [redacted] and [redacted]",
@@ -417,6 +415,19 @@ const watch = (extra = {}) => ({
   ...extra,
 });
 const diskUrl = baseSettings().DOHC_DISK_HEARTBEAT_URL;
+
+test("disk-watch retries a rejected report and stops after success or three attempts", async () => {
+  const retry = driveHost({ pingStatuses: [503, 204] });
+  await runDrive(watch(), retry.host);
+  assert.deepEqual(
+    retry.pings.map((ping) => ping.url),
+    [diskUrl, diskUrl],
+  );
+
+  const failure = driveHost({ pingStatuses: [503, 503, 503] });
+  await assert.rejects(runDrive(watch(), failure.host), /disk check did not accept this report/);
+  assert.equal(failure.pings.length, 3);
+});
 
 test("disk-watch reports a failure when the volume reaches the limit, or is not the mounted volume", async () => {
   const full = driveHost({ disk: { blocks: 1000, bfree: 300, bavail: 300 } });

@@ -1,13 +1,10 @@
-import { createHash, randomUUID } from "node:crypto";
+import { sha256Hex } from "@dohc/workspace-core/hash";
+import { asRecord } from "@dohc/workspace-core/records";
+import { randomUUID } from "node:crypto";
 import { mkdirSync } from "node:fs";
 import { join } from "node:path";
 import { classifyEngineFilePath } from "@dohc/security-contract/engine-path-floor";
-import type { ShareAccess } from "@dohc/security-contract/share-selector";
-import type {
-  PullShareViewResult,
-  ShareViewRefusal,
-  SyncRelayConnection,
-} from "@dohc/workspace-contracts/relay";
+import type { SyncRelayConnection } from "@dohc/workspace-contracts/relay";
 import {
   VERSIONED_METHOD,
   type JsonValue,
@@ -22,6 +19,7 @@ import {
 } from "@dohc/workspace-engine-client/daemon";
 import {
   EngineRelayClient,
+  type EngineRelayWorkspaceClient,
   RelayConfiguredDaemonClientSource,
   RelayTransportRouteGuard,
 } from "../workspaces/engineRelayClient";
@@ -62,7 +60,6 @@ const REPLAYABLE_ORIGINS = new Set(["api", "local-file", "restore", "sync", "unk
 
 interface ShareLogPage {
   ops: Array<{
-    relaySeq: number;
     opKind: string;
     payload: unknown;
   }>;
@@ -71,7 +68,6 @@ interface ShareLogPage {
 }
 
 interface OpenWorkspaceState {
-  rootDir: string;
   relay: { baseUrl: string; bearerToken: string } | null;
 }
 
@@ -79,18 +75,7 @@ interface ChangedPath {
   [key: string]: JsonValue | undefined;
   path: string;
   operation: "write" | "delete";
-  contentKind: "text" | "binary";
-}
-
-function sha256Hex(value: Uint8Array | string): string {
-  return createHash("sha256")
-    .update(typeof value === "string" ? Buffer.from(value, "utf8") : value)
-    .digest("hex");
-}
-
-function asRecord(value: unknown): Record<string, unknown> | null {
-  if (!value || typeof value !== "object" || Array.isArray(value)) return null;
-  return value as Record<string, unknown>;
+  contentKind: "text";
 }
 
 function stringField(record: Record<string, unknown>, key: string): string | null {
@@ -110,9 +95,7 @@ function replayOrigin(payload: Record<string, unknown>): string {
   return origin !== null && REPLAYABLE_ORIGINS.has(origin) ? origin : "sync";
 }
 
-// The client-side path gate the legacy recipient replay also applies: a
-// misbehaving relay must not be able to plant secret-classified or untracked
-// paths into the local view.
+// Only replay tracked paths into the local view.
 function pathReplayable(path: string): boolean {
   return classifyEngineFilePath(path).kind === "tracked";
 }
@@ -173,7 +156,6 @@ export class ShareViewLoopbackTransport implements EngineDaemonClient {
     const rootDir = requiredString(params, "rootDir", "workspace.open");
     const relay = asRecord(params.relay);
     this.openWorkspaces.set(workspaceId, {
-      rootDir,
       relay:
         relay === null
           ? null
@@ -258,47 +240,31 @@ export class ShareViewLoopbackTransport implements EngineDaemonClient {
         }),
       );
 
-    const applyWrite = async (
-      path: string,
-      blobSha256: string,
-      contentKind: "text" | "binary",
-      origin: string,
-    ): Promise<void> => {
+    const applyWrite = async (path: string, blobSha256: string, origin: string): Promise<void> => {
       if (!pathReplayable(path)) return;
       const existing = await snapshot(path);
       if (
         existing !== null &&
-        (stringField(existing, "contentKind") ?? "text") === contentKind &&
+        (stringField(existing, "contentKind") ?? "text") === "text" &&
         stringField(existing, "sha256") === blobSha256
       ) {
         // Content-identical replay: nothing to write, but the path stays in the
         // change set so a crash between the store write and the disk write is
-        // repaired by the retry (the legacy recipient replay does the same).
-        changed.set(path, { path, operation: "write", contentKind });
+        // repaired by the retry.
+        changed.set(path, { path, operation: "write", contentKind: "text" });
         return;
       }
       const bytes = await this.fetchBlob(request, relay, shareId, blobSha256);
-      if (contentKind === "binary") {
-        await this.loopbackRequest(workspaceId, VERSIONED_METHOD.binaryWrite, {
-          workspaceId,
-          versionId,
-          path,
-          bytesBase64: Buffer.from(bytes).toString("base64"),
-          origin,
-          momentId: receivedMomentId(),
-        });
-      } else {
-        await this.loopbackRequest(workspaceId, VERSIONED_METHOD.textWrite, {
-          workspaceId,
-          versionId,
-          path,
-          text: Buffer.from(bytes).toString("utf8"),
-          origin,
-          momentId: receivedMomentId(),
-        });
-      }
+      await this.loopbackRequest(workspaceId, VERSIONED_METHOD.textWrite, {
+        workspaceId,
+        versionId,
+        path,
+        text: Buffer.from(bytes).toString("utf8"),
+        origin,
+        momentId: receivedMomentId(),
+      });
       applied += 1;
-      changed.set(path, { path, operation: "write", contentKind });
+      changed.set(path, { path, operation: "write", contentKind: "text" });
     };
 
     const applyDelete = async (path: string, origin: string): Promise<void> => {
@@ -320,8 +286,7 @@ export class ShareViewLoopbackTransport implements EngineDaemonClient {
       changed.set(path, {
         path,
         operation: "delete",
-        contentKind:
-          (stringField(existing, "contentKind") ?? "text") === "binary" ? "binary" : "text",
+        contentKind: "text",
       });
     };
 
@@ -335,45 +300,18 @@ export class ShareViewLoopbackTransport implements EngineDaemonClient {
         const operation = stringField(payload, "operation");
         const path = stringField(payload, "path");
         const afterPath = stringField(payload, "payloadAfterPath") ?? path;
-        const beforePath = stringField(payload, "payloadBeforePath");
         const afterSha = stringField(payload, "payloadAfterBlobSha256");
-        const contentKind =
-          stringField(payload, "payloadAfterContentKind") === "binary" ? "binary" : "text";
+        if (operation === "rename" || payload.payloadAfterContentKind === "binary")
+          throw new Error("The share loopback only replays text writes and deletes.");
         if (operation === "delete" && path !== null) {
           await applyDelete(path, origin);
-        } else if (
-          operation === "rename" &&
-          beforePath !== null &&
-          afterPath !== null &&
-          afterSha !== null
-        ) {
-          // One op, one apply, as the daemon counts it.
-          const counted = applied;
-          if (beforePath !== afterPath) await applyDelete(beforePath, origin);
-          await applyWrite(afterPath, afterSha, contentKind, origin);
-          applied = Math.min(applied, counted + 1);
         } else if (operation === "write" && afterPath !== null && afterSha !== null) {
-          await applyWrite(afterPath, afterSha, contentKind, origin);
+          await applyWrite(afterPath, afterSha, origin);
         }
         continue;
       }
-      if (op.opKind === "version.create") {
-        const snapshots = Array.isArray(payload.forkSnapshots) ? payload.forkSnapshots : [];
-        for (const raw of snapshots) {
-          const entry = asRecord(raw);
-          if (entry === null) continue;
-          const path = stringField(entry, "path");
-          const sha = stringField(entry, "blobSha256");
-          if (path === null || sha === null) continue;
-          await applyWrite(
-            path,
-            sha,
-            stringField(entry, "contentKind") === "binary" ? "binary" : "text",
-            "sync",
-          );
-        }
-      }
-      // workspace.init and anything unrecognized: nothing to replay.
+      if (op.opKind === "version.create")
+        throw new Error("Unexpected version in the share loopback.");
     }
 
     return {
@@ -412,7 +350,6 @@ export class ShareViewLoopbackTransport implements EngineDaemonClient {
       ops: ops.map((raw) => {
         const op = asRecord(raw) ?? {};
         return {
-          relaySeq: Number(op.relaySeq ?? 0),
           opKind: stringField(op, "opKind") ?? "",
           payload: op.payload,
         };
@@ -501,17 +438,10 @@ export interface ShareViewDaemonHarness {
   /** A daemon-backed store for one workspace, through production wiring. */
   openStore(workspace: { workspaceId: string; rootPath: string }): CaptureVersionedTextStore;
   /** The production `pullShareView` for one workspace, as refresh's `pull`. */
-  pullFor(target: { workspaceId: string; rootPath: string; shareMount?: true }): (input: {
-    shareId: string;
-    grantedSelector: {
-      paths: string[];
-      versionId: string | null;
-      access: ShareAccess;
-    };
-    recordRefusals?: (refusals: ShareViewRefusal[]) => Promise<void>;
-    recordCollisions?: (paths: readonly string[]) => Promise<void>;
-    shareStands?: () => Promise<boolean>;
-  }) => Promise<PullShareViewResult>;
+  pullFor(target: {
+    workspaceId: string;
+    rootPath: string;
+  }): EngineRelayWorkspaceClient["pullShareView"];
   closeAll(): Promise<void>;
 }
 
@@ -575,14 +505,7 @@ export function createShareViewDaemonHarness(relay: SyncRelayConnection): ShareV
         rootPath: target.rootPath,
         relay: bound,
       });
-      return async ({ shareId, grantedSelector, recordRefusals, recordCollisions, shareStands }) =>
-        await client.pullShareView({
-          shareId,
-          grantedSelector,
-          recordRefusals,
-          recordCollisions,
-          shareStands,
-        });
+      return client.pullShareView;
     },
     async closeAll() {
       await sessions.closeAll();

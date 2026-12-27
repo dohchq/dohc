@@ -8,6 +8,8 @@
 //! settles their lineage clears their notices, and with them the pending
 //! refusals a pass would otherwise report.
 
+use std::collections::BTreeMap;
+
 use rusqlite::{OptionalExtension, Transaction, params};
 use serde::{Deserialize, Serialize};
 
@@ -16,24 +18,14 @@ use dohc_engine_storage::{EngineStore, FaultInjector, TxnOutcome};
 
 use crate::{MomentMaterializationChange, ReplicationRefusal, SharingDeclined, SyncError};
 
-/// What a drain reported as a whole, not of one row: conflicts its bases
-/// opened, sharing its projection declined, the files it changed, and the
-/// refusals it persisted. It rides with the drain's last removed row.
+/// A drain's totals. Each base reports its own conflicts. The other
+/// results ride with the last removed row.
 #[derive(Debug, Default)]
 pub(crate) struct DrainExtras {
     pub(crate) conflicts_opened: i64,
     pub(crate) sharing_declined: Vec<SharingDeclined>,
     pub(crate) changes: Vec<MomentMaterializationChange>,
     pub(crate) refusals: Vec<ReplicationRefusal>,
-}
-
-impl DrainExtras {
-    fn is_empty(&self) -> bool {
-        self.conflicts_opened == 0
-            && self.sharing_declined.is_empty()
-            && self.changes.is_empty()
-            && self.refusals.is_empty()
-    }
 }
 
 /// What every report a pass claimed adds up to.
@@ -209,15 +201,21 @@ impl StoredRefusal {
 }
 
 /// Write the report each of `coordinates`, queued rows of `workspace_id`
-/// this transaction removes, owes: the facts it parked, and for the last
-/// one `extras`. Runs before the rows go. A row that owes nothing writes
+/// this transaction removes, owes: its facts, conflicts it opened and for
+/// the last one `extras`. Runs before the rows go. A row that owes nothing writes
 /// nothing.
 pub(crate) fn record_in_tx(
     tx: &Transaction<'_>,
     workspace_id: &str,
     coordinates: &[(String, i64)],
+    conflict_bases: &BTreeMap<(String, i64), i64>,
     extras: &DrainExtras,
 ) -> Result<(), SyncError> {
+    debug_assert_eq!(
+        conflict_bases.values().sum::<i64>(),
+        extras.conflicts_opened
+    );
+    let none = DrainExtras::default();
     for (index, (origin_id, origin_seq)) in coordinates.iter().enumerate() {
         let facts: Option<String> = tx
             .query_row(
@@ -229,34 +227,34 @@ pub(crate) fn record_in_tx(
             .optional()
             .map_err(SyncError::corrupt)?
             .flatten();
-        let last = index + 1 == coordinates.len();
+        let extras = if index + 1 == coordinates.len() {
+            extras
+        } else {
+            &none
+        };
         let report = StoredReport {
             record_facts: facts
                 .as_deref()
                 .map(crate::ydoc_apply::parse_parked_record_facts)
                 .transpose()?,
-            conflicts_opened: if last { extras.conflicts_opened } else { 0 },
-            sharing_declined: if last {
-                extras
-                    .sharing_declined
-                    .iter()
-                    .map(StoredDecline::new)
-                    .collect()
-            } else {
-                Vec::new()
-            },
-            changes: if last {
-                extras.changes.iter().map(StoredChange::new).collect()
-            } else {
-                Vec::new()
-            },
-            refusals: if last {
-                extras.refusals.iter().map(StoredRefusal::new).collect()
-            } else {
-                Vec::new()
-            },
+            conflicts_opened: conflict_bases
+                .get(&coordinates[index])
+                .copied()
+                .unwrap_or(0),
+            sharing_declined: extras
+                .sharing_declined
+                .iter()
+                .map(StoredDecline::new)
+                .collect(),
+            changes: extras.changes.iter().map(StoredChange::new).collect(),
+            refusals: extras.refusals.iter().map(StoredRefusal::new).collect(),
         };
-        if report.record_facts.is_none() && (!last || extras.is_empty()) {
+        if report.record_facts.is_none()
+            && report.conflicts_opened == 0
+            && report.sharing_declined.is_empty()
+            && report.changes.is_empty()
+            && report.refusals.is_empty()
+        {
             continue;
         }
         tx.execute(
@@ -284,6 +282,7 @@ pub(crate) fn claim(
     store: &mut EngineStore,
     workspace_id: &str,
     report_id: &mut Option<String>,
+    replayed_bases: &BTreeMap<(String, i64), i64>,
     faults: &dyn FaultInjector,
 ) -> Result<ClaimedReports, SyncError> {
     let pending: bool = store.read_with(|conn| {
@@ -332,7 +331,17 @@ pub(crate) fn claim(
         for (_, origin_id, origin_seq, json) in rows {
             let added = serde_json::from_str::<StoredReport>(&json)
                 .map_err(|_| malformed())
-                .and_then(|report| claimed.add(workspace_id, report));
+                .and_then(|mut report| {
+                    // A cursor retry may have already counted this base from
+                    // its immutable decision. Older reports can also include
+                    // other bases' counts, so retain any remainder.
+                    if report.conflicts_opened > 0
+                        && let Some(replayed) = replayed_bases.get(&(origin_id.clone(), origin_seq))
+                    {
+                        report.conflicts_opened -= (*replayed).min(report.conflicts_opened);
+                    }
+                    claimed.add(workspace_id, report)
+                });
             if added.is_err() {
                 tx.execute(
                     "DELETE FROM ydoc_drain_reports \

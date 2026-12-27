@@ -7,7 +7,7 @@
 //! request to it except `workspace.close` and those that carry the rebuild
 //! id in their params as `rebuildId`.
 
-use std::path::Path;
+use std::path::{Path, PathBuf};
 
 use dohc_engine_protocol::error::{ErrorCode, WireError};
 use dohc_engine_protocol::wire::Request;
@@ -24,7 +24,7 @@ pub(super) fn updating_access() -> WireError {
 }
 
 /// The engine's own store folder at a root.
-fn store_folder(root: &Path) -> std::path::PathBuf {
+pub(super) fn live_store(root: &Path) -> PathBuf {
     root.join(".dohc").join("engine")
 }
 
@@ -46,7 +46,7 @@ impl EngineService {
             lock(&self.rebuilding_roots).remove(root);
             return Ok(());
         };
-        if rebuild_id != Some(manifest.rebuild_id.as_str()) || !store_folder(root).is_dir() {
+        if rebuild_id != Some(manifest.rebuild_id.as_str()) || !live_store(root).is_dir() {
             return Err(updating_access());
         }
         lock(&self.rebuilding_roots).insert(root.to_path_buf(), manifest.rebuild_id);
@@ -116,6 +116,7 @@ mod tests {
     use super::*;
     use crate::rebuild_manifest::RebuildPhase;
     use crate::root_binding;
+    use crate::rpc::test_common::request;
     use dohc_engine_protocol::transport::RequestContext;
     use dohc_engine_protocol::wire::WorkspaceHandle;
     use dohc_engine_runtime::WorkspaceSupervisor;
@@ -167,15 +168,7 @@ mod tests {
         service
             .dispatch(
                 RequestContext::unbounded(),
-                Request {
-                    id: 1,
-                    method: method.to_owned(),
-                    workspace: Some(handle.clone()),
-                    deadline_ms: None,
-                    idempotency_key: None,
-                    progress: false,
-                    params,
-                },
+                request(1, method, Some(handle.clone()), params),
             )
             .await
             .map(|_| ())

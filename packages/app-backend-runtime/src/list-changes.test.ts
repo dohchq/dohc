@@ -1,3 +1,5 @@
+import { random } from "./random.test-helper";
+import { transactions } from "./transaction.test-helper";
 import { mkdtemp, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -93,17 +95,7 @@ type Reply = { result: Page; revision: number; changes?: { token: string; ids?: 
 async function fixture(used = definition, schemaSql = generateDatasetSchema(used)) {
   const directory = await mkdtemp(join(tmpdir(), "dohc-list-changes-"));
   const db = new DatabaseSync(join(directory, "host.sqlite"));
-  const transaction = <T>(run: () => T): T => {
-    db.exec("BEGIN IMMEDIATE");
-    try {
-      const result = run();
-      db.exec("COMMIT");
-      return result;
-    } catch (error) {
-      db.exec("ROLLBACK");
-      throw error;
-    }
-  };
+  const transaction = transactions(db);
   const journal = createDatasetJournal({ db, transaction });
   const supervisor = await createDatasetSupervisor({
     journal,
@@ -141,7 +133,7 @@ async function fixture(used = definition, schemaSql = generateDatasetSchema(used
     operationSource,
   });
   await host.activate("owner", { workspaceId: "workspace", revision, schemaSql, operationSource });
-  const bind = () =>
+  const bind = (extra: { fieldNames?: true } = {}) =>
     host.setBinding("owner", {
       ...scope,
       appId: "app",
@@ -152,6 +144,7 @@ async function fixture(used = definition, schemaSql = generateDatasetSchema(used
         revisionSha256: revision.revisionSha256,
         operationIds: [LIST],
         linkReads: [{ operationId: LIST, fieldIds: definition.operations[0]!.fieldIds }],
+        ...extra,
       },
     });
   bind();
@@ -322,16 +315,6 @@ function app(f: Fixture) {
   return { calls, hooks, page, list, notifyDatasetChanged };
 }
 
-function random(seed: number) {
-  const next = () => {
-    seed = (seed + 0x6d2b79f5) | 0;
-    let value = Math.imul(seed ^ (seed >>> 15), 1 | seed);
-    value = (value + Math.imul(value ^ (value >>> 7), 61 | value)) ^ value;
-    return ((value ^ (value >>> 14)) >>> 0) / 4_294_967_296;
-  };
-  const below = (limit: number) => Math.floor(next() * limit);
-  return { below, pick: <T>(values: readonly T[]) => values[below(values.length)]! };
-}
 // Text whose UTF-16 and UTF-8 orders differ, letter case, accents, shared beginnings and nothing at all.
 const TEXTS = [null, "", "a", "A", "B", "b", "ab", "é", "e\u0301", "\uff5e", "\u{1f600}", "\ufffd"];
 const values = ({ below, pick }: ReturnType<typeof random>) => ({
@@ -352,9 +335,9 @@ const LISTS = [
   { limit: 5, filters: [{ fieldId: DONE, value: true }] },
 ];
 
-it.each([1])("shows exactly the host's list after any changes, seed %i", async (seed) => {
+it("shows exactly the host's list after any changes, seed 1", async () => {
   const f = await fixture(),
-    dice = random(seed),
+    dice = random(1),
     { below, pick } = dice;
   const add = async () => {
     const fresh = rowId(dice);
@@ -538,6 +521,21 @@ it("reads on when every record it held is gone", async () => {
   await page({ limit: 10, after: { id: "r00009", value: "r00009" } });
   await f.write.removeMany([...rows(20).keys()]);
   expect(await list({ limit: 10 })).toEqual(await f.whole({}));
+});
+
+it("keeps a sorted list for an app that uses field names", async () => {
+  const f = await fixture();
+  f.bind({ fieldNames: true });
+  await f.write.addMany(rows(60));
+  const { list, calls } = app(f);
+  const input = { limit: 20, sort: { field: "title", direction: "desc" } };
+  await list(input);
+  await f.write.edit("r00030", { [TITLE]: "zebra" });
+  calls.length = 0;
+  const shown = await list(input);
+  expect(shown).toEqual(await f.whole(input));
+  expect(shown.rows[0]).toMatchObject({ id: "r00030", values: { title: "zebra" } });
+  expect(calls).toHaveLength(1);
 });
 
 it("orders records named by number as the host does", async () => {

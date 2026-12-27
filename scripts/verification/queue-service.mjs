@@ -7,18 +7,10 @@
 
 import { spawn } from "node:child_process";
 import { createHash, randomBytes } from "node:crypto";
-import {
-  appendFileSync,
-  existsSync,
-  mkdirSync,
-  readdirSync,
-  renameSync,
-  rmSync,
-  statSync,
-} from "node:fs";
+import { existsSync, mkdirSync, readdirSync, renameSync, rmSync, statSync } from "node:fs";
 import { chmod, lstat, readdir, rm } from "node:fs/promises";
 import { createServer } from "node:net";
-import { cpus, freemem, totalmem, uptime } from "node:os";
+import { cpus, totalmem, uptime } from "node:os";
 import { basename, dirname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import { setTimeout as sleep } from "node:timers/promises";
@@ -29,11 +21,13 @@ import {
   holdSocket,
   requestMarker,
   requestVariable,
+  rotatingLog,
   stopProcesses,
 } from "./queue-supervisor.mjs";
 import {
   acquireVerificationSlot,
   freeDiskGb,
+  freeMemoryGb,
   maxVerificationLanes,
   resolveBuildBudget,
   verificationLanes,
@@ -271,18 +265,6 @@ async function defaultWorker({ lane, request, grant, output, signal }) {
   });
 }
 
-function defaultLog(root) {
-  const path = join(root, "service.log");
-  return (line) => {
-    try {
-      if (existsSync(path) && statSync(path).size > 10 * 1024 * 1024) renameSync(path, `${path}.1`);
-      appendFileSync(path, `${new Date().toISOString()} ${line}\n`);
-    } catch {
-      /* The log is a record; losing a line must not stop the queue. */
-    }
-  };
-}
-
 const pipeName = (root) =>
   `\\\\.\\pipe\\dohc-verification-queue-${createHash("sha256").update(resolve(root).toLowerCase()).digest("hex").slice(0, 12)}`;
 
@@ -299,14 +281,41 @@ function holdInstance(root) {
   });
 }
 
-/**
- * Free memory in GB. On a Mac, os.freemem() counts only pages that were never used, often under 1 GB on an idle
- * host, so the inactive pages it can reclaim at once count too, as Windows counts its standby memory.
- */
-export const freeMemoryGb = (platform = process.platform) =>
-  (platform === "darwin" ? process.availableMemory() : freemem()) / 1024 ** 3;
-
 export const defaultMemoryFailGb = (bytes = totalmem()) => Math.min(3, bytes / 1024 ** 3 / 10);
+
+/** The free memory a run waits for: 10 GB, or a third of a machine under 30 GiB, which rarely has 10 GB free. */
+export const defaultMemoryFloorGb = (bytes = totalmem()) => Math.min(10, bytes / 1024 ** 3 / 3);
+
+/**
+ * How long a run with no other beside it waits for memory: until `floorGb` is free, or for `limitMs`.
+ * `waits` is asked only while such a run could start. `end` forgets the wait, so the next one gets the full limit.
+ */
+export function loneRunWait({ floorGb, limitMs }) {
+  let since = null;
+  return {
+    waits(freeGb, now) {
+      if (freeGb >= floorGb) return false;
+      // A clock set back starts the wait again instead of stretching it.
+      since = Math.min(since ?? now, now);
+      return now - since < limitMs;
+    },
+    end() {
+      since = null;
+    },
+    /** When the waiting run starts regardless, or null. */
+    get until() {
+      return since === null ? null : since + limitMs;
+    },
+  };
+}
+
+/** Add one sample to a run's load: its lowest free memory, when that first fell under `failGb`, and for how long in all. */
+export function sampleMemory(load, freeGb, { failGb, now, awakeMs }) {
+  load.minFreeMemGb = Math.min(load.minFreeMemGb, freeGb);
+  if (freeGb >= failGb) return;
+  load.lowMemAt ??= new Date(now).toISOString();
+  load.lowMemMs += awakeMs;
+}
 
 /** Only the immediately preceding low-memory check failure can corroborate this receipt. */
 export function trustCheckFailure(outcome, receipt, gates, previous, { disk, memory, docker }) {
@@ -396,8 +405,10 @@ export async function runService({
   heartbeatMs = 10_000,
   timeLimitMs = 120 * 60_000,
   floorGb = resolveBuildBudget()?.diskFloorGb ?? 40,
-  // Another run starts only with this much free memory; a check that failed after it fell under the second floor is not trusted.
-  memoryFloorGb = 10,
+  // A run starts with this much free memory. Another run waits for it as long as it takes, a lone run only for the limit.
+  // A check that failed after free memory fell under the second floor is not trusted.
+  memoryFloorGb = defaultMemoryFloorGb(),
+  loneMemoryWaitMs = 15 * 60_000,
   memoryFailGb = defaultMemoryFailGb(),
   freeMemory = freeMemoryGb,
   freeDisk = () => freeDiskGb(lane) ?? freeDiskGb(root),
@@ -410,7 +421,7 @@ export async function runService({
   cleanupRetryMs = 60_000,
   prepareLimitMs = 45 * 60_000,
   stop,
-  log = defaultLog(root),
+  log = rotatingLog(join(root, "service.log"), 10 * 1024 * 1024),
   keepAwake = holdAwake,
   strays = stopStrays,
   strayRetryMs = 5000,
@@ -460,13 +471,17 @@ export async function runService({
   let laneCount = 1;
   // The host's CPU and free memory at the last clock tick.
   const host = { cpuBusyPercent: null, freeMemGb: null };
-  // The load an attempt verified under: the lane count, the most runs at once, the lowest free memory, and the mean CPU use.
+  const loneWait = loneRunWait({ floorGb: memoryFloorGb, limitMs: loneMemoryWaitMs });
+  // The load an attempt verified under: the lane count, the most runs at once, the lowest free memory, when memory
+  // first fell under the floor for trusting a failure and for how long in all, and the mean CPU use.
   const runLoad = (current) =>
     current.load.samples
       ? {
           lanes: current.load.lanes,
           peakRuns: current.load.peakRuns,
           minFreeMemGb: Math.round(current.load.minFreeMemGb * 10) / 10,
+          lowMemAt: current.load.lowMemAt,
+          lowMemSeconds: Math.round(current.load.lowMemMs / 1000),
           cpuBusyPercent: Math.round(current.load.cpuBusy / current.load.samples),
         }
       : null;
@@ -537,21 +552,18 @@ export async function runService({
 
   async function finish(entry, attempt, outcome, { cleanup = false } = {}) {
     const status = readJson(statusPath(entry.id)) ?? entry.status;
+    const recorded = {
+      awakeMs: attempt?.awakeMs,
+      load: attempt?.load ?? null,
+      flaky: attempt?.flaky ?? [],
+      failed: attempt?.failed ?? [],
+      steps: attempt?.steps ?? {},
+      slowest: attempt?.slowest ?? [],
+      strays: attempt?.strays,
+      ...outcome,
+    };
     const attempts = status.attempts.map((row) =>
-      row.n === attempt?.n
-        ? {
-            ...row,
-            endedAt: new Date().toISOString(),
-            awakeMs: attempt.awakeMs,
-            load: attempt.load ?? null,
-            flaky: attempt.flaky ?? [],
-            failed: attempt.failed ?? [],
-            steps: attempt.steps ?? {},
-            slowest: attempt.slowest ?? [],
-            strays: attempt.strays,
-            ...outcome,
-          }
-        : row,
+      row.n === attempt?.n ? { ...row, endedAt: new Date().toISOString(), ...recorded } : row,
     );
     // Only the JavaScript gate starts containers.
     if (cleanup && entry.request.gates?.js) status.cleanupPending = await cleanUp(entry.id);
@@ -601,19 +613,7 @@ export async function runService({
         reason: outcome.reason ?? null,
       });
     }
-    history({
-      event: "finished",
-      id: entry.id,
-      attempt: attempt?.n,
-      awakeMs: attempt?.awakeMs,
-      load: attempt?.load ?? null,
-      flaky: attempt?.flaky ?? [],
-      failed: attempt?.failed ?? [],
-      steps: attempt?.steps ?? {},
-      slowest: attempt?.slowest ?? [],
-      strays: attempt?.strays,
-      ...outcome,
-    });
+    history({ event: "finished", id: entry.id, attempt: attempt?.n, ...recorded });
   }
 
   async function recover(requests) {
@@ -656,12 +656,41 @@ export async function runService({
     }
   }
 
-  async function ingest() {
-    for (const name of names(paths.inbox)
-      .filter((name) => name.endsWith(".json"))
-      .sort()) {
+  // The answer is durable before the client file is removed. A later tick retries a locked file.
+  function pendingAnswer(path) {
+    const key = join(paths.keys, basename(path, ".json"));
+    const discard = () => {
       try {
-        await accept(name);
+        rmSync(path, { force: true });
+      } catch {
+        /* Removed later. */
+      }
+    };
+    if (existsSync(key)) {
+      discard();
+      return null;
+    }
+    return async (value) => {
+      await writeJson(key, value);
+      discard();
+    };
+  }
+
+  async function ingest() {
+    // A newer commit replaces the waiting one on its line. The inbox names are random UUIDs.
+    const inbox = names(paths.inbox)
+      .filter((name) => name.endsWith(".json"))
+      .map((name) => {
+        const path = join(paths.inbox, name);
+        const submission = readJson(path);
+        const at =
+          typeof submission?.submittedAt === "string" ? Date.parse(submission.submittedAt) : NaN;
+        return { name, path, submission, at: Number.isFinite(at) ? at : 0 };
+      })
+      .sort((a, b) => a.at - b.at || a.name.localeCompare(b.name));
+    for (const { name, path, submission } of inbox) {
+      try {
+        await accept(path, submission);
       } catch (error) {
         log(`submission ${name} could not be accepted: ${error.stack ?? error.message}`);
         // An answer is never replaced: its client may already follow the request it names.
@@ -682,125 +711,106 @@ export async function runService({
     }
   }
 
-  async function accept(name) {
-    {
-      const path = join(paths.inbox, name);
-      const key = name.slice(0, -5);
-      const submission = readJson(path);
-      if (!submission) {
-        // A torn submission is still being written, or its writer died.
-        try {
-          if (Date.now() - statSync(path).mtimeMs > 60_000) rmSync(path, { force: true });
-        } catch {
-          /* Gone. */
-        }
-        return;
-      }
-      // Antivirus can hold the file for a moment; a later tick removes an answered submission.
-      const discard = () => {
-        try {
-          rmSync(path, { force: true });
-        } catch {
-          /* Removed later. */
-        }
-      };
-      const answer = async (value) => {
-        await writeJson(join(paths.keys, key), value);
-        discard();
-      };
-      if (existsSync(join(paths.keys, key))) {
-        discard();
-        return;
-      }
-      const rejection =
-        submission.protocol !== protocol
-          ? `This service speaks queue protocol ${protocol}, not ${submission.protocol}. Run pnpm verify:queue upgrade from a checkout of origin/main.`
-          : !sha.test(submission.head ?? "") || !sha.test(submission.base ?? "")
-            ? "The submission has no full head and base commit."
-            : !["all", "js", "rust"].includes(submission.scope)
-              ? `Unknown scope ${submission.scope}.`
-              : typeof submission.checkout !== "string" ||
-                  !(
-                    submission.branch === null ||
-                    submission.branch === undefined ||
-                    typeof submission.branch === "string"
-                  )
-                ? "The submission names no checkout."
-                : (() => {
-                    try {
-                      git(["cat-file", "-e", `${submission.head}^{commit}`], repo);
-                      git(["cat-file", "-e", `${submission.base}^{commit}`], repo);
-                      return null;
-                    } catch {
-                      return "The head or base commit is not in this host's repository.";
-                    }
-                  })();
-      if (rejection) {
-        await answer({ rejected: rejection });
-        return;
-      }
-      const requests = load();
-      const place = placeSubmission(requests, submission);
-      // A request whose attempt is starting is no longer waiting; it finishes like a running one.
-      if (place.supersede) {
-        place.supersede = place.supersede.filter((id) => !running.has(id));
-        place.sequence =
-          requests.find((candidate) => candidate.id === place.supersede[0])?.request.sequence ??
-          null;
-      }
-      if (place.attach) {
-        await answer({
-          id: place.attach,
-          owner: ownerOf(requests.find((candidate) => candidate.id === place.attach).request),
-        });
-        return;
-      }
-      // A newer commit takes the place of the request it replaces that is furthest ahead, its owner, and the record of any move that put it there.
-      const ahead = requests
-        .filter((candidate) => place.supersede.includes(candidate.id))
-        .sort(lineOrder)[0];
-      const order = place.sequence ?? ++sequence;
-      const id = `${String(order).padStart(9, "0")}-${randomBytes(3).toString("hex")}`;
-      // Pin both commits before accepting, so an accepted request can always be verified.
-      git(["update-ref", `refs/verification-queue/${id}/head`, submission.head], repo);
-      git(["update-ref", `refs/verification-queue/${id}/base`, submission.base], repo);
-      const { key: _key, protocol: _protocol, ownerName: _ownerName, ...fields } = submission;
-      const owner = ahead ? ownerOf(ahead.request) : ownerFor(submission, threadOf);
-      await writeJson(join(paths.request(id), "request.json"), {
-        ...fields,
-        owner,
-        id,
-        sequence: order,
-        acceptedAt: new Date().toISOString(),
-        supersedes: place.supersede,
-      });
+  async function accept(path, submission) {
+    const answer = pendingAnswer(path);
+    if (!answer) return;
+    if (!submission) {
+      // A torn submission is still being written, or its writer died.
       try {
-        await setStatus(id, {
-          state: "queued",
-          attempts: [],
-          order: ahead && orderOf(ahead),
-          moved: ahead?.status.moved,
-        });
-        for (const old of place.supersede)
-          await setStatus(old, {
-            ...requests.find((entry) => entry.id === old).status,
-            state: "superseded",
-            supersededBy: id,
-          });
-        await answer({ id, owner });
-      } catch (error) {
-        error.acceptedId = id;
-        throw error;
+        if (Date.now() - statSync(path).mtimeMs > 60_000) rmSync(path, { force: true });
+      } catch {
+        /* Gone. */
       }
-      history({
-        event: "accepted",
-        id,
-        head: submission.head,
-        scope: submission.scope,
-        supersedes: place.supersede,
-        owner: owner.key,
-      });
+      return;
     }
+    const rejection =
+      submission.protocol !== protocol
+        ? `This service speaks queue protocol ${protocol}, not ${submission.protocol}. Run pnpm verify:queue upgrade from a checkout of origin/main.`
+        : !sha.test(submission.head ?? "") || !sha.test(submission.base ?? "")
+          ? "The submission has no full head and base commit."
+          : !["all", "js", "rust"].includes(submission.scope)
+            ? `Unknown scope ${submission.scope}.`
+            : typeof submission.checkout !== "string" ||
+                !(
+                  submission.branch === null ||
+                  submission.branch === undefined ||
+                  typeof submission.branch === "string"
+                )
+              ? "The submission names no checkout."
+              : (() => {
+                  try {
+                    git(["cat-file", "-e", `${submission.head}^{commit}`], repo);
+                    git(["cat-file", "-e", `${submission.base}^{commit}`], repo);
+                    return null;
+                  } catch {
+                    return "The head or base commit is not in this host's repository.";
+                  }
+                })();
+    if (rejection) {
+      await answer({ rejected: rejection });
+      return;
+    }
+    // A cancel can arrive before this tick has updated the status or stopped the worker.
+    const requests = load().filter(
+      (entry) =>
+        terminalStates.has(entry.status.state) ||
+        !existsSync(join(paths.request(entry.id), "cancel")),
+    );
+    const place = placeSubmission(requests, submission);
+    if (place.attach) {
+      await answer({
+        id: place.attach,
+        owner: ownerOf(requests.find((candidate) => candidate.id === place.attach).request),
+      });
+      return;
+    }
+    // An attempt that is starting already owns its request, even before its status changes.
+    place.supersede = place.supersede.filter((id) => !running.has(id));
+    // A newer commit takes the place of the request it replaces that is furthest ahead, its owner, and the record of any move that put it there.
+    const ahead = requests
+      .filter((candidate) => place.supersede.includes(candidate.id))
+      .sort(lineOrder)[0];
+    const order = ahead?.request.sequence ?? ++sequence;
+    const id = `${String(order).padStart(9, "0")}-${randomBytes(3).toString("hex")}`;
+    // Pin both commits before accepting, so an accepted request can always be verified.
+    git(["update-ref", `refs/verification-queue/${id}/head`, submission.head], repo);
+    git(["update-ref", `refs/verification-queue/${id}/base`, submission.base], repo);
+    const { key: _key, protocol: _protocol, ownerName: _ownerName, ...fields } = submission;
+    const owner = ahead ? ownerOf(ahead.request) : ownerFor(submission, threadOf);
+    await writeJson(join(paths.request(id), "request.json"), {
+      ...fields,
+      owner,
+      id,
+      sequence: order,
+      acceptedAt: new Date().toISOString(),
+      supersedes: place.supersede,
+    });
+    try {
+      await setStatus(id, {
+        state: "queued",
+        attempts: [],
+        order: ahead && orderOf(ahead),
+        moved: ahead?.status.moved,
+      });
+      for (const old of place.supersede)
+        await setStatus(old, {
+          ...requests.find((entry) => entry.id === old).status,
+          state: "superseded",
+          supersededBy: id,
+        });
+      await answer({ id, owner });
+    } catch (error) {
+      error.acceptedId = id;
+      throw error;
+    }
+    history({
+      event: "accepted",
+      id,
+      head: submission.head,
+      scope: submission.scope,
+      supersedes: place.supersede,
+      owner: owner.key,
+    });
   }
 
   // A move changes only the order of queued requests. One this service has started cannot move, even before its status says so.
@@ -827,23 +837,8 @@ export async function runService({
 
   async function applyMove(name) {
     const path = join(paths.moves, name);
-    const key = join(paths.keys, name.slice(0, -5));
-    // A later tick removes an answered move that antivirus held.
-    const discard = () => {
-      try {
-        rmSync(path, { force: true });
-      } catch {
-        /* Removed later. */
-      }
-    };
-    const answer = async (value) => {
-      await writeJson(key, value);
-      discard();
-    };
-    if (existsSync(key)) {
-      discard();
-      return;
-    }
+    const answer = pendingAnswer(path);
+    if (!answer) return;
     const raw = readJson(path);
     if (raw === null) {
       // Antivirus can hold a new file for a moment. One that stays unreadable for a minute is answered and removed.
@@ -926,7 +921,15 @@ export async function runService({
       phase: "preparing",
       phaseAt: Date.now(),
       awakeMs: 0,
-      load: { lanes: 0, peakRuns: 0, minFreeMemGb: Infinity, cpuBusy: 0, samples: 0 },
+      load: {
+        lanes: 0,
+        peakRuns: 0,
+        minFreeMemGb: Infinity,
+        lowMemAt: null,
+        lowMemMs: 0,
+        cpuBusy: 0,
+        samples: 0,
+      },
       limitMs: Math.min(timeLimitMs, requestBudgetMs - used),
       prepareMs: 0,
       abort: new AbortController(),
@@ -1095,8 +1098,10 @@ export async function runService({
             ? "Docker is not responding; runs with the JavaScript gate wait"
             : // Memory holds back a run only while a lane is free for it.
               running.size && running.size < laneCount && freeMemory() < memoryFloorGb
-              ? `waiting for memory: ${freeMemory().toFixed(1)} GB free, ${memoryFloorGb} GB needed to start another run`
-              : null;
+              ? `waiting for memory: ${freeMemory().toFixed(1)} GB free, ${Number(memoryFloorGb.toFixed(1))} GB needed to start another run`
+              : loneWait.until !== null
+                ? `waiting for memory: ${freeMemory().toFixed(1)} GB free, ${Number(memoryFloorGb.toFixed(1))} GB needed; the next run starts by ${new Date(loneWait.until).toISOString()} regardless`
+                : null;
   }
 
   function prune(requests) {
@@ -1185,7 +1190,7 @@ export async function runService({
         current.awakeMs += awake;
         current.load.lanes = Math.max(current.load.lanes, laneCount);
         current.load.peakRuns = Math.max(current.load.peakRuns, running.size);
-        current.load.minFreeMemGb = Math.min(current.load.minFreeMemGb, memoryGb);
+        sampleMemory(current.load, memoryGb, { failGb: memoryFailGb, now, awakeMs: awake });
         current.load.cpuBusy += host.cpuBusyPercent;
         current.load.samples += 1;
       }
@@ -1202,7 +1207,6 @@ export async function runService({
       const now = Date.now();
       tickAt = now;
       try {
-        // Preparation has its own deadline. Waiting for the host lane has no limit; only cancel or a stop ends it.
         // Recovered first, so a submission that arrived during a restart replaces the interrupted request.
         await recover(load());
         if (fatal) continue;
@@ -1269,7 +1273,8 @@ export async function runService({
         // because they carry its id and their removal would stop its next run; it holds no turn meanwhile.
         // A restart or a pause, even one requested during this tick, starts nothing new and waits for the runs in flight.
         const started = new Set(running.keys());
-        // A lone run always starts; another one waits while free memory is low.
+        // Another run waits while free memory is low. A lone run waits too, but only for its limit, so it always starts.
+        let waits = false;
         while (
           running.size < laneCount &&
           (running.size === 0 || freeMemory() >= memoryFloorGb) &&
@@ -1279,12 +1284,16 @@ export async function runService({
         ) {
           const entry = nextRequest(requests, health, now, started, cleanupPending);
           if (!entry) break;
+          waits = running.size === 0 && loneWait.waits(freeMemory(), now);
+          if (waits) break;
           started.add(entry.id);
           attempt(entry).catch((error) => {
             log(`attempt bookkeeping failed: ${error.stack ?? error.message}`);
             fatal = error;
           });
         }
+        // A start, a pause, or an empty line ends the wait.
+        if (!waits) loneWait.end();
         if (now - lastPrune > 10 * 60_000) {
           prune(requests);
           lastPrune = now;

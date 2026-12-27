@@ -5,15 +5,13 @@ import {
   shareUnjournalableRow,
   shareUnjournalableTitle,
 } from "../shareUnjournalableNotice";
-import type { ErrorDetailField } from "./copyDetails";
 import { bridge } from "../bridge";
-import { SHELL_ERROR_MAX_CHARS, type ShellErrorKind } from "./useShellError";
-import type { PendingTreeChange } from "../workbench/file-tree-optimistic";
 import {
-  goneMountProjections,
-  shareRefreshSummary,
-  shareUnmountProjection,
-} from "./shareProjection";
+  SHELL_ERROR_MAX_CHARS,
+  type ShellErrorKind,
+  type ReportShellFailure,
+} from "./useShellError";
+import { shareRefreshSummary } from "./shareProjection";
 
 // A mount keeps its refresh records where every shared view does, in its own
 // .dohc/local/share-refresh, so the person finds this one under its label.
@@ -31,7 +29,6 @@ export function useShareMounts(
   workspaceId: string,
   workspaceShareMounts: NonNullable<WorkspaceSummary["shareMounts"]>,
   refreshWorkspaceRegistry: () => Promise<WorkspaceSummary[]>,
-  onExplorerPathsChanged: (changes: PendingTreeChange[]) => void,
   refreshFiles: () => Promise<unknown>,
   reportShellError: (
     fallback: string,
@@ -40,19 +37,7 @@ export function useShareMounts(
     kind?: ShellErrorKind,
   ) => void,
   showSuccessNotice: (message: string, undo?: () => void, kind?: ShellErrorKind) => void,
-  reportShellFailure: (failure: {
-    title?: string;
-    message: string;
-    details?: ReadonlyArray<ErrorDetailField>;
-    tone?: "success" | "warning";
-    paths?: readonly string[];
-    retry?: (() => void) | null;
-    noDismiss?: boolean;
-    kind?: ShellErrorKind;
-    identity?: string;
-    repeat?: boolean;
-    quiet?: boolean;
-  }) => void,
+  reportShellFailure: ReportShellFailure,
   clearIdentity: (identity: string) => void,
   clearKind: (...kinds: ShellErrorKind[]) => void,
 ) {
@@ -69,22 +54,11 @@ export function useShareMounts(
   // state updater side-effectful (StrictMode replays updaters).
   const shareMountsRef = useRef(shareMounts);
   shareMountsRef.current = shareMounts;
-  // Shares this shell removed whose FOLDER stayed on disk. Their records are
-  // gone, so the next reload sees them vanish; without this it would project
-  // a folder delete over files that are still there.
-  const foldersLeftBehind = useRef(new Set<string>());
-  // A slower reload must not restore a removed mount or project a folder
-  // deletion from an outdated registry snapshot.
+  // A slower reload must not restore a removed mount.
   const shareMountsToken = useRef(0);
   const commitShareMounts = useCallback(
     (next: NonNullable<WorkspaceSummary["shareMounts"]>) => {
       if (next === shareMountsRef.current) return;
-      const gone = goneMountProjections({
-        previous: shareMountsRef.current,
-        next,
-        foldersLeftBehind: foldersLeftBehind.current,
-      });
-      if (gone.length > 0) onExplorerPathsChanged(gone);
       // A removed share has no refresh left to end its refusal row.
       for (const mount of shareMountsRef.current) {
         if (!next.some((candidate) => candidate.shareId === mount.shareId)) {
@@ -94,7 +68,7 @@ export function useShareMounts(
       }
       setShareMounts(next);
     },
-    [clearIdentity, onExplorerPathsChanged],
+    [clearIdentity],
   );
   const reloadShareMounts = useCallback(async () => {
     const token = ++shareMountsToken.current;
@@ -263,8 +237,6 @@ export function useShareMounts(
     commitShareMounts(workspaceShareMounts);
   }, [commitShareMounts, workspaceShareMounts]);
 
-  const mountCount = shareMounts.length;
-
   // A failed removal's Try again runs against the mounts the shell holds at
   // that moment, so a share removed meanwhile is not looked up stale.
   const unmountShareRef = useRef<(path: string) => Promise<void>>(async () => undefined);
@@ -288,17 +260,6 @@ export function useShareMounts(
         );
         return;
       }
-      // Reproject tabs/pins exactly like a folder delete — but only when the
-      // folder actually went. When removal could clean up the record alone,
-      // the files are still on disk, and projecting a delete would throw away
-      // path-keyed state (tabs, pins, drafts) for files the user still has.
-      if (folderLeft) {
-        // The record is gone, so the next mount reload sees this share vanish
-        // and would project the delete this branch just refused. Remembered
-        // until that reload consumes it.
-        foldersLeftBehind.current.add(mount.shareId);
-      }
-      onExplorerPathsChanged(shareUnmountProjection({ shareId: mount.shareId, label, folderLeft }));
       await refreshFiles().catch(() => undefined);
       void reloadShareMounts();
       // The record went but its folder stayed, because its label is not one
@@ -313,7 +274,6 @@ export function useShareMounts(
     [
       workspaceId,
       shareMounts,
-      onExplorerPathsChanged,
       refreshFiles,
       reportShellError,
       showSuccessNotice,
@@ -323,30 +283,14 @@ export function useShareMounts(
 
   unmountShareRef.current = unmountShare;
 
-  // A mount was added or its record changed outside this hook.
-  const onMountsChanged = useCallback(() => {
-    void reloadShareMounts();
-    void refreshFiles().catch(() => undefined);
-  }, [reloadShareMounts, refreshFiles]);
-
   return useMemo(
     () => ({
       shareMounts,
-      mountCount,
       mountContentEpoch,
       reloadShareMounts,
       refreshShareMounts,
       unmountShare,
-      onMountsChanged,
     }),
-    [
-      shareMounts,
-      mountCount,
-      mountContentEpoch,
-      reloadShareMounts,
-      refreshShareMounts,
-      unmountShare,
-      onMountsChanged,
-    ],
+    [shareMounts, mountContentEpoch, reloadShareMounts, refreshShareMounts, unmountShare],
   );
 }

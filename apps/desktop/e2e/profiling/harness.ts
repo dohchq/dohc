@@ -8,11 +8,9 @@ import {
   createTempWorkspace,
   openWorkspaceFromFirstRun,
   seedWorkspaceManifest,
-  type TempWorkspace,
-  type WorkspaceSummary,
 } from "../helpers/workspace";
 
-export type FixtureName = "large-flat" | "large-deep" | "big-docs" | "drawings";
+type FixtureName = "big-docs" | "drawings";
 
 export interface SeedManifest {
   schemaVersion: number;
@@ -29,11 +27,8 @@ export interface SeedManifest {
 export interface ProfileContext {
   desktop: LaunchedDesktopApp;
   page: Page;
-  sandbox: TempWorkspace;
   fixtureRoot: string;
-  fixture: FixtureName;
   manifest: SeedManifest;
-  workspace: WorkspaceSummary;
   close(): Promise<void>;
 }
 
@@ -45,10 +40,6 @@ function requiredEnv(name: string): string {
 
 export function profileOutputDir(): string {
   return requiredEnv("DOHC_PROFILE_OUTPUT");
-}
-
-export function fixtureDirectory(name: FixtureName): string {
-  return join(requiredEnv("DOHC_PROFILE_FIXTURES"), name);
 }
 
 export async function readSeedManifest(): Promise<SeedManifest> {
@@ -63,15 +54,11 @@ export function smokeMode(): boolean {
   return process.env.DOHC_PROFILE_SMOKE === "1";
 }
 
-export function interactionDuration(fullMs: number, smokeMs: number): number {
-  return smokeMode() ? smokeMs : fullMs;
-}
-
 export async function prepareFixture(
   name: FixtureName,
   workspaceId: string,
 ): Promise<{ rootPath: string; manifest: SeedManifest }> {
-  const sourcePath = fixtureDirectory(name);
+  const sourcePath = join(requiredEnv("DOHC_PROFILE_FIXTURES"), name);
   const rootPath = join(profileOutputDir(), "workspaces", name, workspaceId);
   await rm(rootPath, { recursive: true, force: true });
   await cp(sourcePath, rootPath, { recursive: true });
@@ -94,18 +81,15 @@ export async function launchFixture(
         rootPath: fixture.rootPath,
       },
     });
-    const workspace = await openWorkspaceFromFirstRun(desktop.page, {
+    await openWorkspaceFromFirstRun(desktop.page, {
       rootPath: fixture.rootPath,
     });
     const launched = desktop;
     return {
       desktop: launched,
       page: launched.page,
-      sandbox,
       fixtureRoot: fixture.rootPath,
-      fixture: name,
       manifest: fixture.manifest,
-      workspace,
       close: () => cleanupDesktopWorkspace(launched, sandbox),
     };
   } catch (error) {

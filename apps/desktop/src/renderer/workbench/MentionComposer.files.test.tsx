@@ -4,7 +4,7 @@ import userEvent from "@testing-library/user-event";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { useState } from "react";
 import { MentionComposer, type AddMessageFiles } from "./MentionComposer";
-import { recordShakes } from "../shakes.testSupport";
+import { recordShakes } from "@dohc/collection-views/testing/record-shakes";
 
 function Harness(props: {
   onAddFiles?: AddMessageFiles;

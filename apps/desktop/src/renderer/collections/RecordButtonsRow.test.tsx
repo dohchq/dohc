@@ -12,11 +12,9 @@ import { afterEach, describe, expect, it, vi } from "vitest";
 import type { CollectionRecord } from "@dohc/workspace-contracts";
 import type { AutomationButtonState } from "@dohc/automation-executor/automation-buttons";
 import type {
-  AutomationRunSettledEvent,
   ListAutomationButtonsResult,
   ListRecordButtonsResult,
   PressAutomationButtonResult,
-  WorkspaceActivityEvent,
 } from "../../ipc/bridgeContract";
 import { deferred } from "../../testing/deferred";
 import { hearListAccount, resetListAccountForTests } from "../listAccount";
@@ -27,7 +25,7 @@ import {
   resetAutomationButtonsForTests,
   useAutomationButtons,
 } from "./useAutomationButtons";
-import { recordShakes } from "../shakes.testSupport";
+import { recordShakes } from "@dohc/collection-views/testing/record-shakes";
 
 const focus = vi.hoisted(() => ({ focused: false }));
 vi.mock("../windowFocus", async (importOriginal) => ({
@@ -51,8 +49,6 @@ function stub(
     | { record: null }
     | { record: CollectionRecord; collectionPath: string; buttons: Button[] },
 ) {
-  const activity = new Set<(event: WorkspaceActivityEvent) => void>();
-  const settled = new Set<(event: AutomationRunSettledEvent) => void>();
   const changed = new Set<(event: { workspaceId: string }) => void>();
   const listed = (buttons: Button[]): ListAutomationButtonsResult => ({
     buttons: buttons.map((button) => ({ ...button, table: null })),
@@ -73,14 +69,8 @@ function stub(
       claimId: "atc_press",
       settled: null,
     })),
-    onWorkspaceActivity: vi.fn((listener: (event: WorkspaceActivityEvent) => void) => {
-      activity.add(listener);
-      return () => activity.delete(listener);
-    }),
-    onAutomationRunSettled: vi.fn((listener: (event: AutomationRunSettledEvent) => void) => {
-      settled.add(listener);
-      return () => settled.delete(listener);
-    }),
+    onWorkspaceActivity: vi.fn(() => () => undefined),
+    onAutomationRunSettled: vi.fn(() => () => undefined),
     onAutomationRunWaiting: vi.fn(() => () => undefined),
     onCollectionAutomationsChanged: vi.fn((listener: (event: { workspaceId: string }) => void) => {
       changed.add(listener);
@@ -88,12 +78,6 @@ function stub(
     }),
     emitChanged: (event: { workspaceId: string }) => {
       for (const listener of [...changed]) listener(event);
-    },
-    emitActivity: (event: WorkspaceActivityEvent) => {
-      for (const listener of [...activity]) listener(event);
-    },
-    emitSettled: (event: AutomationRunSettledEvent) => {
-      for (const listener of [...settled]) listener(event);
     },
     listed,
   };

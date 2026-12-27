@@ -46,7 +46,7 @@ describe("IncrementalMarkdownDocument visual blocks", () => {
       <IncrementalMarkdownDocument
         body={READ_MD}
         components={MARKDOWN_COMPONENTS}
-        workspaceId="ws-1"
+        imageContext={{ workspaceId: "ws-1", docPath: "note.md" }}
       />,
     );
 

@@ -28,7 +28,6 @@ test("profiles opening, typing in, and saving the 250 KiB document", async () =>
     await editor.click();
     await page.keyboard.press(DOCUMENT_END);
     const typedText = "profilex-0123456789-abcdefghij";
-    expect(typedText).toHaveLength(30);
     const typingStartedAt = performance.now();
     await page.keyboard.type(typedText);
     const typingDurationMs = performance.now() - typingStartedAt;

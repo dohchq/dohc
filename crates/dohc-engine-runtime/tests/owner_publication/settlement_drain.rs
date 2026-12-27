@@ -124,17 +124,9 @@ fn observe(
 
 fn admit(store: &mut EngineStore, observed: &Observed, origin: &str, digit: char) {
     let b = &observed.binding;
-    let (before, latest, updated): (String, String, i64) = store
-        .read_with(|conn| {
-            conn.query_row(
-                "SELECT blob_sha256,latest_moment_id,updated_at_ms FROM snapshots WHERE object_id=?1",
-                [&b.object_id],
-                |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?)),
-            )
-        })
-        .unwrap();
     let moment = format!("moment-ydoc-{}", digit.to_string().repeat(64));
     let settled = hex_sha256(observed.settled.as_bytes());
+    let op = host_write(store, b, origin, &moment, &settled);
     let record = serde_json::json!({
         "momentId": moment, "relayDatabaseNamespace": "relay", "binding": b,
         "previousCursor": 0, "terminalCursor": 1, "acceptedEventCount": 1,
@@ -159,27 +151,6 @@ fn admit(store: &mut EngineStore, observed: &Observed, origin: &str, digit: char
             )
         })
         .unwrap();
-    let op = dohc_engine_sync::ReplicationEnvelope {
-        settlement_admission: None,
-        admitted_author_snapshot: None,
-        workspace_id: "workspace".into(),
-        origin_id: origin.into(),
-        origin_seq: 0,
-        relay_seq: None,
-        op_kind: "moment.append".into(),
-        payload: serde_json::json!({
-            "momentId": moment, "versionId": "main", "objectId": b.object_id,
-            "path": b.current_path, "recordedAtMs": 2_000, "operation": "write",
-            "payloadBeforeBlobSha256": before, "payloadBeforePath": b.current_path,
-            "payloadAfterBlobSha256": settled, "payloadAfterPath": b.current_path,
-            "metadata": {"origin": "sync"}, "beforePresent": "present",
-            "beforeObjectId": b.object_id, "beforeVersionId": "main",
-            "beforePath": b.current_path, "beforeBlobSha256": before,
-            "beforeContentKind": "text", "beforeUpdatedAtMs": updated,
-            "beforeLatestMomentId": latest
-        }),
-        recorded_at_ms: 2_000,
-    };
     dohc_engine_sync::apply_replication_envelope(
         store,
         &mut dohc_engine_collab::WriterDocCache::new(),
@@ -364,24 +335,13 @@ impl Drain {
     }
 }
 
-#[derive(Default)]
-struct QuietFeed {
-    pulls: std::sync::atomic::AtomicUsize,
-    second: tokio::sync::Notify,
-    gate: std::sync::Mutex<Option<std::sync::mpsc::Receiver<()>>>,
-}
+struct QuietFeed;
 
 impl dohc_engine_sync::RelayTransport for QuietFeed {
     fn pull(
         &self,
         req: dohc_engine_sync::PullRequest,
     ) -> Result<dohc_engine_sync::PullResponse, dohc_engine_sync::RelayError> {
-        if self.pulls.fetch_add(1, std::sync::atomic::Ordering::SeqCst) == 1 {
-            self.second.notify_one();
-            if let Some(gate) = self.gate.lock().unwrap().take() {
-                let _ = gate.recv();
-            }
-        }
         Ok(dohc_engine_sync::PullResponse {
             work_references: Vec::new(),
             next_reference_after: None,
@@ -457,7 +417,7 @@ fn owed() -> (Vec<String>, Vec<FieldChange>) {
 #[tokio::test]
 async fn a_cancelled_drain_leaves_its_prefix_to_the_next_pull_after_reopen() {
     let mut d = drain().await;
-    let feed = Arc::new(QuietFeed::default());
+    let feed = Arc::new(QuietFeed);
     let tails = d.actor.released_tails();
     tails.pause_validation();
     let token = CancellationToken::new();

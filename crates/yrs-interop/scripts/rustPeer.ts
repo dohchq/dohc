@@ -95,9 +95,6 @@ export class RustPeer {
   }
 
   private request(payload: Record<string, unknown>): Promise<Response> {
-    if (process.env.RUST_PEER_TRACE) {
-      console.error(`>> ${JSON.stringify(payload).slice(0, 160)}`);
-    }
     if (this.dead) return Promise.reject(this.dead);
     return new Promise<Response>((resolve, reject) => {
       const timer = setTimeout(() => {

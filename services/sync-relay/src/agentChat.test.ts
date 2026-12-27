@@ -1,7 +1,5 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { DiscussionActivityHub } from "./discussionActivity";
-import { errorResponse, notFound } from "./errors";
-import { pkceS256Challenge } from "./linkSecurity";
 import { LINK_CHAT_MESSAGE_ID_PREFIX, LINK_CHAT_ORIGIN_PREFIX } from "./relayLogInputs";
 import type { SyncRelayHandler } from "./server";
 import type { SyncRelayStorage } from "./storage";
@@ -21,30 +19,24 @@ import {
   testStorage,
   type ChatOp,
   type HandlerOverrides,
+  TEST_BROWSER_SESSION_LIMITS,
 } from "./testing";
+import { connectLinkAgent, expectRefused, internal, ok } from "./testing/agents";
+import { becomeFileChange } from "./testing/chatHistory";
 
 const OWNER = "acct-owner-agent-chat";
 const MEMBER = "acct-member-agent-chat";
 const workspaceId = "workspace-agent-chat";
 const channelWireId = "wire-team";
-const REDIRECT = "http://127.0.0.1:43110/callback";
-const VERIFIER = "agent-pkce-verifier-0123456789-abcdefghijklmnopqrstuvwxyz";
 const released: HandlerOverrides = {
   publicEditRelease: { version: 1 },
   relayExchangeKey: RELAY_EXCHANGE_KEY,
-  namedBrowserSessionLimits: {
-    maxSessions: 8,
-    retentionMs: 60_000,
-    maxPendingRequests: 4,
-    maxRequestBytes: 8192,
-    maxResponseBytes: 16384,
-    timeoutMs: 1000,
-  },
+  namedBrowserSessionLimits: TEST_BROWSER_SESSION_LIMITS,
 };
 
 afterEach(() => {
   vi.restoreAllMocks();
-  closeTestStorages();
+  return closeTestStorages();
 });
 
 type Fixture = {
@@ -52,7 +44,6 @@ type Fixture = {
   h: SyncRelayHandler;
   activity: DiscussionActivityHub;
   shareId: string;
-  clock: { value: number };
 };
 type Link = { grantId: string; shareId: string; secret: string };
 type Agent = Link & { accessToken: string; resource: string; connectionId: string };
@@ -78,10 +69,10 @@ function appendOwnerOps(storage: SyncRelayStorage, ops: ChatOp[]) {
   ownerSeq += ops.length;
 }
 
-async function fixture(folder = "team"): Promise<Fixture> {
+async function fixture(): Promise<Fixture> {
+  const folder = "team";
   ownerSeq = 0;
   const storage = await testStorage();
-  const clock = { value: 2_000 };
   const activity = new DiscussionActivityHub();
   storage.workspaces.claim({ workspaceId, ownerUserId: OWNER, createdAtMs: 1 });
   appendOwnerOps(storage, [
@@ -98,7 +89,7 @@ async function fixture(folder = "team"): Promise<Fixture> {
   const h = testHandler(storage, {
     ...released,
     discussionActivity: activity,
-    nowMs: () => clock.value,
+    nowMs: () => 2_000,
   });
   const created = await h(
     request(
@@ -114,42 +105,11 @@ async function fixture(folder = "team"): Promise<Fixture> {
     ),
   );
   expect(created.status, await created.clone().text()).toBe(200);
-  return { storage, h, activity, shareId: String((await json(created)).shareId), clock };
+  return { storage, h, activity, shareId: String((await json(created)).shareId) };
 }
 
-async function ok(response: Response): Promise<Record<string, unknown>> {
-  expect(response.status, await response.clone().text()).toBe(200);
-  return json(response);
-}
-
-async function expectRefused(response: Response): Promise<void> {
-  const refusal = errorResponse(notFound());
-  expect({ status: response.status, body: await response.text() }).toEqual({
-    status: refusal.status,
-    body: await refusal.text(),
-  });
-}
-
-function internal(
-  f: Fixture,
-  path: string,
-  body: unknown,
-  init: RequestInit = {},
-): Promise<Response> {
-  return f.h(
-    request(null, `/sync/link/${path}`, {
-      method: "POST",
-      ...init,
-      headers: {
-        "content-type": "application/json",
-        "x-dohc-relay-exchange-key": RELAY_EXCHANGE_KEY,
-      },
-      body: JSON.stringify(body),
-    }),
-  );
-}
-
-async function createLink(f: Fixture, access: string, shareId = f.shareId): Promise<Link> {
+async function createLink(f: Fixture, access: string): Promise<Link> {
+  const { shareId } = f;
   const link = await ok(
     await f.h(request(OWNER, `/sync/${workspaceId}/shares/${shareId}/links`, jsonBody({ access }))),
   );
@@ -160,48 +120,8 @@ async function createLink(f: Fixture, access: string, shareId = f.shareId): Prom
 async function connect(f: Fixture, access: string, given?: Link): Promise<Agent> {
   const link = given ?? (await createLink(f, access));
   const resource = `${SHARE_WEB_ORIGIN}/mcp/s/${link.secret}`;
-  const clientId = String(
-    (
-      await ok(
-        await internal(f, "agent-clients", {
-          registration: "registered",
-          redirectUris: [REDIRECT],
-          clientName: "Helper",
-        }),
-      )
-    ).clientId,
-  );
-  const requestId = String(
-    (
-      await ok(
-        await internal(f, "agent-authorizations", {
-          clientId,
-          resource,
-          redirectUri: REDIRECT,
-          codeChallenge: pkceS256Challenge(VERIFIER),
-          codeChallengeMethod: "S256",
-          state: "s",
-        }),
-      )
-    ).requestId,
-  );
-  const code = String(
-    (await ok(await internal(f, "agent-authorizations/decision", { requestId, decision: "allow" })))
-      .code,
-  );
-  const tokens = await ok(
-    await internal(f, "agent-token", {
-      grantType: "authorization_code",
-      clientId,
-      code,
-      redirectUri: REDIRECT,
-      codeVerifier: VERIFIER,
-      resource,
-    }),
-  );
-  const accessToken = String(tokens.accessToken);
-  const { connectionId } = await ok(await internal(f, "agent-introspect", { accessToken }));
-  return { ...link, accessToken, resource, connectionId: String(connectionId) };
+  const { accessToken, connectionId } = await connectLinkAgent(f, resource, "Helper", "s");
+  return { ...link, accessToken, resource, connectionId };
 }
 
 function post(f: Fixture, agent: Agent, fields: Record<string, unknown> = {}): Promise<Response> {
@@ -214,18 +134,12 @@ function post(f: Fixture, agent: Agent, fields: Record<string, unknown> = {}): P
   });
 }
 
-function wait(
-  f: Fixture,
-  agent: Agent,
-  fields: Record<string, unknown> = {},
-  signal?: AbortSignal,
-): Promise<Response> {
-  return internal(
-    f,
-    "agent-chat/wait",
-    { accessToken: agent.accessToken, resource: agent.resource, ...fields },
-    signal ? { signal } : {},
-  );
+function wait(f: Fixture, agent: Agent, fields: Record<string, unknown> = {}): Promise<Response> {
+  return internal(f, "agent-chat/wait", {
+    accessToken: agent.accessToken,
+    resource: agent.resource,
+    ...fields,
+  });
 }
 
 function watchParks(f: Fixture) {
@@ -270,6 +184,22 @@ async function expectCode(response: Response, status: number, code: string): Pro
   expect(response.status).toBe(status);
   expect(await json(response)).toMatchObject({ code });
 }
+
+// A link agent's wait reads forward. It reads back through the route link visitors use: linkChat.test.ts.
+it("shows a waiting link agent nothing of where other chats have messages", async () => {
+  const f = await fixture();
+  const agent = await connect(f, "read-only");
+  ownerSays(f, "for-agent", "thread-team", "@Helper hello");
+  ownerSays(f, "hidden", "thread-private", "SENTINEL");
+  const answer = async () => await (await wait(f, agent, { timeoutMs: 0 })).text();
+  const asMessage = await answer();
+  expect(JSON.parse(asMessage)).toMatchObject({
+    cursor: f.storage.shareLogHead(workspaceId),
+    messages: [{ messageId: "for-agent" }],
+  });
+  becomeFileChange(f.storage, "owner", ownerSeq - 1);
+  expect(await answer()).toBe(asMessage);
+});
 
 describe("an agent's posts through its link", () => {
   it("records the agent connection as the author under its link principal, whatever the request names", async () => {

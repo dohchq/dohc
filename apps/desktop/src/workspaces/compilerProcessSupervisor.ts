@@ -29,7 +29,6 @@ export interface CompilerProcessRequest {
 }
 export interface CompilerProcessResult {
   stdout: Uint8Array;
-  stderr: Uint8Array;
 }
 export class CompilerProcessError extends Error {
   diagnostics?: string;
@@ -373,7 +372,7 @@ export async function runOwnedCompilerProcess(
           );
           error.diagnostics = Buffer.concat(stderr).toString("utf8");
           reject(error);
-        } else resolve({ stdout: Buffer.concat(stdout), stderr: Buffer.concat(stderr) });
+        } else resolve({ stdout: Buffer.concat(stdout) });
       });
     });
     // Exact input length frames the request. Keep stdin open as a caller-lifetime

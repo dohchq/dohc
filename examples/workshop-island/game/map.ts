@@ -1,4 +1,4 @@
-import type { Region, Spot } from "./world.ts";
+import { WATERS, type Region, type Spot } from "./world.ts";
 
 // The island, one character per 16 px tile. The map is code, not data, so no edit to world.json can change its shape.
 //   ~ sea   b bay   t strait   s stream   , wet sand   . sand   ' grass   : path   # rock   ^ Gull Rock
@@ -88,20 +88,13 @@ export const CHART_TILE: Tile = { x: 12, y: 23 };
 // Tock, Wren's robot, sits on the grass west of the lighthouse.
 export const TOCK_TILE: Tile = { x: 14, y: 25 };
 // The workshop's furniture, the chart's board and Tock: you face these, you never stand on them.
-const PROPS = new Set([
-  "35,15",
-  "35,17",
-  "33,15",
-  `${CHART_TILE.x},${CHART_TILE.y}`,
-  `${TOCK_TILE.x},${TOCK_TILE.y}`,
-]);
-const WATER_SPOT_AT = new Map<string, Spot>([
-  ["20,19", "stream"],
-  ["10,27", "bay"],
-  ["27,10", "strait-1"],
-  ["27,9", "strait-2"],
-  ["27,8", "strait-3"],
-]);
+const tileKey = (tile: Tile) => tile.x + "," + tile.y;
+const PROPS = new Set(
+  [SPOT_TILES.hearth, SPOT_TILES.shelf, SPOT_TILES.board, CHART_TILE, TOCK_TILE].map(tileKey),
+);
+const WATER_SPOT_AT = new Map<string, Spot>(
+  WATERS.map((spot) => [tileKey(SPOT_TILES[spot]), spot]),
+);
 
 export function at(x: number, y: number): string {
   return GRID[y]?.[x] ?? "~";
@@ -162,12 +155,15 @@ export function walkable(x: number, y: number, ground: Ground, from?: Tile): boo
   }
 }
 
-const STEPS: readonly Tile[] = [
-  { x: 1, y: 0 },
-  { x: -1, y: 0 },
-  { x: 0, y: 1 },
-  { x: 0, y: -1 },
-];
+export const STEP = {
+  up: { x: 0, y: -1 },
+  down: { x: 0, y: 1 },
+  left: { x: -1, y: 0 },
+  right: { x: 1, y: 0 },
+};
+export type Facing = keyof typeof STEP;
+// Preserve pathfinding tie order.
+const STEPS = [STEP.right, STEP.left, STEP.down, STEP.up];
 
 // Breadth-first path for click to walk. Returns the steps after `from`, or null when the goal can't be reached.
 export function findPath(from: Tile, goal: Tile, ground: Ground): Tile[] | null {

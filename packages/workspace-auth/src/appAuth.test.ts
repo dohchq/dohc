@@ -1,10 +1,13 @@
+import { postgresAvailable } from "./postgres.test-helper";
 import { readdir, readFile } from "node:fs/promises";
 import pg from "pg";
-import { afterAll, beforeAll, beforeEach, describe, expect, it } from "vitest";
+import { afterAll, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
+import { ACCOUNT_POOL } from "./accountPool";
 import {
   AppSignInInputError,
   createAppAuth,
   purgeAppSignInWorkspaces,
+  SWEEP_BATCH_ROWS,
   sweepAppSignIns,
   type AppAuth,
   type AppSignedIn,
@@ -17,19 +20,7 @@ import type { EmailMessage } from "./smtp";
 // DOHC_REQUIRE_POSTGRES=1 makes that a failure.
 const POSTGRES_URL = process.env.POSTGRES_URL ?? DEV_POSTGRES_URL;
 const MIGRATIONS = new URL("../../workspace-postgres/src/db/migrations/", import.meta.url);
-const probe = new pg.Client({ connectionString: POSTGRES_URL, connectionTimeoutMillis: 30_000 });
-let pgAvailable = false;
-try {
-  await probe.connect();
-  await probe.end();
-  pgAvailable = true;
-} catch (error) {
-  if (process.env.DOHC_REQUIRE_POSTGRES === "1") {
-    throw new Error(`DOHC_REQUIRE_POSTGRES=1 but no Postgres is reachable at ${POSTGRES_URL}.`, {
-      cause: error,
-    });
-  }
-}
+const pgAvailable = await postgresAvailable(POSTGRES_URL);
 
 const SECRET = "app-auth-test-secret-0123456789abcdef";
 const WORKSPACE = "ws-a";
@@ -47,7 +38,6 @@ describe.skipIf(!pgAvailable)("app sign-in codes", () => {
   let pool: pg.Pool;
   let auth: AppAuth;
   const sent: EmailMessage[] = [];
-  let failSends = false;
 
   beforeAll(async () => {
     pool = new pg.Pool({ connectionString: POSTGRES_URL, options: `-c search_path=${schema}` });
@@ -59,7 +49,6 @@ describe.skipIf(!pgAvailable)("app sign-in codes", () => {
       secret: SECRET,
       siteOrigin: "https://share.example.test",
       sendEmail: async (message) => {
-        if (failSends) throw new Error("The mail server refused the message.");
         sent.push(message);
       },
     });
@@ -67,7 +56,6 @@ describe.skipIf(!pgAvailable)("app sign-in codes", () => {
 
   beforeEach(async () => {
     sent.length = 0;
-    failSends = false;
     await pool.query(
       "truncate app_auth_users, app_auth_sessions, app_auth_codes, app_auth_limits cascade",
     );
@@ -493,5 +481,61 @@ describe.skipIf(!pgAvailable)("app sign-in codes", () => {
     await expect(
       auth.resolveSession({ workspaceId: WORKSPACE, appScopeId: APP, token: current.sessionToken }),
     ).resolves.not.toBeNull();
+  });
+
+  it("sweeps more expired rows than one batch, and leaves the rest", async () => {
+    const { appUserId } = await signIn("busy@example.test");
+    await pool.query("truncate app_auth_sessions, app_auth_codes, app_auth_limits");
+    const expired = SWEEP_BATCH_ROWS + 1;
+    const expires = "case when n <= $1 then now() else now() + interval '1 day' end";
+    const rows = "from generate_series(1, $1::int + 3) n";
+    await pool.query(
+      `insert into app_auth_sessions (token_hash, user_id, expires_at) select n, $2, ${expires} ${rows}`,
+      [expired, appUserId],
+    );
+    await pool.query(
+      `insert into app_auth_codes (code_key, workspace_id, code_hash, expires_at)
+       select n, $2, '', ${expires} ${rows}`,
+      [expired, WORKSPACE],
+    );
+    await pool.query(
+      `insert into app_auth_limits (bucket, hits, expires_at) select n, '{}', ${expires} ${rows}`,
+      [expired],
+    );
+    const query = vi.spyOn(pool, "query");
+    await sweepAppSignIns(pool);
+    // Each batch is a statement of its own, so a sweep that stops early keeps what it did.
+    expect(
+      await Promise.all(query.mock.results.map(async ({ value }) => (await value).rowCount)),
+    ).toEqual([SWEEP_BATCH_ROWS, 1, SWEEP_BATCH_ROWS, 1, SWEEP_BATCH_ROWS, 1]);
+    query.mockRestore();
+    const left = await pool.query(
+      `select (select count(*) from app_auth_sessions where expires_at > now())::int as sessions,
+              (select count(*) from app_auth_codes where expires_at > now())::int as codes,
+              (select count(*) from app_auth_limits where expires_at > now())::int as limits`,
+    );
+    expect(left.rows).toEqual([{ sessions: 3, codes: 3, limits: 3 }]);
+  });
+
+  it("purges for longer than the pool lets a statement run", async () => {
+    await send({ email: "pending@example.test" });
+    const limited = new pg.Pool({
+      connectionString: POSTGRES_URL,
+      options: `-c search_path=${schema}`,
+      ...ACCOUNT_POOL,
+      query_timeout: 500,
+      statement_timeout: 500,
+    });
+    const holder = await pool.connect();
+    await holder.query("begin");
+    await holder.query("select from app_auth_codes for update");
+    const purge = expect(purgeAppSignInWorkspaces(limited, [WORKSPACE])).resolves.toBeUndefined();
+    await expect(limited.query("select pg_sleep(5)")).rejects.toThrow("timeout");
+    await expect(limited.query("select pg_sleep(5)")).rejects.toThrow("timeout");
+    await holder.query("commit");
+    holder.release();
+    await purge;
+    expect((await pool.query("select from app_auth_codes")).rowCount).toBe(0);
+    await limited.end();
   });
 });

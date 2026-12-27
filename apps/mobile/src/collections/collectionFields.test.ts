@@ -5,11 +5,19 @@ import {
   dayOf,
   materialPickerDate,
   seeConflict,
+  shownValue,
+  selectOptions,
   utcDayOf,
   valueOf,
 } from "./collectionFields";
 
 describe("a field's value", () => {
+  it("leaves impossible dates alone and keeps years below 100", () => {
+    const shown = (raw: string) => shownValue({ type: "date" }, raw, {});
+    expect(shown("2025-02-29")).toEqual({ kind: "text", text: "2025-02-29" });
+    expect(shown("0099-01-02")).not.toEqual(shown("1999-01-02"));
+  });
+
   it("aligns local calendar dates to UTC midnight for Android MaterialDatePicker", () => {
     const local = dateOf("2026-08-15");
     expect(local).not.toBeNull();
@@ -36,6 +44,13 @@ describe("a field's value", () => {
 
 describe("a field's editor", () => {
   const field = (type: DatasetColumnFieldType, options: string[] = []) => ({ type, options });
+
+  it("keeps selected options available when the schema changes", () => {
+    expect(selectOptions(["A", "B"], ["Archived", "A"])).toEqual(["A", "B", "Archived"]);
+    expect(valueOf(field("multi-select", ["A", "B"]), ["Archived", "A", "B"])).toEqual({
+      value: ["A", "B", "Archived"],
+    });
+  });
 
   it("saves a number as typed, with a decimal point or comma, and nothing for text that isn't one", () => {
     expect(valueOf(field("number"), " 12.5 ")).toEqual({ value: 12.5 });

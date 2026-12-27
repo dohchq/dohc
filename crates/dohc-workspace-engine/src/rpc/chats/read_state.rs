@@ -1,10 +1,9 @@
 use crate::EngineService;
-use crate::rpc::chats::ChatKeysetCursor;
 use crate::rpc::chats::bounded_chat_page_len;
 use crate::rpc::chats::chat_cursor_binding;
+use crate::rpc::chats::chat_page_cursor;
 use crate::rpc::chats::chat_page_limit;
 use crate::rpc::chats::decode_chat_cursor;
-use crate::rpc::chats::encode_chat_cursor;
 use crate::rpc::chats::threads::ChatThreadParams;
 use crate::rpc::chats::threads::thread_b2_json;
 use crate::rpc::request::OperationCancellation;
@@ -16,7 +15,6 @@ use dohc_engine_domain::ChatAgentReadState;
 use dohc_engine_domain::ChatThreadReadState;
 use dohc_engine_domain::MarkAccountThreadRead;
 use dohc_engine_domain::MarkThreadRead;
-use dohc_engine_protocol::error::ErrorCode;
 use dohc_engine_protocol::error::WireError;
 use dohc_engine_protocol::transport::RequestContext;
 use dohc_engine_protocol::wire::WorkspaceHandle;
@@ -113,16 +111,7 @@ fn agent_reader_binding(method: &str, workspace_id: &str, reader: &AgentReader) 
 
 #[derive(Deserialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
-struct ChatAgentUnreadThreadPageParams {
-    reader: ChatAgentReaderParams,
-    page_limit: Option<i64>,
-    #[serde(default, deserialize_with = "deserialize_optional_non_null")]
-    cursor: Option<String>,
-}
-
-#[derive(Deserialize)]
-#[serde(rename_all = "camelCase", deny_unknown_fields)]
-struct ChatAgentRequestPageParams {
+struct ChatAgentPageParams {
     reader: ChatAgentReaderParams,
     page_limit: Option<i64>,
     #[serde(default, deserialize_with = "deserialize_optional_non_null")]
@@ -362,7 +351,7 @@ impl EngineService {
         handle: Option<WorkspaceHandle>,
         params: Value,
     ) -> Result<Value, WireError> {
-        let params: ChatAgentUnreadThreadPageParams = parse(params)?;
+        let params: ChatAgentPageParams = parse(params)?;
         let open = self.open(handle.as_ref())?;
         let workspace_id = open.workspace_id.clone();
         let page_limit = chat_page_limit(params.page_limit)?;
@@ -397,21 +386,9 @@ impl EngineService {
             })
             .collect();
         let included = bounded_chat_page_len(&values)?;
-        let next_cursor = if rows.len() > included {
-            let last = rows
-                .get(included.saturating_sub(1))
-                .ok_or_else(|| WireError::new(ErrorCode::Internal, "state-corrupt"))?;
-            Some(encode_chat_cursor(&ChatKeysetCursor {
-                version: 1,
-                binding,
-                consumed: None,
-                first: last.latest_created_at_ms,
-                second: last.latest_message_id.clone(),
-                third: None,
-            })?)
-        } else {
-            None
-        };
+        let next_cursor = chat_page_cursor(&rows, included, binding, |row| {
+            (row.latest_created_at_ms, row.latest_message_id.clone())
+        })?;
         Ok(json!({
             "threads": values[..included].to_vec(),
             "nextCursor": next_cursor,
@@ -424,7 +401,7 @@ impl EngineService {
         handle: Option<WorkspaceHandle>,
         params: Value,
     ) -> Result<Value, WireError> {
-        let params: ChatAgentRequestPageParams = parse(params)?;
+        let params: ChatAgentPageParams = parse(params)?;
         let open = self.open(handle.as_ref())?;
         let workspace_id = open.workspace_id.clone();
         let page_limit = chat_page_limit(params.page_limit)?;
@@ -459,21 +436,9 @@ impl EngineService {
             })
             .collect();
         let included = bounded_chat_page_len(&values)?;
-        let next_cursor = if rows.len() > included {
-            let last = rows
-                .get(included.saturating_sub(1))
-                .ok_or_else(|| WireError::new(ErrorCode::Internal, "state-corrupt"))?;
-            Some(encode_chat_cursor(&ChatKeysetCursor {
-                version: 1,
-                binding,
-                consumed: None,
-                first: last.created_at_ms,
-                second: last.message_id.clone(),
-                third: None,
-            })?)
-        } else {
-            None
-        };
+        let next_cursor = chat_page_cursor(&rows, included, binding, |request| {
+            (request.created_at_ms, request.message_id.clone())
+        })?;
         Ok(json!({
             "requests": values[..included].to_vec(),
             "nextCursor": next_cursor,

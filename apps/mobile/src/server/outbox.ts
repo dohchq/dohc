@@ -1,5 +1,5 @@
 import type { AccountState, SignIn } from "./account";
-import { isFields, text } from "./api";
+import { count, isFields, text } from "./api";
 import {
   derivedMessageId,
   isRefusalReason,
@@ -57,21 +57,14 @@ import type { ChatMessage } from "./workspaceReads";
  * `stalled`: the server has answered `pending` continuously for longer than the stall threshold; it may still be saved,
  * so it's asked again, more slowly. `saved` and `refused` are settled.
  */
-type OutboxStage = "queued" | "sending" | "saved" | "stalled" | "refused";
+const STAGES = ["queued", "sending", "saved", "stalled", "refused"] as const;
+type OutboxStage = (typeof STAGES)[number];
 
 /** Why an unfinished record waits: no answer or a timeout, a 429 or 5xx, a 404, or any other failure. */
 export type OutboxPause = "offline" | "busy" | "not-found" | "failing";
 
 /** How a record settled. `missing` is a target the server can't find or hides, as reads answer one. */
-type OutboxResult =
-  | { readonly kind: "saved"; readonly threadId: string | null; readonly messageId: string | null }
-  | {
-      readonly kind: "refused";
-      readonly reason: RefusalReason;
-      readonly threadId: string | null;
-      readonly winnerMessageId: string | null;
-    }
-  | { readonly kind: "missing"; readonly reason: string };
+type OutboxResult = Exclude<WriteAnswer, { kind: "pending" }>;
 
 /** The thread, stream, or file a record waits its turn in. */
 interface Target {
@@ -308,7 +301,7 @@ const UNREACHABLE_AFTER = 3;
 /** The most messages from reads the outbox keeps for handing off writes saved later. */
 const OBSERVED_MAX = 1000;
 
-const unfinished = (record: OutboxRecord) =>
+export const unfinished = (record: OutboxRecord) =>
   record.stage === "queued" || record.stage === "sending" || record.stage === "stalled";
 /** A reply still waiting for the thread its outbox post or send will name. */
 const needsThread = (record: OutboxRecord) =>
@@ -381,16 +374,12 @@ export function createOutbox(options: {
   readonly sleep?: (ms: number, signal: AbortSignal) => Promise<void>;
   /** The wait before trying again after `failures` failed or pending answers, or failed changes, in a row. */
   readonly retryMs?: (failures: number) => number;
-  readonly stalledAfterMs?: number;
-  readonly stalledRetryMs?: number;
 }): Outbox {
   const { store } = options;
   const now = options.now ?? Date.now;
   const sleep = options.sleep ?? timerSleep;
   const retryMs =
     options.retryMs ?? ((failures) => Math.min(RETRY_MS * 2 ** (failures - 1), RETRY_MAX_MS));
-  const stalledAfterMs = options.stalledAfterMs ?? STALLED_AFTER_MS;
-  const stalledRetryMs = options.stalledRetryMs ?? STALLED_RETRY_MS;
 
   let status: OutboxState["status"] = "loading";
   const records = new Map<number, OutboxRecord>();
@@ -767,7 +756,7 @@ export function createOutbox(options: {
     const rest = async (stalled: boolean) => {
       failures += 1;
       resting.add(sequence);
-      await pause(stalled ? stalledRetryMs : retryMs(failures), own.signal);
+      await pause(stalled ? STALLED_RETRY_MS : retryMs(failures), own.signal);
       resting.delete(sequence);
     };
     try {
@@ -857,7 +846,7 @@ export function createOutbox(options: {
           pendingSince ??= now();
           const since = pendingSince;
           const stage =
-            sent.stage === "stalled" || now() - since >= stalledAfterMs ? "stalled" : "sending";
+            sent.stage === "stalled" || now() - since >= STALLED_AFTER_MS ? "stalled" : "sending";
           await commit(
             sequence,
             (current) =>
@@ -1327,12 +1316,14 @@ export function createOutbox(options: {
           owed = damaged
             ? []
             : owed.filter((left) => !accounts.some((account) => sameAccount(left, account)));
-          await leave(damaged ? null : accounts.filter((account) => account !== null));
-          // Held until the sign-in has ended, so nothing is added for the account meanwhile, and while a failed Sign
-          // out's rows stay.
-          if (epoch !== at) return;
-          held = owed.length > 0;
-          await load();
+          try {
+            await leave(damaged ? null : accounts.filter((account) => account !== null));
+          } finally {
+            if (epoch === at) {
+              held = owed.length > 0;
+              await load();
+            }
+          }
         },
         () => {
           // Recorded whatever Sign out has started since: the queue runs each Sign out's delete in order, so none
@@ -1438,18 +1429,7 @@ function shows(
   return question === undefined || question.decisionState === "resolved";
 }
 
-const count = (value: unknown): value is number =>
-  typeof value === "number" && Number.isSafeInteger(value) && value >= 0;
-
-const STAGES: ReadonlySet<string> = new Set<OutboxStage>([
-  "queued",
-  "sending",
-  "saved",
-  "stalled",
-  "refused",
-]);
-const isStage = (value: unknown): value is OutboxStage =>
-  typeof value === "string" && STAGES.has(value);
+const isStage = (value: unknown): value is OutboxStage => STAGES.some((stage) => stage === value);
 const id = (value: unknown): value is string => text(value, 256);
 const idOrNull = (value: unknown): value is string | null => value === null || id(value);
 

@@ -1,7 +1,6 @@
 import { parseApprovalAgent } from "@dohc/security-contract/approval-provenance";
-import { createHash } from "node:crypto";
 import { APP_BACKEND_BULK_LIMITS, appBackendLimit } from "@dohc/security-contract/app-backend";
-import { journalEventStorageBytes } from "./journal.js";
+import { journalEventStorageBytes, eventHash, checkpointHash } from "./journal.js";
 import type { DatasetApprover, DatasetCursor, JournalExportRecord } from "./journal.js";
 import { DATASET_AUTOMATION_CHAIN_DEPTH, type DatasetActor } from "./dataset-automation-claims.js";
 
@@ -40,7 +39,6 @@ export function parseRecoveryHistoryRecord(
   };
 }
 
-const hash = (s: string) => createHash("sha256").update(s).digest("hex");
 export function invalidRecovery(reason: string): never {
   throw new Error(`dohc could not read this recovery file: ${reason}`);
 }
@@ -100,16 +98,7 @@ function recoveryApprover(v: unknown): DatasetApprover {
     approvedAtMs: recoveryInteger(r.approvedAtMs),
   };
 }
-export function equalRecoveryCursor(a: DatasetCursor, b: DatasetCursor): boolean {
-  return (
-    a.workspaceId === b.workspaceId &&
-    a.datasetId === b.datasetId &&
-    a.hostEpoch === b.hostEpoch &&
-    a.approvedRevisionHash === b.approvedRevisionHash &&
-    a.revision === b.revision &&
-    a.digest === b.digest
-  );
-}
+export { sameCursor as equalRecoveryCursor } from "./journal.js";
 /** Metadata only; the caller must separately verify the streamed blob's length and hash. */
 export function parseRecoveryJournalRecord(
   value: unknown,
@@ -149,24 +138,7 @@ export function parseRecoveryJournalRecord(
         : c.revision !== 0
     )
       return invalidRecovery("checkpoint ancestry differs.");
-    const actual = hash(
-      JSON.stringify([
-        "dohc-dataset-checkpoint-v1",
-        c.workspaceId,
-        c.datasetId,
-        c.hostEpoch,
-        c.approvedRevisionHash,
-        c.revision,
-        p
-          ? [p.workspaceId, p.datasetId, p.hostEpoch, p.approvedRevisionHash, p.revision, p.digest]
-          : null,
-        sha256,
-        hash(source),
-        hash(schemaSql),
-        hash(definitionJson),
-        capacityBytes,
-      ]),
-    );
+    const actual = checkpointHash(c, sha256, source, schemaSql, definitionJson, capacityBytes, p);
     if (actual !== c.digest) return invalidRecovery("checkpoint digest differs.");
     const recordedAtMs = r.recordedAtMs === undefined ? undefined : recoveryInteger(r.recordedAtMs);
     return {
@@ -222,29 +194,6 @@ export function parseRecoveryJournalRecord(
   )
     return invalidRecovery("invalid attachment references.");
   const attachedFileIds = [...r.attachedFileIds].sort() as string[];
-  if (
-    hash(
-      JSON.stringify([
-        "dohc-dataset-event-v1",
-        c.workspaceId,
-        c.datasetId,
-        c.hostEpoch,
-        c.approvedRevisionHash,
-        c.revision,
-        previousDigest,
-        proposalId,
-        operation,
-        callerKey,
-        idempotencyKey,
-        payloadSha256,
-        hash(resultJson),
-        changesetSha256,
-        attachedFileIds,
-        recordedAtMs,
-      ]),
-    ) !== c.digest
-  )
-    return invalidRecovery("event digest differs.");
   const metadata = {
     proposalId,
     operation,
@@ -256,6 +205,8 @@ export function parseRecoveryJournalRecord(
     attachedFileIds,
     recordedAtMs,
   };
+  if (eventHash({ cursor: c, previousDigest, ...metadata }) !== c.digest)
+    return invalidRecovery("event digest differs.");
   const storageBytes = journalEventStorageBytes(
     { ...c, revision: c.revision - 1, digest: previousDigest },
     metadata,

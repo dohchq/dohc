@@ -1,7 +1,6 @@
 import type {
   OwnerLiveQuarantine,
   SaveOwnerLiveRecoveryCopyResult,
-  StopOwnerLiveDocumentResult,
 } from "../../ipc/bridgeContract";
 import { bridge } from "../bridge";
 
@@ -97,12 +96,12 @@ export const canWriteKeptEditsAgain = (row: OwnerLiveQuarantine): boolean =>
 
 // Runs `step` for each row `takes`, naming each one that fails by its file,
 // and each one whose answer says it `worked`.
-async function eachRow(
+async function eachRow<Answer>(
   rows: readonly OwnerLiveQuarantine[],
   takes: (row: OwnerLiveQuarantine) => boolean,
-  step: (row: OwnerLiveQuarantine) => Promise<unknown>,
-  tell?: (row: OwnerLiveQuarantine, answer: unknown) => LiveTold,
-  worked: (answer: unknown) => boolean = () => true,
+  step: (row: OwnerLiveQuarantine) => Promise<Answer>,
+  tell?: (row: OwnerLiveQuarantine, answer: Answer) => LiveTold,
+  worked: (answer: Answer) => boolean = () => true,
 ): Promise<LiveTryAgain> {
   const result: LiveTryAgain = { tried: 0, failed: [], told: [], done: [] };
   for (const row of rows.filter(takes)) {
@@ -146,7 +145,7 @@ export const writeKeptEditsAgain = (workspaceId: string, rows: readonly OwnerLiv
         again: { objectId: row.objectId, recovery: "not-written" },
       }),
     undefined,
-    (answer) => (answer as StopOwnerLiveDocumentResult).keptEdits === "recovered",
+    (answer) => answer.keptEdits === "recovered",
   );
 
 /** Saves a copy of the kept edits next to each page's file a Stop could not write. */
@@ -156,7 +155,7 @@ export const saveKeptEditsCopy = (workspaceId: string, rows: readonly OwnerLiveQ
     unwrittenKeptEdits,
     (row) =>
       bridge().saveOwnerLiveRecoveryCopy({ workspaceId, path: row.path, incident: row.incident }),
-    (row, answer) => savedCopyTold(row.path, answer as SaveOwnerLiveRecoveryCopyResult),
+    (row, answer) => savedCopyTold(row.path, answer),
   );
 
 // Where a saved copy is. Without a readable copy the edits are in a package

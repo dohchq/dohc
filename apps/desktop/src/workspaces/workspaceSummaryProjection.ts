@@ -185,13 +185,6 @@ export function workspaceSummaryFor(entry: RegistryEntry): WorkspaceSummary {
   });
 }
 
-/** Project the whole registry. */
-export function workspaceSummariesFrom(entries: readonly RegistryEntry[]): WorkspaceSummary[] {
-  return entries.map(workspaceSummaryFor);
-}
-
-// The recovery folder a rebuild saved into, when the record names one inside
-// the copy's recovery root.
 // A membership's file levels from the reach stored with it, mirroring
 // `grantLevels` so the renderer knows per-path editability without re-reading
 // the registry. An unreadable stored reach gives no level anywhere.
@@ -235,6 +228,7 @@ function storedGroupLevels(
   };
 }
 
+// Only show a rebuild's recovery folder inside this copy's recovery root.
 function accessSaved(raw: unknown): { accessSaved?: { folder: string; count: number } } {
   if (
     !isRecord(raw) ||

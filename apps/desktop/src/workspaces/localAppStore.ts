@@ -1,4 +1,4 @@
-import { createHash } from "node:crypto";
+import { sha256Hex } from "@dohc/workspace-core/hash";
 import {
   parseAppPublicationCandidate,
   type AppPublicationCandidate,
@@ -51,7 +51,7 @@ export interface LocalAppHistoryEntry {
   savedAtMs: number;
 }
 export interface LocalAppStoredHistory {
-  row: LocalAppHistoryEntry;
+  appRoot: string;
   prepared: LocalAppPrepared;
   rootRevision: number;
 }
@@ -79,7 +79,6 @@ export interface AppAccessApproval {
 }
 type StoredAccess = { window: boolean; agent: ApprovalAgent | null; atMs?: number };
 type Root = { revision: number; active_kind: string | null; active_publication_id: string | null };
-const hash = (value: Uint8Array) => createHash("sha256").update(value).digest("hex");
 export const MAX_LOCAL_APP_HISTORY_PER_ROOT = 3;
 const DEFAULT_MAX_HISTORY_BYTES = 64 * 1024 * 1024;
 
@@ -138,10 +137,14 @@ export function createLocalAppStore(options: {
           where,
       ).all(...values) as StoredRow[]
     ).map((value) => decode(storage, value));
-  const root = (appRoot: string) =>
-    sql(
+  function root(appRoot: string, expectedRevision?: number) {
+    const value = sql(
       "SELECT revision,active_kind,active_publication_id FROM local_app_roots WHERE app_root=?",
     ).get(appRoot) as Root | undefined;
+    if (expectedRevision !== undefined && (value?.revision ?? 0) !== expectedRevision)
+      throw new Error("This app approval changed. Prepare the app again.");
+    return value;
+  }
   function nextRevision(appRoot: string) {
     const next = (root(appRoot)?.revision ?? 0) + 1;
     if (!Number.isSafeInteger(next) || next < 1)
@@ -254,17 +257,8 @@ export function createLocalAppStore(options: {
     return matches[0];
   }
   function row(publicationId: string, expected?: number) {
-    const value = lookup(publicationId),
-      authority = value && root(value.appRoot);
-    if (
-      !value ||
-      !value.active ||
-      !authority ||
-      authority.active_kind !== value.kind ||
-      authority.active_publication_id !== publicationId ||
-      authority.revision !== value.authorityRevision ||
-      (expected !== undefined && expected !== authority.revision)
-    )
+    const value = lookup(publicationId);
+    if (!value || !held(value) || (expected !== undefined && expected !== value.authorityRevision))
       throw new Error("This app approval changed. Prepare the app again.");
     return value;
   }
@@ -328,7 +322,7 @@ export function createLocalAppStore(options: {
         !stored ||
         !(stored.content instanceof Uint8Array) ||
         stored.content.byteLength !== metadata.byteLength ||
-        hash(stored.content) !== metadata.sha256
+        sha256Hex(stored.content) !== metadata.sha256
       )
         throw new Error("App bundle integrity check failed.");
       return { ...metadata, bytes: Uint8Array.from(stored.content) };
@@ -348,9 +342,6 @@ export function createLocalAppStore(options: {
     ).all(...values) as Pick<HistoryRow, "publication_id" | "storage_bytes">[];
     let bytes = 0;
     for (const entry of removed) {
-      sql("DELETE FROM local_app_history_artifacts WHERE publication_id=?").run(
-        entry.publication_id,
-      );
       sql("DELETE FROM local_app_history WHERE publication_id=?").run(entry.publication_id);
       bytes += entry.storage_bytes;
     }
@@ -414,8 +405,7 @@ export function createLocalAppStore(options: {
   }
   function assertRootRevision(appRoot: string, expectedRevision: number) {
     options.assertCurrent();
-    if ((root(appRoot)?.revision ?? 0) !== expectedRevision)
-      throw new Error("This app approval changed. Prepare the app again.");
+    root(appRoot, expectedRevision);
   }
   function readPublication(publicationId: string) {
     const checked = row(publicationId);
@@ -428,8 +418,6 @@ export function createLocalAppStore(options: {
       publicationId,
       authorityRevision: checked.authorityRevision,
       appRoot: checked.appRoot,
-      kind: checked.kind,
-      resourceId: checked.resourceId,
       candidate: checked.candidate,
       files,
     };
@@ -468,12 +456,7 @@ export function createLocalAppStore(options: {
       const candidate = candidateOf(publicationId, stored.candidate);
       const files = readArtifacts("local_app_history_artifacts", publicationId, candidate);
       return {
-        row: {
-          publicationId: stored.publication_id,
-          appRoot: stored.app_root,
-          sourceRevision: candidate.sourceRevision,
-          savedAtMs: stored.saved_at_ms,
-        },
+        appRoot: stored.app_root,
         prepared: { candidate, files },
         rootRevision: root(stored.app_root)?.revision ?? 0,
       };
@@ -516,7 +499,6 @@ export function createLocalAppStore(options: {
         assertRootRevision(candidate.appRoot, input.expectedAuthorityRevision);
       const atRoot = list(candidate.appRoot),
         previous = atRoot.find((value) => value.kind === input.kind);
-      const displaced = atRoot.find((value) => value.kind !== input.kind && held(value));
       if (input.prepared.files.length !== candidate.files.length)
         throw new Error("App bundle files changed. Prepare the app again.");
       const files = candidate.files.map((metadata) => {
@@ -526,20 +508,20 @@ export function createLocalAppStore(options: {
           matches.length !== 1 ||
           !file ||
           file.bytes.byteLength !== metadata.byteLength ||
-          hash(file.bytes) !== metadata.sha256
+          sha256Hex(file.bytes) !== metadata.sha256
         )
           throw new Error("App bundle files changed. Prepare the app again.");
         return { path: file.path, bytes: Uint8Array.from(file.bytes) };
       });
-      const outgoing =
-        previous && held(previous) ? previous : displaced && held(displaced) ? displaced : null;
+      const displaced = atRoot.find((value) => value.kind !== input.kind && held(value));
+      const outgoing = previous && held(previous) ? previous : (displaced ?? null);
       // An update within the access keeps who gave it. A person who approves gives it anew.
       const access =
         outgoing && !input.by.window ? storedAccess(outgoing.publicationId) : grantedNow(input.by);
       const json = JSON.stringify(candidate),
         provenance = JSON.stringify({
           agent: parseApprovalAgent(input.by.agent),
-          committedCandidateDigest: createHash("sha256").update(json).digest("hex"),
+          committedCandidateDigest: sha256Hex(json),
           sourceRevision: candidate.sourceRevision,
           capabilities: candidate.capabilities,
           access,
@@ -563,12 +545,7 @@ export function createLocalAppStore(options: {
           options.assertCurrent();
           // Read here, so an approval that ended or narrowed since the app was prepared counts.
           checkApproval(candidate, input.by);
-          const currentRoot = root(candidate.appRoot);
-          if (
-            input.expectedAuthorityRevision !== undefined &&
-            (currentRoot?.revision ?? 0) !== input.expectedAuthorityRevision
-          )
-            throw new Error("This app approval changed. Prepare the app again.");
+          const currentRoot = root(candidate.appRoot, input.expectedAuthorityRevision);
           const count = Number(
             sql(
               "SELECT count(*) AS count FROM local_app_roots WHERE active_publication_id IS NOT NULL",
@@ -700,9 +677,7 @@ export function createLocalAppStore(options: {
       const { authorityRevision, appRoot, files } = readPublication(publicationId);
       return { publicationId, authorityRevision, appRoot, files };
     },
-    verificationPublication(publicationId: string) {
-      return readPublication(publicationId);
-    },
+    verificationPublication: readPublication,
     deleteResources(kind: LocalAppKind, resourceId: string) {
       options.assertCurrent();
       const storage = source(kind);

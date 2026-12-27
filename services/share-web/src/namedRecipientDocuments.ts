@@ -1,41 +1,29 @@
+import { parseNamedLiveBrowserClientLimits } from "./namedLiveBrowserClient";
+import {
+  type NamedClientOptions,
+  createAccountDoor,
+  createNamedRelayCalls,
+  refuse,
+  liveUnavailable as unavailable,
+} from "./namedRelayCalls";
+import { isRecord } from "@dohc/workspace-core/records";
 import { readBoundedJson } from "@dohc/service-http";
 import { parseLiveUpdateIdentifier } from "@dohc/live-session-contract/live-update-admission";
 import { namedAccountCookie } from "./namedAccountCookie";
-import {
-  parseNamedLiveBrowserClientLimits,
-  type NamedLiveBrowserClientLimits,
-} from "./namedLiveBrowserClient";
-import { createAccountDoor, createNamedRelayCalls } from "./namedRelayCalls";
 import {
   parseNamedLiveBrowserLimits,
   type NamedLiveBrowserLimits,
 } from "@dohc/ydoc-projection/named-live-browser-transport";
 
-export function createNamedRecipientDocumentsClient(options: {
-  relayUrl: string;
-  publicOrigin: string;
-  exchangeKey: string;
-  limits: NamedLiveBrowserClientLimits;
-  browserLimits: NamedLiveBrowserLimits;
-  fetchRelay(request: Request): Promise<Response>;
-}) {
+export function createNamedRecipientDocumentsClient(
+  options: NamedClientOptions & { browserLimits: NamedLiveBrowserLimits },
+) {
   const limits = parseNamedLiveBrowserClientLimits(options.limits),
     browserLimits = parseNamedLiveBrowserLimits(options.browserLimits);
   const door = createAccountDoor(options, "Invalid named navigation configuration.");
-  const refuse = () =>
-    Response.json(
-      { ok: false, error: "not found" },
-      { status: 404, headers: { "cache-control": "private, no-store" } },
-    );
-  const unavailable = () =>
-    Response.json(
-      { ok: false, error: "unavailable" },
-      { status: 503, headers: { "cache-control": "private, no-store" } },
-    );
   const calls = createNamedRelayCalls({
     maxPending: limits.maxPendingRequests,
     timeoutMs: limits.timeoutMs,
-    unrefDeadline: false,
     refuse,
     unavailable,
     fetchRelay: (input) => options.fetchRelay(input),
@@ -45,22 +33,16 @@ export function createNamedRecipientDocumentsClient(options: {
     if (
       url.pathname !== "/api/live/named-documents" ||
       request.method !== "POST" ||
-      !door.admits(request) ||
-      calls.full
+      !door.admits(request)
     )
       return refuse();
     const cookie = namedAccountCookie(request.headers.get("cookie"), options.publicOrigin);
     if (!cookie) return refuse();
+    if (calls.full) return unavailable();
     return calls.run(request, async (signal, relay) => {
       const input = await readBoundedJson(request, limits.maxRequestBytes, signal);
-      if (
-        !input ||
-        typeof input !== "object" ||
-        Array.isArray(input) ||
-        Object.keys(input).join() !== "grantId"
-      )
-        return refuse();
-      const grantId = parseLiveUpdateIdentifier((input as Record<string, unknown>).grantId);
+      if (!isRecord(input) || Object.keys(input).join() !== "grantId") return refuse();
+      const grantId = parseLiveUpdateIdentifier(input.grantId);
       const response = await relay(
         door.relayRequest("/sync/live/named-documents", {
           method: "POST",
@@ -94,14 +76,12 @@ export function createNamedRecipientDocumentsClient(options: {
         return refuse();
       const result = await readBoundedJson(response, limits.maxResponseBytes, signal);
       if (
-        !result ||
-        typeof result !== "object" ||
-        Array.isArray(result) ||
+        !isRecord(result) ||
         Object.keys(result).sort().join() !==
           "access,files,grantId,shareId,sharerName,subjectName,userId,workspaceId"
       )
         return refuse();
-      const data = result as Record<string, unknown>;
+      const data = result;
       for (const key of ["grantId", "shareId", "userId", "workspaceId"])
         parseLiveUpdateIdentifier(data[key]);
       if (

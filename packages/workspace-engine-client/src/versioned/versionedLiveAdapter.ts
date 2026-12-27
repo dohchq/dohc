@@ -137,15 +137,56 @@ class VersionedAdapterCapabilityError extends Error {
   }
 }
 
+/** Content the engine holds, for a file whose bytes it reads and writes itself. */
+export interface StoredContent {
+  sha256: string;
+}
+
+export type EngineReplacement =
+  | (StoredContent & { diskSha256: null; keepAs: null })
+  | ((StoredContent | { bytes: Uint8Array }) & {
+      diskSha256: string;
+      diskIdentity: string;
+      moveReceiptId?: string;
+      keepAs: string;
+    });
+
 export interface AdapterWriteMetadata {
   origin: VersionedOrigin;
   summary?: string;
   correlationId?: string;
 }
 
+function metadataParams({ origin, summary, correlationId }: AdapterWriteMetadata) {
+  return {
+    origin,
+    ...(summary !== undefined ? { summary } : {}),
+    ...(correlationId !== undefined ? { correlationId } : {}),
+  };
+}
+
+interface PathClearConditions {
+  expectedPathClearSinceOrder?: number;
+  expectedPathClearObjectId?: string;
+  expectedPathClearHeadMomentId?: string;
+}
+
+function pathClearParams(input: PathClearConditions) {
+  return {
+    ...(input.expectedPathClearSinceOrder !== undefined
+      ? { expectedPathClearSinceOrder: input.expectedPathClearSinceOrder }
+      : {}),
+    ...(input.expectedPathClearObjectId !== undefined
+      ? { expectedPathClearObjectId: input.expectedPathClearObjectId }
+      : {}),
+    ...(input.expectedPathClearHeadMomentId !== undefined
+      ? { expectedPathClearHeadMomentId: input.expectedPathClearHeadMomentId }
+      : {}),
+  };
+}
+
 export interface VersionedLiveAdapterOptions {
   workspaceId: string;
-  createId?: (kind: "conflict" | "moment" | "object" | "version") => string;
 }
 
 const CONFLICT_HYDRATION_CONCURRENCY = 8;
@@ -185,7 +226,7 @@ function hydratedConflictByteCost(conflict: ConflictRecord): number {
   for (const state of [conflict.base, conflict.current, conflict.incoming]) {
     const snapshot = state.snapshot;
     if (snapshot === null) continue;
-    total += snapshot.text === null ? snapshot.byteLength : snapshot.text.length;
+    total += snapshot.byteLength;
   }
   return total;
 }
@@ -217,7 +258,6 @@ export class VersionedLiveAdapter implements HistoryOperationsStore {
   readonly workspace: WorkspaceHandle;
   readonly workspaceId: string;
   private readonly requester: WorkspaceDaemonRequester;
-  private readonly createId: NonNullable<VersionedLiveAdapterOptions["createId"]>;
 
   /** Read only the recorded writes, never unrelated workspace drafts. */
   async sharedFileUpdateStates(
@@ -268,22 +308,16 @@ export class VersionedLiveAdapter implements HistoryOperationsStore {
     this.requester = new WorkspaceDaemonRequester(client);
     this.workspace = workspace;
     this.workspaceId = options.workspaceId;
-    this.createId = options.createId ?? ((kind) => `${kind}-${randomUUID()}`);
   }
 
   static async openWorkspace(
     client: MinimalDaemonClient,
     input: WorkspaceOpenParams,
-    options: Omit<VersionedLiveAdapterOptions, "workspaceId"> = {},
   ): Promise<VersionedLiveAdapter> {
     const requester = new WorkspaceDaemonRequester(client);
     const raw = await requester.request(WORKSPACE_METHOD.open, input);
     const opened = decodeWorkspaceResult(WORKSPACE_METHOD.open, raw);
-    const adapter = new VersionedLiveAdapter(client, opened.workspace, {
-      ...options,
-      workspaceId: input.workspaceId,
-    });
-    return adapter;
+    return new VersionedLiveAdapter(client, opened.workspace, { workspaceId: input.workspaceId });
   }
 
   async request<M extends VersionedMethod>(
@@ -432,7 +466,7 @@ export class VersionedLiveAdapter implements HistoryOperationsStore {
   }): Promise<VersionRecord> {
     this.assertWorkspace(input.workspaceId);
     const answer = await this.request(VERSIONED_METHOD.versionsCreateNamed, input, {
-      idempotencyKey: this.createId("version"),
+      idempotencyKey: `version-${randomUUID()}`,
     });
     if ("blocked" in answer)
       throw new VersionFilesError({ kind: "blocked", files: answer.blocked });
@@ -474,23 +508,22 @@ export class VersionedLiveAdapter implements HistoryOperationsStore {
     return records;
   }
 
-  async writeTextFile(input: {
-    workspaceId: string;
-    versionId: string;
-    path: string;
-    text: string;
-    publish?: boolean;
-    createOnly?: boolean;
-    expectedSha256?: string;
-    expectedPathClearSinceOrder?: number;
-    expectedPathClearObjectId?: string;
-    expectedPathClearHeadMomentId?: string;
-    requestId?: string;
-    restoreBeforeMomentId?: string;
-    metadata: AdapterWriteMetadata;
-    author?: WriteAuthor | null;
-    momentId?: string;
-  }): Promise<VersionedMethodResultMap["versionedText.write"]> {
+  async writeTextFile(
+    input: PathClearConditions & {
+      workspaceId: string;
+      versionId: string;
+      path: string;
+      text: string;
+      publish?: boolean;
+      createOnly?: boolean;
+      expectedSha256?: string;
+      requestId?: string;
+      restoreBeforeMomentId?: string;
+      metadata: AdapterWriteMetadata;
+      author?: WriteAuthor | null;
+      momentId?: string;
+    },
+  ): Promise<VersionedMethodResultMap["versionedText.write"]> {
     this.assertWorkspace(input.workspaceId);
     const requestId = input.requestId ?? randomUUID();
     const params = {
@@ -499,24 +532,12 @@ export class VersionedLiveAdapter implements HistoryOperationsStore {
       path: input.path,
       ...(input.publish !== undefined ? { publish: input.publish } : {}),
       ...(input.expectedSha256 !== undefined ? { expectedSha256: input.expectedSha256 } : {}),
-      ...(input.expectedPathClearSinceOrder !== undefined
-        ? { expectedPathClearSinceOrder: input.expectedPathClearSinceOrder }
-        : {}),
-      ...(input.expectedPathClearObjectId !== undefined
-        ? { expectedPathClearObjectId: input.expectedPathClearObjectId }
-        : {}),
-      ...(input.expectedPathClearHeadMomentId !== undefined
-        ? { expectedPathClearHeadMomentId: input.expectedPathClearHeadMomentId }
-        : {}),
+      ...pathClearParams(input),
       ...(input.createOnly !== undefined ? { createOnly: input.createOnly } : {}),
       ...(input.restoreBeforeMomentId !== undefined
         ? { restoreBeforeMomentId: input.restoreBeforeMomentId }
         : {}),
-      origin: input.metadata.origin,
-      ...(input.metadata.summary !== undefined ? { summary: input.metadata.summary } : {}),
-      ...(input.metadata.correlationId !== undefined
-        ? { correlationId: input.metadata.correlationId }
-        : {}),
+      ...metadataParams(input.metadata),
       ...(input.author ? { author: input.author } : {}),
       ...(input.momentId !== undefined ? { momentId: input.momentId } : {}),
     };
@@ -540,34 +561,33 @@ export class VersionedLiveAdapter implements HistoryOperationsStore {
     );
   }
 
-  async writeBinaryFile(input: {
-    workspaceId: string;
-    versionId: string;
-    path: string;
-    bytes: Uint8Array;
-    createOnly?: boolean;
-    expectedSha256?: string;
-    expectedPathClearSinceOrder?: number;
-    expectedPathClearObjectId?: string;
-    expectedPathClearHeadMomentId?: string;
-    requestId?: string;
-    restoreBeforeMomentId?: string;
-    metadata: AdapterWriteMetadata;
-    author?: WriteAuthor | null;
-    momentId?: string;
-  }): Promise<VersionedMethodResultMap["versionedBinary.write"]> {
+  async writeBinaryFile(
+    input: PathClearConditions & {
+      workspaceId: string;
+      versionId: string;
+      path: string;
+      bytes: Uint8Array;
+      createOnly?: boolean;
+      expectedSha256?: string;
+      requestId?: string;
+      restoreBeforeMomentId?: string;
+      metadata: AdapterWriteMetadata;
+      author?: WriteAuthor | null;
+      momentId?: string;
+    },
+  ): Promise<VersionedMethodResultMap["versionedBinary.write"]> {
     this.assertWorkspace(input.workspaceId);
     const requestId = input.requestId ?? randomUUID();
-    const pathClear = {
-      ...(input.expectedPathClearSinceOrder !== undefined
-        ? { expectedPathClearSinceOrder: input.expectedPathClearSinceOrder }
-        : {}),
-      ...(input.expectedPathClearObjectId !== undefined
-        ? { expectedPathClearObjectId: input.expectedPathClearObjectId }
-        : {}),
-      ...(input.expectedPathClearHeadMomentId !== undefined
-        ? { expectedPathClearHeadMomentId: input.expectedPathClearHeadMomentId }
-        : {}),
+    const params = {
+      workspaceId: input.workspaceId,
+      versionId: input.versionId,
+      path: input.path,
+      ...(input.createOnly !== undefined ? { createOnly: input.createOnly } : {}),
+      ...(input.expectedSha256 !== undefined ? { expectedSha256: input.expectedSha256 } : {}),
+      ...metadataParams(input.metadata),
+      ...(input.author ? { author: input.author } : {}),
+      ...(input.momentId !== undefined ? { momentId: input.momentId } : {}),
+      ...pathClearParams(input),
       ...(input.restoreBeforeMomentId !== undefined
         ? { restoreBeforeMomentId: input.restoreBeforeMomentId }
         : {}),
@@ -577,45 +597,18 @@ export class VersionedLiveAdapter implements HistoryOperationsStore {
       return this.request(
         VERSIONED_METHOD.binaryWriteBlob,
         {
-          workspaceId: input.workspaceId,
-          versionId: input.versionId,
-          path: input.path,
-          ...(input.createOnly !== undefined ? { createOnly: input.createOnly } : {}),
-          ...(input.expectedSha256 !== undefined ? { expectedSha256: input.expectedSha256 } : {}),
-          ...pathClear,
+          ...params,
           sha256,
           ...(input.metadata.origin === "restore"
             ? {}
             : { bytesBase64: Buffer.from(input.bytes).toString("base64") }),
-          origin: input.metadata.origin,
-          ...(input.metadata.summary !== undefined ? { summary: input.metadata.summary } : {}),
-          ...(input.metadata.correlationId !== undefined
-            ? { correlationId: input.metadata.correlationId }
-            : {}),
-          ...(input.author ? { author: input.author } : {}),
-          ...(input.momentId !== undefined ? { momentId: input.momentId } : {}),
         },
         { idempotencyKey: requestId },
       );
     }
     return this.request(
       VERSIONED_METHOD.binaryWrite,
-      {
-        workspaceId: input.workspaceId,
-        versionId: input.versionId,
-        path: input.path,
-        ...(input.createOnly !== undefined ? { createOnly: input.createOnly } : {}),
-        ...(input.expectedSha256 !== undefined ? { expectedSha256: input.expectedSha256 } : {}),
-        ...pathClear,
-        bytes: Array.from(input.bytes),
-        origin: input.metadata.origin,
-        ...(input.metadata.summary !== undefined ? { summary: input.metadata.summary } : {}),
-        ...(input.metadata.correlationId !== undefined
-          ? { correlationId: input.metadata.correlationId }
-          : {}),
-        ...(input.author ? { author: input.author } : {}),
-        ...(input.momentId !== undefined ? { momentId: input.momentId } : {}),
-      },
+      { ...params, bytes: Array.from(input.bytes) },
       { idempotencyKey: requestId },
     );
   }
@@ -625,6 +618,17 @@ export class VersionedLiveAdapter implements HistoryOperationsStore {
     versionId: string;
     path: string;
   }): Promise<Uint8Array | null> {
+    const content = await this.readBinaryFileUpTo({ ...input, maxBytes: Infinity });
+    return content === null || content instanceof Uint8Array ? content : null;
+  }
+
+  /** The file's bytes, or only their digest when there are more than `maxBytes`. */
+  async readBinaryFileUpTo(input: {
+    workspaceId: string;
+    versionId: string;
+    path: string;
+    maxBytes: number;
+  }): Promise<Uint8Array | StoredContent | null> {
     this.assertWorkspace(input.workspaceId);
     let result: VersionedMethodResultMap["versionedBinary.read"];
     try {
@@ -651,6 +655,7 @@ export class VersionedLiveAdapter implements HistoryOperationsStore {
     if (result.bytesBase64 !== null) {
       return this.decodeBase64(result.bytesBase64);
     }
+    if (result.byteLength > input.maxBytes) return { sha256: result.sha256 };
     return this.readBinaryBlob({
       workspaceId: input.workspaceId,
       sha256: result.sha256,
@@ -658,13 +663,20 @@ export class VersionedLiveAdapter implements HistoryOperationsStore {
   }
 
   async readBinaryBlob(input: { workspaceId: string; sha256: string }): Promise<Uint8Array | null> {
+    return this.readBlob(VERSIONED_METHOD.binaryReadBlob, input);
+  }
+
+  private async readBlob(
+    method: typeof VERSIONED_METHOD.binaryReadBlob | typeof VERSIONED_METHOD.textReadBlob,
+    input: { workspaceId: string; sha256: string },
+  ): Promise<Uint8Array | null> {
     this.assertWorkspace(input.workspaceId);
     let delivery: Awaited<ReturnType<WorkspaceDaemonRequester["requestWithBlob"]>>;
     try {
       delivery = await this.requester.requestWithBlob(
-        VERSIONED_METHOD.binaryReadBlob,
+        method,
         input,
-        (raw) => decodeVersionedResult(VERSIONED_METHOD.binaryReadBlob, raw).bytesBase64 === null,
+        (raw) => decodeVersionedResult(method, raw).bytesBase64 === null,
         { workspace: this.workspace },
       );
     } catch (error) {
@@ -680,24 +692,25 @@ export class VersionedLiveAdapter implements HistoryOperationsStore {
       }
       throw error;
     }
-    const result = decodeVersionedResult(VERSIONED_METHOD.binaryReadBlob, delivery.result);
+    const kind = method === VERSIONED_METHOD.binaryReadBlob ? "binary" : "text";
+    const result = decodeVersionedResult(method, delivery.result);
     if (result.bytesBase64 !== null) {
       return this.decodeBase64(result.bytesBase64);
     }
     if (delivery.blob === null) {
       throw new DaemonProtocolError(
-        "The daemon returned out-of-band blob metadata without a completed blob.",
+        `The daemon returned out-of-band ${kind === "text" ? "text " : ""}blob metadata without a completed blob.`,
       );
     }
     const expectedSha256 = input.sha256.toLowerCase();
     if (delivery.blob.sha256 !== expectedSha256) {
       throw new DaemonProtocolError(
-        "The completed blob digest does not match the requested binary digest.",
+        `The completed blob digest does not match the requested ${kind} digest.`,
       );
     }
-    if (result.byteLength !== undefined && delivery.blob.bytes.byteLength !== result.byteLength) {
+    if (delivery.blob.bytes.byteLength !== result.byteLength) {
       throw new DaemonProtocolError(
-        "The completed blob length does not match the binary metadata.",
+        `The completed blob length does not match the ${kind} metadata.`,
       );
     }
     return new Uint8Array(delivery.blob.bytes);
@@ -710,47 +723,8 @@ export class VersionedLiveAdapter implements HistoryOperationsStore {
    * matches the `sha256`/`byteLength` the daemon recorded for it.
    */
   async readTextBlob(input: { workspaceId: string; sha256: string }): Promise<string | null> {
-    this.assertWorkspace(input.workspaceId);
-    let delivery: Awaited<ReturnType<WorkspaceDaemonRequester["requestWithBlob"]>>;
-    try {
-      delivery = await this.requester.requestWithBlob(
-        VERSIONED_METHOD.textReadBlob,
-        input,
-        (raw) => decodeVersionedResult(VERSIONED_METHOD.textReadBlob, raw).bytesBase64 === null,
-        { workspace: this.workspace },
-      );
-    } catch (error) {
-      if (
-        error instanceof DaemonRefusalError &&
-        error.wireCode === "INVALID_PARAMS" &&
-        error.message === "file-not-found"
-      ) {
-        return null;
-      }
-      if (error instanceof DaemonClientCapabilityError) {
-        throw new VersionedAdapterCapabilityError(error.message);
-      }
-      throw error;
-    }
-    const result = decodeVersionedResult(VERSIONED_METHOD.textReadBlob, delivery.result);
-    if (result.bytesBase64 !== null) {
-      return this.decodeUtf8(this.decodeBase64(result.bytesBase64));
-    }
-    if (delivery.blob === null) {
-      throw new DaemonProtocolError(
-        "The daemon returned out-of-band text blob metadata without a completed blob.",
-      );
-    }
-    const expectedSha256 = input.sha256.toLowerCase();
-    if (delivery.blob.sha256 !== expectedSha256) {
-      throw new DaemonProtocolError(
-        "The completed blob digest does not match the requested text digest.",
-      );
-    }
-    if (delivery.blob.bytes.byteLength !== result.byteLength) {
-      throw new DaemonProtocolError("The completed blob length does not match the text metadata.");
-    }
-    return this.decodeUtf8(new Uint8Array(delivery.blob.bytes));
+    const bytes = await this.readBlob(VERSIONED_METHOD.textReadBlob, input);
+    return bytes === null ? null : this.decodeUtf8(bytes);
   }
 
   /**
@@ -842,11 +816,7 @@ export class VersionedLiveAdapter implements HistoryOperationsStore {
         targetVersionId: input.targetVersionId,
         sourceVersionId: input.sourceVersionId,
         path: input.path,
-        origin: input.metadata.origin,
-        ...(input.metadata.summary !== undefined ? { summary: input.metadata.summary } : {}),
-        ...(input.metadata.correlationId !== undefined
-          ? { correlationId: input.metadata.correlationId }
-          : {}),
+        ...metadataParams(input.metadata),
       },
       { idempotencyKey: randomUUID() },
     );
@@ -881,11 +851,7 @@ export class VersionedLiveAdapter implements HistoryOperationsStore {
         nextAfterConflictId: page.nextAfterConflictId,
       };
     }
-    // Cut the page to its byte budget before fetching anything, using the
-    // `byteLength` each withheld side already carries. Sizing first means the
-    // bodies past the budget are never transferred, rather than transferred
-    // and then dropped. One conflict always survives, or the cursor could not
-    // advance.
+    // Always return the first conflict so the cursor can advance.
     const affordable: ConflictRecord[] = [];
     let retained = 0;
     for (const conflict of page.conflicts) {
@@ -1285,11 +1251,7 @@ export class VersionedLiveAdapter implements HistoryOperationsStore {
         versionId: input.versionId,
         fromPath: input.fromPath,
         toPath: input.toPath,
-        origin: input.metadata.origin,
-        ...(input.metadata.summary !== undefined ? { summary: input.metadata.summary } : {}),
-        ...(input.metadata.correlationId !== undefined
-          ? { correlationId: input.metadata.correlationId }
-          : {}),
+        ...metadataParams(input.metadata),
         ...(input.author ? { author: input.author } : {}),
         ...(input.captureHoldId !== undefined ? { captureHoldId: input.captureHoldId } : {}),
       },
@@ -1297,22 +1259,21 @@ export class VersionedLiveAdapter implements HistoryOperationsStore {
     );
   }
 
-  async deleteTextFile(input: {
-    workspaceId: string;
-    versionId: string;
-    path: string;
-    expectedObjectId?: string;
-    expectedSha256?: string;
-    expectedPathClearSinceOrder?: number;
-    expectedPathClearObjectId?: string;
-    expectedPathClearHeadMomentId?: string;
-    onlyIfAbsentOnDisk?: boolean;
-    requestId?: string;
-    metadata: AdapterWriteMetadata;
-    author?: WriteAuthor | null;
-    momentId?: string;
-    captureHoldId?: string;
-  }): Promise<VersionedMethodResultMap["versionedText.delete"]> {
+  async deleteTextFile(
+    input: PathClearConditions & {
+      workspaceId: string;
+      versionId: string;
+      path: string;
+      expectedObjectId?: string;
+      expectedSha256?: string;
+      onlyIfAbsentOnDisk?: boolean;
+      requestId?: string;
+      metadata: AdapterWriteMetadata;
+      author?: WriteAuthor | null;
+      momentId?: string;
+      captureHoldId?: string;
+    },
+  ): Promise<VersionedMethodResultMap["versionedText.delete"]> {
     this.assertWorkspace(input.workspaceId);
     if (input.momentId !== undefined) {
       throw new VersionedAdapterCapabilityError(
@@ -1329,21 +1290,9 @@ export class VersionedLiveAdapter implements HistoryOperationsStore {
           ? { expectedObjectId: input.expectedObjectId }
           : {}),
         ...(input.expectedSha256 !== undefined ? { expectedSha256: input.expectedSha256 } : {}),
-        ...(input.expectedPathClearSinceOrder !== undefined
-          ? { expectedPathClearSinceOrder: input.expectedPathClearSinceOrder }
-          : {}),
-        ...(input.expectedPathClearObjectId !== undefined
-          ? { expectedPathClearObjectId: input.expectedPathClearObjectId }
-          : {}),
-        ...(input.expectedPathClearHeadMomentId !== undefined
-          ? { expectedPathClearHeadMomentId: input.expectedPathClearHeadMomentId }
-          : {}),
+        ...pathClearParams(input),
         ...(input.onlyIfAbsentOnDisk ? { onlyIfAbsentOnDisk: true } : {}),
-        origin: input.metadata.origin,
-        ...(input.metadata.summary !== undefined ? { summary: input.metadata.summary } : {}),
-        ...(input.metadata.correlationId !== undefined
-          ? { correlationId: input.metadata.correlationId }
-          : {}),
+        ...metadataParams(input.metadata),
         ...(input.author ? { author: input.author } : {}),
         ...(input.captureHoldId !== undefined ? { captureHoldId: input.captureHoldId } : {}),
       },
@@ -1683,12 +1632,8 @@ export class VersionedLiveAdapter implements HistoryOperationsStore {
       versionId: input.versionId,
       path: input.path,
       text: input.text,
-      origin: input.metadata.origin,
-      momentId: this.createId("moment"),
-      ...(input.metadata.summary !== undefined ? { summary: input.metadata.summary } : {}),
-      ...(input.metadata.correlationId !== undefined
-        ? { correlationId: input.metadata.correlationId }
-        : {}),
+      momentId: `moment-${randomUUID()}`,
+      ...metadataParams(input.metadata),
     });
     return {
       changed: result.changed,
@@ -1707,12 +1652,8 @@ export class VersionedLiveAdapter implements HistoryOperationsStore {
       workspaceId: input.workspaceId,
       versionId: input.versionId,
       path: input.path,
-      origin: input.metadata.origin,
-      momentId: this.createId("moment"),
-      ...(input.metadata.summary !== undefined ? { summary: input.metadata.summary } : {}),
-      ...(input.metadata.correlationId !== undefined
-        ? { correlationId: input.metadata.correlationId }
-        : {}),
+      momentId: `moment-${randomUUID()}`,
+      ...metadataParams(input.metadata),
     });
   }
 
@@ -1776,9 +1717,7 @@ export class VersionedLiveAdapter implements HistoryOperationsStore {
     await this.request(VERSIONED_METHOD.secretsFork, input);
   }
 
-  // One `secrets.compare` page, passed through with the daemon's own
-  // continuation — the drain that put every remaining protected row on
-  // one compare page lived here.
+  // Return one page with the daemon's continuation.
   async compareSecretFileVersions(input: {
     workspaceId: string;
     targetVersionId: string;
@@ -1814,12 +1753,8 @@ export class VersionedLiveAdapter implements HistoryOperationsStore {
       targetVersionId: input.targetVersionId,
       sourceVersionId: input.sourceVersionId,
       path: input.path,
-      origin: input.metadata.origin,
-      momentId: this.createId("moment"),
-      ...(input.metadata.summary !== undefined ? { summary: input.metadata.summary } : {}),
-      ...(input.metadata.correlationId !== undefined
-        ? { correlationId: input.metadata.correlationId }
-        : {}),
+      momentId: `moment-${randomUUID()}`,
+      ...metadataParams(input.metadata),
     });
     return {
       changed: result.changed,
@@ -1845,12 +1780,8 @@ export class VersionedLiveAdapter implements HistoryOperationsStore {
       workspaceId: input.workspaceId,
       path: before.path,
       beforeMomentId: input.momentId,
-      momentId: this.createId("moment"),
-      origin: input.metadata.origin,
-      ...(input.metadata.summary !== undefined ? { summary: input.metadata.summary } : {}),
-      ...(input.metadata.correlationId !== undefined
-        ? { correlationId: input.metadata.correlationId }
-        : {}),
+      momentId: `moment-${randomUUID()}`,
+      ...metadataParams(input.metadata),
     });
   }
 
@@ -1885,6 +1816,20 @@ export class VersionedLiveAdapter implements HistoryOperationsStore {
       text: input.text,
     });
     return result.recorded;
+  }
+
+  async secretFileSetAside(input: {
+    workspaceId: string;
+    versionId: string;
+    path: string;
+  }): Promise<boolean> {
+    this.assertWorkspace(input.workspaceId);
+    const result = await this.request(VERSIONED_METHOD.secretsSetAside, {
+      workspaceId: input.workspaceId,
+      versionId: input.versionId,
+      path: input.path,
+    });
+    return result.setAside;
   }
 
   async watcherStatus(): Promise<WatcherStatusResult> {
@@ -1986,33 +1931,57 @@ export class VersionedLiveAdapter implements HistoryOperationsStore {
     return await this.workspaceRequest(WORKSPACE_METHOD.captureMoveFile, input);
   }
 
-  // Writes the bytes over the file whole through the engine's temp file, and
+  // Writes the content over the file whole through the engine's temp file, and
   // saves nothing. Capture sees the change as any edit on disk.
   async replaceFile(input: {
     path: string;
     temporary: string;
-    data: string | Uint8Array;
+    data: string | Uint8Array | EngineReplacement;
   }): Promise<void> {
+    const { data } = input;
     await this.workspaceRequest(WORKSPACE_METHOD.filesReplace, {
       path: input.path,
       temporary: input.temporary,
-      bytesBase64: Buffer.from(input.data).toString("base64"),
+      ...(typeof data === "string" || data instanceof Uint8Array
+        ? { bytesBase64: Buffer.from(data).toString("base64") }
+        : "bytes" in data
+          ? {
+              bytesBase64: Buffer.from(data.bytes).toString("base64"),
+              diskSha256: data.diskSha256,
+              diskIdentity: data.diskIdentity,
+              ...(data.moveReceiptId && { moveReceiptId: data.moveReceiptId }),
+              keepAs: data.keepAs,
+            }
+          : data.keepAs === null
+            ? { sha256: data.sha256, diskSha256: null, keepAs: null }
+            : {
+                sha256: data.sha256,
+                diskSha256: data.diskSha256,
+                diskIdentity: data.diskIdentity,
+                ...(data.moveReceiptId && { moveReceiptId: data.moveReceiptId }),
+                keepAs: data.keepAs,
+              }),
     });
   }
 
-  /** Writes each text file's head where the disk still holds `diskSha256`, or no file for null. */
+  /** Writes each text or large file's head where the disk still holds `diskSha256`, or no file for null. */
   async materializeHeads(files: { path: string; diskSha256: string | null }[]): Promise<void> {
     const answer = await this.workspaceRequest(WORKSPACE_METHOD.filesMaterializeHeads, { files });
     if ("blocked" in answer)
       throw new VersionFilesError({ kind: "blocked", files: answer.blocked });
   }
 
-  /** Whether this workspace keeps files too large to sync, and those in the version on disk. */
+  /** Whether this workspace keeps files over 10 MB, and those in the version on disk. */
   async largeFiles() {
     return await this.workspaceRequest(WORKSPACE_METHOD.filesLarge, {});
   }
 
-  /** Keep a file too large to sync, and its History, on this computer. */
+  /** Which large files other computers don't have yet, and which `references` wait for one. */
+  async largeFileSync(references: string[]) {
+    return await this.workspaceRequest(WORKSPACE_METHOD.filesLargeSync, { references });
+  }
+
+  /** Keep a file over 10 MB and its History in this workspace. */
   async trackLargeFile(input: { path: string; upgrade: boolean }) {
     return await this.workspaceRequest(WORKSPACE_METHOD.filesTrackLarge, input);
   }
@@ -2021,30 +1990,10 @@ export class VersionedLiveAdapter implements HistoryOperationsStore {
     await this.workspaceRequest(WORKSPACE_METHOD.close, {});
   }
 
-  disposeTransport(): void {
-    this.requester.closeTransport();
-  }
-
   private assertWorkspace(workspaceId: string): void {
     if (workspaceId !== this.workspaceId) {
       throw new VersionedAdapterCapabilityError(
         `Workspace ${workspaceId} does not match this adapter's workspace.`,
-      );
-    }
-  }
-
-  private assertMutationMetadataSupported(
-    method: string,
-    metadata: AdapterWriteMetadata,
-    implicitOrigin?: VersionedOrigin,
-  ): void {
-    if (
-      metadata.summary !== undefined ||
-      metadata.correlationId !== undefined ||
-      (implicitOrigin !== undefined && metadata.origin !== implicitOrigin)
-    ) {
-      throw new VersionedAdapterCapabilityError(
-        `${method} cannot preserve the supplied mutation metadata.`,
       );
     }
   }

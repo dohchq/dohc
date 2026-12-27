@@ -1,11 +1,9 @@
-import { expect, test, type ElectronApplication, type Locator } from "@playwright/test";
-import { sendCliRequest } from "@dohc/cli/client";
-import { CLI_PROTOCOL_VERSION } from "@dohc/cli/protocol";
-import { parseDatasetDefinition } from "@dohc/security-contract/dataset";
+import { appFrame } from "./helpers/appFrame";
+import { requestCli } from "./helpers/dohcCli";
+import { expect, test } from "@playwright/test";
+import { ordersFixture } from "./helpers/orders";
 import { generateDatasetOperations } from "@dohc/security-contract/dataset-operations";
 import { APP_PUBLISH_VERSION } from "@dohc/workspace-contracts/file-version";
-import { mkdir } from "node:fs/promises";
-import { join } from "node:path";
 import { launchDesktopApp } from "./helpers/desktopApp";
 import {
   cleanupDesktopWorkspace,
@@ -20,49 +18,11 @@ import {
 const appRoot = "orders";
 const datasetPath = `${appRoot}/data/dataset.json`;
 // Each visitor's orders are theirs alone: the create stamps the caller, and the read keeps only theirs.
-const descriptor = {
-  formatVersion: 2,
-  datasetId: "c0020000-0000-4000-8000-000000000001",
-  name: "Orders",
-  tables: [
-    {
-      name: "Orders",
-      sqlName: "orders",
-      primaryKey: "id",
-      fields: [
-        { name: "ID", sqlColumn: "id", type: "text", required: true, unique: true },
-        { name: "Item", sqlColumn: "item", type: "text", required: true },
-        { name: "Placed by", sqlColumn: "placed_by", type: "text" },
-      ],
-    },
-  ],
-  operations: [
-    {
-      name: "place",
-      label: "Place",
-      table: "orders",
-      kind: "create",
-      access: "link",
-      readOnly: false,
-      fields: ["item"],
-      rowStamp: { field: "placed_by", value: "caller.id" },
-    },
-    {
-      name: "mine",
-      label: "Mine",
-      table: "orders",
-      kind: "read",
-      access: "link",
-      readOnly: true,
-      fields: ["id", "item"],
-      rowFilter: { field: "placed_by", equals: "caller.id" },
-    },
-  ],
-};
-const definition = parseDatasetDefinition(descriptor, { descriptorPath: datasetPath });
-const ITEM = definition.tables[0]!.fields.find(
-  (field) => "sqlColumn" in field && field.sqlColumn === "item",
-)!.fieldId;
+const { descriptor, definition, ITEM } = ordersFixture(
+  datasetPath,
+  "c0020000-0000-4000-8000-000000000001",
+);
+
 // An ordinary app on dohc/app: it says who signed in, lists their orders, and orders from a click.
 const appSource = `
 import { useEffect, useState } from "react";
@@ -120,7 +80,6 @@ test("@apps previews a sign-in app as each share link visitor, offline, from the
   test.setTimeout(300_000);
   const workspace = await createTempWorkspace();
   let desktop: Awaited<ReturnType<typeof launchDesktopApp>> | null = null;
-  const shotDir = process.env.DOHC_PROOF_SCREENSHOT_DIR;
   try {
     await writeWorkspaceFiles(workspace, [
       {
@@ -143,7 +102,6 @@ test("@apps previews a sign-in app as each share link visitor, offline, from the
       },
       { path: `${appRoot}/data/operations.js`, contents: generateDatasetOperations(definition) },
     ]);
-    if (shotDir) await mkdir(shotDir, { recursive: true });
     desktop = await launchDesktopApp({ workspace });
     const { page, app: electronApp } = desktop;
     const { workspaceId } = await openWorkspaceFromFirstRun(page, workspace);
@@ -151,18 +109,9 @@ test("@apps previews a sign-in app as each share link visitor, offline, from the
       await waitForWorkspaceFile(page, workspaceId, path);
 
     // An agent stages the app, and the owner's Review says its link's visitors can sign in.
-    const staged = (await sendCliRequest(
-      {
-        protocolVersion: CLI_PROTOCOL_VERSION,
-        verb: "appPublication",
-        args: {
-          cwd: workspace.rootPath,
-          actor: "agent",
-          request: { action: "stage", workspaceId, appRoot },
-        },
-      } as Parameters<typeof sendCliRequest>[0],
-      { stateDir: workspace.homeDir },
-    )) as { kind: string };
+    const staged = (await requestCli(workspace, "appPublication", {
+      request: { action: "stage", workspaceId, appRoot },
+    })) as { kind: string };
     expect(staged.kind).toBe("staged");
     // On a canvas, the staged app waits for App access and offers no way to open it directly.
     await createCanvas(page);
@@ -178,14 +127,10 @@ test("@apps previews a sign-in app as each share link visitor, offline, from the
     await expect(signInRow).toContainText(
       "People who open a share link can sign in with their email address.",
     );
-    if (shotDir) {
-      await signInRow.scrollIntoViewIfNeeded();
-      await dialog.screenshot({ path: join(shotDir, "review-sign-in.png") });
-    }
     await dialog.getByTestId("staged-app-approve").click();
     await expect(dialog).toBeHidden({ timeout: 30_000 });
 
-    const app = appFrame(widget, electronApp);
+    const app = appFrame(widget.getByTestId("app-view-webview"), electronApp);
     // The owner runs the app as themself: no sign-in, and every order.
     await expect.poll(() => app.text("#who"), { timeout: 30_000 }).toBe("No sign-in");
     await expect.poll(() => app.text("#items")).toBe("none");
@@ -205,7 +150,6 @@ test("@apps previews a sign-in app as each share link visitor, offline, from the
     await expect(entry("You")).toHaveAttribute("aria-checked", "true");
     for (const label of ["Signed-out visitor", "Visitor A", "Visitor B"])
       await expect(entry(label)).toHaveAttribute("aria-checked", "false");
-    if (shotDir) await page.screenshot({ path: join(shotDir, "view-as-menu.png") });
     await page.keyboard.press("Escape");
     await expect(modeBar).toBeHidden();
 
@@ -228,7 +172,6 @@ test("@apps previews a sign-in app as each share link visitor, offline, from the
     await app.fill("#item", "Cake");
     await app.click("#order");
     await expect.poll(() => app.text("#items")).toBe("Cake");
-    if (shotDir) await page.screenshot({ path: join(shotDir, "visitor-b.png") });
 
     // The app's own Sign out opens the tab again signed out, where ordering needs a sign-in.
     await app.click("#sign-out");
@@ -255,32 +198,3 @@ test("@apps previews a sign-in app as each share link visitor, offline, from the
     await cleanupDesktopWorkspace(desktop, workspace);
   }
 });
-
-/** Reads and drives the app inside the widget's sandboxed frame, which Playwright can't reach. */
-function appFrame(widget: Locator, electronApp: ElectronApplication) {
-  const run = async (script: string) => {
-    const view = widget.getByTestId("app-view-webview");
-    const guestId = await view.evaluate((element) =>
-      (element as HTMLElement & { getWebContentsId(): number }).getWebContentsId(),
-    );
-    return electronApp.evaluate(
-      async ({ webContents }, input) => {
-        const frame = webContents
-          .fromId(input.guestId)
-          ?.mainFrame.framesInSubtree.find((child) => child.url === "about:srcdoc");
-        // A click counts as the person's own, as the app's sign-in and sign-out need.
-        return frame ? frame.executeJavaScript(input.script, true) : null;
-      },
-      { guestId, script },
-    ) as Promise<string | null>;
-  };
-  return {
-    text: (selector: string) =>
-      run(`document.querySelector(${JSON.stringify(selector)})?.textContent ?? null`).catch(
-        () => null,
-      ),
-    fill: (selector: string, value: string) =>
-      run(`document.querySelector(${JSON.stringify(selector)}).value = ${JSON.stringify(value)}`),
-    click: (selector: string) => run(`document.querySelector(${JSON.stringify(selector)}).click()`),
-  };
-}

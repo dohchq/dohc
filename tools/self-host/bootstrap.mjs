@@ -2,7 +2,6 @@ import { randomBytes } from "node:crypto";
 import { spawnSync } from "node:child_process";
 import { readFileSync, writeFileSync } from "node:fs";
 import { isDeepStrictEqual, parseArgs, parseEnv } from "node:util";
-import { pathToFileURL } from "node:url";
 import { composeArgs, gatewayConfigHash, readSettings, validateSettings } from "./config.mjs";
 
 export function initialSettings({
@@ -189,7 +188,7 @@ function main() {
     console.log(privateRouteInstructions(settings).join("\n"));
 }
 
-if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) {
+if (import.meta.main) {
   try {
     main();
   } catch (error) {

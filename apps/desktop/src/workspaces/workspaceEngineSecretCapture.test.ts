@@ -1,6 +1,6 @@
 import { VERSIONED_METHOD, type Request, type Response } from "@dohc/workspace-engine-client";
 import { VersionedLoopbackEngine } from "@dohc/workspace-engine-client/testing";
-import { mkdir, readFile, rm, writeFile } from "node:fs/promises";
+import { readFile, rm, stat, utimes } from "node:fs/promises";
 import * as fsPromises from "node:fs/promises";
 
 // A built-in ESM module's namespace is not configurable, so `vi.spyOn`
@@ -12,31 +12,21 @@ vi.mock("node:fs/promises", async (importOriginal) => {
   const actual = await importOriginal<typeof import("node:fs/promises")>();
   return { ...actual, readFile: vi.fn(actual.readFile) };
 });
-import { dirname, join } from "node:path";
-import { afterEach, describe, expect, it, vi } from "vitest";
+import { join } from "node:path";
+import { describe, expect, it, vi } from "vitest";
 import { mockDaemonSessions, mockLiveSessions } from "../testing/liveEngineSessions";
 import {
   createWorkspaceEngineCapture,
   type WorkspaceEngineCapture,
 } from "./workspaceEngineCapture";
 
-import { createTestScratch } from "./testTemp";
+import { createTestScratch, writeTestFile as write } from "./testTemp";
 
 const RESTORER = { kind: "human", humanId: "local-person" } as const;
 
 const MARKER = "DESKTOP_SECRET_MARKER_31337";
 const ENV_A = `API_KEY=${MARKER}\n`;
 const ENV_B = `API_KEY=${MARKER}\nEXTRA=b\n`;
-
-afterEach(async () => {
-  vi.restoreAllMocks();
-});
-
-async function write(root: string, path: string, contents: string) {
-  const absolute = join(root, path);
-  await mkdir(dirname(absolute), { recursive: true });
-  await writeFile(absolute, contents);
-}
 
 async function readText(root: string, path: string): Promise<string | null> {
   try {
@@ -218,6 +208,13 @@ describe("secret version operations through the desktop daemon path", () => {
     const methods = requests.map((request) => request.method);
     expect(methods).toContain(VERSIONED_METHOD.secretsRestore);
     expect(methods).toContain(VERSIONED_METHOD.secretsMaterialize);
+
+    // Restoring the same content again should leave the file on disk untouched.
+    const path = join(root, ".env");
+    await utimes(path, 1_700_000_000, 1_700_000_000);
+    const before = await stat(path);
+    await engine.restoreFileToBeforeMoment(editMoment!.id, RESTORER);
+    expect((await stat(path)).mtimeMs).toBe(before.mtimeMs);
     await engine.stop();
   });
 });

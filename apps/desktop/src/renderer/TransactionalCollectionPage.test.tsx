@@ -1,18 +1,26 @@
 // @vitest-environment jsdom
+import { sizeListTable, resetListPages } from "../testing/listPage";
 import { act, cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
-import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, onTestFinished, vi } from "vitest";
 import type { AppBackendJson } from "@dohc/security-contract/app-backend";
-import { deferred } from "../testing/deferred";
+import * as fileHost from "./fileViewHost";
+import { WorkspaceSessionProvider } from "./workspace/workspaceSession";
+import {
+  requestTransactionalRecordFocus,
+  consumeTransactionalRecordFocus,
+  clearTransactionalRecordFocus,
+} from "./collections/transactionalRecordFocus";
+import { deferred, type Deferred } from "../testing/deferred";
 import { admitCollectionChanges, openCollectionChangeShell } from "./collectionChangeShells";
-import { resetCollectionFieldWritesForTests } from "./collections/recordFieldWrites";
+import { EDIT_HISTORY_EVENTS } from "../ipc/channels";
+import { DATASET_RATE_LIMITED, ipcWireError } from "../ipc/errorWords";
 import type { OfflineCollectionWritesRead } from "../ipc/offlineCollectionWritesContract";
 import {
-  resetKeptCollectionEditsForTests,
   TransactionalCollectionPage,
   type TransactionalDatasetDescription,
   type TransactionalInvoke,
 } from "./TransactionalCollectionPage";
-import { recordShakes } from "./shakes.testSupport";
+import { recordShakes } from "@dohc/collection-views/testing/record-shakes";
 
 const id = (n: number) => `00000000-0000-4000-8000-${String(n).padStart(12, "0")}`;
 const name = id(3),
@@ -150,7 +158,13 @@ function setup(overrides: Partial<React.ComponentProps<typeof TransactionalColle
     onError,
     onNotice,
     props,
-    ...render(<TransactionalCollectionPage {...props} />),
+    ...render(<TransactionalCollectionPage {...props} />, {
+      wrapper: ({ children }) => (
+        <WorkspaceSessionProvider workspaceId={props.workspaceId}>
+          {children}
+        </WorkspaceSessionProvider>
+      ),
+    }),
   };
 }
 function command(name: string | RegExp): HTMLElement {
@@ -164,27 +178,11 @@ const sent = (invoke: Invoke, operationId: string) =>
     .map(([request]) => request)
     .filter((request) => request.operationId === operationId);
 
-// The table's virtualizer reads offsetWidth and offsetHeight, which jsdom reports as 0, so every element
-// gets a nonzero box and the rows render (CollectionPage.test.tsx precedent).
-const offsetDescriptors = {
-  offsetHeight: Object.getOwnPropertyDescriptor(HTMLElement.prototype, "offsetHeight"),
-  offsetWidth: Object.getOwnPropertyDescriptor(HTMLElement.prototype, "offsetWidth"),
-};
-beforeEach(() => {
-  Object.defineProperty(HTMLElement.prototype, "offsetHeight", { configurable: true, value: 600 });
-  Object.defineProperty(HTMLElement.prototype, "offsetWidth", { configurable: true, value: 900 });
-});
+beforeEach(() => sizeListTable(900));
 afterEach(async () => {
   cleanup();
-  // A table that closes hands a new row it still holds to its queue, a moment after it closes. That is taken before the queues are cleared.
-  await Promise.resolve();
-  resetKeptCollectionEditsForTests();
-  // The list of unsaved Collection changes outlives a page, and a test.
-  resetCollectionFieldWritesForTests();
-  for (const [key, descriptor] of Object.entries(offsetDescriptors))
-    if (descriptor) Object.defineProperty(HTMLElement.prototype, key, descriptor);
+  await resetListPages();
 });
-
 const grid = () => screen.getByRole("grid");
 function cell(field: string, row = 0): HTMLElement {
   const column = within(grid())
@@ -225,6 +223,17 @@ function recordCommand(name: string): HTMLElement {
 }
 
 describe("a Data Collection's table", () => {
+  it("can lose and regain its read operation while open", async () => {
+    const { props, rerender } = setup();
+    await screen.findByText("Alice");
+    rerender(
+      <TransactionalCollectionPage {...props} dataset={{ ...props.dataset, operations: [] }} />,
+    );
+    expect(screen.getByText(/This Collection is unavailable/)).toBeTruthy();
+    rerender(<TransactionalCollectionPage {...props} />);
+    await screen.findByText("Alice");
+  });
+
   it("filters a numeric field including zero and exposes only fields the reader can see", async () => {
     const { invoke } = setup();
     await screen.findByText("Alice");
@@ -448,6 +457,1009 @@ describe("a Data Collection's table", () => {
   });
 });
 
+describe("Undo pressed while an edit still saves", () => {
+  const tags = id(7),
+    due = id(8);
+  type Row = { id: number; version: number; values: Record<string, AppBackendJson> };
+  /** A Collection that takes each change only when the test says so, and reads back what it took. */
+  function slow(overrides: Parameters<typeof setup>[0] = {}) {
+    const given = dataset(),
+      [people] = given.tables;
+    people!.fields.push(
+      {
+        fieldId: tags,
+        name: "Tags",
+        type: "multi-select",
+        options: ["Red", "Blue"],
+        required: false,
+        unique: false,
+      },
+      { fieldId: due, name: "Due", type: "date", required: false, unique: false },
+    );
+    for (const operation of given.operations)
+      if (operation.operationId === read || operation.operationId === edit)
+        operation.fieldIds.push(tags, due);
+    const rows = (twoRecords() as unknown as { rows: Row[] }).rows;
+    const saves: { request: TransactionalInvoke; answer: Deferred<{ result: AppBackendJson }> }[] =
+      [];
+    const reads = { fail: false };
+    const invoke = vi.fn((request: TransactionalInvoke): Promise<{ result: AppBackendJson }> => {
+      if (request.operationId === read)
+        return reads.fail
+          ? Promise.reject(new Error("No records."))
+          : Promise.resolve({ result: structuredClone({ rows, nextCursor: null }) });
+      const answer = deferred<{ result: AppBackendJson }>();
+      saves.push({ request, answer });
+      return answer.promise;
+    });
+    const saved = (index: number) => {
+      const { request, answer } = saves[index]!,
+        input = request.input as Omit<Row, "version"> & { expectedVersion: number },
+        row = rows.find((each) => each.id === input.id)!;
+      expect(input.expectedVersion).toBe(row.version);
+      const priorValues = Object.fromEntries(
+        Object.keys(input.values).map((field) => [field, row.values[field] ?? null]),
+      );
+      row.version += 1;
+      Object.assign(row.values, input.values);
+      return act(async () =>
+        answer.resolve({ result: { id: row.id, version: row.version, priorValues } }),
+      );
+    };
+    /** What each change asked for, in the order they were sent. */
+    const asked = () =>
+      saves.map(({ request }) => (request.input as { values?: Row["values"] }).values);
+    return { ...setup({ invoke, dataset: given, ...overrides }), reads, rows, saves, saved, asked };
+  }
+  /** Whether the list took the press. */
+  const undoKey = (target: Element = grid()) =>
+    !fireEvent.keyDown(target, { key: "z", ctrlKey: true });
+  const undoMenu = () => {
+    const event = new Event(EDIT_HISTORY_EVENTS.undo, { bubbles: true, cancelable: true });
+    act(() => void grid().dispatchEvent(event));
+    return event.defaultPrevented;
+  };
+
+  it.each([
+    ["Ctrl+Z", undoKey],
+    ["Edit > Undo", undoMenu],
+  ] as const)("reverses that edit once it has saved, with %s", async (_how, undo) => {
+    const { saves, saved, asked } = slow();
+    await screen.findByText("Alice");
+    type("Name", "Alicia");
+    expect(saves).toHaveLength(1);
+    // A key held down presses again, and asks for nothing more.
+    expect([undo(), undo()]).toEqual([true, true]);
+    expect(saves).toHaveLength(1);
+    await saved(0);
+    expect(asked()).toEqual([{ [name]: "Alicia" }, { [name]: "Alice" }]);
+    expect(mark("Name")).toBe("pending");
+    expect(cell("Name").textContent).toBe("AliceSaving");
+    // An Undo that is itself saving has no Undo.
+    expect(undo()).toBe(false);
+    await saved(1);
+    expect(cell("Name").textContent).toBe("Alice");
+    expect(undo()).toBe(false);
+    expect(saves).toHaveLength(2);
+  });
+
+  it("keeps what the person did after the press, in the same cell too", async () => {
+    const { rows, saved, asked } = slow();
+    await screen.findByText("Alice");
+    type("Name", "Alicia");
+    undoKey();
+    type("Name", "Alma");
+    type("Amount", "9");
+    await saved(0);
+    expect(cell("Name").textContent).toBe("AlmaSaving");
+    for (const next of [1, 2, 3]) await saved(next);
+    expect(asked()).toEqual([
+      { [name]: "Alicia" },
+      { [name]: "Alice" },
+      { [name]: "Alma" },
+      { [amount]: 9 },
+    ]);
+    expect(rows[0]!.values).toMatchObject({ [name]: "Alma", [amount]: 9 });
+    expect(cell("Name").textContent).toBe("Alma");
+  });
+
+  it("keeps a value the cell could not take, typed after the press", async () => {
+    const { saved, asked } = slow();
+    await screen.findByText("Alice");
+    type("Name", "Alicia");
+    undoKey();
+    type("Name", "");
+    expect(mark("Name")).toBe("refused");
+    await saved(0);
+    expect(asked()).toEqual([{ [name]: "Alicia" }, { [name]: "Alice" }]);
+    expect(mark("Name")).toBe("refused");
+  });
+
+  it("keeps the same value typed again after the press", async () => {
+    const { rows, saved, asked } = slow();
+    await screen.findByText("Alice");
+    type("Name", "Alicia");
+    undoKey();
+    fireEvent.click(cell("Name"));
+    press("F2");
+    for (const value of ["", "Alicia"]) fireEvent.change(editorInput(), { target: { value } });
+    fireEvent.keyDown(editorInput(), { key: "Enter" });
+    for (const next of [0, 1, 2]) await saved(next);
+    expect(asked()).toEqual([{ [name]: "Alicia" }, { [name]: "Alice" }, { [name]: "Alicia" }]);
+    expect(rows[0]!.values[name]).toBe("Alicia");
+  });
+
+  it.each([
+    ["a date typed again in its picker", due, "2026-12-25", null],
+    ["a name typed again in the record's heading", name, "Alicia", "Alice"],
+  ])("keeps %s after the press", async (_what, field, value, before) => {
+    const { rows, saved, asked } = slow();
+    await screen.findByText("Alice");
+    if (field === name) openPanel();
+    const typeIn = () => {
+      let input: HTMLElement;
+      if (field === name) {
+        fireEvent.click(within(within(panel()).getByRole("heading")).getByRole("button"));
+        input = within(panel()).getByRole("textbox", { name: "Name" });
+      } else {
+        const date = () => screen.queryByRole("textbox", { name: "Date" });
+        fireEvent.click(cell("Due"));
+        // A second click on the cell opens it.
+        if (!date()) press("Enter");
+        input = date()!;
+      }
+      for (const text of ["", value]) fireEvent.change(input, { target: { value: text } });
+      fireEvent.keyDown(input, { key: "Enter" });
+    };
+    typeIn();
+    expect(undoKey()).toBe(true);
+    typeIn();
+    for (const next of [0, 1, 2]) await saved(next);
+    expect(asked()).toEqual([{ [field]: value }, { [field]: before }, { [field]: value }]);
+    expect(rows[0]!.values[field]).toBe(value);
+  });
+
+  it("undoes no older edit once a newer value could not be saved", async () => {
+    const { saves, saved } = slow();
+    await screen.findByText("Alice");
+    type("Name", "Alicia");
+    type("Name", "");
+    expect(mark("Name")).toBe("refused");
+    expect(undoKey()).toBe(false);
+    await saved(0);
+    expect(saves).toHaveLength(1);
+    expect(mark("Name")).toBe("refused");
+  });
+
+  it("stays undone when an editor opened on the cell after the press closes untouched", async () => {
+    const { saved, asked } = slow();
+    await screen.findByText("Alice");
+    type("Name", "Alicia");
+    undoKey();
+    fireEvent.click(cell("Name"));
+    press("F2");
+    await saved(0);
+    fireEvent.keyDown(editorInput(), { key: "Enter" });
+    await saved(1);
+    expect(asked()).toEqual([{ [name]: "Alicia" }, { [name]: "Alice" }]);
+    expect(cell("Name").textContent).toBe("Alice");
+  });
+
+  it("saves what is typed in an editor that was open as the edit was undone", async () => {
+    const { saved, asked } = slow();
+    await screen.findByText("Alice");
+    type("Name", "Alicia");
+    undoKey();
+    fireEvent.click(cell("Name"));
+    press("F2");
+    await saved(0);
+    await saved(1);
+    fireEvent.change(editorInput(), { target: { value: "Alma" } });
+    fireEvent.keyDown(editorInput(), { key: "Enter" });
+    expect(asked().slice(2)).toEqual([{ [name]: "Alma" }]);
+  });
+
+  it("opens the tags without the one it takes back", async () => {
+    const { saved, asked } = slow();
+    await screen.findByText("Alice");
+    const pick = (tag: string) => {
+      fireEvent.click(cell("Tags"));
+      press("Enter");
+      fireEvent.click(within(editor()!).getByRole("option", { name: tag }));
+      fireEvent.keyDown(editorInput(), { key: "Tab" });
+    };
+    pick("Red");
+    expect(undoKey()).toBe(true);
+    await saved(0);
+    expect(asked().slice(1)).toEqual([{ [tags]: null }]);
+    pick("Blue");
+    await saved(1);
+    expect(asked().slice(2)).toEqual([{ [tags]: ["Blue"] }]);
+  });
+
+  it.each([
+    ["refused", Object.assign(new Error("No."), { code: "operation_refused" })],
+    ["not confirmed", new Error("The connection closed.")],
+  ])("undoes nothing, and no older edit, when that edit is %s", async (how, failure) => {
+    const { saves, saved } = slow();
+    await screen.findByText("Alice");
+    type("Name", "Alicia");
+    await saved(0);
+    type("Name", "Beatrice", 1);
+    expect(undoKey()).toBe(true);
+    await act(async () => saves[1]!.answer.reject(failure));
+    expect(saves).toHaveLength(2);
+    if (how === "refused") return;
+    fireEvent.click(screen.getAllByRole("button", { name: "Try again" })[0]!);
+    await saved(2);
+    expect(saves).toHaveLength(3);
+  });
+
+  it("reverses a cleared cell, and an edit made in the record panel from inside it", async () => {
+    const { saved, asked } = slow();
+    await screen.findByText("Alice");
+    fireEvent.click(cell("Amount"));
+    press("Delete");
+    expect(undoKey()).toBe(true);
+    await saved(0);
+    await saved(1);
+    openPanel();
+    const value = () => within(panel()).getByRole("group", { name: "Amount" });
+    fireEvent.click(within(value()).getAllByRole("button")[0]!);
+    const input = within(value()).getByRole("textbox");
+    fireEvent.change(input, { target: { value: "8" } });
+    fireEvent.keyDown(input, { key: "Enter" });
+    expect(undoKey(within(value()).getAllByRole("button")[0])).toBe(true);
+    await saved(2);
+    await saved(3);
+    expect(asked()).toEqual([
+      { [amount]: null },
+      { [amount]: 5 },
+      { [amount]: 8 },
+      { [amount]: 5 },
+    ]);
+  });
+
+  it("forgets the press when the connection drops before the edit is confirmed", async () => {
+    const { saves, saved, rerender, props } = slow();
+    await screen.findByText("Alice");
+    type("Name", "Alicia");
+    expect(undoKey()).toBe(true);
+    const offline = { offline: true, savedAtMs: 1_700_000_000_000, host: "relay.example" };
+    rerender(<TransactionalCollectionPage {...props} copy={offline} />);
+    expect(undoKey()).toBe(false);
+    rerender(<TransactionalCollectionPage {...props} />);
+    await saved(0);
+    expect(saves).toHaveLength(1);
+  });
+
+  it("leaves a new record alone, and the edit before it", async () => {
+    const { saves, saved } = slow();
+    await screen.findByText("Alice");
+    type("Name", "Beatrice", 1);
+    await saved(0);
+    fireEvent.click(screen.getAllByRole("button", { name: "New record" })[0]!);
+    fireEvent.change(editorInput(), { target: { value: "Cara" } });
+    fireEvent.keyDown(editorInput(), { key: "Enter" });
+    await waitFor(() => expect(saves).toHaveLength(2));
+    expect(undoKey()).toBe(false);
+    await act(async () => saves[1]!.answer.resolve({ result: { id: 3, version: 1 } }));
+    expect(undoKey()).toBe(false);
+    expect(saves).toHaveLength(2);
+  });
+
+  it("leaves a deletion alone, and the edit before it", async () => {
+    const { saves, saved } = slow({ confirmDelete: async () => true });
+    await screen.findByText("Alice");
+    type("Name", "Beatrice", 1);
+    await saved(0);
+    openPanel();
+    fireEvent.click(recordCommand("Delete record…"));
+    await waitFor(() => expect(saves).toHaveLength(2));
+    expect(undoKey()).toBe(false);
+    await act(async () => saves[1]!.answer.resolve({ result: { id: 1 } }));
+    expect(undoKey()).toBe(false);
+    expect(saves).toHaveLength(2);
+  });
+
+  it("leaves Ctrl+Z in an open editor to the editor", async () => {
+    const { saves, saved } = slow();
+    await screen.findByText("Alice");
+    type("Name", "Alicia");
+    fireEvent.click(cell("Amount"));
+    press("F2");
+    expect(undoKey(editorInput())).toBe(false);
+    fireEvent.keyDown(editorInput(), { key: "Escape" });
+    // The calendar has focus, and no text to undo.
+    fireEvent.click(cell("Due"));
+    press("Enter");
+    expect(document.activeElement!.closest("[data-cell-editor]")).not.toBeNull();
+    expect(undoKey(document.activeElement!)).toBe(false);
+    await saved(0);
+    expect(saves).toHaveLength(1);
+  });
+
+  it("forgets the press when the records can no longer load", async () => {
+    const { reads, saves, saved } = slow();
+    await screen.findByText("Alice");
+    type("Name", "Alicia");
+    expect(undoKey()).toBe(true);
+    reads.fail = true;
+    fireEvent.click(command("Refresh"));
+    await screen.findAllByText(/could not load/);
+    await saved(0);
+    expect(saves).toHaveLength(1);
+  });
+
+  it.each([
+    ["forgets the press when the list closes", false],
+    ["takes a new press once the list is open again", true],
+  ])("%s", async (_what, again) => {
+    const { saved, asked, unmount, props } = slow();
+    await screen.findByText("Alice");
+    type("Name", "Alicia");
+    expect(undoKey()).toBe(true);
+    unmount();
+    render(<TransactionalCollectionPage {...props} />);
+    await screen.findByText("Alicia");
+    if (again) expect(undoKey()).toBe(true);
+    await saved(0);
+    expect(asked().slice(1)).toEqual(again ? [{ [name]: "Alice" }] : []);
+  });
+
+  it("saves nothing for the same value typed again once the list that took the press closed", async () => {
+    const { saved, asked, unmount, props } = slow();
+    await screen.findByText("Alice");
+    type("Name", "Alicia");
+    expect(undoKey()).toBe(true);
+    unmount();
+    render(<TransactionalCollectionPage {...props} />);
+    await screen.findByText("Alicia");
+    fireEvent.click(cell("Name"));
+    press("F2");
+    for (const value of ["", "Alicia"]) fireEvent.change(editorInput(), { target: { value } });
+    fireEvent.keyDown(editorInput(), { key: "Enter" });
+    await saved(0);
+    expect(asked()).toEqual([{ [name]: "Alicia" }]);
+    // Undo still has the name from before.
+    expect(undoKey()).toBe(true);
+    expect(asked().slice(1)).toEqual([{ [name]: "Alice" }]);
+  });
+});
+
+it.each([true, false])(
+  "keeps page history when a failed read is retried (placement: %s)",
+  async (placement) => {
+    let refuse = placement;
+    const invoke = vi.fn(async ({ input, operationId }: TransactionalInvoke) => {
+      if (operationId === edit) return { result: receipt(3, 2) };
+      if (!(input as { after?: unknown }).after) return { result: page("Alice", true) };
+      if (refuse) throw Error("Did not read page two");
+      return {
+        result: {
+          rows: [{ id: 2, version: 2, values: { [name]: "Bea", [amount]: 7, [status]: "New" } }],
+          nextCursor: null,
+        } as AppBackendJson,
+      };
+    });
+    const view = setup({
+      invoke,
+      placementView: placement
+        ? {
+            value: {
+              viewId: id(27),
+              name: "Fair",
+              kind: "table",
+              filters: [],
+              sort: null,
+              search: "",
+            },
+            change: vi.fn(),
+          }
+        : undefined,
+    });
+    await screen.findByText("Alice");
+    fireEvent.click(screen.getByRole("button", { name: "Next" }));
+    if (!placement) {
+      await screen.findByText("Bea");
+      refuse = true;
+      type("Name", "Beatrice");
+    }
+    await waitFor(() => expect(view.onError).toHaveBeenCalled());
+    refuse = false;
+    if (placement)
+      view.rerender(<TransactionalCollectionPage {...view.props} recordsVersion={1} />);
+    else act(() => view.onError.mock.calls.at(-1)![2]());
+    await screen.findByText("Bea");
+    expect(screen.getByText("Page 2")).toBeTruthy();
+    expect(screen.getByText("Rows 2–2")).toBeTruthy();
+    fireEvent.click(screen.getByRole("button", { name: "Previous" }));
+    await screen.findByText("Alice");
+  },
+);
+it.each([
+  "failed refresh",
+  "different rows",
+  "older page first",
+  "older page last",
+  "older page after app edit",
+  "older page started during app edit",
+  "newer page before app edit",
+  "newer page before failed lookup",
+  "newer page before failed app edit",
+  "newer page after lookup",
+  "another record selected",
+])("keeps an open record lookup independent of a background refresh (%s)", async (scenario) => {
+  const lookupFirst =
+    scenario === "failed refresh" ||
+    scenario.startsWith("newer page before") ||
+    scenario === "older page started during app edit";
+  const newerPage = scenario.startsWith("newer page");
+  const answer = deferred<{ result: AppBackendJson }>(),
+    refresh = deferred<{ result: AppBackendJson }>();
+  const data = dataset();
+  data.tables[0]!.primaryKeyFieldId = amount;
+  Object.assign(data.tables[0]!.fields[1]!, { required: true, unique: true });
+  const path = "people/dataset.json";
+  let initial = true;
+  const invoke = vi.fn(async ({ input, operationId }: TransactionalInvoke) => {
+    if (operationId === edit) return { result: receipt(4, 2) };
+    if (initial) {
+      initial = false;
+      return {
+        result: {
+          rows: [{ id: 1, version: 2, values: { [name]: "Alice", [amount]: 1 } }],
+          nextCursor: null,
+        } as AppBackendJson,
+      };
+    }
+    if ((input as { limit?: number }).limit === 1) return answer.promise;
+    return refresh.promise;
+  });
+  const view = setup({ dataset: data, datasetPath: path, invoke });
+  await screen.findByText("Alice");
+  const open = (recordKey = "2") =>
+    act(() =>
+      requestTransactionalRecordFocus({
+        workspaceId: view.props.workspaceId,
+        datasetPath: path,
+        tableId: id(2),
+        lookup: { kind: "key", recordKey },
+        edit: scenario.endsWith("app edit"),
+      }),
+    );
+  const reload = () =>
+    view.rerender(<TransactionalCollectionPage {...view.props} recordsChanged={1} />);
+  if (lookupFirst) {
+    open();
+    reload();
+  } else {
+    reload();
+    open();
+  }
+  await waitFor(() => expect(invoke).toHaveBeenCalledTimes(3));
+  if (scenario === "another record selected") open("1");
+  const completePage = () =>
+    act(async () => {
+      if (scenario === "failed refresh") refresh.reject(Error("Offline"));
+      else
+        refresh.resolve({
+          result: {
+            rows: [
+              { id: 1, version: 3, values: { [name]: "Alicia", [amount]: 1 } },
+              ...(scenario === "different rows"
+                ? []
+                : [
+                    {
+                      id: 2,
+                      version: newerPage ? 4 : 2,
+                      values: { [name]: newerPage ? "Beatrice" : "Older", [amount]: 2 },
+                    },
+                  ]),
+            ],
+            nextCursor: null,
+          },
+        });
+    });
+  const pageFirst =
+    scenario === "older page first" ||
+    scenario.startsWith("newer page before") ||
+    scenario === "failed refresh";
+  if (pageFirst) await completePage();
+  await act(async () => {
+    if (scenario.includes("before failed")) return answer.reject(Error("Offline"));
+    answer.resolve({
+      result: {
+        rows: [{ id: 2, version: 3, values: { [name]: "Bea", [amount]: 2, [status]: "New" } }],
+        nextCursor: null,
+      },
+    });
+  });
+  if (!pageFirst) await completePage();
+  if (scenario === "another record selected") {
+    await screen.findByRole("complementary", { name: "Alicia" });
+    return;
+  }
+  if (scenario !== "failed refresh") await screen.findByText("Alicia");
+  await screen.findByRole("complementary", { name: newerPage ? "Beatrice" : "Bea" });
+  if (scenario.startsWith("older page") || newerPage) {
+    fireEvent.click(within(within(panel()).getByRole("heading")).getByRole("button"));
+    const input = within(panel()).getByRole("textbox", { name: "Name" });
+    const updated = newerPage ? "Bea" : "Older";
+    fireEvent.change(input, { target: { value: updated } });
+    fireEvent.keyDown(input, { key: "Enter" });
+    await waitFor(
+      () =>
+        expect(sent(invoke, edit)[0]?.input).toEqual({
+          id: 2,
+          expectedVersion: newerPage ? 4 : 3,
+          values: { [name]: updated },
+        }),
+      { timeout: 1200 },
+    );
+  }
+});
+function linkedTable(
+  resolveRelation: NonNullable<
+    React.ComponentProps<typeof TransactionalCollectionPage>["resolveRelation"]
+  >,
+) {
+  const data = dataset(),
+    company = id(30),
+    key = id(31),
+    title = id(32),
+    employer = id(33);
+  data.tables[0]!.fields.push({
+    fieldId: employer,
+    name: "Employer",
+    type: "relation",
+    required: false,
+    unique: false,
+    relation: { datasetId: data.datasetId, tableId: company, fieldId: key, many: false },
+  });
+  data.tables.push({
+    tableId: company,
+    name: "Companies",
+    primaryKeyFieldId: key,
+    fields: [
+      { fieldId: key, name: "Number", type: "number", required: true, unique: true },
+      { fieldId: title, name: "Company", type: "text", required: true, unique: false },
+    ],
+  });
+  data.operations[0]!.fieldIds.push(employer);
+  data.operations.push({
+    ...data.operations[0]!,
+    operationId: id(34),
+    name: "companies",
+    tableId: company,
+    fieldIds: [key, title],
+  });
+  const invoke = vi.fn(async ({ operationId }: TransactionalInvoke) => {
+    if (operationId === id(34))
+      return {
+        result: {
+          rows: [{ id: 105, version: 1, values: { [key]: 105, [title]: "Oak" } }],
+          nextCursor: null,
+        } as AppBackendJson,
+      };
+    return {
+      result: {
+        rows: [{ id: 1, version: 1, values: { [name]: "Alice", [employer]: 105 } }],
+        nextCursor: null,
+      } as AppBackendJson,
+    };
+  });
+  return {
+    ...setup({
+      invoke,
+      dataset: data,
+      datasetPath: "work/dataset.json",
+      owner: true,
+      resolveRelation,
+    }),
+    invoke,
+    key,
+    company,
+  };
+}
+it("reserves cross-table focus for the owner's file dialog when a widget shows the same table", async () => {
+  const openTable = vi.fn(() => true);
+  const host = vi
+    .spyOn(fileHost, "useFileViewHost")
+    .mockReturnValue({ openTable } as unknown as fileHost.FileViewHost);
+  onTestFinished(() => {
+    host.mockRestore();
+    clearTransactionalRecordFocus("workspace-A");
+  });
+  const { company } = linkedTable(async () => ({
+    options: [{ value: 105, label: "Oak" }],
+    hasMore: false,
+  }));
+  fireEvent.click(await screen.findByRole("link", { name: "Open Oak" }));
+  expect(openTable).toHaveBeenCalledWith("work/dataset.json", company);
+  const scope = {
+    workspaceId: "workspace-A",
+    datasetPath: "work/dataset.json",
+    tableId: company,
+    datasetId: id(1),
+  };
+  expect(consumeTransactionalRecordFocus(scope)).toBeNull();
+  expect(consumeTransactionalRecordFocus({ ...scope, groupId: "file-table" })?.lookup).toEqual({
+    kind: "key",
+    recordKey: "105",
+  });
+});
+it("retries a transient peek failure without closing the related record preview", async () => {
+  const { invoke } = linkedTable(async () => ({
+    options: [{ value: 105, label: "Oak" }],
+    hasMore: false,
+  }));
+  const chip = await screen.findByText("Oak");
+  invoke.mockRejectedValueOnce(Object.assign(new Error("Busy"), { code: "EBUSY" }));
+  fireEvent.focus(chip);
+  // jsdom treats the popover as hidden even after showPopover.
+  const error = await screen.findByTestId("peek-read-error");
+  fireEvent.click(within(error).getByText("Try again"));
+  await waitFor(() =>
+    expect(screen.getByTestId("relation-peek-card").textContent).toContain("Oak"),
+  );
+  expect(sent(invoke, id(34))).toHaveLength(2);
+});
+it("resolves a linked name beyond the initial page of choices by its exact key", async () => {
+  const { invoke, key } = linkedTable(async () => ({
+    options: [{ value: 1, label: "One" }],
+    hasMore: true,
+  }));
+  await screen.findByText("Oak");
+  expect(sent(invoke, id(34)).map((call) => call.input)).toEqual([
+    { limit: 1, filters: [{ fieldId: key, value: 105 }] },
+  ]);
+});
+it("opens an app edit waiting for the first page when the primary field is hidden", async () => {
+  const path = "people/dataset.json";
+  const now = Date.now();
+  const clock = vi.spyOn(Date, "now").mockReturnValue(now);
+  onTestFinished(() => clock.mockRestore());
+  const first = deferred<{ result: AppBackendJson }>();
+  const data = dataset();
+  data.tables[0]!.primaryKeyFieldId = secret;
+  Object.assign(data.tables[0]!.fields[3]!, { type: "number", required: true, unique: true });
+  const { container, props } = setup({
+    owner: true,
+    dataset: data,
+    datasetPath: path,
+    invoke: () => first.promise,
+  });
+  container.dataset.editorGroupId = "file-table";
+  act(() =>
+    requestTransactionalRecordFocus({
+      workspaceId: props.workspaceId,
+      datasetPath: path,
+      tableId: id(2),
+      expectedDatasetId: id(1),
+      targetGroupId: "file-table",
+      lookup: { kind: "key", recordKey: "1" },
+      edit: true,
+    }),
+  );
+  clock.mockReturnValue(now + 15_000);
+  await act(async () =>
+    first.resolve({
+      result: { rows: [{ id: 1, version: 1, values: { [name]: "Alice" } }], nextCursor: null },
+    }),
+  );
+  expect(screen.getByRole("complementary", { name: "Alice" })).toBeTruthy();
+});
+it("opens History for the requested table in the file dialog", async () => {
+  const onOpen = vi.fn();
+  const path = "people/dataset.json";
+  const { props, container } = setup({
+    owner: true,
+    datasetPath: path,
+    invoke: () => new Promise(() => {}),
+    history: { open: false, onOpen, close: vi.fn() },
+  });
+  container.dataset.editorGroupId = "file-table";
+  act(() =>
+    requestTransactionalRecordFocus({
+      workspaceId: props.workspaceId,
+      datasetPath: path,
+      tableId: id(2),
+      expectedDatasetId: id(1),
+      targetGroupId: "file-table",
+      lookup: { kind: "history" },
+    }),
+  );
+  expect(onOpen).toHaveBeenCalledOnce();
+});
+describe("a read in place the server refuses", () => {
+  const acrossIpc = (error: Error) =>
+    new Error(`Error invoking remote method 'desktop:dataset': ${String(ipcWireError(error))}`);
+  const busyWords = "The sharing server returned 429. Try again.";
+  const tooMany = () =>
+    acrossIpc(Object.assign(new Error(busyWords), { code: DATASET_RATE_LIMITED }));
+  const savedCopy = { offline: true, savedAtMs: 1_700_000_000_000 };
+  // The server holds Alice's record and Bea's. Set `refuse` to refuse the reads, or `offline` to answer them
+  // from the copy saved before any change. An answer waits for the `hold` set when it was asked for.
+  async function shared(overrides: Parameters<typeof setup>[0] = {}) {
+    vi.useFakeTimers({ shouldAdvanceTime: true });
+    onTestFinished(() => void vi.useRealTimers());
+    const server = {
+      name: "Alice",
+      version: 2,
+      deleted: false,
+      refuse: null as Error | null,
+      offline: false,
+      hold: Promise.resolve(),
+    };
+    const invoke = vi.fn(
+      async (
+        request: TransactionalInvoke,
+      ): Promise<{ result: AppBackendJson; copy?: typeof savedCopy }> => {
+        if (request.operationId === read) {
+          if (server.refuse) throw server.refuse;
+          if (server.offline) return { result: twoRecords(), copy: savedCopy };
+          const values = { [name]: server.name, [amount]: 5, [status]: "New" };
+          const bea = { [name]: "Bea", [amount]: 7, [status]: "New" };
+          const alice = { id: 1, version: server.version, values };
+          const rows = [...(server.deleted ? [] : [alice]), { id: 2, version: 4, values: bea }];
+          await server.hold;
+          return { result: { rows, nextCursor: null } };
+        }
+        if (request.operationId === remove) {
+          await server.hold;
+          server.deleted = true;
+          return { result: { id: 1 } };
+        }
+        const { values } = request.input as { values: Record<string, string> };
+        const priorValues = { [name]: server.name };
+        server.name = values[name]!;
+        return { result: { id: 1, version: ++server.version, priorValues } };
+      },
+    );
+    const view = setup({ invoke, onServer: true, ...overrides });
+    const reads = () => sent(invoke, read).length;
+    const pass = (ms: number) => act(async () => void (await vi.advanceTimersByTimeAsync(ms)));
+    return { ...view, invoke, server, reads, pass };
+  }
+  const changedRules = () => ({ ...dataset(), revision: 2, revisionSha256: "b".repeat(64) });
+
+  it("keeps the list after too many requests, and reads it again soon, one read at a time", async () => {
+    const { server, reads, pass, onError } = await shared();
+    await screen.findByText("Alice");
+    server.refuse = tooMany();
+    type("Name", "Alicia");
+    await waitFor(() => expect(reads()).toBe(2));
+    await pass(1_000);
+    expect(cell("Name").textContent).toContain("Alicia");
+    // Another change saves meanwhile, and the read that waits is the one that shows it.
+    type("Name", "Alison");
+    await pass(1_000);
+    expect(server.name).toBe("Alison");
+    expect(cell("Name").textContent).toContain("Alison");
+    expect(reads()).toBe(2);
+    // Refused again, it waits as long again.
+    await pass(3_500);
+    expect(reads()).toBe(3);
+    await pass(4_000);
+    expect(reads()).toBe(3);
+    server.refuse = null;
+    server.name = "Alison B";
+    await pass(1_500);
+    expect(reads()).toBe(4);
+    expect(cell("Name").textContent).toBe("Alison B");
+    await pass(60_000);
+    expect(reads()).toBe(4);
+    expect(onError).not.toHaveBeenCalled();
+  });
+
+  it.each([
+    ["lost access or changed rules", "Collection access or rules changed. Reconnect."],
+    ["a server fault", "The sharing server returned 500. Try again."],
+    // Only a share's reads carry the code, so the owner's own list does as it did.
+    ["a 429 that carries no code", busyWords],
+  ])("clears the list at once after %s", async (_what, words) => {
+    const { server, reads, pass, onError } = await shared();
+    await screen.findByText("Alice");
+    server.refuse = acrossIpc(new Error(words));
+    type("Name", "Alicia");
+    await screen.findByText(/could not load People/);
+    expect(screen.queryByRole("grid")).toBeNull();
+    expect(onError).toHaveBeenCalledTimes(1);
+    await pass(30_000);
+    expect(reads()).toBe(2);
+  });
+
+  it("leaves a read that waits in place when records change elsewhere, and still clears the list for lost access", async () => {
+    const { server, reads, pass, rerender, props } = await shared();
+    await screen.findByText("Alice");
+    server.refuse = tooMany();
+    type("Name", "Alicia");
+    await pass(1_000);
+    expect(reads()).toBe(2);
+    rerender(<TransactionalCollectionPage {...props} recordsChanged={1} />);
+    await pass(1_000);
+    expect(reads()).toBe(2);
+    server.refuse = acrossIpc(new Error("Collection access or rules changed. Reconnect."));
+    await pass(4_000);
+    expect(reads()).toBe(3);
+    expect(screen.queryByRole("grid")).toBeNull();
+    screen.getByText(/could not load People/);
+  });
+
+  // The new rules may hide records the old ones showed.
+  it.each([
+    ["with no read waiting", false],
+    ["while a read waits", true],
+  ])(
+    "clears records read under old rules when too many requests refuse the new read, %s",
+    async (_what, waits) => {
+      const { server, invoke, pass, rerender, props } = await shared();
+      await screen.findByText("Alice");
+      server.refuse = tooMany();
+      if (waits) type("Name", "Alicia");
+      await pass(1_000);
+      expect(screen.queryByRole("grid")).not.toBeNull();
+      rerender(<TransactionalCollectionPage {...props} dataset={changedRules()} />);
+      await pass(1_000);
+      expect(sent(invoke, read).at(-1)!.revision).toBe(2);
+      expect(screen.queryByRole("grid")).toBeNull();
+      screen.getByText(/could not load People/);
+    },
+  );
+
+  it("keeps the list again after a refusal once it was read under the new rules", async () => {
+    const { server, pass, rerender, props } = await shared();
+    await screen.findByText("Alice");
+    rerender(<TransactionalCollectionPage {...props} dataset={changedRules()} />);
+    await pass(1_000);
+    server.refuse = tooMany();
+    type("Name", "Alicia");
+    await pass(1_000);
+    expect(cell("Name").textContent).toContain("Alicia");
+  });
+
+  it("keeps a saved value when the read that waited is answered from an offline copy", async () => {
+    const { server, reads, pass, rerender, props } = await shared();
+    await screen.findByText("Alice");
+    server.refuse = tooMany();
+    type("Name", "Alicia");
+    await pass(1_000);
+    server.refuse = null;
+    server.offline = true;
+    await pass(5_000);
+    expect(cell("Name").textContent).toContain("Alicia");
+    expect(reads()).toBe(3);
+    // The page hears that it shows a copy, and reads it as one.
+    rerender(<TransactionalCollectionPage {...props} copy={savedCopy} />);
+    await pass(10_000);
+    expect(cell("Name").textContent).toContain("Alicia");
+    expect(reads()).toBe(4);
+    server.offline = false;
+    rerender(<TransactionalCollectionPage {...props} copy={undefined} />);
+    await pass(1_000);
+    expect(cell("Name").textContent).toBe("Alicia");
+  });
+
+  it.each([
+    ["a read in place", false],
+    ["a full read", true],
+  ])("keeps a deleted record away through an offline copy that %s gets", async (_what, full) => {
+    const { server, reads, pass, rerender, props } = await shared({
+      confirmDelete: async () => true,
+    });
+    await screen.findByText("Alice");
+    server.refuse = tooMany();
+    openPanel();
+    fireEvent.click(recordCommand("Delete record…"));
+    await pass(1_000);
+    expect(server.deleted).toBe(true);
+    expect(reads()).toBe(2);
+    expect(cell("Name").textContent).toBe("Bea");
+    expect(screen.queryByText("Alice")).toBeNull();
+    server.refuse = null;
+    server.offline = true;
+    if (full) rerender(<TransactionalCollectionPage {...props} recordsVersion={9} />);
+    await pass(5_000);
+    expect(cell("Name").textContent).toBe("Bea");
+    // The page hears that it shows a copy, and reads it as one.
+    rerender(<TransactionalCollectionPage {...props} copy={savedCopy} />);
+    await pass(1_000);
+    expect(cell("Name").textContent).toBe("Bea");
+    // Someone put the record back, and the server's word wins. So does a copy saved since.
+    server.offline = false;
+    server.deleted = false;
+    rerender(<TransactionalCollectionPage {...props} copy={undefined} />);
+    await pass(1_000);
+    expect(cell("Name").textContent).toBe("Alice");
+    server.offline = true;
+    rerender(<TransactionalCollectionPage {...props} copy={savedCopy} />);
+    await pass(1_000);
+    expect(cell("Name").textContent).toBe("Alice");
+  });
+
+  it("keeps a deleted record away when a read sent before the deletion answers after it, and then an offline copy", async () => {
+    const { server, reads, pass, rerender, props } = await shared({
+      confirmDelete: async () => true,
+    });
+    await screen.findByText("Alice");
+    const deletion = deferred<void>(),
+      older = deferred<void>();
+    server.hold = deletion.promise;
+    openPanel();
+    fireEvent.click(recordCommand("Delete record…"));
+    await pass(1_000);
+    server.hold = older.promise;
+    rerender(<TransactionalCollectionPage {...props} recordsVersion={9} />);
+    await pass(1_000);
+    expect(reads()).toBe(2);
+    deletion.resolve();
+    await pass(1_000);
+    expect(server.deleted).toBe(true);
+    server.offline = true;
+    older.resolve();
+    await pass(1_000);
+    expect(reads()).toBe(3);
+    expect(cell("Name").textContent).toBe("Bea");
+  });
+
+  it("keeps the records a reconnect brought when too many requests refuse the next read, and reads again soon", async () => {
+    const { server, reads, pass, rerender, props, onError } = await shared();
+    await screen.findByText("Alice");
+    server.offline = true;
+    rerender(<TransactionalCollectionPage {...props} copy={savedCopy} />);
+    await pass(1_000);
+    server.offline = false;
+    server.name = "Alison";
+    rerender(<TransactionalCollectionPage {...props} copy={savedCopy} recordsChanged={1} />);
+    await pass(1_000);
+    expect(cell("Name").textContent).toBe("Alison");
+    // The list's description answers too, so the page reads as an online one.
+    server.refuse = tooMany();
+    rerender(<TransactionalCollectionPage {...props} copy={undefined} recordsChanged={1} />);
+    await pass(1_000);
+    const before = reads();
+    expect(cell("Name").textContent).toBe("Alison");
+    server.refuse = null;
+    server.name = "Alison B";
+    await pass(5_000);
+    expect(reads()).toBe(before + 1);
+    expect(cell("Name").textContent).toBe("Alison B");
+    expect(onError).not.toHaveBeenCalled();
+  });
+
+  it("reports a first load that too many requests refused", async () => {
+    vi.useFakeTimers({ shouldAdvanceTime: true });
+    onTestFinished(() => void vi.useRealTimers());
+    const invoke = vi.fn(async (): Promise<{ result: AppBackendJson }> => {
+      throw tooMany();
+    });
+    const { onError } = setup({ invoke, onServer: true });
+    await screen.findByText(/could not load People/);
+    await act(async () => void (await vi.advanceTimersByTimeAsync(30_000)));
+    expect(invoke).toHaveBeenCalledTimes(1);
+    expect(onError).toHaveBeenCalledTimes(1);
+  });
+
+  it.each(["closes", "shows another workspace"])(
+    "reads no more for a page that %s while its read waits",
+    async (what) => {
+      const { server, invoke, pass, unmount, rerender, props } = await shared();
+      await screen.findByText("Alice");
+      server.refuse = tooMany();
+      type("Name", "Alicia");
+      await pass(1_000);
+      expect(sent(invoke, read)).toHaveLength(2);
+      server.refuse = null;
+      if (what === "closes") unmount();
+      else rerender(<TransactionalCollectionPage {...props} workspaceId="workspace-B" />);
+      await pass(30_000);
+      const asked = sent(invoke, read).filter((request) => request.workspaceId === "workspace-A");
+      expect(asked).toHaveLength(2);
+    },
+  );
+});
+
 describe("a value that arrives behind an open editor", () => {
   const ticket = id(7);
   // Alice's record, then the same record after someone else changed it.
@@ -560,15 +1572,14 @@ describe("a value that arrives behind an open editor", () => {
     expect(sent(invoke, edit)).toHaveLength(0);
   });
 
-  it("takes a refused change back once a read shows the very value it held", async () => {
-    const stale = Object.assign(new Error("This record changed."), {
+  const stale = () =>
+    Object.assign(new Error("This record changed."), {
       code: "operation_refused",
       refusal: { code: "stale_record", message: "This record changed." },
     });
+  it("takes a refused change back once a read shows the very value it held", async () => {
     const { invoke, arrive, view, onSettled } = await opened();
-    invoke.mockImplementationOnce(async () => {
-      throw stale;
-    });
+    invoke.mockRejectedValueOnce(stale());
     type("Name", "Ana");
     await waitFor(() => expect(view.onError).toHaveBeenCalledOnce());
     const identity = view.onError.mock.calls[0]![3];
@@ -579,11 +1590,6 @@ describe("a value that arrives behind an open editor", () => {
     expect(onSettled).toHaveBeenCalledWith(identity);
   });
 
-  const stale = () =>
-    Object.assign(new Error("This record changed."), {
-      code: "operation_refused",
-      refusal: { code: "stale_record", message: "This record changed." },
-    });
   // The first edit stays in flight until the test answers it.
   function holdFirstEdit(invoke: Awaited<ReturnType<typeof opened>>["invoke"]) {
     const first = deferred<{ result: AppBackendJson }>();
@@ -808,26 +1814,6 @@ describe("a Data Collection's reads", () => {
 });
 
 describe("when the Collection's fields change", () => {
-  const revised = (
-    revision: number,
-    change: (next: TransactionalDatasetDescription) => void = () => undefined,
-  ) => {
-    const next = dataset();
-    next.revision = revision;
-    next.revisionSha256 = String(revision % 10).repeat(64);
-    change(next);
-    return next;
-  };
-  const field = (description: TransactionalDatasetDescription, fieldId: string) =>
-    description.tables[0]!.fields.find((entry) => entry.fieldId === fieldId)!;
-  const operation = (description: TransactionalDatasetDescription, operationId: string) =>
-    description.operations.find((entry) => entry.operationId === operationId)!;
-  const retype =
-    (fieldId: string, type: "text" | "number") => (next: TransactionalDatasetDescription) => {
-      field(next, fieldId).type = type;
-    };
-  const reads = (invoke: Invoke) => sent(invoke, read);
-
   it("drops a request sent under the old rules, never sends a value typed under a field's old type, and saves the next change under the new rules", async () => {
     const old = deferred<{ result: AppBackendJson }>();
     const invoke = vi.fn((request: TransactionalInvoke): Promise<{ result: AppBackendJson }> => {
@@ -853,12 +1839,11 @@ describe("when the Collection's fields change", () => {
     type("Name", "Beatrice", 1);
     type("Name", "Alicia");
     expect(sent(invoke, edit)).toHaveLength(1);
-    result.rerender(
-      <TransactionalCollectionPage
-        {...result.props}
-        dataset={revised(2, retype(name, "number"))}
-      />,
-    );
+    const next = dataset();
+    next.revision = 2;
+    next.revisionSha256 = "2".repeat(64);
+    next.tables[0]!.fields[0]!.type = "number";
+    result.rerender(<TransactionalCollectionPage {...result.props} dataset={next} />);
     expect(result.onError.mock.calls.at(-1)![0]).toContain("Check the records");
     expect(result.onError.mock.calls.at(-1)![2]).toBeNull();
     expect(mark("Name", 1)).toBe("refused");
@@ -873,7 +1858,7 @@ describe("when the Collection's fields change", () => {
       expect.stringContaining("Alicia"),
       expect.stringContaining("Beatrice"),
     ]);
-    await waitFor(() => expect(reads(invoke).at(-1)!.revision).toBe(2));
+    await waitFor(() => expect(sent(invoke, read).at(-1)!.revision).toBe(2));
     await act(async () => old.resolve({ result: receipt(5, 2) }));
     expect(sent(invoke, edit)).toHaveLength(1);
     expect(result.onNotice).not.toHaveBeenCalled();
@@ -904,7 +1889,7 @@ describe("when the Collection's fields change", () => {
     type("Name", "Beatrice", 1);
     type("Name", "Alicia");
     const readOnly = dataset();
-    operation(readOnly, edit).fieldIds = [amount];
+    readOnly.operations.find((entry) => entry.operationId === edit)!.fieldIds = [amount];
     result.rerender(<TransactionalCollectionPage {...result.props} dataset={readOnly} />);
     await act(async () => first.resolve({ result: receipt(5, 2) }));
     await waitFor(() => expect(mark("Name")).toBe("refused"));

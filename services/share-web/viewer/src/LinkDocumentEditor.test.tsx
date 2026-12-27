@@ -1,4 +1,5 @@
 // @vitest-environment jsdom
+import { initialLiveState } from "./liveTesting";
 import { act } from "react";
 import { createRoot, type Root } from "react-dom/client";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
@@ -10,27 +11,14 @@ import {
 import type { UnsentText } from "@dohc/ydoc-projection/removed-text";
 import { LinkDocumentEditor } from "./LinkDocumentEditor";
 import { openLinkDocument } from "./linkLive";
-import { settle } from "./testing";
+import { settle, stubDialogs } from "./testing";
 
 vi.mock("./linkLive", () => ({ openLinkDocument: vi.fn() }));
 let container: HTMLDivElement, root: Root;
 function fixture() {
   const doc = markdownToYDoc("Draft to keep"),
     listeners = new Set<(value: NamedLiveBrowserState) => void>();
-  let state: NamedLiveBrowserState = {
-    status: "live",
-    holds: true,
-    reason: null,
-    binding: null,
-    hostEpoch: null,
-    pendingUpdates: 0,
-    unsent: false,
-    pendingBytes: 0,
-    lastApplied: null,
-    membership: null,
-    typingAhead: false,
-    typingStopped: false,
-  };
+  let state: NamedLiveBrowserState = { ...initialLiveState, status: "live", holds: true };
   const unsent: UnsentText = { text: " typed here", deletes: false };
   const notify = () => {
     for (const listener of listeners) listener(state);
@@ -69,32 +57,17 @@ function fixture() {
     },
   };
 }
+beforeEach(stubDialogs);
 beforeEach(() => {
   Object.assign(globalThis, { IS_REACT_ACT_ENVIRONMENT: true });
   container = document.createElement("div");
   document.body.append(container);
   root = createRoot(container);
-  Object.defineProperties(HTMLDialogElement.prototype, {
-    showModal: {
-      configurable: true,
-      value: function (this: HTMLDialogElement) {
-        this.open = true;
-      },
-    },
-    close: {
-      configurable: true,
-      value: function (this: HTMLDialogElement) {
-        this.open = false;
-      },
-    },
-  });
 });
 afterEach(async () => {
   await act(async () => root.unmount());
   container.remove();
   vi.resetAllMocks();
-  Reflect.deleteProperty(HTMLDialogElement.prototype, "showModal");
-  Reflect.deleteProperty(HTMLDialogElement.prototype, "close");
 });
 async function render(available: boolean, onClose = vi.fn()) {
   await act(async () =>

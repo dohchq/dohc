@@ -59,7 +59,6 @@ test("blocks remote media and cross-origin connection egress", async ({
 }) => {
   const seeded = await seedShare({
     relayUrl: stack.relayUrl,
-    paths: ["docs"],
     files: [{ path: "docs/remote.md", content: remoteFixture(probe.url) }],
   });
   const authoredProbeUrls = new Set(

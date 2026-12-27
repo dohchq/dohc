@@ -9,9 +9,7 @@ export const TOKEN = "account-token-secret";
 export const TICKET = "ticket-secret-123";
 export const OPEN = "POST /sync/ws-1/ops/openPage";
 
-export function liveLimits(
-  queue: { frames?: number; bytes?: number } = {},
-): NamedLiveBrowserLimits {
+export function liveLimits(): NamedLiveBrowserLimits {
   return {
     provider: {
       frames: {
@@ -21,8 +19,8 @@ export function liveLimits(
           maxUpdateBytes: 8192,
           maxSyncBytes: 16384,
         },
-        maxQueuedBytes: queue.bytes ?? 16384,
-        maxQueuedFrames: queue.frames ?? 64,
+        maxQueuedBytes: 16384,
+        maxQueuedFrames: 64,
         maxControlBytes: 4096,
         maxControlFrames: 8,
         maxAssemblyBytes: 16384,
@@ -65,15 +63,12 @@ export class FakeSocket implements LiveSocket {
   onerror: (() => void) | null = null;
   readonly sent: Uint8Array[] = [];
   readonly closing: (() => void)[] = [];
-  closes = 0;
-  get closed() {
-    return this.closes > 0;
-  }
+  closed = false;
   send(data: ArrayBuffer) {
     this.sent.push(new Uint8Array(data));
   }
   close() {
-    this.closes++;
+    this.closed = true;
     if (this.readyState === 3) return;
     this.readyState = 3;
     this.onclose?.();
@@ -82,8 +77,8 @@ export class FakeSocket implements LiveSocket {
   addEventListener(_type: "close", listener: () => void) {
     this.closing.push(listener);
   }
-  open(protocol = "dohc-live-v1") {
-    this.protocol = protocol;
+  open() {
+    this.protocol = "dohc-live-v1";
     this.readyState = 1;
     this.onopen?.();
   }

@@ -6,45 +6,9 @@
 import { cleanup, fireEvent, render, screen, within } from "@testing-library/react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { WorkspaceVersionConflict } from "../../ipc/bridgeContract";
-
-// The exact UTF-8 byte count is the one expensive thing this surface does to a
-// whole side. Spy on it, so a test can see it being spent on cards the user
-// cannot see — a render-count assertion cannot, and every bound test here
-// passed while twenty collapsed 10 MiB cards cost 750 ms on mount.
-const utf8ByteLengthSpy = vi.hoisted(() => vi.fn());
-const exceedsUtf8BytesSpy = vi.hoisted(() => vi.fn());
-vi.mock("../../workspaces/workspaceTextLimits", async (importOriginal) => {
-  const actual = await importOriginal<typeof import("../../workspaces/workspaceTextLimits")>();
-  utf8ByteLengthSpy.mockImplementation(actual.utf8ByteLength);
-  exceedsUtf8BytesSpy.mockImplementation(actual.exceedsUtf8Bytes);
-  return {
-    ...actual,
-    utf8ByteLength: utf8ByteLengthSpy,
-    exceedsUtf8Bytes: exceedsUtf8BytesSpy,
-  };
-});
-
-const { CONFLICT_COMBINED_EDIT_MAX_BYTES, CONFLICT_PREVIEW_MAX_CHARS } =
-  await import("./conflictPane");
-const { ConflictReviewDialog } = await import("./ConflictReviewDialog");
-const { WorkspaceSessionProvider } = await import("../workspace/workspaceSession");
-
-// 250,000 lines of 41 characters: over 10 MiB, the top of the range a
-// conflict side can list.
-//
-// Built once per marker and shared by every fixture that needs one. Strings
-// are immutable, so two conflicts holding the same body are indistinguishable
-// from two holding equal copies — and the twenty-card test below wanted forty
-// of these, which is 435 MiB of heap before the first render and a plausible
-// way to OOM a CI worker.
-function hugeBody(marker: string): string {
-  const line = marker.repeat(40);
-  const out: string[] = [];
-  for (let index = 0; index < 250_000; index += 1) out.push(line);
-  return out.join("\n") + "\n";
-}
-
-const HUGE_INCOMING = hugeBody("b");
+import { CONFLICT_COMBINED_EDIT_MAX_BYTES, CONFLICT_PREVIEW_MAX_CHARS } from "./conflictPane";
+import { ConflictReviewDialog } from "./ConflictReviewDialog";
+import { WorkspaceSessionProvider } from "../workspace/workspaceSession";
 
 function conflict(overrides: Partial<WorkspaceVersionConflict> = {}): WorkspaceVersionConflict {
   return {
@@ -72,8 +36,6 @@ const bridgeMock = {
 };
 
 beforeEach(() => {
-  utf8ByteLengthSpy.mockClear();
-  exceedsUtf8BytesSpy.mockClear();
   for (const mock of Object.values(bridgeMock)) mock.mockReset();
   bridgeMock.onWorkspaceActivity.mockReturnValue(() => {});
   bridgeMock.listWorkspaceVersions.mockResolvedValue({
@@ -111,7 +73,7 @@ async function openReview(conflicts: WorkspaceVersionConflict[]) {
 
 describe("a conflict side pane", () => {
   it("paints one window of a 10 MiB side and says what it held back", async () => {
-    const incoming = HUGE_INCOMING;
+    const incoming = ("b".repeat(40) + "\n").repeat(250_000);
     await openReview([conflict({ currentText: "main side\n", incomingText: incoming })]);
 
     const panes = screen.getAllByTestId("version-conflict-side-text");

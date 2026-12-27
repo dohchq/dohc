@@ -564,17 +564,15 @@ describe("file-chat share filter", () => {
 });
 
 describe("a new page through the whole workspace", () => {
-  const sha = (n: number) => String(n % 10).repeat(64);
-  const page = (path: string, overrides: Record<string, unknown> = {}) => ({
+  const page = (path: string) => ({
     basedOnPath: null,
     basedOnBlobSha256: null,
     operation: "write",
     afterPath: path,
-    afterBlobSha256: sha(1),
+    afterBlobSha256: "1".repeat(64),
     afterContentKind: "text",
     afterByteLength: 12,
     recordedAtMs: 1,
-    ...overrides,
   });
   it("takes none: the owner's own reach writes on their computer, never through a share", () => {
     for (const path of ["docs/idea.md", "idea.md"])

@@ -57,7 +57,7 @@ export class WaiterRegistry<T = void> {
         if (settled) return;
         settled = true;
         clearTimeout(timer);
-        registered.delete(waiter);
+        registered.delete(finish);
         if (registered.size === 0) this.byGroup.delete(group);
         this.total -= 1;
         if (actorId !== undefined) {
@@ -68,13 +68,12 @@ export class WaiterRegistry<T = void> {
         options.signal?.removeEventListener("abort", onAbort);
         resolve(value);
       };
-      const waiter: Waiter<T> = (value) => finish(value);
       const onAbort = (): void => finish(options.settle());
       // Never keep the process alive only to hold a poll open.
       const timer = setTimeout(() => finish(options.settle()), options.holdMs);
       timer.unref();
 
-      registered.add(waiter);
+      registered.add(finish);
       if (options.signal) {
         if (options.signal.aborted) {
           finish(options.settle());

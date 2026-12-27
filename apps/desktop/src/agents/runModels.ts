@@ -1,4 +1,5 @@
-import { mkdir, readFile, rename } from "node:fs/promises";
+import { mkdir } from "node:fs/promises";
+import { readAgentState } from "./readAgentState";
 import { dirname } from "node:path";
 import { z } from "zod";
 import { atomicWriteFile } from "../atomicReplaceFile";
@@ -40,7 +41,7 @@ export function createRunModels(path: () => string, kept = RUN_MODELS_KEPT): Run
   let loaded: Promise<Pick[]> | null = null;
   let writes: Promise<unknown> = Promise.resolve();
   const picks = () =>
-    (loaded ??= read(path()).catch((error: unknown) => {
+    (loaded ??= readAgentState(path(), Pick).catch((error: unknown) => {
       loaded = null;
       throw error;
     }));
@@ -73,20 +74,4 @@ export function createRunModels(path: () => string, kept = RUN_MODELS_KEPT): Run
       )?.model.id;
     },
   };
-}
-
-async function read(path: string): Promise<Pick[]> {
-  let raw: string;
-  try {
-    raw = await readFile(path, "utf8");
-  } catch (error) {
-    if ((error as NodeJS.ErrnoException).code === "ENOENT") return [];
-    throw error;
-  }
-  try {
-    const parsed = z.array(Pick).safeParse(JSON.parse(raw));
-    if (parsed.success) return parsed.data;
-  } catch {}
-  await rename(path, `${path}.damaged`);
-  return [];
 }

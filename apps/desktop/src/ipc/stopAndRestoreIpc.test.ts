@@ -1,6 +1,5 @@
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import { createTestScratch } from "../workspaces/testTemp";
-import { type WorkspaceEngineCapture } from "../workspaces/workspaceEngineCapture";
 import type { VersionedTextMoment } from "@dohc/workspace-contracts/engine";
 import {
   CollectionAutomations,
@@ -9,6 +8,7 @@ import {
 import { CHANNELS } from "./channels";
 import { registerStopAndRestoreIpc } from "./stopAndRestoreIpc";
 import {
+  appendRestoreIntents,
   createAutomationRunStore,
   type PendingRestore,
 } from "@dohc/automation-executor/automation-run-store";
@@ -21,6 +21,7 @@ import {
   type WorkspaceEngineMomentDetail,
 } from "../workspaces/workspaceEngineCapture";
 import type { LocalPersonAuthor } from "../workspaces/desktopRecordEdits";
+import { findRestoreReceipt } from "../workspaces/restoreWriteIdentity";
 
 // The run store reads `.dohc/local` as the engine's open leaves it.
 beforeEach(() => readersTrustLocalState());
@@ -77,40 +78,14 @@ const schemaMoment: VersionedTextMoment = {
 
 function fixture(
   options: {
-    engineCapture?: WorkspaceEngineCapture;
     rootPath?: string;
     granted?: unknown[];
     ledger?: Record<string, unknown[]>;
     links?: unknown[][];
-    // How many link revokes the relay refuses because the link's dependents changed.
-    revokeConflicts?: number;
-    // A link revoke that fails for another reason.
-    revokeError?: Error;
     afterRevoke?: () => Promise<void>;
-    moment?: VersionedTextMoment | null;
-    protectedMoment?: boolean;
-    otherWindow?: boolean;
-    stopLiveEditing?: (
-      path: string,
-      objectId: string,
-    ) => Promise<{ keptEdits: "none" | "kept" | "recovered" }>;
+    moments?: VersionedTextMoment[];
     undoRunsOf?: CollectionAutomations["undoRunsOf"];
-    serverRestore?: (
-      definitions: ReadonlyArray<{ collectionPath: string; id: string; definitionHash: string }>,
-      again: boolean,
-      retentionId: string,
-    ) => Promise<Pass>;
-    syncNow?: () => Promise<void>;
-    ledgerError?: () => Error | null;
     runStore?: ReturnType<typeof createAutomationRunStore>;
-    runStoreError?: Error;
-    receiptError?: Error;
-    beforeReceipt?: () => Promise<void>;
-    retainRunsForRestore?: CollectionAutomations["retainRunsForRestore"];
-    releaseError?: () => Error | null;
-    releaseWait?: () => Promise<void>;
-    releaseAllowed?: () => boolean;
-    canRelease?: () => boolean;
   } = {},
 ) {
   const handlers = new Map<string, (event: { sender: string }, payload: unknown) => unknown>();
@@ -141,13 +116,10 @@ function fixture(
     ],
   };
   const links = options.links ?? [[]];
-  let conflicts = options.revokeConflicts ?? 0;
-  const bodies: unknown[] = [];
   const pendingEntries = new Map<string, PendingRestore>();
   const relayJson = vi.fn(
     async (_credentials: string, path: string, init?: RequestInit): Promise<unknown> => {
       calls.push({ path, method: init?.method ?? "GET" });
-      if (typeof init?.body === "string") bodies.push(JSON.parse(init.body));
       if (path === "/sync/shares") return { granted, received: [] };
       const page = /\/shares\/links(?:\?cursor=(\d+))?$/.exec(path);
       if (page) {
@@ -158,8 +130,6 @@ function fixture(
         };
       }
       const read = /\/collection-writes\/([^?]+)\?afterOriginSeq=(-?\d+)$/.exec(path);
-      const ledgerError = read ? options.ledgerError?.() : null;
-      if (ledgerError) throw ledgerError;
       if (read) {
         const pages = ledger[decodeURIComponent(read[1]!)] ?? [
           { writes: [], nextAfterOriginSeq: null },
@@ -183,12 +153,6 @@ function fixture(
       init: RequestInit,
     ): Promise<"ended" | "dependents-changed"> => {
       calls.push({ path, method: init.method ?? "GET" });
-      if (typeof init.body === "string") bodies.push(JSON.parse(init.body));
-      if (options.revokeError) throw options.revokeError;
-      if (conflicts > 0) {
-        conflicts -= 1;
-        return "dependents-changed";
-      }
       for (const list of links)
         for (const link of list as Array<{ status: string }>) link.status = "revoked";
       await options.afterRevoke?.();
@@ -197,20 +161,38 @@ function fixture(
   );
   // Each restore's own moment, which puts the file back as it was before the person.
   const restores = new Map<string, VersionedTextMoment>();
+  const originalFor = (id: string) =>
+    options.moments?.find((item) => item.id === id) ?? schemaMoment;
+  const publicationApplied = vi.fn(async () => true);
   const capture = {
-    findRestoreReceipt: vi.fn(async () => null),
-    publicationApplied: vi.fn(async () => true),
+    findRestoreReceipt: async (
+      momentId: string,
+      requestId: string,
+      lookup?: { requireSettled?: boolean },
+    ) => {
+      const original = originalFor(momentId);
+      expect(momentId).toBe(original.id);
+      return findRestoreReceipt(
+        {
+          publicationApplied,
+          readTextFile: async () => null,
+          listMoments: async () => ({
+            moments: [...restores.values()]
+              .filter((item) => item.objectId === original.objectId)
+              .map((moment, i) => ({ ...moment, momentOrder: i + 1 }))
+              .reverse(),
+            nextBeforeMomentOrder: null,
+            latestMomentOrder: restores.size,
+          }),
+        },
+        original,
+        requestId,
+        lookup,
+      );
+    },
+    publicationApplied,
     readMoment: vi.fn(async (momentId: string): Promise<WorkspaceEngineMomentDetail | null> => {
-      if (options.protectedMoment)
-        return {
-          protected: true,
-          moment: { ...schemaMoment, momentOrder: 1, protected: true } as never,
-        };
-      const restore = restores.get(momentId);
-      if (restore) return { protected: false, moment: restore };
-      return options.moment === null
-        ? null
-        : { protected: false, moment: options.moment ?? schemaMoment };
+      return { protected: false, moment: restores.get(momentId) ?? originalFor(momentId) };
     }),
     listObjectMomentsAfter: vi.fn(async (objectId: string) =>
       [...restores.values()]
@@ -224,12 +206,12 @@ function fixture(
         _person: LocalPersonAuthor,
         _options: { expectedHeadMomentId: string; requestId: string; aloneInFolder?: true },
       ): Promise<RestoreOutcome> => {
-        const theirs = options.moment ?? schemaMoment;
+        const theirs = restores.get(momentId) ?? originalFor(momentId);
         const before = theirs.payload.before;
         restores.set(`back-${momentId}`, {
           ...theirs,
           id: `back-${momentId}`,
-          metadata: { origin: "restore" },
+          metadata: { origin: "restore", correlationId: _options.requestId },
           ...(before
             ? { payload: { before: theirs.payload.after, after: before } }
             : { operation: "delete" }),
@@ -238,87 +220,75 @@ function fixture(
           kind: "restored",
           restored: "text",
           restoredMomentId: `back-${momentId}`,
-          path: SCHEMA,
+          path: theirs.path,
         };
       },
     ),
   };
-  const queuePull = vi.fn();
   const barrier = vi.fn(async () => undefined);
-  const receiptBatches: number[] = [];
-  const sharesChanged = vi.fn();
-  const automationsFor = (runStore = options.runStore) =>
-    ({
-      undoRunsOf: options.undoRunsOf,
-      makeWritesDurable: barrier,
-      retainRunsForRestore: options.retainRunsForRestore ?? (async () => undefined),
-      pendingRestores: () =>
-        options.runStoreError
-          ? Promise.reject(options.runStoreError)
-          : (runStore?.pendingRestores() ??
-            Promise.resolve(structuredClone([...pendingEntries.values()]))),
-      savePendingRestore: async (
-        entry: Parameters<CollectionAutomations["savePendingRestore"]>[0],
-        whilePending?: string,
-      ) => {
-        if (runStore) await runStore.savePendingRestore(entry, whilePending);
-        else
-          pendingEntries.set(
-            entry.id,
-            structuredClone({ claims: [], ...pendingEntries.get(entry.id), ...entry }),
+  const { runStore } = options;
+  const automations = {
+    undoRunsOf: options.undoRunsOf,
+    makeWritesDurable: barrier,
+    retainRunsForRestore: async () => undefined,
+    pendingRestores: () =>
+      runStore?.pendingRestores() ?? Promise.resolve(structuredClone([...pendingEntries.values()])),
+    savePendingRestore: async (
+      entry: Parameters<CollectionAutomations["savePendingRestore"]>[0],
+      whilePending?: string,
+    ) => {
+      if (runStore) await runStore.savePendingRestore(entry, whilePending);
+      else
+        pendingEntries.set(
+          entry.id,
+          structuredClone({ claims: [], ...pendingEntries.get(entry.id), ...entry }),
+        );
+    },
+    recordRestoreIntents: async (id: string, momentIds: readonly string[]) => {
+      if (runStore) await runStore.recordRestoreIntents(id, momentIds);
+      else {
+        const session = pendingEntries.get(id)?.session;
+        if (session) session.intents = appendRestoreIntents(session.intents, momentIds);
+      }
+    },
+    recordRestoreReceipts: async (
+      id: string,
+      receipts: readonly { path: string; restoredMomentId: string }[],
+      originalMomentIds: readonly string[] = [],
+    ) => {
+      await barrier();
+      if (runStore) await runStore.recordRestoreReceipts(id, receipts, originalMomentIds);
+      else {
+        const session = pendingEntries.get(id)?.session;
+        if (session) {
+          session.receipts.push(...receipts);
+          session.intents = session.intents?.filter((id) => !originalMomentIds.includes(id));
+        }
+      }
+    },
+    undoRestoreReceipts: async (
+      id: string,
+      momentIds: readonly string[],
+      originalMomentIds: readonly string[] = [],
+    ) => {
+      await barrier();
+      if (runStore) await runStore.undoRestoreReceipts(id, momentIds, originalMomentIds);
+      else {
+        const session = pendingEntries.get(id)?.session;
+        if (session) {
+          session.receipts = session.receipts.filter(
+            (file) => !momentIds.includes(file.restoredMomentId),
           );
-      },
-      recordRestoreIntents: async (id: string, momentIds: readonly string[]) => {
-        if (runStore) await runStore.recordRestoreIntents(id, momentIds);
-        else {
-          const session = pendingEntries.get(id)?.session;
-          if (session) session.intents = [...new Set([...(session.intents ?? []), ...momentIds])];
+          session.intents = session.intents?.filter((id) => !originalMomentIds.includes(id));
         }
-      },
-      recordRestoreReceipts: async (
-        id: string,
-        receipts: readonly { path: string; restoredMomentId: string }[],
-        originalMomentIds: readonly string[] = [],
-      ) => {
-        if (options.receiptError) throw options.receiptError;
-        await barrier();
-        await options.beforeReceipt?.();
-        receiptBatches.push(receipts.length);
-        if (runStore) await runStore.recordRestoreReceipts(id, receipts, originalMomentIds);
-        else {
-          const session = pendingEntries.get(id)?.session;
-          if (session) {
-            session.receipts.push(...receipts);
-            session.intents = session.intents?.filter((id) => !originalMomentIds.includes(id));
-          }
-        }
-      },
-      undoRestoreReceipts: async (
-        id: string,
-        momentIds: readonly string[],
-        originalMomentIds: readonly string[] = [],
-      ) => {
-        await barrier();
-        await options.beforeReceipt?.();
-        receiptBatches.push(momentIds.length);
-        if (runStore) await runStore.undoRestoreReceipts(id, momentIds, originalMomentIds);
-        else {
-          const session = pendingEntries.get(id)?.session;
-          if (session) {
-            session.receipts = session.receipts.filter(
-              (file) => !momentIds.includes(file.restoredMomentId),
-            );
-            session.intents = session.intents?.filter((id) => !originalMomentIds.includes(id));
-          }
-        }
-      },
-      removePendingRestore: async (id: string) => {
-        if (runStore) await runStore.removePendingRestore(id);
-        else pendingEntries.delete(id);
-      },
-    }) as unknown as CollectionAutomations;
-  let automations = automationsFor();
-  const recovery = registerStopAndRestoreIpc<
+      }
+    },
+    removePendingRestore: async (id: string) => {
+      if (runStore) await runStore.removePendingRestore(id);
+      else pendingEntries.delete(id);
+    },
+  } as unknown as CollectionAutomations;
+  registerStopAndRestoreIpc<
     string,
     { sender: string },
     { workspaceId: string; rootPath: string },
@@ -330,8 +300,8 @@ function fixture(
     string
   >({
     currentAutomations: () => automations,
-    canReleaseRuns: () => options.canRelease?.() ?? true,
-    hasOtherWorkspaceWindow: () => options.otherWindow ?? false,
+    canReleaseRuns: () => true,
+    hasOtherWorkspaceWindow: () => false,
     registerHandler: (channel, handler) => handlers.set(channel, handler),
     assertTrustedSender: () => undefined,
     withRendererWorkspaceOperation: async (_sender, _workspaceId, _message, work) =>
@@ -348,71 +318,41 @@ function fixture(
       init?: RequestInit,
     ) => Promise<Result>,
     endLink,
-    sharesChanged,
-    requireEngineCapture: async () => ({ capture: options.engineCapture ?? capture }),
+    sharesChanged: () => undefined,
+    requireEngineCapture: async () => ({ capture }),
     localPerson: async () => account.person,
-    stopLiveEditing: async (_operation, path, objectId) =>
-      (await options.stopLiveEditing?.(path, objectId)) ?? { keptEdits: "none" },
-    queuePull,
+    stopLiveEditing: async () => ({ keptEdits: "none" }),
+    queuePull: () => undefined,
     deletePath: async () => undefined,
     notifyRenderer: () => undefined,
     assertOriginalWorkspace: () => undefined,
-    syncNow: async () => {
-      await options.syncNow?.();
-    },
+    syncNow: async () => undefined,
     serverRuns: {
-      releaseRestore: async (_workspaceId, retentionId) => {
+      releaseRestore: async (_id, retentionId) => {
         releases.push(retentionId);
-        await options.releaseWait?.();
-        const error = options.releaseError?.();
-        if (error) throw error;
-        return options.releaseAllowed?.() ?? true;
+        return true;
       },
-      restore: async (_workspaceId, definitions, again, retentionId) => {
-        if (definitions.length === 0) {
-          releases.push(retentionId);
-          await options.releaseWait?.();
-          const error = options.releaseError?.();
-          if (error) throw error;
-          return NOTHING;
-        }
-        return (await options.serverRestore?.(definitions, again, retentionId)) ?? NOTHING;
+      restore: async (_id, definitions, _again, retentionId) => {
+        if (!definitions.length) releases.push(retentionId);
+        return NOTHING;
       },
     },
   });
   const call = (channel: string, payload: Record<string, unknown>) =>
     handlers.get(channel)!({ sender: "window" }, { workspaceId: WORKSPACE_ID, ...payload });
-  return {
-    call,
-    calls,
-    bodies,
-    capture,
-    queuePull,
-    sharesChanged,
-    account,
-    releases,
-    recovery,
-    barrier,
-    receiptBatches,
-    reopen: (store: ReturnType<typeof createAutomationRunStore>) => {
-      const old = automations;
-      automations = automationsFor(store);
-      return old;
-    },
-  };
+  return { call, calls, capture, account, releases, automations };
 }
 
 describe("stop and restore in main", () => {
-  async function pendingFileUndo(kind: "person" | "link" = "person") {
+  async function pendingFileUndo() {
     const root = await createTestScratch("dohc-restore-undo-pass-");
     const store = createAutomationRunStore(preparedAutomationStoreFolder(root));
-    const target =
-      kind === "person" ? { kind, userId: "user_ana" } : { kind, grantId: "grant-link" };
+    const target = { kind: "person" as const, userId: "user_ana" };
     await store.savePendingRestore({
       id: "pending-pass",
       claims: ["held-run"],
       session: {
-        grants: [kind === "person" ? "grant-edit" : "grant-link"],
+        grants: ["grant-edit"],
         target,
         label: "Ana",
         definitions: [{ collectionPath: "trip", id: "bump", definitionHash: "hash" }],
@@ -436,103 +376,98 @@ describe("stop and restore in main", () => {
     return { rootPath: root, store, target };
   }
 
-  it.each(["person"] as const)(
-    "keeps a reactivated %s grant after a crash immediately after revocation",
-    async (kind: "person" | "link") => {
-      const { store, target, rootPath } = await pendingFileUndo(kind);
-      const entry = (await store.pendingRestores())[0]!;
-      entry.session!.undoingFiles = true;
-      await store.savePendingRestore(entry);
-      const grantId = entry.session!.grants[0]!;
-      const rows = [grant({})];
-      const links = [[{ shareId: "share-link", grantId, status: "active", dependents: [] }]];
-      const f = fixture({
-        rootPath,
-        runStore: store,
-        granted: rows,
-        links,
-        afterRevoke: async () => {
-          throw Error("Crash after revocation");
-        },
-      });
-      await expect(f.call(CHANNELS.stopAndRestore, { target })).rejects.toThrow(
-        "Crash after revocation",
-      );
-      expect(kind === "person" ? rows[0]!.revokedAtMs : links[0]![0]!.status).toBe(
-        kind === "person" ? 3 : "revoked",
-      );
-      const reopened = createAutomationRunStore(preparedAutomationStoreFolder(rootPath));
-      expect((await reopened.pendingRestores())[0]!.session!.nextGrants).toEqual([grantId]);
-      const newMoment = {
-        ...schemaMoment,
-        id: "reactivated-write",
-        objectId: "reactivated-object",
-        path: "notes/reactivated.txt",
-      };
-      const retry = fixture({
-        rootPath,
-        runStore: reopened,
-        granted: rows,
-        links,
-        moment: newMoment,
-        undoRunsOf: async () => NOTHING,
-        ledger: {
-          [grantId]: [
-            {
-              writes: [
-                {
-                  committedAtMs: 4,
-                  files: [
-                    {
-                      path: newMoment.path,
-                      objectId: newMoment.objectId,
-                      momentId: newMoment.id,
-                      created: false,
-                    },
-                  ],
-                },
-              ],
-              nextAfterOriginSeq: null,
-            },
-          ],
-        },
-      });
-      retry.capture.tryRestoreFileToBeforeMoment
-        .mockImplementationOnce(async () => ({
+  it("keeps a reactivated person grant after a crash immediately after revocation", async () => {
+    const { store, target, rootPath } = await pendingFileUndo();
+    const entry = (await store.pendingRestores())[0]!;
+    entry.session!.undoingFiles = true;
+    await store.savePendingRestore(entry);
+    const grantId = entry.session!.grants[0]!;
+    const rows = [grant({})];
+    const links = [[{ shareId: "share-link", grantId, status: "active", dependents: [] }]];
+    const f = fixture({
+      rootPath,
+      runStore: store,
+      granted: rows,
+      links,
+      afterRevoke: async () => {
+        throw Error("Crash after revocation");
+      },
+    });
+    await expect(f.call(CHANNELS.stopAndRestore, { target })).rejects.toThrow(
+      "Crash after revocation",
+    );
+    expect(rows[0]!.revokedAtMs).toBe(3);
+    const reopened = createAutomationRunStore(preparedAutomationStoreFolder(rootPath));
+    expect((await reopened.pendingRestores())[0]!.session!.nextGrants).toEqual([grantId]);
+    const newMoment = {
+      ...schemaMoment,
+      id: "reactivated-write",
+      objectId: "reactivated-object",
+      path: "notes/reactivated.txt",
+    };
+    const retry = fixture({
+      rootPath,
+      runStore: reopened,
+      granted: rows,
+      links,
+      moments: [newMoment],
+      undoRunsOf: async () => NOTHING,
+      ledger: {
+        [grantId]: [
+          {
+            writes: [
+              {
+                committedAtMs: 4,
+                files: [
+                  {
+                    path: newMoment.path,
+                    objectId: newMoment.objectId,
+                    momentId: newMoment.id,
+                    created: false,
+                  },
+                ],
+              },
+            ],
+            nextAfterOriginSeq: null,
+          },
+        ],
+      },
+    });
+    retry.capture.tryRestoreFileToBeforeMoment
+      .mockImplementationOnce(async () => ({
+        kind: "restored",
+        restored: "text",
+        path: SCHEMA,
+        restoredMomentId: "undo-old",
+      }))
+      .mockImplementationOnce(async (momentId) => {
+        expect(momentId).toBe(newMoment.id);
+        return {
           kind: "restored",
           restored: "text",
-          path: SCHEMA,
-          restoredMomentId: "undo-old",
-        }))
-        .mockImplementationOnce(async (momentId) => {
-          expect(momentId).toBe(newMoment.id);
-          return {
-            kind: "restored",
-            restored: "text",
-            path: newMoment.path,
-            restoredMomentId: `back-${newMoment.id}`,
-          };
-        });
-      await expect(retry.call(CHANNELS.stopAndRestore, { target })).resolves.toMatchObject({
-        unfinished: { step: "files" },
+          path: newMoment.path,
+          restoredMomentId: `back-${newMoment.id}`,
+        };
       });
-      expect(
-        (await reopened.pendingRestores()).find((entry) => entry.session)?.session!.restoreGrants,
-      ).toEqual([grantId]);
-      await expect(retry.call(CHANNELS.stopAndRestore, { target })).resolves.toMatchObject({
-        unfinished: null,
-        restored: [{ path: newMoment.path, restoredMomentId: `back-${newMoment.id}` }],
-      });
-      expect(retry.calls.some((call) => call.path.includes(`/collection-writes/${grantId}?`))).toBe(
-        true,
-      );
-      // The finished Undo and the one for the reactivated grant release the
-      // server's holds in the background, then forget their entries. Wait for
-      // those writes before the folder is removed.
-      await expect.poll(() => reopened.pendingRestores()).toEqual([]);
-      expect([...retry.releases].sort()).toEqual(["pending-pass", "pending-pass:next"]);
-    },
-  );
+    await expect(retry.call(CHANNELS.stopAndRestore, { target })).resolves.toMatchObject({
+      unfinished: { step: "files" },
+    });
+    expect(
+      (await reopened.pendingRestores()).find((entry) => entry.session)?.session!.restoreGrants,
+    ).toEqual([grantId]);
+    await expect(retry.call(CHANNELS.stopAndRestore, { target })).resolves.toMatchObject({
+      unfinished: null,
+      restored: [{ path: newMoment.path, restoredMomentId: `back-${newMoment.id}` }],
+    });
+    expect(retry.calls.some((call) => call.path.includes(`/collection-writes/${grantId}?`))).toBe(
+      true,
+    );
+    // The finished Undo and the one for the reactivated grant release the
+    // server's holds in the background, then forget their entries. Wait for
+    // those writes before the folder is removed.
+    await expect.poll(() => reopened.pendingRestores()).toEqual([]);
+    expect([...retry.releases].sort()).toEqual(["pending-pass", "pending-pass:next"]);
+  });
 
   it("refuses a ledger path that leaves the workspace, and a person with no share here", async () => {
     const f = fixture({
@@ -595,6 +530,188 @@ describe("stop and restore in main", () => {
   });
 
   const target = { kind: "person", userId: "user_ana" };
+
+  it("keeps the restored file and reports the runs step when retention fails", async () => {
+    const path = "trip/packing/automations.yaml";
+    const moment = {
+      ...schemaMoment,
+      path,
+      payload: {
+        before: { path, text: "version: 1\nautomations: []\n" },
+        after: {
+          path,
+          text: "version: 1\nautomations:\n  - id: stamp\n    name: Stamp\n    when: record-added\n    do:\n      - set:\n          Title: Packed\n",
+        },
+      },
+    };
+    const undoRunsOf = vi.fn(async () => NOTHING);
+    const f = fixture({
+      moments: [moment],
+      undoRunsOf,
+      ledger: {
+        "grant-edit": [
+          {
+            writes: [
+              {
+                committedAtMs: 2,
+                files: [{ path, objectId: moment.objectId, momentId: moment.id, created: false }],
+              },
+            ],
+            nextAfterOriginSeq: null,
+          },
+        ],
+      },
+    });
+    vi.spyOn(f.automations, "retainRunsForRestore").mockRejectedValueOnce(
+      new Error("Retention failed"),
+    );
+    await expect(f.call(CHANNELS.stopAndRestore, { target })).resolves.toMatchObject({
+      restored: [{ path, restoredMomentId: "back-m-schema" }],
+      runsUndone: 0,
+      runsLeft: 0,
+      unfinished: { step: "runs", message: "Retention failed" },
+    });
+    expect(undoRunsOf).not.toHaveBeenCalled();
+  });
+
+  async function interruptedRestore() {
+    const f = fixture();
+    const restore = f.capture.tryRestoreFileToBeforeMoment.getMockImplementation()!;
+    f.capture.tryRestoreFileToBeforeMoment.mockImplementationOnce(async (...args) => {
+      await restore(...args);
+      throw new Error("Disk write interrupted");
+    });
+    const attempt = () => f.call(CHANNELS.stopAndRestore, { target });
+    await expect(attempt()).resolves.toMatchObject({
+      unfinished: { step: "files", message: "Disk write interrupted" },
+    });
+    f.capture.publicationApplied.mockResolvedValueOnce(false);
+    await expect(attempt()).resolves.toMatchObject({
+      restored: [],
+      canUndoFiles: true,
+      unfinished: { step: "files", message: expect.stringContaining(SCHEMA) },
+    });
+    expect(f.releases).toEqual([]);
+    return f;
+  }
+
+  it("retains a restore until the engine confirms it reached disk", async () => {
+    const f = await interruptedRestore();
+    await expect(f.call(CHANNELS.stopAndRestore, { target })).resolves.toMatchObject({
+      restored: [{ path: SCHEMA, restoredMomentId: "back-m-schema" }],
+      unfinished: null,
+    });
+    expect(f.capture.tryRestoreFileToBeforeMoment).toHaveBeenCalledOnce();
+  });
+
+  it("keeps an outstanding restore even when the owner now has local edits to review", async () => {
+    const f = await interruptedRestore();
+    const retry = () => f.call(CHANNELS.stopAndRestore, { target, reviewPaths: [SCHEMA] });
+    f.capture.publicationApplied.mockResolvedValueOnce(false);
+    const review = [{ path: SCHEMA, reason: "restore-refused" }];
+    await expect(retry()).resolves.toMatchObject({
+      restored: [],
+      review,
+      canUndoFiles: true,
+      unfinished: { step: "files", message: expect.stringContaining(SCHEMA) },
+    });
+    expect((await f.automations.pendingRestores())[0]?.session?.intents).toEqual([schemaMoment.id]);
+    await expect(retry()).resolves.toMatchObject({
+      restored: [{ path: SCHEMA, restoredMomentId: "back-m-schema" }],
+      review,
+      unfinished: null,
+    });
+    expect(f.capture.tryRestoreFileToBeforeMoment).toHaveBeenCalledOnce();
+  });
+
+  it.each([false, true])(
+    "journals mixed recoveries in write order for newest-first Undo (prior unwritten intent: %s)",
+    async (priorIntent) => {
+      const moments = ["a", "b"].map((id) => {
+        const path = `notes/${id}.txt`;
+        return {
+          ...schemaMoment,
+          id,
+          path,
+          objectId: `object-${id}`,
+          payload: { before: { path, text: "before" }, after: { path, text: "after" } },
+        };
+      });
+      const files = moments.map(({ id, path, objectId }) => ({
+        momentId: id,
+        path,
+        objectId,
+        created: false,
+      }));
+      const f = fixture({
+        moments,
+        ledger: {
+          "grant-edit": [{ writes: [{ committedAtMs: 2, files }], nextAfterOriginSeq: null }],
+        },
+      });
+      const reviewPaths = [moments[0]!.path];
+      if (priorIntent) {
+        f.capture.tryRestoreFileToBeforeMoment.mockRejectedValueOnce(new Error("Before write"));
+        await expect(
+          f.call(CHANNELS.stopAndRestore, { target, reviewPaths }),
+        ).resolves.toMatchObject({
+          unfinished: { step: "files", message: "Before write" },
+        });
+        expect((await f.automations.pendingRestores())[0]?.session?.intents).toEqual(["b"]);
+        f.capture.tryRestoreFileToBeforeMoment.mockClear();
+      }
+      const record = vi
+        .spyOn(f.automations, "recordRestoreReceipts")
+        .mockRejectedValueOnce(new Error("Interrupted"));
+      await expect(f.call(CHANNELS.stopAndRestore, { target })).resolves.toMatchObject({
+        unfinished: { step: "files", message: "Interrupted" },
+      });
+      const restored = moments.map(({ id, path }) => ({ path, restoredMomentId: `back-${id}` }));
+      const result = await f.call(CHANNELS.stopAndRestore, { target, reviewPaths });
+      expect(result).toMatchObject({
+        restored,
+        unfinished: null,
+      });
+      expect(record).toHaveBeenLastCalledWith(expect.any(String), restored, ["a", "b"]);
+      await f.call(CHANNELS.undoStopAndRestore, {
+        target,
+        restoredMomentIds: record.mock.calls.at(-1)![1].map((item) => item.restoredMomentId),
+      });
+      expect(f.capture.tryRestoreFileToBeforeMoment.mock.calls.map(([id]) => id)).toEqual([
+        "a",
+        "b",
+        "back-b",
+        "back-a",
+      ]);
+    },
+  );
+
+  it("keeps the intent when Undo arrives before disk confirmation and undoes it once confirmed", async () => {
+    const f = await interruptedRestore();
+    const undo = () => f.call(CHANNELS.undoStopAndRestore, { target, restoredMomentIds: [] });
+    f.capture.publicationApplied.mockResolvedValueOnce(false);
+    await expect(undo()).resolves.toMatchObject({
+      files: [],
+      errorMessage: expect.stringContaining(SCHEMA),
+    });
+    expect((await f.automations.pendingRestores())[0]?.session).toMatchObject({
+      undoingFiles: true,
+      filesUndone: false,
+      intents: [schemaMoment.id],
+    });
+    expect(f.capture.tryRestoreFileToBeforeMoment).toHaveBeenCalledOnce();
+    await expect(undo()).resolves.toMatchObject({
+      recovered: [{ path: SCHEMA, restoredMomentId: "back-m-schema" }],
+      files: [{ momentId: "back-m-schema", kind: "restored" }],
+      errorMessage: null,
+    });
+    expect(f.capture.tryRestoreFileToBeforeMoment).toHaveBeenCalledTimes(2);
+    expect((await f.automations.pendingRestores())[0]?.session).toMatchObject({
+      filesUndone: true,
+      intents: [],
+      receipts: [],
+    });
+  });
 
   it("leaves the files step unfinished when a restore fails outright", async () => {
     const f = fixture();

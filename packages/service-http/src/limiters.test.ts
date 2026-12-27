@@ -9,9 +9,10 @@ describe("TokenBucketLimiter", () => {
     expect(limiter.allow("a", 0)).toBe(false);
     expect(limiter.allow("a", 1_000)).toBe(true);
     expect(limiter.allow("b", 1_000)).toBe(true);
-    expect(limiter.allow("c", 2_000)).toBe(true);
-    expect(limiter.size).toBe(2);
-    expect(limiter.allow("a", 2_000)).toBe(true);
+    expect(limiter.allow("c", 1_000)).toBe(true);
+    // No time has passed for a refill, so only eviction can restore a's token.
+    expect(limiter.allow("a", 1_000)).toBe(true);
+    expect(limiter.allow("c", 1_000)).toBe(false);
   });
 });
 

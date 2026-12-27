@@ -11,6 +11,7 @@
     "allowJs": true,
     "isolatedModules": true,
     "incremental": true,
+    "checkers": 2,
     "resolveJsonModule": true,
     "allowSyntheticDefaultImports": true,
     "esModuleInterop": true,

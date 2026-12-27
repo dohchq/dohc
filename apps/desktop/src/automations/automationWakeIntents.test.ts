@@ -75,75 +75,51 @@ describe("durable agent wakes", () => {
 
 const second: PendingAutomationWake = { ...pending, noticeId: "automation-wake:" + "b".repeat(64) };
 
-function gate() {
-  const started = deferred();
-  const released = deferred();
-  let used = false;
-  return {
-    started: started.promise,
-    release: () => released.resolve(),
-    hold: async () => {
-      if (used) return;
-      used = true;
-      started.resolve();
-      await released.promise;
-    },
-  };
-}
-
 describe("agent wakes stopped at quit", () => {
-  it.each(["pending"] as const)(
-    "admits no intent when stopped during the %s read, and a restart replays both saved rows",
-    async (stage: "list" | "pending") => {
-      const w = await world();
-      await w.intents.save({ ...pending, claimed: false });
-      await w.intents.save({ ...second, claimed: true });
-      const g = gate();
-      const read = vi.fn(async (): Promise<PendingAutomationWake[]> => []);
-      const consumer = createAutomationWakeConsumer({
-        ...w.deps,
-        intents: {
-          ...w.intents,
-          list: async () => {
-            if (stage === "list") await g.hold();
-            return await w.intents.list();
-          },
-        },
-        pending: async () => {
-          if (stage === "pending") await g.hold();
-          return await read();
-        },
-      });
-      const running = consumer.resume();
-      await g.started;
-      expect(consumer.stop()).toBe(running);
-      g.release();
-      await running;
-      expect(read).toHaveBeenCalledTimes(stage === "list" ? 0 : 1);
-      for (const dependency of [
-        w.deps.ready,
-        w.deps.enabled,
-        w.deps.enabledIfOpen,
-        w.deps.dismiss,
-        w.deps.wake,
-        w.deps.onError,
-      ]) {
-        expect(dependency).not.toHaveBeenCalled();
-      }
-      expect(await createAutomationWakeIntents(w.file).list()).toEqual([
-        { ...pending, claimed: false },
-        { ...second, claimed: true },
-      ]);
+  it("admits no intent when stopped during the pending read, and a restart replays both saved rows", async () => {
+    const w = await world();
+    await w.intents.save({ ...pending, claimed: false });
+    await w.intents.save({ ...second, claimed: true });
+    const started = deferred();
+    const released = deferred();
+    const read = vi.fn(async (): Promise<PendingAutomationWake[]> => []);
+    const consumer = createAutomationWakeConsumer({
+      ...w.deps,
+      pending: async () => {
+        started.resolve();
+        await released.promise;
+        return await read();
+      },
+    });
+    const running = consumer.resume();
+    await started.promise;
+    expect(consumer.stop()).toBe(running);
+    released.resolve();
+    await running;
+    expect(read).toHaveBeenCalledOnce();
+    for (const dependency of [
+      w.deps.ready,
+      w.deps.enabled,
+      w.deps.enabledIfOpen,
+      w.deps.dismiss,
+      w.deps.wake,
+      w.deps.onError,
+    ]) {
+      expect(dependency).not.toHaveBeenCalled();
+    }
+    expect(await createAutomationWakeIntents(w.file).list()).toEqual([
+      { ...pending, claimed: false },
+      { ...second, claimed: true },
+    ]);
 
-      await createAutomationWakeConsumer({
-        ...w.deps,
-        intents: createAutomationWakeIntents(w.file),
-        pending: async () => [],
-      }).resume();
-      // Only the unclaimed row asks the relay; the saved winner wakes without asking.
-      expect(w.deps.dismiss).toHaveBeenCalledOnce();
-      expect(w.deps.wake).toHaveBeenCalledTimes(2);
-      expect(await w.intents.list()).toEqual([]);
-    },
-  );
+    await createAutomationWakeConsumer({
+      ...w.deps,
+      intents: createAutomationWakeIntents(w.file),
+      pending: async () => [],
+    }).resume();
+    // Only the unclaimed row asks the relay; the saved winner wakes without asking.
+    expect(w.deps.dismiss).toHaveBeenCalledOnce();
+    expect(w.deps.wake).toHaveBeenCalledTimes(2);
+    expect(await w.intents.list()).toEqual([]);
+  });
 });

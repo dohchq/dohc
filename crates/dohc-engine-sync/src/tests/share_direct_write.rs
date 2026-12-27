@@ -65,33 +65,51 @@ fn edit_moment(
     before: &str,
     after: &str,
 ) -> serde_json::Value {
-    local_moment_payload(moment, object, "write", Some((path, before)), path, after)
+    local_moment_payload(moment, object, Some((path, before)), path, after)
 }
 
 fn create_moment(moment: &str, object: &str, path: &str, text: &str) -> serde_json::Value {
-    local_moment_payload(moment, object, "write", None, path, text)
+    local_moment_payload(moment, object, None, path, text)
 }
 
-fn hold_schema(engine: &mut EngineStore, folder: &str) {
+fn seed_synced_schema(
+    engine: &mut EngineStore,
+    object: &str,
+    path: &str,
+    text: &str,
+    moment: &str,
+    now_ms: i64,
+) {
     VersionedTextStore::new(engine)
         .write_text(
             &dohc_engine_domain::WriteText {
-                workspace_id: "ws".to_owned(),
-                version_id: "main".to_owned(),
-                object_id: format!("pulled-{folder}"),
-                path: format!("{folder}/collection.yaml"),
-                text: "fields: {}\n".to_owned(),
-                moment_id: format!("pulled-moment-{folder}"),
-                metadata_origin: "sync".to_owned(),
+                workspace_id: "ws".into(),
+                version_id: "main".into(),
+                object_id: object.into(),
+                path: path.into(),
+                text: text.into(),
+                moment_id: moment.into(),
+                metadata_origin: "sync".into(),
                 metadata_summary: None,
                 metadata_correlation_id: None,
                 author_json: None,
-                now_ms: 1_500,
+                now_ms,
                 request_id: None,
             },
             &NoFaults,
         )
         .expect("pulled schema");
+}
+
+fn hold_schema(engine: &mut EngineStore, folder: &str) {
+    seed_synced_schema(
+        engine,
+        &format!("pulled-{folder}"),
+        &format!("{folder}/collection.yaml"),
+        "fields: {}\n",
+        &format!("pulled-moment-{folder}"),
+        1_500,
+    );
 }
 
 #[test]
@@ -139,6 +157,7 @@ fn record_creation_is_durable_offline_and_retries_the_same_submission_after_rest
         next_reference_after: None,
         reference_has_more: false,
         ops: vec![ShareReplicationEnvelope {
+            relay_seq: None,
             origin_id: "owner-relay-write".to_owned(), origin_seq: 0, op_kind: "moment.append".to_owned(), recorded_at_ms: 2_500,
             payload: json!({ "versionId": "main", "objectId": token, "operation": "write", "path": path,
                 "payloadAfterPath": path, "payloadAfterBlobSha256": created, "payloadAfterContentKind": "text" }),
@@ -208,6 +227,7 @@ fn record_creation_is_durable_offline_and_retries_the_same_submission_after_rest
         next_reference_after: None,
         reference_has_more: false,
         ops: vec![ShareReplicationEnvelope {
+            relay_seq: None,
             origin_id: "owner-adoption".to_owned(), origin_seq: 0, op_kind: "moment.append".to_owned(), recorded_at_ms: 3_000,
             payload: json!({ "versionId": "main", "operation": "write", "path": path,
                 "payloadAfterPath": path, "payloadAfterBlobSha256": sha, "payloadAfterContentKind": "text" }),
@@ -238,25 +258,14 @@ fn record_creation_is_durable_offline_and_retries_the_same_submission_after_rest
 fn direct_push_takes_dataset_automations_but_leaves_dataset_schema_rules_and_records_on_proposals()
 {
     let (_scratch, _db, mut engine) = proposal_fixture(&["old", "new", "rules"]);
-    VersionedTextStore::new(&mut engine)
-        .write_text(
-            &dohc_engine_domain::WriteText {
-                workspace_id: "ws".to_owned(),
-                version_id: "main".to_owned(),
-                object_id: "dataset".to_owned(),
-                path: "shared/docs/data/dataset.json".to_owned(),
-                text: "old".to_owned(),
-                moment_id: "dataset-seed".to_owned(),
-                metadata_origin: "sync".to_owned(),
-                metadata_summary: None,
-                metadata_correlation_id: None,
-                author_json: None,
-                now_ms: 1_000,
-                request_id: None,
-            },
-            &NoFaults,
-        )
-        .expect("dataset manifest");
+    seed_synced_schema(
+        &mut engine,
+        "dataset",
+        "shared/docs/data/dataset.json",
+        "old",
+        "dataset-seed",
+        1_000,
+    );
     journal_local_moment(
         &mut engine,
         &create_moment(
@@ -350,6 +359,42 @@ fn a_stale_or_refused_write_is_not_sent_again_and_stays_available_to_send_change
     let mut proposed = proposed_paths(&client);
     proposed.sort();
     assert_eq!(proposed, vec![first, second]);
+}
+
+#[test]
+fn a_stale_collection_batch_identifies_the_folder_conflict() {
+    let (_scratch, _path, mut engine) = proposal_fixture(&["schema", "record"]);
+    let folder = "shared/docs/Recipes";
+    for (object, name, text, at) in [
+        ("schema", "collection.yaml", "schema", 1_001),
+        ("record", "One.md", "record", 1_002),
+    ] {
+        let path = format!("{folder}/{name}");
+        journal_local_moment(
+            &mut engine,
+            &create_moment(&format!("m-{object}"), object, &path, text),
+            at,
+        );
+    }
+    let relay = PagedShareRelay::new([], []);
+    relay.collection_write_answers.lock().unwrap().push_back(Ok(
+        ShareCollectionWriteResponse::Stale {
+            path: folder.into(),
+            current_blob_sha256: None,
+        },
+    ));
+    let client = RelaySyncClient::new(relay);
+    assert_eq!(push(&client, &mut engine).writes.len(), 1);
+    let reason: String = engine
+        .read_with(|conn| {
+            conn.query_row(
+                "SELECT refusal_reason FROM share_direct_write_marks WHERE object_id='record'",
+                [],
+                |row| row.get(0),
+            )
+        })
+        .unwrap();
+    assert_eq!(reason, "The Collection folder is already in use.");
 }
 
 #[test]

@@ -204,7 +204,6 @@ export function UsageRecordCard(props: {
       size="row"
       data-testid="usage-record-clear"
       disabled={props.busy}
-      aria-disabled={props.busy}
       onClick={props.onClear}
     >
       Clear
@@ -281,7 +280,6 @@ export function UsageRecordCard(props: {
                 size="row"
                 data-testid="usage-record-start"
                 disabled={props.busy}
-                aria-disabled={props.busy}
                 onClick={props.onStart}
               >
                 Start a new record
@@ -370,7 +368,6 @@ function SetAsideRow(props: { name: string; busy?: boolean | undefined; onRestor
         data-testid="usage-record-restore"
         className="ml-auto"
         disabled={props.busy}
-        aria-disabled={props.busy}
         onClick={props.onRestore}
       >
         Restore

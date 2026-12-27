@@ -5,9 +5,9 @@ import type { SyncRelayHandler } from "./server";
 import type { SyncRelayStorage } from "./storage";
 import {
   appendLog,
-  chatChannelCreate as channelCreate,
+  chatChannelCreate,
   chatMessageAppend,
-  chatThreadCreate as threadCreate,
+  chatThreadCreate,
   claimWorkspace as claim,
   closeTestStorages,
   createShare as mint,
@@ -16,8 +16,10 @@ import {
   interceptStorage,
   json,
   jsonBody,
+  moment,
   putBlob as upload,
   request,
+  sequenced,
   storagePath,
   testHandler,
   testStorage,
@@ -53,13 +55,7 @@ async function putBlob(h: SyncRelayHandler, content: string): Promise<string> {
 // Owner appends a contiguous batch (originSeq 0..N) under one origin. Every
 // referenced blob must already be uploaded (the append validates it).
 async function appendOwner(h: SyncRelayHandler, rawOps: RawOp[]): Promise<void> {
-  const ops = rawOps.map((raw, index) => ({
-    originSeq: index,
-    opKind: raw.opKind,
-    payload: raw.payload,
-    recordedAtMs: 1000 + index,
-  }));
-  await appendLog(h, OWNER, WORKSPACE, ops, { originId: "origin-owner" });
+  await appendLog(h, OWNER, WORKSPACE, sequenced(rawOps), { originId: "origin-owner" });
 }
 
 // A member-append op: client-sequenced originSeq, relay namespaces the origin.
@@ -81,33 +77,38 @@ function memberAppend(
 }
 
 describe("MU-C5 · byte-identical denial across every share-scoped route", () => {
+  async function denials(
+    h: SyncRelayHandler,
+    user: string,
+    shareId: string,
+    { blobSha, topic, clientId }: { blobSha: string; topic: string; clientId: string },
+  ) {
+    const path = `/sync/shares/${shareId}`;
+    return {
+      read: await denialBytes(await h(request(user, path))),
+      log: await denialBytes(await h(request(user, `${path}/log?since=0`))),
+      // The 404 must precede parsing the deliberately invalid body on both shares.
+      append: await denialBytes(
+        await h(request(user, `${path}/log`, { method: "POST", body: "not-json" })),
+      ),
+      blob: await denialBytes(await h(request(user, `${path}/blobs/${blobSha}`))),
+      presence: await denialBytes(
+        await h(request(user, `${path}/presence?topic=${topic}`, jsonBody({ clientId }))),
+      ),
+    };
+  }
+
   it("denies a non-recipient identically to an absent share, on path, chat, AND DM shares", async () => {
     const storage = await testStorage();
     const h = handler(storage);
     await claimWorkspace(h);
     const sharedSha = await putBlob(h, "shared body");
     await appendOwner(h, [
-      {
-        opKind: "moment.append",
-        payload: {
-          momentId: "m1",
-          versionId: "main",
-          objectId: "o1",
-          path: "docs/shared.md",
-          recordedAtMs: 1000,
-          operation: "write",
-          payloadBeforeBlobSha256: null,
-          payloadBeforePath: null,
-          payloadAfterBlobSha256: sharedSha,
-          payloadAfterPath: "docs/shared.md",
-          metadata: { origin: "user" },
-          beforePresent: "null",
-        },
-      },
-      chatChannelCreate(GRANTED_WIRE, "channel"),
-      chatThreadCreate(GRANTED_WIRE, "thread-granted"),
-      chatChannelCreate("channel_wire_dm", "dm"),
-      chatThreadCreate("channel_wire_dm", "thread-dm"),
+      moment("docs/shared.md", "shared body", { originSeq: 0, momentId: "m1", objectId: "o1" }),
+      chatChannelCreate(GRANTED_WIRE),
+      chatThreadCreate("thread-granted", GRANTED_WIRE),
+      chatChannelCreate("channel_wire_dm", { kind: "dm" }),
+      chatThreadCreate("thread-dm", "channel_wire_dm"),
     ]);
     // Three real, live shares to the same member — one of each kind. The denial
     // must not vary by selector kind: it is emitted by shareForRecipient before
@@ -124,74 +125,14 @@ describe("MU-C5 · byte-identical denial across every share-scoped route", () =>
       access: "read-write",
     });
 
-    const absentId = "never-existed";
-    const absent = {
-      read: await denialBytes(await h(request(STRANGER, `/sync/shares/${absentId}`))),
-      log: await denialBytes(await h(request(STRANGER, `/sync/shares/${absentId}/log?since=0`))),
-      // A member-append probe with a deliberately invalid body: shareForRecipient
-      // runs before readJsonObject, so a non-recipient sees the generic 404
-      // before any body/origin/originId parse — never a 400 for the bad body.
-      append: await denialBytes(
-        await h(
-          request(STRANGER, `/sync/shares/${absentId}/log`, {
-            method: "POST",
-            body: "not-json",
-          }),
-        ),
-      ),
-      blob: await denialBytes(
-        await h(request(STRANGER, `/sync/shares/${absentId}/blobs/${sharedSha}`)),
-      ),
-      presence: await denialBytes(
-        await h(
-          request(
-            STRANGER,
-            `/sync/shares/${absentId}/presence?topic=docs/shared.md`,
-            jsonBody({ clientId: "x" }),
-          ),
-        ),
-      ),
-    };
-
+    const inputs = { blobSha: sharedSha, topic: "docs/shared.md", clientId: "x" };
+    const absent = await denials(h, STRANGER, "never-existed", inputs);
     for (const [kind, shareId] of [
       ["path", pathShare],
       ["chat", chatShare],
       ["dm", dmShare],
     ] as const) {
-      expect(
-        await denialBytes(await h(request(STRANGER, `/sync/shares/${shareId}`))),
-        `${kind}: share read`,
-      ).toBe(absent.read);
-      expect(
-        await denialBytes(await h(request(STRANGER, `/sync/shares/${shareId}/log?since=0`))),
-        `${kind}: share-log GET`,
-      ).toBe(absent.log);
-      // Invalid body again: proves the 404 precedes the body parse on a real
-      // share exactly as it does on an absent one.
-      expect(
-        await denialBytes(
-          await h(
-            request(STRANGER, `/sync/shares/${shareId}/log`, { method: "POST", body: "not-json" }),
-          ),
-        ),
-        `${kind}: member-append POST (pre-parse)`,
-      ).toBe(absent.append);
-      expect(
-        await denialBytes(await h(request(STRANGER, `/sync/shares/${shareId}/blobs/${sharedSha}`))),
-        `${kind}: share-blob`,
-      ).toBe(absent.blob);
-      expect(
-        await denialBytes(
-          await h(
-            request(
-              STRANGER,
-              `/sync/shares/${shareId}/presence?topic=docs/shared.md`,
-              jsonBody({ clientId: "x" }),
-            ),
-          ),
-        ),
-        `${kind}: share presence`,
-      ).toBe(absent.presence);
+      expect(await denials(h, STRANGER, shareId, inputs), kind).toEqual(absent);
     }
 
     expect(
@@ -214,8 +155,8 @@ describe("MU-C5 · byte-identical denial across every share-scoped route", () =>
       access: "read-write",
     });
     await appendOwner(h, [
-      chatChannelCreate(AGENT_WIRE, "agent"),
-      chatThreadCreate(AGENT_WIRE, "thread-agent"),
+      chatChannelCreate(AGENT_WIRE, { kind: "agent" }),
+      chatThreadCreate("thread-agent", AGENT_WIRE),
       chatMessage("thread-agent", "m-agent", "agent private body", OWNER),
       {
         opKind: "chat.reaction.set",
@@ -255,7 +196,7 @@ describe("MU-C5 · byte-identical denial across every share-scoped route", () =>
       },
       // Earliest create is authoritative: a later forged human-kind recreate
       // must not make the owner-only agent wire shareable.
-      chatChannelCreate(AGENT_WIRE, "channel"),
+      chatChannelCreate(AGENT_WIRE),
     ]);
 
     const refused = await h(
@@ -272,64 +213,9 @@ describe("MU-C5 · byte-identical denial across every share-scoped route", () =>
     expect(refused.status).toBe(400);
     expect(await json(refused)).toMatchObject({ ok: false, code: "invalid_chat" });
 
-    const absentId = "never-existed";
-    const absent = {
-      read: await denialBytes(await h(request(MEMBER, `/sync/shares/${absentId}`))),
-      log: await denialBytes(await h(request(MEMBER, `/sync/shares/${absentId}/log?since=0`))),
-      append: await denialBytes(
-        await h(
-          request(MEMBER, `/sync/shares/${absentId}/log`, {
-            method: "POST",
-            body: "not-json",
-          }),
-        ),
-      ),
-      blob: await denialBytes(
-        await h(request(MEMBER, `/sync/shares/${absentId}/blobs/${privateBlobSha}`)),
-      ),
-      presence: await denialBytes(
-        await h(
-          request(
-            MEMBER,
-            `/sync/shares/${absentId}/presence?topic=${AGENT_WIRE}`,
-            jsonBody({ clientId: "member-agent" }),
-          ),
-        ),
-      ),
-    };
-
-    expect(await denialBytes(await h(request(MEMBER, `/sync/shares/${poisonedShareId}`)))).toBe(
-      absent.read,
-    );
-    expect(
-      await denialBytes(await h(request(MEMBER, `/sync/shares/${poisonedShareId}/log?since=0`))),
-    ).toBe(absent.log);
-    expect(
-      await denialBytes(
-        await h(
-          request(MEMBER, `/sync/shares/${poisonedShareId}/log`, {
-            method: "POST",
-            body: "not-json",
-          }),
-        ),
-      ),
-    ).toBe(absent.append);
-    expect(
-      await denialBytes(
-        await h(request(MEMBER, `/sync/shares/${poisonedShareId}/blobs/${privateBlobSha}`)),
-      ),
-    ).toBe(absent.blob);
-    expect(
-      await denialBytes(
-        await h(
-          request(
-            MEMBER,
-            `/sync/shares/${poisonedShareId}/presence?topic=${AGENT_WIRE}`,
-            jsonBody({ clientId: "member-agent" }),
-          ),
-        ),
-      ),
-    ).toBe(absent.presence);
+    const inputs = { blobSha: privateBlobSha, topic: AGENT_WIRE, clientId: "member-agent" };
+    const absent = await denials(h, MEMBER, "never-existed", inputs);
+    expect(await denials(h, MEMBER, poisonedShareId, inputs)).toEqual(absent);
     const listed = await json(await h(request(MEMBER, "/sync/shares")));
     expect(listed.received).toEqual([]);
   });
@@ -341,8 +227,8 @@ describe("MU-C5 · no-forge authorship at the member-append gate (MU-C0)", () =>
     const h = handler(storage);
     await claimWorkspace(h);
     await appendOwner(h, [
-      chatChannelCreate(GRANTED_WIRE, "dm"),
-      chatThreadCreate(GRANTED_WIRE, "thread-granted"),
+      chatChannelCreate(GRANTED_WIRE, { kind: "dm" }),
+      chatThreadCreate("thread-granted", GRANTED_WIRE),
       chatMessage("thread-granted", "m-owner", "hello", OWNER),
     ]);
     const shareId = await createShare(h, {
@@ -405,8 +291,8 @@ describe("MU-C5 · revocation closes read and append with a recipient removal me
     const h = handler(storage);
     await claimWorkspace(h);
     await appendOwner(h, [
-      chatChannelCreate(GRANTED_WIRE, "channel"),
-      chatThreadCreate(GRANTED_WIRE, "thread-granted"),
+      chatChannelCreate(GRANTED_WIRE),
+      chatThreadCreate("thread-granted", GRANTED_WIRE),
     ]);
     const shareId = await createShare(h, {
       recipientUserId: MEMBER,
@@ -582,8 +468,8 @@ describe("MU-C5 · served payloads leak no planted sentinel across every op kind
       },
       // The granted channel's chat ops — each carries an internal field the
       // served allowlist must strip.
-      chatChannelCreate(GRANTED_WIRE, "channel", { secretOwnerField: "SENTINEL-CHANNEL-INTERNAL" }),
-      chatThreadCreate(GRANTED_WIRE, "thread-granted", {
+      chatChannelCreate(GRANTED_WIRE, { secretOwnerField: "SENTINEL-CHANNEL-INTERNAL" }),
+      chatThreadCreate("thread-granted", GRANTED_WIRE, {
         internalThreadMeta: "SENTINEL-THREAD-INTERNAL",
       }),
       chatMessage("thread-granted", "m-granted", "hello", OWNER, {
@@ -607,8 +493,8 @@ describe("MU-C5 · served payloads leak no planted sentinel across every op kind
       },
       // A different channel's ops — its wire id + body must never cross the
       // granted-channel share.
-      chatChannelCreate(OTHER_WIRE, "channel"),
-      chatThreadCreate(OTHER_WIRE, "thread-other"),
+      chatChannelCreate(OTHER_WIRE),
+      chatThreadCreate("thread-other", OTHER_WIRE),
       chatMessage("thread-other", "m-other", "SENTINEL-OTHER-CHANNEL-BODY", OWNER, {
         parentMessageId: "SENTINEL-OTHER-PARENT",
       }),
@@ -636,8 +522,8 @@ describe("MU-C5 · served payloads leak no planted sentinel across every op kind
       },
       // Agent channels stay on the owner's own-device lane. These sentinels
       // must not cross even if another share row targets the same workspace.
-      chatChannelCreate(AGENT_WIRE, "agent"),
-      chatThreadCreate(AGENT_WIRE, "thread-agent"),
+      chatChannelCreate(AGENT_WIRE, { kind: "agent" }),
+      chatThreadCreate("thread-agent", AGENT_WIRE),
       chatMessage("thread-agent", "m-agent", "SENTINEL-AGENT-BODY", OWNER, {
         parentMessageId: "SENTINEL-AGENT-PARENT",
       }),
@@ -742,25 +628,9 @@ describe("MU-C5 · presence is never journaled to any durable table", () => {
     await claimWorkspace(h);
     // A durable moment so the log genuinely holds rows — the point is that it
     // holds NO presence rows, not that the workspace is empty.
-    const sha = await putBlob(h, "doc body");
+    await putBlob(h, "doc body");
     await appendOwner(h, [
-      {
-        opKind: "moment.append",
-        payload: {
-          momentId: "m1",
-          versionId: "main",
-          objectId: "o1",
-          path: "notes/a.md",
-          recordedAtMs: 1000,
-          operation: "write",
-          payloadBeforeBlobSha256: null,
-          payloadBeforePath: null,
-          payloadAfterBlobSha256: sha,
-          payloadAfterPath: "notes/a.md",
-          metadata: { origin: "user" },
-          beforePresent: "null",
-        },
-      },
+      moment("notes/a.md", "doc body", { originSeq: 0, momentId: "m1", objectId: "o1" }),
     ]);
     const shareId = await createShare(h, { recipientUserId: MEMBER, paths: ["notes/a.md"] });
 
@@ -854,8 +724,8 @@ describe("MU-C5 · in-request revoke race is closed by the in-transaction guard"
     const h = handler(raced);
     await claimWorkspace(h);
     await appendOwner(h, [
-      chatChannelCreate(GRANTED_WIRE, "dm"),
-      chatThreadCreate(GRANTED_WIRE, "thread-granted"),
+      chatChannelCreate(GRANTED_WIRE, { kind: "dm" }),
+      chatThreadCreate("thread-granted", GRANTED_WIRE),
     ]);
     const shareId = await createShare(h, {
       recipientUserId: MEMBER,
@@ -882,22 +752,6 @@ describe("MU-C5 · in-request revoke race is closed by the in-transaction guard"
     expect(JSON.stringify(ownerLog)).not.toContain("SENTINEL-RACE-BODY");
   });
 });
-
-function chatChannelCreate(
-  wireId: string,
-  kind: string,
-  extra: Record<string, unknown> = {},
-): RawOp {
-  return channelCreate(wireId, { kind, ...extra });
-}
-
-function chatThreadCreate(
-  wireId: string,
-  threadId: string,
-  extra: Record<string, unknown> = {},
-): RawOp {
-  return threadCreate(threadId, wireId, extra);
-}
 
 function chatMessage(
   threadId: string,

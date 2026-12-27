@@ -12,6 +12,33 @@
 //! `BEGIN IMMEDIATE`. Transaction entry points also validate within the
 //! caller's transaction. Callers own rollback when those entry points fail.
 
+// Keep the column order in sync with map_moment_row for pages, single
+// moment reads and rollback's lookup of a previous moment.
+macro_rules! moment_select {
+    () => {
+        concat!(
+            "SELECT moment_order, moment_id, version_id, object_id, path, recorded_at_ms, \
+             operation, after_blob_sha256, before_present, before_blob_sha256, \
+             before_latest_moment_id, metadata_origin, metadata_summary, \
+             metadata_correlation_id, author_json, sync_record_only, \
+             COALESCE(after_content_kind, 'text'), after_binary.sha256, \
+             COALESCE(before_content_kind, 'text'), before_binary.sha256, \
+             after_text_blob.sha256, COALESCE(after_text_blob.byte_length, after_binary.byte_length), \
+             before_text_blob.sha256, COALESCE(before_text_blob.byte_length, before_binary.byte_length), \
+             COALESCE(after_text_blob.byte_length, ",
+            dohc_engine_storage::stored_binary_length_sql!("after_binary"),
+            "), COALESCE(before_text_blob.byte_length, ",
+            dohc_engine_storage::stored_binary_length_sql!("before_binary"),
+            "), m.payload_before_path \
+             FROM moments m \
+             LEFT JOIN binary_blobs after_binary ON after_binary.sha256 = m.after_binary_sha256 \
+             LEFT JOIN binary_blobs before_binary ON before_binary.sha256 = m.before_binary_sha256 \
+             LEFT JOIN blobs after_text_blob ON after_text_blob.sha256 = m.after_blob_sha256 \
+             LEFT JOIN blobs before_text_blob ON before_text_blob.sha256 = m.before_blob_sha256"
+        )
+    };
+}
+
 mod binary_write;
 mod capture_move;
 mod capture_recovery;
@@ -35,6 +62,7 @@ pub use history::{
 };
 mod request_ledger;
 mod rollback;
+mod set_aside;
 mod source_capture;
 
 pub use source_capture::{
@@ -51,6 +79,7 @@ pub use capture_recovery::{
     merge_removals_in, record_capture_recovery_in_tx, record_deleted_capture_recovery_in_tx,
     record_keyed_capture_recovery_in_tx, record_merge_removal_in,
 };
+pub use capture_write::derive_capture_moment_id as derive_capture_retire_moment_id;
 pub use capture_write::{
     CAPTURE_ORIGIN, CaptureIngestBatchContext, CaptureManifestSeedEntry,
     LARGE_FILE_REPLACES_SYNCED, MAX_CAPTURE_BINARY_FILE_BYTES, ProjectedWriteText,
@@ -59,8 +88,8 @@ pub use capture_write::{
     capture_ingest_in_tx, capture_ingest_with_admission_in_tx, capture_manifest_seed,
     capture_manifest_seed_with_last_look, capture_retire_absent_in_tx, capture_retire_in_tx,
     capture_retire_respelled_in_tx, captures_large_file, derive_capture_moment_id,
-    derive_capture_object_id, derive_capture_retire_moment_id, ensure_capture_object_in_tx,
-    head_on_disk_at, record_head_observed_in_tx, switch_projection_job_id, validate_write_input,
+    derive_capture_object_id, ensure_capture_object_in_tx, head_on_disk_at,
+    record_head_observed_in_tx, switch_projection_job_id, validate_write_input,
     write_history_text_in_tx, write_projected_text_in_tx, write_published_history_text_in_tx,
     write_published_text_in_tx, write_replicated_projected_text_in_tx, write_text_in_tx,
 };
@@ -68,6 +97,12 @@ pub use capture_write::{
 pub(crate) use capture_write::{
     is_large_content, refuse_large_content_at_text_path, refuse_tracked_file_at_text_path,
     refuse_tracking_recorded_file, tracked_file_takes_text_name, write_revived_text_in_tx,
+};
+
+pub use set_aside::{
+    FileContentKind, SetAsideFile, deleted_while_set_aside_in, end_set_aside_in_tx, file_kind_in,
+    held_paths_in, is_set_aside_in, set_aside_files_in, set_aside_in_tx, set_aside_paths_in,
+    was_set_aside_in,
 };
 
 pub use delete_rename::{
@@ -84,8 +119,7 @@ pub use rollback::{
 pub(crate) use delete_rename::delete_result_from_moment;
 
 pub(crate) use request_ledger::{
-    hash_author_fields, hash_fields, hash_optional_text_fields, lookup_request,
-    record_merge_request, record_request,
+    hash_author_fields, hash_fields, hash_optional_text_fields, lookup_request, record_request,
 };
 
 use crate::error::DomainError;
@@ -97,10 +131,9 @@ use crate::records::{
 };
 use dohc_engine_storage::text;
 use dohc_engine_storage::{
-    EngineStore, FaultInjector, MAX_IDENTIFIER_BYTES, StorageError, TxnOutcome, hex,
+    EngineStore, FaultInjector, MAX_IDENTIFIER_BYTES, StorageError, TxnOutcome, hex_sha256,
 };
 use rusqlite::{Connection, OptionalExtension, Transaction, params};
-use sha2::{Digest, Sha256};
 
 /// Maximum text-file size accepted by [`VersionedTextStore::write_text`], in
 /// UTF-8 bytes. Mirrors the TS engine's 10 MB text cap
@@ -148,16 +181,8 @@ pub const MAX_AUTHOR_JSON_BYTES: usize = 128 * 1024;
 /// contract can never drift apart.
 pub const INBAND_CONTENT_CAP_BYTES: usize = 48 * 1024;
 
-// The moment-hydration SQL embeds the cap as a literal (prepare_cached
-// wants a static string); this assertion pins the literal to the
-// constant so they cannot drift.
-const _: () = assert!(INBAND_CONTENT_CAP_BYTES == 49152);
-
-// `get_moment` hydrates text payloads through this larger history-only cap.
-// Its SQL is static, so keep the construction path for prepared capture
-// results pinned to the same literal.
+// History and prepared capture results share this larger text cap.
 const MOMENT_TEXT_HYDRATION_CAP_BYTES: usize = 128 * 1024;
-const _: () = assert!(MOMENT_TEXT_HYDRATION_CAP_BYTES == 131072);
 
 /// The versioning domain bound to one workspace store. Cheap to construct per
 /// call; holds only a mutable borrow of the writer.
@@ -228,10 +253,8 @@ impl<'a> VersionedTextStore<'a> {
             return self.require_version(workspace_id, &existing_main);
         }
 
-        let ws = workspace_id.to_owned();
-        let ver = main_version_id.to_owned();
         let outcome = self.store.write_with(faults, |tx| {
-            ensure_main_version_in_tx(tx, &ws, &ver, now_ms)
+            ensure_main_version_in_tx(tx, workspace_id, main_version_id, now_ms)
         })?;
         committed(outcome)
     }
@@ -675,14 +698,12 @@ impl<'a> VersionedTextStore<'a> {
             // parity): bit-rot or tampering that preserves the length must
             // fail closed, never ship under the original content address.
             // Under-cap only — hashing <=48 KiB is trivial.
-            if let Some(bytes) = &bytes {
-                let mut hasher = Sha256::new();
-                hasher.update(bytes);
-                if hex(&hasher.finalize()) != sha256 {
-                    return Err(DomainError::StateCorrupt {
-                        reason: "binary blob bytes do not match their content address",
-                    });
-                }
+            if let Some(bytes) = &bytes
+                && hex_sha256(bytes) != sha256
+            {
+                return Err(DomainError::StateCorrupt {
+                    reason: "binary blob bytes do not match their content address",
+                });
             }
             Ok(Some(InbandBinary {
                 object_id,
@@ -751,23 +772,16 @@ impl<'a> VersionedTextStore<'a> {
             }
 
             // latest_moment_order under the same filter, ignoring the cursor.
-            let latest = latest_moment_order(conn, query)?;
+            let latest = latest_moment_order(
+                conn,
+                &query.workspace_id,
+                query.version_id.as_deref(),
+                query.object_id.as_deref(),
+            )?;
 
             // Probe limit+1 to detect a following page.
             let probe = query.limit.saturating_add(1);
-            let mut sql = String::from(concat!("SELECT moment_order, moment_id, version_id, object_id, path, recorded_at_ms, \
-                 operation, after_blob_sha256, before_present, before_blob_sha256, \
-                 before_latest_moment_id, metadata_origin, metadata_summary, \
-                 metadata_correlation_id, author_json, sync_record_only, \
-                 COALESCE(after_content_kind, 'text'), after_binary.sha256, \
-                 COALESCE(before_content_kind, 'text'), before_binary.sha256, \n             after_text_blob.sha256, \n             COALESCE(after_text_blob.byte_length, after_binary.byte_length), \n             before_text_blob.sha256, \n             COALESCE(before_text_blob.byte_length, before_binary.byte_length), \
-             COALESCE(after_text_blob.byte_length, ", dohc_engine_storage::stored_binary_length_sql!("after_binary"), "), \
-             COALESCE(before_text_blob.byte_length, ", dohc_engine_storage::stored_binary_length_sql!("before_binary"), "), \
-             m.payload_before_path \
-                 FROM moments m \
-                 LEFT JOIN binary_blobs after_binary ON after_binary.sha256 = m.after_binary_sha256 \
-                 LEFT JOIN binary_blobs before_binary ON before_binary.sha256 = m.before_binary_sha256 \n             LEFT JOIN blobs after_text_blob ON after_text_blob.sha256 = m.after_blob_sha256 \n             LEFT JOIN blobs before_text_blob ON before_text_blob.sha256 = m.before_blob_sha256 \
-                 WHERE workspace_id = ?1 AND NOT EXISTS (SELECT 1 FROM materialization_jobs j \
+            let mut sql = String::from(concat!(moment_select!(), " WHERE workspace_id = ?1 AND NOT EXISTS (SELECT 1 FROM materialization_jobs j \
                  WHERE j.workspace_id=m.workspace_id AND j.job_id='restore-delete-mat_'||m.moment_id)"));
             let mut binds: Vec<Box<dyn rusqlite::ToSql>> =
                 vec![Box::new(query.workspace_id.clone())];
@@ -849,7 +863,7 @@ impl<'a> VersionedTextStore<'a> {
                 .prepare_cached(
                     "SELECT s.object_id, s.path, \
                      CASE COALESCE(s.content_kind, 'text') \
-                       WHEN 'binary' THEN bb.sha256 ELSE s.blob_sha256 END, \
+                       WHEN 'binary' THEN bb.sha256 WHEN 'text' THEN s.blob_sha256 END, \
                      CASE COALESCE(s.content_kind, 'text') \
                        WHEN 'binary' THEN bb.byte_length \
                        ELSE b.byte_length END, \
@@ -878,6 +892,7 @@ impl<'a> VersionedTextStore<'a> {
                         Ok(SnapshotMetadata {
                             object_id: row.get(0)?,
                             path: row.get(1)?,
+                            // Required values reject unknown kinds and missing joined blobs.
                             sha256: row.get(2)?,
                             byte_length: row.get(3)?,
                             updated_at_ms: row.get(4)?,
@@ -891,25 +906,9 @@ impl<'a> VersionedTextStore<'a> {
                         })
                     },
                 )
-                .map_err(DomainError::sql_corrupt)?
-                .collect::<Result<Vec<_>, _>>()
                 .map_err(DomainError::sql_corrupt)?;
-            // The LEFT JOINs exist to classify kind — never to launder a
-            // broken FK into nulls: a text head must have sized text, a
-            // binary head its sha (get_snapshot raises the same invariant).
-            for row in &rows {
-                let sound = match row.content_kind.as_str() {
-                    "text" => true,
-                    "binary" => row.binary_sha256.is_some(),
-                    _ => false,
-                };
-                if !sound {
-                    return Err(DomainError::StateCorrupt {
-                        reason: "snapshot references a missing blob row",
-                    });
-                }
-            }
-            Ok(rows)
+            rows.collect::<Result<Vec<_>, _>>()
+                .map_err(DomainError::sql_corrupt)
         })
     }
 
@@ -933,11 +932,9 @@ impl<'a> VersionedTextStore<'a> {
                      WHERE s.workspace_id = ?1 AND s.version_id = ?2 ORDER BY s.path",
                 )
                 .map_err(DomainError::sql_corrupt)?;
-            let ws = workspace_id.to_owned();
-            let ver = version_id.to_owned();
             let rows = stmt
-                .query_map(params![workspace_id, version_id], move |row| {
-                    map_snapshot_row(row, &ws, &ver)
+                .query_map(params![workspace_id, version_id], |row| {
+                    map_snapshot_row(row, workspace_id, version_id)
                 })
                 .map_err(DomainError::sql_corrupt)?;
             let mut out = Vec::new();
@@ -969,11 +966,9 @@ impl<'a> VersionedTextStore<'a> {
                      WHERE f.workspace_id = ?1 AND f.version_id = ?2 ORDER BY f.path",
                 )
                 .map_err(DomainError::sql_corrupt)?;
-            let ws = workspace_id.to_owned();
-            let ver = version_id.to_owned();
             let rows = stmt
-                .query_map(params![workspace_id, version_id], move |row| {
-                    map_snapshot_row(row, &ws, &ver)
+                .query_map(params![workspace_id, version_id], |row| {
+                    map_snapshot_row(row, workspace_id, version_id)
                 })
                 .map_err(DomainError::sql_corrupt)?;
             let mut out = Vec::new();
@@ -1038,6 +1033,15 @@ impl<'a> VersionedTextStore<'a> {
         &self,
         input: &CreateNamedVersion,
     ) -> Result<Option<VersionRecord>, DomainError> {
+        match self.prepare_fork(input)? {
+            ForkPrep::Replay(version) => version.map(Some).ok_or(DomainError::StateCorrupt {
+                reason: "version request ledger resolves to no version",
+            }),
+            ForkPrep::Create { .. } => Ok(None),
+        }
+    }
+
+    fn prepare_fork(&self, input: &CreateNamedVersion) -> Result<ForkPrep, DomainError> {
         validate_identifier(&input.workspace_id, "workspace_id")?;
         validate_identifier(&input.new_version_id, "version_id")?;
         validate_identifier(&input.from_version_id, "version_id")?;
@@ -1059,11 +1063,7 @@ impl<'a> VersionedTextStore<'a> {
                 if recorded.payload_hash != payload_hash {
                     return Err(DomainError::IdempotencyKeyReuseMismatch);
                 }
-                return get_version(conn, ws, &input.new_version_id)?
-                    .map(Some)
-                    .ok_or(DomainError::StateCorrupt {
-                        reason: "version request ledger resolves to no version",
-                    });
+                return get_version(conn, ws, &input.new_version_id).map(ForkPrep::Replay);
             }
             if name_taken(conn, ws, &input.name)? {
                 return Err(DomainError::VersionNameConflict);
@@ -1071,7 +1071,7 @@ impl<'a> VersionedTextStore<'a> {
             if version_exists(conn, ws, &input.new_version_id)? {
                 return Err(DomainError::DuplicateId);
             }
-            Ok(None)
+            Ok(ForkPrep::Create { payload_hash })
         })
     }
 
@@ -1098,46 +1098,14 @@ impl<'a> VersionedTextStore<'a> {
     where
         F: FnOnce(&Transaction<'_>, &VersionRecord) -> Result<(), DomainError>,
     {
-        validate_identifier(&input.workspace_id, "workspace_id")?;
-        validate_identifier(&input.new_version_id, "version_id")?;
-        validate_identifier(&input.from_version_id, "version_id")?;
-        if input.name.is_empty() || input.name.trim() != input.name {
-            return Err(DomainError::InvalidVersionName);
-        }
-
-        let payload_hash = hash_fields(&[
-            input.new_version_id.as_bytes(),
-            input.name.as_bytes(),
-            input.from_version_id.as_bytes(),
-        ]);
-
-        let ws = &input.workspace_id;
-        let prep = self.store.read_with(|conn| {
-            require_unarchived_version(conn, ws, &input.from_version_id)?;
-            if let Some(request_id) = &input.request_id
-                && let Some(recorded) = lookup_request(conn, request_id)?
-            {
-                if recorded.payload_hash != payload_hash {
-                    return Err(DomainError::IdempotencyKeyReuseMismatch);
-                }
-                return Ok(ForkPrep::Deduped);
-            }
-            if name_taken(conn, ws, &input.name)? {
-                return Err(DomainError::VersionNameConflict);
-            }
-            if version_exists(conn, ws, &input.new_version_id)? {
-                return Err(DomainError::DuplicateId);
-            }
-            let fork_moment_id = latest_materialized_moment_id(conn, ws, &input.from_version_id)?;
-            Ok(ForkPrep::Apply { fork_moment_id })
-        })?;
-
-        let fork_moment_id = match prep {
-            ForkPrep::Deduped => {
-                return self.require_version(ws, &input.new_version_id);
-            }
-            ForkPrep::Apply { fork_moment_id } => fork_moment_id,
+        let payload_hash = match self.prepare_fork(input)? {
+            ForkPrep::Replay(version) => return version.ok_or(DomainError::VersionNotFound),
+            ForkPrep::Create { payload_hash } => payload_hash,
         };
+        let ws = &input.workspace_id;
+        let fork_moment_id = self
+            .store
+            .read_with(|conn| latest_materialized_moment_id(conn, ws, &input.from_version_id))?;
 
         let record = VersionRecord {
             workspace_id: ws.clone(),
@@ -1146,7 +1114,7 @@ impl<'a> VersionedTextStore<'a> {
             name: input.name.clone(),
             created_at_ms: input.now_ms,
             fork_version_id: Some(input.from_version_id.clone()),
-            fork_moment_id: fork_moment_id.clone(),
+            fork_moment_id,
             archived_at_ms: None,
         };
 
@@ -1161,7 +1129,7 @@ impl<'a> VersionedTextStore<'a> {
                     input.name,
                     input.now_ms,
                     input.from_version_id,
-                    fork_moment_id,
+                    record.fork_moment_id,
                 ],
             )
             .map_err(DomainError::sql_persist)?;
@@ -1207,9 +1175,15 @@ impl<'a> VersionedTextStore<'a> {
                 &input.from_version_id,
                 &input.new_version_id,
             )?;
+            set_aside::copy_set_aside_in_tx(
+                tx,
+                ws,
+                &input.from_version_id,
+                &input.new_version_id,
+            )?;
             record_request(tx, input.request_id.as_deref(), &payload_hash, 0, input.now_ms, "versioned")?;
             after(tx, &record)?;
-            Ok::<_, DomainError>(record.clone())
+            Ok::<_, DomainError>(record)
         })?;
         committed(outcome)
     }
@@ -1224,20 +1198,19 @@ impl<'a> VersionedTextStore<'a> {
         version_id: &str,
         faults: &dyn FaultInjector,
     ) -> Result<VersionRecord, DomainError> {
-        let ws = workspace_id.to_owned();
-        let ver = version_id.to_owned();
         let outcome = self.store.write_with(faults, |tx| {
-            let record = get_version(tx, &ws, &ver)?.ok_or(DomainError::VersionNotFound)?;
+            let record =
+                get_version(tx, workspace_id, version_id)?.ok_or(DomainError::VersionNotFound)?;
             if record.archived_at_ms.is_some() {
                 return Err(DomainError::InvalidInput {
                     reason: "version-archived",
                 });
             }
-            ensure_no_pending_undo_in(tx, &ws)?;
+            ensure_no_pending_undo_in(tx, workspace_id)?;
             tx.execute(
                 "INSERT INTO active_versions (workspace_id, version_id) VALUES (?1, ?2) \
                  ON CONFLICT(workspace_id) DO UPDATE SET version_id = excluded.version_id",
-                params![ws, ver],
+                params![workspace_id, version_id],
             )
             .map_err(DomainError::sql_persist)?;
             Ok::<_, DomainError>(record)
@@ -1406,8 +1379,9 @@ impl MomentBeforeState {
 
 /// Pre-transaction decision for a fork.
 enum ForkPrep {
-    Deduped,
-    Apply { fork_moment_id: Option<String> },
+    // Preflight and creation report a missing replay target differently.
+    Replay(Option<VersionRecord>),
+    Create { payload_hash: String },
 }
 
 /// The shared reservation check for the capture-owned metadata origin.
@@ -1449,22 +1423,29 @@ pub fn get_active_version_in(
     })
 }
 
-/// Whether `version_id` is the workspace version mirrored by the working tree.
-/// A missing explicit active row falls back to the canonical main version.
+/// Fall back to main when there is no explicit active version. Callers that
+/// allow an uninitialized workspace read an Option<String> for the SQL NULL.
+pub(crate) fn active_version_id<T: rusqlite::types::FromSql>(
+    conn: &Connection,
+    workspace_id: &str,
+) -> Result<T, DomainError> {
+    conn.query_row(
+        "SELECT COALESCE(\
+           (SELECT version_id FROM active_versions WHERE workspace_id=?1),\
+           (SELECT main_version_id FROM versioned_workspaces WHERE workspace_id=?1))",
+        [workspace_id],
+        |row| row.get(0),
+    )
+    .map_err(DomainError::sql_corrupt)
+}
+
+/// Whether the version is mirrored by the working tree.
 pub(crate) fn version_is_active(
     conn: &Connection,
     workspace_id: &str,
     version_id: &str,
 ) -> Result<bool, DomainError> {
-    let active_version: Option<String> = conn
-        .query_row(
-            "SELECT COALESCE(                (SELECT version_id FROM active_versions WHERE workspace_id = ?1),                (SELECT main_version_id FROM versioned_workspaces WHERE workspace_id = ?1))",
-            params![workspace_id],
-            |row| row.get(0),
-        )
-        .optional()
-        .map_err(DomainError::sql_corrupt)?;
-    Ok(active_version.as_deref() == Some(version_id))
+    Ok(active_version_id::<String>(conn, workspace_id)? == version_id)
 }
 
 pub(crate) fn write_result_from_moment(
@@ -1528,14 +1509,21 @@ pub(crate) fn write_result_with_text(
     })
 }
 
-fn committed<T>(outcome: TxnOutcome<T>) -> Result<T, DomainError> {
+pub(crate) fn committed<T>(outcome: TxnOutcome<T>) -> Result<T, DomainError> {
+    committed_with_context(outcome, "crash fault fired before ack")
+}
+
+pub(crate) fn committed_with_context<T>(
+    outcome: TxnOutcome<T>,
+    message: &'static str,
+) -> Result<T, DomainError> {
     match outcome {
         TxnOutcome::Committed(value) => Ok(value),
         // A crash fault fired: surface it as persist-failed so a caller that did
         // not opt into fault handling still fails closed. The crash traces use
         // the storage seam directly (via the store) to assert the durable truth.
         TxnOutcome::Crashed { .. } => Err(DomainError::Storage(StorageError::persist_public(
-            std::io::Error::other("crash fault fired before ack"),
+            std::io::Error::other(message),
         ))),
     }
 }
@@ -1658,11 +1646,8 @@ pub fn validate_moment_metadata(
     Ok(())
 }
 
-/// Minimal path floor for the calibration slice. This is not the full
-/// `validateUserWritePath` parity — normalization (NFC, forward-slash),
-/// percent-decoding, and the complete reserved-name set are owned by the
-/// `dohc-engine-files` path-floor shard. It rejects the high-value cases so a
-/// clearly-unsafe path never becomes a durable alias/moment here.
+/// Check path structure and reserved names. The plaintext and secret file
+/// entry points also apply the shared file policy and normalize the path.
 pub(crate) fn validate_path(path: &str) -> Result<(), DomainError> {
     if path.is_empty() {
         return Err(DomainError::InvalidPath {
@@ -1680,7 +1665,12 @@ pub(crate) fn validate_path(path: &str) -> Result<(), DomainError> {
             reason: "path must be workspace-relative (no absolute or backslash forms)",
         });
     }
-    if path.contains("..") {
+    // Keep rejecting dot-only segments with space padding, but allow names
+    // like `v1..draft.md` that the shared file policy tracks.
+    if path
+        .split('/')
+        .any(|segment| segment.contains("..") && segment.trim_matches(['.', ' ']).is_empty())
+    {
         return Err(DomainError::InvalidPath {
             reason: "path must not contain traversal segments",
         });
@@ -1751,20 +1741,17 @@ fn workspace_main_version_id(
     .map_err(DomainError::sql_corrupt)
 }
 
-fn version_exists(
+pub(crate) fn version_exists(
     conn: &Connection,
     workspace_id: &str,
     version_id: &str,
 ) -> Result<bool, DomainError> {
-    let found: Option<i64> = conn
-        .query_row(
-            "SELECT 1 FROM versions WHERE workspace_id = ?1 AND version_id = ?2",
-            params![workspace_id, version_id],
-            |row| row.get(0),
-        )
+    conn.prepare_cached("SELECT 1 FROM versions WHERE workspace_id = ?1 AND version_id = ?2")
+        .map_err(DomainError::sql_corrupt)?
+        .query_row(params![workspace_id, version_id], |_| Ok(()))
         .optional()
-        .map_err(DomainError::sql_corrupt)?;
-    Ok(found.is_some())
+        .map(|row| row.is_some())
+        .map_err(DomainError::sql_corrupt)
 }
 
 fn name_taken(conn: &Connection, workspace_id: &str, name: &str) -> Result<bool, DomainError> {
@@ -1846,19 +1833,17 @@ fn blob_text(conn: &Connection, sha256: &str) -> Result<Option<String>, DomainEr
 const ALIAS_OBJECT_ID_SQL: &str =
     "SELECT object_id FROM path_aliases WHERE workspace_id = ?1 AND version_id = ?2 AND path = ?3";
 
-fn alias_object_id(
+pub(crate) fn alias_object_id(
     conn: &Connection,
     workspace_id: &str,
     version_id: &str,
     path: &str,
 ) -> Result<Option<String>, DomainError> {
-    conn.query_row(
-        ALIAS_OBJECT_ID_SQL,
-        params![workspace_id, version_id, path],
-        |row| row.get(0),
-    )
-    .optional()
-    .map_err(DomainError::sql_corrupt)
+    conn.prepare_cached(ALIAS_OBJECT_ID_SQL)
+        .map_err(DomainError::sql_corrupt)?
+        .query_row(params![workspace_id, version_id, path], |row| row.get(0))
+        .optional()
+        .map_err(DomainError::sql_corrupt)
 }
 
 const NEXT_MOMENT_ORDER_SQL: &str = "\
@@ -1887,26 +1872,27 @@ pub(crate) fn next_moment_order(conn: &Connection) -> Result<i64, DomainError> {
     })
 }
 
-fn latest_moment_order(
+/// A checked deletion can still be cancelled and its order reused until
+/// publication. Only visible moments count towards a history boundary.
+pub(crate) fn latest_moment_order(
     conn: &Connection,
-    query: &ListMomentsQuery,
+    workspace_id: &str,
+    version_id: Option<&str>,
+    object_id: Option<&str>,
 ) -> Result<Option<i64>, DomainError> {
     let mut sql = String::from(
         "SELECT MAX(moment_order) FROM moments m WHERE workspace_id = ?1 AND NOT EXISTS (SELECT 1 FROM materialization_jobs j WHERE j.workspace_id=m.workspace_id AND j.job_id='restore-delete-mat_'||m.moment_id)",
     );
-    let mut binds: Vec<Box<dyn rusqlite::ToSql>> = vec![Box::new(query.workspace_id.clone())];
-    if let Some(version_id) = &query.version_id {
+    let mut binds = vec![workspace_id];
+    if let Some(version_id) = version_id {
         sql.push_str(" AND version_id = ?");
-        sql.push_str(&(binds.len() + 1).to_string());
-        binds.push(Box::new(version_id.clone()));
+        binds.push(version_id);
     }
-    if let Some(object_id) = &query.object_id {
+    if let Some(object_id) = object_id {
         sql.push_str(" AND object_id = ?");
-        sql.push_str(&(binds.len() + 1).to_string());
-        binds.push(Box::new(object_id.clone()));
+        binds.push(object_id);
     }
-    let bind_refs: Vec<&dyn rusqlite::ToSql> = binds.iter().map(|b| b.as_ref()).collect();
-    conn.query_row(&sql, bind_refs.as_slice(), |row| row.get(0))
+    conn.query_row(&sql, rusqlite::params_from_iter(binds), |row| row.get(0))
         .map_err(DomainError::sql_corrupt)
 }
 
@@ -1944,6 +1930,16 @@ struct SnapshotMeta {
     metadata_origin: String,
     metadata_summary: Option<String>,
     metadata_correlation_id: Option<String>,
+}
+
+impl SnapshotMeta {
+    fn sha256(&self) -> Option<&str> {
+        if self.content_kind == "binary" {
+            self.binary_sha256.as_deref()
+        } else {
+            self.blob_sha256.as_deref()
+        }
+    }
 }
 
 fn get_snapshot_meta(
@@ -2117,7 +2113,8 @@ fn snapshot_text_view(snapshot: &SnapshotRecord) -> TextSnapshot {
     }
 }
 
-pub(crate) fn get_version(
+/// One version of a workspace.
+pub fn get_version(
     conn: &Connection,
     workspace_id: &str,
     version_id: &str,
@@ -2143,19 +2140,10 @@ pub(crate) fn get_moment(
 
     let row = conn
         .query_row(
-            concat!("SELECT moment_order, moment_id, version_id, object_id, path, recorded_at_ms, \
-             operation, after_blob_sha256, before_present, before_blob_sha256, \
-             before_latest_moment_id, metadata_origin, metadata_summary, \
-             metadata_correlation_id, author_json, sync_record_only, \
-             COALESCE(after_content_kind, 'text'), after_binary.sha256, \
-             COALESCE(before_content_kind, 'text'), before_binary.sha256, \n             after_text_blob.sha256, \n             COALESCE(after_text_blob.byte_length, after_binary.byte_length), \n             before_text_blob.sha256, \n             COALESCE(before_text_blob.byte_length, before_binary.byte_length), \
-             COALESCE(after_text_blob.byte_length, ", dohc_engine_storage::stored_binary_length_sql!("after_binary"), "), \
-             COALESCE(before_text_blob.byte_length, ", dohc_engine_storage::stored_binary_length_sql!("before_binary"), "), \
-             m.payload_before_path \
-             FROM moments m \
-             LEFT JOIN binary_blobs after_binary ON after_binary.sha256 = m.after_binary_sha256 \
-             LEFT JOIN binary_blobs before_binary ON before_binary.sha256 = m.before_binary_sha256 \n             LEFT JOIN blobs after_text_blob ON after_text_blob.sha256 = m.after_blob_sha256 \n             LEFT JOIN blobs before_text_blob ON before_text_blob.sha256 = m.before_blob_sha256 \
-             WHERE workspace_id = ?1 AND moment_id = ?2"),
+            concat!(
+                moment_select!(),
+                " WHERE workspace_id = ?1 AND moment_id = ?2"
+            ),
             params![workspace_id, moment_id],
             map_moment_row,
         )
@@ -2224,7 +2212,7 @@ fn hydrate_moments(
         rows.iter().flat_map(|(_, after, before)| {
             [after.as_deref(), before.as_deref()].into_iter().flatten()
         }),
-        Some(131072),
+        Some(MOMENT_TEXT_HYDRATION_CAP_BYTES as i64),
     )
     .map_err(DomainError::sql_corrupt)?;
     rows.into_iter()
@@ -2448,9 +2436,7 @@ fn map_moment_row(row: &rusqlite::Row<'_>) -> rusqlite::Result<Result<MomentRow,
 /// Content-addressed sha256 (lowercase hex) of a text blob. Public so the
 /// differential harness can derive the expected content hashes.
 pub fn text_blob_sha256(text: &str) -> String {
-    let mut hasher = Sha256::new();
-    hasher.update(text.as_bytes());
-    hex(&hasher.finalize())
+    hex_sha256(text.as_bytes())
 }
 
 /// A pending Undo owns its version until every member has settled.

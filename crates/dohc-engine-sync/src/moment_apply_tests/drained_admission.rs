@@ -54,20 +54,13 @@ fn early(admitted: &[Option<Value>]) -> Early {
             &text,
             cursor,
         );
-        let mut settlement = envelope(
+        let mut settlement = restore_settlement(
             "host",
             index as i64,
-            "ws",
-            present_text_payload(
-                &id,
-                "object",
-                "write",
-                "owner.md",
-                "owner.md",
-                &owner.initial_text,
-                &owner.initial_moment,
-                &text,
-            ),
+            &id,
+            &owner.initial_text,
+            &owner.initial_moment,
+            &text,
         );
         settlement.payload["settlementReference"] = json!({
             "formatVersion": 1,

@@ -15,8 +15,10 @@ import {
   testStorage,
 } from "./testing";
 import { UnauthorizedError } from "@dohc/workspace-auth/session";
-import { inspectDatabase, storagePath } from "./testing";
-import type { SyncRelayStorage, SyncRelayShareGrantRow } from "./storage";
+import { CHAT_HISTORY_WINDOWS } from "./namedRecipientChat";
+import { expectHiddenChatUnseen, fileChanges, seedLog, watchWindows } from "./testing/chatHistory";
+import type { StorageContext } from "./storage/context";
+import { insertShareGrant } from "./storage/shares";
 
 const limits = {
   maxSessions: 8,
@@ -30,7 +32,7 @@ const workspaceId = "workspace",
   channelWireId = "wire-team",
   shareId = "share-chat";
 
-async function fixture() {
+async function fixture(ownerName = "owner") {
   const storage = await testStorage();
   storage.workspaces.claim({ workspaceId, ownerUserId: "owner", createdAtMs: 1 });
   storage.appendLogBatch({
@@ -57,10 +59,11 @@ async function fixture() {
     },
     grant: grant("write", "alice", "read-write"),
   });
-  addGrant(storage, grant("read", "reader", "read-only"));
+  insertShareGrant(storage as StorageContext, grant("read", "reader", "read-only"));
   let clock = 2000;
   const handler = testHandler(storage, {
-    lookupUserDisplayName: (userId) => (userId === "alice" ? "Alice" : userId),
+    lookupUserDisplayName: (userId) =>
+      userId === "owner" ? ownerName : userId === "alice" ? "Alice" : userId,
     lookupVerifiedUserEmail: (userId) => `${userId}@dohc.test`,
     nowMs: () => ++clock,
     namedBrowserSessionLimits: limits,
@@ -107,25 +110,7 @@ async function fixture() {
     post,
   };
 }
-function addGrant(storage: SyncRelayStorage, value: SyncRelayShareGrantRow) {
-  const db = inspectDatabase(storagePath(storage));
-  db.prepare(`INSERT INTO sync_relay_share_grants
-    (grant_id, share_id, principal_kind, principal_user_id, principal_email, access, generation, status, created_at_ms, revoked_at_ms, parent_grant_id)
-    VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`).run(
-    value.grantId,
-    value.shareId,
-    value.principalKind,
-    value.principalUserId,
-    value.principalEmail,
-    value.access,
-    value.generation,
-    value.status,
-    value.createdAtMs,
-    value.revokedAtMs,
-    value.parentGrantId,
-  );
-  db.close();
-}
+
 function grant(grantId: string, userId: string, access: "read-only" | "read-write") {
   return {
     grantId,
@@ -142,12 +127,49 @@ function grant(grantId: string, userId: string, access: "read-only" | "read-writ
   };
 }
 const history = `messages?shareId=${shareId}&channelWireId=${channelWireId}`;
-afterEach(() => {
-  vi.useRealTimers();
-  closeTestStorages();
-});
+afterEach(closeTestStorages);
 
 describe("named browser chat authorization and replication", () => {
+  it("fits current account names into a full page and continues at the first omitted message", async () => {
+    const name = "界".repeat(40);
+    const f = await fixture(name);
+    seedLog(
+      f.storage,
+      workspaceId,
+      "history",
+      Array.from({ length: 100 }, (_, i) =>
+        chatMessageAppend(`message-${i}`, "thread-team", "x".repeat(1650), {
+          authorUserId: "owner",
+        }),
+      ),
+    );
+    const read = async (url: string) => {
+      const response = await f.call(url);
+      expect(response.status).toBe(200);
+      return (await response.json()) as {
+        messages: { authorDisplayName: string; relaySeq: number; body: string | null }[];
+        olderCursor: number;
+      };
+    };
+    const first = await read(history);
+    expect(first.messages.length).toBeLessThan(100);
+    expect(first.messages[0]!.authorDisplayName).toBe(name);
+    expect(first.olderCursor).toBeGreaterThan(7);
+    const next = await read(`${history}&before=${first.olderCursor}`);
+    expect(next.messages[0]!.relaySeq).toBe(first.olderCursor - 1);
+    const seeded = [...first.messages, ...next.messages].filter((message) => message.relaySeq > 7);
+    expect(seeded.map((message) => message.relaySeq)).toEqual(
+      Array.from({ length: 100 }, (_, i) => 107 - i),
+    );
+    expect(seeded.every((message) => message.body === "x".repeat(1650))).toBe(true);
+  });
+
+  it("returns a conflict when a new post reuses a reply id", async () => {
+    const f = await fixture();
+    expect((await f.post({ threadId: "thread-team" })).status).toBe(200);
+    expect((await f.post()).status).toBe(409);
+  });
+
   it("serves a stored message's file links to its recipient as plain words, and to the owner as written", async () => {
     const f = await fixture();
     const body = "Read @[finance/budget.md#Q3] first";
@@ -196,6 +218,30 @@ describe("named browser chat authorization and replication", () => {
         payload: expect.objectContaining({ messageId: "owner-link", body }),
       }),
     );
+  });
+
+  it("shows a recipient nothing of where other chats have messages", async () => {
+    const f = await fixture();
+    await expectHiddenChatUnseen(f.storage, workspaceId, {
+      seen: (id) => chatMessageAppend(id, "thread-team", "hello", { authorUserId: "owner" }),
+      hidden: (id, pad) =>
+        chatMessageAppend(id, "thread-private", "SENTINEL", { authorUserId: "owner", pad }),
+      windows: CHAT_HISTORY_WINDOWS,
+      read: (_page, query) => f.call(`${history}&${query}`, "reader"),
+    });
+  });
+
+  it("refuses a page whose reader loses access between two windows", async () => {
+    const f = await fixture();
+    seedLog(f.storage, workspaceId, "files", fileChanges(2_500));
+    expect(await (await f.call(history, "reader")).text()).toContain("welcome");
+    const windows = watchWindows(f.storage, () =>
+      f.storage.revokeShareGrant({ shareId, grantId: "read", revokedAtMs: 5 }),
+    );
+    const refused = await f.call(history, "reader");
+    expect(refused.status).toBe(404);
+    expect(await refused.text()).not.toContain("welcome");
+    expect(windows).toHaveBeenCalledTimes(1);
   });
 
   it("lets read-only recipients read and refuses writes at both relay entry points", async () => {

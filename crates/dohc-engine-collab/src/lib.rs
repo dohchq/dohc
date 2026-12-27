@@ -153,14 +153,11 @@ impl DocKey {
 }
 
 fn check_identifier(value: &str, reason: &'static str) -> Result<(), CollabError> {
-    if value.is_empty() || value.len() > dohc_engine_storage::MAX_IDENTIFIER_BYTES {
-        return Err(CollabError::InvalidIdentifier {
-            reason: reason.to_owned(),
-        });
-    }
-    // Coordinates retain their ASCII-control restriction. NUL would collide
-    // with the delimiters in settlement job ids and payload fingerprints.
-    if value.bytes().any(|byte| byte.is_ascii_control()) {
+    // NUL would collide with delimiters in job ids and payload fingerprints.
+    if value.is_empty()
+        || value.len() > dohc_engine_storage::MAX_IDENTIFIER_BYTES
+        || value.bytes().any(|byte| byte.is_ascii_control())
+    {
         return Err(CollabError::InvalidIdentifier {
             reason: reason.to_owned(),
         });

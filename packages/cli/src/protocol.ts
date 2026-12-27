@@ -150,9 +150,9 @@ const historyUndoArgsSchema = z
   })
   .strict();
 
-const groupsArgsSchema = z.object(argsBase).strict();
 // What a work link names: a Group, DM, or agent chat by name, #slug, or id; a
 // thread or message by id; or a path with an optional Data Collection record id.
+const noInputArgsSchema = z.object(argsBase).strict();
 const linkTargetSchema = z.discriminatedUnion("kind", [
   z.object({ kind: z.literal("group"), group: z.string().min(1).max(512) }).strict(),
   z.object({ kind: z.literal("thread"), thread: z.string().min(1).max(512) }).strict(),
@@ -178,8 +178,6 @@ const groupCreateArgsSchema = z
   })
   .strict();
 const threadsArgsSchema = z.object({ ...argsBase, group: z.string().min(1) }).strict();
-const inboxArgsSchema = z.object(argsBase).strict();
-const noticesArgsSchema = z.object(argsBase).strict();
 export const CHAT_WATCH_TIMEOUT_MS = 25_000;
 export const CHAT_WATCH_MAX_TIMEOUT_MS = 25_000;
 export const chatWatchInputSchema = z
@@ -192,7 +190,7 @@ export const chatWatchInputSchema = z
   .strict();
 const watchArgsSchema = chatWatchInputSchema.extend(argsBase).strict();
 // Where a group's stream page ends: an item's time, lane and id.
-const streamPositionSchema = z
+export const streamPositionSchema = z
   .object({
     createdAtMs: z.number().int().nonnegative(),
     lane: z.enum(["posts", "chat"]),
@@ -346,12 +344,10 @@ const momentsArgsSchema = z
   })
   .strict();
 const momentArgsSchema = z.object({ ...argsBase, id: z.string().min(1).max(500) }).strict();
-const fileChatsArgsSchema = z.object({ ...argsBase, path: z.string().min(1).max(4096) }).strict();
 const chatArgsSchema = z.union([
   z.object({ ...argsBase, threadId: z.string().min(1).max(200) }).strict(),
   z.object({ ...argsBase, group: z.string().min(1).max(500), ...streamPageArgs }).strict(),
 ]);
-const groupsFullArgsSchema = z.object(argsBase).strict();
 // `dohc chat links` names a Group. The desktop resolves it to the chat's wire id.
 export const chatLinksGroupInputSchema = ChatLinksInput.omit({ channelWireId: true })
   .extend({
@@ -466,16 +462,16 @@ const documentReadArgsSchema = z.object({ ...argsBase, path: documentPathArg }).
 // less who is calling: the server knows that from the credential. These
 // reads never mark a thread read, so `show` only peeks. `listFiles` and
 // `readText` have no CLI verb.
-const callerArgs = { cwd: true, actor: true, agentId: true } as const;
+export const callerArgs = { cwd: true, actor: true, agentId: true } as const;
 export const serverOperationArgsSchemas = {
   listFiles: z
     .object({ path: documentPathArg.optional(), recursive: z.boolean().optional() })
     .strict(),
   readText: z.object({ path: documentPathArg }).strict(),
-  groups: groupsArgsSchema.omit(callerArgs).strict(),
+  groups: noInputArgsSchema.omit(callerArgs).strict(),
   threads: threadsArgsSchema.omit(callerArgs).strict(),
-  groupsFull: groupsFullArgsSchema.omit(callerArgs).strict(),
-  fileChats: fileChatsArgsSchema.omit(callerArgs).strict(),
+  groupsFull: noInputArgsSchema.omit(callerArgs).strict(),
+  fileChats: documentReadArgsSchema.omit(callerArgs).strict(),
   chat: z.union([
     chatArgsSchema.options[0].omit(callerArgs).strict(),
     chatArgsSchema.options[1].omit(callerArgs).strict(),
@@ -663,8 +659,6 @@ const versionConflictsArgsSchema = z
 const versionSwitchArgsSchema = z
   .object({ ...argsBase, version: z.string().min(1).max(200) })
   .strict();
-const versionMergeArgsSchema = versionSwitchArgsSchema;
-const versionUpdateArgsSchema = versionSwitchArgsSchema;
 const versionArchiveArgsSchema = versionSwitchArgsSchema.extend({ restore: z.boolean() }).strict();
 // Keep one side of a conflict, or replace both with combined text. Combined
 // text replaces the file, so it has the file write limit. `review` is the id
@@ -692,7 +686,6 @@ const versionResolveArgsSchema = z
   })
   .strict();
 
-const keptCopiesArgsSchema = z.object(argsBase).strict();
 const saveKeptCopyArgsSchema = z.object({ ...argsBase, id: z.number().int() }).strict();
 // A protected file's change a sync replaced, kept on this computer under a
 // UUID. Restore writes it back; Discard removes it for good.
@@ -707,7 +700,6 @@ const discardProtectedCopyArgsSchema = z
 // accept that a program still using one may lose what it writes next.
 const MAX_RETAINED_COPIES_PER_DELETE = 100;
 const retainedCopySchema = z.object({ id: z.number().int(), revision: z.number().int() }).strict();
-const retainedCopiesArgsSchema = z.object(argsBase).strict();
 const deleteRetainedCopiesArgsSchema = z
   .object({
     ...argsBase,
@@ -720,7 +712,6 @@ const deleteRetainedCopiesArgsSchema = z
 // document, found by the document's path. Try again and Stop again name the
 // refusal they answer, so a newer one is read before either runs. Save
 // recovery copy may name one, to save exactly those edits.
-const liveKeptEditsArgsSchema = z.object(argsBase).strict();
 const keptEditsIncidentSchema = z.string().min(1).max(1024);
 const saveRecoveryCopyArgsSchema = z
   .object({ ...argsBase, path: documentPathArg, incident: keptEditsIncidentSchema.optional() })
@@ -728,9 +719,7 @@ const saveRecoveryCopyArgsSchema = z
 const retryKeptEditsArgsSchema = z
   .object({ ...argsBase, path: documentPathArg, incident: keptEditsIncidentSchema })
   .strict();
-const stopAgainArgsSchema = retryKeptEditsArgsSchema;
 // A live note's file that changed outside dohc, kept as a copy.
-const keepOutsideChangeArgsSchema = z.object({ ...argsBase, path: documentPathArg }).strict();
 // Why a live document is not live, and the next step for each, as Live
 // documents and Notices give it. Agents read these codes, so each one carries
 // its step in the help and the reference.
@@ -925,9 +914,7 @@ function boundedCollectionFields(minimumFields: number) {
         return count >= minimumFields && count <= MAX_COLLECTION_FIELD_WRITES;
       },
       {
-        message: `a field write names ${
-          minimumFields > 0 ? "1" : "0"
-        } to ${MAX_COLLECTION_FIELD_WRITES} fields`,
+        message: `a field write names ${minimumFields} to ${MAX_COLLECTION_FIELD_WRITES} fields`,
       },
     )
     .refine((fields) => !("id" in fields), {
@@ -1021,20 +1008,20 @@ const automationPressArgsSchema = z
 
 // The account verbs act on the server account the app is connected to, from
 // any folder. The password travels only in this request, never in argv.
-const accountDeletePreviewArgsSchema = z.object(argsBase).strict();
 const accountDeleteArgsSchema = ServerAccountDeleteRequest.extend(argsBase).strict();
 
 // The args of every request that is not declared, by its verb.
 const writtenRequestArgs = {
+  stopSync: z.object({ ...argsBase, agent: documentAgentNameSchema.optional() }).strict(),
   shareCopy: ShareCopyInput.extend(argsBase).strict(),
   shareAgents: ShareLinkAgentsInput.extend(argsBase).strict(),
   shareDisconnect: ShareLinkAgentDisconnectInput.extend(argsBase).strict(),
   shareCanvas: ShareCanvasInput.extend(argsBase).strict(),
   shareLevel: ShareLevelInput.extend(argsBase).strict(),
   shareEnd: ShareGrantInput.extend(argsBase).strict(),
-  accountDeletePreview: accountDeletePreviewArgsSchema,
+  accountDeletePreview: noInputArgsSchema,
   accountDelete: accountDeleteArgsSchema,
-  accessRefresh: z.object(argsBase).strict(),
+  accessRefresh: noInputArgsSchema,
   accessObject: ObjectAccessInput.extend(argsBase).strict(),
   accessSharing: SharingAccessInput.extend(argsBase).strict(),
   automationButtons: z
@@ -1047,7 +1034,7 @@ const writtenRequestArgs = {
   dataset: z.object({ ...argsBase, request: CliDatasetRequest }).strict(),
   appPublication: z.object({ ...argsBase, request: OwnerAppPublicationRequest }).strict(),
   ownerAppResponses: z.object({ ...argsBase, request: OwnerAppResponsesRequest }).strict(),
-  groups: groupsArgsSchema,
+  groups: noInputArgsSchema,
   canvasPlace: z.strictObject({
     ...argsBase,
     reference: WorkReference,
@@ -1060,8 +1047,8 @@ const writtenRequestArgs = {
   groupCreate: groupCreateArgsSchema,
   threads: threadsArgsSchema,
   watch: watchArgsSchema,
-  inbox: inboxArgsSchema,
-  notices: noticesArgsSchema,
+  inbox: noInputArgsSchema,
+  notices: noInputArgsSchema,
   show: showArgsSchema,
   post: postArgsSchema,
   reply: replyArgsSchema,
@@ -1072,9 +1059,9 @@ const writtenRequestArgs = {
   export: exportArgsSchema,
   moments: momentsArgsSchema,
   moment: momentArgsSchema,
-  fileChats: fileChatsArgsSchema,
+  fileChats: documentReadArgsSchema,
   chat: chatArgsSchema,
-  groupsFull: groupsFullArgsSchema,
+  groupsFull: noInputArgsSchema,
   collectionQuery: collectionQueryArgsSchema,
   collectionRecord: collectionRecordArgsSchema,
   collectionSetFields: collectionSetFieldsArgsSchema,
@@ -1092,21 +1079,21 @@ const writtenRequestArgs = {
   versionCompare: versionCompareArgsSchema,
   versionConflicts: versionConflictsArgsSchema,
   versionSwitch: versionSwitchArgsSchema,
-  versionMerge: versionMergeArgsSchema,
-  versionUpdate: versionUpdateArgsSchema,
+  versionMerge: versionSwitchArgsSchema,
+  versionUpdate: versionSwitchArgsSchema,
   versionArchive: versionArchiveArgsSchema,
   versionResolve: versionResolveArgsSchema,
-  keptCopies: keptCopiesArgsSchema,
-  workspaceStatus: z.object(argsBase).strict(),
+  keptCopies: noInputArgsSchema,
+  workspaceStatus: noInputArgsSchema,
   saveKeptCopy: saveKeptCopyArgsSchema,
   discardProtectedCopy: discardProtectedCopyArgsSchema,
-  retainedCopies: retainedCopiesArgsSchema,
+  retainedCopies: noInputArgsSchema,
   deleteRetainedCopies: deleteRetainedCopiesArgsSchema,
-  liveKeptEdits: liveKeptEditsArgsSchema,
+  liveKeptEdits: noInputArgsSchema,
   saveRecoveryCopy: saveRecoveryCopyArgsSchema,
   retryKeptEdits: retryKeptEditsArgsSchema,
-  stopAgain: stopAgainArgsSchema,
-  keepOutsideChange: keepOutsideChangeArgsSchema,
+  stopAgain: retryKeptEditsArgsSchema,
+  keepOutsideChange: documentReadArgsSchema,
   heldNoteChange: heldNoteChangeArgsSchema,
   liveDocuments: liveDocumentsArgsSchema,
   liveStop: liveStopArgsSchema,
@@ -1121,12 +1108,9 @@ const writtenRequestArgs = {
   automationPress: automationPressArgsSchema,
 } as const;
 
-const stopSyncRequestArgs = {
-  stopSync: z.object({ ...argsBase, agent: documentAgentNameSchema.optional() }).strict(),
-} as const;
 // An unknown verb's error lists the verbs in this order.
 const cliRequestArgs = distinct(
-  distinct(distinct(stopSyncRequestArgs, declaredRequestArgs), declaredWriteRequestArgs),
+  distinct(declaredRequestArgs, declaredWriteRequestArgs),
   writtenRequestArgs,
 );
 type CliRequestSchemas = {
@@ -1619,6 +1603,26 @@ const exportResultSchema = z
   })
   .strict();
 
+// A person the owner shared with, or an Edit share link, the relay accepted
+// the change from. A link is its grant, never a person's account.
+const automationSharedAuthorSchema = z.discriminatedUnion("kind", [
+  z
+    .object({
+      kind: z.literal("named"),
+      userId: z.string().min(1),
+      grantId: z.string().min(1),
+      grantGeneration: z.number().int().positive(),
+    })
+    .strict(),
+  z
+    .object({
+      kind: z.literal("link"),
+      grantId: z.string().min(1),
+      grantGeneration: z.number().int().positive(),
+      principalId: z.string().min(1),
+    })
+    .strict(),
+]);
 const rawMomentAuthorSchema = z.union([
   z.object({ kind: z.literal("unattributed") }).strict(),
   z
@@ -1663,22 +1667,7 @@ const rawMomentAuthorSchema = z.union([
       grantId: z.string().min(1),
     })
     .strict(),
-  z
-    .object({
-      kind: z.literal("named"),
-      userId: z.string().min(1),
-      grantId: z.string().min(1),
-      grantGeneration: z.number().int().positive(),
-    })
-    .strict(),
-  z
-    .object({
-      kind: z.literal("link"),
-      grantId: z.string().min(1),
-      grantGeneration: z.number().int().positive(),
-      principalId: z.string().min(1),
-    })
-    .strict(),
+  ...automationSharedAuthorSchema.options,
   z
     .object({
       kind: z.literal("automation"),
@@ -1789,14 +1778,7 @@ const rawChatMessageSchema = z
     body: z.string(),
     createdAtMs: z.number().int().nonnegative(),
     parentMessageId: rawMessageIdSchema.optional(),
-    attachments: z.array(
-      z
-        .object({
-          objectId: z.string().min(1).optional(),
-          pathHint: z.string().min(1).optional(),
-        })
-        .strict(),
-    ),
+    attachments: z.array(cliAttachmentSchema),
     needsDecision: z.boolean(),
     decisionState: z.enum(["open", "resolved"]).optional(),
     options: z.array(z.string()).optional(),
@@ -2318,6 +2300,15 @@ const deleteRetainedCopiesResultSchema = z.discriminatedUnion("ok", [
 // unreadable while this computer's engine refuses to read them, for `reason`.
 // `earlier` marks edits the server keeps in an earlier copy of the workspace,
 // copied or not, which only a recovery copy can reach.
+const keptRecoverySchema = z.enum([
+  "paused",
+  "retrying",
+  "stopping",
+  "not-written",
+  "cannot-write",
+  "copied",
+  "unreadable",
+]);
 const keptEditsStoredOnSchema = z.enum(["this-computer", "server"]);
 const liveKeptEditsResultSchema = z.discriminatedUnion("ok", [
   z
@@ -2330,15 +2321,7 @@ const liveKeptEditsResultSchema = z.discriminatedUnion("ok", [
             reason: z.string().min(1),
             storedOn: keptEditsStoredOnSchema,
             incident: keptEditsIncidentSchema,
-            recovery: z.enum([
-              "paused",
-              "retrying",
-              "stopping",
-              "not-written",
-              "cannot-write",
-              "copied",
-              "unreadable",
-            ]),
+            recovery: keptRecoverySchema,
             earlier: z.literal(true).optional(),
             saveOnly: z.literal(true).optional(),
           })
@@ -2442,17 +2425,7 @@ const liveDocumentsResultSchema = z.discriminatedUnion("ok", [
             movedTo: z.string().min(1).optional(),
             stopped: z.boolean().optional(),
             stopping: z.literal(true).optional(),
-            quarantine: z
-              .enum([
-                "paused",
-                "retrying",
-                "stopping",
-                "not-written",
-                "cannot-write",
-                "copied",
-                "unreadable",
-              ])
-              .optional(),
+            quarantine: keptRecoverySchema.optional(),
             earlier: z.literal(true).optional(),
             saveOnly: z.literal(true).optional(),
             sessionEnded: z.literal(true).optional(),
@@ -2590,26 +2563,6 @@ const automationRunChangeSchema = z.discriminatedUnion("kind", [
 ]);
 // The change a run is for. `kind` is null for a dataset run that failed
 // before it could carry its change; `by` is null when the change did not say.
-// A person the owner shared with, or an Edit share link, the relay accepted
-// the change from. A link is its grant, never a person's account.
-const automationSharedAuthorSchema = z.discriminatedUnion("kind", [
-  z
-    .object({
-      kind: z.literal("named"),
-      userId: z.string().min(1),
-      grantId: z.string().min(1),
-      grantGeneration: z.number().int().positive(),
-    })
-    .strict(),
-  z
-    .object({
-      kind: z.literal("link"),
-      grantId: z.string().min(1),
-      grantGeneration: z.number().int().positive(),
-      principalId: z.string().min(1),
-    })
-    .strict(),
-]);
 const automationTriggerSchema = z
   .object({
     kind: z.enum(["added", "changed", "removed", "message", "button", "schedule"]).nullable(),

@@ -16,7 +16,7 @@ export const WATERS = ["stream", "bay", "strait-1", "strait-2", "strait-3"] as c
 export const FLOORS = ["bay-floor", "strait-floor-1", "strait-floor-2", "strait-floor-3"] as const;
 export const HIGH = ["nest", "ledge"] as const;
 
-// Keep in step with SPOTS in operations.js; the example's test checks both lists.
+// Keep in step with SPOTS in operations.js.
 export const SPOTS = [...SHORES, ...LAND, ...WATERS, ...FLOORS, ...HIGH, "pack"] as const;
 export type Spot = (typeof SPOTS)[number];
 export type Water = (typeof WATERS)[number];
@@ -25,12 +25,6 @@ export type Floor = (typeof FLOORS)[number];
 export const REGIONS = ["south", "yard", "islet"] as const;
 export type Region = (typeof REGIONS)[number];
 
-// A new thing washes up on the shore of the visitor's region.
-export const SHORE_OF: Readonly<Record<Region, Spot>> = {
-  south: "beach",
-  yard: "north-shore",
-  islet: "islet-shore",
-};
 export const FLOOR_OF: Readonly<Record<Exclude<Water, "stream">, Floor>> = {
   bay: "bay-floor",
   "strait-1": "strait-floor-1",
@@ -183,7 +177,6 @@ export const ALIASES: Readonly<Record<string, string>> = {
   fireball: "fire",
   ember: "embers",
   coal: "embers",
-  coals: "embers",
   cinder: "embers",
   lamp: "lantern",
   light: "lantern",
@@ -197,7 +190,6 @@ export const ALIASES: Readonly<Record<string, string>> = {
   brick: "stone",
   boulder: "stone",
   pebble: "stone",
-  rocks: "stone",
   block: "stone",
   weight: "stone",
   statue: "stone",
@@ -275,11 +267,9 @@ export const ALIASES: Readonly<Record<string, string>> = {
   gong: "bell",
   chime: "bell",
   twig: "sticks",
-  twigs: "sticks",
   kindling: "sticks",
   dust: "ash",
   soot: "ash",
-  ashes: "ash",
 };
 
 const ARTICLES = new Set([
@@ -296,8 +286,7 @@ const ARTICLES = new Set([
   "little",
 ]);
 
-// "The old rusty Keys!" reads as "key": lowercase, drop punctuation and articles, try the plural's singular,
-// then fall back to the last word.
+// Lowercase and drop punctuation and leading articles before looking up the word.
 export function normalize(word: string): string {
   const parts = word
     .toLowerCase()
@@ -349,7 +338,7 @@ function readKind(world: World, word: string): Kind {
 }
 
 function lookup(world: World, name: string): Kind | undefined {
-  for (const candidate of [name, singular(name)]) {
+  for (const candidate of forms(name)) {
     const product = PRODUCTS.get(candidate);
     if (product) return product;
     const kind = world.words.get(candidate);
@@ -363,11 +352,13 @@ function lookup(world: World, name: string): Kind | undefined {
   return undefined;
 }
 
-function singular(name: string): string {
-  if (name.endsWith("ies") && name.length > 4) return `${name.slice(0, -3)}y`;
-  if (/(ches|shes|xes|sses)$/.test(name)) return name.slice(0, -2);
-  if (name.endsWith("s") && !name.endsWith("ss") && name.length > 3) return name.slice(0, -1);
-  return name;
+function forms(name: string) {
+  const options = [name];
+  if (name.endsWith("ies") && name.length > 4) options.push(name.slice(0, -3) + "y");
+  if (/(ches|shes|xes|ses)$/.test(name)) options.push(name.slice(0, -2));
+  if (name.endsWith("s") && !name.endsWith("ss") && name.length > 3)
+    options.push(name.slice(0, -1));
+  return options;
 }
 
 export const has = (kind: Kind, flag: Flag) => kind.flags[flag] === true;

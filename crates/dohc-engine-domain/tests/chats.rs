@@ -1,20 +1,19 @@
 use dohc_engine_domain::{
-    BookmarkMode, BookmarkTargetKind, ChatActorKind, ChatMessageAutomation, ChatThreadLane,
-    DomainError, FollowState, FollowTargetKind, LinkedChatStore, NoFaults, SaveBookmark,
-    SendMessage, SetFollow, StartChannelThread,
+    AUTOMATION_GROUP_COVERAGE_MS, AUTOMATION_GROUP_FUTURE_MS, AutomationGroupHandover,
+    AutomationGroupHandoverAutomation, AutomationGroupRelayRecord, AutomationGroupSubscription,
+    AutomationGroupWatch, AutomationTrigger, BookmarkMode, BookmarkTargetKind, ChatActorKind,
+    ChatMessageAutomation, ChatThreadLane, DomainError, FollowState, FollowTargetKind,
+    LinkedChatStore, MAX_AUTOMATION_GROUP_HANDOVER_MESSAGES, NoFaults, SaveBookmark, SendMessage,
+    SetFollow, StartChannelThread, read_automation_group_skips, release_automation_groups,
+    watch_automation_groups,
 };
 use dohc_engine_storage::{EngineStore, StorageError};
-use dohc_engine_testkit::{ScratchDir, engine_db_path};
+use dohc_engine_testkit::open_store;
 use serde_json::json;
 
-const NO_FAULTS: NoFaults = NoFaults;
 const WS: &str = "ws-1";
 
-fn open(db: &std::path::Path, now: i64) -> EngineStore {
-    EngineStore::open(db, now).expect("open")
-}
-
-fn start_thread(
+pub(super) fn start_thread(
     channel_id: &str,
     thread_id: &str,
     message_id: &str,
@@ -50,7 +49,7 @@ fn start_thread(
     }
 }
 
-fn send_msg(
+pub(super) fn send_msg(
     thread_id: &str,
     message_id: &str,
     parent: Option<&str>,
@@ -83,13 +82,242 @@ fn send_msg(
 }
 
 #[test]
+fn a_reply_with_an_unsafe_timestamp_leaves_the_thread_usable() {
+    let (_scratch, _, mut store) = open_store();
+    let mut chats = LinkedChatStore::new(&mut store);
+    let channel = chats
+        .ensure_general_channel(WS, 10, &NoFaults)
+        .expect("general");
+    let opening = start_thread(
+        &channel.channel_id,
+        "t",
+        "first",
+        "Hi",
+        ChatActorKind::Human,
+        20,
+    );
+    chats
+        .start_channel_thread(&opening, &NoFaults)
+        .expect("open thread");
+
+    let mut reply = send_msg(
+        "t",
+        "second",
+        Some("first"),
+        "Hi again",
+        9_007_199_254_740_992,
+    );
+    assert!(matches!(
+        chats.send_message(&reply, &NoFaults),
+        Err(DomainError::Chat {
+            code: "invalid-message-body",
+            ..
+        })
+    ));
+    reply.now_ms = 30;
+    let written = chats
+        .send_message(&reply, &NoFaults)
+        .expect("retry the same message");
+    assert_eq!(written.message_order, 1);
+}
+
+const GROUP_RULE: &str = "collection:tasks#watch";
+const YEAR_MS: i64 = 365 * 24 * 60 * 60 * 1000;
+
+fn group_watch(
+    store: &mut EngineStore,
+    handover: Option<AutomationGroupHandover>,
+) -> AutomationGroupWatch {
+    let channel = LinkedChatStore::new(store)
+        .ensure_general_channel(WS, 1, &NoFaults)
+        .unwrap();
+    AutomationGroupWatch {
+        generation: if handover.is_some() { 1 } else { 0 },
+        subscriptions: vec![AutomationGroupSubscription {
+            automation_id: GROUP_RULE.to_owned(),
+            channel_id: channel.channel_id,
+            starts_with: None,
+        }],
+        relay: handover.map(|handover| AutomationGroupRelayRecord {
+            generation: 1,
+            handover: Some(handover),
+        }),
+    }
+}
+
+fn group_post(store: &mut EngineStore, id: &str, at: i64) -> usize {
+    let mut chats = LinkedChatStore::new(store);
+    let opening = start_thread(
+        "channel-general",
+        &format!("thread-{id}"),
+        id,
+        "Hello",
+        ChatActorKind::Human,
+        at,
+    );
+    chats.start_channel_thread(&opening, &NoFaults).unwrap();
+    chats.take_automation_claims().len()
+}
+
+#[test]
+fn a_fast_watch_does_not_block_live_group_posts_after_clock_correction() {
+    let (_scratch, _, mut store) = open_store();
+    let watch = group_watch(&mut store, None);
+    let now = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .unwrap()
+        .as_millis() as i64;
+    watch_automation_groups(&mut store, WS, &watch, now - 10, &NoFaults).unwrap();
+    watch_automation_groups(&mut store, WS, &watch, now + YEAR_MS, &NoFaults).unwrap();
+    // No further watch between correcting the clock and receiving this message.
+    assert_eq!(group_post(&mut store, "live", now), 1);
+    assert_eq!(
+        read_automation_group_skips(&store, WS).unwrap().late_at_ms,
+        None
+    );
+    let released = release_automation_groups(&mut store, WS, now, &NoFaults).unwrap();
+    assert_eq!(
+        released.handover.automations[0].decided,
+        [("live".to_owned(), now)]
+    );
+}
+
+#[test]
+fn correcting_a_running_groups_start_replays_with_the_watch_clock() {
+    let (_scratch, _, mut store) = open_store();
+    let watch = group_watch(&mut store, None);
+    watch_automation_groups(&mut store, WS, &watch, YEAR_MS, &NoFaults).unwrap();
+    let now = 30;
+    let limit = now + AUTOMATION_GROUP_FUTURE_MS;
+    for (id, at) in [
+        ("before", now - 1),
+        ("eligible", limit),
+        ("ahead", limit + 1),
+    ] {
+        assert_eq!(group_post(&mut store, id, at), 0);
+    }
+    let replay = watch_automation_groups(&mut store, WS, &watch, now, &NoFaults).unwrap();
+    assert_eq!(replay.claims.len(), 1);
+    assert_eq!(
+        replay.claims[0].trigger,
+        AutomationTrigger::Key {
+            key: "message:eligible".to_owned()
+        }
+    );
+    assert_eq!(
+        read_automation_group_skips(&store, WS).unwrap().ahead_at_ms,
+        Some(now)
+    );
+    // An ordinary refresh keeps its start and does not replay stored posts.
+    assert!(
+        watch_automation_groups(&mut store, WS, &watch, now + 1, &NoFaults)
+            .unwrap()
+            .claims
+            .is_empty()
+    );
+}
+
+#[test]
+fn a_fast_release_only_excludes_discarded_decisions_and_their_timestamp_ties() {
+    let (_a, _, mut first) = open_store();
+    let watch = group_watch(&mut first, None);
+    watch_automation_groups(&mut first, WS, &watch, 1, &NoFaults).unwrap();
+    assert_eq!(group_post(&mut first, "seen", 20), 1);
+    let released = release_automation_groups(&mut first, WS, YEAR_MS, &NoFaults).unwrap();
+    assert_eq!(released.handover.floor_ms, 21);
+    assert!(released.handover.automations[0].decided.is_empty());
+
+    let (_b, _, mut second) = open_store();
+    let takeover = group_watch(&mut second, Some(released.handover));
+    for (id, at) in [("seen", 20), ("tie", 20), ("fresh", 21)] {
+        assert_eq!(group_post(&mut second, id, at), 0);
+    }
+    let replay = watch_automation_groups(&mut second, WS, &takeover, 30, &NoFaults).unwrap();
+    assert_eq!(replay.claims.len(), 1);
+    assert_eq!(
+        replay.claims[0].trigger,
+        AutomationTrigger::Key {
+            key: "message:fresh".to_owned()
+        }
+    );
+    let next = release_automation_groups(&mut second, WS, 31, &NoFaults).unwrap();
+    assert_eq!(next.handover.floor_ms, 21);
+}
+
+#[test]
+fn a_fast_first_watch_does_not_export_an_unusable_start_or_floor() {
+    let (_a, _, mut first) = open_store();
+    let watch = group_watch(&mut first, None);
+    watch_automation_groups(&mut first, WS, &watch, YEAR_MS, &NoFaults).unwrap();
+    let handover = release_automation_groups(&mut first, WS, YEAR_MS, &NoFaults)
+        .unwrap()
+        .handover;
+    assert_eq!(handover.floor_ms, -9_007_199_254_740_991);
+
+    let (_b, _, mut second) = open_store();
+    let mut takeover = group_watch(&mut second, Some(handover));
+    let subscriptions = std::mem::take(&mut takeover.subscriptions);
+    watch_automation_groups(&mut second, WS, &takeover, 30, &NoFaults).unwrap();
+    assert_eq!(group_post(&mut second, "before", 29), 0);
+    assert_eq!(group_post(&mut second, "after", 31), 0);
+    takeover.subscriptions = subscriptions;
+    let replay = watch_automation_groups(&mut second, WS, &takeover, 32, &NoFaults).unwrap();
+    assert_eq!(replay.claims.len(), 1);
+    assert_eq!(
+        replay.claims[0].trigger,
+        AutomationTrigger::Key {
+            key: "message:after".to_owned()
+        }
+    );
+    let corrected = release_automation_groups(&mut first, WS, 30, &NoFaults).unwrap();
+    assert_eq!(corrected.handover.automations[0].since_ms, 30);
+    assert_eq!(
+        release_automation_groups(&mut first, WS, 32, &NoFaults).unwrap(),
+        corrected
+    );
+    watch_automation_groups(&mut first, WS, &watch, 33, &NoFaults).unwrap();
+    assert_eq!(group_post(&mut first, "corrected", 34), 1);
+}
+
+#[test]
+fn group_watch_keeps_its_age_limit_and_drops_all_ties_at_the_size_limit() {
+    let (_scratch, _, mut store) = open_store();
+    let handover = AutomationGroupHandover {
+        floor_ms: 1,
+        automations: vec![AutomationGroupHandoverAutomation {
+            automation_id: GROUP_RULE.to_owned(),
+            since_ms: 1,
+            decided: (0..MAX_AUTOMATION_GROUP_HANDOVER_MESSAGES)
+                .map(|n| (format!("previous-{n}"), 20))
+                .collect(),
+        }],
+    };
+    let watch = group_watch(&mut store, Some(handover));
+    let now = AUTOMATION_GROUP_COVERAGE_MS + 20;
+    watch_automation_groups(&mut store, WS, &watch, now, &NoFaults).unwrap();
+    assert_eq!(group_post(&mut store, "expired", 19), 0);
+    assert!(
+        read_automation_group_skips(&store, WS)
+            .unwrap()
+            .late_at_ms
+            .is_some()
+    );
+    assert_eq!(group_post(&mut store, "new", 21), 1);
+    assert_eq!(group_post(&mut store, "tie", 20), 0);
+    let released = release_automation_groups(&mut store, WS, now, &NoFaults).unwrap();
+    assert_eq!(released.handover.floor_ms, 21);
+    assert_eq!(
+        released.handover.automations[0].decided,
+        [("new".to_owned(), 21)]
+    );
+}
+
+#[test]
 fn an_automation_posts_only_with_its_automation_and_keeps_it_on_this_computer() {
-    let scratch = ScratchDir::new().expect("scratch");
-    let db = engine_db_path(&scratch).expect("db");
-    let mut store = open(&db, 1);
+    let (_scratch, _, mut store) = open_store();
     let mut chats = LinkedChatStore::new(&mut store);
     chats
-        .ensure_general_channel(WS, 10, &NO_FAULTS)
+        .ensure_general_channel(WS, 10, &NoFaults)
         .expect("gen");
     let stamp = ChatMessageAutomation {
         automation_id: "collection:object-tasks#stamp".to_owned(),
@@ -149,68 +377,37 @@ fn an_automation_posts_only_with_its_automation_and_keeps_it_on_this_computer() 
             "only an automation message names an automation",
         ),
         (
-            automated("m1", named("other:hello/triage", 1)),
-            "automation id must be collection:<collection id>#<id>",
-        ),
-        (
-            automated("m1", named("collection:Trip/Tasks", 1)),
-            "automation id must be collection:<collection id>#<id>",
-        ),
-        (
-            automated("m1", named("collection:#stamp", 1)),
-            "automation id must be collection:<collection id>#<id>",
-        ),
-        (
-            automated("m1", named("collection:object-tasks#", 1)),
-            "automation id must be collection:<collection id>#<id>",
-        ),
-        (
-            automated("m1", named(" collection:object-tasks#stamp", 1)),
-            "automation id must be collection:<collection id>#<id>",
-        ),
-        (
             automated("m1", named("collection:object-tasks#stamp", 0)),
             "automation chain depth is invalid",
-        ),
-        (
-            automated("m1", named("collection:../Secrets#stamp", 1)),
-            "automation id must be collection:<collection id>#<id>",
-        ),
-        (
-            automated("m1", named("collection:Trip/../../etc#stamp", 1)),
-            "automation id must be collection:<collection id>#<id>",
-        ),
-        (
-            automated("m1", named("collection:/etc/Tasks#stamp", 1)),
-            "automation id must be collection:<collection id>#<id>",
-        ),
-        (
-            automated("m1", named("collection:C:/Users/Tasks#stamp", 1)),
-            "automation id must be collection:<collection id>#<id>",
-        ),
-        (
-            automated("m1", named("collection:c:Tasks#stamp", 1)),
-            "automation id must be collection:<collection id>#<id>",
-        ),
-        (
-            automated("m1", named("collection:Trip\\Tasks#stamp", 1)),
-            "automation id must be collection:<collection id>#<id>",
-        ),
-        (
-            automated("m1", named("collection:Trip//Tasks#stamp", 1)),
-            "automation id must be collection:<collection id>#<id>",
-        ),
-        (
-            automated("m1", named("collection:./Tasks#stamp", 1)),
-            "automation id must be collection:<collection id>#<id>",
         ),
         (
             automated("m1", named("collection:object-tasks#stamp", 65)),
             "automation chain depth is invalid",
         ),
     ];
-    for (input, expected) in refusals {
-        match chats.start_channel_thread(&input, &NO_FAULTS) {
+    let invalid_ids = [
+        "other:hello/triage",
+        "collection:Trip/Tasks",
+        "collection:#stamp",
+        "collection:object-tasks#",
+        " collection:object-tasks#stamp",
+        "collection:../Secrets#stamp",
+        "collection:Trip/../../etc#stamp",
+        "collection:/etc/Tasks#stamp",
+        "collection:C:/Users/Tasks#stamp",
+        "collection:c:Tasks#stamp",
+        "collection:Trip\\Tasks#stamp",
+        "collection:Trip//Tasks#stamp",
+        "collection:./Tasks#stamp",
+    ]
+    .map(|id| {
+        (
+            automated("m1", named(id, 1)),
+            "automation id must be collection:<collection id>#<id>",
+        )
+    });
+    for (input, expected) in refusals.into_iter().chain(invalid_ids) {
+        match chats.start_channel_thread(&input, &NoFaults) {
             Err(DomainError::InvalidInput { reason }) => assert_eq!(reason, expected),
             other => panic!("expected {expected:?}, got {other:?}"),
         }
@@ -228,14 +425,12 @@ fn an_automation_posts_only_with_its_automation_and_keeps_it_on_this_computer() 
         ..human_owner
     };
     assert!(
-        chats
-            .start_channel_thread(&human_owner, &NO_FAULTS)
-            .is_err(),
+        chats.start_channel_thread(&human_owner, &NoFaults).is_err(),
         "a human message names no owner"
     );
 
     let (_, opening) = chats
-        .start_channel_thread(&automated("m1", Some(stamp.clone())), &NO_FAULTS)
+        .start_channel_thread(&automated("m1", Some(stamp.clone())), &NoFaults)
         .expect("the executor posts");
     assert_eq!(opening.author_kind, ChatActorKind::Automation);
     assert_eq!(opening.author_owner_display_name.as_deref(), Some("Ice"));
@@ -261,7 +456,7 @@ fn an_automation_posts_only_with_its_automation_and_keeps_it_on_this_computer() 
     };
     assert_eq!(
         chats
-            .send_message(&reply, &NO_FAULTS)
+            .send_message(&reply, &NoFaults)
             .expect("reply")
             .automation,
         Some(deeper.clone())
@@ -271,7 +466,7 @@ fn an_automation_posts_only_with_its_automation_and_keeps_it_on_this_computer() 
         ..reply.clone()
     };
     assert!(matches!(
-        chats.send_message(&unnamed, &NO_FAULTS),
+        chats.send_message(&unnamed, &NoFaults),
         Err(DomainError::InvalidInput {
             reason: "an automation message must name its automation"
         })
@@ -316,7 +511,7 @@ fn an_automation_posts_only_with_its_automation_and_keeps_it_on_this_computer() 
                 ChatActorKind::Human,
                 35,
             ),
-            &NO_FAULTS,
+            &NoFaults,
         )
         .expect("ada posts");
     chats
@@ -330,7 +525,7 @@ fn an_automation_posts_only_with_its_automation_and_keeps_it_on_this_computer() 
                 state: FollowState::Following,
                 now_ms: 40,
             },
-            &NO_FAULTS,
+            &NoFaults,
         )
         .expect("follow ada");
     let feed = chats
@@ -349,10 +544,10 @@ fn an_automation_posts_only_with_its_automation_and_keeps_it_on_this_computer() 
         ..automated("m3", Some(stamp.clone()))
     };
     chats
-        .start_channel_thread(&keyed, &NO_FAULTS)
+        .start_channel_thread(&keyed, &NoFaults)
         .expect("keyed post");
     chats
-        .start_channel_thread(&keyed, &NO_FAULTS)
+        .start_channel_thread(&keyed, &NoFaults)
         .expect("the same retry replays");
     let changed = StartChannelThread {
         automation: Some(ChatMessageAutomation {
@@ -362,7 +557,7 @@ fn an_automation_posts_only_with_its_automation_and_keeps_it_on_this_computer() 
         ..keyed
     };
     assert!(matches!(
-        chats.start_channel_thread(&changed, &NO_FAULTS),
+        chats.start_channel_thread(&changed, &NoFaults),
         Err(DomainError::IdempotencyKeyReuseMismatch)
     ));
 
@@ -424,12 +619,10 @@ fn an_automation_posts_only_with_its_automation_and_keeps_it_on_this_computer() 
 /// link author, with or without an account, and a refusal writes nothing.
 #[test]
 fn local_writes_refuse_a_link_author() {
-    let scratch = ScratchDir::new().expect("scratch");
-    let db = engine_db_path(&scratch).expect("db");
-    let mut store = open(&db, 1);
+    let (_scratch, _, mut store) = open_store();
     let mut chats = LinkedChatStore::new(&mut store);
     chats
-        .ensure_general_channel(WS, 10, &NO_FAULTS)
+        .ensure_general_channel(WS, 10, &NoFaults)
         .expect("gen");
     let refused = |result: Result<_, DomainError>| {
         matches!(
@@ -452,7 +645,7 @@ fn local_writes_refuse_a_link_author() {
             )
         };
         assert!(refused(
-            chats.start_channel_thread(&start, &NO_FAULTS).map(|_| ())
+            chats.start_channel_thread(&start, &NoFaults).map(|_| ())
         ));
     }
     chats
@@ -465,14 +658,14 @@ fn local_writes_refuse_a_link_author() {
                 ChatActorKind::Human,
                 20,
             ),
-            &NO_FAULTS,
+            &NoFaults,
         )
         .expect("start");
     let reply = SendMessage {
         author_kind: ChatActorKind::Link,
         ..send_msg("t1", "m-link-reply", None, "hi", 30)
     };
-    assert!(refused(chats.send_message(&reply, &NO_FAULTS).map(|_| ())));
+    assert!(refused(chats.send_message(&reply, &NoFaults).map(|_| ())));
     let page = chats.list_messages(WS, "t1", 10, None).expect("list");
     assert_eq!(
         page.messages
@@ -489,24 +682,22 @@ fn local_writes_refuse_a_link_author() {
 
 #[test]
 fn follow_and_feed_read_journaling_require_matching_replication_owner() {
-    let scratch = ScratchDir::new().expect("scratch");
-    let db = engine_db_path(&scratch).expect("db");
-    let mut store = open(&db, 1);
-    let follow_ops = |store: &EngineStore| {
+    let (_scratch, _, mut store) = open_store();
+    let op_count = |store: &EngineStore, kind: &str| {
         store
             .read_with(|conn| {
                 conn.query_row(
                     "SELECT COUNT(*) FROM replication_log \
-                     WHERE workspace_id = ?1 AND op_kind = 'chat.follow.set'",
-                    [WS],
+                     WHERE workspace_id = ?1 AND op_kind = ?2",
+                    [WS, kind],
                     |row| row.get::<_, i64>(0),
                 )
             })
-            .expect("follow op count")
+            .expect("journal op count")
     };
     let mut chats = LinkedChatStore::new(&mut store);
     chats
-        .ensure_general_channel(WS, 1, &NO_FAULTS)
+        .ensure_general_channel(WS, 1, &NoFaults)
         .expect("general");
     chats
         .start_channel_thread(
@@ -518,11 +709,11 @@ fn follow_and_feed_read_journaling_require_matching_replication_owner() {
                 ChatActorKind::Human,
                 2,
             ),
-            &NO_FAULTS,
+            &NoFaults,
         )
         .expect("thread");
 
-    let implicit_poster_follow_ops = follow_ops(&store);
+    let implicit_poster_follow_ops = op_count(&store, "chat.follow.set");
     assert_eq!(implicit_poster_follow_ops, 1);
     let mut chats = LinkedChatStore::new(&mut store);
     let signed_out = chats
@@ -536,11 +727,14 @@ fn follow_and_feed_read_journaling_require_matching_replication_owner() {
                 state: FollowState::Following,
                 now_ms: 10,
             },
-            &NO_FAULTS,
+            &NoFaults,
         )
         .expect("signed-out follow is durable");
     assert_eq!(signed_out.state, FollowState::Following);
-    assert_eq!(follow_ops(&store), implicit_poster_follow_ops);
+    assert_eq!(
+        op_count(&store, "chat.follow.set"),
+        implicit_poster_follow_ops
+    );
 
     let mut chats = LinkedChatStore::new(&mut store);
     let mismatch = chats
@@ -554,11 +748,11 @@ fn follow_and_feed_read_journaling_require_matching_replication_owner() {
                 state: FollowState::Unfollowed,
                 now_ms: 11,
             },
-            &NO_FAULTS,
+            &NoFaults,
         )
         .unwrap_err();
     assert_eq!(mismatch.code(), "invalid-follow-target");
-    assert_eq!(follow_ops(&store), 1);
+    assert_eq!(op_count(&store, "chat.follow.set"), 1);
 
     let mut chats = LinkedChatStore::new(&mut store);
     chats
@@ -572,11 +766,11 @@ fn follow_and_feed_read_journaling_require_matching_replication_owner() {
                 state: FollowState::Following,
                 now_ms: 12,
             },
-            &NO_FAULTS,
+            &NoFaults,
         )
         .expect("verified follow");
     // The poster's implicit follow plus this one.
-    assert_eq!(follow_ops(&store), 2);
+    assert_eq!(op_count(&store, "chat.follow.set"), 2);
 
     let mut chats = LinkedChatStore::new(&mut store);
     let head = chats
@@ -585,42 +779,28 @@ fn follow_and_feed_read_journaling_require_matching_replication_owner() {
         .head_cursor
         .expect("head");
     chats
-        .mark_feed_seen(WS, "owner", None, &head, 20, &NO_FAULTS)
+        .mark_feed_seen(WS, "owner", None, &head, 20, &NoFaults)
         .expect("signed-out read is durable");
-    let read_ops = |store: &EngineStore| {
-        store
-            .read_with(|conn| {
-                conn.query_row(
-                    "SELECT COUNT(*) FROM replication_log \
-                     WHERE workspace_id = ?1 AND op_kind = 'chat.feed.read.set'",
-                    [WS],
-                    |row| row.get::<_, i64>(0),
-                )
-            })
-            .expect("feed-read op count")
-    };
-    assert_eq!(read_ops(&store), 0);
+    assert_eq!(op_count(&store, "chat.feed.read.set"), 0);
     let mut chats = LinkedChatStore::new(&mut store);
     let mismatch = chats
-        .mark_feed_seen(WS, "owner", Some("someone-else"), &head, 21, &NO_FAULTS)
+        .mark_feed_seen(WS, "owner", Some("someone-else"), &head, 21, &NoFaults)
         .unwrap_err();
     assert_eq!(mismatch.code(), "invalid-follow-target");
-    assert_eq!(read_ops(&store), 0);
+    assert_eq!(op_count(&store, "chat.feed.read.set"), 0);
     let mut chats = LinkedChatStore::new(&mut store);
     chats
-        .mark_feed_seen(WS, "owner", Some("owner"), &head, 22, &NO_FAULTS)
+        .mark_feed_seen(WS, "owner", Some("owner"), &head, 22, &NoFaults)
         .expect("verified feed read");
-    assert_eq!(read_ops(&store), 1);
+    assert_eq!(op_count(&store, "chat.feed.read.set"), 1);
 }
 
 #[test]
 fn an_old_automation_wake_cannot_consume_a_persons_request() {
-    let scratch = ScratchDir::new().expect("scratch");
-    let db = engine_db_path(&scratch).expect("db");
-    let mut store = open(&db, 1);
+    let (_scratch, _, mut store) = open_store();
     let mut chats = LinkedChatStore::new(&mut store);
     chats
-        .ensure_agent_channel(WS, "default", "My agent", 10, &NO_FAULTS)
+        .ensure_agent_channel(WS, "default", "My agent", 10, &NoFaults)
         .expect("agent");
     let mut wake = start_thread(
         "channel-agent-default",
@@ -637,16 +817,16 @@ fn an_old_automation_wake_cannot_consume_a_persons_request() {
         automation_id: "collection:tasks#ask".to_owned(),
         chain_depth: 1,
     });
-    chats.start_channel_thread(&wake, &NO_FAULTS).expect("wake");
+    chats.start_channel_thread(&wake, &NoFaults).expect("wake");
     chats
-        .enqueue_dispatch(WS, &wake.message_id, "default", "t1", 21, &NO_FAULTS)
+        .enqueue_dispatch(WS, &wake.message_id, "default", "t1", 21, &NoFaults)
         .expect("enqueue");
     let mut ask = send_msg("t1", "mine", None, "Plan my trip", 22);
     ask.wake_agent_ids.push("default".to_owned());
-    chats.send_message(&ask, &NO_FAULTS).expect("ask");
+    chats.send_message(&ask, &NoFaults).expect("ask");
     let claim = |chats: &mut LinkedChatStore<'_>, run, now| {
         chats
-            .claim_next_pending(WS, "default", run, "agent", None, now, &NO_FAULTS)
+            .claim_next_pending(WS, "default", run, "agent", None, now, &NoFaults)
             .expect("claim")
             .expect("pending request")
     };
@@ -658,7 +838,7 @@ fn an_old_automation_wake_cannot_consume_a_persons_request() {
             "cannot-verify-automation-wake",
             None,
             24,
-            &NO_FAULTS,
+            &NoFaults,
         )
         .expect("skip");
     assert_eq!(
@@ -672,13 +852,11 @@ fn an_old_automation_wake_cannot_consume_a_persons_request() {
 
 #[test]
 fn dispatch_crash_leaves_running_row_then_reclaim_makes_claimable() {
-    let scratch = ScratchDir::new().expect("scratch");
-    let db = engine_db_path(&scratch).expect("db");
+    let (_scratch, db, mut store) = open_store();
     {
-        let mut store = open(&db, 1);
         let mut chats = LinkedChatStore::new(&mut store);
         chats
-            .ensure_agent_channel(WS, "default", "My agent", 10, &NO_FAULTS)
+            .ensure_agent_channel(WS, "default", "My agent", 10, &NoFaults)
             .expect("agent");
         chats
             .start_channel_thread(
@@ -690,32 +868,33 @@ fn dispatch_crash_leaves_running_row_then_reclaim_makes_claimable() {
                     ChatActorKind::Human,
                     20,
                 ),
-                &NO_FAULTS,
+                &NoFaults,
             )
             .expect("start");
         chats
-            .enqueue_dispatch(WS, "mA", "default", "t1", 21, &NO_FAULTS)
+            .enqueue_dispatch(WS, "mA", "default", "t1", 21, &NoFaults)
             .expect("enqueue");
         chats
-            .claim_next_pending(WS, "default", "run-1", "agent", None, 22, &NO_FAULTS)
+            .claim_next_pending(WS, "default", "run-1", "agent", None, 22, &NoFaults)
             .expect("claim")
             .expect("some");
     }
-    let mut store = open(&db, 2);
+    drop(store);
+    let mut store = EngineStore::open(&db, 2).expect("reopen");
     let mut chats = LinkedChatStore::new(&mut store);
     assert!(
         chats
-            .claim_next_pending(WS, "default", "run-2", "agent", None, 30, &NO_FAULTS)
+            .claim_next_pending(WS, "default", "run-2", "agent", None, 30, &NoFaults)
             .expect("still wedged")
             .is_none(),
         "a dead 'running' row blocks claims until reclaimed"
     );
     let requeued = chats
-        .reclaim_running_dispatches(WS, 2, 31, &NO_FAULTS)
+        .reclaim_running_dispatches(WS, 2, 31, &NoFaults)
         .expect("reclaim");
     assert_eq!(requeued, vec!["mA".to_owned()]);
     let fresh = chats
-        .claim_next_pending(WS, "default", "run-3", "agent", None, 32, &NO_FAULTS)
+        .claim_next_pending(WS, "default", "run-3", "agent", None, 32, &NoFaults)
         .expect("fresh claim")
         .expect("some");
     assert_eq!(fresh.dispatch.trigger_message_id, "mA");
@@ -735,12 +914,10 @@ fn dispatch_crash_leaves_running_row_then_reclaim_makes_claimable() {
 
 #[test]
 fn save_bookmark_rejects_unsafe_destination_path() {
-    let scratch = ScratchDir::new().expect("scratch");
-    let db = engine_db_path(&scratch).expect("db");
-    let mut store = open(&db, 1);
+    let (_scratch, _, mut store) = open_store();
     let mut chats = LinkedChatStore::new(&mut store);
     chats
-        .ensure_general_channel(WS, 10, &NO_FAULTS)
+        .ensure_general_channel(WS, 10, &NoFaults)
         .expect("gen");
     chats
         .start_channel_thread(
@@ -752,7 +929,7 @@ fn save_bookmark_rejects_unsafe_destination_path() {
                 ChatActorKind::Human,
                 20,
             ),
-            &NO_FAULTS,
+            &NoFaults,
         )
         .expect("start");
     let unsafe_save = SaveBookmark {
@@ -766,7 +943,7 @@ fn save_bookmark_rejects_unsafe_destination_path() {
     };
     assert_eq!(
         chats
-            .save_bookmark(&unsafe_save, &NO_FAULTS)
+            .save_bookmark(&unsafe_save, &NoFaults)
             .unwrap_err()
             .code(),
         "invalid-path"

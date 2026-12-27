@@ -1,4 +1,4 @@
-//! Tracking a file too large to sync, which its owner asks for one file at a
+//! Tracking a file over the capture cap, which its owner asks for one file at a
 //! time. A store changes for good when it takes in its first one, so the
 //! caller has to say that the person agreed to that.
 
@@ -28,6 +28,15 @@ struct TrackParams {
     author: Option<Value>,
 }
 
+/// Enough for the widgets of every canvas that is open at once.
+const MAX_LARGE_SYNC_REFERENCES: usize = 512;
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+struct LargeSyncParams {
+    references: Vec<String>,
+}
+
 fn refused(reason: &str) -> WireError {
     WireError::new(ErrorCode::InvalidParams, reason)
 }
@@ -48,8 +57,52 @@ impl EngineService {
         Ok(json!({ "enabled": enabled, "limitBytes": MAX_BLOB_BYTES, "paths": paths }))
     }
 
+    /// `files.largeSync`: the large files in the version on disk that other
+    /// computers don't have as they are here, and which of `references` name a
+    /// file that never reached this computer.
+    pub(super) async fn files_large_sync(
+        &self,
+        handle: Option<WorkspaceHandle>,
+        params: Value,
+    ) -> Result<Value, WireError> {
+        let params: LargeSyncParams = parse(params)?;
+        if params.references.len() > MAX_LARGE_SYNC_REFERENCES {
+            return Err(refused("too-many-references"));
+        }
+        let open = self.open(handle.as_ref())?;
+        let (unsent, missing) = open
+            .actor
+            .large_file_sync(open.workspace_id.clone(), params.references)
+            .await
+            .map_err(map_runtime)?;
+        Ok(json!({
+            "unsent": unsent.iter().map(|file| {
+                let mut row = json!({
+                    "path": file.path,
+                    "objectId": file.object_id,
+                    "versionId": file.version_id,
+                    "sha256": file.sha256,
+                    "byteLength": file.byte_length,
+                });
+                if open.is_local_owner() && let Some(copy) = &file.required_copy {
+                    row["requiredCopy"] = json!({
+                        "versionId": copy.version_id,
+                        "sha256": copy.sha256,
+                        "byteLength": copy.byte_length,
+                    });
+                }
+                row
+            }).collect::<Vec<_>>(),
+            "missing": missing.iter().map(|(reference, object_id, version_id)| json!({
+                "reference": reference,
+                "versionId": version_id,
+                "objectId": object_id,
+            })).collect::<Vec<_>>(),
+        }))
+    }
+
     /// `files.trackLarge`: record a file over the capture cap in the version
-    /// on disk, and each later change to it. It never syncs.
+    /// on disk, and each later change to it.
     pub(super) async fn files_track_large(
         &self,
         ctx: &RequestContext,
@@ -79,13 +132,9 @@ impl EngineService {
         let cancellation = OperationCancellation::new(ctx);
         // The scan, a switch and a pull wait, so the bytes read here are the
         // ones recorded, in the version the folder shows.
-        let _capture = tokio::select! {
-            biased;
-            () = cancellation.token.cancelled() => {
-                return Err(cancellation.interruption("files.trackLarge (queued)"));
-            }
-            guard = Arc::clone(&open.capture_apply_gate).lock_owned() => guard,
-        };
+        let _capture = cancellation
+            .lock_gate(&open.capture_apply_gate, "files.trackLarge (queued)")
+            .await?;
         let (enabled, tracked) = open
             .actor
             .large_files(open.workspace_id.clone())

@@ -4,9 +4,7 @@
 //! does.
 
 use super::ordinary_pull_progress::{CrashAt, pass, prepared_file_relay};
-use super::share_proposal::{
-    journal_local_moment, local_moment_payload, proposal_fixture, proposal_grant,
-};
+use super::share_proposal::{journal_local_moment, local_moment_payload, proposal_grant};
 use super::*;
 use dohc_engine_storage::{SyncedCommitWatch, hex_sha256, watch_synced_commits};
 use std::cell::Cell;
@@ -72,13 +70,6 @@ impl SyncedStore {
     }
 }
 
-fn stored(engine: &mut EngineStore, path: &str) -> Option<String> {
-    VersionedTextStore::new(engine)
-        .read_text("ws", "main", path)
-        .unwrap()
-        .map(|snapshot| snapshot.text)
-}
-
 fn moment(seq: i64, path: &str, text: Option<&str>) -> ShareReplicationEnvelope {
     let mut payload = json!({"versionId": "main", "operation": "delete", "path": path});
     if let Some(text) = text {
@@ -88,6 +79,7 @@ fn moment(seq: i64, path: &str, text: Option<&str>) -> ShareReplicationEnvelope 
         });
     }
     ShareReplicationEnvelope {
+        relay_seq: None,
         origin_id: "owner".to_owned(),
         origin_seq: seq,
         op_kind: "moment.append".to_owned(),
@@ -159,7 +151,7 @@ fn pull_to_files(
 ) -> crate::ShareCursor {
     let page = pull(client, engine).unwrap();
     for change in &page.changed_paths {
-        match stored(engine, &change.path) {
+        match read_at(engine, &change.path) {
             Some(text) => files.insert(change.path.clone(), text),
             None => files.remove(&change.path),
         };
@@ -185,7 +177,7 @@ fn capture_and_send(
     files: &BTreeMap<String, String>,
 ) -> Vec<String> {
     for (index, (path, text)) in files.iter().enumerate() {
-        let before = stored(engine, path);
+        let before = read_at(engine, path);
         if before.as_ref() == Some(text) {
             continue;
         }
@@ -214,7 +206,6 @@ fn capture_and_send(
             &local_moment_payload(
                 &moment,
                 &object,
-                "write",
                 before.as_deref().map(|before| (path.as_str(), before)),
                 path,
                 text,
@@ -246,7 +237,7 @@ fn capture_and_send(
 
 #[test]
 fn a_power_cut_after_a_share_update_leaves_no_edit_to_send() {
-    let (_scratch, db, mut engine) = proposal_fixture(&[]);
+    let (_scratch, db, mut engine) = open_synced_store();
     let client = RelaySyncClient::new(share_relay(&[
         &[(NOTE, Some("old\n")), (REMOVED, Some("kept\n"))],
         &[(NOTE, Some("new\n")), (ADDED, Some("added\n"))],
@@ -272,7 +263,7 @@ fn a_power_cut_after_a_share_update_leaves_no_edit_to_send() {
     let sent = capture_and_send(&client, &mut engine, &files);
     assert_eq!(sent, Vec::<String>::new(), "the owner's changes went back");
     assert_eq!(
-        stored(&mut engine, REMOVED),
+        read_at(&mut engine, REMOVED),
         None,
         "the removed file came back"
     );
@@ -284,17 +275,13 @@ fn a_power_cut_after_a_share_update_leaves_no_edit_to_send() {
 fn a_share_pull_that_comes_again_syncs_what_the_first_one_applied() {
     let mut applied_nothing_new = 0;
     for nth in 0.. {
-        let (_scratch, db, mut engine) = proposal_fixture(&[]);
+        let (_scratch, db, mut engine) = open_synced_store();
         let client = RelaySyncClient::new(share_relay(&[&[
             (NOTE, Some("new\n")),
             (ADDED, Some("added\n")),
         ]]));
         let synced = SyncedStore::watch(&db);
-        let stop = CrashAt {
-            point: FaultPoint::StorageBeforePersist,
-            nth,
-            seen: AtomicUsize::new(0),
-        };
+        let stop = CrashAt::nth(FaultPoint::StorageBeforePersist, nth);
         let grant = proposal_grant(ShareAccess::Edit);
         if client
             .pull_share_view(&mut engine, "ws", SHARE, &grant, &stop)
@@ -307,7 +294,7 @@ fn a_share_pull_that_comes_again_syncs_what_the_first_one_applied() {
         applied_nothing_new += usize::from(again.applied == 0);
         let mut engine = synced.cut_power(engine);
         for (path, text) in [(NOTE, "new\n"), (ADDED, "added\n")] {
-            assert_eq!(stored(&mut engine, path).as_deref(), Some(text), "{nth}");
+            assert_eq!(read_at(&mut engine, path).as_deref(), Some(text), "{nth}");
         }
     }
     assert!(applied_nothing_new > 0, "one stop came after the last file");
@@ -317,19 +304,11 @@ fn a_share_pull_that_comes_again_syncs_what_the_first_one_applied() {
 fn a_home_pull_that_comes_again_syncs_what_the_first_one_applied() {
     let mut stops = 0;
     for nth in 0.. {
-        let (_scratch, db, mut engine) = open_store();
-        seed_identity(&mut engine);
-        VersionedTextStore::new(&mut engine)
-            .ensure_main_version("ws", "main", 1_000, &NoFaults)
-            .unwrap();
+        let (_scratch, db, mut engine) = open_synced_store();
         let client = RelaySyncClient::new(prepared_file_relay());
         let page = client.fetch_pull(&mut engine, "ws", &NoFaults).unwrap();
         let synced = SyncedStore::watch(&db);
-        let stop = CrashAt {
-            point: FaultPoint::StorageBeforePersist,
-            nth,
-            seen: AtomicUsize::new(0),
-        };
+        let stop = CrashAt::nth(FaultPoint::StorageBeforePersist, nth);
         let stopped = client
             .apply_pull(
                 &mut engine,
@@ -352,7 +331,7 @@ fn a_home_pull_that_comes_again_syncs_what_the_first_one_applied() {
             ("prepared-0.txt", "remote 0\n"),
             ("prepared-1.txt", "remote 1\n"),
         ] {
-            assert_eq!(stored(&mut engine, path).as_deref(), Some(text), "{nth}");
+            assert_eq!(read_at(&mut engine, path).as_deref(), Some(text), "{nth}");
         }
     }
     assert!(stops > 1, "the last stop is the synced commit itself");
@@ -360,49 +339,31 @@ fn a_home_pull_that_comes_again_syncs_what_the_first_one_applied() {
 
 #[test]
 fn a_power_cut_after_a_home_update_keeps_it() {
-    let (_scratch, db, mut engine) = open_store();
-    seed_identity(&mut engine);
-    VersionedTextStore::new(&mut engine)
-        .ensure_main_version("ws", "main", 1_000, &NoFaults)
-        .unwrap();
+    let (_scratch, db, mut engine) = open_synced_store();
     let client = RelaySyncClient::new(prepared_file_relay());
     let synced = SyncedStore::watch(&db);
     pass(&client, &mut engine);
-    let files = ["prepared-0.txt", "prepared-1.txt"].map(|path| (path, stored(&mut engine, path)));
+    let files = ["prepared-0.txt", "prepared-1.txt"].map(|path| (path, read_at(&mut engine, path)));
     assert!(files.iter().all(|(_, text)| text.is_some()));
     assert_eq!(synced.commits.get(), 1, "a page is synced once");
     let mut engine = synced.cut_power(engine);
     for (path, text) in files {
-        assert_eq!(stored(&mut engine, path), text, "{path}");
+        assert_eq!(read_at(&mut engine, path), text, "{path}");
     }
 }
 
 #[test]
 fn a_pull_that_applies_nothing_syncs_nothing() {
-    let (_scratch, db, mut engine) = proposal_fixture(&[]);
+    let (_scratch, db, mut engine) = open_synced_store();
     let synced = SyncedStore::watch(&db);
     let client = RelaySyncClient::new(share_relay(&[]));
     assert_eq!(pull(&client, &mut engine).unwrap().applied, 0);
     assert_eq!(synced.commits.get(), 0, "share");
     drop(synced);
 
-    let (_scratch, db, mut engine) = open_store();
-    seed_identity(&mut engine);
-    VersionedTextStore::new(&mut engine)
-        .ensure_main_version("ws", "main", 1_000, &NoFaults)
-        .unwrap();
+    let (_scratch, db, mut engine) = open_synced_store();
     let synced = SyncedStore::watch(&db);
-    let client = RelaySyncClient::new(PagedRelay::new([(
-        0,
-        PullResponse {
-            work_references: Vec::new(),
-            next_reference_after: None,
-            reference_has_more: false,
-            ops: Vec::new(),
-            next_cursor: 0,
-            has_more: false,
-        },
-    )]));
+    let client = RelaySyncClient::new(PagedRelay::new([(0, page(Vec::new(), 0, false))]));
     pass(&client, &mut engine);
     assert_eq!(synced.commits.get(), 0, "home");
 }

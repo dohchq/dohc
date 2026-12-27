@@ -41,15 +41,3 @@ export function paragraph(...inline: Array<string | ProseMirrorNode>): ProseMirr
     inline.map((part) => (typeof part === "string" ? schema.text(part) : part)),
   );
 }
-
-export function codeBlock(content: string, language = ""): ProseMirrorNode {
-  return schema.node("codeBlock", { language }, content ? [schema.text(content)] : []);
-}
-
-export function heading(level: number, content = ""): ProseMirrorNode {
-  return schema.node("heading", { level }, content ? [schema.text(content)] : []);
-}
-
-export function hardBreak(): ProseMirrorNode {
-  return schema.node("hardBreak");
-}

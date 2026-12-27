@@ -71,38 +71,6 @@ export function useArrivals(up: boolean, messages: readonly ChatMessageRecord[],
   return { count: counting ? arrived().length : 0, heard: seen.heard };
 }
 
-// Whether the reader has scrolled away from the newest message. Only a scroll
-// takes them away: a list that grows at its end catches up on its own.
-// `list` names the list showing, or is null while none does.
-export function useScrolledUp(getNode: () => HTMLElement | null | undefined, list: string | null) {
-  const [up, setUp] = useState(false);
-  const get = useRef(getNode);
-  get.current = getNode;
-  useEffect(() => {
-    setUp(false);
-    if (list === null) return;
-    let node: HTMLElement | null = null;
-    let resized: ResizeObserver | null = null;
-    const onScroll = () => node && setUp(fromEnd(node) > AT_END_PX);
-    const onResize = () => node && fromEnd(node) <= AT_END_PX && setUp(false);
-    // A list mounts its scroller after its first layout.
-    const frame = requestAnimationFrame(() => {
-      node = get.current() ?? null;
-      if (!node) return;
-      node.addEventListener("scroll", onScroll, { passive: true });
-      // Tests' DOMs have no ResizeObserver.
-      resized = typeof ResizeObserver === "undefined" ? null : new ResizeObserver(onResize);
-      resized?.observe(node);
-    });
-    return () => {
-      cancelAnimationFrame(frame);
-      node?.removeEventListener("scroll", onScroll);
-      resized?.disconnect();
-    };
-  }, [list]);
-  return up;
-}
-
 // A conversation that isn't a list, such as a post and its replies. It opens
 // at its newest message and stays there as messages arrive or settle, until
 // the reader scrolls up. `hold` keeps it where a message link puts it.

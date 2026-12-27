@@ -2,6 +2,7 @@ import { randomUUID } from "node:crypto";
 import { Agent, request as httpRequest } from "node:http";
 import { join } from "node:path";
 import { DEV_POSTGRES_URL } from "@dohc/workspace-auth/devPostgres";
+import { postgresAvailable } from "../../../packages/workspace-auth/src/postgres.test-helper";
 import pg from "pg";
 import { afterAll, beforeAll, describe, expect, it, vi } from "vitest";
 import { applyMigrations } from "../../../scripts/lib/apply-migrations.mjs";
@@ -10,19 +11,7 @@ import { loopbackListenDenied, relayProcessFixture } from "./mainProcessTestSupp
 // The relay runs against a real Postgres, in a throwaway database. Without a reachable
 // Postgres these skip, unless DOHC_REQUIRE_POSTGRES=1 makes that a failure.
 const POSTGRES_URL = process.env.POSTGRES_URL ?? DEV_POSTGRES_URL;
-const probe = new pg.Client({ connectionString: POSTGRES_URL, connectionTimeoutMillis: 30_000 });
-let pgAvailable = false;
-try {
-  await probe.connect();
-  await probe.end();
-  pgAvailable = true;
-} catch (error) {
-  if (process.env.DOHC_REQUIRE_POSTGRES === "1") {
-    throw new Error(`DOHC_REQUIRE_POSTGRES=1 but no Postgres is reachable at ${POSTGRES_URL}.`, {
-      cause: error,
-    });
-  }
-}
+const pgAvailable = await postgresAvailable(POSTGRES_URL);
 
 const { tempRoot, spawnRunningRelay } = relayProcessFixture();
 
@@ -80,7 +69,7 @@ describe.skipIf(!pgAvailable || loopbackListenDenied)("one account's burst", () 
     const agent = new Agent({ keepAlive: true, maxSockets: Infinity });
     /** `takenIn` is called once the relay has this request: Node answers "continue" as it hands the request over. */
     const call = (bearer: string, path: string, body?: unknown, takenIn?: () => void) =>
-      new Promise<{ status: number; retryAfter: string | undefined }>((resolve, reject) => {
+      new Promise<{ status: number }>((resolve, reject) => {
         const data = body === undefined ? undefined : JSON.stringify(body);
         const request = httpRequest(
           `${running.baseUrl}${path}`,
@@ -98,7 +87,6 @@ describe.skipIf(!pgAvailable || loopbackListenDenied)("one account's burst", () 
             response.on("end", () =>
               resolve({
                 status: response.statusCode!,
-                retryAfter: response.headers["retry-after"],
               }),
             );
           },

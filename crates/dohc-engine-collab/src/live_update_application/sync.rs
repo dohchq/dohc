@@ -70,20 +70,13 @@ pub(super) fn current(
     }
     require_workspace(conn, held)?;
     let b = &held.binding;
-    if !read_binding(conn, held)?.is_some_and(|(binding, coordinate, available)| {
-        available && binding == *b && coordinate == held.coordinate
-    }) {
+    if !binding_is_current(conn, held)? {
         return Err(ApplicationError::Interrupted);
     }
     let key = DocKey::new(&b.workspace_id, &b.main_version_id, &b.object_id)?;
     restore_fence::require_open(conn, &key)?;
     let marker = durable::read_marker_in(conn, &key)?.ok_or(ApplicationError::Conflict)?;
-    if marker.regime != Regime::Replicated
-        || marker.content_kind != crate::ContentKind::Richdoc
-        || marker.lineage_claim_status != durable::LineageClaimStatus::Exact
-        || marker.lineage_claim_id.as_deref() != Some(&b.lineage_claim_id)
-        || marker.path.as_deref() != Some(&b.current_path)
-    {
+    if marker.content_kind != crate::ContentKind::Richdoc || !marker_matches_binding(&marker, b) {
         return Err(ApplicationError::Conflict);
     }
     Ok(marker)
@@ -123,13 +116,7 @@ pub fn read_applied_sync(
             remaining: policy.max_read_bytes,
         };
         budget.charge(client_vector.len())?;
-        let history = accepted_history::read_inner(
-            conn,
-            &held,
-            through,
-            &mut budget,
-            accepted_history::CHECKPOINT_EVENTS as usize,
-        )?;
+        let history = accepted_history::read_inner(conn, &held, through, &mut budget)?;
         check_cancel(&is_current)?;
         let host_vector = history
             .doc
@@ -147,9 +134,9 @@ pub fn read_applied_sync(
             .ok_or(ApplicationError::ConfiguredByteBudgetExceeded)?;
         check_cancel(&is_current)?;
         let position = AppliedPosition {
-            event_count: history.proof.event_count,
+            event_count: history.event_count,
             journal_cursor: through,
-            evidence_digest: history.proof.evidence_digest,
+            evidence_digest: history.evidence_digest,
         };
         position.validate()?;
         Ok(AppliedSyncCut {

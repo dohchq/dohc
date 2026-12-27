@@ -17,9 +17,7 @@ export function createShareDirectWriteQueue(dependencies: {
   report(workspaceId: string, result: PushShareDirectWritesResult): void;
   /** Refresh definition delivery status when a push has writes or cannot finish. */
   settled?(workspaceId: string): void;
-  delayMs?: number;
 }) {
-  const delayMs = dependencies.delayMs ?? DIRECT_WRITE_PUSH_DELAY_MS;
   const timers = new Map<string, ReturnType<typeof setTimeout>>();
   const running = new Map<string, Promise<void>>();
   const again = new Set<string>();
@@ -75,7 +73,7 @@ export function createShareDirectWriteQueue(dependencies: {
         setTimeout(() => {
           timers.delete(workspaceId);
           void run(workspaceId);
-        }, delayMs),
+        }, DIRECT_WRITE_PUSH_DELAY_MS),
       );
     },
     /**

@@ -1,11 +1,7 @@
 import { isShareAccessValue } from "@dohc/security-contract/share-selector";
 import { jsonResponse } from "@dohc/service-http";
 import { sha256Hex } from "@dohc/workspace-core/hash";
-import {
-  accountDisplayName,
-  chatMentionBodies,
-  type RefreshMentionAccountNames,
-} from "./accountDisplayName";
+import { chatMentionBodies, type RefreshMentionAccountNames } from "./accountDisplayName";
 import {
   DiscussionActivityCapacityError,
   linkLogWaitGroup,
@@ -20,7 +16,7 @@ import {
   namedShareOrigin,
   type LogAuthorNameLookup,
 } from "./relayLogInputs";
-import { prepareNamedShareAppendOps } from "./namedRecipientChat";
+import { accountNames, prepareNamedShareAppendOps } from "./namedRecipientChat";
 import {
   assertSha256,
   parseCursor,
@@ -32,7 +28,7 @@ import {
 import type { AuthorizedShareAction } from "./shareAuthorization";
 import {
   chatSideFor,
-  fileSideOf,
+  fileAccessOf,
   filterOpForShareAppend,
   isGroupSelector,
   isWorkspaceSelector,
@@ -58,9 +54,6 @@ function shareScopeKey(selector: AnyShareSelector): string {
   return JSON.stringify(scope);
 }
 
-// What a share shows for a person with no account name.
-const NO_NAME = "No name";
-
 type ServedOp = Record<string, unknown>;
 
 /**
@@ -73,15 +66,7 @@ async function nameAuthorsByAccount(
   ops: ServedOp[],
   lookup: LogAuthorNameLookup | undefined,
 ): Promise<ServedOp[]> {
-  const names = new Map<string, Promise<string>>();
-  const nameOf = (userId: string) => {
-    let name = names.get(userId);
-    if (!name) {
-      name = accountDisplayName(lookup, userId).then((found) => found ?? NO_NAME);
-      names.set(userId, name);
-    }
-    return name;
-  };
+  const nameOf = accountNames(lookup, "No name");
   return Promise.all(
     ops.map(async (op) => {
       const payload = op.payload;
@@ -142,12 +127,6 @@ export function createNamedShareTransportRoutes(
     actorUserId: string,
     action: "read" | "append" | "propose",
   ) => AuthorizedShareAction,
-  shareActionGuard: (
-    shareId: string,
-    actorUserId: string,
-    action: "append",
-    workspaceId: string,
-  ) => () => void,
   filteredLogPage: ReturnType<typeof createShareReadQueries>["filteredLogPage"],
   namedShareBlob: ReturnType<typeof createShareReadQueries>["namedShareBlob"],
   discussionActivity: Pick<DiscussionActivityHub, "wait">,
@@ -185,17 +164,16 @@ export function createNamedShareTransportRoutes(
               actor.userId,
               parseString(clientOrigin, "originId", MAX_ORIGIN_ID_CHARS),
             );
-      const channelKinds = {
-        channelKind: (id: string) => storage.findChannelCreateKind(share.workspaceId, id),
+      const requireChannel = (selector: AnyShareSelector) => {
+        if (
+          channelWireId !== null &&
+          !chatSideFor(selector, channelWireId, {
+            channelKind: (id) => storage.findChannelCreateKind(share.workspaceId, id),
+          })
+        )
+          throw notFound();
       };
-      // What this pull reads: the whole grant, or, when it names a channel,
-      // the grant that reaches that channel.
-      const pullSelector = (selector: AnyShareSelector): AnyShareSelector => {
-        if (channelWireId === null) return selector;
-        if (!chatSideFor(selector, channelWireId, channelKinds)) throw notFound();
-        return selector;
-      };
-      const readSelector = pullSelector(share.selector);
+      requireChannel(share.selector);
       const since = parseCursor(url.searchParams.get("since"));
       const limit = parseLimit(url.searchParams.get("limit"));
       const scan = url.searchParams.get("scan");
@@ -204,47 +182,41 @@ export function createNamedShareTransportRoutes(
       // channel and gets its chat; the folder mount names nothing and gets
       // its files. Each client refuses the other half's ops, so one page
       // carrying both would only produce refusals.
-      const half = isGroupSelector(readSelector)
+      const half = isGroupSelector(share.selector)
         ? channelWireId !== null
           ? ("chat" as const)
           : ("files" as const)
         : undefined;
-      // Both routes share selector filtering and cursor behavior. The
-      // accountless route applies a narrower metadata boundary afterward.
-      // What the page's read decided by, as one value. Deletes only add rows, so the count moves with each one, as the
-      // highest relay_seq would not for an older message deleted after a
-      // newer one.
+      // An older message can be deleted without moving the latest message's sequence.
       const markOf = (selector: AnyShareSelector) =>
         JSON.stringify({ selector, deleted: storage.deletedMessageCount(share.workspaceId) });
       let pageMark = "";
       const authorizeRead = () => {
         const selector = requireShareAction(route.shareId, actor.userId, "read").effectiveSelector;
         pageMark = markOf(selector);
-        return pullSelector(selector);
+        requireChannel(selector);
+        return selector;
       };
-      let page = filteredLogPage(
-        share.workspaceId,
-        share.shareId,
-        authorizeRead,
-        since,
-        limit,
-        "authenticated",
-        half,
-        ["user", actor.userId],
-        false,
-        0,
-        scan === "page" ? limit : undefined,
-      );
+      const readFrom = (cursor: number, maxRawRows?: number) =>
+        filteredLogPage(
+          share.workspaceId,
+          share.shareId,
+          authorizeRead,
+          cursor,
+          limit,
+          "authenticated",
+          half,
+          ["user", actor.userId],
+          false,
+          0,
+          maxRawRows,
+        );
+      let page = readFrom(since, scan === "page" ? limit : undefined);
       const hold = parseLinkLogHold(url.searchParams.get("hold"));
       const knew = url.searchParams.get("level");
-      const accessOf = (selector: AnyShareSelector) => {
-        if (isWorkspaceSelector(selector)) return selector.reach.level;
-        const files = fileSideOf(selector);
-        return files && "access" in files ? files.access : "view";
-      };
       if (
         isShareAccessValue(knew) &&
-        knew !== accessOf(authorized.effectiveSelector) &&
+        knew !== fileAccessOf(authorized.effectiveSelector) &&
         page.ops.length === 0 &&
         !page.hasMore
       ) {
@@ -277,17 +249,7 @@ export function createNamedShareTransportRoutes(
             levelChanged = true;
             return page;
           }
-          const next = filteredLogPage(
-            share.workspaceId,
-            share.shareId,
-            authorizeRead,
-            scanSince,
-            limit,
-            "authenticated",
-            half,
-            ["user", actor.userId],
-          );
-          return next;
+          return readFrom(scanSince);
         };
         while (!request.signal.aborted && Date.now() < deadline) {
           try {
@@ -337,7 +299,7 @@ export function createNamedShareTransportRoutes(
         const mark = pageMark;
         const stillHeld = () => {
           const latest = requireShareAction(route.shareId, actor.userId, "read");
-          pullSelector(latest.effectiveSelector);
+          requireChannel(latest.effectiveSelector);
           return latest;
         };
         let mappings: Awaited<ReturnType<typeof storage.listWorkReferences>>;
@@ -360,7 +322,7 @@ export function createNamedShareTransportRoutes(
         const latest = stillHeld();
         if (markOf(latest.effectiveSelector) !== mark) return null;
         const levelChanged =
-          isShareAccessValue(knew) && knew !== accessOf(latest.effectiveSelector);
+          isShareAccessValue(knew) && knew !== fileAccessOf(latest.effectiveSelector);
         return jsonResponse({
           ok: true,
           ...(mappings.references.length || mappings.nextAfter
@@ -379,46 +341,13 @@ export function createNamedShareTransportRoutes(
       // A change while the answer was assembled drops all of it. The rerun
       // reads from the client's cursor with no hold, so no earlier window is
       // reused. A second change answers busy, and nothing from either read leaves.
-      const answer =
-        (await buildAnswer(page)) ??
-        (await buildAnswer(
-          filteredLogPage(
-            share.workspaceId,
-            share.shareId,
-            authorizeRead,
-            since,
-            limit,
-            "authenticated",
-            half,
-            ["user", actor.userId],
-          ),
-        ));
+      const answer = (await buildAnswer(page)) ?? (await buildAnswer(readFrom(since)));
       if (!answer) throw relayError("server_busy");
       return answer;
     }
 
-    // Member append: the first place a non-owner writes into an owner's
-    // bucket. Fail-closed checks, in order:
-    //   1. authorizeShareAction: membership, grant status, granter standing.
-    //      Every denial is the same byte-identical generic 404.
-    //   2. The selector must accept appends: a read-write chat grant, or a
-    //      file share at comment or edit. A read-only member and a view file
-    //      share are refused with an explicit 403, because the member
-    //      legitimately knows the share exists. The refusal has one code and
-    //      one body, because a level-specific refusal would tell a probing
-    //      recipient the selector's level.
-    //   3. Verified authorship: every authored chat op must claim the
-    //      authenticated pusher (assertChatAuthorship verifies it), so a
-    //      member cannot forge a message or reaction as another member.
-    //   4. Every op must pass the same fail-closed chat filter that scopes
-    //      reads: chat.* only, granted channel only, earliest-thread-binding
-    //      honored. One rejected op rejects the whole batch atomically.
-    // Accepted ops land in the owner's workspace bucket under a
-    // share-namespaced origin id, so a member can never extend or collide
-    // with the owner's or another member's origin sequence space. The relay
-    // still assigns no cross-origin order. Members are not workspace
-    // replicas: the fail-closed share/channel filter governs their appends,
-    // so workspace epoch enforcement does not apply on this route.
+    // Chat posts and file comments share a recipient-specific origin. Every op
+    // must fit the grant, including its thread binding, or the whole batch fails.
     if (route.route === "share-log" && request.method === "POST") {
       await claimPendingShares(actor.userId);
       const appendable = () => requireShareAction(route.shareId, actor.userId, "append");
@@ -460,18 +389,10 @@ export function createNamedShareTransportRoutes(
         // Authentication, not the caller, selects the member sequence space.
         originId: namedShareOrigin(share.shareId, actor.userId, originId),
         ops,
-        // Close the revoke race completely: the share is re-verified inside
-        // the append's own BEGIN IMMEDIATE transaction (the same write lock
-        // revokeShare takes), so a revoke committed after the entry check
-        // above can never slip a write in — the guard sees it and the whole
-        // batch rolls back as the same generic 404. The guard re-runs the
-        // full appendability gauntlet: recipient-owned, unrevoked, granter
-        // in standing, and still a selector that accepts appends at its
-        // current level on the same workspace bucket — a level
-        // narrowed mid-flight loses the race the same way a revoke does.
+        // Check the current grant and workspace inside the same transaction as the append.
         guard: () => {
-          shareActionGuard(route.shareId, actor.userId, "append", share.workspaceId)();
           const fresh = appendable();
+          if (fresh.share.workspaceId !== share.workspaceId) throw notFound();
           for (const op of ops) {
             if (
               !filterOpForShareAppend(fresh.effectiveSelector, op.opKind, op.payloadJson, resolver)
@@ -489,12 +410,10 @@ export function createNamedShareTransportRoutes(
         currentMaxOriginSeq: result.currentMaxOriginSeq,
       });
     }
-    if (route.route === "share-log") throw relayError("method_not_allowed");
 
     if (route.route === "share-blob" && request.method === "GET") {
       await claimPendingShares(actor.userId);
-      const authorized = requireShareAction(route.shareId, actor.userId, "read");
-      const share = { ...authorized.share, selector: authorized.effectiveSelector };
+      const { share } = requireShareAction(route.shareId, actor.userId, "read");
       assertSha256(route.sha256);
       // A blob is served to a recipient only when at least one op that
       // passes the share filter legitimately references it, and below Edit
@@ -520,8 +439,7 @@ export function createNamedShareTransportRoutes(
     }
     if (route.route === "share-blob" && request.method === "PUT") {
       await claimPendingShares(actor.userId);
-      const authorized = requireShareAction(route.shareId, actor.userId, "propose");
-      const share = { ...authorized.share, selector: authorized.effectiveSelector };
+      const { share } = requireShareAction(route.shareId, actor.userId, "propose");
       assertSha256(route.sha256);
       const bytes = await readBytes(request, MAX_BLOB_BYTES);
       const actual = sha256Hex(bytes);

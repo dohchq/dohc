@@ -8,7 +8,6 @@ import {
 } from "@dohc/workspace-auth/session";
 import { createAccountDeletionRoute } from "./accountDeletionRoute";
 import { createAccountSessionRoutes } from "./accountSessionRoutes";
-import { DiscussionActivityHub } from "./discussionActivity";
 import type { StorageContext } from "./storage/context";
 import {
   closeTestStorages,
@@ -95,17 +94,15 @@ async function relay(
     },
   ];
   const storage = (await testStorage()) as StorageContext;
-  const activity = new DiscussionActivityHub();
   const sockets = { stopSession: vi.fn(), stopPhoneWorkspace: vi.fn() };
   const table = sessionTable(rows);
   if (revokeSession) table.accountSessions = { ...table.accountSessions!, revoke: revokeSession };
   const h = testHandler(storage, {
-    discussionActivity: activity,
     ...table,
     ownerLiveSockets: () => sockets,
     ...(accountOperationRateLimiter ? { accountOperationRateLimiter, nowMs: () => 1_000_000 } : {}),
   });
-  return { rows, storage, activity, h, sockets };
+  return { rows, storage, h, sockets };
 }
 
 const as = (token: string, init: RequestInit = {}) => {

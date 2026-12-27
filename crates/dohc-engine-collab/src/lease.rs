@@ -1,19 +1,10 @@
-//! Per-document leases: opening a durable Y.Doc obtains an exclusive lease so a
-//! second open of the same lineage is refused rather than forking two writers
-//! into it (mirrors the TS driver's `globalLiveYDocReservations`). The store's
-//! single owned connection already enforces one writer per `engine.db`; the
-//! lease adds the finer-grained per-lineage exclusion the co-editing lifecycle
-//! needs, and releases deterministically on `Drop` (never stranded "live" on a
-//! panic or an early return during a failed open).
+//! A document lease allows one writer per object in a registry. Opening a
+//! second session for the same lineage fails until the first lease drops,
+//! including on panic or an early return during a failed open.
 //!
-//! **Scope: PROCESS-LOCAL, per-registry.** Exclusion holds only within one
-//! [`LeaseRegistry`] in one process — two independent registries (or two
-//! processes) can each grant a lease for the same [`DocKey`], exactly like the
-//! TS `globalLiveYDocReservations` (a per-process module-global set). CROSS-
-//! PROCESS exclusion is not this type's job: it rides the store's single owned
-//! writer connection (one writer per `engine.db`) plus the durable base-once
-//! re-check in `claim_base`. Pass one registry per process to the code that
-//! opens sessions.
+//! Pass one registry per process to the code that opens sessions. Independent
+//! registries can grant leases for the same document. Across processes, the
+//! store enforces one writer per engine.db and claim_base rechecks the base.
 //!
 //! If the internal mutex is ever poisoned (a thread panicked while holding it),
 //! [`LeaseRegistry::acquire`] fails closed (no lease is granted) rather than
@@ -149,7 +140,6 @@ impl LeaseRegistry {
             held: self.held.clone(),
             releases: self.released.clone(),
             key: self.object_scope(key),
-            released: false,
             notify_release,
         })
     }
@@ -248,7 +238,6 @@ pub struct Lease {
     held: Arc<Mutex<HashMap<(String, String), LeaseBinding>>>,
     releases: Arc<Mutex<HashMap<String, ReleaseLog>>>,
     key: (String, String),
-    released: bool,
     notify_release: bool,
 }
 
@@ -267,21 +256,19 @@ impl Lease {
         Ok(())
     }
 
-    /// The leased (workspace, object) scope.
+    /// The leased workspace scope and object ID.
     pub fn scope(&self) -> (&str, &str) {
         (&self.key.0, &self.key.1)
     }
 
-    /// Release the lease early (idempotent; `Drop` also releases).
-    pub fn release(mut self) {
-        self.release_inner();
+    /// Release this lease before the end of its enclosing scope.
+    pub fn release(self) {
+        drop(self);
     }
+}
 
-    fn release_inner(&mut self) {
-        if self.released {
-            return;
-        }
-        self.released = true;
+impl Drop for Lease {
+    fn drop(&mut self) {
         if let Ok(mut held) = self.held.lock() {
             held.remove(&self.key);
         }
@@ -296,12 +283,6 @@ impl Lease {
             }
             log.recent.push_back((log.generation, self.key.1.clone()));
         }
-    }
-}
-
-impl Drop for Lease {
-    fn drop(&mut self) {
-        self.release_inner();
     }
 }
 
@@ -332,7 +313,11 @@ mod tests {
         assert_eq!(first.bound_claim(&key).as_deref(), Some("successor"));
         drop(lease);
         assert_eq!(first.bound_claim(&key), None);
-        let _lease = first.acquire(&key).unwrap();
+        let lease = first.acquire(&key).unwrap();
         assert_eq!(first.bound_claim(&key), None);
+        assert_eq!(first.release_generation("ws"), 1);
+        lease.release();
+        assert!(!first.is_held(&key));
+        assert_eq!(first.release_generation("ws"), 2);
     }
 }

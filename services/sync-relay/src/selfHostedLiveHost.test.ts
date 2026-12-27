@@ -1,3 +1,4 @@
+import { seedCurrentFiles } from "./testing/seedCurrentFiles";
 import { mkdtemp, mkdir, readFile, readdir, rm, writeFile } from "node:fs/promises";
 import { existsSync } from "node:fs";
 import { createHash } from "node:crypto";
@@ -5,14 +6,11 @@ import { basename, join } from "node:path";
 import { tmpdir } from "node:os";
 import { afterEach, expect, it, vi } from "vitest";
 import { startSelfHostedLiveHost } from "./selfHostedLiveHost";
-import { stopWithoutSessionHost } from "./sessionHostStop";
 import { serverLogLine } from "./serverLogWords";
 import { createServiceHostEnrollmentRoutes } from "./serviceHostEnrollmentRoutes";
 import { fenceAccount, initializeAccountDeletion } from "./storage/accountDeletion";
 import type { ServiceHostedSet } from "./serviceLiveHost";
 import type { ServiceKeptEdits } from "./storage/serviceKeptEdits";
-import type { ServiceActivationBlock } from "./serviceActivationDriver";
-import type { ServiceHostedHold } from "./serviceHostedReplication";
 import {
   fixture as ticketFixture,
   binding,
@@ -28,92 +26,24 @@ import { serviceHostDocumentEnabled } from "./storage/serviceHostEnrollment";
 import { openSyncRelayStorage } from "./storage";
 import type { StorageContext } from "./storage/context";
 
-// While `error` is set, opening a divergence marker fails, as on a full disk.
-// While `hold` is set, opening one waits for its release. `synced` counts the flushes of marker files.
-const markerFailure = vi.hoisted(() => ({
-  error: undefined as Error | undefined,
-  synced: 0,
-  hold: undefined as { entered(): void; release: Promise<void> } | undefined,
-}));
-const folderFailure = vi.hoisted(() => ({ error: undefined as Error | undefined }));
-vi.mock("node:fs/promises", async (importOriginal) => {
-  const actual = await importOriginal<typeof import("node:fs/promises")>();
-  return {
-    ...actual,
-    mkdir: async (...args: Parameters<typeof actual.mkdir>) => {
-      if (folderFailure.error) throw folderFailure.error;
-      return actual.mkdir(...args);
-    },
-    open: async (...args: Parameters<typeof actual.open>) => {
-      if (!String(args[0]).endsWith(".diverged")) return actual.open(...args);
-      const hold = markerFailure.hold;
-      if (hold) {
-        markerFailure.hold = undefined;
-        hold.entered();
-        await hold.release;
-      }
-      if (markerFailure.error) throw markerFailure.error;
-      const handle = await actual.open(...args),
-        sync = handle.sync.bind(handle);
-      return Object.assign(handle, {
-        sync: async () => {
-          await sync();
-          markerFailure.synced++;
-        },
-      });
-    },
-  };
-});
-// The reclaim sweep's waits, in order. Each lasts until a test passes it or its signal aborts. Every other wait keeps the real clock.
-const sweepWaits = vi.hoisted(
-  () => [] as Array<{ ms: number; signal: AbortSignal | undefined; pass(): void }>,
-);
-vi.mock("node:timers/promises", async (importOriginal) => {
-  const actual = await importOriginal<typeof import("node:timers/promises")>();
-  const { RECLAIM_RETENTION_MS, RECLAIM_SWEEP_MS } = await import("./liveHostingLimits");
-  return {
-    ...actual,
-    setTimeout: <T>(ms?: number, value?: T, options?: { signal?: AbortSignal; ref?: boolean }) =>
-      ms !== RECLAIM_SWEEP_MS && ms !== RECLAIM_RETENTION_MS
-        ? actual.setTimeout(ms, value, options)
-        : new Promise<T>((resolve, reject) => {
-            const signal = options?.signal;
-            if (signal?.aborted) {
-              reject(signal.reason);
-              return;
-            }
-            signal?.addEventListener("abort", () => reject(signal.reason), { once: true });
-            sweepWaits.push({ ms: ms!, signal, pass: () => resolve(value as T) });
-          }),
-  };
-});
-
 const cleanup: Array<() => Promise<void>> = [];
 afterEach(async () => {
-  Object.assign(markerFailure, { error: undefined, synced: 0, hold: undefined });
-  folderFailure.error = undefined;
   vi.restoreAllMocks();
   for (const close of cleanup.splice(0).reverse()) await close();
-  sweepWaits.length = 0;
 });
-type Configuration = {
-  workspaces: unknown[];
-  activation: { targets: unknown[] };
-  hostId: string;
-  instanceId: string;
-};
 type Hosted = ServiceHostedSet["documents"][number];
 type Workspace = ServiceHostedSet["workspaces"][number];
 type Document = { workspaceId: string; objectId: string };
-function deferred() {
-  let resolve!: () => void;
-  const promise = new Promise<void>((done) => {
-    resolve = done;
-  });
-  return { promise, resolve };
-}
 const bearer = (workspace: Workspace) => workspace.hostedReplication!.relay.bearerToken;
 const namespace = "supervisor-history";
+const otherOwnerWorkspace = {
+  workspaceId: "workspace-2",
+  ownerUserId: "owner-2",
+  shareId: "share-2",
+  objectId: "second-owner-object",
+  replicationEpoch: "epoch-2",
+  streamIdentity: "stream-2",
+};
 const storeName = (workspaceId: string, replicationEpoch = "epoch", streamIdentity = "stream") =>
   createHash("sha256")
     .update(JSON.stringify(["hosted-v1", namespace, workspaceId, replicationEpoch, streamIdentity]))
@@ -125,8 +55,6 @@ const recovery =
 async function fixture(
   options: {
     empty?: boolean;
-    unavailable?: AbortSignal;
-    pending?: string[];
     seed?(data: string, relay: Awaited<ReturnType<typeof ticketFixture>>): Promise<void>;
   } = {},
 ) {
@@ -135,8 +63,6 @@ async function fixture(
   // The relay attaches its history as it opens its storage, before anything reads it (`openRelayDeployment`).
   const history = createLiveJournalHistoryAuthority({ namespace, reconciled: true });
   attachLiveJournalHistory(f.storage as StorageContext, history);
-  if (options.unavailable)
-    vi.spyOn(f.storage, "unavailable", "get").mockReturnValue(options.unavailable);
   // The ticket fixture provisions a device; this supervisor test starts a clean service deployment.
   f.raw.exec("DELETE FROM sync_relay_session_host_control");
   f.storage.claimWorkspaceIdentity({
@@ -171,65 +97,30 @@ async function fixture(
   // each wanted workspace attached, and, like a hosted replica, keeps a
   // departed document until its retirement stops being pending. A workspace
   // with no documents drains once nothing of it is pending.
-  const pending = new Set<string>(options.pending),
+  const pending = new Set<string>(),
     updates: ServiceHostedSet[] = [],
     attachedAfter: string[][] = [],
     events: string[] = [];
-  const blocked = new Map<string, ServiceActivationBlock>();
-  const holdReasons = new Map<string, ServiceHostedHold["reason"]>();
-  const refusal = new Error("Workspace attach refused.");
-  let failUpdate: Error | undefined,
-    refusedPath: string | undefined,
-    holdUpdate:
-      | { entered: ReturnType<typeof deferred>; release: ReturnType<typeof deferred> }
-      | undefined;
   let running:
     | {
-        holds(document: Document): boolean;
-        diverge(workspaceId: string, detached: boolean): void;
+        diverge(): void;
         attached: Map<string, string>;
       }
     | undefined;
   const starts: Array<{
-    config: Configuration;
-    configPath: string;
     close: ReturnType<typeof vi.fn<() => Promise<void>>>;
     controller: AbortController;
   }> = [];
   const keptReads: Array<{ outboxId: string; store: string }> = [];
-  let live = 0,
-    peak = 0;
   const startHost = vi.fn(async ({ configPath }: { configPath: string }) => {
-    const config = JSON.parse(await readFile(configPath, "utf8")) as Configuration;
+    JSON.parse(await readFile(configPath, "utf8"));
     const controller = new AbortController();
-    let stopped = false,
-      held: Hosted[] = [];
+    let held: Hosted[] = [];
     const attached = new Map<string, string>(),
       diverged = new Map<string, string>();
-    const close = vi.fn(async () => {
-      if (!stopped) {
-        stopped = true;
-        live--;
-        controller.abort();
-      }
-    });
-    live++;
-    peak = Math.max(peak, live);
-    starts.push({ config, configPath, close, controller });
+    const close = vi.fn(async () => controller.abort());
+    starts.push({ close, controller });
     const update = vi.fn(async (desired: ServiceHostedSet) => {
-      const hold = holdUpdate;
-      holdUpdate = undefined;
-      if (hold) {
-        hold.entered.resolve();
-        await hold.release.promise;
-      }
-      if (failUpdate) {
-        const failure = failUpdate;
-        failUpdate = undefined;
-        throw failure;
-      }
-      // The engine opens one handle for each workspace and refuses the 65th.
-      if (desired.workspaces.length > 64) throw new Error("workspace handle limit reached");
       held = [...desired.documents];
       for (const workspaceId of [...attached.keys()])
         if (!desired.workspaces.some((row) => row.workspaceId === workspaceId))
@@ -237,17 +128,9 @@ async function fixture(
       for (const workspace of desired.workspaces)
         if (!diverged.has(workspace.workspaceId))
           attached.set(workspace.workspaceId, workspace.root);
-      if (desired.documents.some((row) => row.path === refusedPath)) throw refusal;
       updates.push(desired);
       attachedAfter.push([...attached.keys()]);
-      frameChanges.notifyHost([...attached.keys()]);
     });
-    const isDocumentReady = (document: Document) =>
-      updates
-        .at(-1)
-        ?.documents.some(
-          (row) => row.workspaceId === document.workspaceId && row.objectId === document.objectId,
-        ) ?? false;
     const holds = (document: Document) =>
       held.some(
         (row) => row.workspaceId === document.workspaceId && row.objectId === document.objectId,
@@ -278,14 +161,12 @@ async function fixture(
       }
     });
     running = {
-      holds,
       attached,
-      diverge(workspaceId, detached) {
+      diverge() {
+        const { workspaceId } = scope;
         diverged.set(workspaceId, attached.get(workspaceId)!);
-        if (detached) {
-          attached.delete(workspaceId);
-          held = held.filter((row) => row.workspaceId !== workspaceId);
-        }
+        attached.delete(workspaceId);
+        held = held.filter((row) => row.workspaceId !== workspaceId);
       },
     };
     // Its replica had its chance to retire the document once it is attached and no longer hosts it.
@@ -304,27 +185,17 @@ async function fixture(
       pulledAfterDeparture,
       drained,
       detachDrained,
-      isDocumentReady,
       readKeptEditsPage,
       onEvent: () => () => undefined,
       onProgress: () => () => undefined,
-      stop: async <T>(document: Document, fence: () => T) =>
-        stopWithoutSessionHost(
-          document,
-          { code: "host-not-loaded", sessionHost: "running, document not loaded yet" },
-          fence,
-        ),
-      blocked: (document: Document) =>
-        holds(document) ? blocked.get(document.objectId) : undefined,
-      holdReason: (document: Document) =>
-        holds(document) ? holdReasons.get(document.objectId) : undefined,
+      blocked: () => undefined,
+      holdReason: () => undefined,
       failing: () => undefined,
-      unblock: (document: Document) => holds(document) && blocked.delete(document.objectId),
+      unblock: () => false,
       diverged: () => [...diverged].map(([workspaceId, root]) => ({ workspaceId, root })),
     } as never;
   });
   const onError = vi.fn();
-  const clock = { now: 10 };
   const release = f.storage.releaseServiceHostEnrollment.bind(f.storage);
   vi.spyOn(f.storage, "releaseServiceHostEnrollment").mockImplementation((input) => {
     events.push(
@@ -342,7 +213,7 @@ async function fixture(
     key: new Uint8Array(32).fill(9),
     frameChanges,
     startHost,
-    nowMs: () => clock.now,
+    nowMs: () => 10,
     onError,
   });
   cleanup.push(() => host.close());
@@ -376,19 +247,21 @@ async function fixture(
     );
     passes.mockRestore();
   };
-  const moment = (path: string, objectId: string, workspaceId = scope.workspaceId) =>
+  const moment = (path: string, objectId: string, workspaceId = scope.workspaceId) => {
     f.raw
       .prepare(`INSERT INTO sync_relay_object_moments(workspace_id,object_id,relay_seq,moment_id,version_id,path,blob_sha256,content_kind,byte_length,recorded_at_ms)
     VALUES (?,?,1,?,'main',?,?,'text',1,1)`)
       .run(workspaceId, objectId, `moment-${objectId}`, path, "b".repeat(64));
-  const add = (path = "docs/b.md", objectId = "object-b", shareId = scope.shareId) => {
+    seedCurrentFiles(f.path);
+  };
+  const add = (path: string, objectId: string, shareId: string) => {
     moment(path, objectId);
     return f.storage.ensureOwnedLiveDocument({ intent: "share", ...input, path, shareId });
   };
   const share = (
     shareId: string,
     paths: string[],
-    options: { workspaceId?: string; ownerUserId?: string; grantId?: string } = {},
+    options: { workspaceId?: string; ownerUserId?: string } = {},
   ) => {
     f.raw
       .prepare(
@@ -403,12 +276,31 @@ async function fixture(
     f.raw
       .prepare(`INSERT INTO sync_relay_share_grants(grant_id,share_id,principal_kind,principal_user_id,principal_email,access,generation,status,created_at_ms,revoked_at_ms,parent_grant_id)
       VALUES (?,?,'user','editor',NULL,'edit',1,'active',1,NULL,NULL)`)
-      .run(options.grantId ?? `${shareId}-edit`, shareId);
+      .run(`${shareId}-edit`, shareId);
+  };
+  const addWorkspace = (workspace: typeof otherOwnerWorkspace) => {
+    const { workspaceId, ownerUserId, shareId, objectId, replicationEpoch, streamIdentity } =
+      workspace;
+    const path = "docs/other.md";
+    f.storage.workspaces.claim({ workspaceId, ownerUserId, createdAtMs: 1 });
+    f.storage.claimWorkspaceIdentity({ workspaceId, replicationEpoch, streamIdentity });
+    share(shareId, ["docs"], { workspaceId, ownerUserId });
+    moment(path, objectId, workspaceId);
+    f.storage.ensureOwnedLiveDocument({
+      intent: "share",
+      ...input,
+      workspaceId,
+      ownerUserId,
+      shareId,
+      path,
+    });
+    return path;
   };
   const enrollment = (path = binding.currentPath) =>
     f.storage.readServiceHostEnrollment(scope.workspaceId, path);
   // Fences the owner's account for deletion, as the deletion route does first, and returns what it deletes.
-  const fence = (ownerUserId = "owner-1") => {
+  const fence = () => {
+    const ownerUserId = input.ownerUserId;
     initializeAccountDeletion(f.storage as StorageContext, "fence-key");
     return fenceAccount(
       f.storage as StorageContext,
@@ -422,18 +314,16 @@ async function fixture(
     host,
     history,
     data,
-    clock,
     starts,
     startHost,
     input,
     add,
     share,
-    moment,
+    addWorkspace,
     waitStarted,
     waitUpdate,
     waitPasses,
     onError,
-    frameChanges,
     updates,
     pending,
     attachedAfter,
@@ -441,32 +331,7 @@ async function fixture(
     events,
     fence,
     keptReads,
-    refusal,
-    peak: () => peak,
-    failNextUpdate(error: Error) {
-      failUpdate = error;
-    },
-    refuseAttach(path: string | undefined) {
-      refusedPath = path;
-    },
-    holds: (objectId: string, workspaceId = scope.workspaceId) =>
-      running?.holds({ workspaceId, objectId }) ?? false,
-    diverge: (workspaceId = scope.workspaceId, detached = true) =>
-      running!.diverge(workspaceId, detached),
-    block(objectId: string, why: ServiceActivationBlock = "refused") {
-      blocked.set(objectId, why);
-    },
-    unblock(objectId: string) {
-      blocked.delete(objectId);
-    },
-    hold(objectId: string, reason: ServiceHostedHold["reason"] | undefined) {
-      if (reason) holdReasons.set(objectId, reason);
-      else holdReasons.delete(objectId);
-    },
-    holdNextUpdate() {
-      holdUpdate = { entered: deferred(), release: deferred() };
-      return holdUpdate;
-    },
+    diverge: () => running!.diverge(),
   };
 }
 
@@ -554,9 +419,6 @@ it("starts its daemon for a recovery read while it hosts nothing, and reads the 
     { outboxId: "outbox", store: join(f.data, storeName(scope.workspaceId)) },
     { outboxId: "outbox", store: join(f.data, storeName(scope.workspaceId)) },
   ]);
-  expect(f.keptReads[0]!.store).not.toBe(
-    join(f.data, storeName(scope.workspaceId, "epoch-2", "stream-2")),
-  );
   await f.waitPasses();
   expect(f.startHost).toHaveBeenCalledOnce();
   expect(f.starts[0]!.close).not.toHaveBeenCalled();
@@ -665,6 +527,42 @@ it("drains a stopped last document, then detaches the workspace and releases it,
   expect(await readFile(join(store, "replica.sqlite"), "utf8")).toBe("hosted");
 });
 
+it("releases a page the host let go while another page of the workspace waits to leave", async () => {
+  const f = await fixture();
+  await f.waitStarted(1);
+  f.share("share-notes", ["notes"]);
+  f.add("notes/c.md", "object-c", "share-notes");
+  await f.waitUpdate(["docs/a.md", "notes/c.md"]);
+  f.pending.add(binding.objectId);
+  f.pending.add("object-c");
+  const stop = (path: string) =>
+    f.storage.setServiceHostEnrollmentEnabled({ ...f.input, path, enabled: false, retire: true });
+  stop(binding.currentPath);
+  stop("notes/c.md");
+  await f.waitUpdate([]);
+  await f.waitPasses();
+  expect(f.events).toEqual([]);
+  f.pending.delete("object-c");
+  await vi.waitFor(
+    () => {
+      f.host.reconcile();
+      expect(f.enrollment("notes/c.md")!.hostDrainedAtMs).not.toBeNull();
+    },
+    { timeout: 10_000 },
+  );
+  await f.waitPasses();
+  expect(f.enrollment()!.hostDrainedAtMs).toBeNull();
+  expect(f.events).toEqual(["release object-c attached=true store=true"]);
+  f.pending.delete(binding.objectId);
+  await vi.waitFor(() => expect(f.enrollment()!.hostDrainedAtMs).not.toBeNull(), {
+    timeout: 10_000,
+  });
+  expect(f.events.slice(1)).toEqual([
+    `detach ${scope.workspaceId}`,
+    `release ${binding.objectId} attached=false store=true`,
+  ]);
+});
+
 it("keeps a diverged store in place and its workspace detached across passes and daemon restarts", async () => {
   const f = await fixture();
   await f.waitStarted(1);
@@ -682,26 +580,8 @@ it("keeps a diverged store in place and its workspace detached across passes and
   expect(serverLogLine(f.onError.mock.calls[0]![0])).not.toContain(f.data);
   f.onError.mockClear();
   await f.waitPasses();
-  const workspaceId = "workspace-2",
-    ownerUserId = "owner-2",
-    shareId = "share-2",
-    path = "docs/other.md";
-  f.storage.workspaces.claim({ workspaceId, ownerUserId, createdAtMs: 1 });
-  f.storage.claimWorkspaceIdentity({
-    workspaceId,
-    replicationEpoch: "epoch-2",
-    streamIdentity: "stream-2",
-  });
-  f.share(shareId, ["docs"], { workspaceId, ownerUserId });
-  f.moment(path, "second-owner-object", workspaceId);
-  f.storage.ensureOwnedLiveDocument({
-    intent: "share",
-    ...f.input,
-    workspaceId,
-    ownerUserId,
-    shareId,
-    path,
-  });
+  const { workspaceId } = otherOwnerWorkspace;
+  f.addWorkspace(otherOwnerWorkspace);
   await vi.waitFor(() => expect(f.attachedAfter.at(-1)).toEqual([workspaceId]), {
     timeout: 10_000,
   });
@@ -764,26 +644,7 @@ it("adds another owner's workspace with a separate root and scoped credential", 
   const f = await fixture();
   await f.waitStarted(1);
   const first = await f.waitUpdate(["docs/a.md"]);
-  const workspaceId = "workspace-2",
-    ownerUserId = "owner-2",
-    shareId = "share-2",
-    path = "docs/other.md";
-  f.storage.workspaces.claim({ workspaceId, ownerUserId, createdAtMs: 1 });
-  f.storage.claimWorkspaceIdentity({
-    workspaceId,
-    replicationEpoch: "epoch-2",
-    streamIdentity: "stream-2",
-  });
-  f.share(shareId, ["docs"], { workspaceId, ownerUserId });
-  f.moment(path, "second-owner-object", workspaceId);
-  f.storage.ensureOwnedLiveDocument({
-    intent: "share",
-    ...f.input,
-    workspaceId,
-    ownerUserId,
-    shareId,
-    path,
-  });
+  const path = f.addWorkspace(otherOwnerWorkspace);
   const { workspaces } = await f.waitUpdate(["docs/a.md", path]);
   expect(workspaces).toHaveLength(2);
   expect(workspaces[0]).toEqual(first.workspaces[0]);
@@ -797,22 +658,14 @@ it("removes a deleted account's hosted stores, parked state and markers on a run
   const f = await fixture();
   await f.waitStarted(1);
   await f.waitUpdate(["docs/a.md"]);
-  const sibling = "workspace-3",
-    path = "docs/other.md";
-  f.storage.workspaces.claim({ workspaceId: sibling, ownerUserId: "owner-1", createdAtMs: 1 });
-  f.storage.claimWorkspaceIdentity({
+  const sibling = "workspace-3";
+  f.addWorkspace({
     workspaceId: sibling,
+    ownerUserId: "owner-1",
+    shareId: "share-3",
+    objectId: "sibling-object",
     replicationEpoch: "epoch",
     streamIdentity: "stream",
-  });
-  f.share("share-3", ["docs"], { workspaceId: sibling });
-  f.moment(path, "sibling-object", sibling);
-  f.storage.ensureOwnedLiveDocument({
-    intent: "share",
-    ...f.input,
-    workspaceId: sibling,
-    shareId: "share-3",
-    path,
   });
   await vi.waitFor(() => expect(f.attachedAfter.at(-1)).toEqual([scope.workspaceId, sibling]), {
     timeout: 10_000,

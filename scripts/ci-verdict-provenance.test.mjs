@@ -11,6 +11,7 @@ import { requireCiPassVerdict } from "../tools/rust-engine-program/require-ci-pa
 import { JS_SHARDS } from "./verification/shards.mjs";
 import { CLOUD_JOB_GRAPH } from "./verification/cloud-aggregate.mjs";
 import { RUST_SHARDS } from "./verification/cloud-rust.mjs";
+import { ciEvidence } from "./verification/verify.mjs";
 
 // The checkout a verdict is being accepted for. The checker refuses to run
 // without one, so every call here supplies it.
@@ -75,18 +76,16 @@ test("canonical CI verdict requires every mandatory gate step to report PASS", (
 // Read the actual expressions so a removed switch or dependency breaks the test.
 function workflowExpression(
   expression,
-  { github, vars = {}, inputs = {}, needs = {}, cancelled = false },
+  { github, vars = {}, inputs = {}, steps = {}, cancelled = false },
 ) {
   const source = expression
     .replace(/^\$\{\{\s*|\s*\}\}$/g, "")
-    .replace(/needs\.([a-z0-9-]+)\b/g, 'needs["$1"]');
+    .replace(/\bsteps\.([a-z0-9-]+)\b/g, 'steps["$1"]');
   return Function(
     "github",
     "vars",
     "inputs",
-    "needs",
-    "fromJSON",
-    "format",
+    "steps",
     "always",
     "cancelled",
     `return (${source});`,
@@ -94,9 +93,7 @@ function workflowExpression(
     github,
     vars,
     inputs,
-    needs,
-    JSON.parse,
-    (template, ...values) => template.replace(/\{(\d+)\}/g, (_, index) => values[index]),
+    steps,
     () => true,
     () => cancelled,
   );
@@ -136,6 +133,114 @@ test("Blacksmith keeps drafts and forks out", () => {
     }
 });
 
+test("only a push to main can share a new Rust archive by its inputs", () => {
+  const { on, jobs } = load(workflow);
+  const build = jobs["rust-archive"].steps;
+  const name = build.find((step) => step.id === "archive-artifact");
+  const archive = build.find((step) => step.with?.path?.includes("rust-tests.tar.zst"));
+  for (const event of Object.keys(on)) {
+    for (const ref of ["refs/heads/main", "refs/heads/other", "refs/tags/main"]) {
+      const context = workflowContext({ event });
+      context.github.ref = ref;
+      const shared = event === "push" && ref === "refs/heads/main";
+      assert.equal(workflowExpression(name.env.SHARE_ARCHIVE, context), shared);
+      assert.equal(
+        workflowExpression(String(archive.with["retention-days"]), context),
+        shared ? 12 : 7,
+      );
+    }
+  }
+});
+
+test("every Rust shard uses the database made for this run, even when main supplied the binaries", () => {
+  const { jobs } = load(workflow);
+  const build = jobs["rust-archive"].steps;
+  const tests = jobs["rust-tests"].steps;
+  const archive = build.find((step) => step.with?.path?.includes("rust-tests.tar.zst"));
+  const fixture = build.find((step) => step.with?.path?.includes("empty-store.db"));
+  assert.notEqual(fixture.with.name, archive.with.name);
+  assert.equal(fixture.if, undefined);
+  assert.equal(fixture.with.overwrite, true);
+  const download = tests.find((step) => step.with?.name === fixture.with.name);
+  assert.ok(download.uses.startsWith("actions/download-artifact@"));
+  assert.equal(fixture.with["retention-days"], 7);
+  assert.equal(download.with["run-id"], "${{ github.run_id }}");
+  assert.equal(download.with["github-token"], "${{ github.token }}");
+  assert.equal(download.if, undefined);
+  assert.equal(download.with.path + "/empty-store.db", fixture.with.path);
+  assert.ok(
+    tests.indexOf(download) < tests.findIndex((step) => step.run?.includes("cloud-rust.mjs tests")),
+  );
+  // A failed transfer may leave files on disk. A fresh compile must not see them.
+  const reuse = build.find((step) => step.id === "reused-archive");
+  assert.notEqual(reuse.with.path, download.with.path);
+  assert.equal(reuse["continue-on-error"], true);
+});
+
+test("every JavaScript worker but the last, which only lints, installs the Rust toolchain", () => {
+  const job = load(workflow).jobs["javascript-workers"];
+  assert.deepEqual(
+    job.strategy.matrix.shard,
+    Array.from({ length: JS_SHARDS }, (_, index) => index),
+  );
+  const toolchain = job.steps.find((step) => step.name === "Rust toolchain");
+  assert.equal(toolchain.if, `matrix.shard != ${JS_SHARDS - 1}`);
+});
+
+test("only a pull request builds the Windows engine without optimization, and no check saves a cache", () => {
+  const { on, jobs } = load(workflow);
+  const build = jobs.windows.steps.find((step) => step.name === "Build the engine");
+  assert.equal(build.if, "steps.windows-engine-bin.outputs.cache-hit != 'true'");
+  const command = (event) =>
+    build.run
+      .replace(/\$\{\{.*?\}\}/gu, (part) => workflowExpression(part, workflowContext({ event })))
+      .trim();
+  const shipped = "pnpm --filter @dohc/desktop run build:engine --target x86_64-pc-windows-msvc";
+  for (const event of Object.keys(on))
+    assert.equal(
+      command(event),
+      event === "pull_request" ? `${shipped} --unoptimized` : shipped,
+      event,
+    );
+  // The unoptimized engine sits at the path the optimized one is cached from.
+  for (const [name, job] of Object.entries(jobs))
+    for (const step of job.steps) {
+      assert.doesNotMatch(step.uses ?? "", /^actions\/cache(?:\/save)?@/u, `${name} saves a cache`);
+      if (step.uses?.startsWith("Swatinem/rust-cache@"))
+        assert.equal(step.with["save-if"], false, `${name} saves its Rust cache`);
+    }
+  // Desktop Release, Warm CI caches, and the local release and preview builds must never ask for it.
+  const { stdout } = spawnSync("git", ["grep", "-lF", "-e", "--unoptimized"], {
+    cwd: fileURLToPath(new URL("..", import.meta.url)),
+    encoding: "utf8",
+  });
+  assert.deepEqual(stdout.trim().split("\n"), [
+    ".github/workflows/pr-checks.yml",
+    "apps/desktop/scripts/build-workspace-engine.mjs",
+    "scripts/ci-verdict-provenance.test.mjs",
+    "scripts/verification/artifact-inputs.test.mjs",
+  ]);
+});
+
+test("a push to main runs every gate and never stops a run in progress", () => {
+  const { on, jobs, concurrency } = load(workflow);
+  const push = workflowContext({ event: "push" });
+  Object.assign(push.github, { event: {}, ref: "refs/heads/main", run_id: 7, run_attempt: 1 });
+  assert.deepEqual(on.push, { branches: ["main"] });
+  assert.equal(workflowExpression(jobs.changes.if, push), true);
+  for (const [gate, selected] of Object.entries(jobs.changes.outputs))
+    assert.equal(workflowExpression(selected, push), true, gate);
+  assert.equal(workflowExpression(concurrency["cancel-in-progress"], push), false);
+  // Actions reads a missing property as empty; JavaScript throws on it.
+  push.github.event = { pull_request: {}, merge_group: {} };
+  const group = (run) =>
+    concurrency.group.replace(/\$\{\{.*?\}\}/g, (part) =>
+      workflowExpression(part, { ...push, github: { ...push.github, ...run } }),
+    );
+  assert.equal(group({ run_id: 8 }), group({}), "the newest merge replaces a waiting run");
+  assert.notEqual(group({ run_attempt: 2 }), group({}), "a re-run waits on its own");
+});
+
 test("the final CI check rejects failed, cancelled, missing, and unexpectedly skipped gates", (t) => {
   const job = load(workflow).jobs.verification;
   assert.deepEqual(job.needs, [
@@ -154,6 +259,10 @@ test("the final CI check rejects failed, cancelled, missing, and unexpectedly sk
     workflowExpression(job.name, workflowContext({ event: "merge_group" })),
     "PR verification",
     "merge queue runs must report the required PR verification check name",
+  );
+  assert.equal(
+    workflowExpression(job.name, workflowContext({ event: "push" })),
+    "Main verification",
   );
   assert.equal(
     workflowExpression(job.name, workflowContext({ event: "workflow_dispatch", gate: "js" })),
@@ -359,6 +468,74 @@ test("the final CI check rejects failed, cancelled, missing, and unexpectedly sk
     1,
     "merge_group rejects missing gate selection just like pull_request",
   );
+  assert.equal(run(all, "push").status, 0);
+  assert.equal(run(missing("js", none), "push").status, 1, "push rejects missing gate selection");
+});
+
+test("one job runs the share page's tests while it waits, and people edit together whether or not they pass", () => {
+  const { together } = load(workflow).jobs;
+  assert.deepEqual(ciEvidence({ together: true }), [together.name]);
+  assert.equal(together.strategy, undefined);
+  // The job sets itself up while shared preparation builds, instead of starting after it.
+  assert.deepEqual(together.needs, ["changes"]);
+  const named = (step) => step.id ?? step.name ?? step.uses.split("@")[0];
+  /** The steps that run when `broken` ones fail, and whether the job passes. */
+  const runJob = (broken = [], { cancelledAfter } = {}) => {
+    const steps = {},
+      ran = [];
+    let failed = false,
+      cancelled = false;
+    for (const step of together.steps) {
+      const condition = String(step.if ?? "true");
+      const chosen =
+        (/\b(?:always|cancelled)\(\)/u.test(condition) || (!failed && !cancelled)) &&
+        workflowExpression(condition, { github: {}, steps, cancelled });
+      const outcome = !chosen ? "skipped" : broken.includes(named(step)) ? "failure" : "success";
+      if (step.id) steps[step.id] = { outcome, outputs: {} };
+      if (chosen) ran.push(named(step));
+      if (outcome === "failure" && !step["continue-on-error"]) failed = true;
+      if (named(step) === cancelledAfter) cancelled = true;
+    }
+    return { ran, passed: !failed && !cancelled };
+  };
+  const sharing = "Open and use share links",
+    editing = "Edit together";
+  const step = (name) => together.steps.find((candidate) => named(candidate) === name);
+  assert.equal(step(sharing).run, "pnpm --filter @dohc/share-web test:e2e");
+  assert.equal(step(editing).run, "pnpm test:together");
+
+  const { ran, passed } = runJob();
+  assert.equal(passed, true);
+  const order = ["install-browser", sharing, "wait-prepared", "unpack-prepared", editing];
+  assert.deepEqual(
+    ran.filter((name) => order.includes(name)),
+    order,
+  );
+  // Either suite fails the job, and neither keeps the other from running.
+  for (const suite of [sharing, editing]) {
+    const run = runJob([suite]);
+    assert.equal(run.passed, false, suite);
+    assert.deepEqual(run.ran, ran, suite);
+  }
+  // The artifact's second download still covers a failed first one, also after a failed suite.
+  for (const broken of [[], [sharing]]) {
+    const again = runJob([...broken, "prepared-download"]);
+    assert.equal(again.passed, broken.length === 0);
+    assert.ok(again.ran.includes("prepared-download-again") && again.ran.includes(editing));
+  }
+  // Nothing starts without what it needs, and the job never passes.
+  for (const broken of [
+    ["Install dependencies"],
+    ["install-browser"],
+    ["wait-prepared"],
+    ["prepared-download", "prepared-download-again"],
+    ["unpack-prepared"],
+  ]) {
+    const run = runJob(broken);
+    assert.equal(run.passed, false, broken.join());
+    assert.ok(!run.ran.includes(editing), broken.join());
+  }
+  assert.ok(!runJob([], { cancelledAfter: sharing }).ran.includes(editing));
 });
 
 test("workflows reject self-hosted runner labels", async () => {

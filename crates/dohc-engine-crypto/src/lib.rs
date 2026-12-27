@@ -19,9 +19,8 @@
 //!   `dohc-secret-v1\0<workspace>\0<path>`, standard padded base64 storage. A
 //!   TS-produced ciphertext decrypts here and vice versa.
 //!
-//! This crate is pure crypto: it depends on no storage, filesystem, or SQLite.
-//! The secret domain ops (tables, write/read, fork, materialization) live in
-//! `dohc-engine-domain`.
+//! This crate also reads and publishes the workspace key file. The SQLite
+//! operations for secret files live in `dohc-engine-domain`.
 
 #![forbid(unsafe_code)]
 
@@ -31,10 +30,7 @@ pub mod error;
 pub mod key;
 pub mod secret;
 
-// The public sealing entry is [`aead::seal`] only — it draws a fresh CSPRNG IV
-// on every call. The deterministic caller-supplied-IV variant (`seal_with_iv`)
-// is private and compiled only for unit tests. Reusing a nonce under one key
-// breaks AES-GCM catastrophically.
+// Only seal is public for encryption. It generates a fresh IV for each write.
 pub use aead::{
     MAX_SECRET_FILE_BYTES, SECRET_AAD_PREFIX, SECRET_IV_BYTES, SECRET_TAG_BYTES, SealedSecret,
     open, seal, secret_aad,

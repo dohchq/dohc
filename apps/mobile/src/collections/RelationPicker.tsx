@@ -1,8 +1,9 @@
+import { CollectionSearchBar } from "./CollectionSearchBar";
 import { collectionWords } from "@dohc/interface-words/collections";
 import { haptics } from "../haptics";
-import { Check, Search, X } from "../icons";
+import { Check, X } from "../icons";
 import { useCallback, useEffect, useRef, useState } from "react";
-import { FlatList, Platform, StyleSheet, Text, TextInput, View } from "react-native";
+import { FlatList, Platform, StyleSheet, Text, View } from "react-native";
 import { KeyboardAvoidingView } from "react-native-keyboard-controller";
 import { useSafeAreaInsets } from "react-native-safe-area-context";
 import { ProblemLine } from "../account/ProblemLine";
@@ -48,9 +49,6 @@ export function RelationPicker(props: RelationPickerProps) {
   const [limitError, setLimitError] = useState<string | null>(null);
   const abortRef = useRef<AbortController | null>(null);
   const known = useRef<Record<string, string>>({ ...labels });
-  useEffect(() => {
-    Object.assign(known.current, labels);
-  }, [labels]);
 
   const fetchPage = useCallback(
     async (term: string, after: RecordCursor | null) => {
@@ -113,31 +111,13 @@ export function RelationPicker(props: RelationPickerProps) {
 
   return (
     <View style={[styles.container, { backgroundColor: theme.bg }]}>
-      <View style={[styles.searchBar, { backgroundColor: theme.field }]}>
-        <Search size={18} color={theme.subtle} strokeWidth={2} />
-        <TextInput
-          value={search}
-          onChangeText={setSearch}
-          placeholder={collectionWords.searchField(name)}
-          placeholderTextColor={theme.subtle}
-          returnKeyType="search"
-          onSubmitEditing={() => void fetchPage(search.trim(), null)}
-          maxLength={200}
-          accessibilityLabel={collectionWords.searchField(name)}
-          style={[styles.searchInput, { color: theme.ink }]}
-        />
-        {search ? (
-          <SpringPressable
-            onPress={() => setSearch("")}
-            android_ripple={ripple(theme, true)}
-            style={({ pressed }) => [styles.iconBtn, pressOpacity(pressed, 0.85)]}
-            accessibilityRole="button"
-            accessibilityLabel={collectionWords.clearSearch}
-          >
-            <X size={18} color={theme.subtle} strokeWidth={2} />
-          </SpringPressable>
-        ) : null}
-      </View>
+      <CollectionSearchBar
+        value={search}
+        onChangeText={setSearch}
+        placeholder={collectionWords.searchField(name)}
+        onSubmit={() => void fetchPage(search.trim(), null)}
+        onClear={() => setSearch("")}
+      />
       <KeyboardAvoidingView
         style={styles.container}
         behavior={Platform.OS === "android" ? "padding" : undefined}
@@ -239,19 +219,6 @@ export function RelationPicker(props: RelationPickerProps) {
 
 const styles = StyleSheet.create({
   container: { flex: 1 },
-  searchBar: {
-    flexDirection: "row",
-    alignItems: "center",
-    gap: 8,
-    marginHorizontal: 16,
-    marginVertical: 8,
-    paddingLeft: 12,
-    paddingRight: 4,
-    borderRadius: 10,
-    minHeight: TOUCH,
-  },
-  searchInput: { flex: 1, fontSize: 17, paddingVertical: 8 },
-  iconBtn: { minHeight: TOUCH, minWidth: TOUCH, alignItems: "center", justifyContent: "center" },
   selected: {
     flexDirection: "row",
     flexWrap: "wrap",

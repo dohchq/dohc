@@ -16,6 +16,17 @@ afterEach(async () => {
   vi.restoreAllMocks();
   await Promise.all(hosts.splice(0).map((host) => host.close()));
 });
+function bundle(script: string) {
+  const bytes = Buffer.from(script);
+  return {
+    path: "bundle.js",
+    contentType: "text/javascript; charset=utf-8",
+    sha256: createHash("sha256").update(bytes).digest("hex"),
+    byteLength: bytes.length,
+    bytes,
+  };
+}
+
 async function fixture(
   keepAlive = false,
   actions: AppLaunchActions = {},
@@ -24,9 +35,8 @@ async function fixture(
 ) {
   const lifetime = new AbortController(),
     session = new AbortController();
-  let revision = 1,
-    shared = false;
-  const bytes = Buffer.from("document.getElementById('root').textContent='Approved app';");
+  let revision = 1;
+  const approved = bundle("document.getElementById('root').textContent='Approved app';");
   const readWorkSummary = vi.fn((after: number) =>
     after < 1 ? [{ id: 1, kind: "page" as const, by: "agent" as const, first: true }] : [],
   );
@@ -45,24 +55,15 @@ async function fixture(
       async (_id: string, _expected: number, _signal: AbortSignal) => {},
     ),
     assertBrowserPublication: vi.fn((id: string, expected: number) => {
-      if (id !== publicationId || shared || expected !== revision)
-        throw Error("Unavailable publication");
+      if (id !== publicationId || expected !== revision) throw Error("Unavailable publication");
     }),
     browserPublication: vi.fn((id: string) => {
-      if (id !== publicationId || shared) throw Error("Unavailable publication");
+      if (id !== publicationId) throw Error("Unavailable publication");
       return {
         publicationId,
         authorityRevision: revision,
         appRoot: "app",
-        files: [
-          {
-            path: "bundle.js",
-            contentType: "text/javascript; charset=utf-8",
-            sha256: createHash("sha256").update(bytes).digest("hex"),
-            byteLength: bytes.length,
-            bytes,
-          },
-        ],
+        files: [approved],
       };
     }),
     request: vi.fn(
@@ -106,6 +107,17 @@ async function fixture(
       headers: { origin, "content-type": "application/json", ...headers },
       body: body === undefined ? undefined : JSON.stringify(body),
     });
+  const upload = (proof: string, meta: object, body: Uint8Array<ArrayBuffer>, path = "/backend") =>
+    fetch(origin + path, {
+      method: "POST",
+      headers: {
+        origin,
+        "content-type": "application/octet-stream",
+        "x-dohc-app-proof": proof,
+        "x-dohc-app-meta": encodeURIComponent(JSON.stringify(meta)),
+      },
+      body,
+    });
   const open = async () => {
     const response = await post("/session", { handoff });
     expect(response.status).toBe(200);
@@ -122,12 +134,10 @@ async function fixture(
     origin,
     handoff,
     post,
+    upload,
     open,
     narrow() {
       revision++;
-    },
-    share() {
-      shared = true;
     },
   };
 }
@@ -160,18 +170,9 @@ it("serves only an approved snapshot after a one-use fragment handoff", async ()
 });
 it("serves live reload's build on open and on resume, held to the approved publication", async () => {
   const f = await fixture();
-  const bytes = Buffer.from("document.getElementById('root').textContent='Saved change';");
   const live = await f.host.launchSession(publicationId, f.session.signal, {
     keepAlive: true,
-    files: [
-      {
-        path: "bundle.js",
-        contentType: "text/javascript; charset=utf-8",
-        sha256: createHash("sha256").update(bytes).digest("hex"),
-        byteLength: bytes.length,
-        bytes,
-      },
-    ],
+    files: [bundle("document.getElementById('root').textContent='Saved change';")],
   });
   const { origin } = new URL(live.url);
   const post = (path: string, body?: unknown, headers: Record<string, string> = {}) =>
@@ -494,6 +495,43 @@ it("opens a file whose path has up to 1,024 characters in any script, as the bro
   expect(open).toHaveBeenCalledExactlyOnceWith(path);
 });
 
+it("forwards the Collection cursor only on subsequent pages", async () => {
+  const f = await fixture();
+  const { proof } = await f.open();
+  for (const page of [{ limit: 10 }, { limit: 10, afterPath: "notes/a.md" }]) {
+    const response = await f.post(
+      "/backend",
+      { id: "list", op: "collection.list", ...page },
+      {
+        "x-dohc-app-proof": proof,
+      },
+    );
+    expect(response.status).toBe(200);
+    expect(f.backend.request.mock.calls.at(-1)?.[2]).toStrictEqual({
+      authorityRevision: 1,
+      ...page,
+    });
+  }
+});
+
+const file = {
+  id: "file",
+  op: "backend.file",
+  fileId: "file_0123456789abcdef",
+  operation: "receipt.read",
+  input: {},
+};
+
+it("keeps the call and file budgets available when the system clock moves back", async () => {
+  const f = await fixture();
+  const { proof } = await f.open();
+  const headers = { "x-dohc-app-proof": proof };
+  vi.spyOn(Date, "now").mockReturnValue(Date.now() - 10 * 60_000);
+  const call = await f.post("/backend", invoke, headers);
+  const download = await f.post("/file", file, headers);
+  expect([call.status, download.status]).toEqual([200, 200]);
+});
+
 it("binds binary upload and authorized binary file operations to the same approved app and enforces 100 MiB cap", async () => {
   const f = await fixture(),
     opened = await f.open(),
@@ -506,16 +544,7 @@ it("binds binary upload and authorized binary file operations to the same approv
     contentType: "application/pdf",
     byteLength: 4,
   };
-  const uploadRes = await fetch(f.origin + "/backend", {
-    method: "POST",
-    headers: {
-      origin: f.origin,
-      "content-type": "application/octet-stream",
-      "x-dohc-app-meta": encodeURIComponent(JSON.stringify(meta)),
-      ...headers,
-    },
-    body: Buffer.from("%PDF"),
-  });
+  const uploadRes = await f.upload(opened.proof, meta, Buffer.from("%PDF"));
   expect(uploadRes.status).toBe(200);
   expect(f.backend.request.mock.calls.at(-1)?.[1]).toBe("upload");
   expect(f.backend.request.mock.calls.at(-1)?.[2]).toMatchObject({
@@ -529,72 +558,40 @@ it("binds binary upload and authorized binary file operations to the same approv
   f.backend.request.mockResolvedValueOnce({ result: {}, revision: 1, replayed: false });
   const large = Buffer.alloc(20 * 1024 * 1024 + 1);
   large.write("%PDF");
-  const largeRes = await fetch(f.origin + "/backend", {
-    method: "POST",
-    headers: {
-      origin: f.origin,
-      "content-type": "application/octet-stream",
-      "x-dohc-app-meta": encodeURIComponent(
-        JSON.stringify({ ...meta, id: "large", byteLength: large.byteLength }),
-      ),
-      ...headers,
-    },
-    body: large,
-  });
+  const largeRes = await f.upload(
+    opened.proof,
+    { ...meta, id: "large", byteLength: large.byteLength },
+    large,
+  );
   expect(largeRes.status).toBe(200);
   expect(f.backend.request.mock.calls.at(-1)?.[2]).toMatchObject({ byteLength: large.byteLength });
   // The declared length is refused before the body is read.
-  const oversizeRes = await fetch(f.origin + "/backend", {
-    method: "POST",
-    headers: {
-      origin: f.origin,
-      "content-type": "application/octet-stream",
-      "x-dohc-app-meta": encodeURIComponent(
-        JSON.stringify({ ...meta, id: "oversize", byteLength: 100 * 1024 * 1024 + 1 }),
-      ),
-      ...headers,
-    },
-    body: Buffer.from("%PDF"),
-  });
+  const oversizeRes = await f.upload(
+    opened.proof,
+    { ...meta, id: "oversize", byteLength: 100 * 1024 * 1024 + 1 },
+    Buffer.from("%PDF"),
+  );
   expect(oversizeRes.status).toBe(413);
   expect(await oversizeRes.json()).toEqual({
     error: "Attachment upload exceeded its limit of 104857600 bytes. It used 104857601 bytes.",
   });
   // A body shorter than its declared length is refused before the app's Collection sees it.
   const calls = f.backend.request.mock.calls.length;
-  const short = await fetch(f.origin + "/backend", {
-    method: "POST",
-    headers: {
-      origin: f.origin,
-      "content-type": "application/octet-stream",
-      "x-dohc-app-meta": encodeURIComponent(
-        JSON.stringify({ ...meta, id: "short", byteLength: 5 }),
-      ),
-      ...headers,
-    },
-    body: Buffer.from("%PDF"),
-  });
+  const short = await f.upload(
+    opened.proof,
+    { ...meta, id: "short", byteLength: 5 },
+    Buffer.from("%PDF"),
+  );
   expect(short.status).toBe(400);
   expect(f.backend.request.mock.calls.length).toBe(calls);
-  const file = {
-    id: "file",
-    op: "backend.file",
-    fileId: "file_0123456789abcdef",
-    operation: "receipt.read",
-    input: {},
-  };
   expect((await f.post("/backend", file, headers)).status).toBe(400);
   expect((await f.post("/file", invoke, headers)).status).toBe(400);
-  const uploadOnFileRoute = await fetch(f.origin + "/file", {
-    method: "POST",
-    headers: {
-      origin: f.origin,
-      "content-type": "application/octet-stream",
-      "x-dohc-app-meta": encodeURIComponent(JSON.stringify({ ...meta, id: "wrong-route" })),
-      ...headers,
-    },
-    body: Buffer.from("%PDF"),
-  });
+  const uploadOnFileRoute = await f.upload(
+    opened.proof,
+    { ...meta, id: "wrong-route" },
+    Buffer.from("%PDF"),
+    "/file",
+  );
   expect(uploadOnFileRoute.status).toBe(400);
   expect(f.backend.readBrowserFile).not.toHaveBeenCalled();
   const fileRes = await f.post("/file", file, headers);
@@ -630,25 +627,18 @@ it.each([4, 20 * 1024 * 1024 + 1])(
     );
     const body = Buffer.alloc(byteLength);
     body.write("%PDF");
-    const answered = fetch(f.origin + "/backend", {
-      method: "POST",
-      headers: {
-        origin: f.origin,
-        "content-type": "application/octet-stream",
-        "x-dohc-app-proof": opened.proof,
-        "x-dohc-app-meta": encodeURIComponent(
-          JSON.stringify({
-            id: "stuck",
-            op: "backend.upload",
-            idempotencyKey: "stuck-1",
-            name: "receipt.pdf",
-            contentType: "application/pdf",
-            byteLength,
-          }),
-        ),
+    const answered = f.upload(
+      opened.proof,
+      {
+        id: "stuck",
+        op: "backend.upload",
+        idempotencyKey: "stuck-1",
+        name: "receipt.pdf",
+        contentType: "application/pdf",
+        byteLength,
       },
       body,
-    });
+    );
     // vi.waitFor would advance the fake clock while it polls.
     const held = await reached;
     const deadline = 90_000 + Math.ceil(byteLength / 131.072);
@@ -659,10 +649,10 @@ it.each([4, 20 * 1024 * 1024 + 1])(
   },
 );
 
-it.each(["narrow"] as const)("refuses a stale or transferred approval: %s", async (action) => {
+it("refuses a stale approval after access narrows", async () => {
   const f = await fixture(),
     opened = await f.open();
-  f[action]();
+  f.narrow();
   expect((await f.post("/backend", invoke, { "x-dohc-app-proof": opened.proof })).status).toBe(404);
   expect((await f.post("/status", undefined, { "x-dohc-app-proof": opened.proof })).status).toBe(
     404,
@@ -746,20 +736,12 @@ it("returns only validated app refusals after rechecking current authority", asy
 it("pauses the bootstrap's change feed while the page is hidden and catches up once when shown", async () => {
   const lifetime = new AbortController(),
     session = new AbortController();
-  const bytes = Buffer.from("document.getElementById('root').textContent='Live app';");
+  const live = bundle("document.getElementById('root').textContent='Live app';");
   const host = await createLocalAppLaunchHost({
     backend: {
       browserPublication: () => ({
         authorityRevision: 1,
-        files: [
-          {
-            path: "bundle.js",
-            contentType: "text/javascript; charset=utf-8",
-            sha256: createHash("sha256").update(bytes).digest("hex"),
-            byteLength: bytes.length,
-            bytes,
-          },
-        ],
+        files: [live],
       }),
       assertBrowserPublication: () => {},
       request: vi.fn(async () => ({})),

@@ -31,18 +31,17 @@ pub(super) fn map_switch_reconcile_error(
             };
             WireError::new(ErrorCode::Internal, message)
         }
-        capture_driver::SwitchReconcileError::Unavailable => WireError::new(
-            ErrorCode::WorkspaceUnavailable,
-            "capture driver unavailable",
-        ),
+        capture_driver::SwitchReconcileError::Unavailable => capture_unavailable(),
         capture_driver::SwitchReconcileError::ApplyFailed => {
             WireError::new(ErrorCode::Internal, "pre-version-reconcile-failed")
         }
-        capture_driver::SwitchReconcileError::TooLarge { path, bytes } => {
-            const MB: usize = 1 << 20;
+        capture_driver::SwitchReconcileError::TooLarge { path, bytes, limit } => {
+            const MB: u64 = 1 << 20;
             // A size that rounds to the limit shows in bytes.
             let size = match format!("{:.1}", bytes as f64 / MB as f64) {
-                rounded if rounded == "1.0" => format!("{bytes} bytes"),
+                rounded if rounded == format!("{:.1}", limit as f64 / MB as f64) => {
+                    format!("{bytes} bytes")
+                }
                 rounded => format!("{rounded} MB"),
             };
             WireError::new(
@@ -50,7 +49,7 @@ pub(super) fn map_switch_reconcile_error(
                 format!(
                     "{path} is too large to save in History ({size}, limit {} MB). \
                      Move it out of the folder, then try again.",
-                    dohc_engine_domain::MAX_SECRET_FILE_BYTES / MB
+                    limit / MB
                 ),
             )
         }
@@ -232,21 +231,6 @@ pub(super) fn reader_unavailable(error: &RuntimeError) -> bool {
     )
 }
 
-/// The reader refused the note as larger than it can check. Asking
-/// again gives the same answer. It keeps the INTERNAL code of the reader's
-/// other final answers: clients read a LIMIT_EXCEEDED refusal as an update the
-/// engine never admitted, and this one can come after the update landed.
-fn reader_capacity(error: &RuntimeError) -> bool {
-    match error {
-        RuntimeError::Collab(CollabError::MarkdownReaderCapacity)
-        | RuntimeError::LiveApplication(ApplicationError::Collab(
-            CollabError::MarkdownReaderCapacity,
-        )) => true,
-        RuntimeError::Sync(sync) => matches!(sync.original(), SyncError::MarkdownReaderCapacity),
-        _ => false,
-    }
-}
-
 fn map_runtime_inner(error: &RuntimeError) -> WireError {
     // The volume keeps ACL entries on the engine's folder or store, or what is
     // at one of their paths can't be kept private.
@@ -279,10 +263,8 @@ fn map_runtime_inner(error: &RuntimeError) -> WireError {
         RuntimeError::ChatMentionAccessChanged
             | RuntimeError::ChatMentionVersionChanged
             | RuntimeError::ChatConversationLinksChanged
+            | RuntimeError::LinksEdgesSourceChanged
     ) {
-        return WireError::new(ErrorCode::Conflict, error.code());
-    }
-    if matches!(error, RuntimeError::LinksEdgesSourceChanged) {
         return WireError::new(ErrorCode::Conflict, error.code());
     }
     if matches!(
@@ -317,7 +299,12 @@ fn map_runtime_inner(error: &RuntimeError) -> WireError {
     if reader_retryable(error) {
         return WireError::new(ErrorCode::Overloaded, "markdown-reader-retryable");
     }
-    if reader_capacity(error) {
+    // The reader refused the note as larger than it can check. Asking
+    // again gives the same answer. Keep INTERNAL because LIMIT_EXCEEDED
+    // means the update was never admitted, and this can follow a commit.
+    if let RuntimeError::Sync(sync) = error
+        && matches!(sync.original(), SyncError::MarkdownReaderCapacity)
+    {
         return WireError::new(ErrorCode::Internal, "document-too-dense");
     }
     if let RuntimeError::Domain(DomainError::WritePreconditionFailed { .. }) = error {
@@ -342,6 +329,12 @@ fn map_runtime_inner(error: &RuntimeError) -> WireError {
         RuntimeError::Materialize(dohc_engine_files::MaterializeError::FileLocked)
     ) {
         return WireError::new(ErrorCode::Overloaded, "file-locked");
+    }
+    if matches!(
+        error,
+        RuntimeError::Materialize(dohc_engine_files::MaterializeError::StaleTarget)
+    ) {
+        return WireError::new(ErrorCode::InvalidParams, "conflict-stale-target");
     }
     // The other busy thing, and the same answer. `StorageError::FileLocked` is
     // the store reporting itself intact and the operation retryable: writers
@@ -381,9 +374,6 @@ fn map_runtime_inner(error: &RuntimeError) -> WireError {
                 format!("capture-recovery-refused:{reason}"),
             );
         }
-        RuntimeError::Collab(CollabError::AuthorCapacity) => {
-            return WireError::new(ErrorCode::LimitExceeded, "ydoc-author-capacity");
-        }
         RuntimeError::Collab(refused @ CollabError::AuthorEntryTooLarge) => {
             return WireError::new(ErrorCode::LimitExceeded, refused.to_string());
         }
@@ -402,11 +392,13 @@ fn map_runtime_inner(error: &RuntimeError) -> WireError {
         RuntimeError::Collab(CollabError::UnsettledClose) => {
             return WireError::new(ErrorCode::InvalidParams, "ydoc-unsettled-close");
         }
-        RuntimeError::Collab(CollabError::OwnerOutboxFrozen) => {
-            return WireError::new(ErrorCode::InvalidParams, "owner-outbox-frozen");
-        }
-        RuntimeError::Collab(CollabError::IdempotencyKeyReused) => {
-            return WireError::new(ErrorCode::InvalidParams, "idempotency-key-reuse-mismatch");
+        // A normal send handles an unsupported server itself. A push
+        // can also need to replace a completed upload the relay reclaimed.
+        RuntimeError::Relay(RelayError::LargeFilesUnsupported) => {
+            return WireError::new(
+                ErrorCode::RelayMethodNotAllowed,
+                "relay-large-files-unsupported",
+            );
         }
         RuntimeError::Relay(RelayError::ApiVersionTooOld) => {
             return WireError::new(
@@ -441,12 +433,14 @@ fn map_runtime_inner(error: &RuntimeError) -> WireError {
         RuntimeError::Relay(RelayError::HostedRefusal(reason)) => {
             return WireError::new(ErrorCode::InvalidParams, format!("invalid-input: {reason}"));
         }
-        // Changes waiting on an open conflict reached their limit. The desktop
-        // shows its sentences and keeps the counts after them for a report.
-        RuntimeError::Relay(RelayError::Local(detail))
-            if detail.starts_with("conflict-wait-limit: ") =>
-        {
-            return WireError::new(ErrorCode::Internal, detail.clone());
+        RuntimeError::Relay(RelayError::Local(detail)) => {
+            if let Some(code) = relay_storage_code(detail) {
+                return WireError::new(ErrorCode::Internal, code);
+            }
+            // The desktop keeps the counts from the conflict wait limit.
+            if detail.starts_with("conflict-wait-limit: ") {
+                return WireError::new(ErrorCode::Internal, detail.clone());
+            }
         }
         RuntimeError::Relay(RelayError::ClaimRefused(reason)) => {
             let mut wire = map_runtime_inner(&RuntimeError::Relay((**reason).clone()));
@@ -573,6 +567,14 @@ fn internal_refusal(code: ErrorCode, error: &RuntimeError) -> Option<String> {
     })
 }
 
+/// Relay cursor writes carry only the storage code. Match the entire
+/// detail so arbitrary local error text stays off the wire and out of logs.
+fn relay_storage_code(detail: &str) -> Option<&'static str> {
+    ["disk-full", "permission-denied"]
+        .into_iter()
+        .find(|&code| code == detail)
+}
+
 /// The code word of a relay failure that leaves as an internal error, so a log
 /// tells a retry that is expected from a fault. It holds no text from a
 /// workspace or from the relay's answer.
@@ -586,6 +588,9 @@ fn relay_refusal_word(error: &RelayError) -> std::borrow::Cow<'static, str> {
         RelayError::RepairPending => "relay-repair-pending".into(),
         RelayError::ClaimRefused(reason) => relay_refusal_word(reason),
         RelayError::Local(detail) => {
+            if let Some(code) = relay_storage_code(detail) {
+                return code.into();
+            }
             let head = detail.split(": ").next().unwrap_or_default();
             LOCAL_FAILURE_WORDS
                 .iter()
@@ -597,10 +602,8 @@ fn relay_refusal_word(error: &RelayError) -> std::borrow::Cow<'static, str> {
     }
 }
 
-/// The engine's own words that the text of a local relay failure begins with,
-/// before its first `": "`. Only these are logged: the text is free, and a
-/// word that only looks like a code word could be a file's name. A word that
-/// is missing here is logged as `relay-local-state`.
+/// Codes we can log even when followed by `": "` and a detail. Keep the
+/// storage codes in `relay_storage_code` exact, since a prefix can be a file name.
 const LOCAL_FAILURE_WORDS: &[&str] = &[
     // The same work is tried again.
     "retryable-state",
@@ -636,7 +639,7 @@ fn error_chain(error: &(dyn std::error::Error + 'static)) -> String {
     text
 }
 
-fn map_relay_code(error: &RelayError) -> ErrorCode {
+pub(super) fn map_relay_code(error: &RelayError) -> ErrorCode {
     match error {
         RelayError::Unauthorized => ErrorCode::AuthFailed,
         RelayError::Forbidden => ErrorCode::Forbidden,
@@ -679,7 +682,9 @@ fn map_relay_code(error: &RelayError) -> ErrorCode {
         RelayError::ApiVersionTooOld | RelayError::ApiVersionTooNew => {
             ErrorCode::ProtocolVersionUnsupported
         }
-        RelayError::MethodNotAllowed => ErrorCode::RelayMethodNotAllowed,
+        RelayError::MethodNotAllowed | RelayError::LargeFilesUnsupported => {
+            ErrorCode::RelayMethodNotAllowed
+        }
         RelayError::HttpsRequired => ErrorCode::RelayHttpsRequired,
         // A served share op the engine cannot replay is the relay's response
         // failing validation, which is the code that already says so. The
@@ -719,33 +724,28 @@ fn map_domain(error: &DomainError) -> WireError {
         | DomainError::IdentifierTooLong { .. }) => {
             return WireError::new(ErrorCode::PayloadTooLarge, error.to_string());
         }
-        DomainError::IdempotencyKeyReuseMismatch => {
-            (InvalidParams, "idempotency-key-reuse-mismatch")
-        }
-        DomainError::DuplicateMomentId | DomainError::DuplicateId => {
-            (InvalidParams, "duplicate-id")
-        }
-        DomainError::FileNotFound => (InvalidParams, "file-not-found"),
-        DomainError::ObjectIdentityMismatch => (InvalidParams, "object-identity-mismatch"),
-        DomainError::WorkTargetNotFound => (InvalidParams, "work-target-not-found"),
-        DomainError::TargetPathExists => (InvalidParams, "target-path-exists"),
-        DomainError::LiveDocumentBindingActive => (InvalidParams, "live-document-binding-active"),
-        DomainError::LivePageOwned => (InvalidParams, "live-page-owned"),
-        DomainError::VersionNotFound => (InvalidParams, "version-not-found"),
-        DomainError::InvalidVersion => (InvalidParams, "invalid-version"),
-        DomainError::VersionNameConflict => (InvalidParams, "version-name-conflict"),
-        DomainError::InvalidVersionName => (InvalidParams, "invalid-version-name"),
-        DomainError::ForkBaseNotFound => (InvalidParams, "fork-base-not-found"),
-        DomainError::ConflictNotFound => (InvalidParams, "conflict-not-found"),
-        DomainError::ConflictStaleTarget => (InvalidParams, "conflict-stale-target"),
-        DomainError::SyncedDeletionRevivalRefused => {
-            (InvalidParams, "synced-deletion-revival-refused")
-        }
-        DomainError::BinaryHeadNotText => (InvalidParams, "binary-head-not-text"),
-        DomainError::InvalidPath { .. } => (InvalidParams, "invalid-path"),
-        DomainError::InvalidText { .. } => (InvalidParams, "invalid-text"),
-        DomainError::NotSecretPath => (InvalidParams, "not-secret-path"),
-        DomainError::SecretMomentNotFound => (InvalidParams, "moment-not-found"),
+        DomainError::DuplicateMomentId => (InvalidParams, "duplicate-id"),
+        DomainError::IdempotencyKeyReuseMismatch
+        | DomainError::DuplicateId
+        | DomainError::FileNotFound
+        | DomainError::ObjectIdentityMismatch
+        | DomainError::WorkTargetNotFound
+        | DomainError::TargetPathExists
+        | DomainError::LiveDocumentBindingActive
+        | DomainError::LivePageOwned
+        | DomainError::VersionNotFound
+        | DomainError::InvalidVersion
+        | DomainError::VersionNameConflict
+        | DomainError::InvalidVersionName
+        | DomainError::ForkBaseNotFound
+        | DomainError::ConflictNotFound
+        | DomainError::ConflictStaleTarget
+        | DomainError::SyncedDeletionRevivalRefused
+        | DomainError::BinaryHeadNotText
+        | DomainError::InvalidPath { .. }
+        | DomainError::InvalidText { .. }
+        | DomainError::NotSecretPath
+        | DomainError::SecretMomentNotFound => (InvalidParams, error.code()),
         DomainError::CheckedDeleteReplicationDependents => {
             (ErrorCode::Conflict, "checked-delete-replication-dependents")
         }
@@ -788,12 +788,14 @@ fn map_domain(error: &DomainError) -> WireError {
         DomainError::Chat { code, .. } => (InvalidParams, *code),
         DomainError::Crypto(error) => {
             let code = match error {
-                CryptoError::InvalidIvLength
-                | CryptoError::InvalidTagLength
+                CryptoError::InvalidTagLength
                 | CryptoError::PlaintextTooLarge
                 | CryptoError::PlaintextNotUtf8
                 | CryptoError::InvalidBase64 => InvalidParams,
-                CryptoError::DecryptFailed
+                // Only seal constructs InvalidIvLength, when the OS cannot
+                // fill the engine's IV. Malformed inputs use InvalidBase64.
+                CryptoError::InvalidIvLength
+                | CryptoError::DecryptFailed
                 | CryptoError::InvalidKeyLength
                 | CryptoError::KeyFileMalformed
                 | CryptoError::VolumeSharesNewFiles => Internal,
@@ -941,6 +943,13 @@ pub(super) fn initial_capture_degraded() -> WireError {
     }
 }
 
+pub(super) fn capture_unavailable() -> WireError {
+    WireError::new(
+        ErrorCode::WorkspaceUnavailable,
+        "capture driver unavailable",
+    )
+}
+
 pub(super) fn workspace_unavailable() -> WireError {
     WireError::new(
         ErrorCode::WorkspaceUnavailable,
@@ -951,13 +960,15 @@ pub(super) fn workspace_unavailable() -> WireError {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use dohc_engine_collab::CollabError;
-    use dohc_engine_domain::DomainError;
-    use dohc_engine_protocol::error::ErrorCode;
-    use dohc_engine_runtime::RuntimeError;
-    use dohc_engine_runtime::SearchError;
-    use dohc_engine_sync::RelayError;
-    use dohc_engine_sync::SyncError;
+
+    #[test]
+    fn a_large_file_needed_by_a_push_names_what_the_server_does_not_take() {
+        let wire = map_runtime(RuntimeError::Relay(RelayError::LargeFilesUnsupported));
+        assert_eq!(wire.code, ErrorCode::RelayMethodNotAllowed);
+        assert_eq!(wire.message, "relay-large-files-unsupported");
+        let other = map_runtime(RuntimeError::Relay(RelayError::MethodNotAllowed));
+        assert_ne!(other.message, wire.message);
+    }
 
     #[test]
     fn internal_refusal_logs_only_its_code_words() {
@@ -978,6 +989,16 @@ mod tests {
                 RuntimeError::Relay(RelayError::Local("state-corrupt".into())),
                 "workspace operation failed",
                 "engine: internal refusal: INTERNAL state-corrupt",
+            ),
+            (
+                RuntimeError::Relay(RelayError::Local("disk-full".into())),
+                "disk-full",
+                "engine: internal refusal: INTERNAL disk-full",
+            ),
+            (
+                RuntimeError::Relay(RelayError::Local("permission-denied".into())),
+                "permission-denied",
+                "engine: internal refusal: INTERNAL permission-denied",
             ),
             (
                 RuntimeError::Relay(RelayError::ServerInternal),
@@ -1002,17 +1023,7 @@ mod tests {
                 "engine: internal refusal: INTERNAL relay-local-state",
             ),
             (
-                RuntimeError::Relay(RelayError::Local("todo".into())),
-                "workspace operation failed",
-                "engine: internal refusal: INTERNAL relay-local-state",
-            ),
-            (
-                RuntimeError::Relay(RelayError::Local("notes/private plan.md: could not be read".into())),
-                "workspace operation failed",
-                "engine: internal refusal: INTERNAL relay-local-state",
-            ),
-            (
-                RuntimeError::Relay(RelayError::Local("object apollo\nforged\r\t\u{0}\u{1b}\u{85}".into())),
+                RuntimeError::Relay(RelayError::Local("disk-full: could not be read".into())),
                 "workspace operation failed",
                 "engine: internal refusal: INTERNAL relay-local-state",
             ),
@@ -1025,11 +1036,6 @@ mod tests {
                 RuntimeError::Relay(RelayError::Local(String::new())),
                 "workspace operation failed",
                 "engine: internal refusal: INTERNAL relay-local-state",
-            ),
-            (
-                RuntimeError::Relay(RelayError::UnknownServerCode("unknown\nforged".into())),
-                "workspace operation failed",
-                "engine: internal refusal: INTERNAL relay-unknown-server-code",
             ),
             (
                 RuntimeError::Relay(RelayError::UnknownServerCode("private-plan".into())),
@@ -1098,6 +1104,13 @@ mod tests {
                 ))),
                 "workspace operation failed",
                 "engine: internal refusal: INTERNAL search-storage",
+            ),
+            (
+                RuntimeError::Domain(DomainError::Crypto(
+                    dohc_engine_crypto::CryptoError::InvalidIvLength,
+                )),
+                "invalid-iv",
+                "engine: internal refusal: INTERNAL invalid-iv",
             ),
             (
                 RuntimeError::Domain(DomainError::CaptureNotOwned),

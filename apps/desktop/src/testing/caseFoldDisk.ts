@@ -2,11 +2,8 @@ import { posix } from "node:path";
 import type { FolderIdentity, FolderStat } from "../workspaces/workspaceRootIdentity";
 
 export interface CaseFoldDisk {
-  // The stored path a lookup reaches, or null when nothing is there.
-  stored(path: string): string | null;
   // Linux realpath: the path as given, capitals and all, when it exists.
   realPath(path: string): string | null;
-  kindOf(path: string): "file" | "folder" | null;
   // The names a folder lists, in the capitals they were made with.
   names(path: string): string[] | null;
   // A bigint stat, one per stored entry whatever spelling reaches it.
@@ -59,7 +56,6 @@ export function caseFoldDisk(
   }
 
   return {
-    stored,
     realPath: (path) =>
       stored(path) === null
         ? null
@@ -67,10 +63,6 @@ export function caseFoldDisk(
     names: (path) => {
       const at = stored(path);
       return at !== null && kinds.get(at) === "folder" ? namesIn(at) : null;
-    },
-    kindOf: (path) => {
-      const at = stored(path);
-      return at === null ? null : (kinds.get(at) ?? null);
     },
     stat: (path) => {
       const at = stored(path);

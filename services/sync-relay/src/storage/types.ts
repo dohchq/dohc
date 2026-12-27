@@ -201,6 +201,12 @@ export interface FetchLogPageResult {
   hasMore: boolean;
 }
 
+export interface FetchChatPageResult extends FetchLogPageResult {
+  latestCursor: number;
+  /** The channels created in the rows this page scanned, of every kind. */
+  createdChannels: string[];
+}
+
 export interface CurrentFileStateRow {
   path: string;
   blobSha256: string;
@@ -975,6 +981,11 @@ export interface SyncRelayStorage {
       typeof import("./serviceHostEnrollment").rebindRetiredServiceHostEnrollment
     >[1],
   ): import("./serviceHostEnrollment").RebindRetiredServiceHostEnrollmentResult;
+  releaseDeletedServiceHostEnrollment(
+    input: Parameters<
+      typeof import("./serviceHostEnrollment").releaseDeletedServiceHostEnrollment
+    >[1],
+  ): ReturnType<typeof import("./serviceHostEnrollment").releaseDeletedServiceHostEnrollment>;
   clearDrainedDeletedServiceHostEnrollment(
     input: Parameters<
       typeof import("./serviceHostEnrollment").clearDrainedDeletedServiceHostEnrollment
@@ -1284,7 +1295,7 @@ export interface SyncRelayStorage {
     after: number;
     through: number;
     limit: number;
-  }): Array<{ journalCursor: number; objectId: string; path: string }>;
+  }): Array<{ journalCursor: number; objectId: string; path: string; receivedAtMs: number }>;
   accountFeedThreadPaths(
     workspaceId: string,
     threadId: string,
@@ -1602,6 +1613,11 @@ export interface SyncRelayStorage {
     options: { nowMs: number },
   ): Promise<CollectUnreferencedBlobsResult>;
   getBlob(workspaceId: string, sha256: string): Uint8Array | null;
+  getBlobWithin(input: {
+    workspaceId: string;
+    sha256: string;
+    maxBytes: number;
+  }): { byteLength: number; bytes: Uint8Array | null } | null;
   missingBlobs(workspaceId: string, sha256s: string[]): string[];
   // Create-only on first write (expectedSha256 null), compare-and-swap
   // thereafter: the caller must present the sha256 of the envelope it intends
@@ -1638,6 +1654,7 @@ export interface SyncRelayStorage {
     // lock, with the same ops. It may refuse an op that confirmation did not prove.
     confirm?: (ops: SyncRelayLogInput[]) => void;
     workReferences?: {
+      pendingLargeFiles?: boolean;
       userId: string;
       references: readonly import("@dohc/workspace-engine-client/daemon").WorkReferenceMapping[];
       datasetAccess?: import("./workReferences").DatasetReferenceAccess;
@@ -1665,13 +1682,13 @@ export interface SyncRelayStorage {
     cursor: number | null;
     direction: "older" | "newer";
     limit: number;
-  }): FetchLogPageResult & { latestCursor: number };
+  }): FetchChatPageResult;
   fetchChannelMessages(input: {
     workspaceId: string;
     cursor: number | null;
     direction: "older" | "newer";
     limit: number;
-  }): FetchLogPageResult & { latestCursor: number };
+  }): FetchChatPageResult;
   fetchCommentMessages(input: {
     workspaceId: string;
     objectId: string;
@@ -1679,14 +1696,14 @@ export interface SyncRelayStorage {
     cursor: number | null;
     direction: "older" | "newer";
     limit: number;
-  }): FetchLogPageResult & { latestCursor: number };
+  }): FetchChatPageResult;
   fetchThreadMessages(input: {
     workspaceId: string;
     threadId: string;
     cursor: number | null;
     direction: "older" | "newer";
     limit: number;
-  }): FetchLogPageResult & { latestCursor: number };
+  }): FetchChatPageResult;
   fetchChatMessage(input: {
     workspaceId: string;
     originId: string;
@@ -1837,7 +1854,7 @@ export interface SyncRelayStorage {
     selectorPaths: readonly string[];
     limit: number;
     /** Lists only files this passes, paging past the rest. */
-    visible?: (path: string, blobSha256: string) => boolean;
+    visible?: (path: string, blobSha256: string, contentKind: "binary" | "text") => boolean;
   }): CurrentFileStateSnapshot;
   currentFileBlobByteLength(input: {
     workspaceId: string;
@@ -1871,11 +1888,8 @@ export interface SyncRelayStorage {
   }): Array<{ path: string; row: SyncRelayLogRow }>;
   /** Folders inside a canvas folder that hold or held a list on main. A canvas share leaves them out. */
   canvasListFolders(workspaceId: string): string[];
-  currentFileRelaySeq(input: {
-    workspaceId: string;
-    versionId: string;
-    path: string;
-  }): number | null;
+  /** Whether the current files refused the change at this log position. */
+  refusedChange(relaySeq: number): boolean;
   isCurrentFileState(input: {
     workspaceId: string;
     versionId: string;
@@ -2208,6 +2222,7 @@ export interface SyncRelayStorage {
   // The object at this path right now, or undefined when none is. The reverse
   // of the lookup above; a thread bound by path is re-proved through it.
   objectIdAtPath(workspaceId: string, path: string): string | undefined;
+  threadsBeforeFile(workspaceId: string, objectId: string): SyncRelayLogRow[];
   // Which object sits at this path, in the one version a share
   // exposes. `objectIdAtPath` above answers for main alone. undefined means
   // "nothing is there", which the submit door refuses rather than minting a
@@ -2216,6 +2231,8 @@ export interface SyncRelayStorage {
     workspaceId: string;
     versionId: string;
     path: string;
+    /** Goes by changes the server refused too, as whoever sent them does. */
+    orRefused?: true;
   }): string | undefined;
   // Where the object last was: the path its latest moment named in any
   // version, as the relay's log recorded it. undefined when the relay holds no
@@ -2239,6 +2256,8 @@ export interface SyncRelayStorage {
     objectId: string;
     versionId: string;
     blobSha256?: string;
+    /** Also a change the server refused, which put the file nowhere. */
+    orRefused?: true;
   }): ObjectMomentRow | null;
   hasObjectMoment(input: { workspaceId: string; objectId: string; momentId: string }): boolean;
   // Store one submit. `submitId` is idempotent per share: a retried POST

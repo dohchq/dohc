@@ -1,4 +1,4 @@
-import { createHash } from "node:crypto";
+import { seedCurrentFiles } from "./testing/seedCurrentFiles";
 import { afterEach, describe, expect, it } from "vitest";
 import {
   UnauthorizedError,
@@ -9,10 +9,12 @@ import { VersionedLiveAdapter } from "@dohc/workspace-engine-client";
 import { VersionedLoopbackEngine } from "@dohc/workspace-engine-client/testing";
 import {
   MAX_UPLOAD_FILE_BYTES,
+  openLivePage,
   parseAccountFileWrite,
   validateAllowedFileWritePath,
 } from "./accountFileWrites";
 import { liveEditors } from "./liveEditors";
+import { REFUSED_CHANGE_INSERT_SQL } from "./storage/currentFiles";
 import { LIVE_ROOM_EDITS } from "./storage/liveRoomEdits";
 import { LIVE_ROOM_PAUSES } from "./storage/liveRoomPauses";
 import {
@@ -22,7 +24,14 @@ import {
   serviceHostDocumentEnabled,
 } from "./storage/serviceHostEnrollment";
 import type { StorageContext } from "./storage/context";
-import { claimWorkspace, closeTestStorages, testHandler, testStorage } from "./testing";
+import {
+  claimWorkspace,
+  closeTestStorages,
+  sha256 as digest,
+  storagePath,
+  testHandler,
+  testStorage,
+} from "./testing";
 
 afterEach(closeTestStorages);
 
@@ -174,6 +183,7 @@ describe("idle service-host enrollment retirement, rebind, and delete cleanup", 
          VALUES ('trip','obj-1','notes/old.md','ana',NULL,'epoch','stream',1,1,1,1,1,64,1,'live',1,'server')`,
       )
       .run();
+    seedCurrentFiles(storagePath(storage));
     return storage;
   }
 
@@ -325,6 +335,7 @@ describe("idle service-host enrollment retirement, rebind, and delete cleanup", 
         `UPDATE sync_relay_object_moments SET path='notes/new.md' WHERE workspace_id='trip' AND object_id='obj-1'`,
       )
       .run();
+    seedCurrentFiles(storagePath(storage));
     const rebound = storage.rebindRetiredServiceHostEnrollment({
       workspaceId: "trip",
       objectId: "obj-1",
@@ -366,6 +377,7 @@ describe("idle service-host enrollment retirement, rebind, and delete cleanup", 
         `UPDATE sync_relay_object_moments SET path=NULL WHERE workspace_id='trip' AND object_id='obj-1'`,
       )
       .run();
+    seedCurrentFiles(storagePath(storage));
     expect(
       storage.clearDrainedDeletedServiceHostEnrollment({
         workspaceId: "trip",
@@ -375,6 +387,122 @@ describe("idle service-host enrollment retirement, rebind, and delete cleanup", 
       }),
     ).toBe(true);
     expect(storage.readServiceHostEnrollmentByObjectId("trip", "obj-1")).toBeNull();
+  });
+
+  describe("a page whose name a deleted page's live editing still holds", () => {
+    /** `stored` is the change the stored file came from. */
+    async function remade(stored = 3) {
+      const storage = await enrolledStorage();
+      storage.db
+        .prepare(
+          `INSERT INTO sync_relay_object_moments(workspace_id,object_id,relay_seq,moment_id,version_id,path,blob_sha256,content_kind,byte_length,recorded_at_ms)
+           VALUES ('trip','obj-1',2,'m-2','main',NULL,NULL,NULL,NULL,2),('trip','obj-2',3,'m-3','main','notes/old.md',?,'text',5,3)`,
+        )
+        .run("b".repeat(64));
+      const log = storage.db.prepare(
+        `INSERT INTO sync_relay_log(relay_seq,workspace_id,origin_id,origin_seq,op_kind,payload_json,recorded_at_ms)
+         VALUES (?,'trip','computer',?,'moment.append','{}',1)`,
+      );
+      for (const seq of [1, 2, 3]) log.run(seq, seq);
+      storage.db
+        .prepare(
+          `INSERT OR REPLACE INTO sync_relay_current_files(workspace_id,version_id,path,blob_sha256,content_kind,state_relay_seq)
+           VALUES ('trip','main','notes/old.md',?,'text',?)`,
+        )
+        .run("b".repeat(64), stored);
+      const open = (diverged = false) =>
+        openLivePage(storage as unknown as Parameters<typeof openLivePage>[0], {
+          intent: "owner-open",
+          workspaceId: "trip",
+          path: "notes/old.md",
+          ownerUserId: "ana",
+          nowMs: 20,
+          guard() {},
+          diverged: () => diverged,
+        });
+      return { storage, open };
+    }
+
+    it("opens once the host has let the deleted page go", async () => {
+      const { storage, open } = await remade();
+      expect(open()).toBeNull();
+      expect(open()).toBeNull();
+      expect(storage.readServiceHostEnrollmentByObjectId("trip", "obj-1")).toMatchObject({
+        retired: true,
+        hostDrainedAtMs: null,
+      });
+      storage.releaseServiceHostEnrollment({ workspaceId: "trip", objectId: "obj-1", nowMs: 21 });
+      expect(open()).toMatchObject({ objectId: "obj-2", enabled: true, retired: false });
+      expect(storage.readServiceHostEnrollmentByObjectId("trip", "obj-1")).toBeNull();
+    });
+
+    it("keeps the deleted page's edits that aren't saved yet, and its open editor", async () => {
+      const { storage, open } = await remade();
+      const held = storage.readServiceHostEnrollmentByObjectId("trip", "obj-1");
+      const leave = liveEditors(storage).acquire({ workspaceId: "trip", objectId: "obj-1" });
+      expect(open).toThrow(expect.objectContaining({ code: "conflict" }));
+      expect(storage.readServiceHostEnrollmentByObjectId("trip", "obj-1")).toEqual(held);
+      leave();
+      storage.db
+        .prepare(
+          `INSERT INTO ${LIVE_ROOM_EDITS}(workspace_id,main_version_id,object_id,lineage_claim_id,sender_snapshot_json,update_bytes,received_at_ms,storage_bytes)
+           VALUES ('trip','main','obj-1','claim-1','[]',X'00',10,16)`,
+        )
+        .run();
+      expect(open).toThrow(expect.objectContaining({ code: "conflict" }));
+      expect(storage.readServiceHostEnrollmentByObjectId("trip", "obj-1")).toEqual(held);
+      expect(storage.db.prepare(`SELECT count(*) AS n FROM ${LIVE_ROOM_EDITS}`).get()).toEqual({
+        n: 1,
+      });
+    });
+
+    it("refuses at once when the host detached its copy, and keeps the deleted page there", async () => {
+      const { storage, open } = await remade();
+      const held = storage.readServiceHostEnrollmentByObjectId("trip", "obj-1");
+      const diverged = expect.objectContaining({ reason: "session-host-diverged" });
+      expect(() => open(true)).toThrow(diverged);
+      expect(storage.readServiceHostEnrollmentByObjectId("trip", "obj-1")).toEqual(held);
+      expect(open()).toBeNull();
+      expect(() => open(true)).toThrow(diverged);
+    });
+
+    it("answers instead of waiting when the host has nothing left to drain", async () => {
+      const { storage, open } = await remade();
+      storage.db.prepare(`UPDATE ${SERVICE_HOST_ENROLLMENTS} SET host_drained_at_ms=5`).run();
+      expect(open()).toMatchObject({ objectId: "obj-2" });
+
+      const hosted = await remade();
+      hosted.storage.db
+        .prepare(
+          `UPDATE ${SERVICE_HOST_ENROLLMENTS} SET retired=1,enabled=0,state='off',reason='access-ended',host_drained_at_ms=5`,
+        )
+        .run();
+      const claim = "c".repeat(64);
+      hosted.storage.db
+        .prepare(
+          `INSERT INTO sync_relay_live_documents(workspace_id,main_version_id,object_id,lineage_claim_id,current_path,baseline_moment_relay_seq,baseline_projected_sha256,baseline_projected_byte_length,baseline_digest,baseline_bytes,lineage_state,admission_state,restore_fence_generation,registered_at_ms)
+           VALUES ('trip','main','obj-1',?,'notes/old.md',1,?,5,?,X'00','current','open',0,1)`,
+        )
+        .run(claim, "a".repeat(64), claim);
+      hosted.storage.db
+        .prepare(
+          `INSERT INTO sync_relay_service_activations(relay_database_namespace,activation_id,workspace_id,main_version_id,object_id,lineage_claim_id,source_json,binding_json,state_digest,state_bytes,owner_user_id,completion_json,accounted_bytes)
+           VALUES ('history','activation','trip','main','obj-1',?,?,'{}',?,X'0000','ana','{}',1)`,
+        )
+        .run(claim, JSON.stringify({ replicationEpoch: "epoch", streamIdentity: "stream" }), claim);
+      expect(hosted.open).toThrow(expect.objectContaining({ code: "conflict" }));
+      expect(hosted.storage.readServiceHostEnrollmentByObjectId("trip", "obj-1")).not.toBeNull();
+    });
+
+    it("keeps the page when its delete was refused", async () => {
+      const { storage, open } = await remade(1);
+      const held = storage.readServiceHostEnrollmentByObjectId("trip", "obj-1");
+      // An older server logged a refused delete without saying so.
+      expect(open).toThrow(expect.objectContaining({ reason: "document-unavailable" }));
+      expect(storage.readServiceHostEnrollmentByObjectId("trip", "obj-1")).toEqual(held);
+      for (const seq of [2, 3]) storage.db.prepare(REFUSED_CHANGE_INSERT_SQL).run(seq);
+      expect(open()).toMatchObject({ objectId: "obj-1", enabled: true, retired: false });
+    });
   });
 
   it("preserves owner Pause across retirement and rebind so opening still refuses as paused", async () => {
@@ -416,6 +544,7 @@ describe("idle service-host enrollment retirement, rebind, and delete cleanup", 
         `UPDATE sync_relay_object_moments SET path='notes/new.md' WHERE workspace_id='trip' AND object_id='obj-1'`,
       )
       .run();
+    seedCurrentFiles(storagePath(storage));
     const rebound = storage.rebindRetiredServiceHostEnrollment({
       workspaceId: "trip",
       objectId: "obj-1",
@@ -490,7 +619,7 @@ describe("binary file upload (uploadFile) and download (fileBytes)", () => {
     seq: number,
     input: { path: string; objectId: string; bytes: Uint8Array; contentKind?: "binary" | "text" },
   ) {
-    const sha256 = createHash("sha256").update(input.bytes).digest("hex");
+    const sha256 = digest(input.bytes);
     storage.putBlob({ workspaceId, sha256, content: input.bytes, createdAtMs: 10 + seq });
     storage.appendLogBatch({
       workspaceId,
@@ -662,11 +791,6 @@ describe("binary file upload (uploadFile) and download (fileBytes)", () => {
       bytes: htmlBytes,
     });
     seedSyncedFile(storage, "trip", seq++, {
-      path: "private/secret.png",
-      objectId: "obj-priv",
-      bytes: pngBytes,
-    });
-    seedSyncedFile(storage, "trip", seq++, {
       path: ".env",
       objectId: "obj-env",
       bytes: new TextEncoder().encode("SECRET=1"),
@@ -676,6 +800,7 @@ describe("binary file upload (uploadFile) and download (fileBytes)", () => {
       resolvePhoneCapableAccountSession: resolveAccountSession,
       serverCopies: () => undefined,
     });
+    const pdfEtag = `"${digest(pdfBytes)}"`;
     for (const [path, expected] of [
       ["photos/receipt.png", pngBytes],
       ["docs/invoice.pdf", pdfBytes],
@@ -688,21 +813,14 @@ describe("binary file upload (uploadFile) and download (fileBytes)", () => {
       expect(resp.headers.get("x-content-type-options"), path).toBe("nosniff");
       expect(resp.headers.get("cache-control"), path).toBe("private, no-cache");
       expect(resp.headers.get("etag"), path).toMatch(/^"[0-9a-f]{64}"$/);
+      if (path === "docs/invoice.pdf") expect(resp.headers.get("etag")).toBe(pdfEtag);
       expect(new Uint8Array(await resp.arrayBuffer())).toEqual(expected);
     }
 
     expect((await hNoCopies(getBytes("trip", ".env", "ana"))).status).toBe(404);
 
-    const ownerRead = await hNoCopies(getBytes("trip", "docs/invoice.pdf", "ana"));
-    expect(ownerRead.status).toBe(200);
-    expect(ownerRead.headers.get("content-type")).toBe("application/octet-stream");
-    expect(ownerRead.headers.get("cache-control")).toBe("private, no-cache");
-    const pdfEtag = ownerRead.headers.get("etag");
-    expect(pdfEtag).toBe(`"${createHash("sha256").update(pdfBytes).digest("hex")}"`);
-    expect(new Uint8Array(await ownerRead.arrayBuffer())).toEqual(pdfBytes);
-
     // Strong and weak If-None-Match return 304 post-auth with zero body bytes.
-    for (const header of [pdfEtag!, `W/${pdfEtag!}`]) {
+    for (const header of [pdfEtag, `W/${pdfEtag}`]) {
       const warm = await hNoCopies(
         new Request(
           `http://relay.test/sync/trip/ops/fileBytes?path=${encodeURIComponent("docs/invoice.pdf")}`,
@@ -726,7 +844,7 @@ describe("binary file upload (uploadFile) and download (fileBytes)", () => {
             `http://relay.test/sync/trip/ops/fileBytes?path=${encodeURIComponent("docs/invoice.pdf")}`,
             {
               method: "GET",
-              headers: { authorization: "Bearer bad", "if-none-match": pdfEtag! },
+              headers: { authorization: "Bearer bad", "if-none-match": pdfEtag },
             },
           ),
         )
@@ -741,8 +859,8 @@ describe("binary file upload (uploadFile) and download (fileBytes)", () => {
       path: "docs/invoice.pdf",
     });
     expect(pdfObjectId).toBeTruthy();
-    const prevPdfSha = createHash("sha256").update(pdfBytes).digest("hex");
-    const nextPdfSha = createHash("sha256").update(updatedPdf).digest("hex");
+    const prevPdfSha = digest(pdfBytes);
+    const nextPdfSha = digest(updatedPdf);
     storage.putBlob({
       workspaceId: "trip",
       sha256: nextPdfSha,
@@ -779,13 +897,13 @@ describe("binary file upload (uploadFile) and download (fileBytes)", () => {
         `http://relay.test/sync/trip/ops/fileBytes?path=${encodeURIComponent("docs/invoice.pdf")}`,
         {
           method: "GET",
-          headers: { authorization: "Bearer session:ana:phone", "if-none-match": pdfEtag! },
+          headers: { authorization: "Bearer session:ana:phone", "if-none-match": pdfEtag },
         },
       ),
     );
     expect(refreshed.status).toBe(200);
     const updatedEtag = refreshed.headers.get("etag");
-    expect(updatedEtag).toBe(`"${createHash("sha256").update(updatedPdf).digest("hex")}"`);
+    expect(updatedEtag).toBe(`"${digest(updatedPdf)}"`);
     expect(updatedEtag).not.toBe(pdfEtag);
     expect(new Uint8Array(await refreshed.arrayBuffer())).toEqual(updatedPdf);
   });

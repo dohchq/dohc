@@ -1,6 +1,7 @@
 import { parseLiveAuthorContext, type LiveAuthorContext } from "./liveAuthorship.js";
 import { parseHostEpoch, type HostEpoch } from "./hostControl.js";
 import {
+  LIVE_OBJECT_BINDING_FIELDS,
   LIVE_OBJECT_BINDING_IDENTIFIER_MAX_BYTES,
   LIVE_OBJECT_BINDING_PATH_MAX_BYTES,
   LIVE_OBJECT_BINDING_SELECTOR_PATH_MAX_COUNT,
@@ -35,12 +36,7 @@ export const LIVE_FRAME_MINIMUM_MAX_BYTES =
 export const LIVE_FRAME_DECLARED_SUBMIT_MAX_BYTES =
   LIVE_FRAME_HEADER_BYTES + 8 + 1 + 8 + 32 + 5 * (4 + LIVE_UPDATE_IDENTIFIER_MAX_BYTES) + 6;
 
-export interface LiveFrameReceivePolicy {
-  readonly maxFrameBytes: number;
-  readonly maxStateVectorBytes: number;
-  readonly maxUpdateBytes: number;
-  readonly maxSyncBytes: number;
-}
+export type LiveFrameReceivePolicy = Readonly<Record<(typeof policyFields)[number], number>>;
 export type LiveFrameBegin = {
   readonly kind: "begin";
   readonly transferId: number;
@@ -218,7 +214,7 @@ function policy(value: unknown): LiveFrameReceivePolicy {
   const source = record(value, policyFields);
   const parsed = Object.fromEntries(
     policyFields.map((field) => [field, integer(source[field], true)]),
-  ) as unknown as LiveFrameReceivePolicy;
+  ) as LiveFrameReceivePolicy;
   requireFrame(
     parsed.maxFrameBytes >= LIVE_FRAME_MINIMUM_MAX_BYTES &&
       parsed.maxFrameBytes <= 0xffff_ffff + LIVE_FRAME_HEADER_BYTES,
@@ -463,8 +459,9 @@ class Writer {
     this.number(bytes.length, 4);
     this.raw(bytes);
   }
-  digest(value: string) {
-    for (let n = 0; n < 64; n += 2) this.number(Number.parseInt(value.slice(n, n + 2), 16), 1);
+  hex(value: string) {
+    for (let n = 0; n < value.length; n += 2)
+      this.number(Number.parseInt(value.slice(n, n + 2), 16), 1);
   }
   blob(value: Uint8Array) {
     this.number(value.length, 8);
@@ -509,8 +506,8 @@ class Reader {
     }
     return value;
   }
-  digest() {
-    return Array.from(this.raw(32), (byte) => byte.toString(16).padStart(2, "0")).join("");
+  hex(bytes = 32) {
+    return Array.from(this.raw(bytes), (byte) => byte.toString(16).padStart(2, "0")).join("");
   }
   blob(max: number) {
     const size = this.number(8);
@@ -536,8 +533,7 @@ function payload(w: Writer, frame: LiveFrame) {
       w.number(frame.revision, 8);
       w.number(frame.overflow ? 1 : 0, 1);
       w.number(frame.members.length, 4);
-      for (const member of frame.members)
-        for (let n = 0; n < 32; n += 2) w.number(Number.parseInt(member.slice(n, n + 2), 16), 1);
+      for (const member of frame.members) w.hex(member);
       break;
     case "welcome":
       w.number(frame.hostEpoch, 8);
@@ -550,7 +546,7 @@ function payload(w: Writer, frame: LiveFrame) {
       w.number(frame.transferId, 8);
       w.number(purposeCodes[frame.purpose], 1);
       w.number(frame.totalBytes, 8);
-      w.digest(frame.digest);
+      w.hex(frame.digest);
       if (frame.purpose === "initial-sync") w.number(frame.appliedThroughJournalCursor, 8);
       if (frame.purpose === "submit-update") {
         w.string(frame.deliveryId);
@@ -593,7 +589,7 @@ function payload(w: Writer, frame: LiveFrame) {
     case "result": {
       const identity = frame.result === "success" ? frame.ack : frame;
       w.string(identity.deliveryId);
-      w.digest(identity.updateDigest);
+      w.hex(identity.updateDigest);
       if (frame.result === "success") {
         w.number(1, 1);
         w.number(frame.ack.journalCursor, 8);
@@ -653,11 +649,7 @@ function decodeFrame(value: Uint8Array, maxFrameBytes: number, copyChunk: boolea
         overflow <= 1 &&
           count === (bytes.length - LIVE_MEMBERSHIP_BASE_BYTES) / LIVE_MEMBERSHIP_MEMBER_BYTES,
       );
-      const members = Array.from({ length: count }, () =>
-        Array.from(r.raw(LIVE_MEMBERSHIP_MEMBER_BYTES), (byte) =>
-          byte.toString(16).padStart(2, "0"),
-        ).join(""),
-      );
+      const members = Array.from({ length: count }, () => r.hex(LIVE_MEMBERSHIP_MEMBER_BYTES));
       requireFrame(new Set(members).size === members.length);
       frame = { kind, revision, overflow: overflow === 1, members };
       break;
@@ -675,7 +667,7 @@ function decodeFrame(value: Uint8Array, maxFrameBytes: number, copyChunk: boolea
         kind,
         transferId,
         totalBytes: integer(r.number(8), true),
-        digest: r.digest(),
+        digest: r.hex(),
       } as const;
       if (purpose === "initial-sync")
         frame = { ...common, purpose, appliedThroughJournalCursor: r.number(8) };
@@ -737,7 +729,7 @@ function decodeFrame(value: Uint8Array, maxFrameBytes: number, copyChunk: boolea
       break;
     case "result": {
       const deliveryId = parseLiveUpdateIdentifier(r.string(LIVE_UPDATE_IDENTIFIER_MAX_BYTES));
-      const updateDigest = r.digest();
+      const updateDigest = r.hex();
       const tag = r.number(1);
       if (tag === 1) {
         const journalCursor = r.number(8),
@@ -793,17 +785,8 @@ export interface LiveFrameSync {
   readonly hostVector: Uint8Array;
   readonly missingStateUpdate: Uint8Array;
 }
-const bindingFields = [
-  "workspaceId",
-  "mainVersionId",
-  "objectId",
-  "lineageClaimId",
-  "currentPath",
-  "selectorPaths",
-  "restoreFenceGeneration",
-] as const;
 function bindingSnapshot(value: unknown) {
-  const result = record(value, bindingFields);
+  const result = record(value, LIVE_OBJECT_BINDING_FIELDS);
   const paths = result.selectorPaths;
   requireFrame(Array.isArray(paths) && Object.getPrototypeOf(paths) === Array.prototype);
   const count = integer(Object.getOwnPropertyDescriptor(paths, "length")?.value, true);
@@ -1272,20 +1255,16 @@ export function createLiveFrameSession(
     },
     close,
     usage() {
-      const usage = (side: Direction) => ({
-        queuedBytes: side.queuedBytes,
-        queuedFrames: side.queuedFrames,
-        controlBytes: side.controlBytes,
-        controlFrames: side.controlFrames,
-        promisedBytes: side.grantedBytes - side.chargedBytes,
-        promisedFrames: side.grantedFrames - side.chargedFrames,
-      });
+      const side = sides[role];
       return {
         closed: terminal,
         live,
-        assemblyBytes,
-        incoming: usage(sides[opposite(role)]),
-        outgoing: usage(sides[role]),
+        outgoing: {
+          queuedBytes: side.queuedBytes,
+          queuedFrames: side.queuedFrames,
+          promisedBytes: side.grantedBytes - side.chargedBytes,
+          promisedFrames: side.grantedFrames - side.chargedFrames,
+        },
       };
     },
   };

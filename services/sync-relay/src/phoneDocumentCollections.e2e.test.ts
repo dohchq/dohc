@@ -6,21 +6,16 @@ import { join } from "node:path";
 import { getCACertificates, setDefaultCACertificates } from "node:tls";
 import { derivedRecordId } from "@dohc/automation-executor/record-ids";
 import { afterAll, afterEach, beforeAll, describe, expect, it, vi } from "vitest";
-import { WebSocket } from "ws";
 import * as Y from "yjs";
-import type { LiveObjectBinding } from "@dohc/live-session-contract/live-object-binding";
 import { serveFetchHandler, TokenBucketLimiter } from "@dohc/service-http";
 import {
   UnauthorizedError,
   type AccountSession,
   type ResolveAccountSession,
-  type ResolveActor,
-  type StoredAccountSession,
 } from "@dohc/workspace-auth/session";
 import { VersionedLiveAdapter } from "@dohc/workspace-engine-client";
 import { documentEditUpdate } from "@dohc/ydoc-projection";
 
-import { createNamedLiveProvider } from "@dohc/ydoc-projection/named-live-provider";
 import { mintLocalhostCa } from "../../share-web/src/testing/localhostCa";
 import { openLiveDaemonWorkspace } from "../../../apps/desktop/e2e/helpers/daemonSeed";
 import { requireEngineBinaryOrSkip } from "../../../apps/desktop/src/testing/engineBinary";
@@ -37,15 +32,7 @@ import {
   authorizeAutomationReplication,
 } from "./automationReplicaCredential";
 import { DiscussionActivityHub } from "./discussionActivity";
-import { createLiveConnectionAdmission } from "./liveConnectionAdmission";
 import { createNamedFrameChanges } from "./liveHostChanges";
-import { createLiveRooms, LiveRoomBindingEndedError } from "./liveRoom";
-import { createLiveTickets } from "./liveTickets";
-import { parseNamedLiveConfig } from "./namedLiveConfig";
-import { captureOwnerLiveFrameHost } from "./namedLiveFrameHost";
-import { createLiveHostReports } from "./namedLiveHostReports";
-import { createOwnerLiveRoutes } from "./namedLiveRoutes";
-import { createPhonePages, type PhonePages } from "./phonePages";
 import { initializeRelayDeployment, openRelayDeployment } from "./relayDeployment";
 import { selfHostLiveProfile } from "./selfHostLiveProfile";
 import { selfHostedLiveHostId, startSelfHostedLiveHost } from "./selfHostedLiveHost";
@@ -55,13 +42,11 @@ import { startServerCopies, type ServerCopies } from "./serverCopies";
 import { authorizeServiceHostReplication } from "./serviceHostCredential";
 import { createServiceHostReplication } from "./serviceHostReplication";
 import type { StorageContext } from "./storage/context";
-import { LIVE_ROOM_EDITS } from "./storage/liveRoomEdits";
-import { closeTestStorages, tempRoot } from "./testing";
+import { closeTestStorages, resolveTestActor, tempRoot } from "./testing";
 
 const engine = requireEngineBinaryOrSkip();
 const SERVICE_HOST_PREFIX = "dohc-service-v1.";
 const LINK_KEY = "doc-collections-e2e-link-key-32bytes";
-const EXCHANGE_KEY = "doc-collections-e2e-exchange-32bytes";
 const OWNER = "owner-1";
 const WORKSPACE = "workspace-doc-cols";
 
@@ -86,14 +71,6 @@ afterEach(async () => {
   for (const close of cleanup.splice(0).reverse()) await close();
   await closeTestStorages();
 });
-
-const resolveActor: ResolveActor = (request, workspaceId) => {
-  const match = /^Bearer test:([A-Za-z0-9_.:-]+)$/u.exec(
-    request.headers.get("authorization") ?? "",
-  );
-  if (!match) throw new UnauthorizedError();
-  return { userId: match[1]!, workspaceId };
-};
 
 const resolvePhoneSession: ResolveAccountSession = async (request) => {
   const match = /^Bearer session:([\w-]+):([\w-]+)$/u.exec(
@@ -155,19 +132,6 @@ async function startRealStack() {
   const activity = new DiscussionActivityHub();
   const frameChanges = createNamedFrameChanges(64);
   const sessionExpiry = Date.now() + 3_600_000;
-  const storedSessions = new Map<string, StoredAccountSession>([
-    ["phone-1", { userId: OWNER, expiresAtMs: sessionExpiry, clientKind: "phone" }],
-    ["phone-2", { userId: OWNER, expiresAtMs: sessionExpiry, clientKind: "phone" }],
-  ]);
-  const accountSessions = {
-    read: async (ids: readonly string[]) =>
-      new Map(
-        ids.flatMap((id): Array<[string, StoredAccountSession]> => {
-          const found = storedSessions.get(id);
-          return found ? [[id, found]] : [];
-        }),
-      ),
-  };
   const resolvePhoneSessionLocal: ResolveAccountSession = async (req) => ({
     ...(await resolvePhoneSession(req)),
     expiresAtMs: sessionExpiry,
@@ -175,18 +139,14 @@ async function startRealStack() {
 
   let copies: ServerCopies | undefined;
   let selfHost: Awaited<ReturnType<typeof startSelfHostedLiveHost>> | undefined;
-  let phonePages: PhonePages | undefined;
-  let rooms: ReturnType<typeof createLiveRooms> | undefined;
 
   const relay = createSyncRelayHandler({
     storage,
     discussionActivity: activity,
-    resolveActor,
+    resolveActor: resolveTestActor,
     resolvePhoneCapableAccountSession: resolvePhoneSessionLocal,
     serverCopies: () => copies,
-    phonePages: () => phonePages,
     liveHost: () => selfHost,
-    liveRooms: () => rooms,
     accountOperationRateLimiter: new TokenBucketLimiter(1000, 1000, 100),
     relayPublicOrigin: "https://127.0.0.1",
   });
@@ -251,83 +211,6 @@ async function startRealStack() {
   });
   cleanup.push(() => selfHost!.close());
 
-  const captureNative = async (binding: LiveObjectBinding, signal: AbortSignal) => {
-    const current = selfHost!.current();
-    if (!current) throw new Error("Self-hosted live host unavailable.");
-    return current.captureNative(binding, signal);
-  };
-  const tickets = createLiveTickets({
-    storage,
-    audience: origin,
-    key,
-    hostReports: createLiveHostReports({ storage, captureNative }),
-  });
-  const namedLiveConfig = parseNamedLiveConfig(profile.namedLive);
-  const bounds = namedLiveConfig.host;
-  rooms = createLiveRooms({
-    storage,
-    maxUpdateBytes: Math.min(bounds.maxSubmissionBytes, bounds.maxAppliedUpdateBytes),
-    maxNoteBytes: bounds.maxAdmissionBytes,
-    maxAppliedBytes: Math.min(bounds.maxSubmissionBytes, bounds.maxAppliedUpdateBytes),
-    policy: namedLiveConfig.validation,
-    validate: namedLiveConfig.validate,
-    saveEveryMs: 100,
-    async openSaver(document, signal) {
-      const ownerUserId = storage.workspaces.owner(document.workspaceId);
-      if (!ownerUserId) throw new Error("Workspace has no owner.");
-      const current = storage.resolveCurrentLiveDocumentBinding({
-        document,
-        actor: { kind: "owner", userId: ownerUserId },
-      });
-      if (current.kind !== "current")
-        throw current.reason === "stale-document"
-          ? new LiveRoomBindingEndedError()
-          : new Error("Owner binding is not current.");
-      return captureOwnerLiveFrameHost({
-        authenticatedUserId: ownerUserId,
-        storage,
-        native: await captureNative(current.binding, signal),
-        bounds,
-        validate: namedLiveConfig.validate,
-      });
-    },
-  });
-  cleanup.push(() => rooms!.close());
-
-  const ownerLive = createOwnerLiveRoutes({
-    rooms,
-    storage,
-    resolveAccountSession: resolvePhoneSessionLocal,
-    accountSessions,
-    tickets,
-    hosts: new Set([`127.0.0.1:${port}`]),
-    publicOrigin: origin,
-    exchangeKey: EXCHANGE_KEY,
-    limits: namedLiveConfig.transport,
-    frames: namedLiveConfig.frames,
-    bounds,
-    validate: namedLiveConfig.validate,
-    captureNative,
-    admission: createLiveConnectionAdmission(),
-  });
-  cleanup.push(() => ownerLive.close());
-  server.on("upgrade", (req, socket, head) => {
-    if (/^\/sync\/workspaces\/[^/]+\/live\/owner(?:\?|$)/u.test(req.url ?? ""))
-      void ownerLive.handleUpgrade(req, socket, head).catch(() => socket.destroy());
-    else socket.destroy();
-  });
-
-  phonePages = createPhonePages({
-    storage,
-    history: deployment.history,
-    host: selfHost,
-    supported: () => true,
-    tickets,
-    sessions: accountSessions,
-    nowMs: () => Date.now(),
-    editorLimits: profile.editor,
-  });
-
   copies = await startServerCopies({
     storage,
     root: copiesRoot,
@@ -349,15 +232,11 @@ async function startRealStack() {
     streamIdentity: "stream-1",
   });
 
-  const phoneOp = async <T = unknown>(
-    operation: string,
-    args: Record<string, unknown>,
-    sessionId = "phone-1",
-  ) => {
+  const phoneOp = async <T = unknown>(operation: string, args: Record<string, unknown>) => {
     const response = await fetch(`${origin}/sync/${WORKSPACE}/ops/${operation}`, {
       method: "POST",
       headers: {
-        authorization: `Bearer session:${OWNER}:${sessionId}`,
+        authorization: `Bearer session:${OWNER}:phone-1`,
         "content-type": "application/json",
       },
       body: JSON.stringify(args),
@@ -365,115 +244,6 @@ async function startRealStack() {
     const text = await response.text();
     expect(response.status, `${operation}: ${text}`).toBe(200);
     return (JSON.parse(text) as { ok: true; result: T }).result;
-  };
-
-  const openPhoneLive = async (path: string, sessionId = "phone-1") => {
-    type OpenAnswer =
-      | {
-          status: "ready";
-          objectId: string;
-          lineageClaimId: string;
-          ticket: string;
-          editorLimits: typeof profile.editor;
-        }
-      | { status: "preparing" }
-      | { status: "refused"; reason: string };
-    let ready: Extract<OpenAnswer, { status: "ready" }> | undefined;
-    await vi.waitFor(
-      async () => {
-        const answer = await phoneOp<OpenAnswer>("openPage", { path }, sessionId);
-        if (answer.status === "refused") throw new Error(`openPage refused: ${answer.reason}`);
-        expect(answer.status).toBe("ready");
-        if (answer.status === "ready") ready = answer;
-      },
-      { timeout: REAL_DAEMON_DEADLINE_MS, interval: 100 },
-    );
-    const wsUrl = `${origin.replace(/^https:/, "wss:")}/sync/workspaces/${WORKSPACE}/live/owner?objectId=${encodeURIComponent(ready!.objectId)}&lineageClaimId=${encodeURIComponent(ready!.lineageClaimId)}`;
-    const ws = new WebSocket(wsUrl, ["dohc-live-v1", `dohc-live-ticket.${ready!.ticket}`], {
-      headers: { authorization: `Bearer session:${OWNER}:${sessionId}` },
-      ca: ca.ca,
-    });
-    ws.binaryType = "arraybuffer";
-    const earlyFrames: Uint8Array[] = [];
-    let route: ReturnType<ReturnType<typeof createNamedLiveProvider>["connect"]> | null = null;
-    ws.on("message", (data) => {
-      const bytes =
-        data instanceof ArrayBuffer
-          ? new Uint8Array(data)
-          : Buffer.isBuffer(data)
-            ? new Uint8Array(data.buffer, data.byteOffset, data.byteLength)
-            : null;
-      if (!bytes) return;
-      if (route) route.receive(bytes);
-      else earlyFrames.push(bytes.slice());
-    });
-    await new Promise<void>((resolve, reject) => {
-      ws.once("open", () => resolve());
-      ws.once("error", reject);
-    });
-    const provider = createNamedLiveProvider(ready!.editorLimits.provider, {
-      workspaceId: WORKSPACE,
-      objectId: ready!.objectId,
-    });
-    route = provider.connect({
-      send: (bytes) =>
-        new Promise<void>((resolve, reject) => {
-          ws.send(bytes, (error) => (error ? reject(error) : resolve()));
-        }),
-      close: () => ws.close(),
-    });
-    for (const frame of earlyFrames.splice(0)) route.receive(frame);
-    const closed = new Promise<void>((resolve) => ws.once("close", () => resolve()));
-    await vi.waitFor(() => expect(provider.state().status).toBe("live"), {
-      timeout: REAL_DAEMON_DEADLINE_MS,
-      interval: 50,
-    });
-    const waitAck = async () => {
-      await vi.waitFor(
-        () => {
-          const s = provider.state();
-          if (s.status === "quarantined" || s.status === "disconnected")
-            throw new Error(`provider stopped: ${JSON.stringify(s)}`);
-          expect(s.pendingUpdates).toBe(0);
-          expect(s.status).toBe("live");
-        },
-        { timeout: 10_000, interval: 50 },
-      );
-    };
-    return {
-      ready: ready!,
-      provider,
-      waitAck,
-      async editBody(replacement: string) {
-        const update = documentEditUpdate(
-          Y.encodeStateAsUpdate(provider.doc),
-          { replacement },
-          { keepBlocks: false },
-        );
-        if (!(update instanceof Uint8Array)) throw new Error("documentEditUpdate failed");
-        Y.applyUpdate(provider.doc, update);
-        await waitAck();
-      },
-      async waitSettled(expectedSubstring: string) {
-        await vi.waitFor(
-          async () => {
-            const pending = storage.db
-              .prepare(
-                `SELECT COUNT(*) AS count FROM ${LIVE_ROOM_EDITS} WHERE workspace_id=? AND object_id=?`,
-              )
-              .get(WORKSPACE, ready!.objectId) as { count: number };
-            expect(pending.count).toBe(0);
-            const doc = await phoneOp<{ markdown?: string }>("documentRead", { path });
-            expect(doc.markdown).toContain(expectedSubstring);
-          },
-          { timeout: REAL_DAEMON_DEADLINE_MS, interval: 100 },
-        );
-      },
-      async disconnect() {
-        provider.close();
-        await closed;
-      },
-    };
   };
 
   const connectDesktop = async (name: string) => {
@@ -489,7 +259,7 @@ async function startRealStack() {
       rustEngineSessions: desktop.sessions,
     });
     cleanup.push(() => capture.stop());
-    const relayConn = { baseUrl: origin, token: `test:${OWNER}` };
+    const relayConn = { baseUrl: origin, token: `user:${OWNER}` };
     const relayClient = desktop.relay.bind({ ...desktop.workspace, relay: relayConn });
     const probe = await probeRelayWorkspace({ workspaceId: WORKSPACE, relay: relayConn });
     await bootstrapJoinedWorkspace({
@@ -503,7 +273,7 @@ async function startRealStack() {
     return { root: desktopRoot, desktop, capture, pull, push };
   };
 
-  return { root, origin, storage, phoneOp, openPhoneLive, connectDesktop };
+  return { storage, phoneOp, connectDesktop };
 }
 
 describe.skipIf(engine.missing)(

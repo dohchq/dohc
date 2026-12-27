@@ -1,15 +1,15 @@
-import { retainedCollectionFieldWritePaths } from "./collections/recordFieldWrites";
-import { retainedOrphanedDraftPaths } from "./orphanedDrafts";
+import { restoreReviewPaths } from "./restoreReviewPaths";
 import { useEffect, useRef, useState } from "react";
-import type {
-  StopAndRestoreResult,
-  StopAndRestoreTarget,
-  UndoStopAndRestoreResult,
-} from "../ipc/bridgeContract";
+import type { StopAndRestoreTarget, UndoStopAndRestoreResult } from "../ipc/bridgeContract";
 import { bridge } from "./bridge";
 import { Overlay } from "./Overlay";
 import { DangerButton, PrimaryButton, SecondaryButton } from "./ui/controls";
-import { useStopAndRestore } from "./canvas/useStopAndRestoreState";
+import {
+  keyOf,
+  otherKept,
+  type Restored,
+  useStopAndRestore,
+} from "./canvas/useStopAndRestoreState";
 export { useStopAndRestore };
 import { useRequestSequence } from "./useRequestSequence";
 import { restoreRulesUnreadableWords } from "./workbench/HistoryPolicyStates";
@@ -34,10 +34,6 @@ export interface StopTarget {
   label: string;
 }
 
-const keyOf = (target: StopAndRestoreTarget): string =>
-  target.kind === "person" ? `person:${target.userId}` : `link:${target.grantId}`;
-
-type Restored = Extract<StopAndRestoreResult, { status: "restored" }>;
 type State =
   | { kind: "loading" }
   | { kind: "choose"; targets: StopTarget[] }
@@ -58,10 +54,6 @@ export interface StopAndRestoreSession {
 
 const plural = (count: number, one: string, many: string) => `${count} ${count === 1 ? one : many}`;
 
-/** The changes runs kept other than fields; `runChangesKept` includes both field counts. */
-const otherKept = (result: Restored): number =>
-  result.runChangesKept - result.keptFields.length - result.fieldsMissing;
-
 // The owner's links in pages of 1,000; the dialog reads this many at most.
 const MAX_LINK_PAGES = 5;
 
@@ -75,7 +67,6 @@ export function StopAndRestoreDialog({
   onBeforeRestore,
   onRestored,
   onOpenFile,
-  onOpenCollection,
   onError,
   onSettled,
 }: {
@@ -90,7 +81,6 @@ export function StopAndRestoreDialog({
   onBeforeRestore(): Promise<() => void>;
   onRestored(): void;
   onOpenFile(path: string): void;
-  onOpenCollection(path: string): void;
   /**
    * The shell's toast and Notices row, with Try again. Each person or link
    * has one row, `identity`, which a newer failure replaces.
@@ -225,12 +215,7 @@ export function StopAndRestoreDialog({
         workspaceId,
         target: chosen.target,
         label: chosen.label,
-        reviewPaths: [
-          ...new Set([
-            ...retainedCollectionFieldWritePaths(workspaceId),
-            ...retainedOrphanedDraftPaths(workspaceId),
-          ]),
-        ],
+        reviewPaths: restoreReviewPaths(workspaceId),
       });
       if (result.status === "waiting") {
         if (request.isCurrent(token))
@@ -309,12 +294,7 @@ export function StopAndRestoreDialog({
           ? await bridge().undoStopAndRestore({
               workspaceId,
               target: chosen.target,
-              reviewPaths: [
-                ...new Set([
-                  ...retainedCollectionFieldWritePaths(workspaceId),
-                  ...retainedOrphanedDraftPaths(workspaceId),
-                ]),
-              ],
+              reviewPaths: restoreReviewPaths(workspaceId),
               restoredMomentIds: restored.map((file) => file.restoredMomentId),
             })
           : { files: [], errorMessage: null };
@@ -467,7 +447,6 @@ export function StopAndRestoreDialog({
           result={state.result}
           undone={state.undone}
           onOpenFile={onOpenFile}
-          onOpenCollection={onOpenCollection}
         />
       ) : null}
       <div className="mt-4 flex justify-end gap-2">
@@ -565,13 +544,11 @@ function Outcome({
   result,
   undone,
   onOpenFile,
-  onOpenCollection,
 }: {
   words: Words;
   result: Restored;
   undone: boolean;
   onOpenFile(path: string): void;
-  onOpenCollection(path: string): void;
 }) {
   const files = plural(result.restored.length, "file", "files");
   const fields = result.keptFields.length + result.fieldsMissing;
@@ -667,8 +644,14 @@ function Outcome({
                     type="button"
                     onClick={() => {
                       if (kept.path !== null) {
-                        if (kept.recordId !== null) onOpenCollection(kept.path);
-                        else onOpenFile(kept.path);
+                        // A dataset run names the Collection folder. A document run names the record file.
+                        onOpenFile(
+                          kept.recordId === null
+                            ? kept.path
+                            : kept.path === "."
+                              ? "dataset.json"
+                              : `${kept.path}/dataset.json`,
+                        );
                       }
                     }}
                     className="max-w-full truncate rounded-md px-1 text-left text-[12px] text-ink hover:bg-hover"

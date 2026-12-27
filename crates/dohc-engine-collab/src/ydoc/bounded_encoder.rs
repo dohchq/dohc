@@ -39,10 +39,6 @@ impl Write for BoundedEncoder {
             self.bytes.extend_from_slice(bytes);
         }
     }
-
-    fn write_u8(&mut self, byte: u8) {
-        self.write_all(&[byte]);
-    }
 }
 
 impl Encoder for BoundedEncoder {

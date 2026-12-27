@@ -11,6 +11,7 @@ import {
 } from "./shareFilter";
 import { accountIsFenced, workspaceIsDeleted } from "./storage/accountDeletion";
 import { threadShownOnPhone } from "./storage/accountFeed";
+import { chatShareResolver } from "./storage/chatShareResolver";
 import type { StorageContext } from "./storage/context";
 
 export type ChatMessageReason = "mention" | "dm" | "reply" | "agent";
@@ -80,21 +81,6 @@ export function readPushMessage(storage: StorageContext, relaySeq: number): Push
     authorUserId: payload.authorKind === "link" ? null : String(payload.authorUserId),
     linkPrincipalId: payload.authorKind === "link" ? String(payload.linkPrincipalId) : null,
     senderLabel: pushPlainText(payload.authorDisplayName, "Someone"),
-  };
-}
-
-export function pushChatResolver(
-  storage: StorageContext,
-  workspaceId: string,
-): ChatShareThreadResolver {
-  return {
-    channelKind: (id) => storage.findChannelCreateKind(workspaceId, id),
-    threadChannelWireId: (id) => storage.findThreadCreateChannelWireId(workspaceId, id),
-    threadFileBinding: (id) => storage.findThreadCreateFileBinding(workspaceId, id),
-    objectCurrentPath: (id) => storage.objectCurrentPath(workspaceId, id),
-    objectIdAtPath: (path) => storage.objectIdAtPath(workspaceId, path),
-    messageDeleted: (threadId, messageId) =>
-      storage.messageDeleted(workspaceId, threadId, messageId),
   };
 }
 
@@ -192,7 +178,7 @@ export function chatNoticeReached(
       userId,
       shareId,
       JSON.stringify({ threadId }),
-      pushChatResolver(storage, workspaceId),
+      chatShareResolver(storage, workspaceId),
     ) !== null
   );
 }
@@ -227,7 +213,7 @@ export function pushMessageAccess(
 ): ChatMessageAccess | null {
   const { workspaceId, threadId } = message;
   if (accountIsFenced(storage, userId) || workspaceIsDeleted(storage, workspaceId)) return null;
-  const resolver = pushChatResolver(storage, workspaceId);
+  const resolver = chatShareResolver(storage, workspaceId);
   const channel = resolver.threadChannelWireId(threadId);
   const channelKind = (channel && resolver.channelKind(channel)) || null;
   if (storage.workspaces.isOwnedBy(workspaceId, userId)) {

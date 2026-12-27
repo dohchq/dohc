@@ -28,10 +28,9 @@ export const REAL_DAEMON_TEST_TIMEOUT_MS = 3 * REAL_DAEMON_DEADLINE_MS;
 /** Creates sessions for tests that start a real engine daemon. */
 export function createRealDaemonWorkspaceSessions(
   source: EngineDaemonClientSource,
-  options: { workspaceOpenDeadlineMs?: number } = {},
 ): EngineWorkspaceSessions {
   return new EngineWorkspaceSessions(source, {
-    workspaceOpenDeadlineMs: options.workspaceOpenDeadlineMs ?? REAL_DAEMON_DEADLINE_MS,
+    workspaceOpenDeadlineMs: REAL_DAEMON_DEADLINE_MS,
   });
 }
 

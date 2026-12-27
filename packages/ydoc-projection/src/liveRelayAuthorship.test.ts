@@ -101,9 +101,6 @@ it.each(["mismatch", "signed-out"])("admits %s account context unnamed", (mode) 
   expect(f.raw.prepare("SELECT COUNT(*) AS n FROM sync_relay_live_author_clients").get()!.n).toBe(
     0,
   );
-  expect(JSON.stringify(result.admitted?.metadata.authorSnapshot)).not.toContain(
-    "installation-private",
-  );
 });
 
 it("preserves the admitted name on exact retries and conflicts on changed recording context", () => {

@@ -2,7 +2,6 @@ import { useEffect, useId, useRef, useState, type ReactNode, type Ref } from "re
 import {
   ChevronLeft,
   ChevronRight,
-  CircleAlert,
   Clock,
   Eye,
   Info,
@@ -37,13 +36,14 @@ import { AgentLinkAppMenu } from "../agentLinkApps";
 import { bridge } from "../bridge";
 import { ipcErrorMessage } from "../ipcError";
 import { Overlay } from "../Overlay";
-import { relativeTime } from "../relativeTime";
+import { relativeTime } from "@dohc/interface-words/notices";
 import { formatChatTime } from "../time";
 import { ConfirmDialog, FOCUS_RING } from "../ui/ConfirmDialog";
-import { Pill, PrimaryButton, SecondaryButton } from "../ui/controls";
+import { FieldError, Pill, PrimaryButton, SecondaryButton } from "../ui/controls";
 import { CopyButton } from "../ui/CopyButton";
 import { Menu, MENU_SEPARATOR } from "../ui/Menu";
 import { SegmentedControl } from "../ui/SegmentedControl";
+import { agentPresentation } from "../workbench/actorPresentation";
 import { ChatAvatar } from "../workbench/ChatAvatar";
 import { BOX, PageRow, ROW, SECTION, VALUE } from "./AgentPage";
 import { HueControl } from "./SettingRow";
@@ -64,9 +64,6 @@ const REACH_SHOWN = {
   comment: { icon: MessageSquare, label: LEVELS.comment },
   edit: { icon: Pencil, label: LEVELS.edit },
 } as const;
-
-const REACH_MEANINGS = accountWords.agentReachMeanings;
-const outsideDohcWords = accountWords.agentOutsideDohc;
 
 // A joined row offers no Edit. The roster gives no member's level, so it
 // offers Comment even to a member who holds only View.
@@ -104,7 +101,7 @@ function ReachNotes(props: { joined: boolean; className?: string }) {
   return (
     <div className={`flex flex-col gap-1 ${props.className ?? ""}`}>
       <p data-testid="personal-agent-reach-meanings" className="m-0 text-[12px] text-muted">
-        {REACH_MEANINGS}
+        {accountWords.agentReachMeanings}
       </p>
       {props.joined ? (
         <p data-testid="personal-agent-joined-note" className="m-0 text-[12px] text-muted">
@@ -334,17 +331,12 @@ export function PersonalReachSheet(props: {
           className="m-0 flex items-start gap-2 rounded-lg bg-panel-2 px-3 py-2 text-[12px] text-muted"
         >
           <Info size={14} aria-hidden className="mt-0.5 shrink-0 text-subtle" />
-          <span className="min-w-0">{outsideDohcWords(agent.name)}</span>
+          <span className="min-w-0">{accountWords.agentOutsideDohc(agent.name)}</span>
         </p>
         {failure ? (
-          <p
-            role="alert"
-            data-testid="personal-agent-reach-error"
-            className="m-0 flex items-start gap-1.5 text-[12px] text-danger"
-          >
-            <CircleAlert size={12} aria-hidden className="mt-0.5 shrink-0" />
+          <FieldError id={`${id}-error`} testId="personal-agent-reach-error">
             <span className="min-w-0">{failure}</span>
-          </p>
+          </FieldError>
         ) : null}
         <div className="flex items-center justify-end gap-2">
           <SecondaryButton
@@ -461,7 +453,7 @@ export function PersonalAgentPage(props: {
         <ChatAvatar
           name={agent.name}
           kind="agent"
-          presentation={{ group: "", hue: agent.hue === "olive" ? null : agent.hue, self: false }}
+          presentation={agentPresentation(agent.hue)}
           size="post"
           className={signedOut ? "opacity-50" : undefined}
         />
@@ -630,7 +622,7 @@ export function PersonalAgentPage(props: {
             className="m-0 mt-3 flex items-start gap-2 rounded-lg bg-panel-2 px-3 py-2 text-[12px] text-muted"
           >
             <Info size={14} aria-hidden className="mt-0.5 shrink-0 text-subtle" />
-            <span className="min-w-0">{outsideDohcWords(agent.name)}</span>
+            <span className="min-w-0">{accountWords.agentOutsideDohc(agent.name)}</span>
           </p>
         </>
       )}

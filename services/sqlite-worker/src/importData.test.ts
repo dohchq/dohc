@@ -76,6 +76,38 @@ describe("sqlite worker data imports", () => {
     expect(await readTable(result.bytes, result.tableName)).toEqual(rows);
   });
 
+  it("preserves sparse JSON columns and booleans alongside text", async () => {
+    const engine = await createSqliteEngine();
+    const result = await engine.materializeImport({
+      name: "mixed.jsonl",
+      mediaType: "application/x-ndjson",
+      body: '{"constructor":"tea","value":true}\n{"value":"yes"}\n{"value":false}',
+      tableName: "rows",
+    });
+    if (!result.ok) throw new Error(result.message);
+    expect(await readTable(result.bytes, result.tableName)).toEqual([
+      { id: "row_1", constructor: "tea", value: "true" },
+      { id: "row_2", constructor: null, value: "yes" },
+      { id: "row_3", constructor: null, value: "false" },
+    ]);
+  });
+
+  it("splits tab-separated records and reserves later IDs before filling gaps", async () => {
+    const engine = await createSqliteEngine();
+    const result = await engine.materializeImport({
+      name: "names.tsv",
+      mediaType: "text/plain",
+      body: 'id\tname\n\t"Lee, Jo"\nrow_1\tSam\nrow_1_2\tMax',
+      tableName: "rows",
+    });
+    if (!result.ok) throw new Error(result.message);
+    expect(await readTable(result.bytes, result.tableName)).toEqual([
+      { id: "row_1", name: "Sam" },
+      { id: "row_1_2", name: "Max" },
+      { id: "row_1_3", name: "Lee, Jo" },
+    ]);
+  });
+
   it("refuses a CSV that repeats an id", async () => {
     const engine = await createSqliteEngine();
     await expect(

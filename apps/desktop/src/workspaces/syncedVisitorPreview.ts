@@ -5,7 +5,7 @@ import {
   type AppBackendRuntimeOptions,
   type JsonValue,
 } from "@dohc/app-backend-runtime";
-import { missingUndo } from "@dohc/app-backend-runtime/dataset-host";
+import { refusedDatasetResult } from "@dohc/app-backend-runtime/dataset-host";
 import { orderedRequestIds } from "@dohc/app-backend-runtime/supervisor";
 import {
   APP_BACKEND_OPERATION_FILES,
@@ -13,23 +13,25 @@ import {
   appBackendFileSignatureMatches,
   appBackendLimit,
   parseAppBackendInvokeRequest,
-  parseAppBackendUploadMeta,
   type AppBackendFile,
 } from "@dohc/security-contract/app-backend";
-import {
-  parseDatasetAttemptRequest,
-  type DatasetAttemptResult,
-  type DatasetPendingAttempt,
+import type {
+  DatasetAttemptResult,
+  DatasetPendingAttempt,
 } from "@dohc/security-contract/dataset-attempts";
 import type { AppDatasetCapability } from "@dohc/security-contract/app-publication";
 import type { DatasetRevision } from "@dohc/security-contract/dataset";
+import { contractRefusal } from "@dohc/security-contract/dataset-contract";
+import { dohcDatasetOperations } from "@dohc/security-contract/dataset-operations";
 import {
   LocalAppConflictError,
   LocalAppUnavailableError,
   type AppPreviewVisitor,
   type LocalAppAction,
 } from "./localAppLaunch";
-import { selectDatasetCapability } from "./localDatasetApps";
+import { runWithFieldNames } from "./appFieldNames";
+import { abortable } from "../window/browserSessionControl";
+import { parseAppAttempt, parseAppUpload, selectDatasetCapability } from "./localDatasetApps";
 
 export interface SyncedVisitorPreviewSeed {
   snapshotBytes: Uint8Array;
@@ -43,6 +45,8 @@ export interface SyncedVisitorPreviewSource {
     datasetId: string;
     revision: number;
     revisionSha256: string;
+    /** Whether the app names fields. */
+    fieldNames?: true;
     signal: AbortSignal;
   }): Promise<SyncedVisitorPreviewSeed | null>;
 }
@@ -52,8 +56,8 @@ const MAX_PREVIEW_DATABASE_BYTES = 16 * 1024 * 1024;
 const MAX_PREVIEW_FILES_PER_DATASET = APP_BACKEND_OPERATION_FILES;
 const MAX_PREVIEW_FILE_BYTES_PER_DATASET = 16 * 1024 * 1024;
 const PREVIEW_FILE_ID = /^prev_[A-Za-z0-9_-]{16,128}$/;
-const PREVIEW_UNAVAILABLE =
-  "Visitor preview needs this Collection's local copy to finish syncing. Try again in a moment.";
+export const PREVIEW_UNAVAILABLE =
+  "This preview needs this Collection's local copy to finish syncing. Try again in a moment. If the Collection's rules changed, prepare the app again.";
 
 type PreviewStoredFile = {
   file: AppBackendFile;
@@ -65,6 +69,8 @@ type PreviewStoredFile = {
 type PreviewDatasetState = {
   datasetId: string;
   revision: DatasetRevision;
+  /** The operations whose calls name fields: the ones dohc wrote, for an app that asks. */
+  named: ReadonlySet<string>;
   compiledSource: string;
   currentDb: Uint8Array;
   dbRevision: number;
@@ -91,24 +97,6 @@ type PreviewSession = {
 };
 
 const sha256 = (value: unknown) => createHash("sha256").update(JSON.stringify(value)).digest("hex");
-
-function until<T>(promise: Promise<T>, signal: AbortSignal): Promise<T> {
-  if (signal.aborted) return Promise.reject(signal.reason);
-  return new Promise<T>((resolve, reject) => {
-    const onAbort = () => reject(signal.reason);
-    signal.addEventListener("abort", onAbort, { once: true });
-    promise.then(
-      (value) => {
-        signal.removeEventListener("abort", onAbort);
-        resolve(value);
-      },
-      (error) => {
-        signal.removeEventListener("abort", onAbort);
-        reject(error);
-      },
-    );
-  });
-}
 
 function referencedPreviewFileIds(input: unknown): Set<string> {
   const ids = new Set<string>();
@@ -198,6 +186,7 @@ export function createSyncedVisitorPreview(options: {
           datasetId: cap.datasetId,
           revision: cap.revision,
           revisionSha256: cap.revisionSha256,
+          ...(cap.fieldNames ? { fieldNames: true } : {}),
           signal: session.signal,
         });
         if (!seed) throw new LocalAppUnavailableError(PREVIEW_UNAVAILABLE);
@@ -221,6 +210,9 @@ export function createSyncedVisitorPreview(options: {
         const state: PreviewDatasetState = {
           datasetId: cap.datasetId,
           revision: seed.revision,
+          named: cap.fieldNames
+            ? dohcDatasetOperations({ ...seed, definition: seed.revision.definition })
+            : new Set(),
           compiledSource,
           currentDb: new Uint8Array(seed.snapshotBytes),
           dbRevision: 1,
@@ -239,7 +231,7 @@ export function createSyncedVisitorPreview(options: {
         if (session.datasets.get(cap.datasetId) === pending) session.datasets.delete(cap.datasetId);
       });
     }
-    return until(pending, callerSignal);
+    return abortable(pending, callerSignal);
   };
 
   const linkCaller = (visitor: AppPreviewVisitor) => ({
@@ -261,17 +253,48 @@ export function createSyncedVisitorPreview(options: {
   const evaluate = async (
     session: PreviewSession,
     state: PreviewDatasetState,
+    cap: AppDatasetCapability,
     defined: DatasetRevision["definition"]["operations"][number],
     input: JsonValue,
     visitor: AppPreviewVisitor,
     signal: AbortSignal,
     files: AppBackendFile[] = [],
   ) => {
+    const run = async (input: JsonValue) => ({
+      result: await evaluateNow(session, state, defined, input, visitor, signal, files),
+    });
+    if (!state.named.has(defined.name)) return (await run(input)).result;
+    return (
+      await runWithFieldNames(
+        {
+          definition: state.revision.definition,
+          binding: cap,
+          operationId: defined.operationId,
+          input,
+          caller: linkCaller(visitor),
+        },
+        run,
+      )
+    ).result;
+  };
+
+  const evaluateNow = async (
+    session: PreviewSession,
+    state: PreviewDatasetState,
+    defined: DatasetRevision["definition"]["operations"][number],
+    input: JsonValue,
+    visitor: AppPreviewVisitor,
+    signal: AbortSignal,
+    files: AppBackendFile[],
+  ) => {
+    const caller = linkCaller(visitor);
+    const refusedInput = contractRefusal(defined, "input", input, caller.kind);
+    if (refusedInput) throw new AppBackendRuntimeError(refusedInput);
     const evaluated = await evaluateAppOperation(
       {
         source: state.compiledSource,
         operation: defined.name,
-        caller: linkCaller(visitor),
+        caller,
         input,
         nowMs: Date.now(),
         requestId: nextRequestId(),
@@ -283,8 +306,8 @@ export function createSyncedVisitorPreview(options: {
       },
       options.runtime,
     );
-    const undoRefusal = defined.reversedBy !== undefined && missingUndo(defined, evaluated.result);
-    if (undoRefusal) throw new AppBackendRuntimeError(undoRefusal);
+    const refusal = refusedDatasetResult(defined, evaluated.result, caller);
+    if (refusal) throw new AppBackendRuntimeError(refusal);
     if (!defined.readOnly && evaluated.changed && !session.signal.aborted) {
       state.currentDb = evaluated.database;
       state.dbRevision += 1;
@@ -339,22 +362,7 @@ export function createSyncedVisitorPreview(options: {
       if (action === "list" || action === "create")
         throw new Error("This app is not approved for document Collection access.");
       if (action === "attempt") {
-        if (!raw || typeof raw !== "object" || Array.isArray(raw))
-          throw new Error("Invalid pending submission request.");
-        const {
-          authorityRevision,
-          operation: name,
-          dataset,
-          ...rest
-        } = raw as Record<string, unknown>;
-        const parsed = parseDatasetAttemptRequest(rest);
-        const identity = parseAppBackendInvokeRequest({
-          authorityRevision,
-          operation: name,
-          input: {},
-          idempotencyKey: "attempt",
-          ...(Object.hasOwn(raw, "dataset") ? { dataset } : {}),
-        });
+        const { parsed, identity } = parseAppAttempt(raw);
         const cap = selectDatasetCapability(capabilities, identity.dataset);
         const session = getSession(
           sessionKeyFor(publicationId, identity.authorityRevision, visitor),
@@ -405,17 +413,7 @@ export function createSyncedVisitorPreview(options: {
         });
       }
       if (action === "upload") {
-        if (
-          !raw ||
-          typeof raw !== "object" ||
-          Array.isArray(raw) ||
-          !("bytes" in raw) ||
-          !(raw.bytes instanceof Uint8Array)
-        )
-          throw new Error("Invalid app upload.");
-        const { bytes, ...meta } = raw as Record<string, unknown> & { bytes: Uint8Array };
-        const { authorityRevision, ...upload } = parseAppBackendUploadMeta(meta);
-        if (upload.byteLength !== bytes.byteLength) throw new Error("Invalid app upload.");
+        const { bytes, authorityRevision, upload } = parseAppUpload(raw);
         if (!appBackendFileSignatureMatches(upload.contentType, bytes))
           throw new Error("The file's contents do not match its file type.");
         const cap = selectDatasetCapability(capabilities, upload.dataset);
@@ -498,6 +496,7 @@ export function createSyncedVisitorPreview(options: {
           const result = await evaluate(
             session,
             state,
+            cap,
             defined,
             input.input,
             visitor,
@@ -525,19 +524,10 @@ export function createSyncedVisitorPreview(options: {
             attached.push(stored.file);
           }
         }
-        if (attached.length > APP_BACKEND_OPERATION_FILES) {
-          throw new AppBackendLimitError(
-            appBackendLimit(
-              "Action attachments",
-              APP_BACKEND_OPERATION_FILES,
-              attached.length,
-              "files",
-            ),
-          );
-        }
         const result = await evaluate(
           session,
           state,
+          cap,
           defined,
           input.input,
           visitor,
@@ -584,7 +574,7 @@ export function createSyncedVisitorPreview(options: {
       const result = await enqueue(state, async () => {
         activeSignal.throwIfAborted();
         options.assertCurrent();
-        return evaluate(session, state, defined, input.input, visitor, activeSignal);
+        return evaluate(session, state, cap, defined, input.input, visitor, activeSignal);
       });
       activeSignal.throwIfAborted();
       options.assertCurrent();
@@ -621,7 +611,6 @@ export function createSyncedVisitorPreview(options: {
     subscribeDatasetChanges(
       publicationId: string,
       authorityRevision: number,
-      _capabilities: readonly AppDatasetCapability[],
       visitor: AppPreviewVisitor,
       onWake: () => void,
     ): () => void {

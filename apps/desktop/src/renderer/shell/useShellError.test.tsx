@@ -1,11 +1,62 @@
 // @vitest-environment jsdom
 import { act, cleanup, renderHook } from "@testing-library/react";
 import { afterEach, describe, expect, it, vi } from "vitest";
+import { useCrashReport } from "./useCrashReport";
+import { saveAgentColor } from "../workbench/AgentColorPicker";
 import { useShellError } from "./useShellError";
 
 afterEach(() => {
   cleanup();
   localStorage.clear();
+});
+
+describe("notice causes", () => {
+  afterEach(() => vi.unstubAllGlobals());
+  it("keeps the cause of a failed crash report action for Copy details", async () => {
+    const error = new Error("ENOSPC: no space left on device, write");
+    const fail = vi.fn(async () => {
+      throw error;
+    });
+    const report = {
+      revision: 1,
+      through: 1,
+      read: false,
+      source: "window",
+      problems: 1,
+      atMs: 1,
+      text: "Fixture",
+    };
+    vi.stubGlobal("dohcDesktop", {
+      readCrashReport: async () => ({ report, sendTo: "example.com" }),
+      onCrashReportChanged: () => () => undefined,
+      sendCrashReport: fail,
+      dismissCrashReport: fail,
+      markCrashReportRead: fail,
+    });
+    const reportError = vi.fn();
+    const { result } = renderHook(() => useCrashReport({ reportError, showSuccess: vi.fn() }));
+    await act(async () => {});
+    await act(async () => result.current.onSendCrashReport?.());
+    await act(async () => result.current.onDismissCrashReport());
+    await act(async () => result.current.onReadCrashReport());
+    expect(reportError).toHaveBeenCalledTimes(3);
+    for (const [, cause] of reportError.mock.calls) expect(cause).toBe(error);
+  });
+  it("keeps the original failure when saving a color", async () => {
+    const error = new Error("ENOSPC: no space left on device, write");
+    const report = vi.fn();
+    const save = saveAgentColor(
+      {
+        setAgentColor: async () => {
+          throw error;
+        },
+      },
+      "ws",
+      report,
+    );
+    await act(async () => save("group", null));
+    expect(report.mock.calls[0]?.[1]).toBe(error);
+  });
 });
 
 describe("live-editing refusals", () => {
@@ -82,4 +133,19 @@ describe("live-editing refusals", () => {
       'Live editing stopped for "Trip/a.md".',
     );
   });
+});
+
+it("offers a retry before suggesting a key restore when History cannot read or create the key", () => {
+  const { result } = renderHook(() => useShellError("ws-a"));
+  const retry = vi.fn();
+  act(() => result.current.reportSecretKeyUnavailable("key-corrupt", retry));
+
+  const notice = result.current.shellErrors[0]!;
+  expect(notice.message).toContain("read or create the workspace secret key");
+  expect(notice.message).toContain("Check free space and folder permissions, then try again.");
+  expect(notice.message).toContain("If the file is damaged, restore .dohc/engine/secret.key");
+  expect(notice.retry).toBe(retry);
+
+  act(() => result.current.reportSecretKeyUnavailable(null, retry));
+  expect(result.current.shellErrors).toHaveLength(0);
 });

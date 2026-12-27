@@ -32,7 +32,7 @@ import { FeedNotice } from "../src/workspace/FeedNotice";
 import { AndroidHeader } from "../src/AndroidHeader";
 import { UploadProvider } from "../src/home/UploadProvider";
 import { CanvasSession } from "../src/canvas/CanvasSession";
-import { NoticesProvider, useOptionalNoticesActions } from "../src/notices/NoticesState";
+import { NoticesProvider, useNoticesActions } from "../src/notices/NoticesState";
 import {
   HideToast,
   NO_TOAST_DOCK,
@@ -83,17 +83,17 @@ const sampleToast: ToastMessage | null =
     : null;
 
 function WorkspaceToasts({ clearWorkspace }: { clearWorkspace(): void }) {
-  const { currentWorkspaceId, captureQueue, workspaces } = useAccount();
+  const { currentWorkspaceId, captureQueue, workspaces, data } = useAccount();
   const show = useShowToast();
   const router = useRouter();
-  const notices = useOptionalNoticesActions();
-  const prevWorkspace = useRef(currentWorkspaceId);
+  const notices = useNoticesActions();
+  const prevWorkspace = useRef(data?.instance);
   useEffect(() => {
-    if (prevWorkspace.current !== currentWorkspaceId) {
-      prevWorkspace.current = currentWorkspaceId;
+    if (prevWorkspace.current !== data?.instance) {
+      prevWorkspace.current = data?.instance;
       clearWorkspace();
     }
-  }, [currentWorkspaceId, clearWorkspace]);
+  }, [data?.instance, clearWorkspace]);
   const captureState = useSyncExternalStore(captureQueue.subscribe, captureQueue.state);
   const seenSeq = useRef(captureState.lastEvent?.seq ?? 0);
   useEffect(() => {
@@ -107,7 +107,7 @@ function WorkspaceToasts({ clearWorkspace }: { clearWorkspace(): void }) {
       ({ path, objectId }) => router.push(fileRoute("page", ev.workspaceId, path, { objectId })),
     );
     if (toast) show(toast);
-    if (notice) notices?.add(notice);
+    if (notice) notices.add(notice);
   }, [captureState.lastEvent, currentWorkspaceId, workspaces, notices, show, router]);
   return null;
 }
@@ -218,10 +218,14 @@ export default function RootLayout() {
   }, [dark, theme]);
   // iOS fills a sheet with its own material and rounds it; Android's sheet paints nothing, so it takes the raised
   // surface and Material's 28 dp corners.
-  const sheetContent = {
-    backgroundColor: Platform.OS === "android" ? theme.raised : "transparent",
+  const sheet = {
+    presentation: "formSheet" as const,
+    sheetAllowedDetents: "fitToContents" as const,
+    sheetGrabberVisible: true,
+    sheetCornerRadius: Platform.OS === "android" ? 28 : undefined,
+    headerShown: false,
+    contentStyle: { backgroundColor: Platform.OS === "android" ? theme.raised : "transparent" },
   };
-  const sheetCorner = Platform.OS === "android" ? 28 : undefined;
   useEffect(() => {
     openTestRoute?.(router);
   }, [router]);
@@ -262,30 +266,12 @@ export default function RootLayout() {
           <Stack.Screen name="checks" options={{ title: "dohc checks" }} />
           <Stack.Screen name="chat/[id]" />
           {/* An agent's card: a sheet that fits its lines and closes by swiping down or tapping outside it. */}
-          <Stack.Screen
-            name="agent-card"
-            options={{
-              presentation: "formSheet",
-              sheetAllowedDetents: "fitToContents",
-              sheetGrabberVisible: true,
-              sheetCornerRadius: sheetCorner,
-              headerShown: false,
-              contentStyle: sheetContent,
-            }}
-          />
+          <Stack.Screen name="agent-card" options={sheet} />
           <Stack.Screen
             name="settings"
             options={{
               title: accountWords.settings,
-              headerShadowVisible: false,
-              ...(Platform.OS === "ios"
-                ? {
-                    headerLargeTitle: true,
-                    headerTransparent: true,
-                    headerLargeTitleShadowVisible: false,
-                    headerTintColor: theme.ink,
-                  }
-                : {}),
+              ...(Platform.OS === "ios" ? utility : { headerShadowVisible: false }),
             }}
           />
           <Stack.Screen
@@ -343,17 +329,7 @@ export default function RootLayout() {
               ...(Platform.OS === "android" ? { header: AndroidHeader } : {}),
             }}
           />
-          <Stack.Screen
-            name="workspaces"
-            options={{
-              presentation: "formSheet",
-              sheetAllowedDetents: "fitToContents",
-              sheetGrabberVisible: true,
-              sheetCornerRadius: sheetCorner,
-              headerShown: false,
-              contentStyle: sheetContent,
-            }}
-          />
+          <Stack.Screen name="workspaces" options={sheet} />
         </Stack>
         <PageEditors />
       </ThemeProvider>

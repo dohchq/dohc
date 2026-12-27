@@ -1,52 +1,22 @@
 // @vitest-environment jsdom
-import { createElement, createRef } from "react";
-import { act, cleanup, render, screen } from "@testing-library/react";
-import * as Y from "yjs";
+import { createRef } from "react";
+import { act, cleanup } from "@testing-library/react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import type { Editor, TiptapEditorHTMLElement } from "@tiptap/core";
-import { markdownToYDoc, serializeRichdocBody, yDocToMarkdown } from "@dohc/ydoc-projection";
-import { declareBodySequence } from "@dohc/ydoc-projection/body-sequence-yjs";
-import { MarkdownEditor, type MarkdownEditorHandle } from "./MarkdownEditor";
+import { ResizeObserverStub, stubEditorFrames } from "../layout.testSupport";
+import type { Editor } from "@tiptap/core";
+import { serializeRichdocBody, yDocToMarkdown } from "@dohc/ydoc-projection";
+import { openLiveNote } from "./liveNote.testSupport";
+import type { MarkdownEditorHandle } from "./MarkdownEditor";
 
 beforeEach(() => {
-  vi.stubGlobal(
-    "ResizeObserver",
-    class ResizeObserver {
-      observe() {}
-      unobserve() {}
-      disconnect() {}
-    },
-  );
-  vi.stubGlobal("requestAnimationFrame", (callback: FrameRequestCallback) =>
-    Number(setTimeout(() => callback(performance.now()), 0)),
-  );
-  vi.stubGlobal("cancelAnimationFrame", (handle: number) => clearTimeout(handle));
+  vi.stubGlobal("ResizeObserver", ResizeObserverStub);
+  stubEditorFrames(0);
 });
 
 afterEach(() => {
   cleanup();
   vi.unstubAllGlobals();
 });
-
-async function open(markdown: string, ref = createRef<MarkdownEditorHandle>()) {
-  const ydoc = new Y.Doc();
-  declareBodySequence(ydoc);
-  Y.applyUpdate(ydoc, Y.encodeStateAsUpdate(markdownToYDoc(markdown)));
-  render(
-    createElement(MarkdownEditor, {
-      ref,
-      value: markdown,
-      onDirty: vi.fn(),
-      workspaceId: "workspace-1",
-      path: "notes/punctuation.md",
-      knownFiles: [],
-      collab: { ydoc, status: "connected", peerCount: 0, synced: true },
-    }),
-  );
-  const { editor } = (await screen.findByTestId("markdown-editor")) as TiptapEditorHTMLElement;
-  if (!editor) throw new Error("The editor surface has no Tiptap editor mounted.");
-  return { editor, ydoc };
-}
 
 const literal = (editor: Editor) => {
   const marked: string[] = [];
@@ -60,7 +30,7 @@ const literal = (editor: Editor) => {
 describe("punctuation typed in a note", () => {
   it("takes punctuation typed before it loaded as text, and says it took it", async () => {
     const handle = createRef<MarkdownEditorHandle>();
-    const { editor, ydoc } = await open("Pack\n", handle);
+    const { editor, ydoc } = await openLiveNote("Pack\n", "notes/punctuation.md", handle);
     let taken: boolean | undefined;
     act(() => {
       taken = handle.current!.insertTypedText("Say *so* C:\\Users", 8, "end");

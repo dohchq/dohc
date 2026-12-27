@@ -48,7 +48,7 @@ use dohc_engine_sync::{
     MomentMaterializationChange, NoLiveLeases, PullRequest, PullResponse, RelayError,
     RelaySyncClient, RelayTransport, ReplicationEnvelope, SyncPassOutcome,
 };
-use dohc_engine_testkit::{ScratchDir, ScriptedFaults};
+use dohc_engine_testkit::{ScratchDir, ScriptedFaults, block_on, scratch::copy_tree};
 use proptest::prelude::*;
 use std::collections::BTreeMap;
 use std::path::PathBuf;
@@ -163,26 +163,6 @@ struct Engine {
     lineage: String,
     /// Declared last, so it is removed after everything that holds its files.
     scratch: ScratchDir,
-}
-
-/// Run a future to completion on this thread. The actor runs on its own
-/// thread, so its replies need no async runtime here.
-fn block_on<F: std::future::Future>(future: F) -> F::Output {
-    struct Unpark(std::thread::Thread);
-    impl std::task::Wake for Unpark {
-        fn wake(self: Arc<Self>) {
-            self.0.unpark();
-        }
-    }
-    let waker = std::task::Waker::from(Arc::new(Unpark(std::thread::current())));
-    let mut context = std::task::Context::from_waker(&waker);
-    let mut future = std::pin::pin!(future);
-    loop {
-        if let std::task::Poll::Ready(value) = future.as_mut().poll(&mut context) {
-            return value;
-        }
-        std::thread::park();
-    }
 }
 
 fn utf16_len(doc: &Ydoc) -> u32 {
@@ -436,19 +416,6 @@ struct Template {
 thread_local! {
     static DEVICE: Template = Template::build(Replica::Device);
     static HOSTED: Template = Template::build(Replica::Hosted);
-}
-
-fn copy_tree(from: &std::path::Path, to: &std::path::Path) {
-    std::fs::create_dir_all(to).expect("copy dir");
-    for entry in std::fs::read_dir(from).expect("read template") {
-        let entry = entry.expect("template entry");
-        let target = to.join(entry.file_name());
-        if entry.file_type().expect("entry type").is_dir() {
-            copy_tree(&entry.path(), &target);
-        } else {
-            std::fs::copy(entry.path(), target).expect("copy file");
-        }
-    }
 }
 
 impl Template {
@@ -1184,14 +1151,7 @@ fn run(replica: Replica, history: &[Command]) -> Result<(), TestCaseError> {
 }
 
 proptest! {
-    // 32 cases keeps the gate fast; set `PROPTEST_CASES` for a larger run.
-    #![proptest_config(ProptestConfig {
-        cases: std::env::var("PROPTEST_CASES")
-            .ok()
-            .and_then(|cases| cases.parse().ok())
-            .unwrap_or(32),
-        ..ProptestConfig::default()
-    })]
+    #![proptest_config(crate::store_config())]
 
     #[test]
     fn a_note_keeps_every_edit_and_settles_its_file_in_order(

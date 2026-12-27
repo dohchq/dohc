@@ -1,3 +1,4 @@
+import { isLifecycleManagedPath } from "../server/fileWrites";
 import { isCanvasFile } from "@dohc/workspace-contracts/canvas";
 import { fileKindForPath } from "@dohc/workspace-contracts/kinds";
 import { folderName } from "../canvas/connected/model";
@@ -76,7 +77,7 @@ type SortedFolder = {
 
 export interface HomeTree {
   readonly root: SortedFolder;
-  readonly sketches: FirstFiles;
+  readonly sketchesSorted: readonly HomeRow[];
   readonly othersSorted: readonly HomeRow[];
 }
 
@@ -254,11 +255,10 @@ export function buildHomeTree(
         name: basename(file.path),
         folder: folderName(dirname(file.path), names),
       }));
-  const sketchesAll = sortedRows("sketch", sketches);
   return {
     // The root has no row of its own; its children sit at depth 0.
     root: sortFolder("", root, -1, names),
-    sketches: { shown: sketchesAll.slice(0, FILES_SHOWN), count: sketchesAll.length },
+    sketchesSorted: sortedRows("sketch", sketches),
     othersSorted: sortedRows("other", others),
   };
 }
@@ -268,6 +268,7 @@ export function flattenHomeTree(
   tree: HomeTree,
   expanded: ReadonlySet<string>,
   showAllOthers = false,
+  showAllSketches = false,
 ): { pages: HomeRow[]; sketches: FirstFiles; others: FirstFiles } {
   const pages: HomeRow[] = [];
   const walk = (folder: SortedFolder) => {
@@ -279,30 +280,15 @@ export function flattenHomeTree(
     for (const page of folder.pages) pages.push(page);
   };
   walk(tree.root);
+  const visible = (rows: readonly HomeRow[], all: boolean): FirstFiles => ({
+    shown: all ? [...rows] : rows.slice(0, FILES_SHOWN),
+    count: rows.length,
+  });
   return {
     pages,
-    sketches: tree.sketches,
-    others: {
-      shown: showAllOthers ? [...tree.othersSorted] : tree.othersSorted.slice(0, FILES_SHOWN),
-      count: tree.othersSorted.length,
-    },
+    sketches: visible(tree.sketchesSorted, showAllSketches),
+    others: visible(tree.othersSorted, showAllOthers),
   };
-}
-
-export function homeRows(
-  files: readonly WorkspaceFile[],
-  expanded: ReadonlySet<string>,
-  options?: {
-    readonly showAllOthers?: boolean;
-    readonly documentCollections?: ReadonlySet<string>;
-    readonly names?: ReadonlyMap<string, string>;
-  },
-): { pages: HomeRow[]; sketches: FirstFiles; others: FirstFiles } {
-  return flattenHomeTree(
-    buildHomeTree(files, options?.documentCollections, options?.names),
-    expanded,
-    options?.showAllOthers,
-  );
 }
 
 /** A section of Home's list, which a person can fold away. */
@@ -340,10 +326,6 @@ export type HomeItem =
       readonly kind: "file";
       readonly key: string;
       readonly row: HomeRow;
-      /** Pressing in reads ahead what it opens. */
-      readonly pressIn: boolean;
-      /** False for a sketch this phone can't open, which shows as listed only. */
-      readonly openable: boolean;
       /** It offers Rename and Delete. */
       readonly actions: boolean;
       /** Its delete is under way. */
@@ -391,21 +373,14 @@ export interface HomeInput {
   readonly refusedCaptures: readonly QueuedCapture[];
   /** The apps, grouped as Home shows them, or null before the first read. */
   readonly apps: ReturnType<typeof appGroups> | null;
-  /** App folders the owner's computer couldn't send, with no row of their own. */
-  readonly unsentApps: readonly string[];
   readonly unsentKeys: readonly string[];
   readonly appsFailed: boolean;
   /** The files' rows, or null before the first read. */
   readonly rows: ReturnType<typeof flattenHomeTree> | null;
   readonly filesFailed: boolean;
-  readonly sketches: readonly HomeRow[];
-  readonly showAllSketches: boolean;
   readonly canCreateSketch: boolean;
   readonly creatingSketch: boolean;
-  readonly canOpenSketch: boolean;
   readonly canEditFiles: boolean;
-  /** Whether Rename and Delete may manage a path. */
-  readonly managed: (path: string) => boolean;
   readonly deletingPath: string | null;
   readonly collections: readonly { readonly datasetId: string; readonly name: string }[];
   readonly documentCollections: readonly { readonly path: string; readonly name: string }[];
@@ -426,14 +401,12 @@ export function homeItems(input: HomeInput): HomeItem[] {
       collapsed: collapsed.has(id),
       first,
     });
-  const file = (id: HomeSection, row: HomeRow, pressIn: boolean, actions: boolean) =>
+  const file = (id: HomeSection, row: HomeRow, actions: boolean) =>
     items.push({
       kind: "file",
       key: `${id}:${row.key}`,
       row,
-      pressIn,
-      openable: row.kind !== "sketch" || input.canOpenSketch,
-      actions: actions && input.canEditFiles && input.managed(row.path),
+      actions: actions && input.canEditFiles && isLifecycleManagedPath(row.path),
       busy: input.deletingPath === row.path,
     });
 
@@ -449,13 +422,14 @@ export function homeItems(input: HomeInput): HomeItem[] {
 
   section("apps", true);
   if (!collapsed.has("apps")) {
+    const unsent = input.apps ? unsentOnly(input.apps, input.unsentKeys) : [];
     if (!input.apps)
       items.push(
         input.appsFailed
           ? { kind: "retry", key: "apps:retry", section: "apps" }
           : { kind: "hold", key: "apps:hold" },
       );
-    else if (input.apps.length + input.unsentApps.length === 0)
+    else if (input.apps.length + unsent.length === 0)
       items.push({ kind: "empty", key: "apps:empty", section: "apps" });
     else {
       for (const { key, app, update, approvedBefore } of input.apps)
@@ -467,7 +441,7 @@ export function homeItems(input: HomeInput): HomeItem[] {
           approvedBefore,
           unsent: input.unsentKeys.includes(key),
         });
-      for (const appRoot of input.unsentApps)
+      for (const appRoot of unsent)
         items.push({ kind: "unsent", key: `unsent:${appRoot}`, appRoot });
     }
   }
@@ -482,14 +456,14 @@ export function homeItems(input: HomeInput): HomeItem[] {
       );
     else if (rows.pages.length === 0)
       items.push({ kind: "empty", key: "pages:empty", section: "pages" });
-    else for (const row of rows.pages) file("pages", row, true, row.kind === "page");
+    else for (const row of rows.pages) file("pages", row, row.kind === "page");
   }
 
   if (input.canCreateSketch || (rows?.sketches.count ?? 0) > 0) {
     section("sketches");
     if (!collapsed.has("sketches")) {
-      for (const row of input.sketches) file("sketches", row, false, true);
-      if (!input.showAllSketches && rows && rows.sketches.count > rows.sketches.shown.length)
+      for (const row of rows?.sketches.shown ?? []) file("sketches", row, true);
+      if (rows && rows.sketches.count > rows.sketches.shown.length)
         items.push({
           kind: "showAll",
           key: "sketches:all",
@@ -519,7 +493,7 @@ export function homeItems(input: HomeInput): HomeItem[] {
   if (others?.count) {
     section("other");
     if (!collapsed.has("other")) {
-      for (const row of others.shown) file("other", row, false, false);
+      for (const row of others.shown) file("other", row, false);
       if (others.count > others.shown.length)
         items.push({ kind: "showAll", key: "other:all", section: "other", count: others.count });
     }
@@ -566,12 +540,10 @@ const sameItem = (before: HomeItem, item: HomeItem) =>
  * reads over a read on its way, which would drop that read's answer, nor after a failed read, which the list's failure
  * notice offers to try again.
  */
-export function checkCollections(
-  data: Pick<WorkspaceData, "state" | "refresh">,
-  now = Date.now(),
-): void {
+export function checkCollections(data: Pick<WorkspaceData, "state" | "refresh">): void {
   const state = data.state(views.collections);
   if (state.loading || state.problem !== null) return;
-  if (state.readAt !== undefined && now - state.readAt < views.collections.readsAgainMs) return;
+  if (state.readAt !== undefined && Date.now() - state.readAt < views.collections.readsAgainMs)
+    return;
   void data.refresh(views.collections);
 }

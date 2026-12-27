@@ -3,9 +3,6 @@ use dohc_engine_collab::{ContentKind, Lease, LocalAppend, Regime, Ydoc};
 
 impl Fixture {
     pub(super) async fn open_document(&self, object: &str) -> (Lease, Ydoc) {
-        self.open_document_with_elements(object, true).await
-    }
-    async fn open_document_with_elements(&self, object: &str, elements: bool) -> (Lease, Ydoc) {
         let key = DocKey::new(&self.ws, "main", object).unwrap();
         let lease = self.leases.acquire(&key).unwrap();
         let object = object.to_owned();
@@ -17,14 +14,7 @@ impl Fixture {
                     .read_text(&ws, "main", &format!("{object}.md"))?
                     .unwrap();
                 let doc = Ydoc::wire();
-                let seed = if elements {
-                    doc.richdoc_wikilinks_for_test(&head.text)?
-                } else {
-                    doc.rewrite_content_to_markdown_preserving_source(
-                        ContentKind::Richdoc,
-                        &head.text,
-                    )?
-                };
+                let seed = doc.richdoc_wikilinks_for_test(&head.text)?;
                 dohc_engine_collab::ensure_marker(
                     store,
                     &key,
@@ -146,7 +136,7 @@ impl Fixture {
     async fn undo_open_with_busy_retry(
         &self,
     ) -> Result<super::super::super::history_operations::HistoryUndoResult, RuntimeError> {
-        retry_undo(&self.ws, || self.undo_open()).await
+        retry_undo(|| self.undo_open()).await
     }
 }
 
@@ -154,12 +144,10 @@ impl Fixture {
 async fn ordinary_open_rewrite_and_inverse_preserve_typing_labels_and_new_links() {
     let f = Fixture::new(3, 3).await;
     let (lease, _) = f.open_document("source-0000").await;
-    let start = Instant::now();
     assert_eq!(
         f.pass("open-forward", Arc::new(NoFaults)).await.unwrap()["documents"],
         3
     );
-    let forward_ns = start.elapsed().as_nanos();
     let projected = f
         .document("source-0000")
         .await
@@ -174,9 +162,7 @@ async fn ordinary_open_rewrite_and_inverse_preserve_typing_labels_and_new_links(
     let body = "typing [[new#part|edited label]] [[./new.md]] [old](new.md) [[new]]";
     f.type_document("source-0000", body).await;
     f.settle_document("source-0000").await;
-    let start = Instant::now();
     let result = f.undo_open_with_busy_retry().await.unwrap();
-    let undo_ns = start.elapsed().as_nanos();
     assert!(result.not_restored.is_empty());
     let expected = "typing [[old#part|edited label]] [[./old.md]] [old](old.md) [[new]]\n";
     assert_eq!(f.text("source-0000.md").await, expected);
@@ -192,14 +178,6 @@ async fn ordinary_open_rewrite_and_inverse_preserve_typing_labels_and_new_links(
         f.leases
             .is_held(&DocKey::new(&f.ws, "main", "source-0000").unwrap())
     );
-    if let Ok(dir) = std::env::var("DOHC_LINK_REWRITE_EVIDENCE_DIR") {
-        std::fs::create_dir_all(&dir).unwrap();
-        std::fs::write(
-            std::path::Path::new(&dir).join("open-turns.json"),
-            json!({"forwardNs":forward_ns,"undoNs":undo_ns}).to_string(),
-        )
-        .unwrap();
-    }
     drop(lease);
     f.close().await;
 }

@@ -1,24 +1,20 @@
+import { asRecord } from "@dohc/workspace-core/records";
 import { actorHueSlot } from "@dohc/workspace-contracts/actor-presentation";
 import { createHmac, randomBytes } from "node:crypto";
 import { badRequest } from "./errors";
 import { accountDisplayName, type LookupUserDisplayName } from "./accountDisplayName";
 import type { PresenceEntry, PresenceSnapshot } from "./presence";
 
-function record(value: unknown): Record<string, unknown> | null {
-  return value !== null && typeof value === "object" && !Array.isArray(value)
-    ? (value as Record<string, unknown>)
-    : null;
-}
 function position(value: unknown): boolean {
   if (value === null) return true;
-  const r = record(value);
+  const r = asRecord(value);
   if (!r || Object.keys(r).some((k) => !["type", "item", "tname", "assoc"].includes(k)))
     return false;
   return Object.entries(r).every(([k, v]) => {
     if (k === "tname") return v === null || (typeof v === "string" && v.length <= 256);
     if (k === "assoc") return typeof v === "number" && Number.isSafeInteger(v);
     if (v === null) return true;
-    const id = record(v);
+    const id = asRecord(v);
     return (
       id !== null &&
       Object.keys(id).every((k) => k === "client" || k === "clock") &&
@@ -28,12 +24,12 @@ function position(value: unknown): boolean {
 }
 function validAwareness(value: unknown): boolean {
   if (value === null) return true;
-  const r = record(value);
+  const r = asRecord(value);
   if (!r) return false;
   return Object.entries(r).every(([k, v]) => {
     if (k === "cursor") {
       if (v === null) return true;
-      const cursor = record(v);
+      const cursor = asRecord(v);
       return (
         cursor !== null &&
         Object.keys(cursor).every((k) => k === "anchor" || k === "head") &&
@@ -42,7 +38,7 @@ function validAwareness(value: unknown): boolean {
       );
     }
     if (k === "pointer") {
-      const p = record(v);
+      const p = asRecord(v);
       return (
         p !== null &&
         Object.keys(p).every((k) => ["x", "y", "tool"].includes(k)) &&
@@ -54,7 +50,7 @@ function validAwareness(value: unknown): boolean {
     }
     if (k === "button") return v === "up" || v === "down";
     if (k === "selectedElementIds") {
-      const ids = record(v);
+      const ids = asRecord(v);
       return (
         ids !== null &&
         Object.entries(ids).every(
@@ -109,7 +105,7 @@ export function sanitizePresenceState(
   reservedAgent: boolean,
 ): unknown {
   if (value === null || value === undefined) return null;
-  const r = record(value);
+  const r = asRecord(value);
   if (!r) throw badRequest("presence state must be an object");
   const state: Record<string, unknown> = {};
   if (typeof r.typing === "boolean") state.typing = r.typing;
@@ -151,7 +147,7 @@ export interface PreparedPresenceSnapshot {
 // Published state has already been validated. Downgrades remove awareness without decoding it again.
 export function presenceStateForAccess(value: unknown, canEdit: boolean): unknown {
   if (canEdit || value === null) return value;
-  const { yc: _yc, update: _update, ...state } = record(value) ?? {};
+  const { yc: _yc, update: _update, ...state } = asRecord(value) ?? {};
   return state;
 }
 

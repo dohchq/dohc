@@ -69,6 +69,7 @@ function child({ exitsWhenInputCloses = true } = {}) {
 
 it("never passes on a live host configuration from this process's environment", async () => {
   vi.stubEnv("DOHC_ENGINE_LIVE_HOST_CONFIG", "foreign-session.json");
+  vi.stubEnv("DOHC_ENGINE_OWNER_HOST_CONFIG", "foreign-owner.json");
   spawning.mockImplementation(child);
   const client = await createEngineClient({
     command: "owned-engine",
@@ -80,6 +81,7 @@ it("never passes on a live host configuration from this process's environment", 
   });
   try {
     expect(spawning.mock.calls[0]![2].env.DOHC_ENGINE_LIVE_HOST_CONFIG).toBeUndefined();
+    expect(spawning.mock.calls[0]![2].env.DOHC_ENGINE_OWNER_HOST_CONFIG).toBeUndefined();
   } finally {
     client.close();
     await client.waitForExit();

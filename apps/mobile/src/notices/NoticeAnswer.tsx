@@ -5,7 +5,7 @@ import { AccessibilityInfo, StyleSheet, Text, View, type ViewInstance } from "re
 import { KeyboardController } from "react-native-keyboard-controller";
 import { useBackCloses } from "../backCloses";
 import { Composer } from "../conversation/Composer";
-import type { Lanes, SubmitOutcome } from "../conversation/conversationWrites";
+import type { Lanes } from "../conversation/conversationWrites";
 import { DecisionCard, statusOf } from "../conversation/DecisionCard";
 import { haptics } from "../haptics";
 import { Landed } from "../Landed";
@@ -79,24 +79,21 @@ export function NoticeAnswer({
     }),
     [question],
   );
-  const settle = (outcome: SubmitOutcome) => {
-    if (outcome.kind === "kept" || outcome.kind === "withheld") {
-      setProblem(null);
-      void KeyboardController.dismiss();
-    }
-    return outcome;
-  };
   const submitChoice = async (body: string, option?: string): Promise<boolean> => {
     setProblem(null);
     const outcome = await answer.submit(body, option);
     if (outcome.kind === "kept") haptics.landed();
-    settle(outcome);
+    const held = outcome.kind === "kept" || outcome.kind === "withheld";
+    if (held) {
+      setProblem(null);
+      void KeyboardController.dismiss();
+    }
     if (outcome.kind === "not-kept") {
       haptics.refused();
       setProblem(chatWords.notKept);
       AccessibilityInfo.announceForAccessibility(chatWords.notKept);
     }
-    return outcome.kind === "kept" || outcome.kind === "withheld";
+    return held;
   };
   const choices: AnswerActions = {
     blocked: !answer.answerable || actions.blocked,

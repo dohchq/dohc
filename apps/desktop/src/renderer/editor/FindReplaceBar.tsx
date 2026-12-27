@@ -240,8 +240,7 @@ export function FindReplaceBar({ editor }: { editor: Editor | null }) {
               className="dohc-find-replace__text-btn"
               disabled={total === 0}
               onClick={() => {
-                const { tr, count } = buildReplaceAllTransaction(editor.state, state);
-                if (count > 0) editor.view.dispatch(tr);
+                editor.view.dispatch(buildReplaceAllTransaction(editor.state, state));
               }}
             >
               Replace all

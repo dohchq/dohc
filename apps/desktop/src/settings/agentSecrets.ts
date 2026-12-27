@@ -85,4 +85,3 @@ export function createAgentSecrets(path: string) {
     },
   };
 }
-export type AgentSecrets = ReturnType<typeof createAgentSecrets>;

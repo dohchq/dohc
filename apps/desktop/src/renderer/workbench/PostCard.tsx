@@ -1,3 +1,4 @@
+import { selecting } from "../ui/selecting";
 import { AgentBadge } from "./AgentBadge";
 import { AutomationBadge } from "./AutomationBadge";
 import { Bookmark, CircleHelp, FileText, MessageSquare } from "lucide-react";
@@ -55,16 +56,6 @@ function plainPostLabel(text: string): string {
   }
   plain = (plain + text.slice(at)).replace(/\s+/gu, " ").trim();
   return /^[\p{P}\p{S}\s]*$/u.test(plain) ? "" : plain;
-}
-
-function selecting(element: Element): boolean {
-  const selection = window.getSelection();
-  return (
-    selection !== null &&
-    !selection.isCollapsed &&
-    selection.anchorNode !== null &&
-    element.contains(selection.anchorNode)
-  );
 }
 
 // A feed row: an inset hairline under each row except the last, hidden on
@@ -160,7 +151,6 @@ export function SaveAsFileActions(props: {
   onToggle?: (mode: "live" | "snapshot") => void;
   onOpen?: () => void;
 }) {
-  if (!props.onToggle && !(props.bookmark && props.onOpen)) return null;
   return (
     <>
       {props.onToggle ? (
@@ -476,7 +466,6 @@ export function PostCard(props: {
           testIdPrefix="chats-post"
           actionTestId="chats-post-like"
           pickerOnly
-          hoverToolbar
           toolbarClassName={FEED_TOOLBAR}
           toolbarActions={actions}
           messageId={message.id}

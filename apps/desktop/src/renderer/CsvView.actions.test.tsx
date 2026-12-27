@@ -1,42 +1,21 @@
 // @vitest-environment jsdom
-import { act, cleanup, render, screen } from "@testing-library/react";
+import { act, cleanup, fireEvent, render, screen } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { DohcDesktopBridge } from "../ipc/bridgeContract";
 import { CsvView } from "./CsvView";
-import { documentVersionKey } from "./documentVersionKey";
+import { localFileProps } from "./sharedLocalDocument.testSupport";
 import { resetOrphanedDrafts } from "./orphanedDrafts";
-import {
-  acquireSharedLocalDocument,
-  resetSharedLocalDocumentsForTests,
-} from "./sharedLocalDocument";
+import { type SharedLocalDocument, resetSharedLocalDocumentsForTests } from "./sharedLocalDocument";
 const importToDatabase = vi.fn<DohcDesktopBridge["importToDatabase"]>();
 const writeWorkspaceText = vi.fn<DohcDesktopBridge["writeWorkspaceText"]>();
 const releases: Array<() => void> = [];
-const buffers: Array<ReturnType<typeof acquireSharedLocalDocument>["buffer"]> = [];
+const buffers: SharedLocalDocument[] = [];
 
 function csvFile(workspaceId: string, path: string, body: string) {
-  const { buffer, release } = acquireSharedLocalDocument(
-    documentVersionKey(workspaceId, path, undefined),
-  );
-  releases.push(release);
-  buffers.push(buffer);
-  const contentReadTicket = buffer.beginRead();
-  const contentHash = `${path}-hash`;
-  buffer.initializeRead(body, contentHash, contentReadTicket);
-  return {
-    workspaceId,
-    path,
-    body,
-    contentHash,
-    contentReadTicket,
-    contentRequestId: 1,
-    latestContentRequestId: 1,
-    switchReadPending: false,
-    switchUnresyncedRef: { current: false },
-    refreshAfterConflict: vi.fn(),
-    localBuffer: buffer,
-  };
+  const file = localFileProps(releases, workspaceId, path, body);
+  buffers.push(file.localBuffer);
+  return file;
 }
 
 describe("CSV view actions", () => {
@@ -64,6 +43,58 @@ describe("CSV view actions", () => {
     vi.unstubAllGlobals();
     importToDatabase.mockReset();
     writeWorkspaceText.mockReset();
+  });
+
+  it("keeps inch marks, row boundaries and line endings when editing a table", async () => {
+    const user = userEvent.setup();
+    const text = 'size,count\r\n12",1\r\n"6""",2\r\n';
+    const view = render(<CsvView {...csvFile("ws-1", "sizes.csv", text)} />);
+    await user.type(screen.getByLabelText("Row 2 column 2"), "00");
+    view.unmount();
+    await buffers[0]!.settled();
+    expect(writeWorkspaceText).toHaveBeenCalledWith(
+      expect.objectContaining({ text: 'size,count\r\n"12""",1\r\n"6""",200\r\n' }),
+    );
+  });
+
+  it("keeps raw edits when editing the table again", async () => {
+    const user = userEvent.setup();
+    const view = render(<CsvView {...csvFile("ws-1", "data.csv", "name,count\nAda,1")} />);
+    await user.click(screen.getByLabelText("CSV text"));
+    fireEvent.change(screen.getByTestId("csv-raw-editor"), {
+      target: { value: "name,count\nGrace,1" },
+    });
+    await user.click(screen.getByLabelText("Table"));
+    await user.type(screen.getByLabelText("Row 1 column 2"), "0");
+    view.unmount();
+    await buffers[0]!.settled();
+    expect(writeWorkspaceText).toHaveBeenCalledWith(
+      expect.objectContaining({ text: "name,count\nGrace,10" }),
+    );
+  });
+
+  it("keeps a byte-order mark outside a quoted header across repeated edits", async () => {
+    const user = userEvent.setup();
+    const text = '\uFEFF"Last, First",age\r\nAda,2\r\n';
+    const view = render(<CsvView {...csvFile("ws-1", "data.csv", text)} />);
+    await user.type(screen.getByLabelText("Row 1 column 2"), "00");
+    view.unmount();
+    await buffers[0]!.settled();
+    expect(writeWorkspaceText).toHaveBeenCalledWith(
+      expect.objectContaining({ text: '\uFEFF"Last, First",age\r\nAda,200\r\n' }),
+    );
+  });
+
+  it("offers import only for an editable workspace CSV", () => {
+    const props = {
+      ...csvFile("ws-1", "sizes.csv", "size\n" + "12\n".repeat(501)),
+      onOpenPath: vi.fn(),
+      csvSource: "workspace-file" as const,
+    };
+    const view = render(<CsvView {...props} />);
+    expect(screen.getByTestId("csv-bound-import")).toBeTruthy();
+    view.rerender(<CsvView {...props} readOnly />);
+    expect(screen.queryByTestId("csv-bound-import")).toBeNull();
   });
 
   it("restores a deleted row or column via Undo without clobbering edits made afterward", async () => {

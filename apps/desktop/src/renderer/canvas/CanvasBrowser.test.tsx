@@ -7,11 +7,12 @@ import type { MenuEntry, MenuItem } from "../ui/Menu";
 import { AgentLightsContext } from "./AgentLight";
 import { createAgentLights } from "./agentLights";
 import { CanvasBrowser } from "./CanvasBrowser";
+import { canvasContext } from "./canvasContext.testSupport";
 import type { CanvasContext } from "./types";
 import { SeenWidgetProvider } from "./ChangeGlow";
 import { SeenCanvas } from "./seen";
 import { WidgetFrame } from "./WidgetSettings";
-import { recordShakes } from "../shakes.testSupport";
+import { recordShakes } from "@dohc/collection-views/testing/record-shakes";
 
 const menu = vi.hoisted(() => ({ items: [] as readonly MenuEntry[] }));
 vi.mock(import("../ui/Menu"), async (importOriginal) => ({
@@ -47,23 +48,11 @@ afterEach(() => {
   vi.unstubAllGlobals();
 });
 
-function context(): CanvasContext {
-  return {
-    workspaceId: "home",
-    channel: { id: "shop", type: "chat" } as CanvasContext["channel"],
+function context() {
+  return canvasContext({
     folder: "Shop",
-    files: [],
-    folders: [],
-    title: "Shop",
-    settings: null,
-    revision: 0,
-    open: vi.fn(),
-    report: vi.fn(),
-    refuseAdd: vi.fn(),
-    notice: vi.fn(),
-    refresh: vi.fn(),
-    openSettings: vi.fn(),
-  };
+    channel: { id: "shop", type: "chat" } as CanvasContext["channel"],
+  });
 }
 const placement = {
   id: "11111111-1111-4111-8111-111111111111",
@@ -409,29 +398,18 @@ it("marks a start page changed elsewhere once it shows, and not one set here", a
   view.rerender(at("https://example.com/new", true));
   await act(async () => {});
   const viewId = browserView.mock.calls.at(-1)![0].viewId;
-  act(() =>
-    emit({
-      kind: "state",
-      viewId,
-      url: "https://example.com/mine",
-      title: "Mine",
-      loading: false,
-      canGoBack: true,
-      canGoForward: false,
-    } as BrowserViewEvent),
-  );
-  const start = menu.items.find(
-    (item) => item !== "separator" && "label" in item && item.label === "Set start page",
-  );
+  act(() => state("https://example.com/mine", { viewId, title: "Mine", canGoBack: true }));
+  const start = row("start")!;
+  expect(start.label).toBe("Set start page");
   // The layout refused it, so the same page set elsewhere is news.
-  act(() => (start as MenuItem).onSelect());
+  act(() => start.onSelect());
   view.rerender(at("https://example.com/mine", false));
   expect(lit()).toBe(true);
   view.rerender(at("https://example.com/new", false));
   expect(lit()).toBe(false);
   view.rerender(at("https://example.com/new", true));
   saves = true;
-  act(() => (start as MenuItem).onSelect());
+  act(() => start.onSelect());
   view.rerender(at("https://example.com/mine", true));
   view.rerender(at("https://example.com/mine", false));
   expect(lit()).toBe(false);
@@ -443,20 +421,8 @@ it("asks the canvas for a start page too long to keep, which answers for it", as
   await act(async () => {});
   const { viewId } = browserView.mock.calls.at(-1)![0];
   const url = "https://example.com/" + "a".repeat(20_000);
-  act(() =>
-    emit({
-      kind: "state",
-      viewId,
-      url,
-      title: "Long",
-      loading: false,
-      canGoBack: true,
-      canGoForward: false,
-    } as BrowserViewEvent),
-  );
-  const start = menu.items.find(
-    (item) => item !== "separator" && "label" in item && item.label === "Set start page",
-  );
-  act(() => (start as MenuItem).onSelect());
+  act(() => state(url, { viewId, title: "Long", canGoBack: true }));
+  const start = row("start")!;
+  act(() => start.onSelect());
   expect(onSaveStart).toHaveBeenCalledExactlyOnceWith(url, "Long");
 });

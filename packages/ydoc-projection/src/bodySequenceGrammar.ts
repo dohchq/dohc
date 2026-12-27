@@ -54,7 +54,7 @@ const filled = (value: unknown): unknown[] | null => {
   return items;
 };
 
-const whole = (value: unknown): unknown =>
+export const whole = (value: unknown): unknown =>
   typeof value === "bigint" &&
   value >= BigInt(Number.MIN_SAFE_INTEGER) &&
   value <= BigInt(Number.MAX_SAFE_INTEGER)
@@ -195,7 +195,7 @@ type Shape = {
 
 const shapes = new WeakMap<Schema, Shape>();
 
-function shapeOf(schema: Schema): Shape {
+export function shapeOf(schema: Schema): Shape {
   const known = shapes.get(schema);
   if (known) return known;
   const children = new Map<NodeType, Set<NodeType>>();
@@ -221,14 +221,6 @@ function shapeOf(schema: Schema): Shape {
   };
   shapes.set(schema, shape);
   return shape;
-}
-
-/** For each node type that holds nodes, the node types it may hold, both sorted by name. */
-export function allowedChildren(schema: Schema): Record<string, string[]> {
-  const table: Record<string, string[]> = {};
-  for (const [type, allowed] of shapeOf(schema).children)
-    if (allowed.size > 0) table[type.name] = [...allowed].map((child) => child.name).sort();
-  return Object.fromEntries(Object.entries(table).sort(([a], [b]) => a.localeCompare(b)));
 }
 
 function pathOf(

@@ -1,4 +1,5 @@
 import {
+  FRONTMATTER_FIELD,
   FRONTMATTER_SOURCE_META_KEY,
   frontmatterEditsRefused,
   leadingFrontmatter,
@@ -31,7 +32,6 @@ import { PROPERTIES_LINE, PROPERTIES_PANEL, TOPMATTER_FLAG } from "./pageTopmatt
 import { isComposingKey } from "./ui/keys";
 
 const HIDDEN_KEYS = new Set(["id", "title", "icon"]);
-const FRONTMATTER_FIELD = "frontmatter";
 // A leading block's text, found cheaply so the block parses again only when
 // it changes. The projection still decides whether it is frontmatter.
 const LEADING_BLOCK = /^---[ \t]*\r?\n(?:[\s\S]*?\r?\n)?---[ \t]*(?:\r?\n|$)/;
@@ -595,9 +595,13 @@ export function PropertiesPanel(props: PropertiesPanelProps) {
                 onKeyDown={(event) => {
                   if (event.key !== "Enter" || isComposingKey(event)) return;
                   event.preventDefault();
-                  commit(entries);
                   const rowEl = event.currentTarget.closest('[data-testid="property-row"]');
-                  rowEl?.querySelector<HTMLInputElement>('[data-testid="property-value"]')?.focus();
+                  const value = rowEl?.querySelector<HTMLInputElement>(
+                    '[data-testid="property-value"]',
+                  );
+                  // Moving to the value commits on blur. A row with no value field stays here.
+                  if (value) value.focus();
+                  else commit(entries);
                 }}
                 onBlur={() => commit(entries)}
                 className={`${PILL_FIELD} ${reserved || duplicate ? "text-danger" : "text-subtle"}`}

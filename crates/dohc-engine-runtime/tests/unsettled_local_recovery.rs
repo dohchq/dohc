@@ -1,8 +1,8 @@
+use crate::support::capture::ingest;
 use dohc_engine_collab::{CloseOutcome, ContentKind, DocKey, LeaseRegistry, Ydoc};
 use dohc_engine_domain::{ChangeActorKind, ChangeAttribution, WriteResult};
 use dohc_engine_runtime::{
-    ActorHandle, CancellationToken, CaptureIngest, RuntimeError, WorkspaceSupervisor, YdocAppend,
-    YdocOpenState,
+    ActorHandle, CancellationToken, RuntimeError, WorkspaceSupervisor, YdocAppend, YdocOpenState,
 };
 use dohc_engine_storage::{EngineStore, FaultInjector, FaultPoint, NoFaults, hex_sha256};
 use dohc_engine_testkit::{ScratchDir, ScriptedFaults, engine_db_path};
@@ -70,28 +70,12 @@ async fn capture(
 ) -> Result<WriteResult, RuntimeError> {
     actor
         .capture_ingest(
-            ingest(PATH, text, now_ms, claim_foreign_head),
+            ingest(WS, "main", PATH, text, now_ms, claim_foreign_head),
             LeaseRegistry::new(),
             faults,
             CancellationToken::new(),
         )
         .await
-}
-
-fn ingest(path: &str, text: &str, now_ms: i64, claim_foreign_head: bool) -> CaptureIngest {
-    CaptureIngest {
-        workspace_id: WS.into(),
-        version_id: "main".into(),
-        path: path.into(),
-        text: text.into(),
-        metadata_origin: "capture".into(),
-        metadata_summary: None,
-        metadata_correlation_id: None,
-        author_json: None,
-        now_ms,
-        request_id: None,
-        claim_foreign_head,
-    }
 }
 
 /// Open the captured file as a live plaintext document and record the seed

@@ -25,10 +25,6 @@ export function createMainWindowWebPreferences(
   };
 }
 
-export interface NavigationDecision {
-  action: "allow" | "deny";
-}
-
 export interface NavigationPolicy {
   // Exact URL origins (scheme://host:port), compared with ===, never prefix:
   // startsWith would allow http://localhost:5173.evil.com.
@@ -41,23 +37,19 @@ export interface NavigationPolicy {
 // The renderer may only navigate within the app itself: the packaged
 // bundle directory or the dev server's exact origin. Everything else,
 // including unparseable URLs, is denied.
-export function decideNavigation(targetUrl: string, policy: NavigationPolicy): NavigationDecision {
+export function allowsNavigation(targetUrl: string, policy: NavigationPolicy): boolean {
   try {
     const url = new URL(targetUrl);
     if (url.protocol === "http:" || url.protocol === "https:") {
-      return {
-        action: policy.httpOrigins.includes(url.origin) ? "allow" : "deny",
-      };
+      return policy.httpOrigins.includes(url.origin);
     }
     if (url.protocol === "file:" && policy.fileUrlPrefix) {
-      return {
-        action: url.href.startsWith(policy.fileUrlPrefix) ? "allow" : "deny",
-      };
+      return url.href.startsWith(policy.fileUrlPrefix);
     }
   } catch {
     // fall through to deny
   }
-  return { action: "deny" };
+  return false;
 }
 
 // Gate for the explicit openExternalUrl IPC (the only path to the OS

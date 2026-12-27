@@ -25,7 +25,7 @@ const REMOVAL: Removal = {
 };
 
 // The engine's list outlives every hook: a restart reads the same records.
-function engine(initial: Removal[], kept: Record<string, string> = {}) {
+function engine(initial: Removal[]) {
   let listed = initial;
   const bridge = {
     getCaptureRecoveryStatus: vi.fn(
@@ -49,7 +49,7 @@ function engine(initial: Removal[], kept: Record<string, string> = {}) {
           operation: "write",
           origin: "merge-removal",
           liveAuthorName: "Ben",
-          beforeText: kept[momentId] ?? REMOVAL.quote,
+          beforeText: REMOVAL.quote,
           afterText: "Hello",
         },
       }),

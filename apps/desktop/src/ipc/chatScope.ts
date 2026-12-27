@@ -10,7 +10,10 @@ import type { ShareAccess } from "@dohc/security-contract/share-selector";
 import type { WorkspaceEngineCapture } from "../workspaces/workspaceEngineCapture";
 import type { EngineWorkspace } from "@dohc/workspace-engine-client/daemon";
 import type { DesktopLinkedChatStore } from "../workspaces/liveLinkedChatStore";
-import { extractWorkspaceHeadings, findWorkspaceHeading } from "../workspaces/workspaceHeadings";
+import {
+  extractWorkspaceHeadings,
+  resolveWorkspaceHeadingAnchorTarget,
+} from "../workspaces/workspaceHeadings";
 import { resolveTrackedChatFilePath } from "../workspaces/chatFileReferenceResolution";
 
 export type ChatScope =
@@ -31,10 +34,6 @@ export type ChatScope =
       // workspaceSummaryProjection.ts), so the level is read through
       // `readableShareLevel` rather than trusted from the record's type.
       access: ShareAccess | null;
-      genericChatWritable: boolean;
-      // The granter ended this share. The local copy stays readable and
-      // stops taking writes, exactly as an ended chat grant does.
-      ended: boolean;
     };
 
 export function createChatScopeCapability<State>(dependencies: {
@@ -109,8 +108,6 @@ export function createChatScopeCapability<State>(dependencies: {
         // uses, so this gate and the pull cannot disagree about what a share
         // grants.
         access: readableShareLevel(workspace.shareView?.grantedSelector),
-        genericChatWritable: workspace.shareView?.genericChatWritable === true,
-        ended: workspace.shareView?.ended === true,
       };
     });
   }
@@ -158,7 +155,7 @@ export function createChatScopeCapability<State>(dependencies: {
         continue;
       }
       const source = await readOwnedWorkspaceText(workspace, resolvedPath);
-      const heading = findWorkspaceHeading(extractWorkspaceHeadings(source.text), {
+      const heading = resolveWorkspaceHeadingAnchorTarget(extractWorkspaceHeadings(source.text), {
         anchor: reference.headingAnchor,
         occurrence: reference.headingOccurrence,
       });

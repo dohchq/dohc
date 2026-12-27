@@ -1,7 +1,7 @@
 use super::ActorHandle;
 use super::journal::{
     journal_moment_outbound_in_tx, journal_moment_outbound_with_batch_in_tx,
-    journal_secret_delete_outbound_in_tx, journal_secret_put_outbound_in_tx,
+    journal_secret_delete_outbound_in_tx, journal_secret_moment_outbound_in_tx,
 };
 use super::materialization::SelfWriteRecorder;
 use super::versioned::{
@@ -9,12 +9,17 @@ use super::versioned::{
     with_local_file_batch_cache_evict, with_local_file_mutation_cache_evict,
     with_local_file_mutation_cache_reset,
 };
-use super::versions::{ensure_mutation_version_on_store, has_head, load_projection_secret_key};
+use super::versions::{
+    FileHead, ensure_mutation_version_on_store, file_head, has_head, projection_secret_key,
+};
 use crate::error::RuntimeError;
 use crate::search::index::update_file_search_index_for_capture;
 use crate::search::{SearchPolicySnapshot, delete_file_search_index, upsert_file_search_index};
 use dohc_engine_collab::{DocKey, LeaseRegistry};
-use dohc_engine_crypto::SecretDataKey;
+use dohc_engine_crypto::{SecretDataKey, SecretPlaintext};
+use dohc_engine_domain::work_references::{
+    WorkReferenceResolution, WorkTarget, WorkTargetState, resolve_work_reference,
+};
 use dohc_engine_domain::{
     CaptureIngest, CaptureIngestBatchContext, CaptureIngestBinary, CaptureIngestBinaryResult,
     CaptureManifestSeedEntry, CaptureRetire, CaptureRetireResult, CaptureSecret,
@@ -637,13 +642,10 @@ impl ActorHandle {
                     store,
                     &root_dir,
                     super::materialization::MaterializationReplayScope {
-                        holds: None,
-                        workspace_id: &workspace_id,
                         self_writes: Some(self_writes.as_ref()),
-                        progress: None,
                         file_outcomes_settled: true,
                         released_hold_paths: Some(&released_hold_paths),
-                        planned_against_active_heads: false,
+                        ..super::materialization::MaterializationReplayScope::new(&workspace_id)
                     },
                     now_ms,
                     &dohc_engine_storage::NoFaults,
@@ -691,12 +693,9 @@ impl ActorHandle {
         path: String,
     ) -> Result<bool, RuntimeError> {
         self.run(move |store, _| {
-            match store.write_with(&dohc_engine_storage::NoFaults, |tx| {
+            super::committed(store.write_with(&dohc_engine_storage::NoFaults, |tx| {
                 capture_file_holds::request_retry_in(tx, &workspace_id, &path)
-            })? {
-                TxnOutcome::Committed(retried) => Ok(retried),
-                TxnOutcome::Crashed { .. } => Err(RuntimeError::OperationCrashed),
-            }
+            })?)
         })
         .await
     }
@@ -709,12 +708,9 @@ impl ActorHandle {
         correlation_id: String,
     ) -> Result<String, RuntimeError> {
         self.run(move |store, _| {
-            match store.write_with(&dohc_engine_storage::NoFaults, |tx| {
+            super::committed(store.write_with(&dohc_engine_storage::NoFaults, |tx| {
                 capture_first_imports::begin_in(tx, &workspace_id, &correlation_id)
-            })? {
-                TxnOutcome::Committed(correlation_id) => Ok(correlation_id),
-                TxnOutcome::Crashed { .. } => Err(RuntimeError::OperationCrashed),
-            }
+            })?)
         })
         .await
     }
@@ -734,12 +730,9 @@ impl ActorHandle {
 
     pub async fn finish_first_import(&self, workspace_id: String) -> Result<(), RuntimeError> {
         self.run(move |store, _| {
-            match store.write_with(&dohc_engine_storage::NoFaults, |tx| {
+            super::committed(store.write_with(&dohc_engine_storage::NoFaults, |tx| {
                 capture_first_imports::finish_in(tx, &workspace_id)
-            })? {
-                TxnOutcome::Committed(()) => Ok(()),
-                TxnOutcome::Crashed { .. } => Err(RuntimeError::OperationCrashed),
-            }
+            })?)
         })
         .await
     }
@@ -762,16 +755,12 @@ impl ActorHandle {
         moment_id: String,
     ) -> Result<(), RuntimeError> {
         self.run(move |store, _| {
-            match store.write_with(&dohc_engine_storage::NoFaults, |tx| {
+            super::committed(store.write_with(&dohc_engine_storage::NoFaults, |tx| {
                 dohc_engine_domain::clear_capture_recovery_in(tx, &workspace_id, &moment_id)
-            })? {
-                TxnOutcome::Committed(()) => Ok(()),
-                TxnOutcome::Crashed { .. } => Err(RuntimeError::OperationCrashed),
-            }
+            })?)
         })
         .await
     }
-    // --- Synchronous API (must be used outside a runtime) ---
 
     /// Capture and index text against one reconcile-owned policy snapshot.
     #[allow(
@@ -899,7 +888,6 @@ impl ActorHandle {
             inputs.len(),
             false,
         );
-        let token: CancellationToken = CancellationToken::new();
         let mut result = Err(RuntimeError::ActorUnavailable);
         let mut completed: Vec<_> = inputs.iter().map(|_| None).collect();
         let mut indices: Vec<_> = (0..inputs.len()).collect();
@@ -923,21 +911,11 @@ impl ActorHandle {
                 }
                 _ => Arc::default(),
             };
-            let (
-                batch_inputs,
-                search_policy,
-                leases,
-                faults,
-                token,
-                root_dir,
-                root_guard,
-                self_writes,
-            ) = (
+            let (batch_inputs, search_policy, leases, faults, root_dir, root_guard, self_writes) = (
                 inputs.clone(),
                 search_policy.clone(),
                 leases.clone(),
                 faults.clone(),
-                token.clone(),
                 root_dir.clone(),
                 root_guard.clone(),
                 self_writes.clone(),
@@ -952,7 +930,6 @@ impl ActorHandle {
                             &search_policy,
                             &leases,
                             faults.as_ref(),
-                            &token,
                             (&root_dir, root_guard.as_ref()),
                             folds,
                         )
@@ -1038,6 +1015,127 @@ impl ActorHandle {
         self.run_blocking(move |store, _| {
             super::versions::has_head(store, &workspace_id, &version_id, &path, false)
         })
+    }
+
+    /// The file History has at `path` in `version_id`. A protected file gives
+    /// only its origin, and only when that is capture. Blocks the caller.
+    pub fn file_head_blocking(
+        &self,
+        workspace_id: String,
+        version_id: String,
+        path: String,
+        secret: bool,
+    ) -> Result<Option<FileHead>, RuntimeError> {
+        self.run_blocking(move |store, _| {
+            if secret {
+                let captured = store.read_with(|conn| {
+                    dohc_engine_domain::secret_tip_capture_owned(
+                        conn,
+                        &workspace_id,
+                        &version_id,
+                        &path,
+                    )
+                })?;
+                return Ok(captured.map(|captured| FileHead {
+                    origin: if captured {
+                        dohc_engine_domain::store::CAPTURE_ORIGIN.to_owned()
+                    } else {
+                        String::new()
+                    },
+                    ..FileHead::default()
+                }));
+            }
+            file_head(store, &workspace_id, &version_id, &path)
+        })
+    }
+
+    /// Count `head` at `path` as on this disk, because capture followed the
+    /// file there past the size History keeps. Does nothing where
+    /// [`dohc_engine_domain::record_head_observed_in_tx`] refuses. Blocks the
+    /// caller.
+    pub fn mark_head_on_disk_blocking(
+        &self,
+        workspace_id: String,
+        version_id: String,
+        path: String,
+        head: FileHead,
+        now_ms: i64,
+    ) -> Result<(), RuntimeError> {
+        self.run_blocking(move |store, _| {
+            let outcome = store.write_with(&dohc_engine_storage::NoFaults, |tx| {
+                dohc_engine_domain::record_head_observed_in_tx(
+                    tx,
+                    &workspace_id,
+                    &version_id,
+                    &path,
+                    &head.sha256,
+                    now_ms,
+                )
+            })?;
+            super::committed(outcome).map(drop)
+        })
+    }
+
+    /// What History has of the protected file at `path`. Blocks the caller.
+    pub fn secret_file_blocking(
+        &self,
+        workspace_id: String,
+        version_id: String,
+        path: String,
+        key: SecretDataKey,
+    ) -> Result<Option<SecretPlaintext>, RuntimeError> {
+        self.run_blocking(move |store, _| {
+            SecretFileStore::new(store, &key)
+                .materialize_secret_file(&workspace_id, &version_id, &path)
+                .map_err(RuntimeError::from)
+        })
+    }
+
+    /// Those of `paths` that History has a file at in the active version,
+    /// except the large files a person had dohc keep.
+    pub async fn synced_files(
+        &self,
+        workspace_id: String,
+        paths: Vec<String>,
+    ) -> Result<Vec<String>, RuntimeError> {
+        self.run(move |store, _| {
+            let version_id = match VersionedTextStore::new(store).get_active_version(&workspace_id)
+            {
+                Ok(version) => version.version_id,
+                Err(DomainError::WorkspaceNotFound) => return Ok(Vec::new()),
+                Err(error) => return Err(error.into()),
+            };
+            let mut synced = Vec::new();
+            for path in paths {
+                if !has_head(store, &workspace_id, &version_id, &path, false)?
+                    && !has_head(store, &workspace_id, &version_id, &path, true)?
+                {
+                    continue;
+                }
+                let large = store.read_with(|conn| {
+                    dohc_engine_domain::captures_large_file(conn, &workspace_id, &version_id, &path)
+                })?;
+                if !large {
+                    synced.push(path);
+                }
+            }
+            Ok(synced)
+        })
+        .await
+    }
+
+    /// The protected files History has in the active version.
+    pub async fn protected_files(&self, workspace_id: String) -> Result<Vec<String>, RuntimeError> {
+        self.run(move |store, _| {
+            let version = VersionedTextStore::new(store).get_active_version(&workspace_id)?;
+            let files = dohc_engine_domain::list_secret_files_keyless(
+                store,
+                &workspace_id,
+                &version.version_id,
+            )?;
+            Ok(files.into_iter().map(|file| file.path).collect())
+        })
+        .await
     }
 
     /// [`Self::has_file_blocking`] for a caller on a runtime.
@@ -1310,6 +1408,53 @@ impl ActorHandle {
         .await
     }
 
+    /// The large files in the active version that other computers don't have as
+    /// they are here, and which of `references` name a file that never reached
+    /// this computer, with that file's object.
+    pub async fn large_file_sync(
+        &self,
+        workspace_id: String,
+        references: Vec<String>,
+    ) -> Result<
+        (
+            Vec<dohc_engine_sync::UnsentLargeFile>,
+            Vec<(String, String, String)>,
+        ),
+        RuntimeError,
+    > {
+        self.run(move |store, _| {
+            let version = VersionedTextStore::new(store).get_active_version(&workspace_id)?;
+            let unsent = store.read_with(|conn| {
+                dohc_engine_sync::unsent_large_files(conn, &workspace_id, &version.version_id)
+            })?;
+            let mut missing = Vec::new();
+            for reference in references {
+                let WorkReferenceResolution::Found {
+                    target: WorkTarget::File { object_id, version_id },
+                    state: WorkTargetState::Deleted,
+                    ..
+                } = resolve_work_reference(store, &workspace_id, &reference)?
+                else {
+                    continue;
+                };
+                let was_here = store.read_with(|conn| {
+                    conn.prepare_cached(
+                        "SELECT EXISTS(SELECT 1 FROM moments WHERE workspace_id=?1 AND object_id=?2 AND version_id=?3)",
+                    )
+                    .and_then(|mut select| {
+                        select.query_row([&workspace_id, &object_id, &version_id], |row| row.get::<_, bool>(0))
+                    })
+                    .map_err(|error| DomainError::Storage(StorageError::corrupt_public(error)))
+                })?;
+                if !was_here {
+                    missing.push((reference, object_id, version_id));
+                }
+            }
+            Ok((unsent, missing))
+        })
+        .await
+    }
+
     /// Every captured path with its content identity, for seeding a fresh
     /// files-layer manifest on workspace (re)open (deleted-while-closed
     /// files must retire against the seed, never survive an empty baseline).
@@ -1391,10 +1536,7 @@ fn missed_edits_on_store(
             continue;
         }
         let recorded = if secret {
-            let key = match &secret_key {
-                Some(key) => key,
-                None => secret_key.insert(load_projection_secret_key(store)?),
-            };
+            let key = projection_secret_key(store, &mut secret_key)?;
             SecretFileStore::new(store, key).secret_sha256_recorded(
                 workspace_id,
                 None,
@@ -1422,10 +1564,11 @@ pub(super) fn take_in_for_publish(
     text: Option<String>,
     faults: &dyn FaultInjector,
     token: &CancellationToken,
-) -> Result<(), RuntimeError> {
+) -> Result<Vec<dohc_engine_domain::AutomationClaim>, RuntimeError> {
     let leases = LeaseRegistry::new();
     let Some(text) = text else {
-        return capture_ingest_binary_on_store(store, &input, &leases, faults, token).map(drop);
+        capture_ingest_binary_on_store(store, &input, &leases, faults, token)?;
+        return Ok(Vec::new());
     };
     let input = CaptureIngest {
         workspace_id: input.workspace_id,
@@ -1441,7 +1584,8 @@ pub(super) fn take_in_for_publish(
         claim_foreign_head: input.claim_foreign_head,
     };
     let indexing = CaptureIndexing::ReadRoot(root.to_path_buf());
-    capture_ingest_on_store(store, &input, &indexing, &leases, faults, token).map(drop)
+    capture_ingest_on_store(store, &input, &indexing, &leases, faults, token)
+        .map(|write| write.automation_claims)
 }
 
 fn capture_ingest_on_store(
@@ -1479,24 +1623,20 @@ fn capture_ingest_on_store(
         capture_ingest_in_tx(tx, input, indexing, leases, None)
     }) {
         Err(error) if held_outside(&error) => {
-            match store.write_with(faults, |tx| record_held_outside_change_in(tx, input))? {
-                TxnOutcome::Committed(()) => {
-                    return Err(RuntimeError::CaptureFileHeld {
-                        path: input.path.clone(),
-                    });
-                }
-                TxnOutcome::Crashed { .. } => return Err(RuntimeError::OperationCrashed),
-            }
+            super::committed(
+                store.write_with(faults, |tx| record_held_outside_change_in(tx, input))?,
+            )?;
+            return Err(RuntimeError::CaptureFileHeld {
+                path: input.path.clone(),
+            });
         }
         Err(error) if unrepresentable(&error) => {
-            match store.write_with(faults, |tx| record_capture_file_hold_in(tx, input))? {
-                TxnOutcome::Committed(()) => {
-                    return Err(RuntimeError::CaptureFileHeld {
-                        path: input.path.clone(),
-                    });
-                }
-                TxnOutcome::Crashed { .. } => return Err(RuntimeError::OperationCrashed),
-            }
+            super::committed(
+                store.write_with(faults, |tx| record_capture_file_hold_in(tx, input))?,
+            )?;
+            return Err(RuntimeError::CaptureFileHeld {
+                path: input.path.clone(),
+            });
         }
         Err(error @ RuntimeError::Domain(DomainError::CaptureNotOwned)) => {
             if clear_unowned_capture_hold(store, &input.workspace_id, &input.path, faults)? {
@@ -1508,10 +1648,7 @@ fn capture_ingest_on_store(
         }
         result => result?,
     };
-    match outcome {
-        TxnOutcome::Committed(result) => Ok(result),
-        TxnOutcome::Crashed { .. } => Err(RuntimeError::OperationCrashed),
-    }
+    super::committed(outcome)
 }
 
 fn pending_placement_in(
@@ -1545,12 +1682,10 @@ fn clear_unowned_capture_hold(
     {
         return Ok(false);
     }
-    match store.write_with(faults, |tx| {
+    super::committed(store.write_with(faults, |tx| {
         capture_file_holds::clear_in(tx, workspace_id, path)
-    })? {
-        TxnOutcome::Committed(()) => Ok(true),
-        TxnOutcome::Crashed { .. } => Err(RuntimeError::OperationCrashed),
-    }
+    })?)?;
+    Ok(true)
 }
 
 fn unrepresentable(error: &RuntimeError) -> bool {
@@ -2026,8 +2161,7 @@ fn capture_ingest_in_tx(
                 &result.snapshot.object_id,
                 &result.snapshot.path,
                 &result.snapshot.text,
-            )
-            .map_err(RuntimeError::from)?,
+            )?,
             CaptureIndexing::UseSnapshot(policy) => update_file_search_index_for_capture(
                 tx,
                 policy,
@@ -2037,8 +2171,7 @@ fn capture_ingest_in_tx(
                 &result.snapshot.path,
                 &result.snapshot.text,
                 result.moment.before_present,
-            )
-            .map_err(RuntimeError::from)?,
+            )?,
         }
     }
     #[cfg(feature = "fault-injection")]
@@ -2057,8 +2190,7 @@ fn capture_ingest_in_tx(
             &result.moment.moment_id,
             result.deduped,
         ),
-    }
-    .map_err(RuntimeError::from)?;
+    }?;
     #[cfg(feature = "fault-injection")]
     drop(journal_phase);
     // An alias change may have released the hold before this observation.
@@ -2098,14 +2230,12 @@ fn capture_ingest_in_tx(
     Ok(result)
 }
 
-#[allow(clippy::too_many_arguments)]
 fn capture_ingest_batch_with_reader_on_store(
     store: &mut EngineStore,
     inputs: &[CaptureIngest],
     search_policy: &Arc<SearchPolicySnapshot>,
     leases: &LeaseRegistry,
     faults: &dyn FaultInjector,
-    token: &CancellationToken,
     workspace_root: (&std::path::Path, &dyn WorkspaceRootGuard),
     folds: Arc<reader::PreparedFolds>,
 ) -> Result<Vec<Result<WriteResult, RuntimeError>>, RuntimeError> {
@@ -2135,9 +2265,6 @@ fn capture_ingest_batch_with_reader_on_store(
         }
         .into());
     }
-    if token.is_cancelled() {
-        return Err(RuntimeError::Cancelled);
-    }
     if inputs.iter().any(|input| {
         input.workspace_id != first.workspace_id || input.version_id != first.version_id
     }) {
@@ -2160,9 +2287,6 @@ fn capture_ingest_batch_with_reader_on_store(
         if bootstrap_main {
             ensure_main_version_in_tx(tx, &first.workspace_id, &first.version_id, first.now_ms)?;
         }
-        if token.is_cancelled() {
-            return Err(RuntimeError::Cancelled);
-        }
         validate_workspace_root(root_dir, Some(root_guard))?;
         let indexing = reader::indexing(
             CaptureIndexing::UseSnapshot(Arc::clone(search_policy)),
@@ -2178,7 +2302,7 @@ fn capture_ingest_batch_with_reader_on_store(
         // common case pays one savepoint per batch rather than one per file.
         tx.execute_batch("SAVEPOINT dohc_capture_batch_fast")
             .map_err(StorageError::persist_public)?;
-        match capture_ingest_batch_all_or_none_in_tx(tx, inputs, &indexing, leases) {
+        match capture_ingest_batch_all_or_none_in_tx(tx, first, inputs, &indexing, leases) {
             Ok(results) => {
                 tx.execute_batch("RELEASE dohc_capture_batch_fast")
                     .map_err(StorageError::persist_public)?;
@@ -2190,7 +2314,9 @@ fn capture_ingest_batch_with_reader_on_store(
                      RELEASE dohc_capture_batch_fast",
                 )
                 .map_err(StorageError::persist_public)?;
-                capture_ingest_batch_with_item_savepoints_in_tx(tx, inputs, &indexing, leases)
+                capture_ingest_batch_with_item_savepoints_in_tx(
+                    tx, first, inputs, &indexing, leases,
+                )
             }
         }
     })?;
@@ -2212,13 +2338,11 @@ fn capture_ingest_batch_with_reader_on_store(
 
 fn capture_ingest_batch_all_or_none_in_tx(
     tx: &Transaction<'_>,
+    first: &CaptureIngest,
     inputs: &[CaptureIngest],
     indexing: &CaptureIndexing,
     leases: &LeaseRegistry,
 ) -> Result<Vec<WriteResult>, RuntimeError> {
-    let first = inputs.first().ok_or(DomainError::InvalidInput {
-        reason: "capture batch is empty",
-    })?;
     let mut results = Vec::with_capacity(inputs.len());
     let mut batch = CaptureBatchSharedContext::new(tx, first)?;
     for input in inputs {
@@ -2231,13 +2355,11 @@ fn capture_ingest_batch_all_or_none_in_tx(
 
 fn capture_ingest_batch_with_item_savepoints_in_tx(
     tx: &Transaction<'_>,
+    first: &CaptureIngest,
     inputs: &[CaptureIngest],
     indexing: &CaptureIndexing,
     leases: &LeaseRegistry,
 ) -> Result<Vec<Result<WriteResult, RuntimeError>>, RuntimeError> {
-    let first = inputs.first().ok_or(DomainError::InvalidInput {
-        reason: "capture batch is empty",
-    })?;
     let mut results = Vec::with_capacity(inputs.len());
     let mut batch = CaptureBatchSharedContext::new(tx, first)?;
     for input in inputs {
@@ -2372,11 +2494,9 @@ fn capture_ingest_binary_on_store(
                 &input.workspace_id,
                 &input.version_id,
                 &result.object_id,
-            )
-            .map_err(RuntimeError::from)?;
+            )?;
         }
-        journal_moment_outbound_in_tx(tx, &input.workspace_id, &result.moment_id, result.deduped)
-            .map_err(RuntimeError::from)?;
+        journal_moment_outbound_in_tx(tx, &input.workspace_id, &result.moment_id, result.deduped)?;
         result.pending_placement =
             pending_placement_in(tx, &input.workspace_id, &input.path, hold.is_some())?;
         result.released_capture_hold = hold.is_some();
@@ -2405,10 +2525,7 @@ fn capture_ingest_binary_on_store(
         }
         result => result?,
     };
-    match outcome {
-        TxnOutcome::Committed(result) => Ok(result),
-        TxnOutcome::Crashed { .. } => Err(RuntimeError::OperationCrashed),
-    }
+    super::committed(outcome)
 }
 
 pub(super) fn ensure_no_pending_undo_placement(
@@ -2791,7 +2908,7 @@ fn capture_secret_on_store(
     ensure_no_pending_pulled_secret_removal(store, key, input)?;
     SecretFileStore::new(store, key)
         .capture_secret_with(input, faults, |tx, result| {
-            journal_secret_put_outbound_in_tx(tx, result)
+            journal_secret_moment_outbound_in_tx(tx, result.moment.as_ref())
         })
         .map_err(RuntimeError::from)
 }
@@ -2962,17 +3079,10 @@ fn capture_retire_on_store(
                 _ => capture_retire_in_tx(tx, input),
             }
             .map(Some),
-        }
-        .map_err(RuntimeError::from)?;
+        }?;
         // The file is still there, so whatever waits for it keeps waiting.
         let Some(mut result) = retired else {
-            let stays = CaptureRetireResult {
-                pending_placement: false,
-                released_capture_hold: false,
-                retired: None,
-                deduped: false,
-            };
-            return Ok((stays, Vec::new()));
+            return Ok((CaptureRetireResult::default(), Vec::new()));
         };
         if result.retired.is_some() {
             placement_admission?;
@@ -3002,35 +3112,25 @@ fn capture_retire_on_store(
                 &input.workspace_id,
                 &input.version_id,
                 &retired.object.object_id,
-            )
-            .map_err(RuntimeError::from)?;
+            )?;
         }
-        if let Some(retired) = result.retired.as_ref() {
-            if !result.deduped && !retired.deduped {
-                journal_moment_outbound_in_tx(
-                    tx,
-                    &input.workspace_id,
-                    &retired.moment.moment_id,
-                    false,
-                )
-                .map_err(RuntimeError::from)?;
-                asset_jobs = delete_owned_scene_assets_in_tx(tx, retired)?;
-                dohc_engine_sync::retire_ydoc_lineage_in_tx(
-                    tx,
-                    &input.workspace_id,
-                    &input.version_id,
-                    &retired.object.object_id,
-                )
-                .map_err(RuntimeError::from)?;
-            } else {
-                journal_moment_outbound_in_tx(
-                    tx,
-                    &input.workspace_id,
-                    &retired.moment.moment_id,
-                    true,
-                )
-                .map_err(RuntimeError::from)?;
-            }
+        if let Some(retired) = result.retired.as_ref()
+            && !result.deduped
+            && !retired.deduped
+        {
+            journal_moment_outbound_in_tx(
+                tx,
+                &input.workspace_id,
+                &retired.moment.moment_id,
+                false,
+            )?;
+            asset_jobs = delete_owned_scene_assets_in_tx(tx, retired)?;
+            dohc_engine_sync::retire_ydoc_lineage_in_tx(
+                tx,
+                &input.workspace_id,
+                &input.version_id,
+                &retired.object.object_id,
+            )?;
         }
         result.pending_placement =
             pending_placement_in(tx, &input.workspace_id, &input.path, hold.is_some())?;

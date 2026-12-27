@@ -1,29 +1,24 @@
 import { namedShareOrigin } from "./relayLogInputs";
-import { afterEach, beforeEach, describe, expect, it } from "vitest";
+import { afterEach, describe, expect, it } from "vitest";
 import type { SyncRelayHandler } from "./server";
-import type { SyncRelayStorage } from "./storage";
 import {
   appendLog,
   chatChannelCreate,
+  chatMessageAppend,
   chatThreadCreate,
   claimWorkspace,
   closeTestStorages,
   createShare,
   json,
   jsonBody,
-  logOp,
   request,
-  resetOpSeq,
+  sequenced,
   testHandler,
   testStorage,
+  type ChatOp,
 } from "./testing";
 
 afterEach(closeTestStorages);
-
-function handler(storage: SyncRelayStorage): SyncRelayHandler {
-  let nextShare = 0;
-  return testHandler(storage, { nowMs: () => 7777, newShareId: () => `dmshare-${nextShare++}` });
-}
 
 const OWNER = "alice";
 const MEMBER = "bob";
@@ -31,60 +26,28 @@ const WORKSPACE = "workspace-dm";
 const DM_WIRE = "channel_dm_wire_1";
 const OTHER_WIRE = "channel_private_wire_2";
 
-async function createWorkspace(h: SyncRelayHandler): Promise<void> {
+async function dmFixture({
+  extraOps = [],
+  access = "read-write",
+}: { extraOps?: ChatOp[]; access?: "read-write" | "read-only" } = {}) {
+  let nextShare = 0;
+  const h = testHandler(await testStorage(), {
+    nowMs: () => 7777,
+    newShareId: () => `dmshare-${nextShare++}`,
+  });
   await claimWorkspace(h, OWNER, WORKSPACE);
-}
-
-const chatOp = logOp;
-
-function dmChannelCreate(wireId = DM_WIRE): ReturnType<typeof chatOp> {
-  return chatOp(
-    "chat.channel.create",
-    chatChannelCreate(wireId, { name: "bob@dohc.test", slug: "bob-dohc-test", kind: "dm" }).payload,
-  );
-}
-
-function dmThreadCreate(wireId = DM_WIRE, threadId = "thread-dm-1"): ReturnType<typeof chatOp> {
-  return chatOp(
-    "chat.thread.create",
-    chatThreadCreate(threadId, wireId, { slug: "bob-dohc-test" }).payload,
-  );
-}
-
-// A message binds only by threadId — it never carries a channelWireId, exactly
-// like a solo or shared-channel message. The relay derives scope from the thread's create.
-function dmMessage(
-  body: string,
-  overrides: Record<string, unknown> = {},
-): ReturnType<typeof chatOp> {
-  const op = chatOp("chat.message.append", {});
-  const seq = op.originSeq;
-  op.payload = {
-    messageId: `message-${seq}`,
-    threadId: "thread-dm-1",
-    authorKind: "human",
-    authorDisplayName: "Alice",
-    authorUserId: OWNER,
-    body,
-    createdAtMs: 3 + seq,
-    ...overrides,
-  };
-  return op;
-}
-
-async function appendOwnerOps(h: SyncRelayHandler, ops: unknown[]): Promise<void> {
+  const ops = sequenced([
+    chatChannelCreate(DM_WIRE, { name: "bob@dohc.test", slug: "bob-dohc-test", kind: "dm" }),
+    chatThreadCreate("thread-dm-1", DM_WIRE, { slug: "bob-dohc-test" }),
+    ...extraOps,
+  ]);
   await appendLog(h, OWNER, WORKSPACE, ops, { originId: "origin-owner" });
-}
-
-async function createDmGrant(
-  h: SyncRelayHandler,
-  body: Record<string, unknown> = {
+  const shareId = await createShare(h, OWNER, WORKSPACE, {
     recipientEmail: `${MEMBER}@dohc.test`,
     channelWireId: DM_WIRE,
-    access: "read-write",
-  },
-): Promise<string> {
-  return createShare(h, OWNER, WORKSPACE, body);
+    access,
+  });
+  return { h, shareId };
 }
 
 // A member-append op: the client supplies its own originSeq (client-sequenced,
@@ -110,41 +73,38 @@ function memberMessage(
   };
 }
 
-async function memberAppend(
-  h: SyncRelayHandler,
-  shareId: string,
-  ops: unknown[],
-  originId = "origin-member",
-): Promise<Response> {
-  return h(request(MEMBER, `/sync/shares/${shareId}/log`, jsonBody({ originId, ops })));
+function memberAppend(h: SyncRelayHandler, shareId: string, ops: unknown[]): Promise<Response> {
+  return h(
+    request(MEMBER, `/sync/shares/${shareId}/log`, jsonBody({ originId: "origin-member", ops })),
+  );
 }
 
 async function fetchSharedOps(
   h: SyncRelayHandler,
-  userId: string,
   shareId: string,
 ): Promise<Array<Record<string, unknown>>> {
-  const response = await h(request(userId, `/sync/shares/${shareId}/log?since=0`));
+  const response = await h(request(MEMBER, `/sync/shares/${shareId}/log?since=0`));
   expect(response.status).toBe(200);
   return (await json(response)).ops as Array<Record<string, unknown>>;
 }
 
 describe("DM grants over the relay", () => {
-  beforeEach(() => {
-    resetOpSeq();
-  });
-
   it("lets a participant append through the member route under a share-namespaced origin", async () => {
-    const h = handler(await testStorage());
-    await createWorkspace(h);
-    await appendOwnerOps(h, [dmChannelCreate(), dmThreadCreate(), dmMessage("hello bob")]);
-    const shareId = await createDmGrant(h);
+    const { h, shareId } = await dmFixture({
+      extraOps: [
+        chatMessageAppend("message-2", "thread-dm-1", "hello bob", {
+          authorDisplayName: "Alice",
+          authorUserId: OWNER,
+          createdAtMs: 5,
+        }),
+      ],
+    });
 
     const post = await memberAppend(h, shareId, [memberMessage(0)]);
     expect(post.status).toBe(200);
     expect((await json(post)).inserted).toBe(1);
 
-    const memberOps = await fetchSharedOps(h, MEMBER, shareId);
+    const memberOps = await fetchSharedOps(h, shareId);
     const memberAuthored = memberOps.find(
       (op) => (op.payload as Record<string, unknown>).body === "hi alice",
     )!;
@@ -159,62 +119,17 @@ describe("DM grants over the relay", () => {
   });
 
   it("Rejects member ops outside the granted channel scope, atomically (thread-binding)", async () => {
-    const h = handler(await testStorage());
-    await createWorkspace(h);
-    // Seed both the DM thread and a thread bound to another channel: under
-    // thread-binding, the rejection must be exercised against a thread that
-    // resolves to OTHER_WIRE (or an unbound thread), not a self-claimed
-    // channelWireId on the message.
-    await appendOwnerOps(h, [
-      dmChannelCreate(),
-      dmThreadCreate(),
-      chatOp("chat.channel.create", {
-        channelId: "channel-other",
-        name: "other",
-        slug: "other",
-        kind: "channel",
-        createdAtMs: 1,
-        wireId: OTHER_WIRE,
-      }),
-      chatOp("chat.thread.create", {
-        threadId: "thread-other",
-        title: "",
-        createdAtMs: 2,
-        channelSlug: "other",
-        channelWireId: OTHER_WIRE,
-      }),
-    ]);
-    const shareId = await createDmGrant(h);
+    // Messages bind through the thread's create, so seed a thread in a second channel.
+    const { h, shareId } = await dmFixture({
+      extraOps: [
+        chatChannelCreate(OTHER_WIRE, { channelId: "channel-other", name: "other", slug: "other" }),
+        chatThreadCreate("thread-other", OTHER_WIRE, { slug: "other" }),
+      ],
+    });
 
     const cases: Array<Record<string, unknown>> = [
-      {
-        originSeq: 1,
-        opKind: "chat.message.append",
-        payload: {
-          messageId: "x1",
-          threadId: "thread-other",
-          authorKind: "human",
-          authorDisplayName: "Bob",
-          authorUserId: MEMBER,
-          body: "cross-channel write",
-          createdAtMs: 5000,
-        },
-        recordedAtMs: 5000,
-      },
-      {
-        originSeq: 1,
-        opKind: "chat.message.append",
-        payload: {
-          messageId: "x2",
-          threadId: "thread-nowhere",
-          authorKind: "human",
-          authorDisplayName: "Bob",
-          authorUserId: MEMBER,
-          body: "unaddressed write",
-          createdAtMs: 5000,
-        },
-        recordedAtMs: 5000,
-      },
+      memberMessage(1, { messageId: "x1", threadId: "thread-other", body: "cross-channel write" }),
+      memberMessage(1, { messageId: "x2", threadId: "thread-nowhere", body: "unaddressed write" }),
       // A forged re-bind: thread.create claiming the granted channel for the
       // owner's existing OTHER-channel thread (earliest-binding must win).
       {
@@ -241,35 +156,22 @@ describe("DM grants over the relay", () => {
       expect(response.status, JSON.stringify(op)).toBe(403);
       expect((await json(response)).code).toBe("share_op_rejected");
     }
-    const ops = await fetchSharedOps(h, MEMBER, shareId);
+    const ops = await fetchSharedOps(h, shareId);
     expect(ops.filter((op) => op.opKind === "chat.message.append")).toEqual([]);
   });
 
   it("refuses appends through a read-only chat grant and through a PATH grant", async () => {
-    const h = handler(await testStorage());
-    await createWorkspace(h);
-    await appendOwnerOps(h, [dmChannelCreate(), dmThreadCreate()]);
-    const readOnlyShareId = await createDmGrant(h, {
-      recipientEmail: `${MEMBER}@dohc.test`,
-      channelWireId: DM_WIRE,
-      access: "read-only",
-    });
+    const { h, shareId: readOnlyShareId } = await dmFixture({ access: "read-only" });
     const post = await memberAppend(h, readOnlyShareId, [memberMessage(0)]);
     expect(post.status).toBe(403);
     expect((await json(post)).code).toBe("share_read_only");
-    expect((await fetchSharedOps(h, MEMBER, readOnlyShareId)).length).toBe(2);
+    expect((await fetchSharedOps(h, readOnlyShareId)).length).toBe(2);
 
-    const pathShareId = (
-      await json(
-        await h(
-          request(
-            OWNER,
-            `/sync/${WORKSPACE}/shares`,
-            jsonBody({ recipientEmail: `${MEMBER}@dohc.test`, paths: ["docs"], access: "view" }),
-          ),
-        ),
-      )
-    ).shareId as string;
+    const pathShareId = await createShare(h, OWNER, WORKSPACE, {
+      recipientEmail: `${MEMBER}@dohc.test`,
+      paths: ["docs"],
+      access: "view",
+    });
     const pathPost = await memberAppend(h, pathShareId, [memberMessage(0)]);
     expect(pathPost.status).toBe(403);
     expect((await json(pathPost)).code).toBe("share_read_only");

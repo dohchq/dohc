@@ -1,4 +1,5 @@
 import { useCallback, useState } from "react";
+import type { ActionRequest } from "../../ipc/actionRequestOperations";
 import type { RelayShareTarget } from "../RelayShareDialog";
 import type { NoticeShare } from "./useSentNoticeProps";
 
@@ -9,10 +10,10 @@ export type ShellDialogPayloads = {
   conflictReview: true;
   proposalReview: string;
   privateCopyReview: string;
+  actionRequest: ActionRequest;
   share: RelayShareTarget;
   openShare: NoticeShare | "blank";
   settings: {
-    section: "cloud";
     fromCanvasSettings?: boolean;
   };
   // The address the sign-in opens with, and whether it signs in again to the

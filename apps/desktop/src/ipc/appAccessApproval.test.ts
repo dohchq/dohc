@@ -1,8 +1,8 @@
-import { chmod, mkdtemp, readdir, rm } from "node:fs/promises";
+import { mkdtemp, readdir, rm } from "node:fs/promises";
 import { createRequire } from "node:module";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
-import { afterEach, describe, expect, it } from "vitest";
+import { afterEach, describe, expect, it, vi } from "vitest";
 import type { OwnerAppPublicationResult } from "@dohc/cli/app-publication";
 import type { AppDatasetCapability, DatasetDefinition } from "@dohc/security-contract/dataset";
 import { describeDatasetRevision } from "@dohc/security-contract/dataset-artifacts";
@@ -11,6 +11,7 @@ import { unguardedCollections } from "../testing/collectionsHolder";
 import { createDatasetFixtureCompiler } from "../testing/datasetFixtureCompiler";
 import { openedLocalState } from "../testing/preparedLocalState";
 import { sourceCaptureAdapter } from "../testing/sourceCaptureAdapter";
+import { withUnreadablePath } from "../testing/withUnreadablePath";
 import { APPROVED_LISTS_WAIT_MS, AppWaitsError, type AppApprover } from "../workspaces/appApproval";
 import { compileClosedApp } from "../workspaces/closedAppCompiler";
 import { generateDatasetSources } from "../workspaces/datasetGenerator";
@@ -22,6 +23,10 @@ import { createLocalDatasetHost, type LocalDatasetHost } from "../workspaces/loc
 import { prepareLocalAppPublication } from "../workspaces/ownerAppPublication";
 import { createNoticeStore } from "../notices/noticeStore";
 import { createLocalOwnerAppPublicationHandler } from "./localOwnerAppPublication";
+
+vi.mock("node:fs/promises", async (original) => ({
+  ...(await original<typeof import("node:fs/promises")>()),
+}));
 
 const { DatabaseSync } = createRequire(import.meta.url)(
   "node:sqlite",
@@ -932,6 +937,38 @@ describe("a staged review", () => {
   });
 });
 
+describe("an action that needs a person's yes each time", () => {
+  it("leaves its Collection's rules to the window, before anything changes", async () => {
+    const h = await home();
+    const { revision, schemaSql, operationSource } = h.host.approvedArtifacts(id(1));
+    const clear = {
+      ...{ operationId: id(50), name: "clear", label: "Clear costs", tableId: id(2) },
+      ...{ kind: "action" as const, access: "owner" as const, readOnly: false, fieldIds: [] },
+      needsApproval: true as const,
+    };
+    const operations = [...revision.definition.operations, clear];
+    const source = `${operationSource}\nglobalThis.operations.clear = () => "cleared";\n`;
+    await h.applyRules({
+      ...{ definition: { ...revision.definition, operations }, schemaSql },
+      ...{ operationSource: source, migrationSql: "SELECT 1;" },
+    });
+    h.files.set("costs/operations.js", source);
+    h.save([LIST]);
+    await h.open(h.person);
+    // The agent's version drops the wait and keeps the action.
+    const { needsApproval: _, ...unasked } = clear;
+    const stage = await stageRename(h, {
+      operations: [...revision.definition.operations, unasked],
+    });
+    await expect(approveStage(h.scout, stage)).rejects.toThrow(
+      '"Clear costs" in Trip costs needs a person',
+    );
+    expect(h.host.approvedArtifacts(id(1)).revision.definition.name).toBe("Trip costs");
+    await approveStage(h.person, stage);
+    expect(h.host.approvedArtifacts(id(1)).revision.definition.name).toBe("All costs");
+  });
+});
+
 describe("a review a person approves in the window", () => {
   const moved = "This app's approval changed since you opened this review";
   /** The person opens a review of the access the app has, and an agent then gives the app less. */
@@ -1349,8 +1386,7 @@ describe("an app that waits for a person", () => {
       const file = join(h.operation.workspace.rootPath, proposal);
       const locked =
         part === "proposal.json" ? file : part === "stage" ? dirname(file) : dirname(dirname(file));
-      await chmod(locked, 0o000);
-      try {
+      await withUnreadablePath(locked, async () => {
         h.save([LIST]);
         await h.open(h.scout);
         expect((await h.check()).staged).toBeUndefined();
@@ -1358,9 +1394,7 @@ describe("an app that waits for a person", () => {
           await h.scout.call({ action: "listStaged", workspaceId: "w", appRoot: "app" }),
         ).toMatchObject({ kind: "stagedListed", stages: [] });
         expect(h.waiting.size).toBe(1);
-      } finally {
-        await chmod(locked, 0o700);
-      }
+      });
       await h.scout.call({ action: "discardStaged", workspaceId: "w", stageId: h.stage.stageId });
       await h.check();
       expect(h.waiting.size).toBe(0);

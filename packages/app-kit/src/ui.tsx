@@ -319,9 +319,7 @@ export function ProgressBar({
   const pct = (clampedValue / safeMax) * 100;
   const resolvedTone: Tone = tone ?? (numericValue > safeMax ? "danger" : "neutral");
   const targetPct =
-    target !== undefined && safeMax > 0
-      ? Math.max(0, Math.min(100, (target / safeMax) * 100))
-      : null;
+    target !== undefined ? Math.max(0, Math.min(100, (target / safeMax) * 100)) : null;
   const ariaValueText =
     numericValue > safeMax || numericValue < 0
       ? (valueLabel ?? `${numericValue} of ${safeMax}`)
@@ -680,13 +678,7 @@ function isVisibleFocusable(element: HTMLElement): boolean {
   if (element.closest("[hidden],[inert]")) return false;
   if (getComputedStyle(element).visibility === "hidden") return false;
   for (let current: HTMLElement | null = element; current; current = current.parentElement) {
-    if (
-      current.hidden ||
-      current.style.display === "none" ||
-      getComputedStyle(current).display === "none"
-    ) {
-      return false;
-    }
+    if (getComputedStyle(current).display === "none") return false;
   }
   return true;
 }
@@ -720,6 +712,7 @@ export function Modal({
   });
   const previousFocus = useRef<HTMLElement | null>(null);
   const dialogRef = useRef<HTMLDivElement | null>(null);
+  const pressedInside = useRef(false);
   const wasOpen = useRef(false);
   if (open && !wasOpen.current) {
     previousFocus.current =
@@ -793,8 +786,13 @@ export function Modal({
   return (
     <div
       className="kit-modal-backdrop"
+      onPointerDownCapture={(event) => {
+        pressedInside.current = event.target !== event.currentTarget;
+      }}
       onClick={(event) => {
-        if (event.target === event.currentTarget) onCloseRef.current();
+        const dismiss = !pressedInside.current && event.target === event.currentTarget;
+        pressedInside.current = false;
+        if (dismiss) onCloseRef.current();
       }}
     >
       <div
@@ -1249,10 +1247,6 @@ function getCachedDateFormat(
   let formatter = dateFormatCache.get(key);
   if (formatter) return formatter;
   formatter = new Intl.DateTimeFormat(undefined, options);
-  if (dateFormatCache.size >= INTL_CACHE_LIMIT) {
-    const oldest = dateFormatCache.keys().next().value;
-    if (oldest !== undefined) dateFormatCache.delete(oldest);
-  }
   dateFormatCache.set(key, formatter);
   return formatter;
 }

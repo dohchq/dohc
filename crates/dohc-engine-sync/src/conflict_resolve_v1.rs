@@ -24,7 +24,8 @@ use serde_json::{Map, Value, json};
 
 use crate::{
     ConflictApplyResult, LeaseProbe, MAX_PAYLOAD_JSON_BYTES, MAX_WIRE_INTEGER, MomentApplyResult,
-    ReplicationEnvelope, SyncError, moment_apply::ConflictRole,
+    ReplicationEnvelope, SyncError,
+    moment_apply::{ConflictRole, record_conflict_parent_shadows_in_tx},
 };
 
 pub(crate) mod note_format_two;
@@ -188,11 +189,9 @@ pub(crate) struct ConflictResolveV1 {
 pub(crate) struct ValidatedConflictResolveV1 {
     pub payload: ConflictResolveV1,
     pub shadows: Vec<Value>,
-    pub shadow_sha256s: Vec<String>,
     pub text_blob_sha256s: Vec<String>,
     pub binary_blob_sha256s: Vec<String>,
     pub ydoc_blob_sha256s: Vec<String>,
-    pub encoded_payload_bytes: usize,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -374,7 +373,6 @@ pub(crate) fn validate_conflict_resolve_v1(
     validate_bindings(&payload)?;
 
     let mut shadows = Vec::with_capacity(payload.effects.len());
-    let mut shadow_sha256s = Vec::with_capacity(payload.effects.len());
     for (effect_index, effect) in payload.effects.iter().enumerate() {
         let shadow = effect_shadow(&payload, effect, effect_index)?;
         let canonical = crate::relay::canonical_json_bytes(&shadow)?;
@@ -390,18 +388,15 @@ pub(crate) fn validate_conflict_resolve_v1(
             ));
         }
         shadows.push(shadow);
-        shadow_sha256s.push(observed);
     }
 
     let (text_blob_sha256s, binary_blob_sha256s, ydoc_blob_sha256s) = blob_roots(&payload);
     Ok(ValidatedConflictResolveV1 {
         payload,
         shadows,
-        shadow_sha256s,
         text_blob_sha256s,
         binary_blob_sha256s,
         ydoc_blob_sha256s,
-        encoded_payload_bytes,
     })
 }
 
@@ -636,16 +631,16 @@ fn parse_head(value: &Value, path_count: usize) -> Result<HeadV1, SyncError> {
     }
 }
 
-fn optional_bounded_text(
-    value: &Value,
-    constraint: &'static str,
-    limit: usize,
-) -> Result<Option<String>, SyncError> {
+fn optional_bounded_text(value: &Value) -> Result<Option<String>, SyncError> {
     if value.is_null() {
         return Ok(None);
     }
     let value = string(value)?;
-    ensure_limit(constraint, limit, value.len())?;
+    ensure_limit(
+        "MAX_METADATA_FIELD_BYTES",
+        dohc_engine_domain::MAX_METADATA_FIELD_BYTES,
+        value.len(),
+    )?;
     Ok(Some(value.to_owned()))
 }
 
@@ -664,16 +659,8 @@ fn parse_metadata(value: &Value) -> Result<MetadataV1, SyncError> {
     }
     Ok(MetadataV1 {
         origin: origin.to_owned(),
-        summary: optional_bounded_text(
-            field(record, "summary")?,
-            "MAX_METADATA_FIELD_BYTES",
-            dohc_engine_domain::MAX_METADATA_FIELD_BYTES,
-        )?,
-        correlation_id: optional_bounded_text(
-            field(record, "correlationId")?,
-            "MAX_METADATA_FIELD_BYTES",
-            dohc_engine_domain::MAX_METADATA_FIELD_BYTES,
-        )?,
+        summary: optional_bounded_text(field(record, "summary")?)?,
+        correlation_id: optional_bounded_text(field(record, "correlationId")?)?,
     })
 }
 
@@ -1101,62 +1088,12 @@ fn authors_value(author: Option<&AgentAuthorV1>) -> Value {
     json!([value])
 }
 
-fn delete_shadow(
-    payload: &ConflictResolveV1,
-    effect: &EffectV1,
-    effect_index: usize,
-) -> Result<Value, SyncError> {
-    let current = payload
-        .current
-        .present()
-        .ok_or_else(|| invalid("conflict.resolve delete effect requires a present current head"))?;
-    let created_at_ms = payload
-        .effect_context
-        .current_object_created_at_ms
-        .ok_or_else(|| invalid("conflict.resolve delete effect has no object creation time"))?;
-    let path = &payload.paths[current.path_ref];
-    Ok(json!({
-        "conflictId": payload.conflict_id,
-        "conflictEffectIndex": effect_index,
-        "momentId": effect.moment_id,
-        "versionId": payload.target_version_id,
-        "objectId": current.object_id,
-        "objectCreatedAtMs": created_at_ms,
-        "path": path,
-        "recordedAtMs": payload.effect_context.recorded_at_ms,
-        "operation": "delete",
-        "payloadBeforeBlobSha256": current.blob_sha256,
-        "payloadBeforePath": path,
-        "payloadAfterBlobSha256": current.blob_sha256,
-        "payloadAfterPath": path,
-        "payloadBeforeContentKind": current.content_kind.as_str(),
-        "payloadBeforeByteLength": current.byte_length,
-        "payloadAfterContentKind": current.content_kind.as_str(),
-        "payloadAfterByteLength": current.byte_length,
-        "metadata": metadata_value(&payload.effect_context.metadata),
-        "authors": authors_value(payload.effect_context.author.as_ref()),
-        "beforePresent": "present",
-        "beforeObjectId": current.object_id,
-        "beforeVersionId": payload.target_version_id,
-        "beforePath": path,
-        "beforeBlobSha256": current.blob_sha256,
-        "beforeContentKind": current.content_kind.as_str(),
-        "beforeByteLength": current.byte_length,
-        "beforeUpdatedAtMs": current.updated_at_ms,
-        "beforeLatestMomentId": current.latest_moment_id,
-        "beforeMetadata": Value::Null,
-    }))
-}
-
 fn effect_shadow(
     payload: &ConflictResolveV1,
     effect: &EffectV1,
     effect_index: usize,
 ) -> Result<Value, SyncError> {
-    let mut shadow = match effect.kind {
-        EffectKindV1::Delete => delete_shadow(payload, effect, effect_index)?,
-        EffectKindV1::Write => write_shadow(payload, effect, effect_index)?,
-    };
+    let mut shadow = local_effect_shadow(payload, effect, effect_index)?;
     if let Some(exported) = &payload.exported_before
         && shadow["objectId"].as_str()
             == payload
@@ -1177,7 +1114,6 @@ fn effect_shadow(
             exported
         };
         portable_head_before(payload, before).apply_to(&mut shadow);
-        shadow["beforeMetadata"] = Value::Null;
     }
     Ok(shadow)
 }
@@ -1199,19 +1135,38 @@ fn portable_head_before(
     crate::outbound::PortableBefore::published(&published)
 }
 
-fn write_shadow(
+fn local_effect_shadow(
     payload: &ConflictResolveV1,
     effect: &EffectV1,
     effect_index: usize,
 ) -> Result<Value, SyncError> {
-    let result = payload
-        .result
-        .present()
-        .ok_or_else(|| invalid("conflict.resolve write effect requires a present result head"))?;
-    let created_at_ms = payload
-        .effect_context
-        .result_object_created_at_ms
-        .ok_or_else(|| invalid("conflict.resolve write effect has no object creation time"))?;
+    // A deletion records its current head on both sides of the moment.
+    let (operation, result, created_at_ms) = match effect.kind {
+        EffectKindV1::Delete => (
+            "delete",
+            payload.current.present().ok_or_else(|| {
+                invalid("conflict.resolve delete effect requires a present current head")
+            })?,
+            payload
+                .effect_context
+                .current_object_created_at_ms
+                .ok_or_else(|| {
+                    invalid("conflict.resolve delete effect has no object creation time")
+                })?,
+        ),
+        EffectKindV1::Write => (
+            "write",
+            payload.result.present().ok_or_else(|| {
+                invalid("conflict.resolve write effect requires a present result head")
+            })?,
+            payload
+                .effect_context
+                .result_object_created_at_ms
+                .ok_or_else(|| {
+                    invalid("conflict.resolve write effect has no object creation time")
+                })?,
+        ),
+    };
     let path = &payload.paths[result.path_ref];
     let before = payload
         .current
@@ -1226,7 +1181,7 @@ fn write_shadow(
         "objectCreatedAtMs": created_at_ms,
         "path": path,
         "recordedAtMs": payload.effect_context.recorded_at_ms,
-        "operation": "write",
+        "operation": operation,
         "payloadBeforeBlobSha256": before.map(|head| head.blob_sha256.as_str()),
         "payloadBeforePath": before.map(|head| payload.paths[head.path_ref].as_str()),
         "payloadAfterBlobSha256": result.blob_sha256,
@@ -1445,16 +1400,7 @@ pub(crate) fn apply_imported_conflict_resolve_v1_in_tx(
     let key = payload
         .current
         .present()
-        .map(|current| {
-            DocKey::new(
-                &payload.workspace_id,
-                &payload.target_version_id,
-                &current.object_id,
-            )
-            .map_err(|_| SyncError::InvalidInput {
-                reason: "conflict.resolve Y.Doc coordinates are invalid",
-            })
-        })
+        .map(|current| ydoc_key(payload, &current.object_id))
         .transpose()?;
     ensure_no_live_ydoc_session(payload, leases)?;
     let rival = key
@@ -1463,13 +1409,7 @@ pub(crate) fn apply_imported_conflict_resolve_v1_in_tx(
         .transpose()?
         .flatten();
     if let Some(rival) = rival.as_ref().filter(|rival| !rival.import_wins) {
-        for shadow in &validated.shadows {
-            crate::moment_apply::record_conflict_parent_shadow_in_tx(
-                tx,
-                &payload.workspace_id,
-                shadow,
-            )?;
-        }
+        record_conflict_parent_shadows_in_tx(tx, &payload.workspace_id, &validated.shadows)?;
         archive_conflicting_successor(tx, payload, &rival.review_id, envelope.recorded_at_ms)?;
         return Ok(ConflictApplyResult {
             conflict_id: payload.conflict_id.clone(),
@@ -1489,13 +1429,7 @@ pub(crate) fn apply_imported_conflict_resolve_v1_in_tx(
             |row| row.get(0),
         ).optional().map_err(SyncError::corrupt)?;
         if let Some(path) = renamed {
-            for shadow in &validated.shadows {
-                crate::moment_apply::record_conflict_parent_shadow_in_tx(
-                    tx,
-                    &payload.workspace_id,
-                    shadow,
-                )?;
-            }
+            record_conflict_parent_shadows_in_tx(tx, &payload.workspace_id, &validated.shadows)?;
             let mut review_payload = payload.clone();
             let path_ref = intern_path(&mut review_payload.paths, &path);
             let renamed_head = imported_live_head(tx, &review_payload, path_ref)?;
@@ -1547,13 +1481,7 @@ pub(crate) fn apply_imported_conflict_resolve_v1_in_tx(
         disposition = ImportedHeadDisposition::ExactCurrent;
     }
     if !missed_an_edit && same_text.as_ref().is_some_and(|note| !note.import_wins) {
-        for shadow in &validated.shadows {
-            crate::moment_apply::record_conflict_parent_shadow_in_tx(
-                tx,
-                &payload.workspace_id,
-                shadow,
-            )?;
-        }
+        record_conflict_parent_shadows_in_tx(tx, &payload.workspace_id, &validated.shadows)?;
         archive_conflicting_successor(tx, payload, &payload.conflict_id, envelope.recorded_at_ms)?;
         if asks_about_an_unseen_version(tx, envelope, payload)? {
             ask_from_the_reviewed_version(tx, payload)?;
@@ -1699,13 +1627,7 @@ pub(crate) fn apply_imported_conflict_resolve_v1_in_tx(
                 .shadows
                 .split_last()
                 .ok_or_else(|| invalid("reviewed text resolution has no write effect"))?;
-            for shadow in preceding {
-                crate::moment_apply::record_conflict_parent_shadow_in_tx(
-                    tx,
-                    &payload.workspace_id,
-                    shadow,
-                )?;
-            }
+            record_conflict_parent_shadows_in_tx(tx, &payload.workspace_id, preceding)?;
             if reviewed_names_apart(payload)
                 && payload.result.path_ref() != payload.current.path_ref()
                 && let Some(left) = payload.current.present()
@@ -1745,13 +1667,7 @@ pub(crate) fn apply_imported_conflict_resolve_v1_in_tx(
             }
         }
         ImportedHeadDisposition::AlreadyResult => {
-            for shadow in &validated.shadows {
-                crate::moment_apply::record_conflict_parent_shadow_in_tx(
-                    tx,
-                    &payload.workspace_id,
-                    shadow,
-                )?;
-            }
+            record_conflict_parent_shadows_in_tx(tx, &payload.workspace_id, &validated.shadows)?;
             if !conversion
                 && (payload
                     .lineage_transition
@@ -1803,13 +1719,7 @@ pub(crate) fn apply_imported_conflict_resolve_v1_in_tx(
             }
         }
         ImportedHeadDisposition::Diverged => {
-            for shadow in &validated.shadows {
-                crate::moment_apply::record_conflict_parent_shadow_in_tx(
-                    tx,
-                    &payload.workspace_id,
-                    shadow,
-                )?;
-            }
+            record_conflict_parent_shadows_in_tx(tx, &payload.workspace_id, &validated.shadows)?;
             // The text here is a reviewed one, but its live note can't be replaced.
             let other_name = if takes_kept_name {
                 Some(&payload.incoming)
@@ -1858,6 +1768,7 @@ pub(crate) fn apply_imported_conflict_resolve_v1_in_tx(
                     &payload.conflict_id,
                     envelope.recorded_at_ms,
                 )?;
+                show_answered_files_in_tx(tx, payload, &validated.shadows)?;
                 return Ok(ConflictApplyResult {
                     conflict_id: payload.conflict_id.clone(),
                     inserted: Some(false),
@@ -1903,6 +1814,7 @@ pub(crate) fn apply_imported_conflict_resolve_v1_in_tx(
             });
         }
     }
+    show_answered_files_in_tx(tx, payload, &validated.shadows)?;
     if reviewed_names_apart(payload) {
         show_this_file_as_it_is_in_tx(tx, payload, true)?;
     }
@@ -1920,6 +1832,30 @@ pub(crate) fn apply_imported_conflict_resolve_v1_in_tx(
         matched: true,
         record_facts,
     })
+}
+
+/// Show the files of an answer in the other open questions about them, as the
+/// whole answer leaves them.
+fn show_answered_files_in_tx(
+    tx: &Transaction<'_>,
+    payload: &ConflictResolveV1,
+    steps: &[serde_json::Value],
+) -> Result<(), SyncError> {
+    let files: std::collections::BTreeSet<_> =
+        [&payload.current, &payload.incoming, &payload.result]
+            .into_iter()
+            .filter_map(|side| side.present().map(|file| file.object_id.as_str()))
+            .chain(steps.iter().filter_map(|step| step["objectId"].as_str()))
+            .collect();
+    for object_id in files {
+        crate::moment_apply::large_files::show_file_here_in_tx(
+            tx,
+            &payload.workspace_id,
+            &payload.target_version_id,
+            object_id,
+        )?;
+    }
+    Ok(())
 }
 
 fn preserve_unreviewed_local_text(
@@ -1970,20 +1906,21 @@ fn preserve_unreviewed_local_text(
     Ok(())
 }
 
+fn ydoc_key(
+    payload: &ConflictResolveV1,
+    object_id: impl Into<String>,
+) -> Result<DocKey, SyncError> {
+    DocKey::new(&payload.workspace_id, &payload.target_version_id, object_id)
+        .map_err(|_| invalid("conflict.resolve Y.Doc coordinates are invalid"))
+}
+
 fn present_head_ydoc_keys(payload: &ConflictResolveV1) -> Result<Vec<DocKey>, SyncError> {
     let mut keys = Vec::with_capacity(2);
     for head in [&payload.current, &payload.result] {
         let Some(head) = head.present() else {
             continue;
         };
-        let key = DocKey::new(
-            &payload.workspace_id,
-            &payload.target_version_id,
-            &head.object_id,
-        )
-        .map_err(|_| SyncError::InvalidInput {
-            reason: "conflict.resolve Y.Doc coordinates are invalid",
-        })?;
+        let key = ydoc_key(payload, &head.object_id)?;
         if !keys.iter().any(|candidate| candidate == &key) {
             keys.push(key);
         }
@@ -1994,18 +1931,14 @@ fn present_head_ydoc_keys(payload: &ConflictResolveV1) -> Result<Vec<DocKey>, Sy
 fn unbound_receiver_ydoc_keys(payload: &ConflictResolveV1) -> Result<Vec<DocKey>, SyncError> {
     let mut keys = present_head_ydoc_keys(payload)?;
     if payload.current.present().is_none() {
-        let current_path_key = DocKey::new(
-            &payload.workspace_id,
-            &payload.target_version_id,
+        let current_path_key = ydoc_key(
+            payload,
             derive_capture_object_id(
                 &payload.workspace_id,
                 &payload.target_version_id,
                 &payload.paths[payload.current.path_ref()],
             ),
-        )
-        .map_err(|_| SyncError::InvalidInput {
-            reason: "conflict.resolve Y.Doc coordinates are invalid",
-        })?;
+        )?;
         if !keys.iter().any(|candidate| candidate == &current_path_key) {
             keys.push(current_path_key);
         }
@@ -2015,18 +1948,14 @@ fn unbound_receiver_ydoc_keys(payload: &ConflictResolveV1) -> Result<Vec<DocKey>
 
 fn conflict_resolve_ydoc_keys(payload: &ConflictResolveV1) -> Result<Vec<DocKey>, SyncError> {
     let mut keys = unbound_receiver_ydoc_keys(payload)?;
-    let result_path_key = DocKey::new(
-        &payload.workspace_id,
-        &payload.target_version_id,
+    let result_path_key = ydoc_key(
+        payload,
         derive_capture_object_id(
             &payload.workspace_id,
             &payload.target_version_id,
             &payload.paths[payload.result.path_ref()],
         ),
-    )
-    .map_err(|_| SyncError::InvalidInput {
-        reason: "conflict.resolve Y.Doc coordinates are invalid",
-    })?;
+    )?;
     if !keys.iter().any(|candidate| candidate == &result_path_key) {
         keys.push(result_path_key);
     }
@@ -2177,9 +2106,7 @@ pub(crate) fn verify_imported_conflict_effect_in_tx(
     }
     let expected = crate::relay::canonical_json_bytes(&parent.shadows[owner.effect_index])?;
     let observed = crate::relay::canonical_json_bytes(&envelope.payload)?;
-    if expected != observed
-        || dohc_engine_storage::hex_sha256(&observed) != parent.shadow_sha256s[owner.effect_index]
-    {
+    if expected != observed {
         return Err(SyncError::CoordinateDiverged);
     }
     if parent_disposition == "refused" {
@@ -2221,41 +2148,19 @@ fn require_imported_roots(
     validated: &ValidatedConflictResolveV1,
 ) -> Result<(), SyncError> {
     for sha in &validated.text_blob_sha256s {
-        let text: Option<String> = text::read(tx, sha).optional().map_err(SyncError::corrupt)?;
-        let Some(text) = text else {
-            return Err(SyncError::BlobInvalid);
-        };
-        if dohc_engine_storage::hex_sha256(text.as_bytes()) != *sha {
-            return Err(SyncError::BlobInvalid);
-        }
+        crate::moment_apply::require_blob_text(tx, sha)?;
     }
     for sha in validated
         .binary_blob_sha256s
         .iter()
         .chain(&validated.ydoc_blob_sha256s)
     {
-        if dohc_engine_storage::is_stored_in_parts(tx, sha)? {
-            match dohc_engine_storage::copy_binary_blob(tx, sha, &mut std::io::sink()) {
-                Ok(Some(_)) => continue,
-                Ok(None) | Err(StorageError::BlobIntegrity { .. }) => {
-                    return Err(SyncError::BlobInvalid);
-                }
-                Err(error) => return Err(error.into()),
+        match dohc_engine_storage::copy_binary_blob(tx, sha, &mut std::io::sink()) {
+            Ok(Some(_)) => continue,
+            Ok(None) | Err(StorageError::BlobIntegrity { .. }) => {
+                return Err(SyncError::BlobInvalid);
             }
-        }
-        let bytes: Option<Vec<u8>> = tx
-            .query_row(
-                "SELECT bytes FROM binary_blobs WHERE sha256=?1",
-                [sha],
-                |row| row.get(0),
-            )
-            .optional()
-            .map_err(SyncError::corrupt)?;
-        let Some(bytes) = bytes else {
-            return Err(SyncError::BlobInvalid);
-        };
-        if dohc_engine_storage::hex_sha256(&bytes) != *sha {
-            return Err(SyncError::BlobInvalid);
+            Err(error) => return Err(error.into()),
         }
     }
     Ok(())
@@ -2280,9 +2185,7 @@ fn classify_imported_head(
     let result_path_ref = payload.result.path_ref();
     if result_path_ref == current_path_ref {
         return Ok((
-            if current_live == payload.result
-                || same_object_and_projected_content(&current_live, &payload.result)
-            {
+            if same_object_and_projected_content(&current_live, &payload.result) {
                 ImportedHeadDisposition::AlreadyResult
             } else if receiver_holds_reviewed_incoming(tx, envelope, payload, &current_live)?
                 || (payload
@@ -2305,9 +2208,7 @@ fn classify_imported_head(
     }
     let result_live = imported_live_head(tx, payload, result_path_ref)?;
     Ok((
-        if result_live == payload.result
-            || same_object_and_projected_content(&result_live, &payload.result)
-        {
+        if same_object_and_projected_content(&result_live, &payload.result) {
             ImportedHeadDisposition::AlreadyResult
         } else {
             ImportedHeadDisposition::Diverged
@@ -2749,14 +2650,7 @@ fn materialization_change(
         version_id: payload.target_version_id.clone(),
         path: payload.paths[head.path_ref].clone(),
         operation,
-        content_kind: content_kind_name(head),
-    }
-}
-
-fn content_kind_name(head: &PresentHeadV1) -> &'static str {
-    match head.content_kind {
-        HeadContentKindV1::Text => "text",
-        HeadContentKindV1::Binary => "binary",
+        content_kind: head.content_kind.as_str(),
     }
 }
 
@@ -2780,7 +2674,7 @@ fn record_kept_version_in_tx(
             payload.target_version_id,
             kept.object_id,
             payload.paths[kept.path_ref],
-            content_kind_name(kept),
+            kept.content_kind.as_str(),
             text_sha,
             binary_sha,
             kept.updated_at_ms,
@@ -2970,12 +2864,7 @@ fn preflight_imported_lineage(
             reason: "ydoc-lineage-predecessor-mismatch",
         });
     }
-    let deferred: bool = tx.query_row(
-        "SELECT EXISTS(SELECT 1 FROM ydoc_deferred_updates WHERE workspace_id=?1 AND version_id=?2 AND object_id=?3)",
-        params![key.workspace_id, key.version_id, key.object_id],
-        |row| row.get(0),
-    ).map_err(SyncError::corrupt)?;
-    if deferred {
+    if crate::ydoc_apply::note_queued_in(tx, key)? {
         return Err(SyncError::RetryableState {
             reason: "ydoc-deferred-updates-pending",
         });
@@ -3289,10 +3178,7 @@ fn reviewed_local_predecessor(
             .filter(|note| note.import_wins)
             .map(|note| (note.claim, note.state_vector_sha256)));
     }
-    let deferred: bool = tx.query_row(
-        "SELECT EXISTS(SELECT 1 FROM ydoc_deferred_updates WHERE workspace_id=?1 AND version_id=?2 AND object_id=?3)",
-        params![key.workspace_id, key.version_id, key.object_id], |row| row.get(0),
-    ).map_err(SyncError::corrupt)?;
+    let deferred = crate::ydoc_apply::note_queued_in(tx, key)?;
     let doc = dohc_engine_collab::load_doc_in(tx, key).map_err(map_local_collab_error)?;
     let base: Option<(String, String)> = tx
         .query_row(
@@ -3418,6 +3304,7 @@ fn close_settled_questions(
             &payload.target_version_id,
             file,
             payload.effect_context.recorded_at_ms,
+            true,
             &covers,
         )?;
     }
@@ -3441,18 +3328,17 @@ fn note_shows_reviewed_side(
     }))
 }
 
+fn lineage_blob(tx: &Transaction<'_>, sha: &str) -> Result<Vec<u8>, SyncError> {
+    dohc_engine_storage::get_binary_blob(tx, sha)?
+        .ok_or_else(|| SyncError::corrupt(rusqlite::Error::QueryReturnedNoRows))
+}
+
 fn matches_stored_lineage_state(
     tx: &Transaction<'_>,
     doc: &dohc_engine_collab::Ydoc,
     base_sha: &str,
 ) -> Result<bool, SyncError> {
-    let bytes: Vec<u8> = tx
-        .query_row(
-            "SELECT bytes FROM binary_blobs WHERE sha256=?1",
-            [base_sha],
-            |row| row.get(0),
-        )
-        .map_err(SyncError::corrupt)?;
+    let bytes = lineage_blob(tx, base_sha)?;
     let base = dohc_engine_collab::Ydoc::wire();
     base.apply(&bytes).map_err(map_local_collab_error)?;
     Ok(doc.encode_state_vector() == base.encode_state_vector()
@@ -3464,20 +3350,8 @@ fn imported_successor(
     transition: &LineageTransitionV1,
     successor: &SuccessorV1,
 ) -> Result<SuccessorBase, SyncError> {
-    let update: Vec<u8> = tx
-        .query_row(
-            "SELECT bytes FROM binary_blobs WHERE sha256=?1",
-            [&successor.update_blob_sha256],
-            |row| row.get(0),
-        )
-        .map_err(SyncError::corrupt)?;
-    let state_vector: Vec<u8> = tx
-        .query_row(
-            "SELECT bytes FROM binary_blobs WHERE sha256=?1",
-            [&successor.state_vector_blob_sha256],
-            |row| row.get(0),
-        )
-        .map_err(SyncError::corrupt)?;
+    let update = lineage_blob(tx, &successor.update_blob_sha256)?;
+    let state_vector = lineage_blob(tx, &successor.state_vector_blob_sha256)?;
     Ok(SuccessorBase {
         lineage_claim_id: successor.lineage_claim_id.clone(),
         epoch_tag: successor.epoch_tag.clone(),
@@ -3502,11 +3376,7 @@ fn scene_successor_result(
     if successor.content_kind != ContentKind::Scene {
         return Ok(None);
     }
-    let text: String = text::read(tx, &successor.result_sha256).map_err(SyncError::corrupt)?;
-    if dohc_engine_storage::hex_sha256(text.as_bytes()) != successor.result_sha256 {
-        return Err(SyncError::BlobInvalid);
-    }
-    Ok(Some(text))
+    crate::moment_apply::require_blob_text(tx, &successor.result_sha256).map(Some)
 }
 
 fn validate_scene_successor_with_store(
@@ -3832,30 +3702,12 @@ fn reconcile_unbound_receiver_lineages(
     let current_key = payload
         .current
         .present()
-        .map(|head| {
-            DocKey::new(
-                &payload.workspace_id,
-                &payload.target_version_id,
-                &head.object_id,
-            )
-            .map_err(|_| SyncError::InvalidInput {
-                reason: "conflict.resolve Y.Doc coordinates are invalid",
-            })
-        })
+        .map(|head| ydoc_key(payload, &head.object_id))
         .transpose()?;
     let result_key = payload
         .result
         .present()
-        .map(|head| {
-            DocKey::new(
-                &payload.workspace_id,
-                &payload.target_version_id,
-                &head.object_id,
-            )
-            .map_err(|_| SyncError::InvalidInput {
-                reason: "conflict.resolve Y.Doc coordinates are invalid",
-            })
-        })
+        .map(|head| ydoc_key(payload, &head.object_id))
         .transpose()?;
 
     if let Some(result_key) = result_key.as_ref() {
@@ -4680,11 +4532,7 @@ fn archive_conflicting_successor(
             current.object_id,
             successor.lineage_claim_id,
             transition.predecessor_claim_id,
-            match successor.content_kind {
-                SuccessorContentKindV1::Plaintext => "plaintext",
-                SuccessorContentKindV1::Richdoc => "richdoc",
-                SuccessorContentKindV1::Scene => "scene",
-            },
+            base.content_kind.as_str(),
             payload.paths[payload.result.path_ref()],
             successor.epoch_tag,
             successor.update_blob_sha256,
@@ -4952,14 +4800,7 @@ pub fn commit_local_conflict_resolve_v1_in_tx(
         }
         LocalLineagePlan::RetiredIncoming { key, path, text } => {
             let now_ms = result.conflict.updated_at_ms;
-            let typed_since: bool = tx
-                .query_row(
-                    "SELECT EXISTS(SELECT 1 FROM ydoc_deferred_updates \
-                       WHERE workspace_id=?1 AND version_id=?2 AND object_id=?3)",
-                    params![key.workspace_id, key.version_id, key.object_id],
-                    |row| row.get(0),
-                )
-                .map_err(SyncError::corrupt)?;
+            let typed_since = crate::ydoc_apply::note_queued_in(tx, key)?;
             crate::ydoc_apply::retired_lineage_in_tx(tx, key, None)?
                 .reinstall_in_tx(tx, key, now_ms)?;
             match crate::reconcile_imported_resulting_head_in_tx(
@@ -4998,6 +4839,7 @@ pub fn commit_local_conflict_resolve_v1_in_tx(
         &prepared.built,
         prepared.pre_effect_moment_order,
     )?;
+    show_answered_files_in_tx(tx, &local_expected, &prepared.built.validated.shadows)?;
     close_settled_questions(tx, &local_expected, None)?;
     Ok(record_facts)
 }
@@ -5241,14 +5083,7 @@ fn prepare_local_lineage_in_tx(
     let Some(current) = payload.current.present() else {
         return prepare_retired_incoming_lineage_in_tx(tx, payload, result_text);
     };
-    let key = DocKey::new(
-        &payload.workspace_id,
-        &payload.target_version_id,
-        &current.object_id,
-    )
-    .map_err(|_| SyncError::InvalidInput {
-        reason: "conflict.resolve Y.Doc coordinates are invalid",
-    })?;
+    let key = ydoc_key(payload, &current.object_id)?;
     if live_document_bound(tx, &key)? {
         return Err(SyncError::LiveDocumentBindingActive);
     }
@@ -5257,15 +5092,7 @@ fn prepare_local_lineage_in_tx(
     else {
         return Ok(LocalLineagePlan::None);
     };
-    let deferred: bool = tx
-        .query_row(
-            "SELECT EXISTS(SELECT 1 FROM ydoc_deferred_updates \
-             WHERE workspace_id=?1 AND version_id=?2 AND object_id=?3)",
-            params![key.workspace_id, key.version_id, key.object_id],
-            |row| row.get(0),
-        )
-        .map_err(SyncError::corrupt)?;
-    if deferred {
+    if crate::ydoc_apply::note_queued_in(tx, &key)? {
         return Err(SyncError::RetryableState {
             reason: "ydoc-deferred-updates-pending",
         });
@@ -5428,14 +5255,7 @@ fn prepare_retired_incoming_lineage_in_tx(
     }) else {
         return Ok(LocalLineagePlan::None);
     };
-    let key = DocKey::new(
-        &payload.workspace_id,
-        &payload.target_version_id,
-        &result.object_id,
-    )
-    .map_err(|_| SyncError::InvalidInput {
-        reason: "conflict.resolve Y.Doc coordinates are invalid",
-    })?;
+    let key = ydoc_key(payload, &result.object_id)?;
     if live_document_bound(tx, &key)? {
         return Err(SyncError::LiveDocumentBindingActive);
     }
@@ -5837,11 +5657,8 @@ fn verify_local_result_in_tx(
             &expected.workspace_id,
             &effect.moment_id,
         )?;
-        let actual = tag_effect_shadow(actual, &expected.conflict_id, effect_index)?;
-        let shadow = match effect.kind {
-            EffectKindV1::Delete => delete_shadow(expected, effect, effect_index)?,
-            EffectKindV1::Write => write_shadow(expected, effect, effect_index)?,
-        };
+        let actual = tag_effect_shadow(actual, &expected.conflict_id, effect_index);
+        let shadow = local_effect_shadow(expected, effect, effect_index)?;
         if actual != shadow {
             return Err(corrupt_local(
                 "conflict.resolve durable effect does not match its preflight",
@@ -5905,21 +5722,14 @@ pub(crate) fn durable_effect_shadow_in_tx(
 ) -> Result<Value, SyncError> {
     let (shadow, _) =
         crate::outbound::published_moment_append_payload_in_tx(tx, workspace_id, moment_id)?;
-    tag_effect_shadow(shadow, conflict_id, effect_index)
+    Ok(tag_effect_shadow(shadow, conflict_id, effect_index))
 }
 
-fn tag_effect_shadow(
-    mut shadow: Value,
-    conflict_id: &str,
-    effect_index: usize,
-) -> Result<Value, SyncError> {
+fn tag_effect_shadow(mut shadow: Value, conflict_id: &str, effect_index: usize) -> Value {
     shadow["beforeMetadata"] = Value::Null;
-    let record = shadow
-        .as_object_mut()
-        .ok_or_else(|| corrupt_local("conflict.resolve durable effect is not a JSON object"))?;
-    record.insert("conflictId".to_owned(), json!(conflict_id));
-    record.insert("conflictEffectIndex".to_owned(), json!(effect_index));
-    Ok(shadow)
+    shadow["conflictId"] = json!(conflict_id);
+    shadow["conflictEffectIndex"] = json!(effect_index);
+    shadow
 }
 
 fn object_created_at_ms(
@@ -6031,7 +5841,7 @@ fn local_replicated_moment_origin(origin: &str) -> Result<&str, SyncError> {
     }
 }
 
-fn map_local_domain_error(error: dohc_engine_domain::DomainError) -> SyncError {
+pub(crate) fn map_local_domain_error(error: dohc_engine_domain::DomainError) -> SyncError {
     match error {
         dohc_engine_domain::DomainError::Storage(storage) => SyncError::Storage(storage),
         other => SyncError::Storage(StorageError::corrupt_public(other)),
@@ -6922,6 +6732,52 @@ mod tests {
     }
 
     #[test]
+    fn conflict_lineage_and_successor_read_a_multipart_update() {
+        use dohc_engine_storage::{FILE_PART_BYTES, hex_sha256, is_stored_in_parts, put_file_blob};
+
+        let (_scratch, mut store, key, built) = receiver_fixture();
+        store.enable_large_files(1_000).unwrap();
+        let mut transition = built.validated.payload.lineage_transition.unwrap();
+        let text = "x".repeat(FILE_PART_BYTES + 1);
+        let result_sha = hex_sha256(text.as_bytes());
+        let identity = SuccessorIdentity::derive(SuccessorIdentityInput {
+            key: &key,
+            predecessor_claim_id: &transition.predecessor_claim_id,
+            predecessor_state_vector_sha256: &transition.predecessor_state_vector_sha256,
+            artifact_op_kind: "conflict.resolve",
+            artifact_id: "conflict-1",
+            artifact_preimage_sha256: &transition.artifact_preimage_sha256,
+            content_kind: ContentKind::Plaintext,
+            result_sha256: &result_sha,
+        });
+        let base = fresh_successor_base(&identity, &text).unwrap();
+        let successor = transition.successor.as_mut().unwrap();
+        successor.lineage_claim_id = base.lineage_claim_id.clone();
+        successor.epoch_tag = base.epoch_tag;
+        successor.result_sha256 = result_sha;
+        successor.update_blob_sha256 = base.lineage_claim_id;
+        successor.state_vector_blob_sha256 = store.put_binary_blob(&base.state_vector).unwrap();
+        let successor = transition.successor.as_ref().unwrap();
+        let update = base.update;
+        let doc = dohc_engine_collab::Ydoc::wire();
+        doc.apply(&update).unwrap();
+
+        store
+            .write_with(&NoFaults, |tx| {
+                let sha = &successor.update_blob_sha256;
+                put_file_blob(tx, sha, update.len() as u64, &mut update.as_slice())?;
+                assert!(is_stored_in_parts(tx, sha)?);
+                let imported = imported_successor(tx, &transition, successor)?;
+                assert_eq!(imported.update.len(), update.len());
+                assert!(imported.update == update);
+                assert_eq!(imported.state_vector, base.state_vector);
+                assert!(matches_stored_lineage_state(tx, &doc, sha)?);
+                Ok::<_, SyncError>(())
+            })
+            .unwrap();
+    }
+
+    #[test]
     fn exact_parent_applies_result_and_successor_then_child_only_verifies_history() {
         let (_scratch, mut store, key, built) = receiver_fixture();
         let parent = imported_envelope(0, "conflict.resolve", built.value.clone());
@@ -7614,8 +7470,11 @@ mod tests {
         assert_eq!(validated.shadows[0]["beforeMetadata"], Value::Null);
         assert_eq!(validated.shadows[1]["conflictEffectIndex"], 1);
         assert_eq!(validated.shadows[1]["beforeMetadata"], Value::Null);
+        let digest = |shadow: &Value| {
+            dohc_engine_storage::hex_sha256(&crate::relay::canonical_json_bytes(shadow).unwrap())
+        };
         assert_eq!(
-            validated.shadow_sha256s,
+            validated.shadows.iter().map(digest).collect::<Vec<_>>(),
             [
                 "6565626bd98b1ba635e6261f86f333829436bcb19b8953632aedc23f93862da6",
                 "a640c8eb7e29218c60ae210ab4fc66a792ae1b89582cb019a0e2177139398e2b",

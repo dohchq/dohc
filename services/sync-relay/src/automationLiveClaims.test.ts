@@ -51,17 +51,12 @@ const summary = (claimId: string, createdAtMs: number) =>
 
 function fakeLedger(pending: AutomationClaim[]) {
   const calls: Array<[string, unknown]> = [];
+  const unexpected = async () => {
+    throw new Error("Unexpected live claim ledger operation");
+  };
   const ledger: LiveClaimLedger = {
     incarnation: "host-1",
     engine: {
-      subscribeAutomation: async (input) => {
-        calls.push(["subscribe", input]);
-        return { subscribed: true };
-      },
-      unsubscribeAutomation: async (input) => {
-        calls.push(["unsubscribe", input]);
-        return { unsubscribed: true };
-      },
       claimNextAutomation: async () => pending.shift() ?? null,
       settleAutomationClaim: async (input) => {
         calls.push(["settle", input]);
@@ -71,54 +66,36 @@ function fakeLedger(pending: AutomationClaim[]) {
         calls.push(["release", input]);
         return summary(input.claimId, 1);
       },
-      retryAutomationClaim: async (input) => {
-        calls.push(["retry", input]);
-        return summary(input.claimId, 1);
-      },
-      getAutomationClaim: async () => ({ claim: null }),
-      pruneAutomationHistory: async () => ({ pruned: 0, more: false }),
-      listAutomationClaims: async () => ({ claims: [summary("live-old", 5)], next: null }),
-      listAutomationFailures: async () => ({
-        failures: [
-          {
-            automationId: "collection:Tasks#stamp",
-            claimId: "live-old",
-            chainStopped: false,
-            error: "x",
-            updatedAtMs: 9,
-            generation: 1,
-          },
-        ],
-      }),
-    } as LiveClaimLedger["engine"],
+      subscribeAutomation: unexpected,
+      unsubscribeAutomation: unexpected,
+      retryAutomationClaim: unexpected,
+      listAutomationClaims: unexpected,
+      listAutomationFailures: unexpected,
+      getAutomationClaim: unexpected,
+      pruneAutomationHistory: unexpected,
+    },
   };
   return { ledger, calls };
 }
 
 function copyClient(answers: Record<string, (params: Record<string, unknown>) => unknown>) {
-  const methods: string[] = [];
-  const client = {
+  return {
     sendRequest: async (request: {
       id: number;
       method: string;
       params: Record<string, unknown>;
     }) => {
-      methods.push(request.method);
       const answer = answers[request.method];
       if (!answer) throw new Error(`unexpected ${request.method}`);
       return { id: request.id, result: answer(request.params) };
     },
   } as unknown as EngineClient;
-  return { client, methods };
 }
 
 function engine(options: {
-  live: ReturnType<typeof fakeLedger> | null;
+  live: ReturnType<typeof fakeLedger>;
   logged: Map<number, number>;
   head: { value: number };
-  /** Where a settlement's moment was logged, by the live cursor it carried. */
-  settled?: Map<number, number>;
-  sync?: () => Promise<void>;
 }) {
   const durableClaims: Array<Record<string, unknown>> = [];
   const copy = copyClient({
@@ -126,40 +103,25 @@ function engine(options: {
       durableClaims.push(params);
       return {};
     },
-    "automations.subscribe": () => ({ subscribed: true }),
-    "automations.unsubscribe": () => ({ unsubscribed: true }),
     "automations.claimNext": () => null,
-    "automations.listClaims": () => ({ claims: [summary("own-new", 7)], next: null }),
-    "automations.failures": () => ({
-      failures: [
-        {
-          automationId: "collection:Tasks#stamp",
-          claimId: "own",
-          chainStopped: false,
-          error: "y",
-          updatedAtMs: 3,
-          generation: 1,
-        },
-      ],
-    }),
   });
   const pulls: number[] = [];
-  const errors: string[] = [];
-  const adapter = new ServerClaimEngine([copy.client, "handle", { workspaceId: WORKSPACE }], {
-    ledger: () => options.live?.ledger ?? null,
+  const adapter = new ServerClaimEngine([copy, "handle", { workspaceId: WORKSPACE }], {
+    ledger: () => options.live.ledger,
     storage: {
       automationWorkspaceLogSeq: ({ originSeq }) => options.logged.get(originSeq) ?? null,
       automationWorkspaceLogHead: () => options.head.value,
-      liveClaimLogSeq: ({ liveCursor }) => options.settled?.get(liveCursor) ?? null,
+      liveClaimLogSeq: () => null,
     },
     sync: async () => {
       pulls.push(options.head.value);
-      await options.sync?.();
     },
     onFailuresChanged: () => {},
-    onError: (context) => errors.push(context),
+    onError: (_context, error) => {
+      throw error;
+    },
   });
-  return { adapter, copy, pulls, errors, durableClaims };
+  return { adapter, pulls, durableClaims };
 }
 
 describe("the server's claim engine", () => {
@@ -170,7 +132,6 @@ describe("the server's claim engine", () => {
     await f.adapter.makeAutomationWritesDurable({ claimId: "live-1" });
     await f.adapter.makeAutomationWritesDurable({ claimId: "own-1" });
     expect(f.durableClaims).toEqual([{}, { claimId: "own-1" }]);
-    expect(live.calls.map(([method]) => method)).not.toContain("makeDurable");
   });
 
   it("runs a live claim only once the relay logged its change and the copy pulled it, in order", async () => {

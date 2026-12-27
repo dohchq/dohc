@@ -4,10 +4,10 @@ import type { FilesRequest } from "./workspaceFilesWorker";
 
 const port = parentPort;
 if (!port) throw new Error("Workspace file reader requires a parent port.");
-port.on("message", async ({ id, request }: { id: number; request: FilesRequest }) => {
+port.on("message", async (request: FilesRequest) => {
   try {
-    port.postMessage({ id, result: await listFiles(request.rootPath, request.scope) });
+    port.postMessage({ result: await listFiles(request.rootPath, request.scope) });
   } catch (error) {
-    port.postMessage({ id, error: error instanceof Error ? error.message : String(error) });
+    port.postMessage({ error: error instanceof Error ? error.message : String(error) });
   }
 });

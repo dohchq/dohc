@@ -1,5 +1,6 @@
 // @vitest-environment jsdom
-import { cleanup, render, screen, waitFor, within } from "@testing-library/react";
+import { SYNCED } from "../../testing/syncStatus";
+import { cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { SyncStatusResult } from "../../ipc/bridgeContract";
@@ -118,6 +119,31 @@ describe("automation notices", () => {
 });
 
 describe("notice center", () => {
+  it("leaves the arrow keys to the focused details report", async () => {
+    const user = userEvent.setup();
+    renderNotices({
+      workspaceErrors: [
+        {
+          id: "report",
+          message: "Could not load.",
+          copy: { report: "Details\n".repeat(40) },
+          atMs: 1,
+          canRetry: false,
+          seen: true,
+        },
+      ],
+    });
+    await user.click(screen.getByTestId("notice-center-toggle"));
+    const row = screen.getByTestId("notice-report");
+    await user.click(within(row).getByRole("button", { name: "Details" }));
+    const report = row.querySelector("pre")!;
+    report.focus();
+    for (const key of ["ArrowDown", "ArrowUp"]) {
+      expect(fireEvent.keyDown(report, { key })).toBe(true);
+      expect(document.activeElement).toBe(report);
+    }
+  });
+
   it("shows a workspace error as a toast and a notice with retry and copy", async () => {
     const onRetryWorkspaceError = vi.fn();
     const onDismissWorkspaceError = vi.fn();
@@ -130,7 +156,6 @@ describe("notice center", () => {
       },
       atMs: 1_000,
       canRetry: true,
-      canUndo: false,
       seen: false,
     };
     const barProps = (seen: boolean) => ({
@@ -317,12 +342,7 @@ function liveDeliveryStatus(
   ownerLiveDeliveryReason?: SyncStatusResult["ownerLiveDeliveryReason"],
 ): SyncStatusResult {
   return {
-    state: "synced",
-    pendingChangeCount: 0,
-    lastSyncedAtMs: null,
-    liveSessionsGeneration: 0,
-    historyRecordingUnavailable: false,
-    historyShareView: false,
+    ...SYNCED,
     ownerLiveDelivery,
     ...(ownerLiveDeliveryReason ? { ownerLiveDeliveryReason } : {}),
   };

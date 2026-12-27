@@ -225,17 +225,23 @@ export class SeenCanvas {
     // Counted first, so the one that ends here passes on what it reported.
     widget.editors += 1;
     const { leave } = widget;
+    // A returning editor inherits the last save before its first file read.
+    if (leave) widget.typed = Date.now();
     delete widget.leave;
     leave?.();
     return () => {
       widget.editors -= 1;
-      if (widget.editors === 0) widget.reports = false;
+      if (widget.editors === 0) {
+        delete widget.leave;
+        widget.reports = false;
+      }
     };
   }
 
   /** Whether this widget was typed in so lately that its file may not be saved yet. */
   typed(id: string): boolean {
-    return Date.now() - this.widget(id).typed < RUN_MS;
+    const widget = this.widget(id);
+    return !!widget.leave || Date.now() - widget.typed < RUN_MS;
   }
 
   /** An editor closed here still listens for its last save. Another one that opens calls `end`. */

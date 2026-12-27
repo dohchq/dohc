@@ -18,15 +18,12 @@ interface PresenceMutationSessionState {
 
 interface RetiredPresenceLeave {
   readonly leave: () => Promise<void>;
-  expiry: unknown | undefined;
+  expiry: ReturnType<typeof setTimeout> | undefined;
   draining: Promise<void> | undefined;
 }
 
-interface PresenceMutationOwnerOptions {
-  tombstoneTtlMs?: number;
-  scheduleExpiry?: (callback: () => void, delayMs: number) => unknown;
-  cancelExpiry?: (handle: unknown) => void;
-}
+// Relay presence expires after 30 seconds.
+const RETIRED_LEAVE_TTL_MS = 30_000;
 
 interface PresencePublishOperations<Snapshot> {
   resolve(): Promise<{
@@ -39,20 +36,6 @@ interface PresencePublishOperations<Snapshot> {
 export class PresenceMutationOwner<Sender extends RendererWorkspaceSender> {
   readonly #states = new WeakMap<RendererWorkspaceSession<Sender>, PresenceMutationSessionState>();
   readonly #retiredLeaves = new Map<string, RetiredPresenceLeave>();
-  readonly #tombstoneTtlMs: number;
-  readonly #scheduleExpiry: (callback: () => void, delayMs: number) => unknown;
-  readonly #cancelExpiry: (handle: unknown) => void;
-
-  constructor(options: PresenceMutationOwnerOptions = {}) {
-    // Relay entries expire after 30 seconds today. Keep this desktop-owned
-    // bound explicit instead of importing service internals into the app.
-    this.#tombstoneTtlMs = options.tombstoneTtlMs ?? 30_000;
-    this.#scheduleExpiry =
-      options.scheduleExpiry ?? ((callback, delayMs) => globalThis.setTimeout(callback, delayMs));
-    this.#cancelExpiry =
-      options.cancelExpiry ??
-      ((handle) => globalThis.clearTimeout(handle as ReturnType<typeof setTimeout>));
-  }
 
   publish<Snapshot>(
     session: RendererWorkspaceSession<Sender>,
@@ -68,26 +51,20 @@ export class PresenceMutationOwner<Sender extends RendererWorkspaceSender> {
     // publish synchronously supersedes its predecessor before either awaits.
     entry.incarnationId = incarnationId;
 
+    const current = () =>
+      !state.retired && session.isCurrent() && entry.incarnationId === incarnationId;
     const operation = entry.tail.then(async () => {
-      if (state.retired || !session.isCurrent() || entry.incarnationId !== incarnationId) {
-        return undefined;
-      }
+      if (!current()) return undefined;
       await this.#drainRetiredLeave(key);
-      if (state.retired || !session.isCurrent() || entry.incarnationId !== incarnationId) {
-        return undefined;
-      }
+      if (!current()) return undefined;
       const transport = await operations.resolve();
-      if (state.retired || !session.isCurrent() || entry.incarnationId !== incarnationId) {
-        return undefined;
-      }
+      if (!current()) return undefined;
       // The relay may apply a request even when its response later fails. Once
       // a publish starts, retirement owes this exact identity a leave.
       entry.leave = transport.leave;
       entry.mayBePresent = true;
       const snapshot = await transport.publish();
-      return state.retired || !session.isCurrent() || entry.incarnationId !== incarnationId
-        ? undefined
-        : snapshot;
+      return current() ? snapshot : undefined;
     });
     entry.tail = operation.then(
       () => undefined,
@@ -109,24 +86,20 @@ export class PresenceMutationOwner<Sender extends RendererWorkspaceSender> {
       return Promise.resolve(false);
     }
 
+    const current = () =>
+      !state.retired && session.isCurrent() && entry.incarnationId === incarnationId;
     const operation = entry.tail.then(async () => {
-      if (state.retired || !session.isCurrent() || entry.incarnationId !== incarnationId) {
-        return false;
-      }
+      if (!current()) return false;
       await this.#drainRetiredLeave(key);
-      if (state.retired || !session.isCurrent() || entry.incarnationId !== incarnationId) {
-        return false;
-      }
+      if (!current()) return false;
       entry.leave ??= await resolveLeave();
-      if (state.retired || !session.isCurrent() || entry.incarnationId !== incarnationId) {
-        return false;
-      }
+      if (!current()) return false;
       // A renderer may stop before its initial publish returns. Serialize the
       // leave behind that publish and keep it retryable until it succeeds.
       entry.mayBePresent = true;
       await entry.leave();
       entry.mayBePresent = false;
-      return !state.retired && session.isCurrent() && entry.incarnationId === incarnationId;
+      return current();
     });
     const tail = operation.then(
       () => undefined,
@@ -211,7 +184,7 @@ export class PresenceMutationOwner<Sender extends RendererWorkspaceSender> {
     let drain = tombstone.draining;
     if (!drain) {
       if (tombstone.expiry !== undefined) {
-        this.#cancelExpiry(tombstone.expiry);
+        clearTimeout(tombstone.expiry);
         tombstone.expiry = undefined;
       }
       drain = Promise.resolve().then(tombstone.leave);
@@ -251,14 +224,13 @@ export class PresenceMutationOwner<Sender extends RendererWorkspaceSender> {
   #forgetRetiredLeave(key: string, tombstone: RetiredPresenceLeave): void {
     this.#retiredLeaves.delete(key);
     if (tombstone.expiry !== undefined) {
-      this.#cancelExpiry(tombstone.expiry);
+      clearTimeout(tombstone.expiry);
       tombstone.expiry = undefined;
     }
   }
 
   #armRetiredLeaveExpiry(key: string, tombstone: RetiredPresenceLeave): void {
-    let expiry: unknown;
-    expiry = this.#scheduleExpiry(() => {
+    const expiry = setTimeout(() => {
       if (
         this.#retiredLeaves.get(key) === tombstone &&
         tombstone.expiry === expiry &&
@@ -267,7 +239,7 @@ export class PresenceMutationOwner<Sender extends RendererWorkspaceSender> {
         tombstone.expiry = undefined;
         this.#retiredLeaves.delete(key);
       }
-    }, this.#tombstoneTtlMs);
+    }, RETIRED_LEAVE_TTL_MS);
     tombstone.expiry = expiry;
   }
 }

@@ -1,3 +1,4 @@
+import { useCopy } from "./CopyWork";
 import { useEffect, useRef, useState } from "react";
 import { Icon } from "./icons";
 
@@ -89,20 +90,7 @@ export function Toast({
 
 /** Copies exactly what the toast or a failed list says, and shows that it did for 2 s. */
 export function CopyMessage({ text }: { text: string }) {
-  const [state, setState] = useState<"idle" | "copied" | "failed">("idle");
-  const timer = useRef<ReturnType<typeof setTimeout> | undefined>(undefined);
-  useEffect(() => () => clearTimeout(timer.current), []);
-  const copy = async () => {
-    let next: "copied" | "failed" = "copied";
-    try {
-      await navigator.clipboard.writeText(text);
-    } catch {
-      next = "failed";
-    }
-    setState(next);
-    clearTimeout(timer.current);
-    timer.current = setTimeout(() => setState("idle"), 2000);
-  };
+  const { state, copy } = useCopy(text);
   const label =
     state === "copied" ? "Copied" : state === "failed" ? "Could not copy" : "Copy message";
   return (

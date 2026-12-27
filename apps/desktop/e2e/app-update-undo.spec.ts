@@ -1,8 +1,8 @@
 import { expect, test, type Browser, type Locator, type Page } from "@playwright/test";
-import { sendCliRequest } from "@dohc/cli/client";
-import { CLI_PROTOCOL_VERSION, type CliActor } from "@dohc/cli/protocol";
+import { requestCli } from "./helpers/dohcCli";
+import { type CliActor } from "@dohc/cli/protocol";
 import type { OwnerAppPublicationRequest } from "@dohc/cli/app-publication";
-import { cp, mkdir, readFile, writeFile } from "node:fs/promises";
+import { cp, readFile, writeFile } from "node:fs/promises";
 import { join, resolve } from "node:path";
 import { desktopRoot, launchDesktopApp } from "./helpers/desktopApp";
 import {
@@ -27,12 +27,10 @@ test("@app-backend-local undoes an app update that migrated its Collection, from
   const workspace = await createTempWorkspace();
   let desktop: Awaited<ReturnType<typeof launchDesktopApp>> | null = null;
   const context = await browser.newContext();
-  const shotDir = process.env.DOHC_PROOF_SCREENSHOT_DIR;
   try {
     await cp(resolve(desktopRoot, "../../examples", appRoot), join(workspace.rootPath, appRoot), {
       recursive: true,
     });
-    if (shotDir) await mkdir(shotDir, { recursive: true });
     desktop = await launchDesktopApp({ workspace });
     const { page } = desktop;
     const { workspaceId } = await openWorkspaceFromFirstRun(page, workspace);
@@ -41,14 +39,7 @@ test("@app-backend-local undoes an app update that migrated its Collection, from
     await createCanvas(page);
     const widget = await placeCanvasApp(page, appRoot);
     const cli = (verb: "appPublication" | "dataset", request: object, actor: CliActor = "human") =>
-      sendCliRequest(
-        {
-          protocolVersion: CLI_PROTOCOL_VERSION,
-          verb,
-          args: { cwd: workspace.rootPath, actor, request },
-        } as Parameters<typeof sendCliRequest>[0],
-        { stateDir: workspace.homeDir },
-      ) as Promise<Record<string, unknown>>;
+      requestCli(workspace, verb, { request }, actor) as Promise<Record<string, unknown>>;
     const stageAndApprove = async (migrations?: Record<string, string>) => {
       const staged = await cli(
         "appPublication",
@@ -123,19 +114,6 @@ test("@app-backend-local undoes an app update that migrated its Collection, from
     await expect(review.getByTestId("migration-undo-summary")).toContainText(
       "Records go back to how they were just before this change.",
     );
-    if (shotDir)
-      for (const theme of ["light", "dark"] as const) {
-        await page.evaluate((value) => {
-          document.documentElement.dataset.theme = value;
-        }, theme);
-        await review.screenshot({
-          animations: "disabled",
-          path: join(shotDir, `undo-review-${theme}.png`),
-        });
-      }
-    await page.evaluate(() => {
-      document.documentElement.dataset.theme = "light";
-    });
     await expect(
       review.getByRole("checkbox", {
         name: "I reviewed this change and its effect on existing data",
@@ -146,7 +124,6 @@ test("@app-backend-local undoes an app update that migrated its Collection, from
     await restoreEarlierVersion(page, widget);
     await expect.poll(appText, { timeout: 20_000 }).toContain("Blue Bottle");
     expect(await appText()).not.toContain("Control Tower 2");
-    if (shotDir) await page.screenshot({ path: join(shotDir, "after-undo-desktop.png") });
 
     // Apply the same update again, then undo it through the CLI.
     await update();

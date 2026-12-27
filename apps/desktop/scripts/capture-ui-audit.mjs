@@ -1,6 +1,6 @@
 #!/usr/bin/env node
 
-import { execFileSync, spawnSync } from "node:child_process";
+import { execFileSync } from "node:child_process";
 import { mkdirSync, readdirSync } from "node:fs";
 import { dirname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
@@ -16,18 +16,6 @@ const repoRoot = resolve(desktopRoot, "../..");
 
 function git(args) {
   return execFileSync("git", args, { cwd: repoRoot, encoding: "utf8" }).trim();
-}
-
-function run(command, args, env = process.env) {
-  const result = spawnSync(command, args, {
-    cwd: repoRoot,
-    env,
-    stdio: "inherit",
-  });
-  if (result.error) throw result.error;
-  if (result.status !== 0) {
-    throw new Error(`${command} ${args.join(" ")} failed with exit code ${result.status}`);
-  }
 }
 
 const commit = git(["rev-parse", "HEAD"]);
@@ -52,7 +40,7 @@ if (git(["rev-parse", "HEAD"]) !== commit || git(["status", "--porcelain"]) !== 
 const bundles = currentUiAuditBundles(desktopRoot);
 writeUiAuditBuildProvenance(desktopRoot, commit, bundles, new Date().toISOString());
 
-run(
+execFileSync(
   process.execPath,
   [
     join(desktopRoot, "scripts/run-playwright.mjs"),
@@ -61,6 +49,10 @@ run(
     "--grep",
     "@ui-audit capture baseline screenshots",
   ],
-  { ...process.env, DOHC_TEST_ENGINE_BINARY: enginePath, UI_AUDIT_SHOT_DIR: shotDir },
+  {
+    cwd: repoRoot,
+    stdio: "inherit",
+    env: { ...process.env, DOHC_TEST_ENGINE_BINARY: enginePath, UI_AUDIT_SHOT_DIR: shotDir },
+  },
 );
 console.log(`UI audit screenshots: ${shotDir}`);

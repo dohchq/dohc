@@ -292,8 +292,6 @@ impl Checkpoints {
             conn,
             WRITER_CHECKPOINT_FRAMES,
             MAX_WRITER_BACKFILL_FRAMES,
-            #[cfg(test)]
-            false,
             #[cfg(feature = "fault-injection")]
             None,
         );
@@ -309,8 +307,6 @@ impl Checkpoints {
             conn,
             0,
             i64::MAX,
-            #[cfg(test)]
-            true,
             #[cfg(feature = "fault-injection")]
             Some(&mut phase),
         );
@@ -346,8 +342,6 @@ impl Checkpoints {
             conn,
             0,
             MAX_WRITER_BACKFILL_FRAMES,
-            #[cfg(test)]
-            true,
             #[cfg(feature = "fault-injection")]
             Some(&mut phase),
         );
@@ -358,7 +352,6 @@ impl Checkpoints {
         conn: &Connection,
         minimum_log_frames: i64,
         maximum_tail: i64,
-        #[cfg(test)] startup: bool,
         #[cfg(feature = "fault-injection")] mut phase: Option<&mut crate::capture_phase::Phase>,
     ) {
         let Ok((log, backfilled)) = frames(conn) else {
@@ -386,8 +379,6 @@ impl Checkpoints {
         }
         #[cfg(feature = "fault-injection")]
         let _writer_phase = crate::capture_phase::Measure::new("writer_PASSIVE");
-        #[cfg(test)]
-        let began = std::time::Instant::now();
         if let Ok((latest, finished)) =
             conn.query_row("PRAGMA main.wal_checkpoint(PASSIVE)", [], |row| {
                 Ok((row.get::<_, i64>(1)?, row.get::<_, i64>(2)?))
@@ -406,16 +397,7 @@ impl Checkpoints {
                 });
             }
             #[cfg(test)]
-            {
-                assert!(latest < 0 || finished - backfilled <= maximum_tail);
-                if startup {
-                    eprintln!(
-                        "STARTUP_PASSIVE fresh={} elapsed_us={} starting_log={log} starting_backfilled={backfilled} finished={finished}",
-                        maximum_tail == i64::MAX,
-                        began.elapsed().as_micros()
-                    );
-                }
-            }
+            assert!(latest < 0 || finished - backfilled <= maximum_tail);
             #[cfg(not(test))]
             let _ = (latest, finished);
         } else {
@@ -603,11 +585,8 @@ mod tests {
         assert_eq!(s.table_row_count("checkpoint_load").unwrap(), 2);
     }
 
-    #[test]
-    fn pinned_reader_does_not_block_shutdown_or_lose_commits() {
-        let scratch = ScratchDir::new().unwrap();
-        let path = scratch.path().join("engine.db");
-        let mut s = EngineStore::open_for_actor(&path, 1, None, None).unwrap();
+    fn store_with_pinned_reader(path: &Path) -> (EngineStore, EngineStore) {
+        let mut s = EngineStore::open_for_actor(path, 1, None, None).unwrap();
         s.read_with(|c| c.pragma_update(None, "wal_autocheckpoint", 0))
             .unwrap();
         s.write_with(&NoFaults, |tx| {
@@ -619,10 +598,18 @@ mod tests {
         for n in 0..64 {
             write(&mut s, n, 32 * 1024);
         }
-        let reader = EngineStore::open_read_only(&path).unwrap();
+        let reader = EngineStore::open_read_only(path).unwrap();
         reader
             .read_with(|c| c.execute_batch("BEGIN; SELECT * FROM checkpoint_load"))
             .unwrap();
+        (s, reader)
+    }
+
+    #[test]
+    fn pinned_reader_does_not_block_shutdown_or_lose_commits() {
+        let scratch = ScratchDir::new().unwrap();
+        let path = scratch.path().join("engine.db");
+        let (mut s, reader) = store_with_pinned_reader(&path);
         assert_eq!(reader.table_row_count("checkpoint_load").unwrap(), 64);
         for n in 64..1024 {
             s.read_with(|c| {
@@ -697,22 +684,7 @@ mod tests {
         const CHILD: &str = "DOHC_CHECKPOINT_CRASH_CHILD";
         if let Some(root) = std::env::var_os(CHILD) {
             let path = std::path::PathBuf::from(root).join("engine.db");
-            let mut s = EngineStore::open_for_actor(&path, 1, None, None).unwrap();
-            s.read_with(|c| c.pragma_update(None, "wal_autocheckpoint", 0))
-                .unwrap();
-            s.write_with(&NoFaults, |tx| {
-                tx.execute_batch("CREATE TABLE checkpoint_load(id INTEGER PRIMARY KEY, body BLOB)")
-                    .map_err(StorageError::persist)?;
-                Ok::<_, StorageError>(())
-            })
-            .unwrap();
-            for n in 0..64 {
-                write(&mut s, n, 32 * 1024);
-            }
-            let reader = EngineStore::open_read_only(&path).unwrap();
-            reader
-                .read_with(|c| c.execute_batch("BEGIN; SELECT * FROM checkpoint_load"))
-                .unwrap();
+            let (mut s, reader) = store_with_pinned_reader(&path);
             for n in 64..128 {
                 write(&mut s, n, 32 * 1024);
             }
@@ -752,7 +724,6 @@ mod tests {
             .env(CHILD, scratch.path())
             .spawn()
             .unwrap();
-        std::fs::write(scratch.path().join("child-pid"), child.id().to_string()).unwrap();
         let deadline = Instant::now() + Duration::from_secs(20);
         let ready = loop {
             if scratch.path().join("catch-up-started").exists()

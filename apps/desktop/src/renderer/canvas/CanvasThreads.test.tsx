@@ -10,7 +10,7 @@ import { SeenCanvas } from "./seen";
 import { WidgetFrame } from "./WidgetSettings";
 import { playSound } from "../sound";
 import { initWindowFocus } from "../windowFocus";
-import { recordShakes } from "../shakes.testSupport";
+import { recordShakes } from "@dohc/collection-views/testing/record-shakes";
 
 vi.mock("../sound", () => ({ playSound: vi.fn() }));
 let tellFocus = (_event: { focused: boolean }) => {};

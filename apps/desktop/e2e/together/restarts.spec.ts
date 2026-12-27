@@ -117,7 +117,6 @@ test("the relay is killed and started again while two people type", async ({ sta
 });
 
 test("the share page's server restarts under open pages", async ({ stack }) => {
-  const name = "the share page's server restarts under open pages";
   const note = await stack.shareNote("note.md", NOTE);
   const person = await openPerson(stack.browser, note, "the person editing");
   const reader = await openReader(stack.browser, note);
@@ -173,7 +172,7 @@ test("the share page's server restarts under open pages", async ({ stack }) => {
   // The editing page is read last. It must still be editable once both readers have the word.
   editing = await person.sees();
 
-  judge(name, { editing, reading, freshReading }, (end) => {
+  judge({ editing, reading, freshReading }, (end) => {
     expect(end.editing.stopped, `the person editing was told: ${end.editing.words}`).toBe(false);
     expect(end.editing.lines).toContain("Alpha Apple BEFORE AFTER");
     expect(end.reading).not.toContain(gone);

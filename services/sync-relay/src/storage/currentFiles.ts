@@ -5,6 +5,7 @@ import type {
   CurrentFileStateRow,
   CurrentFileStateSnapshot,
   SyncRelayLogRow,
+  SyncRelayStorage,
 } from "./types";
 import { LINK_REVISION_SCAN_LIMIT, SHARED_BLOB_CANDIDATE_LIMIT } from "./limits";
 import { rowToLogRow } from "./rows";
@@ -12,7 +13,7 @@ import { outsideCanvasListFoldersSql } from "./canvasListFolders";
 import { classifyEngineFilePath } from "@dohc/security-contract/engine-path-floor";
 import type { StorageContext } from "./context";
 import type { LargeFileChange, LargeFiles } from "./largeFiles";
-import { pathCollisionKey } from "../pathCollisionKey";
+import { pathCollisionKey } from "@dohc/workspace-contracts/path-floor";
 import { parseCollectionRecordIdentity } from "@dohc/workspace-contracts/collection-values";
 
 const RECORD_IDENTITIES_MIGRATION_ID = "current-record-identities-v1";
@@ -58,6 +59,57 @@ function initializeRecordIdentitySchema(db: SqliteDb): void {
   );
 }
 
+function recordStatements(db: SqliteDb) {
+  return {
+    records:
+      db.prepare(`SELECT f.path, substr(b.content, 1, 65536) AS frontmatter FROM sync_relay_current_files f
+      JOIN sync_relay_blobs b ON b.workspace_id=f.workspace_id AND b.sha256=f.blob_sha256
+      WHERE f.workspace_id=? AND f.version_id=? AND f.path>=? AND f.path<?
+        AND instr(substr(f.path,length(?)+1),'/')=0 AND f.content_kind='text' AND lower(f.path) LIKE '%.md'`),
+    recordId: db.prepare(RECORD_IDENTITY_INSERT_SQL),
+  };
+}
+
+function indexFolderRecords(
+  statements: ReturnType<typeof recordStatements>,
+  workspaceId: string,
+  versionId: string,
+  folder: string,
+  start = folder,
+) {
+  // "/" sorts immediately before "0", including for names starting with an emoji.
+  const end = `${folder.slice(0, -1)}0`;
+  for (const record of statements.records.iterate(workspaceId, versionId, start, end, folder)) {
+    const id = recordIdentity(record.frontmatter);
+    if (id) statements.recordId.run(workspaceId, versionId, String(record.path), id);
+  }
+}
+
+function repairUnicodeRecordIdentities(db: SqliteDb): void {
+  const migration = "current-record-identities-unicode-v2";
+  if (db.prepare("SELECT 1 FROM sync_relay_migrations WHERE migration_id = ?").get(migration))
+    return;
+  // Older manifest writes stopped at U+FFFF. Only revisit the missed suffix
+  // of each Collection, leaving the original migration and source files alone.
+  const statements = recordStatements(db);
+  const manifests = db.prepare(`SELECT workspace_id, version_id, path FROM sync_relay_current_files
+    WHERE path GLOB '*/collection.yaml'`);
+  for (const row of manifests.iterate()) {
+    const folder = String(row.path).slice(0, -"collection.yaml".length);
+    indexFolderRecords(
+      statements,
+      String(row.workspace_id),
+      String(row.version_id),
+      folder,
+      `${folder}\uffff`,
+    );
+  }
+  db.prepare("INSERT INTO sync_relay_migrations (migration_id, completed_at_ms) VALUES (?, ?)").run(
+    migration,
+    Date.now(),
+  );
+}
+
 const CURRENT_FILE_KEYS_MIGRATION_ID = "current-file-collision-keys-v1";
 // A new fold needs a new migration id: the fill below then keys every
 // current file again.
@@ -72,6 +124,7 @@ const CURRENT_FILE_KEY_INSERT_SQL = `
 // file. The first start with this table fills it from the current files.
 export function initializeCurrentFileKeySchema(db: SqliteDb): void {
   initializeRecordIdentitySchema(db);
+  repairUnicodeRecordIdentities(db);
   db.exec(`
     CREATE TABLE IF NOT EXISTS sync_relay_current_file_keys (
       workspace_id TEXT NOT NULL,
@@ -224,23 +277,9 @@ export const VERSION_SNAPSHOT_BLOB_INSERT_SQL = `
   ) VALUES (?, ?, ?, ?)
   ON CONFLICT(workspace_id, relay_seq, blob_sha256) DO NOTHING`;
 
-interface CurrentFileStatements {
-  collection: ReturnType<SqliteDb["prepare"]>;
-  records: ReturnType<SqliteDb["prepare"]>;
-  frontmatter: ReturnType<SqliteDb["prepare"]>;
-  recordId: ReturnType<SqliteDb["prepare"]>;
-  removeRecordId: ReturnType<SqliteDb["prepare"]>;
-  get: ReturnType<SqliteDb["prepare"]>;
-  put: ReturnType<SqliteDb["prepare"]>;
-  key: ReturnType<SqliteDb["prepare"]>;
-  remove: ReturnType<SqliteDb["prepare"]>;
-  ofObject: ReturnType<SqliteDb["prepare"]>;
-  begunWith: ReturnType<SqliteDb["prepare"]>;
-  follows: ReturnType<SqliteDb["prepare"]>;
-}
+type CurrentFileStatements = ReturnType<typeof currentFileStatements>;
 
 // A current file and its collision key. Removing the file removes the key.
-// A folder marker in main also moves its folder's rule span.
 function putCurrentFile(
   statements: CurrentFileStatements,
   row: {
@@ -265,7 +304,7 @@ function putCurrentFile(
   const id =
     row.contentKind === "text" &&
     row.path.toLowerCase().endsWith(".md") &&
-    statements.collection.get(row.workspaceId, row.versionId, schemaPath) !== undefined
+    statements.get.get(row.workspaceId, row.versionId, schemaPath) !== undefined
       ? recordIdentity(statements.frontmatter.get(row.workspaceId, row.blobSha256)?.frontmatter)
       : null;
   if (id) statements.recordId.run(row.workspaceId, row.versionId, row.path, id);
@@ -274,39 +313,13 @@ function putCurrentFile(
     const folder = row.path.slice(0, -"collection.yaml".length);
     // A manifest may arrive after its records. Read their bounded prefixes
     // once on manifest changes, never on unrelated Markdown saves.
-    for (const record of statements.records.all(
-      row.workspaceId,
-      row.versionId,
-      folder,
-      `${folder}\uffff`,
-      folder,
-    )) {
-      const path = String(record.path);
-      const id = recordIdentity(record.frontmatter);
-      if (id) statements.recordId.run(row.workspaceId, row.versionId, path, id);
-    }
+    indexFolderRecords(statements, row.workspaceId, row.versionId, folder);
   }
 }
 
-function removeCurrentFile(
-  statements: CurrentFileStatements,
-  workspaceId: string,
-  versionId: string,
-  path: string,
-): void {
-  statements.remove.run(workspaceId, versionId, path);
-}
-
-export function currentFileStatements(db: SqliteDb): CurrentFileStatements {
+export function currentFileStatements(db: SqliteDb) {
   return {
-    records:
-      db.prepare(`SELECT f.path, substr(b.content, 1, 65536) AS frontmatter FROM sync_relay_current_files f
-      JOIN sync_relay_blobs b ON b.workspace_id=f.workspace_id AND b.sha256=f.blob_sha256
-      WHERE f.workspace_id=? AND f.version_id=? AND f.path>=? AND f.path<?
-        AND instr(substr(f.path,length(?)+1),'/')=0 AND f.content_kind='text' AND lower(f.path) LIKE '%.md'`),
-    collection: db.prepare(
-      "SELECT 1 FROM sync_relay_current_files WHERE workspace_id = ? AND version_id = ? AND path = ?",
-    ),
+    ...recordStatements(db),
     get: db.prepare(
       `SELECT blob_sha256
        FROM sync_relay_current_files
@@ -325,7 +338,6 @@ export function currentFileStatements(db: SqliteDb): CurrentFileStatements {
     frontmatter: db.prepare(
       "SELECT substr(content, 1, 65536) AS frontmatter FROM sync_relay_blobs WHERE workspace_id = ? AND sha256 = ?",
     ),
-    recordId: db.prepare(RECORD_IDENTITY_INSERT_SQL),
     removeRecordId: db.prepare(
       "DELETE FROM sync_relay_current_record_ids WHERE workspace_id = ? AND version_id = ? AND path = ?",
     ),
@@ -335,7 +347,7 @@ export function currentFileStatements(db: SqliteDb): CurrentFileStatements {
     ),
     // Newest first, so a file that is here is found at once.
     ofObject: db.prepare(
-      `SELECT f.path, f.blob_sha256, m.moment_id, m.relay_seq
+      `SELECT f.path, f.blob_sha256, f.content_kind, m.moment_id, m.relay_seq
        FROM sync_relay_object_moments m
        JOIN sync_relay_current_files f INDEXED BY idx_sync_relay_current_files_path
          ON f.workspace_id = m.workspace_id AND f.version_id = m.version_id
@@ -343,10 +355,19 @@ export function currentFileStatements(db: SqliteDb): CurrentFileStatements {
        WHERE m.workspace_id = ? AND m.object_id = ? AND m.version_id = ?
        ORDER BY m.relay_seq DESC LIMIT 1`,
     ),
+    // Text can be listed under two names after a late edit.
+    isAt: db.prepare(
+      `SELECT 1
+       FROM sync_relay_current_files f
+       JOIN sync_relay_object_moments m
+         ON m.workspace_id = f.workspace_id AND m.version_id = f.version_id
+        AND m.path = f.path AND m.relay_seq = f.state_relay_seq
+       WHERE f.workspace_id = ? AND f.version_id = ? AND f.path = ? AND m.object_id = ?`,
+    ),
     // What is where the version began with this file, and what put it there. The
     // file can come after changes to it, and every change follows it.
     begunWith: db.prepare(
-      `SELECT f.path, f.blob_sha256, 0 AS relay_seq, l.relay_seq AS begun_seq, l.payload_json
+      `SELECT f.path, f.blob_sha256, f.content_kind, 0 AS relay_seq, l.relay_seq AS begun_seq, l.payload_json
        FROM sync_relay_work_reference_snapshot_objects s
        JOIN sync_relay_current_files f INDEXED BY idx_sync_relay_current_files_path
          ON f.workspace_id = s.workspace_id AND f.version_id = s.version_id AND f.path = s.path
@@ -384,16 +405,14 @@ function digest(value: unknown): string | null {
   return typeof value === "string" && /^[a-f0-9]{64}$/u.test(value) ? value : null;
 }
 
-/** The file `objectId` as it is in a version now. */
-function currentFileOf(
+/** The file `objectId` as a version began with it, while that is still there. */
+function begunWithFile(
   statements: CurrentFileStatements,
   workspaceId: string,
   objectId: string,
   versionId: string,
   largeFiles: Pick<LargeFiles, "takenSnapshots">,
 ): Record<string, unknown> | undefined {
-  const changed = statements.ofObject.get(workspaceId, objectId, versionId);
-  if (changed) return changed;
   const row = statements.begunWith.get(workspaceId, objectId, versionId);
   if (!row) return undefined;
   const payload = asRecord(JSON.parse(String(row.payload_json)));
@@ -406,6 +425,20 @@ function currentFileOf(
   return begunWith?.objectId === objectId
     ? { ...row, moment_id: begunWith.latestMomentId }
     : undefined;
+}
+
+/** The file `objectId` as it is in a version now. */
+function currentFileOf(
+  statements: CurrentFileStatements,
+  workspaceId: string,
+  objectId: string,
+  versionId: string,
+  largeFiles: Pick<LargeFiles, "takenSnapshots">,
+): Record<string, unknown> | undefined {
+  return (
+    statements.ofObject.get(workspaceId, objectId, versionId) ??
+    begunWithFile(statements, workspaceId, objectId, versionId, largeFiles)
+  );
 }
 
 /** How far back a change to a large file may start from the file that is here. */
@@ -449,8 +482,37 @@ function comesAfter(
 /** What main took from a moment: the path a file left, and the one the moment's file is at now. */
 export type TakenOnMain = { left?: string; at?: string; objectId: string | null };
 
-/** What main took, and for large files what differs from what the change says. */
-export type AppliedChange = { taken?: TakenOnMain; large?: LargeFileChange };
+/** What main took, and for large files what differs from what the change says. A refused change took nothing. */
+export type AppliedChange = { taken?: TakenOnMain; large?: LargeFileChange; refused?: true };
+const REFUSED: AppliedChange = { refused: true };
+
+/**
+ * The changes to files that the current files refused: the log keeps one that starts from something
+ * else than the file held, or that finds its new name in use, but it changed nothing. Written with
+ * the change itself, as no later state tells. A change from before this table has no row here.
+ */
+export function initializeRefusedChanges(db: SqliteDb): void {
+  db.exec(`CREATE TABLE IF NOT EXISTS sync_relay_refused_changes (
+    relay_seq INTEGER PRIMARY KEY REFERENCES sync_relay_log(relay_seq) ON DELETE CASCADE
+  ) STRICT`);
+  // Earlier servers kept them for large files only.
+  const earlier = "sync_relay_large_file_outdated_ops";
+  if (db.prepare("SELECT 1 FROM sqlite_schema WHERE name = ?").get(earlier))
+    db.exec(`INSERT OR IGNORE INTO sync_relay_refused_changes SELECT relay_seq FROM ${earlier};
+      DROP TABLE ${earlier}`);
+}
+
+export const REFUSED_CHANGE_INSERT_SQL = "INSERT INTO sync_relay_refused_changes VALUES (?)";
+
+/** Leaves the refused changes out of a query over a table of moments. */
+export const notRefusedSql = (moments: string) =>
+  `${moments}.relay_seq NOT IN (SELECT relay_seq FROM sync_relay_refused_changes)`;
+
+/** Whether the current files refused the change at `relaySeq`. A share's reader is never told of one. */
+export function refusedChange({ db }: Pick<StorageContext, "db">, relaySeq: number): boolean {
+  const row = db.prepare("SELECT 1 FROM sync_relay_refused_changes WHERE relay_seq = ?");
+  return row.get(relaySeq) !== undefined;
+}
 
 /**
  * Folds one op into the current files.
@@ -524,9 +586,8 @@ export function applyCurrentFileOp(
   const taken = (change: { left?: string; at?: string }): AppliedChange | undefined =>
     versionId === "main" ? { taken: { ...change, objectId } } : undefined;
   const isTracked = objectId !== null && largeFiles.wasLarge(workspaceId, objectId);
-  const noEffect: AppliedChange | undefined = isTracked ? { large: "outdated" } : undefined;
   const operation = payload.operation;
-  if (operation !== "write" && operation !== "rename" && operation !== "delete") return noEffect;
+  if (operation !== "write" && operation !== "rename" && operation !== "delete") return REFUSED;
   const hasNoBefore =
     (payload.payloadBeforePath === null || payload.payloadBeforePath === undefined) &&
     (payload.payloadBeforeBlobSha256 === null || payload.payloadBeforeBlobSha256 === undefined);
@@ -534,36 +595,42 @@ export function applyCurrentFileOp(
   const beforeBlobSha256 = digest(payload.payloadBeforeBlobSha256);
   const before =
     beforePath && beforeBlobSha256 ? { path: beforePath, blobSha256: beforeBlobSha256 } : null;
-  if (!hasNoBefore && !before) return noEffect;
-  if (!optionalPathAliasMatches(payload.beforePath, before?.path ?? null)) return noEffect;
-
-  // A file moved to a path the relay doesn't track, such as .env, is gone from where it was.
-  if (
-    operation === "rename" &&
-    before &&
-    typeof payload.payloadAfterPath === "string" &&
-    classifyEngineFilePath(payload.payloadAfterPath).kind !== "tracked" &&
-    statements.get.get(workspaceId, versionId, before.path)?.blob_sha256 === before.blobSha256
-  )
-    return { ...noEffect, ...taken({ left: before.path }) };
+  if (!hasNoBefore && !before) return REFUSED;
+  if (!optionalPathAliasMatches(payload.beforePath, before?.path ?? null)) return REFUSED;
 
   if (isTracked) {
     // No computer can take a change without these, and none could be found again.
-    if (!objectMomentFromMomentValue(payload)) return noEffect;
+    if (!objectMomentFromMomentValue(payload)) return REFUSED;
     const here = currentFileOf(statements, workspaceId, objectId, versionId, largeFiles);
     // Another file at the name it starts from is not the file it is about.
-    if (!here && before && statements.get.get(workspaceId, versionId, before.path)) return noEffect;
-    if (here && (before?.path !== here.path || before?.blobSha256 !== here.blob_sha256)) {
-      if (!comesAfter(statements, { workspaceId, objectId, versionId, payload, here }))
-        return noEffect;
+    const startsAtAnother =
+      before &&
+      before.path !== here?.path &&
+      statements.get.get(workspaceId, versionId, before.path) &&
+      !statements.isAt.get(workspaceId, versionId, before.path, objectId) &&
+      begunWithFile(statements, workspaceId, objectId, versionId, largeFiles)?.path !== before.path;
+    if (!here && startsAtAnother) return REFUSED;
+    // Text is never large, also where another version has the file large, so it
+    // goes by the rules for any note.
+    const isText = here?.content_kind === "text" && payload.payloadAfterContentKind === "text";
+    const differs = here && (before?.path !== here.path || before?.blobSha256 !== here.blob_sha256);
+    // A note never follows a change that was refused here, unless it is an answer.
+    const isNote =
+      isText && payload.payloadBeforeContentKind !== "binary" && !payload.answersMomentId;
+    const follows =
+      differs &&
+      !isNote &&
+      comesAfter(statements, { workspaceId, objectId, versionId, payload, here });
+    if (differs && !follows && (!isText || startsAtAnother)) return REFUSED;
+    if (here && follows) {
       const replaced = { path: String(here.path), sha256: String(here.blob_sha256) };
       const to = operation === "delete" ? null : trackedPath(payload.payloadAfterPath);
       const blobSha256 = digest(payload.payloadAfterBlobSha256);
       if (operation !== "delete") {
-        if (!to || !blobSha256 || !optionalPathAliasMatches(payload.path, to)) return noEffect;
-        if (to !== replaced.path && statements.get.get(workspaceId, versionId, to)) return noEffect;
+        if (!to || !blobSha256 || !optionalPathAliasMatches(payload.path, to)) return REFUSED;
+        if (to !== replaced.path && statements.get.get(workspaceId, versionId, to)) return REFUSED;
       }
-      removeCurrentFile(statements, workspaceId, versionId, replaced.path);
+      statements.remove.run(workspaceId, versionId, replaced.path);
       if (to && blobSha256)
         putCurrentFile(statements, {
           workspaceId,
@@ -578,29 +645,29 @@ export function applyCurrentFileOp(
   }
 
   if (operation === "delete") {
-    if (!before) return noEffect;
+    if (!before) return REFUSED;
     if (
       !optionalPathAliasMatches(payload.path, before.path) ||
       !optionalPathAliasMatches(payload.payloadAfterPath, before.path)
     ) {
-      return noEffect;
+      return REFUSED;
     }
     const current = statements.get.get(workspaceId, versionId, before.path);
-    if (current?.blob_sha256 !== before.blobSha256) return noEffect;
-    removeCurrentFile(statements, workspaceId, versionId, before.path);
+    if (current?.blob_sha256 !== before.blobSha256) return REFUSED;
+    statements.remove.run(workspaceId, versionId, before.path);
     return taken({ left: before.path });
   }
 
+  // A name dohc keeps no file under, such as .env, is refused too. No computer takes such a change either.
   const afterPath = trackedPath(payload.payloadAfterPath);
   const afterBlobSha256 = digest(payload.payloadAfterBlobSha256);
-  if (!afterPath || !afterBlobSha256) return noEffect;
-  if (!optionalPathAliasMatches(payload.path, afterPath)) return noEffect;
-  if (before && before.path !== afterPath && operation !== "rename") return noEffect;
+  if (!afterPath || !afterBlobSha256) return REFUSED;
+  if (!optionalPathAliasMatches(payload.path, afterPath)) return REFUSED;
+  if (before && before.path !== afterPath && operation !== "rename") return REFUSED;
   let left: string | undefined;
-  if (hasNoBefore) {
-    if (statements.get.get(workspaceId, versionId, afterPath) !== undefined) return noEffect;
+  if (!before) {
+    if (statements.get.get(workspaceId, versionId, afterPath) !== undefined) return REFUSED;
   } else {
-    if (!before) return noEffect;
     const current = statements.get.get(workspaceId, versionId, before.path);
     if (current !== undefined) {
       if (
@@ -613,19 +680,19 @@ export function applyCurrentFileOp(
           replacesStoredFile()
         )
       )
-        return noEffect;
+        return REFUSED;
       if (
         before.path !== afterPath &&
         statements.get.get(workspaceId, versionId, afterPath) !== undefined
       ) {
-        return noEffect;
+        return REFUSED;
       }
       if (before.path !== afterPath) {
-        removeCurrentFile(statements, workspaceId, versionId, before.path);
+        statements.remove.run(workspaceId, versionId, before.path);
         left = before.path;
       }
     } else if (statements.get.get(workspaceId, versionId, afterPath) !== undefined) {
-      return noEffect;
+      return REFUSED;
     }
   }
   putCurrentFile(statements, {
@@ -739,6 +806,7 @@ export function listLinkRevisionLogRows(
           INDEXED BY idx_sync_relay_object_moments_latest
         WHERE latest.workspace_id = ? AND latest.version_id = ?
           AND latest.object_id = revisions.object_id
+          AND ${notRefusedSql("latest")}
         ORDER BY latest.relay_seq DESC
         LIMIT 1)`;
   return storage.db
@@ -748,6 +816,7 @@ export function listLinkRevisionLogRows(
            FROM sync_relay_object_moments AS m
              INDEXED BY idx_sync_relay_object_moments_blob_lookup
            WHERE workspace_id = ? AND version_id = ? AND blob_sha256 = ?
+             AND ${notRefusedSql("m")}
            ${layoutSourceSql("m", input.source)}
            LIMIT ?
          ),
@@ -817,6 +886,7 @@ export function currentObjectBlobByteLength(
         FROM sync_relay_object_moments AS latest
           INDEXED BY idx_sync_relay_object_moments_latest
         WHERE latest.workspace_id = ? AND latest.version_id = ? AND latest.object_id = ?
+          AND ${notRefusedSql("latest")}
         ORDER BY latest.relay_seq DESC
         LIMIT 1)`;
   const row = storage.db
@@ -867,7 +937,7 @@ export function laterObjectMomentPaths(
          FROM sync_relay_object_moments AS later
            INDEXED BY idx_sync_relay_object_moments_latest
          WHERE later.workspace_id = ? AND later.version_id = ? AND later.object_id = ?
-           AND later.relay_seq > ?
+           AND later.relay_seq > ? AND ${notRefusedSql("later")}
          ORDER BY later.relay_seq DESC
          LIMIT ?`,
     )
@@ -919,14 +989,7 @@ export function rebuildObjectPlaces(db: SqliteDb): void {
 
 export function readCurrentFileState(
   storage: StorageContext,
-  input: {
-    workspaceId: string;
-    versionId: string;
-    selectorPaths: readonly string[];
-    limit: number;
-    /** Lists only files this passes, paging past the rest. */
-    visible?: (path: string, blobSha256: string) => boolean;
-  },
+  input: Parameters<SyncRelayStorage["readCurrentFileState"]>[0],
 ): CurrentFileStateSnapshot {
   if (!Number.isSafeInteger(input.limit) || input.limit <= 0) {
     throw new Error("current file limit must be a positive safe integer");
@@ -966,7 +1029,9 @@ export function readCurrentFileState(
           input.limit + 1,
         );
       for (const row of rows) {
-        if (input.visible && !input.visible(String(row.path), String(row.blob_sha256))) continue;
+        const contentKind = row.content_kind === "binary" ? "binary" : "text";
+        if (input.visible && !input.visible(String(row.path), String(row.blob_sha256), contentKind))
+          continue;
         if (files.length === input.limit) {
           tooMany = true;
           break;
@@ -974,7 +1039,7 @@ export function readCurrentFileState(
         files.push({
           path: String(row.path),
           blobSha256: String(row.blob_sha256),
-          contentKind: row.content_kind === "binary" ? "binary" : "text",
+          contentKind,
         });
       }
       if (tooMany || !input.visible || rows.length <= input.limit) break;
@@ -1056,7 +1121,8 @@ export function currentObjectPath(
       AND moment.path = current.path AND moment.relay_seq = current.state_relay_seq
      WHERE moment.workspace_id = ? AND moment.version_id = ? AND moment.object_id = ?
        AND moment.relay_seq = (SELECT MAX(latest.relay_seq) FROM sync_relay_object_moments latest
-         WHERE latest.workspace_id = moment.workspace_id AND latest.version_id = moment.version_id AND latest.object_id = moment.object_id)
+         WHERE latest.workspace_id = moment.workspace_id AND latest.version_id = moment.version_id AND latest.object_id = moment.object_id
+           AND ${notRefusedSql("latest")})
        AND current.state_relay_seq > ?`,
     )
     .get(
@@ -1105,18 +1171,22 @@ export function listCurrentFileLogRowsByBlob(
     .map((row) => ({ path: String(row.file_path), row: rowToLogRow(row) }));
 }
 
-/** The log position of the row that produced the current file at `path`, or null without one. */
-export function currentFileRelaySeq(
+/** Whether any file stored here is this object's. */
+export function hasCurrentFile(
   storage: StorageContext,
-  input: { workspaceId: string; versionId: string; path: string },
-): number | null {
-  const row = storage.db
-    .prepare(
-      `SELECT state_relay_seq FROM sync_relay_current_files INDEXED BY idx_sync_relay_current_files_path
-       WHERE workspace_id = ? AND version_id = ? AND path = ?`,
-    )
-    .get(input.workspaceId, input.versionId, input.path);
-  return row === undefined ? null : Number(row.state_relay_seq);
+  input: { workspaceId: string; versionId: string; objectId: string },
+): boolean {
+  return (
+    storage.db
+      .prepare(
+        `SELECT 1 FROM sync_relay_object_moments moment INDEXED BY idx_sync_relay_object_moments_latest
+         JOIN sync_relay_current_files current
+           ON current.workspace_id = moment.workspace_id AND current.version_id = moment.version_id
+          AND current.path = moment.path AND current.state_relay_seq = moment.relay_seq
+         WHERE moment.workspace_id = ? AND moment.version_id = ? AND moment.object_id = ? LIMIT 1`,
+      )
+      .get(input.workspaceId, input.versionId, input.objectId) !== undefined
+  );
 }
 
 /** Whether the log row at `relaySeq` produced the current file at `path`. */
@@ -1149,13 +1219,13 @@ export function currentObjectFile(
     .prepare(
       `WITH moments AS MATERIALIZED (
        SELECT workspace_id, version_id, path, relay_seq
-       FROM sync_relay_object_moments INDEXED BY idx_sync_relay_object_moments_latest
-       WHERE workspace_id = ? AND version_id = ? AND object_id = ? AND relay_seq > ?
+       FROM sync_relay_object_moments AS m INDEXED BY idx_sync_relay_object_moments_latest
+       WHERE workspace_id = ? AND version_id = ? AND object_id = ? AND relay_seq > ? AND ${notRefusedSql("m")}
        ORDER BY relay_seq DESC LIMIT 32
      )
      SELECT current.path, current.blob_sha256, current.content_kind, moment.relay_seq, moment.path AS moment_path,
-       (SELECT MIN(relay_seq) FROM sync_relay_object_moments INDEXED BY idx_sync_relay_object_moments_latest
-        WHERE workspace_id = ? AND version_id = ? AND object_id = ? AND relay_seq > ?) AS oldest_relay_seq
+       (SELECT MIN(relay_seq) FROM sync_relay_object_moments AS m INDEXED BY idx_sync_relay_object_moments_latest
+        WHERE workspace_id = ? AND version_id = ? AND object_id = ? AND relay_seq > ? AND ${notRefusedSql("m")}) AS oldest_relay_seq
      FROM moments moment LEFT JOIN sync_relay_current_files current
        ON moment.workspace_id = current.workspace_id AND moment.version_id = current.version_id
       AND moment.path = current.path AND moment.relay_seq = current.state_relay_seq

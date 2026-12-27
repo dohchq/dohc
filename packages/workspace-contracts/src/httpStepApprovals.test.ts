@@ -1,6 +1,5 @@
 import { describe, expect, it } from "vitest";
 import {
-  hasHttpStep,
   hasPersonalStep,
   httpStepTargetLabel,
   parseAutomationsFile,
@@ -10,6 +9,7 @@ import {
 import {
   computeHttpStepApprovalDigest,
   legacyWorkspaceSecretApprovalBinding,
+  outboundWebhookFailure,
   sanitizeHttpFailureReason,
   secretApprovalBindingMatches,
   workspaceSecretApprovalBinding,
@@ -50,7 +50,6 @@ automations:
     if (entry.status !== "valid") return;
 
     expect(hasPersonalStep(entry.automation)).toBe(true);
-    expect(hasHttpStep(entry.automation)).toBe(true);
     expect(entry.automation.do).toHaveLength(2);
     const first = entry.automation.do[0] as AutomationHttpStep;
     const second = entry.automation.do[1] as AutomationHttpStep;
@@ -82,7 +81,6 @@ automations:
     expect(parsed.status).toBe("read");
     if (parsed.status !== "read" || parsed.entries[0]?.status !== "valid") return;
     expect(hasPersonalStep(parsed.entries[0].automation)).toBe(true);
-    expect(hasHttpStep(parsed.entries[0].automation)).toBe(true);
   });
 
   it("rejects unsafe URLs, formula URLs, braces in URLs, non-POST methods, forbidden or colliding headers, and >3 http steps", () => {
@@ -378,6 +376,23 @@ automations:
     expect(scrubSecretsFromJson({ "[redacted]": 1 }, ["[redacted]"])).toMatchObject({
       ok: false,
     });
+  });
+
+  it("uses the caller's limits and a fixed fallback for webhook failures", () => {
+    const failure = (code: string | undefined) =>
+      outboundWebhookFailure(code, ["destination"], 64 * 1024, 12);
+    expect(failure("unsafe_url")).toEqual({
+      code: "unsafe_url",
+      reason: "Webhook [redacted] URL is not allowed.",
+    });
+    expect(failure("response_too_large").reason).toContain("64 KiB");
+    expect(failure("invalid_json").reason).toContain("12 levels");
+    for (const code of [undefined, "transport_failed", "unknown"]) {
+      expect(failure(code)).toEqual({
+        code: "transport_failed",
+        reason: "Webhook request failed or timed out.",
+      });
+    }
   });
 
   it("redacts every secret span once, merging overlaps, never inside a marker it already wrote", () => {

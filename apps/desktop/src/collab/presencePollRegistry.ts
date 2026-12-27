@@ -30,12 +30,10 @@ interface PresencePollRegistry {
   activeCount(): number;
 }
 
-export function createPresencePollRegistry(
-  options: { maxPerSender?: number } = {},
-): PresencePollRegistry {
+export function createPresencePollRegistry(): PresencePollRegistry {
   // A generous ceiling: legitimate presence uses one poll per open scope/topic
   // per window, so this only ever trips on a runaway renderer.
-  const maxPerSender = options.maxPerSender ?? 64;
+  const maxPerSender = 64;
   const senders = new Map<number, SenderState>();
 
   const removeEntry = (senderId: number, entry: PollEntry): void => {

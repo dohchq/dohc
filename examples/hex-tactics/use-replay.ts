@@ -31,17 +31,13 @@ export function useReplay(client: ReturnType<typeof useApp>) {
     return () => window.clearTimeout(timer);
   }, [running, step]);
 
-  const cancel = useCallback(() => {
+  const close = useCallback(() => {
     requestSeq.current += 1;
     setLoading(false);
     setError(null);
     setPlaying(false);
-  }, []);
-
-  const close = useCallback(() => {
-    cancel();
     setOpen(false);
-  }, [cancel]);
+  }, []);
 
   const reset = useCallback(() => {
     close();

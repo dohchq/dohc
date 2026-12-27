@@ -11,7 +11,7 @@ export const FAR_PAST_SECONDS = 60;
 // files (22 and 23 s) ran 20 s or more past it.
 export const UNRECORDED_PAST_SECONDS = 20;
 // Native preparation ends about 80 s into a worker when the engine build is cached and about
-// 140 s when the merge group rebuilt it (runs with a rebuilt engine took 117 to 171 s).
+// 140 s when the run rebuilt it (runs with a rebuilt engine took 117 to 171 s).
 export const JS_NATIVE_READY_REBUILT_SECONDS = 140;
 // The gate's time beyond its slowest worker: choosing what changed, job setup and teardown
 // (median 74 s, 63 s at the 10th percentile).
@@ -122,12 +122,12 @@ export function slowTaskReport(records, times) {
     return `Slow test: ${task.id} took ${seconds(task.measuredSeconds)}; ${planned}. ${fix}${split}`;
   });
   const over = prediction.gateSeconds > JS_GATE_LIMIT_SECONDS;
-  const forecast = `With this run's test times, if a change in the same merge group rebuilds the engine, native preparation ends about ${seconds(JS_NATIVE_READY_REBUILT_SECONDS)} into each worker and the slowest JS worker (${prediction.part}) takes about ${seconds(prediction.workerSeconds)}: a JS gate of about ${seconds(prediction.gateSeconds)} against its ${JS_GATE_LIMIT_SECONDS} s limit.`;
+  const forecast = `With this run's test times, if a change rebuilds the engine, native preparation ends about ${seconds(JS_NATIVE_READY_REBUILT_SECONDS)} into each worker and the slowest JS worker (${prediction.part}) takes about ${seconds(prediction.workerSeconds)}: a JS gate of about ${seconds(prediction.gateSeconds)} against its ${JS_GATE_LIMIT_SECONDS} s limit.`;
   return {
     slow,
     prediction,
     speak: slow.length > 0 || over,
-    lines: [...lines, over ? `${forecast} The merge queue may drop it.` : forecast],
+    lines: [...lines, over ? `${forecast} The gate may fail.` : forecast],
   };
 }
 

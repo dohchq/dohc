@@ -3,7 +3,7 @@ import type { Node as ProseMirrorNode } from "@tiptap/pm/model";
 import { Plugin, PluginKey, type EditorState } from "@tiptap/pm/state";
 import { Decoration, DecorationSet } from "@tiptap/pm/view";
 import { HOVER_INTENT_MS } from "../reducedMotion";
-import { relativeTime } from "../relativeTime";
+import { relativeTime } from "@dohc/interface-words/notices";
 import { gutterHang } from "./blockControls";
 import { resolveLiveBlockPositions, type BlockChangeMark } from "./changeMarksModel";
 import { stopEditorMouseEvent } from "./pmHelpers";
@@ -124,28 +124,22 @@ export function setChangeMarks(state: EditorState, marks: readonly BlockChangeMa
   return state.tr.setMeta(changeMarksKey, marks).setMeta("addToHistory", false);
 }
 
-export function makeChangeMarksPlugin(options: {
-  marks: () => readonly BlockChangeMark[];
-  onOpenRef: RefObject<(request: ChangeMarkOpenRequest) => void>;
-  onHoverLeaveRef: RefObject<() => void>;
-}) {
-  const callbacks: ChangeMarkCallbacks = {
-    onOpenRef: options.onOpenRef,
-    onHoverLeaveRef: options.onHoverLeaveRef,
-  };
+export function makeChangeMarksPlugin(
+  options: ChangeMarkCallbacks & { marks: () => readonly BlockChangeMark[] },
+) {
   return new Plugin<ChangeMarksPluginState>({
     key: changeMarksKey,
     state: {
       init: (_, state) => {
         const marks = options.marks();
-        return { marks, decorations: buildDecorations(state.doc, marks, callbacks) };
+        return { marks, decorations: buildDecorations(state.doc, marks, options) };
       },
       apply(tr, previous) {
         const nextMarks = tr.getMeta(changeMarksKey) as readonly BlockChangeMark[] | undefined;
         if (nextMarks !== undefined) {
           return {
             marks: nextMarks,
-            decorations: buildDecorations(tr.doc, nextMarks, callbacks),
+            decorations: buildDecorations(tr.doc, nextMarks, options),
           };
         }
         if (!tr.docChanged) return previous;
@@ -153,7 +147,7 @@ export function makeChangeMarksPlugin(options: {
           if (previous.marks.length === 0) return previous;
           return {
             marks: previous.marks,
-            decorations: buildDecorations(tr.doc, previous.marks, callbacks),
+            decorations: buildDecorations(tr.doc, previous.marks, options),
           };
         }
         return {

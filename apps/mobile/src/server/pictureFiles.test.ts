@@ -9,7 +9,7 @@ import {
   writeFileSync,
 } from "node:fs";
 import { tmpdir } from "node:os";
-import { join } from "node:path";
+import { basename, join } from "node:path";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 // Pictures in a real folder, through the parts of expo-file-system the store uses. A new store over the same folder is
@@ -26,7 +26,7 @@ vi.mock("expo-file-system", () => {
       this.uri = join(...parts.map((part) => (typeof part === "string" ? part : part.uri)));
     }
     get name() {
-      return this.uri.slice(this.uri.lastIndexOf("/") + 1);
+      return basename(this.uri);
     }
     get exists() {
       return existsSync(this.uri);
@@ -79,7 +79,7 @@ vi.mock("expo-image-picker", () => ({}));
 import { createAccount, type SignIn } from "./account";
 import type { AccountWorkspace } from "./api";
 import { createCacheRows } from "./cacheRows";
-import { createServerClient } from "./client";
+import { signedIn as testSignIn } from "./testApps";
 import { createOpenWorkspace } from "./openWorkspace";
 import { createPictureFiles, PICTURE_CACHE_DIR } from "./pictureFiles";
 import { keptDisk } from "./testKeptDisk";
@@ -131,17 +131,7 @@ function setup(options: Parameters<typeof createPictureFiles>[0] = {}) {
         ? { status: 304, headers: { etag: answer.headers.etag } }
         : answer;
     });
-  const signInAs = (userId: string) => ({
-    client: createServerClient({
-      origin: server.origin,
-      token: "tok",
-      fetch: server.fetch,
-      signal: new AbortController().signal,
-    }),
-    isCurrent: () => true,
-    origin: server.origin,
-    userId,
-  });
+  const signInAs = (userId: string) => ({ ...testSignIn(server), userId });
   const signIn = signInAs("u-1");
   const launch = () => createPictureFiles(options);
   return { server, serve, signInAs, signIn, launch, files: launch() };

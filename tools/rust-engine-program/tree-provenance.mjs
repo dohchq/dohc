@@ -10,8 +10,7 @@ const UNATTRIBUTABLE = "UNATTRIBUTABLE";
  * detached one, which is the state a bisect or a CI checkout leaves. Moving
  * HEAD one commit back and returning writes an entry either way, and
  * `HEAD@{1}` names what HEAD held before the first update, so nothing here
- * needs a shell variable to put it back. Both the refusal and the test that
- * runs these commands read them from here.
+ * needs a shell variable to put it back.
  */
 export const HEAD_REFLOG_RECOVERY = [
   "git config core.logAllRefUpdates true",
@@ -209,10 +208,8 @@ export function formatTreeStamp(state, reads) {
  * unattributable evidence is the condition this exists to name.
  *
  * The reflog is read as a count and a newest entry, never as the whole log.
- * A full read is one command whose output grows without bound — 41 bytes per
- * entry, against the 1 MiB a captured command may return, so a checkout with
- * about 25,000 entries would stop answering and every run in it would be
- * refused. Counting is what the comparison needs. It cannot see a rewrite that
+ * Reading every entry can exceed the command's output limit in a long-lived
+ * checkout. Comparing the count and newest entry cannot see a rewrite that
  * preserves both the count and the newest entry, which `git gc` does not do.
  */
 export function readTreeState(capture, hasHeadLog) {

@@ -3,9 +3,15 @@ import { act, cleanup, renderHook, waitFor } from "@testing-library/react";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import * as Y from "yjs";
 import { insertElementRevision } from "@dohc/excalidraw-scene";
+import { deferred } from "../../testing/deferred";
+import { bytesToBase64 } from "../base64";
 import { resetOrphanedDrafts, useOrphanedDrafts } from "../orphanedDrafts";
 import { loadStoredDrafts } from "../orphanedDraftStorage";
-import { disposeEngineDocLeasesForTests } from "./engineDocLease";
+import {
+  disposeEngineDocLeasesForTests,
+  saveWaitingEngineDocs,
+  withClosedCleanEngineDocSessions,
+} from "./engineDocLease";
 import { retainObservedEngineDocLease } from "./engineDocLeaseTestHarness";
 import { harnessBridge } from "./engineDocSaveStateTestHarness";
 import {
@@ -18,7 +24,6 @@ import {
 const projectionGate = vi.hoisted(() => ({
   pending: null as Promise<void> | null,
   completed: 0,
-  held: null as Array<{ markdown: string; release: () => void }> | null,
 }));
 
 vi.mock("@dohc/ydoc-projection", async (importOriginal) => {
@@ -27,13 +32,6 @@ vi.mock("@dohc/ydoc-projection", async (importOriginal) => {
     ...actual,
     yDocToArtifactMarkdown(doc: Y.Doc) {
       const markdown = actual.yDocToArtifactMarkdown(doc);
-      const held = projectionGate.held;
-      if (held) {
-        return new Promise<void>((release) => held.push({ markdown, release })).then(() => {
-          projectionGate.completed += 1;
-          return `${markdown} [projected]`;
-        });
-      }
       return (
         projectionGate.pending?.then(() => {
           projectionGate.completed += 1;
@@ -98,13 +96,9 @@ beforeEach(() => {
   resetOrphanedDrafts();
   projectionGate.pending = null;
   projectionGate.completed = 0;
-  projectionGate.held = null;
 });
 
 afterEach(async () => {
-  const held = projectionGate.held;
-  projectionGate.held = null;
-  for (const projection of held ?? []) projection.release();
   cleanup();
   retained?.release();
   await disposeEngineDocLeasesForTests();
@@ -134,8 +128,6 @@ function observeReplacementNotices() {
     useDocumentSaveNotices({ workspaceId: "ws-1", report, clear, open: () => undefined }),
   );
   return {
-    report,
-    clear,
     reports: () =>
       report.mock.calls
         .map(([notice]) => notice)
@@ -192,6 +184,45 @@ it("keeps the retired editor frozen while storage refuses its edits, and Try aga
   expect(harness.applied).toHaveLength(2);
 });
 
+it("saves a waiting sketch before a restore, and calls it slow only once its wait is over", async () => {
+  harness = harnessBridge("scene");
+  const retryEngineYDocSave = vi.fn(async () => {
+    harness.emit("saved", harness.applied.at(-1)!.seq);
+    return "settled";
+  });
+  vi.stubGlobal("dohcDesktop", { ...harness.api, retryEngineYDocSave });
+  retainDocument("board.excalidraw", "scene");
+  await waitFor(() => expect(retained.snapshot.outcome?.kind).toBe("bound"));
+  const restore = vi.fn(async () => {
+    expect(harness.closed).toHaveLength(1);
+  });
+
+  act(() => editDocument());
+  await act(async () => {
+    await vi.advanceTimersByTimeAsync(12_000);
+  });
+  expect(retained.snapshot).toMatchObject({ saveState: { kind: "saving" }, saveSlow: false });
+  await act(async () => {
+    await vi.advanceTimersByTimeAsync(2_000);
+  });
+  expect(retained.snapshot.saveSlow).toBe(true);
+
+  act(() => editDocument());
+  await saveWaitingEngineDocs("ws-1", ["other.excalidraw"]);
+  expect(retryEngineYDocSave).not.toHaveBeenCalled();
+  await act(() => withClosedCleanEngineDocSessions("ws-1", ["board.excalidraw"], restore));
+  expect(retryEngineYDocSave).toHaveBeenCalledExactlyOnceWith({
+    workspaceId: "ws-1",
+    path: "board.excalidraw",
+  });
+  expect(harness.applied).toHaveLength(2);
+  expect(restore).toHaveBeenCalledOnce();
+
+  // Nothing waits, so the next one asks for no save.
+  await saveWaitingEngineDocs("ws-1");
+  expect(retryEngineYDocSave).toHaveBeenCalledOnce();
+});
+
 it("does not report Saved while an earlier delivery is still unanswered", async () => {
   await retainBound();
   const rejectFirst = harness.deferNextApplyFailure();
@@ -222,7 +253,47 @@ it("does not report Saved while an earlier delivery is still unanswered", async 
   }
 });
 
+it("waits for the read-only close before releasing the document for another open", async () => {
+  const closing = deferred<undefined>();
+  const close = vi.spyOn(harness.api, "closeEngineYDocSession").mockReturnValue(closing.promise);
+  await retainBound();
+  harness.emit("read-only", 0);
+  const closed = vi.fn();
+  void retained.lease.dispose();
+  const barrier = retained.lease.whenClosed().then(closed);
+  try {
+    await vi.advanceTimersByTimeAsync(0);
+    expect(close).toHaveBeenCalledOnce();
+    expect(closed).not.toHaveBeenCalled();
+  } finally {
+    closing.resolve(undefined);
+    await barrier;
+  }
+  expect(closed).toHaveBeenCalledOnce();
+});
+
+it("sets aside only the late edit after a clean deletion and publishes its draft ID", async () => {
+  await retainBound();
+  harness.emit("saved", 0);
+  harness.emit("deleted", 0);
+  await flushLocalBatch();
+  expect(retained.snapshot.deletion?.draftId).toBeNull();
+  expect(drafts.result.current).toHaveLength(0);
+
+  act(() => editDocument());
+  await waitFor(() => expect(retained.snapshot.deletion?.draftId).toEqual(expect.any(Number)));
+  expect(drafts.result.current).toMatchObject([
+    { id: retained.snapshot.deletion?.draftId, text: "seed!" },
+  ]);
+  expect(harness.mainText()).toBe("seed");
+});
+
 it("keeps edits made before the clean read-only render commits", async () => {
+  const open = harness.api.openEngineYDocSession;
+  harness.api.openEngineYDocSession = async (input) => ({
+    ...(await open(input)),
+    objectId: "doc-1",
+  });
   await retainBound();
   harness.emit("saved-to-host", 0);
   harness.emit("read-only", 0);
@@ -232,7 +303,13 @@ it("keeps edits made before the clean read-only render commits", async () => {
   });
   try {
     act(() => editDocument());
-    expect(loadStoredDrafts(Date.now()).at(-1)?.text).toBe("seed!");
+    const stored = loadStoredDrafts(Date.now()).at(-1);
+    expect(stored?.text).toBe("seed!");
+    expect(retained.snapshot.readOnlyTransition?.draftId).toBe(stored?.id);
+    expect(stored?.recovery).toEqual({
+      objectId: "doc-1",
+      updateBase64: bytesToBase64(Y.encodeStateAsUpdate(retained.boundDoc())),
+    });
     expect(projectionGate.completed).toBe(0);
   } finally {
     releaseProjection();

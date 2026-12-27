@@ -1,13 +1,10 @@
 // @vitest-environment jsdom
-import { act, cleanup, fireEvent, render, screen } from "@testing-library/react";
-import type { ComponentProps } from "react";
+import { act, cleanup, fireEvent, screen } from "@testing-library/react";
 import { afterEach, beforeEach, expect, it, onTestFinished, vi } from "vitest";
-import { CanvasStage } from "./CanvasStage";
-import type { Placement } from "./types";
+import { card, renderStage } from "./CanvasStage.testSupport";
 
 vi.mock("./CanvasInkLayer", () => ({ CanvasInk: () => null }));
 
-type Props = ComponentProps<typeof CanvasStage>;
 type Motion = {
   id: string;
   element: HTMLElement;
@@ -17,23 +14,12 @@ type Motion = {
   cancel: ReturnType<typeof vi.fn>;
   onfinish?(): void;
 };
-const size = { width: 200, height: 100 };
-const card = (id: string, x: number, y = 0, more: Partial<Placement> = {}): Placement => ({
-  id,
-  source: { kind: "app", path: id },
-  z: 1,
-  bounds: { ...size, x, y },
-  ...more,
-});
 const press = { pointerId: 3, button: 0, clientX: 100, clientY: 100 };
 let motions: Motion[] = [];
 
 beforeEach(() => {
   vi.useFakeTimers();
   motions = [];
-  vi.spyOn(HTMLElement.prototype, "getBoundingClientRect").mockReturnValue(
-    new DOMRect(0, 0, 1000, 800),
-  );
   Element.prototype.animate = function (
     this: HTMLElement,
     frames: Keyframe[],
@@ -56,34 +42,6 @@ afterEach(() => {
   delete document.documentElement.dataset.systemReducedMotion;
 });
 
-function setup(first: Placement[], more: Partial<Props> = {}) {
-  let props: Props = {
-    placements: first,
-    camera: { x: 0, y: 0, zoom: 1 },
-    activeId: null,
-    expandedId: null,
-    onCamera: vi.fn(),
-    onFocus: vi.fn(),
-    onMove: vi.fn(),
-    onExpand: vi.fn(),
-    renderTitle: (p) => p.id,
-    renderBody: () => null,
-    ink: { ctx: { versionEpoch: 0 } } as never,
-    ...more,
-  };
-  const { rerender } = render(<CanvasStage {...props} />);
-  const element = (id: string) => screen.getByRole("article", { name: id, hidden: true });
-  return {
-    stage: screen.getByRole("region", { name: "Canvas" }),
-    grip: (id: string) => screen.getByRole("group", { name: id }),
-    show: (next: Partial<Props>) => {
-      props = { ...props, ...next };
-      rerender(<CanvasStage {...props} />);
-    },
-    at: (id: string) => element(id).style.transform,
-  };
-}
-
 // A widget dragged onto a canvas tab. `answer` is what the canvas says to the drop.
 function tabSetup(answer?: true) {
   const shell = document.body.appendChild(document.createElement("div"));
@@ -103,11 +61,15 @@ function tabSetup(answer?: true) {
     Reflect.deleteProperty(document, "elementFromPoint");
   });
   const onReuse = vi.fn(async () => answer);
-  const stage = setup([card("a", 0)], { onReuse });
+  const stage = renderStage([card("a", 0)], {
+    onReuse,
+    ink: { ctx: { versionEpoch: 0 } } as never,
+  });
   const to = { ...press, clientX: 400, clientY: 300 };
   const isSlide = (m: Motion) => m.id === "a" && /translate/.test(String(m.frames[0]!.transform));
   return {
     ...stage,
+    at: (id: string) => screen.getByRole("article", { name: id, hidden: true }).style.transform,
     onReuse,
     tab,
     drag(onTab: boolean) {

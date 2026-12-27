@@ -50,80 +50,6 @@ const cursor = {
   revision: 0,
   digest: "b".repeat(64),
 };
-const requests: unknown[] = [
-  { action: "cancelInvoke", workspaceId: "workspace", invocationId: id(99) },
-  {
-    action: "deletePreview",
-    workspaceId: "workspace",
-    datasetPath: "equipment/dataset.json",
-    limit: 10,
-  },
-  {
-    action: "delete",
-    workspaceId: "workspace",
-    datasetPath: "equipment/dataset.json",
-    expected: cursor,
-    reviewToken: "c".repeat(64),
-    acknowledge: true,
-  },
-  {
-    action: "cancelAttempt",
-    workspaceId: "workspace",
-    datasetPath: "equipment/dataset.json",
-    reference: "b".repeat(64),
-    acknowledge: true,
-  },
-  {
-    action: "pendingAttempts",
-    workspaceId: "workspace",
-    datasetPath: "equipment/dataset.json",
-    after: 0,
-    limit: 10,
-  },
-  {
-    action: "reconcileAttempt",
-    workspaceId: "workspace",
-    datasetPath: "equipment/dataset.json",
-    reference: "b".repeat(64),
-    acknowledge: true,
-  },
-  { action: "archive", workspaceId: "workspace", datasetPath: "equipment/dataset.json" },
-  { action: "restore", workspaceId: "workspace", datasetPath: "equipment/dataset.json" },
-  {
-    action: "lifecycle",
-    workspaceId: "workspace",
-    datasetPath: "equipment/dataset.json",
-    limit: 50,
-  },
-  { action: "list", workspaceId: "workspace", includeArchived: true },
-  { action: "list", workspaceId: "workspace" },
-  { action: "describe", workspaceId: "workspace", datasetPath: "equipment/dataset.json" },
-  {
-    action: "export",
-    workspaceId: "workspace",
-    datasetPath: "equipment/dataset.json",
-    savePath: "C:/private/fundraiser.dohc-recovery",
-  },
-  { action: "create", workspaceId: "workspace", definition },
-  { action: "prepare", workspaceId: "workspace", descriptorPath: "equipment/dataset.json" },
-  {
-    action: "approve",
-    workspaceId: "workspace",
-    preparationId: id(5),
-    revisionSha256: "a".repeat(64),
-  },
-  { action: "discard", workspaceId: "workspace", preparationId: id(5) },
-  {
-    action: "invoke",
-    workspaceId: "workspace",
-    datasetPath: "equipment/dataset.json",
-    operationId: id(4),
-    revision: 1,
-    revisionSha256: "a".repeat(64),
-    input: { limit: 10 },
-    idempotencyKey: "read-1",
-  },
-];
 describe("dataset CLI", () => {
   it("keeps unused-field checks on the desktop window's existing migration requests", () => {
     for (const request of [
@@ -259,7 +185,16 @@ describe("dataset CLI", () => {
   });
 
   it("refuses direct SQL, caller authority, wrong revisions and unsupported actions before transport", async () => {
-    const valid = requests.at(-1) as Record<string, unknown>;
+    const valid = {
+      action: "invoke",
+      workspaceId: "workspace",
+      datasetPath: "equipment/dataset.json",
+      operationId: id(4),
+      revision: 1,
+      revisionSha256: "a".repeat(64),
+      input: { limit: 10 },
+      idempotencyKey: "read-1",
+    };
     const send = vi.fn();
     for (const request of [
       { ...valid, sql: "DROP TABLE equipment" },

@@ -34,7 +34,7 @@ import {
   type RunRecord,
   type RunRef,
 } from "./automationPlan";
-import { AutomationChatSessionWait, type ChatDirectory } from "./automationChat";
+import { AutomationChatSessionWait } from "./automationChat";
 import type { ReachCollection, ReachNoticeList, ReachRoster } from "./automationReach";
 import {
   engineWrite,
@@ -49,6 +49,7 @@ import {
   DEADLINE_ERROR,
   UNREADABLE_RUN_ERROR,
   type CollectionAutomationRunDependencies,
+  failed,
   type CollectionAutomationRunOutcome,
 } from "./collectionAutomationRun";
 
@@ -127,7 +128,6 @@ export interface StepBackend {
     run: StoredRun,
     effect: StoredStep["effects"][number],
     place: { index: number; ordinal: number; part: number; mode: EffectMode; recorded?: boolean },
-    chat: ChatDirectory | null,
   ): Promise<
     | RunWrite[]
     | {
@@ -164,28 +164,10 @@ export interface StepRunInput {
   noticeList?: () => ReachNoticeList | null;
 }
 
-const failed = (error: string, timedOut = false): CollectionAutomationRunOutcome => ({
-  kind: "failed",
-  error,
-  timedOut,
-});
 const stopped: CollectionAutomationRunOutcome = { kind: "wait", reason: "stopped" };
 
 function errorText(error: unknown): string {
   return error instanceof Error ? error.message : String(error);
-}
-
-/**
- * The saved step whose effects an earlier attempt had not all recorded, or
- * null. The runner checks it can still land them before the run goes on.
- */
-export function unfinishedStep(run: StoredRun): StoredStep | null {
-  let planned = 0;
-  for (const step of run.steps) {
-    planned += step.effects.length;
-    if (planned > run.applied.length) return step;
-  }
-  return null;
 }
 
 /**
@@ -345,7 +327,6 @@ type StepRunDependencies = Pick<
   | "evaluator"
   | "store"
   | "nowMs"
-  | "chat"
   | "recipientVerdicts"
   | "readCode"
   | "onUsageSuccess"
@@ -369,6 +350,10 @@ export async function readCodeFile(
   return read.text;
 }
 
+type End =
+  | { kind: "wait"; reason: Extract<CollectionAutomationRunOutcome, { kind: "wait" }>["reason"] }
+  | { kind: "ended"; outcome: CollectionAutomationRunOutcome; saved: boolean; step: number };
+
 async function walkSteps(
   dependencies: StepRunDependencies,
   backend: StepBackend,
@@ -378,11 +363,7 @@ async function walkSteps(
   wasSaved: boolean,
   spent: AutomationTimeSpent,
   progress: RunProgress,
-): Promise<
-  | { kind: "done" }
-  | { kind: "wait"; reason: Extract<CollectionAutomationRunOutcome, { kind: "wait" }>["reason"] }
-  | { kind: "ended"; outcome: CollectionAutomationRunOutcome; saved: boolean; step: number }
-> {
+): Promise<{ kind: "done" } | End> {
   const { automation } = input;
   const { store } = dependencies;
   let saved = wasSaved;
@@ -404,9 +385,6 @@ async function walkSteps(
 
   // The step the walk is at, which a run that fails names.
   let at = 0;
-  type End =
-    | { kind: "wait"; reason: Extract<CollectionAutomationRunOutcome, { kind: "wait" }>["reason"] }
-    | { kind: "ended"; outcome: CollectionAutomationRunOutcome; saved: boolean; step: number };
   const end = (outcome: CollectionAutomationRunOutcome): End =>
     outcome.kind === "wait"
       ? { kind: "wait", reason: outcome.reason }
@@ -592,10 +570,9 @@ async function walkSteps(
               noticeList: input.noticeList?.() ?? null,
             },
             [unsent],
-            ctx.chat,
           )
-        : { chat: ctx.chat };
-    if ("outcome" in messages) return messages.outcome;
+        : null;
+    if (messages) return messages;
     for (const [part, effect] of step.effects.entries()) {
       const index = first + part;
       if (index < durableEffects) continue;
@@ -627,7 +604,6 @@ async function walkSteps(
           run,
           receipt === null ? effect : replayEffect(effect, receipt.writes),
           { index, ordinal: step.ordinal, part, mode, recorded },
-          messages.chat,
         );
         if ("outcome" in applied) {
           if (effect.kind === "http" && applied.httpRefusedBeforeSend === true) {

@@ -31,7 +31,8 @@ import {
 } from "../security/appNetworkGuard";
 import { isInside } from "../security/pathContainment";
 import { canvasNumberInput } from "../shortcuts/canvasNumberKey";
-import { matchesShortcut } from "../shortcuts/shortcutRegistry";
+import { isLoopbackHostname } from "../security/loopback";
+import { hasPrimaryModifier, matchesShortcut } from "../shortcuts/shortcutRegistry";
 import {
   LocalAppNeedsApprovalError,
   type AppLaunchActions,
@@ -65,14 +66,12 @@ export function appViewExternalUrl(raw: string): string | null {
     const url = new URL(raw);
     const host = url.hostname.toLowerCase().replace(/\.$/, "");
     if (
-      host === "localhost" ||
+      isLoopbackHostname(host) ||
       host.endsWith(".localhost") ||
       host === "0.0.0.0" ||
-      /^127(\.\d+){3}$/.test(host) ||
-      host === "[::1]" ||
       host === "[::]" ||
       host === "[::ffff:0:0]" ||
-      /^\[::(ffff:)?7f[0-9a-f]{2}:/.test(host)
+      /^\[::7f[0-9a-f]{2}:/.test(host)
     )
       return null;
     return ["http:", "https:", "mailto:"].includes(url.protocol) ? url.toString() : null;
@@ -150,24 +149,22 @@ export function appViewNavigationAllowed(raw: string, mainFrame: boolean, origin
   }
 }
 
-type Shortcut = Extract<AppViewEvent, { kind: "shortcut" }>;
+type Shortcut = Omit<Extract<AppViewEvent, { kind: "shortcut" }>, "viewId" | "kind">;
+function historyShortcut(back: boolean): Shortcut {
+  const key = back ? "ArrowLeft" : "ArrowRight";
+  return { key, code: key, ctrlKey: false, shiftKey: false, altKey: true, metaKey: false };
+}
+
 export function appViewShortcut(
   input: Pick<
     Input,
     "type" | "key" | "code" | "control" | "shift" | "alt" | "meta" | "isAutoRepeat" | "isComposing"
   >,
   platform: string = process.platform,
-): Omit<Shortcut, "viewId" | "kind"> | null {
+): Shortcut | null {
   if (input.type !== "keyDown" || input.isComposing) return null;
   if (["BrowserBack", "BrowserForward"].includes(input.key))
-    return {
-      key: input.key === "BrowserBack" ? "ArrowLeft" : "ArrowRight",
-      code: input.key === "BrowserBack" ? "ArrowLeft" : "ArrowRight",
-      ctrlKey: false,
-      shiftKey: false,
-      altKey: true,
-      metaKey: false,
-    };
+    return historyShortcut(input.key === "BrowserBack");
   const key = {
     key: input.key,
     code: input.code,
@@ -178,9 +175,7 @@ export function appViewShortcut(
   };
   const shell = matchesShortcut(key, "command-palette", platform);
   const bare = !input.control && !input.meta && !input.alt && !input.shift;
-  const primary =
-    !input.alt &&
-    (platform === "darwin" ? input.meta && !input.control : input.control && !input.meta);
+  const primary = !input.alt && hasPrimaryModifier(key, platform);
   const reload = input.key.toLowerCase() === "r" && !input.shift && primary;
   const inspector = input.key.toLowerCase() === "i" && input.shift && primary;
   const history =
@@ -337,24 +332,14 @@ export function appViewGuestPreferences(
   };
 }
 
-type HistoryShortcut = Omit<Extract<AppViewEvent, { kind: "shortcut" }>, "kind" | "viewId">;
 /** The mouse's back and forward buttons over a focused guest reach the canvas as Alt+Left and Alt+Right. */
 export function forwardHistoryButtons(
   window: BrowserWindow | null,
-  send: (shortcut: HistoryShortcut) => boolean,
+  send: (shortcut: Shortcut) => boolean,
 ): void {
   window?.on("app-command", (event, command) => {
     if (command !== "browser-backward" && command !== "browser-forward") return;
-    const key = command === "browser-backward" ? "ArrowLeft" : "ArrowRight";
-    const shortcut = {
-      key,
-      code: key,
-      ctrlKey: false,
-      shiftKey: false,
-      altKey: true,
-      metaKey: false,
-    };
-    if (send(shortcut)) event.preventDefault();
+    if (send(historyShortcut(command === "browser-backward"))) event.preventDefault();
   });
 }
 
@@ -419,7 +404,7 @@ export function registerAppViews<Workspace extends { workspaceId: string }>(depe
   /** Whether the owner can turn on live reload for the app in this folder. */
   liveReloadAllowed?(workspace: Workspace, appRoot: string): boolean | Promise<boolean>;
   /** Establishes the initial approved baseline before live reload reports active on synced workspaces. */
-  liveBaseline?(input: {
+  liveBaseline(input: {
     workspaceId: string;
     appRoot: string;
     publicationId: string;
@@ -1017,7 +1002,7 @@ export function registerAppViews<Workspace extends { workspaceId: string }>(depe
             entry.live = initial;
             entry.initial = undefined;
             if (initial.again || initial.remoteDirty) void rebuild(entry, initial);
-          } else if (dependencies.liveBaseline) {
+          } else {
             const pendingChanges = { all: false, paths: new Set<string>() };
             entry.baselinePending = pendingChanges;
             let baseline: LiveBaseline;
@@ -1061,9 +1046,6 @@ export function registerAppViews<Workspace extends { workspaceId: string }>(depe
               entry.live = { inputs: new Set(), running: false, again: false };
               void rebuild(entry, entry.live);
             }
-          } else {
-            entry.live = { inputs: new Set(), running: false, again: false };
-            void rebuild(entry, entry.live);
           }
         })();
         entry.enablingLive = enabling;
@@ -1131,46 +1113,40 @@ export function registerAppViews<Workspace extends { workspaceId: string }>(depe
           : undefined;
       if (previous) await close(previous, keepVisitorSession !== undefined);
       if (input.action === "close") return { kind: "closed", viewId: input.viewId };
-      if (
-        input.action === "open" &&
-        (!isShareablePath(input.appRoot) || isSharedWithMePath(input.appRoot))
-      ) {
-        if (keepVisitorSession)
-          dependencies.releaseVisitorPreview?.(input.workspaceId, keepVisitorSession);
-        throw Error("Choose an app in your workspace.");
-      }
-      if (pendingByView.get(key) !== pending) {
-        if (keepVisitorSession)
-          dependencies.releaseVisitorPreview?.(input.workspaceId, keepVisitorSession);
-        throw Error("This app tab closed. Open the app again.");
-      }
-      if (webviewCount(event.sender.id) >= webviewLimit(event.sender.id)) {
-        const closing = pendingClosesByOwner.get(event.sender.id);
-        const otherCloses = closing
-          ? [...closing].filter((item) => item.viewId !== input.viewId).map((item) => item.promise)
-          : [];
-        if (otherCloses.length > 0) {
-          await Promise.allSettled(otherCloses);
-          try {
+      try {
+        if (
+          input.action === "open" &&
+          (!isShareablePath(input.appRoot) || isSharedWithMePath(input.appRoot))
+        ) {
+          throw Error("Choose an app in your workspace.");
+        }
+        if (pendingByView.get(key) !== pending) {
+          throw Error("This app tab closed. Open the app again.");
+        }
+        if (webviewCount(event.sender.id) >= webviewLimit(event.sender.id)) {
+          const closing = pendingClosesByOwner.get(event.sender.id);
+          const otherCloses = closing
+            ? [...closing]
+                .filter((item) => item.viewId !== input.viewId)
+                .map((item) => item.promise)
+            : [];
+          if (otherCloses.length > 0) {
+            await Promise.allSettled(otherCloses);
             operation.assertCurrent();
-          } catch (error) {
-            if (keepVisitorSession)
-              dependencies.releaseVisitorPreview?.(input.workspaceId, keepVisitorSession);
-            throw error;
-          }
-          if (pendingByView.get(key) !== pending) {
-            if (keepVisitorSession)
-              dependencies.releaseVisitorPreview?.(input.workspaceId, keepVisitorSession);
-            throw Error("This app tab closed. Open the app again.");
+            if (pendingByView.get(key) !== pending) {
+              throw Error("This app tab closed. Open the app again.");
+            }
           }
         }
-      }
-      const used = webviewCount(event.sender.id);
-      const limit = webviewLimit(event.sender.id);
-      if (used >= limit) {
+        const used = webviewCount(event.sender.id);
+        const limit = webviewLimit(event.sender.id);
+        if (used >= limit) {
+          throw Error(appViewLimitError(used, limit));
+        }
+      } catch (error) {
         if (keepVisitorSession)
           dependencies.releaseVisitorPreview?.(input.workspaceId, keepVisitorSession);
-        throw Error(appViewLimitError(used, limit));
+        throw error;
       }
       const entry: Entry = {
         owner: event.sender,

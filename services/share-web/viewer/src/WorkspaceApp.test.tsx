@@ -7,7 +7,7 @@ import type { WorkspaceTarget } from "./workspaceTarget";
 import { memberDocument, openMemberPage } from "./memberLive";
 import "./MemberLivePage";
 import { liveSession } from "./liveTesting";
-import { jsonResponse, setControlValue, settle } from "./testing";
+import { jsonResponse, setControlValue, settle, stubDialogs, stubLayout } from "./testing";
 import { writeDraft } from "./drafts";
 
 // A workspace member's page in a browser: the workspace's files, a page, and
@@ -55,7 +55,6 @@ const chat = (
   thread: {
     threadId?: string;
     lane?: "posts" | "chat";
-    parentMessageId?: string | null;
     startsPost?: boolean;
   } = {},
 ) => ({
@@ -71,7 +70,7 @@ const chat = (
   body,
   bodyTooLarge: false,
   lane: thread.lane ?? "posts",
-  parentMessageId: thread.parentMessageId ?? null,
+  parentMessageId: null,
   startsPost: thread.startsPost ?? (thread.lane ?? "posts") === "posts",
 });
 type Held = {
@@ -82,6 +81,7 @@ type Held = {
 };
 
 let container: HTMLDivElement, root: Root, held: Held[], posts: Record<string, unknown>[];
+beforeEach(stubDialogs);
 beforeEach(() => {
   Object.assign(globalThis, { IS_REACT_ACT_ENVIRONMENT: true });
   container = document.createElement("div");
@@ -90,35 +90,7 @@ beforeEach(() => {
   held = [];
   posts = [];
   Object.defineProperty(document, "visibilityState", { configurable: true, get: () => "visible" });
-  vi.stubGlobal("matchMedia", (query: string) => ({
-    matches: false,
-    media: query,
-    addEventListener() {},
-    removeEventListener() {},
-  }));
-  // jsdom has no layout, so nothing resizes.
-  vi.stubGlobal(
-    "ResizeObserver",
-    class {
-      observe() {}
-      unobserve() {}
-      disconnect() {}
-    },
-  );
-  Object.defineProperties(HTMLDialogElement.prototype, {
-    showModal: {
-      configurable: true,
-      value: function (this: HTMLDialogElement) {
-        this.open = true;
-      },
-    },
-    close: {
-      configurable: true,
-      value: function (this: HTMLDialogElement) {
-        this.open = false;
-      },
-    },
-  });
+  stubLayout();
 });
 afterEach(async () => {
   sessionStorage.clear();
@@ -128,8 +100,6 @@ afterEach(async () => {
   container.remove();
   vi.resetAllMocks();
   vi.unstubAllGlobals();
-  Reflect.deleteProperty(HTMLDialogElement.prototype, "showModal");
-  Reflect.deleteProperty(HTMLDialogElement.prototype, "close");
 });
 
 function server(
@@ -141,13 +111,20 @@ function server(
     member?: boolean;
     history?: Record<string, unknown[]>;
     deleteFails?: number;
+    postFails?: number;
+    pages?: Record<string, string>;
     user?: string;
     // The view session the page must send, where it is not the member's.
     session?: string;
     collections?: Array<{ datasetId: string; name: string }>;
+    // What the log answers after a change number, when a read does not wait.
+    log?: (since: number) => unknown;
+    // A test can add a Group while the page is open.
+    groups?: Array<{ wire: string; name: string }>;
   } = {},
 ) {
   let signedIn = options.signedIn ?? true,
+    postFails = options.postFails ?? 0,
     deleteFails = options.deleteFails ?? 0;
   // A test can change the level or the rules while the page is open; the next read carries them.
   const files = () =>
@@ -159,7 +136,7 @@ function server(
   // The relay's keyed signature of the member's reach: it changes with the level or a rule.
   const reach = () => JSON.stringify([levelNow(), options.fileLevels ?? {}]);
   const access = () => (levelNow() === "view" ? "read-only" : "read-write");
-  const groups = [
+  const groups = options.groups ?? [
     { wire: "wire-plans", name: "plans" },
     { wire: "wire-food", name: "food" },
   ];
@@ -211,10 +188,6 @@ function server(
       signedIn = false;
       return jsonResponse({ ok: true });
     }
-    if (url.pathname === "/api/workspaces") {
-      if (!signedIn) return jsonResponse({ ok: false, error: "unauthorized" }, 401);
-      return jsonResponse({ ok: true, owned: [], joined: [] });
-    }
     // share-web gives an account that holds no membership the answer it gives an unknown grant.
     if (
       options.member === false &&
@@ -231,9 +204,18 @@ function server(
       if (url.pathname === "/api/view/log")
         return url.searchParams.has("hold")
           ? hold("log", url, signal)
-          : jsonResponse({ ops: [], nextCursor: 7, hasMore: false, epochLogFloor: 0 });
+          : jsonResponse(
+              options.log?.(Number(url.searchParams.get("since"))) ?? {
+                ops: [],
+                nextCursor: 7,
+                hasMore: false,
+                epochLogFloor: 0,
+              },
+            );
       const sha = url.pathname.slice("/api/view/blob/".length);
-      return new Response(TEXT[sha] ?? "", { headers: { "content-type": "text/plain" } });
+      return new Response(options.pages?.[sha] ?? TEXT[sha] ?? "", {
+        headers: { "content-type": "text/plain" },
+      });
     }
     if (url.pathname === "/api/named-chat/channels")
       return jsonResponse({
@@ -250,16 +232,6 @@ function server(
           access: access(),
         })),
       });
-    if (url.pathname === "/api/named-chat/wakes") {
-      const body = JSON.parse(String(init?.body)) as Record<string, unknown>;
-      posts.push({ wakes: body });
-      return jsonResponse({
-        shareId: body.shareId,
-        channelWireId: body.channelWireId,
-        messageId: body.messageId,
-        wakes: [],
-      });
-    }
     if (url.pathname === "/api/named-chat/messages/delete") {
       const body = JSON.parse(String(init?.body)) as Record<string, unknown>;
       posts.push({ deleted: body });
@@ -281,20 +253,14 @@ function server(
     if (url.pathname === "/api/named-chat/messages" && init?.method === "POST") {
       const body = JSON.parse(String(init.body)) as Record<string, unknown>;
       posts.push(body);
+      if (postFails-- > 0) throw new Error("Reply lost");
       if (gone(body)) return jsonResponse({ ok: false, error: "not found" }, 404);
       const place =
         typeof body.path === "string" ? { path: body.path } : { channelWireId: body.channelWireId };
-      const threadId = typeof body.threadId === "string" ? body.threadId : undefined,
-        parentMessageId = typeof body.parentMessageId === "string" ? body.parentMessageId : null;
       return jsonResponse({
         shareId: "share",
         ...place,
-        message: chat(39 + posts.length, String(body.body), "sam", {
-          threadId,
-          parentMessageId,
-          lane: body.lane === "chat" || parentMessageId || threadId === "t-chat" ? "chat" : "posts",
-          startsPost: threadId === undefined && body.lane !== "chat",
-        }),
+        message: chat(39 + posts.length, String(body.body), "sam"),
       });
     }
     // A file's Comments, by the file's path.
@@ -311,10 +277,7 @@ function server(
         path,
         nextCursor: 30,
         olderCursor: null,
-        // The relay keeps Comments on the file's object, so a new file at the same path has none.
-        messages: files().some((file) => file.path === path && file.objectId === FILES[0]!.objectId)
-          ? [chat(9, "Nine is early")]
-          : [],
+        messages: path === FILES[0]!.path ? [chat(9, "Nine is early")] : [],
       });
     }
     if (url.pathname === "/api/named-chat/messages" && url.searchParams.has("since"))
@@ -332,6 +295,7 @@ function server(
       });
     }
     if (url.pathname === "/api/named/collections") {
+      if (options.member === false) return jsonResponse({ ok: false }, 404);
       const parsed = JSON.parse(String(init?.body ?? "{}")) as {
         operation?: string;
         args?: Record<string, unknown>;
@@ -349,6 +313,8 @@ function server(
             datasetId: parsed.args?.datasetId ?? "ds-1",
             name: "Tasks",
             revision: 1,
+            history: "1".repeat(64),
+            supportsDeleteHistory: true,
             revisionSha256: "a".repeat(64),
             tables: [
               {
@@ -356,7 +322,7 @@ function server(
                 name: "Tasks",
                 primaryFieldId: "f1",
                 canCreate: true,
-                canDelete: false,
+                canDelete: true,
                 createFields: [{ fieldId: "f1", name: "Title", type: "text", required: true }],
                 fields: [
                   {
@@ -377,6 +343,7 @@ function server(
           ok: true,
           result: {
             status: "ready",
+            history: "1".repeat(64),
             rows: [{ id: "row-1", version: 1, values: { f1: "Ship browser Collections" } }],
             nextCursor: null,
             files: {},
@@ -384,6 +351,7 @@ function server(
           },
         });
       }
+      if (parsed.operation === "collectionDelete") throw new TypeError("fetch failed");
       return jsonResponse({ ok: false, error: "not found" }, 404);
     }
     throw Error(`Unexpected request ${url.pathname}`);
@@ -417,7 +385,7 @@ async function opened() {
 const groupPanel = () => container.querySelector<HTMLElement>("#workspace-chats")!;
 const commentsPanel = () => container.querySelector<HTMLElement>("#workspace-comments")!;
 
-it("asks a signed-out browser to sign in with the invited account, then opens the workspace", async () => {
+it("asks a signed-out browser to sign in with an account that has access, then opens the workspace", async () => {
   server({ signedIn: false });
   await render();
   await settle(() => Boolean(container.querySelector('input[name="email"]')));
@@ -494,6 +462,28 @@ it("posts in a Group at Comment, counts another Group's new messages, and opens 
   await settle(() => following("chat").length === 1);
 });
 
+it("lists a Group made while the page is open, from a follow that moved with no message", async () => {
+  const groups = [{ wire: "wire-plans", name: "plans" }];
+  const fetch = server({ groups });
+  await render();
+  await opened();
+  const listings = () =>
+    fetch.mock.calls.filter(([input]) => String(input).includes("/api/named-chat/channels"));
+  const before = listings().length;
+  groups.push({ wire: "wire-packing", name: "packing" });
+  await act(async () =>
+    following("chat")[0]!.answer({
+      shareId: "share",
+      nextCursor: 40,
+      hasMore: false,
+      messages: [],
+    }),
+  );
+  await settle(() => listings().length === before + 1);
+  await click("All Groups");
+  await settle(() => buttons().some((node) => node.textContent?.startsWith("packing")));
+});
+
 const composer = () => groupPanel().querySelector<HTMLTextAreaElement>('textarea[name="body"]')!;
 
 const ADMITTED = {
@@ -504,6 +494,44 @@ const ADMITTED = {
   token: "ab".repeat(32),
   limits: {},
 } as const;
+
+it("follows a heading between settled pages while the Edit member cannot open live editing", async () => {
+  server({
+    level: "edit",
+    pages: {
+      ["a".repeat(64)]: "[Fuel](to-pack.md#fuel)",
+      ["b".repeat(64)]: "# Packing\n\n## Fuel",
+    },
+  });
+  vi.mocked(openMemberPage).mockResolvedValue({
+    kind: "refused",
+    code: "live_hosting_unsupported",
+  });
+  const reached: string[] = [];
+  const prior = Object.getOwnPropertyDescriptor(Element.prototype, "scrollIntoView");
+  Object.defineProperty(Element.prototype, "scrollIntoView", {
+    configurable: true,
+    value(this: Element) {
+      reached.push(this.id);
+    },
+  });
+  try {
+    await render();
+    await settle(
+      () =>
+        !!container.querySelector("article.markdown a") &&
+        vi.mocked(openMemberPage).mock.calls.length > 0,
+    );
+    await act(async () =>
+      container.querySelector<HTMLAnchorElement>("article.markdown a")!.click(),
+    );
+    await settle(() => !!container.querySelector("article.markdown #h-fuel"));
+    expect(reached).toContain("h-fuel");
+  } finally {
+    if (prior) Object.defineProperty(Element.prototype, "scrollIntoView", prior);
+    else Reflect.deleteProperty(Element.prototype, "scrollIntoView");
+  }
+});
 
 it("opens a page in the live editor at Edit, as the signed-in account", async () => {
   server({ level: "edit" });
@@ -557,7 +585,6 @@ async function editing(options: { level?: Level; user?: string }) {
 }
 const recovery = () => container.querySelector<HTMLElement>('[aria-label="Unsent edits"]');
 
-// Item 5: another account signed in on the same tab sees none of the first one's unsent work.
 it("keeps each account's drafts and unsent edits from another account signed in on the same tab", async () => {
   const options: { level: Level; user?: string } = { level: "edit" };
   await editing(options);
@@ -636,6 +663,36 @@ it("stops editing when the person loses Edit, and keeps the unsent text to copy,
   expect(container.querySelector('[aria-label="Discarded edits"]')).toBeNull();
 });
 
+it("keeps the open file while it reads a long catch-up that removes and restores it", async () => {
+  const plan = FILES[0]!;
+  // The file is gone in the last change of the first 200 pages, and back in the next page.
+  const log = (since: number) => {
+    const change = (file: unknown) => ({
+      relaySeq: since + 1,
+      opKind: "file.current",
+      payload: { objectId: plan.objectId, file },
+    });
+    const ops = since === 206 ? [change(null)] : since === 207 ? [change(plan)] : [];
+    return { ops, nextCursor: since + 1, hasMore: since < 207, epochLogFloor: 0 };
+  };
+  server({ log });
+  await render();
+  await opened();
+  const open = () => container.querySelector(".file.selected")?.textContent;
+  expect(open()).toBe("plan.md");
+  const nextRead = (since: string) =>
+    settle(() => following("log")[0]?.url.searchParams.get("since") === since);
+
+  await act(async () => following("log")[0]!.answer(log(7)));
+  await nextRead("207");
+  expect(open()).toBe("plan.md");
+
+  await act(async () => following("log")[0]!.answer(log(207)));
+  await nextRead("208");
+  expect(open()).toBe("plan.md");
+  expect(text()).toContain("Leave at nine.");
+});
+
 it("says the membership ended and shows none of the workspace once the member is removed", async () => {
   const options: { level: Level; member?: boolean } = { level: "comment" };
   server(options);
@@ -650,7 +707,7 @@ it("says the membership ended and shows none of the workspace once the member is
     "Your membership in Trip ended.",
   );
   expect(container.querySelector(".state-message p")?.textContent).toBe(
-    "Ask the owner to invite you again to keep working in it.",
+    "Ask the owner for a new share link.",
   );
   expect(container.querySelector('nav[aria-label="Workspace files"]')).toBeNull();
   expect(text()).not.toContain("Leave at nine.");
@@ -810,6 +867,25 @@ describe("the owner's page", () => {
 });
 
 describe("workspace Collections and Apps", () => {
+  it("rechecks workspace membership when the read before a delete retry is denied", async () => {
+    const options = {
+      level: "edit" as const,
+      member: true,
+      collections: [{ datasetId: "ds-tasks", name: "Tasks" }],
+    };
+    server(options);
+    await render();
+    await settle(() => !!button("Tasks"));
+    await click("Tasks");
+    await settle(() => !!button("Delete"));
+    await click("Delete");
+    await click("Confirm delete");
+    await settle(() => text().includes("dohc could not confirm the delete"));
+    options.member = false;
+    await click("Confirm delete");
+    await settle(() => text().includes("Your membership in Trip ended."));
+    expect(text()).not.toContain("Ship browser Collections");
+  });
   it("lists and opens Collections in the owner's sidebar", async () => {
     server({
       level: "edit",
@@ -854,4 +930,54 @@ it("groups a post's replies in arrival order while keeping other posts separate"
   expect(bodies()).toEqual(["Plans start here", "Separate post"]);
   await click("2 replies");
   expect(bodies()).toEqual(["Plans start here", "First reply", "Last reply"]);
+});
+
+it("keeps the retry with its composer across navigation and a remount", async () => {
+  server({ level: "comment", postFails: 1 });
+  await render();
+  await opened();
+  await act(async () => setControlValue(composer(), "Are we meeting?"));
+  await click("Send");
+  await settle(() => Boolean(button("Try again")));
+  await click("Reply");
+  expect(groupPanel().textContent).not.toContain("Try again");
+  await click("Back to posts");
+  await click("Chat");
+  await click("Posts");
+  await act(async () => root.render(null));
+  await render();
+  await opened();
+  expect(composer().value).toBe("Are we meeting?");
+  await click("Send");
+  await settle(() => posts.length === 2);
+  expect(posts[0]!.id).toBeTruthy();
+  expect(posts[1]!.id).toBe(posts[0]!.id);
+});
+
+it("counts only new messages shown in this lane and scrolls on a lane change", async () => {
+  server();
+  await render();
+  await opened();
+  const scroller = groupPanel().querySelector<HTMLElement>(".chat-scroller")!;
+  Object.defineProperty(scroller, "scrollHeight", { value: 800 });
+  await act(async () => {
+    scroller.dispatchEvent(new Event("scroll"));
+  });
+  await act(async () =>
+    following("chat")[0]!.answer({
+      shareId: "share",
+      nextCursor: 23,
+      hasMore: false,
+      messages: [
+        { ...chat(21, "From another lane", "ana", { lane: "chat" }), channelWireId: "wire-plans" },
+        { ...chat(22, "Visible here"), channelWireId: "wire-plans" },
+      ],
+    }),
+  );
+  await settle(() => groupPanel().textContent!.includes("Visible here"));
+  expect(groupPanel().querySelector(".chat-jump")?.textContent).toBe("1 new message");
+  await click("Chat");
+  expect(groupPanel().textContent).toContain("From another lane");
+  expect(scroller.scrollTop).toBe(800);
+  expect(groupPanel().querySelector(".chat-jump")).toBeNull();
 });

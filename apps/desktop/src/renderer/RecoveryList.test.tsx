@@ -1,7 +1,7 @@
 // @vitest-environment jsdom
 import { cleanup, render, screen, waitFor } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
-import { afterEach, expect, it, vi } from "vitest";
+import { afterEach, expect, it } from "vitest";
 import * as Y from "yjs";
 import {
   BLOCK_ELEMENT,
@@ -14,41 +14,7 @@ import { RecoveryList } from "./RecoveryList";
 import { durableMarkdownFromSnapshot } from "./collab/recoverySnapshot";
 import type { OrphanedDraftRow } from "./orphanedDrafts";
 
-// These tests drive the lazy projection import itself — held, and failed — so
-// the mock sits between the decoder and the real module.
-//
-// This file must therefore never import `@dohc/ydoc-projection` at the top
-// level: the first successful load is cached for the whole file, and a later
-// gate has nothing left to hold. The fixture below is built with plain yjs
-// for the same reason.
-let projectionShouldFail = false;
-let projectionCalls = 0;
-let failProjectionCall: number | null = null;
-let projectionGate: { promise: Promise<void>; release: () => void } | null = null;
-vi.mock("@dohc/ydoc-projection", async (importOriginal) => {
-  if (projectionGate) await projectionGate.promise;
-  if (projectionShouldFail) throw new Error("projection import failed");
-  const original = await importOriginal<typeof import("@dohc/ydoc-projection")>();
-  return {
-    ...original,
-    yDocToArtifactMarkdown: (doc: Y.Doc) => {
-      projectionCalls += 1;
-      if (projectionCalls === failProjectionCall) {
-        throw new Error("projection failed");
-      }
-      return original.yDocToArtifactMarkdown(doc);
-    },
-  };
-});
-
-afterEach(() => {
-  cleanup();
-  vi.restoreAllMocks();
-  projectionShouldFail = false;
-  projectionGate = null;
-  projectionCalls = 0;
-  failProjectionCall = null;
-});
+afterEach(cleanup);
 
 function rowFor(text: string): OrphanedDraftRow {
   return {

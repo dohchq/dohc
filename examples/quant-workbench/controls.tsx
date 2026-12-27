@@ -50,7 +50,7 @@ export function RangePicker({
         onClick={() => setOpen(!open)}
       >
         <CalendarDays size={13} aria-hidden="true" />
-        <span className="num">{rangeText(range)}</span>
+        <span>{rangeText(range)}</span>
         <ChevronDown size={12} aria-hidden="true" />
       </button>
       {open && (

@@ -1,3 +1,4 @@
+import { threadRoute } from "../workspace/threadRoute";
 import { chatWords, noticesWords } from "@dohc/interface-words/notices";
 import { useRouter } from "expo-router";
 import { useCallback, useMemo } from "react";
@@ -8,7 +9,7 @@ import { useAccountName } from "../account/useAccountName";
 import { workspaceName } from "../chats/workspaceName";
 import { ActionPill } from "../notices/ActionPill";
 import { serverName } from "../server/origin";
-import { useTheme, workspaceMarkFills } from "../theme";
+import { useTheme } from "../theme";
 import { fileRoute } from "../workspace/fileRoute";
 import { outboxProblem } from "./Composer";
 import { ProblemLine } from "../account/ProblemLine";
@@ -36,7 +37,7 @@ export function OutboxRecovery() {
   const blocked = state ? blockedBy(state) : "loading";
   const actions = useLocalActions(writes, blocked !== null);
   const accountName = useAccountName(signIn);
-  const you = useMemo(() => localAuthor(accountName, workspaceMarkFills), [accountName]);
+  const you = useMemo(() => localAuthor(accountName), [accountName]);
 
   const account = { origin: signIn.origin, accountId: signIn.userId };
   const { rows: kept, unreadable } = state
@@ -65,12 +66,7 @@ export function OutboxRecovery() {
           pathname: "/chat/[id]",
           params: { id: streamId, workspace: row.workspaceId },
         });
-    if (threadId !== null)
-      return () =>
-        router.push({
-          pathname: "/chat/[id]",
-          params: { id: threadId, thread: "1", workspace: row.workspaceId },
-        });
+    if (threadId !== null) return () => router.push(threadRoute(row.workspaceId, threadId));
     if (row.filePath) return () => router.push(fileRoute("page", row.workspaceId, row.filePath!));
     return null;
   };

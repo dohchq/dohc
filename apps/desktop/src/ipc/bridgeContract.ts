@@ -1,3 +1,4 @@
+import { PRESS_WAITING } from "@dohc/automation-executor/press-waiting";
 import { WorkRecordId, WorkReference } from "@dohc/workspace-contracts/links";
 import { MAX_FILE_TOKENS, WRITE_ASSET_MAX_BYTES } from "./bridgeConstants";
 import { RESTORE_FENCED_RECOVERY_LIMIT } from "../workspaces/ownerLiveRecoveryLimits";
@@ -29,7 +30,6 @@ import { LIVE_UPDATE_IDENTIFIER_MAX_BYTES } from "@dohc/live-session-contract/li
 import { MAX_SHARE_PROPOSAL_OPS } from "@dohc/security-contract/share-proposal-bound";
 import { WORKSPACE_POLICY_PATHS } from "@dohc/security-contract/effective-policy";
 import { SECRET_PREFIXES } from "@dohc/security-contract/secret-prefix";
-import { PublicationAgent } from "@dohc/cli/app-publication";
 import {
   ServerAccountDeletionPreview,
   ServerAccountDeleteRequest,
@@ -57,7 +57,12 @@ import {
   SHARE_ACCESS_VALUES,
   shareAccessRank,
 } from "@dohc/security-contract/share-selector";
-import { hasEngineIgnoredSegment, WORKSPACE_KINDS, WORKSPACE_MODES } from "@dohc/workspace-core";
+import {
+  hasEngineIgnoredSegment,
+  type SitePackageManager,
+  WORKSPACE_KINDS,
+  WORKSPACE_MODES,
+} from "@dohc/workspace-core";
 import { z } from "zod";
 import { AGENT_HUES } from "@dohc/workspace-contracts/agent-hues";
 import { CHAT_WORK_STATUSES, isWorkUrl } from "@dohc/workspace-contracts/chat-work";
@@ -154,30 +159,21 @@ export {
   UpdateStateEvent,
 } from "@dohc/workspace-contracts/desktop-update";
 import { CanvasFolder, MoveWidgets } from "@dohc/workspace-contracts/canvas";
-import type { OperationBridge, OperationTable } from "./operationTable";
+import type { OperationTable } from "./operationTable";
 import type { OperationTablesBridge } from "./operationTables";
 import type { WindowEventBridge, WindowEventTable } from "./windowEventTable";
-import type { stoppedRunOperations } from "./writeOperations";
 import {
   AgentId,
   AgentThread,
   DesktopUserSettings as DesktopUserSettingsSchema,
   DesktopUserSettingsResult as DesktopUserSettingsResultSchema,
 } from "../settings/userSettings";
-import type {
-  DesktopUserSettings as DesktopUserSettingsType,
-  DesktopUserSettingsResult as DesktopUserSettingsResultType,
-} from "../settings/userSettings";
+import type { DesktopUserSettingsResult as DesktopUserSettingsResultType } from "../settings/userSettings";
 import {
-  WorkspaceSettings as WorkspaceSettingsSchema,
   WorkspaceSettingsPatch as WorkspaceSettingsPatchSchema,
   WorkspaceSettingsResult as WorkspaceSettingsResultSchema,
 } from "../workspaces/workspaceSettings";
-import type {
-  WorkspaceSettings as WorkspaceSettingsType,
-  WorkspaceSettingsPatch as WorkspaceSettingsPatchType,
-  WorkspaceSettingsResult as WorkspaceSettingsResultType,
-} from "../workspaces/workspaceSettings";
+import type { WorkspaceSettingsResult as WorkspaceSettingsResultType } from "../workspaces/workspaceSettings";
 import {
   newFileTextLimitReason,
   utf8ByteLength,
@@ -212,6 +208,7 @@ export const WORKSPACE_ID = z
   .min(1)
   .max(200)
   .regex(/^[a-z0-9][a-z0-9-]*$/, "workspace id must be lowercase alphanumeric/hyphens");
+const Sha256Hex = z.string().regex(/^[0-9a-f]{64}$/u);
 const PATH_STRING = z.string().min(1).max(4096);
 const SAFE_RELATIVE_PATH = PATH_STRING.refine(
   isSafeRelativePath,
@@ -226,27 +223,15 @@ const WORKSPACE_EDITOR_TEXT = z.string().superRefine((text, ctx) => {
   });
 });
 
-// Stored-body fields are the exception to the caps above. Every RESPONSE field
-// on this schema carries text the ENGINE already accepted, not text a renderer
-// supplied. The engine accepts a text write up to MAX_TEXT_BYTES — 10 MiB of
-// UTF-8 (`crates/dohc-engine-domain/src/store.rs`) — and it never gates a
-// settle on the smaller in-band response cap
-// (`crates/dohc-engine-runtime/src/actor.rs` settle), so an over-cap document
-// lands on disk like any other. The bound below is the engine's own, so the
-// bridge is never the gate that rejects a stored body. Zod counts UTF-16 code
-// units and UTF-8 never spends less than one byte per code unit, so this
-// character bound admits every body the engine could hold.
+// The engine stores up to 10 MiB of UTF-8 per text body (MAX_TEXT_BYTES).
+// Each UTF-16 code unit costs at least one UTF-8 byte, so this IPC character
+// ceiling admits every stored body. The engine still checks combined resolutions
+// in bytes, and the encoded request must fit the negotiated frame. WireLimits
+// defaults to 14 MiB each for a frame and a single string.
 //
-// Matching the storage contract does not promise that every stored body
-// arrives. The daemon caps one wire string at 8 MiB (`WireLimits`,
-// `crates/dohc-engine-protocol/src/limits.rs`), so a larger body reaches the
-// renderer only by blob hydration. `versionedText.read`, the moment timeline,
-// compare rows, and conflict listing all hydrate withheld bodies — see
-// VERSION_TEXT.
-//
-// One REQUEST field shares the schema — the combined conflict resolution at
-// VERSION_TEXT. There this bound is only a ceiling on what crosses IPC; the
-// engine owns the real limit and re-checks it.
+// The daemon budgets encoded responses separately. For example, when a conflict
+// row exceeds 8 MiB minus 64 KiB of envelope space, it withholds the side bodies.
+// By default listTextConflicts reads those bodies back by digest with readTextBlob.
 export const ENGINE_TEXT_MAX_CHARS = 10 * 1024 * 1024;
 function engineStoredText(label: string) {
   return z.string().superRefine((text, ctx) => {
@@ -260,22 +245,10 @@ function engineStoredText(label: string) {
   });
 }
 
-const SITE_ROOT_STRING = PATH_STRING.superRefine((value, ctx) => {
-  if (
-    value.includes("\0") ||
-    value.includes("\\") ||
-    value.startsWith("/") ||
-    /^[A-Za-z]:/.test(value) ||
-    value
-      .split("/")
-      .some((segment) => segment === "" || segment === ".." || (segment === "." && value !== "."))
-  ) {
-    ctx.addIssue({
-      code: z.ZodIssueCode.custom,
-      message: "site root must be a safe workspace-relative path",
-    });
-  }
-});
+const SITE_ROOT_STRING = PATH_STRING.refine(
+  (value) => value === "." || isSafeRelativePath(value),
+  "site root must be a safe workspace-relative path",
+);
 
 // Enums derive from the workspace-core tuples (single source of truth) so a
 // new kind/mode cannot make the type and the runtime validator disagree.
@@ -324,7 +297,6 @@ export const ShareSkippedOpsSummary = z.object({
   // least" rather than a number it cannot stand behind.
   inexact: z.boolean().optional(),
 });
-export type ShareSkippedOpsSummary = z.infer<typeof ShareSkippedOpsSummary>;
 export const ShareUnconfirmedChangesSchema = z.object({
   paths: z.array(z.string()),
   unchecked: z.boolean(),
@@ -510,8 +482,6 @@ export const DefaultWorkspaceRootResult = PATH_STRING;
 // dialog; the renderer never invents roots.
 export const DefaultShareRootPayload = z.object({
   shareId: z.string().min(1).max(128),
-  // A membership's workspace name, which names its folder.
-  name: z.string().min(1).max(320).optional(),
   // Another folder when an earlier copy left files in the share's own.
   unused: z.literal(true).optional(),
 });
@@ -541,14 +511,12 @@ export const CollectionRulesChangedEvent = z.strictObject({
 export type CollectionRulesChangedEvent = z.infer<typeof CollectionRulesChangedEvent>;
 
 export const CollectionRecordsChangedEvent = CollectionRulesChangedEvent;
-export type CollectionRecordsChangedEvent = CollectionRulesChangedEvent;
 
 // No Collection: the saved Collections list changed.
 export const CollectionCopyChangedEvent = z.strictObject({
   workspaceId: WORKSPACE_ID,
   datasetId: z.uuid().optional(),
 });
-export type CollectionCopyChangedEvent = z.infer<typeof CollectionCopyChangedEvent>;
 
 export const RevealWorkspaceFolderPayload = WorkspaceIdPayload.extend({
   recoveryCopies: z.boolean().optional(),
@@ -608,14 +576,12 @@ export const RetryOwnerLiveQuarantinePayload = WorkspaceIdPayload.extend({
   objectId: OwnerLiveQuarantine.shape.objectId,
   incident: OwnerLiveQuarantine.shape.incident,
 }).strict();
-export type RetryOwnerLiveQuarantinePayload = z.infer<typeof RetryOwnerLiveQuarantinePayload>;
 // With `incident`, Save writes exactly that row's kept edits; with a path
 // alone, the earliest a Stop still owes the file comes first.
 export const SaveOwnerLiveRecoveryCopyPayload = WorkspaceIdPayload.extend({
   path: SAFE_RELATIVE_PATH,
   incident: OwnerLiveQuarantine.shape.incident.optional(),
 }).strict();
-export type SaveOwnerLiveRecoveryCopyPayload = z.infer<typeof SaveOwnerLiveRecoveryCopyPayload>;
 // The readable copy is null when the kept edits could not be read as a document;
 // the package, kept on this computer in .dohc/local, always holds their
 // original bytes. `notInNote` counts kept edits the copy lists at its end
@@ -731,7 +697,6 @@ export type StopOwnerLiveDocumentResult = z.infer<typeof StopOwnerLiveDocumentRe
 export const ListOwnerLiveDocumentsPayload = WorkspaceIdPayload.extend({
   retiredAfter: SAFE_RELATIVE_PATH.optional(),
 }).strict();
-export type ListOwnerLiveDocumentsPayload = z.infer<typeof ListOwnerLiveDocumentsPayload>;
 export const OwnerLiveDocumentsResult = z
   .object({
     documents: z.array(OwnerLiveDocument).max(128 + RESTORE_FENCED_RECOVERY_LIMIT),
@@ -742,7 +707,6 @@ export type OwnerLiveDocumentsResult = z.infer<typeof OwnerLiveDocumentsResult>;
 export const OwnerLiveDocumentActionPayload = WorkspaceIdPayload.extend({
   path: SAFE_RELATIVE_PATH,
 }).strict();
-export type OwnerLiveDocumentActionPayload = z.infer<typeof OwnerLiveDocumentActionPayload>;
 // Stop again from a kept-edits row names that row's document, so it acts on no other.
 // `objectId` is the server's document a list row names: the Stop acts on it
 // alone, and on the server only when this computer no longer has it.
@@ -756,7 +720,6 @@ export const StopOwnerLiveDocumentPayload = OwnerLiveDocumentActionPayload.exten
     .strict()
     .optional(),
 }).strict();
-export type StopOwnerLiveDocumentPayload = z.infer<typeof StopOwnerLiveDocumentPayload>;
 
 const OWNER_LIVE_SHARE_ID = z
   .string()
@@ -771,22 +734,18 @@ export const OwnerLiveRefusal = z
     message: z.string().min(1).max(1024),
   })
   .strict();
-export type OwnerLiveRefusal = z.infer<typeof OwnerLiveRefusal>;
 export const ListOwnerLiveRefusalsPayload = WorkspaceIdPayload.extend({
   after: OWNER_LIVE_SHARE_ID.optional(),
 }).strict();
-export type ListOwnerLiveRefusalsPayload = z.infer<typeof ListOwnerLiveRefusalsPayload>;
 export const OwnerLiveRefusalsResult = z
   .object({
     refusals: z.array(OwnerLiveRefusal).max(64),
     nextCursor: OWNER_LIVE_SHARE_ID.nullable(),
   })
   .strict();
-export type OwnerLiveRefusalsResult = z.infer<typeof OwnerLiveRefusalsResult>;
 export const RetryOwnerLiveSharePayload = WorkspaceIdPayload.extend({
   shareId: OWNER_LIVE_SHARE_ID,
 }).strict();
-export type RetryOwnerLiveSharePayload = z.infer<typeof RetryOwnerLiveSharePayload>;
 
 export const ListWorkspaceFilesPayload = WorkspaceIdPayload.extend({
   includeListDelivery: z.literal(true).optional(),
@@ -796,7 +755,6 @@ export const ListWorkspaceFilesPayload = WorkspaceIdPayload.extend({
   // the Explorer's explicit refresh cannot observe a pre-watcher cache.
   allowCached: z.literal(true).optional(),
 });
-export type ListWorkspaceFilesPayload = z.infer<typeof ListWorkspaceFilesPayload>;
 
 export const WorkspaceFileEntry = z.object({
   path: PATH_STRING,
@@ -828,6 +786,7 @@ export type WorkspacePathListing = z.infer<typeof WorkspacePathListing>;
 
 export const WorkspaceListingVisibility = z.object({
   status: z.enum(["ready", "degraded", "unavailable"]),
+  ignoresCase: z.boolean().optional(),
   rules: z.array(
     z.object({
       path: z.string().min(1),
@@ -1078,64 +1037,6 @@ export const CreateCollectionRecordPayload = z
   .strict();
 export type CreateCollectionRecordPayload = z.infer<typeof CreateCollectionRecordPayload>;
 
-// One page of a document record's field history, newest first. Main names
-// each change's agent or automation author, and says whether the person can
-// open the automation run that made it without asking the server. `beforeHistoryId` is the
-// `nextBeforeHistoryId` of the page before; that is null after the oldest.
-export const RECORD_HISTORY_PAGE = 50;
-export const GetCollectionRecordHistoryPayload = z
-  .object({
-    workspaceId: WORKSPACE_ID,
-    collectionPath: PATH_STRING,
-    recordId: OPAQUE_ID,
-    beforeHistoryId: z.number().int().nonnegative().optional(),
-  })
-  .strict();
-export type GetCollectionRecordHistoryPayload = z.infer<typeof GetCollectionRecordHistoryPayload>;
-
-const RecordHistoryValue = z.object({ present: z.boolean(), value: CollectionValueSchema });
-// Whether the person reading History can open a run on this computer:
-// "available" when this computer keeps it, "unchecked" otherwise.
-const RecordHistoryRunLocation = z.enum(["available", "unchecked"]);
-const RecordHistoryAuthor = z.discriminatedUnion("kind", [
-  z.object({ kind: z.literal("link"), agentName: z.string().min(1).max(4096).optional() }).strict(),
-  z.object({ kind: z.literal("human"), name: z.string().min(1).max(4096) }),
-  z.object({
-    kind: z.literal("agent"),
-    name: z.string().min(1).max(4096),
-    person: z.string().min(1).max(4096).optional(),
-  }),
-  z.object({
-    kind: z.literal("automation"),
-    automationId: z.string().min(1).max(4096),
-    // The automation's name when it ran, or its name now for a change recorded without its run.
-    name: z.string().min(1).max(4096),
-    person: z.string().min(1).max(4096).optional(),
-    // The run that made the change, or null for a change recorded without it.
-    run: z
-      .object({ claimId: z.string().min(1).max(256), location: RecordHistoryRunLocation })
-      .nullable(),
-  }),
-]);
-export const GetCollectionRecordHistoryResult = z.object({
-  entries: z
-    .array(
-      z.object({
-        historyId: z.number().int(),
-        field: z.string().min(1).max(4096),
-        previous: RecordHistoryValue,
-        next: RecordHistoryValue,
-        recordedAtMs: z.number().int(),
-        // Null for a person's change and an unattributed one.
-        author: RecordHistoryAuthor.nullable(),
-      }),
-    )
-    .max(RECORD_HISTORY_PAGE),
-  nextBeforeHistoryId: z.number().int().nullable(),
-});
-export type GetCollectionRecordHistoryResult = z.infer<typeof GetCollectionRecordHistoryResult>;
-export type RecordHistoryEntry = GetCollectionRecordHistoryResult["entries"][number];
-
 // A live document starts within the editor's limit. Any other new file, such
 // as a CSV export, may be larger.
 export const CreateWorkspaceFilePayload = z
@@ -1160,16 +1061,11 @@ export const MoveWorkspacePathResult = CreateWorkspaceFileResult.extend(
 export type MoveWorkspacePathResult = z.infer<typeof MoveWorkspacePathResult>;
 export type CreateWorkspaceFileResult = z.infer<typeof CreateWorkspaceFileResult>;
 
-// Phase E3 file-management surfaces. Every op mirrors createWorkspaceFile's
-// handler shape (assertTrustedSender → parse → requireWorkspace → op →
-// result parse) and the workspaceFiles containment sandwich on every path.
-
 export const CreateWorkspaceFolderPayload = z.object({
   workspaceId: WORKSPACE_ID,
   relativePath: PATH_STRING,
   exclusive: z.boolean().optional(),
 });
-export type CreateWorkspaceFolderPayload = z.infer<typeof CreateWorkspaceFolderPayload>;
 
 // rename === move: one engine — F2, inline rename, and drag-drop all call it.
 export const DuplicateWorkspaceFilePayload = z
@@ -1190,7 +1086,6 @@ export const MoveWorkspacePathPayload = z.object({
   // The person agreed that the move may change who can see the item.
   confirmAccessChange: z.literal(true).optional(),
 });
-export type MoveWorkspacePathPayload = z.infer<typeof MoveWorkspacePathPayload>;
 
 export const DeleteWorkspacePathPayload = z.object({
   workspaceId: WORKSPACE_ID,
@@ -1272,12 +1167,10 @@ export const ExportDocumentFilePayload = z.object({
     .max(20 * 1024 * 1024),
   kind: z.enum(["markdown", "html", "pdf"]),
 });
-export type ExportDocumentFilePayload = z.infer<typeof ExportDocumentFilePayload>;
 
 export const ExportDocumentFileResult = z.object({
   path: PATH_STRING.nullable(),
 });
-export type ExportDocumentFileResult = z.infer<typeof ExportDocumentFileResult>;
 
 export const EXPLORER_MENU_SURFACES = ["files", "home", "home-object"] as const;
 export type ExplorerMenuSurface = (typeof EXPLORER_MENU_SURFACES)[number];
@@ -1320,7 +1213,6 @@ export const RevealExplorerPathPayload = z.object({
   workspaceId: WORKSPACE_ID,
   path: PATH_STRING,
 });
-export type RevealExplorerPathPayload = z.infer<typeof RevealExplorerPathPayload>;
 
 export const ImportWorkspaceFilesPayload = z.object({
   workspaceId: WORKSPACE_ID,
@@ -1343,7 +1235,6 @@ export const ImportWorkspaceFilesPayload = z.object({
   // record is skipped before it is copied rather than left unplaceable.
   canvas: z.literal(true).optional(),
 });
-export type ImportWorkspaceFilesPayload = z.infer<typeof ImportWorkspaceFilesPayload>;
 
 export const SkippedImportSource = z.object({
   // The path from what the person handed over, such as Trip/photos/key.txt
@@ -1407,7 +1298,6 @@ export const ReadWorkspaceTextPayload = z.object({
   relativePath: PATH_STRING,
   expectedVersionId: z.string().min(1).max(200).optional(),
 });
-export type ReadWorkspaceTextPayload = z.infer<typeof ReadWorkspaceTextPayload>;
 
 // What each file holds, as short tokens a widget compares with the ones it last showed.
 export const FileTokensPayload = z.object({
@@ -1431,11 +1321,9 @@ export const OpenFileExternallyPayload = z.object({
   workspaceId: WORKSPACE_ID,
   relativePath: PATH_STRING,
 });
-export type OpenFileExternallyPayload = z.infer<typeof OpenFileExternallyPayload>;
 
 // What Open externally gives for a file: the file itself, or a read-only copy.
 export const ReadExternalOpenResult = z.object({ readOnlyCopy: z.boolean() });
-export type ReadExternalOpenResult = z.infer<typeof ReadExternalOpenResult>;
 
 export const WriteWorkspaceTextPayload = z.object({
   workspaceId: WORKSPACE_ID,
@@ -1485,7 +1373,6 @@ export type WriteWorkspaceAssetPayload = z.infer<typeof WriteWorkspaceAssetPaylo
 export const PickImageFilesPayload = z.object({
   workspaceId: WORKSPACE_ID,
 });
-export type PickImageFilesPayload = z.infer<typeof PickImageFilesPayload>;
 
 // One picked image: its original basename (never a path — the renderer only
 // slugifies it into an asset filename), the media type main resolved from the
@@ -1505,7 +1392,6 @@ export const PickedImageFile = z.object({
   mediaType: z.string().min(1).max(120),
   bytes: WORKSPACE_ASSET_BYTES,
 });
-export type PickedImageFile = z.infer<typeof PickedImageFile>;
 
 // A single `/image` invocation is a handful of images, not a photo library:
 // bounded so one pick can't stream hundreds of megabytes through IPC.
@@ -1514,6 +1400,7 @@ export const MAX_PICKED_IMAGES = 20;
 export const PickImageFilesResult = z.object({
   // Empty = the user cancelled, or every pick was refused as oversize.
   files: z.array(PickedImageFile).max(MAX_PICKED_IMAGES),
+  warning: z.string().optional(),
 });
 export type PickImageFilesResult = z.infer<typeof PickImageFilesResult>;
 
@@ -1586,6 +1473,7 @@ const DatabaseColumnView = z.object({
 
 const DatabaseTableView = z.object({
   name: z.string(),
+  rowIdColumn: z.string().optional(),
   columns: z.array(DatabaseColumnView),
   rows: z.array(z.record(z.string(), z.unknown())),
   nextOffset: z.number().int().nonnegative().nullable(),
@@ -1625,10 +1513,10 @@ export const ApplyDatabaseEditPayload = z.object({
   relativePath: PATH_STRING,
   edit: z.object({
     table: SQL_IDENT,
-    op: z.enum(["insert", "update", "upsert", "delete"]),
+    op: z.literal("update"),
     pkColumn: SQL_IDENT,
     rowId: z.union([z.string().max(4096), z.number()]),
-    payload: z.record(z.string(), z.unknown()).optional(),
+    payload: z.record(z.string(), z.union([z.string(), z.number()])),
   }),
 });
 export type ApplyDatabaseEditPayload = z.infer<typeof ApplyDatabaseEditPayload>;
@@ -1722,7 +1610,12 @@ export type CaptureFileHold = z.infer<typeof CaptureFileHold>;
 export const CaptureHoldsEvent = z
   .object({ workspaceId: WORKSPACE_ID, heldFiles: z.array(CaptureFileHold) })
   .strict();
-export type CaptureHoldsEvent = z.infer<typeof CaptureHoldsEvent>;
+
+const RetainedCopiesSummary = z.object({
+  count: z.number().int().nonnegative(),
+  bytes: z.number().int().nonnegative(),
+});
+export type RetainedCopiesSummary = z.infer<typeof RetainedCopiesSummary>;
 
 const SYNC_STATUS_BASE_FIELDS = {
   syncPause: WorkspaceSyncPauseStatus.optional(),
@@ -1817,12 +1710,7 @@ const SYNC_STATUS_BASE_FIELDS = {
   // Old versions of files the engine keeps on a drive that cannot tell it
   // whether a program still has one open, so it never deletes them: how
   // many, and their logical size in bytes. Omitted until the engine reports.
-  retainedCopies: z
-    .object({
-      count: z.number().int().nonnegative(),
-      bytes: z.number().int().nonnegative(),
-    })
-    .optional(),
+  retainedCopies: RetainedCopiesSummary.optional(),
   heldFiles: z.array(CaptureFileHold).optional(),
   appsNotSent: z
     .array(
@@ -1835,6 +1723,20 @@ const SYNC_STATUS_BASE_FIELDS = {
     )
     .optional(),
   outsideChanges: z.array(OutsideChange).optional(),
+  // Files too large to sync, whose older version stays on other devices.
+  outgrownFiles: z.array(z.string().min(1)).optional(),
+  // Files History has that are missing from this computer's folder, by why:
+  // the disk can't use the name, this computer's rules leave the file out, or
+  // it fits now and waits for the next sync. `paths` names the first few.
+  setAsideFiles: z
+    .array(
+      z.object({
+        reason: z.enum(["name", "rules", "waiting"]),
+        count: z.number().int().positive(),
+        paths: z.array(z.string().min(1)),
+      }),
+    )
+    .optional(),
   // Collection updates wait for a pull that has not finished, as the engine
   // answers. "sync" while ordinary sync is on, signed in or not, so a pass
   // that finishes the pull ends it. "reopen" after sync paused but the
@@ -2039,7 +1941,6 @@ export const CaptureRecoveryStatusResult = z.object({
 });
 export type CaptureRecoveryStatusResult = z.infer<typeof CaptureRecoveryStatusResult>;
 export const ClearCaptureRecoveryPayload = WorkspaceIdPayload.extend({ momentId: z.string() });
-export type ClearCaptureRecoveryPayload = z.infer<typeof ClearCaptureRecoveryPayload>;
 
 export const captureRecoveryOperations = {
   retryHeldCapture: {
@@ -2054,12 +1955,9 @@ export const captureRecoveryOperations = {
       retried: z.boolean(),
       heldFiles: z.array(CaptureFileHold),
     }),
-    guard: "trusted-sender",
+    guard: "active-workspace",
     scope: "workspace",
-    handlerCheck: {
-      check: "withRendererWorkspaceOperation",
-      reason: "Only the sending window's active workspace can retry a held file.",
-    },
+    inactiveMessage: "This workspace is no longer active.",
   },
   getCaptureRecoveryStatus: {
     capabilityId: "capture.recovery.read",
@@ -2067,23 +1965,17 @@ export const captureRecoveryOperations = {
     reads: true,
     payload: WorkspaceIdPayload,
     result: CaptureRecoveryStatusResult,
-    guard: "trusted-sender",
+    guard: "active-workspace",
     scope: "workspace",
-    handlerCheck: {
-      check: "withRendererWorkspaceOperation",
-      reason: "The handler reads only the sending window's active workspace.",
-    },
+    inactiveMessage: "This workspace is no longer active.",
   },
   clearCaptureRecovery: {
     capabilityId: "capture.recovery.clear",
     channel: "desktop:clear-capture-recovery",
     payload: ClearCaptureRecoveryPayload,
-    guard: "trusted-sender",
+    guard: "active-workspace",
     scope: "workspace",
-    handlerCheck: {
-      check: "withRendererWorkspaceOperation",
-      reason: "The handler clears recovery only in the sending window's active workspace.",
-    },
+    inactiveMessage: "This workspace is no longer active.",
   },
   // Keep a copy, from a live note's outside change Notices row.
   keepOutsideChange: {
@@ -2091,12 +1983,9 @@ export const captureRecoveryOperations = {
     channel: "desktop:keep-outside-change",
     payload: WorkspaceIdPayload.extend({ path: PATH_STRING }),
     result: z.object({ kept: z.boolean() }),
-    guard: "trusted-sender",
+    guard: "active-workspace",
     scope: "workspace",
-    handlerCheck: {
-      check: "withRendererWorkspaceOperation",
-      reason: "Only the sending window's active workspace keeps its outside change.",
-    },
+    inactiveMessage: "This workspace is no longer active.",
   },
   // Restarts History recording that stopped. Rejects while it is still paused.
   retryHistoryCapture: {
@@ -2117,12 +2006,9 @@ export const captureRecoveryOperations = {
     capabilityId: "capture.secret.retry",
     channel: "desktop:retry-secret-key",
     payload: WorkspaceIdPayload,
-    guard: "trusted-sender",
+    guard: "active-workspace",
     scope: "workspace",
-    handlerCheck: {
-      check: "withRendererWorkspaceOperation + assertWritableWorkspace",
-      reason: "The rescan runs only in the sending window's active, writable workspace.",
-    },
+    inactiveMessage: "This workspace is no longer active.",
   },
 } satisfies OperationTable;
 
@@ -2423,14 +2309,11 @@ export type ListEngineMomentsPayload = z.infer<typeof ListEngineMomentsPayload>;
 export const ListEngineMomentsResult = z
   .object({
     moments: z.array(EngineMomentRecord),
-    startCursor: HistoryCursor,
     nextCursor: HistoryCursor.nullable(),
-    versionMarkers: z.array(HistoryVersionMarker),
     latestMomentOrder: z.number().int().min(-1),
     activeVersionId: OPAQUE_ID,
   })
   .strict();
-export type ListEngineMomentsResult = z.infer<typeof ListEngineMomentsResult>;
 
 // `history.page` can answer that its capture flush is still settling. Main
 // classifies that typed daemon refusal before Electron serializes it into a
@@ -2785,7 +2668,7 @@ export const ChatMessageRecord = z
     body: z.string(),
     createdAtMs: z.number(),
     automation: CHAT_MESSAGE_AUTOMATION.optional(),
-    // Optional on the wire so pre-phase-4 fixture objects and stored messages
+    // Optional on the wire so older fixtures and stored messages
     // remain compatible. Main includes the engine's authoritative array.
     attachments: z.array(ChatAttachmentRecord).optional(),
     // When the relay deleted the message. Its line shows only who wrote it and when.
@@ -2876,7 +2759,6 @@ export const ListFileChatsPayload = z.object({
   workspaceId: WORKSPACE_ID,
   path: PATH_STRING,
 });
-export type ListFileChatsPayload = z.infer<typeof ListFileChatsPayload>;
 
 export const ListFileChatsResult = z.object({
   // null when the engine does not own the file (yet) — the rail explains
@@ -2884,7 +2766,6 @@ export const ListFileChatsResult = z.object({
   fileObjectId: OPAQUE_ID.nullable(),
   threads: z.array(ChatThreadRecord),
 });
-export type ListFileChatsResult = z.infer<typeof ListFileChatsResult>;
 
 // Main classifies the daemon's typed refusal before Electron turns a rejected
 // invoke into a message-only Error. The renderer receives this closed result,
@@ -2898,7 +2779,6 @@ export const ListFileChatsResponse = z.union([
     })
     .strict(),
 ]);
-export type ListFileChatsResponse = z.infer<typeof ListFileChatsResponse>;
 
 // A comment starts its file's chat untitled: the chat shows its first
 // message's first line, so a delete of that message takes the words with it.
@@ -2906,34 +2786,28 @@ export const CreateFileChatPayload = z.object({
   workspaceId: WORKSPACE_ID,
   path: PATH_STRING,
 });
-export type CreateFileChatPayload = z.infer<typeof CreateFileChatPayload>;
 
 export const CreateFileChatResult = z.object({
   thread: ChatThreadRecord,
 });
-export type CreateFileChatResult = z.infer<typeof CreateFileChatResult>;
 
 export const ListChatMessagesPayload = z.object({
   workspaceId: WORKSPACE_ID,
   threadId: OPAQUE_ID,
 });
-export type ListChatMessagesPayload = z.infer<typeof ListChatMessagesPayload>;
 
 export const ListChatMessagesResult = z.object({
   messages: z.array(ChatMessageRecord),
 });
-export type ListChatMessagesResult = z.infer<typeof ListChatMessagesResult>;
 
 export const GetChatThreadRevisionPayload = z.object({
   workspaceId: WORKSPACE_ID,
   threadId: OPAQUE_ID,
 });
-export type GetChatThreadRevisionPayload = z.infer<typeof GetChatThreadRevisionPayload>;
 
 export const GetChatThreadRevisionResult = z.object({
   revision: z.number().int().min(0).max(Number.MAX_SAFE_INTEGER),
 });
-export type GetChatThreadRevisionResult = z.infer<typeof GetChatThreadRevisionResult>;
 
 export const CHAT_RESOLVES_MAX = 50;
 
@@ -2947,7 +2821,6 @@ export const ChatResolveFailure = z.object({
   messageId: OPAQUE_ID,
   failure: z.string(),
 });
-export type ChatResolveFailure = z.infer<typeof ChatResolveFailure>;
 
 export const SendChatMessagePayload = z.object({
   workspaceId: WORKSPACE_ID,
@@ -3002,7 +2875,6 @@ export const SavedChatMessage = z.object({
   message: z.object({ id: OPAQUE_ID, threadId: OPAQUE_ID }),
   failure: z.string(),
 });
-export type SavedChatMessage = z.infer<typeof SavedChatMessage>;
 
 export const SendChatMessageResult = z.union([
   z.object({
@@ -3036,25 +2908,21 @@ export const ResolveChatDecisionPayload = z
     chosenOption: z.string().min(1).max(200).optional(),
   })
   .strict();
-export type ResolveChatDecisionPayload = z.infer<typeof ResolveChatDecisionPayload>;
 
 export const ResolveChatDecisionResult = z
   .object({
     resolved: ChatDecisionRecord,
   })
   .strict();
-export type ResolveChatDecisionResult = z.infer<typeof ResolveChatDecisionResult>;
 
 export const ListChatThreadDecisionsPayload = z.object({
   workspaceId: WORKSPACE_ID,
   threadId: OPAQUE_ID,
 });
-export type ListChatThreadDecisionsPayload = z.infer<typeof ListChatThreadDecisionsPayload>;
 
 export const ListChatThreadDecisionsResult = z.object({
   decisions: z.array(ChatDecisionRecord),
 });
-export type ListChatThreadDecisionsResult = z.infer<typeof ListChatThreadDecisionsResult>;
 
 // The open questions this person's own agents asked in their own home, newest
 // first. It works with no account and no network, and refuses a workspace
@@ -3064,7 +2932,6 @@ export type ListChatThreadDecisionsResult = z.infer<typeof ListChatThreadDecisio
 // `paths` counts too: a moved file can hide or show its threads, and the engine
 // can take the move in after the event that first reports it.
 export const ListOpenQuestionsPayload = z.object({ workspaceId: WORKSPACE_ID });
-export type ListOpenQuestionsPayload = z.infer<typeof ListOpenQuestionsPayload>;
 
 export const ListOpenQuestionsResult = HomeOpenQuestions;
 export type ListOpenQuestionsResult = z.infer<typeof ListOpenQuestionsResult>;
@@ -3073,12 +2940,10 @@ export const ListChatThreadAttachmentsPayload = z.object({
   workspaceId: WORKSPACE_ID,
   threadId: OPAQUE_ID,
 });
-export type ListChatThreadAttachmentsPayload = z.infer<typeof ListChatThreadAttachmentsPayload>;
 
 export const ListChatThreadAttachmentsResult = z.object({
   attachments: z.array(ChatAttachmentRecord),
 });
-export type ListChatThreadAttachmentsResult = z.infer<typeof ListChatThreadAttachmentsResult>;
 
 export const ChatRunRecord = z.object({
   runId: OPAQUE_ID,
@@ -3115,7 +2980,7 @@ export type ChatRunRecordsForThreadResult = z.infer<typeof ChatRunRecordsForThre
 // message. Emojis are short graphemes, never message bodies.
 //
 // This schema is the TRUST BOUNDARY for chat.reaction.set payloads — including
-// future replicated writes from other peers per the PR's forward-compat design.
+// future replicated writes from other peers.
 // A length bound alone accepts URLs, profanity, and arbitrary ASCII text as an
 // "emoji"; a hostile/buggy peer could inject those to render as reaction pills.
 // So we validate the actual codepoints: a single emoji grapheme cluster — one
@@ -3161,7 +3026,6 @@ export const ChatFileLinkScope = z.discriminatedUnion("kind", [
     shares: z.array(z.array(PATH_STRING).max(100)).min(1).max(1000),
   }),
 ]);
-export type ChatFileLinkScope = z.infer<typeof ChatFileLinkScope>;
 
 export const ChatChannelRecord = z.object({
   id: OPAQUE_ID,
@@ -3196,7 +3060,7 @@ export const ChannelThreadRecord = ChatThreadRecord.extend({
   lastReadSequence: z.number().int().min(0),
   unreadCount: z.number().int().min(0),
   // Main always supplies the engine-derived count. Optionality keeps older
-  // renderer fixtures and pre-phase-4 bridge consumers source-compatible.
+  // renderer fixtures and bridge consumers source-compatible.
   openDecisionCount: z.number().int().min(0).optional(),
   // The thread's Work card. Absent when no agent reported work in it.
   work: ChatThreadWorkRecord.optional(),
@@ -3239,7 +3103,6 @@ export const ListChatChannelsPayload = z.object({
   localOnly: z.boolean().optional(),
   omitFileThreads: z.boolean().optional(),
 });
-export type ListChatChannelsPayload = z.infer<typeof ListChatChannelsPayload>;
 
 export const ListChatChannelsResult = z.object({
   // Partial-freshness marker, as in ChatFileMentionsPage.
@@ -3256,7 +3119,6 @@ export type ListChatChannelsResult = z.infer<typeof ListChatChannelsResult>;
 export const ListChatUnreadPayload = z.object({
   workspaceId: WORKSPACE_ID,
 });
-export type ListChatUnreadPayload = z.infer<typeof ListChatUnreadPayload>;
 
 export const ListChatUnreadResult = z.object({
   chats: z.array(
@@ -3383,12 +3245,10 @@ export const CreateChatChannelPayload = z.object({
   // The group's folder. When absent main derives it from the name.
   folderPath: PATH_STRING.optional(),
 });
-export type CreateChatChannelPayload = z.infer<typeof CreateChatChannelPayload>;
 
 export const CreateChatChannelResult = z.object({
   channel: ChatChannelRecord,
 });
-export type CreateChatChannelResult = z.infer<typeof CreateChatChannelResult>;
 
 export const ListChannelThreadsPayload = z.object({
   workspaceId: WORKSPACE_ID,
@@ -3396,7 +3256,6 @@ export const ListChannelThreadsPayload = z.object({
   // The posts lane unless named.
   lane: z.enum(["posts", "chat"]).optional(),
 });
-export type ListChannelThreadsPayload = z.infer<typeof ListChannelThreadsPayload>;
 
 export const ListChannelThreadsResult = z.object({
   threads: z.array(ChannelThreadRecord),
@@ -3404,7 +3263,6 @@ export const ListChannelThreadsResult = z.object({
   // response. Optional for older callers/fixtures; main always supplies it.
   viewerAuthorId: OPAQUE_ID.optional(),
 });
-export type ListChannelThreadsResult = z.infer<typeof ListChannelThreadsResult>;
 
 // The fast composer: body only, NO title. Untitled threads display their
 // first-message snippet (the anti-forum rule) — main never asks for a title.
@@ -3425,7 +3283,6 @@ export const StartChannelThreadPayload = z.object({
   targetAgentId: AgentId.optional(),
   agentModel: AgentModel.optional(),
 });
-export type StartChannelThreadPayload = z.infer<typeof StartChannelThreadPayload>;
 
 export const StartChannelThreadResult = z.union([
   z.object({
@@ -3449,19 +3306,16 @@ export const MarkChatThreadReadPayload = z.object({
   // moves the cursor backwards; the revision is server-owned.
   upToSequence: z.number().int().min(0).max(Number.MAX_SAFE_INTEGER),
 });
-export type MarkChatThreadReadPayload = z.infer<typeof MarkChatThreadReadPayload>;
 
 export const MarkChatThreadReadResult = z.object({
   lastReadSequence: z.number().int().min(0),
   revision: z.number().int().min(0),
 });
-export type MarkChatThreadReadResult = z.infer<typeof MarkChatThreadReadResult>;
 
 export const ListChatReactionsPayload = z.object({
   workspaceId: WORKSPACE_ID,
   threadId: OPAQUE_ID,
 });
-export type ListChatReactionsPayload = z.infer<typeof ListChatReactionsPayload>;
 
 export const ListChatReactionsResult = z.object({
   reactions: z.array(ChatReactionRecord),
@@ -3469,7 +3323,6 @@ export const ListChatReactionsResult = z.object({
   // "your" reactions and toggle them without ever learning another identity.
   viewerAuthorId: OPAQUE_ID,
 });
-export type ListChatReactionsResult = z.infer<typeof ListChatReactionsResult>;
 
 // A file's comments in one read: each chat linked to the file, its messages,
 // and the ✅ marks on its latest message, which resolve it.
@@ -3481,7 +3334,6 @@ export const FileCommentRecord = z.object({
   // listChatReactions gives it.
   viewerAuthorId: OPAQUE_ID,
 });
-export type FileCommentRecord = z.infer<typeof FileCommentRecord>;
 
 // What alone stops this viewer's comment when the share's level takes
 // comments: no account signed in, or another account than the one invited.
@@ -3496,7 +3348,6 @@ export const ListFileCommentsResult = z.object({
   commentBlockedBy: CommentBlockedBy.optional(),
   comments: z.array(FileCommentRecord),
 });
-export type ListFileCommentsResult = z.infer<typeof ListFileCommentsResult>;
 
 export const ListFileCommentsResponse = z.union([
   ListFileCommentsResult,
@@ -3507,7 +3358,6 @@ export const ListFileCommentsResponse = z.union([
     })
     .strict(),
 ]);
-export type ListFileCommentsResponse = z.infer<typeof ListFileCommentsResponse>;
 
 export const SetChatReactionPayload = z.object({
   workspaceId: WORKSPACE_ID,
@@ -3518,13 +3368,11 @@ export const SetChatReactionPayload = z.object({
   // the observed cell state, resolved by LWW-per-cell.
   state: z.enum(["added", "removed"]),
 });
-export type SetChatReactionPayload = z.infer<typeof SetChatReactionPayload>;
 
 export const SetChatReactionResult = z.object({
   reaction: ChatReactionRecord.extend({ state: z.enum(["added", "removed"]) }),
   viewerAuthorId: OPAQUE_ID,
 });
-export type SetChatReactionResult = z.infer<typeof SetChatReactionResult>;
 
 export const EMAIL_STRING = z.email().max(320);
 
@@ -3568,11 +3416,8 @@ const PRESENCE_STATE_MAX_DEPTH = 32;
 // Printable ASCII minus `"` and `\` — characters JSON serializes verbatim.
 const SAFE_JSON_STRING_CHARS = /^[ !#-[\]-~]*$/;
 
-export function presenceStateWithinCap(
-  value: unknown,
-  maxBytes: number = PRESENCE_STATE_MAX_BYTES,
-): boolean {
-  let budget = maxBytes;
+function presenceStateWithinCap(value: unknown): boolean {
+  let budget: number = PRESENCE_STATE_MAX_BYTES;
   const seen = new Set<object>();
   const spend = (n: number): boolean => {
     budget -= n;
@@ -3699,19 +3544,11 @@ export type PresenceResult = z.infer<typeof PresenceResult>;
 // `compareVersionFilesPage` hydrates each differing path by `readTextBlob`,
 // and `listTextConflicts` hydrates through `versionedText.readBlob` each side
 // the engine withheld from a row past 8 MiB minus envelope headroom
-// (`conflicts_list`, crates/dohc-workspace-engine/src/lib.rs).
+// (`conflicts_list`, crates/dohc-workspace-engine/src/rpc/conflicts.rs).
 //
-// Do not add a second hand-copied constant. The one place the client mirrors
-// the frame cap is `engineTextLimits.ts`, where `CONFLICT_ROW_HARD_CAP_BYTES`
-// is derived from the frame constant the drift guard covers.
-//
-// The combined resolution (`keep-combined` below) is the one request use, and
-// its contract is not this one: the engine bounds a combined resolution by the
-// control frame that carries the whole request, measured in JSON-encoded bytes
-// (`crates/dohc-workspace-engine/src/lib.rs`, `resolve_request_encoded_bytes`).
-// Escaping counts: a newline-heavy body is twice its raw size on the wire, and
-// this character bound cannot see that. This bound only keeps an unbounded
-// string off the wire; the engine decides what applies.
+// For a combined resolution the engine client also checks the whole encoded
+// request against the negotiated frame size. JSON escaping can double the
+// size of a newline-heavy body on the wire.
 const VERSION_TEXT = engineStoredText("version text");
 
 export const WorkspaceVersionRecord = z.object({
@@ -3734,19 +3571,20 @@ export const ListWorkspaceVersionsResult = z.object({
   versions: z.array(WorkspaceVersionRecord),
   activeVersionId: OPAQUE_ID,
 });
-export type ListWorkspaceVersionsResult = z.infer<typeof ListWorkspaceVersionsResult>;
 
 export const SwitchWorkspaceVersionPayload = z.object({
   workspaceId: WORKSPACE_ID,
   versionId: OPAQUE_ID,
 });
-export type SwitchWorkspaceVersionPayload = z.infer<typeof SwitchWorkspaceVersionPayload>;
 
 export const SwitchWorkspaceVersionResult = z.object({
   activeVersionId: OPAQUE_ID,
   changedFileCount: z.number().int().min(0),
 });
-export type SwitchWorkspaceVersionResult = z.infer<typeof SwitchWorkspaceVersionResult>;
+
+const ConflictBinarySide = z
+  .object({ byteLength: z.number().int().nonnegative(), sha256: z.string().min(1).max(128) })
+  .nullish();
 
 export const WorkspaceVersionConflict = z.object({
   conflictId: OPAQUE_ID,
@@ -3763,18 +3601,9 @@ export const WorkspaceVersionConflict = z.object({
   currentText: VERSION_TEXT.nullable(),
   incomingText: VERSION_TEXT.nullable(),
   baseText: VERSION_TEXT.nullable(),
-  currentBinary: z
-    .object({ byteLength: z.number().int().nonnegative(), sha256: z.string().min(1).max(128) })
-    .nullable()
-    .optional(),
-  incomingBinary: z
-    .object({ byteLength: z.number().int().nonnegative(), sha256: z.string().min(1).max(128) })
-    .nullable()
-    .optional(),
-  baseBinary: z
-    .object({ byteLength: z.number().int().nonnegative(), sha256: z.string().min(1).max(128) })
-    .nullable()
-    .optional(),
+  currentBinary: ConflictBinarySide,
+  incomingBinary: ConflictBinarySide,
+  baseBinary: ConflictBinarySide,
   // A newer version another computer saved, held until this conflict is
   // resolved. Identifiers are bounded as the engine bounds them. Absent
   // reads as none.
@@ -3806,17 +3635,11 @@ export const ListWorkspaceVersionConflictsPayload = z.object({
   afterConflictId: OPAQUE_ID.optional(),
   pair: VersionConflictPair.optional(),
 });
-export type ListWorkspaceVersionConflictsPayload = z.infer<
-  typeof ListWorkspaceVersionConflictsPayload
->;
 
 export const ListWorkspaceVersionConflictsResult = z.object({
   conflicts: z.array(WorkspaceVersionConflict),
   nextAfterConflictId: OPAQUE_ID.nullable(),
 });
-export type ListWorkspaceVersionConflictsResult = z.infer<
-  typeof ListWorkspaceVersionConflictsResult
->;
 
 export const ResolveWorkspaceVersionConflictPayload = z.object({
   workspaceId: WORKSPACE_ID,
@@ -3829,9 +3652,6 @@ export const ResolveWorkspaceVersionConflictPayload = z.object({
   reviewId: OPAQUE_ID.optional(),
   pair: VersionConflictPair.optional(),
 });
-export type ResolveWorkspaceVersionConflictPayload = z.infer<
-  typeof ResolveWorkspaceVersionConflictPayload
->;
 
 // The first page of the conflicts still open after the resolution.
 export const ResolveWorkspaceVersionConflictResult = z.object({
@@ -3857,7 +3677,6 @@ export const ListKeptCopiesResult = z.object({
   keptCopies: z.array(KeptCopy),
   more: z.boolean(),
 });
-export type ListKeptCopiesResult = z.infer<typeof ListKeptCopiesResult>;
 export const SaveKeptCopyPayload = z.object({
   workspaceId: WORKSPACE_ID,
   id: z.number().int(),
@@ -3886,11 +3705,6 @@ export const DiscardProtectedCopyResult = z.object({
 // list names those a delete may remove now, each with the revision the
 // delete must match; a delete takes at most 100 and accepts that a program
 // still using one may lose what it writes next.
-const RetainedCopiesSummary = z.object({
-  count: z.number().int().nonnegative(),
-  bytes: z.number().int().nonnegative(),
-});
-export type RetainedCopiesSummary = z.infer<typeof RetainedCopiesSummary>;
 export const RetainedCopy = z.object({
   id: z.number().int(),
   revision: z.number().int(),
@@ -3939,7 +3753,7 @@ export const HeldNoteChangePayload = z.discriminatedUnion("action", [
       workspaceId: WORKSPACE_ID,
       path: PATH_STRING,
       action: z.enum(["drop", "undo"]),
-      token: z.string().regex(/^[0-9a-f]{64}$/u),
+      token: Sha256Hex,
     })
     .strict(),
 ]);
@@ -4038,7 +3852,6 @@ const SiteDiagnostic = z.object({
   code: z.string().min(1).max(100),
   message: z.string().max(10_000).optional(),
 });
-export type SiteDiagnostic = z.infer<typeof SiteDiagnostic>;
 
 const SiteScripts = z.object({
   predev: z.string().optional(),
@@ -4068,7 +3881,9 @@ const SitePackageInfo = z
     entryPath: PATH_STRING.nullable(),
     configPath: PATH_STRING.nullable(),
     packagePath: PATH_STRING.nullable(),
-    packageManager: z.enum(["pnpm", "npm", "yarn", "bun"]).nullable(),
+    packageManager: z
+      .enum(["pnpm", "npm", "yarn", "bun"] satisfies SitePackageManager[])
+      .nullable(),
     scripts: SitePackageScripts,
     configuredScripts: SiteScripts,
     configuredPreviewMode: z.enum(["static", "dev", "build"]).nullable(),
@@ -4231,14 +4046,13 @@ const AppPreviewTitle = z
   .min(1)
   .max(200)
   .regex(/^[^\p{Cc}\p{Zl}\p{Zp}]*$/u);
-const AppPreviewDigest = z.string().regex(/^[0-9a-f]{64}$/);
 export const AppPreviewRequest = z.discriminatedUnion("action", [
   z.strictObject({
     action: z.literal("openLocal"),
     workspaceId: WORKSPACE_ID,
     previewId: z.uuid(),
     approvalId: z.uuid(),
-    candidateDigest: AppPreviewDigest,
+    candidateDigest: Sha256Hex,
     title: AppPreviewTitle.optional(),
     exampleData: z.boolean().optional(),
   }),
@@ -4247,13 +4061,12 @@ export const AppPreviewRequest = z.discriminatedUnion("action", [
     workspaceId: WORKSPACE_ID,
     previewId: z.uuid(),
     stageId: z.uuid(),
-    reviewDigest: AppPreviewDigest,
+    reviewDigest: Sha256Hex,
     title: AppPreviewTitle.optional(),
     exampleData: z.boolean().optional(),
   }),
   z.strictObject({ action: z.literal("close"), workspaceId: WORKSPACE_ID, previewId: z.uuid() }),
 ]);
-export type AppPreviewRequest = z.infer<typeof AppPreviewRequest>;
 export const AppPreviewResult = z.strictObject({
   kind: z.enum(["opened", "closed"]),
   notes: z.array(z.string().min(1).max(2000)).max(50).optional(),
@@ -4509,7 +4322,6 @@ export const BrowserViewEvent = z.discriminatedUnion("kind", [
 export type BrowserViewEvent = z.infer<typeof BrowserViewEvent>;
 // A window opens, themes and closes apps only in the workspace open in it.
 const intakeHome = { workspaceId: WORKSPACE_ID };
-const intakeDigest = z.string().regex(/^[a-f0-9]{64}$/);
 const intakeField = z.strictObject({
   fieldId: z.string(),
   name: z.string(),
@@ -4529,7 +4341,7 @@ export const IntakeRequest = z.discriminatedUnion("action", [
   z.strictObject({ ...intakeHome, action: z.literal("list") }),
   z.strictObject({ ...intakeHome, action: z.literal("receive") }),
   z.strictObject({ ...intakeHome, action: z.literal("review"), appRoot: SAFE_RELATIVE_PATH }),
-  z.strictObject({ ...intakeHome, action: z.literal("publish"), digest: intakeDigest }),
+  z.strictObject({ ...intakeHome, action: z.literal("publish"), digest: Sha256Hex }),
   z.strictObject({ ...intakeHome, action: z.literal("link"), deploymentId: z.uuid() }),
   z.strictObject({ ...intakeHome, action: z.literal("end"), deploymentId: z.uuid() }),
 ]);
@@ -4539,15 +4351,15 @@ export const IntakeResult = z.strictObject({
   items: z.array(
     intakeReview.extend({
       deploymentId: z.uuid(),
-      digest: intakeDigest,
+      digest: Sha256Hex,
       serverUrl: z.string(),
       accountMatches: z.boolean(),
       phase: z.enum(["starting", "live", "draining"]),
       problem: z.string().optional(),
     }),
   ),
-  review: intakeReview.extend({ digest: intakeDigest }).optional(),
-  link: z.strictObject({ url: z.string().url(), publicationId: intakeDigest }).optional(),
+  review: intakeReview.extend({ digest: Sha256Hex }).optional(),
+  link: z.strictObject({ url: z.string().url(), publicationId: Sha256Hex }).optional(),
 });
 export type IntakeResult = z.infer<typeof IntakeResult>;
 
@@ -4612,7 +4424,6 @@ export const appPreviewOperations = {
 
 // One sandboxed HTML snapshot the renderer already holds, served to a frame in
 // this window under an unguessable URL until it closes.
-const VisualPreviewToken = z.string().regex(/^[0-9a-f]{64}$/);
 export const VisualPreviewRequest = z.discriminatedUnion("action", [
   z.strictObject({
     action: z.literal("open"),
@@ -4629,21 +4440,20 @@ export const VisualPreviewRequest = z.discriminatedUnion("action", [
   z.strictObject({
     action: z.literal("close"),
     workspaceId: WORKSPACE_ID,
-    token: VisualPreviewToken,
+    token: Sha256Hex,
   }),
 ]);
 export type VisualPreviewRequest = z.infer<typeof VisualPreviewRequest>;
 export const VisualPreviewResult = z.discriminatedUnion("kind", [
   z.strictObject({
     kind: z.literal("opened"),
-    token: VisualPreviewToken,
+    token: Sha256Hex,
     url: z.url(),
     // For a file, whether it loads anything from the web, which the frame blocks.
     offline: z.boolean().optional(),
   }),
   z.strictObject({ kind: z.literal("closed") }),
 ]);
-export type VisualPreviewResult = z.infer<typeof VisualPreviewResult>;
 // An attribute or stylesheet that loads from another site, which the frame's
 // policy blocks.
 const WEB_ASSET =
@@ -4774,9 +4584,12 @@ export type CloudStatusPayload = z.infer<typeof CloudStatusPayload>;
 /** Whose work the window shows, as main decides it: see workspaces/windowAccount.ts. */
 export const WindowAccountAnswer = z.object({
   account: z.string().nullable(),
+  /** The account's session ran out. What it left unfinished is still its own. */
   expired: z.boolean(),
   relay: z.string().nullable(),
+  /** Rises each time the account changes, so a window that hears A twice knows B came between. */
   changes: z.number().int().nonnegative(),
+  /** Rises with each answer, so a window drops one that arrives late. */
   answer: z.number().int().positive(),
 });
 
@@ -4908,19 +4721,7 @@ export const ShareHandoffStatus = z.discriminatedUnion("status", [
     .strict(),
   z
     .object({
-      status: z.literal("failed-refused"),
-      statusId: OPAQUE_ID,
-    })
-    .strict(),
-  z
-    .object({
-      status: z.literal("failed-busy"),
-      statusId: OPAQUE_ID,
-    })
-    .strict(),
-  z
-    .object({
-      status: z.literal("failed-network"),
+      status: z.enum(["failed-refused", "failed-busy", "failed-network"]),
       statusId: OPAQUE_ID,
     })
     .strict(),
@@ -4936,10 +4737,8 @@ export const ShareHandoffStatus = z.discriminatedUnion("status", [
 export type ShareHandoffStatus = z.infer<typeof ShareHandoffStatus>;
 
 export const AcceptShareHandoffPayload = z.object({ statusId: OPAQUE_ID }).strict();
-export type AcceptShareHandoffPayload = z.infer<typeof AcceptShareHandoffPayload>;
 
 export const DismissShareHandoffPayload = z.object({ statusId: OPAQUE_ID }).strict();
-export type DismissShareHandoffPayload = z.infer<typeof DismissShareHandoffPayload>;
 
 export const CloudEnableSyncPayload = z.object({
   workspaceId: WORKSPACE_ID,
@@ -4952,7 +4751,6 @@ export type CloudEnableSyncPayload = z.infer<typeof CloudEnableSyncPayload>;
 
 // Main derives the workspace from the requesting window.
 export const CloudStopSyncPayload = z.void();
-export type CloudStopSyncPayload = z.infer<typeof CloudStopSyncPayload>;
 
 export const CloudStopSyncResult = z
   .object({
@@ -5004,7 +4802,6 @@ export const RelayShareSelector = z.object({
   // The folders of the Document Collections a canvas share includes.
   collections: z.array(PATH_STRING).max(MAX_CANVAS_SHARE_LISTS).optional(),
 });
-export type RelayShareSelector = z.infer<typeof RelayShareSelector>;
 
 const RelayShareReadableState = z.object({
   selector: RelayShareSelector,
@@ -5073,7 +4870,6 @@ export const GetRelayReceivedSharePayload = z
     shareId: OPAQUE_ID,
   })
   .strict();
-export type GetRelayReceivedSharePayload = z.infer<typeof GetRelayReceivedSharePayload>;
 
 export const GetRelayReceivedShareResult = z.union([
   z
@@ -5114,7 +4910,6 @@ export const RelayShareRemovedRow = z.object({
   message: z.string().min(1).max(500),
   removedAtMs: z.number().int().nonnegative(),
 });
-export type RelayShareRemovedRow = z.infer<typeof RelayShareRemovedRow>;
 
 export const ListRelaySharesResult = z.object({
   granted: z.array(RelayShareGrantedRow).max(1000),
@@ -5123,7 +4918,6 @@ export const ListRelaySharesResult = z.object({
   received: z.array(RelayShareReceivedRow).max(1000).default([]),
   removed: z.array(RelayShareRemovedRow).max(1000).default([]),
 });
-export type ListRelaySharesResult = z.infer<typeof ListRelaySharesResult>;
 
 export const CreateRelaySharePayload = z.object({
   workspaceId: WORKSPACE_ID,
@@ -5148,7 +4942,7 @@ export const CreateRelaySharePayload = z.object({
               datasetId: OPAQUE_ID,
               operationIds: z.array(OPAQUE_ID).min(1).max(128),
               revision: z.number().int().positive(),
-              revisionSha256: z.string().regex(/^[0-9a-f]{64}$/),
+              revisionSha256: Sha256Hex,
             })
             .strict(),
         )
@@ -5192,15 +4986,12 @@ export const RevokeRelaySharePayload = z.object({
 });
 
 export const LeaveRelaySharePayload = z.object({ shareId: OPAQUE_ID, ended: z.boolean() }).strict();
-export type LeaveRelaySharePayload = z.infer<typeof LeaveRelaySharePayload>;
 
 export const LeaveRelayShareResult = z.object({ left: z.boolean() }).strict();
-export type LeaveRelayShareResult = z.infer<typeof LeaveRelayShareResult>;
 
 export const RelayShareLeaveResponse = LeaveRelayShareResult.extend({
   ok: z.literal(true),
 }).strict();
-export type RevokeRelaySharePayload = z.infer<typeof RevokeRelaySharePayload>;
 
 // The relay's receipt for a removal it can put back. It restores the grants
 // the removal ended, as they were; it never makes a new grant or link. The
@@ -5214,7 +5005,6 @@ export const RelayShareUndoReceipt = z
 export type RelayShareUndoReceipt = z.infer<typeof RelayShareUndoReceipt>;
 
 export const RevokeRelayShareResult = z.object({ undo: RelayShareUndoReceipt.optional() }).strict();
-export type RevokeRelayShareResult = z.infer<typeof RevokeRelayShareResult>;
 
 export const RelayShareRevokeResponse = z.object({
   ok: z.literal(true),
@@ -5229,17 +5019,13 @@ export const UndoRelaySharePayload = z
     undoId: RelayShareUndoReceipt.shape.undoId,
   })
   .strict();
-export type UndoRelaySharePayload = z.infer<typeof UndoRelaySharePayload>;
 
 export const UndoRelayShareResult = z.object({ shareId: OPAQUE_ID }).strict();
-export type UndoRelayShareResult = z.infer<typeof UndoRelayShareResult>;
 
 export const RelayShareUndoResponse = z.object({
   ok: z.literal(true),
   shareId: OPAQUE_ID,
 });
-
-const RELAY_SHARE_LINK_ACCESS = z.enum(["view", "comment", "edit"]);
 
 // The main process creates the share and its first link together. The
 // renderer must name the exact public level; there is no default at this
@@ -5250,7 +5036,7 @@ export const CreateRelayShareLinkPayload = z.union([
       workspaceId: WORKSPACE_ID,
       paths: z.array(PATH_STRING).min(1).max(100),
       versionId: z.never().optional(),
-      access: RELAY_SHARE_LINK_ACCESS,
+      access: SHARE_ACCESS,
     })
     .strict(),
   z
@@ -5271,19 +5057,16 @@ export const CreateRelayShareLinkResult = z.object({
   grantId: OPAQUE_ID,
   url: RELAY_SHARE_LINK_URL,
 });
-export type CreateRelayShareLinkResult = z.infer<typeof CreateRelayShareLinkResult>;
 
 export const AddRelayShareLinkPayload = z
   .object({
     workspaceId: WORKSPACE_ID,
     shareId: OPAQUE_ID,
-    access: RELAY_SHARE_LINK_ACCESS,
+    access: SHARE_ACCESS,
   })
   .strict();
-export type AddRelayShareLinkPayload = z.infer<typeof AddRelayShareLinkPayload>;
 
 export const AddRelayShareLinkResult = CreateRelayShareLinkResult;
-export type AddRelayShareLinkResult = z.infer<typeof AddRelayShareLinkResult>;
 
 const RELAY_SHARE_LINK_CURSOR = z.string().min(1).max(1024);
 
@@ -5294,7 +5077,6 @@ export const ListRelayShareLinksPayload = z
     independentGrantCursor: RELAY_SHARE_LINK_CURSOR.optional(),
   })
   .strict();
-export type ListRelayShareLinksPayload = z.infer<typeof ListRelayShareLinksPayload>;
 
 export const RelayShareLinkDependent = z.object({
   grantId: OPAQUE_ID,
@@ -5317,28 +5099,12 @@ const RelayShareLinkRowBase = z.object({
   revokedAtMs: z.number().int().nonnegative().nullable(),
   lastUsedAtMs: z.number().int().nonnegative().nullable(),
   urlIssuedAtMs: z.number().int().nonnegative().nullable(),
-  creationProvenance: z
-    .object({
-      agent: PublicationAgent.nullable(),
-      selector: z.unknown(),
-      access: z.string(),
-      subjectName: z.string().nullable(),
-    })
-    .optional(),
   dependents: z.array(RelayShareLinkDependent).max(1000),
 });
 
 export const RelayShareLinkRow = z.union([
-  RelayShareLinkRowBase.extend({
-    selector: RelayShareSelector,
-    access: SHARE_ACCESS,
-    damaged: z.never().optional(),
-  }),
-  RelayShareLinkRowBase.extend({
-    selector: z.null(),
-    access: z.string().max(64),
-    damaged: z.literal(true),
-  }),
+  RelayShareLinkRowBase.extend(RelayShareReadableState.shape),
+  RelayShareLinkRowBase.extend(RelayShareDamagedState.shape),
 ]);
 export type RelayShareLinkRow = z.infer<typeof RelayShareLinkRow>;
 
@@ -5374,23 +5140,19 @@ const RelayShareLinkMutationPayload = z
   .strict();
 
 export const RotateRelayShareLinkPayload = RelayShareLinkMutationPayload;
-export type RotateRelayShareLinkPayload = z.infer<typeof RotateRelayShareLinkPayload>;
 
 export const RevokeRelayShareLinkPayload = RelayShareLinkMutationPayload;
-export type RevokeRelayShareLinkPayload = z.infer<typeof RevokeRelayShareLinkPayload>;
 
 export const RetuneRelayShareLinkPayload = RelayShareLinkMutationPayload.extend({
-  access: RELAY_SHARE_LINK_ACCESS,
+  access: SHARE_ACCESS,
   preserveUrl: z.boolean().optional(),
 });
-export type RetuneRelayShareLinkPayload = z.infer<typeof RetuneRelayShareLinkPayload>;
 
 export const RelayShareLinkDependentConflict = z.object({
   ok: z.literal(false),
   code: z.literal("dependents_changed"),
   dependents: z.array(RelayShareLinkDependent).max(1000),
 });
-export type RelayShareLinkDependentConflict = z.infer<typeof RelayShareLinkDependentConflict>;
 
 export const RelayShareLinkCreateResponse = CreateRelayShareLinkResult.extend({
   ok: z.literal(true),
@@ -5684,7 +5446,7 @@ export const RelayShareDiscussionAppendResponse = AppendRelayShareDiscussionResu
   ok: z.literal(true),
 }).strict();
 
-const RelayShareDiscussionTargetPayload = z
+export const RelayShareDiscussionTargetPayload = z
   .object({ workspaceId: WORKSPACE_ID, shareId: OPAQUE_ID })
   .strict();
 
@@ -5701,18 +5463,6 @@ export const BlockRelayShareDiscussionPrincipalPayload = RelayShareDiscussionTar
 export type BlockRelayShareDiscussionPrincipalPayload = z.infer<
   typeof BlockRelayShareDiscussionPrincipalPayload
 >;
-
-export const UnblockRelayShareDiscussionPrincipalPayload =
-  BlockRelayShareDiscussionPrincipalPayload;
-export type UnblockRelayShareDiscussionPrincipalPayload = z.infer<
-  typeof UnblockRelayShareDiscussionPrincipalPayload
->;
-
-export const PauseRelayShareDiscussionPayload = RelayShareDiscussionTargetPayload;
-export type PauseRelayShareDiscussionPayload = z.infer<typeof PauseRelayShareDiscussionPayload>;
-
-export const ResumeRelayShareDiscussionPayload = RelayShareDiscussionTargetPayload;
-export type ResumeRelayShareDiscussionPayload = z.infer<typeof ResumeRelayShareDiscussionPayload>;
 
 const RelayShareDiscussionDeleteTombstone = z
   .object({
@@ -5903,20 +5653,15 @@ export type ShareProposalState = z.infer<typeof ShareProposalState>;
 export const ShareProposalOperation = z.enum(["write", "delete"]);
 export type ShareProposalOperation = z.infer<typeof ShareProposalOperation>;
 
-export const ListShareProposalsPayload = z.object({
-  // The GRANTER's own workspace. A share view is refused this channel.
-  workspaceId: WORKSPACE_ID,
-});
-export type ListShareProposalsPayload = z.infer<typeof ListShareProposalsPayload>;
-
+const ShareProposalOpIndex = z
+  .number()
+  .int()
+  .nonnegative()
+  .max(MAX_SHARE_PROPOSAL_OPS - 1);
 const ShareProposalFileRow = z.object({
   // Position in the submit, dense from 0, so the last valid index is one
   // below the number of files a submit may carry.
-  opIndex: z
-    .number()
-    .int()
-    .nonnegative()
-    .max(MAX_SHARE_PROPOSAL_OPS - 1),
+  opIndex: ShareProposalOpIndex,
   path: PATH_STRING,
   operation: ShareProposalOperation,
   // The granter's copy changed since the recipient sent this. Accepting still
@@ -5986,11 +5731,7 @@ export const ReadShareProposalFileContentPayload = z.object({
   // Which file, by its position in the submit. The renderer never names a
   // path: a path from the renderer is a path this process would then read, and
   // the granter's own files are what it would read them from.
-  opIndex: z
-    .number()
-    .int()
-    .nonnegative()
-    .max(MAX_SHARE_PROPOSAL_OPS - 1),
+  opIndex: ShareProposalOpIndex,
 });
 export type ReadShareProposalFileContentPayload = z.infer<
   typeof ReadShareProposalFileContentPayload
@@ -6014,32 +5755,14 @@ export const SettleShareProposalPayload = z.object({
   decision: z.enum(["accept", "decline"]),
   // Optional subset of op indices to accept. Omitted means all remaining open
   // files (accept) or declining the remaining open proposal (decline).
-  opIndices: z
-    .array(
-      z
-        .number()
-        .int()
-        .nonnegative()
-        .max(MAX_SHARE_PROPOSAL_OPS - 1),
-    )
-    .min(1)
-    .max(MAX_SHARE_PROPOSAL_OPS)
-    .optional(),
+  opIndices: z.array(ShareProposalOpIndex).min(1).max(MAX_SHARE_PROPOSAL_OPS).optional(),
 });
 export type SettleShareProposalPayload = z.infer<typeof SettleShareProposalPayload>;
 
 export const SettleShareProposalResult = z.object({
   state: z.enum(["open", "accepted", "declined"]),
-  remainingOps: z.number().int().nonnegative().optional(),
 });
 export type SettleShareProposalResult = z.infer<typeof SettleShareProposalResult>;
-
-export const SubmitShareChangesPayload = z.object({
-  // The SHARE VIEW. Main resolves the share and its pinned grant from the
-  // registry; a client-supplied share id is never trusted.
-  workspaceId: WORKSPACE_ID,
-});
-export type SubmitShareChangesPayload = z.infer<typeof SubmitShareChangesPayload>;
 
 // What a successful submit did. The new proposal's id is not among these
 // facts: the surface re-reads its own sent changes right after, and an id that
@@ -6099,13 +5822,6 @@ export async function resolveSubmitShareChangesResult(
     });
   }
 }
-
-export const PushShareDirectWritesPayload = z.object({
-  // The SHARE VIEW, resolved to its share and pinned grant in main, like
-  // SubmitShareChangesPayload.
-  workspaceId: WORKSPACE_ID,
-});
-export type PushShareDirectWritesPayload = z.infer<typeof PushShareDirectWritesPayload>;
 
 // A new Collection's batch is the largest write: its schema, an automations
 // file, and 500 records.
@@ -6191,11 +5907,6 @@ export interface ShareDirectWriteAnswerDelivery {
   acknowledge(): Promise<boolean>;
   release(): Promise<boolean>;
 }
-
-export const ListMyShareChangesPayload = z.object({
-  workspaceId: WORKSPACE_ID,
-});
-export type ListMyShareChangesPayload = z.infer<typeof ListMyShareChangesPayload>;
 
 export const MyShareChangeRow = z.object({
   proposalId: SHARE_PROPOSAL_ID,
@@ -6528,6 +6239,8 @@ export type GetCollectionAutomationRunResult =
 export const ListServerAutomationRunsPayload = ListCollectionAutomationRunsPayload;
 export type ListServerAutomationRunsPayload = z.infer<typeof ListServerAutomationRunsPayload>;
 export type ListServerAutomationRunsResult = {
+  /** The relay could not be reached. No run was confirmed missing. */
+  offline?: true;
   runs: CollectionAutomationRun[] | null;
   next: string | null;
   reason?: string;
@@ -6669,7 +6382,6 @@ const SET_ASIDE_DRAFT_KEY = z
   .regex(/^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/);
 export const SetAsideDraftFile = z.object({ key: SET_ASIDE_DRAFT_KEY, raw: z.string() }).strict();
 export type SetAsideDraftFile = z.infer<typeof SetAsideDraftFile>;
-export const SetAsideDraftFiles = z.array(SetAsideDraftFile);
 export const SetAsideDraftChange = z
   .object({
     key: SET_ASIDE_DRAFT_KEY,
@@ -6825,18 +6537,17 @@ export const KeptAutomationFieldShape = z
     recordId: z.union([z.string(), z.number()]).nullable(),
   })
   .strict();
+const RestoredFile = z.object({
+  path: PATH_STRING,
+  restoredMomentId: OPAQUE_ID,
+  removed: z.boolean().optional(),
+});
 export const StopAndRestoreResult = z.discriminatedUnion("status", [
   z
     .object({
       status: z.literal("restored"),
       // Each file put back, with the forward moment its Undo restores before.
-      restored: z.array(
-        z.object({
-          path: PATH_STRING,
-          restoredMomentId: OPAQUE_ID,
-          removed: z.boolean().optional(),
-        }),
-      ),
+      restored: z.array(RestoredFile),
       // Files left for the owner to check, each with why.
       review: z.array(
         z.discriminatedUnion("reason", [
@@ -6900,9 +6611,7 @@ export const PendingStopAndRestoresResult = z.array(
     label: z.string(),
     filesUndone: z.boolean(),
     undoingFiles: z.boolean().optional(),
-    receipts: z.array(
-      z.object({ path: PATH_STRING, restoredMomentId: OPAQUE_ID, removed: z.boolean().optional() }),
-    ),
+    receipts: z.array(RestoredFile),
     result: StopAndRestoreResult,
   }),
 );
@@ -6941,15 +6650,7 @@ export type UndoStopAndRestorePayload = z.infer<typeof UndoStopAndRestorePayload
 export const UndoStopAndRestoreResult = z
   .object({
     errorMessage: z.string().max(2_000).nullable(),
-    recovered: z
-      .array(
-        z.object({
-          path: PATH_STRING,
-          restoredMomentId: OPAQUE_ID,
-          removed: z.boolean().optional(),
-        }),
-      )
-      .optional(),
+    recovered: z.array(RestoredFile).optional(),
     // Outcomes identify the submitted restore moment, newest first.
     files: z.array(
       z.discriminatedUnion("kind", [
@@ -7010,17 +6711,11 @@ export type ListAutomationHoldsResult = CollectionAutomationHolds;
 
 // Steps the owner's self-hosted server holds for Allow. Read apart from this
 // computer's own holds, so showing those never waits on the server.
-export const ListServerAutomationHoldsPayload = z.object({ workspaceId: WORKSPACE_ID });
-export type ListServerAutomationHoldsPayload = z.infer<typeof ListServerAutomationHoldsPayload>;
 export type ListServerAutomationHoldsResult = { holds: CollectionAutomationHolds["holds"] };
 
 // After the saved verdicts could not be read, hold every step the roster
 // allows now. "roster-unknown" means dohc cannot check who can edit yet.
-export const ResetAutomationHoldsPayload = z.object({ workspaceId: WORKSPACE_ID });
-export type ResetAutomationHoldsPayload = z.infer<typeof ResetAutomationHoldsPayload>;
 export type ResetAutomationHoldsResult = { status: "reset" | "roster-unknown" };
-export const RevealAutomationHoldsPayload = z.object({ workspaceId: WORKSPACE_ID });
-export type RevealAutomationHoldsPayload = z.infer<typeof RevealAutomationHoldsPayload>;
 // Dismisses the stopped-steps notice. `seq` names each step's verdict the
 // person saw, so a step that stopped again since keeps its notice.
 export const DismissAutomationStopsPayload = z.object({
@@ -7219,8 +6914,19 @@ export type PressAutomationButtonResult =
   | { busy: true; reason: string };
 
 /** Main to the pressing window: the engine settled the press's run. */
+export const AutomationRunSettledEvent = z.object({
+  workspaceId: z.string(),
+  claimId: z.string(),
+  outcome: z.enum(["done", "skipped", "failed", "ended"]),
+  error: z.string().nullable(),
+});
 export type AutomationRunSettledEvent = PressSettled & { workspaceId: string };
 /** Main to the pressing window: the run waits, and why. */
+export const AutomationRunWaitingEvent = z.object({
+  workspaceId: z.string(),
+  claimId: z.string(),
+  reason: z.enum(Object.keys(PRESS_WAITING) as (keyof typeof PRESS_WAITING)[]),
+});
 export type AutomationRunWaitingEvent = {
   workspaceId: string;
   claimId: string;
@@ -7317,8 +7023,6 @@ export const RefreshSharedViewResult = z.discriminatedUnion("ok", [
 ]);
 export type RefreshSharedViewResult = z.infer<typeof RefreshSharedViewResult>;
 
-export const CheckSharedViewAccessPayload = WorkspaceIdPayload;
-export type CheckSharedViewAccessPayload = z.infer<typeof CheckSharedViewAccessPayload>;
 export const CheckSharedViewAccessResult = z.object({
   status: z.enum(["current", "ended", "unverified", "needs-reopen"]),
   access: z.enum(["view", "comment", "edit"]).optional(),
@@ -7421,7 +7125,7 @@ export const sharedViewAccessOperations = {
       reason: "The handler owns the workspace operation so stale checks reply unverified.",
     },
     channel: "desktop:check-shared-view-access",
-    payload: CheckSharedViewAccessPayload,
+    payload: WorkspaceIdPayload,
     result: CheckSharedViewAccessResult,
     guard: "trusted-sender",
   },
@@ -7780,10 +7484,6 @@ export const ChatDispatchStateForThreadResult = z
   .strict();
 export type ChatDispatchStateForThreadResult = z.infer<typeof ChatDispatchStateForThreadResult>;
 
-export type RetryStoppedRunResult = Awaited<
-  ReturnType<OperationBridge<typeof stoppedRunOperations>["retryStoppedRun"]>
->;
-
 export const RunnerSelfTestResult = z
   .object({
     ok: z.boolean(),
@@ -7798,9 +7498,7 @@ export const RunnerSelfTestResult = z
   .strict();
 export type RunnerSelfTestResult = z.infer<typeof RunnerSelfTestResult>;
 
-export const DesktopUserSettings = DesktopUserSettingsSchema;
 export const DesktopUserSettingsResult = DesktopUserSettingsResultSchema;
-export type DesktopUserSettings = DesktopUserSettingsType;
 export type DesktopUserSettingsResult = DesktopUserSettingsResultType;
 
 // `base` is the settings the caller changed. Main writes only the difference,
@@ -7843,11 +7541,7 @@ export const SetUserSettingsPayload = z
   .strict();
 export type SetUserSettingsPayload = z.infer<typeof SetUserSettingsPayload>;
 
-export const WorkspaceSettings = WorkspaceSettingsSchema;
-export const WorkspaceSettingsPatch = WorkspaceSettingsPatchSchema;
 export const WorkspaceSettingsResult = WorkspaceSettingsResultSchema;
-export type WorkspaceSettings = WorkspaceSettingsType;
-export type WorkspaceSettingsPatch = WorkspaceSettingsPatchType;
 export type WorkspaceSettingsResult = WorkspaceSettingsResultType;
 
 export const WorkspaceSettingsPayload = z
@@ -8260,6 +7954,44 @@ export const CurrentWorkTarget = z.discriminatedUnion("kind", [
     .strict(),
 ]);
 export type CurrentWorkTarget = z.infer<typeof CurrentWorkTarget>;
+const RequiredCopy = z.enum(["starting-copy", "other-version"]).optional();
+/** Where a file that needs a large transfer is on its way between computers. */
+export const LargeFileSync = z.discriminatedUnion("state", [
+  z.object({ state: z.literal("local") }).strict(),
+  z.object({ state: z.literal("paused") }).strict(),
+  z.object({ state: z.literal("unknown") }).strict(),
+  // The relay has no upload for this file yet.
+  z.object({ state: z.literal("waiting") }).strict(),
+  z
+    .object({
+      state: z.literal("moving"),
+      percent: z.number().int().min(0).max(100),
+      requiredCopy: RequiredCopy,
+    })
+    .strict(),
+  // The server has it, and this computer doesn't yet.
+  z.object({ state: z.literal("sent") }).strict(),
+  z.object({ state: z.literal("unsupported"), requiredCopy: RequiredCopy }).strict(),
+  z
+    .object({
+      state: z.literal("no-room"),
+      byteLength: USAGE_COUNT,
+      requiredCopy: RequiredCopy,
+      usage: z.object({ usedBytes: USAGE_COUNT, limitBytes: USAGE_COUNT }).strict(),
+    })
+    .strict(),
+  z.object({ state: z.literal("refused"), requiredCopy: RequiredCopy }).strict(),
+]);
+export type LargeFileSync = z.infer<typeof LargeFileSync>;
+export const MAX_MISSING_WIDGETS = 512;
+export const LargeFileSyncResult = z
+  .object({
+    files: z.array(z.object({ path: PATH_STRING, sync: LargeFileSync }).strict()),
+    missing: z.array(z.object({ reference: WorkReference, sync: LargeFileSync }).strict()),
+  })
+  .strict();
+export type LargeFileSyncResult = z.infer<typeof LargeFileSyncResult>;
+
 export const workLinkOperations = {
   makeMessageLink: {
     capabilityId: "chat.message.link",
@@ -8288,14 +8020,22 @@ export const workLinkOperations = {
     guard: "active-workspace",
     inactiveMessage: "This window changed workspaces.",
   },
-  // The files too large to sync, which stay on this computer.
+  // The files over 10 MB that aren't on every computer yet. `references` are the widgets
+  // that found no file, and those still waiting for one from another computer come back.
   listLargeFiles: {
     capabilityId: "file.list",
     reads: true,
     scope: "workspace",
     channel: "desktop:list-large-files",
-    payload: z.object({ workspaceId: WORKSPACE_ID }).strict(),
-    result: z.object({ paths: z.array(PATH_STRING) }).strict(),
+    payload: z
+      .object({
+        workspaceId: WORKSPACE_ID,
+        versionId: z.string().min(1).max(512),
+        paths: z.array(PATH_STRING).max(MAX_MISSING_WIDGETS),
+        references: z.array(WorkReference).max(MAX_MISSING_WIDGETS),
+      })
+      .strict(),
+    result: LargeFileSyncResult,
     guard: "active-workspace",
     inactiveMessage: "This window changed workspaces.",
   },
@@ -8518,7 +8258,7 @@ export const RefusalCoordinate = z.union([
   z.object({
     originId: z.string(),
     originSeq: z.number().int(),
-    reasonSha256: z.string().regex(/^[0-9a-f]{64}$/u),
+    reasonSha256: Sha256Hex,
   }),
   z.object({
     obligationOrder: z.number().int().positive(),
@@ -8960,31 +8700,32 @@ export const WaitingAgentQuestions = z.strictObject({
   complete: z.boolean(),
 });
 export type WaitingAgentQuestions = z.infer<typeof WaitingAgentQuestions>;
+const canvasThreadGuard = {
+  scope: "workspace",
+  guard: "active-workspace",
+  inactiveMessage: "Open this home to use its agent threads.",
+} as const;
 export const canvasThreadOperations = {
   listCanvasThreads: {
     capabilityId: "agent.thread.canvas.read",
-    scope: "workspace",
+    ...canvasThreadGuard,
     channel: "desktop:list-canvas-threads",
     payload: z.strictObject(CanvasThreadScope),
     // null means this account cannot use private threads here. An owner with none gets [].
     result: z.array(CanvasThreadLink).nullable(),
-    guard: "active-workspace",
-    inactiveMessage: "Open this home to use its agent threads.",
   },
   readCanvasThreadWork: {
     capabilityId: "agent.thread.canvas.read",
-    scope: "workspace",
+    ...canvasThreadGuard,
     channel: "desktop:read-canvas-thread-work",
     // `fresh` shares no answer that another read got just before.
     payload: z.strictObject({ workspaceId: z.string().min(1), fresh: z.boolean().optional() }),
     // Every thread linked to a canvas of this home.
     result: z.array(CanvasThreadWork),
-    guard: "active-workspace",
-    inactiveMessage: "Open this home to use its agent threads.",
   },
   linkCanvasThread: {
     capabilityId: "agent.thread.canvas.manage",
-    scope: "workspace",
+    ...canvasThreadGuard,
     channel: "desktop:link-canvas-thread",
     payload: z.strictObject({
       ...CanvasThreadScope,
@@ -9009,12 +8750,10 @@ export const canvasThreadOperations = {
       bounds: CanvasThreadBounds,
     }),
     result: CanvasThreadLink,
-    guard: "active-workspace",
-    inactiveMessage: "Open this home to use its agent threads.",
   },
   moveCanvasThread: {
     capabilityId: "agent.thread.canvas.manage",
-    scope: "workspace",
+    ...canvasThreadGuard,
     channel: "desktop:move-canvas-thread",
     payload: z.strictObject({
       ...CanvasThreadScope,
@@ -9025,13 +8764,10 @@ export const canvasThreadOperations = {
     }),
     // False when `from` no longer holds.
     result: z.boolean(),
-
-    guard: "active-workspace",
-    inactiveMessage: "Open this home to use its agent threads.",
   },
   unlinkCanvasThread: {
     capabilityId: "agent.thread.canvas.manage",
-    scope: "workspace",
+    ...canvasThreadGuard,
     channel: "desktop:unlink-canvas-thread",
     // Null when `from` no longer holds.
     result: z.strictObject({ undoUntil: z.number() }).nullable(),
@@ -9041,56 +8777,43 @@ export const canvasThreadOperations = {
       // With this, the thread goes only while it still lies here.
       from: CanvasThreadBounds.optional(),
     }),
-
-    guard: "active-workspace",
-    inactiveMessage: "Open this home to use its agent threads.",
   },
   readCanvasThread: {
     capabilityId: "agent.thread.canvas.read",
-    scope: "workspace",
+    ...canvasThreadGuard,
     channel: "desktop:read-canvas-thread",
     payload: z.strictObject(CanvasThreadTarget),
     result: z.union([CanvasThreadView, z.strictObject({ accessProblem: z.string() })]),
-    guard: "active-workspace",
-    inactiveMessage: "Open this home to use its agent threads.",
   },
   sendCanvasThread: {
     capabilityId: "agent.thread.canvas.send",
-    scope: "workspace",
+    ...canvasThreadGuard,
     channel: "desktop:send-canvas-thread",
     payload: z.strictObject({
       ...CanvasThreadTarget,
       message: z.string().trim().min(1),
       requestId: z.uuid(),
     }),
-
-    guard: "active-workspace",
-    inactiveMessage: "Open this home to use its agent threads.",
   },
   openCanvasThread: {
     capabilityId: "agent.thread.canvas.open",
-    scope: "workspace",
+    ...canvasThreadGuard,
     channel: "desktop:open-canvas-thread",
     payload: z.strictObject(CanvasThreadTarget),
-
-    guard: "active-workspace",
-    inactiveMessage: "Open this home to use its agent threads.",
   },
   readCanvasThreadQuestion: {
     capabilityId: "agent.thread.canvas.read",
-    scope: "workspace",
+    ...canvasThreadGuard,
     channel: "desktop:read-canvas-thread-question",
     payload: z.strictObject({
       ...CanvasThreadTarget,
       requestId: AgentThreadQuestionTarget.requestId,
     }),
     result: AgentThreadQuestionBox,
-    guard: "active-workspace",
-    inactiveMessage: "Open this home to use its agent threads.",
   },
   answerCanvasThreadQuestion: {
     capabilityId: "agent.thread.canvas.send",
-    scope: "workspace",
+    ...canvasThreadGuard,
     channel: "desktop:answer-canvas-thread-question",
     payload: z.strictObject({
       ...CanvasThreadTarget,
@@ -9098,8 +8821,6 @@ export const canvasThreadOperations = {
       answers: AgentThreadAnswers,
     }),
     result: z.strictObject({ status: z.enum(["answered", "already-answered", "closed"]) }),
-    guard: "active-workspace",
-    inactiveMessage: "Open this home to use its agent threads.",
   },
 } as const;
 export const agentThreadOperations = {
@@ -9720,16 +9441,13 @@ const ARTIFACT_ASSET_DESCRIPTOR: z.ZodType<ArtifactAssetDescriptor> = z.object({
   mimeType: z.string().min(1),
   created: z.number().int().nonnegative(),
   ref: SAFE_RELATIVE_PATH,
-  sha256: z.string().regex(/^[0-9a-f]{64}$/),
+  sha256: Sha256Hex,
   lastRetrieved: z.number().int().nonnegative().optional(),
   version: z.number().int().nonnegative().optional(),
 });
 
 export const OpenEngineYDocSessionPayload = z.object({
-  allowLossySourceSha256: z
-    .string()
-    .regex(/^[0-9a-f]{64}$/u)
-    .optional(),
+  allowLossySourceSha256: Sha256Hex.optional(),
   workspaceId: WORKSPACE_ID,
   sessionId: ENGINE_YDOC_SESSION_ID,
   path: PATH_STRING,
@@ -9753,10 +9471,7 @@ export const engineYDocAdmissionOperations = {
 } satisfies OperationTable;
 
 export const RetryEngineYDocSavePayload = z.object({
-  allowLossySourceSha256: z
-    .string()
-    .regex(/^[0-9a-f]{64}$/u)
-    .optional(),
+  allowLossySourceSha256: Sha256Hex.optional(),
   workspaceId: WORKSPACE_ID,
   path: PATH_STRING,
   // Save it again, on a document whose file was deleted outside dohc: main
@@ -10388,6 +10103,12 @@ export const windowEvents = {
     payload: CollectionCopyChangedEvent,
     audience: "workspace",
   },
+  // An action started or stopped waiting for a person's yes.
+  actionRequestsChanged: {
+    channel: "desktop:action-requests-changed",
+    payload: WorkspaceIdPayload,
+    audience: "workspace",
+  },
   // A private copy's merge started or stopped waiting for a person's answer.
   privateCopyReviewsChanged: {
     channel: "desktop:private-copy-reviews-changed",
@@ -10482,7 +10203,7 @@ export interface DohcDesktopBridge
         delivery?: "pending" | "accepted" | "refused";
         reason?: string;
       }
-    | import("@dohc/cli/creation").CreationPartial
+    | (import("@dohc/cli/creation").CreationPartial & { retryName?: string })
   >;
   // OS drag-in: maps dropped File objects to absolute paths via
   // webUtils.getPathForFile in the PRELOAD (sandboxed renderers have no
@@ -10499,9 +10220,6 @@ export interface DohcDesktopBridge
   queryCollectionRecords(
     payload: QueryCollectionRecordsPayload,
   ): Promise<QueryCollectionRecordsResult>;
-  getCollectionRecordHistory(
-    payload: GetCollectionRecordHistoryPayload,
-  ): Promise<GetCollectionRecordHistoryResult>;
   readWorkspaceDatabase(payload: ReadWorkspaceDatabasePayload): Promise<DatabaseSnapshotResult>;
   readWorkspaceDatabasePage(payload: ReadWorkspaceDatabasePagePayload): Promise<DatabasePageResult>;
   applyDatabaseEdit(payload: ApplyDatabaseEditPayload): Promise<DatabaseEditResult>;
@@ -10552,11 +10270,9 @@ export interface DohcDesktopBridge
     payload: ConfirmCollectionAutomationStepPayload,
   ): Promise<ConfirmCollectionAutomationStepResult>;
   listAutomationHolds(payload: ListAutomationHoldsPayload): Promise<ListAutomationHoldsResult>;
-  listServerAutomationHolds(
-    payload: ListServerAutomationHoldsPayload,
-  ): Promise<ListServerAutomationHoldsResult>;
-  resetAutomationHolds(payload: ResetAutomationHoldsPayload): Promise<ResetAutomationHoldsResult>;
-  revealAutomationHolds(payload: RevealAutomationHoldsPayload): Promise<void>;
+  listServerAutomationHolds(payload: WorkspaceIdPayload): Promise<ListServerAutomationHoldsResult>;
+  resetAutomationHolds(payload: WorkspaceIdPayload): Promise<ResetAutomationHoldsResult>;
+  revealAutomationHolds(payload: WorkspaceIdPayload): Promise<void>;
   dismissAutomationStops(payload: DismissAutomationStopsPayload): Promise<void>;
   automationShareImpact(
     payload: AutomationShareImpactPayload,

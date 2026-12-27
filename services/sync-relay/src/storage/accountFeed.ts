@@ -177,15 +177,15 @@ export function accountDeletedPageRows(
   );
 }
 
-/** The journal's accepted edits in (after, through], at most `limit`, in cursor order, with the path each was accepted at. */
+/** The journal's accepted edits in (after, through], at most `limit`, in cursor order, with the path each was accepted at and when. */
 export function accountFeedJournalRows(
   storage: StorageContext,
   input: { workspaceId: string; after: number; through: number; limit: number },
-): Array<{ journalCursor: number; objectId: string; path: string }> {
+): Array<{ journalCursor: number; objectId: string; path: string; receivedAtMs: number }> {
   return storage.readTx(() =>
     storage.db
       .prepare(
-        `SELECT journal_cursor, object_id, current_path FROM sync_relay_live_update_journal
+        `SELECT journal_cursor, object_id, current_path, received_at_ms FROM sync_relay_live_update_journal
      WHERE workspace_id = ? AND journal_cursor > ? AND journal_cursor <= ? ORDER BY journal_cursor LIMIT ?`,
       )
       .all(input.workspaceId, input.after, input.through, input.limit)
@@ -193,6 +193,7 @@ export function accountFeedJournalRows(
         journalCursor: Number(row.journal_cursor),
         objectId: String(row.object_id),
         path: String(row.current_path),
+        receivedAtMs: Number(row.received_at_ms),
       })),
   );
 }

@@ -1,6 +1,7 @@
+import { replaceStagedDirectory } from "./replace-staged-directory.mjs";
 import { execFile } from "node:child_process";
 import { createHash } from "node:crypto";
-import { chmod, cp, mkdir, mkdtemp, readFile, rename, rm, stat, writeFile } from "node:fs/promises";
+import { chmod, cp, mkdir, mkdtemp, readFile, rm, stat, writeFile } from "node:fs/promises";
 import { createRequire } from "node:module";
 import { dirname, join, resolve } from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
@@ -260,7 +261,7 @@ export async function stageAppCompiler(options = {}) {
   const files = stagedFiles(platform, arch);
   if (!files) return { supported: false };
   const destination = resolve(options.destination ?? join(desktopRoot, "resources/app-compiler"));
-  const sourceRoot = resolve(options.desktopRoot ?? desktopRoot);
+  const sourceRoot = desktopRoot;
   const pinned = PINNED_NODE[`${platform}-${arch}`];
   // A temporary destination reuses the copy that development staging keeps.
   const stagedNodePaths = pinned
@@ -410,29 +411,7 @@ export async function stageAppCompiler(options = {}) {
       await requireAppCompiler(destination, platform, arch);
       return { supported: true, destination, changed: false };
     }
-    const exists = await stat(destination).then(
-      () => true,
-      (error) => {
-        if (error.code === "ENOENT") return false;
-        throw error;
-      },
-    );
-    const previous = `${staging}.previous`;
-    if (exists) await rename(destination, previous);
-    try {
-      await rename(staging, destination);
-    } catch (error) {
-      if (exists) await rename(previous, destination);
-      throw error;
-    }
-    // Executing files can keep a replaced tree open on Windows. Preserve its
-    // location for the build owner instead of failing the successful staging.
-    const retained = exists
-      ? await rm(previous, { recursive: true, force: true }).then(
-          () => null,
-          () => previous,
-        )
-      : null;
+    const retained = await replaceStagedDirectory(staging, destination);
     return { supported: true, destination, changed: true, retained };
   } finally {
     await rm(staging, { recursive: true, force: true });

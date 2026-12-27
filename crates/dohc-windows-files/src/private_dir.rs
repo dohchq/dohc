@@ -25,8 +25,7 @@ use windows_sys::Win32::Security::{
 };
 use windows_sys::Win32::Storage::FileSystem::{
     CreateDirectoryW, FILE_ALL_ACCESS, FILE_FLAG_BACKUP_SEMANTICS, FILE_FLAG_OPEN_REPARSE_POINT,
-    FILE_LIST_DIRECTORY, FILE_READ_ATTRIBUTES, FILE_REMOTE_PROTOCOL_INFO, FILE_SHARE_READ,
-    FILE_SHARE_WRITE, FileRemoteProtocolInfo, GetFileInformationByHandleEx,
+    FILE_LIST_DIRECTORY, FILE_READ_ATTRIBUTES, FILE_SHARE_READ, FILE_SHARE_WRITE,
     GetVolumeInformationByHandleW, READ_CONTROL, WRITE_DAC,
 };
 use windows_sys::Win32::System::Threading::{GetCurrentProcess, OpenProcessToken};
@@ -287,7 +286,12 @@ fn make_private_dir(
         }
         None => None,
     };
-    let left_id = left.as_ref().and_then(|left| file_id(left).ok());
+    // Never descend into the folder we promised to leave alone if we
+    // cannot establish which directory entry names it.
+    let left_id = left
+        .as_ref()
+        .map(|folder| required_identity(folder, system))
+        .transpose()?;
     if !folder_private {
         let protected = PROTECTED_DACL_SECURITY_INFORMATION;
         match set_security(&folder, protected, private.dacl()?, system) {
@@ -425,10 +429,15 @@ pub(crate) fn file_id(item: &File) -> io::Result<String> {
     Ok(format!("{volume:016x}-{file_id}"))
 }
 
+fn required_identity(item: &File, system: &System) -> io::Result<String> {
+    system.fails(Call::Identity)?;
+    file_id(item)
+}
+
 /// [`file_id`] as `system` answers it: `None` on a volume that keeps no
 /// file IDs.
 pub(crate) fn identity(item: &File, system: &System) -> io::Result<Option<String>> {
-    match system.fails(Call::Identity).and_then(|()| file_id(item)) {
+    match required_identity(item, system) {
         Ok(id) => Ok(Some(id)),
         Err(err) if unsupported(&err) => Ok(None),
         Err(err) => Err(err),
@@ -642,24 +651,11 @@ fn create_dir(path: &Path, private: Option<&PrivateDescriptor>) -> io::Result<()
 /// with persistent ACLs.
 pub(crate) fn keeps_dacl(item: &File) -> io::Result<bool> {
     let handle = item.as_raw_handle() as HANDLE;
-    let mut remote = FILE_REMOTE_PROTOCOL_INFO::default();
-    // SAFETY: The handle is open and the output is writable for this
-    // synchronous call, which retains neither. Only an item on a network
-    // share has a remote protocol.
-    #[allow(unsafe_code)]
-    let on_share = unsafe {
-        GetFileInformationByHandleEx(
-            handle,
-            FileRemoteProtocolInfo,
-            std::ptr::from_mut(&mut remote).cast(),
-            size_of::<FILE_REMOTE_PROTOCOL_INFO>() as u32,
-        )
-    } != 0;
-    if on_share {
+    if crate::file_id::on_share(item) {
         return Ok(false);
     }
     let mut flags = 0;
-    // SAFETY: As above. Windows writes only the flags.
+    // SAFETY: The live handle is borrowed for the call. Windows writes only the flags.
     #[allow(unsafe_code)]
     let read = unsafe {
         GetVolumeInformationByHandleW(
@@ -865,7 +861,9 @@ fn check_items(
             }
             item => item?,
         };
-        if left_id.is_some() && file_id(&item).ok().as_deref() == left_id {
+        if let Some(left_id) = left_id
+            && required_identity(&item, system)? == left_id
+        {
             continue;
         }
         let security = Security::read(&item, system)?;
@@ -932,6 +930,32 @@ unsafe impl Send for PrivateDescriptor {}
 #[allow(unsafe_code)]
 unsafe impl Sync for PrivateDescriptor {}
 
+pub(crate) fn descriptor_from_sddl(sddl: &str) -> io::Result<Local<core::ffi::c_void>> {
+    if sddl.contains('\0') {
+        return Err(io::Error::new(
+            io::ErrorKind::InvalidData,
+            "a DACL contains a null character",
+        ));
+    }
+    let sddl: Vec<u16> = sddl.encode_utf16().chain([0]).collect();
+    let mut descriptor = std::ptr::null_mut();
+    // SAFETY: The string ends with one null and outlives this synchronous
+    // call. The descriptor it returns is freed once, by `Local`.
+    #[allow(unsafe_code)]
+    let converted = unsafe {
+        ConvertStringSecurityDescriptorToSecurityDescriptorW(
+            sddl.as_ptr(),
+            SDDL_REVISION_1,
+            &mut descriptor,
+            std::ptr::null_mut(),
+        )
+    };
+    if converted == 0 {
+        return Err(io::Error::last_os_error());
+    }
+    Ok(Local(descriptor))
+}
+
 impl PrivateDescriptor {
     /// This process's descriptor, made once: parsing it costs more than the
     /// rest of an open that finds the folder private.
@@ -947,24 +971,8 @@ impl PrivateDescriptor {
     fn new() -> io::Result<Self> {
         let user = current_user()?;
         let sddl = format!("D:P(A;OICI;FA;;;SY)(A;OICI;FA;;;BA)(A;OICI;FA;;;{user})");
-        let sddl: Vec<u16> = sddl.encode_utf16().chain([0]).collect();
-        let mut descriptor = std::ptr::null_mut();
-        // SAFETY: The string ends with one null and outlives this synchronous
-        // call. The descriptor it returns is freed once, by `Local`.
-        #[allow(unsafe_code)]
-        let converted = unsafe {
-            ConvertStringSecurityDescriptorToSecurityDescriptorW(
-                sddl.as_ptr(),
-                SDDL_REVISION_1,
-                &mut descriptor,
-                std::ptr::null_mut(),
-            )
-        };
-        if converted == 0 {
-            return Err(io::Error::last_os_error());
-        }
         Ok(Self {
-            descriptor: Local(descriptor),
+            descriptor: descriptor_from_sddl(&sddl)?,
             user,
         })
     }
@@ -1089,7 +1097,7 @@ pub(crate) fn local_string(text: Local<u16>) -> String {
     }
 }
 
-fn wide(path: &Path) -> io::Result<Vec<u16>> {
+pub(crate) fn wide(path: &Path) -> io::Result<Vec<u16>> {
     let mut value: Vec<u16> = path.as_os_str().encode_wide().collect();
     if value.contains(&0) {
         return Err(io::Error::new(
@@ -1105,17 +1113,12 @@ fn wide(path: &Path) -> io::Result<Vec<u16>> {
 pub(crate) mod tests {
     use super::*;
     use dohc_test_scratch::ScratchDir;
-    use std::ffi::OsStr;
-    use std::path::PathBuf;
     use windows_sys::Win32::Security::Authorization::{
-        ConvertSecurityDescriptorToStringSecurityDescriptorW, ConvertStringSidToSidW,
-        GetEffectiveRightsFromAclW, NO_MULTIPLE_TRUSTEE, TRUSTEE_IS_SID,
+        ConvertStringSidToSidW, GetEffectiveRightsFromAclW, NO_MULTIPLE_TRUSTEE, TRUSTEE_IS_SID,
         TRUSTEE_IS_WELL_KNOWN_GROUP, TRUSTEE_W,
     };
     use windows_sys::Win32::Security::SetFileSecurityW;
-    use windows_sys::Win32::Storage::FileSystem::{
-        DELETE, FILE_BASIC_INFO, FILE_DELETE_CHILD, FileBasicInfo,
-    };
+    use windows_sys::Win32::Storage::FileSystem::{DELETE, FILE_DELETE_CHILD};
 
     const ENGINE: &str = ".dohc/engine";
     const DB: &str = ".dohc/engine/engine.db";
@@ -1185,34 +1188,7 @@ pub(crate) mod tests {
     /// The DACL of the item at `path` in SDDL, read without following a link.
     fn sddl(path: &Path) -> String {
         let item = open(path, READ_CONTROL, FILE_FLAG_OPEN_REPARSE_POINT).expect("item");
-        let mut descriptor = std::ptr::null_mut();
-        let mut text = std::ptr::null_mut();
-        // SAFETY: Each call is synchronous, and each string or descriptor
-        // Windows returns is freed once, by `Local`, after its last use.
-        #[allow(unsafe_code)]
-        unsafe {
-            let status = GetSecurityInfo(
-                item.as_raw_handle() as HANDLE,
-                SE_FILE_OBJECT,
-                DACL_SECURITY_INFORMATION,
-                std::ptr::null_mut(),
-                std::ptr::null_mut(),
-                std::ptr::null_mut(),
-                std::ptr::null_mut(),
-                &mut descriptor,
-            );
-            assert_eq!(status, 0);
-            let descriptor = Local(descriptor);
-            let converted = ConvertSecurityDescriptorToStringSecurityDescriptorW(
-                descriptor.0,
-                SDDL_REVISION_1,
-                DACL_SECURITY_INFORMATION,
-                &mut text,
-                std::ptr::null_mut(),
-            );
-            assert_ne!(converted, 0);
-        }
-        local_string(Local(text))
+        crate::staged::dacl_sddl(&item).expect("read item DACL")
     }
 
     /// Give the folder at `path` the DACL in `sddl`, and nothing in it any
@@ -1284,12 +1260,6 @@ pub(crate) mod tests {
         records.of(&folder).expect("record")
     }
 
-    /// The DACL of a private folder, set as dohc sets it.
-    fn private_sddl() -> String {
-        let user = current_user().expect("user");
-        format!("D:P(A;OICI;FA;;;SY)(A;OICI;FA;;;BA)(A;OICI;FA;;;{user})")
-    }
-
     /// A new folder admits only this user, SYSTEM and Administrators, however
     /// open the folders above it are, and so does everything made in it.
     #[test]
@@ -1342,20 +1312,7 @@ pub(crate) mod tests {
     /// When the item at `path` last changed, its DACL included.
     fn change_time(path: &Path) -> i64 {
         let item = open(path, FILE_READ_ATTRIBUTES, FILE_FLAG_OPEN_REPARSE_POINT).expect("item");
-        let mut info = FILE_BASIC_INFO::default();
-        // SAFETY: The handle is open and the output is writable for this
-        // synchronous call, which retains neither.
-        #[allow(unsafe_code)]
-        let read = unsafe {
-            GetFileInformationByHandleEx(
-                item.as_raw_handle() as HANDLE,
-                FileBasicInfo,
-                std::ptr::from_mut(&mut info).cast(),
-                size_of::<FILE_BASIC_INFO>() as u32,
-            )
-        };
-        assert_ne!(read, 0);
-        info.ChangeTime
+        crate::dacl::change_time(&item).expect("change time")
     }
 
     /// An open restricts the DACLs of `.dohc`, `.dohc\engine` and
@@ -1393,7 +1350,7 @@ pub(crate) mod tests {
                 );
             }
         }
-        assert_eq!(sddl(&dohc), private_sddl());
+        assert_eq!(sddl(&dohc), private_dacls(true)[0]);
         // A file `.dohc` keeps for every computer kept the entries it had.
         assert!(
             sddl(&synced).contains("(A;ID;0x1301bf;;;AU)"),
@@ -1471,25 +1428,13 @@ pub(crate) mod tests {
         std::fs::write(&staged, b"history").expect("staged");
         let before = sddl(&staged);
         assert!(before.contains("(A;ID;FR;;;BU)"), "{before}");
-        make_private_dir(
-            &root,
-            Path::new(ENGINE),
-            Some(OsStr::new("displaced")),
-            &real,
-        )
-        .expect("open");
+        open_leaving_displaced(&root, &real);
         let [folder, _, file] = private_dacls(true);
         assert_eq!(sddl(&displaced), folder);
         assert_eq!(sddl(&engine.join("engine.db")), private_dacls(false)[2]);
         assert_ne!(file, before);
         assert_eq!(sddl(&staged), before);
-        make_private_dir(
-            &root,
-            Path::new(ENGINE),
-            Some(OsStr::new("displaced")),
-            &real,
-        )
-        .expect("again");
+        open_leaving_displaced(&root, &real);
         assert_eq!(sddl(&staged), before);
     }
 
@@ -1530,13 +1475,35 @@ pub(crate) mod tests {
         let real = system(&scratch);
         let root = scratch.join("profile");
         std::fs::create_dir(&root).expect("root");
-        set_folder_dacl(&root, &private_sddl());
+        set_folder_dacl(&root, &private_dacls(true)[0]);
         let (root, staged) = staged_in(&scratch, root, "displaced");
         let displaced = staged.parent().expect("displaced");
         assert_eq!(sddl(displaced), private_dacls(true)[1]);
         let before = sddl(&staged);
         open_leaving_displaced(&root, &real);
         assert_eq!(sddl(displaced), private_dacls(true)[0]);
+        assert_eq!(sddl(&staged), before);
+    }
+
+    #[test]
+    fn an_unreadable_folder_identity_leaves_staged_entries_for_retry() {
+        let scratch = ScratchDir::new().expect("scratch");
+        let real = system(&scratch);
+        let failing = System {
+            records_in: real.records_in,
+            ..System::identities_fail(ERROR_ACCESS_DENIED)
+        };
+        let (root, staged) = staged_in(&scratch, shared_root(&scratch, "root"), "Displaced");
+        let before = sddl(&staged);
+        let result = make_private_dir(
+            &root,
+            Path::new(ENGINE),
+            Some(OsStr::new("displaced")),
+            &failing,
+        );
+        assert_eq!(result.unwrap_err().kind(), io::ErrorKind::PermissionDenied);
+        assert_eq!(sddl(&staged), before);
+        open_leaving_displaced(&root, &real);
         assert_eq!(sddl(&staged), before);
     }
 
@@ -1563,13 +1530,13 @@ pub(crate) mod tests {
         let scratch = ScratchDir::new().expect("scratch");
         let real = system(&scratch);
         let (root, engine) = older_workspace(&scratch, "root");
-        set_folder_dacl(&engine, &private_sddl());
+        set_folder_dacl(&engine, &private_dacls(true)[0]);
         let db = engine.join("engine.db");
         assert!(sddl(&db).contains("(A;ID;FR;;;BU)"));
         let checked = open_engine(&root, &real).expect("open");
         // The folder keeps the DACL it had. Windows marks each item it gave
         // the folder's entries.
-        assert_eq!(sddl(&engine), private_sddl());
+        assert_eq!(sddl(&engine), private_dacls(true)[0]);
         let [_, inner_folder, file] = private_dacls(false);
         assert_eq!(sddl(&engine.join("displaced")), inner_folder);
         assert_eq!(sddl(&db), file);
@@ -1584,7 +1551,7 @@ pub(crate) mod tests {
         let scratch = ScratchDir::new().expect("scratch");
         let real = system(&scratch);
         let (root, engine) = older_workspace(&scratch, "root");
-        set_folder_dacl(&engine, &private_sddl());
+        set_folder_dacl(&engine, &private_dacls(true)[0]);
         std::fs::write(engine.join("PRIVATE"), b"").expect("planted");
         let db = engine.join("engine.db");
         assert!(sddl(&db).contains("(A;ID;FR;;;BU)"));
@@ -1605,7 +1572,7 @@ pub(crate) mod tests {
         let swapped = root.join("swapped");
         std::fs::create_dir(&swapped).expect("swapped");
         std::fs::write(swapped.join("engine.db"), b"history").expect("file");
-        set_folder_dacl(&swapped, &private_sddl());
+        set_folder_dacl(&swapped, &private_dacls(true)[0]);
         std::fs::write(swapped.join("PRIVATE"), b"").expect("planted");
         std::fs::rename(&engine, root.join(".dohc").join("before")).expect("aside");
         std::fs::rename(&swapped, &engine).expect("swapped in");

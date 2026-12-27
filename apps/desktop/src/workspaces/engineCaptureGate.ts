@@ -8,10 +8,8 @@ import type {
   EngineWorkspaceSessions,
 } from "@dohc/workspace-engine-client/daemon";
 
-// The captureFor gate (single owner): the engine store under .dohc/engine/ is
-// the workspace's sole history recorder. The daemon is required, not
-// optional: `startRustEngineDaemon` quits the app when it cannot start, before
-// any window exists, so no running workspace can reach here without one.
+// The engine store is the workspace's sole history recorder, so the caller
+// must supply its sessions.
 export function captureForWorkspace(
   workspace: AttachedEngineWorkspace & {
     shareView: boolean;
@@ -21,7 +19,6 @@ export function captureForWorkspace(
   captureOptions: Pick<
     WorkspaceEngineCaptureOptions,
     | "settleDebounceMs"
-    | "openSettleGate"
     | "preserveUnsentState"
     | "discardUnsentState"
     | "onTextKept"
@@ -45,22 +42,11 @@ export function captureForWorkspace(
   return {
     shareView: false,
     capture: createWorkspaceEngineCapture({
+      // onCaptureOutcome feeds the persistent notice when the engine store fails.
+      ...hooks,
       workspaceId: workspace.workspaceId,
       rootPath: workspace.rootPath,
       attachmentId: workspace.attachmentId,
-      // Feeds the persistent history-capture notice: a failing engine store
-      // must be user-visible, not console-only.
-      onCaptureOutcome: hooks.onCaptureOutcome,
-      onAtomicPlacementUnavailable: hooks.onAtomicPlacementUnavailable,
-      onKeptFiles: hooks.onKeptFiles,
-      onOutsideWriteCopies: hooks.onOutsideWriteCopies,
-      onProtectedCopies: hooks.onProtectedCopies,
-      onRetainedCopies: hooks.onRetainedCopies,
-      onHeldFiles: hooks.onHeldFiles,
-      onOutsideChanges: hooks.onOutsideChanges,
-      onRecoveryUnavailable: hooks.onRecoveryUnavailable,
-      onSecretKeyUnavailable: hooks.onSecretKeyUnavailable,
-      onProtectedFilesLocked: hooks.onProtectedFilesLocked,
       rustEngineSessions,
       ...captureOptions,
     }),
@@ -69,13 +55,7 @@ export function captureForWorkspace(
 
 // The feature a refusal names when the workspace has no capture: the word
 // the user's surface already shows, never an internal noun.
-export type EngineFeature =
-  | "Versions"
-  | "Chats"
-  | "Collections"
-  | "History"
-  | "Chat mentions"
-  | "Automations";
+export type EngineFeature = "Versions" | "Chats" | "Collections" | "History" | "Automations";
 
 // A workspace without a capture had its recorder fail to build at open. Main
 // builds the recorder once per workspace per app session, so a restart is the

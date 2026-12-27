@@ -1,5 +1,6 @@
 import { documentChange, isCodeBlockNode, normalizeLanguage } from "./pmHelpers";
 
+import type { Element, RootContent } from "hast";
 import type { LanguageFn } from "highlight.js";
 import bash from "highlight.js/lib/languages/bash";
 import css from "highlight.js/lib/languages/css";
@@ -20,9 +21,6 @@ import { Decoration, DecorationSet } from "@tiptap/pm/view";
 
 export const codeHighlightKey = new PluginKey("dohc-code-highlight");
 
-// Keys mirror CODE_LANGUAGE_OPTIONS' `value`s exactly (minus "" / Plain
-// text), so the plugin can key straight off the codeBlock's `language`
-// attribute with no extra mapping step.
 const REGISTERED_GRAMMARS: Readonly<Record<string, LanguageFn>> = {
   typescript,
   tsx: typescript,
@@ -53,19 +51,9 @@ function isHighlightableLanguage(language: string): boolean {
   return Object.prototype.hasOwnProperty.call(REGISTERED_GRAMMARS, language);
 }
 
-// Minimal structural shape of the hast tree lowlight returns — narrow enough
-// to avoid pulling in `@types/hast` directly, wide enough for hljs output
-// (which only ever emits `root` > `element`/`text`).
-export type HighlightHastNode = {
-  type: string;
-  value?: string;
-  properties?: { className?: unknown };
-  children?: HighlightHastNode[];
-};
-
 type HighlightSpan = { start: number; end: number; className: string };
 
-function classNameOf(node: HighlightHastNode): string | null {
+export function highlightClassName(node: Element): string | null {
   const className = node.properties?.className;
   if (!Array.isArray(className) || className.length === 0) return null;
   const names = className.filter((name): name is string => typeof name === "string");
@@ -76,28 +64,26 @@ function classNameOf(node: HighlightHastNode): string | null {
 // range with just that element's own class — nested elements (e.g. a
 // hljs-doctag inside a hljs-comment) naturally produce overlapping spans,
 // which `Decoration.inline` supports directly.
-function collectSpans(nodes: HighlightHastNode[], offset: number, spans: HighlightSpan[]): number {
+function collectSpans(nodes: RootContent[], offset: number, spans: HighlightSpan[]): number {
   let pos = offset;
   for (const node of nodes) {
     if (node.type === "text") {
-      pos += (node.value ?? "").length;
+      pos += node.value.length;
       continue;
     }
+    if (node.type !== "element") continue;
     const start = pos;
-    pos = collectSpans(node.children ?? [], pos, spans);
-    const className = classNameOf(node);
+    pos = collectSpans(node.children, pos, spans);
+    const className = highlightClassName(node);
     if (className && pos > start) spans.push({ start, end: pos, className });
   }
   return pos;
 }
 
-export function highlightCodeTree(language: string, text: string): HighlightHastNode[] {
+export function highlightCodeTree(language: string, text: string): RootContent[] {
   if (!isHighlightableLanguage(language) || text.length === 0) return [];
   try {
-    const tree = lowlight.highlight(language, text) as unknown as {
-      children: HighlightHastNode[];
-    };
-    return tree.children;
+    return lowlight.highlight(language, text).children;
   } catch {
     return [];
   }
@@ -139,7 +125,6 @@ function addBlockRanges(
 
   const blockStart = pos + 1;
   for (const span of spans) {
-    if (span.end <= span.start) continue;
     ranges.push({
       from: blockStart + span.start,
       to: blockStart + span.end,

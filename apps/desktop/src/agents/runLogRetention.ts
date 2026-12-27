@@ -1,4 +1,4 @@
-import { readdir, readFile, unlink, writeFile } from "node:fs/promises";
+import { readFile, unlink, writeFile } from "node:fs/promises";
 import { join } from "node:path";
 import { atomicReplaceFile } from "../atomicReplaceFile";
 import { MAX_IGNORED_SETTINGS } from "../settings/settingsFile";
@@ -7,6 +7,7 @@ import {
   type AgentRunLogsSettings,
   type StoredUserSettingsResult,
 } from "../settings/userSettings";
+import { folderEntriesOrNone } from "../workspaces/folderEntries";
 
 // Each agent run writes its output to run-logs/<runId>.log in dohc's state
 // folder, with the files its launch writes beside it. dohc removes a run's
@@ -67,10 +68,7 @@ export async function removeExpiredRunLogs(input: {
 }): Promise<void> {
   if (input.keepDays === "forever") return;
   const folder = join(input.stateDir, RUN_LOG_FOLDER);
-  const names = await readdir(folder).catch((error: NodeJS.ErrnoException) => {
-    if (error.code === "ENOENT") return [];
-    throw error;
-  });
+  const names = await folderEntriesOrNone(folder);
   const runs = new Map<string, string[]>();
   for (const name of names) {
     const runId = RUN_FILE.exec(name)?.groups?.runId;

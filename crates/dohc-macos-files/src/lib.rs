@@ -490,9 +490,6 @@ fn protect(dir: BorrowedFd<'_>, name: &OsStr, system: &System) -> io::Result<Own
     Ok(folder)
 }
 
-/// `MNT_IGNORE_OWNERSHIP` in `<sys/mount.h>`.
-const MNT_IGNORE_OWNERSHIP: u32 = 0x0020_0000;
-
 /// The path `/.vol/<device>/<file ID>` of the folder `dir`. It names the
 /// folder itself, not whatever has the folder's name. A concurrent probe on
 /// APFS found no open through it that reached a folder put in its place.
@@ -544,7 +541,7 @@ fn keeps_owners(dir: BorrowedFd<'_>) -> io::Result<bool> {
 fn owned_volume(flags: u32, kind: &[c_char]) -> bool {
     let local = flags & libc::MNT_LOCAL as u32 != 0;
     local
-        && flags & MNT_IGNORE_OWNERSHIP == 0
+        && flags & libc::MNT_IGNORE_OWNERSHIP as u32 == 0
         && !matches!(type_name(kind).as_slice(), b"msdos" | b"exfat")
 }
 
@@ -796,6 +793,14 @@ fn checks_busy(kind: &[c_char]) -> bool {
     BUSY_CHECKED.contains(&type_name(kind).as_slice())
 }
 
+/// Volumes where capture can rely on persistent IDs and exact name lookup.
+pub fn is_local_apfs_or_hfs(root: &Path) -> bool {
+    rustix::fs::statfs(root).is_ok_and(|stat| {
+        stat.f_flags & libc::MNT_LOCAL as u32 != 0
+            && matches!(type_name(&stat.f_fstypename).as_slice(), b"apfs" | b"hfs")
+    })
+}
+
 /// The file system's name in `f_fstypename`, up to its NUL.
 fn type_name(kind: &[c_char]) -> Vec<u8> {
     kind.iter()
@@ -896,22 +901,23 @@ mod tests {
         assert!(!path.exists());
     }
 
+    fn volume_kind(name: &str) -> [std::ffi::c_char; 16] {
+        let mut field = [0; 16];
+        for (slot, byte) in field.iter_mut().zip(name.bytes()) {
+            *slot = byte as std::ffi::c_char;
+        }
+        field
+    }
+
     #[test]
     fn only_file_systems_known_to_check_busy_files_unlink() {
-        let name = |kind: &str| {
-            let mut field = [0; 16];
-            for (slot, byte) in field.iter_mut().zip(kind.bytes()) {
-                *slot = byte as std::ffi::c_char;
-            }
-            super::checks_busy(&field)
-        };
         for kind in ["apfs", "hfs", "exfat", "msdos", "smbfs", "nfs"] {
-            assert!(name(kind), "{kind}");
+            assert!(super::checks_busy(&volume_kind(kind)), "{kind}");
         }
         for kind in [
             "macfuse", "osxfuse", "fskit", "webdav", "afpfs", "apfsx", "",
         ] {
-            assert!(!name(kind), "{kind}");
+            assert!(!super::checks_busy(&volume_kind(kind)), "{kind}");
         }
     }
 
@@ -1227,21 +1233,14 @@ mod tests {
 
     #[test]
     fn only_local_volumes_that_keep_owners_go_by_id() {
-        let kind = |name: &str| {
-            let mut field = [0; 16];
-            for (slot, byte) in field.iter_mut().zip(name.bytes()) {
-                *slot = byte as std::ffi::c_char;
-            }
-            field
-        };
         let local = libc::MNT_LOCAL as u32;
-        assert!(super::owned_volume(local, &kind("apfs")));
-        assert!(super::owned_volume(local, &kind("hfs")));
-        let ignored = local | super::MNT_IGNORE_OWNERSHIP;
-        assert!(!super::owned_volume(ignored, &kind("apfs")));
-        assert!(!super::owned_volume(local, &kind("msdos")));
-        assert!(!super::owned_volume(local, &kind("exfat")));
-        assert!(!super::owned_volume(0, &kind("smbfs")));
+        assert!(super::owned_volume(local, &volume_kind("apfs")));
+        assert!(super::owned_volume(local, &volume_kind("hfs")));
+        let ignored = local | libc::MNT_IGNORE_OWNERSHIP as u32;
+        assert!(!super::owned_volume(ignored, &volume_kind("apfs")));
+        assert!(!super::owned_volume(local, &volume_kind("msdos")));
+        assert!(!super::owned_volume(local, &volume_kind("exfat")));
+        assert!(!super::owned_volume(0, &volume_kind("smbfs")));
     }
 
     /// A file written through the path by ID lands in the folder after its

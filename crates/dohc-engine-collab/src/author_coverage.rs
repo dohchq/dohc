@@ -28,7 +28,7 @@ fn corrupt(reason: impl Into<String>) -> CollabError {
 }
 
 /// One snapshot per scoped identity. Confirmation requires every merged entry.
-#[derive(Default)]
+#[derive(Clone, Default)]
 pub struct Authors(BTreeMap<String, Value>);
 
 impl Authors {
@@ -634,10 +634,16 @@ pub(crate) fn forget_seed_in(
 }
 
 /// The resolved settlement's moment names the native authors it consumed.
-fn resolve_native_in(conn: &Connection, key: &DocKey) -> Result<(), CollabError> {
+fn resolve_settlement_in(conn: &Connection, key: &DocKey) -> Result<(), CollabError> {
     conn.execute(
         "DELETE FROM ydoc_native_authors WHERE workspace_id=?1 AND version_id=?2 \
          AND object_id=?3 AND coverage IN ('moment','replaced')",
+        params![key.workspace_id, key.version_id, key.object_id],
+    )
+    .map_err(sql)?;
+    conn.execute(
+        "UPDATE ydoc_docs SET settle_prior_update_seq=NULL \
+         WHERE workspace_id=?1 AND version_id=?2 AND object_id=?3",
         params![key.workspace_id, key.version_id, key.object_id],
     )
     .map_err(sql)?;
@@ -678,14 +684,6 @@ pub fn reserved_in(conn: &Connection, key: &DocKey) -> Result<Authors, CollabErr
     for author in interval_in(conn, key, i64::MAX)?.0.into_values() {
         authors.insert(author)?;
     }
-    Ok(authors)
-}
-
-/// [`reserved_in`] with the authors of every update that still holds its
-/// own, including a held lineage's private updates.
-fn reserved_with_private_in(conn: &Connection, key: &DocKey) -> Result<Authors, CollabError> {
-    let mut authors = reserved_in(conn, key)?;
-    union_native_in(conn, key, None, i64::MAX, false, &mut authors)?;
     Ok(authors)
 }
 
@@ -791,7 +789,8 @@ pub fn shared_json(author: &SharedChangeAuthor) -> Result<String, CollabError> {
 /// delivery's snapshot already replaced each author it named. The outbox names
 /// no relay namespace, so its lineage's activations name the ones to check.
 pub fn recovery_in(conn: &Connection, key: &DocKey) -> Result<Authors, CollabError> {
-    let mut authors = reserved_with_private_in(conn, key)?;
+    let mut authors = reserved_in(conn, key)?;
+    union_native_in(conn, key, None, i64::MAX, false, &mut authors)?;
     let mut statement = conn
         .prepare(
             "SELECT e.native_source_json FROM owner_ydoc_outbox_entries e
@@ -1042,14 +1041,7 @@ fn check_admission_with_coverage_in(
         });
     }
     if actorless {
-        let pending: String = conn
-            .query_row(
-                "SELECT pending_authors_json FROM ydoc_docs \
-             WHERE workspace_id=?1 AND version_id=?2 AND object_id=?3",
-                params![key.workspace_id, key.version_id, key.object_id],
-                |row| row.get(0),
-            )
-            .map_err(sql)?;
+        let pending = pending_in(conn, key)?;
         let mut admitted = Authors::default();
         admitted.union_json(&pending)?;
         // Repeated actorless edits add no identity or bytes. Only a new named
@@ -1170,19 +1162,22 @@ pub(crate) fn admit_delivery_in(
     retain_pending_in(conn, key, authors)
 }
 
+fn pending_in(conn: &Connection, key: &DocKey) -> Result<String, CollabError> {
+    conn.query_row(
+        "SELECT pending_authors_json FROM ydoc_docs \
+             WHERE workspace_id=?1 AND version_id=?2 AND object_id=?3",
+        params![key.workspace_id, key.version_id, key.object_id],
+        |row| row.get(0),
+    )
+    .map_err(sql)
+}
+
 fn retain_pending_in(
     conn: &Connection,
     key: &DocKey,
     authors: &[String],
 ) -> Result<(), CollabError> {
-    let pending: String = conn
-        .query_row(
-            "SELECT pending_authors_json FROM ydoc_docs \
-             WHERE workspace_id=?1 AND version_id=?2 AND object_id=?3",
-            params![key.workspace_id, key.version_id, key.object_id],
-            |row| row.get(0),
-        )
-        .map_err(sql)?;
+    let pending = pending_in(conn, key)?;
     let mut admitted = Authors::default();
     admitted.union_json(&pending)?;
     for json in authors {
@@ -1288,28 +1283,9 @@ pub fn reserve_for_test_in(conn: &Connection, key: &DocKey) -> Result<(), Collab
     advance(conn, key, true, false)
 }
 
-/// Consume the current interval with its boundary, reserving a materialization attempt if needed.
-pub(crate) fn advance_in(
-    conn: &Connection,
-    key: &DocKey,
-    reserve_attempt: bool,
-) -> Result<(), CollabError> {
-    advance(conn, key, reserve_attempt, false)
-}
-
-/// Consume the current interval of an accepted prefix. Its file lacks the
-/// owner's private native tail, so the native settled boundary stays where it
-/// was: nothing may read this settlement as the file holding the native head.
-#[cfg(test)]
-pub(crate) fn advance_accepted_prefix_in(
-    conn: &Connection,
-    key: &DocKey,
-    reserve_attempt: bool,
-) -> Result<(), CollabError> {
-    advance(conn, key, reserve_attempt, true)
-}
-
-fn advance(
+/// Consume the current interval. Keep the native boundary when settling
+/// an accepted prefix because its file lacks the owner's private tail.
+pub(crate) fn advance(
     conn: &Connection,
     key: &DocKey,
     reserve_attempt: bool,
@@ -1448,14 +1424,7 @@ pub fn compensate_in(
         params![key.workspace_id, key.version_id, key.object_id],
     )
     .map_err(sql)?;
-    let pending: String = conn
-        .query_row(
-            "SELECT pending_authors_json FROM ydoc_docs \
-             WHERE workspace_id=?1 AND version_id=?2 AND object_id=?3",
-            params![key.workspace_id, key.version_id, key.object_id],
-            |row| row.get(0),
-        )
-        .map_err(sql)?;
+    let pending = pending_in(conn, key)?;
     authors.union_json(&pending)?;
     conn.execute(
         "UPDATE ydoc_docs SET settled_update_seq=NULLIF(?4,-1), pending_authors_json=?5, \
@@ -1526,13 +1495,7 @@ pub fn reconcile_in(conn: &Connection, key: &DocKey, now_ms: i64) -> Result<bool
     match attempt {
         Some(status) if status == "pending" => Ok(false),
         Some(status) if status == "complete" => {
-            resolve_native_in(conn, key)?;
-            conn.execute(
-                "UPDATE ydoc_docs SET settle_prior_update_seq=NULL \
-                WHERE workspace_id=?1 AND version_id=?2 AND object_id=?3",
-                params![key.workspace_id, key.version_id, key.object_id],
-            )
-            .map_err(sql)?;
+            resolve_settlement_in(conn, key)?;
             Ok(true)
         }
         Some(_) => {
@@ -1567,14 +1530,7 @@ pub fn supersede_in(conn: &Connection, key: &DocKey, now_ms: i64) -> Result<(), 
         params![key.workspace_id, key.version_id, key.object_id, now_ms],
     )
     .map_err(sql)?;
-    resolve_native_in(conn, key)?;
-    conn.execute(
-        "UPDATE ydoc_docs SET settle_prior_update_seq=NULL \
-         WHERE workspace_id=?1 AND version_id=?2 AND object_id=?3",
-        params![key.workspace_id, key.version_id, key.object_id],
-    )
-    .map_err(sql)?;
-    Ok(())
+    resolve_settlement_in(conn, key)
 }
 
 pub fn reconcile_workspace_in(

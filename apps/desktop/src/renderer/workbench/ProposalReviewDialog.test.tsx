@@ -79,6 +79,54 @@ function renderDialog() {
 }
 
 describe("ProposalReviewDialog", () => {
+  it("retries an unreadable row on reopen and keeps a successful read", async () => {
+    const user = userEvent.setup();
+    const read = bridgeMock.readShareProposalFileContent;
+    read.mockRejectedValueOnce(new Error("Unavailable"));
+    bridgeMock.readShareProposalChanges.mockResolvedValue(changes({ files: [fileRow()] }));
+    renderDialog();
+    const toggle = await screen.findByTestId("proposal-review-file-toggle");
+    expect(read).not.toHaveBeenCalled();
+    await user.click(toggle);
+    await screen.findByTestId("proposal-review-file-error");
+    await user.click(toggle);
+    await user.click(toggle);
+    await waitFor(() => expect(screen.queryByTestId("proposal-review-file-error")).toBeNull());
+    expect(read).toHaveBeenCalledTimes(2);
+    await user.click(toggle);
+    await user.click(toggle);
+    expect(read).toHaveBeenCalledTimes(2);
+  });
+
+  it("can review another proposal while the first decision is in flight", async () => {
+    const user = userEvent.setup();
+    const onClose = vi.fn();
+    const decision = Promise.withResolvers<{ state: "accepted" }>();
+    bridgeMock.settleShareProposal.mockReturnValueOnce(decision.promise);
+    const review = (proposalId: string) => (
+      <ProposalReviewDialog
+        workspaceId="ws-1"
+        proposalId={proposalId}
+        onSettled={() => {}}
+        onClose={onClose}
+      />
+    );
+    const view = render(review("proposal-1"), { wrapper: Session });
+    await user.click(await screen.findByTestId("proposal-review-accept"));
+    expect(bridgeMock.settleShareProposal).toHaveBeenCalledOnce();
+    view.rerender(review("proposal-2"));
+    const accept = await screen.findByTestId("proposal-review-accept");
+    await act(async () => decision.resolve({ state: "accepted" }));
+    expect(onClose).not.toHaveBeenCalled();
+    expect((accept as HTMLButtonElement).disabled).toBe(false);
+    await user.click(accept);
+    expect(bridgeMock.settleShareProposal).toHaveBeenLastCalledWith({
+      workspaceId: "ws-1",
+      proposalId: "proposal-2",
+      decision: "accept",
+    });
+  });
+
   it("says an offered app is an app, what it asks for, and that accepting doesn't run it", async () => {
     bridgeMock.readShareProposalChanges.mockResolvedValue(
       changes({

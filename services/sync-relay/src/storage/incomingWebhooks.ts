@@ -1,3 +1,4 @@
+import { SHARED_COLLECTION_DEFINITION } from "@dohc/security-contract/share-selector";
 import { createHmac, randomBytes, timingSafeEqual } from "node:crypto";
 import { classifyEngineFilePath } from "@dohc/security-contract/engine-path-floor";
 import { INBOX_COLLECTION_PATH } from "@dohc/workspace-contracts/inbox";
@@ -26,7 +27,6 @@ import {
   validateUserWritePath,
 } from "@dohc/workspace-core";
 import {
-  COLLECTION_SCHEMA_FILE,
   effectiveShareSelector,
   fileSideOf,
   leavesOutBelow,
@@ -34,14 +34,10 @@ import {
   parseStoredAnyShareSelectorJson,
 } from "../shareFilter";
 import { accountIsFenced, workspaceIsDeleted } from "./accountDeletion";
-import { chooseAutomationHost, type AutomationServer } from "./automationHosts";
+import { chooseAutomationHost, readHost, type AutomationServer } from "./automationHosts";
 import { bindTo, type Bound, type StorageContext } from "./context";
-import {
-  currentFileObjectId,
-  objectMomentFromMomentPayload,
-  objectPathFromMomentPayload,
-} from "./currentFiles";
-import { listActiveWorkspaceShareGrants } from "./outboundWebhooks";
+import { currentFileObjectId, objectMomentFromMomentPayload } from "./currentFiles";
+import { listActiveWorkspaceShareGrants, truncateUtf8Bytes } from "./outboundWebhooks";
 import type { SqliteDb, SyncRelayLogInput } from "./types";
 import { assertWorkspaceQuota } from "./workspaces";
 
@@ -71,7 +67,7 @@ export interface IncomingWebhooks {
   readonly hasPendingDeliveries: Bound<typeof hasPendingIncomingWebhookDeliveries>;
   readonly nextRetryAtMs: Bound<typeof nextIncomingWebhookRetryAtMs>;
   readonly workspacesWithWebhooks: Bound<typeof workspacesWithIncomingWebhooks>;
-  readonly pruneExpiredDeliveries: Bound<typeof pruneExpiredIncomingWebhookDeliveries>;
+  readonly pruneExpiredDeliveries: (nowMs: number) => number;
 }
 
 export function createIncomingWebhooks(storage: StorageContext): IncomingWebhooks {
@@ -97,7 +93,9 @@ export function createIncomingWebhooks(storage: StorageContext): IncomingWebhook
     hasPendingDeliveries: bind(hasPendingIncomingWebhookDeliveries),
     nextRetryAtMs: bind(nextIncomingWebhookRetryAtMs),
     workspacesWithWebhooks: bind(workspacesWithIncomingWebhooks),
-    pruneExpiredDeliveries: bind(pruneExpiredIncomingWebhookDeliveries),
+    pruneExpiredDeliveries: bind((storage, nowMs: number) =>
+      storage.quietTx(() => pruneExpiredIncomingWebhookDeliveries(storage, nowMs)),
+    ),
   };
 }
 
@@ -108,7 +106,7 @@ const INCOMING_WEBHOOK_RETRY_MAX_MS = 300_000;
 const RECENT_DELIVERIES_LIMIT = 10;
 const PRUNE_BATCH_SIZE = 100;
 const MAX_ERROR_BYTES = 500;
-const SHARE_PAUSE_REASON =
+export const SHARE_PAUSE_REASON =
   "Paused because this Collection or a parent folder was shared. Incoming webhooks deliver only to private Collections.";
 
 function loosePathKey(path: string): string {
@@ -123,26 +121,6 @@ function loosePathKey(path: string): string {
 
 function pathWithinFolder(path: string, folder: string): boolean {
   return path === folder || path.startsWith(`${folder}/`);
-}
-
-function truncateUtf8Bytes(value: string, maxBytes: number): string {
-  if (Buffer.byteLength(value, "utf8") <= maxBytes) return value;
-  let low = 0;
-  let high = value.length;
-  while (low < high) {
-    const mid = (low + high + 1) >> 1;
-    if (Buffer.byteLength(value.slice(0, mid), "utf8") <= maxBytes) {
-      low = mid;
-    } else {
-      high = mid - 1;
-    }
-  }
-  let end = low;
-  if (end > 0) {
-    const code = value.charCodeAt(end - 1);
-    if (code >= 0xd800 && code <= 0xdbff) end -= 1;
-  }
-  return value.slice(0, end);
 }
 
 export function hashIncomingWebhookToken(linkKey: string | Uint8Array, token: string): string {
@@ -392,27 +370,8 @@ function formPendingCount(storage: StorageContext, webhookId: string): number | 
   return row === undefined ? null : Number(row.count);
 }
 
-function readAutomationHostRow(
-  storage: StorageContext,
-  workspaceId: string,
-): { installId: string; generation: number; handoverFrom: string | null } | null {
-  const row = storage.db
-    .prepare(
-      `SELECT install_id, generation, handover_from
-         FROM sync_relay_automation_hosts
-        WHERE workspace_id = ? LIMIT 1`,
-    )
-    .get(workspaceId);
-  if (!row) return null;
-  return {
-    installId: String(row.install_id),
-    generation: Number(row.generation),
-    handoverFrom: row.handover_from === null ? null : String(row.handover_from),
-  };
-}
-
 function workspaceHasServerAutomationHost(storage: StorageContext, workspaceId: string): boolean {
-  const host = readAutomationHostRow(storage, workspaceId);
+  const host = readHost(storage, workspaceId);
   return (
     host !== null && host.installId === AUTOMATION_SERVER_INSTALL_ID && host.handoverFrom === null
   );
@@ -427,7 +386,7 @@ export function normalizeIncomingWebhookCollectionPath(rawPath: string): string 
   const checked = validateUserWritePath(trimmed);
   if (!checked.ok || checked.normalized !== trimmed) return null;
   if (isSharedWithMePath(trimmed)) return null;
-  if (classifyEngineFilePath(`${trimmed}/${COLLECTION_SCHEMA_FILE}`).kind !== "tracked") {
+  if (classifyEngineFilePath(`${trimmed}/${SHARED_COLLECTION_DEFINITION}`).kind !== "tracked") {
     return null;
   }
   return trimmed;
@@ -487,9 +446,9 @@ export function pauseIncomingWebhooksForWorkspaceSharesInTx(
   storage: StorageContext,
   workspaceId: string,
   nowMs: number,
-): number {
+): void {
   const ownerUserId = storage.workspaces.owner(workspaceId);
-  if (ownerUserId === null) return 0;
+  if (ownerUserId === null) return;
   const activeWebhooks = storage.db
     .prepare(
       `SELECT webhook_id, collection_path
@@ -497,19 +456,28 @@ export function pauseIncomingWebhooksForWorkspaceSharesInTx(
          WHERE workspace_id = ? AND paused = 0 AND dataset_target_json IS NULL`,
     )
     .all(workspaceId);
-  if (activeWebhooks.length === 0) return 0;
 
-  let pausedCount = 0;
   for (const row of activeWebhooks) {
     const collectionPath = String(row.collection_path);
     if (!collectionHasAnyActiveShareGrant(storage, workspaceId, ownerUserId, collectionPath)) {
       continue;
     }
     pauseIncomingWebhookInTx(storage, String(row.webhook_id), SHARE_PAUSE_REASON, nowMs);
-    pausedCount += 1;
   }
-  return pausedCount;
 }
+
+const PAUSE_DELIVERIES = `UPDATE sync_relay_webhook_deliveries
+  SET state = 'paused',
+      payload_blob = NULL,
+      payload_bytes = 0,
+      storage_bytes = 0,
+      accepted_by = NULL,
+      accepted_generation = NULL,
+      accepted_lease_id = NULL,
+      next_attempt_at_ms = 0,
+      error = ?,
+      settled_at_ms = ?,
+      updated_at_ms = CASE WHEN updated_at_ms < ? THEN ? ELSE updated_at_ms END`;
 
 /** Pauses a webhook and drops every delivery still waiting, so none of their bytes stay counted. */
 function pauseIncomingWebhookInTx(
@@ -530,21 +498,7 @@ function pauseIncomingWebhookInTx(
     )
     .run(bounded, now, now, webhookId);
   storage.db
-    .prepare(
-      `UPDATE sync_relay_webhook_deliveries
-          SET state = 'paused',
-              payload_blob = NULL,
-              payload_bytes = 0,
-              storage_bytes = 0,
-              accepted_by = NULL,
-              accepted_generation = NULL,
-              accepted_lease_id = NULL,
-              next_attempt_at_ms = 0,
-              error = ?,
-              settled_at_ms = ?,
-              updated_at_ms = CASE WHEN updated_at_ms < ? THEN ? ELSE updated_at_ms END
-        WHERE webhook_id = ? AND state IN ('pending', 'accepted')`,
-    )
+    .prepare(`${PAUSE_DELIVERIES} WHERE webhook_id = ? AND state IN ('pending', 'accepted')`)
     .run(bounded, now, now, now, webhookId);
 }
 
@@ -635,7 +589,7 @@ function readCommittedDocumentCollectionId(
   workspaceId: string,
   collectionPath: string,
 ): string | null {
-  const schemaPath = `${collectionPath}/${COLLECTION_SCHEMA_FILE}`;
+  const schemaPath = `${collectionPath}/${SHARED_COLLECTION_DEFINITION}`;
   return (
     currentFileObjectId(storage, { workspaceId, versionId: MAIN_VERSION_ID, path: schemaPath }) ??
     null
@@ -714,7 +668,6 @@ export function admitIncomingWebhookOpsInTransaction(
       )
       .get(workspaceId, webhookId);
     const moment = objectMomentFromMomentPayload(op.payloadJson);
-    const opPath = moment?.path ?? objectPathFromMomentPayload(op.payloadJson)?.path ?? null;
     const collectionPath = webhook ? String(webhook.collection_path) : null;
     const isShared =
       ownerUserId !== null && collectionPath !== null
@@ -727,9 +680,9 @@ export function admitIncomingWebhookOpsInTransaction(
       moment !== null &&
       moment.versionId === MAIN_VERSION_ID &&
       !moment.deleted &&
-      opPath !== null &&
+      moment.path !== null &&
       collectionPath !== null &&
-      pathWithinFolder(loosePathKey(opPath), loosePathKey(collectionPath)) &&
+      pathWithinFolder(loosePathKey(moment.path), loosePathKey(collectionPath)) &&
       !isShared;
 
     if (!allowed) {
@@ -905,7 +858,7 @@ function createIncomingWebhook(
   if (!storage.workspaces.isOwnedBy(input.workspaceId, input.ownerUserId)) {
     return { ok: false, reason: "unauthorized" };
   }
-  const initialHost = readAutomationHostRow(storage, input.workspaceId);
+  const initialHost = readHost(storage, input.workspaceId);
   if (initialHost !== null && initialHost.installId !== AUTOMATION_SERVER_INSTALL_ID) {
     return { ok: false, reason: "host-not-server" };
   }
@@ -1279,13 +1232,7 @@ function lookupActiveIncomingWebhookByToken(
   };
 }
 
-function precheckIncomingWebhookBudgets(
-  storage: StorageContext,
-  webhookId: string,
-  workspaceId: string,
-  nowMs: number,
-  deliveryKey?: string | null,
-):
+type IncomingWebhookBudget =
   | { readonly ok: true }
   | {
       readonly ok: false;
@@ -1293,7 +1240,15 @@ function precheckIncomingWebhookBudgets(
       readonly current: number;
       readonly limit: number;
       readonly shouldNotifyDailyCap?: boolean;
-    } {
+    };
+
+function precheckIncomingWebhookBudgets(
+  storage: StorageContext,
+  webhookId: string,
+  workspaceId: string,
+  nowMs: number,
+  deliveryKey?: string | null,
+): IncomingWebhookBudget {
   if (deliveryKey) {
     const existing = storage.db
       .prepare(
@@ -1303,6 +1258,21 @@ function precheckIncomingWebhookBudgets(
       .get(webhookId, deliveryKey);
     if (existing) return { ok: true };
   }
+  const budget = checkIncomingWebhookBudgets(storage, webhookId, workspaceId, nowMs);
+  if (budget.ok || budget.reason !== "daily-cap") return budget;
+  return {
+    ...budget,
+    shouldNotifyDailyCap: storage.tx(() => claimDailyCapNoticeSlot(storage, webhookId, nowMs)),
+  };
+}
+
+function checkIncomingWebhookBudgets(
+  storage: StorageContext,
+  webhookId: string,
+  workspaceId: string,
+  nowMs: number,
+  payloadBytes?: number,
+): IncomingWebhookBudget {
   const dayStartMs = Math.floor(nowMs / 86_400_000) * 86_400_000;
   const dailyRow = storage.db
     .prepare(
@@ -1313,15 +1283,11 @@ function precheckIncomingWebhookBudgets(
     .get(webhookId, dayStartMs);
   const dailyCount = Number(dailyRow?.count ?? 0);
   if (dailyCount >= INCOMING_WEBHOOK_DAILY_DELIVERY_CAP) {
-    const shouldNotifyDailyCap = storage.tx(() =>
-      claimDailyCapNoticeSlot(storage, webhookId, nowMs),
-    );
     return {
       ok: false,
       reason: "daily-cap",
       current: dailyCount,
       limit: INCOMING_WEBHOOK_DAILY_DELIVERY_CAP,
-      shouldNotifyDailyCap,
     };
   }
   const formPending = formPendingCount(storage, webhookId);
@@ -1350,11 +1316,17 @@ function precheckIncomingWebhookBudgets(
     };
   }
   const pendingBytes = Number(pendingRow?.bytes ?? 0);
-  if (pendingBytes >= MAX_INCOMING_WEBHOOK_PENDING_BYTES) {
+  // Before reading the body, stop at a full queue. At enqueue, allow an exact fit.
+  const current = pendingBytes + (payloadBytes ?? 0);
+  if (
+    payloadBytes === undefined
+      ? current >= MAX_INCOMING_WEBHOOK_PENDING_BYTES
+      : current > MAX_INCOMING_WEBHOOK_PENDING_BYTES
+  ) {
     return {
       ok: false,
       reason: "pending-bytes",
-      current: pendingBytes,
+      current,
       limit: MAX_INCOMING_WEBHOOK_PENDING_BYTES,
     };
   }
@@ -1444,7 +1416,6 @@ function enqueueIncomingWebhookDelivery(
   },
 ): EnqueueIncomingWebhookDeliveryResult {
   const now = Math.trunc(input.nowMs);
-  const dayStartMs = Math.floor(now / 86_400_000) * 86_400_000;
 
   return storage.tx(() => {
     const row = storage.db
@@ -1508,65 +1479,24 @@ function enqueueIncomingWebhookDelivery(
       }
     }
 
-    // Per-endpoint daily delivery cap (500/day) with once-per-day owner Notice gating.
-    const dailyRow = storage.db
-      .prepare(
-        `SELECT COUNT(*) AS count
-           FROM sync_relay_webhook_deliveries
-           WHERE webhook_id = ? AND created_at_ms >= ?`,
-      )
-      .get(input.webhookId, dayStartMs);
-    const dailyCount = Number(dailyRow?.count ?? 0);
-    if (dailyCount >= INCOMING_WEBHOOK_DAILY_DELIVERY_CAP) {
-      const shouldNotifyDailyCap = claimDailyCapNoticeSlot(storage, input.webhookId, now);
+    // Recheck the budgets inside the enqueue transaction with the actual payload size.
+    const payloadBytes = input.payloadBlob.byteLength;
+    const budget = checkIncomingWebhookBudgets(
+      storage,
+      input.webhookId,
+      workspaceId,
+      now,
+      payloadBytes,
+    );
+    if (!budget.ok) {
+      if (budget.reason !== "daily-cap") return budget;
       return {
-        ok: false,
-        reason: "daily-cap",
-        shouldNotifyDailyCap,
+        ...budget,
+        shouldNotifyDailyCap: claimDailyCapNoticeSlot(storage, input.webhookId, now),
         ownerUserId,
         workspaceId,
         webhookName,
         collectionPath,
-        current: dailyCount,
-        limit: INCOMING_WEBHOOK_DAILY_DELIVERY_CAP,
-      };
-    }
-
-    const formPending = formPendingCount(storage, input.webhookId);
-    if (formPending !== null && formPending >= MAX_INCOMING_WEBHOOK_FORM_PENDING_COUNT) {
-      return {
-        ok: false,
-        reason: "form-pending-count",
-        current: formPending,
-        limit: MAX_INCOMING_WEBHOOK_FORM_PENDING_COUNT,
-      };
-    }
-
-    // Dedicated per-workspace pending count + pending byte budget (checked atomically).
-    const payloadBytes = input.payloadBlob.byteLength;
-    const pendingRow = storage.db
-      .prepare(
-        `SELECT COUNT(*) AS count, COALESCE(SUM(payload_bytes), 0) AS bytes
-           FROM sync_relay_webhook_deliveries
-           WHERE workspace_id = ? AND state IN ('pending', 'accepted')`,
-      )
-      .get(workspaceId);
-    const pendingCount = Number(pendingRow?.count ?? 0);
-    if (pendingCount >= MAX_INCOMING_WEBHOOK_PENDING_COUNT) {
-      return {
-        ok: false,
-        reason: "pending-count",
-        current: pendingCount,
-        limit: MAX_INCOMING_WEBHOOK_PENDING_COUNT,
-      };
-    }
-    const pendingBytes = Number(pendingRow?.bytes ?? 0);
-    if (pendingBytes + payloadBytes > MAX_INCOMING_WEBHOOK_PENDING_BYTES) {
-      return {
-        ok: false,
-        reason: "pending-bytes",
-        current: pendingBytes + payloadBytes,
-        limit: MAX_INCOMING_WEBHOOK_PENDING_BYTES,
       };
     }
 
@@ -1668,6 +1598,23 @@ function recoverAcceptedIncomingWebhookDeliveries(
   });
 }
 
+// Used by both the drain and the check that decides whether to start it.
+const CLAIMABLE_DELIVERY = `(
+  (d.state = 'pending' AND d.next_attempt_at_ms <= ?)
+  OR (
+    d.state = 'accepted'
+    AND (
+      d.accepted_by <> ?
+      OR d.accepted_generation IS NULL
+      OR d.accepted_generation < ?
+      OR (
+        d.accepted_generation = ?
+        AND (d.accepted_lease_id IS NULL OR d.accepted_lease_id <> ?)
+      )
+    )
+  )
+)`;
+
 function claimNextIncomingWebhookDelivery(
   storage: StorageContext,
   input: {
@@ -1682,7 +1629,7 @@ function claimNextIncomingWebhookDelivery(
   const now = Math.trunc(input.nowMs);
   return storage.tx(() => {
     if (!storage.workspaces.isOwnedBy(input.workspaceId, input.ownerUserId)) return null;
-    const host = readAutomationHostRow(storage, input.workspaceId);
+    const host = readHost(storage, input.workspaceId);
     if (
       host === null ||
       host.installId !== input.installId ||
@@ -1701,21 +1648,7 @@ function claimNextIncomingWebhookDelivery(
            FROM sync_relay_webhook_deliveries d
            JOIN sync_relay_incoming_webhooks w ON w.webhook_id = d.webhook_id
           WHERE d.workspace_id = ?
-            AND (
-              (d.state = 'pending' AND d.next_attempt_at_ms <= ?)
-              OR (
-                d.state = 'accepted'
-                AND (
-                  d.accepted_by <> ?
-                  OR d.accepted_generation IS NULL
-                  OR d.accepted_generation < ?
-                  OR (
-                    d.accepted_generation = ?
-                    AND (d.accepted_lease_id IS NULL OR d.accepted_lease_id <> ?)
-                  )
-                )
-              )
-            )
+            AND ${CLAIMABLE_DELIVERY}
           ORDER BY d.created_at_ms ASC, d.delivery_id ASC
           LIMIT 25`,
       )
@@ -1740,21 +1673,7 @@ function claimNextIncomingWebhookDelivery(
           continue;
         }
         storage.db
-          .prepare(
-            `UPDATE sync_relay_webhook_deliveries
-                SET state = 'paused',
-                    payload_blob = NULL,
-                    payload_bytes = 0,
-                    storage_bytes = 0,
-                    accepted_by = NULL,
-                    accepted_generation = NULL,
-                    accepted_lease_id = NULL,
-                    next_attempt_at_ms = 0,
-                    error = ?,
-                    settled_at_ms = ?,
-                    updated_at_ms = CASE WHEN updated_at_ms < ? THEN ? ELSE updated_at_ms END
-              WHERE delivery_id = ?`,
-          )
+          .prepare(`${PAUSE_DELIVERIES} WHERE delivery_id = ?`)
           .run("Webhook is paused.", now, now, now, deliveryId);
         continue;
       }
@@ -1810,7 +1729,7 @@ export function verifyIncomingWebhookPublicationAuthority(
   if (!storage.workspaces.isOwnedBy(input.workspaceId, input.ownerUserId)) {
     return { ok: false, reason: "fenced" };
   }
-  const host = readAutomationHostRow(storage, input.workspaceId);
+  const host = readHost(storage, input.workspaceId);
   if (
     host === null ||
     host.installId !== input.installId ||
@@ -1888,12 +1807,7 @@ export function settleIncomingWebhookDelivery(
 
 function releaseAcceptedIncomingWebhookDelivery(
   storage: StorageContext,
-  input: {
-    readonly workspaceId: string;
-    readonly deliveryId: string;
-    readonly installId: string;
-    readonly generation: number;
-    readonly leaseId: string;
+  input: Omit<IncomingWebhookLease, "webhookId"> & {
     readonly nowMs: number;
   },
 ): void {
@@ -1933,12 +1847,7 @@ export type RecordFailedIncomingWebhookAttemptResult =
 
 function recordFailedIncomingWebhookAttempt(
   storage: StorageContext,
-  input: {
-    readonly workspaceId: string;
-    readonly deliveryId: string;
-    readonly installId: string;
-    readonly generation: number;
-    readonly leaseId: string;
+  input: Omit<IncomingWebhookLease, "webhookId"> & {
     readonly error: string;
     readonly nowMs: number;
   },
@@ -2027,7 +1936,7 @@ function hasPendingIncomingWebhookDeliveries(
   if (ownerUserId !== undefined && !storage.workspaces.isOwnedBy(workspaceId, ownerUserId)) {
     return false;
   }
-  const host = readAutomationHostRow(storage, workspaceId);
+  const host = readHost(storage, workspaceId);
   if (
     host === null ||
     host.installId !== AUTOMATION_SERVER_INSTALL_ID ||
@@ -2039,23 +1948,9 @@ function hasPendingIncomingWebhookDeliveries(
   if (leaseId !== undefined) {
     const row = storage.db
       .prepare(
-        `SELECT 1 FROM sync_relay_webhook_deliveries
-           WHERE workspace_id = ?
-             AND (
-               (state = 'pending' AND next_attempt_at_ms <= ?)
-               OR (
-                 state = 'accepted'
-                 AND (
-                   accepted_by <> ?
-                   OR accepted_generation IS NULL
-                   OR accepted_generation < ?
-                   OR (
-                     accepted_generation = ?
-                     AND (accepted_lease_id IS NULL OR accepted_lease_id <> ?)
-                   )
-                 )
-               )
-             )
+        `SELECT 1 FROM sync_relay_webhook_deliveries d
+           WHERE d.workspace_id = ?
+             AND ${CLAIMABLE_DELIVERY}
            LIMIT 1`,
       )
       .get(
@@ -2153,13 +2048,14 @@ function replaceIncomingWebhookSigningSeal(
 ): boolean {
   const delta =
     Buffer.byteLength(signingJson, "utf8") - Buffer.byteLength(seal.signingJson, "utf8");
-  return (
-    storage.db
-      .prepare(
-        `UPDATE sync_relay_incoming_webhooks
+  return storage.quietTx(
+    () =>
+      storage.db
+        .prepare(
+          `UPDATE sync_relay_incoming_webhooks
             SET signing_json = ?, storage_bytes = storage_bytes + ?
           WHERE webhook_id = ? AND signing_json = ?`,
-      )
-      .run(signingJson, delta, seal.webhookId, seal.signingJson).changes === 1
+        )
+        .run(signingJson, delta, seal.webhookId, seal.signingJson).changes === 1,
   );
 }

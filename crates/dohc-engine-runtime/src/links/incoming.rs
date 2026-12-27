@@ -2,7 +2,7 @@
 //! parsed wikilink against the version's aliases before treating it as incoming.
 use super::{Head, Work, head, parser, path_keys, sql};
 use dohc_engine_storage::StorageError;
-use rusqlite::{Connection, OptionalExtension, params};
+use rusqlite::{Connection, params};
 
 #[derive(Debug, PartialEq, Eq)]
 pub(crate) struct Candidates {
@@ -15,7 +15,7 @@ pub(super) const CANDIDATES_SQL: &str = "WITH candidates AS (SELECT DISTINCT k.o
            ON k.workspace_id=?1 AND k.version_id=?2 AND k.key_kind=json_extract(probe.value,'$[0]') AND k.key=json_extract(probe.value,'$[1]')
          JOIN link_sources s ON s.workspace_id=k.workspace_id AND s.version_id=k.version_id AND s.object_id=k.object_id AND s.index_key=k.index_key
          JOIN links l ON l.workspace_id=k.workspace_id AND l.version_id=k.version_id AND l.object_id=k.object_id AND l.index_key=k.index_key AND l.ordinal=k.ordinal
-         WHERE l.kind IN (SELECT value FROM json_each(?5))
+         WHERE l.kind IN ('wikilink', 'markdown')
          UNION SELECT object_id FROM link_pending WHERE workspace_id=?1 AND version_id=?2
          UNION SELECT object_id FROM link_sources WHERE workspace_id=?1 AND version_id=?2 AND (status='unindexed' OR parser_generation<>?4))
          SELECT candidate.object_id,MIN(a.path),MAX(coalesce(s.status='unindexed',0))
@@ -29,27 +29,17 @@ pub(crate) fn candidates(
     ws: &str,
     version: &str,
     target: &str,
-    kinds: &[&str],
 ) -> Result<Candidates, StorageError> {
     let keys = serde_json::to_string(&path_keys(target)).expect("string pairs serialize to JSON");
     let mut stmt = conn.prepare_cached(CANDIDATES_SQL).map_err(sql)?;
     let objects = stmt
-        .query_map(
-            params![
-                ws,
-                version,
-                keys,
-                super::PARSER_GENERATION,
-                serde_json::to_string(kinds).expect("string kinds serialize")
-            ],
-            |r| {
-                Ok((
-                    r.get::<_, String>(0)?,
-                    r.get::<_, String>(1)?,
-                    r.get::<_, bool>(2)?,
-                ))
-            },
-        )
+        .query_map(params![ws, version, keys, super::PARSER_GENERATION], |r| {
+            Ok((
+                r.get::<_, String>(0)?,
+                r.get::<_, String>(1)?,
+                r.get::<_, bool>(2)?,
+            ))
+        })
         .map_err(sql)?
         .collect::<Result<Vec<_>, _>>()
         .map_err(sql)?;
@@ -132,16 +122,11 @@ pub(crate) fn read_source(
     version: &str,
     object: &str,
 ) -> Result<Option<Source>, StorageError> {
-    let pending = conn.query_row(
-        "SELECT pending_id,revision,queued_at_ms FROM link_pending WHERE workspace_id=?1 AND version_id=?2 AND object_id=?3",
-        params![ws, version, object],
-        |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)),
-    ).optional().map_err(sql)?;
-    let (id, revision, queued_at_ms) = pending.unwrap_or((0, 0, 0));
+    // Resolution never publishes this work or consumes queue state.
     let work = Work {
-        id,
-        revision,
-        queued_at_ms,
+        id: 0,
+        revision: 0,
+        queued_at_ms: 0,
         workspace: ws.into(),
         version: version.into(),
         object: object.into(),

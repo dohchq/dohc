@@ -17,27 +17,15 @@ const SECRET_KEY_ENVELOPE_SCRYPT_P = 1;
 const KEY_BYTES = 32;
 const SALT_BYTES = 16;
 const IV_BYTES = 12;
+const AUTH_TAG_BYTES = 16;
 const SCRYPT_MAXMEM = 256 * 1024 * 1024;
 
 export class SecretKeyEnvelopeError extends Error {
   readonly code = "unwrap-failed";
 
-  constructor(cause?: unknown) {
+  constructor() {
     super("Workspace secret key envelope could not be unwrapped.");
     this.name = "SecretKeyEnvelopeError";
-    // The raw cause (JSON.parse SyntaxError text, OpenSSL error codes, scrypt
-    // failures) stays debug-internal: it is deliberately not the standard
-    // `cause` property and not enumerable.
-    // secretKeyEnvelope.test.ts checks serialization for each failure mode.
-    // Nothing distinguishable about why an unwrap failed may reach the renderer or a server.
-    if (cause !== undefined) {
-      Object.defineProperty(this, "debugCause", {
-        value: cause,
-        enumerable: false,
-        writable: false,
-        configurable: true,
-      });
-    }
   }
 }
 
@@ -94,8 +82,8 @@ function parseEnvelope(envelopeJson: string): SecretKeyEnvelopeJson {
   let parsed: unknown;
   try {
     parsed = JSON.parse(envelopeJson);
-  } catch (error) {
-    throw new SecretKeyEnvelopeError(error);
+  } catch {
+    throw new SecretKeyEnvelopeError();
   }
   if (!parsed || typeof parsed !== "object" || Array.isArray(parsed)) {
     throw new SecretKeyEnvelopeError();
@@ -113,22 +101,17 @@ function parseEnvelope(envelopeJson: string): SecretKeyEnvelopeJson {
     if (typeof envelope[field] !== "string") throw new SecretKeyEnvelopeError();
   }
   if (
-    envelope.keyCheckBase64 !== undefined &&
-    parseBase64(envelope.keyCheckBase64).length !== KEY_BYTES
+    parseBase64(envelope.authTagBase64).length !== AUTH_TAG_BYTES ||
+    (envelope.keyCheckBase64 !== undefined &&
+      parseBase64(envelope.keyCheckBase64).length !== KEY_BYTES)
   ) {
     throw new SecretKeyEnvelopeError();
   }
   return envelope as unknown as SecretKeyEnvelopeJson;
 }
 
-async function deriveKek(input: {
-  passphrase: string;
-  salt: Buffer;
-  n: number;
-  r: number;
-  p: number;
-}): Promise<Buffer> {
-  if (typeof input.passphrase !== "string" || input.passphrase.length === 0) {
+function deriveKek(passphrase: string, salt: Buffer): Promise<Buffer> {
+  if (typeof passphrase !== "string" || passphrase.length === 0) {
     throw new SecretKeyEnvelopeError();
   }
   // N=2^17 r=8 p=1 uses roughly 128 MiB and is intended for a once-per-machine
@@ -137,18 +120,18 @@ async function deriveKek(input: {
   // design's passphrase-wrapped key envelope.
   return new Promise<Buffer>((resolve, reject) => {
     scrypt(
-      input.passphrase,
-      input.salt,
+      passphrase,
+      salt,
       KEY_BYTES,
       {
-        N: input.n,
-        r: input.r,
-        p: input.p,
+        N: SECRET_KEY_ENVELOPE_SCRYPT_N,
+        r: SECRET_KEY_ENVELOPE_SCRYPT_R,
+        p: SECRET_KEY_ENVELOPE_SCRYPT_P,
         maxmem: SCRYPT_MAXMEM,
       },
       (error, derivedKey) => {
         if (error) reject(error);
-        else resolve(Buffer.from(derivedKey));
+        else resolve(derivedKey);
       },
     );
   });
@@ -168,14 +151,8 @@ export async function wrapWorkspaceDataKey(input: {
     if (dataKey.length !== KEY_BYTES) throw new SecretKeyEnvelopeError();
     const salt = randomBytes(SALT_BYTES);
     const iv = randomBytes(IV_BYTES);
-    kek = await deriveKek({
-      passphrase: input.passphrase,
-      salt,
-      n: SECRET_KEY_ENVELOPE_SCRYPT_N,
-      r: SECRET_KEY_ENVELOPE_SCRYPT_R,
-      p: SECRET_KEY_ENVELOPE_SCRYPT_P,
-    });
-    const cipher = createCipheriv("aes-256-gcm", kek, iv);
+    kek = await deriveKek(input.passphrase, salt);
+    const cipher = createCipheriv("aes-256-gcm", kek, iv, { authTagLength: AUTH_TAG_BYTES });
     cipher.setAAD(aad(input.workspaceId));
     const ciphertext = Buffer.concat([cipher.update(dataKey), cipher.final()]);
     const envelope: SecretKeyEnvelopeJson = {
@@ -194,7 +171,7 @@ export async function wrapWorkspaceDataKey(input: {
     // Normalize like unwrap: never leak cipher/OpenSSL internals from the
     // wrap path either.
     if (error instanceof SecretKeyEnvelopeError) throw error;
-    throw new SecretKeyEnvelopeError(error);
+    throw new SecretKeyEnvelopeError();
   } finally {
     // Best effort only: JS/V8 may have copied key material internally, so this
     // reduces exposure without claiming guaranteed erasure.
@@ -215,14 +192,8 @@ export async function unwrapWorkspaceDataKey(input: {
     const iv = parseBase64(envelope.ivBase64);
     const authTag = parseBase64(envelope.authTagBase64);
     const ciphertext = parseBase64(envelope.ciphertextBase64);
-    kek = await deriveKek({
-      passphrase: input.passphrase,
-      salt,
-      n: envelope.scryptN,
-      r: envelope.scryptR,
-      p: envelope.scryptP,
-    });
-    const decipher = createDecipheriv("aes-256-gcm", kek, iv);
+    kek = await deriveKek(input.passphrase, salt);
+    const decipher = createDecipheriv("aes-256-gcm", kek, iv, { authTagLength: AUTH_TAG_BYTES });
     decipher.setAAD(aad(input.workspaceId));
     decipher.setAuthTag(authTag);
     const dataKey = Buffer.concat([decipher.update(ciphertext), decipher.final()]);
@@ -237,7 +208,7 @@ export async function unwrapWorkspaceDataKey(input: {
     return dataKey;
   } catch (error) {
     if (error instanceof SecretKeyEnvelopeError) throw error;
-    throw new SecretKeyEnvelopeError(error);
+    throw new SecretKeyEnvelopeError();
   } finally {
     // Best effort only; V8/OpenSSL may retain copies outside this Buffer.
     kek?.fill(0);

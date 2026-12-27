@@ -1,4 +1,4 @@
-import { createHash } from "node:crypto";
+import { seedAppFile } from "./appFixtureStorage";
 import { join } from "node:path";
 import type { DatasetDefinition } from "@dohc/security-contract/dataset";
 import { describeDatasetRevision } from "@dohc/security-contract/dataset-artifacts";
@@ -6,7 +6,6 @@ import { generateDatasetOperations } from "@dohc/security-contract/dataset-opera
 import type { StorageContext } from "../../sync-relay/src/storage/context";
 import { createRelayDatasetHost } from "../../sync-relay/src/datasetHost";
 
-const sha = (value: string | Uint8Array) => createHash("sha256").update(value).digest("hex");
 const id = (n: number) => `00000000-0000-4000-8000-${String(n).padStart(12, "0")}`;
 export const [DATASET, TABLE, KEY, ITEM, AMOUNT, PAID, LIST, CREATE, EDIT] = [
   1, 2, 3, 4, 5, 6, 7, 8, 9,
@@ -110,39 +109,13 @@ export async function openTripBudget(storage: StorageContext, root: string, work
     operationSource,
     capacityBytes: 1 << 20,
   });
-  const manifest = JSON.stringify({ datasetId: DATASET });
-  storage.putBlob({
-    workspaceId,
-    sha256: sha(manifest),
-    content: Buffer.from(manifest),
-    createdAtMs: 1,
-  });
-  storage.appendLogBatch({
+  seedAppFile(storage, {
     workspaceId,
     originId: "desktop",
-    ops: [
-      {
-        originSeq: 0,
-        opKind: "moment.append",
-        recordedAtMs: 1,
-        payloadJson: JSON.stringify({
-          momentId: "manifest",
-          versionId: "main",
-          objectId: "dataset",
-          path: "trip/dataset.json",
-          recordedAtMs: 1,
-          operation: "write",
-          beforePresent: "null",
-          payloadBeforeBlobSha256: null,
-          payloadBeforePath: null,
-          payloadAfterBlobSha256: sha(manifest),
-          payloadAfterPath: "trip/dataset.json",
-          payloadAfterContentKind: "text",
-          payloadAfterByteLength: Buffer.byteLength(manifest),
-          metadata: { origin: "api" },
-        }),
-      },
-    ],
+    momentId: "manifest",
+    objectId: "dataset",
+    path: "trip/dataset.json",
+    content: Buffer.from(JSON.stringify({ datasetId: DATASET })),
   });
   for (const [key, item, amount] of [
     ["flights", "Flights", 2560],

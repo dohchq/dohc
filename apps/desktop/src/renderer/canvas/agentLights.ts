@@ -1,3 +1,8 @@
+import {
+  COLLECTION_SCHEMA_FILENAME,
+  documentCollectionFolder,
+} from "@dohc/workspace-contracts/collection";
+
 /** How long a widget stays lit after a change an agent made, in ms. */
 export const HOLD_MS = 4000;
 /** How far a change's own time may be from now and still count as just made. */
@@ -94,9 +99,8 @@ export function showsFile(kind: "file" | "app", widgetPath: string, changed: str
   if (widgetPath === changed) return true;
   if (kind === "app") return inFolder(widgetPath, changed);
   // A Document Collection is placed as its collection.yaml and shows the records beside it.
-  if (widgetPath === "collection.yaml") return true;
-  return (
-    widgetPath.endsWith("/collection.yaml") &&
-    inFolder(widgetPath.slice(0, -"/collection.yaml".length), changed)
-  );
+  if (widgetPath === COLLECTION_SCHEMA_FILENAME || widgetPath === "/" + COLLECTION_SCHEMA_FILENAME)
+    return true;
+  const folder = documentCollectionFolder(widgetPath);
+  return folder !== null && inFolder(folder, changed);
 }

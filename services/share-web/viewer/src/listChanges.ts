@@ -1,4 +1,11 @@
 import { call } from "./collectionCall";
+import {
+  validDescription,
+  canEdit,
+  difference,
+  type Observation,
+  type Description,
+} from "./collectionContext";
 import { accountUser, namedRequest } from "./namedRecipient";
 
 // The list changes the person submitted in a home they own, from the moment they're sent until the server confirms
@@ -14,7 +21,7 @@ type Stamp = {
   idempotencyKey: string;
 };
 export type EditRequest = Stamp & {
-  recordId: string;
+  recordId: string | number;
   fieldId: string;
   value: unknown;
   expectedVersion: number;
@@ -29,6 +36,13 @@ export type NewListChange = Request & {
   list: string;
   field?: string;
   text: string;
+  /** Display names for the selected IDs when a kept relation edit is reopened. */
+  relationLabels?: Readonly<Record<string, string>>;
+  /** A new record may have several relation fields, each with its own labels. */
+  createLabels?: Readonly<Record<string, Readonly<Record<string, string>>>>;
+  /** Which inputs these drafts belong to, and the names of files the person picked. */
+  createFields?: string;
+  createFiles?: Readonly<Record<string, string>>;
   /** What the form or editor held, to open it again as it was. */
   drafts: unknown;
 };
@@ -82,7 +96,53 @@ export class ListChanges {
   };
   #listeners = new Set<() => void>();
   #settled = new Set<(settled: Settled) => void>();
+  #observers = new Set<(workspaceId: string, datasetId: string, event: Observation) => void>();
+  #blocked = new WeakMap<EditRequest, "rules" | "history">();
+  #writing = new WeakSet<EditRequest>();
+  #session = {};
+  get session() {
+    return this.#session;
+  }
+  onObservation(listener: (workspaceId: string, datasetId: string, event: Observation) => void) {
+    this.#observers.add(listener);
+    return () => void this.#observers.delete(listener);
+  }
+  observe(workspaceId: string, datasetId: string, event: Observation) {
+    // The denial itself can turn unsent typing into a protected copy on the next render.
+    if ("deniedRead" in event) {
+      this.#unsure = true;
+      this.#failed = false;
+      // refused() replaces the earlier check for kept changes and copies. If the last
+      // save just settled, replace it here before a new copy can use the old answer.
+      if (this.#checking && !this.count && !this.#copies.size) {
+        if (this.#away) this.#stopChecking();
+        else void this.check();
+      }
+    }
+    const changes = this.#snapshot.changes.map((change) => {
+      if (
+        change.kind !== "edit" ||
+        change.workspaceId !== workspaceId ||
+        change.accountId !== this.#account ||
+        change.request.datasetId !== datasetId
+      )
+        return change;
+      const { request } = change;
+      const reason =
+        "description" in event && !canEdit(event.description, request)
+          ? "rules"
+          : difference(request, request.tableId, event);
+      if (!reason) return change;
+      if (this.#blocked.get(request) !== "rules") this.#blocked.set(request, reason);
+      if (this.#writing.has(request)) return change;
+      return { ...change, state: "check" as const, why: { kind: this.#blocked.get(request)! } };
+    });
+    if (changes.some((change, i) => change !== this.#snapshot.changes[i])) this.#keep(changes);
+    for (const listener of [...this.#observers]) listener(workspaceId, datasetId, event);
+  }
   #tables = new Map<object, readonly string[]>();
+  // A copy-only draft belongs to the page's account even when it has never been submitted.
+  #copies = new Map<object, string | undefined>();
   #sends = new Map<string, AbortController>();
   #account: string | null = null;
   #checking: { controller: AbortController; answer: Promise<Checked> } | null = null;
@@ -132,7 +192,7 @@ export class ListChanges {
         controller.abort();
         this.#sends.delete(id);
       }
-    this.#set({ changes, ...(changes.length ? {} : { checkFailed: false }) });
+    this.#set({ changes, ...(changes.length || this.#copies.size ? {} : { checkFailed: false }) });
   }
   #update(id: string, next: Partial<ListChange>) {
     this.#keep(
@@ -150,8 +210,26 @@ export class ListChanges {
     this.#set({ shown: new Set([...this.#tables.values()].flat()) });
   }
 
+  // Multiple widgets can show the same records during one account check.
+  protectsDelete(datasetId: string) {
+    return [...this.#copies.values()].includes(datasetId);
+  }
+  protectCopy(deleteDatasetId?: string) {
+    const copy = {};
+    this.#copies.set(copy, deleteDatasetId);
+    // A sibling may have invalidated a form during an existing account check.
+    if (this.#unsure && !this.#away) {
+      // The fresh check can fail before React registers the copy. Offer the same
+      // explicit retry as when it fails after registration.
+      this.#set({ hidden: true, checkFailed: this.#failed });
+      if (!this.#checking && !this.#failed) void this.check();
+    }
+    return () => void this.#copies.delete(copy);
+  }
+
   /** The account the page is for, as the server last named it. Another one's changes go. */
   setAccount(id: string | null) {
+    if (id !== this.#account) this.#session = {};
     this.#account = id;
     if (id === null) return;
     this.#stopChecking();
@@ -162,10 +240,12 @@ export class ListChanges {
   }
   /** After a finished sign-out, or once another account is known to be signed in. */
   clear() {
+    this.#session = {};
     this.#keep([]);
   }
   /** The server said nobody is signed in, whichever part of the page asked it. */
   signedOut() {
+    this.#session = {};
     this.#stopChecking();
     const deleted = this.#snapshot.deleted || this.count > 0;
     this.#keep([]);
@@ -189,8 +269,9 @@ export class ListChanges {
   back() {
     if (document.visibilityState === "hidden") return;
     this.#away = false;
+    this.#failed = false;
     this.#unsure = true;
-    if (this.count || this.#other) void this.check();
+    if (this.count || this.#copies.size || this.#other) void this.check();
     else this.#set({ hidden: false });
   }
 
@@ -220,7 +301,8 @@ export class ListChanges {
         this.#checking = null;
         this.#failed = true;
         // Two windows can be in view at once, so this one may be someone else's by now.
-        this.#set({ hidden: this.#away || this.count > 0, checkFailed: this.count > 0 });
+        const held = !!(this.count || this.#copies.size);
+        this.#set({ hidden: this.#away || held, checkFailed: held });
         return "failed";
       }
       if (this.#checking?.controller !== controller) return "late";
@@ -228,11 +310,12 @@ export class ListChanges {
       this.#failed = false;
       const same = user !== null && user.id === this.#account,
         before = this.count;
+      if (!same) this.#session = {};
       if (same) this.#unsure = this.#away;
       this.#other = user !== null && !same;
       this.#keep(this.#snapshot.changes.filter((change) => change.accountId === user?.id));
       this.#set({
-        hidden: this.#away,
+        hidden: this.#away || (!same && this.#copies.size > 0),
         checkFailed: false,
         // Someone else signed in learns nothing of what went.
         deleted: user === null && (this.#snapshot.deleted || this.count < before),
@@ -242,6 +325,7 @@ export class ListChanges {
     };
     const answer = ask();
     this.#checking = { controller, answer };
+    if (this.#copies.size) this.#set({ hidden: true });
     return answer;
   }
   /** Whether this page's account may send now, once any doubt about who is signed in is settled. */
@@ -264,8 +348,22 @@ export class ListChanges {
     replaces?: ListChange,
     wanted = () => true,
   ): Promise<{ sent: string } | "account" | "busy" | "moved"> {
-    if (!(await this.ready()) || change.accountId !== this.#account || !wanted()) return "account";
+    const session = this.#session;
+    if (
+      !(await this.ready()) ||
+      session !== this.#session ||
+      change.accountId !== this.#account ||
+      !wanted()
+    )
+      return "account";
     const { changes } = this.#snapshot;
+    if (replaces?.kind === "edit") {
+      const existing = this.get(replaces.id);
+      if (existing?.request !== replaces.request) return "moved";
+      // A retry can take ownership while the editor waits for the account check.
+      if (existing.state === "saving") return "busy";
+      replaces = existing;
+    }
     if (replaces && this.get(replaces.id) !== replaces) return "moved";
     if (
       change.kind === "edit" &&
@@ -277,7 +375,8 @@ export class ListChanges {
     this.#keep(
       replaces ? changes.map((each) => (each === replaces ? next : each)) : [...changes, next],
     );
-    void this.#send(id);
+    if (this.get(id)?.request === change.request && this.get(id)?.state === "saving")
+      void this.#send(id);
     return { sent: id };
   }
 
@@ -291,27 +390,40 @@ export class ListChanges {
     // One send at a time, wherever it was pressed.
     this.#update(id, { state: "saving" });
     const { request } = change;
-    const waiting = () => this.get(id)?.request === request;
+    const session = this.#session;
+    const sameAttempt = () => this.get(id)?.request === request && this.get(id)?.state === "saving";
+    const waiting = () =>
+      sameAttempt() && session === this.#session && change.accountId === this.#account;
     const stop = () => {
-      if (waiting()) this.#update(id, { state: "unconfirmed" });
+      if (sameAttempt()) this.#update(id, { state: "unconfirmed" });
     };
-    if (!(await this.ready())) return stop();
+    if (!(await this.ready()) || !waiting()) return stop();
     if (request.history === undefined && !agreed) {
       stop();
       return "ask";
     }
-    if (request.history !== undefined) {
+    if (request.history !== undefined || change.kind === "edit") {
       try {
         const now = await call(
           { workspaceId: change.workspaceId },
           "collection",
           { datasetId: request.datasetId },
           this.#signal(id),
-          this.refused,
+          () => {
+            if (!waiting()) return;
+            this.observe(change.workspaceId, request.datasetId, { deniedRead: true });
+            this.refused();
+          },
         );
+        if (!waiting()) return stop();
+        if (validDescription(now, request.datasetId)) {
+          this.observe(change.workspaceId, request.datasetId, {
+            description: now as unknown as Description,
+          });
+        } else if (change.kind === "edit") return stop();
         if (!waiting()) return;
         // An earlier server can't check the history, and refuses a request that names one.
-        if (now.history === undefined) {
+        if (request.history !== undefined && now.history === undefined) {
           this.#update(id, { state: "check", why: { kind: "history" } });
           return;
         }
@@ -321,6 +433,7 @@ export class ListChanges {
       if (!waiting() || !(await this.ready())) return stop();
     }
     if (waiting()) void this.#send(id);
+    else stop();
   }
   discard(id: string) {
     if (this.get(id)?.state !== "saving")
@@ -328,7 +441,7 @@ export class ListChanges {
   }
   /** The server refused a request without saying why, so the page asks who is signed in. */
   refused = () => {
-    if (this.count) void this.check();
+    if (this.count || this.#copies.size) void this.check();
   };
 
   #signal(id: string) {
@@ -342,6 +455,9 @@ export class ListChanges {
       signal = this.#signal(id),
       sends = change.sends + 1;
     this.#update(id, { sends });
+    if (signal.aborted || this.get(id)?.request !== request || this.get(id)?.state !== "saving")
+      return;
+    if (change.kind === "edit") this.#writing.add(change.request);
     let answer: ListAnswer | null = null;
     try {
       answer = (await call(
@@ -354,8 +470,18 @@ export class ListChanges {
     } catch {
       // Without a result, the server may have saved it.
     }
-    if (signal.aborted) return;
+    if (change.kind === "edit") this.#writing.delete(change.request);
+    if (signal.aborted || this.get(id)?.request !== request) return;
     this.#sends.delete(id);
+    if (answer?.rulesChanged || answer?.historyChanged)
+      this.observe(change.workspaceId, request.datasetId, {
+        rejected: request,
+        reason: answer.rulesChanged ? "rules" : "history",
+      });
+    if (change.kind === "edit") {
+      const blocked = this.#blocked.get(change.request);
+      if (blocked) return this.#update(id, { state: "check", why: { kind: blocked } });
+    }
     const tell = () => {
       for (const listener of [...this.#settled]) listener({ change, answer: answer! });
     };
@@ -388,7 +514,7 @@ export class ListChanges {
 
 export const sameRecord = (
   change: ListChange,
-  record: { datasetId: string; tableId: string; recordId: string },
+  record: { datasetId: string; tableId: string; recordId: string | number },
 ) =>
   change.kind === "edit" &&
   change.request.datasetId === record.datasetId &&

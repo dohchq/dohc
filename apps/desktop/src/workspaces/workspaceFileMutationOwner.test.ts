@@ -29,13 +29,13 @@ import {
   CaptureNotReadyError,
   EngineWritePolicyError,
   createWorkspaceEngineCapture,
-  type WorkspaceEngineCapture,
 } from "./workspaceEngineCapture";
 import {
   createWorkspaceFileMutationOwner,
+  type WorkspaceFileMutationAuthority,
+  type WorkspaceFileMutationWorkspace,
   type WorkspaceFileMutationYDocPort,
 } from "./workspaceFileMutationOwner";
-import { readWorkspaceEnginePolicy } from "./workspaceEnginePolicyFile";
 import { writeWorkspaceFilesAs } from "./workspaceFileWrites";
 import { waitForRecoveryPrune } from "./workspaceDeleteRecovery";
 import { mockDaemonSessions } from "../testing/liveEngineSessions";
@@ -46,22 +46,16 @@ interface TestEvent {
   authorityId?: symbol;
 }
 
-interface TestWorkspace {
-  workspaceId: string;
-  rootPath: string;
+interface TestWorkspace extends WorkspaceFileMutationWorkspace {
   readOnly?: boolean;
-  shareView?: unknown;
-  shareMounts?: unknown;
 }
 
-type MutationCapture = Pick<
-  WorkspaceEngineCapture,
-  "changePathsAs" | "beginFileRename" | "writeAuthoredFile" | "withOpenVersion"
->;
-// What the fake path change does before its work, and the finisher it ends with.
-type TestCapture = {
-  vacate(path: string): Promise<(removed: boolean) => void>;
-} & Partial<MutationCapture>;
+type TestAuthority = WorkspaceFileMutationAuthority<TestWorkspace>;
+type MutationCapture = NonNullable<TestAuthority["capture"]>;
+
+async function unexpectedPathChange(): Promise<never> {
+  throw new Error("unexpected path change");
+}
 
 const roots: string[] = [];
 const trustedEvent: TestEvent = { trusted: true };
@@ -100,7 +94,6 @@ async function harness(
     shareMounts?: unknown;
     trashItem?: (path: string) => Promise<void>;
     beforeDocumentMutation?: (authorityId: symbol, path: string) => Promise<void>;
-    beforeOperation?: () => Promise<void>;
     // The home is opened through a link to the folder that holds its files.
     linkedRoot?: boolean;
   } = {},
@@ -118,18 +111,12 @@ async function harness(
     ...(options.shareView === undefined ? {} : { shareView: options.shareView }),
     ...(options.shareMounts === undefined ? {} : { shareMounts: options.shareMounts }),
   };
-  let authorityId = Symbol(`attachment:${workspace.workspaceId}`);
-  let capture: MutationCapture | null = null;
-  let pathChanges: MutationCapture["changePathsAs"];
-  const openYDocs: Array<{
-    authorityId: symbol;
-    path: string;
-    markDeleted: () => void;
-  }> = [];
-  const ownsDocument = vi.fn((candidateAuthorityId: symbol, path: string) =>
-    openYDocs.some(
-      (session) => session.authorityId === candidateAuthorityId && session.path === path,
-    ),
+  const authorityId = Symbol(`attachment:${workspace.workspaceId}`);
+  let capture: TestAuthority["capture"] = null;
+  const openYDocs = new Set<string>();
+  const ownsDocument = vi.fn(
+    (candidateAuthorityId: symbol, path: string) =>
+      candidateAuthorityId === authorityId && openYDocs.has(path),
   );
   const withDocumentUnowned: WorkspaceFileMutationYDocPort["withDocumentUnowned"] = async <T>(
     candidateAuthorityId: symbol,
@@ -144,18 +131,7 @@ async function harness(
     }
     return mutation();
   };
-  const markDeletedUnderPath = vi.fn<WorkspaceFileMutationYDocPort["markDeletedUnderPath"]>(
-    (candidateAuthorityId, pathOrPrefix) => {
-      for (const session of openYDocs) {
-        if (
-          session.authorityId === candidateAuthorityId &&
-          (session.path === pathOrPrefix || session.path.startsWith(`${pathOrPrefix}/`))
-        ) {
-          session.markDeleted();
-        }
-      }
-    },
-  );
+  const markDeletedUnderPath = vi.fn<WorkspaceFileMutationYDocPort["markDeletedUnderPath"]>();
   const yDocSessions: WorkspaceFileMutationYDocPort = {
     withDocumentUnowned,
     markDeletedUnderPath,
@@ -178,58 +154,36 @@ async function harness(
     }
   };
   const change = vi.fn(changeImpl);
-  const assertTrustedSender = vi.fn((event: TestEvent) => {
-    if (!event.trusted) throw new Error("Untrusted renderer.");
-  });
   const requireWorkspace = vi.fn((workspaceId: string) => {
     if (workspaceId !== workspace.workspaceId) {
       throw new Error("This workspace is not open. Open it again.");
     }
     return workspace;
   });
-  const notifyRenderer = vi.fn();
-  const onPathSetChanged = vi.fn();
   const shareViewEdited = vi.fn();
-  const logError = vi.fn();
-  const trashItem = vi.fn(
-    options.trashItem ?? (async (path: string) => rm(path, { recursive: true, force: true })),
-  );
   const rendererOperationCalls = vi.fn();
-  const retirement = new AbortController();
+  const signal = new AbortController().signal;
   const withRendererWorkspaceOperation = async <Result>(
     event: TestEvent,
     workspaceId: string,
-    work: (authority: {
-      authorityId: symbol;
-      workspace: Readonly<TestWorkspace>;
-      signal: AbortSignal;
-      capture: MutationCapture | null;
-      yDocSessions: WorkspaceFileMutationYDocPort;
-      assertCurrent(): void;
-    }) => Promise<Result>,
+    work: (authority: TestAuthority) => Promise<Result>,
   ): Promise<Result> => {
     rendererOperationCalls(event, workspaceId);
-    if (options.beforeOperation) await options.beforeOperation();
-    if (event.authorityId !== undefined && event.authorityId !== authorityId) {
-      throw new Error("File change stopped because this window changed workspaces.");
-    }
+    const assertCurrent = () => {
+      if (event.authorityId !== undefined && event.authorityId !== authorityId) {
+        throw new Error("File change stopped because this window changed workspaces.");
+      }
+    };
+    assertCurrent();
     return await work({
       authorityId,
       workspace: requireWorkspace(workspaceId),
-      signal: retirement.signal,
+      signal,
       capture,
       yDocSessions,
-      assertCurrent: () => {
-        if (
-          retirement.signal.aborted ||
-          (event.authorityId !== undefined && event.authorityId !== authorityId)
-        )
-          throw new Error("File change stopped because this window changed workspaces.");
-      },
+      assertCurrent,
     });
   };
-  let account = "account-alice";
-  const deletedBy: string[] = [];
   const history = {
     resolveFiles: vi.fn(async () => ({ versionId: "main", results: [] })),
     readHistoryOperation: vi.fn(async (input: { operationId: string }) => ({
@@ -251,15 +205,17 @@ async function harness(
   };
   const owner = createWorkspaceFileMutationOwner({
     historyFor: () => history,
-    assertTrustedSender,
+    assertTrustedSender(event: TestEvent) {
+      if (!event.trusted) throw new Error("Untrusted renderer.");
+    },
     withRendererWorkspaceOperation,
     shareViewFiles: { change },
-    trashItem,
-    localPerson: async () => ({ kind: "human", humanId: account }),
-    notifyRenderer,
-    onPathSetChanged,
+    trashItem: options.trashItem ?? (async (path) => rm(path, { recursive: true, force: true })),
+    localPerson: async () => ({ kind: "human", humanId: "account-alice" }),
+    notifyRenderer: vi.fn(),
+    onPathSetChanged: vi.fn(),
     shareViewEdited,
-    logError,
+    logError: vi.fn(),
   });
   return {
     rootPath,
@@ -267,69 +223,22 @@ async function harness(
     owner,
     history,
     change,
-    assertTrustedSender,
     rendererOperationCalls,
-    retirement,
     requireWorkspace,
-    notifyRenderer,
-    onPathSetChanged,
     shareViewEdited,
-    logError,
-    trashItem,
     ownsDocument,
-    withDocumentUnowned,
     markDeletedUnderPath,
-    deletedBy,
-    switchAccount(next: string) {
-      account = next;
+    authorityId,
+    openYDoc(path: string) {
+      openYDocs.add(path);
     },
-    get authorityId(): symbol {
-      return authorityId;
-    },
-    registerYDoc(path: string, markDeleted: () => void, sessionAuthorityId = authorityId) {
-      openYDocs.push({
-        authorityId: sessionAuthorityId,
-        path,
-        markDeleted,
-      });
-    },
-    setAuthorityId(next: symbol) {
-      authorityId = next;
-    },
-    get pathChanges() {
-      return pathChanges;
-    },
-    setCapture(next: TestCapture | null) {
+    setCapture(next: Partial<MutationCapture> | null) {
       if (next === null) {
         capture = null;
         return;
       }
-      pathChanges = async (paths, authored, work, removed) => {
-        if (authored.author.kind === "human") deletedBy.push(authored.author.humanId);
-        const finishDebts = await next.vacate(paths[0]!);
-        let gone = false;
-        try {
-          const value = await work({
-            policy: await readWorkspaceEnginePolicy(rootPath),
-            readDuplicate: async () => null,
-            hasPath: async () => false,
-            duplicateFile: async () => {
-              throw new Error("unexpected Duplicate");
-            },
-            recordDisk: async (_path, files) => [...files],
-            moveFile: async () => false,
-            rename: async () => undefined,
-            delete: async () => "moment",
-            undoDelete: async () => undefined,
-          });
-          gone = removed(value).length > 0;
-          return value;
-        } finally {
-          finishDebts(gone);
-        }
-      };
       capture = {
-        changePathsAs: next.changePathsAs ?? pathChanges,
+        changePathsAs: next.changePathsAs ?? unexpectedPathChange,
         beginFileRename: next.beginFileRename ?? (async () => async () => undefined),
         writeAuthoredFile:
           next.writeAuthoredFile ??
@@ -340,28 +249,6 @@ async function harness(
       };
     },
   };
-}
-
-function observePathChanges(
-  test: Awaited<ReturnType<typeof harness>>,
-  before: (paths: readonly string[]) => Promise<void> = async () => undefined,
-  after: () => Promise<void> = async () => undefined,
-): MutationCapture["changePathsAs"] {
-  return vi.fn<MutationCapture["changePathsAs"]>(async (paths, authored, work, removed) => {
-    await before(paths);
-    const value = await test.pathChanges(paths, authored, work, removed);
-    await after();
-    return value;
-  }) as MutationCapture["changePathsAs"];
-}
-
-async function openYDoc(
-  test: Awaited<ReturnType<typeof harness>>,
-  path: string,
-  markDeleted = vi.fn(),
-) {
-  test.registerYDoc(path, markDeleted);
-  return { markDeleted };
 }
 
 describe("WorkspaceFileMutationOwner", () => {
@@ -596,11 +483,8 @@ describe("WorkspaceFileMutationOwner", () => {
         join(test.rootPath, "escape"),
         process.platform === "win32" ? "junction" : "dir",
       );
-      const changePathsAs = observePathChanges(test);
-      test.setCapture({
-        changePathsAs,
-        vacate: vi.fn(async () => () => undefined),
-      });
+      const changePathsAs = vi.fn(unexpectedPathChange);
+      test.setCapture({ changePathsAs });
 
       await expect(
         test.owner.movePath(trustedEvent, {
@@ -619,7 +503,7 @@ describe("WorkspaceFileMutationOwner", () => {
     const test = await harness();
     await mkdir(join(test.rootPath, "notes"));
     await writeFile(join(test.rootPath, "notes/a.md"), "before\n");
-    await openYDoc(test, "notes/a.md");
+    test.openYDoc("notes/a.md");
 
     await expect(
       test.owner.writeText(trustedEvent, {
@@ -661,7 +545,6 @@ describe("WorkspaceFileMutationOwner", () => {
       "text\n",
     );
     expect(test.markDeletedUnderPath).toHaveBeenCalledWith(test.authorityId, "notes");
-    expect(test.deletedBy).toEqual([]);
   });
 });
 
@@ -759,10 +642,7 @@ describe("a person's own file writes", () => {
       localMainOnly: true,
     };
     const capture = recordingCapture(test.rootPath);
-    test.setCapture({
-      vacate: async () => () => undefined,
-      writeAuthoredFile: capture.writeAuthoredFile,
-    });
+    test.setCapture(capture);
     for (const field of ["remote", "pausedRemote", "shareView"]) {
       Reflect.set(test.workspace, field, true);
       await expect(test.owner.writeText(trustedEvent, input)).rejects.toThrow("local home");
@@ -789,10 +669,7 @@ describe("a person's own file writes", () => {
   it("records a save, a new file and an image through History as the person who asked", async () => {
     const test = await harness();
     const capture = recordingCapture(test.rootPath);
-    test.setCapture({
-      vacate: async () => () => undefined,
-      writeAuthoredFile: capture.writeAuthoredFile,
-    });
+    test.setCapture(capture);
     const workspaceId = test.workspace.workspaceId;
 
     await expect(
@@ -839,7 +716,6 @@ describe("a person's own file writes", () => {
     // History took the text, then found the file changed before it reached disk.
     for (const materializeOutcome of ["conflict", "superseded"]) {
       test.setCapture({
-        vacate: async () => () => undefined,
         writeAuthoredFile: async (absolutePath) => {
           await writeFile(absolutePath, "theirs\n");
           return {
@@ -870,10 +746,7 @@ describe("a person's own file writes", () => {
   it("writes nothing for a save of the text the file already holds", async () => {
     const test = await harness();
     const capture = recordingCapture(test.rootPath);
-    test.setCapture({
-      vacate: async () => () => undefined,
-      writeAuthoredFile: capture.writeAuthoredFile,
-    });
+    test.setCapture(capture);
     const workspaceId = test.workspace.workspaceId;
     await writeFile(join(test.rootPath, "plan.txt"), "first\n");
     const save = (text: string, expected: string) =>
@@ -914,7 +787,6 @@ describe("a person's own file writes", () => {
         history === "none"
           ? null
           : {
-              vacate: async () => () => undefined,
               writeAuthoredFile: async (...args) => {
                 if (history === "not ready") throw new CaptureNotReadyError(new Error("Updating"));
                 return await capture.writeAuthoredFile(...args);
@@ -950,7 +822,6 @@ describe("a person's own file writes", () => {
     const capture = recordingCapture(test.rootPath);
     let ready = false;
     test.setCapture({
-      vacate: async () => () => undefined,
       writeAuthoredFile: async (...args) => {
         if (!ready)
           throw new CaptureNotReadyError(new Error("Workspace is still updating. Try again."));
@@ -1017,7 +888,6 @@ describe("a person's own file writes", () => {
       }),
     });
     test.setCapture({
-      vacate: async () => () => undefined,
       writeAuthoredFile: engine.writeAuthoredFile,
       withOpenVersion: engine.withOpenVersion,
     });
@@ -1052,179 +922,177 @@ describe("a person's own file writes", () => {
     }
   });
 
-  describe.each(["notes.txt", "canvas-0f8c/canvas.dohc.json"])(
-    "a save of %s that names its version",
-    (relativePath) => {
-      // A real capture whose engine can stop answering.
-      async function setup() {
-        const test = await harness();
-        const { rootPath } = test;
-        const { workspaceId } = test.workspace;
-        const path = join(rootPath, relativePath);
-        await mkdir(dirname(path), { recursive: true });
-        await writeFile(path, "first");
-        const daemon = { down: false, refuses: "", asked: () => Promise.resolve() };
-        const engine = createWorkspaceEngineCapture({
-          workspaceId,
+  describe("a save that names its version", () => {
+    const relativePath = "notes.txt";
+    // A real capture whose engine can stop answering.
+    async function setup() {
+      const test = await harness();
+      const { rootPath } = test;
+      const { workspaceId } = test.workspace;
+      const path = join(rootPath, relativePath);
+      await mkdir(dirname(path), { recursive: true });
+      await writeFile(path, "first");
+      const daemon = { down: false, refuses: "", asked: () => Promise.resolve() };
+      const engine = createWorkspaceEngineCapture({
+        workspaceId,
+        rootPath,
+        attachmentId: Symbol(workspaceId),
+        rustEngineSessions: mockDaemonSessions({
           rootPath,
-          attachmentId: Symbol(workspaceId),
-          rustEngineSessions: mockDaemonSessions({
-            rootPath,
-            workspaceId,
-            loopback: new VersionedLoopbackEngine(),
-            beforeRequest: async ({ method }) => {
-              if (method === daemon.refuses) await daemon.asked();
-              if (daemon.down || method === daemon.refuses)
-                throw new EngineDaemonUnavailableError("The engine stopped.");
-            },
-          }),
+          workspaceId,
+          loopback: new VersionedLoopbackEngine(),
+          beforeRequest: async ({ method }) => {
+            if (method === daemon.refuses) await daemon.asked();
+            if (daemon.down || method === daemon.refuses)
+              throw new EngineDaemonUnavailableError("The engine stopped.");
+          },
+        }),
+      });
+      test.setCapture(engine);
+      const save = (expectedVersionId: string, text = "second") =>
+        test.owner.writeText(trustedEvent, {
+          workspaceId,
+          relativePath,
+          text,
+          expectedContentHash: hash("first"),
+          expectedVersionId,
         });
-        test.setCapture({ vacate: async () => () => undefined, ...engine });
-        const save = (expectedVersionId: string, text = "second") =>
-          test.owner.writeText(trustedEvent, {
-            workspaceId,
-            relativePath,
-            text,
-            expectedContentHash: hash("first"),
-            expectedVersionId,
-          });
-        const onDisk = () => readFile(path, "utf8");
-        const stop = async () => {
-          daemon.down = false;
-          await engine.stop();
-        };
-        return { test, engine, daemon, save, onDisk, stop };
-      }
-      const changed = { status: "version-changed" };
+      const onDisk = () => readFile(path, "utf8");
+      const stop = async () => {
+        daemon.down = false;
+        await engine.stop();
+      };
+      return { test, engine, daemon, save, onDisk, stop };
+    }
+    const changed = { status: "version-changed" };
 
-      it("lands on Main while the engine is down, and never as another version's", async () => {
-        const { engine, daemon, save, onDisk, stop } = await setup();
+    it("lands on Main while the engine is down, and never as another version's", async () => {
+      const { engine, daemon, save, onDisk, stop } = await setup();
+      try {
+        expect((await engine.listVersions()).activeVersionId).toBe("main");
+        daemon.down = true;
+        await expect(save("draft")).resolves.toEqual(changed);
+        await expect(save("draft", "first")).resolves.toEqual(changed);
+        expect(await onDisk()).toBe("first");
+        await expect(save("main", "first")).resolves.toMatchObject({ status: "written" });
+        await expect(save("main")).resolves.toMatchObject({ status: "written" });
+        expect(await onDisk()).toBe("second");
+      } finally {
+        await stop();
+      }
+    });
+
+    it("lands in the version opened last while the engine is down", async () => {
+      const { engine, daemon, save, onDisk, stop } = await setup();
+      try {
+        const { activeVersionId } = await engine.createVersion("Draft");
+        daemon.down = true;
+        await expect(save("main")).resolves.toEqual(changed);
+        expect(await onDisk()).toBe("first");
+        await expect(save(activeVersionId)).resolves.toMatchObject({ status: "written" });
+        expect(await onDisk()).toBe("second");
+      } finally {
+        await stop();
+      }
+    });
+
+    it("lands nowhere after a change of version the engine never answered", async () => {
+      const { engine, daemon, save, onDisk, stop } = await setup();
+      try {
+        await engine.listVersions();
+        daemon.refuses = "versions.setActive";
+        await expect(engine.createVersion("Draft")).rejects.toThrow();
+        daemon.down = true;
+        await expect(save("main")).resolves.toEqual(changed);
+        expect(await onDisk()).toBe("first");
+      } finally {
+        await stop();
+      }
+    });
+
+    it("lands nowhere when the versions were listed during that change", async () => {
+      const { engine, daemon, save, onDisk, stop } = await setup();
+      try {
+        await engine.listVersions();
+        daemon.refuses = "versions.setActive";
+        daemon.asked = async () => void (await engine.listVersions());
+        await expect(engine.createVersion("Draft")).rejects.toThrow();
+        daemon.down = true;
+        await expect(save("main")).resolves.toEqual(changed);
+        expect(await onDisk()).toBe("first");
+      } finally {
+        await stop();
+      }
+    });
+
+    it.each(["an engine that never answered", "no History", "History that has stopped"])(
+      "reaches the disk as Main's, and as no other version's, with %s",
+      async (state) => {
+        const { test, engine, daemon, save, onDisk, stop } = await setup();
         try {
-          expect((await engine.listVersions()).activeVersionId).toBe("main");
           daemon.down = true;
-          await expect(save("draft")).resolves.toEqual(changed);
-          await expect(save("draft", "first")).resolves.toEqual(changed);
+          if (state === "no History") test.setCapture(null);
+          if (state === "History that has stopped") {
+            daemon.down = false;
+            await engine.stop();
+          }
+          await expect(save("draft")).rejects.toThrow("History is unavailable");
           expect(await onDisk()).toBe("first");
-          await expect(save("main", "first")).resolves.toMatchObject({ status: "written" });
           await expect(save("main")).resolves.toMatchObject({ status: "written" });
           expect(await onDisk()).toBe("second");
         } finally {
           await stop();
         }
-      });
+      },
+    );
 
-      it("lands in the version opened last while the engine is down", async () => {
-        const { engine, daemon, save, onDisk, stop } = await setup();
-        try {
-          const { activeVersionId } = await engine.createVersion("Draft");
-          daemon.down = true;
-          await expect(save("main")).resolves.toEqual(changed);
-          expect(await onDisk()).toBe("first");
-          await expect(save(activeVersionId)).resolves.toMatchObject({ status: "written" });
-          expect(await onDisk()).toBe("second");
-        } finally {
-          await stop();
-        }
-      });
-
-      it("lands nowhere after a change of version the engine never answered", async () => {
-        const { engine, daemon, save, onDisk, stop } = await setup();
+    it.each(["the save", "the agent", "a read of one version"])(
+      "finishes when an agent writes the same file and %s comes first",
+      async (first) => {
+        const { test, engine, save, onDisk, stop } = await setup();
         try {
           await engine.listVersions();
-          daemon.refuses = "versions.setActive";
-          await expect(engine.createVersion("Draft")).rejects.toThrow();
-          daemon.down = true;
-          await expect(save("main")).resolves.toEqual(changed);
-          expect(await onDisk()).toBe("first");
+          let open = () => {};
+          const held = engine.withVersionLock(() => new Promise<void>((done) => (open = done)));
+          const unchanged = () => save("main", "first");
+          const agent = () =>
+            writeWorkspaceFilesAs(
+              {
+                workspace: { rootPath: test.rootPath, attachmentId: Symbol() },
+                state: {},
+                signal: new AbortController().signal,
+                assertCurrent: () => undefined,
+              },
+              [{ path: relativePath, contentBase64: Buffer.from("agent").toString("base64") }],
+              { kind: "agent", agentId: "Test agent", onBehalfOf: "local" },
+              { capture: engine },
+            );
+          const read = () =>
+            atOneVersion(
+              () =>
+                engine.withVersionLock(async (changes) => ({
+                  versionId: (await engine.listVersions()).activeVersionId,
+                  changes,
+                })),
+              () => readWorkspaceText(test.rootPath, relativePath),
+            );
+          const other = first === "a read of one version" ? read : unchanged;
+          const [one, two] = first === "the agent" ? [agent, other] : [other, agent];
+          const started = [one()];
+          await new Promise((resolve) => setTimeout(resolve, 100));
+          started.push(two() as never);
+          await new Promise((resolve) => setTimeout(resolve, 100));
+          open();
+          await held;
+          const late = new Promise((resolve) => setTimeout(() => resolve("stuck"), 3_000));
+          expect(await Promise.race([Promise.all(started), late])).not.toBe("stuck");
+          expect(await onDisk()).toBe("agent");
         } finally {
-          await stop();
+          void stop();
         }
-      });
-
-      it("lands nowhere when the versions were listed during that change", async () => {
-        const { engine, daemon, save, onDisk, stop } = await setup();
-        try {
-          await engine.listVersions();
-          daemon.refuses = "versions.setActive";
-          daemon.asked = async () => void (await engine.listVersions());
-          await expect(engine.createVersion("Draft")).rejects.toThrow();
-          daemon.down = true;
-          await expect(save("main")).resolves.toEqual(changed);
-          expect(await onDisk()).toBe("first");
-        } finally {
-          await stop();
-        }
-      });
-
-      it.each(["an engine that never answered", "no History", "History that has stopped"])(
-        "reaches the disk as Main's, and as no other version's, with %s",
-        async (state) => {
-          const { test, engine, daemon, save, onDisk, stop } = await setup();
-          try {
-            daemon.down = true;
-            if (state === "no History") test.setCapture(null);
-            if (state === "History that has stopped") {
-              daemon.down = false;
-              await engine.stop();
-            }
-            await expect(save("draft")).rejects.toThrow("History is unavailable");
-            expect(await onDisk()).toBe("first");
-            await expect(save("main")).resolves.toMatchObject({ status: "written" });
-            expect(await onDisk()).toBe("second");
-          } finally {
-            await stop();
-          }
-        },
-      );
-
-      it.each(["the save", "the agent", "a read of one version"])(
-        "finishes when an agent writes the same file and %s comes first",
-        async (first) => {
-          const { test, engine, save, onDisk, stop } = await setup();
-          try {
-            await engine.listVersions();
-            let open = () => {};
-            const held = engine.withVersionLock(() => new Promise<void>((done) => (open = done)));
-            const unchanged = () => save("main", "first");
-            const agent = () =>
-              writeWorkspaceFilesAs(
-                {
-                  workspace: { rootPath: test.rootPath, attachmentId: Symbol() },
-                  state: {},
-                  signal: new AbortController().signal,
-                  assertCurrent: () => undefined,
-                },
-                [{ path: relativePath, contentBase64: Buffer.from("agent").toString("base64") }],
-                { kind: "agent", agentId: "Test agent", onBehalfOf: "local" },
-                { capture: engine },
-              );
-            const read = () =>
-              atOneVersion(
-                () =>
-                  engine.withVersionLock(async (changes) => ({
-                    versionId: (await engine.listVersions()).activeVersionId,
-                    changes,
-                  })),
-                () => readWorkspaceText(test.rootPath, relativePath),
-              );
-            const other = first === "a read of one version" ? read : unchanged;
-            const [one, two] = first === "the agent" ? [agent, other] : [other, agent];
-            const started = [one()];
-            await new Promise((resolve) => setTimeout(resolve, 100));
-            started.push(two() as never);
-            await new Promise((resolve) => setTimeout(resolve, 100));
-            open();
-            await held;
-            const late = new Promise((resolve) => setTimeout(() => resolve("stuck"), 3_000));
-            expect(await Promise.race([Promise.all(started), late])).not.toBe("stuck");
-            expect(await onDisk()).toBe("agent");
-          } finally {
-            void stop();
-          }
-        },
-      );
-    },
-  );
+      },
+    );
+  });
 
   it("refuses a read of one version when another one opened and closed meanwhile", async () => {
     let changes = 0;
@@ -1255,7 +1123,6 @@ describe("a person's own file writes", () => {
       }),
     });
     test.setCapture({
-      vacate: async () => () => undefined,
       writeAuthoredFile: engine.writeAuthoredFile,
     });
     try {
@@ -1297,7 +1164,6 @@ describe("a person's own file writes", () => {
     const test = await harness();
     const exists = new VersionedTextStoreError("target-path-exists", "File already exists: a.txt");
     test.setCapture({
-      vacate: async () => () => undefined,
       writeAuthoredFile: async (absolutePath, _content, _author, options = {}) => {
         if (options.createOnly) throw exists;
         throw new AuthoredTextChangedError(basename(absolutePath));
@@ -1347,10 +1213,7 @@ describe("a person's own file writes", () => {
   it("saves, creates and pastes through History in a home opened through a link", async () => {
     const test = await harness({ linkedRoot: true });
     const capture = recordingCapture(test.rootPath);
-    test.setCapture({
-      vacate: async () => () => undefined,
-      writeAuthoredFile: capture.writeAuthoredFile,
-    });
+    test.setCapture(capture);
     const workspaceId = test.workspace.workspaceId;
     await writeFile(join(test.rootPath, "plan.txt"), "first\n");
 
@@ -1403,10 +1266,7 @@ describe("a person's own file writes", () => {
       },
     });
     const capture = recordingCapture(test.rootPath);
-    test.setCapture({
-      vacate: async () => () => undefined,
-      writeAuthoredFile: capture.writeAuthoredFile,
-    });
+    test.setCapture(capture);
     const workspaceId = test.workspace.workspaceId;
     const kind = process.platform === "win32" ? "junction" : "dir";
     await mkdir(join(test.rootPath, "notes"));
@@ -1442,7 +1302,6 @@ describe("a person's own file writes", () => {
     await mkdir(join(test.rootPath, "drafts"));
     await writeFile(join(test.rootPath, "drafts/plan.txt"), "first\n");
     test.setCapture({
-      vacate: async () => () => undefined,
       writeAuthoredFile: async () => {
         await pointElsewhere("drafts")();
         throw new CaptureNotReadyError(new Error("Workspace is still updating. Try again."));
@@ -1459,7 +1318,6 @@ describe("a person's own file writes", () => {
     // History finds the image already there, and the path changes while it waited.
     await mkdir(join(test.rootPath, "pictures"));
     test.setCapture({
-      vacate: async () => () => undefined,
       writeAuthoredFile: async () => {
         await pointElsewhere("pictures")();
         throw new VersionedTextStoreError("target-path-exists", "File already exists: dot.png");

@@ -13,16 +13,12 @@ import type {
   LinkedChatStore,
   ChatAgentReader,
   ChatChannelType,
-  ChatMessageAutomationInput,
-  ChatReportedAgent,
   ChatThreadLane,
 } from "@dohc/workspace-contracts/engine";
-import type { ChatWorkReport } from "@dohc/workspace-contracts/chat-work";
 import type { HomeOpenQuestions } from "@dohc/workspace-contracts/open-questions";
 import {
   CHATS_METHOD,
   decodeChatsResult,
-  type ChatWriteActor,
   type ChatAgentReadState,
   type ChatAttachment,
   type ChatBookmark,
@@ -31,12 +27,9 @@ import {
   type ChatChannelSummary,
   type ChatChannelThreadSummary,
   type ChatDecision,
-  type ChatDispatch,
-  type ChatDispatchClaim,
   type ChatFeedPage,
   type ChatFeedReadState,
   type ChatFollow,
-  type ChatLocalAttachmentParams,
   type ChatAgentRequest,
   type ChatMention,
   type ChatMessage,
@@ -55,7 +48,6 @@ import {
   type ChatThreadReadState,
   type ChatThreadWireRecord,
 } from "./chatsWireContract";
-import { WORKSPACE_METHOD, decodeWorkspaceResult } from "../workspace/workspaceWireContract";
 
 class ChatsAdapterCapabilityError extends Error {
   constructor(message: string) {
@@ -67,6 +59,44 @@ class ChatsAdapterCapabilityError extends Error {
 export interface ChatsLiveAdapterOptions {
   workspaceId: string;
   createId?: (kind: "channel" | "message" | "run" | "thread") => string;
+}
+
+type StartThreadInput = Parameters<LinkedChatStore["startChannelThread"]>[0] & {
+  stageReceipt?: boolean;
+};
+type SendMessageInput = Parameters<LinkedChatStore["sendMessage"]>[0] & { stageReceipt?: boolean };
+
+function messageParams(input: StartThreadInput | SendMessageInput) {
+  return {
+    authorKind: input.author.kind,
+    authorDisplayName: input.author.displayName,
+    ...(input.author.kind !== "human" && input.authorOwnerDisplayName !== undefined
+      ? { authorOwnerDisplayName: input.authorOwnerDisplayName }
+      : {}),
+    ...(input.authorUserId !== undefined ? { authorUserId: input.authorUserId } : {}),
+    ...(input.authorActorKey !== null ? { authorActorKey: input.authorActorKey } : {}),
+    ...(input.origin !== undefined ? { origin: input.origin } : {}),
+    body: input.body,
+    ...(input.needsDecision !== undefined ? { needsDecision: input.needsDecision } : {}),
+    ...(input.options !== undefined ? { options: input.options } : {}),
+    ...(input.optionDetails !== undefined ? { optionDetails: input.optionDetails } : {}),
+    ...(input.attachments !== undefined ? { attachments: input.attachments } : {}),
+    ...(input.automation !== undefined
+      ? {
+          automation: {
+            automationId: input.automation.automationId,
+            chainDepth: input.automation.chainDepth,
+          },
+        }
+      : {}),
+    ...(input.authorAgentId !== undefined ? { authorAgentId: input.authorAgentId } : {}),
+    ...(input.authorReported !== undefined ? { authorReported: input.authorReported } : {}),
+    ...(input.work !== undefined ? { work: input.work } : {}),
+    ...(input.wakeAgentIds !== undefined && input.wakeAgentIds.length > 0
+      ? { wakeAgentIds: input.wakeAgentIds }
+      : {}),
+    ...(input.stageReceipt === true ? { stageReceipt: true as const } : {}),
+  };
 }
 
 export class ChatsLiveAdapter {
@@ -229,32 +259,9 @@ export class ChatsLiveAdapter {
     ).revision;
   }
 
-  async startChannelThread(input: {
-    workspaceId: string;
-    channelId: string;
-    threadId?: string;
-    messageId?: string;
-    idempotencyKey?: string;
-    stageReceipt?: boolean;
-    automation?: ChatMessageAutomationInput;
-    authorAgentId?: string;
-    authorReported?: ChatReportedAgent;
-    work?: ChatWorkReport;
-    wakeAgentIds?: string[];
-    title?: string;
-    lane?: ChatThreadLane;
-    ownThread?: boolean;
-    author: ChatWriteActor;
-    authorOwnerDisplayName?: string;
-    authorUserId?: string;
-    authorActorKey: string | null;
-    origin?: "cli" | "app";
-    body: string;
-    needsDecision?: boolean;
-    options?: string[];
-    optionDetails?: (string | null)[];
-    attachments?: ChatLocalAttachmentParams[];
-  }): Promise<{ thread: ChatThread; message: ChatMessage }> {
+  async startChannelThread(
+    input: StartThreadInput,
+  ): Promise<{ thread: ChatThread; message: ChatMessage }> {
     this.assertWorkspace(input.workspaceId);
     const threadId = input.threadId ?? this.createId("thread");
     const messageId = input.messageId ?? this.createId("message");
@@ -267,34 +274,7 @@ export class ChatsLiveAdapter {
         ...(input.title !== undefined ? { title: input.title } : {}),
         ...(input.lane !== undefined ? { lane: input.lane } : {}),
         ...(input.ownThread ? { ownThread: true } : {}),
-        authorKind: input.author.kind,
-        authorDisplayName: input.author.displayName,
-        ...(input.author.kind !== "human" && input.authorOwnerDisplayName !== undefined
-          ? { authorOwnerDisplayName: input.authorOwnerDisplayName }
-          : {}),
-        ...(input.authorUserId !== undefined ? { authorUserId: input.authorUserId } : {}),
-        ...(input.authorActorKey !== null ? { authorActorKey: input.authorActorKey } : {}),
-        ...(input.origin !== undefined ? { origin: input.origin } : {}),
-        body: input.body,
-        ...(input.needsDecision !== undefined ? { needsDecision: input.needsDecision } : {}),
-        ...(input.options !== undefined ? { options: input.options } : {}),
-        ...(input.optionDetails !== undefined ? { optionDetails: input.optionDetails } : {}),
-        ...(input.attachments !== undefined ? { attachments: input.attachments } : {}),
-        ...(input.automation !== undefined
-          ? {
-              automation: {
-                automationId: input.automation.automationId,
-                chainDepth: input.automation.chainDepth,
-              },
-            }
-          : {}),
-        ...(input.authorAgentId !== undefined ? { authorAgentId: input.authorAgentId } : {}),
-        ...(input.authorReported !== undefined ? { authorReported: input.authorReported } : {}),
-        ...(input.work !== undefined ? { work: input.work } : {}),
-        ...(input.wakeAgentIds !== undefined && input.wakeAgentIds.length > 0
-          ? { wakeAgentIds: input.wakeAgentIds }
-          : {}),
-        ...(input.stageReceipt === true ? { stageReceipt: true as const } : {}),
+        ...messageParams(input),
       },
       { idempotencyKey: input.idempotencyKey ?? `${threadId}:${messageId}` },
     );
@@ -413,29 +393,7 @@ export class ChatsLiveAdapter {
     return rows;
   }
 
-  async sendMessage(input: {
-    workspaceId: string;
-    threadId: string;
-    messageId?: string;
-    idempotencyKey?: string;
-    stageReceipt?: boolean;
-    automation?: ChatMessageAutomationInput;
-    authorAgentId?: string;
-    authorReported?: ChatReportedAgent;
-    work?: ChatWorkReport;
-    wakeAgentIds?: string[];
-    author: ChatWriteActor;
-    authorOwnerDisplayName?: string;
-    authorUserId?: string;
-    authorActorKey: string | null;
-    parentMessageId?: string;
-    origin?: "cli" | "app";
-    body: string;
-    needsDecision?: boolean;
-    options?: string[];
-    optionDetails?: (string | null)[];
-    attachments?: ChatLocalAttachmentParams[];
-  }): Promise<ChatMessage> {
+  async sendMessage(input: SendMessageInput): Promise<ChatMessage> {
     this.assertWorkspace(input.workspaceId);
     const messageId = input.messageId ?? this.createId("message");
     return this.request(
@@ -443,35 +401,8 @@ export class ChatsLiveAdapter {
       {
         threadId: input.threadId,
         messageId,
-        authorKind: input.author.kind,
-        authorDisplayName: input.author.displayName,
-        ...(input.author.kind !== "human" && input.authorOwnerDisplayName !== undefined
-          ? { authorOwnerDisplayName: input.authorOwnerDisplayName }
-          : {}),
-        ...(input.authorUserId !== undefined ? { authorUserId: input.authorUserId } : {}),
+        ...messageParams(input),
         ...(input.parentMessageId !== undefined ? { parentMessageId: input.parentMessageId } : {}),
-        ...(input.authorActorKey !== null ? { authorActorKey: input.authorActorKey } : {}),
-        ...(input.origin !== undefined ? { origin: input.origin } : {}),
-        body: input.body,
-        ...(input.needsDecision !== undefined ? { needsDecision: input.needsDecision } : {}),
-        ...(input.options !== undefined ? { options: input.options } : {}),
-        ...(input.optionDetails !== undefined ? { optionDetails: input.optionDetails } : {}),
-        ...(input.attachments !== undefined ? { attachments: input.attachments } : {}),
-        ...(input.automation !== undefined
-          ? {
-              automation: {
-                automationId: input.automation.automationId,
-                chainDepth: input.automation.chainDepth,
-              },
-            }
-          : {}),
-        ...(input.authorAgentId !== undefined ? { authorAgentId: input.authorAgentId } : {}),
-        ...(input.authorReported !== undefined ? { authorReported: input.authorReported } : {}),
-        ...(input.work !== undefined ? { work: input.work } : {}),
-        ...(input.wakeAgentIds !== undefined && input.wakeAgentIds.length > 0
-          ? { wakeAgentIds: input.wakeAgentIds }
-          : {}),
-        ...(input.stageReceipt === true ? { stageReceipt: true as const } : {}),
       },
       { idempotencyKey: input.idempotencyKey ?? messageId },
     );
@@ -1017,132 +948,6 @@ export class ChatsLiveAdapter {
     ).enqueued;
   }
 
-  async claimNextPending(
-    workspaceId: string,
-    options: { agentId: string; command?: string; logPath?: string },
-  ): Promise<ChatDispatchClaim | null> {
-    this.assertWorkspace(workspaceId);
-    return this.request(CHATS_METHOD.dispatchClaimNextPending, {
-      agentId: options.agentId,
-      runId: this.createId("run"),
-      ...(options.command !== undefined ? { command: options.command } : {}),
-      ...(options.logPath !== undefined ? { logPath: options.logPath } : {}),
-    });
-  }
-
-  async failPendingForThread(input: {
-    workspaceId: string;
-    threadId: string;
-    agentId: string;
-    reason: string;
-  }): Promise<number> {
-    this.assertWorkspace(input.workspaceId);
-    return this.request(CHATS_METHOD.dispatchFailPendingForThread, {
-      threadId: input.threadId,
-      agentId: input.agentId,
-      reason: input.reason,
-    });
-  }
-
-  async coverDeliveredRequests(input: {
-    workspaceId: string;
-    runId: string;
-    messageIds: string[];
-  }): Promise<number> {
-    this.assertWorkspace(input.workspaceId);
-    return this.request(CHATS_METHOD.dispatchCoverDelivered, {
-      runId: input.runId,
-      messageIds: input.messageIds,
-    });
-  }
-
-  async completeRun(input: { runId: string; exitCode: number }): Promise<ChatRun> {
-    await this.request(CHATS_METHOD.dispatchComplete, input);
-    const run = await this.getRunRecord(input.runId);
-    if (run === null) {
-      throw new ChatsAdapterCapabilityError(
-        "The daemon acknowledged completion but did not return the run record.",
-      );
-    }
-    return run;
-  }
-
-  async failRun(input: { runId: string; exitCode?: number; reason: string }): Promise<ChatRun> {
-    await this.request(CHATS_METHOD.dispatchFail, input);
-    const run = await this.getRunRecord(input.runId);
-    if (run === null) {
-      throw new ChatsAdapterCapabilityError(
-        "The daemon acknowledged failure but did not return the run record.",
-      );
-    }
-    return run;
-  }
-
-  async listPending(workspaceId: string): Promise<ChatDispatch[]> {
-    this.assertWorkspace(workspaceId);
-    return this.collectCursorPages(
-      (cursor) =>
-        this.request(CHATS_METHOD.dispatchListPending, {
-          pageLimit: 500,
-          ...(cursor !== undefined ? { cursor } : {}),
-        }),
-      (page) => page.dispatches,
-    );
-  }
-
-  async openRuns(workspaceId: string): Promise<ChatDispatchClaim[]> {
-    this.assertWorkspace(workspaceId);
-    return this.collectCursorPages(
-      (cursor) =>
-        this.request(CHATS_METHOD.dispatchOpenRuns, {
-          pageLimit: 500,
-          ...(cursor !== undefined ? { cursor } : {}),
-        }),
-      (page) => page.claims,
-    );
-  }
-
-  async markFailureHandled(runId: string): Promise<ChatRun> {
-    return this.request(CHATS_METHOD.dispatchMarkFailureHandled, { runId });
-  }
-
-  async recentDispatchCount(input: {
-    workspaceId: string;
-    threadId: string;
-    sinceMs: number;
-  }): Promise<number> {
-    this.assertWorkspace(input.workspaceId);
-    return this.request(CHATS_METHOD.dispatchRecentCount, {
-      threadId: input.threadId,
-      sinceMs: input.sinceMs,
-    });
-  }
-
-  async recordRunMessage(input: {
-    workspaceId: string;
-    messageId: string;
-    runId: string;
-  }): Promise<boolean> {
-    this.assertWorkspace(input.workspaceId);
-    return this.request(CHATS_METHOD.dispatchRecordRunMessage, {
-      messageId: input.messageId,
-      runId: input.runId,
-    });
-  }
-
-  async listRunMessages(workspaceId: string, runId: string): Promise<string[]> {
-    this.assertWorkspace(workspaceId);
-    return this.collectCursorPages(
-      (cursor) =>
-        this.request(CHATS_METHOD.dispatchListRunMessages, {
-          runId,
-          pageLimit: 500,
-          ...(cursor !== undefined ? { cursor } : {}),
-        }),
-      (page) => page.messageIds,
-    );
-  }
-
   async runIdForMessage(workspaceId: string, messageId: string): Promise<string | null> {
     this.assertWorkspace(workspaceId);
     return this.request(CHATS_METHOD.dispatchRunIdForMessage, { messageId });
@@ -1181,48 +986,12 @@ export class ChatsLiveAdapter {
     });
   }
 
-  async getRunRecord(runId: string): Promise<ChatRun | null> {
-    return this.request(CHATS_METHOD.dispatchGetRunRecord, { runId });
-  }
-
-  async setThreadDispatchPaused(input: {
-    workspaceId: string;
-    threadId: string;
-    paused: boolean;
-    reason?: string;
-  }): Promise<ChatThreadPause> {
-    this.assertWorkspace(input.workspaceId);
-    return this.request(CHATS_METHOD.dispatchSetThreadPaused, {
-      threadId: input.threadId,
-      paused: input.paused,
-      ...(input.reason !== undefined ? { reason: input.reason } : {}),
-    });
-  }
-
-  async threadDispatchPaused(workspaceId: string, threadId: string): Promise<boolean> {
-    this.assertWorkspace(workspaceId);
-    return this.request(CHATS_METHOD.dispatchIsThreadPaused, { threadId });
-  }
-
   async getThreadDispatchPauseState(
     workspaceId: string,
     threadId: string,
   ): Promise<ChatThreadPause | null> {
     this.assertWorkspace(workspaceId);
     return this.request(CHATS_METHOD.dispatchGetThreadPauseState, { threadId });
-  }
-
-  async close(): Promise<void> {
-    const raw = await this.requester.request(
-      WORKSPACE_METHOD.close,
-      {},
-      { workspace: this.workspace },
-    );
-    decodeWorkspaceResult(WORKSPACE_METHOD.close, raw);
-  }
-
-  disposeTransport(): void {
-    this.requester.closeTransport();
   }
 
   private assertWorkspace(workspaceId: string): void {

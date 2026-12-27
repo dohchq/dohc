@@ -27,11 +27,7 @@ import {
   runAccountRetryWake,
   runAccountWrite,
 } from "./accountChatWrites";
-import {
-  accountDisplayName,
-  type LookupUserDisplayName,
-  type RefreshMentionAccountNames,
-} from "./accountDisplayName";
+import { accountDisplayName, type LookupUserDisplayName } from "./accountDisplayName";
 import { pathShown, readAccountFeed, type AccountFeedWaits } from "./accountFeed";
 import {
   isAccountOperation,
@@ -51,7 +47,14 @@ import {
 import { bearerAccountSession } from "./accountWorkspaceRoutes";
 import type { ActiveRuns } from "./activeRuns";
 import type { ChatWakeWaits } from "./chatWakeRoutes";
-import { badRequest, isServerBusy, notFound, RelayError, relayError } from "./errors";
+import {
+  badRequest,
+  isServerBusy,
+  notFound,
+  sessionRateLimited,
+  RelayError,
+  relayError,
+} from "./errors";
 import type { PhonePages } from "./phonePages";
 import { runDeletedFiles } from "./deletedFiles";
 import { isPageVersionsOperation, runPageVersions } from "./pageVersions";
@@ -72,7 +75,7 @@ import { PHONE_PAGE_PEOPLE, runPhonePagePeople, type PeopleOnPage } from "./phon
 import { PHONE_WORK_REFERENCES, runPhoneWorkReferences } from "./phoneWorkReferences";
 import { listRosterGrants, type RosterListing } from "@dohc/automation-executor/roster-listing";
 import { accountIsFenced } from "./storage/accountDeletion";
-import { parseWorkspaceId } from "./requestInputs";
+import { workspaceIdOrNotFound } from "./requestInputs";
 import type { CopyVisitor, ServerCopies } from "./serverCopies";
 import { fileSideOf } from "./shareFilter";
 import { type SyncRelayStorage } from "./storage";
@@ -125,7 +128,9 @@ const FILLING_WAIT_MS = 5_000;
 // How long the arguments take to arrive.
 const BODY_RECEIPT_MS = 10_000;
 const SAVE_SKETCH_BODY_RECEIPT_MS = 30_000;
-const UPLOAD_BODY_RECEIPT_MS = 60_000;
+// Long enough for a large photo or file on a slow phone connection, and below the read limits of common proxies in front
+// of the server, about 125 s, so the phone gets this server's answer and not the proxy's.
+const UPLOAD_BODY_RECEIPT_MS = 120_000;
 
 /**
  * The answer while this server has no copies to read from, as when it is still starting. It is the copies' own refusal
@@ -212,16 +217,11 @@ export function isCompressibleRelayRead(url: URL, request: Request, response?: R
 
 /** Parses `/sync/:workspaceId/ops/:operation`, already split into segments. */
 export function parseAccountOperationRoute(parts: readonly string[]): AccountOperationRoute {
-  // An ID that cannot be a workspace answers as one this account does not own.
-  try {
-    return {
-      route: "account-operation",
-      workspaceId: parseWorkspaceId(parts[1]),
-      operation: parts[3]!,
-    };
-  } catch {
-    throw notFound();
-  }
+  return {
+    route: "account-operation",
+    workspaceId: workspaceIdOrNotFound(parts[1]),
+    operation: parts[3]!,
+  };
 }
 
 /**
@@ -258,7 +258,6 @@ export function createAccountOperationRoute(options: {
   runs: Pick<ActiveRuns, "read">;
   /** The account's name, which a write's author takes. */
   lookupUserDisplayName?: LookupUserDisplayName;
-  refreshMentionAccountNames?: RefreshMentionAccountNames;
   /** This server's public origin, which issues its accounts' actor keys. Writes need it. */
   serverUrl?: string;
   /** The workspace's published apps, their review and approval, and launch grants. */
@@ -365,17 +364,18 @@ export function createAccountOperationRoute(options: {
     const pagePeople = options.peopleOnPage !== undefined && route.operation === PHONE_PAGE_PEOPLE;
     // Only the owner's phone is told that a placed file changed, so only it reads what did.
     const fileChanges = route.operation === PHONE_FILE_CHANGES;
-    if (((page && !browser) || pagePeople || fileChanges) && caller.clientKind !== "phone")
+    const phoneDelete = route.operation === "collectionDelete";
+    if (
+      ((page && !browser) || pagePeople || fileChanges || phoneDelete) &&
+      caller.clientKind !== "phone"
+    )
       throw notFound();
     if (
       !limiter.allow(caller.sessionId, options.nowMs()) ||
       // An open can enroll a page, so the account's sign-ins also share one pace for it.
       (page && !limiter.allow(`account:${caller.userId}`, options.nowMs()))
     ) {
-      throw new RelayError(
-        "server_busy",
-        "This sign-in is asking faster than your server answers. Try again shortly.",
-      );
+      throw sessionRateLimited();
     }
     const app = options.phoneApps !== undefined && isPhoneAppOperation(route.operation);
     const collection =
@@ -457,6 +457,7 @@ export function createAccountOperationRoute(options: {
       if (
         current.sessionId !== caller.sessionId ||
         current.userId !== caller.userId ||
+        (phoneDelete && current.clientKind !== "phone") ||
         !reaches(caller.userId) ||
         storage.workspaces.owner(route.workspaceId) !== owner
       )
@@ -509,6 +510,11 @@ export function createAccountOperationRoute(options: {
         throw badRequest("A file path is required.");
       const validated = validateUserWritePath(rawPath);
       if (!validated.ok || validated.normalized !== rawPath) throw notFound();
+      // A file kept in parts is here, but no phone reads one.
+      const unreadable = (sha256: string) =>
+        storage.largeFiles.holds(route.workspaceId, sha256)
+          ? relayError("payload_too_large", "This file is over 10 MB. Open it on a computer.")
+          : notFound();
       const lookup = () => {
         if (!pathShown(rawPath) || isFolderMarkerPath(rawPath)) throw notFound();
         const current = storage.readCurrentFileState({
@@ -536,7 +542,7 @@ export function createAccountOperationRoute(options: {
           byteLength < 0 ||
           byteLength > MAX_BLOB_BYTES
         )
-          throw notFound();
+          throw unreadable(found.blobSha256);
         return { found, byteLength };
       };
       let { found, byteLength } = lookup();
@@ -564,7 +570,7 @@ export function createAccountOperationRoute(options: {
       let streamed = false;
       try {
         const bytes = storage.getBlob(route.workspaceId, found.blobSha256);
-        if (!bytes || bytes.byteLength !== byteLength) throw notFound();
+        if (!bytes || bytes.byteLength !== byteLength) throw unreadable(found.blobSha256);
         const response = guardedStreamResponse(
           bytes,
           {

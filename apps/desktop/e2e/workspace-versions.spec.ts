@@ -1,9 +1,9 @@
 import { expect, test } from "@playwright/test";
 import { readFile, rm } from "node:fs/promises";
-import { createRequire } from "node:module";
 import { join } from "node:path";
 import { launchDesktopApp } from "./helpers/desktopApp";
 import { runDohcCli, waitForCliEndpoint } from "./helpers/dohcCli";
+import { withEngineDb } from "./helpers/engineDb";
 import { DOCUMENT_END } from "./helpers/keys";
 import { reopenWithVersions } from "./helpers/versions";
 import {
@@ -23,40 +23,6 @@ import {
 // the persisted engine.db directly (WAL mode makes a read-only cross-process
 // connection safe while the app holds the database).
 
-const requireModule = createRequire(import.meta.url);
-const { DatabaseSync } = requireModule("node:sqlite") as {
-  DatabaseSync: new (
-    path: string,
-    options?: { readOnly?: boolean },
-  ) => {
-    prepare(sql: string): {
-      all(...params: unknown[]): Array<Record<string, unknown>>;
-      get(...params: unknown[]): Record<string, unknown> | undefined;
-    };
-    close(): void;
-  };
-};
-
-function withEngineDb<T>(
-  rootPath: string,
-  read: (db: InstanceType<typeof DatabaseSync>) => T,
-): T | null {
-  let db: InstanceType<typeof DatabaseSync>;
-  try {
-    db = new DatabaseSync(join(rootPath, ".dohc/engine/engine.db"), {
-      readOnly: true,
-    });
-  } catch {
-    // engine.db may not exist yet while the app is still opening.
-    return null;
-  }
-  try {
-    return read(db);
-  } finally {
-    db.close();
-  }
-}
-
 function engineSnapshotText(rootPath: string, versionId: string, path: string): string | null {
   return withEngineDb(rootPath, (db) => {
     const row = db
@@ -74,10 +40,7 @@ function engineSnapshotBytes(rootPath: string, versionId: string, path: string):
   return withEngineDb(rootPath, (db) => {
     const row = db
       .prepare(
-        // A binary head keeps its content address in binary_sha256, and
-        // blob_sha256 is NULL for it, so the join has to use that column. The
-        // previous query also selected `bb.content`, which binary_blobs does
-        // not have: every call threw, so this spec was red, not weak.
+        // Binary heads use binary_sha256 and leave blob_sha256 null.
         `SELECT bb.bytes AS bytes
          FROM snapshots s JOIN binary_blobs bb ON bb.sha256 = s.binary_sha256
          WHERE s.version_id = ? AND s.path = ?`,

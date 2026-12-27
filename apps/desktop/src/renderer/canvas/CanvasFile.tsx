@@ -2,11 +2,14 @@ import { fileKindForPath } from "@dohc/workspace-contracts/kinds";
 import { isSharedWithMePath } from "@dohc/workspace-contracts/workspace-paths";
 import { File, FolderOpen, Headphones, Video } from "lucide-react";
 import { memo, useCallback, useLayoutEffect, useMemo, useRef, useState } from "react";
-import type { WorkspaceFileEntry } from "../../ipc/bridgeContract";
+import type { LargeFileSync, WorkspaceFileEntry } from "../../ipc/bridgeContract";
+import { largeFileNote } from "./largeFileSyncWords";
 import { revealInFileManagerLabel } from "../../workspaces/explorerMenu";
 import { bridge } from "../bridge";
+import { documentVersionKey } from "../documentVersionKey";
 import { assetUrl } from "../editor/imageSrc";
 import type { HeadingTarget, PageEditor, ScrollTarget } from "../MarkdownView";
+import { MediaFile } from "../MediaFile";
 import { ImageView } from "../ImageView";
 import { basenameOf } from "../path";
 import { NO_REFRESH_CAUSES, type RefreshCauses } from "../refreshCauses";
@@ -14,7 +17,7 @@ import { useRequestSequence } from "../useRequestSequence";
 import { useSeenFile } from "./seenFile";
 import { chatFileLook } from "../workbench/chatFileLook";
 import type { PathAllows } from "../shell/pathAllows";
-import { canvasPages } from "./canvasPages";
+import { canvasPages, sameStringList } from "./canvasPages";
 import { DocumentPreview } from "./DocumentPreview";
 import { CanvasFileInspector } from "./useHtmlAppCheck";
 import type { CanvasContext } from "./types";
@@ -45,14 +48,15 @@ type Props = {
   // A received share's own refresh signals. Left out: built from the canvas revision.
   refreshCauses?: RefreshCauses;
   accessEnded?: boolean;
+  onSwitchAccount?: () => void;
   onEditorReady?: (page: PageEditor | null) => void;
   // Where a link that opened this Page lands.
   headingTarget?: HeadingTarget;
   // Where a Search match that opened this file lands, until it says it has landed.
   scrollTarget?: ScrollTarget;
   onScrollConsumed?: (nonce: number) => void;
-  // The file is too large to sync.
-  staysHere?: boolean;
+  // The file is over 10 MB, and other computers don't have it yet.
+  sync?: LargeFileSync;
 };
 
 function sameMarkdownFiles(a: readonly WorkspaceFileEntry[], b: readonly WorkspaceFileEntry[]) {
@@ -69,10 +73,6 @@ function sameMarkdownFiles(a: readonly WorkspaceFileEntry[], b: readonly Workspa
   }
 }
 
-// Folder names keep `[[` links unambiguous, so a note reads them, but not a fresh array of the same names.
-const sameFolders = (a: readonly string[], b: readonly string[]) =>
-  a === b || (a.length === b.length && a.every((folder, index) => folder === b[index]));
-
 // Re-render only for what a file reads, not for every desk revision, title or settings change.
 const sameFile = (a: Props, b: Props) =>
   a.path === b.path &&
@@ -80,6 +80,7 @@ const sameFile = (a: Props, b: Props) =>
   a.allows === b.allows &&
   a.refreshCauses === b.refreshCauses &&
   a.accessEnded === b.accessEnded &&
+  a.onSwitchAccount === b.onSwitchAccount &&
   a.onEditorReady === b.onEditorReady &&
   a.headingTarget === b.headingTarget &&
   a.scrollTarget === b.scrollTarget &&
@@ -97,7 +98,7 @@ const sameFile = (a: Props, b: Props) =>
     ] as const
   ).every((key) => a.ctx[key] === b.ctx[key]) &&
   ((sameMarkdownFiles(a.ctx.files, b.ctx.files) &&
-    sameFolders(a.ctx.folders, b.ctx.folders) &&
+    sameStringList(a.ctx.folders, b.ctx.folders) &&
     a.ctx.canvasTitles === b.ctx.canvasTitles) ||
     fileKindForPath(b.path).displayKind !== "markdown");
 
@@ -108,6 +109,7 @@ export const CanvasFile = memo(function CanvasFile({
   allows,
   refreshCauses,
   accessEnded,
+  onSwitchAccount,
   onEditorReady,
   headingTarget,
   scrollTarget,
@@ -122,7 +124,10 @@ export const CanvasFile = memo(function CanvasFile({
     [version, revision, mount],
   );
   const causes = refreshCauses ?? own;
-  useSeenFile(workspaceId, path, causes);
+  const media = kind === "audio" || chatFileLook(path) === "video";
+  const sharedMedia = media && !!refreshCauses;
+  // Shared players report the same token they read to decide whether to reload.
+  useSeenFile(workspaceId, sharedMedia ? null : path, causes);
   const onOpenToEdit = useMemo(() => openToEditFor?.(path), [openToEditFor, path]);
   const onOpenPath = useCallback(
     (next: string, heading?: HeadingTarget) =>
@@ -136,9 +141,22 @@ export const CanvasFile = memo(function CanvasFile({
   );
   if (/\.(docx?|xlsx?|pdf)$/i.test(path))
     return <DocumentPreview workspaceId={workspaceId} path={path} revision={revision} />;
-  if (kind === "audio" || chatFileLook(path) === "video") {
-    const url = assetUrl(workspaceId, path) + "?v=" + revision;
-    return <Player key={url} ctx={ctx} path={path} url={url} audio={kind === "audio"} />;
+  if (media) {
+    const player = (url: string) => (
+      <Player key={url} ctx={ctx} path={path} url={url} audio={kind === "audio"} />
+    );
+    if (sharedMedia)
+      return (
+        <MediaFile
+          key={documentVersionKey(workspaceId, path, refreshCauses.version)}
+          workspaceId={workspaceId}
+          path={path}
+          revision={revision}
+        >
+          {player}
+        </MediaFile>
+      );
+    return player(assetUrl(workspaceId, path) + "?v=" + revision);
   }
   if (/\.(avif|bmp)$/i.test(path))
     return <ImageView path={path} url={assetUrl(workspaceId, path) + "?v=" + revision} />;
@@ -151,6 +169,7 @@ export const CanvasFile = memo(function CanvasFile({
       autoFocus={false}
       onEditorReady={onEditorReady}
       onButtonError={ctx.report}
+      {...(onSwitchAccount ? { onSwitchAccount } : {})}
       onButtonNotice={ctx.notice}
       knownMarkdownFiles={pages}
       refreshCauses={causes}
@@ -196,9 +215,7 @@ export function FileWidget(props: Props) {
           ]}
         />
       )}
-      {props.staysHere && (
-        <p className="cv-stays-here">Only on this computer. Files over 10 MB don’t sync yet.</p>
-      )}
+      {props.sync && <p className="cv-file-sync">{largeFileNote(props.sync)}</p>}
       <CanvasFile {...props} />
     </>
   );

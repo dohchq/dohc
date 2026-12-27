@@ -84,7 +84,6 @@ function harness(initial: { workspaceId: string; summary: RetainedCopiesSummary 
     errors: () => shell.current!.shellErrors,
     row: () => shell.current!.shellErrors.find((error) => error.kind === "retained-copies"),
     run: (id: string) => act(() => shell.current!.runShellErrorAction(id)),
-    dismiss: (id: string) => act(() => shell.current!.dismissShellError(id)),
   };
 }
 

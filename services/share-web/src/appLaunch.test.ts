@@ -10,6 +10,7 @@ function fixture(exchangeKey?: string) {
   let now = 1000000,
     revision = 1,
     active = true,
+    offline: boolean | "body" = false,
     capability = "server-capability";
   const requests: Request[] = [];
   const bytes = Buffer.from("document.getElementById('root').textContent='App loaded';");
@@ -36,6 +37,15 @@ function fixture(exchangeKey?: string) {
         : { ok: false, status: 404 },
     fetchRelay: async (r) => {
       requests.push(r);
+      if (offline === "body")
+        return new Response(
+          new ReadableStream({
+            start(controller) {
+              controller.error(new TypeError("connection lost"));
+            },
+          }),
+        );
+      if (offline) throw Error("connection lost");
       if (r.headers.get("authorization") !== `LinkCapability ${capability}`)
         return new Response(null, { status: 401 });
       expect(r.headers.get("x-dohc-link-profile-secret")).toBe("server-profile");
@@ -97,6 +107,9 @@ function fixture(exchangeKey?: string) {
     refresh() {
       capability = "fresh-capability";
     },
+    offline(value: boolean | "body") {
+      offline = value;
+    },
     revoke() {
       active = false;
     },
@@ -131,37 +144,32 @@ async function launch(f: ReturnType<typeof fixture>, viewerCookie?: string) {
     );
   return { handoff, response, html, proof, cookie, origin, read };
 }
-it.each(["/collection"])(
-  "uses identical refusal headers for revoked, bad-cookie and unknown launches on %s",
-  async (path) => {
-    const f = fixture(),
-      app = await launch(f);
-    f.revoke();
-    const body = { id: "list", op: "collection.list", limit: 1 };
-    const send = (origin: string, cookie: string) =>
-      f.handler.handle(
-        f.request(origin + path, JSON.stringify(body), {
-          origin,
-          cookie,
-          "x-dohc-app-proof": app.proof,
-          "content-type": "application/json",
-        }),
-      );
-    const responses = await Promise.all([
-      send(app.origin, app.cookie),
-      send(app.origin, "bad=cookie"),
-      send("https://" + "z".repeat(43) + ".example.net", app.cookie),
-    ]);
-    for (const response of responses) {
-      expect(response.status).toBe(404);
-      expect(response.headers.get("referrer-policy")).toBe("no-referrer");
-      expect(Object.fromEntries(response.headers)).toEqual(
-        Object.fromEntries(responses[0]!.headers),
-      );
-      expect(await response.json()).toEqual({ ok: false, error: "not found" });
-    }
-  },
-);
+it("uses identical refusal headers for revoked, bad-cookie and unknown launches on /collection", async () => {
+  const f = fixture(),
+    app = await launch(f);
+  f.revoke();
+  const body = { id: "list", op: "collection.list", limit: 1 };
+  const send = (origin: string, cookie: string) =>
+    f.handler.handle(
+      f.request(origin + "/collection", JSON.stringify(body), {
+        origin,
+        cookie,
+        "x-dohc-app-proof": app.proof,
+        "content-type": "application/json",
+      }),
+    );
+  const responses = await Promise.all([
+    send(app.origin, app.cookie),
+    send(app.origin, "bad=cookie"),
+    send("https://" + "z".repeat(43) + ".example.net", app.cookie),
+  ]);
+  for (const response of responses) {
+    expect(response.status).toBe(404);
+    expect(response.headers.get("referrer-policy")).toBe("no-referrer");
+    expect(Object.fromEntries(response.headers)).toEqual(Object.fromEntries(responses[0]!.headers));
+    expect(await response.json()).toEqual({ ok: false, error: "not found" });
+  }
+});
 
 it("requires viewer cookies and exact origin", async () => {
   const f = fixture();
@@ -519,6 +527,27 @@ const sentToRelay = (call: { headers: Headers }) => ({
   session: call.headers.get("x-dohc-app-user-session"),
 });
 
+function invokeMine(f: ReturnType<typeof signInFixture>, app: Awaited<ReturnType<typeof launch>>) {
+  return f.handler.handle(
+    f.request(
+      app.origin + "/backend",
+      JSON.stringify({
+        id: "mine",
+        op: "backend.invoke",
+        operation: "mine",
+        idempotencyKey: "attempt-1",
+        input: {},
+      }),
+      {
+        origin: app.origin,
+        cookie: app.cookie,
+        "x-dohc-app-proof": app.proof,
+        "content-type": "application/json",
+      },
+    ),
+  );
+}
+
 it("signs a share-link visitor in on the viewer, and keeps the session in a cookie only the viewer reads", async () => {
   const f = signInFixture();
   const code = await f.signIn({ step: "code", email: ada.email });
@@ -639,24 +668,7 @@ it("binds the visitor's sign-in to their launch, and sends it only with the app'
 
   const app = await launch(f, `viewer=session; ${userCookie}`);
   const before = f.requests.length;
-  const invoke = await f.handler.handle(
-    f.request(
-      app.origin + "/backend",
-      JSON.stringify({
-        id: "mine",
-        op: "backend.invoke",
-        operation: "mine",
-        idempotencyKey: "attempt-1",
-        input: {},
-      }),
-      {
-        origin: app.origin,
-        cookie: app.cookie,
-        "x-dohc-app-proof": app.proof,
-        "content-type": "application/json",
-      },
-    ),
-  );
+  const invoke = await invokeMine(f, app);
   expect(invoke.status).toBe(200);
   const backend = f.requests.slice(before).filter((r) => r.url.endsWith("/backend/invoke"));
   expect(backend.map(sentToRelay)).toEqual([
@@ -680,24 +692,7 @@ it("leaves the link's sign-in alone for an app that doesn't sign visitors in, an
   const app = await launch(f, `viewer=session; ${userCookie}`);
   expect(app.html).not.toContain("appUser:()=>");
   expect(app.html).not.toContain('sign-in")');
-  const invoke = await f.handler.handle(
-    f.request(
-      app.origin + "/backend",
-      JSON.stringify({
-        id: "mine",
-        op: "backend.invoke",
-        operation: "mine",
-        idempotencyKey: "attempt-1",
-        input: {},
-      }),
-      {
-        origin: app.origin,
-        cookie: app.cookie,
-        "x-dohc-app-proof": app.proof,
-        "content-type": "application/json",
-      },
-    ),
-  );
+  const invoke = await invokeMine(f, app);
   expect(await invoke.json()).toEqual({
     code: "sign_in_required",
     message: "Sign in to use this.",
@@ -716,24 +711,7 @@ it("launches signed out when the visitor's sign-in ended, and the app hears that
   );
   const app = await launch(f, `viewer=session; ${userCookie}`);
   expect(app.html).toContain("appUser:()=>({user:null})");
-  const invoke = await f.handler.handle(
-    f.request(
-      app.origin + "/backend",
-      JSON.stringify({
-        id: "mine",
-        op: "backend.invoke",
-        operation: "mine",
-        idempotencyKey: "attempt-1",
-        input: {},
-      }),
-      {
-        origin: app.origin,
-        cookie: app.cookie,
-        "x-dohc-app-proof": app.proof,
-        "content-type": "application/json",
-      },
-    ),
-  );
+  const invoke = await invokeMine(f, app);
   expect(invoke.status).toBe(200);
   expect(invoke.headers.get("x-dohc-app-refusal")).toBe("1");
   expect(await invoke.json()).toEqual({
@@ -811,4 +789,19 @@ it("signs a signed-in visitor into a link app in one click and refuses missing o
     { cookie: `viewer=session; ${acctCookie}` },
   );
   expect(coerced.status).toBe(404);
+});
+
+it("keeps a link launch open when the relay misses a status check", async () => {
+  const f = fixture();
+  const app = await launch(f);
+  f.offline(true);
+  expect((await app.read("/status")).status).toBe(503);
+  expect((await app.read("/document")).status).toBe(503);
+  f.offline("body");
+  expect((await app.read("/status")).status).toBe(503);
+  f.offline(false);
+  expect((await app.read("/document")).status).toBe(200);
+  expect((await app.read("/status")).status).toBe(204);
+  f.revoke();
+  expect((await app.read("/status")).status).toBe(404);
 });

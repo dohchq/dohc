@@ -58,20 +58,6 @@ const ICONS: Readonly<Record<ButtonKey, string>> = {
   redo: "M15 14l5-5-5-5M20 9H9.5A5.5 5.5 0 0 0 4 14.5A5.5 5.5 0 0 0 9.5 20H13",
 };
 
-const MOVES: readonly ButtonSpec[] = [
-  { key: "moveUp", disabled: (s) => !s.outline?.moveUp, run: (e) => e.outline("moveUp") },
-  { key: "moveDown", disabled: (s) => !s.outline?.moveDown, run: (e) => e.outline("moveDown") },
-];
-const NESTING: readonly ButtonSpec[] = [
-  { key: "outdent", run: (e) => e.outline("outdent") },
-  { key: "indent", disabled: (s) => !s.outline?.moveUp, run: (e) => e.outline("indent") },
-];
-const DONE: ButtonSpec = {
-  key: "toggleDone",
-  active: (s) => s.outline?.checked === true,
-  run: (e) => e.outline("toggleDone"),
-};
-
 const FORMATS: readonly ButtonSpec[] = [
   { key: "bold", active: (s) => s.bold, run: (e) => e.toggleMark("bold") },
   { key: "italic", active: (s) => s.italic, run: (e) => e.toggleMark("italic") },
@@ -85,9 +71,15 @@ const FORMATS: readonly ButtonSpec[] = [
   { key: "taskList", active: (s) => s.taskList, run: (e) => e.toggleTaskList() },
   { key: "bulletList", active: (s) => s.bulletList, run: (e) => e.toggleBulletList() },
   { key: "orderedList", active: (s) => s.orderedList, run: (e) => e.toggleOrderedList() },
-  DONE,
-  ...NESTING,
-  ...MOVES,
+  {
+    key: "toggleDone",
+    active: (s) => s.outline?.checked === true,
+    run: (e) => e.outline("toggleDone"),
+  },
+  { key: "outdent", run: (e) => e.outline("outdent") },
+  { key: "indent", disabled: (s) => !s.outline?.moveUp, run: (e) => e.outline("indent") },
+  { key: "moveUp", disabled: (s) => !s.outline?.moveUp, run: (e) => e.outline("moveUp") },
+  { key: "moveDown", disabled: (s) => !s.outline?.moveDown, run: (e) => e.outline("moveDown") },
 ];
 
 function createIcon(pathData: string): SVGSVGElement {

@@ -14,7 +14,7 @@ export function pkce() {
   return { verifier, challenge: createHash("sha256").update(verifier).digest("base64url") };
 }
 
-export function register(send: ShareWebSend, metadata: Record<string, unknown>): Promise<Response> {
+function register(send: ShareWebSend, metadata: Record<string, unknown>): Promise<Response> {
   return send("/oauth/register", {
     method: "POST",
     headers: { "content-type": "application/json" },
@@ -22,13 +22,9 @@ export function register(send: ShareWebSend, metadata: Record<string, unknown>):
   });
 }
 
-export async function registeredClient(
-  send: ShareWebSend,
-  clientName?: string,
-  redirectUri = LOOPBACK_REDIRECT,
-): Promise<string> {
+export async function registeredClient(send: ShareWebSend, clientName?: string): Promise<string> {
   const response = await register(send, {
-    redirect_uris: [redirectUri],
+    redirect_uris: [LOOPBACK_REDIRECT],
     token_endpoint_auth_method: "none",
     grant_types: ["authorization_code", "refresh_token"],
     response_types: ["code"],
@@ -74,7 +70,6 @@ export function decide(
   origin: string,
   form: { requestId: string; secret: string; cookie: string },
   decision: "allow" | "cancel",
-  headers: Record<string, string> = {},
 ): Promise<Response> {
   return send("/oauth/authorize/decision", {
     method: "POST",
@@ -82,7 +77,6 @@ export function decide(
       origin,
       cookie: form.cookie,
       "content-type": "application/x-www-form-urlencoded",
-      ...headers,
     },
     body: new URLSearchParams({
       request: form.requestId,
@@ -95,11 +89,10 @@ export function decide(
 export function tokenRequest(
   send: ShareWebSend,
   params: Record<string, string>,
-  headers: Record<string, string> = {},
 ): Promise<Response> {
   return send("/oauth/token", {
     method: "POST",
-    headers: { "content-type": "application/x-www-form-urlencoded", ...headers },
+    headers: { "content-type": "application/x-www-form-urlencoded" },
     body: new URLSearchParams(params).toString(),
   });
 }
@@ -131,6 +124,18 @@ export async function signInAgent(
   if (decided.status !== 303 || !code || location.searchParams.get("state") !== "sign-in") {
     throw new Error(`No code: ${decided.status} ${location.href}`);
   }
+  return exchangeAgentCode(send, { clientId, resource, code, verifier });
+}
+
+export async function exchangeAgentCode(
+  send: ShareWebSend,
+  {
+    clientId,
+    resource,
+    code,
+    verifier,
+  }: { clientId: string; resource: string; code: string; verifier: string },
+): Promise<SignedInAgent> {
   const tokens = await tokenRequest(send, {
     grant_type: "authorization_code",
     client_id: clientId,

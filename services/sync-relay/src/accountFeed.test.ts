@@ -6,7 +6,6 @@ import {
   type AccountFeedAnswer,
 } from "./accountFeed";
 import { DiscussionActivityHub } from "./discussionActivity";
-import type { AccountFeedLogRow } from "./storage/accountFeed";
 import {
   appendLog,
   claimWorkspace,
@@ -21,40 +20,25 @@ import {
 
 afterEach(closeTestStorages);
 
-type JournalRow = { journalCursor: number; objectId: string; path: string };
+type JournalRow = { journalCursor: number; objectId: string; path: string; receivedAtMs: number };
 
-function backlog(log: AccountFeedLogRow[], journal: JournalRow[]) {
+function backlog(journal: JournalRow[]) {
   const largest: number[] = [];
-  const page = <Row>(
-    rows: Row[],
-    position: (row: Row) => number,
-    input: { after: number; through: number; limit: number },
-  ) => {
-    const part = rows
-      .filter((row) => position(row) > input.after && position(row) <= input.through)
-      .slice(0, input.limit);
-    largest.push(part.length);
-    return part;
-  };
   const storage = {
     accountFeedStanding: () => ({
       ownerUserId: "ana",
       floor: 0,
-      log: log.at(-1)?.relaySeq ?? 0,
+      log: 0,
       journal: journal.at(-1)?.journalCursor ?? 0,
     }),
-    accountFeedLogRows: (input: {
-      workspaceId: string;
-      after: number;
-      through: number;
-      limit: number;
-    }) => page(log, (row) => row.relaySeq, input),
-    accountFeedJournalRows: (input: {
-      workspaceId: string;
-      after: number;
-      through: number;
-      limit: number;
-    }) => page(journal, (row) => row.journalCursor, input),
+    accountFeedLogRows: () => [],
+    accountFeedJournalRows: (input: { after: number; through: number; limit: number }) => {
+      const part = journal
+        .filter((row) => row.journalCursor > input.after && row.journalCursor <= input.through)
+        .slice(0, input.limit);
+      largest.push(part.length);
+      return part;
+    },
     accountFeedThreadPaths: () => ({
       created: false,
       linkedObjectId: null,
@@ -62,7 +46,6 @@ function backlog(log: AccountFeedLogRow[], journal: JournalRow[]) {
       lastKnownPath: null,
       named: [],
     }),
-    findChannelCreateKind: () => null,
   };
   const waits = createAccountFeedWaits(storage, new DiscussionActivityHub());
   const poll = async () => {
@@ -92,21 +75,20 @@ const range = <Row>(from: number, to: number, row: (position: number) => Row) =>
 
 describe("the change feed's parts", () => {
   it("reads at most 1,000 journal rows a part, and moves its journal position only past rows it read", async () => {
-    const { poll, largest } = backlog(
-      [],
-      [
-        ...range(1, 1_200, (journalCursor) => ({
-          journalCursor,
-          objectId: "page-a",
-          path: "docs/a.md",
-        })),
-        ...range(1_201, 1_300, (journalCursor) => ({
-          journalCursor,
-          objectId: "page-b",
-          path: "docs/b.md",
-        })),
-      ],
-    );
+    const { poll, largest } = backlog([
+      ...range(1, 1_200, (journalCursor) => ({
+        journalCursor,
+        objectId: "page-a",
+        path: "docs/a.md",
+        receivedAtMs: 1,
+      })),
+      ...range(1_201, 1_300, (journalCursor) => ({
+        journalCursor,
+        objectId: "page-b",
+        path: "docs/b.md",
+        receivedAtMs: 1,
+      })),
+    ]);
     expect(await poll()).toEqual([
       { cursor: "0.0.1000", changed: { pages: ["page-a"] } },
       { cursor: "0.0.1300", changed: { pages: ["page-a", "page-b"] } },

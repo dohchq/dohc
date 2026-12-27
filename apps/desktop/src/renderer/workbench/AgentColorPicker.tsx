@@ -11,7 +11,6 @@ import {
   type RefObject,
 } from "react";
 import type { ActorPresentation, DohcDesktopBridge } from "../../ipc/bridgeContract";
-import { ipcErrorMessage } from "../ipcError";
 import { HueControl } from "../settings/SettingRow";
 import type { IdentityHue } from "@dohc/workspace-contracts/agent-hues";
 import { MENU_ENTER, MENU_FRAME, menuEnterFrom } from "../ui/Menu";
@@ -30,20 +29,18 @@ export const AgentColorContext = createContext<SaveAgentColor | null>(null);
 export function saveAgentColor(
   api: Pick<DohcDesktopBridge, "setAgentColor">,
   workspaceId: string,
-  report: (message: string, error: Error, retry: () => void) => void,
+  report: (message: string, error: unknown, retry: () => void) => void,
 ): SaveAgentColor {
   const save: SaveAgentColor = (group, hue) => {
     api.setAgentColor({ workspaceId, group, hue }).catch((error: unknown) => {
-      report("dohc could not save this agent's color.", new Error(ipcErrorMessage(error)), () =>
-        save(group, hue),
-      );
+      report("dohc could not save this agent's color.", error, () => save(group, hue));
     });
   };
   return save;
 }
 
 type Scope = {
-  name: string;
+  label: string;
   presentation: ActorPresentation;
   open: boolean;
   setOpen: (open: boolean) => void;
@@ -71,37 +68,48 @@ export function AgentColorScope(props: {
   const trigger = useRef<HTMLButtonElement | null>(null);
   if (!save || props.kind !== "agent" || !canChooseAgentColor(props.presentation))
     return <>{props.children}</>;
+  const scope = {
+    label: `Color for ${props.name}`,
+    presentation: props.presentation,
+    open,
+    setOpen,
+    trigger,
+  };
   return (
-    <ScopeContext.Provider
-      value={{ name: props.name, presentation: props.presentation, open, setOpen, trigger }}
-    >
+    <ScopeContext.Provider value={scope}>
       {props.children}
+      {open ? <AgentColorPopover scope={scope} /> : null}
     </ScopeContext.Provider>
   );
 }
 
+export function useHasAgentColorPicker() {
+  return useContext(ScopeContext) !== null;
+}
+
 /** The agent's avatar as the popover's trigger. */
-export function AgentColorAvatar(props: { children: ReactNode }) {
+export function AgentColorAvatar(props: {
+  children: ReactNode;
+  descriptionId?: string | undefined;
+}) {
   const scope = useContext(ScopeContext);
   if (!scope) return <>{props.children}</>;
-  const label = `Color for ${scope.name}`;
+  const { label } = scope;
   return (
-    <>
-      <button
-        ref={scope.trigger}
-        type="button"
-        aria-label={label}
-        title={label}
-        aria-haspopup="dialog"
-        aria-expanded={scope.open}
-        data-testid="agent-color-trigger"
-        onClick={() => scope.setOpen(!scope.open)}
-        className="inline-grid shrink-0 cursor-pointer place-items-center rounded-lg"
-      >
-        {props.children}
-      </button>
-      {scope.open ? <AgentColorPopover scope={scope} label={label} /> : null}
-    </>
+    <button
+      ref={scope.trigger}
+      aria-describedby={props.descriptionId}
+      type="button"
+      aria-label={label}
+      title={label}
+      aria-haspopup="dialog"
+      aria-expanded={scope.open}
+      data-testid="agent-color-trigger"
+      onClick={() => scope.setOpen(!scope.open)}
+      className="inline-grid shrink-0 cursor-pointer place-items-center rounded-lg"
+    >
+      {props.children}
+    </button>
   );
 }
 
@@ -119,8 +127,7 @@ export function AgentColorName(props: { children: ReactNode }) {
   );
 }
 
-function AgentColorPopover(props: { scope: Scope; label: string }) {
-  const { scope } = props;
+function AgentColorPopover({ scope }: { scope: Scope }) {
   const save = useContext(AgentColorContext);
   const container = useRef<HTMLDivElement | null>(null);
   const [place, setPlace] = useState<{
@@ -183,7 +190,7 @@ function AgentColorPopover(props: { scope: Scope; label: string }) {
       ref={container}
       popover="manual"
       role="dialog"
-      aria-label={props.label}
+      aria-label={scope.label}
       data-testid="agent-color-popover"
       // Escape closes this popover, not the conversation under it.
       data-chat-escape-local="true"
@@ -214,7 +221,7 @@ function AgentColorPopover(props: { scope: Scope; label: string }) {
       className={`fixed m-0 overflow-visible border-0 bg-transparent p-0 ${place ? MENU_ENTER : ""}`}
     >
       <AgentColorSwatches
-        label={props.label}
+        label={scope.label}
         value={value}
         onChange={(hue) => {
           scope.setOpen(false);

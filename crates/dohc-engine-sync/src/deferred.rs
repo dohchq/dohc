@@ -779,17 +779,15 @@ pub(crate) fn retain_waiting(
                     "SELECT MAX(checked_sequence) FROM relay_deferred_ops WHERE workspace_id=?1 AND origin_id=?2",
                     params![op.workspace_id,op.origin_id], |r| r.get(0)),
             }.map_err(SyncError::corrupt)?;
-            let inserted = tx.execute(
+            tx.execute(
                 "INSERT INTO relay_deferred_ops
                  (workspace_id,origin_id,origin_seq,replication_epoch,stream_identity,envelope_json,retained_bytes,checked_sequence,
                   ingress_kind,relay_namespace)
                  VALUES (?1,?2,?3,?4,?5,?6,?7,
-                    COALESCE(?8,(SELECT MAX(checked_sequence) FROM relay_deferred_ops WHERE workspace_id=?1),0),?9,?10)
-                 ON CONFLICT DO NOTHING",
+                    COALESCE(?8,(SELECT MAX(checked_sequence) FROM relay_deferred_ops WHERE workspace_id=?1),0),?9,?10)",
                 params![op.workspace_id,op.origin_id,op.origin_seq,identity.replication_epoch,identity.stream_identity,json,cost,turn,
                     if hosted { "hosted" } else { "local" }, relay_namespace.filter(|_| hosted)])
                 .map_err(SyncError::persist)?;
-            if inserted == 0 { continue; }
             if let Some((object_id, relay_seq)) = placed {
                 tx.execute(
                     "INSERT INTO hosted_deferred_ops (workspace_id,origin_id,origin_seq,object_id,relay_seq)

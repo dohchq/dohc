@@ -16,7 +16,7 @@ import { inkScene, type Mark } from "@dohc/excalidraw-scene/canvas";
 export { inkScene, type Mark };
 import type { Bounds, Placement, Point } from "./types";
 
-type Binding = z.infer<typeof CanvasMark>;
+export type Binding = z.infer<typeof CanvasMark>;
 type Anchor = NonNullable<Binding["start"]>;
 export function intersects(a: Bounds, b: Bounds) {
   return (

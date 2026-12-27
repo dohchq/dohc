@@ -1,18 +1,15 @@
-import { chmod, lstat, readdir, rm, symlink } from "node:fs/promises";
+import { chmod, lstat, readdir, rm, symlink, writeFile, readFile } from "node:fs/promises";
 import { join } from "node:path";
 import { describe, expect, it } from "vitest";
 import { DEFAULT_WORKSPACE_SETTINGS } from "./workspaceSettings";
 import {
   readWorkspaceSettingsFile,
-  resetWorkspaceSettingsFile,
   saveWorkspaceSettingsFile,
   WORKSPACE_SETTINGS_FILE,
-  writeWorkspaceSettingsFile,
 } from "./workspaceSettingsFile";
 
 import { createTestScratch } from "./testTemp";
 import { fakeLocalStateOpens } from "../testing/preparedLocalState";
-import { LocalStateUnavailableError } from "./workspaceLocalState";
 
 const engine = fakeLocalStateOpens();
 let workspaces = 0;
@@ -27,11 +24,27 @@ async function openedWorkspace(prefix = "dohc-workspace-settings-") {
 }
 const settingsFile = (root: string) => join(root, ".dohc", "local", WORKSPACE_SETTINGS_FILE);
 describe("workspace settings file store", () => {
+  it("reads a UTF-8 BOM and leaves unreadable settings intact when saving", async () => {
+    const workspace = await openedWorkspace();
+    const path = settingsFile(workspace.rootPath);
+    await writeFile(path, '\uFEFF{"privacy":{"confirmExternalLinks":true}}', { mode: 0o600 });
+    expect((await readWorkspaceSettingsFile(workspace)).settings.privacy.confirmExternalLinks).toBe(
+      true,
+    );
+    await writeFile(path, "{");
+    const result = await saveWorkspaceSettingsFile(workspace, {
+      privacy: { confirmExternalLinks: true },
+    });
+    expect(result.refusal).toContain(path);
+    expect(result.warning).toContain(path);
+    expect(await readFile(path, "utf8")).toBe("{");
+  });
+
   // Another user could rewrite such a file in place without changing its
   // owner. On a Mac every local user is in staff. Node reports no mode on
   // Windows.
   it.skipIf(process.platform === "win32")(
-    "refuses a settings file other users can write, and Reset writes one only this user can",
+    "saves private settings and refuses to use a file other users can write",
     async () => {
       const workspace = await openedWorkspace();
       await saveWorkspaceSettingsFile(workspace, { privacy: { confirmExternalLinks: true } });
@@ -41,14 +54,10 @@ describe("workspace settings file store", () => {
       const read = await readWorkspaceSettingsFile(workspace);
       expect(read.settings.privacy.confirmExternalLinks).toBe(false);
       expect(read.warning).toBe(
-        `Other users can change the workspace settings file. dohc is using default settings. Fix ${path}. Or select Reset workspace in Advanced to replace it.`,
+        `Other users can change the workspace settings file. dohc is using default settings. Fix ${path}.`,
       );
-      await resetWorkspaceSettingsFile(workspace);
-      expect((await lstat(path)).mode & 0o777).toBe(0o600);
-      expect(await readWorkspaceSettingsFile(workspace)).toEqual({
-        settings: DEFAULT_WORKSPACE_SETTINGS,
-        source: "stored",
-      });
+      expect((await saveWorkspaceSettingsFile(workspace, {})).refusal).toContain(path);
+      expect((await lstat(path)).mode & 0o777).toBe(0o664);
     },
   );
 
@@ -59,9 +68,7 @@ describe("workspace settings file store", () => {
     await rm(join(root, ".dohc"), { recursive: true });
     await symlink(outside, join(root, ".dohc"), "dir");
 
-    await expect(
-      writeWorkspaceSettingsFile(workspace, DEFAULT_WORKSPACE_SETTINGS),
-    ).rejects.toBeInstanceOf(LocalStateUnavailableError);
+    expect((await saveWorkspaceSettingsFile(workspace, {})).refusal).toContain(".dohc is a link");
     const read = await readWorkspaceSettingsFile(workspace);
     expect(read.source).toBe("recovered");
     expect(read.settings).toEqual(DEFAULT_WORKSPACE_SETTINGS);

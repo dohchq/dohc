@@ -23,7 +23,15 @@ import {
   attachLiveJournalHistory,
 } from "./storage/liveJournalHistory";
 import type { StorageContext } from "./storage/context";
-import { relayDatasetBlobDirectory } from "./relaySnapshot";
+import { relayDatasetBlobDirectory, storageFromEnv } from "./relaySnapshot";
+import { openSecondCopyBucket } from "./secondCopyBucket";
+import type { LogEnd } from "./secondCopyLog";
+import {
+  findSecondCopyEnd,
+  RelaySecondCopy,
+  SecondCopyNotes,
+  type SecondCopySource,
+} from "./secondCopyStart";
 
 export interface DeploymentConfig {
   version: 1;
@@ -31,6 +39,8 @@ export interface DeploymentConfig {
   generation: number;
   relayPath: string;
   continuityDirectory: string;
+  /** Every change is also kept in a second place. Releases that can't do that refuse this setting. */
+  secondCopy?: true;
 }
 
 const unavailable = () => new Error("Relay deployment continuity is unavailable.");
@@ -41,8 +51,9 @@ const needsSettlement = () =>
 const validNonce = (value: unknown): value is string =>
   typeof value === "string" &&
   /^[a-f0-9]{8}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{12}$/.test(value);
-const normalized = (path: string) => (process.platform === "win32" ? path.toLowerCase() : path);
-function contained(parent: string, path: string): boolean {
+export const normalized = (path: string) =>
+  process.platform === "win32" ? path.toLowerCase() : path;
+export function contained(parent: string, path: string): boolean {
   const rel = relative(normalized(parent), normalized(path));
   return rel === "" || (!isAbsolute(rel) && rel !== ".." && !rel.startsWith(`..${sep}`));
 }
@@ -50,7 +61,7 @@ function absolute(path: string): string {
   if (typeof path !== "string" || !isAbsolute(path) || resolve(path) !== path) throw unavailable();
   return path;
 }
-function canonicalDirectory(path: string): void {
+function requireCanonicalPath(path: string): void {
   if (normalized(realpathSync(path)) !== normalized(path)) throw unavailable();
 }
 function validateLayout(configPath: string, relayPath: string, continuityDirectory: string): void {
@@ -71,9 +82,11 @@ function validateLayout(configPath: string, relayPath: string, continuityDirecto
 function validate(configPath: string, value: unknown): DeploymentConfig {
   if (!value || typeof value !== "object" || Array.isArray(value)) throw unavailable();
   const config = value as DeploymentConfig;
+  const { secondCopy, ...always } = config;
   if (
-    Object.keys(config).sort().join() !==
+    Object.keys(always).sort().join() !==
       "continuityDirectory,generation,namespace,relayPath,version" ||
+    ("secondCopy" in config && secondCopy !== true) ||
     config.version !== 1 ||
     !/^[a-f0-9-]{36}$/.test(config.namespace) ||
     !Number.isSafeInteger(config.generation) ||
@@ -82,13 +95,13 @@ function validate(configPath: string, value: unknown): DeploymentConfig {
     throw unavailable();
   validateLayout(configPath, config.relayPath, config.continuityDirectory);
   const relayDirectory = dirname(config.relayPath);
-  canonicalDirectory(relayDirectory);
-  canonicalDirectory(config.continuityDirectory);
-  canonicalDirectory(dirname(configPath));
+  requireCanonicalPath(relayDirectory);
+  requireCanonicalPath(config.continuityDirectory);
+  requireCanonicalPath(dirname(configPath));
   return Object.freeze({ ...config });
 }
 function openExisting(path: string): DatabaseSync {
-  if (normalized(realpathSync(path)) !== normalized(path)) throw unavailable();
+  requireCanonicalPath(path);
   // A raw descriptor close releases this process's existing POSIX SQLite locks.
   // Let SQLite open without CREATE and manage its own descriptor lifetime.
   const uri = pathToFileURL(path);
@@ -114,31 +127,38 @@ function matches(record: Record<string, unknown>, config: DeploymentConfig): voi
 
 class DeploymentContinuity implements RelayContinuity {
   constructor(
-    readonly lock: DatabaseSync,
-    readonly side: DatabaseSync,
+    readonly deployment: Acquired,
+    readonly secondCopy?: RelaySecondCopy,
   ) {}
   confirm(stamp: number, nonce: string, previousNonce: string): void {
-    this.side.exec("BEGIN IMMEDIATE");
+    const { side } = this.deployment;
+    side.exec("BEGIN IMMEDIATE");
     try {
-      const changed = this.side
+      const changed = side
         .prepare(
           "UPDATE continuity SET confirmed_stamp=?,confirmed_nonce=? WHERE singleton=1 AND confirmed_stamp=? AND confirmed_nonce=?",
         )
         .run(stamp, nonce, stamp - 1, previousNonce);
       if (Number(changed.changes) !== 1)
         throw new RelayHistoryChangedError("Relay continuity record changed.");
-      this.side.exec("COMMIT");
+      side.exec("COMMIT");
     } catch (error) {
       try {
-        this.side.exec("ROLLBACK");
+        side.exec("ROLLBACK");
       } catch {}
       throw error;
     }
+    this.secondCopy?.committed({ stamp, nonce });
+  }
+  unnumbered(): void {
+    this.secondCopy?.committed(null);
   }
   close(): void {
-    this.side.close();
-    this.lock.exec("ROLLBACK");
-    this.lock.close();
+    const { lock, side, file } = this.deployment;
+    if (file !== undefined) closeSync(file);
+    side.close();
+    lock.exec("ROLLBACK");
+    lock.close();
   }
 }
 
@@ -148,9 +168,7 @@ export function initializeRelayDeployment(input: {
   relayPath: string;
   continuityDirectory: string;
 }): void {
-  const configPath = absolute(input.configPath),
-    relayPath = absolute(input.relayPath);
-  const continuityDirectory = absolute(input.continuityDirectory);
+  const { configPath, relayPath, continuityDirectory } = input;
   validateLayout(configPath, relayPath, continuityDirectory);
   if (existsSync(configPath) || existsSync(relayPath) || existsSync(continuityDirectory))
     throw unavailable();
@@ -211,7 +229,19 @@ export function initializeRelayDeployment(input: {
   }
 }
 
-function acquireDeployment(configPath: string, expectedNamespace?: string) {
+interface Acquired {
+  config: DeploymentConfig;
+  lock: DatabaseSync;
+  side: DatabaseSync;
+  stamp: number;
+  nonce: string;
+  /**
+   * The relay's database file, opened directly for its second copy. On Linux, closing it drops every lock that SQLite
+   * holds on it in this process, so it is closed after the database.
+   */
+  file?: number;
+}
+function acquireDeployment(configPath: string, expectedNamespace?: string): Acquired {
   const config = validate(absolute(configPath), JSON.parse(readFileSync(configPath, "utf8")));
   if (expectedNamespace !== undefined && expectedNamespace !== config.namespace)
     throw new Error("The relay deployment does not match the configured account store.");
@@ -262,16 +292,19 @@ export async function withRelayDeploymentMaintenance<T>(
   const deployment = acquireDeployment(configPath);
   let operationFailed = false;
   try {
+    if (
+      operationKind === "restore" &&
+      (deployment.config.secondCopy || SecondCopyNotes.everUsed(deployment.side))
+    )
+      throw new Error(
+        `This relay has a second copy, which can hold newer work than a snapshot, so the snapshot was not restored. Nothing was changed. ${existsSync(deployment.config.relayPath) ? "The database and the snapshot are still on this disk. Keep both, and the second copy too." : "Keep the snapshot and the second copy."}`,
+      );
     // A missing or corrupt database can still be repaired from a confirmed snapshot.
     let marker: ReturnType<typeof relayDeploymentMarker> | undefined;
     if (existsSync(deployment.config.relayPath)) {
       let db: DatabaseSync | undefined;
       try {
-        if (
-          normalized(realpathSync(deployment.config.relayPath)) !==
-          normalized(deployment.config.relayPath)
-        )
-          throw unavailable();
+        requireCanonicalPath(deployment.config.relayPath);
         const uri = pathToFileURL(deployment.config.relayPath);
         uri.searchParams.set("immutable", "1");
         db = new DatabaseSync(uri.href, { readOnly: true });
@@ -356,6 +389,16 @@ function committedSuccessor(
 ): boolean {
   return marker.stamp === stamp + 1 && marker.previousNonce === nonce;
 }
+/** The state of a database that is about to be opened. It is the recorded one, or the next if a write was interrupted. */
+function checkedMarker(db: SqliteDb | DatabaseSync, { config, stamp, nonce }: Acquired) {
+  const marker = relayDeploymentMarker(db, config);
+  if (
+    !(marker.stamp === stamp && marker.nonce === nonce) &&
+    !committedSuccessor(marker, stamp, nonce)
+  )
+    throw unavailable();
+  return marker;
+}
 function validateRelayDeploymentMarkerValue(
   marker: ReturnType<typeof relayDeploymentMarker>,
   stamp: number,
@@ -374,42 +417,141 @@ export function validateRelayDeploymentMarker(
   validateRelayDeploymentMarkerValue(relayDeploymentMarker(db, config), stamp, nonce);
 }
 
+/** Whether this config turns a second copy on. False if it can't be read. */
+export function hasSecondCopy(configPath: string): boolean {
+  try {
+    return !!validate(configPath, JSON.parse(readFileSync(configPath, "utf8"))).secondCopy;
+  } catch {
+    return false;
+  }
+}
+
+/** Gives the deployment up. The database must be closed. */
+function release({ lock, side, file }: Acquired): void {
+  if (file !== undefined) closeSync(file);
+  side.close();
+  try {
+    lock.exec("ROLLBACK");
+  } catch {}
+  lock.close();
+}
+
+/** Opens a deployment that has no second copy. The others need `startRelayDeployment`. */
 export function openRelayDeployment(
   configPath: string,
   options: OpenSyncRelayStorageOptions = {},
   expectedNamespace?: string,
 ) {
-  const {
-    config,
-    lock,
-    side,
-    stamp: confirmed,
-    nonce,
-  } = acquireDeployment(configPath, expectedNamespace);
+  const deployment = acquireDeployment(configPath, expectedNamespace);
+  if (deployment.config.secondCopy) {
+    release(deployment);
+    throw new Error("This relay has a second copy, and this command can't keep it up to date.");
+  }
+  return openAcquired(deployment, options);
+}
+
+/**
+ * Opens a deployment, with its second copy if that is on. Then nothing may be answered or accepted before this
+ * resolves, and `saved` tells when the second copy has everything that was written since. `close` stops sending before
+ * it closes the storage, which gives up the deployment's lock.
+ */
+export async function startRelayDeployment(
+  configPath: string,
+  options: OpenSyncRelayStorageOptions = {},
+  expectedNamespace?: string,
+  env: Record<string, string | undefined> = process.env,
+) {
+  const deployment = acquireDeployment(configPath, expectedNamespace);
+  const { config, side } = deployment;
+  if (!config.secondCopy) {
+    const opened = openAcquired(deployment, options);
+    return { ...opened, saved: async () => {}, close: async () => opened.storage.close() };
+  }
+  let source: SecondCopySource, end: LogEnd | null;
+  try {
+    assertRealPath(config);
+    const storage = storageFromEnv(env, "DOHC_SECOND_COPY_S3", "The second copy's storage");
+    if (!storage)
+      throw new Error("This relay has a second copy. Set DOHC_SECOND_COPY_S3_* and its key.");
+    const key = env.DOHC_SECOND_COPY_KEY?.trim() ?? "";
+    if (!/^[A-Za-z0-9_-]{43}$/.test(key))
+      throw new Error("Set DOHC_SECOND_COPY_KEY to the second copy's 32-byte key.");
+    deployment.file = openSync(config.relayPath, "r+");
+    source = {
+      relayPath: config.relayPath,
+      file: deployment.file,
+      namespace: config.namespace,
+      generation: config.generation,
+      bucket: openSecondCopyBucket(storage),
+      key: Buffer.from(key, "base64url"),
+      notes: new SecondCopyNotes(side),
+      marker: (db) => relayDeploymentMarker(db, config),
+    };
+    end = await findSecondCopyEnd(source);
+  } catch (error) {
+    release(deployment);
+    throw error;
+  }
+  let secondCopy!: RelaySecondCopy;
+  const opened = openAcquired(deployment, options, (db) => {
+    secondCopy = new RelaySecondCopy(source, end, db, () => checkedMarker(db, deployment));
+    return secondCopy;
+  });
+  const close = async () => {
+    await secondCopy.close();
+    opened.storage.close();
+  };
+  try {
+    await secondCopy.opened();
+  } catch (error) {
+    await close();
+    // After a write that failed, the second copy only knows that it was closed.
+    throw opened.storage.failure ?? error;
+  }
+  return { ...opened, saved: () => secondCopy.saved(), close };
+}
+
+function assertRealPath({ relayPath }: DeploymentConfig): void {
+  requireCanonicalPath(relayPath);
+}
+
+function openAcquired(
+  deployment: Acquired,
+  options: OpenSyncRelayStorageOptions,
+  startSecondCopy?: (db: SqliteDb) => RelaySecondCopy,
+) {
+  const { config, side, stamp: confirmed, nonce } = deployment;
   let transferred = false;
   try {
     options.opened?.("lock");
-    if (normalized(realpathSync(config.relayPath)) !== normalized(config.relayPath))
-      throw unavailable();
+    assertRealPath(config);
     const storage = openSyncRelayStorage(config.relayPath, options, (db) => {
-      const marker = relayDeploymentMarker(db, config);
-      const continuity = new DeploymentContinuity(lock, side);
+      // The second copy reads it while nobody else can write.
+      const secondCopy = startSecondCopy?.(db);
+      const marker = secondCopy?.state ?? checkedMarker(db, deployment);
+      const continuity = new DeploymentContinuity(deployment, secondCopy);
       const confirmedMarker = marker.stamp === confirmed && marker.nonce === nonce;
-      if (!confirmedMarker && !committedSuccessor(marker, confirmed, nonce)) throw unavailable();
-      // Sync a record recovered from an interrupted COMMIT before accepting writes.
-      const recordCheckpoint = side.prepare("PRAGMA wal_checkpoint(FULL)").get();
-      if (recordCheckpoint?.busy !== 0 || recordCheckpoint.log !== recordCheckpoint.checkpointed)
-        throw unavailable();
-      if (!confirmedMarker) {
-        // Sync recovered WAL pages before the independent record can cover them.
-        const checkpoint = db.prepare("PRAGMA wal_checkpoint(FULL)").get();
-        if (checkpoint?.busy !== 0 || checkpoint.log !== checkpoint.checkpointed)
+      try {
+        // Sync a record recovered from an interrupted COMMIT before accepting writes.
+        const recordCheckpoint = side.prepare("PRAGMA wal_checkpoint(FULL)").get();
+        if (recordCheckpoint?.busy !== 0 || recordCheckpoint.log !== recordCheckpoint.checkpointed)
           throw unavailable();
-        continuity.confirm(marker.stamp, marker.nonce, nonce);
+        if (!confirmedMarker) {
+          // Sync recovered WAL pages before the independent record can cover them.
+          const checkpoint = db.prepare("PRAGMA wal_checkpoint(FULL)").get();
+          if (checkpoint?.busy !== 0 || checkpoint.log !== checkpoint.checkpointed)
+            throw unavailable();
+          continuity.confirm(marker.stamp, marker.nonce, nonce);
+        }
+        const owner = new RelayWriteOwner(db, continuity, marker.stamp, marker.nonce);
+        secondCopy?.follow(owner);
+        transferred = true;
+        return owner;
+      } catch (error) {
+        // Before the database closes.
+        void secondCopy?.close();
+        throw error;
       }
-      const owner = new RelayWriteOwner(db, continuity, marker.stamp, marker.nonce);
-      transferred = true;
-      return owner;
     });
     const history = createLiveJournalHistoryAuthority({
       namespace: config.namespace,
@@ -426,13 +568,7 @@ export function openRelayDeployment(
       datasetBlobDirectory: relayDatasetBlobDirectory(config.relayPath),
     };
   } catch (error) {
-    if (!transferred) {
-      side.close();
-      try {
-        lock.exec("ROLLBACK");
-      } catch {}
-      lock.close();
-    }
+    if (!transferred) release(deployment);
     throw error;
   }
 }

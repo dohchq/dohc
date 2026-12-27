@@ -8,7 +8,7 @@ use dohc_engine_storage::text;
 pub struct ImportedOwnerSource {
     pub version: u32,
     /// Engine-captured proof requirement. Ordinary receipts omit this field.
-    #[serde(default, skip_serializing_if = "is_false")]
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub reader_source: bool,
     pub relay_database_namespace: String,
     pub workspace_id: String,
@@ -32,10 +32,6 @@ pub struct ImportedOwnerSource {
     /// and so the activation ID are those of a capture that follows none.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub predecessor_activation_id: Option<String>,
-}
-
-fn is_false(value: &bool) -> bool {
-    !value
 }
 
 #[derive(Debug)]
@@ -118,14 +114,7 @@ pub fn release_imported_owner_activation(
             .optional()
             .map_err(write_sql)?;
         if let Some(digest) = removed {
-            match tx.execute("DELETE FROM binary_blobs WHERE sha256=?1", [&digest]) {
-                Ok(_) => (),
-                Err(rusqlite::Error::SqliteFailure(error, message))
-                    if error.extended_code == rusqlite::ffi::SQLITE_CONSTRAINT_FOREIGNKEY
-                        || (error.extended_code == rusqlite::ffi::SQLITE_CONSTRAINT_TRIGGER
-                            && message.as_deref() == Some("FOREIGN KEY constraint failed")) => {}
-                Err(error) => return Err(write_sql(error)),
-            }
+            crate::owner_outbox::delete_binary_blob_if_unreferenced(tx, &digest)?;
         } else {
             let retained: bool = tx.query_row(
                 "SELECT EXISTS(SELECT 1 FROM ydoc_owner_activation_sources WHERE activation_id=?1)",
@@ -180,7 +169,7 @@ pub(super) fn settled_at_boundary(
     let mut budget = super::budget::Budget {
         remaining: max_bytes,
     };
-    let (state, _) = super::settled_base::settled_base(
+    let state = super::settled_base::settled_base(
         conn,
         namespace,
         key,
@@ -211,14 +200,11 @@ pub(super) fn settled_at_boundary(
         }
         budget.charge(length)?;
         let bytes = get_binary_blob(conn, digest)?.ok_or(ApplicationError::Corrupt)?;
-        if hex_sha256(&bytes) != *digest {
-            return Err(ApplicationError::Corrupt);
-        }
         state.apply(&bytes)?;
     }
     // A missing dependency leaves the Y.Doc unexplained by what this store
     // holds; any other difference is unexplained by the chain.
-    if state.has_missing_updates() {
+    if state.has_pending_dependencies() {
         return Err(ApplicationError::Conflict);
     }
     if !crate::replay_parity::structurally_equal_v2(&state, local)? {
@@ -360,8 +346,7 @@ pub fn capture_imported_owner_activation(
             // A hosted document that is not ready, or Y.Doc input waiting for
             // its base, may still bring a lineage.
             committed_position(tx, key)?;
-            let deferred: bool = tx.query_row("SELECT EXISTS(SELECT 1 FROM ydoc_deferred_updates WHERE workspace_id=?1 AND version_id=?2 AND object_id=?3)",
-                params![key.workspace_id,key.version_id,key.object_id], |row| row.get(0)).map_err(read_sql)?;
+            let deferred = durable::has_deferred_updates(tx, &key.workspace_id, &key.version_id, &key.object_id).map_err(read_sql)?;
             return Err(if deferred { ApplicationError::Conflict } else { ApplicationError::LiveDocumentWithoutLineage });
         };
         if marker.content_kind != ContentKind::Richdoc || marker.regime != Regime::Replicated
@@ -374,8 +359,7 @@ pub fn capture_imported_owner_activation(
         let (cursor, epoch, stream) = committed_position(tx, key)?;
         integer(cursor, 0, SAFE)?;
         if origin.relay_seq.is_some_and(|seq| seq > cursor) { return Err(ApplicationError::Conflict); }
-        let pending: bool = tx.query_row("SELECT EXISTS(SELECT 1 FROM ydoc_deferred_updates WHERE workspace_id=?1 AND version_id=?2 AND object_id=?3)",
-            params![key.workspace_id,key.version_id,key.object_id], |row| row.get(0)).map_err(read_sql)?;
+        let pending = durable::has_deferred_updates(tx, &key.workspace_id, &key.version_id, &key.object_id).map_err(read_sql)?;
         if pending { return Err(invalid("ordinary activation has deferred document input")); }
         let (moment, source_digest, source_length): (String,String,i64) = tx.query_row(
             "SELECT s.latest_moment_id,s.blob_sha256,b.byte_length FROM snapshots s
@@ -395,7 +379,7 @@ pub fn capture_imported_owner_activation(
         }
         adoption::require_local_replay_budget(tx, key, max_bytes)?;
         let local = durable::load_doc_in(tx, key)?;
-        if local.has_missing_updates() { return Err(ApplicationError::Conflict); }
+        if local.has_pending_dependencies() { return Err(ApplicationError::Conflict); }
         let reader_source = local.has_reader_source();
         let baseline_bytes = get_binary_blob(tx, &lineage)?.ok_or(ApplicationError::Corrupt)?;
         let original_doc = Ydoc::wire(); original_doc.apply(&baseline_bytes)?;
@@ -468,8 +452,7 @@ pub fn capture_imported_owner_activation(
             .is_some_and(|(current, _)| current.namespace != namespace || current.activation_id != activation_id) {
             return Err(ApplicationError::Conflict);
         }
-        let retained = dohc_engine_storage::put_binary_blob(tx, &full_state)?;
-        if retained != source.full_state_digest { return Err(ApplicationError::Corrupt); }
+        dohc_engine_storage::put_binary_blob_with_sha(tx, &full_state, &source.full_state_digest)?;
         tx.execute("INSERT INTO ydoc_owner_activation_sources(activation_id,relay_database_namespace,workspace_id,version_id,object_id,lineage_claim_id,source_moment_id,source_digest,full_state_digest,descriptor_json)
             VALUES(?1,?2,?3,?4,?5,?6,?7,?8,?9,?10) ON CONFLICT(activation_id) DO NOTHING",
             params![activation_id,namespace,key.workspace_id,key.version_id,key.object_id,source.lineage_claim_id,
@@ -535,7 +518,7 @@ pub fn resume_imported_owner_activation(
             object_id:key.object_id.clone(),lineage_claim_id:source.lineage_claim_id.clone(),current_path:path.to_owned(),
             selector_paths:vec![path.to_owned()],restore_fence_generation:1};
         let verified=adoption::read_adoption_source(conn,namespace,activation_id,&binding,resolver,max_bytes)?
-            .and_then(|(_,_,_,_,source)|source).ok_or(ApplicationError::Corrupt)?;
+            .and_then(|(_,_,_,source)|source).ok_or(ApplicationError::Corrupt)?;
         if verified!=source { return Err(ApplicationError::Corrupt); }
         if cursor<source.committed_cursor || epoch!=source.replication_epoch || stream!=source.stream_identity {
             return Err(ApplicationError::Conflict);
@@ -560,7 +543,7 @@ pub fn resume_imported_owner_activation(
             }
             adoption::require_local_replay_budget(conn,key,max_bytes)?;
             let local=durable::load_doc_in(conn,key)?;
-            if local.has_missing_updates() || !matches_imported_state(conn, &local, &source, max_bytes)? {
+            if local.has_pending_dependencies() || !matches_imported_state(conn, &local, &source, max_bytes)? {
                 return Err(ApplicationError::Conflict);
             }
             let current:bool=conn.query_row("SELECT EXISTS(SELECT 1 FROM snapshots s JOIN path_aliases p USING(workspace_id,version_id,object_id,path)
@@ -573,9 +556,6 @@ pub fn resume_imported_owner_activation(
         if original!=source.lineage_claim_id { return Err(ApplicationError::Conflict); }
         let baseline_bytes=get_binary_blob(conn,&source.lineage_claim_id)?.ok_or(ApplicationError::Corrupt)?;
         let full_state=get_binary_blob(conn,&source.full_state_digest)?.ok_or(ApplicationError::Corrupt)?;
-        if hex_sha256(&baseline_bytes)!=source.lineage_claim_id || hex_sha256(&full_state)!=source.full_state_digest {
-            return Err(ApplicationError::Corrupt);
-        }
         let restore_generation=super::restore_generation(conn,key)?;
         Ok(ImportedOwnerActivation {activation_id:activation_id.to_owned(),source,baseline_bytes,full_state,restore_generation})
     })

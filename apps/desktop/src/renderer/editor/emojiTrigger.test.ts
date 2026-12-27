@@ -3,6 +3,7 @@ import { TextSelection } from "@tiptap/pm/state";
 import { afterEach, describe, it, expect } from "vitest";
 import { Editor, Extension } from "@tiptap/core";
 import { StarterKit } from "@tiptap/starter-kit";
+import { EMOJI_DATA } from "./emojiData";
 import { makeEmojiPlugin } from "./emojiTrigger";
 
 // The Slack-style auto-insert must fire only on local typing that completes the
@@ -37,6 +38,24 @@ describe("makeEmojiPlugin — appendTransaction auto-insert gating", () => {
     editors.push(editor);
     return editor;
   }
+
+  it.each([
+    ["x", "❌"],
+    ["v", "✌️"],
+    ["+1", "👍"],
+    ["-1", "👎"],
+    ["flame", "🔥"],
+    ["target", "🎯"],
+  ])("completes :%s: on typing its final colon", (code, emoji) => {
+    const editor = makeEditor(`<p>:${code}</p>`);
+    editor.commands.setTextSelection(editor.state.doc.content.size - 1);
+    editor.view.dispatch(editor.state.tr.insertText(":"));
+    expect(editor.state.doc.textContent).toBe(emoji);
+  });
+
+  it("gives each reaction one canonical name", () => {
+    expect(new Set(EMOJI_DATA.map((entry) => entry.emoji)).size).toBe(EMOJI_DATA.length);
+  });
 
   it("does not replace a pre-existing literal shortcode on an unrelated doc change with the cursor after it", () => {
     const editor = makeEditor("<p>hi :smile: yo</p>");

@@ -7,7 +7,6 @@ import {
   closeTestStorages,
   testHandler,
   testStorage,
-  type HandlerOverrides,
 } from "@dohc/sync-relay/testing";
 import type { SyncRelayHandler } from "@dohc/sync-relay";
 import type { SyncRelayStorage } from "@dohc/sync-relay/storage";
@@ -41,55 +40,49 @@ const REASON_SHA256 = "a".repeat(64);
 afterEach(closeTestStorages);
 
 describe("Notice save durability", () => {
-  it.each(["account"] as const)(
-    "rejects a failed %s temp sync, preserves the old file, and permits retry",
-    async (where: "local" | "account") => {
-      const server = await relay();
-      server.online = false;
-      let fail = false;
-      const error = new Error("sync failed");
-      const close = vi.fn();
-      const laptop = await computer(where === "local" ? null : account(server, "ana"), {
-        fileOperations: {
-          open: async (...args) => {
-            const handle = await open(...args);
-            return {
-              writeFile: handle.writeFile.bind(handle),
-              sync: async () => {
-                if (fail) throw error;
-                await handle.sync();
-              },
-              close: async () => {
-                close();
-                await handle.close();
-              },
-            };
-          },
+  it("rejects a failed account temp sync, preserves the old file, and permits retry", async () => {
+    const server = await relay();
+    server.online = false;
+    let fail = false;
+    const error = new Error("sync failed");
+    const close = vi.fn();
+    const laptop = await computer(account(server, "ana"), {
+      fileOperations: {
+        open: async (...args) => {
+          const handle = await open(...args);
+          return {
+            writeFile: handle.writeFile.bind(handle),
+            sync: async () => {
+              if (fail) throw error;
+              await handle.sync();
+            },
+            close: async () => {
+              close();
+              await handle.close();
+            },
+          };
         },
-      });
-      await laptop.store.postNotice(notice({ noticeId: "first" }));
-      await laptop.store.sync();
-      const name = (await readdir(laptop.directory)).find((entry) => entry.endsWith(".json"))!;
-      const prior = await readFile(join(laptop.directory, name), "utf8");
-      close.mockClear();
-      fail = true;
-      await expect(laptop.store.postNotice(notice({ noticeId: "failed:0" }))).rejects.toBe(error);
-      expect(close).toHaveBeenCalledOnce();
-      expect(await readFile(join(laptop.directory, name), "utf8")).toBe(prior);
-      expect(await readdir(laptop.directory)).toEqual([name]);
-      expect((await laptop.store.list()).notices.map((row) => row.noticeId)).toEqual(["first"]);
-      fail = false;
-      await laptop.store.postNotice(notice({ noticeId: "failed:0" }));
-      await laptop.store.sync();
-      expect(
-        (
-          await computer(laptop.signedIn, { directory: laptop.directory }).then((c) =>
-            c.store.list(),
-          )
-        ).notices,
-      ).toHaveLength(2);
-    },
-  );
+      },
+    });
+    await laptop.store.postNotice(notice({ noticeId: "first" }));
+    await laptop.store.sync();
+    const name = (await readdir(laptop.directory)).find((entry) => entry.endsWith(".json"))!;
+    const prior = await readFile(join(laptop.directory, name), "utf8");
+    close.mockClear();
+    fail = true;
+    await expect(laptop.store.postNotice(notice({ noticeId: "failed:0" }))).rejects.toBe(error);
+    expect(close).toHaveBeenCalledOnce();
+    expect(await readFile(join(laptop.directory, name), "utf8")).toBe(prior);
+    expect(await readdir(laptop.directory)).toEqual([name]);
+    expect((await laptop.store.list()).notices.map((row) => row.noticeId)).toEqual(["first"]);
+    fail = false;
+    await laptop.store.postNotice(notice({ noticeId: "failed:0" }));
+    await laptop.store.sync();
+    expect(
+      (await computer(laptop.signedIn, { directory: laptop.directory }).then((c) => c.store.list()))
+        .notices,
+    ).toHaveLength(2);
+  });
 });
 
 const WORKSPACE = "workspace-trip";
@@ -101,28 +94,19 @@ interface Relay {
   online: boolean;
   // Answers 404 for every notice route, as a server older than the list does.
   outdated: boolean;
-  // Posts of notices fail in transit; marks still go.
-  failPosts: boolean;
-  // Posts of notices are refused, as the relay refuses a settled skipped notice.
-  refusePosts?: boolean;
-  losePostReplies?: boolean;
-  failPulls: boolean;
   // Runs, and is awaited, as each request leaves.
   onRequest?: (request: Request) => void | Promise<void>;
-  // Runs, and is awaited, after the relay answers and before the answer reaches the store.
-  onAnswer?: (request: Request) => void | Promise<void>;
 }
 
-async function relay(overrides: HandlerOverrides = {}): Promise<Relay> {
+async function relay(): Promise<Relay> {
   clock = 10_000;
   const storage = await testStorage();
   const handler = testHandler(storage, {
     nowMs: () => clock,
     lookupUserDisplayName: (userId) => `Name ${userId}`,
-    ...overrides,
   });
   await claimWorkspace(handler, "owner", WORKSPACE);
-  return { handler, storage, online: true, outdated: false, failPosts: false, failPulls: false };
+  return { handler, storage, online: true, outdated: false };
 }
 
 function account(server: Relay, userId: string): NoticeAccount {
@@ -136,28 +120,14 @@ function account(server: Relay, userId: string): NoticeAccount {
         const request = new Request(input, init);
         await server.onRequest?.(request);
         const path = new URL(request.url).pathname;
-        const failing =
-          request.method === "POST"
-            ? server.failPosts && path === "/sync/notices"
-            : server.failPulls;
-        if (!server.online || failing) throw new TypeError("fetch failed");
-        if (server.refusePosts && request.method === "POST" && path === "/sync/notices") {
-          return Response.json(
-            { ok: false, error: "refused", code: "notice_refused" },
-            { status: 403 },
-          );
-        }
+        if (!server.online) throw new TypeError("fetch failed");
         if (server.outdated && path.startsWith("/sync/notices")) {
           return Response.json(
             { ok: false, error: "not found", code: "not_found" },
             { status: 404 },
           );
         }
-        const answer = await server.handler(request);
-        await server.onAnswer?.(request);
-        if (server.losePostReplies && request.method === "POST" && path === "/sync/notices")
-          throw new TypeError("fetch failed");
-        return answer;
+        return server.handler(request);
       },
     },
   };
@@ -171,7 +141,6 @@ interface Computer {
   generation: number;
   reach: Map<string, NoticeReach>;
   onReach?: () => void;
-  onAccountRead?: () => void;
   onChanged?: () => void;
 }
 
@@ -184,9 +153,7 @@ async function computer(
   signedIn: NoticeAccount | null,
   options: {
     directory?: string;
-    outboxPostLimit?: number;
     installId?: string;
-    onPersonalAgentsRevision?: Parameters<typeof createNoticeStore>[0]["onPersonalAgentsRevision"];
     refusalNotices?: Parameters<typeof createNoticeStore>[0]["refusalNotices"];
     dismissRefusal?: Parameters<typeof createNoticeStore>[0]["dismissRefusal"];
     fileOperations?: Parameters<typeof createNoticeStore>[0]["fileOperations"];
@@ -207,10 +174,7 @@ async function computer(
       const generation = state.generation;
       if (!account) return null;
       return {
-        get account() {
-          state.onAccountRead?.();
-          return account;
-        },
+        account,
         isCurrent: () => state.generation === generation,
         reachFor: (workspaceId) => {
           state.onReach?.();
@@ -224,11 +188,9 @@ async function computer(
       state.onChanged?.();
     },
     nowMs: () => clock,
-    onPersonalAgentsRevision: options.onPersonalAgentsRevision,
     refusalNotices: options.refusalNotices,
     dismissRefusal: options.dismissRefusal,
     fileOperations: options.fileOperations,
-    ...(options.outboxPostLimit === undefined ? {} : { outboxPostLimit: options.outboxPostLimit }),
   });
   return state;
 }
@@ -251,37 +213,34 @@ async function titles(computer: Computer): Promise<string[]> {
 }
 
 describe("Notices passes requested by a shared view", () => {
-  it.each(["account"] as const)(
-    "drops a late pull after the %s changes without starting a pass for another account",
-    async (change) => {
-      const server = await relay();
-      const signedIn = account(server, "owner");
-      const owner = await computer(signedIn);
-      await owner.store.postNotice(notice());
-      await owner.store.sync();
-      const recipient = await computer(signedIn);
-      const started = deferred();
-      const response = deferred<Response>();
-      const fetch = signedIn.relay.fetch!;
-      signedIn.relay.fetch = async (input, init) => {
-        const result = await fetch(input, init);
-        started.resolve();
-        return response.promise.then(() => result);
-      };
-      let current = true;
-      const changes = recipient.changes;
-      const syncing = recipient.store.sync(() => current);
-      await started.promise;
-      current = false;
-      if (change === "account") switchTo(recipient, account(server, "ben"));
-      response.resolve(Response.json({}));
-      await syncing;
-      expect(recipient.changes).toBe(changes);
-      expect((await recipient.store.list()).notices).toEqual([]);
-      switchTo(recipient, signedIn);
-      expect((await recipient.store.list()).notices).toEqual([]);
-    },
-  );
+  it("drops a late pull after the account changes without starting a pass for another account", async () => {
+    const server = await relay();
+    const signedIn = account(server, "owner");
+    const owner = await computer(signedIn);
+    await owner.store.postNotice(notice());
+    await owner.store.sync();
+    const recipient = await computer(signedIn);
+    const started = deferred();
+    const response = deferred<Response>();
+    const fetch = signedIn.relay.fetch!;
+    signedIn.relay.fetch = async (input, init) => {
+      const result = await fetch(input, init);
+      started.resolve();
+      return response.promise.then(() => result);
+    };
+    let current = true;
+    const changes = recipient.changes;
+    const syncing = recipient.store.sync(() => current);
+    await started.promise;
+    current = false;
+    switchTo(recipient, account(server, "ben"));
+    response.resolve(Response.json({}));
+    await syncing;
+    expect(recipient.changes).toBe(changes);
+    expect((await recipient.store.list()).notices).toEqual([]);
+    switchTo(recipient, signedIn);
+    expect((await recipient.store.list()).notices).toEqual([]);
+  });
 });
 
 describe("notices on one person's computers", () => {
@@ -419,7 +378,7 @@ describe("notices while the signed-in account changes", () => {
   });
 });
 
-it("says a note still needs saving beside held and other refusals", async () => {
+it.each(["plan.md", "plan.excalidraw"])("reports pending saves for %s", async (file) => {
   const local = { obligationOrder: 7, checkpointSha256: REASON_SHA256, headSha256: null };
   const refusal = (noticeId: string, reason: string, path: string) => ({
     noticeId,
@@ -436,7 +395,7 @@ it("says a note still needs saving beside held and other refusals", async () => 
     },
   });
   let notices = [
-    refusal("pending", "markdown-save-pending", "notes/plan.md"),
+    refusal("pending", "markdown-save-pending", `notes/${file}`),
     refusal("held", "markdown-write-held", "notes/held.md"),
     refusal("other", "Review this file", "notes/other.md"),
   ];
@@ -450,9 +409,9 @@ it("says a note still needs saving beside held and other refusals", async () => 
   const byId = new Map((await store.list()).notices.map((row) => [row.noticeId, row]));
   expect(byId.get("pending")).toMatchObject({
     kind: "sync-refusal",
-    title: "Edits not saved to plan.md",
-    body: "The file still needs saving. dohc kept your edits. Open the note to save them.",
-    target: { path: "notes/plan.md" },
+    title: `Edits not saved to ${file}`,
+    body: "The file still needs saving. dohc kept your edits. Open it to save them.",
+    target: { path: `notes/${file}` },
   });
   expect(byId.get("pending")!.detail!.split("\n")[0]).toBe("markdown-save-pending");
   expect(byId.get("held")).toMatchObject({
@@ -507,7 +466,25 @@ it("says a received canvas's comment was not sent once the share went to View", 
   expect(byId.get("withheld")!.detail).not.toContain("Object:");
 });
 
-it("rejects a refusal dismissal without shown coordinates", async () => {
+it("keeps pending reads and withdrawals when an older server requires local Notices", async () => {
+  const server = await relay();
+  server.online = false;
+  const c = await computer(account(server, "owner"));
+  await c.store.postNotice(notice({ noticeId: "taken-back" }));
+  await c.store.sync();
+  await c.store.withdraw("taken-back");
+  await c.store.postNotice(notice({ noticeId: "read" }));
+  await c.store.mark([{ store: "account", noticeId: "read" }], "read", c.signedIn!.key);
+  await c.store.sync();
+  server.outdated = true;
+  server.online = true;
+  await c.store.sync();
+  const reopened = await computer(c.signedIn, { directory: c.directory });
+  const rows = (await reopened.store.list()).notices.filter((row) => row.kind === "agent-run");
+  expect(rows).toMatchObject([{ store: "local", noticeId: "read", readAtMs: clock }]);
+});
+
+it("rejects a refusal dismissal without shown coordinates without hiding earlier rows", async () => {
   const dismissRefusal = vi.fn(async () => {});
   const first = await computer(null, {
     dismissRefusal,
@@ -527,12 +504,17 @@ it("rejects a refusal dismissal without shown coordinates", async () => {
       },
     ],
   });
-  const [shown] = (await first.store.list()).notices;
+  await first.store.postNotice(notice());
+  const rows = (await first.store.list()).notices;
   await expect(
-    first.store.mark([{ ...shown!, refusalCoordinates: [] }], "dismissed", null),
+    first.store.mark(
+      rows.map((row) => ({ ...row, refusalCoordinates: [] })),
+      "dismissed",
+      null,
+    ),
   ).rejects.toThrow("dohc could not dismiss this Notice. Try again.");
   expect(dismissRefusal).not.toHaveBeenCalled();
-  expect((await first.store.list()).notices).toHaveLength(1);
+  expect((await first.store.list()).notices).toEqual(rows);
 });
 
 describe("automation notices reach the people involved", () => {

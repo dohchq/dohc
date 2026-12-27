@@ -22,15 +22,8 @@ export function compileMatchPattern(query: string): RegExp | null {
   return new RegExp(`(${words.join("|")})`, "iu");
 }
 
-/**
- * Splits `text` into the runs that match `query` (or a pre-compiled pattern), case-insensitively, and the runs between
- * them. A blank query or null pattern matches nothing.
- */
-export function splitMatchSegments(
-  text: string,
-  query: string | RegExp | null,
-): readonly MatchSegment[] {
-  const pattern = typeof query === "string" ? compileMatchPattern(query) : query;
+/** Splits text into matches of the compiled pattern and the runs between them. */
+export function splitMatchSegments(text: string, pattern: RegExp | null): readonly MatchSegment[] {
   if (!pattern) return [{ text, match: false }];
   // Splitting on a capture group keeps each match, at the odd indices.
   return text

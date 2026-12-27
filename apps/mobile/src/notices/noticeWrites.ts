@@ -2,7 +2,7 @@ import type { OutboxRecord } from "../conversation/conversationWrites";
 import { decisionOf } from "../conversation/decisionAnswers";
 import type { SignIn } from "../server/account";
 import type { NoticeRecord } from "../server/notices";
-import { createSharedFlights, ServerError } from "../server/client";
+import { createSharedFlights } from "../server/client";
 import { readLane } from "../server/readLane";
 import type { WorkspaceList } from "../server/workspaceList";
 import type {
@@ -12,7 +12,7 @@ import type {
   MissingChat,
   Read,
 } from "../server/workspaceReads";
-import { isWorkspacePendingForTarget, phoneTarget, type PhoneTarget } from "./phoneNotice";
+import { noticeDestination, phoneTarget, type PhoneTarget } from "./phoneNotice";
 
 // Which action a Notice's row offers first, and the reads that decide it. A mention's row offers Reply only once a
 // current read of its thread shows the exact message it names. An agent-run Notice's row offers Answer only once a
@@ -40,15 +40,6 @@ function messageTarget(record: NoticeRecord, list: WorkspaceList): MessageTarget
   };
 }
 
-/**
- * The message a mention's row would reply to once a read shows it, or null for any other row: another kind of Notice,
- * a target the phone can't open, or one that names no message.
- */
-export function replyCandidate(record: NoticeRecord, list: WorkspaceList): MessageTarget | null {
-  if (record.kind !== "mention") return null;
-  return messageTarget(record, list);
-}
-
 /** The question an agent-run Notice's row would answer once a read verifies it, or null for any other row. */
 export function answerCandidate(record: NoticeRecord, list: WorkspaceList): MessageTarget | null {
   if (record.kind !== "agent-run") return null;
@@ -58,7 +49,7 @@ export function answerCandidate(record: NoticeRecord, list: WorkspaceList): Mess
 
 /** The read a row's first action needs, if any. */
 export const candidateOf = (record: NoticeRecord, list: WorkspaceList) =>
-  replyCandidate(record, list) ?? answerCandidate(record, list);
+  record.kind === "mention" ? messageTarget(record, list) : answerCandidate(record, list);
 
 /** One read per workspace and thread, however many Notices name it. */
 export const targetKey = (target: { readonly workspaceId: string; readonly threadId: string }) =>
@@ -88,10 +79,6 @@ function shownMessage(target: MessageTarget, read: TargetRead | undefined) {
     (message) => message.id === target.messageId && message.threadId === target.threadId,
   );
 }
-
-/** Whether `read` is of the target's own thread and shows its exact message, in that thread. */
-export const shows = (target: MessageTarget, read: TargetRead | undefined) =>
-  shownMessage(target, read) !== undefined;
 
 /** The question an agent-run Notice names, as a read shows it: the exact message, an agent's, asking a decision. */
 export interface ShownQuestion {
@@ -160,14 +147,12 @@ export function noticeAction(
     readonly answers?: (target: MessageTarget) => readonly OutboxRecord[];
   },
 ): NoticeAction {
-  const target = phoneTarget(record, context.list);
-  if (!target)
-    return isWorkspacePendingForTarget(record, context.list)
-      ? { kind: "pending" }
-      : { kind: "elsewhere" };
+  const target = noticeDestination(record, context.list);
+  if (target === "pending") return { kind: "pending" };
+  if (!target) return { kind: "elsewhere" };
   const candidate = context.signIn?.isCurrent() === true ? candidateOf(record, context.list) : null;
   const read = candidate ? context.reads.get(targetKey(candidate)) : undefined;
-  if (candidate && candidate.answer !== true && shows(candidate, read))
+  if (candidate && candidate.answer !== true && shownMessage(candidate, read) !== undefined)
     return { kind: "reply", target: candidate };
   const question = candidate ? verifiedQuestion(candidate, read) : null;
   if (candidate && question && takesAnswer(question.question, context.answers?.(candidate) ?? []))
@@ -209,7 +194,7 @@ export function createNoticeTargets(options: {
     signal: AbortSignal,
   ): Promise<Read<ChatThread | MissingChat>>;
   /** Shared workspace chat list read: one per workspace per wave, ref-counted against per-row aborts. */
-  readChats?(workspaceId: string, signal: AbortSignal): Promise<Read<readonly ChatGroup[]>>;
+  readChats(workspaceId: string, signal: AbortSignal): Promise<Read<readonly ChatGroup[]>>;
   /** Each current read that shows a thread, for the outbox's handoff. */
   onThread?(workspaceId: string, thread: ChatThread): void;
 }): NoticeTargets {
@@ -251,11 +236,9 @@ export function createNoticeTargets(options: {
     workspaceChats.drop(key);
   };
   const fetchSharedChats = (workspaceId: string, key: string, signal: AbortSignal) =>
-    readChats
-      ? workspaceChats.get(key, signal, (sharedSignal) =>
-          lane.screen(() => readChats(workspaceId, sharedSignal), true).then((a) => a.value),
-        )
-      : Promise.reject(new ServerError("cancelled"));
+    workspaceChats.get(key, signal, (sharedSignal) =>
+      lane.screen(() => readChats(workspaceId, sharedSignal), true).then((a) => a.value),
+    );
 
   const set = (key: string, entry: TargetRead) => {
     entries = new Map(entries).set(key, entry);
@@ -294,7 +277,7 @@ export function createNoticeTargets(options: {
       (results) => {
         const stillCurrent = current();
         if (running.get(key)?.controller === controller) running.delete(key);
-        activeCount = Math.max(0, activeCount - 1);
+        activeCount -= 1;
         if (wKey !== null) releaseWave(wKey);
         pump();
         if (!stillCurrent) return;
@@ -333,7 +316,7 @@ export function createNoticeTargets(options: {
     }
     targets.set(key, target);
     if (entries.get(key)?.kind !== "read") set(key, { kind: "reading" });
-    const wKey = target.answer === true && readChats ? waveKey(target.workspaceId, wave) : null;
+    const wKey = target.answer === true ? waveKey(target.workspaceId, wave) : null;
     if (wKey !== null) useWave(wKey);
     if (activeCount < MAX_CONCURRENT_TARGETS) launch(key, target, wKey);
     else queued.set(key, { target, waveKey: wKey });
@@ -385,7 +368,6 @@ export function createNoticeTargets(options: {
       // Every new batch of answer rows uses a fresh catalog wave so newly created posts are never misclassified.
       for (const workspaceId of freshWaveWorkspaces) nextWave(workspaceId);
       for (const [key, target] of toStart) start(key, target, currentWave(target.workspaceId));
-      pump();
     },
     retry: (target) => {
       const known = targets.get(targetKey(target));

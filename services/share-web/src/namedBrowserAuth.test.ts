@@ -6,25 +6,14 @@ import { readFile } from "node:fs/promises";
 import { Client, Pool } from "pg";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
 import { DEV_POSTGRES_URL } from "@dohc/workspace-auth/devPostgres";
+import { postgresAvailable } from "../../../packages/workspace-auth/src/postgres.test-helper.js";
 import { createShareWebApplication } from "./server";
 import { createNamedLiveBrowserResolver } from "../../sync-relay/src/namedLiveBrowserAuth";
 import { createNamedLiveBrowserSessions } from "../../sync-relay/src/namedLiveBrowserSessions";
 import { closeTestStorages, testStorage } from "../../sync-relay/src/testing";
 
 const connectionString = process.env.POSTGRES_URL ?? DEV_POSTGRES_URL;
-// A refused connection fails at once, so a run without Postgres still skips
-// immediately. The timeout covers only a slow answer: under the full JS gate a
-// 2 s bound timed out against a healthy database.
-const probe = new Client({ connectionString, connectionTimeoutMillis: 30_000 });
-let available = false;
-try {
-  await probe.connect();
-  await probe.end();
-  available = true;
-} catch (error) {
-  if (process.env.DOHC_REQUIRE_POSTGRES === "1")
-    throw new Error("Named browser auth requires reachable Postgres.", { cause: error });
-}
+const available = await postgresAvailable(connectionString);
 
 const origin = "https://share.example.test";
 const authOrigin = "https://auth.example.test";
@@ -35,7 +24,6 @@ let admin: Client;
 let schemaCreated = false;
 let auth: WorkspaceAuth;
 let relayAuth: WorkspaceAuth;
-const verificationLinks = new Map<string, string>();
 
 describe.skipIf(!available)("named browser production auth lifecycle", () => {
   beforeAll(async () => {
@@ -59,9 +47,7 @@ describe.skipIf(!available)("named browser production auth lifecycle", () => {
       baseURL: authOrigin,
       secret: "browser-auth-test-secret-at-least-32-characters",
       trustedOrigins: [origin],
-      sendEmail: async (message: { to: string; text: string }) => {
-        verificationLinks.set(message.to, message.text);
-      },
+      sendEmail: async () => {},
     };
     auth = createWorkspaceAuth(options);
     relayAuth = createWorkspaceAuth(options);

@@ -13,7 +13,6 @@ import { saveRecoveryRecord } from "./workspaceDeleteRecovery";
 import { putBackStoppedMoves } from "./workspaceFileMoves";
 
 export type LinkRewriteContext = {
-  workspaceId: string;
   signal?: AbortSignal;
   history: Pick<VersionedLiveAdapter, "rewriteHistoryLinks">;
 };
@@ -60,7 +59,7 @@ export function scheduleLinkRewrite(
     const retired = () => cancel.abort();
     context.signal?.addEventListener("abort", retired, { once: true });
     const answer = context.history.rewriteHistoryLinks({
-      workspaceId: context.workspaceId,
+      workspaceId: workspace.workspaceId,
       operationId: record.operationId,
       ...record.linkRewrite!,
       cancelSignal: cancel.signal,

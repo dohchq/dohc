@@ -1,7 +1,7 @@
 use super::tests::{OP, WS, fixture, seed};
 use super::*;
-use dohc_engine_storage::{FaultAction, FaultPoint, NoFaults};
-use dohc_engine_testkit::engine_db_path;
+use dohc_engine_storage::{FaultPoint, NoFaults};
+use dohc_engine_testkit::{ScriptedFaults, engine_db_path};
 
 fn input(op: &str) -> dohc_engine_domain::DuplicateFile {
     dohc_engine_domain::DuplicateFile {
@@ -40,22 +40,15 @@ fn undo_copy(
 ) -> Result<HistoryUndoResult, RuntimeError> {
     test_undo_in_turns(store, WS, OP, "undo-copy", None, root, faults, 10)
 }
-struct CrashAfterCommit;
-impl FaultInjector for CrashAfterCommit {
-    fn poll(&self, p: FaultPoint) -> FaultAction {
-        if p == FaultPoint::StorageAfterCommitBeforeAck {
-            FaultAction::Crash
-        } else {
-            FaultAction::Continue
-        }
-    }
+fn crash_after_commit() -> Arc<ScriptedFaults> {
+    ScriptedFaults::crash_at(FaultPoint::StorageAfterCommitBeforeAck)
 }
 #[tokio::test]
 async fn duplicate_commit_crash_restart_replays_placement_and_undo_plan() {
     let (root, mut store) = fixture();
     seed(&mut store, root.path(), "source.md", "source", "Original");
     assert!(matches!(
-        duplicate(&mut store, root.path(), Arc::new(CrashAfterCommit)).await,
+        duplicate(&mut store, root.path(), crash_after_commit()).await,
         Err(RuntimeError::OperationCrashed)
     ));
     assert!(!root.path().join("copy.md").exists());
@@ -79,7 +72,7 @@ async fn duplicate_commit_crash_restart_replays_placement_and_undo_plan() {
         std::fs::read_to_string(root.path().join("copy.md")).unwrap(),
         "Original"
     );
-    assert!(undo_copy(&mut store, root.path(), Arc::new(CrashAfterCommit)).is_err());
+    assert!(undo_copy(&mut store, root.path(), crash_after_commit()).is_err());
     let db = engine_db_path(&root).unwrap();
     drop(store);
     let mut store = EngineStore::open(&db, 12).unwrap();

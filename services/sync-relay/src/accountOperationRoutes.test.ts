@@ -12,7 +12,6 @@ import {
   CHATS_METHOD,
   ChatsLiveAdapter,
   type EngineTransport,
-  type JsonValue,
 } from "@dohc/workspace-engine-client";
 import type { EngineClient } from "@dohc/workspace-engine-client/daemon";
 import { cliThreadId } from "@dohc/workspace-operations/chats";
@@ -43,6 +42,7 @@ import {
   testHandler,
   testStorage,
 } from "./testing";
+import { testReplicas } from "./testing/replicas";
 import { PhoneWriteEngine, seedPhoneChats } from "./testing/phoneWriteEngine";
 
 const cleanup: Array<() => Promise<void>> = [];
@@ -81,36 +81,16 @@ function op(
   });
 }
 
-/**
- * One engine for chats and files, which fails a method on request. Its file
- * listing can also name `listedHidden`, as an engine that kept a secret file,
- * or a path it ignores, among the others would.
- */
 class TestEngine implements EngineTransport {
   readonly chats = new ChatsLoopbackEngine();
   readonly files = new VersionedLoopbackEngine();
-  readonly failing = new Map<string, Error>();
-  readonly listedHidden: string[] = [];
   onEvent() {
     return () => undefined;
   }
   close() {}
   async sendRequest(request: Parameters<EngineTransport["sendRequest"]>[0]) {
-    const failure = this.failing.get(request.method);
-    if (failure) throw failure;
     if (request.method.startsWith("chats.")) return await this.chats.sendRequest(request);
-    const response = await this.files.sendRequest(request);
-    if (request.method !== "versionedText.list" || this.listedHidden.length === 0) return response;
-    const page = response.result as { files: Array<Record<string, JsonValue>> };
-    const listed = this.listedHidden.map((path) => ({
-      ...page.files[0]!,
-      path,
-      objectId: `object-${path}`,
-    }));
-    return { ...response, result: { ...page, files: [...page.files, ...listed] } };
-  }
-  methods(): string[] {
-    return [...this.chats.requests, ...this.files.requests].map((request) => request.method);
+    return await this.files.sendRequest(request);
   }
 }
 
@@ -175,16 +155,7 @@ async function serverCopies(storage: SyncRelayStorage, engine: TestEngine) {
         for (const workspaceId of [...open.keys()])
           if (!wanted.has(workspaceId)) open.delete(workspaceId);
       };
-      return {
-        unavailable: false,
-        replica: (id) => open.get(id),
-        reconcile: () => queueMicrotask(pass),
-        deleteWorkspaces: async () => undefined,
-        failedSyncs: () => new Map(),
-        filling: () => false,
-        settled: async () => undefined,
-        close: async () => undefined,
-      };
+      return testReplicas((id) => open.get(id), { reconcile: () => queueMicrotask(pass) });
     },
   });
   cleanup.push(async () => {
@@ -216,16 +187,7 @@ async function serverCopies(storage: SyncRelayStorage, engine: TestEngine) {
   };
 }
 
-async function relay(
-  options: {
-    resolve?: ResolveAccountSession;
-    limiter?: TokenBucketLimiter;
-    activity?: DiscussionActivityHub;
-    /** False for a server whose copies aren't running. */
-    copies?: boolean;
-    lookupUserDisplayName?: (userId: string) => Promise<string | null> | string | null;
-  } = {},
-) {
+async function relay(resolve: ResolveAccountSession = resolveAccountSession) {
   const storage = await testStorage();
   for (const [workspaceId, ownerUserId] of [
     ["trip", "ana"],
@@ -242,15 +204,11 @@ async function relay(
   }
   const engine = new TestEngine();
   const run = await serverCopies(storage, engine);
-  const activity = options.activity ?? new DiscussionActivityHub();
+  const activity = new DiscussionActivityHub();
   const h = testHandler(storage, {
-    resolveAccountSession: options.resolve ?? resolveAccountSession,
-    resolvePhoneCapableAccountSession: options.resolve ?? resolveAccountSession,
-    serverCopies: () => (options.copies === false ? undefined : run.copies),
-    ...(options.limiter ? { accountOperationRateLimiter: options.limiter } : {}),
-    ...(options.lookupUserDisplayName
-      ? { lookupUserDisplayName: options.lookupUserDisplayName }
-      : {}),
+    resolveAccountSession: resolve,
+    resolvePhoneCapableAccountSession: resolve,
+    serverCopies: () => run.copies,
     discussionActivity: activity,
   });
   return { storage, engine, h, activity, ...run };
@@ -266,7 +224,7 @@ async function seedTrip(engine: TestEngine) {
   });
   const planning = await chats.createChannel({ workspaceId: "trip", name: "Planning" });
   const author = { kind: "human" as const, displayName: "Ana" };
-  const started = await chats.startChannelThread({
+  await chats.startChannelThread({
     workspaceId: "trip",
     channelId: planning.channelId,
     threadId: "thread-stay",
@@ -297,7 +255,7 @@ async function seedTrip(engine: TestEngine) {
     title: "Keys",
     linkedFile: { objectId: "object-env", pathHint: ".env" },
   });
-  return { planning, thread: started.thread, onPage, onSecret };
+  return { onPage, onSecret };
 }
 
 async function answer(response: Response, read?: PhoneReadName) {
@@ -314,11 +272,8 @@ async function answer(response: Response, read?: PhoneReadName) {
  * It calls wakeLog itself, so a test that needs a route to wake the feed
  * writes through that route instead.
  */
-function logWriter(
-  storage: SyncRelayStorage,
-  activity: DiscussionActivityHub,
-  workspaceId = "trip",
-) {
+function logWriter(storage: SyncRelayStorage, activity: DiscussionActivityHub) {
+  const workspaceId = "trip";
   const context = storage as StorageContext;
   let originSeq = 0;
   const append = (opKind: string, payload: Record<string, unknown>) =>
@@ -349,26 +304,11 @@ function logWriter(
   };
 }
 
-function changes(
-  since: string,
-  options: {
-    hold?: number;
-    headers?: Record<string, string>;
-    workspaceId?: string;
-    signal?: AbortSignal;
-  } = {},
-): Request {
-  const query = new URLSearchParams({
-    since,
-    ...(options.hold === undefined ? {} : { hold: String(options.hold) }),
+function changes(since: string, hold: number): Request {
+  const query = new URLSearchParams({ since, hold: String(hold) });
+  return new Request(`http://relay.test/sync/trip/ops/changes?${query}`, {
+    headers: signedIn("ana"),
   });
-  return new Request(
-    `http://relay.test/sync/${options.workspaceId ?? "trip"}/ops/changes?${query}`,
-    {
-      headers: options.headers ?? signedIn("ana"),
-      ...(options.signal ? { signal: options.signal } : {}),
-    },
-  );
 }
 
 async function feed(response: Response) {
@@ -476,6 +416,166 @@ describe("an account read's deadline", () => {
     await late(op("budget", "groups", {}, signedIn("ben")), async () => undefined);
     expect(syncs).toHaveLength(2);
   });
+});
+
+describe("a slow request's time to arrive", () => {
+  afterEach(() => {
+    vi.useRealTimers();
+    vi.restoreAllMocks();
+  });
+
+  /** A server on a fake clock, for requests whose arguments arrive only when the test says so. */
+  async function slowServer(owners: readonly string[] = ["ana"]) {
+    vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
+    // Vitest's clock leaves AbortSignal.timeout on real time.
+    vi.spyOn(AbortSignal, "timeout").mockImplementation((ms) => {
+      const late = new AbortController();
+      setTimeout(() => late.abort(new DOMException("late", "TimeoutError")), ms);
+      return late.signal;
+    });
+    const storage = await testStorage();
+    for (const owner of owners) {
+      const workspaceId = `home-${owner}`;
+      storage.workspaces.claim({ workspaceId, ownerUserId: owner, createdAtMs: 1 });
+      storage.claimWorkspaceIdentity({
+        workspaceId,
+        replicationEpoch: "epoch",
+        streamIdentity: `stream-${owner}`,
+      });
+    }
+    const resolve = vi.fn(resolveAccountSession);
+    const save = vi.fn(async () => ({ ok: true }));
+    const h = testHandler(storage, {
+      resolvePhoneCapableAccountSession: resolve,
+      serverCopies: () => ({ withServerCopy: save, hold() {}, endHold() {} }) as never,
+    });
+    /** Sends a request, and returns once the server waits for the rest of its arguments. */
+    const start = async (operation: string, owner = "ana") => {
+      const bytesBase64 = Buffer.from([0xff, 0xd8, 0xff, 0xe0, 1, 2]).toString("base64");
+      const args = JSON.stringify(
+        operation === "captureInboxPhoto"
+          ? { requestId: "request-1", photo: { bytesBase64 } }
+          : { requestId: "request-1", path: "photo.jpg", bytesBase64 },
+      );
+      const gone = new AbortController();
+      let body!: ReadableStreamDefaultController<Uint8Array>;
+      let waits!: () => void;
+      const waiting = new Promise<void>((done) => (waits = done));
+      const request = new Request(`http://relay.test/sync/home-${owner}/ops/${operation}`, {
+        method: "POST",
+        headers: { ...signedIn(owner), "content-type": "application/json" },
+        signal: gone.signal,
+        duplex: "half",
+        body: new ReadableStream<Uint8Array>(
+          {
+            start(controller) {
+              body = controller;
+              controller.enqueue(new TextEncoder().encode(args.slice(0, 20)));
+            },
+            pull: () => waits(),
+          },
+          { highWaterMark: 0 },
+        ),
+      } as RequestInit & { duplex: "half" });
+      const answered = vi.fn();
+      const answer = h(request);
+      void answer.then(answered, answered);
+      await Promise.race([waiting, answer]);
+      return {
+        answer,
+        answered,
+        leave: () => gone.abort(),
+        arrive() {
+          body.enqueue(new TextEncoder().encode(args.slice(20)));
+          body.close();
+        },
+      };
+    };
+    return { storage, resolve, save, start };
+  }
+
+  it.each(["uploadFile", "captureInboxPhoto"])(
+    "saves %s when it takes 119 s to arrive",
+    async (operation) => {
+      const { save, start } = await slowServer();
+      const upload = await start(operation);
+      await vi.advanceTimersByTimeAsync(119_000);
+      expect(upload.answered).not.toHaveBeenCalled();
+      upload.arrive();
+      expect((await upload.answer).status).toBe(200);
+      expect(save).toHaveBeenCalledOnce();
+    },
+  );
+
+  it.each([
+    ["uploadFile", 120_000],
+    ["captureInboxPhoto", 120_000],
+    ["saveSketch", 30_000],
+    ["drawCanvas", 30_000],
+    ["createPage", 10_000],
+  ])("asks for %s again, and never refuses it for good, after %i ms", async (operation, limit) => {
+    const { save, start } = await slowServer();
+    const request = await start(operation);
+    await vi.advanceTimersByTimeAsync(limit - 1);
+    expect(request.answered).not.toHaveBeenCalled();
+    await vi.advanceTimersByTimeAsync(1);
+    const late = await request.answer;
+    expect(late.status).toBe(503);
+    expect(await json(late)).toMatchObject({ ok: false, code: "server_busy" });
+    expect(save).not.toHaveBeenCalled();
+  });
+
+  it("frees all 8 photo places, 2 for each account, after a timeout, a disconnect and a success", async () => {
+    const owners = ["ana", "ben", "cam", "dee"];
+    const { start } = await slowServer([...owners, "eve"]);
+    const fill = async () => {
+      const photos = [];
+      for (const owner of [...owners, ...owners])
+        photos.push(await start("captureInboxPhoto", owner));
+      for (const [owner, reason] of [
+        ["ana", "This account is sending 2 photos"],
+        ["eve", "Your server is taking in 8 photos"],
+      ] as const) {
+        const refused = await (await start("captureInboxPhoto", owner)).answer;
+        expect(refused.status).toBe(503);
+        expect((await json(refused)).error).toContain(reason);
+      }
+      return photos;
+    };
+    for (const end of ["timeout", "disconnect", "success"] as const) {
+      const photos = await fill();
+      if (end === "timeout") await vi.advanceTimersByTimeAsync(120_000);
+      for (const photo of photos) {
+        if (end === "disconnect") photo.leave();
+        if (end === "success") photo.arrive();
+      }
+      const ended = await Promise.allSettled(photos.map((photo) => photo.answer));
+      if (end !== "disconnect")
+        expect(
+          ended.map((each) => each.status === "fulfilled" && each.value.status),
+          end,
+        ).toEqual(photos.map(() => (end === "timeout" ? 503 : 200)));
+    }
+    await fill();
+  });
+
+  it.each(["uploadFile", "captureInboxPhoto"])(
+    "checks the sign-in and the owner again once %s has arrived",
+    async (operation) => {
+      const { storage, resolve, save, start } = await slowServer();
+      const signedOut = await start(operation);
+      resolve.mockRejectedValue(new UnauthorizedError());
+      signedOut.arrive();
+      expect((await signedOut.answer).status).toBe(401);
+      resolve.mockImplementation(resolveAccountSession);
+
+      const lost = await start(operation);
+      vi.spyOn(storage, "phoneRole").mockReturnValue(null);
+      lost.arrive();
+      expect((await lost.answer).status).toBe(404);
+      expect(save).not.toHaveBeenCalled();
+    },
+  );
 });
 
 it("tells the phone which chats on a shared file only the owner reads", async () => {
@@ -723,11 +823,9 @@ describe("an account's change feed", () => {
 
   it("leaves out changes on secret files, and keeps waiting through them", async () => {
     let checks = 0;
-    const { storage, activity, h } = await relay({
-      resolve: async (request) => {
-        checks += 1;
-        return await resolveAccountSession(request);
-      },
+    const { storage, activity, h } = await relay(async (request) => {
+      checks += 1;
+      return await resolveAccountSession(request);
     });
     const write = logWriter(storage, activity);
     write("moment.append", { objectId: "object-keys", path: "docs/keys.md", versionId: "main" });
@@ -738,7 +836,7 @@ describe("an account's change feed", () => {
       linkedObjectId: "object-moved",
       linkedPathHint: ".env",
     });
-    const held = h(changes(`0.${start}.0`, { hold: 30_000 }));
+    const held = h(changes(`0.${start}.0`, 30_000));
     await expect.poll(() => activity.stats().waiters).toBe(1);
     const parked = checks;
     write("moment.append", { objectId: "object-env", path: ".env", versionId: "main" });
@@ -824,8 +922,7 @@ describe("whether the server's copy lists every file where the log puts it", () 
 
 describe("an account's chat writes through the server's copy", () => {
   const ORIGIN = "https://relay.example.test";
-  type AccessChange = "sign-in" | "owner" | "show on phone";
-  const ACCESS_CHANGES: readonly AccessChange[] = ["owner"];
+  type AccessChange = "owner" | "show on phone";
 
   /**
    * The route over one copy of "trip", whose engine writes a receipt for each
@@ -835,13 +932,7 @@ describe("an account's chat writes through the server's copy", () => {
    * arguments, then after them, after the name lookup, once the copy is open,
    * and once the write's lock is held.
    */
-  async function writeRelay(
-    options: {
-      limiter?: TokenBucketLimiter;
-      nowMs?: () => number;
-      activity?: DiscussionActivityHub;
-    } = {},
-  ) {
+  async function writeRelay(options: { nowMs?: () => number } = {}) {
     const storage = await testStorage();
     const context = storage as StorageContext;
     storage.workspaces.claim({ workspaceId: "trip", ownerUserId: "ana", createdAtMs: 1 });
@@ -867,10 +958,7 @@ describe("an account's chat writes through the server's copy", () => {
       "trip",
       "ana",
     );
-    const syncs: string[] = [];
-    let syncError: Error | null = null;
     let heldStep: { reached(): void; open: Promise<void> } | null = null;
-    let stepError: Error | null = null;
     let requestId = 0;
     const lifetime = new AbortController();
     const copy: AutomationReplica = {
@@ -889,10 +977,7 @@ describe("an account's chat writes through the server's copy", () => {
       withRecordWork: (work) => work(),
       holdsWork: false,
       busy: () => false,
-      sync: async () => {
-        syncs.push("trip");
-        if (syncError !== null) throw syncError;
-      },
+      sync: async () => undefined,
       // As a copy's step does, it gives up, rejecting, when its caller's signal aborts.
       step: async (signal) => {
         const held = heldStep;
@@ -905,7 +990,6 @@ describe("an account's chat writes through the server's copy", () => {
             void held.open.then(resolve);
           });
         }
-        if (stepError !== null) throw stepError;
         engine.push((pushed) =>
           context.tx(() =>
             context.db
@@ -918,8 +1002,6 @@ describe("an account's chat writes through the server's copy", () => {
       },
     };
     let open = false;
-    let closes = 0;
-    let pass = () => {};
     const copies = await startServerCopies({
       storage,
       root: "unused",
@@ -928,7 +1010,7 @@ describe("an account's chat writes through the server's copy", () => {
       key: new Uint8Array(32),
       namespace: "test",
       startReplicas: async (hooks) => {
-        pass = () => {
+        const pass = () => {
           const reasons = hooks.wanted().get("trip");
           const joined =
             reasons === undefined
@@ -940,18 +1022,10 @@ describe("an account's chat writes through the server's copy", () => {
           const was = open;
           open = opens;
           if (opens && !was) hooks.onChanged?.("trip");
-          if (was && !opens) closes += 1;
         };
-        return {
-          unavailable: false,
-          replica: (id) => (id === "trip" && open ? copy : undefined),
+        return testReplicas((id) => (id === "trip" && open ? copy : undefined), {
           reconcile: () => queueMicrotask(pass),
-          deleteWorkspaces: async () => undefined,
-          failedSyncs: () => new Map(),
-          filling: () => false,
-          settled: async () => undefined,
-          close: async () => undefined,
-        };
+        });
       },
     });
     cleanup.push(async () => {
@@ -961,12 +1035,9 @@ describe("an account's chat writes through the server's copy", () => {
 
     let checks = 0;
     let changeAt: { check: number; kind: AccessChange } | null = null;
-    let heldCheck: { at: number; reached(): void; open: Promise<void> } | null = null;
-    let signedOut = false;
     let name: () => string | null = () => "Ana";
     const change = (kind: AccessChange) => {
-      if (kind === "sign-in") signedOut = true;
-      else if (kind === "owner")
+      if (kind === "owner")
         context.tx(() =>
           context.db
             .prepare(
@@ -981,34 +1052,23 @@ describe("an account's chat writes through the server's copy", () => {
       const session = await resolveAccountSession(request);
       checks += 1;
       if (changeAt !== null && checks === changeAt.check) change(changeAt.kind);
-      if (heldCheck !== null && checks === heldCheck.at) {
-        const hold = heldCheck;
-        heldCheck = null;
-        hold.reached();
-        await hold.open;
-      }
-      return signedOut ? { ...session, sessionId: "another" } : session;
+      return session;
     };
     const h = testHandler(storage, {
       resolveAccountSession: resolve,
       resolvePhoneCapableAccountSession: resolve,
       serverCopies: () => copies,
-      accountOperationRateLimiter: options.limiter ?? new TokenBucketLimiter(10_000, 1, 16),
+      accountOperationRateLimiter: new TokenBucketLimiter(10_000, 1, 16),
       lookupUserDisplayName: () => name(),
       relayPublicOrigin: ORIGIN,
       ...(options.nowMs ? { nowMs: options.nowMs } : {}),
-      ...(options.activity ? { discussionActivity: options.activity } : {}),
     });
     return {
       storage,
       engine,
-      copy,
       h,
-      syncs,
       seeded,
       change,
-      /** How many times a request has checked its sign-in. */
-      checks: () => checks,
       write: (operation: string, args: unknown) => h(op("trip", operation, args)),
       rows: () =>
         Number(
@@ -1017,33 +1077,9 @@ describe("an account's chat writes through the server's copy", () => {
       changeAt: (check: number, kind: AccessChange) => {
         changeAt = { check, kind };
       },
-      holdCheck: (nth: number) => {
-        let reached!: () => void, release!: () => void;
-        const waiting = new Promise<void>((resolve) => {
-          reached = resolve;
-        });
-        heldCheck = {
-          at: checks + nth,
-          reached,
-          open: new Promise<void>((resolve) => {
-            release = resolve;
-          }),
-        };
-        return { reached: waiting, release: () => release() };
-      },
       named: (next: () => string | null) => {
         name = next;
       },
-      failSync: (error: Error | null) => {
-        syncError = error;
-      },
-      failStep: (error: Error | null) => {
-        stepError = error;
-      },
-      /** Runs a pass of the copies now, which closes the copy unless something still needs it. */
-      reconcile: () => pass(),
-      copyOpen: () => open,
-      closes: () => closes,
       holdStep: () => {
         let reached!: () => void, release!: () => void;
         const waiting = new Promise<void>((resolve) => {
@@ -1344,17 +1380,12 @@ describe("an account's chat writes through the server's copy", () => {
     const missing = await denialBytes(await h(op("nowhere", "groups")));
     const write = { operationId: "op-gone", threadId: "thread-stay", body: "Hi" };
     const points: Array<
-      [
-        label: string,
-        run: (f: WriteRelay, kind: AccessChange) => Promise<Response>,
-        rows: number,
-        writes: number,
-      ]
+      [label: string, run: (f: WriteRelay) => Promise<Response>, rows: number, writes: number]
     > = [
       [
         "after the arguments arrive",
-        async (f, kind) => {
-          f.changeAt(2, kind);
+        async (f) => {
+          f.changeAt(2, "owner");
           return await f.write("reply", write);
         },
         0,
@@ -1362,11 +1393,11 @@ describe("an account's chat writes through the server's copy", () => {
       ],
       [
         "while publication waits for the copy's step",
-        async (f, kind) => {
+        async (f) => {
           const held = f.holdStep();
           const writing = f.write("reply", write);
           await held.reached;
-          f.change(kind);
+          f.change("owner");
           held.release();
           return await writing;
         },
@@ -1375,7 +1406,7 @@ describe("an account's chat writes through the server's copy", () => {
       ],
       [
         "while a retry's replay reads its thread",
-        async (f, kind) => {
+        async (f) => {
           f.engine.failing.set(CHATS_METHOD.messageSend, new Error("the engine went away"));
           expect(await f.earlier({ operation: "reply", args: write })).toMatchObject({
             ok: true,
@@ -1385,7 +1416,7 @@ describe("an account's chat writes through the server's copy", () => {
           const held = f.engine.hold(CHATS_METHOD.threadGet);
           const writing = f.write("reply", write);
           await held.reached;
-          f.change(kind);
+          f.change("owner");
           held.release();
           return await writing;
         },
@@ -1394,13 +1425,11 @@ describe("an account's chat writes through the server's copy", () => {
       ],
     ];
     for (const [label, run, rows, writes] of points) {
-      for (const kind of ACCESS_CHANGES) {
-        const f = await writeRelay();
-        const response = await run(f, kind);
-        expect(await denialBytes(response), `${label}, ${kind}`).toBe(missing);
-        expect(f.rows(), `${label}, ${kind}`).toBe(rows);
-        expect(f.engine.writes, `${label}, ${kind}`).toHaveLength(writes);
-      }
+      const f = await writeRelay();
+      const response = await run(f);
+      expect(await denialBytes(response), label).toBe(missing);
+      expect(f.rows(), label).toBe(rows);
+      expect(f.engine.writes, label).toHaveLength(writes);
     }
   });
 

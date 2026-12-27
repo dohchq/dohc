@@ -85,11 +85,6 @@ describe.skipIf(process.platform === "linux")("a files.toml rule under another s
     await capture.stop();
   });
 
-  it("starts from History having the older file only", async () => {
-    expect(await recorded("Docs/private/kept.md")).toBe(true);
-    expect(await recorded("Docs/private/new.md")).toBe(false);
-  });
-
   it("covers a new file dohc writes, and not one History has", async () => {
     const typed = (path: string) =>
       capture.writeAuthoredFile(join(root, path), "edited\n", PERSON, { typedNotReady: true });

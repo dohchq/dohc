@@ -9,8 +9,6 @@
   "AQHnvtZQDcTnvtZQAue+1lADA2HMgQHnvtZQAQQC",
   "AQHnvtZQD8TnvtZQCee+1lAKA2HMgQHnvtZQAQQC"
  ],
- "mergedUpdateB64": "AQXnvtZQAAQBCXBsYWluVGV4dANhzIGE577WUAEFd29ybGTE577WUAXnvtZQBgZoZWxsbyDE577WUALnvtZQAwNhzIHE577WUAnnvtZQCgNhzIEB577WUAEEAg==",
- "stateVectorB64": "Aee+1lAR",
  "expected": {
   "text": "áwáohelálo d"
  }

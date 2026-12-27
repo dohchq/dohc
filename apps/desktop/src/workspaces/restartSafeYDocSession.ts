@@ -27,6 +27,7 @@ import {
   type EngineYdocProviderSessionOptions,
   type PutSceneAssetResult,
   type SceneAssetFile,
+  type SettleTiming,
   type YdocContentKind,
   type YdocDeliveredHead,
   type YdocEditOutcome,
@@ -129,7 +130,7 @@ export type WorkspaceEngineYDocProviderSession = Omit<
       idempotencyKey?: string;
       // How long after this update the document is saved to its file, in
       // place of the usual pause.
-      settleDelayMs?: number;
+      settleTiming?: SettleTiming;
     },
   ): void;
   // A local update decided when its turn on this session's chain comes:
@@ -194,11 +195,9 @@ export interface RestartSafeYDocSessionHooks {
 
 // Opens one daemon generation of a document. Injectable only to simulate
 // daemon generations in focused restart tests.
-export type YDocProviderOpener = (options: EngineYdocProviderSessionOptions) => Promise<
-  Omit<EngineYdocProviderSession, "artifactAssets"> & {
-    artifactAssets?: EngineYdocProviderSession["artifactAssets"];
-  }
->;
+export type YDocProviderOpener = (
+  options: EngineYdocProviderSessionOptions,
+) => Promise<EngineYdocProviderSession>;
 
 // What a session needs from the capture that opens it. `quitSignal` and
 // `settleFence` each guard a durability rule, so neither is optional.
@@ -380,6 +379,8 @@ export async function openRestartSafeRustYDocSession(
   // name this object and cover this history before main keeps the document
   // under it.
   let sessionObjectId: string | undefined;
+  // Keep the last recorded clocks while adoption applies a replacement's
+  // remote delta to recordedDoc and checks that it covers our prior history.
   let recordedStateVector: Uint8Array | null = null;
   // This document contains only admitted work. Pending originals must never
   // enter a neutral recovery base, which would erase their authorship.
@@ -438,8 +439,14 @@ export async function openRestartSafeRustYDocSession(
   };
   const pendingRecords = (): PendingRecord[] =>
     [...pendingEdits].flatMap((edit) => records.get(edit) ?? []);
+  const queuedOriginals = new Set<{ update: Uint8Array; options: PendingRecord["options"] }>();
+  let queuedUpdateBytes = 0;
   const pendingUpdateBytes = (): number =>
     [...pendingEdits].reduce((bytes, edit) => bytes + edit.update.byteLength, 0);
+  // Count renderer edits waiting their turn as well as edits already admitted.
+  const wouldExceedPendingLimit = (update: Uint8Array): boolean =>
+    pendingEdits.size + queuedOriginals.size >= YDOC_PENDING_MAX_RECORDS ||
+    pendingUpdateBytes() + queuedUpdateBytes + update.byteLength > YDOC_PENDING_MAX_BYTES;
   // Edits whose lineage was replaced leave without an answer.
   const lineageReplaced = (): YdocAdapterError =>
     new YdocAdapterError(
@@ -482,7 +489,6 @@ export async function openRestartSafeRustYDocSession(
       }
     }
   };
-  const queuedOriginals = new Set<{ update: Uint8Array; options: PendingRecord["options"] }>();
   let checkpointBase: {
     claim: string | null;
     vector: Uint8Array;
@@ -601,14 +607,14 @@ export async function openRestartSafeRustYDocSession(
     const snapshot = checkpointSnapshot();
     if (snapshot) checkpointWriter.flushSync(snapshot);
   };
-  const unregisterTypingCheckpoint = registerTypingCheckpoint(
+  const unregisterTypingCheckpoint = registerTypingCheckpoint({
     workspaceId,
-    flushCheckpoint,
-    () => checkpointBase !== null && !checkpointTypingIsDurable(),
-    { checkpointId, path: input.path },
-    flushCheckpointSync,
-    () => checkpointBase !== null,
-  );
+    flush: flushCheckpoint,
+    pending: () => checkpointBase !== null && !checkpointTypingIsDurable(),
+    identity: { checkpointId, path: input.path },
+    flushSync: flushCheckpointSync,
+    unresolved: () => checkpointBase !== null,
+  });
   // The engine records an edit only after the saves ahead of it, and a
   // large note's save can outlast the quit budget. Typing it has not
   // recorded at quit goes to the checkpoint, which the next launch imports.
@@ -633,8 +639,6 @@ export async function openRestartSafeRustYDocSession(
     }
     void checkpointWriter.flush(null).catch((error) => onError("Remove saved typing", error));
   };
-  let queuedUpdateBytes = 0;
-  let queuedUpdateCount = 0;
   let localGeneration = 0;
   const announceReplacement = (
     update: Uint8Array,
@@ -644,8 +648,6 @@ export async function openRestartSafeRustYDocSession(
     localGeneration += 1;
     input.onLineageReplaced(update, recoveredPaths, head);
   };
-  // Across IPC, renderer and main need separate ownership. Main retains at
-  // most 32 MiB and 4096 originals, including queued IPC calls.
   const refuseRecord = (record: PendingRecord, error: unknown): boolean => {
     // The list refuses the edits that build on this one with it.
     if (
@@ -803,23 +805,16 @@ export async function openRestartSafeRustYDocSession(
   // release obligation it left behind is discharged too.
   const markAlive = (): void => {
     releaseObligation = null;
-    if (dead) {
+    const revived = dead;
+    if (revived) {
       dead = false;
       deps.healthNotice.sessionCleared(deadSessionToken);
-      retireCheckpointIfDurable();
-      input.onAlive();
     }
     retireCheckpointIfDurable();
+    if (revived) input.onAlive();
   };
 
-  // `generation` is always the `openEngineYdocProviderSession` ladder
-  // (production never overrides the DI seam), whose raw adapter layer
-  // already swallows `ydoc-session-not-found` before it can reach here
-  // (`YdocAdapterSession.close`, packages/workspace-engine-client/src/ydoc/
-  // ydocLiveAdapter.ts) — and neither call below passes
-  // `settleOnRefusal: false`, the ladder's only rethrow path, so the error
-  // that does escape is by construction never that refusal. A settle:false
-  // release retries once, settling, before giving up.
+  // If releasing without settling fails, retry once with settlement.
   const releaseGeneration = async (generation: EngineYdocProviderSession): Promise<void> => {
     try {
       await generation.close({ settle: false });
@@ -1359,9 +1354,8 @@ export async function openRestartSafeRustYDocSession(
     armed: () => void,
     record: PendingRecord,
   ): Promise<void> => {
-    let sent = false;
     const unanswered = (error: unknown): Error =>
-      sent || record.sent ? keyedWriteUncertain(error) : keyedWriteNotRecorded(error);
+      record.sent ? keyedWriteUncertain(error) : keyedWriteNotRecorded(error);
     const refused = async (error: unknown): Promise<unknown> => {
       if (!hasRefusalInCauseChain(error, (cause) => cause instanceof YdocUpdateNotRecordedError))
         return error;
@@ -1383,24 +1377,18 @@ export async function openRestartSafeRustYDocSession(
       } catch (error) {
         if (record.acknowledged) return;
         if (record.refusal !== null) throw await refused(record.refusal.error);
-        if (!sent && !record.sent) removePendingRecord(record);
+        if (!record.sent) removePendingRecord(record);
         throw unanswered(error);
       }
       if (record.acknowledged) return;
       if (record.refusal !== null) throw await refused(record.refusal.error);
-      if (record.edit.outcome !== undefined) {
-        throw new YdocAdapterError(
-          "lineage-changed",
-          "The document lineage changed before the write was acknowledged.",
-        );
-      }
+      if (record.edit.outcome !== undefined) throw lineageReplaced();
       if (current === null) throw unanswered(closedError());
       const generation = current;
       // The first generation's doc is the canonical doc, and it takes the
       // update before the journal answers. Keep the state to return to.
       const restoreOnFailure = generation.doc === doc;
       try {
-        sent = true;
         record.sent = true;
         const journaled = generation.applyLocalUpdate(update, {
           ...applyOptions,
@@ -1452,12 +1440,7 @@ export async function openRestartSafeRustYDocSession(
         const refusal = (record as PendingRecord).refusal;
         if (refusal !== null) throw await refused(refusal.error);
         if (record.acknowledged) return;
-        if (record.edit.outcome !== undefined) {
-          throw new YdocAdapterError(
-            "lineage-changed",
-            "The document lineage changed before the write was acknowledged.",
-          );
-        }
+        if (record.edit.outcome !== undefined) throw lineageReplaced();
         if (attempt > 0) throw keyedWriteUncertain(error);
       }
     }
@@ -1591,11 +1574,7 @@ export async function openRestartSafeRustYDocSession(
       const update = confirmRecording ? new Uint8Array(decidedUpdate) : decidedUpdate;
       let record: PendingRecord;
       try {
-        if (
-          pendingEdits.size + queuedUpdateCount >= YDOC_PENDING_MAX_RECORDS ||
-          pendingUpdateBytes() + queuedUpdateBytes + update.byteLength > YDOC_PENDING_MAX_BYTES
-        )
-          throw new Error("pending-edits-limit");
+        if (wouldExceedPendingLimit(update)) throw new Error("pending-edits-limit");
         // A keyed write its caller can retry may be dropped unrecorded.
         record = newRecord(
           pendingEdits.admit(update, capturedOptions, keyed),
@@ -1625,7 +1604,6 @@ export async function openRestartSafeRustYDocSession(
       entered += 1;
       if (keyed) {
         await applyKeyedUpdate(update, capturedOptions, armed, record);
-        removePendingRecord(record);
         return true;
       }
       // The renderer has already accepted this update, so the canonical doc
@@ -1887,10 +1865,7 @@ export async function openRestartSafeRustYDocSession(
     },
     applyLocalUpdate(update, onArmed, applyOptions) {
       if (closed || releases > 0) throw closedError();
-      if (
-        pendingEdits.size + queuedUpdateCount >= YDOC_PENDING_MAX_RECORDS ||
-        pendingUpdateBytes() + queuedUpdateBytes + update.byteLength > YDOC_PENDING_MAX_BYTES
-      ) {
+      if (wouldExceedPendingLimit(update)) {
         const idempotencyKey = applyOptions?.idempotencyKey ?? createId();
         const record = newRecord(
           detachedYdocEdit(update, idempotencyKey),
@@ -1904,8 +1879,6 @@ export async function openRestartSafeRustYDocSession(
         }).catch((error) => onError(`Y.Doc recovery of ${input.path}`, error));
         return;
       }
-      queuedUpdateBytes += update.byteLength;
-      queuedUpdateCount += 1;
       const submittedGeneration = localGeneration;
       const capturedUpdate = new Uint8Array(update);
       const capturedOptions = {
@@ -1914,14 +1887,10 @@ export async function openRestartSafeRustYDocSession(
       };
       const original = { update: capturedUpdate, options: capturedOptions };
       queuedOriginals.add(original);
+      queuedUpdateBytes += capturedUpdate.byteLength;
       checkpointEdited();
-      let queued = true;
       const releaseQueued = (): void => {
-        if (!queued) return;
-        queued = false;
-        queuedUpdateBytes -= capturedUpdate.byteLength;
-        queuedUpdateCount -= 1;
-        queuedOriginals.delete(original);
+        if (queuedOriginals.delete(original)) queuedUpdateBytes -= capturedUpdate.byteLength;
       };
       void journalLocalUpdate(
         () => {

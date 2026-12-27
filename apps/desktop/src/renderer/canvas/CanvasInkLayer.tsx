@@ -1,6 +1,6 @@
 import { Check, MessageCircle, X } from "lucide-react";
 import {
-  useCallback,
+  useContext,
   useEffect,
   useEffectEvent,
   useLayoutEffect,
@@ -25,6 +25,8 @@ import { pointExcalidrawAtAppFonts } from "../excalidrawFonts";
 import { preloadableLazy } from "../preloadableLazy";
 import { isPathTaken, isUnanswered } from "../../ipc/errorWords";
 import { bridge } from "../bridge";
+import { saveWaitingEngineDocs } from "../collab/engineDocLease";
+import { CanvasVisible } from "../ui/CanvasTopLayer";
 import { useEngineDoc } from "../collab/useEngineDoc";
 import {
   notifyPendingEditorDraftSettled,
@@ -412,6 +414,19 @@ export function CanvasInk(props: Props) {
     }
     wasActive.current = active;
   }, [active]);
+  // Draw can close before the new file opens. The editor delivers the remaining
+  // marks in its layout effect as soon as the session arrives.
+  // Leaving the canvas also saves suggestions reviewed without opening Draw.
+  const visible = useContext(CanvasVisible);
+  useEffect(() => {
+    if (!session) return;
+    if (!active && (opened || !visible)) void saveWaitingEngineDocs(workspaceId, [path]);
+    // Settling removes the canvas without hiding it first. By this cleanup the
+    // editor has flushed its stroke, but another widget can keep the file open.
+    return () => {
+      if (visible && closed.current) void saveWaitingEngineDocs(workspaceId, [path]);
+    };
+  }, [opened, active, visible, session, workspaceId, path]);
 
   const batch = marks.find((m) => m.proposal)?.proposal;
   const proposals = batch ? marks.filter((m) => m.proposal === batch) : [];
@@ -612,9 +627,9 @@ export function CanvasInk(props: Props) {
     else if (engine.retryReplacement) engine.retryReplacement();
     else retry((k) => k + 1);
   }
-  const pictureFailed = useCallback((error: unknown) => {
+  function pictureFailed(error: unknown) {
     console.error("The canvas drawing could not be shown", error);
-  }, []);
+  }
   const editorError = (error: unknown) => {
     refuseDrawing();
     ctx.report("Couldn’t change the drawing.", error);

@@ -1,24 +1,19 @@
-import { createHash } from "node:crypto";
 import { setTimeout as delay } from "node:timers/promises";
-import {
-  parseAppPublicationCandidate,
-  type AppPublicationCandidate,
+import type {
+  AppDatasetCapability,
+  AppPublicationCandidate,
 } from "@dohc/security-contract/app-publication";
 import {
   AppBackendLimitError,
   parseAppBackendFile,
   parseAppBackendInvokeRequest,
-  parseAppBackendUploadMeta,
 } from "@dohc/security-contract/app-backend";
 import {
   isAppBackendRuntimeError,
   type AppBackendRuntimeOptions,
   type JsonValue,
 } from "@dohc/app-backend-runtime";
-import {
-  parseDatasetAttemptRequest,
-  parseDatasetAttemptResult,
-} from "@dohc/security-contract/dataset-attempts";
+import { parseDatasetAttemptResult } from "@dohc/security-contract/dataset-attempts";
 import type { ApprovalAgent } from "@dohc/security-contract/approval-provenance";
 import type { AppApprover } from "./appApproval";
 import {
@@ -33,7 +28,7 @@ import {
   isDatasetServerNotFound,
   readDatasetServerError,
 } from "../ipc/errorWords";
-import { APP_PUBLICATION_LIMITS } from "./ownerAppPublication";
+import { abortable } from "../window/browserSessionControl";
 import type { LocalAppPrepared, LocalAppRow, LocalAppStore } from "./localAppStore";
 import {
   LocalAppConflictError,
@@ -42,12 +37,19 @@ import {
   type AppPreviewVisitor,
   type LocalAppAction,
 } from "./localAppLaunch";
-import { createSyncedVisitorPreview, type SyncedVisitorPreviewSeed } from "./syncedVisitorPreview";
+import {
+  createSyncedVisitorPreview,
+  PREVIEW_UNAVAILABLE,
+  type SyncedVisitorPreviewSource,
+} from "./syncedVisitorPreview";
 import { PREVIEW_READ_ONLY } from "./localPreviewStore";
-import type { AppDatasetCapability } from "@dohc/security-contract/app-publication";
 import type { LocalDatasetAgent } from "./localDatasetHost";
 import {
   datasetCapabilitiesOf,
+  localDatasetAppId,
+  parseAppAttempt,
+  parseAppUpload,
+  parseDatasetAppActivation,
   selectDatasetCapability,
   type DatasetAppKind,
 } from "./localDatasetApps";
@@ -197,24 +199,20 @@ export function createServerCollectionsTransport(
   };
 }
 
-/** The id of an app approved on this computer over Collections, the same for the same candidate. */
-export const localDatasetAppId = (workspaceId: string, candidate: AppPublicationCandidate) =>
-  createHash("sha256")
-    .update(JSON.stringify(["dohc-local-dataset-app-v1", workspaceId, candidate]))
-    .digest("hex");
-
 /** How long a withdrawal that could not reach the server waits before it goes again. */
 const WITHDRAWAL_RETRY_MS = 10_000,
   APPROVAL_TIMEOUT_MS = 35_000,
   MAX_RELAY_CONCURRENT = 3;
 
-export interface ServerOwnerDatasetCopy {
+export interface ServerOwnerDatasetCopy extends SyncedVisitorPreviewSource {
   readIfReady(input: {
     datasetId: string;
     revision: number;
     revisionSha256: string;
     operationId: string;
     input: JsonValue;
+    /** Whether the app names fields. */
+    fieldNames?: true;
     minRevision?: number;
     signal: AbortSignal;
   }): Promise<{ result: unknown; revision: number; replayed: boolean; profile?: "bulk" } | null>;
@@ -225,12 +223,6 @@ export interface ServerOwnerDatasetCopy {
     revisionSha256: string;
     signal: AbortSignal;
   }): Promise<boolean>;
-  previewSeed?(input: {
-    datasetId: string;
-    revision: number;
-    revisionSha256: string;
-    signal: AbortSignal;
-  }): Promise<SyncedVisitorPreviewSeed | null>;
   noteServerWrite(datasetId: string, revision?: number): void;
 }
 
@@ -259,16 +251,6 @@ export function classifyServerError(error: unknown, signal?: AbortSignal): unkno
   )
     return new LocalAppUnavailableError(message, { cause: error });
   return error;
-}
-
-/** Waits for `work` until `signal` stops the wait; `work` itself goes on. */
-function until<T>(work: Promise<T>, signal: AbortSignal): Promise<T> {
-  if (signal.aborted) return Promise.reject(signal.reason);
-  return new Promise<T>((resolve, reject) => {
-    const stop = () => reject(signal.reason);
-    signal.addEventListener("abort", stop, { once: true });
-    void work.then(resolve, reject).finally(() => signal.removeEventListener("abort", stop));
-  });
 }
 
 /**
@@ -349,15 +331,15 @@ export function createServerDatasetApps(options: {
     let sent: Promise<unknown> | undefined;
     const result = (async () => {
       const stop = AbortSignal.any([signal, options.lifetime]);
-      while (found.sending) await until(found.sending, stop);
+      while (found.sending) await abortable(found.sending, stop);
       stop.throwIfAborted();
       // A request already sent can still reach the server after its caller stops waiting, so it goes for the
       // workspace's lifetime, and counts as on its way until the server answers or the workspace closes.
       const request = options.server.approve(candidate, requestSignal);
       sent = request;
-      return then(await until(request, stop));
+      return then(await abortable(request, stop));
     })();
-    const settled = () => sent && until(sent, options.lifetime);
+    const settled = () => sent && abortable(sent, options.lifetime);
     const finished = result.then(settled, settled).catch(() => undefined);
     found.approving.add(finished);
     own(finished);
@@ -435,11 +417,11 @@ export function createServerDatasetApps(options: {
         if (approvals.get(row.publicationId) === revision) approvals.delete(row.publicationId);
       });
     }
-    return signal ? until(revision, signal) : revision;
+    return signal ? abortable(revision, signal) : revision;
   };
-  const approvedHere = (publicationId: string) => {
+  const approvedHere = (publicationId: string, expected?: number) => {
     try {
-      current(publicationId);
+      current(publicationId, expected);
       return true;
     } catch {
       return false;
@@ -468,7 +450,7 @@ export function createServerDatasetApps(options: {
           };
           found.sending = request.then(clear, clear);
           try {
-            await until(request, lifetime);
+            await abortable(request, lifetime);
             break;
           } catch (error) {
             // The server holds no such app or Collection.
@@ -636,6 +618,7 @@ export function createServerDatasetApps(options: {
             revisionSha256: cap.revisionSha256,
             operationId,
             input,
+            ...(cap.fieldNames ? { fieldNames: true } : {}),
             ...(floor !== undefined ? { minRevision: floor } : {}),
             signal: stop,
           })
@@ -719,13 +702,7 @@ export function createServerDatasetApps(options: {
     ) {
       options.assertCurrent();
       signal.throwIfAborted();
-      const candidate = parseAppPublicationCandidate(prepared.candidate, APP_PUBLICATION_LIMITS);
-      if (
-        candidate.capabilities.length === 0 ||
-        candidate.capabilities.some((capability) => capability.kind !== "dataset")
-      )
-        throw new Error("Choose an app connected to a Collection.");
-      const capabilities = datasetCapabilitiesOf(candidate);
+      const { candidate, capabilities } = parseDatasetAppActivation(prepared);
       const resourceId = capabilities.length === 1 ? capabilities[0]!.datasetId : "";
       const publicationId = localDatasetAppId(options.workspaceId, candidate);
       if (expectedAuthorityRevision !== undefined)
@@ -798,11 +775,7 @@ export function createServerDatasetApps(options: {
       while (owned.size) await Promise.all(owned);
     },
     describe(value: LocalAppRow) {
-      let active = false;
-      try {
-        current(value.publicationId, value.authorityRevision);
-        active = true;
-      } catch {}
+      const active = approvedHere(value.publicationId, value.authorityRevision);
       const capabilities = declared(value);
       return {
         publicationId: value.publicationId,
@@ -843,22 +816,7 @@ export function createServerDatasetApps(options: {
       if (options.preview && (action === "attempt" || action === "upload"))
         throw new Error(PREVIEW_READ_ONLY);
       if (action === "attempt") {
-        if (!raw || typeof raw !== "object" || Array.isArray(raw))
-          throw new Error("Invalid pending submission request.");
-        const {
-          authorityRevision,
-          operation: name,
-          dataset,
-          ...request
-        } = raw as Record<string, unknown>;
-        const parsed = parseDatasetAttemptRequest(request);
-        const identity = parseAppBackendInvokeRequest({
-          authorityRevision,
-          operation: name,
-          input: {},
-          idempotencyKey: "attempt",
-          ...(Object.hasOwn(raw, "dataset") ? { dataset } : {}),
-        });
+        const { parsed, identity } = parseAppAttempt(raw);
         const { cap, found } = operation(
           publicationId,
           identity.authorityRevision,
@@ -880,17 +838,7 @@ export function createServerDatasetApps(options: {
         ).then((value) => parseDatasetAttemptResult(value, parsed.action));
       }
       if (action === "upload") {
-        if (
-          !raw ||
-          typeof raw !== "object" ||
-          Array.isArray(raw) ||
-          !("bytes" in raw) ||
-          !(raw.bytes instanceof Uint8Array)
-        )
-          throw new Error("Invalid app upload.");
-        const { bytes, ...meta } = raw as Record<string, unknown> & { bytes: Uint8Array };
-        const { authorityRevision, ...upload } = parseAppBackendUploadMeta(meta);
-        if (upload.byteLength !== bytes.byteLength) throw new Error("Invalid app upload.");
+        const { bytes, authorityRevision, upload } = parseAppUpload(raw);
         const cap = selectDatasetCapability(
           current(publicationId, authorityRevision).capabilities,
           upload.dataset,
@@ -916,6 +864,8 @@ export function createServerDatasetApps(options: {
       const sendServer = () => {
         if (options.preview) {
           if (!found.readOnly) throw new Error(PREVIEW_READ_ONLY);
+          // The server runs this as the owner's own request, which names no fields. The copy here reads the app's names.
+          if (cap.fieldNames) throw new LocalAppUnavailableError(PREVIEW_UNAVAILABLE);
           return ownerRead(publicationId, authorityRevision, cap, found.operationId, input, signal);
         }
         // While an agent run is active, a change is the run's, unless a person's
@@ -991,13 +941,7 @@ export function createServerDatasetApps(options: {
     ) => {
       const { capabilities } = current(publicationId, expected);
       if (visitor)
-        return visitorPreview.subscribeDatasetChanges(
-          publicationId,
-          expected,
-          capabilities,
-          visitor,
-          onWake,
-        );
+        return visitorPreview.subscribeDatasetChanges(publicationId, expected, visitor, onWake);
       return (
         options.subscribeDatasets?.(
           capabilities.map((cap) => cap.datasetId),

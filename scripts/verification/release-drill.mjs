@@ -14,6 +14,7 @@
 // Download, and the restart is offered. It stops there: the feed's installer
 // is placeholder bytes, and nothing installs or relaunches.
 
+import assert from "node:assert/strict";
 import { createHash, randomBytes } from "node:crypto";
 import {
   appendFileSync,
@@ -33,6 +34,7 @@ import { createServer } from "node:http";
 import { createRequire } from "node:module";
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
+import { setTimeout as delay } from "node:timers/promises";
 import { pathToFileURL } from "node:url";
 import { repoRoot, run } from "./process.mjs";
 
@@ -286,27 +288,14 @@ function launchEnv(scratch, logPath, feedUrl) {
   return env;
 }
 
-function sleep(ms, signal) {
-  return new Promise((done) => {
-    const finish = () => {
-      clearTimeout(timer);
-      signal.removeEventListener("abort", finish);
-      done();
-    };
-    const timer = setTimeout(finish, ms);
-    signal.addEventListener("abort", finish, { once: true });
-  });
-}
-
 async function waitFor(check, deadlineMs, describe, signal) {
   const deadline = Date.now() + deadlineMs;
   for (;;) {
-    if (signal.aborted) throw new Error(`Stopped waiting for ${describe}.`);
     const found = check();
     if (found) return found;
     if (Date.now() > deadline)
       throw new Error(`Timed out after ${deadlineMs} ms waiting for ${describe}.`);
-    await sleep(250, signal);
+    await delay(250, undefined, { signal });
   }
 }
 
@@ -342,10 +331,6 @@ export async function launchApp({ start, until, readLog, boundMs, describe, onEn
   }
 }
 
-function assert(condition, message) {
-  if (!condition) throw new Error(message);
-}
-
 /**
  * Runs one scenario. Every resource it acquires is released before it
  * settles: each launch ends and awaits its app, the feed closes, and the
@@ -360,7 +345,6 @@ export async function runDrill({
   engine = join(desktopRoot, "target", "debug", ENGINE),
   tempRoot = tmpdir(),
   appsRoot = DRILL_APPS_ROOT,
-  onFeed,
 }) {
   assert(SCENARIOS.includes(scenario), `Choose --scenario ${SCENARIOS.join(" or ")}.`);
   assert(
@@ -422,7 +406,6 @@ export async function runDrill({
     writeFileSync(join(feedDir, INSTALLER), installer);
     writeFileSync(join(feedDir, "latest.yml"), feedManifest(installer));
     feed = await startFeed(feedDir, join(evidence, "feed.jsonl"));
-    onFeed?.(feed);
     mkdirSync(appsRoot, { recursive: true });
     app = mkdtempSync(join(appsRoot, "release-drill-"));
     const { entry } = buildDrillApp({ scenario, app, feedUrl: feed.url, source });

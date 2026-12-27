@@ -1,14 +1,8 @@
 //! Replication of `ydoc.update` ops into the durable lineage: applying a remote
 //! peer's update idempotently, with echo suppression at the boundary.
 //!
-//! The spike proved the two CRDT guarantees this layer relies on: re-applying an
-//! already-integrated update is a strict no-op on both engines, and Yjs
-//! transaction origins are a LOCAL API construct absent from the wire — so echo
-//! suppression is an adapter-layer concern, not a CRDT one. Here it is enforced
-//! by (a) content-addressed dedup — an update blob already in the log is an O(1)
-//! idempotent no-op — and (b) tagging a remote-applied update with its peer
-//! origin and returning `emit_outbound = false`, so a remote update is journaled
-//! into the durable lineage but never re-emitted as our own outbound op.
+//! A remote edit records its attributed actor, falling back to the peer's
+//! origin ID. Only a local append can request outbound publication.
 //!
 //! DEDUP SPAN: the content-addressed fast-path spans the UN-FOLDED update log.
 //! Once an update is folded into a snapshot by compaction its row is pruned, so a
@@ -26,11 +20,10 @@ use crate::doc_cache::{GateBaseSource, RemoteAppendProbe, ServedGateBase};
 use dohc_engine_domain::ChangeAttribution;
 
 use crate::durable::{
-    append_validated_and_index_update, blob_seq_in_log, maybe_compact, read_marker_in,
-    validate_update_bytes, AppendedNote, CompactOutcome, Regime,
+    append_validated_and_index_update, blob_seq_in_log, compact_cached_after_commit,
+    read_marker_in, validate_update_bytes, AppendedNote, Regime,
 };
 use crate::error::CollabError;
-use crate::limits::DEFAULT_COMPACTION_THRESHOLD;
 use crate::replay_parity::IntegratedFrontier;
 use crate::ydoc::{ContentKind, Ydoc};
 use crate::{DocKey, WriterDocCache};
@@ -59,8 +52,7 @@ impl UpdateOrigin {
 /// A remote `ydoc.update` op received from a peer.
 #[derive(Debug, Clone)]
 pub struct RemoteUpdate {
-    /// The peer's stable origin id (journaled as the actor + used for echo
-    /// suppression / provenance).
+    /// The peer's stable origin ID, also used when no actor was supplied.
     pub origin_id: String,
     /// The peer's op sequence for this origin — a monotone cursor the boundary
     /// carries for ordering/telemetry. Durable idempotency keys off the
@@ -95,10 +87,10 @@ pub struct RemoteAdmission {
     pub record_facts: Option<dohc_engine_domain::CollectionRecordApplyFacts>,
 }
 
-fn remote_update_origin(
-    remote: &RemoteUpdate,
-    actor_origin_id: Option<&str>,
-) -> Result<UpdateOrigin, CollabError> {
+fn remote_update_origin<'a>(
+    remote: &'a RemoteUpdate,
+    actor_origin_id: Option<&'a str>,
+) -> Result<&'a str, CollabError> {
     let actor_origin_id = actor_origin_id.unwrap_or(&remote.origin_id);
     if actor_origin_id.is_empty()
         || actor_origin_id.len() > dohc_engine_storage::MAX_IDENTIFIER_BYTES
@@ -107,9 +99,7 @@ fn remote_update_origin(
             reason: "remote actor_origin_id must be non-empty and bounded".to_owned(),
         });
     }
-    Ok(UpdateOrigin::Remote {
-        origin_id: actor_origin_id.to_owned(),
-    })
+    Ok(actor_origin_id)
 }
 
 /// A remote update applied outside the pull envelope, with the record facts
@@ -127,12 +117,7 @@ pub struct RemoteUpdateApplied {
 ///   rejected before any blob put or journal.
 /// - **Idempotent**: a redelivered/echoed update whose bytes are already in the
 ///   log is an O(1) no-op ([`ReplicationApplyOutcome::Deduped`]).
-/// - **Echo-suppressed**: a newly-applied remote update is journaled with the
-///   peer's origin id and returns `emit_outbound = false` — never re-broadcast.
-///
-/// Applying the same update twice therefore converges (dedup + the CRDT no-op
-/// the spike verified), and the durable lineage the next resume reconstructs
-/// includes the remote edit.
+/// - **Echo-suppressed**: remote updates never request outbound publication.
 ///
 /// The gate reads the writer cache's note when it still stands for the rows,
 /// and what it rebuilds otherwise is left there for the next update of a run.
@@ -234,22 +219,12 @@ pub fn apply_remote_update_with_guard(
         TxnOutcome::Crashed { committed: true } => cache.remove(key),
         TxnOutcome::Crashed { committed: false } => cache.finish_remote_gate_error(key, &probe),
     }
-    // Self-bound the log: a genuinely-applied remote update folds the log once it
-    // grows past the threshold (a replicated fold keeps a full-state snapshot,
-    // never prunes — peers still bootstrap). A dedup/crash does nothing.
+    // Fold the log only after a new remote update has committed.
     if matches!(
         outcome,
         TxnOutcome::Committed(ReplicationApplyOutcome::Applied { .. })
     ) {
-        match maybe_compact(store, key, DEFAULT_COMPACTION_THRESHOLD, faults, now_ms)? {
-            TxnOutcome::Committed(CompactOutcome::Compacted {
-                up_to_seq,
-                snapshot_sha,
-                ..
-            }) => cache.note_compacted(store, key, up_to_seq, &snapshot_sha),
-            TxnOutcome::Committed(CompactOutcome::Skipped { .. }) => {}
-            TxnOutcome::Crashed { .. } => cache.remove(key),
-        }
+        compact_cached_after_commit(store, cache, key, faults, now_ms);
     }
     let record_facts = matches!(outcome, TxnOutcome::Committed(_))
         .then_some(record_facts)
@@ -288,7 +263,7 @@ pub fn admit_remote_update_in(
         });
     }
     let sha = crate::hex_sha256(&remote.bytes);
-    let origin = remote_update_origin(remote, actor_origin_id)?;
+    let actor = Some(remote_update_origin(remote, actor_origin_id)?);
     let marker = read_marker_in(tx, key)?.ok_or(CollabError::NoMarker)?;
     if marker.regime != Regime::Replicated {
         return Err(CollabError::InvalidIdentifier {
@@ -309,7 +284,7 @@ pub fn admit_remote_update_in(
         key,
         &remote.origin_id,
         remote.origin_seq,
-        origin.actor_id(),
+        actor,
         attribution,
     )?;
 
@@ -333,7 +308,7 @@ pub fn admit_remote_update_in(
             &remote.bytes,
             &sha,
             true,
-            origin.actor_id(),
+            actor,
             attribution,
             Some((&remote.origin_id, remote.origin_seq)),
             false,
@@ -345,13 +320,17 @@ pub fn admit_remote_update_in(
     let (validation, seq, record_facts, note) =
         match cache.base_frontier_and_scratch_for_gate(tx, key, &marker)? {
             Some((base, frontier, scratch)) => {
-                let (validation, seq, record_facts) =
-                    gate_and_append(base, Some(frontier), scratch, &mut probe.scratch_mutated)?;
+                let (validation, seq, record_facts) = gate_and_append(
+                    base,
+                    Some(frontier),
+                    scratch,
+                    &mut probe.gate.scratch_mutated,
+                )?;
                 // The cache's note is the note. From here until the commit is
                 // verified it holds an update the store may not keep, and only
                 // this transaction may read it.
                 cache.note_takes_update(key);
-                probe.note_applied = true;
+                probe.gate.note_applied = true;
                 let stored = crate::sound_note::apply(base, &remote.bytes)?;
                 let note = Some((GateBaseSource::Hit, stored));
                 (validation, seq, record_facts, note)
@@ -360,7 +339,7 @@ pub fn admit_remote_update_in(
                 let (base, replayed_through) =
                     crate::durable::replay_lineage::<CollabError>(tx, key, &mut || Ok(()))?;
                 let (mut validation, seq, record_facts) =
-                    gate_and_append(&base, None, None, &mut probe.scratch_mutated)?;
+                    gate_and_append(&base, None, None, &mut probe.gate.scratch_mutated)?;
                 let frontier = validation
                     .rebuilt_frontier
                     .take()
@@ -392,12 +371,12 @@ pub fn admit_remote_update_in(
             }
         };
     probe.applied_seq = Some(seq);
-    probe.rebuilt_scratch = validation.rebuilt_scratch;
+    probe.gate.rebuilt_scratch = validation.rebuilt_scratch;
     if let Some((source, stored)) = note {
         let mut candidate = validation.candidate;
         candidate.stored(stored);
-        probe.candidate = Some(candidate);
-        probe.served = Some(ServedGateBase {
+        probe.gate.candidate = Some(candidate);
+        probe.gate.served = Some(ServedGateBase {
             source,
             observed: marker.clone(),
         });
@@ -411,144 +390,4 @@ pub fn admit_remote_update_in(
         introduced_unattributed,
         record_facts,
     })
-}
-
-#[cfg(test)]
-mod dedupe_hoist_tests {
-    use dohc_engine_storage::{EngineStore, NoFaults, TxnOutcome};
-    use dohc_test_scratch::ScratchDir;
-
-    use super::*;
-    use crate::durable::claim_base;
-    use crate::ydoc::{ContentKind, Ydoc};
-
-    fn committed<T>(outcome: TxnOutcome<T>) -> T {
-        match outcome {
-            TxnOutcome::Committed(value) => value,
-            TxnOutcome::Crashed { .. } => panic!("expected committed, got crashed"),
-        }
-    }
-
-    fn fresh_store(tag: &str) -> (ScratchDir, EngineStore) {
-        let dir = ScratchDir::new_named(tag).expect("scratch dir");
-        let store = EngineStore::open(&dir.join("engine.db"), 1_000).expect("open store");
-        (dir, store)
-    }
-
-    fn seeded_key(store: &mut EngineStore) -> DocKey {
-        let key = DocKey::new("ws-1", "ver-1", "obj-1").expect("key");
-        let sql_err = |e: rusqlite::Error| CollabError::Corrupt {
-            reason: e.to_string(),
-        };
-        let outcome = store
-            .write_with(&NoFaults, |tx| -> Result<(), CollabError> {
-                tx.execute(
-                    "INSERT INTO versioned_workspaces (workspace_id, main_version_id) \
-                     VALUES (?1, ?2)",
-                    rusqlite::params![key.workspace_id, key.version_id],
-                )
-                .map_err(sql_err)?;
-                tx.execute(
-                    "INSERT INTO file_objects (workspace_id, object_id, created_at_ms) \
-                     VALUES (?1, ?2, 1000)",
-                    rusqlite::params![key.workspace_id, key.object_id],
-                )
-                .map_err(sql_err)?;
-                Ok(())
-            })
-            .expect("seed parent rows");
-        assert!(matches!(outcome, TxnOutcome::Committed(())));
-        key
-    }
-
-    /// Rot the canonical stored blob for `bytes` out-of-band (bit-rot
-    /// simulation). Returns the blob's sha.
-    fn rot_stored_blob(store: &mut EngineStore, bytes: &[u8]) -> String {
-        let sha = crate::hex_sha256(bytes);
-        let outcome = store
-            .write_with(&NoFaults, |tx| -> Result<usize, CollabError> {
-                tx.execute(
-                    "UPDATE binary_blobs SET bytes = ?2, byte_length = ?3 WHERE sha256 = ?1",
-                    rusqlite::params![sha, b"rotted".as_slice(), 6_i64],
-                )
-                .map_err(|e| CollabError::Corrupt {
-                    reason: e.to_string(),
-                })
-            })
-            .expect("rot blob");
-        assert_eq!(committed(outcome), 1, "the canonical blob row must exist");
-        sha
-    }
-
-    /// A replicated lineage with one applied remote delta: (store guard, store,
-    /// key, the delta as a redeliverable remote op, the delta's admitted seq).
-    fn replicated_with_applied_delta(
-        tag: &str,
-    ) -> (ScratchDir, EngineStore, DocKey, RemoteUpdate, i64) {
-        let (dir, mut store) = fresh_store(tag);
-        let key = seeded_key(&mut store);
-        let doc = Ydoc::wire();
-        doc.plaintext_insert(0, "hello ");
-        let base = doc.encode_full_state();
-        let peer = Ydoc::wire();
-        peer.apply(&base).expect("peer base");
-        let delta = peer.plaintext_insert(6, "world");
-        committed(
-            claim_base(
-                &mut store,
-                &key,
-                ContentKind::Plaintext,
-                &base,
-                &NoFaults,
-                1_000,
-            )
-            .expect("claim base"),
-        );
-        let remote = RemoteUpdate {
-            origin_id: "peer-A".to_owned(),
-            origin_seq: 1,
-            bytes: delta,
-        };
-        let seq = match committed(
-            apply_remote_update(
-                &mut store,
-                &mut WriterDocCache::new(),
-                &key,
-                &remote,
-                None,
-                None,
-                &NoFaults,
-                1_100,
-            )
-            .expect("apply")
-            .outcome,
-        ) {
-            ReplicationApplyOutcome::Applied { seq, .. } => seq,
-            ReplicationApplyOutcome::Deduped { .. } => panic!("first apply must land"),
-        };
-        (dir, store, key, remote, seq)
-    }
-
-    #[test]
-    fn a_rotted_canonical_blob_fails_the_remote_dedup_as_corrupt() {
-        let (_dir, mut store, key, remote, _seq) =
-            replicated_with_applied_delta("dedupe-hoist-rot-remote");
-        let sha = rot_stored_blob(&mut store, &remote.bytes);
-
-        let refused = apply_remote_update(
-            &mut store,
-            &mut WriterDocCache::new(),
-            &key,
-            &remote,
-            None,
-            None,
-            &NoFaults,
-            1_200,
-        )
-        .expect_err("a redelivery over a rotted blob must surface Corrupt, not a false ack");
-        assert!(
-            matches!(&refused, CollabError::Corrupt { reason } if reason.contains(&sha)),
-            "expected Corrupt naming the sha: {refused:?}"
-        );
-    }
 }

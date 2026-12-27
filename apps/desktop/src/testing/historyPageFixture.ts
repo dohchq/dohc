@@ -28,17 +28,14 @@ export const neutralHistoryPresentations = (authors: readonly unknown[]): ActorP
   authors.map(() => ({ group: "", hue: null, self: false }));
 
 // A History timeline cursor whose file position is `engine`.
-export function timelineCursor(
-  engine: HistoryCursor | number = 0,
-  workspaceId = "workspace",
-): TimelineCursor {
-  const position = typeof engine === "number" ? historyCursor(engine) : engine;
+export function timelineCursor(engine: HistoryCursor = historyCursor()): TimelineCursor {
+  const workspaceId = "workspace";
   return {
     format: 1,
     workspaceId,
-    versionId: position.versionId,
+    versionId: engine.versionId,
     object: null,
-    engine: { ...position, workspaceId },
+    engine: { ...engine, workspaceId },
     engineDone: false,
     collections: [],
     omittedSources: 0,

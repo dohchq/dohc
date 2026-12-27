@@ -17,12 +17,19 @@ use dohc_workspace_engine::{EngineService, root_binding::write_root_binding};
 use serde_json::json;
 use std::{sync::Arc, time::Instant};
 
-const WS: &str = "history-round2";
-const OP: &str = "dohc-operation:folder-move";
+pub(crate) const WS: &str = "history-round2";
+pub(crate) const OP: &str = "dohc-operation:folder-move";
 
-async fn fixture(
+// The release measurements seed and check the search index before opening the workspace.
+pub(crate) enum Moves {
+    Folder,
+    IndexedFolder,
+    IndexedFiles,
+}
+
+pub(crate) async fn fixture(
     n: usize,
-    separate: bool,
+    moves: Moves,
 ) -> (
     ScratchDir,
     InProcessTransport<EngineService>,
@@ -69,7 +76,7 @@ async fn fixture(
                         request_id: None,
                         metadata_origin: "api".into(),
                         metadata_summary: None,
-                        metadata_correlation_id: Some(if separate {
+                        metadata_correlation_id: Some(if matches!(moves, Moves::IndexedFiles) {
                             format!("dohc-operation:move-{i}")
                         } else {
                             OP.into()
@@ -84,43 +91,38 @@ async fn fixture(
             Ok(())
         })
         .unwrap();
-    store
-        .write_with(&NoFaults, |tx| {
-            dohc_engine_runtime::search::ensure_search_index_for_version(
-                tx,
-                scratch.path(),
-                WS,
-                "main",
-                4,
-                &NoFaults,
-            )
-        })
-        .unwrap();
-    assert_eq!(
+    if matches!(moves, Moves::IndexedFolder | Moves::IndexedFiles) {
         store
-            .read_with(|conn| conn.query_row(
-                "SELECT COUNT(*) FROM engine_search_files_fts",
-                [],
-                |r| r.get::<_, i64>(0)
-            ))
-            .unwrap(),
-        n as i64
-    );
+            .write_with(&NoFaults, |tx| {
+                dohc_engine_runtime::search::ensure_search_index_for_version(
+                    tx,
+                    scratch.path(),
+                    WS,
+                    "main",
+                    4,
+                    &NoFaults,
+                )
+            })
+            .unwrap();
+        assert_eq!(
+            store
+                .read_with(|conn| conn.query_row(
+                    "SELECT COUNT(*) FROM engine_search_files_fts",
+                    [],
+                    |r| r.get::<_, i64>(0)
+                ))
+                .unwrap(),
+            n as i64
+        );
+    }
     drop(store);
     let transport = InProcessTransport::new(Arc::new(EngineService::new()));
-    let response = call_with_busy_retry(
+    let handle = common::open_workspace(
         &transport,
-        RequestContext::unbounded(),
-        request(
-            1,
-            "workspace.open",
-            None,
-            json!({"rootDir":scratch.path().to_string_lossy(),"workspaceId":WS}),
-        ),
+        1,
+        json!({"rootDir": scratch.path().to_string_lossy(), "workspaceId": WS}),
     )
-    .await
-    .unwrap();
-    let handle = serde_json::from_value(response.result["workspace"].clone()).unwrap();
+    .await;
     reconcile_until_settled(&transport, &handle, 10).await;
     (scratch, transport, handle)
 }
@@ -128,7 +130,7 @@ async fn fixture(
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 #[ignore = "release RPC measurement run separately under the host build budget"]
 async fn history_operation_release_budget_one_in_5000() {
-    let (scratch, transport, handle) = fixture(5000, true).await;
+    let (scratch, transport, handle) = fixture(5000, Moves::IndexedFiles).await;
     let mut samples = Vec::new();
     for i in 0..20 {
         let operation = format!("dohc-operation:move-{i}");
@@ -163,10 +165,11 @@ async fn history_operation_release_budget_one_in_5000() {
     );
     call(&transport, &handle, 200, "workspace.close", json!({})).await;
 }
+
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 #[ignore = "release RPC phase measurement run separately under the host build budget"]
 async fn history_operation_release_folder_5000() {
-    let (scratch, transport, handle) = fixture(5000, false).await;
+    let (scratch, transport, handle) = fixture(5000, Moves::IndexedFolder).await;
     let start = Instant::now();
     let result = call_keyed(
         &transport,
@@ -193,9 +196,10 @@ async fn history_operation_release_folder_5000() {
     }
     call(&transport, &handle, 200, "workspace.close", json!({})).await;
 }
+
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn history_operation_leaves_unrelated_session_and_disk_edit_alone() {
-    let (scratch, transport, handle) = fixture(2, true).await;
+    let (scratch, transport, handle) = fixture(2, Moves::IndexedFiles).await;
     let unrelated = format!("moved/{:05}-{}.md", 1, "long-path".repeat(8));
     let session=call(&transport,&handle,20,"ydoc.open",json!({"versionId":"main","path":"live.txt","contentKind":"plaintext","seedFromArtifact":false})).await;
     std::fs::write(scratch.path().join(&unrelated), "Unrelated outside edit").unwrap();

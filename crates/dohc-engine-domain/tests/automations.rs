@@ -1,10 +1,5 @@
-//! The automation claim ledger (ADR 0008): subscription filters, claim
-//! insertion from apply facts (change kinds, field filters, prefix
-//! containment, self-skip, depth cap, trigger-key dedupe, workspace
-//! scoping), the facts a claim carries, per-executor draining, the
-//! pending -> running -> done | failed machine with retry, the claim history
-//! and its retention, the startup reaper's requeue-or-exhaust rule, and
-//! Group message claims.
+//! Automation claims (ADR 0008) cover workspace-scoped deduplication,
+//! crash recovery and the chain depth limit shared with agents.
 
 use dohc_engine_domain::{
     AUTOMATION_CHAIN_DEPTH_CAP, AUTOMATION_CHAIN_STOPPED, AUTOMATION_RECLAIM_EXHAUSTED,
@@ -17,17 +12,11 @@ use dohc_engine_domain::{
     subscribe_automation,
 };
 use dohc_engine_storage::EngineStore;
-use dohc_engine_testkit::{ScratchDir, engine_db_path};
+use dohc_engine_testkit::open_store;
 
 const WS: &str = "ws-automations";
-const NO_FAULTS: NoFaults = NoFaults;
 const ADDED_AND_CHANGED: &[AutomationChangeKind] =
     &[AutomationChangeKind::Added, AutomationChangeKind::Changed];
-
-fn open_store(scratch: &ScratchDir) -> EngineStore {
-    let db = engine_db_path(scratch).expect("engine db path");
-    dohc_engine_testkit::open_empty_store(&db, 1)
-}
 
 fn subscription(
     automation_id: &str,
@@ -49,33 +38,21 @@ fn subscribe(store: &mut EngineStore, automation_id: &str, prefix: &str) -> bool
         WS,
         &subscription(automation_id, prefix, ADDED_AND_CHANGED, None),
         10,
-        &NO_FAULTS,
+        &NoFaults,
     )
     .expect("subscribe")
 }
 
-fn facts(
-    collection_path: &str,
-    source: Option<(&str, i64)>,
-    history_ids: &[i64],
-    author: Option<&str>,
-    depth: Option<u32>,
-) -> CollectionRecordApplyFacts {
+fn facts(origin_seq: i64, history_ids: &[i64], author: Option<&str>) -> CollectionRecordApplyFacts {
     CollectionRecordApplyFacts {
         shared_author: None,
         live_cursor: None,
-        collection_path: collection_path.to_owned(),
+        collection_path: "tasks".to_owned(),
         record_id: "rec_aaaaaaaaaaaaaaaaaaaaaaaaaa".to_owned(),
         created: false,
         author_origin_id: author.map(str::to_owned),
-        attribution: depth.map(|depth| ChangeAttribution {
-            actor_kind: ChangeActorKind::Automation,
-            on_behalf_of: Some("user:ice".to_owned()),
-            depth,
-            run: None,
-            agent_run_id: None,
-        }),
-        source: source.map(|(origin_id, origin_seq)| (origin_id.to_owned(), origin_seq)),
+        attribution: None,
+        source: Some(("origin-a".to_owned(), origin_seq)),
         recorded_at_ms: 50,
         fields: history_ids
             .iter()
@@ -90,7 +67,7 @@ fn facts(
 }
 
 fn field_change(origin_seq: i64, fields: &[&str]) -> CollectionRecordApplyFacts {
-    let mut applied = facts("tasks", Some(("origin-a", origin_seq)), &[], None, None);
+    let mut applied = facts(origin_seq, &[], None);
     applied.fields = fields
         .iter()
         .enumerate()
@@ -111,7 +88,7 @@ fn claim_for(
     now_ms: i64,
 ) -> Vec<AutomationClaim> {
     match store
-        .write_with(&NO_FAULTS, |tx| {
+        .write_with(&NoFaults, |tx| {
             claim_automation_triggers_in_tx(tx, workspace_id, facts_value, now_ms)
         })
         .expect("claim triggers")
@@ -129,7 +106,7 @@ fn claimed_ids(claims: &[AutomationClaim]) -> Vec<&str> {
 }
 
 fn claim_next(store: &mut EngineStore, prefix: &str, now_ms: i64) -> Option<AutomationClaim> {
-    claim_next_pending_automation(store, WS, prefix, now_ms, &NO_FAULTS)
+    claim_next_pending_automation(store, WS, prefix, now_ms, &NoFaults)
         .expect("claim next")
         .map(|(claim, _)| claim)
 }
@@ -148,8 +125,7 @@ fn claim_rows(store: &EngineStore, workspace_id: &str) -> i64 {
 
 #[test]
 fn a_local_apply_claims_once_per_subscribed_automation_and_replay_dedupes() {
-    let scratch = ScratchDir::new().expect("scratch");
-    let mut store = open_store(&scratch);
+    let (_scratch, _, mut store) = open_store();
     for (automation, prefix) in [
         ("collection:triage", "tasks"),
         ("collection:triage", "."),
@@ -159,7 +135,7 @@ fn a_local_apply_claims_once_per_subscribed_automation_and_replay_dedupes() {
         subscribe(&mut store, automation, prefix);
     }
 
-    let applied = facts("tasks", Some(("origin-a", 41)), &[7], Some("alice"), None);
+    let applied = facts(41, &[7], Some("alice"));
     let claims = claim_for(&mut store, WS, &applied, 20);
     assert_eq!(
         claimed_ids(&claims),
@@ -194,14 +170,12 @@ fn a_local_apply_claims_once_per_subscribed_automation_and_replay_dedupes() {
 
 #[test]
 fn a_crash_requeue_keeps_the_run_and_a_retried_run_that_crashes_is_exhausted() {
-    let scratch = ScratchDir::new().expect("scratch");
-    let mut store = open_store(&scratch);
+    let (_scratch, _, mut store) = open_store();
     subscribe(&mut store, "collection:triage", "tasks");
     let claims = claim_for(&mut store, WS, &field_change(1, &["status"]), 20);
     let claim_id = claims[0].claim_id.clone();
     let reclaim = |store: &mut EngineStore, now_ms| {
-        reclaim_running_automations(store, WS, None, 2, now_ms, now_ms, &NO_FAULTS)
-            .expect("reclaim")
+        reclaim_running_automations(store, WS, None, 2, now_ms, now_ms, &NoFaults).expect("reclaim")
     };
 
     // Run 1 crashes: the reaper requeues it, and the next serve is the same
@@ -222,7 +196,7 @@ fn a_crash_requeue_keeps_the_run_and_a_retried_run_that_crashes_is_exhausted() {
             error: "threw".to_owned(),
         },
         60,
-        &NO_FAULTS,
+        &NoFaults,
     )
     .expect("settle failed");
 
@@ -230,7 +204,7 @@ fn a_crash_requeue_keeps_the_run_and_a_retried_run_that_crashes_is_exhausted() {
     // across runs, so a crash in the retried run already meets the attempt
     // bound: the reaper fails it instead of requeueing it, and the owner can
     // retry again.
-    retry_automation_claim(&mut store, WS, &claim_id, 70, &NO_FAULTS).expect("retry");
+    retry_automation_claim(&mut store, WS, &claim_id, 70, &NoFaults).expect("retry");
     let retried = claim_next(&mut store, "collection:", 80).expect("served");
     assert_eq!((retried.attempts, retried.run), (3, 2));
     let exhausted = reclaim(&mut store, 90);
@@ -244,7 +218,7 @@ fn a_crash_requeue_keeps_the_run_and_a_retried_run_that_crashes_is_exhausted() {
         2
     );
     let AutomationRetry::Requeued(third) =
-        retry_automation_claim(&mut store, WS, &claim_id, 100, &NO_FAULTS).expect("retry")
+        retry_automation_claim(&mut store, WS, &claim_id, 100, &NoFaults).expect("retry")
     else {
         panic!("an exhausted claim can be retried");
     };
@@ -318,7 +292,7 @@ fn ask_agent(
     }
     let mut chats = LinkedChatStore::new(store);
     chats
-        .start_channel_thread(&request, &NO_FAULTS)
+        .start_channel_thread(&request, &NoFaults)
         .expect("message");
     chats
         .enqueue_dispatch(
@@ -327,7 +301,7 @@ fn ask_agent(
             "default",
             &request.thread_id,
             now_ms,
-            &NO_FAULTS,
+            &NoFaults,
         )
         .expect("queue the agent");
     chats
@@ -338,7 +312,7 @@ fn ask_agent(
             "agent",
             None,
             now_ms,
-            &NO_FAULTS,
+            &NoFaults,
         )
         .expect("claim the run")
         .expect("a run")
@@ -346,8 +320,7 @@ fn ask_agent(
 
 #[test]
 fn an_automation_and_the_agent_it_wakes_stop_each_other_at_the_cap() {
-    let scratch = ScratchDir::new().expect("scratch");
-    let mut store = open_store(&scratch);
+    let (_scratch, _, mut store) = open_store();
     for (automation_id, field) in [(STAMP, "Status"), (ASK, "Stamped")] {
         subscribe_automation(
             &mut store,
@@ -359,18 +332,18 @@ fn an_automation_and_the_agent_it_wakes_stop_each_other_at_the_cap() {
                 Some(&[field]),
             ),
             10,
-            &NO_FAULTS,
+            &NoFaults,
         )
         .expect("subscribe");
     }
     LinkedChatStore::new(&mut store)
-        .ensure_agent_channel(WS, "default", "My agent", 5, &NO_FAULTS)
+        .ensure_agent_channel(WS, "default", "My agent", 5, &NoFaults)
         .expect("My agent");
 
     let asked = ask_agent(&mut store, "m-person", None, 10);
     assert_eq!(asked.chain_depth, 0);
     LinkedChatStore::new(&mut store)
-        .complete_dispatch(WS, &asked.run.run_id, 0, 11, &NO_FAULTS)
+        .complete_dispatch(WS, &asked.run.run_id, 0, 11, &NoFaults)
         .expect("the person's run ends");
 
     let stamp = claim_for(&mut store, WS, &changed_by(1, "Status", None), 20);

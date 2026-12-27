@@ -1,10 +1,9 @@
 import { describe, expect, it, vi } from "vitest";
-import type { AccountState, SignIn } from "../server/account";
+import { launch, READY, ops } from "./testOutbox";
 import type { ChatWrite } from "../server/chatWrites";
-import { createServerClient } from "../server/client";
-import { createOutbox, OutboxError, type Outbox, type OutboxState } from "../server/outbox";
+import { OutboxError, type Outbox } from "../server/outbox";
 import { keptDisk } from "../server/testKeptDisk";
-import { deferred, testServer, type Answer } from "../server/testServer";
+import { deferred, testServer } from "../server/testServer";
 import {
   blockedBy,
   createConversationWrites,
@@ -15,12 +14,7 @@ import {
 } from "./conversationWrites";
 
 type Server = ReturnType<typeof testServer>;
-type Disk = ReturnType<typeof keptDisk>;
 
-const ops = (result: unknown): Answer => ({
-  status: 200,
-  body: { ok: true, result, cursor: "0.1.1" },
-});
 const SAVED = ops({ ok: true, state: "saved", threadId: "thread-s" });
 const send = (body: string): ChatWrite => ({
   operation: "send",
@@ -30,14 +24,6 @@ const requests = (server: Server, operation: string) =>
   server.calls
     .filter((call) => call.path === `/sync/ws-1/ops/${operation}`)
     .map((call) => call.body);
-
-const READY: OutboxState = {
-  status: "ready",
-  records: [],
-  unreadable: [],
-  deletion: "none",
-  unconfirmed: [],
-};
 
 /** An outbox that records what it was asked. */
 function fakeOutbox() {
@@ -65,50 +51,6 @@ function fakeOutbox() {
 }
 
 /** The phone's sign-in, as the account gives it, for the real outbox. */
-function fakeAccount() {
-  let state: AccountState = { status: "loading" };
-  const listeners = new Set<() => void>();
-  return {
-    state: () => state,
-    subscribe(listener: () => void) {
-      listeners.add(listener);
-      return () => void listeners.delete(listener);
-    },
-    signIn(server: Server): SignIn {
-      const signIn: SignIn = {
-        origin: server.origin,
-        userId: "u-1",
-        email: "u-1@example.com",
-        isCurrent: () => true,
-        accountName: async () => "Ice",
-        client: createServerClient({
-          origin: server.origin,
-          token: "tok-1",
-          fetch: server.fetch,
-          signal: new AbortController().signal,
-          onSignedOut: () => undefined,
-        }),
-      };
-      state = { status: "signed-in", signIn };
-      for (const listener of listeners) listener();
-      return signIn;
-    },
-  };
-}
-
-/** The real outbox over `disk`, signed in to `server`, with retry waits that never end on their own. */
-function launch(disk: Disk, server: Server): Outbox {
-  const outbox = createOutbox({
-    store: disk.launch(),
-    sleep: (_ms, signal) =>
-      new Promise((_, reject) => signal.addEventListener("abort", () => reject(new Error("cut")))),
-  });
-  const account = fakeAccount();
-  outbox.follow(account);
-  account.signIn(server);
-  return outbox;
-}
-
 const ready = (outbox: Outbox) => vi.waitFor(() => expect(outbox.state().status).toBe("ready"));
 
 describe("blockedBy", () => {
@@ -185,11 +127,7 @@ describe("a reply's write", () => {
     const disk = keptDisk();
     const server = testServer();
     server.on("POST", "/sync/ws-1/ops/send", SAVED);
-    server.on(
-      "POST",
-      "/sync/ws-1/ops/reply",
-      ops({ ok: true, state: "saved", threadId: "thread-s" }),
-    );
+    server.on("POST", "/sync/ws-1/ops/reply", SAVED);
     const outbox = launch(disk, server);
     await ready(outbox);
     const writes = createConversationWrites({ outbox, isCurrent: () => true });

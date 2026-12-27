@@ -1,3 +1,8 @@
+import {
+  type ATTACHMENT_LOCATIONS,
+  WORKSPACE_SETTINGS_DEFAULTS,
+} from "@dohc/workspace-contracts/workspace-settings-values";
+import { WRITE_ASSET_MAX_BYTES } from "../../ipc/bridgeConstants";
 import { nameSlug } from "@dohc/workspace-contracts/names";
 import { validateUserWritePath } from "@dohc/workspace-core/paths";
 import type { Node as ProseMirrorNode } from "@tiptap/pm/model";
@@ -17,19 +22,17 @@ import { documentDir } from "./imageSrc";
 //   per-document  — a subfolder next to the document (`<folder>/x.png`)
 //   global-folder — one folder at the workspace root (`../<folder>/x.png`)
 //   same-folder   — directly beside the document (`x.png`)
-type AttachmentLocation = "per-document" | "global-folder" | "same-folder";
-
 type AttachmentSettings = {
-  location: AttachmentLocation;
+  location: (typeof ATTACHMENT_LOCATIONS)[number];
   // Subfolder name (per-document) or root folder name (global-folder). Ignored
   // for same-folder. Sanitized to a single safe path segment at use time.
   folderName: string;
 };
 
-const DEFAULT_ATTACHMENT_FOLDER = "assets";
+const DEFAULT_ATTACHMENT_FOLDER = WORKSPACE_SETTINGS_DEFAULTS.files.attachmentFolderName;
 
 const DEFAULT_ATTACHMENT_SETTINGS: AttachmentSettings = {
-  location: "per-document",
+  location: WORKSPACE_SETTINGS_DEFAULTS.files.attachmentLocation,
   folderName: DEFAULT_ATTACHMENT_FOLDER,
 };
 
@@ -74,13 +77,10 @@ export function computeAttachmentPaths(
   };
 }
 
-// Refuse anything over 20MB: this matches the main-process asset write bound,
-// and images that large are almost never a paste the user meant.
-const MAX_IMAGE_BYTES = 20 * 1024 * 1024;
-
 // Extension by mime type, for clipboard images that arrive without a filename.
 const MIME_EXTENSIONS: Record<string, string> = {
   "image/png": "png",
+  "image/apng": "png",
   "image/jpeg": "jpg",
   "image/webp": "webp",
   "image/gif": "gif",
@@ -138,21 +138,12 @@ function pickedImageSource(picked: PickedImage): ImageSource {
 }
 
 export type ImagePasteContext = {
-  workspaceId: string;
   // Current document's workspace-relative path (e.g. `notes/plan.md`).
   docPath: string;
   writeAsset: WriteWorkspaceAsset;
-  // Where saved attachments go — read AT use time, never cached by the editor.
-  //
-  // The setting lives in workspace settings, which the user can change (in the
-  // settings dialog) while this editor stays mounted, and which differs per
-  // workspace. A copy cached when the editor mounted goes stale on both counts:
-  // it would keep writing to the old location after the setting changed, and to
-  // workspace A's location right after a switch to B. Asking for the value at
-  // the moment we write removes the cache — and the staleness — entirely.
-  //
-  // Absent → the per-document/"assets" default, so callers that never set it
-  // (and any failure to read) keep working.
+  isCurrent?: () => boolean;
+  reportFailure?: (failure: { message: string; cause?: unknown }) => void;
+  // Read at write time so an open editor follows workspace setting changes.
   readAttachments?: () => Promise<AttachmentSettings>;
   // Reconcile any peer edit that landed while an async picker, read, or asset
   // write was pending. The insertion then applies to the current document.
@@ -204,17 +195,20 @@ export function shortContentHash(bytes: Uint8Array): string {
   return h1.toString(36).padStart(7, "0") + h2.toString(36).padStart(7, "0");
 }
 
-// Picks a file extension: a known image extension on the name wins; otherwise
-// the mime type decides; falling back to "png".
-export function imageExtension(name: string, mimeType: string): string {
+function imageExtension(name: string, mimeType: string): string | undefined {
   const nameExt = /\.([a-z0-9]+)$/i.exec(name)?.[1]?.toLowerCase();
+  if (nameExt === "apng") return "png";
   if (nameExt && KNOWN_IMAGE_EXTENSIONS.has(nameExt)) return nameExt;
-  return MIME_EXTENSIONS[mimeType.toLowerCase()] ?? "png";
+  return MIME_EXTENSIONS[mimeType.toLowerCase()];
 }
 
-// Collision-safe asset filename: `<slug>-<hash>.<ext>`.
+function assetFilename(name: string, extension: string, bytes: Uint8Array): string {
+  return `${slugifyBaseName(name)}-${shortContentHash(bytes)}.${extension}`;
+}
+
+// Chat and canvas imports keep their default extension for unnamed formats.
 export function generateAssetFilename(name: string, mimeType: string, bytes: Uint8Array): string {
-  return `${slugifyBaseName(name)}-${shortContentHash(bytes)}.${imageExtension(name, mimeType)}`;
+  return assetFilename(name, imageExtension(name, mimeType) ?? "png", bytes);
 }
 
 export function extractImageFiles(dataTransfer: DataTransfer | null): File[] {
@@ -694,14 +688,22 @@ function rebasePositionAfterDocumentChange(
   return Math.max(0, Math.min(mapped, after.content.size));
 }
 
-// Writes each image to the workspace and inserts an image node for it. Images
-// too large are skipped with a quiet console warning. Insertions walk forward
-// from the starting position so multiple images land in order.
-//
-// The one write+insert pathway: paste, drop (in-editor and pane-level), and the
-// `/image` native picker all funnel through here, so the attachment-location
-// setting and the document-relative src are applied identically for every entry
-// point rather than being reimplemented per-surface.
+function current(view: EditorView, context: ImagePasteContext) {
+  return !view.isDestroyed && context.isCurrent?.() !== false;
+}
+
+function validSize(context: ImagePasteContext, name: string, size: number) {
+  if (size > 0 && size <= WRITE_ASSET_MAX_BYTES) return true;
+  context.reportFailure?.({
+    message:
+      size === 0
+        ? `${name} is empty (0 bytes). Choose another image.`
+        : `${name} is ${size} bytes. Add an image of at most ${WRITE_ASSET_MAX_BYTES} bytes.`,
+  });
+  return false;
+}
+
+// Paste, drop and the native picker save and insert each image in order.
 export async function placeImageFiles(
   view: EditorView,
   sources: readonly ImageSource[],
@@ -714,22 +716,28 @@ export async function placeImageFiles(
   const attachments = await resolveAttachmentSettings(context);
   let pos = startPos;
   for (const source of sources) {
-    if (source.size > MAX_IMAGE_BYTES) {
-      console.warn(
-        `[dohc] image "${source.name}" is ${source.size} bytes; skipping (max ${MAX_IMAGE_BYTES}).`,
-      );
+    if (!current(view, context)) return;
+    const name = source.name || "This image";
+    if (!validSize(context, name, source.size)) continue;
+    const extension = imageExtension(source.name, source.mimeType);
+    if (!extension) {
+      context.reportFailure?.({
+        message: `dohc cannot display ${name} in a note. Convert it to PNG or JPEG first.`,
+      });
       continue;
     }
     let bytes: Uint8Array;
     try {
       bytes = await source.read();
     } catch (error) {
-      console.warn(`[dohc] could not read image "${source.name}":`, error);
+      if (!current(view, context)) return;
+      context.reportFailure?.({ message: `dohc could not read ${name}.`, cause: error });
       continue;
     }
-    if (bytes.byteLength === 0 || bytes.byteLength > MAX_IMAGE_BYTES) continue;
+    if (!current(view, context)) return;
+    if (!validSize(context, name, bytes.byteLength)) continue;
 
-    const filename = generateAssetFilename(source.name, source.mimeType, bytes);
+    const filename = assetFilename(source.name, extension, bytes);
     // The setting picks the write target; the node/markdown src stays the
     // document-relative (lossless) form the resolver rewrites at render time.
     const { writePath, relativeSrc } = computeAttachmentPaths(
@@ -740,14 +748,21 @@ export async function placeImageFiles(
     try {
       await context.writeAsset(writePath, bytes);
     } catch (error) {
-      console.warn(`[dohc] could not write image "${filename}":`, error);
+      if (!current(view, context)) return;
+      context.reportFailure?.({
+        message: `dohc could not save ${name} in this workspace.`,
+        cause: error,
+      });
       continue;
     }
+    if (!current(view, context)) return;
     context.onBeforeInsert?.();
+    if (!current(view, context)) return;
     pos = rebasePositionAfterDocumentChange(pos, anchorDoc, view.state.doc);
     // The file name says what the image is, as chat attachments do.
     const alt = source.name.replace(/\.[^./\\]*$/, "");
-    pos = insertImageAtPosition(view, { src: relativeSrc, alt }, pos);
+    // A folder named e.g. "100%20" has a literal percent in its file path.
+    pos = insertImageAtPosition(view, { src: relativeSrc.replaceAll("%", "%25"), alt }, pos);
     anchorDoc = view.state.doc;
   }
 }
@@ -855,9 +870,10 @@ export async function pickAndInsertImages(
   try {
     picked = await pick();
   } catch (error) {
-    console.warn("[dohc] the image picker failed:", error);
+    if (current(view, context))
+      context.reportFailure?.({ message: "dohc could not open the image picker.", cause: error });
     return;
   }
-  if (picked.length === 0) return; // cancelled
+  if (!current(view, context) || picked.length === 0) return;
   await placeImageFiles(view, picked.map(pickedImageSource), context, pos, anchorDoc);
 }

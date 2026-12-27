@@ -60,7 +60,7 @@ export type CanvasView =
   /** The server gave no canvas, and the browser is asking who is signed in. */
   | { status: "checking" }
   /** `behind` while reads fail, so what shows may be out of date. */
-  | { status: "ready"; answer: BrowserCanvases; behind: boolean }
+  | { status: "ready"; answer: BrowserCanvases; behind: boolean; resetting?: boolean }
   | { status: "other-account"; name: string }
   | { status: "too-many"; limit: string }
   | { status: "refused" | "failed" | "version-mismatch" };
@@ -120,6 +120,12 @@ export function useCanvas(
   // Set as each reply arrives. A render can skip a view that another replaced at once.
   const accountKnown = useRef(true);
   const wake = useRef<(() => void) | null>(null);
+  // Either the log or a page's linked-file list may see a restore first.
+  // Keep the layout mounted for live editors and unsaved list rows.
+  const invalidatePreviews = useCallback(() => {
+    opened.current.clear();
+    setView((old) => (old.status === "ready" ? { ...old, resetting: true } : old));
+  }, []);
   const waiting = useRef<Array<(answer: BrowserCanvases | null) => void>>([]),
     reading = useRef(false);
   useEffect(() => {
@@ -174,6 +180,10 @@ export function useCanvas(
             stepSignal.throwIfAborted();
             accountKnown.current = true;
             stale = elsewhere = false;
+            // A restore replaces the home, including canvases we might reopen from memory.
+            const remembered = opened.current.values().next().value;
+            if (remembered && remembered.epochLogFloor !== answer.epochLogFloor)
+              opened.current.clear();
             if (answer.canvas) {
               current = answer.canvas.layout.id;
               opened.current.set(current, answer);
@@ -211,9 +221,12 @@ export function useCanvas(
           if (step.signal.aborted) continue;
           stale = true;
           arrived(null);
-          if (error instanceof EpochFloorChangedError && delay === RETRY_INITIAL_MS) {
-            delay *= 2;
-            continue;
+          if (error instanceof EpochFloorChangedError) {
+            if (error.reason === "epoch") invalidatePreviews();
+            if (delay === RETRY_INITIAL_MS) {
+              delay *= 2;
+              continue;
+            }
           }
           if (error instanceof VersionMismatchError) return setView({ status: "version-mismatch" });
           const tooMany = error instanceof TooManyCanvasesError;
@@ -233,7 +246,7 @@ export function useCanvas(
           // The person came back while it asked, and someone else may have signed in meanwhile.
           if (step.signal.aborted) continue;
           if (!answer) return setView({ status: "failed" });
-          setView({ status: "ready", answer, behind: true });
+          setView((old) => (old.status === "ready" ? { ...old, behind: true } : old));
           await waitForRetry(delay, stepSignal).catch(() => {});
           delay = Math.min(delay * 2, RETRY_MAX_MS);
         } finally {
@@ -259,12 +272,16 @@ export function useCanvas(
       document.removeEventListener("visibilitychange", woken);
       window.removeEventListener("online", woken);
     };
-  }, [workspaceId, canvasId, accountId, attempt]);
+  }, [workspaceId, canvasId, accountId, attempt, invalidatePreviews]);
   return {
     view,
     /** False from a refusal until this account is known to be signed in again. */
     accountKnown: accountKnown.current,
     recheck: useCallback(() => wake.current?.(), []),
+    restored: useCallback(() => {
+      invalidatePreviews();
+      wake.current?.();
+    }, [invalidatePreviews]),
     /** The next answer, or null when the read fails. Widgets that ask together share one read. */
     latest: useCallback(
       () =>

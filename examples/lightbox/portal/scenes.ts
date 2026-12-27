@@ -131,19 +131,13 @@ function oval(
   ctx.fill();
 }
 
-function ridge(
-  rng: Rng,
-  w: number,
-  base: number,
-  rough: number,
-  points = 9,
-): Array<[number, number]> {
+function ridge(rng: Rng, w: number, base: number, rough: number): Array<[number, number]> {
   let line: Array<[number, number]> = [
     [0, base + (rng() - 0.5) * rough],
     [w, base + (rng() - 0.5) * rough],
   ];
   let spread = rough;
-  for (let pass = 0; pass < points; pass++) {
+  for (let pass = 0; pass < 9; pass++) {
     const next: Array<[number, number]> = [];
     for (let index = 0; index < line.length - 1; index++) {
       const [x1, y1] = line[index]!;
@@ -891,7 +885,6 @@ function terrace(ctx: Ctx, w: number, h: number, rng: Rng) {
     const px = margin + index * (width + gap) + width * between(rng, 0.35, 0.6);
     const size = (bottom - top) * 0.36;
     const figure = layer(w, h, (c) => {
-      c.fillStyle = "#3a2a28";
       oval(c, px, bottom - size * 1.02, size * 0.07, size * 0.085, "#3a2a28");
       c.beginPath();
       c.moveTo(px - size * 0.08, bottom - size * 0.9);
@@ -1221,19 +1214,14 @@ function dinner(ctx: Ctx, w: number, h: number, rng: Rng) {
       vertical(c, vanishY - h * 0.1, h, ["#1c211e", "#2c2a25", "#3b3128"]),
     );
     for (let index = 0; index < 12; index++) {
-      const tx = rng() * w;
-      c.fillStyle = "#171c19";
-      c.beginPath();
-      c.ellipse(
-        tx,
+      oval(
+        c,
+        rng() * w,
         vanishY - h * between(rng, 0.12, 0.3),
         w * 0.025,
         h * between(rng, 0.12, 0.22),
-        0,
-        0,
-        Math.PI * 2,
+        "#171c19",
       );
-      c.fill();
     }
   });
   stamp(ctx, back, Math.min(w, h) * 0.008);
@@ -1310,18 +1298,13 @@ function dinner(ctx: Ctx, w: number, h: number, rng: Rng) {
       }
     }
   });
-  const sharp = layer(w, h, (c) => place(c, table));
-  const soft = layer(w, h, (c) => {
-    c.filter = `blur(${Math.min(w, h) * 0.006 * density}px)`;
-    place(c, table);
-  });
   const mask = layer(w, h, (c) => {
-    place(c, soft);
+    stamp(c, table, Math.min(w, h) * 0.006);
     c.globalCompositeOperation = "destination-in";
     c.fillStyle = vertical(c, tableTop, h, ["rgba(0,0,0,1)", "rgba(0,0,0,0.2)", "rgba(0,0,0,0)"]);
     c.fillRect(0, 0, w, h);
   });
-  stamp(ctx, sharp, 0);
+  stamp(ctx, table, 0);
   stamp(ctx, mask, 0);
   for (let index = 0; index < 14; index++) {
     const t = (index / 14) ** 1.4;

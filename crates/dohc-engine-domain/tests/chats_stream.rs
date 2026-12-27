@@ -1,23 +1,16 @@
+use super::chats::{send_msg, start_thread};
 use dohc_engine_domain::{
     ChatActorKind, ChatChannelKind, ChatThreadLane, ChatWorkReport, ChatWorkStatus, DomainError,
     LinkedChatStore, NoFaults, SendMessage, StartChannelThread, StreamPage, StreamPosition,
 };
 use dohc_engine_storage::{EngineStore, StorageError};
-use dohc_engine_testkit::{ScratchDir, engine_db_path};
+use dohc_engine_testkit::open_store;
 
-const NO_FAULTS: NoFaults = NoFaults;
 const WS: &str = "ws-stream";
-
-fn store() -> (ScratchDir, EngineStore) {
-    let scratch = ScratchDir::new().expect("scratch");
-    let path = engine_db_path(&scratch).expect("db path");
-    let store = EngineStore::open(&path, 1).expect("store");
-    (scratch, store)
-}
 
 fn group(store: &mut EngineStore) {
     LinkedChatStore::new(store)
-        .create_channel(WS, "group", "Team", ChatChannelKind::Channel, 1, &NO_FAULTS)
+        .create_channel(WS, "group", "Team", ChatChannelKind::Channel, 1, &NoFaults)
         .expect("group");
 }
 
@@ -29,30 +22,19 @@ fn start_input(
     at_ms: i64,
 ) -> StartChannelThread {
     StartChannelThread {
-        automation: None,
         workspace_id: WS.to_owned(),
-        channel_id: channel_id.to_owned(),
-        thread_id: thread_id.to_owned(),
-        message_id: message_id.to_owned(),
-        title: None,
         lane,
-        own_thread: false,
-        author_kind: ChatActorKind::Agent,
         author_display_name: "Scout".to_owned(),
         author_owner_display_name: Some("Ada".to_owned()),
         author_user_id: Some("ada".to_owned()),
-        origin: None,
-        body: format!("opening {message_id}"),
-        needs_decision: false,
-        options: Vec::new(),
-        option_details: Vec::new(),
-        attachments: Vec::new(),
-        author_agent_id: None,
-        author_reported: None,
-        work: None,
-        wake_agent_ids: Vec::new(),
-        now_ms: at_ms,
-        request_id: None,
+        ..start_thread(
+            channel_id,
+            thread_id,
+            message_id,
+            &format!("opening {message_id}"),
+            ChatActorKind::Agent,
+            at_ms,
+        )
     }
 }
 
@@ -67,7 +49,7 @@ fn start(
     LinkedChatStore::new(store)
         .start_channel_thread(
             &start_input(channel_id, thread_id, message_id, lane, at_ms),
-            &NO_FAULTS,
+            &NoFaults,
         )
         .expect("start")
         .0
@@ -76,33 +58,24 @@ fn start(
 
 fn reply_input(thread_id: &str, message_id: &str, at_ms: i64) -> SendMessage {
     SendMessage {
-        automation: None,
         workspace_id: WS.to_owned(),
-        thread_id: thread_id.to_owned(),
-        message_id: message_id.to_owned(),
         author_kind: ChatActorKind::Agent,
         author_display_name: "Scout".to_owned(),
         author_owner_display_name: Some("Ada".to_owned()),
         author_user_id: Some("ada".to_owned()),
-        parent_message_id: None,
-        origin: None,
-        body: format!("reply {message_id}"),
-        needs_decision: false,
-        options: Vec::new(),
-        option_details: Vec::new(),
-        attachments: Vec::new(),
-        author_agent_id: None,
-        author_reported: None,
-        work: None,
-        wake_agent_ids: Vec::new(),
-        now_ms: at_ms,
-        request_id: None,
+        ..send_msg(
+            thread_id,
+            message_id,
+            None,
+            &format!("reply {message_id}"),
+            at_ms,
+        )
     }
 }
 
 fn send(store: &mut EngineStore, input: SendMessage) {
     LinkedChatStore::new(store)
-        .send_message(&input, &NO_FAULTS)
+        .send_message(&input, &NoFaults)
         .expect("send");
 }
 
@@ -120,8 +93,39 @@ fn ids(page: &StreamPage) -> Vec<String> {
 }
 
 #[test]
+fn deleted_agent_replies_do_not_hide_the_last_visible_reply() {
+    let (_scratch, _, mut store) = open_store();
+    group(&mut store);
+    let thread = start(
+        &mut store,
+        "group",
+        "post",
+        "opening",
+        ChatThreadLane::Posts,
+        10,
+    );
+    send(&mut store, reply_input(&thread, "first", 20));
+    send(&mut store, reply_input(&thread, "second", 30));
+    for (deleted, expected) in [("second", Some("first")), ("first", None)] {
+        store
+            .write_with(&NoFaults, |tx| {
+                dohc_engine_domain::chats::erase_deleted_message(tx, WS, &thread, deleted, 40)
+            })
+            .expect("delete reply");
+        let stream = page(&mut store, None, 10);
+        let post = stream.items[0].post.as_ref().expect("post");
+        assert_eq!(
+            post.latest_agent_reply
+                .as_ref()
+                .map(|reply| reply.message_id.as_str()),
+            expected
+        );
+    }
+}
+
+#[test]
 fn the_stream_merges_both_lanes_in_one_order_and_pages_from_the_newest_end() {
-    let (_scratch, mut store) = store();
+    let (_scratch, _, mut store) = open_store();
     group(&mut store);
     start(
         &mut store,
@@ -185,7 +189,7 @@ fn the_stream_merges_both_lanes_in_one_order_and_pages_from_the_newest_end() {
 /// address within the length JavaScript counts.
 #[test]
 fn a_work_report_from_a_person_or_with_a_bad_link_is_refused() {
-    let (_scratch, mut store) = store();
+    let (_scratch, _, mut store) = open_store();
     group(&mut store);
     start(
         &mut store,
@@ -232,7 +236,7 @@ fn a_work_report_from_a_person_or_with_a_bad_link_is_refused() {
     for message in refused {
         assert!(
             matches!(
-                LinkedChatStore::new(&mut store).send_message(&message, &NO_FAULTS),
+                LinkedChatStore::new(&mut store).send_message(&message, &NoFaults),
                 Err(DomainError::InvalidInput { .. })
             ),
             "{} is refused",
@@ -242,7 +246,7 @@ fn a_work_report_from_a_person_or_with_a_bad_link_is_refused() {
     let mut opening = start_input("group", "bad-post", "bad-open", ChatThreadLane::Posts, 40);
     opening.work = report(Some("mailto:ada@example.com".to_owned()));
     assert!(matches!(
-        LinkedChatStore::new(&mut store).start_channel_thread(&opening, &NO_FAULTS),
+        LinkedChatStore::new(&mut store).start_channel_thread(&opening, &NoFaults),
         Err(DomainError::InvalidInput { .. })
     ));
 
@@ -283,7 +287,7 @@ fn stream_timings() {
         let older = before.expect("an older page");
         let indexed = (median(store, None), median(store, Some(&older)));
         let dropped = store
-            .write_with(&NO_FAULTS, |tx| {
+            .write_with(&NoFaults, |tx| {
                 tx.execute_batch(
                     "DROP INDEX idx_chat_threads_channel_lane_created; \
                      DROP INDEX idx_chat_messages_thread_top_created;",
@@ -304,7 +308,7 @@ fn stream_timings() {
     }
 
     {
-        let (_scratch, mut store) = store();
+        let (_scratch, _, mut store) = open_store();
         group(&mut store);
         for index in 0..ITEMS {
             let thread = start(
@@ -330,7 +334,7 @@ fn stream_timings() {
     }
 
     {
-        let (_scratch, mut store) = store();
+        let (_scratch, _, mut store) = open_store();
         group(&mut store);
         let chat = start(
             &mut store,
@@ -350,7 +354,7 @@ fn stream_timings() {
     }
 
     {
-        let (_scratch, mut store) = store();
+        let (_scratch, _, mut store) = open_store();
         group(&mut store);
         let chat = start(
             &mut store,

@@ -88,10 +88,10 @@ function snapRight(layout: Layout, k: number, x: number, w: number) {
   return { k: fitted, x: GUTTER - start * fitted, cut: null };
 }
 
-export function layoutOf(tournament: Tournament | null, matches: Match[]): Layout {
-  const size = tournament?.bracketSize ?? 2;
-  const winners = tournament ? winnersRounds(tournament) : 1;
-  const losers = tournament ? losersRounds(tournament) : 0;
+export function layoutOf(tournament: Tournament, matches: Match[]): Layout {
+  const size = tournament.bracketSize;
+  const winners = winnersRounds(tournament);
+  const losers = losersRounds(tournament);
   const at = new Map<string, Spot>();
   const winnersY = (round: number, slot: number) => PAD_Y + (slot - 0.5) * 2 ** (round - 1) * UNIT;
   const losersTop = losers > 0 ? PAD_Y + (size / 2) * UNIT + LANE_GAP : null;

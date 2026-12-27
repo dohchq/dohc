@@ -9,7 +9,6 @@ const SHARE = "https://relay.test:8443/mcp/s/abcdefghijklmnopqrstuvwxyzABCDEFGHI
 
 afterEach(() => {
   cleanup();
-  vi.useRealTimers();
   vi.restoreAllMocks();
 });
 
@@ -18,47 +17,26 @@ it("gives no command for a link with a subshell, which a shell would not take as
   expect(agentLinkSetups(link, "dohc-personal").map((setup) => setup.id)).toEqual(["grok-bot"]);
 });
 
-// userEvent installs the clipboard a test then spies on, so each test makes its user first.
-function userWith(timers: "fake" | "real") {
-  if (timers === "real") return userEvent.setup();
-  vi.useFakeTimers({ shouldAdvanceTime: true });
-  return userEvent.setup({ advanceTimers: vi.advanceTimersByTime });
-}
-
-type MenuFixture = { link: string | null; sensitive?: boolean; report?: ReportShellFailure };
-
-function menu(props: MenuFixture) {
-  return (
-    <ShellErrorReporter.Provider value={props.report ?? null}>
-      <AgentLinkAppMenu
-        link={props.link}
-        server="dohc-share"
-        sensitive={
-          props.sensitive
-            ? {
-                what: "the address for an agent",
-                again: "Reset the link in Share to get a new one.",
-              }
-            : undefined
-        }
-        testId="apps"
-      />
-    </ShellErrorReporter.Provider>
-  );
-}
-
-function renderMenu(props: MenuFixture) {
-  const { rerender } = render(menu(props));
-  return { rerender: (next: MenuFixture) => rerender(menu(next)) };
-}
-
 it("says a refused copy on its row and reports it without keeping a secret link to try again with", async () => {
-  const user = userWith("real");
+  // userEvent installs the clipboard, so set it up before spying on writeText.
+  const user = userEvent.setup();
   const writeText = vi
     .spyOn(navigator.clipboard, "writeText")
     .mockRejectedValue(new Error("denied"));
   const report = vi.fn<ReportShellFailure>();
-  renderMenu({ link: SHARE, sensitive: true, report });
+  render(
+    <ShellErrorReporter.Provider value={report}>
+      <AgentLinkAppMenu
+        link={SHARE}
+        server="dohc-share"
+        sensitive={{
+          what: "the address for an agent",
+          again: "Reset the link in Share to get a new one.",
+        }}
+        testId="apps"
+      />
+    </ShellErrorReporter.Provider>,
+  );
   await user.click(screen.getByRole("button", { name: "Copy setup for an agent" }));
   await user.click(screen.getByTestId("apps-grok-bot"));
   expect(screen.getByTestId("apps-grok-bot").textContent).toBe("Could not copy");

@@ -17,12 +17,6 @@ impl OwnerOutboxSource {
             Self::Draft(_) => None,
         }
     }
-    pub fn draft(&self) -> Option<&OwnerOutboxDraftSource> {
-        match self {
-            Self::Native(_) => None,
-            Self::Draft(source) => Some(source),
-        }
-    }
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -52,15 +46,6 @@ pub enum OwnerOutboxDraftOrigin {
         )]
         automation_declaration: Option<AutomationDeclaration>,
     },
-}
-
-impl OwnerOutboxDraftSource {
-    pub fn agent_declaration(&self) -> Option<&AgentDeclaration> {
-        let OwnerOutboxDraftOrigin::OwnerDraft {
-            agent_declaration, ..
-        } = &self.origin;
-        agent_declaration.as_ref()
-    }
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -157,7 +142,7 @@ impl OwnerOutboxNativeSource {
             .map_err(OwnerOutboxError::InvalidInput)?;
         validate_identifier(&self.adoption_id, "invalid native source adoption")?;
         validate_digest(&self.update_digest)?;
-        if !(0..=9_007_199_254_740_991).contains(&self.native_sequence) {
+        if !(0..=SAFE).contains(&self.native_sequence) {
             return Err(OwnerOutboxError::Corrupt);
         }
         Ok(match &self.origin {
@@ -180,9 +165,7 @@ impl OwnerOutboxNativeSource {
                 recorded_at_ms,
                 agent_run_id,
             } => {
-                if self.native_sequence == 0
-                    || !(0..=9_007_199_254_740_991).contains(recorded_at_ms)
-                {
+                if self.native_sequence == 0 || !(0..=SAFE).contains(recorded_at_ms) {
                     return Err(OwnerOutboxError::Corrupt);
                 }
                 if let Some(actor) = actor_origin_id {
@@ -190,14 +173,9 @@ impl OwnerOutboxNativeSource {
                         .map_err(|_| OwnerOutboxError::Corrupt)?;
                 }
                 match (actor_kind, chain_depth) {
-                    (Some(kind), Some(depth)) => {
-                        let attribution = dohc_engine_domain::ChangeAttribution {
-                            actor_kind: dohc_engine_domain::ChangeActorKind::parse(kind)
-                                .ok_or(OwnerOutboxError::Corrupt)?,
-                            on_behalf_of: on_behalf_of.clone(),
-                            depth: u32::try_from(*depth).map_err(|_| OwnerOutboxError::Corrupt)?,
-                            run: None,
-                            agent_run_id: agent_run_id.clone(),
+                    (Some(_), Some(_)) => {
+                        let Some((_, Some(attribution))) = self.native_author()? else {
+                            return Err(OwnerOutboxError::Corrupt);
                         };
                         attribution
                             .validate()

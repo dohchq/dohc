@@ -3,7 +3,6 @@ import {
   jsonResponse,
   parseSafeOutboundHttpsUrl,
   parseSafeOutboundJson,
-  readBoundedJson,
   readSafeOutboundHttps,
   resolveSafeOutboundDestination,
   SafeOutboundError,
@@ -13,6 +12,7 @@ import {
   type SafeOutboundRequest,
   type SafeOutboundResponse,
 } from "@dohc/service-http";
+import { DATASET_METADATA_MAX_BYTES } from "@dohc/security-contract/dataset";
 import { AUTOMATION_LIMITS } from "@dohc/app-backend-runtime/automation";
 import {
   AUTOMATION_HTTP_USER_AGENT,
@@ -35,6 +35,7 @@ import {
   computeLegacyHttpStepApprovalDigest,
   httpStepSecretNames,
   legacyWorkspaceSecretApprovalBinding,
+  outboundWebhookFailure,
   sanitizeHttpFailureReason,
   scrubSecretsFromJson,
   secretUrlScrubValues,
@@ -42,7 +43,10 @@ import {
   workspaceSecretApprovalBinding,
   type OutboundWebhookDispatchResponse,
 } from "@dohc/workspace-contracts/http-step-approvals";
-import { sharedCollectionLevel } from "@dohc/security-contract/share-selector";
+import {
+  SHARED_COLLECTION_DEFINITION,
+  sharedCollectionLevel,
+} from "@dohc/security-contract/share-selector";
 import { isNormalizedRelativePath } from "@dohc/workspace-contracts/collection-values";
 import { isSharedWithMePath, stripWindowsAliasSuffix } from "@dohc/workspace-core";
 import {
@@ -53,8 +57,8 @@ import {
 import { checkAutomationReach } from "@dohc/automation-executor/automation-reach";
 import { listRosterGrants, ownerRoster } from "@dohc/automation-executor/roster-listing";
 import { badRequest, notFound, relayError } from "./errors";
+import { readRequestJson } from "./requestInputs";
 import {
-  COLLECTION_SCHEMA_FILE,
   effectiveShareSelector,
   fileSideOf,
   leavesOutBelow,
@@ -74,7 +78,6 @@ const OUTBOUND_TIMEOUT_MS = 10_000;
 const OUTBOUND_MAX_HEADER_SIZE = 8_192;
 const OUTBOUND_MAX_RESPONSE_BYTES = 64 * 1024;
 const DATASET_DESCRIPTOR_FILENAME = "dataset.json";
-const MAX_DATASET_DESCRIPTOR_BYTES = 64 * 1024;
 
 function compareCodeUnits(left: string, right: string): number {
   return left < right ? -1 : left > right ? 1 : 0;
@@ -99,7 +102,7 @@ function readCommittedCollectionId(
   workspaceId: string,
   collectionPath: string,
 ): string | null {
-  const schemaPath = `${collectionPath}/${COLLECTION_SCHEMA_FILE}`;
+  const schemaPath = `${collectionPath}/${SHARED_COLLECTION_DEFINITION}`;
   const objectId = storage.currentFileObjectId({
     workspaceId,
     versionId: MAIN_VERSION_ID,
@@ -110,7 +113,7 @@ function readCommittedCollectionId(
     workspaceId,
     MAIN_VERSION_ID,
     `${collectionPath}/${DATASET_DESCRIPTOR_FILENAME}`,
-    MAX_DATASET_DESCRIPTOR_BYTES,
+    DATASET_METADATA_MAX_BYTES,
   );
   if (descriptorText === null) return null;
   try {
@@ -220,59 +223,8 @@ function fixedSafeOutboundReason(
   code: string;
   reason: string;
 } {
-  if (error instanceof SafeOutboundError) {
-    switch (error.code) {
-      case "unsafe_url":
-        return {
-          code: "unsafe_url",
-          reason: sanitizeHttpFailureReason("Webhook destination URL is not allowed.", secrets),
-        };
-      case "unsafe_address":
-        return {
-          code: "unsafe_address",
-          reason: "Webhook destination resolved to a blocked or non-public network address.",
-        };
-      case "dns_failed":
-        return {
-          code: "dns_failed",
-          reason: "Webhook destination hostname could not be resolved.",
-        };
-      case "redirect_refused":
-        return {
-          code: "redirect_refused",
-          reason: "Webhook destination returned a redirect, which is not allowed.",
-        };
-      case "response_too_large":
-        return {
-          code: "response_too_large",
-          reason: `Webhook destination response exceeded the ${maxResponseBytes / 1024} KiB limit.`,
-        };
-      case "response_interrupted":
-        return {
-          code: "response_interrupted",
-          reason: "Webhook connection closed before a complete response arrived.",
-        };
-      case "unsupported_response":
-        return {
-          code: "unsupported_response",
-          reason: "Webhook destination did not answer with uncompressed UTF-8 JSON.",
-        };
-      case "invalid_json":
-        return {
-          code: "invalid_json",
-          reason: `Webhook destination answered with JSON that is invalid or nested more than ${AUTOMATION_LIMITS.resultDepth} levels deep.`,
-        };
-      default:
-        return {
-          code: "transport_failed",
-          reason: "Webhook request failed or timed out.",
-        };
-    }
-  }
-  return {
-    code: "transport_failed",
-    reason: "Webhook request failed or timed out.",
-  };
+  const code = error instanceof SafeOutboundError ? error.code : undefined;
+  return outboundWebhookFailure(code, secrets, maxResponseBytes, AUTOMATION_LIMITS.resultDepth);
 }
 
 export async function executeRelayOutboundWebhook(
@@ -1082,13 +1034,7 @@ export function createOutboundWebhookRoutes(deps: OutboundWebhookExecutionDepend
       if (request.method !== "POST") {
         throw relayError("method_not_allowed");
       }
-      let rawBody: unknown;
-      try {
-        rawBody = await readBoundedJson(request, MAX_HTTP_APPROVAL_BODY_BYTES, request.signal);
-      } catch (error) {
-        if (error instanceof RangeError) throw relayError("payload_too_large");
-        throw badRequest("request body must be valid JSON");
-      }
+      const rawBody = await readRequestJson(request, MAX_HTTP_APPROVAL_BODY_BYTES);
       await recheckSession();
       const parsed = HttpStepApprovalWriteInput.safeParse(rawBody);
       if (!parsed.success) {
@@ -1134,13 +1080,7 @@ export function createOutboundWebhookRoutes(deps: OutboundWebhookExecutionDepend
     if (request.method !== "POST") {
       throw relayError("method_not_allowed");
     }
-    let rawBody: unknown;
-    try {
-      rawBody = await readBoundedJson(request, MAX_OUTBOUND_DISPATCH_BODY_BYTES, request.signal);
-    } catch (error) {
-      if (error instanceof RangeError) throw relayError("payload_too_large");
-      throw badRequest("request body must be valid JSON");
-    }
+    const rawBody = await readRequestJson(request, MAX_OUTBOUND_DISPATCH_BODY_BYTES);
     await recheckSession();
     const parsed = OutboundWebhookDispatchRequest.safeParse(rawBody);
     if (!parsed.success) {

@@ -6,7 +6,6 @@ export const noticesWords = {
   markAllRead: "Mark all read",
   allClear: "All clear",
   noOtherNotices: "No other notices.",
-  sentToYou: "Sent to you",
   unread: "Unread",
   tryAgain: "Try again",
   open: "Open",
@@ -17,8 +16,6 @@ export const noticesWords = {
   dismissWorkspaceError: "Dismiss workspace error",
   dismissWorkspaceNotice: "Dismiss workspace notice",
   fromSender: { person: "From a person", agent: "From an agent", automation: "From an automation" },
-  unreadCount: (count: number) => `Notices, ${count} unread`,
-  showMore: (count: number) => `Show ${count} more`,
 
   // The phone's.
   markRead: "Mark read",
@@ -136,6 +133,37 @@ export const agentStateWords = {
 
 /** A wake's agent: its current name, or "An agent" when no computer declares it now. Never an older name. */
 const wakeAgent = (name: string | null) => name ?? "An agent";
+
+// A client's claims always carry this mark because dohc can't verify them.
+export const AS_REPORTED = "(as reported)";
+
+/** What the agent's client reported about itself. */
+export interface ReportedAgent {
+  readonly product?: string;
+  readonly version?: string;
+  readonly model?: string;
+}
+
+export const agentCardWords = {
+  unnamed: "Agent",
+  connected: "Connected agent",
+  ownerUnavailable: "Owner name unavailable",
+  ownedBy: (owner: string) => `Owned by ${owner}`,
+} as const;
+
+// The product and its version as the client named them: `Claude Code 2.1`.
+export function reportedProduct(reported: ReportedAgent | undefined): string | undefined {
+  if (!reported?.product) return undefined;
+  return reported.version ? `${reported.product} ${reported.version}` : reported.product;
+}
+
+/** The reported details before the app adds the mark. */
+export function reportedClaim(reported: ReportedAgent | undefined): string | undefined {
+  return [reportedProduct(reported), reported?.model].filter(Boolean).join(" · ") || undefined;
+}
+
+/** The common reactions offered on both platforms. */
+export const DEFAULT_REACTION_EMOJIS = ["👍", "❤️", "🎉", "🙌", "😄", "👀", "✅", "🚀"] as const;
 
 export const chatWords = {
   /** A message written while the server can't be reached, queued on this device. */
@@ -377,7 +405,7 @@ export const chatWords = {
     "dohc could not send this message. It would start too many agents on your computers. Mention fewer agents.",
 } as const;
 
-// A notice's time, as the desktop's Notices show it (apps/desktop/src/renderer/relativeTime.ts, which can move here).
+// Coarse time for notices, automation runs and other activity lists.
 export function relativeTime(thenMs: number, nowMs: number = Date.now()): string {
   const minutes = Math.floor(Math.max(0, nowMs - thenMs) / 60_000);
   if (minutes < 1) return "just now";

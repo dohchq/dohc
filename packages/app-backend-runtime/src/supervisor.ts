@@ -1,3 +1,4 @@
+import { digest } from "./persistent-protocol.js";
 import { parseDatasetRevision } from "@dohc/security-contract/dataset";
 import { datasetChangeDigest } from "@dohc/security-contract/dataset-artifacts";
 import { createHash, randomBytes, randomUUID } from "node:crypto";
@@ -22,6 +23,8 @@ import type { AppOperationFile, JsonValue } from "./protocol.js";
 import {
   JournalError,
   type DatasetCursor,
+  sameCursor,
+  sameIdentity as sameAuthority,
   type DatasetHead,
   type DatasetJournal,
   type DatasetScope,
@@ -109,6 +112,8 @@ export interface DatasetInvocation extends DatasetAccess {
   accountAndAttach?: CommitOperationInput["accountAndAttach"];
   /** Runs inside the commit transaction. A receipt replay never reaches it. */
   recordCommit?: (commit: Readonly<DatasetCommit>) => unknown;
+  /** Why the operation must not run on this input, or null. A receipt replay never reaches it. */
+  refuseInput?: (input: JsonValue) => AppOperationRefusal | null;
   /**
    * Why a write's result must not commit, or null. Called after the operation
    * runs and before its commit; a refusal rolls the write back like one the
@@ -205,11 +210,16 @@ export interface DatasetMigrationCandidateAccess extends DatasetAccess {
   authorityKey: string;
 }
 export interface DatasetMigrationApproval extends DatasetMigrationCandidateAccess {
+  /** Recheck live access after the change is durable, without rechecking preconditions. */
+  authorizeAfterCommit?(): void;
   approvalAgent?: import("@dohc/security-contract/approval-provenance").ApprovalAgent | null;
   checkpointSha256: string;
   account?: TransitionCheckpointInput["account"];
   accountStage?: DatasetMigration["accountStage"];
 }
+const workspaceClosed = () =>
+  new Error("dohc closed this workspace's Collections. Open the workspace again.");
+
 type Candidate = {
   result: DatasetMigrationCandidate;
   authorityKey: string;
@@ -225,6 +235,7 @@ type Candidate = {
   busy?: boolean;
   reservations: CheckpointStage[];
   filesRemoved?: boolean;
+  removing?: Promise<void>;
 };
 export interface DatasetSupervisorOptions {
   journal: DatasetJournal;
@@ -308,7 +319,6 @@ type Lane = {
   /** A cache that failed validation at reopen. It counts as no cache, so a replay replaces it. */
   rejectedCacheId?: string;
 };
-const digest = (value: string | Uint8Array) => createHash("sha256").update(value).digest("hex");
 const REOPEN_WAIT_MS = 5_000;
 /**
  * Collections saving a checkpoint at once, however many workers run. Each save holds room for two copies of its
@@ -408,18 +418,6 @@ function copyScope(value: DatasetScope): DatasetScope {
     throw new Error("Invalid dataset scope.");
   return { workspaceId: value.workspaceId, datasetId: value.datasetId };
 }
-const sameCursor = (left: DatasetCursor, right: DatasetCursor) =>
-  left.workspaceId === right.workspaceId &&
-  left.datasetId === right.datasetId &&
-  left.hostEpoch === right.hostEpoch &&
-  left.approvedRevisionHash === right.approvedRevisionHash &&
-  left.revision === right.revision &&
-  left.digest === right.digest;
-const sameAuthority = (left: DatasetCursor, right: DatasetCursor) =>
-  left.workspaceId === right.workspaceId &&
-  left.datasetId === right.datasetId &&
-  left.hostEpoch === right.hostEpoch &&
-  left.approvedRevisionHash === right.approvedRevisionHash;
 
 /**
  * Version 7 UUIDs from one clock, each sorting after the one before even when the clock repeats or steps back.
@@ -483,8 +481,7 @@ export async function createDatasetSupervisor(options: DatasetSupervisorOptions)
       const owner = await acquireSupervisorOwnership(root);
       try {
         await options.startup?.();
-        if (closed)
-          throw new Error("dohc closed this workspace's Collections. Open the workspace again.");
+        if (closed) throw workspaceClosed();
       } catch (error) {
         owner.close();
         throw error;
@@ -497,8 +494,7 @@ export async function createDatasetSupervisor(options: DatasetSupervisorOptions)
   async function owned(): Promise<SupervisorOwnership> {
     if (ownership) return ownership;
     const root = await options.directory();
-    if (closed)
-      throw new Error("dohc closed this workspace's Collections. Open the workspace again.");
+    if (closed) throw workspaceClosed();
     return own(root);
   }
   const lanes = new Map<string, Lane>();
@@ -669,8 +665,7 @@ export async function createDatasetSupervisor(options: DatasetSupervisorOptions)
     let releaseCapture!: () => void;
     const captureReady = new Promise<void>((resolve) => (releaseCapture = resolve));
     const authorize = () => {
-      if (closed)
-        throw new Error("dohc closed this workspace's Collections. Open the workspace again.");
+      if (closed) throw workspaceClosed();
       cancel.signal.throwIfAborted();
       lane.lifecycle.signal.throwIfAborted();
       storage.authorize();
@@ -835,6 +830,15 @@ export async function createDatasetSupervisor(options: DatasetSupervisorOptions)
 
   async function dropCandidate(candidate: Candidate) {
     if (candidates.get(candidate.result.candidateId) !== candidate) return;
+    if (candidate.removing) return candidate.removing;
+    candidate.removing = removeCandidate(candidate);
+    try {
+      await candidate.removing;
+    } finally {
+      candidate.removing = undefined;
+    }
+  }
+  async function removeCandidate(candidate: Candidate) {
     clearTimeout(candidate.timer);
     const removing = candidate.filesRemoved
       ? Promise.resolve()
@@ -918,8 +922,7 @@ export async function createDatasetSupervisor(options: DatasetSupervisorOptions)
     }
   }
   function assertOpen(input: DatasetAccess): void {
-    if (closed)
-      throw new Error("dohc closed this workspace's Collections. Open the workspace again.");
+    if (closed) throw workspaceClosed();
     input.signal?.throwIfAborted();
   }
   function standing(input: DatasetAccess): void {
@@ -930,6 +933,69 @@ export async function createDatasetSupervisor(options: DatasetSupervisorOptions)
   }
   function head(input: DatasetAccess, receipt?: ReceiptKey) {
     return options.journal.head(input.scope, () => standing(input), receipt);
+  }
+  function authorityHead(input: DatasetAccess, captured: DatasetHead) {
+    const current = head(input);
+    if (!current.active || !sameAuthority(captured.cursor, current.cursor))
+      throw new DatasetChangedError(
+        "The Collection's rules changed. Reload the Collection. Then try again.",
+      );
+    return current;
+  }
+  async function writeCheckpoint(
+    directory: string,
+    checkpoint: { byteLength: number; sha256: string },
+    read: (offset: number, length: number) => Uint8Array | undefined | null,
+  ) {
+    const checkpointPath = join(directory, "checkpoint.sqlite");
+    const file = await open(checkpointPath, "wx", 0o600),
+      hash = createHash("sha256");
+    try {
+      for (let offset = 0; offset < checkpoint.byteLength;) {
+        const length = Math.min(1024 * 1024, checkpoint.byteLength - offset);
+        const bytes = read(offset, length);
+        if (!bytes?.byteLength || bytes.byteLength > length)
+          throw new Error("Invalid range in the Collection's saved records.");
+        hash.update(bytes);
+        for (let written = 0; written < bytes.byteLength;) {
+          const result = await file.write(
+            bytes,
+            written,
+            bytes.byteLength - written,
+            offset + written,
+          );
+          if (!result.bytesWritten)
+            throw new Error("dohc could not write this Collection's saved records. Try again.");
+          written += result.bytesWritten;
+        }
+        offset += bytes.byteLength;
+      }
+      if (hash.digest("hex") !== checkpoint.sha256)
+        throw new Error("This Collection's saved records are damaged.");
+    } finally {
+      await file.close();
+    }
+    return checkpointPath;
+  }
+  // The caller consumes a chunk before the next read reuses its buffer.
+  async function* checkpointChunks(
+    input: DatasetAccess,
+    file: Awaited<ReturnType<typeof open>>,
+    size: number,
+    message: string,
+  ) {
+    const buffer = Buffer.alloc(1024 * 1024);
+    for (let offset = 0; offset < size; offset += buffer.length) {
+      const length = Math.min(buffer.length, size - offset);
+      let read = 0;
+      while (read < length) {
+        standing(input);
+        const { bytesRead } = await file.read(buffer, read, length - read, offset + read);
+        if (!bytesRead) throw new Error(message);
+        read += bytesRead;
+      }
+      yield buffer.subarray(0, length);
+    }
   }
   async function waitForCapacity(
     lane: Lane,
@@ -1017,41 +1083,12 @@ export async function createDatasetSupervisor(options: DatasetSupervisorOptions)
       async function restore(useCache: boolean): Promise<Worker> {
         const checkpoint = useCache ? cache! : canonical;
         directory = await owner.createDirectory();
-        const checkpointPath = join(directory, "checkpoint.sqlite");
-        const file = await open(checkpointPath, "wx", 0o600),
-          hash = createHash("sha256");
-        try {
-          for (let offset = 0; offset < checkpoint.byteLength;) {
-            const range = {
-              scope: input.scope,
-              offset,
-              length: Math.min(1024 * 1024, checkpoint.byteLength - offset),
-              authorize: () => standing(input),
-            };
-            const bytes = useCache
-              ? options.journal.materializationBlob({ ...range, cache: cache! })
-              : options.journal.exportBlob({ ...range, record: canonical });
-            if (!bytes?.byteLength || bytes.byteLength > range.length)
-              throw new Error("Invalid range in the Collection's saved records.");
-            hash.update(bytes);
-            for (let written = 0; written < bytes.byteLength;) {
-              const result = await file.write(
-                bytes,
-                written,
-                bytes.byteLength - written,
-                offset + written,
-              );
-              if (!result.bytesWritten)
-                throw new Error("dohc could not write this Collection's saved records. Try again.");
-              written += result.bytesWritten;
-            }
-            offset += bytes.byteLength;
-          }
-          if (hash.digest("hex") !== checkpoint.sha256)
-            throw new Error("This Collection's saved records are damaged.");
-        } finally {
-          await file.close();
-        }
+        const checkpointPath = await writeCheckpoint(directory, checkpoint, (offset, length) => {
+          const range = { scope: input.scope, offset, length, authorize: () => standing(input) };
+          return useCache
+            ? options.journal.materializationBlob({ ...range, cache: cache! })
+            : options.journal.exportBlob({ ...range, record: canonical });
+        });
         standing(input);
         const runtime = await openPersistentAppBackend(
           {
@@ -1136,7 +1173,6 @@ export async function createDatasetSupervisor(options: DatasetSupervisorOptions)
   function reopenFailed(lane: Lane, input: DatasetAccess, target: DatasetCursor): boolean {
     if (lane.lifecycle.signal.aborted) return false;
     try {
-      standing(input);
       const current = head(input);
       return current.active && sameCursor(current.cursor, target);
     } catch {
@@ -1210,7 +1246,7 @@ export async function createDatasetSupervisor(options: DatasetSupervisorOptions)
     return worker;
   }
   const approvedTableCache = new Map<string, { definitionJson: string; tables: string[] }>();
-  function approvedTablesOf(current: DatasetHead): string[] {
+  function approvedTablesOf(current: Pick<DatasetHead, "cursor" | "definitionJson">): string[] {
     const key = current.cursor.approvedRevisionHash;
     const cached = approvedTableCache.get(key);
     if (cached && cached.definitionJson === current.definitionJson) return cached.tables;
@@ -1245,14 +1281,6 @@ export async function createDatasetSupervisor(options: DatasetSupervisorOptions)
         )
         .catch(() => {});
     };
-    const currentAuthority = (): DatasetHead => {
-      const current = head(input);
-      if (!current.active || !sameAuthority(captured.cursor, current.cursor))
-        throw new DatasetChangedError(
-          "The Collection's rules changed. Reload the Collection. Then try again.",
-        );
-      return current;
-    };
     try {
       const workerTables = input.restrictTables ? approvedTablesOf(captured) : input.tables;
       worker = warmWorker(lane, captured, workerTables);
@@ -1263,7 +1291,7 @@ export async function createDatasetSupervisor(options: DatasetSupervisorOptions)
           lane,
           input.restrictTables ? { ...input, tables: workerTables } : input,
         );
-        currentAuthority();
+        authorityHead(input, captured);
       }
       input.signal?.addEventListener("abort", abort, { once: true });
       if (!input.readOnly) {
@@ -1272,7 +1300,7 @@ export async function createDatasetSupervisor(options: DatasetSupervisorOptions)
             ? folded
             : options.journal.receipt({ ...input, authorize: () => standing(input) });
         if (receipt) {
-          currentAuthority();
+          authorityHead(input, captured);
           return {
             ...(input.profile === "bulk" ? { profile: input.profile } : {}),
             result: JSON.parse(receipt.resultJson),
@@ -1281,6 +1309,8 @@ export async function createDatasetSupervisor(options: DatasetSupervisorOptions)
           };
         }
       }
+      const refusedInput = input.refuseInput?.(input.input) ?? null;
+      if (refusedInput !== null) throw new AppBackendRuntimeError(refusedInput);
       const prepared = await worker.runtime.prepare({
         expected: worker.cursor,
         source: input.source ?? captured.source,
@@ -1295,7 +1325,7 @@ export async function createDatasetSupervisor(options: DatasetSupervisorOptions)
         readOnly: input.readOnly,
         tables: input.tables,
       });
-      const after = currentAuthority();
+      const after = authorityHead(input, captured);
       if (input.readOnly) {
         if (!sameCursor(after.cursor, worker.cursor))
           throw new DatasetChangedError("The Collection changed while dohc read it. Try again.");
@@ -1311,7 +1341,6 @@ export async function createDatasetSupervisor(options: DatasetSupervisorOptions)
       const refusal = input.refuseResult?.(prepared.result) ?? null;
       if (refusal !== null) {
         await worker.runtime.discard(prepared.proposalId);
-        await recover(lane, input);
         throw new AppBackendRuntimeError(refusal);
       }
       const resultJson = boundedText(
@@ -1322,7 +1351,7 @@ export async function createDatasetSupervisor(options: DatasetSupervisorOptions)
       if (input.beforeCommit) {
         // A refusal here stops the worker below, which rolls the proposal back.
         await input.beforeCommit();
-        currentAuthority();
+        authorityHead(input, captured);
       }
       const committed = options.journal.commitOperation({
         profile: input.profile,
@@ -1354,7 +1383,7 @@ export async function createDatasetSupervisor(options: DatasetSupervisorOptions)
         });
         worker.cursor = committed.event.cursor;
       }
-      currentAuthority();
+      authorityHead(input, captured);
       return {
         ...(input.profile === "bulk" ? { profile: input.profile } : {}),
         result:
@@ -1369,7 +1398,7 @@ export async function createDatasetSupervisor(options: DatasetSupervisorOptions)
     } catch (error) {
       if (isAppBackendRuntimeError(error)) {
         try {
-          currentAuthority();
+          authorityHead(input, captured);
         } catch (authorityError) {
           if (lane.worker) await stopWorker(lane);
           throw authorityError;
@@ -1378,7 +1407,7 @@ export async function createDatasetSupervisor(options: DatasetSupervisorOptions)
       }
       // Closing rolls back any proposal. A durable host event remains and is replayed next time.
       if (lane.worker) await stopWorker(lane);
-      currentAuthority();
+      authorityHead(input, captured);
       throw error;
     } finally {
       input.signal?.removeEventListener("abort", abort);
@@ -1419,16 +1448,9 @@ export async function createDatasetSupervisor(options: DatasetSupervisorOptions)
         )
         .catch(() => {});
     };
-    const currentAuthority = () => {
-      const current = head(input);
-      if (!current.active || !sameAuthority(captured.cursor, current.cursor))
-        throw new DatasetChangedError(
-          "The Collection's rules changed. Reload the Collection. Then try again.",
-        );
-    };
     try {
       worker = warmWorker(lane, captured, input.tables) ?? (await recover(lane, input));
-      currentAuthority();
+      authorityHead(input, captured);
       input.signal?.addEventListener("abort", abort, { once: true });
       const started = performance.now(),
         resultLimit = operationLimits(DEFAULT_LIMITS, input.profile).resultBytes;
@@ -1480,6 +1502,8 @@ export async function createDatasetSupervisor(options: DatasetSupervisorOptions)
           continue;
         }
         try {
+          const refusedInput = input.refuseInput?.(row.input) ?? null;
+          if (refusedInput !== null) throw new AppBackendRuntimeError(refusedInput);
           const prepared = await worker.runtime.prepare({
             expected: cursor,
             source: input.source ?? captured.source,
@@ -1544,7 +1568,7 @@ export async function createDatasetSupervisor(options: DatasetSupervisorOptions)
       }
       if (finished.length) {
         if (input.beforeCommit) await input.beforeCommit();
-        currentAuthority();
+        authorityHead(input, captured);
         const { saved, error } = options.journal.commitDrafts(
           finished.map(({ draft }) => draft),
           () => standing(input),
@@ -1558,7 +1582,7 @@ export async function createDatasetSupervisor(options: DatasetSupervisorOptions)
             replayed: false,
           };
         if (saved < finished.length) {
-          currentAuthority();
+          authorityHead(input, captured);
           level = false;
           // Later rows were judged against a record that was never saved.
           const from = finished[saved]!.index;
@@ -1566,15 +1590,17 @@ export async function createDatasetSupervisor(options: DatasetSupervisorOptions)
             const outcome = outcomes[index]!;
             if (outcome.kind !== "saved") outcomes[index] = { kind: "not_run" };
           }
-          // Without an error, this row's key was saved meanwhile. Sending it again answers with that save.
-          failure = error;
+          // A save error takes precedence. If another writer saved this key, keep only a
+          // failure that still has a failed row after rolling back the later outcomes.
+          if (error !== undefined || !outcomes.some((row) => row.kind === "failed"))
+            failure = error;
           if (error !== undefined) fail(from, error);
           changesetBytes = finished
             .slice(0, saved)
             .reduce((bytes, { draft }) => bytes + draft.event.changeset.byteLength, 0);
         } else if (level) worker.cursor = cursor;
       }
-      currentAuthority();
+      authorityHead(input, captured);
       settled = level;
       return {
         rows: outcomes,
@@ -1600,19 +1626,11 @@ export async function createDatasetSupervisor(options: DatasetSupervisorOptions)
     const abort = () => {
       void worker?.runtime.abort("This SQL query stopped before it finished.").catch(() => {});
     };
-    const currentAuthority = (): DatasetHead => {
-      const current = head(input);
-      if (!current.active || !sameAuthority(captured.cursor, current.cursor))
-        throw new DatasetChangedError(
-          "The Collection's rules changed. Reload the Collection. Then try again.",
-        );
-      return current;
-    };
     try {
       worker = warmWorker(lane, captured, input.tables);
       if (!worker) {
         worker = await recover(lane, input);
-        currentAuthority();
+        authorityHead(input, captured);
       }
       input.signal?.addEventListener("abort", abort, { once: true });
       const result = await worker.runtime.querySql({
@@ -1622,7 +1640,7 @@ export async function createDatasetSupervisor(options: DatasetSupervisorOptions)
         explain: input.explain,
         maxRows: input.maxRows,
       });
-      const after = currentAuthority();
+      const after = authorityHead(input, captured);
       if (!sameCursor(after.cursor, worker.cursor))
         throw new DatasetChangedError("The Collection changed while dohc read it. Try again.");
       return result;
@@ -1631,11 +1649,11 @@ export async function createDatasetSupervisor(options: DatasetSupervisorOptions)
         error instanceof PersistentRuntimeError &&
         (error.code === "invalid_input" || error.code === "not_authorized")
       ) {
-        currentAuthority();
+        authorityHead(input, captured);
         throw error;
       }
       if (lane.worker) await stopWorker(lane);
-      currentAuthority();
+      authorityHead(input, captured);
       throw error;
     } finally {
       input.signal?.removeEventListener("abort", abort);
@@ -1689,31 +1707,15 @@ export async function createDatasetSupervisor(options: DatasetSupervisorOptions)
       )
         throw new Error("This Collection's saved history is damaged.");
       directory = await owner.createDirectory();
-      const checkpointPath = join(directory, "checkpoint.sqlite"),
-        file = await open(checkpointPath, "wx", 0o600),
-        hash = createHash("sha256");
-      try {
-        for (let offset = 0; offset < checkpoint.byteLength;) {
-          const chunk = options.journal.exportBlob({
-            scope: input.scope,
-            record: checkpoint,
-            offset,
-            authorize,
-          });
-          hash.update(chunk);
-          for (let written = 0; written < chunk.byteLength;) {
-            const result = await file.write(chunk, written, chunk.byteLength - written, offset);
-            if (!result.bytesWritten)
-              throw new Error("dohc could not write this Collection's saved records. Try again.");
-            written += result.bytesWritten;
-            offset += result.bytesWritten;
-          }
-        }
-      } finally {
-        await file.close();
-      }
-      if (hash.digest("hex") !== checkpoint.sha256)
-        throw new Error("This Collection's saved records are damaged.");
+      const checkpointPath = await writeCheckpoint(directory, checkpoint, (offset, length) =>
+        options.journal.exportBlob({
+          scope: input.scope,
+          record: checkpoint,
+          offset,
+          length,
+          authorize,
+        }),
+      );
       authorize();
       runtime = await openPersistentAppBackend(
         {
@@ -1721,9 +1723,7 @@ export async function createDatasetSupervisor(options: DatasetSupervisorOptions)
           checkpointPath,
           schemaSql: checkpoint.schemaSql,
           fieldRecovery: recovery?.snapshot,
-          tables: parseDatasetRevision(JSON.parse(checkpoint.definitionJson)).definition.tables.map(
-            (table) => table.sqlName,
-          ),
+          tables: approvedTablesOf(checkpoint),
           ownership: { root: owner.root, session: owner.session },
           scope: {
             workspaceId: checkpoint.cursor.workspaceId,
@@ -1795,14 +1795,6 @@ export async function createDatasetSupervisor(options: DatasetSupervisorOptions)
       throw new Error(
         "Too many Collection changes are waiting for review. Discard one. Then try again.",
       );
-    if (
-      [...candidates.values()].some(
-        (candidate) =>
-          candidate.result.expected.workspaceId === input.scope.workspaceId &&
-          candidate.result.expected.datasetId === input.scope.datasetId,
-      )
-    )
-      throw new Error("This Collection already has a change waiting for review. Discard it first.");
     const captured = head(input);
     if (!captured.active || !sameCursor(captured.cursor, input.expected))
       throw new DatasetChangedError(
@@ -1924,26 +1916,18 @@ export async function createDatasetSupervisor(options: DatasetSupervisorOptions)
           ),
         );
       const hash = createHash("sha256"),
-        file = await open(path, "r"),
-        buffer = Buffer.alloc(1024 * 1024);
+        file = await open(path, "r");
       try {
-        for (let offset = 0; offset < info.size;) {
-          standing(input);
-          const result = await file.read(
-            buffer,
-            0,
-            Math.min(buffer.length, info.size - offset),
-            offset,
-          );
-          if (!result.bytesRead)
-            throw new Error("dohc did not finish this preview. Preview the change again.");
-          hash.update(buffer.subarray(0, result.bytesRead));
-          offset += result.bytesRead;
-        }
+        for await (const chunk of checkpointChunks(
+          input,
+          file,
+          info.size,
+          "dohc did not finish this preview. Preview the change again.",
+        ))
+          hash.update(chunk);
       } finally {
         await file.close();
       }
-      standing(input);
       if (!sameCursor(head(input).cursor, captured.cursor))
         throw new DatasetChangedError(
           "The Collection changed during this preview. Preview the change again.",
@@ -2041,6 +2025,7 @@ export async function createDatasetSupervisor(options: DatasetSupervisorOptions)
         },
         candidate.path,
         candidate.result.checkpointSha256,
+        input.authorizeAfterCommit,
       );
       candidate.committed = result;
       await dropCandidate(candidate);
@@ -2055,6 +2040,7 @@ export async function createDatasetSupervisor(options: DatasetSupervisorOptions)
     input: DatasetMigration,
     candidatePath?: string,
     checkpointSha256?: string,
+    authorizeAfterCommit?: () => void,
   ): Promise<DatasetCursor> {
     await cancelMaintenance(lane.scope);
     if (input.account && !input.accountStage)
@@ -2064,6 +2050,7 @@ export async function createDatasetSupervisor(options: DatasetSupervisorOptions)
       throw new DatasetChangedError(
         "The Collection changed after you approved this change. Preview it again.",
       );
+    let access: DatasetAccess = input;
     let worker: Worker | undefined, stage: CheckpointStage | undefined;
     const abort = () => {
       void worker?.runtime
@@ -2108,23 +2095,15 @@ export async function createDatasetSupervisor(options: DatasetSupervisorOptions)
         );
       const file = await open(path, "r");
       try {
-        const hash = createHash("sha256"),
-          buffer = Buffer.alloc(1024 * 1024);
-        for (let offset = 0; offset < info.size;) {
-          standing(input);
-          const read = await file.read(
-            buffer,
-            0,
-            Math.min(buffer.byteLength, info.size - offset),
-            offset,
+        const hash = createHash("sha256");
+        const chunks = () =>
+          checkpointChunks(
+            input,
+            file,
+            info.size,
+            "dohc did not finish saving the changed records. Preview the change again.",
           );
-          if (!read.bytesRead)
-            throw new Error(
-              "dohc did not finish saving the changed records. Preview the change again.",
-            );
-          hash.update(buffer.subarray(0, read.bytesRead));
-          offset += read.bytesRead;
-        }
+        for await (const chunk of chunks()) hash.update(chunk);
         const sha256 = hash.digest("hex");
         if (checkpointSha256 && sha256 !== checkpointSha256)
           throw new Error("This preview changed. Preview the change again.");
@@ -2135,31 +2114,19 @@ export async function createDatasetSupervisor(options: DatasetSupervisorOptions)
           authorize: () => standing(input),
           account: input.accountStage,
         });
-        for (let index = 0, offset = 0; offset < info.size; index++) {
-          const length = Math.min(buffer.byteLength, info.size - offset);
-          let readBytes = 0;
-          while (readBytes < length) {
-            standing(input);
-            const read = await file.read(buffer, readBytes, length - readBytes, offset + readBytes);
-            if (!read.bytesRead)
-              throw new Error(
-                "dohc did not finish saving the changed records. Preview the change again.",
-              );
-            readBytes += read.bytesRead;
-          }
+        let index = 0;
+        for await (const bytes of chunks()) {
           options.journal.appendCheckpointChunk({
             stage,
-            index,
-            bytes: buffer.subarray(0, length),
+            index: index++,
+            bytes,
             authorize: () => standing(input),
           });
-          offset += length;
         }
         stage = options.journal.sealCheckpoint({ stage, authorize: () => standing(input) });
       } finally {
         await file.close();
       }
-      standing(input);
       const current = head(input);
       if (!current.active || !sameCursor(current.cursor, captured.cursor))
         throw new DatasetChangedError(
@@ -2179,8 +2146,10 @@ export async function createDatasetSupervisor(options: DatasetSupervisorOptions)
         account: input.account,
       });
       stage = undefined;
+      // Once saved, cancellation during worker shutdown cannot undo the change.
+      access = { ...input, signal: undefined, authorize: authorizeAfterCommit ?? input.authorize };
       await stopWorker(lane);
-      const after = head(input);
+      const after = head(access);
       if (!after.active || !sameCursor(after.cursor, committed))
         throw new Error("The Collection's rules changed after this change. Reload the Collection.");
       return committed;
@@ -2197,7 +2166,7 @@ export async function createDatasetSupervisor(options: DatasetSupervisorOptions)
         } catch {}
       }
       if (lane.worker) await stopWorker(lane);
-      standing(input);
+      standing(access);
       throw error;
     } finally {
       input.signal?.removeEventListener("abort", abort);
@@ -2390,49 +2359,36 @@ export async function createDatasetSupervisor(options: DatasetSupervisorOptions)
     /** Called only after durable dataset deletion reclaimed all checkpoint reservations. */
     retireMigrationCandidates,
     /** With `restoreThrough`, the candidate holds the records saved at that earlier cursor instead of running SQL. */
-    prepareMigration(raw: PreviewMigration): Promise<DatasetMigrationCandidate> {
-      try {
-        const through = raw.restoreThrough ?? raw.fieldRecovery?.before;
-        if (
-          through &&
-          (through.workspaceId !== raw.scope.workspaceId ||
-            through.datasetId !== raw.scope.datasetId ||
-            !Number.isSafeInteger(through.revision) ||
-            through.revision >= raw.expected.revision)
-        )
-          throw new Error("Invalid restore point.");
-        const input = {
-          ...migrationInput(raw),
-          authorityKey: boundedText(raw.authorityKey, 4096, "Migration authority"),
-          ...(raw.fieldRecovery
-            ? { fieldRecovery: structuredClone(raw.fieldRecovery) }
-            : through
-              ? { restoreThrough: { ...through } }
-              : {}),
-        };
-        return enqueue(
-          input,
-          Buffer.byteLength(
-            JSON.stringify([
-              input.source,
-              input.schemaSql,
-              input.definitionJson,
-              input.migrationSql,
-            ]),
-          ),
-          (lane) => prepareMigration(lane, input),
-        );
-      } catch (error) {
-        return Promise.reject(error);
-      }
+    async prepareMigration(raw: PreviewMigration): Promise<DatasetMigrationCandidate> {
+      const through = raw.restoreThrough ?? raw.fieldRecovery?.before;
+      if (
+        through &&
+        (through.workspaceId !== raw.scope.workspaceId ||
+          through.datasetId !== raw.scope.datasetId ||
+          !Number.isSafeInteger(through.revision) ||
+          through.revision >= raw.expected.revision)
+      )
+        throw new Error("Invalid restore point.");
+      const input = {
+        ...migrationInput(raw),
+        authorityKey: boundedText(raw.authorityKey, 4096, "Migration authority"),
+        ...(raw.fieldRecovery
+          ? { fieldRecovery: structuredClone(raw.fieldRecovery) }
+          : through
+            ? { restoreThrough: { ...through } }
+            : {}),
+      };
+      return enqueue(
+        input,
+        Buffer.byteLength(
+          JSON.stringify([input.source, input.schemaSql, input.definitionJson, input.migrationSql]),
+        ),
+        (lane) => prepareMigration(lane, input),
+      );
     },
-    approveMigration(raw: DatasetMigrationApproval): Promise<DatasetCursor> {
-      try {
-        const input = candidateInput(raw);
-        return enqueue(input, 1024, (lane) => approveMigration(lane, input));
-      } catch (error) {
-        return Promise.reject(error);
-      }
+    async approveMigration(raw: DatasetMigrationApproval): Promise<DatasetCursor> {
+      const input = candidateInput(raw);
+      return enqueue(input, 1024, (lane) => approveMigration(lane, input));
     },
     migrationPreviewPage(
       raw: DatasetMigrationCandidateAccess & { after?: string; limit?: number },
@@ -2455,131 +2411,115 @@ export async function createDatasetSupervisor(options: DatasetSupervisorOptions)
         await dropCandidate(candidate);
       });
     },
-    invoke(raw: DatasetInvocation): Promise<DatasetInvocationResult> {
-      try {
-        const filesJson = boundedFiles(raw.files);
-        const callerJson = boundedText(
-          JSON.stringify(raw.caller),
-          DEFAULT_LIMITS.inputBytes,
-          "Caller",
-        );
-        const inputJson = boundedText(
-          JSON.stringify(raw.input),
-          operationLimits(DEFAULT_LIMITS, raw.profile).inputBytes,
-          "Operation input",
-        );
-        const source =
-          raw.source === undefined
-            ? undefined
-            : boundedText(raw.source, DEFAULT_LIMITS.sourceBytes, "Operation source");
-        const bytes =
-          Buffer.byteLength(filesJson) +
-          Buffer.byteLength(callerJson) +
-          Buffer.byteLength(inputJson) +
-          (source === undefined ? 0 : Buffer.byteLength(source));
-        // Copy bounded request data before retaining anything in a queue.
-        const input: DatasetInvocation = {
-          ...raw,
-          ...(source === undefined ? {} : { source }),
-          scope: copyScope(raw.scope),
-          tables: approvedTables(raw.tables),
-          caller: JSON.parse(callerJson),
-          input: JSON.parse(inputJson),
-          files: JSON.parse(filesJson),
-        };
-        boundedText(input.operation, 64, "Operation");
-        boundedText(input.callerKey, 1024, "Caller key");
-        boundedText(input.idempotencyKey, 128, "Retry key");
-        return enqueue(
-          input,
-          bytes,
-          (lane, initialHead) => execute(lane, input, initialHead),
-          input.readOnly ? undefined : input,
-        );
-      } catch (error) {
-        return Promise.reject(error);
-      }
+    async invoke(raw: DatasetInvocation): Promise<DatasetInvocationResult> {
+      const filesJson = boundedFiles(raw.files);
+      const callerJson = boundedText(
+        JSON.stringify(raw.caller),
+        DEFAULT_LIMITS.inputBytes,
+        "Caller",
+      );
+      const inputJson = boundedText(
+        JSON.stringify(raw.input),
+        operationLimits(DEFAULT_LIMITS, raw.profile).inputBytes,
+        "Operation input",
+      );
+      const source =
+        raw.source === undefined
+          ? undefined
+          : boundedText(raw.source, DEFAULT_LIMITS.sourceBytes, "Operation source");
+      const bytes =
+        Buffer.byteLength(filesJson) +
+        Buffer.byteLength(callerJson) +
+        Buffer.byteLength(inputJson) +
+        (source === undefined ? 0 : Buffer.byteLength(source));
+      // Copy bounded request data before retaining anything in a queue.
+      const input: DatasetInvocation = {
+        ...raw,
+        ...(source === undefined ? {} : { source }),
+        scope: copyScope(raw.scope),
+        tables: approvedTables(raw.tables),
+        caller: JSON.parse(callerJson),
+        input: JSON.parse(inputJson),
+        files: JSON.parse(filesJson),
+      };
+      boundedText(input.operation, 64, "Operation");
+      boundedText(input.callerKey, 1024, "Caller key");
+      boundedText(input.idempotencyKey, 128, "Retry key");
+      return enqueue(
+        input,
+        bytes,
+        (lane, initialHead) => execute(lane, input, initialHead),
+        input.readOnly ? undefined : input,
+      );
     },
     /** Saves many rows in one turn and one commit. Rows it had no time for answer `not_run`. */
-    invokeMany(raw: DatasetInvocationBatch): Promise<DatasetBatchResult> {
-      try {
-        const callerJson = boundedText(
-          JSON.stringify(raw.caller),
-          DEFAULT_LIMITS.inputBytes,
-          "Caller",
-        );
-        const source =
-          raw.source === undefined
-            ? undefined
-            : boundedText(raw.source, DEFAULT_LIMITS.sourceBytes, "Operation source");
-        let bytes = Buffer.byteLength(callerJson) + (source ? Buffer.byteLength(source) : 0);
-        // Copy bounded request data before retaining anything in a queue.
-        const rows = raw.rows.map((row) => {
-          const filesJson = boundedFiles(row.files),
-            inputJson = boundedText(
-              JSON.stringify(row.input),
-              operationLimits(DEFAULT_LIMITS, raw.profile).inputBytes,
-              "Operation input",
-            );
-          boundedText(row.idempotencyKey, 128, "Retry key");
-          bytes += Buffer.byteLength(filesJson) + Buffer.byteLength(inputJson);
-          return { ...row, input: JSON.parse(inputJson), files: JSON.parse(filesJson) };
-        });
-        const input: DatasetInvocationBatch = {
-          ...raw,
-          ...(source === undefined ? {} : { source }),
-          scope: copyScope(raw.scope),
-          tables: approvedTables(raw.tables),
-          caller: JSON.parse(callerJson),
-          rows,
-        };
-        boundedText(input.operation, 64, "Operation");
-        boundedText(input.callerKey, 1024, "Caller key");
-        return enqueue(input, bytes, (lane, initialHead) => executeMany(lane, input, initialHead));
-      } catch (error) {
-        return Promise.reject(error);
-      }
+    async invokeMany(raw: DatasetInvocationBatch): Promise<DatasetBatchResult> {
+      const callerJson = boundedText(
+        JSON.stringify(raw.caller),
+        DEFAULT_LIMITS.inputBytes,
+        "Caller",
+      );
+      const source =
+        raw.source === undefined
+          ? undefined
+          : boundedText(raw.source, DEFAULT_LIMITS.sourceBytes, "Operation source");
+      let bytes = Buffer.byteLength(callerJson) + (source ? Buffer.byteLength(source) : 0);
+      // Copy bounded request data before retaining anything in a queue.
+      const rows = raw.rows.map((row) => {
+        const filesJson = boundedFiles(row.files),
+          inputJson = boundedText(
+            JSON.stringify(row.input),
+            operationLimits(DEFAULT_LIMITS, raw.profile).inputBytes,
+            "Operation input",
+          );
+        boundedText(row.idempotencyKey, 128, "Retry key");
+        bytes += Buffer.byteLength(filesJson) + Buffer.byteLength(inputJson);
+        return { ...row, input: JSON.parse(inputJson), files: JSON.parse(filesJson) };
+      });
+      const input: DatasetInvocationBatch = {
+        ...raw,
+        ...(source === undefined ? {} : { source }),
+        scope: copyScope(raw.scope),
+        tables: approvedTables(raw.tables),
+        caller: JSON.parse(callerJson),
+        rows,
+      };
+      boundedText(input.operation, 64, "Operation");
+      boundedText(input.callerKey, 1024, "Caller key");
+      return enqueue(input, bytes, (lane, initialHead) => executeMany(lane, input, initialHead));
     },
-    querySql(raw: DatasetSqlQuery): Promise<PersistentSqlResult> {
-      try {
-        const sql = boundedText(raw.sql, DEFAULT_LIMITS.sourceBytes, "SQL query");
-        const paramsJson = boundedText(
-          JSON.stringify(raw.params ?? []),
-          DEFAULT_LIMITS.inputBytes,
-          "SQL parameters",
-        );
-        const input: DatasetSqlQuery = {
-          ...raw,
-          scope: copyScope(raw.scope),
-          tables: approvedTables(raw.tables),
-          sql,
-          params: JSON.parse(paramsJson),
-        };
-        const bytes = Buffer.byteLength(sql) + Buffer.byteLength(paramsJson);
-        return enqueue(input, bytes, (lane, initialHead) => runSql(lane, input, initialHead));
-      } catch (error) {
-        return Promise.reject(error);
-      }
+    async querySql(raw: DatasetSqlQuery): Promise<PersistentSqlResult> {
+      const sql = boundedText(raw.sql, DEFAULT_LIMITS.sourceBytes, "SQL query");
+      const paramsJson = boundedText(
+        JSON.stringify(raw.params ?? []),
+        DEFAULT_LIMITS.inputBytes,
+        "SQL parameters",
+      );
+      const input: DatasetSqlQuery = {
+        ...raw,
+        scope: copyScope(raw.scope),
+        tables: approvedTables(raw.tables),
+        sql,
+        params: JSON.parse(paramsJson),
+      };
+      const bytes = Buffer.byteLength(sql) + Buffer.byteLength(paramsJson);
+      return enqueue(input, bytes, (lane, initialHead) => runSql(lane, input, initialHead));
     },
-    migrate(raw: DatasetMigration): Promise<DatasetCursor> {
-      try {
-        const input = migrationInput(raw);
-        const bytes = Buffer.byteLength(
-          JSON.stringify([
-            input.scope,
-            input.expected,
-            input.tables,
-            input.newTables,
-            input.source,
-            input.schemaSql,
-            input.definitionJson,
-            input.migrationSql,
-          ]),
-        );
-        return enqueue(input, bytes, (lane) => migrate(lane, input));
-      } catch (error) {
-        return Promise.reject(error);
-      }
+    async migrate(raw: DatasetMigration): Promise<DatasetCursor> {
+      const input = migrationInput(raw);
+      const bytes = Buffer.byteLength(
+        JSON.stringify([
+          input.scope,
+          input.expected,
+          input.tables,
+          input.newTables,
+          input.source,
+          input.schemaSql,
+          input.definitionJson,
+          input.migrationSql,
+        ]),
+      );
+      return enqueue(input, bytes, (lane) => migrate(lane, input));
     },
     /** Called after the authority has durably deleted the dataset. */
     async retire(raw: DatasetScope): Promise<void> {
@@ -2613,9 +2553,7 @@ export async function createDatasetSupervisor(options: DatasetSupervisorOptions)
     async close(): Promise<void> {
       closed = true;
       for (const lane of lanes.values()) {
-        lane.lifecycle.abort(
-          new Error("dohc closed this workspace's Collections. Open the workspace again."),
-        );
+        lane.lifecycle.abort(workspaceClosed());
         if (lane.idle) clearTimeout(lane.idle);
         if (lane.active && lane.worker)
           void lane.worker.runtime
@@ -2624,9 +2562,7 @@ export async function createDatasetSupervisor(options: DatasetSupervisorOptions)
         for (const job of lane.queue.splice(0)) {
           clearTimeout(job.timeout);
           job.signal?.removeEventListener("abort", job.abort);
-          job.reject(
-            new Error("dohc closed this workspace's Collections. Open the workspace again."),
-          );
+          job.reject(workspaceClosed());
         }
       }
       const results = await Promise.allSettled(
@@ -2635,10 +2571,7 @@ export async function createDatasetSupervisor(options: DatasetSupervisorOptions)
           await stopWorker(lane);
         }),
       );
-      for (const task of maintenance.values())
-        task.cancel.abort(
-          new Error("dohc closed this workspace's Collections. Open the workspace again."),
-        );
+      for (const task of maintenance.values()) task.cancel.abort(workspaceClosed());
       await Promise.all([...maintenance.values()].map((task) => task.done));
       const candidateResults = await Promise.allSettled(
         [...candidates.values()].map(dropCandidate),

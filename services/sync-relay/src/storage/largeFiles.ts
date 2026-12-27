@@ -1,7 +1,10 @@
 import { MAX_VERSIONED_BINARY_FILE_BYTES } from "@dohc/workspace-contracts/engine";
 import { relayError } from "../errors";
-import { assertContentQuota } from "./accountPlans";
+import { assertContentQuota, contentUsage } from "./accountPlans";
 import type { StorageContext } from "./context";
+import { SyncRelayQuotaExceededError } from "./errors";
+import { largeFileDelivery } from "./workReferences";
+import { notRefusedSql } from "./currentFiles";
 import {
   fileLayoutBytes,
   hasLargeFileTables,
@@ -54,7 +57,10 @@ export interface LargeFiles {
     /** Checks the caller's access again after every wait. */
     guard?: () => void;
   }): Promise<string[]>;
+  delivery(workspaceId: string, versionId: string, objectId: string): "sent" | "pending" | null;
   uploads(workspaceId: string, nowMs: number): LargeFileUpload[];
+  /** The storage limit an upload would reach first, and how much of it is used. */
+  usage(workspaceId: string): { usedBytes: number; limitBytes: number };
   parts(workspaceId: string, sha256: string): FileParts | null;
   part(workspaceId: string, sha256: string, ordinal: number): Uint8Array | null;
   /** The given digests stored here in parts. */
@@ -63,11 +69,6 @@ export interface LargeFiles {
   holds(workspaceId: string, sha256: string): boolean;
   /** Whether any file of this home is stored here in parts. */
   holdsAny(workspaceId: string): boolean;
-  /**
-   * Whether the change at `relaySeq` was outdated when it came, and it is
-   * about a large file. It changed no current file.
-   */
-  outdated(relaySeq: number): boolean;
   /**
    * The file that the operation at `relaySeq` replaced here, when that is not
    * the one it says it starts from.
@@ -142,8 +143,7 @@ export function createLargeFiles(storage: StorageContext, accepted: boolean): La
           AND s.relay_seq=?4 AND s.path=?5
           AND NOT EXISTS (SELECT 1 FROM sync_relay_object_moments m
             WHERE m.workspace_id=?1 AND m.version_id=?2 AND m.object_id=?3
-              AND (NOT EXISTS (
-                  SELECT 1 FROM sync_relay_large_file_outdated_ops o WHERE o.relay_seq=m.relay_seq)
+              AND (${notRefusedSql("m")}
                 OR EXISTS (SELECT 1 FROM sync_relay_log l WHERE l.relay_seq=m.relay_seq
                   AND json_extract(l.payload_json,'$.operation')='delete')))`)
     : null;
@@ -193,7 +193,29 @@ export function createLargeFiles(storage: StorageContext, accepted: boolean): La
         await renewFileParts(storage, workspaceId, kept, nowMs, guard);
         return missing;
       };
-      const before = storage.tx(() => {
+      const stage = (work: () => string[]) => {
+        try {
+          return storage.tx(work);
+        } catch (error) {
+          if (error instanceof SyncRelayQuotaExceededError) {
+            // The other computer knows only the object, so progress for an
+            // earlier attempt would look like this file was still on its way.
+            // Only forget the progress. A retry can reuse every stored part.
+            storage.tx(() => {
+              guard();
+              db.prepare(`DELETE FROM sync_relay_file_uploads
+                WHERE workspace_id=? AND object_id=? AND version_id=? AND updated_at_ms<=?`).run(
+                workspaceId,
+                input.objectId,
+                input.versionId,
+                nowMs,
+              );
+            });
+          }
+          throw error;
+        }
+      };
+      const before = stage(() => {
         guard();
         const missing = missingFileParts(db, workspaceId, file);
         if (pinned()) return missing;
@@ -212,7 +234,7 @@ export function createLargeFiles(storage: StorageContext, accepted: boolean): La
       });
       if (before.length > 0) return stillToUpload(before);
       const damaged = await damagedFileParts(db, workspaceId, file, guard);
-      const after = storage.tx(() => {
+      const after = stage(() => {
         guard();
         const missing = [...new Set([...damaged, ...missingFileParts(db, workspaceId, file)])];
         if (pinned()) return missing;
@@ -225,6 +247,8 @@ export function createLargeFiles(storage: StorageContext, accepted: boolean): La
       });
       return after.length > 0 ? stillToUpload(after) : after;
     },
+    delivery: (workspaceId, versionId, objectId) =>
+      largeFileDelivery(storage, workspaceId, versionId, objectId),
     uploads(workspaceId, nowMs) {
       if (!present) return [];
       return db
@@ -241,6 +265,7 @@ export function createLargeFiles(storage: StorageContext, accepted: boolean): La
           updatedAtMs: Number(row.updated_at_ms),
         }));
     },
+    usage: (workspaceId) => contentUsage(storage, workspaceId),
     parts(workspaceId, sha256) {
       if (!present) return null;
       return storage.readTx(() => readFileLayout(db, workspaceId, sha256));
@@ -268,14 +293,6 @@ export function createLargeFiles(storage: StorageContext, accepted: boolean): La
     },
     holdsAny(workspaceId) {
       return anyLayout?.get(workspaceId) !== undefined;
-    },
-    outdated(relaySeq) {
-      return (
-        present &&
-        db
-          .prepare("SELECT 1 FROM sync_relay_large_file_outdated_ops WHERE relay_seq=?")
-          .get(relaySeq) !== undefined
-      );
     },
     replaced(relaySeq) {
       const row =
@@ -372,21 +389,18 @@ export function recordNamedLargeFilesInTransaction(
 
 /** What an operation did about files that were ever large, when that is not what it says. */
 export type LargeFileChange =
-  | "outdated"
   /** The file it replaced. */
   | { path: string; sha256: string }
   /** Which of its `forkSnapshots` the version did not take. */
   | { leftOut: number[] };
 
-/** Keeps what `asApplied`, `takenSnapshots` or `outdated` answers. */
+/** Keeps what `asApplied` or `takenSnapshots` answers. */
 export function recordLargeFileChangeInTransaction(
   db: SqliteDb,
   relaySeq: number,
   did: LargeFileChange,
 ): void {
-  if (did === "outdated")
-    db.prepare("INSERT INTO sync_relay_large_file_outdated_ops(relay_seq) VALUES(?)").run(relaySeq);
-  else if ("leftOut" in did) {
+  if ("leftOut" in did) {
     const leaveOut = db.prepare(
       "INSERT INTO sync_relay_large_file_left_out_snapshots(relay_seq,ordinal) VALUES(?,?)",
     );
@@ -397,38 +411,6 @@ export function recordLargeFileChangeInTransaction(
       did.path,
       did.sha256,
     );
-}
-
-/**
- * Keeps what `outdated` answers, once the current files have taken in this
- * `moment.append`. Later operations can change them, so it can't be asked then.
- */
-export function recordOutdatedLargeFileOpInTransaction(
-  { db, largeFiles }: Pick<StorageContext, "db" | "largeFiles">,
-  workspaceId: string,
-  payloadJson: string,
-  relaySeq: number,
-): void {
-  if (!largeFiles.present) return;
-  const op = JSON.parse(payloadJson) as Record<string, unknown>;
-  const isLarge = (sha256: unknown) =>
-    typeof sha256 === "string" && largeFiles.holds(workspaceId, sha256);
-  const current = db.prepare(`SELECT blob_sha256 FROM sync_relay_current_files
-    WHERE workspace_id=? AND version_id=? AND path=? AND state_relay_seq<>?`);
-  const stayed = (path: unknown) =>
-    typeof path === "string" && typeof op.versionId === "string"
-      ? current.get(workspaceId, op.versionId, path, relaySeq)?.blob_sha256
-      : undefined;
-  const { payloadBeforePath: from, payloadAfterPath: to } = op;
-  const involved = [
-    op.payloadBeforeBlobSha256,
-    op.payloadAfterBlobSha256,
-    stayed(from),
-    stayed(to),
-  ].some(isLarge);
-  // One that took effect left nothing where it deleted, moved from or wrote.
-  if (involved && [from, to].some((path) => stayed(path) !== undefined))
-    db.prepare("INSERT INTO sync_relay_large_file_outdated_ops(relay_seq) VALUES(?)").run(relaySeq);
 }
 
 /** Not charged to the account: at most 1,000 short rows, gone within a day. */

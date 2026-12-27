@@ -17,15 +17,6 @@ afterEach(async () => {
   cleanupLiveDeliveryFixtures();
   vi.restoreAllMocks();
 });
-function deferred() {
-  let resolve!: () => void;
-  return {
-    promise: new Promise<void>((done) => {
-      resolve = done;
-    }),
-    resolve: () => resolve(),
-  };
-}
 const validateProjection = createLiveMarkdownJournalValidator(policy);
 const validateJournal: CapacityLiveAdmissionValidator = ({
   retainStateUpdate: _retainStateUpdate,
@@ -102,8 +93,8 @@ async function fixture(validate: CapacityLiveAdmissionValidator) {
   return { relay, capture, input, commit };
 }
 it("recaptures and revalidates an advanced cut while admitting the same delivery exactly once", async () => {
-  const entered = deferred(),
-    release = deferred();
+  const entered = Promise.withResolvers<void>(),
+    release = Promise.withResolvers<void>();
   const validate = vi.fn<CapacityLiveAdmissionValidator>(async (input) => {
     if (validate.mock.calls.length === 1) {
       entered.resolve();

@@ -195,7 +195,7 @@ fn a_released_tail_protects_its_lineage_while_its_retained_work_lacks_proof() {
         binding
     );
 
-    let (mut f, _, carried_deliveries) = resumed_after_catch_up(true, 1);
+    let (mut f, carried_deliveries) = resumed_after_catch_up(1);
     let seed = accept_seed(&mut f, 7);
     apply_carried(&mut f, &carried_deliveries[0]);
     host_document(&mut f, true, true);

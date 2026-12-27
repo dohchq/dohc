@@ -31,12 +31,6 @@ test("profiles a settled read of the 3 MiB Markdown document", async () => {
     await page.evaluate(
       () =>
         new Promise<void>((resolve) => {
-          const afterTwoFrames = () =>
-            requestAnimationFrame(() => requestAnimationFrame(() => resolve()));
-          if (typeof window.requestIdleCallback !== "function") {
-            afterTwoFrames();
-            return;
-          }
           window.requestIdleCallback(
             () => window.requestIdleCallback(() => resolve(), { timeout: 1_000 }),
             { timeout: 1_000 },

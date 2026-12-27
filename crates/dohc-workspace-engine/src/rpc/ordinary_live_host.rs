@@ -1,13 +1,14 @@
-use super::configured_live_host::IngressConfig;
+use super::configured_live_host::{IngressConfig, read_config};
 use crate::live_application_ingress::LiveApplicationIngress;
 use crate::{EngineService, LiveApplicationHostConfig};
 use dohc_engine_collab::live_update_application::ApplicationHostCoordinate;
 use dohc_engine_protocol::error::{ErrorCode, WireError};
+use dohc_engine_protocol::limits::MAX_WIRE_INTEGER;
 use dohc_engine_protocol::transport::{ConnectionOwner, RequestContext};
 use dohc_engine_protocol::wire::WorkspaceHandle;
 use serde::Deserialize;
 use serde_json::{Value, json};
-use std::{io::Read, path::Path, sync::Arc};
+use std::{path::Path, sync::Arc};
 
 /// Native main-process configuration. It enables no renderer RPC proxy.
 #[derive(Deserialize)]
@@ -24,24 +25,12 @@ pub struct OrdinaryLiveHostConfig {
 
 impl OrdinaryLiveHostConfig {
     pub fn read(path: &Path) -> Result<Self, WireError> {
-        let invalid = || {
+        read_config(path).map_err(|_| {
             WireError::new(
                 ErrorCode::InvalidParams,
                 "invalid ordinary live host configuration",
             )
-        };
-        if !path.is_absolute() {
-            return Err(invalid());
-        }
-        let file = std::fs::File::open(path).map_err(|_| invalid())?;
-        let mut bytes = Vec::new();
-        file.take(1_048_577)
-            .read_to_end(&mut bytes)
-            .map_err(|_| invalid())?;
-        if bytes.len() > 1_048_576 {
-            return Err(invalid());
-        }
-        serde_json::from_slice(&bytes).map_err(|_| invalid())
+        })
     }
 }
 
@@ -94,19 +83,13 @@ impl EngineService {
     pub fn ordinary_live_host(
         config: OrdinaryLiveHostConfig,
     ) -> Result<(Arc<Self>, ConnectionOwner, LiveApplicationIngress), WireError> {
-        Self::new().configure_ordinary_live_host(config)
-    }
-
-    pub(super) fn configure_ordinary_live_host(
-        self,
-        config: OrdinaryLiveHostConfig,
-    ) -> Result<(Arc<Self>, ConnectionOwner, LiveApplicationIngress), WireError> {
+        let service = Self::new();
         config
             .owner_outbox
             .validate()
             .map_err(super::error::map_owner_outbox)?;
-        if config.owner_outbox.max_pending_bytes > 9_007_199_254_740_991
-            || config.owner_outbox.max_pending_age_ms > 9_007_199_254_740_991
+        if config.owner_outbox.max_pending_bytes > MAX_WIRE_INTEGER as i64
+            || config.owner_outbox.max_pending_age_ms > MAX_WIRE_INTEGER as i64
         {
             return Err(WireError::new(
                 ErrorCode::InvalidParams,
@@ -122,7 +105,7 @@ impl EngineService {
                 "invalid ordinary live host bounds",
             ));
         }
-        let service = Arc::new(self);
+        let service = Arc::new(service);
         let ingress = LiveApplicationIngress::new(service.clone(), config.ingress.validate()?)?;
         ingress.validate_adoption_budget(config.max_adoption_bytes, config.max_adoption_events)?;
         let sync = config

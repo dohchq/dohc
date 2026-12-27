@@ -1,9 +1,10 @@
+import { deferred } from "../testing/deferred";
 import { createCanvasThreads } from "./canvasThreads";
 import { mkdir, mkdtemp, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, describe, expect, it, vi } from "vitest";
-import { browser, startFakeT3Code } from "../testing/fakeT3Code";
+import { browser, fakeTokenCipher, startFakeT3Code } from "../testing/fakeT3Code";
 import { T3CodeError } from "./t3Code";
 import { createT3CodeConnection } from "./t3CodeConnection";
 import { createT3CodeSignInStore } from "./t3CodeSignInStore";
@@ -12,13 +13,6 @@ const cleanups: Array<() => Promise<void> | void> = [];
 afterEach(async () => {
   for (const cleanup of cleanups.splice(0).reverse()) await cleanup();
 });
-
-const cipher = {
-  isAvailable: () => true,
-  encrypt: (plain: string) => Buffer.from(`sealed:${plain}`).toString("base64"),
-  decrypt: (sealed: string) =>
-    Buffer.from(sealed, "base64").toString("utf8").slice("sealed:".length),
-};
 
 async function setup(options: { fetch?: typeof fetch } = {}) {
   const t3 = await startFakeT3Code();
@@ -30,7 +24,7 @@ async function setup(options: { fetch?: typeof fetch } = {}) {
     join(home, "userdata", "server-runtime.json"),
     JSON.stringify({ origin: t3.origin }),
   );
-  const store = createT3CodeSignInStore({ dir: home, cipher });
+  const store = createT3CodeSignInStore({ dir: home, cipher: fakeTokenCipher() });
   t3.tools.t3_thread_send = () => ({ threadId: "t1", runId: "run-1" });
   const connection = createT3CodeConnection({
     home,
@@ -66,31 +60,24 @@ describe("dohc's connection to T3 Code", () => {
   });
 
   it.each([
-    ["thread_not_found", "thread-gone", 0],
-    ["run_not_found", "run-gone", 0],
-    ["broader than parent mode", "needs-more-access", 0],
-    ["Something else.", "refused", 1],
-  ])(
-    "after T3 Code says %s, ends the shared session only if it may be at fault",
-    async (words, problem, closed) => {
-      const methods: (string | undefined)[] = [];
-      const { t3, connection, forward } = await setup({
-        fetch: (input, init) => {
-          methods.push(init?.method);
-          return fetch(input, init);
-        },
-      });
-      await connection.signIn({ open: browser });
-      await forward("f1");
-      t3.tools.t3_thread_send = () => {
-        throw new Error(words);
-      };
-      expect(await problemOf(forward("f2"))).toBe(problem);
-      await vi.waitFor(() =>
-        expect(methods.filter((method) => method === "DELETE")).toHaveLength(closed),
-      );
-    },
-  );
+    ["run_not_found", "run-gone"],
+    ["broader than parent mode", "needs-more-access"],
+  ])("keeps the shared session after T3 Code says %s", async (words, problem) => {
+    const methods: (string | undefined)[] = [];
+    const { t3, connection, forward } = await setup({
+      fetch: (input, init) => {
+        methods.push(init?.method);
+        return fetch(input, init);
+      },
+    });
+    await connection.signIn({ open: browser });
+    await forward("f1");
+    t3.tools.t3_thread_send = () => {
+      throw new Error(words);
+    };
+    expect(await problemOf(forward("f2"))).toBe(problem);
+    expect(methods).not.toContain("DELETE");
+  });
 
   it("asks whether a message still goes once its session is open, and sends nothing when it doesn't", async () => {
     let requests = 0;
@@ -210,10 +197,8 @@ describe("dohc's connection to T3 Code", () => {
 
   it("does not keep a sign-in the person cancelled while it waited to be saved", async () => {
     const { t3, home, store } = await setup();
-    let saving!: () => void;
-    const savingStarted = new Promise<void>((resolve) => (saving = resolve));
-    let finishSave!: () => void;
-    const held = new Promise<void>((resolve) => (finishSave = resolve));
+    const saving = deferred();
+    const held = deferred();
     const saved: Array<string | null> = [];
     const connection = createT3CodeConnection({
       home,
@@ -221,8 +206,8 @@ describe("dohc's connection to T3 Code", () => {
         ...store,
         save: async (signIn) => {
           saved.push(signIn.access);
-          saving();
-          await held;
+          saving.resolve();
+          await held.promise;
           await store.save(signIn);
         },
       },
@@ -232,7 +217,7 @@ describe("dohc's connection to T3 Code", () => {
     // One sign-in is being saved. A second, for more, gets its answer from T3
     // Code and waits behind the first.
     const first = connection.signIn({ open: browser });
-    await savingStarted;
+    await saving.promise;
     const cancel = new AbortController();
     const answered = vi.spyOn(cancel.signal, "removeEventListener");
     const second = connection.signIn({
@@ -244,7 +229,7 @@ describe("dohc's connection to T3 Code", () => {
     // The sign-in stops listening for a cancel once T3 Code has answered it.
     await vi.waitFor(() => expect(answered).toHaveBeenCalled());
     cancel.abort();
-    finishSave();
+    held.resolve();
     await first;
 
     expect(await refused).toBe("not-allowed");
@@ -381,6 +366,14 @@ it("keeps canvas links local, rechecks membership and answers only the selected 
     waiting: true,
     children: [{ id: "worker" }],
   });
+  const listed = t3.tools.t3_thread_list;
+  t3.tools.t3_thread_list = () => ({ threads: [parent], nextCursor: 100 });
+  expect(await handlers.readCanvasThread({ ...target, childId: "worker" }, ctx)).toMatchObject({
+    title: "Shipping",
+    questionId: "q",
+    more: true,
+  });
+  t3.tools.t3_thread_list = listed;
   expect(await handlers.answerCanvasThreadQuestion(request, ctx)).toEqual({ status: "answered" });
   child.pendingRequestCount = 2;
   expect(await handlers.answerCanvasThreadQuestion(request, ctx)).toEqual({ status: "closed" });

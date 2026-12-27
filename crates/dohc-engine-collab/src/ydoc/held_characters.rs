@@ -192,13 +192,6 @@ impl Shown {
     fn punctuation(self) -> bool {
         matches!(self, Shown::Character(character) if is_punctuation(character))
     }
-
-    fn character(self) -> Option<char> {
-        match self {
-            Shown::Reference => None,
-            Shown::Character(character) => Some(character),
-        }
-    }
 }
 
 enum Cell {
@@ -1073,10 +1066,6 @@ impl<'a> Pairing<'a> {
             && matches!(self.cells.get(index + 1), Some(Cell::Opaque { written, .. }) if written == "~~")
     }
 
-    fn runs(&self, from: usize, to: usize) -> Vec<Run> {
-        backtick_runs(self.cells, &self.escaped, from, to, false, false)
-    }
-
     fn code_spans(&self, from: usize, to: usize) -> Vec<Vec<Backtick>> {
         let runs = backtick_runs(self.cells, &self.escaped, from, to, true, false);
         let mut spans = Vec::new();
@@ -1209,9 +1198,7 @@ impl<'a> Pairing<'a> {
         let punctuation_after = after.punctuation() && !after.is('~');
         if !star
             && !punctuation_after
-            && before
-                .and_then(Shown::character)
-                .is_some_and(is_letter_or_number)
+            && matches!(before, Some(Shown::Character(c)) if is_letter_or_number(c))
         {
             return Ok(None);
         }
@@ -1320,7 +1307,7 @@ impl<'a> Pairing<'a> {
     }
 
     fn hold_label_backticks(&mut self, from: usize, to: usize) {
-        let runs = self.runs(from, to);
+        let runs = backtick_runs(self.cells, &self.escaped, from, to, false, false);
         let Some(last) = runs.last() else {
             return;
         };

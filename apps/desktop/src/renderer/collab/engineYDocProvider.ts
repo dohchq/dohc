@@ -1,10 +1,12 @@
 import { registerYDocDelivery, type EditedFile } from "../pendingYDocDeliveries";
-import type { SharedDocumentOpenState } from "../../ipc/sharedDocumentOpenState";
 
 import * as Y from "yjs";
 import { EXCALIDRAW_SCENE_ROOTS } from "@dohc/workspace-contracts/live-documents";
 import type { ArtifactAssetDescriptor, SceneAssetFile } from "@dohc/workspace-engine-client";
-import type { AddEngineYDocImageResult } from "../../ipc/bridgeContract";
+import type {
+  AddEngineYDocImageResult,
+  OpenEngineYDocSessionResult,
+} from "../../ipc/bridgeContract";
 import { sameArtifactAssetDescriptor } from "../excalidrawAssets";
 import {
   YDOC_PENDING_MAX_BYTES,
@@ -56,49 +58,25 @@ function sameWitness(left: unknown[], right: unknown[]): boolean {
   return left.every((value, index) => value === right[index]);
 }
 
-// One name for one concept, shared by the transport's open answer and the
-// binding it produces (and re-exported from useEngineDoc.ts) — three inline
-// copies of the same shape could drift silently if a third operation joins
-// delete/move.
-export type EngineRemovalInProgress = {
-  operation: "delete" | "move";
-  message: string;
-};
+export type EngineRemovalInProgress = NonNullable<OpenEngineYDocSessionResult["removalInProgress"]>;
+
+interface LineageReplacement extends EngineYDocDelivery {
+  recoveredPaths: string[];
+  artifactAssets: readonly ArtifactAssetDescriptor[];
+  lineageGeneration: number;
+}
+
+interface OutgoingBatch {
+  update: Uint8Array;
+  sequence: number;
+  requestId: string;
+}
 
 export interface EngineYDocTransport {
   // Declare format-owned top-level roots before the initial engine update is
   // applied. This prevents Yjs from inferring an incompatible shared type.
   initializeDoc?(doc: Y.Doc): void;
-  // Open the engine session in main. An unqualified available:false means the
-  // caller may use the plain local editor. The refusal fields below are named
-  // no-downgrade outcomes: the caller must not expose a writable plain editor.
-  open(): Promise<{
-    available: boolean;
-    headSha256?: string | null;
-    initialUpdate?: Uint8Array;
-    objectId?: string;
-    versionId?: string;
-    artifactAssets?: readonly ArtifactAssetDescriptor[];
-    lineageGeneration?: number;
-    keptEditsPath?: string;
-    notInVersion?: boolean;
-    // Main could no longer resolve the live file at the path the renderer read.
-    documentUnavailable?: boolean;
-    captureHeld?: boolean;
-    outsideWriteWaiting?: boolean;
-    liveHostUnavailable?: boolean;
-    sharedWaiting?: SharedDocumentOpenState;
-    // A session for this document may still be the engine's —
-    // This available:false must not fall back to the plain editor.
-    engineMayHoldDocument?: boolean;
-    engineRefusedOpen?: { detail: string; message?: string };
-    // The canonical drawing has image records that conflict with storage.
-    // This terminal state stays read-only and must not offer a retry.
-    artifactAssetsInvalid?: boolean;
-    // A destructive operation owns this path for an interval. Falling back to
-    // the plain editor would let its autosave race that operation.
-    removalInProgress?: EngineRemovalInProgress;
-  }>;
+  open(): Promise<OpenEngineYDocSessionResult>;
   readArtifactAsset?(descriptor: ArtifactAssetDescriptor): Promise<{
     descriptor: ArtifactAssetDescriptor;
     bytes: Uint8Array;
@@ -131,15 +109,7 @@ export interface EngineYDocTransport {
   // A divergent relay base replaced this session's lineage. The payload is a
   // full state, not a delta: merging it into the old Y.Doc would preserve the
   // losing root and corrupt the winner.
-  onLineageReplacement(
-    listener: (input: {
-      update: Uint8Array;
-      recoveredPaths: string[];
-      artifactAssets: readonly ArtifactAssetDescriptor[];
-      head?: EngineYDocHead;
-      lineageGeneration: number;
-    }) => void | Promise<void>,
-  ): () => void;
+  onLineageReplacement(listener: (input: LineageReplacement) => void | Promise<void>): () => void;
   acknowledgeLineageReplacement(lineageGeneration: number): Promise<EngineYDocDelivery[]>;
   adoptOwner?(lineageGeneration: number): Promise<void>;
   onOwnerHandoff?(listener: (lineageGeneration: number) => void): () => void;
@@ -187,21 +157,14 @@ export class EngineYDocPendingLimitError extends Error {
   }
 }
 
-function isPermanentDeliveryError(error: unknown): boolean {
-  return (
-    error instanceof EngineYDocUpdateTooLargeError ||
-    error instanceof EngineYDocDeliveryRefusedError
-  );
-}
-
 interface EngineYDocBindOptions {
   // The file these edits belong to, so main can have them sent before it moves the file.
   target?: EditedFile;
   // A permanent delivery failure (an oversized update, or a refusal main
   // returned as data). The mirror's edits can no longer reach the engine, so
-  // the full canonical state is handed over before anything destroys it. The
+  // the handler must snapshot it synchronously before teardown. The
   // queue halts until a lineage replacement installs a writable winner.
-  onDeliveryFailure?: (snapshot: Uint8Array, error: unknown, source: Y.Doc) => void | Promise<void>;
+  onDeliveryFailure?: (error: unknown, source: Y.Doc) => void | Promise<void>;
   // Main can report a later update as saved while earlier edits still sit in
   // the batch queue or an unacknowledged delivery. Keep the owner informed
   // until every accepted local update has been acknowledged.
@@ -254,7 +217,17 @@ const timeoutBatchScheduler: EngineYDocBatchScheduler = {
   },
 };
 
-export interface EngineYDocBinding {
+export type EngineYDocBinding = EngineYDocSession &
+  (
+    | { readonly available: true; readonly doc: Y.Doc; readonly unavailable: null }
+    | {
+        readonly available: false;
+        readonly doc: null;
+        readonly unavailable: OpenEngineYDocSessionResult;
+      }
+  );
+
+interface EngineYDocSession {
   // The file head the doc's state was installed with, changed in the same
   // task as the state. Undefined while a source main sent without its head
   // waits for one.
@@ -269,31 +242,10 @@ export interface EngineYDocBinding {
   // count of installs. A replacement doc brings its head with
   // onDocumentReplaced instead.
   onHeadChanged(listener: () => void): () => void;
-  // The mirror Y.Doc the editor binds to, or null when the doc is not
-  // engine-backed (available:false) — the caller stays on the local autosave
-  // editor.
-  readonly doc: Y.Doc | null;
-  readonly available: boolean;
+  readonly liveHostUnavailable: boolean;
+  readonly sharedWaiting: NonNullable<OpenEngineYDocSessionResult["sharedWaiting"]> | null;
   readonly objectId: string | null;
   readonly versionId: string | null;
-  // The path is not in the version this workspace is on. The caller must stop
-  // editing the document, not downgrade it to the writable plain editor.
-  readonly notInVersion: boolean;
-  // Main could no longer resolve the live file at the path the renderer read.
-  readonly documentUnavailable: boolean;
-  readonly captureHeld?: boolean;
-  readonly outsideWriteWaiting?: boolean;
-  readonly liveHostUnavailable: boolean;
-  readonly sharedWaiting: SharedDocumentOpenState | null;
-  // A session for this document may still be the engine's. The
-  // caller keeps the document read-only with the reason stated and a retry
-  // offered — the same no-downgrade rule as notInVersion.
-  readonly engineMayHoldDocument: boolean;
-  readonly engineRefusedOpen: { detail: string; message?: string } | null;
-  readonly artifactAssetsInvalid: boolean;
-  // A delete or move owns the path for an interval. The caller keeps the
-  // document read-only and offers a fresh open after the interval ends.
-  readonly removalInProgress: EngineRemovalInProgress | null;
   readonly artifactAssets: readonly ArtifactAssetDescriptor[];
   readonly keptEditsPath: string | null;
   readArtifactAsset(descriptor: ArtifactAssetDescriptor): Promise<{
@@ -321,13 +273,6 @@ export async function bindEngineYDoc(
   batchScheduler: EngineYDocBatchScheduler = timeoutBatchScheduler,
   options: EngineYDocBindOptions = {},
 ): Promise<EngineYDocBinding> {
-  type LineageReplacement = {
-    update: Uint8Array;
-    recoveredPaths: string[];
-    artifactAssets: readonly ArtifactAssetDescriptor[];
-    head?: EngineYDocHead;
-    lineageGeneration: number;
-  };
   const replacementsBeforeOpen: LineageReplacement[] = [];
   let acceptReplacement: ((input: LineageReplacement) => Promise<void>) | null = null;
   // Main can announce a winner after it creates the session but before the
@@ -340,7 +285,7 @@ export async function bindEngineYDoc(
     }
     return acceptReplacement(input);
   });
-  let opened: Awaited<ReturnType<EngineYDocTransport["open"]>>;
+  let opened: OpenEngineYDocSessionResult;
   try {
     opened = await transport.open();
   } catch (error) {
@@ -352,18 +297,11 @@ export async function bindEngineYDoc(
     return {
       doc: null,
       available: false,
-      objectId: null,
-      versionId: null,
-      notInVersion: opened.notInVersion === true,
-      documentUnavailable: opened.documentUnavailable === true,
-      captureHeld: opened.captureHeld === true,
-      outsideWriteWaiting: opened.outsideWriteWaiting === true,
+      unavailable: opened,
       liveHostUnavailable: opened.liveHostUnavailable === true,
       sharedWaiting: opened.sharedWaiting ?? null,
-      engineMayHoldDocument: opened.engineMayHoldDocument === true,
-      engineRefusedOpen: opened.engineRefusedOpen ?? null,
-      artifactAssetsInvalid: opened.artifactAssetsInvalid === true,
-      removalInProgress: opened.removalInProgress ?? null,
+      objectId: null,
+      versionId: null,
       artifactAssets: [],
       keptEditsPath: null,
       lastSave: null,
@@ -460,16 +398,8 @@ export async function bindEngineYDoc(
       scheduledFlush = null;
     }
     discardPendingUpdates();
-    const refusedDoc = doc;
     try {
-      // The full state, not the failed delta: it also covers every edit made
-      // while the failed delivery was in flight, and it survives the mirror's
-      // destruction.
-      const handed = options.onDeliveryFailure?.(
-        Y.encodeStateAsUpdate(refusedDoc),
-        error,
-        refusedDoc,
-      );
+      const handed = options.onDeliveryFailure?.(error, doc);
       void Promise.resolve(handed)
         .catch((captureError: unknown) => {
           recoveryError = captureError;
@@ -484,11 +414,7 @@ export async function bindEngineYDoc(
   };
 
   const applyLocalUpdateUntilAcknowledged = async (
-    batch: {
-      update: Uint8Array;
-      sequence: number;
-      requestId: string;
-    },
+    batch: OutgoingBatch,
     batchGeneration: number,
   ): Promise<void> => {
     try {
@@ -502,11 +428,7 @@ export async function bindEngineYDoc(
   };
 
   const deliverBatchUntilAcknowledged = async (
-    batch: {
-      update: Uint8Array;
-      sequence: number;
-      requestId: string;
-    },
+    batch: OutgoingBatch,
     batchGeneration: number,
   ): Promise<void> => {
     if (localUpdatesRefused) return;
@@ -527,7 +449,7 @@ export async function bindEngineYDoc(
         batchDelayMs = typeof delay === "number" ? delay : 0;
         return;
       } catch (error) {
-        if (isPermanentDeliveryError(error)) {
+        if (error instanceof EngineYDocDeliveryRefusedError) {
           refuseLocalUpdates(error);
           return;
         }
@@ -696,7 +618,7 @@ export async function bindEngineYDoc(
   const replacementListeners = new Set<(replacement: Y.Doc, recoveredPaths: string[]) => void>();
   const retiredDocs = new Set<Y.Doc>();
   let replacementHandoff: Promise<void> | null = null;
-  let artifactAssets = opened.artifactAssets ?? [];
+  let artifactAssets: readonly ArtifactAssetDescriptor[] = opened.artifactAssets ?? [];
   // An image added since the open, here or on another device, belongs to this
   // document's recovery as much as one it opened with.
   const noteAsset = (asset: ArtifactAssetDescriptor, generation: number): void => {
@@ -801,6 +723,9 @@ export async function bindEngineYDoc(
       return doc;
     },
     available: true,
+    unavailable: null,
+    liveHostUnavailable: false,
+    sharedWaiting: null,
     get headSha256() {
       return head;
     },
@@ -816,14 +741,6 @@ export async function bindEngineYDoc(
     },
     objectId: opened.objectId ?? null,
     versionId: opened.versionId ?? null,
-    notInVersion: false,
-    documentUnavailable: false,
-    liveHostUnavailable: false,
-    sharedWaiting: null,
-    engineMayHoldDocument: false,
-    engineRefusedOpen: null,
-    artifactAssetsInvalid: false,
-    removalInProgress: null,
     get artifactAssets() {
       return artifactAssets;
     },

@@ -69,9 +69,7 @@ function tileLabel(tile: VisibleTile, target: TargetKind | undefined): string {
   const parts = [coord, tile.terrain ?? "plains", factionName(tile.ownerSeat)];
   if (tile.terrain !== "mountain") parts.push(`${units} unit${units === 1 ? "" : "s"}`);
   if (tile.fortified) parts.push("fortified");
-  if (target === "attack") parts.push("attack target");
-  if (target === "move") parts.push("move target");
-  if (target === "claim") parts.push("claim target");
+  if (target) parts.push(target + " target");
   return parts.join(", ");
 }
 
@@ -107,16 +105,10 @@ export function HexBoard({
       const { x, y } = hexCenter(tile.q, tile.r);
       return { tile, key: hexKeyOf(tile.q, tile.r), x, y, face: hexPoints(x, y, HEX_SIZE - 1) };
     });
-    let minX = -200;
-    let maxX = 200;
-    let minY = -180;
-    let maxY = 180;
-    if (positioned.length > 0) {
-      minX = Math.min(...positioned.map((p) => p.x)) - HEX_SIZE - 8;
-      maxX = Math.max(...positioned.map((p) => p.x)) + HEX_SIZE + 8;
-      minY = Math.min(...positioned.map((p) => p.y)) - HEX_SIZE - 26;
-      maxY = Math.max(...positioned.map((p) => p.y)) + HEX_SIZE + SKIRT + 10;
-    }
+    const minX = Math.min(...positioned.map((p) => p.x)) - HEX_SIZE - 8;
+    const maxX = Math.max(...positioned.map((p) => p.x)) + HEX_SIZE + 8;
+    const minY = Math.min(...positioned.map((p) => p.y)) - HEX_SIZE - 26;
+    const maxY = Math.max(...positioned.map((p) => p.y)) + HEX_SIZE + SKIRT + 10;
     const byKey = new Map(positioned.map((p) => [p.key, p]));
     return { positioned, byKey, minX, minY, width: maxX - minX, height: maxY - minY };
   }, [tiles]);
@@ -129,13 +121,9 @@ export function HexBoard({
         layout.positioned[0]?.key ??
         null);
 
-  const arrow = useMemo(() => {
-    if (!lastMove?.fromHex || !lastMove.toHex) return null;
-    const from = layout.byKey.get(lastMove.fromHex);
-    const to = layout.byKey.get(lastMove.toHex);
-    if (!from || !to) return null;
-    return arrowPath(from, to);
-  }, [lastMove, layout.byKey]);
+  const fromHex = lastMove?.fromHex && layout.byKey.get(lastMove.fromHex);
+  const toHex = lastMove?.toHex && layout.byKey.get(lastMove.toHex);
+  const arrow = fromHex && toHex ? arrowPath(fromHex, toHex) : null;
 
   const moveCursor = (
     event: KeyboardEvent<SVGPolygonElement>,
@@ -426,15 +414,20 @@ export function HexBoard({
                 points={hexPoints(x, y, HEX_SIZE - 0.5)}
                 data-hex={key}
                 data-visible={tile.visible ? "true" : "false"}
-                data-owner={tile.ownerSeat ?? "neutral"}
-                data-terrain={tile.terrain ?? "fog"}
                 data-target={target ?? undefined}
                 data-interactive={interactive ? "true" : "false"}
                 role={interactive ? "button" : undefined}
                 tabIndex={interactive ? (key === tabStop ? 0 : -1) : undefined}
                 aria-label={tileLabel(tile, target)}
                 aria-pressed={interactive ? selectedHex === key || targetHex === key : undefined}
-                onClick={interactive ? () => onActivate(tile, "pointer") : undefined}
+                onClick={
+                  interactive
+                    ? () => {
+                        anchorX.current = null;
+                        onActivate(tile, "pointer");
+                      }
+                    : undefined
+                }
                 onPointerEnter={interactive ? () => onHover(key) : undefined}
                 onFocus={interactive ? () => onCursor(key) : undefined}
                 onKeyDown={

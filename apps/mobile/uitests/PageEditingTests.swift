@@ -5,6 +5,16 @@ import XCTest
 // page, and Done ends editing. Screenshots are kept in the result bundle for the design review.
 final class PageEditingTests: XCTestCase {
   @MainActor
+  private func launchPage(_ arguments: [String] = [], file: StaticString = #filePath, line: UInt = #line) -> (XCUIApplication, XCUIElement) {
+    let app = XCUIApplication()
+    app.launchArguments += ["-dohcTestRoute", "page"] + arguments
+    app.launch()
+    let page = app.webViews.firstMatch
+    XCTAssertTrue(page.textViews.firstMatch.waitForExistence(timeout: 45), "The page's editable body should appear", file: file, line: line)
+    return (app, page)
+  }
+
+  @MainActor
   private func keep(_ app: XCUIApplication, _ name: String) {
     let theme = XCUIDevice.shared.appearance == .dark ? "dark" : "light"
     let shot = XCTAttachment(screenshot: app.screenshot())
@@ -45,11 +55,7 @@ final class PageEditingTests: XCTestCase {
   // A tap low on the page puts the caret where the keyboard will be, so the page scrolls just enough to show it.
   @MainActor
   func testTypingNearTheBottomStaysAboveTheKeyboard() {
-    let app = XCUIApplication()
-    app.launchArguments += ["-dohcTestRoute", "page"]
-    app.launch()
-    let page = app.webViews.firstMatch
-    XCTAssertTrue(page.textViews.firstMatch.waitForExistence(timeout: 45), "The page's editable body should appear")
+    let (app, page) = launchPage()
     page.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.92)).tap()
     let keyboard = app.keyboards.firstMatch
     XCTAssertTrue(keyboard.waitForExistence(timeout: 15), "A tap should bring up the on-screen keyboard")
@@ -65,11 +71,7 @@ final class PageEditingTests: XCTestCase {
   func testSwitchingToTheEmojiKeyboardKeepsTheLineAboveIt() throws {
     // Skipped, so this covers nothing until it is re-enabled. Not covered, not passed.
     throw XCTSkip("Not covered: the system's emoji keyboard crashes iMessageAppsViewService in this simulator (iMessageAppsViewService-2026-11-06-015440.ips)")
-    let app = XCUIApplication()
-    app.launchArguments += ["-dohcTestRoute", "page"]
-    app.launch()
-    let page = app.webViews.firstMatch
-    XCTAssertTrue(page.textViews.firstMatch.waitForExistence(timeout: 45), "The page's editable body should appear")
+    let (app, page) = launchPage()
     page.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.92)).tap()
     let keyboard = app.keyboards.firstMatch
     XCTAssertTrue(keyboard.waitForExistence(timeout: 15), "A tap should bring up the on-screen keyboard")
@@ -91,11 +93,7 @@ final class PageEditingTests: XCTestCase {
   func testPastedEmojiReachThePageWhole() {
     let emoji = "Pasted 👋🏽 🇵🇹 👨‍👩‍👧 here."
     UIPasteboard.general.string = emoji
-    let app = XCUIApplication()
-    app.launchArguments += ["-dohcTestRoute", "page"]
-    app.launch()
-    let page = app.webViews.firstMatch
-    XCTAssertTrue(page.textViews.firstMatch.waitForExistence(timeout: 45), "The page's editable body should appear")
+    let (app, page) = launchPage()
     // The quote sits low on the page, where the keyboard comes up. A tap at its start puts the caret there.
     let quote = page.staticTexts["Sam: bring the adapter. Portugal uses type F."]
     XCTAssertTrue(quote.waitForExistence(timeout: 15))
@@ -131,11 +129,7 @@ final class PageEditingTests: XCTestCase {
   // own container to the top.
   @MainActor
   func testStatusBarTapScrollsThePageToTheTop() {
-    let app = XCUIApplication()
-    app.launchArguments += ["-dohcTestRoute", "page"]
-    app.launch()
-    let page = app.webViews.firstMatch
-    XCTAssertTrue(page.textViews.firstMatch.waitForExistence(timeout: 45), "The page's editable body should appear")
+    let (app, page) = launchPage()
     let title = page.staticTexts["packing-list"]
     XCTAssertTrue(title.waitForExistence(timeout: 15))
     let top = title.frame.minY
@@ -178,11 +172,7 @@ final class PageEditingTests: XCTestCase {
   // the first tap can leave the caret at the top of the page, with or without the tint, which is a bug of its own.
   @MainActor
   func testAnEditFromElsewhereArrivesWithoutInterruptingTyping() {
-    let app = XCUIApplication()
-    app.launchArguments += ["-dohcTestRoute", "page", "-dohcDemo", "page-arrivals"]
-    app.launch()
-    let page = app.webViews.firstMatch
-    XCTAssertTrue(page.textViews.firstMatch.waitForExistence(timeout: 45), "The page's editable body should appear")
+    let (app, page) = launchPage(["-dohcDemo", "page-arrivals"])
     let line = page.staticTexts["Walking shoes, already broken in"]
     XCTAssertTrue(line.waitForExistence(timeout: 15))
     let end = line.coordinate(withNormalizedOffset: CGVector(dx: 0.95, dy: 0.5))
@@ -209,11 +199,7 @@ final class PageEditingTests: XCTestCase {
   // view. The line sits just above the keyboard; its word's end handle is at the bottom of the line.
   @MainActor
   func testDraggingASelectionHandleOntoTheKeyboardScrollsThePage() {
-    let app = XCUIApplication()
-    app.launchArguments += ["-dohcTestRoute", "page"]
-    app.launch()
-    let page = app.webViews.firstMatch
-    XCTAssertTrue(page.textViews.firstMatch.waitForExistence(timeout: 45), "The page's editable body should appear")
+    let (app, page) = launchPage()
     let title = page.staticTexts["packing-list"]
     let line = page.staticTexts["Walking shoes, already broken in"]
     XCTAssertTrue(line.waitForExistence(timeout: 15))

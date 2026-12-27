@@ -117,21 +117,12 @@ function harness() {
   let filesLifecycle: ReturnType<typeof createShareMountCommands>["filesLifecycle"] | undefined;
 
   const files: ShareViewFiles = {
-    lookup: vi.fn(async () => ({ files: [], folders: [] })),
-    linksEdges: vi.fn(async () => ({
-      versionId: "main",
-      files: [],
-      entries: [],
-      unchecked: [],
-      complete: true,
-      indexBuilding: false,
-      mountsCovered: true,
-      nextCursor: null,
-    })),
-    linksIn: vi.fn(async () => null),
-    linksResolve: vi.fn(async () => ({ versionId: "main", results: [], mountsCovered: true })),
-    narrow: vi.fn(async () => undefined),
-    end: vi.fn(async () => undefined),
+    lookup: vi.fn(),
+    linksEdges: vi.fn(),
+    linksIn: vi.fn(),
+    linksResolve: vi.fn(),
+    narrow: vi.fn(),
+    end: vi.fn(),
     mount: vi.fn(async (_lease, target: PreparedShareViewFilesMount) => {
       events.push("files:mount");
       await withLiveMountOwner(target, (owner) => filesLifecycle!.createMount(owner, target));
@@ -140,28 +131,8 @@ function harness() {
         changedPaths: 2,
       } as Awaited<ReturnType<ShareViewFiles["mount"]>>;
     }),
-    reconcile: vi.fn(async () => {
-      events.push("files:reconcile");
-      return {
-        kind: "refresh",
-        outcome: { status: "unchanged", changedPaths: 0 },
-      } as Awaited<ReturnType<ShareViewFiles["reconcile"]>>;
-    }),
-    unmount: vi.fn(async (_lease, target) => {
-      events.push("files:unmount");
-      const mount = mounts.find((candidate) => candidate.shareId === target.shareId)!;
-      const active = preparedTarget({
-        shareId: mount.shareId,
-        mountLabel: mount.label,
-        rootPath: `${WORKSPACE.rootPath}/shared-with-me/${mount.label}`,
-        granterEmail: mount.granterEmail,
-        relayUrl: mount.relayUrl,
-        recipientEmail: mount.recipientEmail ?? null,
-        grantedSelector: mount.grantedSelector,
-        ended: mount.ended === true,
-      });
-      return withLiveMountOwner(active, (owner) => filesLifecycle!.removeMount(owner, active));
-    }),
+    reconcile: vi.fn(),
+    unmount: vi.fn(),
     change: vi.fn(),
     read: vi.fn(),
     list: vi.fn(),
@@ -231,13 +202,28 @@ function harness() {
     get mounts() {
       return mounts;
     },
-    set mounts(next: unknown[]) {
-      mounts = next as ShareMountRecord[];
-    },
   };
 }
 
 describe("share mount commands", () => {
+  it("keeps the metadata and recipient needed for file references after mounting", async () => {
+    const h = harness();
+    const receivedIdentity = {
+      receivedSource: "share-source:v1:" + "a".repeat(64),
+      grantId: "grant",
+      generation: 1,
+    };
+    const credentials = await h.dependencies.loadCredentials();
+    h.dependencies.loadCredentials = async () => ({ ...credentials!, userId: "recipient" });
+    h.dependencies.fetchInfo = async () => ({
+      granterEmail: "alex@example.com",
+      selector: SELECTOR,
+      receivedIdentity,
+    });
+    await h.commands.mount({ workspace: WORKSPACE, shareCode: SHARE_CODE, assertCurrent });
+    expect(h.mounts).toMatchObject([{ recipientUserId: "recipient", receivedIdentity }]);
+  });
+
   it("fails closed before relay access for invalid or cross-relay share codes", async () => {
     const invalid = harness();
     await expect(

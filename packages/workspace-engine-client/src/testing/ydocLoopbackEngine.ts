@@ -136,93 +136,15 @@ function lineageKey(workspace: string, versionId: string, objectId: string): str
   return `${workspace}\u0000${versionId}\u0000${objectId}`;
 }
 
-function unsettledCloseRefusal(): Error {
-  return Object.assign(new Error("ydoc-unsettled-close"), {
-    wireError: {
-      code: "INVALID_PARAMS",
-      message: "ydoc-unsettled-close",
-      retry: "no",
-    },
-  });
-}
-
-// The literal from crates/dohc-workspace-engine/src/lib.rs's
-// `CollabError::ObjectAliasCollision` mapping.
-function objectAliasCollisionRefusal(): Error {
-  return Object.assign(new Error("ydoc-object-alias-collision"), {
-    wireError: {
-      code: "INVALID_PARAMS",
-      message: "ydoc-object-alias-collision",
-      retry: "no",
-    },
-  });
-}
-
-// `CollabError::NoMarker` has no specific message mapping in
-// crates/dohc-workspace-engine/src/lib.rs — it falls through to the
-// generic InvalidParams tail, so this is the literal the wire actually
-// carries.
-function noMarkerRefusal(): Error {
-  return Object.assign(new Error("workspace operation failed"), {
-    wireError: {
-      code: "INVALID_PARAMS",
-      message: "workspace operation failed",
-      retry: "no",
-    },
-  });
-}
-
-// The literal from crates/dohc-workspace-engine/src/lib.rs: a seed declared
-// on anything but the first update of a lineage-absent session.
-function seedNotFirstUpdateRefusal(): Error {
-  return Object.assign(new Error("seed-not-first-update"), {
-    wireError: {
-      code: "INVALID_PARAMS",
-      message: "seed-not-first-update",
-      retry: "no",
-    },
+function refusal(message: string): Error {
+  return Object.assign(new Error(message), {
+    wireError: { code: "INVALID_PARAMS", message, retry: "no" },
   });
 }
 
 // The engine's in-band cap (`INBAND_CONTENT_CAP_BYTES`,
 // crates/dohc-engine-domain/src/store.rs). A seed past it travels as a blob.
 const INBAND_CONTENT_CAP_BYTES = 48 * 1024;
-
-// The literal from crates/dohc-workspace-engine/src/rpc/ydoc.rs: a seed past
-// the in-band cap and past the open's `seedLimitBytes`.
-function seedTooLargeRefusal(): Error {
-  return Object.assign(new Error("ydoc-seed-too-large"), {
-    wireError: {
-      code: "INVALID_PARAMS",
-      message: "ydoc-seed-too-large",
-      retry: "no",
-    },
-  });
-}
-
-// An update whose expected claim is not the session's
-// (`CollabError::LineageWriteStale`). Loopback lineages stay unclaimed.
-function lineageStaleRefusal(): Error {
-  return Object.assign(new Error("ydoc-lineage-stale"), {
-    wireError: {
-      code: "INVALID_PARAMS",
-      message: "ydoc-lineage-stale",
-      retry: "no",
-    },
-  });
-}
-
-// A journal write whose idempotency key already recorded other content
-// (`CollabError::IdempotencyKeyReused`).
-function idempotencyKeyReuseRefusal(): Error {
-  return Object.assign(new Error("idempotency-key-reuse-mismatch"), {
-    wireError: {
-      code: "INVALID_PARAMS",
-      message: "idempotency-key-reuse-mismatch",
-      retry: "no",
-    },
-  });
-}
 
 function optionalBoolean(object: JsonObject, key: string): boolean | undefined {
   const value = object[key];
@@ -405,7 +327,6 @@ export class YdocLoopbackEngine implements EngineTransport {
       );
     }
     entry.regime = "replicated";
-    this.lineages.set(key, entry);
   }
 
   onEvent(handler: (event: Event) => void): () => void {
@@ -560,7 +481,7 @@ export class YdocLoopbackEngine implements EngineTransport {
       // reserve one pre-commit, so it refuses instead of grafting onto the
       // renamed file's lineage (actor.rs ydoc_open_state_on_store).
       if (this.objectHasLiveAliasElsewhere(request.workspace, fileLookupKey, derived)) {
-        throw objectAliasCollisionRefusal();
+        throw refusal("ydoc-object-alias-collision");
       }
       objectId = derived;
     }
@@ -609,7 +530,7 @@ export class YdocLoopbackEngine implements EngineTransport {
       seedBytes > INBAND_CONTENT_CAP_BYTES &&
       (typeof seedLimitBytes !== "number" || seedBytes > seedLimitBytes)
     ) {
-      throw seedTooLargeRefusal();
+      throw refusal("ydoc-seed-too-large");
     }
     const seedBlobSha256 =
       seed !== undefined && seedBytes > INBAND_CONTENT_CAP_BYTES ? sha256(seed) : undefined;
@@ -655,9 +576,8 @@ export class YdocLoopbackEngine implements EngineTransport {
           ? {
               ...(seedContent !== undefined ? { seedContent } : { seedBlobSha256 }),
               seedClientId: seedClientId(seedFields, seedSchemaVersion),
-              ...(seedSchemaVersion === 2 ? { seedSchemaVersion } : {}),
-              ...(seedSchemaVersion === 2 && contentKind === "richdoc"
-                ? { reshapedSeedClientId: reshapedSeedClientId(seedFields) }
+              ...(seedSchemaVersion === 2
+                ? { seedSchemaVersion, reshapedSeedClientId: reshapedSeedClientId(seedFields) }
                 : {}),
             }
           : !lineage && file?.head !== "present" && seedSchemaVersion === 2
@@ -681,7 +601,8 @@ export class YdocLoopbackEngine implements EngineTransport {
     if (expectedClaim !== null && typeof expectedClaim !== "string") {
       throw new Error("ydoc.recordUpdate params.expectedLineageClaimId is required.");
     }
-    if (expectedClaim !== null) throw lineageStaleRefusal();
+    // Loopback lineages stay unclaimed, so any expected claim is stale.
+    if (expectedClaim !== null) throw refusal("ydoc-lineage-stale");
     optionalString(params, "actorOriginId");
     const seed = optionalBoolean(params, "seed") ?? false;
     // A seed can only be the first update of a lineage-absent session —
@@ -695,11 +616,11 @@ export class YdocLoopbackEngine implements EngineTransport {
     ]);
     const recorded = this.recordRequests.get(request.idempotencyKey);
     if (recorded !== undefined) {
-      if (recorded.payload !== payload) throw idempotencyKeyReuseRefusal();
+      if (recorded.payload !== payload) throw refusal("idempotency-key-reuse-mismatch");
       return recorded.result;
     }
     if (seed && !(session.lineageAbsentAtOpen && session.firstUpdatePending)) {
-      throw seedNotFirstUpdateRefusal();
+      throw refusal("seed-not-first-update");
     }
     const validationDoc = declaredDoc(session.contentKind);
     Y.applyUpdate(validationDoc, Y.encodeStateAsUpdate(session.doc));
@@ -739,7 +660,8 @@ export class YdocLoopbackEngine implements EngineTransport {
     // this; this guards the explicit settle:true override, and the direct
     // `ydoc.settle` RPC, which share this same path.
     if (session.lineageAbsentAtOpen && session.firstUpdatePending) {
-      throw noMarkerRefusal();
+      // The daemon maps NoMarker to its generic INVALID_PARAMS message.
+      throw refusal("workspace operation failed");
     }
     // A session with no edits settles without writing: the lineage's
     // whole history is the one declared seed and the captured file still
@@ -866,7 +788,7 @@ export class YdocLoopbackEngine implements EngineTransport {
         capturedFile.head === "present" &&
         sha256(capturedFile.content) === entry.seedSourceSha;
       if (entry.lastSettledSha !== currentSha && !coveredByCapture && !coveredBySeedOnly) {
-        throw unsettledCloseRefusal();
+        throw refusal("ydoc-unsettled-close");
       }
       this.lineages.delete(key);
     }

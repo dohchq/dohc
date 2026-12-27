@@ -8,14 +8,13 @@ import {
 } from "@dohc/workspace-contracts/canvas";
 import { phonePageUrl } from "@dohc/workspace-contracts/browser-url";
 import { isSharedWithMePath } from "@dohc/workspace-contracts/workspace-paths";
-import { isFolderMarkerPath } from "@dohc/security-contract/access-rules";
 import type { WorkTarget } from "@dohc/workspace-engine-client/daemon";
 import {
   PHONE_WORK_REFERENCE_BATCH,
   phoneWire,
   type WorkDestination,
 } from "@dohc/workspace-contracts/phone-reads";
-import { currentAccountFeedCursor, hiddenFile, pathShown, threadShownByLog } from "./accountFeed";
+import { currentAccountFeedCursor, hiddenFile, fileShown, threadShownByLog } from "./accountFeed";
 import { badRequest, RelayError } from "./errors";
 import type { PhoneApps } from "./phoneApps";
 import { phoneFileChange } from "./phoneFileChanges";
@@ -56,10 +55,6 @@ function parseReferences(args: unknown) {
     throw badRequest("Each work reference is 43 letters, digits, `-` or `_`.");
   return { references: [...new Set(references as string[])], canvas };
 }
-
-/** A path a phone read shows: never a secret, ignored or folder-marker file. */
-const fileShown = (path: string | null): path is string =>
-  path !== null && !isFolderMarkerPath(path) && pathShown(path);
 
 /**
  * Chat can link to a record's containing table. A canvas must resolve the placed source itself.

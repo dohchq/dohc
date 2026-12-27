@@ -29,10 +29,8 @@ import {
 } from "./engineYDocSessionIpc";
 import { CHANNELS } from "../ipc/channels";
 import { resolveWorkspaceDocument } from "./workspaceAssets";
-import { createPhysicalWorkspaceRemoval, createWorkspaceForget } from "./physicalWorkspaceRemoval";
+import { forgettableWorkspace } from "../testing/forgettableWorkspace";
 import type { RegistryEntry } from "./registryStore";
-import { createWorkspaceAuthorityOwner } from "./workspaceAuthorityOwner";
-import { RendererWorkspaceSessionOwner } from "../window/rendererWorkspaceSessionOwner";
 import { windowShowsWorkspace } from "../window/workspaceWindowReuse";
 
 import { deferred } from "../testing/deferred";
@@ -41,34 +39,19 @@ const AUTHORITY_ID = Symbol("attachment-a");
 
 class FakeSender implements EngineYDocIpcSender {
   readonly sent: Array<{ channel: string; payload: unknown }> = [];
-  readonly #destroyedListeners: Array<() => void> = [];
-  #destroyed = false;
-  #sendError: Error | null = null;
 
   constructor(readonly id: number) {}
 
   isDestroyed(): boolean {
-    return this.#destroyed;
+    return false;
   }
 
   send(channel: string, payload: unknown): void {
-    if (this.#destroyed) throw new Error("sender destroyed");
-    if (this.#sendError) throw this.#sendError;
     this.sent.push({ channel, payload });
   }
 
-  once(event: "destroyed", listener: () => void): this {
-    if (event === "destroyed") this.#destroyedListeners.push(listener);
+  once(): this {
     return this;
-  }
-
-  destroy(): void {
-    this.#destroyed = true;
-    for (const listener of this.#destroyedListeners) listener();
-  }
-
-  failSendsWith(error: Error | null): void {
-    this.#sendError = error;
   }
 }
 
@@ -138,8 +121,6 @@ interface TestHarnessOptions {
   rendererWorkspaceId?: string;
   sharedCaptureFor?: Parameters<typeof createEngineYDocSessionIpc>[0]["sharedCaptureFor"];
   ownerDraftState?: Parameters<typeof createEngineYDocSessionIpc>[0]["ownerDraftState"];
-  onPendingShareMayChange?: (workspaceId: string) => void;
-  onOwnerOpened?: (workspaceId: string, path: string) => void;
   releaseIdleLiveHosting?: Parameters<
     typeof createEngineYDocSessionIpc
   >[0]["releaseIdleLiveHosting"];
@@ -172,7 +153,6 @@ function harness(session = providerSession(), options: TestHarnessOptions = {}) 
   let generation = 1;
   let retired = false;
   let readOnly = false;
-  let person = "person-local";
   let capturedOpen: Parameters<EngineYDocSessionCapture["openYDocSession"]>[0] | undefined;
   const capture: EngineYDocSessionCapture = {
     openYDocSession: vi.fn(async (input) => {
@@ -180,13 +160,10 @@ function harness(session = providerSession(), options: TestHarnessOptions = {}) 
       return session;
     }),
   };
-  const onError = vi.fn();
-  const onLiveEditsPaused = vi.fn();
   const onAgentEditShown = vi.fn();
   const ipc = createEngineYDocSessionIpc({
-    onLiveEditsPaused,
     onAgentEditShown,
-    localPersonId: () => person,
+    localPersonId: () => "person-local",
     sessionFor: () =>
       retired
         ? undefined
@@ -207,18 +184,14 @@ function harness(session = providerSession(), options: TestHarnessOptions = {}) 
     isSharedView: () => readOnly,
     sharedCaptureFor: options.sharedCaptureFor,
     ownerDraftState: options.ownerDraftState,
-    onPendingShareMayChange: options.onPendingShareMayChange,
-    onOwnerOpened: options.onOwnerOpened,
     releaseIdleLiveHosting: options.releaseIdleLiveHosting,
     livePaused: options.livePaused,
     resolveDocumentPath,
-    onError,
+    onError: vi.fn(),
   });
   return {
     ipc,
     capture,
-    onError,
-    onLiveEditsPaused,
     onAgentEditShown,
     session,
     capturedOpen: () => capturedOpen,
@@ -231,9 +204,6 @@ function harness(session = providerSession(), options: TestHarnessOptions = {}) 
     setReadOnly: (next: boolean) => {
       readOnly = next;
     },
-    setPerson: (next: string) => {
-      person = next;
-    },
   };
 }
 
@@ -243,6 +213,21 @@ const openPayload = {
   path: "notes/a.md",
 };
 const DOCUMENT = { workspaceId: openPayload.workspaceId, path: openPayload.path };
+
+function sendEdit(
+  h: ReturnType<typeof harness>,
+  sender: FakeSender,
+  seq: number,
+  update = new Uint8Array([1]),
+) {
+  return h.ipc.applyUpdate(sender, {
+    sessionId: openPayload.sessionId,
+    update,
+    lineageGeneration: 1,
+    requestId: "11111111-1111-4111-8111-111111111111",
+    seq,
+  });
+}
 
 describe("engine Y.Doc IPC adapter", () => {
   it("delivers a head in the same event as the update it was read with, only to the current renderer session", async () => {
@@ -292,18 +277,12 @@ describe("engine Y.Doc IPC adapter", () => {
     expect(h.ipc.showsLive(AUTHORITY_ID, openPayload.path)).toBe(true);
     expect(h.ipc.showsLive(Symbol("other attachment"), openPayload.path)).toBe(false);
     expect(h.ipc.showsLive(AUTHORITY_ID, `other-${openPayload.path}`)).toBe(false);
-    const update = {
-      sessionId: openPayload.sessionId,
-      update: new Uint8Array([0, 0]),
-      seq: 1,
-      lineageGeneration: 1,
-      requestId: "11111111-1111-4111-8111-111111111111",
-    };
-    expect(h.ipc.applyUpdate(sender, update)).toEqual({ accepted: true });
+    const update = new Uint8Array([0, 0]);
+    expect(sendEdit(h, sender, 1, update)).toEqual({ accepted: true });
     expect(shared.applyLocalUpdate).toHaveBeenCalledOnce();
     live = false;
     expect(h.ipc.showsLive(AUTHORITY_ID, openPayload.path)).toBe(false);
-    expect(h.ipc.applyUpdate(sender, { ...update, seq: 2 })).toEqual({
+    expect(sendEdit(h, sender, 2, update)).toEqual({
       accepted: false,
       reason: "read-only",
     });
@@ -362,7 +341,18 @@ describe("engine Y.Doc IPC adapter", () => {
       restoreFenceGeneration: 1,
     });
     const payload = { sessionId: openPayload.sessionId, lineageGeneration: 1 };
+    // An old flush finishing after cancellation cannot unlock the next handoff.
+    const cancelled = new AbortController();
+    const first = owner.prepareHandoff(cancelled.signal);
+    const oldFlush = deferred<void>();
+    nativeOwner.flush.mockImplementationOnce(() => oldFlush.promise);
+    const stale = h.ipc.prepareOwnerHandoff(sender, payload);
+    cancelled.abort(new Error("handing off later"));
+    await expect(first).rejects.toThrow("handing off later");
+    expect(() => h.capturedOpen()?.assertRecordWritable?.()).not.toThrow();
     const prepared = owner.prepareHandoff(new AbortController().signal);
+    oldFlush.resolve();
+    await expect(stale).rejects.toThrow("Owner handoff session changed.");
     expect(sender.sent.at(-1)?.payload).toEqual(payload);
     expect(() => h.capturedOpen()?.assertRecordWritable?.()).toThrow("Try again");
     await expect(h.ipc.prepareOwnerHandoff(new FakeSender(9), payload)).rejects.toThrow();
@@ -373,7 +363,7 @@ describe("engine Y.Doc IPC adapter", () => {
     const holding = h.ipc.prepareOwnerHandoff(sender, payload).then(() => {
       released = true;
     });
-    expect(nativeOwner.flush).toHaveBeenCalledOnce();
+    expect(nativeOwner.flush).toHaveBeenCalledTimes(2);
     flush.resolve();
     await prepared;
     expect(released).toBe(false);
@@ -385,20 +375,12 @@ describe("engine Y.Doc IPC adapter", () => {
     for (const update of updates) await owner.remoteApplied(update);
     expect(nativeOwner.refresh).not.toHaveBeenCalled();
     expect(nativeOwner.applyRemoteUpdate.mock.calls.map(([update]) => update)).toEqual(updates);
-    expect(
-      nativeOwner.applyRemoteUpdate.mock.calls.reduce(
-        (bytes, [update]) => bytes + update.byteLength,
-        0,
-      ),
-    ).toBe(200);
     h.setGeneration(2);
     expect(() => owner.assertCurrent()).toThrow();
     await expect(owner.remoteApplied(new Uint8Array([0, 0]))).rejects.toThrow();
     expect(nativeOwner.applyRemoteUpdate).toHaveBeenCalledTimes(100);
   });
 
-  // Opening and closing a note with no window starts its live history, so a
-  // server can host a note its owner never opened in dohc.
   it("opens the canonical session and applies updates through its save sequence", async () => {
     const sender = new FakeSender(7);
     const h = harness();
@@ -421,15 +403,7 @@ describe("engine Y.Doc IPC adapter", () => {
       "The engine owns this live document. Close its editor before writing the file directly.",
     );
 
-    expect(
-      h.ipc.applyUpdate(sender, {
-        sessionId: openPayload.sessionId,
-        update: new Uint8Array([1]),
-        lineageGeneration: 1,
-        requestId: "11111111-1111-4111-8111-111111111111",
-        seq: 4,
-      }),
-    ).toEqual({ accepted: true });
+    expect(sendEdit(h, sender, 4)).toEqual({ accepted: true });
     h.capturedOpen()?.onSaveState?.("settling", 9, "start");
     h.capturedOpen()?.onSaveState?.("saved", 9, "outcome");
     expect(sender.sent.slice(-2).map(({ payload }) => payload)).toEqual([
@@ -479,51 +453,32 @@ describe("engine Y.Doc IPC adapter", () => {
     expect(h.capture.openYDocSession).not.toHaveBeenCalled();
   });
 
-  it.each([
-    {
-      requestedPath: "alias/note.md",
-      canonicalPath: "drawings/scene.excalidraw",
-      canonicalKind: "scene" as const,
-    },
-  ])(
-    "refuses a $requestedPath leaf alias to a cross-kind $canonicalPath target",
-    async ({ requestedPath, canonicalPath, canonicalKind }) => {
-      const sender = new FakeSender(7);
-      const resolveDocumentPath = vi.fn(async () => canonicalPath);
-      const h = harness(providerSession({ path: canonicalPath, contentKind: canonicalKind }), {
-        resolveDocumentPath,
-      });
+  it("refuses a Markdown leaf alias to a scene", async () => {
+    const requestedPath = "alias/note.md";
+    const canonicalPath = "drawings/scene.excalidraw";
+    const sender = new FakeSender(7);
+    const resolveDocumentPath = vi.fn(async () => canonicalPath);
+    const h = harness(providerSession({ path: canonicalPath, contentKind: "scene" }), {
+      resolveDocumentPath,
+    });
 
-      await expect(h.ipc.open(sender, { ...openPayload, path: requestedPath })).resolves.toEqual({
-        available: false,
-        documentUnavailable: true,
-      });
+    await expect(h.ipc.open(sender, { ...openPayload, path: requestedPath })).resolves.toEqual({
+      available: false,
+      documentUnavailable: true,
+    });
 
-      expect(resolveDocumentPath).toHaveBeenCalledOnce();
-      expect(h.capture.openYDocSession).not.toHaveBeenCalled();
-    },
-  );
+    expect(resolveDocumentPath).toHaveBeenCalledOnce();
+    expect(h.capture.openYDocSession).not.toHaveBeenCalled();
+  });
 
   it("refuses a direct mutation while a canonical session is opening", async () => {
     const sender = new FakeSender(7);
     const openingEntered = deferred<void>();
     const providerReady = deferred<WorkspaceEngineYDocProviderSession>();
-    const capture: EngineYDocSessionCapture = {
-      openYDocSession: vi.fn(async () => {
-        openingEntered.resolve();
-        return providerReady.promise;
-      }),
-    };
-    const ipc = createEngineYDocSessionIpc({
-      localPersonId: () => "person-local",
-      sessionFor: () => rendererSession(),
-      authorities: currentAttachments,
-      acquireWorkspace: workspaceAuthority,
-      captureFor: () => capture,
-      ensureCaptureFor: vi.fn(async () => undefined),
-      isSharedView: () => false,
-      resolveDocumentPath: async (_workspace, path) => path,
-      onError: vi.fn(),
+    const { ipc, capture } = harness();
+    vi.mocked(capture.openYDocSession).mockImplementation(() => {
+      openingEntered.resolve();
+      return providerReady.promise;
     });
 
     const opening = ipc.open(sender, openPayload);
@@ -546,15 +501,7 @@ describe("engine Y.Doc IPC adapter", () => {
     await h.ipc.open(sender, openPayload);
 
     h.setReadOnly(true);
-    expect(
-      h.ipc.applyUpdate(sender, {
-        sessionId: openPayload.sessionId,
-        update: new Uint8Array([1]),
-        lineageGeneration: 1,
-        requestId: "11111111-1111-4111-8111-111111111111",
-        seq: 5,
-      }),
-    ).toEqual({ accepted: false, reason: "read-only" });
+    expect(sendEdit(h, sender, 5)).toEqual({ accepted: false, reason: "read-only" });
     expect(sender.sent.at(-1)?.payload).toEqual({
       sessionId: openPayload.sessionId,
       ...DOCUMENT,
@@ -573,15 +520,10 @@ describe("engine Y.Doc IPC adapter", () => {
       ...engineSaveState("deleted"),
       seq: 0,
     });
-    expect(
-      h.ipc.applyUpdate(sender, {
-        sessionId: openPayload.sessionId,
-        update: new Uint8Array([2]),
-        lineageGeneration: 1,
-        requestId: "11111111-1111-4111-8111-111111111111",
-        seq: 6,
-      }),
-    ).toEqual({ accepted: false, reason: "deleted" });
+    expect(sendEdit(h, sender, 6, new Uint8Array([2]))).toEqual({
+      accepted: false,
+      reason: "deleted",
+    });
     expect(h.session.applyLocalUpdate).not.toHaveBeenCalled();
   });
 
@@ -608,22 +550,14 @@ describe("engine Y.Doc IPC adapter", () => {
     const sender = new FakeSender(7);
     const h = harness();
     await h.ipc.open(sender, openPayload);
-    const edit = (seq: number) =>
-      h.ipc.applyUpdate(sender, {
-        sessionId: openPayload.sessionId,
-        update: new Uint8Array([seq]),
-        lineageGeneration: 1,
-        requestId: "11111111-1111-4111-8111-111111111111",
-        seq,
-      });
-    expect(edit(1)).toEqual({ accepted: true });
+    expect(sendEdit(h, sender, 1)).toEqual({ accepted: true });
 
     h.ipc.noteDeletedOutside(AUTHORITY_ID, openPayload.path);
     expect(sender.sent.at(-1)?.payload).toMatchObject({
       ...engineSaveState("error"),
       saveFailure: { reason: "deleted" },
     });
-    expect(edit(2)).toEqual({ accepted: true });
+    expect(sendEdit(h, sender, 2, new Uint8Array([2]))).toEqual({ accepted: true });
   });
 
   it("lets an agent edit a page a version change released after its tab failed to close", async () => {
@@ -647,13 +581,7 @@ describe("engine Y.Doc IPC adapter", () => {
     vi.mocked(h.session.applyLocalUpdate).mockImplementationOnce(() => {
       throw new YDocSessionClosedError(openPayload.path);
     });
-    const refused = h.ipc.applyUpdate(sender, {
-      sessionId: openPayload.sessionId,
-      update: new Uint8Array([1]),
-      lineageGeneration: 1,
-      requestId: "11111111-1111-4111-8111-111111111111",
-      seq: 1,
-    });
+    const refused = sendEdit(h, sender, 1);
     expect(refused).toEqual({ accepted: false, reason: "session-unavailable" });
     // Nothing is unsaved here, so the page reads as deleted, not as a failed save.
     h.ipc.noteDeletedOutside(AUTHORITY_ID, openPayload.path);
@@ -661,14 +589,6 @@ describe("engine Y.Doc IPC adapter", () => {
   });
 
   it("lets go of a page moved outside dohc only when nothing is unsaved", async () => {
-    const edit = (h: ReturnType<typeof harness>, sender: FakeSender) =>
-      h.ipc.applyUpdate(sender, {
-        sessionId: openPayload.sessionId,
-        update: new Uint8Array([1]),
-        lineageGeneration: 1,
-        requestId: "11111111-1111-4111-8111-111111111111",
-        seq: 1,
-      });
     const sender = new FakeSender(7);
     const saved = harness();
     await saved.ipc.open(sender, openPayload);
@@ -677,11 +597,11 @@ describe("engine Y.Doc IPC adapter", () => {
     expect(saved.session.close).not.toHaveBeenCalled();
     saved.ipc.noteMovedOutside(AUTHORITY_ID, openPayload.path);
     expect(saved.session.close).toHaveBeenCalledOnce();
-    expect(edit(saved, sender)).toEqual({ accepted: false, reason: "deleted" });
+    expect(sendEdit(saved, sender, 1)).toEqual({ accepted: false, reason: "deleted" });
 
     const unsaved = harness();
     await unsaved.ipc.open(sender, openPayload);
-    expect(edit(unsaved, sender)).toEqual({ accepted: true });
+    expect(sendEdit(unsaved, sender, 1)).toEqual({ accepted: true });
     unsaved.ipc.noteMovedOutside(AUTHORITY_ID, openPayload.path);
     expect(unsaved.session.close).not.toHaveBeenCalled();
   });
@@ -811,22 +731,10 @@ describe("engine Y.Doc IPC adapter", () => {
       closeStarted.resolve();
       await closeGate.promise;
     });
-    const capture: EngineYDocSessionCapture = {
-      openYDocSession: vi.fn(() => {
-        openStarted.resolve();
-        return engineOpen.promise;
-      }),
-    };
-    const ipc = createEngineYDocSessionIpc({
-      localPersonId: () => "person-local",
-      sessionFor: () => rendererSession(),
-      authorities: currentAttachments,
-      acquireWorkspace: workspaceAuthority,
-      captureFor: () => capture,
-      ensureCaptureFor: vi.fn(async () => undefined),
-      isSharedView: () => false,
-      resolveDocumentPath: async (_workspace, path) => path,
-      onError: vi.fn(),
+    const { ipc, capture } = harness();
+    vi.mocked(capture.openYDocSession).mockImplementation(() => {
+      openStarted.resolve();
+      return engineOpen.promise;
     });
 
     const opening = ipc.open(sender, openPayload);
@@ -949,6 +857,16 @@ describe("engine Y.Doc IPC adapter", () => {
     expect(authority.release).toHaveBeenCalledOnce();
   });
 
+  it("does not send a reader to the saved file when the owner draft lookup fails", async () => {
+    const failure = new Error("draft lookup timed out");
+    const h = harness(providerSession(), {
+      ownerDraftState: async () => {
+        throw failure;
+      },
+    });
+    await expect(h.ipc.readDocument(DOCUMENT)).rejects.toBe(failure);
+  });
+
   describe("main-side document edits", () => {
     const agentOrigin = {
       actorOriginId: "claude-code",
@@ -1013,7 +931,7 @@ describe("engine Y.Doc IPC adapter", () => {
 
       await h.ipc.open(new FakeSender(7), openPayload);
       await expect(h.ipc.editDocument(refused)).rejects.toBe(refusal);
-      expect(session.applyLocalUpdate).not.toHaveBeenCalled();
+      expect(session.applyDecidedLocalUpdate).not.toHaveBeenCalled();
       expect(documentMarkdown(Y.encodeStateAsUpdate(session.doc))).toBe("# Plan\n\nBefore.\n");
     });
 
@@ -1076,8 +994,8 @@ describe("engine Y.Doc IPC adapter", () => {
     });
 
     it("applies nothing when the editor's session changes while the edit is computed", async () => {
-      const session = editableSession();
-      const h = harness(session);
+      const trace: string[] = [];
+      const h = harness(editableSession(trace));
       await h.ipc.open(new FakeSender(7), openPayload);
       const computing = deferred<void>();
       const release = deferred<void>();
@@ -1095,7 +1013,7 @@ describe("engine Y.Doc IPC adapter", () => {
       await expect(editing).rejects.toThrow(
         "changed hands while dohc prepared the edit, and nothing changed",
       );
-      expect(session.applyLocalUpdate).not.toHaveBeenCalled();
+      expect(trace).not.toContain("apply");
       await h.ipc.shutdown();
     });
 
@@ -1197,63 +1115,18 @@ describe("engine Y.Doc IPC adapter", () => {
 });
 
 describe("a window left from before Forget", () => {
-  function forgottenAndReopened(shareView: RegistryEntry["shareView"] | null) {
+  function forgottenAndReopened() {
     const workspace: RegistryEntry = {
       workspaceId: openPayload.workspaceId,
       rootPath: "C:/workspace",
       kind: "personal",
       mode: "local-first",
-      ...(shareView ? { shareView } : {}),
     };
-    let registered: RegistryEntry | null = null;
     const ranUnder: symbol[] = [];
-    const authorities = createWorkspaceAuthorityOwner({
-      findWorkspace: () => registered,
-      canonicalizeRoot: (path) => path,
-      createState: () => ({}),
-      // As main does: the attachment's live documents close with it.
-      disposeState: async (_state, binding) => {
-        await ipc.retireAuthority(binding.attachmentId);
-      },
-    });
-    const register = () =>
-      authorities.registerBinding(workspace, {
-        persist: () => {
-          registered = workspace;
-        },
-        rollback: () => {
-          registered = null;
-        },
+    const { authorities, register, forget, sessions, isRegistered } =
+      forgettableWorkspace<EngineYDocIpcSender>(workspace, async (id): Promise<void> => {
+        await ipc.retireAuthority(id);
       });
-    const forget = createWorkspaceForget({
-      currentBinding: (workspaceId) => authorities.currentBinding(workspaceId),
-      findWorkspace: () => registered,
-      removePhysicalWorkspace: createPhysicalWorkspaceRemoval({
-        retireBinding: (binding, retirement) => authorities.retireBinding(binding, retirement),
-        findWorkspace: () => registered,
-        removeWorkspace: () => {
-          registered = null;
-        },
-        removeDrafts: async () => undefined,
-        onError: (_workspaceId, error) => {
-          throw error;
-        },
-      }),
-      forgottenShareViews: { remember: async () => true },
-      shareStanding: async () => "removed",
-      removeSecrets: async () => undefined,
-      clearNotices: () => undefined,
-      notifyRenderer: () => undefined,
-    });
-    const sessions = new RendererWorkspaceSessionOwner<EngineYDocIpcSender>({
-      retirement: {
-        retireSender: () => ({
-          requiredForAdmission: Promise.resolve(),
-          detachedFromAdmission: Promise.resolve(),
-        }),
-        retireWorkspace: async () => undefined,
-      },
-    });
     // Wired as main.ts wires createEngineYDocSessionIpc.
     const ipc = createEngineYDocSessionIpc({
       localPersonId: () => "person-local",
@@ -1278,14 +1151,7 @@ describe("a window left from before Forget", () => {
         },
       }),
       ensureCaptureFor: async () => undefined,
-      isSharedView: () => registered?.shareView !== undefined,
-      sharedCaptureFor: async (current) => ({
-        openYDocSession: vi.fn(),
-        waitForAdmission: async () => {
-          ranUnder.push(current.attachmentId);
-          return true;
-        },
-      }),
+      isSharedView: () => false,
       resolveDocumentPath: async (_workspace, path) => path,
       onError: () => undefined,
     });
@@ -1304,8 +1170,8 @@ describe("a window left from before Forget", () => {
         return before;
       },
       async forgetAndReopen() {
-        await forget(workspace.workspaceId);
-        expect(registered).toBeNull();
+        await forget();
+        expect(isRegistered()).toBe(false);
         const after = register();
         await sessions.open(newWindow, after, "document-new");
         return after;
@@ -1314,7 +1180,7 @@ describe("a window left from before Forget", () => {
   }
 
   it("can't open a live document of the reopened workspace", async () => {
-    const r = forgottenAndReopened(null);
+    const r = forgottenAndReopened();
     const before = await r.start();
     expect(
       (await r.ipc.open(r.oldWindow, { ...openPayload, sessionId: "old-before" })).available,
@@ -1346,6 +1212,35 @@ describe("a window left from before Forget", () => {
     });
     await r.ipc.shutdown();
   });
+});
+
+it("saves a sketch in this home later than a note, and keeps a paused note's delay", async () => {
+  const binding = { objectId: "object-1", lineageClaimId: "claim-1" };
+  const timing = async (
+    contentKind: "scene" | "richdoc",
+    { paused = false, shared = false }: { paused?: boolean; shared?: boolean } = {},
+  ) => {
+    const path = contentKind === "scene" ? "notes/a.excalidraw" : "notes/a.md";
+    const session = Object.assign(providerSession({ contentKind, path, ...binding }), {
+      liveWritable: () => true,
+    });
+    const h = harness(session, {
+      livePaused: () => paused,
+      sharedCaptureFor: async () => ({ openYDocSession: async () => session }),
+    });
+    h.setReadOnly(shared);
+    const sender = new FakeSender(7);
+    expect((await h.ipc.open(sender, { ...openPayload, path })).available).toBe(true);
+    sendEdit(h, sender, 1, new Uint8Array([0, 0]));
+    const timing = vi.mocked(session.applyLocalUpdate).mock.calls[0]![2]!.settleTiming;
+    await h.ipc.shutdown();
+    return [timing?.delayMs, timing?.retryFloorMs, timing?.maxWaitMs];
+  };
+  expect(await timing("scene")).toEqual([10_000, undefined, 60_000]);
+  expect(await timing("scene", { paused: true })).toEqual([10_000, 2_000, 60_000]);
+  expect(await timing("richdoc")).toEqual([undefined, undefined, undefined]);
+  expect(await timing("richdoc", { paused: true })).toEqual([2_000, 2_000, undefined]);
+  expect(await timing("richdoc", { shared: true })).toEqual([undefined, undefined, undefined]);
 });
 
 describe("isCleanWindowSession", () => {

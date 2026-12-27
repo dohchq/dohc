@@ -1,11 +1,13 @@
 import type { AddressedDatasetDescription } from "@dohc/cli/dataset";
 import type { CliLinkTarget } from "@dohc/cli/protocol";
+import { isWorkspaceUpdatingRefusal } from "@dohc/workspace-engine-client";
 import type { WorkTargetInput } from "@dohc/workspace-engine-client/daemon";
 import {
   isSharedWithMePath,
   validateUserReadPath,
 } from "@dohc/workspace-contracts/workspace-paths";
 import type { CurrentWorkTarget } from "../ipc/bridgeContract";
+import { EngineCaptureNotSettledError } from "./workspaceEngineCaptureLiveStore";
 
 type FolderTarget = CurrentWorkTarget | Extract<CliLinkTarget, { kind: "path" }>;
 
@@ -24,12 +26,22 @@ export async function missingAsNull<T>(make: () => Promise<T>): Promise<T | null
 export async function makeAfterCapture<T>(
   target: CurrentWorkTarget,
   make: () => Promise<T | null>,
-  capture: () => Promise<unknown>,
+  capture: () => Promise<{ settled: boolean } | null>,
 ): Promise<T | null> {
   const made = await make();
   if (made || target.kind === "data") return made;
-  await capture();
-  return await make();
+  let captured;
+  try {
+    captured = await capture();
+  } catch (error) {
+    // While a new home's files are first recorded, `make` waits for any it can still take in.
+    if (isWorkspaceUpdatingRefusal(error)) return null;
+    throw error;
+  }
+  const after = await make();
+  // The item can be among the files the engine hasn't read yet.
+  if (!after && captured?.settled === false) throw new EngineCaptureNotSettledError(target.path);
+  return after;
 }
 
 // The CLI can infer an app or a single Collection from its folder. An explicit

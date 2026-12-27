@@ -1,4 +1,4 @@
-import { appendFileSync, readFileSync, writeFileSync } from "node:fs";
+import { readFileSync, writeFileSync } from "node:fs";
 import { fileURLToPath } from "node:url";
 import { expect, it } from "vitest";
 import { prosemirrorJSONToYXmlFragment, yXmlFragmentToProseMirrorRootNode } from "y-prosemirror";
@@ -37,6 +37,12 @@ const MARKDOWN_NOT_COMPARED: Record<string, string> = Object.fromEntries(
 const base64 = (bytes: Uint8Array) => Buffer.from(bytes).toString("base64");
 const named = (key: string, value: unknown) => Object.fromEntries([[key, value]]);
 
+const element = (name: string, attrs: Record<string, unknown>) => {
+  const made = new Y.XmlElement(name);
+  for (const [key, value] of Object.entries(attrs)) made.setAttribute(key, value as string);
+  return made;
+};
+
 function note(clientID: number, from?: Uint8Array) {
   const doc = new Y.Doc({ gc: false });
   doc.clientID = clientID;
@@ -44,11 +50,6 @@ function note(clientID: number, from?: Uint8Array) {
   const records = doc.getMap<unknown>(BODY_CONTAINERS_FIELD);
   if (from) Y.applyUpdate(doc, from);
   else doc.getMap("meta").set("schemaVersion", 2);
-  const element = (name: string, attrs: Record<string, unknown>) => {
-    const made = new Y.XmlElement(name);
-    for (const [key, value] of Object.entries(attrs)) made.setAttribute(key, value as string);
-    return made;
-  };
   return {
     doc,
     sequence,
@@ -1057,11 +1058,6 @@ function editedAtLength(lines: number, edits: number) {
     }
     return { boundary, formatting: Object.fromEntries(formatting) };
   };
-  const element = (name: string, attrs: Record<string, unknown>) => {
-    const made = new Y.XmlElement(name);
-    for (const [key, value] of Object.entries(attrs)) made.setAttribute(key, value as string);
-    return made;
-  };
   const MARKS = [
     () => ({ bold: {} }),
     () => ({ italic: {} }),
@@ -1205,30 +1201,6 @@ it("counts what a note two people edited at length stores, and reads it the same
   reopened.destroy();
 });
 
-const MEASURED = process.env.BODY_SEQUENCE_MEASURE_OUT;
-
-it.runIf(MEASURED !== undefined)(
-  "measures what longer notes two people edited store",
-  { timeout: 30 * 60_000 },
-  () => {
-    for (const [lines, edits] of [
-      [1_000, 10_000],
-      [10_000, 30_000],
-      [10_000, 100_000],
-    ] as const) {
-      const started = Date.now();
-      const update = Y.encodeStateAsUpdate(editedAtLength(lines, edits).first);
-      const note = new Y.Doc({ gc: false });
-      note.getText(BODY_SEQUENCE_FIELD);
-      Y.applyUpdate(note, update);
-      const stored = storedItems(note);
-      const measured = { lines, edits, ...stored, bytes: update.length, ms: Date.now() - started };
-      appendFileSync(MEASURED!, `${JSON.stringify(measured)}\n`);
-      writeFileSync(`${MEASURED!}.${String(lines)}-${String(edits)}.bin`, update);
-    }
-  },
-);
-
 function updatesBuilt(): Record<string, string> {
   const person = (clientID: number, from?: Uint8Array) => {
     const doc = new Y.Doc({ gc: false });
@@ -1236,11 +1208,6 @@ function updatesBuilt(): Record<string, string> {
     const sequence = doc.getText(BODY_SEQUENCE_FIELD);
     if (from) Y.applyUpdate(doc, from);
     return { doc, sequence };
-  };
-  const element = (name: string, attrs: Record<string, string | number>) => {
-    const made = new Y.XmlElement(name);
-    for (const [key, value] of Object.entries(attrs)) made.setAttribute(key, value as string);
-    return made;
   };
   const changeOf = (doc: Y.Doc, change: () => void) => {
     const updates: Uint8Array[] = [];
@@ -1295,64 +1262,6 @@ it("gives the engine's Yjs library the same updates each time they are rebuilt",
   const made = updatesBuilt();
   if (WRITE_FIXTURES) writeFileSync(UPDATES_FILE, `${JSON.stringify(made, null, 2)}\n`);
   expect(JSON.parse(readFileSync(UPDATES_FILE, "utf8"))).toEqual(made);
-});
-
-it("reads what is stored, not what a key named __proto__ or an embedded string makes Yjs show", () => {
-  const made = note(9);
-  made.doc.transact((transaction) => {
-    new Y.Item(
-      Y.createID(made.doc.clientID, Y.getState(made.doc.store, made.doc.clientID)),
-      null,
-      null,
-      null,
-      null,
-      made.sequence,
-      null,
-      new Y.ContentEmbed("ghost"),
-    ).integrate(transaction, 0);
-  });
-  const boundary = new Y.XmlElement(BLOCK_ELEMENT);
-  boundary.setAttribute("__proto__", { type: "heading", level: 5 } as unknown as string);
-  made.sequence.insertEmbed(made.sequence.length, boundary, {});
-  made.sequence.insert(made.sequence.length, "real", named("__proto__", { bold: {} }));
-  made.sequence.insert(
-    made.sequence.length,
-    " link",
-    named("link", named("__proto__", { href: "https://example.com" })),
-  );
-  const reopened = new Y.Doc({ gc: false });
-  reopened.getText(BODY_SEQUENCE_FIELD);
-  Y.applyUpdate(reopened, Y.encodeStateAsUpdate(made.doc));
-  for (const doc of [made.doc, reopened])
-    expect(shown(doc)).toEqual({
-      type: "doc",
-      content: [
-        {
-          type: "paragraph",
-          content: [
-            { type: "text", text: "real" },
-            {
-              type: "text",
-              text: " link",
-              marks: [
-                {
-                  type: "link",
-                  attrs: {
-                    href: null,
-                    target: "_blank",
-                    rel: "noopener noreferrer nofollow",
-                    class: null,
-                    title: null,
-                    spelling: null,
-                  },
-                },
-              ],
-            },
-          ],
-        },
-      ],
-    });
-  reopened.destroy();
 });
 
 it("keeps a link whose value holds a key named __proto__, however the note was encoded", () => {

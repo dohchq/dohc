@@ -6,9 +6,7 @@ import type { AppReview, PhoneApp } from "../server/phoneApps";
  * wherever a phone approval stands, and applies only on this account's phones.
  */
 export function reviewControls(
-  review: Pick<AppReview, "approved" | "revocable" | "capabilityChange"> & {
-    readonly restorable?: boolean;
-  },
+  review: Pick<AppReview, "approved" | "revocable" | "capabilityChange" | "restorable">,
 ) {
   const change = review.capabilityChange;
   const [andOpen, running] = review.restorable

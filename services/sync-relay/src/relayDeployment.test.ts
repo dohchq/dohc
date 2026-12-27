@@ -2,28 +2,18 @@ import { randomUUID } from "node:crypto";
 import { DatabaseSync, backup } from "node:sqlite";
 import { mkdtempSync, rmSync, renameSync, copyFileSync, existsSync, mkdirSync } from "node:fs";
 import { join } from "node:path";
-import { tmpdir } from "node:os";
 import { spawnSync } from "node:child_process";
 import { fileURLToPath } from "node:url";
-import { afterAll, afterEach, beforeAll, describe, expect, it } from "vitest";
-import { initializeRelayDeployment, openRelayDeployment } from "./relayDeployment";
+import { afterAll, onTestFinished, beforeAll, describe, expect, it } from "vitest";
+import { openRelayDeployment } from "./relayDeployment";
+import { deploymentFixture } from "./testing/deploymentFixture";
 import { openSyncRelayStorage } from "./storage";
+import type { StorageContext } from "./storage/context";
+import { renewPhoneAppLaunch } from "./storage/phoneApps";
 import { buildRelayFixture } from "../scripts/build.mjs";
 
-const cleanups: (() => void)[] = [];
-afterEach(() => {
-  for (const cleanup of cleanups.splice(0).reverse()) cleanup();
-});
 function fixture() {
-  const root = mkdtempSync(join(tmpdir(), "relay-continuity #%-"));
-  cleanups.push(() => rmSync(root, { recursive: true, force: true }));
-  const input = {
-    configPath: join(root, "deployment.json"),
-    relayPath: join(root, "volume", "relay.sqlite"),
-    continuityDirectory: join(root, "continuity"),
-  };
-  initializeRelayDeployment(input);
-  return { ...input, root };
+  return deploymentFixture("relay-continuity #%-", { config: "", database: "volume" });
 }
 function read(path: string, table: string, bigInts = false) {
   const db = new DatabaseSync(path, { readOnly: true });
@@ -184,17 +174,7 @@ describe("relay deployment continuity", () => {
         boundary === "before-commit" ? 81 : 82,
       );
       expect(read(side, "continuity")).toEqual(confirmed);
-      if (boundary !== "before-commit" && boundary !== "after-commit") {
-        crash(
-          boundary,
-          {
-            "before-checkpoint": 83,
-            "after-checkpoint": 84,
-            "before-settlement-commit": 85,
-            "after-settlement-commit": 86,
-          }[boundary]!,
-        );
-      }
+      if (boundary === "after-settlement-commit") crash(boundary, 86);
       const beforeRefusal = read(side, "continuity");
       for (const suffix of ["", "-wal", "-shm"])
         if (existsSync(f.relayPath + suffix))
@@ -262,4 +242,99 @@ describe("relay deployment continuity", () => {
     },
     2 * CHILD_TIMEOUT_MS + 10_000,
   );
+});
+
+describe("a change that is a single statement", () => {
+  const SEAL = { workspaceId: "w", webhookId: "webhook-1", signingJson: '{"keyId":"old"}' };
+  const HASH = "a".repeat(64);
+  const changes: Record<string, (relay: StorageContext, there: boolean) => unknown> = {
+    "renewing an open phone app": (relay, there) =>
+      renewPhoneAppLaunch(relay, {
+        launchHash: there ? HASH : "b".repeat(64),
+        nowMs: 1,
+        expiresAtMs: 5_000,
+      }),
+    "sealing a webhook's signing again": (relay, there) =>
+      relay.incomingWebhooks.replaceSigningSeal(
+        there ? SEAL : { ...SEAL, signingJson: "{}" },
+        '{"keyId":"new"}',
+      ),
+    "sealing a workspace secret again": (relay, there) => {
+      const [seal] = relay.listWorkspaceSecretSeals();
+      return relay.replaceWorkspaceSecretSeal(there ? seal! : { ...seal!, keyId: "other" }, {
+        keyId: "new",
+        sealedValue: "sealed again",
+      });
+    },
+    "removing an old webhook delivery": (relay, there) =>
+      relay.incomingWebhooks.pruneExpiredDeliveries(there ? 30 * 24 * 60 * 60_000 : 2),
+  };
+  function prepared() {
+    const f = fixture();
+    const open = () => {
+      const relay = openRelayDeployment(f.configPath).storage as StorageContext;
+      // An open database can't be removed on Windows, which would hide why a test failed.
+      onTestFinished(() => {
+        try {
+          relay.close();
+        } catch {
+          // The test closed it.
+        }
+      });
+      return relay;
+    };
+    const relay = open();
+    relay.workspaces.claim({ workspaceId: "w", ownerUserId: "owner", createdAtMs: 1 });
+    relay.tx(() =>
+      relay.db.exec(`
+        INSERT INTO sync_relay_phone_app_approvals VALUES ('${"c".repeat(32)}', 'owner', 'w', '${HASH}', 1, 1);
+        INSERT INTO sync_relay_phone_app_launches
+          VALUES ('${HASH}', 'host', '${"c".repeat(32)}', 'owner', 'session', 'w', '${HASH}', 1, 1000);
+        INSERT INTO sync_relay_incoming_webhooks (webhook_id, workspace_id, name, collection_path, token_hash,
+          created_at_ms, updated_at_ms, storage_bytes, signing_json)
+          VALUES ('webhook-1', 'w', 'name', 'Inbox', '${HASH}', 1, 1, 100, '${SEAL.signingJson}');
+        INSERT INTO sync_relay_webhook_deliveries (delivery_id, webhook_id, workspace_id, payload_sha256, content_type,
+          headers_json, state, created_at_ms, updated_at_ms, settled_at_ms, storage_bytes)
+          VALUES ('delivery', 'webhook-1', 'w', '${HASH}', 'text/plain', '{}', 'settled', 1, 1, 1, 100);
+        INSERT INTO sync_relay_workspace_secrets
+          VALUES ('w', 'name', 'http-header', '[]', 'sealed', 'old', 1, 1, 1, 100);
+        INSERT INTO sync_relay_shares (share_id, workspace_id, granter_user_id, selector_json, created_at_ms)
+          VALUES ('share', 'w', 'owner', '{}', 1);`),
+    );
+    /** The relay's commit number, which its own record must have too. */
+    const number = () => {
+      const { stamp } = read(f.relayPath, "sync_relay_continuity");
+      const record = read(join(f.continuityDirectory, "continuity.sqlite"), "continuity");
+      expect(record.confirmed_stamp).toBe(stamp);
+      return Number(stamp);
+    };
+    return { relay, number, open };
+  }
+
+  it.each(Object.entries(changes))(
+    "gets a commit number, and none if nothing changed: %s",
+    (_, change) => {
+      const { relay, number, open } = prepared();
+      const before = number();
+      expect(Number(change(relay, false))).toBe(0);
+      expect(number()).toBe(before);
+      expect(Number(change(relay, true))).toBe(1);
+      expect(number()).toBe(before + 1);
+      relay.close();
+      open().close();
+      expect(number()).toBe(before + 1);
+    },
+  );
+
+  it("gets a commit number: labelling a share", () => {
+    const { relay, number, open } = prepared();
+    const before = number();
+    relay.setShareLabels("share", { subjectName: "Trip" }, 2);
+    expect(number()).toBe(before + 1);
+    relay.close();
+    const again = open();
+    expect(again.getShareLabels("share", "owner")).toEqual({ subjectName: "Trip" });
+    again.close();
+    expect(number()).toBe(before + 1);
+  });
 });

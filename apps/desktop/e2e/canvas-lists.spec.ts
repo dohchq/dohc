@@ -13,34 +13,29 @@ import {
   createCanvas,
   cleanupDesktopWorkspace,
   createTempWorkspace,
+  widgetMenu,
+  canvasWidget as widget,
   type TempWorkspace,
 } from "./helpers/workspace";
 
 const launch = (workspace: TempWorkspace) => launchDesktopApp({ workspace });
 const button = (root: Page | Locator, name: string) =>
   root.getByRole("button", { name, exact: true });
-const widget = (page: Page, name: string) => page.getByRole("article", { name, exact: true });
 type View = "Table" | "Board" | "Calendar";
 
 const tab = (page: Page, name: string) =>
   button(page.getByRole("navigation", { name: "Open canvases" }), name);
 
-async function library(page: Page, view: View, unclaimed = false) {
+async function library(page: Page, view: View) {
   await button(page, "Add").click();
   const picker = page.getByRole("dialog", { name: "Add to canvas" });
   await button(picker, view).click();
-  const keep = button(picker, "Use this computer");
   const fresh = button(picker, "New " + view.toLowerCase());
-  if (unclaimed) {
-    await expect(keep).toBeVisible();
-    await expect(fresh).toBeHidden();
-    await keep.click();
-  }
   await expect(fresh).toBeVisible();
   return picker;
 }
-async function createList(page: Page, view: View, name: string, unclaimed = false) {
-  const picker = await library(page, view, unclaimed);
+async function createList(page: Page, view: View, name: string) {
+  const picker = await library(page, view);
   await button(picker, "New " + view.toLowerCase()).click();
   const input = picker.getByRole("textbox", { name: "Name", exact: true });
   await expect(input).toBeFocused();
@@ -57,20 +52,6 @@ async function place(page: Page, view: View, name: string) {
   await button(picker, "Add " + name + ", table, " + name).click();
   await expect(picker).toBeHidden();
   return widget(page, name);
-}
-async function settings(
-  list: Locator,
-  name: string,
-  role: "menuitem" | "menuitemradio" = "menuitem",
-) {
-  await button(list, "Widget settings").click();
-  const menu = list.page().getByRole("menu", { name: "Widget settings", exact: true });
-  const item = menu.getByRole(role, { name, exact: true });
-  const more = menu.getByRole("menuitem", { name: "More", exact: true });
-  await expect(item.or(more).first()).toBeVisible();
-  if (!(await item.isVisible())) await more.click();
-  await expect(item).toBeEnabled();
-  await item.click();
 }
 async function addField(page: Page, name: string) {
   const fields = page.getByRole("dialog", { name: "Fields and names" });
@@ -109,7 +90,7 @@ test("History restores a removed field and keeps later records across restarts",
     const list = await createList(page, "Table", "Orders");
     const fields = page.getByRole("dialog", { name: "Fields and names" });
     for (const name of ["Price", "Delivery"]) {
-      await settings(list, "Fields and names");
+      await widgetMenu(list, "Fields and names");
       await fields.getByLabel("Name", { exact: true }).fill(name);
       await addField(page, name);
       await fieldCells(list, name);
@@ -124,7 +105,7 @@ test("History restores a removed field and keeps later records across restarts",
     await editCell(list, deliveries.first(), "Friday");
     await editCell(list, deliveries.last(), "Monday");
     await expect(deliveries).toHaveText(["Friday", "Monday"]);
-    await settings(list, "Fields and names");
+    await widgetMenu(list, "Fields and names");
     await fields.getByLabel("Change", { exact: true }).selectOption("removeField");
     await fields.getByLabel("Field", { exact: true }).selectOption({ label: "Delivery" });
     await button(fields, "Remove field").click();
@@ -148,7 +129,7 @@ test("History restores a removed field and keeps later records across restarts",
     page = desktop.page;
     const reopened = widget(page, "Orders");
     await expect((await fieldCells(reopened, "Price")).first()).toHaveText("12");
-    await settings(reopened, "History");
+    await widgetMenu(reopened, "History");
     const history = page.getByTestId("collection-history-panel");
     const removal = history
       .locator("details")
@@ -207,7 +188,7 @@ test("canvas lists share edits across canvases and keep the source after removal
     page = desktop.page;
     const orders = widget(page, "Orders");
     await expect(orders.getByRole("list", { name: "Doing" })).toContainText("Blue print");
-    await settings(orders, "Calendar", "menuitemradio");
+    await widgetMenu(orders, "Calendar", "menuitemradio");
     await button(orders, "Add a date field").click();
     await expect(orders.locator(".rbc-month-view")).toBeVisible();
     const dateAdded = page
@@ -242,11 +223,11 @@ test("canvas lists share edits across canvases and keep the source after removal
     await expect(orders.locator(".rbc-event")).toContainText("Red print");
     await tab(page, secondTab).click();
     await expect(names.filter({ hasText: "Red print" })).toHaveCount(1);
-    await settings(table, "Remove from canvas");
+    await widgetMenu(table, "Remove from canvas");
     await expect(table).toBeHidden();
     await button(page.getByTestId("workspace-shell-notice"), "Undo").click();
     await expect(names).toHaveCount(2);
-    await settings(table, "Remove from canvas");
+    await widgetMenu(table, "Remove from canvas");
     await expect(table).toBeHidden();
     await tab(page, firstTab).click();
     await button(page, "Show connections").click();

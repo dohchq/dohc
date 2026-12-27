@@ -2,15 +2,7 @@
 import { cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import type {
-  DesktopUserSettingsResult,
-  KeptTyping,
-  ReadCrashReportResult,
-  ReadDiagnosticsResult,
-  ReportKinds,
-  UpdateCheckResult,
-  WorkspaceSummary,
-} from "../ipc/bridgeContract";
+import type { KeptTyping, ReadCrashReportResult, WorkspaceSummary } from "../ipc/bridgeContract";
 import type {
   EndedCopyActionResult,
   EndedCopyPreviewResult,
@@ -40,85 +32,25 @@ const ENDED_DONE: EndedCopyActionResult = {
 
 const bridge = {
   getDefaultWorkspaceRoot: vi.fn(async () => "/home/sam/dohc"),
-  pickWorkspaceRoot: vi.fn(async (): Promise<string | null> => "/home/sam/projects/research"),
   suggestWorkspaceFolderName: vi.fn(
     async (payload: { rootPath: string; name: string }) => payload.name,
   ),
-  createLocalWorkspace: vi.fn(async () => ({
-    workspaceId: "ws-1",
-    rootPath: "/home/sam/dohc/personal",
-    kind: "personal" as const,
-    mode: "local-first" as const,
-  })),
-  attachWorkspaceFolder: vi.fn(async () => ({
-    workspaceId: "ws-attached",
-    rootPath: "/home/sam/projects/research",
-    kind: "personal" as const,
-    mode: "local-first" as const,
-  })),
-  getWorkspaceRegistry: vi.fn(async () => ({ workspaces: [] })),
-  listWorkspaceFiles: vi.fn(async () => ({ files: [] })),
-  createWorkspaceFile: vi.fn(async () => ({ path: "notes/welcome.md" })),
-  importWorkspaceFiles: vi.fn(async () => ({ imported: [], skipped: 0 })),
-  cloudStatus: vi.fn(async () => ({ connected: false })),
-  readUsageRecord: vi.fn(async () => ({
-    status: "readable" as const,
-    enabled: false,
-    since: null,
-    rows: [],
-    file: "/state/usage-record.json",
-    setAside: null,
-  })),
-  cloudLoginStart: vi.fn(),
-  cloudJoinWorkspace: vi.fn(),
-  listRelayShares: vi.fn(),
-  retryShareHandoff: vi.fn(async () => undefined),
-  dismissShareHandoff: vi.fn(async () => undefined),
   forgetWorkspace: vi.fn(async () => undefined),
   previewEndedCopy: vi.fn(async (): Promise<EndedCopyPreviewResult> => ENDED_PREVIEW),
   trashEndedCopy: vi.fn(async (): Promise<EndedCopyActionResult> => ENDED_DONE),
   keepEndedCopy: vi.fn(async (): Promise<EndedCopyActionResult> => ENDED_DONE),
-  revealWorkspaceFolder: vi.fn(async () => undefined),
-  openWorkspaceWindow: vi.fn(async () => undefined),
-  openWorkspaceManager: vi.fn(async () => undefined),
-  closeThisWindow: vi.fn(async () => undefined),
   onMenuCommand: vi.fn(() => () => undefined),
-  checkForUpdates: vi.fn(async (): Promise<UpdateCheckResult> => ({
-    checked: true,
-    state: { status: "checking", message: "Checking for updates" },
-  })),
   getUpdateState: vi.fn(async () => ({ status: "idle" as const, message: "Up to date" })),
   onUpdateState: vi.fn(() => () => undefined),
   readCrashReport: vi.fn(async (): Promise<ReadCrashReportResult> => ({
     report: null,
     sendTo: null,
   })),
-  sendCrashReport: vi.fn(async () => ({ sent: true })),
-  dismissCrashReport: vi.fn(async () => undefined),
-  markCrashReportRead: vi.fn(async () => undefined),
   onCrashReportChanged: vi.fn(() => () => undefined),
   onNoticesChanged: vi.fn(() => () => undefined),
   onSignInNotEnded: vi.fn(() => () => undefined),
   listKeptTyping: vi.fn(async (): Promise<KeptTyping[]> => []),
   dismissKeptTyping: vi.fn(async () => undefined),
-  readReportsNotice: vi.fn(async (): Promise<ReportKinds> => ({ usage: false, errors: false })),
-  acknowledgeReportsNotice: vi.fn(async () => undefined),
-  setUserSettings: vi.fn(
-    async ({
-      settings,
-    }: {
-      settings: DesktopUserSettingsResult["settings"];
-      base?: DesktopUserSettingsResult["settings"];
-    }): Promise<DesktopUserSettingsResult> => ({
-      settings,
-      source: "stored",
-    }),
-  ),
-  readDiagnostics: vi.fn(async (): Promise<ReadDiagnosticsResult> => ({
-    text: "dohc diagnostics",
-    available: { usage: true, errors: true },
-  })),
-  saveDiagnostics: vi.fn(async () => ({ saved: true })),
   windowRole: "workspace",
   platform: "linux" as NodeJS.Platform,
 };
@@ -140,10 +72,6 @@ const KNOWN = [
 
 beforeEach(() => {
   vi.stubGlobal("dohcDesktop", bridge);
-  // jsdom has no pointer capture; the resize handle only calls these.
-  HTMLElement.prototype.setPointerCapture = vi.fn();
-  HTMLElement.prototype.hasPointerCapture = vi.fn(() => true);
-  HTMLElement.prototype.releasePointerCapture = vi.fn();
 });
 
 afterEach(() => {
@@ -207,6 +135,7 @@ describe("workspace manager with registered workspaces", () => {
       "Sync turns off. Turn it on again in Settings › Sync and sharing.",
     );
     expect(dialog.textContent).toContain("2 shared chats leave this workspace.");
+    expect(dialog.textContent).toContain("open the invitations in your browser or on your phone");
     const confirm = screen.getByTestId("workspace-remove-confirm-button");
     expect(confirm.textContent).toBe("Remove from list");
     expect(confirm.className).not.toContain("danger");

@@ -3,6 +3,10 @@ import {
   levelAtPath,
   listedFolderLevel,
   listedGroupLevel,
+  listedFolderLevels,
+  listedGroupLevels,
+  MAX_LISTED_FOLDERS,
+  MAX_LISTED_GROUPS,
   parseListedReach,
   type ListedReach,
 } from "@dohc/security-contract/listed-reach";
@@ -27,8 +31,6 @@ import { recordedShareSelector } from "./shareViewRecords";
  * refused-write path.
  */
 export interface ShareViewLevels {
-  /** The pinned grant's level. For a joined workspace this is the member level. */
-  readonly member: ShareAccess | null;
   /**
    * Whether some Group takes the member's posts: the level a Group the reach
    * doesn't name takes, or any listed Group's, is Comment or Edit.
@@ -45,7 +47,6 @@ export interface ShareViewLevels {
 }
 
 const NO_LEVELS: ShareViewLevels = {
-  member: null,
   postsInSomeGroup: false,
   highest: null,
   at: () => null,
@@ -65,9 +66,6 @@ export function storedShareViewReach(shareView: unknown): ListedReach | null {
 const lower = (a: ShareAccess | null, b: ShareAccess | null): ShareAccess | null =>
   a === null || b === null ? null : shareAccessRank(a) <= shareAccessRank(b) ? a : b;
 
-// The most folders or Groups a stored reach may list (`parseListedReach`).
-const MAX_LISTED = 100_000;
-
 /**
  * The stored reach with no level above the listed one, at every folder and
  * Group either names. It keeps the stored visibility, which the copy still
@@ -83,7 +81,7 @@ export function narrowerReach(stored: ListedReach, listed: ListedReach): ListedR
   const wireIds = new Set(
     [...stored.groups, ...listed.groups].map(({ channelWireId }) => channelWireId),
   );
-  if (paths.size > MAX_LISTED || wireIds.size > MAX_LISTED)
+  if (paths.size > MAX_LISTED_FOLDERS || wireIds.size > MAX_LISTED_GROUPS)
     return {
       signature,
       visibilitySignature,
@@ -92,23 +90,10 @@ export function narrowerReach(stored: ListedReach, listed: ListedReach): ListedR
       groupDefault: "view",
       groups: [],
     };
-  // Each folder takes its nearest listed folder's level, as `listedFolderLevel` does.
-  const folderLevel = (reach: ListedReach) => {
-    const levels = new Map(reach.folders.map(({ path, level }) => [path, level]));
-    return (folder: string): ShareAccess | null => {
-      for (let at = folder; at !== ""; at = at.slice(0, Math.max(0, at.lastIndexOf("/")))) {
-        const level = levels.get(at);
-        if (level !== undefined) return level;
-      }
-      return reach.rootLevel;
-    };
-  };
-  const groupLevel = (reach: ListedReach) => {
-    const levels = new Map(reach.groups.map(({ channelWireId, level }) => [channelWireId, level]));
-    return (channelWireId: string) => levels.get(channelWireId) ?? reach.groupDefault;
-  };
-  const [storedFolder, listedFolder] = [folderLevel(stored), folderLevel(listed)];
-  const [storedGroup, listedGroup] = [groupLevel(stored), groupLevel(listed)];
+  const storedFolder = listedFolderLevels(stored);
+  const listedFolder = listedFolderLevels(listed);
+  const storedGroup = listedGroupLevels(stored);
+  const listedGroup = listedGroupLevels(listed);
   return {
     signature,
     visibilitySignature,
@@ -158,14 +143,13 @@ export function grantLevels(
       : undefined;
   // A stored reach that can't be read gives no level, rather than the
   // member level it may have narrowed.
-  if (reach === null) return { ...NO_LEVELS, member };
+  if (reach === null) return NO_LEVELS;
   if (reach === undefined) {
     // An included list's records take the share's level, its definition View,
     // and everything else in its folder none.
     const lists = selector.collectionFolders ?? [];
     const beside = (path: string) => lists.some((folder) => path.startsWith(`${folder}/`));
     return {
-      member,
       postsInSomeGroup: takesPosts(selector.access),
       highest: member,
       at: (path) =>
@@ -175,7 +159,6 @@ export function grantLevels(
     };
   }
   return {
-    member,
     // Group posts go through chat, not the file lane, so they keep their level.
     postsInSomeGroup:
       takesPosts(reach.groupDefault) || reach.groups.some((group) => takesPosts(group.level)),

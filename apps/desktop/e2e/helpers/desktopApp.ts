@@ -248,8 +248,6 @@ export async function launchDesktopApp(input: {
   switches?: string[];
   /** A dohc:// link this launch opens. */
   link?: string;
-  /** A program that runs Electron with the arguments it receives. */
-  executablePath?: string;
 }): Promise<LaunchedDesktopApp> {
   const build = requireBuiltDesktopApp();
   const userDataDir = await createUserDataDir(input.workspace);
@@ -289,7 +287,7 @@ export async function launchDesktopApp(input: {
   let processHandle: ElectronProcess | null = null;
   try {
     app = await electron.launch({
-      executablePath: input.executablePath ?? electronExecutable,
+      executablePath: electronExecutable,
       args: electronLaunchArgs({
         mainEntry,
         userDataDir,

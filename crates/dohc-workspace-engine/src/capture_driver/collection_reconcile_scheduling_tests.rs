@@ -18,6 +18,7 @@ fn plan_with(op: CaptureOp) -> ReconcilePlan {
         respelled_folders: Vec::new(),
         moves: Default::default(),
         removed_sha256: Default::default(),
+        outgrown_from: Default::default(),
         file_identities: Default::default(),
         degraded: false,
         degraded_paths: Vec::new(),
@@ -115,27 +116,79 @@ fn seed_collection_capture(actor: &ActorHandle, root: &Path, paths: &[&str]) {
     .expect("collection seed thread");
 }
 
-fn collection_apply_context<'a>(
-    root: &'a Path,
-    actor: &'a ActorHandle,
-    leases: &'a LeaseRegistry,
-    status: &'a Arc<DriverStatus>,
-    self_writes: &'a SelfWriteSuppression,
-) -> ApplyRunContext<'a> {
-    ApplyRunContext {
-        root,
-        actor,
-        workspace_id: WORKSPACE_ID,
-        leases,
-        status,
-        self_writes,
-        author_json: None,
-        provenance: CaptureProvenance::default(),
-        events: EngineEvents::default(),
-        apply_probe: None,
-        import_priority: None,
-        layer_rules: None,
-    }
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn excluding_an_unread_record_refreshes_the_index_on_the_next_idle_pass() {
+    let scratch = ScratchDir::new().expect("scratch");
+    let root = scratch.path();
+    let record = root.join("tasks/alpha.md");
+    std::fs::create_dir(root.join("tasks")).unwrap();
+    std::fs::write(root.join("tasks/collection.yaml"), "name: Tasks\n").unwrap();
+    std::fs::write(
+        &record,
+        "---\nid: rec_bbbbbbbbbbbbbbbbbbbbbbbbbb\n---\n\nAlpha\n",
+    )
+    .unwrap();
+    let db = dohc_engine_testkit::engine_db_path(root).unwrap();
+    let supervisor = WorkspaceSupervisor::new();
+    let actor = supervisor.open(&db, 1).unwrap().actor;
+    let files = FilesActor::spawn_async(
+        root.to_path_buf(),
+        ScanBounds::builder().max_file_bytes(128).build(),
+    )
+    .await
+    .unwrap();
+    let files = FilesActorCloseGuard::new(files);
+    let handle = files.handle();
+    let status = Arc::new(DriverStatus::default());
+    let leases = LeaseRegistry::new();
+    let writes = SelfWriteSuppression::default();
+    let context = test_apply_context(WORKSPACE_ID, root, &actor, &leases, &status, &writes);
+    let cancel = CancellationToken::new();
+    let pass = async |scan: bool| {
+        let captured_root = bind_capture_root(root).unwrap();
+        let run = if scan {
+            handle.reconcile(cancel.clone()).await.unwrap()
+        } else {
+            ReconcileRun::Converged
+        };
+        apply_bound_run_with_handle(
+            context.clone(),
+            &handle,
+            RootBoundRun { captured_root, run },
+            &cancel,
+        )
+        .await
+    };
+    let indexed = || {
+        rusqlite::Connection::open(&db)
+            .unwrap()
+            .query_row(
+                "SELECT EXISTS(SELECT 1 FROM collection_records \
+             WHERE workspace_id=?1 AND version_id='main' AND file_path='tasks/alpha.md')",
+                [WORKSPACE_ID],
+                |row| row.get::<_, bool>(0),
+            )
+            .unwrap()
+    };
+    assert!(pass(true).await.clean);
+    assert!(indexed());
+
+    let oversized = [b'x'; 256];
+    std::fs::write(&record, oversized).unwrap();
+    std::fs::write(
+        root.join(".dohc/files.toml"),
+        "[[rule]]\npath = \"tasks/alpha.md\"\ntracked = false\n",
+    )
+    .unwrap();
+    // The policy rebuild requests one reconciliation before the unread retire.
+    status.request_collection_reconcile();
+    let outcome = pass(true).await;
+    assert!(outcome.clean && outcome.retired_unread);
+    assert!(status.collection_reconcile_pending());
+    assert!(pass(false).await.clean);
+    assert!(!status.collection_reconcile_pending());
+    assert!(!indexed());
+    assert_eq!(std::fs::read(record).unwrap(), oversized);
 }
 
 /// A pass that stops before it compares its new records may already have
@@ -160,7 +213,8 @@ async fn a_pass_that_stops_early_leaves_its_new_records_to_the_next_reconcile() 
     let cancelled = CancellationToken::new();
     cancelled.cancel();
     apply_bound_run_with_handle(
-        collection_apply_context(
+        test_apply_context(
+            WORKSPACE_ID,
             scratch.path(),
             &actor,
             &LeaseRegistry::new(),
@@ -196,6 +250,22 @@ async fn lease_blocked_collection_candidate_does_not_starve_other_adoptions() {
     let db = dohc_engine_testkit::engine_db_path(&scratch).expect("engine database path");
     let supervisor = WorkspaceSupervisor::new();
     let actor = supervisor.open(&db, 1).expect("open actor").actor;
+    // The subscription must cover the file's entry, before adoption binds it.
+    actor
+        .automation_subscribe(
+            WORKSPACE_ID.to_owned(),
+            dohc_engine_domain::AutomationSubscription {
+                automation_id: "collection:tasks#watch".to_owned(),
+                prefix: "tasks".to_owned(),
+                kinds: vec![dohc_engine_domain::AutomationChangeKind::Added],
+                fields: None,
+            },
+            1,
+            Arc::new(NoFaults),
+            CancellationToken::new(),
+        )
+        .await
+        .expect("watch record additions before capture");
     seed_collection_capture(
         &actor,
         scratch.path(),
@@ -224,22 +294,6 @@ async fn lease_blocked_collection_candidate_does_not_starve_other_adoptions() {
         bindings, 0,
         "the sibling must bind and claim in this reconciliation"
     );
-    {
-        let mut store = dohc_engine_storage::EngineStore::open(&db, 3).unwrap();
-        dohc_engine_domain::subscribe_automation(
-            &mut store,
-            WORKSPACE_ID,
-            &dohc_engine_domain::AutomationSubscription {
-                automation_id: "collection:tasks#watch".to_owned(),
-                prefix: "tasks".to_owned(),
-                kinds: vec![dohc_engine_domain::AutomationChangeKind::Added],
-                fields: None,
-            },
-            1,
-            &NoFaults,
-        )
-        .unwrap();
-    }
     let events = EngineEvents::default();
     let mut notices = events.subscribe();
     let files = FilesActor::spawn_async(scratch.path().to_path_buf(), ScanBounds::default())
@@ -253,7 +307,14 @@ async fn lease_blocked_collection_candidate_does_not_starve_other_adoptions() {
     let first_clean = apply_bound_run_with_handle(
         ApplyRunContext {
             events,
-            ..collection_apply_context(scratch.path(), &actor, &leases, &status, &self_writes)
+            ..test_apply_context(
+                WORKSPACE_ID,
+                scratch.path(),
+                &actor,
+                &leases,
+                &status,
+                &self_writes,
+            )
         },
         &files.handle(),
         RootBoundRun {
@@ -326,7 +387,14 @@ async fn lease_blocked_collection_candidate_does_not_starve_other_adoptions() {
     drop(lease);
     let second_root = bind_capture_root(scratch.path()).expect("bind second run root");
     let second_clean = apply_bound_run_with_handle(
-        collection_apply_context(scratch.path(), &actor, &leases, &status, &self_writes),
+        test_apply_context(
+            WORKSPACE_ID,
+            scratch.path(),
+            &actor,
+            &leases,
+            &status,
+            &self_writes,
+        ),
         &files.handle(),
         RootBoundRun {
             captured_root: second_root,

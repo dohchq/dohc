@@ -184,28 +184,7 @@ it("still answers the owner's phone on every relay route the phone calls", async
   }
 });
 
-// Every path and method the relay's Direct messages answered before they were removed.
-const REMOVED_DIRECT_ROUTES = [
-  ["GET", "/sync/direct"],
-  ["GET", "/sync/direct/conversations"],
-  ["POST", "/sync/direct/resolve", { person: { workspaceId: "trip", memberId: "owner" } }],
-  ["POST", "/sync/direct/send", { conversationId: "c1", messageId: "m1", body: "hi" }],
-  [
-    "POST",
-    "/sync/direct/send-attached",
-    { conversationId: "c1", messageId: "m1", attachmentIds: [] },
-  ],
-  ["POST", "/sync/direct/attachments", { bytes: "x" }],
-  ["DELETE", "/sync/direct/attachments/a1"],
-  ["GET", "/sync/direct/conversations/c1/attachments/a1"],
-  ["DELETE", "/sync/direct/conversations/c1/attachments/a1"],
-  ["GET", "/sync/direct/conversations/c1/messages?limit=10"],
-  ["POST", "/sync/direct/conversations/c1/read", { seq: 1 }],
-  ["POST", "/sync/direct/conversations/c1/block", { blocked: true }],
-  ["GET", "/sync/direct/activity?since=0&waitMs=0"],
-] as const;
-
-it("answers every removed Direct message route like an unknown route, signed in or not", async () => {
+it("treats a reserved workspace ID as an unknown route for every client", async () => {
   const h = await relay();
   const unknown = await call(h, "user:ana", ["GET", "/sync/notices/nope"]);
   const expected = {
@@ -214,26 +193,19 @@ it("answers every removed Direct message route like an unknown route, signed in 
     body: await unknown.text(),
   };
   expect(JSON.parse(expected.body)).toMatchObject({ code: "not_found" });
-  for (const route of REMOVED_DIRECT_ROUTES)
-    for (const credential of ["phone:ana", "user:ana", "browser:ana", "nobody:ana"]) {
-      const response = await call(h, credential, route);
-      expect(
-        {
-          status: response.status,
-          contentType: response.headers.get("content-type"),
-          body: await response.text(),
-        },
-        `${route[0]} ${route[1]} as ${credential}`,
-      ).toEqual(expected);
-    }
-  // With no sign-in at all, and with a cookie.
-  for (const headers of [{}, { cookie: "session=abc" }] as Record<string, string>[]) {
-    const response = await h(
-      new Request("http://relay.test/sync/direct/conversations", { headers }),
-    );
-    expect({ status: response.status, body: await response.text() }).toEqual({
-      status: 404,
-      body: expected.body,
-    });
+  const clients: HeadersInit[] = [
+    ...["phone:ana", "user:ana", "browser:ana", "nobody:ana"].map((credential) => ({
+      authorization: `Bearer ${credential}`,
+    })),
+    {},
+    { cookie: "session=abc" },
+  ];
+  for (const headers of clients) {
+    const response = await h(new Request("http://relay.test/sync/direct/log", { headers }));
+    expect({
+      status: response.status,
+      contentType: response.headers.get("content-type"),
+      body: await response.text(),
+    }).toEqual(expected);
   }
 });

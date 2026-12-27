@@ -28,32 +28,33 @@ export interface ShareHandoffIntent {
   readonly relayUrl: string;
 }
 
-export function parseShareHandoffUrl(rawArgument: string): ShareHandoffIntent | null {
-  const match = SHARE_HANDOFF_URL_PATTERN.exec(rawArgument);
+function handoff(
+  raw: string,
+  pattern: RegExp,
+  host: string,
+  canonical: (url: string) => string | null = workLinkServerOrigin,
+) {
+  const match = pattern.exec(raw);
   if (
-    match?.[0] !== rawArgument ||
+    match?.[0] !== raw ||
     match[1]?.toLowerCase() !== DOHC_DEEP_LINK_SCHEME ||
-    match[2]?.toLowerCase() !== "open" ||
-    match[3] === undefined ||
-    match[4] === undefined
-  ) {
+    match[2]?.toLowerCase() !== host
+  )
     return null;
-  }
-  let decodedRelayUrl: string;
+  const encoded = match.at(-1);
+  if (!encoded) return null;
   try {
-    decodedRelayUrl = decodeURIComponent(match[4]);
+    const url = decodeURIComponent(encoded);
+    if (canonical(url) !== url || encodeURIComponent(url) !== encoded) return null;
+    return { url, reference: match[3] };
   } catch {
     return null;
   }
-  const relayUrl = canonicalRelayUrl(decodedRelayUrl);
-  if (
-    relayUrl === null ||
-    relayUrl !== decodedRelayUrl ||
-    encodeURIComponent(relayUrl) !== match[4]
-  ) {
-    return null;
-  }
-  return { code: match[3] as ShareHandoffCode, relayUrl };
+}
+
+export function parseShareHandoffUrl(rawArgument: string): ShareHandoffIntent | null {
+  const parsed = handoff(rawArgument, SHARE_HANDOFF_URL_PATTERN, "open", canonicalRelayUrl);
+  return parsed ? { code: parsed.reference as ShareHandoffCode, relayUrl: parsed.url } : null;
 }
 
 export function buildShareHandoffUrl(code: string, relayUrl: string): string {
@@ -68,27 +69,8 @@ export function buildShareHandoffUrl(code: string, relayUrl: string): string {
 }
 
 export function parseWorkLinkHandoffUrl(rawArgument: string): WorkLink | null {
-  const match = WORK_LINK_HANDOFF_URL_PATTERN.exec(rawArgument);
-  if (
-    match?.[0] !== rawArgument ||
-    match[1]?.toLowerCase() !== DOHC_DEEP_LINK_SCHEME ||
-    match[2]?.toLowerCase() !== "l" ||
-    match[3] === undefined ||
-    match[4] === undefined
-  ) {
-    return null;
-  }
-  let decodedServer: string;
-  try {
-    decodedServer = decodeURIComponent(match[4]);
-  } catch {
-    return null;
-  }
-  const server = workLinkServerOrigin(decodedServer);
-  if (server === null || server !== decodedServer || encodeURIComponent(server) !== match[4]) {
-    return null;
-  }
-  return { server, reference: match[3] };
+  const parsed = handoff(rawArgument, WORK_LINK_HANDOFF_URL_PATTERN, "l");
+  return parsed ? { server: parsed.url, reference: parsed.reference } : null;
 }
 
 export function buildWorkLinkHandoffUrl(link: WorkLink): string {
@@ -107,26 +89,8 @@ export function buildWorkLinkHandoffUrl(link: WorkLink): string {
  * the desktop still checks it and waits for the person to connect.
  */
 export function parseConnectServerUrl(rawArgument: string): string | null {
-  const match = CONNECT_SERVER_URL_PATTERN.exec(rawArgument);
-  if (
-    match?.[0] !== rawArgument ||
-    match[1]?.toLowerCase() !== DOHC_DEEP_LINK_SCHEME ||
-    match[2]?.toLowerCase() !== "connect" ||
-    match[3] === undefined
-  ) {
-    return null;
-  }
-  let decodedServer: string;
-  try {
-    decodedServer = decodeURIComponent(match[3]);
-  } catch {
-    return null;
-  }
-  const server = workLinkServerOrigin(decodedServer);
-  if (server === null || server !== decodedServer || encodeURIComponent(server) !== match[3]) {
-    return null;
-  }
-  return server;
+  const parsed = handoff(rawArgument, CONNECT_SERVER_URL_PATTERN, "connect");
+  return parsed ? parsed.url : null;
 }
 
 export function buildConnectServerUrl(serverOrigin: string): string {
@@ -148,31 +112,8 @@ export interface CanvasInvitationLink {
 }
 
 export function parseCanvasInvitationUrl(rawArgument: string): CanvasInvitationLink | null {
-  const match = CANVAS_INVITATION_URL_PATTERN.exec(rawArgument);
-  if (
-    match?.[0] !== rawArgument ||
-    match[1]?.toLowerCase() !== DOHC_DEEP_LINK_SCHEME ||
-    match[2]?.toLowerCase() !== "canvas" ||
-    match[3] === undefined ||
-    match[4] === undefined
-  ) {
-    return null;
-  }
-  let decodedServer: string;
-  try {
-    decodedServer = decodeURIComponent(match[4]);
-  } catch {
-    return null;
-  }
-  const serverUrl = workLinkServerOrigin(decodedServer);
-  if (
-    serverUrl === null ||
-    serverUrl !== decodedServer ||
-    encodeURIComponent(serverUrl) !== match[4]
-  ) {
-    return null;
-  }
-  return { shareId: match[3], serverUrl };
+  const parsed = handoff(rawArgument, CANVAS_INVITATION_URL_PATTERN, "canvas");
+  return parsed ? { shareId: parsed.reference, serverUrl: parsed.url } : null;
 }
 
 export function buildCanvasInvitationUrl(link: CanvasInvitationLink): string {

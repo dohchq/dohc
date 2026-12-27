@@ -8,12 +8,12 @@ You can start in the desktop app. For the command examples, keep dohc open and r
 
 Try a signup form for a club. You can make and use it on your computer without an account, an agent or any code.
 
-1. Press Ctrl+K (⌘K on a Mac), choose **New app**, then **New list and form**. Name the list `Club signups`. Keep **Name** and add a field for each extra question.
-2. Choose **Create list and continue**. This saves a Data Collection. Pick the fields to show, then choose **Create form**.
+1. Open **Add to canvas**, choose **Table**, then **New table**. Name it `Club signups` and choose **Create**. Add a field for each extra question.
+2. Choose **Create form** from the table menu. Pick the fields to show, then choose **Create form**.
 3. Review what the app can do. **Approve and open** lets you run it on this computer. Sharing takes a separate step.
-4. Submit a name. Choose **View records** to find it in **Club signups**. This is a real record. Click a cell and start typing to replace its value. Double-click to edit the existing text. Use the record's menu to delete it.
+4. Submit a name, then return to the **Club signups** table on your canvas. The submission is a real record. Click a cell and start typing to replace its value. Double-click to edit the existing text. Use the record's menu to delete it.
 
-Already have a list? Open its Data Collection and choose **Create form**. You can also start here if you closed the form setup after creating your list.
+Already have a list? Open its Data Collection and choose **Create form**.
 The table needs a create action that allows visitors without a sign-in. The form can submit only the fields you choose.
 For a related-record field, first [offer choices for it](#offer-choices-for-a-related-record). Those choices also give the form a read action.
 
@@ -135,8 +135,8 @@ dohc dataset history '{"workspaceId":"WORKSPACE_ID","datasetPath":"fundraiser/da
 dohc dataset permissions '{"workspaceId":"WORKSPACE_ID","datasetPath":"fundraiser/dataset.json"}'
 ```
 
-A wrong operation name changes nothing and answers with the ones the Collection has. So does a wrong field or value where dohc made every operation.
-An action you wrote gets `input` unchanged, so it decides what a wrong value does. In a Collection with one, every operation takes field IDs.
+A wrong operation name changes nothing and answers with the ones the Collection has. So does a wrong field or value where dohc wrote the operation.
+An operation you wrote gets `input` unchanged, so it decides what a wrong value does, unless its [contract is checked](../reference/app-kit.md#typed-actions).
 Add `expectedDatasetId` to refuse a call when another Collection now has that path. Add it to every retry.
 Use `dohc dataset invoke` with the operation's ID and approved revision when a script must stop if the rules change.
 Generate a fresh retry key for each intended change. Keep the same key and exact input after a lost response.
@@ -158,7 +158,6 @@ For work that should run whether or not an agent is waiting, use an [automation]
 
 Manage explicit data grants through **Access** or `dataset setGrant` and `dataset removeGrant`.
 Source-folder access alone does not grant Collection access. An app binding and a data grant are separate permissions.
-On a workspace the server hosts, an Admin can list and describe every Collection there and run its read-only actions, Owner-only ones included, without a grant. Their agents get the same reads. Changes to records still need a grant or a default.
 Run `dohc dataset --help` to list the verbs. Run `dohc dataset <verb> --help` for that verb's fields.
 The [CLI, MCP, and SDK reference](../reference/cli-mcp-sdk.md) also lists each verb's result, and shows how an app page calls an approved operation.
 For React, backend hooks, UI components, and charts without vendoring `node_modules`, see the [built-in app kit reference](../reference/app-kit.md).
@@ -221,7 +220,7 @@ Add one to an action in `dataset.json`:
 ```
 
 - `rowStamp` on a create writes the caller into the field. `rowFilter` on a read, edit, or delete reaches only records whose field holds the caller.
-- `caller.id` is a member's account, or a share-link visitor's sign-in. A visitor who hasn't signed in is refused with `sign_in_required`. The app can offer **Sign in** with [`useAppUser`](../reference/app-kit.md#who-signed-in-on-a-share-link-useappuser), and one sign-in covers the apps on that link.
+- `caller.id` identifies a named recipient's account or a share-link visitor's sign-in. A visitor who hasn't signed in is refused with `sign_in_required`. The app can offer **Sign in** with [`useAppUser`](../reference/app-kit.md#who-signed-in-on-a-share-link-useappuser), and one sign-in covers the apps on that link.
 - `caller.grantId` is the share the caller came through. Every visitor of one share link has the same one.
 - The field must be optional text and not the record ID. Only Owner creates and edits may write it, so nobody else can claim or hand off a record.
 - The owner and automations reach every record. Records they create belong to no one.
@@ -290,7 +289,7 @@ It is not the owner: an operation that allows only the owner refuses it.
 An action can name its reverse with `"reversedBy": "<action name>"` in the dataset descriptor.
 It then returns `{ undo }`, at most 16 KB: the input its reverse takes.
 The host refuses to commit a result without it, and an automation run's Undo runs the reverse with that input.
-An action can also declare a `contract`, the input it takes and the result it returns, so apps get exact types. See [typed actions](../reference/app-kit.md#typed-actions).
+An action can also declare a `contract`, the input it takes and the result it returns, so apps get exact types. With `"checked": true` in it, the host refuses input and results that don't fit. See [typed actions](../reference/app-kit.md#typed-actions).
 `ctx.requestId` identifies the request. It and the operation context stay stable during host retries.
 A generated Collection names each new record by `ctx.requestId`, so with no sort, records list in the order they were added.
 If the clock steps back while the host restarts, a newer record can list before an older one.
@@ -326,10 +325,31 @@ Returning `{ ok: false }` is an ordinary successful result and keeps preceding w
 Backend operations have no network, filesystem, process, arbitrary dependency, or secret-store access.
 They cannot send emails or payments. See [runtime limits and isolation](../../packages/app-backend-runtime/README.md).
 
+### Ask a person before an action runs
+
+Some actions should wait for you even when your own agent calls them, such as closing a month or clearing old orders.
+Add `"needsApproval": true` to the action in `dataset.json`:
+
+```json
+{ "name": "closeMonth", "table": "orders", "kind": "action", "access": "owner", "readOnly": false, "needsApproval": true }
+```
+
+It works on an action that changes records, has `"access": "owner"` and has no `profile`.
+
+When an agent or a command calls the action, dohc runs it without saving anything. A call that the action refuses ends there.
+For one that would save, dohc shows a notice in its window. Choose **Review** to see the input, then **Run** or **Don’t run**.
+The caller gets `refused` with the code `needs_approval`. It sends the same call again with the same `idempotencyKey` to hear the answer: the saved result, or the code `declined`.
+Calls wait until dohc quits or the Collection's rules change. Sent again after that, they ask again.
+
+Running the action yourself in dohc's window counts as your yes. An app, an automation, a phone or `invokeMany` can't run it.
+Only a person can change that Collection's rules or delete it, in dohc's window. An agent asks for a rules change with `askToApply`.
+
+This protects one action, not the records it changes. An agent can still change them through the Collection's other owner actions, so leave out the ones it shouldn't have.
+
 ## Connect a custom app
 
 Put `app.publish.json` in the app folder. Declare the frontend entry, source inputs, and a `dataset` binding.
-Include `"version": 6`, the current app level. See [app level](../reference/workspace-file-versions.md#app-level) for what it means.
+Include `"version": 8`, the current app level. See [app level](../reference/workspace-file-versions.md#app-level) for what it means.
 Write entryPath, inputs, and packageMap paths relative to the app folder. Start a path with `../` to include a file beside it.
 After moving or renaming a dataset folder, update its path in commands and app manifests.
 An old path reports a broken reference. dohc does not rewrite app source when files move.
@@ -340,6 +360,7 @@ Published apps keep their approved grants and do not need their audience to read
 
 The binding names the workspace-relative `datasetPath` ending in `dataset.json`, the approved `revision` and `revisionSha256`, and permitted `operationIds`.
 Use the [fundraiser declaration](../../examples/fundraiser/app.publish.json) as an example.
+Add `"fieldNames": true` to let the app use [field names in place of field IDs](../reference/app-kit.md#field-names-fieldnames).
 No private app database path or backend capability is declared.
 Then [approve and open the app](#approve-and-open-the-local-app).
 

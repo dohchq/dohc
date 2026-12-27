@@ -1,10 +1,10 @@
-import type { LocalAppExternal } from "./localAppExternal";
-import { createHash } from "node:crypto";
+import { sha256Hex } from "@dohc/workspace-core/hash";
 import { openedLocalState } from "../testing/preparedLocalState";
 import { mkdtemp, readdir, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, describe, expect, it, vi } from "vitest";
+import { openAppSession } from "../testing/openAppSession";
 import { sourceCaptureAdapter } from "../testing/sourceCaptureAdapter";
 import {
   checkAttachRules,
@@ -29,7 +29,6 @@ import { recordNewCollectionsHolder, type CollectionsHolderCheck } from "./colle
 
 const compileFixture = createDatasetFixtureCompiler();
 
-const hash = (value: string | Uint8Array) => createHash("sha256").update(value).digest("hex");
 const id = (n: number) => `00000000-0000-4000-8000-${String(n).padStart(12, "0")}`;
 const definition: DatasetDefinition = {
   formatVersion: 1,
@@ -84,16 +83,6 @@ const definition: DatasetDefinition = {
       access: "owner",
       readOnly: true,
       fieldIds: [id(3), id(4), id(5)],
-    },
-    {
-      operationId: id(8),
-      name: "fileRead",
-      label: "Read receipt",
-      tableId: id(2),
-      kind: "read",
-      access: "owner",
-      readOnly: true,
-      fieldIds: [id(5)],
     },
   ],
 };
@@ -150,26 +139,19 @@ afterEach(async () => {
   for (const host of hosts.splice(0)) await host.close();
   for (const root of roots.splice(0)) await rm(root, { recursive: true, force: true });
 });
-const sourceAdapter = (files: Map<string, string>) => sourceCaptureAdapter(files);
 async function fixture(
   agentRun?: () => LocalDatasetAgent | null,
   holder: CollectionsHolderCheck = unguardedCollections,
   {
-    customRead = true,
-    schema = "",
-    external,
     firstTable,
     datasetPath,
     resources,
     owned,
     ownerWrite,
   }: {
-    customRead?: boolean;
     owned?: boolean;
     /** Adds `addOwned`, a create only the owner can run. */
     ownerWrite?: boolean;
-    schema?: string;
-    external?: LocalAppExternal;
     firstTable?: DatasetDefinition["tables"][number];
   } & Pick<Parameters<typeof createLocalDatasetHost>[0], "datasetPath" | "resources"> = {},
 ) {
@@ -186,7 +168,6 @@ async function fixture(
     capacityBytes: 1024 * 1024,
     compile: compileFixture,
     ...(agentRun ? { agentRun } : {}),
-    ...(external ? { external } : {}),
     ...(datasetPath ? { datasetPath } : {}),
     ...(resources ? { resources } : {}),
   });
@@ -214,19 +195,7 @@ async function fixture(
     firstTable ? { ...base, tables: [firstTable, ...base.tables] } : base,
   );
   const files = new Map(Object.entries(generated.files));
-  if (customRead)
-    files.set(
-      definition.operationsPath,
-      files.get(definition.operationsPath) +
-        `\nglobalThis.operations.fileRead=(ctx,input)=>{
-    if(input.echo)return {echo:input.fileId};
-    if(input.extra)return {fileId:input.fileId,extra:true};
-    if(input.guess)return {fileId:input.fileId};
-    return {fileId:ctx.db.query('SELECT receipt FROM responses WHERE receipt=?',[input.fileId])[0]?.receipt||null};
-  };`,
-    );
-  files.set(definition.schemaPath, files.get(definition.schemaPath) + schema);
-  const adapter = sourceAdapter(files);
+  const adapter = sourceCaptureAdapter(files);
   const prepared = await host.prepare({ descriptorPath: "data/dataset.json", adapter });
   const revision = await host.approve({
     preparationId: prepared.preparationId,
@@ -237,6 +206,7 @@ async function fixture(
     operationIds = [id(6)],
     fieldIds = [id(4), id(5)],
     versionId = "main",
+    fieldNames = false,
   ) {
     const generated = generateDatasetFormSources({
       datasetPath: "data/dataset.json",
@@ -251,6 +221,7 @@ async function fixture(
     const manifest = JSON.parse(files.get(`${appRoot}/app.publish.json`)!);
     manifest.dataset.operationIds = operationIds;
     if (!operationIds.includes(id(6))) delete manifest.dataset.createFields;
+    if (fieldNames) manifest.dataset.fieldNames = true;
     files.set(`${appRoot}/app.publish.json`, JSON.stringify(manifest));
     return prepareLocalAppPublication(
       { workspaceId: "w", appRoot, versionId },
@@ -274,7 +245,7 @@ async function fixture(
     idempotencyKey: key,
     input: { values: { [id(4)]: name } },
   });
-  return { host, workspaceRoot, revision, files, prepareApp, app, published, invocation };
+  return { host, workspaceRoot, revision, prepareApp, app, published, invocation };
 }
 
 describe("local approved dataset apps", () => {
@@ -311,15 +282,7 @@ describe("local approved dataset apps", () => {
         beginOpenCollection: () => show,
       });
       try {
-        const url = new URL(session.url);
-        const post = (path: string, body: unknown, extra?: Record<string, string>) =>
-          fetch(url.origin + path, {
-            method: "POST",
-            headers: { origin: url.origin, "content-type": "application/json", ...extra },
-            body: JSON.stringify(body),
-          });
-        const handoff = await post("/session", { handoff: url.hash.slice(1) });
-        const { proof } = await handoff.json();
+        const { post, proof } = await openAppSession(session.url);
         const response = await post(
           "/host",
           { op: "host.openCollection", table, history: true, ...(dataset && { dataset }) },
@@ -560,9 +523,7 @@ describe("local approved dataset apps", () => {
       (
         await readdir(join(f.workspaceRoot, ".dohc/local/datasets/blobs"), { recursive: true })
       ).filter((name) => name.split(/[\\/]/).length === 3);
-    expect(await stored()).toEqual([
-      expect.stringMatching(createHash("sha256").update("%PDF-").digest("hex")),
-    ]);
+    expect(await stored()).toEqual([expect.stringMatching(sha256Hex("%PDF-"))]);
     await f.host.archive({ datasetId: id(1) });
     const preview = await f.host.deletePreview({ datasetId: id(1) });
     await f.host.deleteDataset({
@@ -629,7 +590,7 @@ describe("local approved dataset apps", () => {
 
 describe("an app the owner runs as a share link's visitor", () => {
   it("takes a visitor's upload only when the app has an action a link's visitor can run", async () => {
-    const f = await fixture(undefined, undefined, { ownerWrite: true, customRead: false });
+    const f = await fixture(undefined, undefined, { ownerWrite: true });
     const ownerOnly = await f.host.apps.activate(
       await f.prepareApp("owner-only", [id(12), id(7)], [id(4)]),
       new AbortController().signal,
@@ -667,7 +628,7 @@ describe("an app the owner runs as a share link's visitor", () => {
   });
 
   it("reaches only what a link's visitor reaches, and each visitor only their own records", async () => {
-    const f = await fixture(undefined, undefined, { owned: true, customRead: false });
+    const f = await fixture(undefined, undefined, { owned: true });
     const app = await f.host.apps.activate(
       await f.prepareApp("visitors", [id(6), id(7), id(10), id(11)], [id(4)]),
       new AbortController().signal,
@@ -709,8 +670,31 @@ describe("an app the owner runs as a share link's visitor", () => {
     expect((await names(undefined, "list")).sort()).toEqual(["Ann", "Bo"]);
   });
 
+  it("takes field names from an app that asks, and from a preview of its version", async () => {
+    const f = await fixture();
+    const open = async (versionId: string) =>
+      f.host.apps.activate(
+        await f.prepareApp("named", [id(6), id(7)], [id(4)], versionId, true),
+        new AbortController().signal,
+        { window: true },
+      );
+    const call = (app: typeof f.published, operation: string, input: unknown) =>
+      f.host.apps.request(app.publicationId, "invoke", {
+        authorityRevision: app.authorityRevision,
+        operation,
+        idempotencyKey: operation,
+        input,
+      });
+    const app = await open("main");
+    await call(app, "submit", { values: { Name: "Ann" } });
+    for (const opened of [app, await open("feature")])
+      expect(
+        await call(opened, "list", { filters: [{ field: "Name", value: "Ann" }] }),
+      ).toMatchObject({ result: { rows: [{ values: { Name: "Ann" } }] } });
+  });
+
   it("tells the app who signed in, and its sign-out asks the tab to open signed out", async () => {
-    const f = await fixture(undefined, undefined, { owned: true, customRead: false });
+    const f = await fixture(undefined, undefined, { owned: true });
     const app = await f.host.apps.activate(
       await f.prepareApp("visitors", [id(10), id(11)], [id(4)]),
       new AbortController().signal,
@@ -728,16 +712,7 @@ describe("an app the owner runs as a share link's visitor", () => {
       keepAlive: true,
       visitor: { user, switchTo },
     });
-    const url = new URL(session.url);
-    const post = (path: string, body: unknown, headers: Record<string, string> = {}) =>
-      fetch(url.origin + path, {
-        method: "POST",
-        headers: { origin: url.origin, "content-type": "application/json", ...headers },
-        body: JSON.stringify(body),
-      });
-    const { proof } = (await (await post("/session", { handoff: url.hash.slice(1) })).json()) as {
-      proof: string;
-    };
+    const { post, proof } = await openAppSession(session.url);
     const host = async (op: string, activated = "1") =>
       (
         await post(
@@ -788,8 +763,8 @@ describe("an app the owner runs as a share link's visitor", () => {
 });
 
 describe("local app write attribution", () => {
-  const watcher = "collection:registrations#tally";
-  async function attributed() {
+  it("grants an app nothing through a run and takes no actor or depth from its request", async () => {
+    const watcher = "collection:registrations#tally";
     let run: LocalDatasetAgent | null = null;
     const f = await fixture(() => run);
     f.host.automations.subscribe(id(1), {
@@ -797,28 +772,9 @@ describe("local app write attribution", () => {
       tableId: id(2),
       kinds: ["added"],
       fieldIds: null,
-      definitionHash: hash(watcher),
+      definitionHash: sha256Hex(watcher),
     });
-    const invoke = (key: string, activated?: boolean) =>
-      f.host.apps.request(
-        f.published.publicationId,
-        "invoke",
-        f.invocation(key, key),
-        undefined,
-        activated,
-      );
-    return {
-      ...f,
-      invoke,
-      setRun(value: LocalDatasetAgent | null) {
-        run = value;
-      },
-    };
-  }
-
-  it("grants an app nothing through a run and takes no actor or depth from its request", async () => {
-    const f = await attributed();
-    f.setRun({ depth: 1 });
+    run = { depth: 1 };
     await expect(
       f.host.apps.request(f.published.publicationId, "invoke", {
         ...f.invocation("x", "listed"),
@@ -839,7 +795,9 @@ describe("local app write attribution", () => {
       ).rejects.toThrow(/Unexpected app backend fields/);
     }
     await f.host.apps.withdraw(f.published.publicationId, f.published.authorityRevision);
-    await expect(f.invoke("revoked")).rejects.toThrow(/approval changed/);
+    await expect(
+      f.host.apps.request(f.published.publicationId, "invoke", f.invocation("revoked", "revoked")),
+    ).rejects.toThrow(/approval changed/);
     expect(f.host.automations.next()).toBeNull();
     expect(f.host.history({ datasetId: id(1) }).entries).toEqual([]);
   });
@@ -856,7 +814,7 @@ describe("local app write attribution", () => {
       ...f.host.apps,
       subscribeDatasetChanges(pubId: string, rev: number, onWake: () => void) {
         subscribedCount++;
-        const unsub = f.host.apps.subscribeDatasetChanges!(pubId, rev, onWake);
+        const unsub = f.host.apps.subscribeDatasetChanges(pubId, rev, onWake);
         return () => {
           subscribedCount--;
           unsub();
@@ -871,16 +829,8 @@ describe("local app write attribution", () => {
     const session = await launcher.launchSession(published.publicationId, lifetime.signal, {
       keepAlive: true,
     });
-    const origin = new URL(session.url).origin,
-      handoff = new URL(session.url).hash.slice(1);
-    const post = (path: string, body: unknown, headers: Record<string, string> = {}) =>
-      fetch(origin + path, {
-        method: "POST",
-        headers: { origin, "content-type": "application/json", ...headers },
-        body: JSON.stringify(body),
-      });
-    const opened = (await (await post("/session", { handoff })).json()) as { proof: string };
-    const headers = { "x-dohc-app-proof": opened.proof };
+    const { post, proof } = await openAppSession(session.url);
+    const headers = { "x-dohc-app-proof": proof };
 
     const refusedWrite = await post(
       "/backend",

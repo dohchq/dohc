@@ -1,4 +1,6 @@
+import { createLogLineCap } from "./logLineCap";
 import { serverLogLine } from "./serverLogWords";
+import { LiveTicketsRetained } from "./storage/liveDocumentAuthority";
 
 const FIXED_LIVE_HOST_SENTENCES: ReadonlySet<string> = new Set([
   "Service document activation is incomplete.",
@@ -15,12 +17,14 @@ const FIXED_LIVE_HOST_SENTENCES: ReadonlySet<string> = new Set([
   "Named frame sync is not configured on this service host.",
 ]);
 
-/** A ticket that could not be minted. It keeps the server log's words for its cause and nothing else of it. */
+/** A ticket that could not be minted. It keeps the server log's words for its cause, and whether the ticket limit was it. */
 export class LiveTicketFailure extends Error {
   readonly words: string;
+  readonly ticketsRetained: boolean;
   constructor(cause: unknown) {
     super("Live-ticket operation failed.");
     this.words = liveOpenFailureWords(cause);
+    this.ticketsRetained = cause instanceof LiveTicketsRetained;
   }
 }
 
@@ -37,17 +41,13 @@ export function createLiveOpenRefusalLog(
   log: (line: string) => void = (line) => console.error(line),
   now: () => number = Date.now,
 ) {
-  const shown = new Map<string, { atMs: number; since: number }>();
+  // Keep each reason's count until its next line, even across a burst of different failures.
+  const repeated = createLogLineCap(60_000, Infinity);
   return (reason: string): void => {
-    const state = shown.get(reason) ?? { atMs: -Infinity, since: 0 };
-    shown.set(reason, state);
-    state.since++;
-    if (now() - state.atMs < 60_000) return;
-    const count = state.since;
-    state.atMs = now();
-    state.since = 0;
+    const held = repeated(reason, now());
+    if (held === undefined) return;
     try {
-      log(`[sync-relay] live open told to try again: ${reason} (${String(count)}x)`);
+      log(`[sync-relay] live open told to try again: ${reason} (${String(held + 1)}x)`);
     } catch {
       return;
     }

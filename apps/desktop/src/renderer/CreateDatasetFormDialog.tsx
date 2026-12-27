@@ -1,6 +1,7 @@
 import { CreationPartialError } from "@dohc/cli/creation";
 import { nameSlug, isPortableNamePath } from "@dohc/workspace-contracts/names";
-import { useEffect, useLayoutEffect, useRef, useState } from "react";
+import { useEffect, useRef, useState } from "react";
+import { useCollectionTask } from "./useCollectionRequest";
 import {
   DATASET_MAX_FIELDS,
   datasetColumnFields,
@@ -18,8 +19,8 @@ import { inputClass, selectClass } from "./collections/FieldForm";
 import {
   CollectionMigrationReviewDialog,
   type CollectionMigrationReviewDialogProps,
-  type DatasetMigrationPreparation,
 } from "./CollectionMigrationReviewDialog";
+import type { DatasetMigrationPreparation } from "@dohc/cli/dataset";
 import { isFormCreate } from "./transactionalCollectionModel";
 
 export interface CreateDatasetFormInput {
@@ -131,101 +132,63 @@ function ScopedCreateForm(props: CreateDatasetFormDialogProps) {
     if (returnFocus.current?.isConnected) returnFocus.current.focus();
   }
   const sourceFolder = useRef<HTMLDetailsElement>(null);
-  const alive = useRef(true),
-    locked = useRef(false),
-    active = useRef<AbortController | null>(null);
-  useLayoutEffect(() => {
-    alive.current = true;
-    return () => {
-      alive.current = false;
-      active.current?.abort();
-    };
-  }, []);
+  const { locked, run } = useCollectionTask();
   useEffect(() => {
     first.current?.focus();
   }, []);
 
-  async function loadSource(): Promise<void> {
-    if (!props.onLoadSource || locked.current || !alive.current) return;
-    const abort = new AbortController();
-    active.current = abort;
-    locked.current = true;
-    setLoadingSource(true);
-    try {
-      const result = await props.onLoadSource(abort.signal);
-      if (alive.current && !abort.signal.aborted) setSource(result);
-    } catch (error) {
-      if (alive.current && !abort.signal.aborted)
-        props.onError(
-          "dohc could not load the approved action source.",
-          error,
-          () => void loadSource(),
-        );
-    } finally {
-      if (alive.current) {
-        locked.current = false;
-        setLoadingSource(false);
-      }
-    }
+  function loadSource() {
+    const load = props.onLoadSource;
+    if (!load) return;
+    return run(
+      setLoadingSource,
+      async (signal) => {
+        const result = await load(signal);
+        if (!signal.aborted) setSource(result);
+      },
+      (error, retry) =>
+        props.onError("dohc could not load the approved action source.", error, retry),
+    );
   }
-  async function prepareChoices(input: { fieldId: string; labelFieldId: string }): Promise<void> {
-    if (!props.onPrepareChoices || locked.current || !alive.current) return;
-    const abort = new AbortController();
-    active.current = abort;
-    locked.current = true;
-    setPending(true);
-    try {
-      const preparation = await props.onPrepareChoices(input, abort.signal);
-      if (!alive.current || abort.signal.aborted) return;
-      if (
-        preparation.expected.workspaceId !== props.workspaceId ||
-        preparation.revision.datasetId !== dataset.datasetId ||
-        preparation.previousRevision.revisionSha256 !== dataset.revisionSha256
-      ) {
-        throw Error("This review belongs to another Collection revision. Refresh the Collection.");
-      }
-      setReview({ preparation, input });
-    } catch (error) {
-      if (alive.current && !abort.signal.aborted)
-        props.onError(
-          "dohc could not prepare public choices.",
-          error,
-          () => void prepareChoices(input),
-        );
-    } finally {
-      if (alive.current) {
-        locked.current = false;
-        setPending(false);
-      }
-    }
+  function prepareChoices(input: { fieldId: string; labelFieldId: string }) {
+    const prepare = props.onPrepareChoices;
+    if (!prepare) return;
+    return run(
+      setPending,
+      async (signal) => {
+        const preparation = await prepare(input, signal);
+        if (signal.aborted) return;
+        if (
+          preparation.expected.workspaceId !== props.workspaceId ||
+          preparation.revision.datasetId !== dataset.datasetId ||
+          preparation.previousRevision.revisionSha256 !== dataset.revisionSha256
+        ) {
+          throw Error(
+            "This review belongs to another Collection revision. Refresh the Collection.",
+          );
+        }
+        setReview({ preparation, input });
+      },
+      (error, retry) => props.onError("dohc could not prepare public choices.", error, retry),
+    );
   }
 
-  async function execute(input: CreateDatasetFormInput): Promise<void> {
-    if (!alive.current || locked.current) return;
-    const abort = new AbortController();
-    active.current = abort;
-    locked.current = true;
-    setPending(true);
-    setInvalid(null);
-    try {
-      await props.onCreate(input, abort.signal);
-    } catch (cause) {
-      if (alive.current && !abort.signal.aborted)
+  function execute(input: CreateDatasetFormInput) {
+    return run(
+      setPending,
+      async (signal) => {
+        setInvalid(null);
+        await props.onCreate(input, signal);
+      },
+      (cause, retry) =>
         props.onError(
           "dohc could not create this form.",
           cause,
           cause instanceof CreationPartialError && cause.partial.retry.mode === "remove-and-retry"
             ? null
-            : () => {
-                if (alive.current) void execute(input);
-              },
-        );
-    } finally {
-      if (alive.current) {
-        locked.current = false;
-        setPending(false);
-      }
-    }
+            : retry,
+        ),
+    );
   }
   if (
     review &&

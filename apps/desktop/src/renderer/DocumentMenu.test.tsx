@@ -2,6 +2,7 @@
 import { act, cleanup, render, screen } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { ShellErrorReporter, type ReportShellFailure } from "./shell/useShellError";
 import { DocumentMenu } from "./DocumentMenu";
 // The HTML/PDF actions load ./editor/documentExport lazily, on demand — a
 // Tiptap + ProseMirror + KaTeX graph the app deliberately keeps off its open
@@ -62,19 +63,20 @@ function stubClipboard() {
   });
 }
 
-function renderMenu() {
+function renderMenu(report: ReportShellFailure | null = null) {
   return render(
-    <DocumentMenu
-      path="Plan.md"
-      workspaceId="ws-1"
-      suggestedName="Plan"
-      getMarkdown={() => MARKDOWN}
-    />,
+    <ShellErrorReporter.Provider value={report}>
+      <DocumentMenu
+        path="Plan.md"
+        workspaceId="ws-1"
+        suggestedName="Plan"
+        getMarkdown={() => MARKDOWN}
+      />
+    </ShellErrorReporter.Provider>,
   );
 }
 
 beforeEach(() => {
-  vi.useRealTimers();
   pendingClipboardWrite = null;
   pendingExport = null;
   writeText.mockClear();
@@ -101,6 +103,31 @@ describe("DocumentMenu", () => {
     // does not depend on elapsed time.
     await act(async () => {});
     expect(screen.getByText("Copied")).toBeTruthy();
+  });
+
+  it("reports a failed export after the file menu closes", async () => {
+    const user = userEvent.setup();
+    const report = vi.fn();
+    const pending = Promise.withResolvers<{ path: string }>();
+    exportDocumentFile.mockReturnValueOnce(pending.promise);
+    renderMenu(report);
+    await user.click(screen.getByTestId("document-menu-trigger"));
+    await user.click(screen.getByTestId("document-menu-item-export-markdown"));
+    expect(screen.queryByRole("menu")).toBeNull();
+    const failure = new Error("Export failed");
+    const log = vi.spyOn(console, "error").mockImplementation(() => {});
+    try {
+      await act(async () => pending.reject(failure));
+      expect(report).toHaveBeenCalledExactlyOnceWith(
+        expect.objectContaining({
+          message: "dohc could not export Plan.",
+          cause: failure,
+          target: { to: "file", path: "Plan.md" },
+        }),
+      );
+    } finally {
+      log.mockRestore();
+    }
   });
 
   it("exports as HTML through the bridge with the rendered document and closes the menu", async () => {

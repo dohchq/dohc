@@ -1,4 +1,3 @@
-import type { RelayButtonInspection } from "@dohc/workspace-contracts/relay";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { TokenBucketLimiter } from "@dohc/service-http";
 import {
@@ -41,6 +40,7 @@ import {
   testHandler,
   testStorage,
 } from "./testing";
+import { testReplicas } from "./testing/replicas";
 
 const WORKSPACE = "workspace-trip";
 const OWNER = "owner";
@@ -78,7 +78,7 @@ const groups = (floorMs: number, messageId: string): AutomationGroupHandover => 
     },
   ],
 });
-const reach = (verdict: "stopped" | "held", seq: number): ReachHandover => ({
+const reach: ReachHandover = {
   version: 2,
   unproven: [],
   unprovenAll: false,
@@ -89,29 +89,25 @@ const reach = (verdict: "stopped" | "held", seq: number): ReachHandover => ({
       automationId: PRESSED,
       definitionHash: "hash-pay",
       step: "0",
-      verdict,
-      stoppedFor: verdict === "stopped" ? "ana" : null,
-      seq,
+      verdict: "held",
+      stoppedFor: null,
+      seq: 9,
     },
   ],
-});
+};
 
 let clock = at(8);
 afterEach(async () => {
   for (const close of cleanup.splice(0).reverse()) await close();
-  closeTestStorages();
+  await closeTestStorages();
 });
 const cleanup: Array<() => Promise<void>> = [];
 
 function fakeExecutor(
   options: CollectionAutomationsOptions,
   marks: Map<string, { automationId: string; scheduleHash: string; throughMs: number }>,
-  engine: { answers: boolean } = { answers: true },
-  scheduled: ScheduledAutomation[] = [HOURLY],
 ) {
   let opened = false;
-  let marksAsked = 0;
-  const claims: Array<{ run: number[]; throughMs: number }> = [];
   const pressed: Array<{ pressId: string; pressedBy: string }> = [];
   const holds: CollectionAutomationHold[] = [];
   const asked: unknown[] = [];
@@ -135,7 +131,7 @@ function fakeExecutor(
       handover: groups(at(10, 30), "message-on-server"),
       watchedGeneration: 3,
     }),
-    reachHandover: async () => reach("held", 9),
+    reachHandover: async () => reach,
     relayedClaim: async () => null,
     inspectRelayedBatch: async (ids) =>
       ids.map(() => ({ kind: "unchecked", reason: "Host unavailable" })),
@@ -149,13 +145,9 @@ function fakeExecutor(
       };
     },
     automationName: () => "Pay",
-    schedules: () => (opened ? scheduled : null),
-    scheduleMarks: async () => {
-      marksAsked += 1;
-      return engine.answers ? [...marks.values()] : null;
-    },
+    schedules: () => (opened ? [HOURLY] : null),
+    scheduleMarks: async () => [...marks.values()],
     claimSchedule: async (input) => {
-      claims.push({ run: input.run, throughMs: input.throughMs });
       const mark = {
         automationId: input.automationId,
         scheduleHash: input.scheduleHash,
@@ -248,16 +240,17 @@ function fakeExecutor(
       return input.seq === HELD.seq ? "confirmed" : "changed";
     },
   };
-  return { executor, options, holds, claims, pressed, asked, marksAsked: () => marksAsked };
+  return { executor, options, holds, pressed, asked };
 }
 
 type Fake = ReturnType<typeof fakeExecutor>;
 
-async function relay() {
+async function relay(serverRuns?: () => ServerRuns | undefined) {
   const storage = await testStorage();
   const h = testHandler(storage, {
     nowMs: () => clock,
     automationServer: { label: "My dohc server" },
+    serverRuns,
   });
   await claimWorkspace(h, OWNER, WORKSPACE);
   const host = async (action: string, body?: Record<string, unknown>) => {
@@ -275,9 +268,6 @@ async function server(
   input: {
     datasetHost?: RelayDatasetHost;
     incarnation?: number;
-    schedules?: ScheduledAutomation[];
-    inspection?: RelayButtonInspection;
-    engine?: { answers: boolean };
     client?: EngineClient;
     recordDelivery?: AutomationServerOptions["recordDelivery"];
   } = {},
@@ -339,22 +329,11 @@ async function server(
     },
     startReplicas: async (options) => {
       hooks = options;
-      return {
-        unavailable: false,
-        replica: (id) => open.get(id),
-        reconcile: () => undefined,
-        deleteWorkspaces: async () => undefined,
-        failedSyncs: () => new Map(),
-        filling: () => false,
-        settled: async () => undefined,
-        close: async () => undefined,
-      };
+      return testReplicas((id) => open.get(id));
     },
     ...(input.recordDelivery ? { recordDelivery: input.recordDelivery } : {}),
     createExecutor: (options) => {
-      const fake = fakeExecutor(options, marks, input.engine, input.schedules);
-      if (input.inspection)
-        fake.executor.inspectRelayedBatch = async (ids) => ids.map(() => input.inspection!);
+      const fake = fakeExecutor(options, marks);
       executors.push(fake);
       return fake.executor;
     },
@@ -364,7 +343,6 @@ async function server(
     run,
     errors,
     sync,
-    wanted: () => [...hooks!.wanted().keys()],
     async openReplica(): Promise<Fake> {
       open.set(WORKSPACE, replicaOf());
       hooks!.onChanged?.(WORKSPACE);
@@ -381,12 +359,7 @@ async function server(
             heldFiles: [],
             deferredWrites: [],
           });
-          vi.spyOn(engine, "getActiveVersion").mockImplementation((params) => {
-            // Existing write tests supply a prototype implementation.
-            return vi.isMockFunction(VersionedLiveAdapter.prototype.getActiveVersion)
-              ? VersionedLiveAdapter.prototype.getActiveVersion.call(engine, params)
-              : Promise.resolve(null);
-          });
+          vi.spyOn(engine, "getActiveVersion").mockResolvedValue(null);
         });
       return executors[0]!;
     },
@@ -416,6 +389,39 @@ const payRunRecord = (claimId: string): StoredRun => ({
 });
 
 describe("a server that runs a workspace's automations", () => {
+  it("still tells the owner about a hold after a failure notice could not be posted", async () => {
+    const { storage, h } = await relay();
+    const s = await server(storage, h);
+    const { options, holds } = await s.openReplica();
+    const error = new Error("notice unavailable");
+    vi.spyOn(storage, "postNotice").mockImplementationOnce(() => {
+      throw error;
+    });
+    await expect(
+      options.reportFailure({
+        failure: {
+          automationId: PRESSED,
+          claimId: "failed-press",
+          generation: 1,
+          datasetInstance: null,
+          neverStarted: false,
+          chainStopped: false,
+          error: "Record not found",
+          updatedAtMs: clock,
+        },
+        name: "Pay",
+        collectionPath: "Tasks",
+        startedBy: null,
+        replaces: null,
+      }),
+    ).rejects.toBe(error);
+    holds.push(HELD);
+    options.onHoldsChanged();
+    await vi.waitFor(() =>
+      expect(notices(storage, OWNER)).toMatchObject([{ title: 'Automation "Pay" is waiting' }]),
+    );
+  });
+
   it("sends a notice about an included list through the canvas share that reads it", async () => {
     const { storage, h } = await relay();
     const shareId = await createShare(h, OWNER, WORKSPACE, {
@@ -773,25 +779,22 @@ describe("a server that pushes its copy of a workspace", () => {
 });
 
 describe("the owner's routes to the server's runs", () => {
-  async function owned(changesPerOwner = 60) {
+  async function owned() {
     clock = at(8);
-    const storage = await testStorage();
     let serverRuns: ServerRuns | undefined;
-    const h = testHandler(storage, {
-      nowMs: () => clock,
-      automationServer: { label: "My dohc server" },
-      serverRuns: () => serverRuns,
-      automationHostRateLimiter: new TokenBucketLimiter(changesPerOwner, 1, 10),
-    });
-    await claimWorkspace(h, OWNER, WORKSPACE);
+    const { storage, h, host } = await relay(() => serverRuns);
     storage.claimWorkspaceIdentity({
       workspaceId: WORKSPACE,
       replicationEpoch: "epoch-1",
       streamIdentity: "stream-1",
     });
     storage.joinAutomationWorkspace({ workspaceId: WORKSPACE, nowMs: 0, reasons: ["automation"] });
-    const s = await server(storage, h);
-    serverRuns = s.run.runs;
+    const checkIn = () => host("/check-in", { installId: "laptop", label: "Laptop", claim: true });
+    const start = async (incarnation = 1) => {
+      const s = await server(storage, h, { incarnation });
+      serverRuns = s.run.runs;
+      return s;
+    };
     const call = async (
       userId: string,
       action: string,
@@ -806,19 +809,13 @@ describe("the owner's routes to the server's runs", () => {
       );
       return { status: response.status, body: await json(response) };
     };
-    return { storage, h, s, call };
+    return { storage, h, checkIn, start, call };
   }
 
   it("answers the owner from the server's copy: runs, Try again, Undo, Stop and restore, and held steps", async () => {
-    const { h, s, call } = await owned();
-    // The server runs this workspace's automations.
-    await h(
-      request(
-        OWNER,
-        `/sync/${WORKSPACE}/automation-host/check-in`,
-        jsonBody({ installId: "laptop", label: "Laptop", claim: true }),
-      ),
-    );
+    const { checkIn, start, call } = await owned();
+    const s = await start();
+    await checkIn();
     const fake = await s.openReplica();
     fake.holds.push(HELD);
     s.sync.mockImplementation(async () => {
@@ -895,7 +892,8 @@ describe("the owner's routes to the server's runs", () => {
   });
 
   it("answers anyone else, a browser cookie, or a workspace with no copy here as if nothing were there", async () => {
-    const { storage, h, s, call } = await owned();
+    const { storage, h, start, call } = await owned();
+    const s = await start();
     await createShare(h, OWNER, WORKSPACE, {
       recipientUserId: "ana",
       paths: ["Tasks"],
@@ -933,57 +931,15 @@ describe("the owner's routes to the server's runs", () => {
       "Your server lost its copy of this workspace and may not have sent this run's latest changes. Check the records it changed.";
     const runsOf = (query = "") => `runs?automationId=${encodeURIComponent(PRESSED)}${query}`;
 
-    // Each start opens the server's copy of the workspace from its host
-    // data. A higher incarnation is a copy rebuilt from empty host data.
-    async function copies() {
-      clock = at(8);
-      const storage = await testStorage();
-      let serverRuns: ServerRuns | undefined;
-      const h = testHandler(storage, {
-        nowMs: () => clock,
-        automationServer: { label: "My dohc server" },
-        serverRuns: () => serverRuns,
-      });
-      await claimWorkspace(h, OWNER, WORKSPACE);
-      storage.claimWorkspaceIdentity({
-        workspaceId: WORKSPACE,
-        replicationEpoch: "epoch-1",
-        streamIdentity: "stream-1",
-      });
-      storage.joinAutomationWorkspace({
-        workspaceId: WORKSPACE,
-        nowMs: 0,
-        reasons: ["automation"],
-      });
-      // The server runs this workspace's automations.
-      await h(
-        request(
-          OWNER,
-          `/sync/${WORKSPACE}/automation-host/check-in`,
-          jsonBody({ installId: "laptop", label: "Laptop", claim: true }),
-        ),
-      );
-      const call = async (action: string, body?: Record<string, unknown>) => {
-        const response = await h(
-          request(
-            OWNER,
-            `/sync/${WORKSPACE}/automation-server/${action}`,
-            body ? jsonBody(body) : {},
-          ),
-        );
-        return { status: response.status, body: await json(response) };
-      };
-      const start = async (incarnation: number) => {
-        const s = await server(storage, h, { incarnation });
-        serverRuns = s.run.runs;
-        return { ...s, fake: await s.openReplica() };
-      };
-      return { storage, call, start };
-    }
-
     it("shows the owner which runs' changes the lost copy may not have sent", async () => {
-      const { storage, call, start } = await copies();
-      const first = await start(1);
+      const { storage, checkIn, start, call } = await owned();
+      await checkIn();
+      // A higher incarnation is a copy rebuilt from empty host data.
+      const openCopy = async (incarnation: number) => {
+        const s = await start(incarnation);
+        return { run: s.run, fake: await s.openReplica() };
+      };
+      const first = await openCopy(1);
       const { beforeEffect, onRunEnded } = first.fake.options;
       const sent = payRunRecord("claim-sent"),
         notified = payRunRecord("claim-notified"),
@@ -1014,7 +970,7 @@ describe("the owner's routes to the server's runs", () => {
 
       await first.run.close();
       clock = at(9);
-      const second = await start(2);
+      const second = await openCopy(2);
       const lostRun = {
         claimId: "claim-unsent",
         state: "failed",
@@ -1034,18 +990,22 @@ describe("the owner's routes to the server's runs", () => {
           }),
         ]),
       );
-      const listed = await call(runsOf());
+      const listed = await call(OWNER, runsOf());
       expect(listed).toMatchObject({
         status: 200,
         body: { runs: [{ claimId: "claim-1" }, lostRun], next: null },
       });
       expect(listed.body.runs).toHaveLength(2);
-      expect(await call(runsOf("&claimId=claim-unsent"))).toMatchObject({
+      expect(await call(OWNER, runsOf("&claimId=claim-unsent"))).toMatchObject({
         status: 200,
         body: { run: lostRun },
       });
       expect(
-        await call("retry", { automationId: PRESSED, claimId: "claim-unsent", startOver: false }),
+        await call(OWNER, "retry", {
+          automationId: PRESSED,
+          claimId: "claim-unsent",
+          startOver: false,
+        }),
       ).toMatchObject({
         status: 200,
         body: {
@@ -1056,8 +1016,10 @@ describe("the owner's routes to the server's runs", () => {
       });
 
       await second.run.close();
-      await start(2);
-      expect(await call(runsOf("&claimId=claim-unsent"))).toMatchObject({ body: { run: lostRun } });
+      await openCopy(2);
+      expect(await call(OWNER, runsOf("&claimId=claim-unsent"))).toMatchObject({
+        body: { run: lostRun },
+      });
       expect(notices(storage, OWNER)).toHaveLength(1);
     });
   });

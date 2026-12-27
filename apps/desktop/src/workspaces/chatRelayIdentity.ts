@@ -130,13 +130,12 @@ export async function resolveChatRelayIdentity(input: {
   store: ChatRelayIdentityStore;
   target: ChatRelayIdentityTarget;
 }): Promise<ResolvedChatRelayIdentity> {
-  const joinedChannel =
-    (await joinedSharedChannelForTarget({
-      workspaceId: input.workspace.workspaceId,
-      sharedChannels: input.workspace.sharedChannels,
-      store: input.store,
-      target: input.target,
-    })) ?? null;
+  const joinedChannel = await joinedSharedChannelForTarget({
+    workspaceId: input.workspace.workspaceId,
+    sharedChannels: input.workspace.sharedChannels,
+    store: input.store,
+    target: input.target,
+  });
   const authorUserId = chatRelayAuthorId(input.workspace, joinedChannel, input.credentials);
   return {
     joinedChannel,
@@ -164,15 +163,8 @@ export function chatRelayAuthorId(
 export function assertSharedChannelMessageIdentity(input: {
   joinedChannel: JoinedSharedChannel | null;
   credentials: CloudCredentials | null;
-  authorUserId?: string;
-  resolvedAuthorUserId: string | undefined;
 }): void {
-  if (!input.joinedChannel) {
-    if (input.authorUserId !== input.resolvedAuthorUserId) {
-      throw new Error("Your server session changed. Try again.");
-    }
-    return;
-  }
+  if (!input.joinedChannel) return;
   if (!input.credentials) {
     throw new Error("Sign in to your server to send a message here.");
   }
@@ -182,10 +174,7 @@ export function assertSharedChannelMessageIdentity(input: {
   ) {
     throw new Error("Sign in to the server this was shared from.");
   }
-  if (
-    input.credentials.userId !== input.joinedChannel.recipientUserId ||
-    input.authorUserId !== input.joinedChannel.recipientUserId
-  ) {
+  if (input.credentials.userId !== input.joinedChannel.recipientUserId) {
     throw new Error("Sign in to the account that joined this.");
   }
 }

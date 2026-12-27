@@ -6,12 +6,14 @@ use crate::rpc::request::OperationCancellation;
 use crate::rpc::request::parse;
 use crate::rpc::workspace::validate_workspace_param;
 use base64::Engine as _;
+use dohc_engine_domain::BinaryBlobRead;
 use dohc_engine_domain::DomainError;
 use dohc_engine_domain::TextSnapshot;
 use dohc_engine_protocol::error::ErrorCode;
 use dohc_engine_protocol::error::WireError;
 use dohc_engine_protocol::transport::BlobEgress;
 use dohc_engine_protocol::transport::RequestContext;
+use dohc_engine_protocol::wire::Request;
 use dohc_engine_protocol::wire::WorkspaceHandle;
 use dohc_engine_runtime::RuntimeError;
 use serde::Deserialize;
@@ -48,12 +50,8 @@ pub(super) fn json_string_encoded_len(text: &str) -> usize {
     })
 }
 
-/// The encoded size of the response envelope that will carry this result —
-/// what the control frame actually holds. The mirror of
-/// `resolve_request_encoded_bytes`, and measured the same way: through the
-/// encoder the transport itself uses, with the result slot filled by an empty
-/// object and its two bytes taken back. Nothing is reserved and nothing is
-/// estimated, so a result one byte inside the frame still crosses.
+/// Measure the encoded response without cloning the result. Replace the
+/// empty result object's two bytes with the size of the actual result.
 pub(super) fn response_encoded_bytes(id: u64, result: &Value) -> usize {
     let envelope =
         dohc_engine_protocol::wire::Envelope::Response(dohc_engine_protocol::wire::Response {
@@ -68,11 +66,9 @@ pub(super) fn response_encoded_bytes(id: u64, result: &Value) -> usize {
         .saturating_add(result_bytes)
 }
 
-/// How many leading serialized rows fit a byte budget (at least one always
-/// ships — every string is wire-capped, so a single row fits). Measured on
-/// the serialized JSON, not estimated from raw lengths: escaping can expand
-/// a control-character-heavy string up to 6x, and an estimate that ignores
-/// that can pass the budget while the encoded frame exceeds the limit.
+/// Count leading rows that fit, allowing the first row up to the hard cap.
+/// Measure serialized JSON because escaping control characters can expand
+/// a string to six times its original length.
 pub(super) fn byte_budget_cut_serialized(rows: &[Value], budget: usize) -> usize {
     byte_budget_cut_serialized_with_row_cap(rows, budget, SINGLE_ROW_HARD_CAP_BYTES)
 }
@@ -100,6 +96,17 @@ pub(super) fn byte_budget_cut_serialized_with_row_cap(
         included += 1;
     }
     included
+}
+
+pub(super) fn listing_cut(rows: &[Value]) -> Result<usize, WireError> {
+    let included = byte_budget_cut_serialized(rows, MOMENTS_PAGE_BYTE_BUDGET);
+    if included == 0 && !rows.is_empty() {
+        return Err(WireError::new(
+            ErrorCode::Internal,
+            "a listing row exceeds the response frame budget",
+        ));
+    }
+    Ok(included)
 }
 
 #[derive(Clone)]
@@ -156,26 +163,13 @@ impl BlobEgressBudget {
     }
 }
 
-/// The most one serialized row may occupy: safely under the 1 MiB frame
-/// limit with envelope headroom.
+/// Leave envelope headroom even at the minimum negotiated frame of 1 MiB.
 pub(super) const SINGLE_ROW_HARD_CAP_BYTES: usize = 700 * 1024;
 
-/// What one whole RESPONSE is bounded by: the control frame that has to carry
-/// it. A per-row or per-body cap cannot stand in for this — a response serves
-/// more than its largest part (`conflicts.list` appends the continuation after
-/// its rows; `conflicts.resolve` answers a conflict, a write and a delete),
-/// and the daemon's writer treats an over-frame answer as fatal rather than
-/// answering it.
-// Authored blob requests need a larger transport frame; response pagination
-// and blob egress retain their existing in-band budget.
+/// Budget for the entire encoded response, including continuations and
+/// any write and delete records. The default control frame is larger to
+/// accommodate authored blob requests.
 pub(super) const RESPONSE_FRAME_BYTES: usize = 8 * 1024 * 1024;
-
-#[derive(Deserialize)]
-#[serde(rename_all = "camelCase", deny_unknown_fields)]
-struct VersionedTextReadParams {
-    version_id: String,
-    path: String,
-}
 
 #[derive(Deserialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
@@ -204,16 +198,14 @@ pub(super) struct VersionPathParams {
 
 #[derive(Deserialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
-struct VersionedBinaryReadBlobParams {
+struct ReadBlobParams {
     workspace_id: String,
     sha256: String,
 }
 
-#[derive(Deserialize)]
-#[serde(rename_all = "camelCase", deny_unknown_fields)]
-struct VersionedTextReadBlobParams {
-    workspace_id: String,
-    sha256: String,
+pub(super) enum BlobKind {
+    Binary,
+    Text,
 }
 
 /// How a snapshot projection carries its text body.
@@ -362,7 +354,7 @@ impl EngineService {
         handle: Option<WorkspaceHandle>,
         params: Value,
     ) -> Result<Value, WireError> {
-        let params: VersionedTextReadParams = parse(params)?;
+        let params: VersionPathParams = parse(params)?;
         let open = self.open(handle.as_ref())?;
         let cancellation = OperationCancellation::new(ctx);
         // One actor turn decides the in-band cap: an over-cap body never
@@ -424,7 +416,7 @@ impl EngineService {
             open.actor.list_snapshot_metadata(
                 open.workspace_id.clone(),
                 params.version_id.clone(),
-                params.after_path.clone(),
+                params.after_path,
                 limit + 1,
             ),
         )
@@ -478,13 +470,7 @@ impl EngineService {
                 })
             })
             .collect();
-        let byte_cut = byte_budget_cut_serialized(&row_values, MOMENTS_PAGE_BYTE_BUDGET);
-        if byte_cut == 0 && !row_values.is_empty() {
-            return Err(WireError::new(
-                ErrorCode::Internal,
-                "a listing row exceeds the response frame budget",
-            ));
-        }
+        let byte_cut = listing_cut(&row_values)?;
         let byte_truncated = byte_cut < rows.len();
         let next_after_path = (has_more || byte_truncated)
             .then(|| rows[..byte_cut].last().map(|row| row.path.clone()))
@@ -543,14 +529,13 @@ impl EngineService {
         })
     }
 
-    pub(super) async fn versioned_binary_read_blob(
+    pub(super) async fn versioned_read_blob(
         &self,
         ctx: &RequestContext,
-        handle: Option<WorkspaceHandle>,
-        params: Value,
-        request_id: u64,
+        request: Request,
+        kind: BlobKind,
     ) -> Result<(Value, Option<BlobEgress>), WireError> {
-        let params: VersionedBinaryReadBlobParams = parse(params)?;
+        let params: ReadBlobParams = parse(request.params)?;
         if params.sha256.len() != 64 || !params.sha256.bytes().all(|byte| byte.is_ascii_hexdigit())
         {
             return Err(WireError::new(ErrorCode::InvalidParams, "invalid-input"));
@@ -558,156 +543,84 @@ impl EngineService {
         // Stored digests are canonical lowercase hex; an uppercase spelling of
         // a referenced digest must find it, not miss the exact-match lookup.
         let sha256 = params.sha256.to_ascii_lowercase();
-        let open = self.open(handle.as_ref())?;
+        let open = self.open(request.workspace.as_ref())?;
         validate_workspace_param(Some(&params.workspace_id), &open.workspace_id)?;
         let cancellation = OperationCancellation::new(ctx);
-        let read = Self::read_under_ctx(
-            &cancellation,
-            "versionedBinary.readBlob",
-            open.actor
-                .read_binary_blob(open.workspace_id.clone(), sha256.clone()),
-        )
-        .await?
-        .ok_or_else(|| WireError::new(ErrorCode::InvalidParams, "file-not-found"))?;
-        let Some(bytes) = read.bytes else {
-            if !ctx.has_capability("blobs") {
-                return Ok((
-                    json!({
-                        "bytesBase64": Value::Null,
-                        "byteLength": read.byte_length,
-                        "inbandLimitBytes": MAX_INBAND_CONTENT_BYTES,
-                    }),
-                    None,
-                ));
+        let read = async |for_egress: bool| {
+            let workspace = open.workspace_id.clone();
+            let digest = sha256.clone();
+            match kind {
+                BlobKind::Binary => {
+                    if for_egress {
+                        open.actor
+                            .read_binary_blob_for_egress(workspace, digest)
+                            .await
+                    } else {
+                        open.actor.read_binary_blob(workspace, digest).await
+                    }
+                }
+                BlobKind::Text => {
+                    // The store checks the digest before returning the text.
+                    let blob = if for_egress {
+                        open.actor
+                            .read_text_blob_for_egress(workspace, digest)
+                            .await
+                    } else {
+                        open.actor.read_text_blob(workspace, digest).await
+                    }?;
+                    Ok(blob.map(|blob| BinaryBlobRead {
+                        byte_length: blob.byte_length,
+                        bytes: blob.text.map(String::into_bytes),
+                    }))
+                }
             }
-            let byte_permit = self
-                .blob_egress_budget
-                .reserve(read.byte_length, &cancellation, "versionedBinary.readBlob")
-                .await?;
-            let hydrated = Self::read_under_ctx(
-                &cancellation,
-                "versionedBinary.readBlob",
-                open.actor
-                    .read_binary_blob_for_egress(open.workspace_id.clone(), sha256.clone()),
-            )
+        };
+        let first = Self::read_under_ctx(&cancellation, &request.method, read(false))
             .await?
-            .ok_or_else(|| WireError::new(ErrorCode::Internal, "state-corrupt"))?;
-            if hydrated.byte_length != read.byte_length {
+            .ok_or_else(|| WireError::new(ErrorCode::InvalidParams, "file-not-found"))?;
+        if let Some(bytes) = first.bytes {
+            if bytes.len() as i64 != first.byte_length {
                 return Err(WireError::new(ErrorCode::Internal, "state-corrupt"));
             }
-            let bytes = hydrated
-                .bytes
-                .ok_or_else(|| WireError::new(ErrorCode::Internal, "state-corrupt"))?;
             return Ok((
                 json!({
-                    "bytesBase64": Value::Null,
-                    "byteLength": read.byte_length,
-                    "inbandLimitBytes": MAX_INBAND_CONTENT_BYTES,
+                    "bytesBase64": base64::engine::general_purpose::STANDARD.encode(bytes),
                 }),
-                Some(BlobEgress {
-                    stream_id: request_id,
-                    sha256,
-                    bytes,
-                    cancel: ctx.cancel.clone(),
-                    deadline: ctx.deadline,
-                    byte_permit: Some(byte_permit),
-                }),
+                None,
             ));
-        };
-        Ok((
-            json!({
-                "bytesBase64": base64::engine::general_purpose::STANDARD.encode(&bytes),
-            }),
-            None,
-        ))
-    }
-
-    pub(super) async fn versioned_text_read_blob(
-        &self,
-        ctx: &RequestContext,
-        handle: Option<WorkspaceHandle>,
-        params: Value,
-        request_id: u64,
-    ) -> Result<(Value, Option<BlobEgress>), WireError> {
-        let params: VersionedTextReadBlobParams = parse(params)?;
-        if params.sha256.len() != 64 || !params.sha256.bytes().all(|byte| byte.is_ascii_hexdigit())
-        {
-            return Err(WireError::new(ErrorCode::InvalidParams, "invalid-input"));
         }
-        let sha256 = params.sha256.to_ascii_lowercase();
-        let open = self.open(handle.as_ref())?;
-        validate_workspace_param(Some(&params.workspace_id), &open.workspace_id)?;
-        let cancellation = OperationCancellation::new(ctx);
-        let read = Self::read_under_ctx(
-            &cancellation,
-            "versionedText.readBlob",
-            open.actor
-                .read_text_blob(open.workspace_id.clone(), sha256.clone()),
-        )
-        .await?
-        .ok_or_else(|| WireError::new(ErrorCode::InvalidParams, "file-not-found"))?;
-        let Some(text) = read.text else {
-            if !ctx.has_capability("blobs") {
-                return Ok((
-                    json!({
-                        "bytesBase64": Value::Null,
-                        "byteLength": read.byte_length,
-                        "inbandLimitBytes": MAX_INBAND_CONTENT_BYTES,
-                    }),
-                    None,
-                ));
-            }
-            let byte_permit = self
-                .blob_egress_budget
-                .reserve(read.byte_length, &cancellation, "versionedText.readBlob")
-                .await?;
-            let hydrated = Self::read_under_ctx(
-                &cancellation,
-                "versionedText.readBlob",
-                open.actor
-                    .read_text_blob_for_egress(open.workspace_id.clone(), sha256.clone()),
-            )
+
+        let metadata = json!({
+            "bytesBase64": Value::Null,
+            "byteLength": first.byte_length,
+            "inbandLimitBytes": MAX_INBAND_CONTENT_BYTES,
+        });
+        if !ctx.has_capability("blobs") {
+            return Ok((metadata, None));
+        }
+        let byte_permit = self
+            .blob_egress_budget
+            .reserve(first.byte_length, &cancellation, &request.method)
+            .await?;
+        let hydrated = Self::read_under_ctx(&cancellation, &request.method, read(true))
             .await?
             .ok_or_else(|| WireError::new(ErrorCode::Internal, "state-corrupt"))?;
-            if hydrated.byte_length != read.byte_length {
-                return Err(WireError::new(ErrorCode::Internal, "state-corrupt"));
-            }
-            let bytes = hydrated
-                .text
-                .ok_or_else(|| WireError::new(ErrorCode::Internal, "state-corrupt"))?
-                .into_bytes();
-            if bytes.len() as i64 != read.byte_length
-                || dohc_engine_storage::hex_sha256(&bytes) != sha256
-            {
-                return Err(WireError::new(ErrorCode::Internal, "state-corrupt"));
-            }
-            return Ok((
-                json!({
-                    "bytesBase64": Value::Null,
-                    "byteLength": read.byte_length,
-                    "inbandLimitBytes": MAX_INBAND_CONTENT_BYTES,
-                }),
-                Some(BlobEgress {
-                    stream_id: request_id,
-                    sha256,
-                    bytes,
-                    cancel: ctx.cancel.clone(),
-                    deadline: ctx.deadline,
-                    byte_permit: Some(byte_permit),
-                }),
-            ));
-        };
-        let bytes = text.into_bytes();
-        if bytes.len() as i64 != read.byte_length
-            || dohc_engine_storage::hex_sha256(&bytes) != sha256
-        {
+        let bytes = hydrated
+            .bytes
+            .ok_or_else(|| WireError::new(ErrorCode::Internal, "state-corrupt"))?;
+        if hydrated.byte_length != first.byte_length || bytes.len() as i64 != first.byte_length {
             return Err(WireError::new(ErrorCode::Internal, "state-corrupt"));
         }
         Ok((
-            json!({
-                "bytesBase64": base64::engine::general_purpose::STANDARD.encode(&bytes),
+            metadata,
+            Some(BlobEgress {
+                stream_id: request.id,
+                sha256,
+                bytes,
+                cancel: ctx.cancel.clone(),
+                deadline: ctx.deadline,
+                byte_permit: Some(byte_permit),
             }),
-            None,
         ))
     }
 }

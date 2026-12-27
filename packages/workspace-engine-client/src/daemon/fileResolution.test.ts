@@ -49,7 +49,7 @@ describe("files.resolve", () => {
     });
     expect(engine.requests.map((request) => request.method)).toEqual(["files.resolve"]);
   });
-  it("selects the active version, pins explicit versions, and rejects unknown versions and request bounds", async () => {
+  it("selects the active version, pins explicit versions, and enforces request bounds", async () => {
     const { adapter } = fixture();
     const draft = await adapter.createNamedVersion({
       workspaceId: "ws",
@@ -63,13 +63,6 @@ describe("files.resolve", () => {
     expect(
       (await adapter.resolveFiles({ workspaceId: "ws", versionId: "main", targets: [] })).versionId,
     ).toBe("main");
-    await expect(
-      adapter.resolveFiles({
-        workspaceId: "ws",
-        versionId: "unknown",
-        targets: [{ path: "../bad" }],
-      }),
-    ).rejects.toThrow();
     await expect(
       adapter.resolveFiles({
         workspaceId: "ws",

@@ -8,10 +8,10 @@ import {
 import { liveDocumentKindForPath } from "@dohc/workspace-contracts/live-documents";
 import { validateUserWritePath } from "@dohc/workspace-core/paths";
 import { Schema } from "@tiptap/pm/model";
-import { digest as sha256 } from "lib0/hash/sha256";
 import { prosemirrorJSONToYXmlFragment, yXmlFragmentToProseMirrorRootNode } from "y-prosemirror";
 import * as Y from "yjs";
 import {
+  sha256Hex,
   SOURCE_META_KEYS,
   readMarkdownSourceWitness,
   resolveMarkdownSource,
@@ -23,9 +23,13 @@ import {
   bodySequenceRoomPolicy,
   bodySequenceStateRefusal,
   type BodySequenceIntakeRules,
-  type BodySequenceIntakeWork,
 } from "./bodySequenceIntake.js";
-import { FRONTMATTER_EDIT_REFUSED_MESSAGE } from "./frontmatter.js";
+import { FRONTMATTER_SOURCE_ITEM_META_PREFIX } from "./frontmatter-map.js";
+import {
+  FRONTMATTER_EDIT_REFUSED_MESSAGE,
+  FRONTMATTER_SOURCE_META_KEY,
+  MARKDOWN_CRLF_META_KEY,
+} from "./frontmatter.js";
 import {
   formatOneSchema,
   getDohcProseMirrorSchema,
@@ -51,6 +55,7 @@ import {
   type BodySequenceCut,
   type ValidatedLiveUpdateCut,
   type OrderedLiveUpdateCutRefusal,
+  type OrderedLiveUpdateCutRefusalReason,
 } from "./orderedLiveUpdateCut.js";
 import {
   MAX_PROJECTION_NODES,
@@ -91,17 +96,15 @@ const BODY_SEQUENCE_NOTE_ROOTS = new Set([
 ]);
 const META_KEYS = new Set([
   "schemaVersion",
-  "dohcMarkdownCrlf",
-  "dohcFrontmatterSource",
+  MARKDOWN_CRLF_META_KEY,
+  FRONTMATTER_SOURCE_META_KEY,
   "dohcMarkdownSource",
   "dohcMarkdownSourceSha256",
   "dohcMarkdownSourceProjectionSha256",
 ]);
 // Exact text the projection keeps only while it reads as the current state.
 // A frontmatter edit leaves it behind, so it need not match a reimport.
-const PROJECTION_SOURCE_META_KEYS = [...SOURCE_META_KEYS, "dohcFrontmatterSource"] as const;
-// The item each frontmatter key held when its text was kept, one entry per key.
-const FRONTMATTER_SOURCE_ITEM_META_PREFIX = "dohcFrontmatterSourceItem:";
+const PROJECTION_SOURCE_META_KEYS = [...SOURCE_META_KEYS, FRONTMATTER_SOURCE_META_KEY] as const;
 // Metadata only the engine's Markdown reader writes.
 const ENGINE_META_KEYS = new Set(["dohcLineageEpoch", "dohcMarkdownSourceReader"]);
 const LINEAGE_EPOCH_META_KEY = "dohcLineageEpoch";
@@ -133,11 +136,11 @@ function bodySequenceMetadata(
       return false;
     if (!shown) return true;
     const { value } = shown;
-    if (key === "dohcMarkdownCrlf") return value === true;
+    if (key === MARKDOWN_CRLF_META_KEY) return value === true;
     if (key === "dohcMarkdownSourceReader") return value === 1;
     if (typeof value !== "string") return false;
     if (kept || key === "dohcMarkdownSource") return true;
-    if (key === "dohcFrontmatterSource") return !exceedsLiveMarkdownLimit(value);
+    if (key === FRONTMATTER_SOURCE_META_KEY) return !exceedsLiveMarkdownLimit(value);
     return SHA256_HEX.test(value);
   };
 }
@@ -172,14 +175,7 @@ const bufferResizable = Object.getOwnPropertyDescriptor(ArrayBuffer.prototype, "
 const setBytes = ByteArray.prototype.set;
 const utf8 = new TextEncoder();
 
-const LIVE_MARKDOWN_VALIDATION_REFUSALS = [
-  "invalid-input",
-  "invalid-update",
-  "invalid-schema",
-  "projection-mutated",
-  "capacity-refused",
-] as const;
-export type LiveMarkdownValidationRefusal = (typeof LIVE_MARKDOWN_VALIDATION_REFUSALS)[number];
+export type LiveMarkdownValidationRefusal = OrderedLiveUpdateCutRefusalReason;
 export interface LiveMarkdownRegistrationInput {
   readonly document: LiveDocumentKey;
   readonly currentPath: string;
@@ -190,18 +186,13 @@ export interface LiveMarkdownRegistrationEvidence {
   readonly document: LiveDocumentKey;
   readonly currentPath: string;
   readonly checkpoint: {
-    readonly bytes: Uint8Array;
     readonly updateDigest: string;
     readonly ranges: readonly LiveUpdateStructRange[];
   };
   readonly projectedMarkdown: string;
   readonly projectedMarkdownSha256: string;
   readonly projectedMarkdownByteLength: number;
-  readonly stateUpdate: Uint8Array;
   readonly stateUpdateSha256: string;
-  readonly stateUpdateByteLength: number;
-  readonly stateVector: Uint8Array;
-  readonly stateVectorSha256: string;
 }
 type RefusedRegistration = {
   readonly kind: "refused";
@@ -282,9 +273,6 @@ function copyBytes(value: Uint8Array): Uint8Array {
   Reflect.apply(setBytes, copy, [value]);
   return copy;
 }
-function sha256Hex(bytes: Uint8Array): string {
-  return Array.from(sha256(bytes), (byte) => byte.toString(16).padStart(2, "0")).join("");
-}
 
 function capturePolicy(policy: OrderedLiveUpdateCutPolicy): OrderedLiveUpdateCutPolicy {
   try {
@@ -312,6 +300,25 @@ type ValidationOutcome =
   | { readonly kind: "accepted" }
   | { readonly kind: "refused"; readonly reason: LiveMarkdownValidationRefusal };
 
+function documentLocation(snapshot: Record<string, unknown>) {
+  const document = Object.freeze(
+    parseLiveDocumentKey(exactDataFields(snapshot.document, DOCUMENT_FIELDS)),
+  );
+  if (document.mainVersionId !== "main" || typeof snapshot.currentPath !== "string")
+    refuse("invalid-input");
+  const currentPath = snapshot.currentPath;
+  const path = validateUserWritePath(currentPath);
+  if (
+    !path.ok ||
+    path.normalized !== currentPath ||
+    liveDocumentKindForPath(currentPath) !== "richdoc"
+  ) {
+    refuse("invalid-input");
+  }
+
+  return { document, currentPath };
+}
+
 function validateRegistrationInput(
   input: unknown,
   policy: OrderedLiveUpdateCutPolicy,
@@ -330,20 +337,7 @@ function validateRegistrationInput(
   let document: LiveDocumentKey, currentPath: string, checkpointValue: unknown;
   try {
     const snapshot = exactDataFields(input, INPUT_FIELDS);
-    document = Object.freeze(
-      parseLiveDocumentKey(exactDataFields(snapshot.document, DOCUMENT_FIELDS)),
-    );
-    if (document.mainVersionId !== "main" || typeof snapshot.currentPath !== "string")
-      refuse("invalid-input");
-    currentPath = snapshot.currentPath;
-    const path = validateUserWritePath(currentPath);
-    if (
-      !path.ok ||
-      path.normalized !== currentPath ||
-      liveDocumentKindForPath(currentPath) !== "richdoc"
-    ) {
-      refuse("invalid-input");
-    }
+    ({ document, currentPath } = documentLocation(snapshot));
     checkpointValue = snapshot.checkpoint;
   } catch {
     return refusal("invalid-input", "call");
@@ -362,44 +356,26 @@ function validateRegistrationInput(
   );
   if (result.kind === "refused") return refusal(result.reason, "registration-input");
   const { cut, topology } = result;
-  let checkpointCopy: Uint8Array | undefined;
   const projected = projectAndFinalize(cut, ownedPolicy, topology, "drop", () => {
-    if (!includeEvidence) return;
-    checkpointCopy = copyBytes(checkpoint);
-    if (sha256Hex(checkpointCopy) !== cut.checkpoint.updateDigest) refuse("invalid-update");
+    if (includeEvidence && sha256Hex(checkpoint) !== cut.checkpoint.updateDigest)
+      refuse("invalid-update");
   });
   if (projected.kind === "refused") return refusal(projected.reason, "registration-input");
   if (!includeEvidence) return { kind: "accepted" };
-  if (checkpointCopy === undefined) return refusal("projection-mutated", "registration-input");
   const { projectedMarkdown, finalized } = projected;
-
-  const ownedCheckpoint = checkpointCopy;
-  const stateUpdate = copyBytes(finalized.stateUpdate),
-    stateVector = copyBytes(finalized.stateVector);
   const markdownBytes = utf8.encode(projectedMarkdown);
   const evidence: LiveMarkdownRegistrationEvidence = Object.freeze({
     version: 1,
     document,
     currentPath,
     checkpoint: Object.freeze({
-      get bytes() {
-        return copyBytes(ownedCheckpoint);
-      },
       updateDigest: cut.checkpoint.updateDigest,
       ranges: Object.freeze(cut.checkpoint.ranges.map((range) => Object.freeze({ ...range }))),
     }),
     projectedMarkdown,
     projectedMarkdownSha256: sha256Hex(markdownBytes),
     projectedMarkdownByteLength: markdownBytes.byteLength,
-    get stateUpdate() {
-      return copyBytes(stateUpdate);
-    },
-    stateUpdateSha256: sha256Hex(stateUpdate),
-    stateUpdateByteLength: stateUpdate.byteLength,
-    get stateVector() {
-      return copyBytes(stateVector);
-    },
-    stateVectorSha256: sha256Hex(stateVector),
+    stateUpdateSha256: sha256Hex(finalized.stateUpdate),
   });
   return Object.freeze({ kind: "accepted", evidence });
 }
@@ -738,22 +714,8 @@ function journalValidator(
     let captured: LiveMarkdownJournalInput;
     try {
       const snapshot = exactDataFields(input, JOURNAL_INPUT_FIELDS);
-      const document = Object.freeze(
-        parseLiveDocumentKey(exactDataFields(snapshot.document, DOCUMENT_FIELDS)),
-      );
-      if (document.mainVersionId !== "main" || typeof snapshot.currentPath !== "string")
-        refuse("invalid-input");
-      const currentPath = snapshot.currentPath;
-      const path = validateUserWritePath(currentPath);
-      if (
-        !path.ok ||
-        path.normalized !== currentPath ||
-        liveDocumentKindForPath(currentPath) !== "richdoc"
-      )
-        refuse("invalid-input");
       captured = {
-        document,
-        currentPath,
+        ...documentLocation(snapshot),
         checkpoint: captureBytes(snapshot.checkpoint),
         suffix: captureSuffix(snapshot.suffix),
         candidate: captureBytes(snapshot.candidate),
@@ -1058,28 +1020,6 @@ function validateMarkAttributes(name: string, value: unknown): void {
 type Shared = ReturnType<Y.Doc["get"]>;
 
 /**
- * Applies an edit to `copy`, a copy of the note kept for this check alone, and says whether each
- * item the edit added sits among items of its own parent and key, and whether each one the note
- * still shows is a kind of content a note can hold: the three roots, the elements and marks the
- * shared schema has, each element's own attributes, and frontmatter and metadata values. Yjs has
- * placed each item by then, so this reads where it really sits. It checks no values or nesting;
- * the full check at save does that. False when the edit can't be applied whole. After false,
- * `copy` may hold part of the edit, so the caller builds it again.
- *
- * The copy's `meta.schemaVersion` says which format the note is: 2 for a note whose body is one
- * sequence, and 1 or none for the first format, which the rules above are for. A note whose body
- * is one sequence gets that format's intake instead, when the relay admits such notes, and takes
- * no edit at all when it does not. An edit may give a first-format note that has no
- * `meta.schemaVersion` the number 1 and no other value, so no edit makes a note the other format.
- * No edit may replace or delete the one a note of either format has: the engine writes it once,
- * and a page that changed it would change what every reader takes the note to be before the save
- * refused it.
- */
-export function liveEditFitsCopy(copy: Y.Doc, update: Uint8Array): boolean {
-  return liveEditRefusal(copy, update) === undefined;
-}
-
-/**
  * Why a room does not take an edit. `limit` is there for an edit past a limit of its own: a
  * sentence that names the limit, its unit and what the edit holds.
  */
@@ -1089,7 +1029,10 @@ export interface LiveEditRefusal {
 }
 
 /**
- * Why `liveEditFitsCopy` is false. An edit to a note whose body is one sequence that is large
+ * Apply an edit to a disposable copy. A refusal can leave part of the edit on the copy.
+ * Format 1 checks item placement here and validates values and nesting at save.
+ * Format 2 checks intake without allowing an edit to change the note's format.
+ * An edit to a note whose body is one sequence that is large
  * enough to be past a limit is counted first, and refused for capacity when it alone holds more
  * than the save could take: more values than `BODY_SEQUENCE_CHANGE_MAX_VALUES`, or more items or
  * weight than a note may have. Then it is read once under the save's `policy` divided by how
@@ -1100,11 +1043,10 @@ export function liveEditRefusal(
   copy: Y.Doc,
   update: Uint8Array,
   policy: OrderedLiveUpdateCutPolicy = WORKER_LIVE_VALIDATION_POLICY,
-  work?: BodySequenceIntakeWork,
 ): LiveEditRefusal | undefined {
   const invalid: LiveEditRefusal = { reason: "invalid-update" };
   if (!holdsBodySequence(copy)) return editFitsFormat1(copy, update) ? undefined : invalid;
-  return bodySequenceEditRefusal(copy, update, policy, work);
+  return bodySequenceEditRefusal(copy, update, policy);
 }
 
 /**
@@ -1470,20 +1412,16 @@ export function bodySequenceEditRefusal(
   copy: Y.Doc,
   update: Uint8Array,
   policy: OrderedLiveUpdateCutPolicy = WORKER_LIVE_VALIDATION_POLICY,
-  work?: BodySequenceIntakeWork,
 ): LiveEditRefusal | undefined {
   const invalid: LiveEditRefusal = { reason: "invalid-update" };
   try {
-    const limit = bodySequenceChangeLimit(update, policy, work);
+    const limit = bodySequenceChangeLimit(update, policy);
     if (limit !== undefined) return { reason: "capacity-refused", limit };
     const keepsEngineMeta = engineMetaKept(copy);
-    const refusal = bodySequenceChangeRefusal(
-      copy,
-      update,
-      () => Y.applyUpdate(copy, update),
-      { policy: bodySequenceRoomPolicy(policy), metadata: ROOM_METADATA },
-      work,
-    );
+    const refusal = bodySequenceChangeRefusal(copy, update, () => Y.applyUpdate(copy, update), {
+      policy: bodySequenceRoomPolicy(policy),
+      metadata: ROOM_METADATA,
+    });
     if (refusal === undefined) return keepsEngineMeta() ? undefined : invalid;
     return refusal === "capacity-refused" ? { reason: refusal } : invalid;
   } catch {
@@ -1778,12 +1716,12 @@ function validateMetadata(
   if (Object.hasOwn(snapshot, "schemaVersion")) {
     if (snapshot.schemaVersion !== schemaVersion) refuse("invalid-schema");
   } else if (!zeroStructSeed) refuse("invalid-schema");
-  if (Object.hasOwn(snapshot, "dohcMarkdownCrlf") && snapshot.dohcMarkdownCrlf !== true) {
+  if (Object.hasOwn(snapshot, MARKDOWN_CRLF_META_KEY) && snapshot.dohcMarkdownCrlf !== true) {
     refuse("invalid-schema");
   }
   // Frontmatter text is never longer than the document it leads.
   if (
-    Object.hasOwn(snapshot, "dohcFrontmatterSource") &&
+    Object.hasOwn(snapshot, FRONTMATTER_SOURCE_META_KEY) &&
     (typeof snapshot.dohcFrontmatterSource !== "string" ||
       exceedsLiveMarkdownLimit(snapshot.dohcFrontmatterSource))
   )
@@ -1898,7 +1836,6 @@ function validatePublicState(
   const bodySequence = holdsBodySequence(scratch);
   const roots = bodySequence ? BODY_SEQUENCE_NOTE_ROOTS : PUBLIC_ROOTS;
   if (
-    [...PUBLIC_ROOTS].some((key) => !scratch.share.has(key)) ||
     [...scratch.share.keys()].some((key) => !roots.has(key)) ||
     !(scratch.share.get("body") instanceof Y.XmlFragment) ||
     !(scratch.share.get("frontmatter") instanceof Y.Map) ||

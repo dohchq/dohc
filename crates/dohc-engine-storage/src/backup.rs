@@ -35,7 +35,7 @@
 //! atomically valid at every instant".
 
 use crate::error::StorageError;
-use crate::faults::{FaultInjector, FaultPoint};
+use crate::faults::{FaultInjector, FaultPoint, should_crash};
 use crate::limits::ENGINE_SCHEMA_VERSION;
 use crate::store::EngineStore;
 use rusqlite::{Connection, OpenFlags};
@@ -101,6 +101,7 @@ const COMPARED_TABLES: &[&str] = &[
     "capture_file_holds",
     "held_outside_changes",
     "pulled_removals",
+    "set_aside_files",
     "capture_first_imports",
     "work_references",
     "work_reference_outbox",
@@ -343,18 +344,6 @@ pub enum BackupOutcome {
     /// absence); with it false the crash was during restore verification and no
     /// manifest / verified flag was ever set. Either way the source is intact.
     Crashed { after_copy: bool },
-}
-
-#[cfg(feature = "fault-injection")]
-#[inline]
-fn should_crash(faults: &dyn FaultInjector, point: FaultPoint) -> bool {
-    faults.poll(point) == crate::faults::FaultAction::Crash
-}
-
-#[cfg(not(feature = "fault-injection"))]
-#[inline(always)]
-fn should_crash(_faults: &dyn FaultInjector, _point: FaultPoint) -> bool {
-    false
 }
 
 /// Create a verified backup of `store` into `recovery_dir` (which the caller

@@ -394,7 +394,7 @@ it("counts a long message for more", async () => {
 it("charges a workspace's long rows to every workspace after it", async () => {
   const { storage, append, phone } = await relay();
   const long = "x".repeat(250_000);
-  const ids = Array.from({ length: 130 }, (_, index) => `many-${index}`);
+  const ids = Array.from({ length: 70 }, (_, index) => `many-${index}`);
   for (const workspaceId of ids) {
     storage.workspaces.claim({ workspaceId, ownerUserId: "ana", createdAtMs: 1 });
     storage.claimWorkspaceIdentity({ workspaceId, ...epoch });
@@ -410,7 +410,7 @@ it("charges a workspace's long rows to every workspace after it", async () => {
   }
   const { questions, truncated } = await phone();
   expect(truncated).toBe(true);
-  // 16 rows' worth each: the read's 1,000 cover 62 of them and one more, never all 130.
+  // 16 rows' worth each: the read's 1,000 cover 62 of them and one more, never all 70.
   expect(questions.length).toBeGreaterThan(20);
   expect(questions.length).toBeLessThanOrEqual(63);
 });

@@ -91,19 +91,12 @@ impl Fixture {
         write_file(scratch.path(), HELD, outside().as_bytes());
         write_file(scratch.path(), "sibling.txt", b"Sibling.\n");
         let transport = InProcessTransport::new(Arc::new(EngineService::new()));
-        let opened = call_with_busy_retry(
+        let handle = open_workspace(
             &transport,
-            RequestContext::unbounded(),
-            request(
-                1,
-                "workspace.open",
-                None,
-                json!({"rootDir": scratch.path().to_string_lossy(), "workspaceId": WS}),
-            ),
+            1,
+            json!({"rootDir": scratch.path().to_string_lossy(), "workspaceId": WS}),
         )
-        .await
-        .unwrap();
-        let handle = serde_json::from_value(opened.result["workspace"].clone()).unwrap();
+        .await;
         let fixture = Self {
             scratch,
             transport,
@@ -115,22 +108,18 @@ impl Fixture {
     async fn reopen(&mut self) {
         self.close().await;
         self.transport = InProcessTransport::new(Arc::new(EngineService::new()));
-        let opened = call_with_busy_retry(
+        self.open_and_scan(1).await;
+    }
+    async fn open_and_scan(&mut self, id: u64) {
+        self.handle = open_workspace(
             &self.transport,
-            RequestContext::unbounded(),
-            request(
-                1,
-                "workspace.open",
-                None,
-                json!({"rootDir":self.scratch.path().to_string_lossy(),"workspaceId":WS}),
-            ),
+            id,
+            json!({"rootDir": self.scratch.path().to_string_lossy(), "workspaceId": WS}),
         )
-        .await
-        .unwrap();
-        self.handle = serde_json::from_value(opened.result["workspace"].clone()).unwrap();
+        .await;
         self.scan().await;
     }
-    async fn scan(&self) -> Value {
+    async fn scan(&self) {
         // A full reconcile is a deterministic barrier. Startup may still be
         // importing, so await its decision, without making a sleep a proof.
         let deadline = tokio::time::Instant::now() + std::time::Duration::from_secs(20);
@@ -141,7 +130,7 @@ impl Fixture {
                 && status["phase"] != "importing"
                 && (result["settled"] == true || status["degraded"] == true)
             {
-                return result;
+                return;
             }
             assert!(
                 tokio::time::Instant::now() < deadline,
@@ -165,20 +154,7 @@ async fn capture_hold_survives_restart_without_another_attempt() {
     let mut f = Fixture::new().await;
     let before = f.status().await;
     f.close().await;
-    let opened = call_with_busy_retry(
-        &f.transport,
-        RequestContext::unbounded(),
-        request(
-            20,
-            "workspace.open",
-            None,
-            json!({"rootDir": f.scratch.path().to_string_lossy(), "workspaceId": WS}),
-        ),
-    )
-    .await
-    .unwrap();
-    f.handle = serde_json::from_value(opened.result["workspace"].clone()).unwrap();
-    f.scan().await;
+    f.open_and_scan(20).await;
     let after = f.status().await;
     assert_eq!(after["heldFiles"][0]["path"], HELD, "{after}");
     assert_eq!(

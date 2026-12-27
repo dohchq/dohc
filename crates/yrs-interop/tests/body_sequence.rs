@@ -1,8 +1,9 @@
+use super::text_diff_visitor::collected;
 use base64::Engine as _;
 use std::collections::{BTreeMap, HashMap};
 use std::convert::Infallible;
 use yrs::branch::{Branch, BranchID};
-use yrs::types::text::{Diff, TextDiffChunk, TextItem, YChange};
+use yrs::types::text::{TextDiffChunk, TextItem, YChange};
 use yrs::types::{Attrs, Delta};
 use yrs::updates::decoder::Decode;
 use yrs::{
@@ -60,37 +61,7 @@ fn assert_body(doc: &Doc, len: u32, expected: Vec<Chunk>) {
     let txn = doc.transact();
     assert_eq!(text.len(&txn), len);
     let diff = text.diff(&txn, YChange::identity);
-    let mut visited: Vec<Diff<YChange>> = Vec::new();
-    text.try_visit_diff(&txn, |chunk| -> Result<(), Infallible> {
-        let (insert, attributes) = match chunk {
-            TextDiffChunk::Text {
-                text,
-                attributes,
-                continues_previous: true,
-            } => {
-                let previous = visited.last_mut().expect("continuation follows text");
-                assert_eq!(previous.attributes.as_deref(), attr_ref(attributes));
-                let Out::Any(Any::String(value)) = &previous.insert else {
-                    panic!("continuation follows a text insert");
-                };
-                let mut value = value.to_string();
-                value.push_str(text);
-                previous.insert = value.into();
-                return Ok(());
-            }
-            TextDiffChunk::Text {
-                text, attributes, ..
-            } => (text.into(), attributes),
-            TextDiffChunk::Embed { insert, attributes } => (insert, attributes),
-        };
-        visited.push(Diff::new(
-            insert,
-            attr_ref(attributes).cloned().map(Box::new),
-        ));
-        Ok(())
-    })
-    .unwrap();
-    assert_eq!(visited, diff);
+    assert_eq!(collected(&text, &txn), diff);
 
     let actual: Vec<_> = diff
         .into_iter()
@@ -114,10 +85,6 @@ fn assert_body(doc: &Doc, len: u32, expected: Vec<Chunk>) {
         })
         .collect();
     assert_eq!(actual, expected);
-}
-
-fn attr_ref(attrs: &Attrs) -> Option<&Attrs> {
-    (!attrs.is_empty()).then_some(attrs)
 }
 
 fn bold() -> Attrs {

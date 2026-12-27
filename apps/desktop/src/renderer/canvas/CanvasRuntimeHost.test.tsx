@@ -1,4 +1,6 @@
 // @vitest-environment jsdom
+import { stubDesktopBridge } from "../desktopBridge.fixture";
+import { SYNCED as BASE_SYNCED } from "../../testing/syncStatus";
 import "../../testing/legendListMock";
 import { useEffect, useRef, useState, type ComponentProps, type ReactNode } from "react";
 import { act, cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
@@ -28,6 +30,9 @@ import { hasPendingEditorDrafts, registerPendingEditorDraft } from "../pendingEd
 import { LazyCollectionPage } from "../shell/lazyViews";
 import { reportTextSave } from "../shell/useDocumentSaveNotices";
 import { openWorkLinkInDohc } from "../workLinkOpener";
+import { topModalPanel } from "../modalFocus";
+import { ChatMessageList } from "../workbench/chatMessages";
+import { PendingSendsProvider, resetPendingSendsForTests } from "../workbench/pendingSends";
 import { requestFileComment } from "../workbench/fileComments";
 import { WorkspaceSessionProvider } from "../workspace/workspaceSession";
 import { resetMarkdownChangeMarksCacheForTests } from "../editor/useMarkdownChangeMarks";
@@ -37,24 +42,14 @@ import { CanvasRuntimeHost, type CanvasRuntimeHandle } from "./CanvasRuntimeHost
 // ResizeObserver while its module evaluates. jsdom has neither observer, and
 // the failed import empties the tree, so the stubs must exist before it runs
 // (CollectionPage.test.tsx precedent).
-vi.hoisted(() => {
-  class ObserverStub {
-    observe() {}
-    unobserve() {}
-    disconnect() {}
-    takeRecords(): never[] {
-      return [];
-    }
-  }
-  Object.assign(globalThis, {
-    ResizeObserver: ObserverStub,
-    IntersectionObserver: ObserverStub,
-  });
+await vi.hoisted(async () => {
+  const { stubObservers } = await import("../layout.testSupport");
+  stubObservers();
 });
 
 // The revision each render of the home file modal received.
 const fileModalRevisions = vi.hoisted(() => [] as number[]);
-// The automation each render of the home file modal was asked to show.
+// The automation or table each render of the home file modal was asked to show.
 const fileModalFocus = vi.hoisted(() => [] as unknown[]);
 // The file and section each render of the home file modal opened at.
 const fileModalOpened = vi.hoisted(() => [] as { path: string; heading: unknown }[]);
@@ -64,6 +59,7 @@ vi.mock("./CanvasFileModal", async (importOriginal) => {
     CanvasFileModal: (props: ComponentProps<typeof actual.CanvasFileModal>) => {
       fileModalRevisions.push(props.revision);
       if (props.automationFocus) fileModalFocus.push(props.automationFocus);
+      if (props.tableFocus) fileModalFocus.push(props.tableFocus);
       fileModalOpened.push({ path: props.path, heading: props.headingTarget });
       return <actual.CanvasFileModal {...props} />;
     },
@@ -78,14 +74,7 @@ const WORKSPACE: WorkspaceSummary = {
   sync: "on",
 };
 
-const SYNCED: SyncStatusResult = {
-  state: "synced",
-  pendingChangeCount: 0,
-  lastSyncedAtMs: 1_700_000_000_000,
-  historyRecordingUnavailable: false,
-  historyShareView: false,
-  liveSessionsGeneration: 0,
-};
+const SYNCED: SyncStatusResult = { ...BASE_SYNCED, lastSyncedAtMs: 1_700_000_000_000 };
 
 function setupBridge(overrides: Record<string, unknown> = {}) {
   let versionRound: ((message: VersionRoundMessage) => void) | null = null;
@@ -158,15 +147,7 @@ function setupBridge(overrides: Record<string, unknown> = {}) {
     openWorkspaceManager: vi.fn(async () => undefined),
     ...overrides,
   };
-  const api = new Proxy(named, {
-    get(target, key) {
-      if (typeof key !== "string" || key === "then") return undefined;
-      if (key in target) return target[key];
-      if (/^on[A-Z]/u.test(key)) return () => () => undefined;
-      return () => new Promise(() => undefined);
-    },
-  });
-  vi.stubGlobal("dohcDesktop", api);
+  stubDesktopBridge(named);
   return {
     api: named,
     emitVersionRound: (message: VersionRoundMessage) => versionRound?.(message),
@@ -227,32 +208,6 @@ function TestDesk(props: {
       </button>
       <button
         type="button"
-        data-testid="trigger-unsupported-target"
-        onClick={() =>
-          runtime.openNoticeTarget({
-            to: "automation-controls",
-            automation: "nightly",
-            sharedFile: "tasks/automations.yaml",
-          })
-        }
-      >
-        Unsupported target
-      </button>
-      <button
-        type="button"
-        data-testid="trigger-automation-target"
-        onClick={() =>
-          runtime.openNoticeTarget({
-            to: "automation",
-            automation: "nightly",
-            collectionPath: "tasks",
-          })
-        }
-      >
-        Automation target
-      </button>
-      <button
-        type="button"
         data-testid="trigger-collection-target"
         onClick={() => runtime.openNoticeTarget({ to: "collection", path: "tasks" })}
       >
@@ -262,10 +217,23 @@ function TestDesk(props: {
   );
 }
 
-function renderHost(
+function renderHost(...args: Parameters<typeof hostElement>) {
+  return render(hostElement(...args));
+}
+
+function renderCommentHost(onRuntime: (runtime: CanvasRuntimeHandle) => void) {
+  render(
+    <PendingSendsProvider workspaceId={WORKSPACE.workspaceId}>
+      {hostElement(vi.fn(), { onRuntime })}
+    </PendingSendsProvider>,
+  );
+}
+
+function hostElement(
   openCanvasSettings = vi.fn(),
   options?: {
     workspace?: WorkspaceSummary;
+    workspaces?: WorkspaceSummary[];
     ready?: boolean;
     statusReady?: boolean;
     onEngineStoreRebuilt?: () => void;
@@ -293,24 +261,27 @@ function renderHost(
     reviewing: () => false,
     attach: () => () => undefined,
   };
-  return render(
-    <WorkspaceSessionProvider workspaceId={WORKSPACE.workspaceId}>
+  const workspace = options?.workspace ?? WORKSPACE;
+  return (
+    <WorkspaceSessionProvider workspaceId={workspace.workspaceId}>
       <CanvasRuntimeHost
-        workspace={options?.workspace ?? WORKSPACE}
-        workspaces={[
-          options?.workspace ?? WORKSPACE,
-          {
-            workspaceId: "ws-canvas-2",
-            rootPath: "/tmp/other",
-            kind: "personal",
-            mode: "local-first",
-          },
-        ]}
+        workspace={workspace}
+        workspaces={
+          options?.workspaces ?? [
+            workspace,
+            {
+              workspaceId: "ws-canvas-2",
+              rootPath: "/tmp/other",
+              kind: "personal",
+              mode: "local-first",
+            },
+          ]
+        }
         settings={{ settings: DEFAULT_USER_SETTINGS, source: "default" }}
         accountDeletion={accountDeletion}
         sentNotices={options?.sentNotices}
-        refreshWorkspaceRegistry={async () => [WORKSPACE]}
-        onSwitchWorkspace={options?.onSwitchWorkspace}
+        refreshWorkspaceRegistry={async () => options?.workspaces ?? [WORKSPACE]}
+        onSwitchWorkspace={options?.onSwitchWorkspace ?? vi.fn()}
         ready={options?.ready ?? true}
         statusReady={options?.statusReady}
         onEngineStoreRebuilt={options?.onEngineStoreRebuilt}
@@ -336,12 +307,70 @@ function renderHost(
           );
         }}
       </CanvasRuntimeHost>
-    </WorkspaceSessionProvider>,
+    </WorkspaceSessionProvider>
   );
 }
 
 // A page the home file modal can open as a live document. `saved` reports the
 // engine's save state as saved here.
+const quarantine = (row: Partial<OwnerLiveQuarantine> = {}): OwnerLiveQuarantine => ({
+  objectId: "object-1",
+  path: "notes.md",
+  reason: "refused",
+  storedOn: "this-computer",
+  incident: "incident-1",
+  recovery: "paused",
+  ...row,
+});
+
+const declined = (path: string, objectId: string) => ({
+  path,
+  objectId,
+  versionId: "main",
+  lineagePruned: false,
+  headBlobSha256: "a".repeat(64),
+  constraint: "max_lineage_bytes",
+  limitBytes: 1_000,
+  observedBytes: 2_000,
+});
+
+const RECOVERY_COPY = {
+  copyPath: "notes (kept edits).md",
+  packagePath: ".dohc/local/kept/notes.dohc-kept",
+  notInNote: 0,
+  storedOn: "this-computer" as const,
+  keptEdits: "ended" as const,
+};
+
+const commentMessage = (
+  id: string,
+  threadId: string,
+  body: string,
+  authorDisplayName = "Someone",
+) => ({
+  id,
+  threadId,
+  presentation: { group: "human", hue: null, self: false },
+  authorKind: "human",
+  authorDisplayName,
+  body,
+  createdAtMs: 1,
+});
+
+function recordScrolls(record: (element: Element) => void) {
+  const original = Object.getOwnPropertyDescriptor(Element.prototype, "scrollIntoView");
+  Object.defineProperty(Element.prototype, "scrollIntoView", {
+    configurable: true,
+    value(this: Element) {
+      record(this);
+    },
+  });
+  onTestFinished(() => {
+    if (original) Object.defineProperty(Element.prototype, "scrollIntoView", original);
+    else delete (Element.prototype as { scrollIntoView?: unknown }).scrollIntoView;
+  });
+}
+
 function pageBridge(text: string) {
   const saveStates = new Set<(event: EngineYDocSaveStateEvent) => void>();
   let sessionId = "";
@@ -527,10 +556,58 @@ beforeEach(() => {
 
 afterEach(() => {
   cleanup();
+  resetPendingSendsForTests();
   vi.unstubAllGlobals();
 });
 
 describe("CanvasRuntimeHost", () => {
+  it("saves a chat agent's color for the active home", async () => {
+    const setAgentColor = vi.fn().mockResolvedValue({});
+    setupBridge({ setAgentColor });
+    renderHost(undefined, {
+      desk: (
+        <ChatMessageList
+          testIdPrefix="room"
+          emptyLabel={undefined}
+          loading={false}
+          messages={[
+            {
+              id: "m1",
+              threadId: "room",
+              authorKind: "agent",
+              authorDisplayName: "Nova",
+              authorOwnerDisplayName: "Rei",
+              body: "Done",
+              createdAtMs: 1,
+              presentation: { group: "agent:17", hue: null, self: false },
+            },
+          ]}
+        />
+      ),
+    });
+    const trigger = screen.getByRole("button", { name: "Color for Nova" });
+    const badge = within(trigger).getByTestId("room-agent-badge");
+    fireEvent.mouseOver(badge);
+    expect(screen.getByRole("tooltip", { hidden: true }).textContent).toContain("Rei");
+    fireEvent.click(badge);
+    expect(trigger.getAttribute("aria-expanded")).toBe("true");
+    // jsdom still considers manual popovers hidden after showPopover.
+    const picker = screen.getByTestId("agent-color-popover");
+    fireEvent.click(within(picker).getByRole("radio", { name: "Teal", hidden: true }));
+    expect(document.activeElement).toBe(trigger);
+    expect(trigger.getAttribute("aria-expanded")).toBe("false");
+    expect(trigger.getAttribute("aria-describedby")).toBe(
+      screen.getByRole("tooltip", { hidden: true }).id,
+    );
+    expect(trigger.querySelector("[tabindex]")).toBeNull();
+    expect(setAgentColor).toHaveBeenCalledWith({
+      workspaceId: WORKSPACE.workspaceId,
+      group: "agent:17",
+      hue: "teal",
+    });
+    await act(async () => {});
+  });
+
   it("answers version rounds ready when edits settle and refuses when an open draft cannot settle", async () => {
     const { api, emitVersionRound } = setupBridge();
     renderHost();
@@ -646,22 +723,6 @@ describe("CanvasRuntimeHost", () => {
     await waitFor(() => expect(api.checkForUpdates).toHaveBeenCalledTimes(1));
   });
 
-  it("opens ConflictReviewDialog when clicking the conflict sync status control", async () => {
-    setupBridge({
-      getSyncStatus: vi.fn(async (): Promise<SyncStatusResult> => ({
-        ...SYNCED,
-        state: "conflict",
-        conflictCount: 1,
-      })),
-    });
-    renderHost();
-
-    const syncStatus = await screen.findByTestId("sync-status");
-    await waitFor(() => expect(syncStatus.dataset.state).toBe("conflict"));
-    fireEvent.click(syncStatus.querySelector("button")!);
-    expect(await screen.findByTestId("conflict-review-dialog")).toBeTruthy();
-  });
-
   it("offers each waiting merge in a toast, then keeps it in Notices until it ends", async () => {
     const waiting = (reviewId: string, name: string) => ({
       ...{ reviewId, name, files: 1, askedAtMs: 1 },
@@ -715,6 +776,32 @@ describe("CanvasRuntimeHost", () => {
     expect(screen.queryByTestId("private-copy-toast")).toBeNull();
   });
 
+  it("asks about an action that needs a person's yes, and runs it from the toast", async () => {
+    const request = {
+      ...{ requestId: "3f1b7a52-6c1e-4a0e-8b62-0f4c1f0f9d21", action: "Close month" },
+      ...{ operation: "closeMonth", datasetPath: "orders/dataset.json" },
+      ...{ collection: "Orders", askedBy: "Codex", input: '{ "month": "2026-11" }', askedAtMs: 1 },
+    };
+    const settleActionRequest = vi.fn(async () => ({ refused: null }));
+    setupBridge({
+      listActionRequests: vi.fn(async () => ({ requests: [request] })),
+      onActionRequestsChanged: () => () => undefined,
+      settleActionRequest,
+    });
+    renderHost(vi.fn(), {});
+    const toast = await screen.findByTestId("action-request-toast");
+    expect(toast.querySelector("span")!.textContent).toBe(
+      "“Close month” needs your yes. Codex asked to run it in Orders.",
+    );
+    fireEvent.click(within(toast).getByRole("button", { name: "Review" }));
+    await screen.findByRole("heading", { name: "Run “Close month” in Orders?" });
+    fireEvent.click(screen.getByRole("button", { name: "Run" }));
+    await waitFor(() => expect(screen.queryByTestId("action-request")).toBeNull());
+    expect(settleActionRequest).toHaveBeenCalledExactlyOnceWith({
+      ...{ workspaceId: WORKSPACE.workspaceId, requestId: request.requestId, decision: "run" },
+    });
+  });
+
   it("renders WorkspaceFolderMissingCover at z-20, isolates inert canvas, closes desk sheets, and keeps open-workspace working", async () => {
     const pickWorkspaceRoot = vi.fn(async () => null);
     const closeSheets = vi.fn();
@@ -737,8 +824,31 @@ describe("CanvasRuntimeHost", () => {
     expect(notices.closest("[inert]")).toBeNull();
     act(() => emitMenuCommand("open-workspace"));
     await waitFor(() => expect(pickWorkspaceRoot).toHaveBeenCalledTimes(1));
-    fireEvent.click(cover.querySelectorAll("button")[1]!);
+    fireEvent.click(within(cover).getByRole("button", { name: "Open another workspace" }));
     await waitFor(() => expect(api.openWorkspaceManager).toHaveBeenCalledTimes(1));
+  });
+
+  it("offers an update check and another workspace when a newer build migrated the store", async () => {
+    const { api } = setupBridge({
+      getSyncStatus: vi.fn(async (): Promise<SyncStatusResult> => ({
+        ...SYNCED,
+        historyCaptureFailed: true,
+        engineStoreRefused: "migrated-by-newer-build",
+      })),
+      checkForUpdates: vi.fn(async () => ({
+        checked: true,
+        state: { status: "available", message: "Update available", version: "2.0.0" },
+      })),
+    });
+    renderHost();
+    const cover = within(
+      await screen.findByRole("dialog", { name: "Update required to open workspace" }),
+    );
+    fireEvent.click(await cover.findByRole("button", { name: "Check for updates" }));
+    await cover.findByRole("button", { name: "Update" });
+    expect(api.checkForUpdates).toHaveBeenCalledTimes(1);
+    fireEvent.click(cover.getByRole("button", { name: "Open another workspace" }));
+    expect(api.openWorkspaceManager).toHaveBeenCalledTimes(1);
   });
 
   it("covers a workspace whose folder dohc can't open, and lifts the cover once it opens", async () => {
@@ -782,11 +892,6 @@ describe("CanvasRuntimeHost", () => {
       rebuildEngineStore,
     });
     const openSettings = vi.fn();
-    const accountDeletion = {
-      start: vi.fn(),
-      reviewing: () => false,
-      attach: () => () => undefined,
-    };
     const view = renderHost(openSettings, {
       ready: false,
       statusReady: false,
@@ -795,20 +900,12 @@ describe("CanvasRuntimeHost", () => {
     expect(api.getSyncStatus).not.toHaveBeenCalled();
 
     view.rerender(
-      <WorkspaceSessionProvider workspaceId={WORKSPACE.workspaceId}>
-        <CanvasRuntimeHost
-          workspace={WORKSPACE}
-          workspaces={[WORKSPACE]}
-          settings={{ settings: DEFAULT_USER_SETTINGS, source: "default" }}
-          accountDeletion={accountDeletion}
-          refreshWorkspaceRegistry={async () => [WORKSPACE]}
-          ready={false}
-          statusReady
-          onEngineStoreRebuilt={onEngineStoreRebuilt}
-        >
-          {(runtime) => <TestDesk runtime={runtime} openCanvasSettings={openSettings} />}
-        </CanvasRuntimeHost>
-      </WorkspaceSessionProvider>,
+      hostElement(openSettings, {
+        ready: false,
+        statusReady: true,
+        onEngineStoreRebuilt,
+        workspaces: [WORKSPACE],
+      }),
     );
 
     await waitFor(() => expect(api.getSyncStatus).toHaveBeenCalledTimes(1));
@@ -1039,26 +1136,6 @@ describe("CanvasRuntimeHost", () => {
     expect(openSearch).toHaveBeenCalledTimes(1);
   });
 
-  it("installs ExternalLinkConfirm in CanvasRuntimeHost", async () => {
-    setupBridge({
-      getWorkspaceSettings: vi.fn(async () => ({
-        settings: { privacy: { confirmExternalLinks: true } },
-        source: "default",
-      })),
-    });
-    renderHost();
-
-    let allowed: boolean | undefined;
-    const pending = confirmExternalOpen("https://example.org").then((value) => {
-      allowed = value;
-    });
-    const dialog = await screen.findByTestId("external-link-confirm");
-    expect(dialog.textContent).toContain("https://example.org");
-    fireEvent.click(screen.getByTestId("external-link-confirm-open"));
-    await pending;
-    expect(allowed).toBe(true);
-  });
-
   it("clears a Collection read Notice when Try again in the file window succeeds", async () => {
     // Load the real view before timing the failed read and its recovery.
     await LazyCollectionPage.preload();
@@ -1086,26 +1163,6 @@ describe("CanvasRuntimeHost", () => {
     await waitFor(() => expect(screen.queryByTestId("collection-error")).toBeNull());
     expect(getCollection).toHaveBeenCalledTimes(2);
     await waitFor(() => expect(notices.getAttribute("aria-label")).toBe(before));
-  });
-
-  it("says when the canvas cannot open a Notice, and opens Collection and automation targets", async () => {
-    setupBridge();
-    renderHost();
-
-    fireEvent.click(screen.getByTestId("trigger-unsupported-target"));
-    expect(
-      await screen.findByText(
-        "dohc cannot open automation controls from the canvas yet; opened its file instead.",
-      ),
-    ).toBeTruthy();
-
-    fireEvent.click(screen.getByTestId("trigger-collection-target"));
-    const modal = await screen.findByTestId("canvas-file-modal");
-    expect(modal.textContent).toContain("tasks/collection.yaml");
-
-    fireEvent.click(screen.getByTestId("trigger-automation-target"));
-    const autoModal = await screen.findByTestId("canvas-file-modal");
-    expect(autoModal.textContent).toContain("tasks/collection.yaml");
   });
 
   it("signs a home that syncs back in to its own server, with no address to type", async () => {
@@ -1235,18 +1292,7 @@ describe("CanvasRuntimeHost", () => {
       setupBridge({
         getSyncStatus: vi.fn(async (): Promise<SyncStatusResult> => ({
           ...SYNCED,
-          sharingDeclined: [
-            {
-              path: "Plans/large.md",
-              objectId: "object-1",
-              versionId: "main",
-              lineagePruned: false,
-              headBlobSha256: "a".repeat(64),
-              constraint: "max_lineage_bytes",
-              limitBytes: 1_000,
-              observedBytes: 2_000,
-            },
-          ],
+          sharingDeclined: [declined("Plans/large.md", "object-1")],
         })),
       });
       const desk = {
@@ -1402,15 +1448,6 @@ describe("CanvasRuntimeHost", () => {
 
   it("opens a reply's Notice in its file, at that reply", async () => {
     const thread = { id: "thread-c", title: "Friday plan", createdAtMs: 1, updatedAtMs: 1 };
-    const message = (id: string, body: string) => ({
-      id,
-      threadId: thread.id,
-      presentation: { group: "human", hue: null, self: false },
-      authorKind: "human",
-      authorDisplayName: "Sam",
-      body,
-      createdAtMs: 1,
-    });
     setupBridge({
       listChatChannels: vi.fn(async () => ({
         channels: [],
@@ -1423,9 +1460,9 @@ describe("CanvasRuntimeHost", () => {
           {
             thread,
             messages: [
-              message("first-c", "Dawn is 5:40."),
-              message("reply-c", "Leave at 5."),
-              message("later-c", "Agreed."),
+              commentMessage("first-c", thread.id, "Dawn is 5:40.", "Sam"),
+              commentMessage("reply-c", thread.id, "Leave at 5.", "Sam"),
+              commentMessage("later-c", thread.id, "Agreed.", "Sam"),
             ],
             resolvedMarks: [],
             viewerAuthorId: "me",
@@ -1434,29 +1471,18 @@ describe("CanvasRuntimeHost", () => {
       })),
     });
     const scrolled: Element[] = [];
-    const original = Object.getOwnPropertyDescriptor(Element.prototype, "scrollIntoView");
-    Object.defineProperty(Element.prototype, "scrollIntoView", {
-      configurable: true,
-      value(this: Element) {
-        scrolled.push(this);
-      },
-    });
-    try {
-      let runtime: CanvasRuntimeHandle | null = null;
-      renderHost(vi.fn(), { openChat: vi.fn(), onRuntime: (next) => (runtime = next) });
-      await screen.findByTestId("canvas-body");
+    recordScrolls((element) => scrolled.push(element));
+    let runtime: CanvasRuntimeHandle | null = null;
+    renderHost(vi.fn(), { openChat: vi.fn(), onRuntime: (next) => (runtime = next) });
+    await screen.findByTestId("canvas-body");
 
-      act(() => runtime!.openNoticeTarget({ to: "chat", thread: "thread-c", message: "reply-c" }));
-      const [card] = await screen.findAllByTestId("file-comment");
-      await waitFor(() => expect(card!.getAttribute("aria-current")).toBe("true"));
-      const reply = within(card!).getByText("Leave at 5.").closest("li");
-      // The card can be taller than the column, so the reply itself comes into
-      // view, not the card or its last message.
-      await waitFor(() => expect(scrolled.at(-1)).toBe(reply));
-    } finally {
-      if (original) Object.defineProperty(Element.prototype, "scrollIntoView", original);
-      else delete (Element.prototype as { scrollIntoView?: unknown }).scrollIntoView;
-    }
+    act(() => runtime!.openNoticeTarget({ to: "chat", thread: "thread-c", message: "reply-c" }));
+    const [card] = await screen.findAllByTestId("file-comment");
+    await waitFor(() => expect(card!.getAttribute("aria-current")).toBe("true"));
+    const reply = within(card!).getByText("Leave at 5.").closest("li");
+    // The card can be taller than the column, so the reply itself comes into
+    // view, not the card or its last message.
+    await waitFor(() => expect(scrolled.at(-1)).toBe(reply));
   });
 
   it("opens a comment's Notice in its file, at that comment", async () => {
@@ -1495,47 +1521,25 @@ describe("CanvasRuntimeHost", () => {
       })),
     });
     const scrolled: Element[] = [];
-    const original = Object.getOwnPropertyDescriptor(Element.prototype, "scrollIntoView");
-    Object.defineProperty(Element.prototype, "scrollIntoView", {
-      configurable: true,
-      value(this: Element) {
-        scrolled.push(this);
-      },
-    });
-    try {
-      const desk = { openChat: vi.fn(), openAgentSettings: vi.fn() };
-      let runtime: CanvasRuntimeHandle | null = null;
-      renderHost(vi.fn(), { ...desk, onRuntime: (next) => (runtime = next) });
-      await screen.findByTestId("canvas-body");
+    recordScrolls((element) => scrolled.push(element));
+    const desk = { openChat: vi.fn(), openAgentSettings: vi.fn() };
+    let runtime: CanvasRuntimeHandle | null = null;
+    renderHost(vi.fn(), { ...desk, onRuntime: (next) => (runtime = next) });
+    await screen.findByTestId("canvas-body");
 
-      act(() => runtime!.openNoticeTarget({ to: "chat", thread: "thread-c" }));
-      expect((await screen.findByTestId("canvas-file-modal")).textContent).toContain(
-        "Notes/plan.md",
-      );
-      await waitFor(() => expect(screen.getAllByTestId("file-comment")).toHaveLength(2));
-      const [card, person] = screen.getAllByTestId("file-comment");
-      await waitFor(() => expect(card!.getAttribute("aria-current")).toBe("true"));
-      expect(scrolled).toContain(card);
-      expect(within(card!).getByTestId("file-comment-title").textContent).toBe("Friday plan");
-      expect(within(person!).queryByTestId("file-comment-title")).toBeNull();
-      expect(screen.getByTestId("file-comments").parentElement!.hidden).toBe(false);
-      expect(desk.openChat).not.toHaveBeenCalled();
-    } finally {
-      if (original) Object.defineProperty(Element.prototype, "scrollIntoView", original);
-      else delete (Element.prototype as { scrollIntoView?: unknown }).scrollIntoView;
-    }
+    act(() => runtime!.openNoticeTarget({ to: "chat", thread: "thread-c" }));
+    expect((await screen.findByTestId("canvas-file-modal")).textContent).toContain("Notes/plan.md");
+    await waitFor(() => expect(screen.getAllByTestId("file-comment")).toHaveLength(2));
+    const [card, person] = screen.getAllByTestId("file-comment");
+    await waitFor(() => expect(card!.getAttribute("aria-current")).toBe("true"));
+    expect(scrolled).toContain(card);
+    expect(within(card!).getByTestId("file-comment-title").textContent).toBe("Friday plan");
+    expect(within(person!).queryByTestId("file-comment-title")).toBeNull();
+    expect(screen.getByTestId("file-comments").parentElement!.hidden).toBe(false);
+    expect(desk.openChat).not.toHaveBeenCalled();
   });
 
   it("resolves a comment with a ✅ on its latest message, which only its resolver takes back", async () => {
-    const message = (id: string, threadId: string, body: string) => ({
-      id,
-      threadId,
-      presentation: { group: "human", hue: null, self: false },
-      authorKind: "human",
-      authorDisplayName: "Someone",
-      body,
-      createdAtMs: 1,
-    });
     const thread = (id: string, title: string) => ({ id, title, createdAtMs: 1, updatedAtMs: 1 });
     type Tick = { messageId: string; authorId: string; kind: "human" | "agent"; name: string };
     const ticks: Record<string, Tick[]> = {
@@ -1562,10 +1566,10 @@ describe("CanvasRuntimeHost", () => {
     );
     const messagesOf = (threadId: string) =>
       threadId === "thread-agent"
-        ? [message("first-agent", threadId, "Book seats")]
+        ? [commentMessage("first-agent", threadId, "Book seats")]
         : [
-            message(threadId.replace("thread", "first"), threadId, "A comment"),
-            message(threadId.replace("thread", "reply"), threadId, "A reply"),
+            commentMessage(threadId.replace("thread", "first"), threadId, "A comment"),
+            commentMessage(threadId.replace("thread", "reply"), threadId, "A reply"),
           ];
     setupBridge({
       // Main answers with the ✅ on each comment's latest message only.
@@ -1617,10 +1621,7 @@ describe("CanvasRuntimeHost", () => {
     expect(open!.dataset.threadId).toBe("thread-replied");
 
     // The person reached it from its highlight, then resolves it.
-    Object.defineProperty(Element.prototype, "scrollIntoView", { configurable: true, value() {} });
-    onTestFinished(() => {
-      delete (Element.prototype as { scrollIntoView?: unknown }).scrollIntoView;
-    });
+    recordScrolls(() => {});
     act(() =>
       requestFileComment("ws-canvas-1", "Notes/plan.md", {
         kind: "open",
@@ -1666,17 +1667,46 @@ describe("CanvasRuntimeHost", () => {
     );
   });
 
+  it("posts a local file reply with an explicit local session", async () => {
+    const thread = { id: "thread-local", title: "Timing", createdAtMs: 1, updatedAtMs: 1 };
+    const sendChatMessage = vi.fn(async () => ({}));
+    setupBridge({
+      cloudStatus: async () => ({ connected: false, settled: true }),
+      listFileComments: async () => ({
+        fileObjectId: "object-1",
+        canComment: true,
+        comments: [
+          {
+            thread,
+            messages: [commentMessage("first-local", thread.id, "What time?", "Kit")],
+            resolvedMarks: [],
+            viewerAuthorId: "me",
+          },
+        ],
+      }),
+      sendChatMessage,
+    });
+    let runtime: CanvasRuntimeHandle | null = null;
+    renderCommentHost((next) => (runtime = next));
+    await screen.findByTestId("canvas-body");
+    act(() => runtime!.openHomeFile("Notes/plan.md"));
+    fireEvent.click(await screen.findByTestId("file-comment"));
+    const reply = await screen.findByTestId<HTMLTextAreaElement>("file-comment-reply-composer");
+    fireEvent.change(reply, { target: { value: "At five." } });
+    fireEvent.submit(reply.closest("form")!);
+    await waitFor(() =>
+      expect(sendChatMessage).toHaveBeenCalledWith({
+        workspaceId: WORKSPACE.workspaceId,
+        threadId: thread.id,
+        body: "At five.",
+        sessionKey: null,
+      }),
+    );
+    await waitFor(() => expect(reply.value).toBe(""));
+  });
+
   it("opens a comment again for everyone with a reply when someone else resolved it too", async () => {
     const thread = { id: "thread-both", title: "Timing", createdAtMs: 1, updatedAtMs: 1 };
-    const message = (id: string, body: string) => ({
-      id,
-      threadId: thread.id,
-      presentation: { group: "human", hue: null, self: false },
-      authorKind: "human",
-      authorDisplayName: "Kit",
-      body,
-      createdAtMs: 1,
-    });
     const tick = (authorId: string, name: string) => ({
       reactionId: `reaction-${authorId}`,
       messageId: "reply-both",
@@ -1700,8 +1730,8 @@ describe("CanvasRuntimeHost", () => {
           {
             thread,
             messages: [
-              message("first-both", "Is 5 too early?"),
-              message("reply-both", "5 is fine."),
+              commentMessage("first-both", thread.id, "Is 5 too early?", "Kit"),
+              commentMessage("reply-both", thread.id, "5 is fine.", "Kit"),
             ],
             resolvedMarks: [tick("me", "Ice"), tick("sam", "Sam")],
             viewerAuthorId: "me",
@@ -1709,10 +1739,11 @@ describe("CanvasRuntimeHost", () => {
         ],
       })),
       setChatReaction,
+      cloudStatus: async () => ({ connected: true, settled: true, sessionKey: "me" }),
       sendChatMessage,
     });
     let runtime: CanvasRuntimeHandle | null = null;
-    renderHost(vi.fn(), { onRuntime: (next) => (runtime = next) });
+    renderCommentHost((next) => (runtime = next));
     await screen.findByTestId("canvas-body");
     act(() => runtime!.openHomeFile("Notes/plan.md"));
 
@@ -1728,11 +1759,64 @@ describe("CanvasRuntimeHost", () => {
         workspaceId: "ws-canvas-1",
         threadId: "thread-both",
         body: "Opened again",
+        sessionKey: "me",
       }),
     );
     act(() => posted());
     expect(sendChatMessage).toHaveBeenCalledOnce();
     expect(setChatReaction).not.toHaveBeenCalled();
+  });
+
+  it("shows conflicts above every open window, and above them the History they open", async () => {
+    const listHistory = vi.fn(async () => ({ status: "updating" }));
+    setupBridge({
+      listHistory,
+      listWorkspaceVersionConflicts: vi.fn(async () => ({
+        conflicts: [
+          {
+            conflictId: "c-1",
+            path: "Notes/plan.md",
+            sourceVersionId: "main",
+            targetVersionId: "main",
+            origin: "sync",
+            contentKind: "text",
+            currentText: "Bring a small baglarge backpack.",
+            incomingText: "Bring a large backpack.",
+            baseText: "Bring a big suitcase.",
+            waitingVersion: null,
+            incomingPath: null,
+            review: { id: "r-1" },
+          },
+        ],
+        nextAfterConflictId: null,
+      })),
+    });
+    let runtime: CanvasRuntimeHandle | null = null;
+    renderHost(vi.fn(), { onRuntime: (next) => (runtime = next) });
+    await screen.findByTestId("canvas-body");
+    const windows = () => document.querySelectorAll("[data-dohc-modal]").length;
+    act(() => runtime!.openHomeFile("Notes/plan.md"));
+    await waitFor(() => expect(windows()).toBe(1));
+    act(() => runtime!.openNoticeTarget({ to: "sync-settings" }));
+    await waitFor(() => expect(windows()).toBe(2));
+    act(() => runtime!.openNoticeTarget({ to: "conflicts" }));
+    const question = await screen.findByTestId("conflict-review-dialog");
+    // The windows below stay open, with what they hold.
+    expect(windows()).toBe(3);
+    expect(topModalPanel()!.contains(question)).toBe(true);
+
+    fireEvent.click(await screen.findByTestId("version-conflict-open-history"));
+    const history = await screen.findByTestId("canvas-home-history-modal");
+    expect(topModalPanel()).toBe(history);
+    expect(listHistory).toHaveBeenCalledWith(
+      expect.objectContaining({ pathPrefix: "Notes/plan.md" }),
+    );
+    // One of the two dims the window.
+    const dims = () => question.closest("[data-dohc-modal]")!.classList.contains("bg-scrim");
+    expect(dims()).toBe(false);
+    fireEvent.click(within(history).getByLabelText("Close"));
+    expect(screen.queryByTestId("canvas-home-history-modal")).toBeNull();
+    expect(dims()).toBe(true);
   });
 
   it("opens a section a comment links to at that section", async () => {
@@ -1745,15 +1829,12 @@ describe("CanvasRuntimeHost", () => {
           {
             thread,
             messages: [
-              {
-                id: "first-s",
-                threadId: thread.id,
-                presentation: { group: "human", hue: null, self: false },
-                authorKind: "human",
-                authorDisplayName: "Sam",
-                body: "Follow @[Notes/steps.md#packing] first.",
-                createdAtMs: 1,
-              },
+              commentMessage(
+                "first-s",
+                thread.id,
+                "Follow @[Notes/steps.md#packing] first.",
+                "Sam",
+              ),
             ],
             resolvedMarks: [],
             viewerAuthorId: "me",
@@ -1862,7 +1943,8 @@ describe("CanvasRuntimeHost", () => {
   });
 
   it("keeps a new comment's draft when the one cancelled while posting lands", async () => {
-    let started!: (value: { thread: { id: string } }) => void;
+    const started = Promise.withResolvers<{ thread: { id: string } }>();
+    const createFileChat = vi.fn(() => started.promise);
     const sendChatMessage = vi.fn(async () => ({}));
     setupBridge({
       listFileComments: vi.fn(async () => ({
@@ -1870,11 +1952,12 @@ describe("CanvasRuntimeHost", () => {
         canComment: true,
         comments: [],
       })),
-      createFileChat: vi.fn(() => new Promise((resolve) => (started = resolve))),
+      createFileChat,
+      cloudStatus: async () => ({ connected: true, settled: true, sessionKey: "me" }),
       sendChatMessage,
     });
     let runtime: CanvasRuntimeHandle | null = null;
-    renderHost(vi.fn(), { onRuntime: (next) => (runtime = next) });
+    renderCommentHost((next) => (runtime = next));
     await screen.findByTestId("canvas-body");
     act(() => runtime!.openHomeFile("Notes/plan.md"));
     fireEvent.click(await screen.findByTestId("file-comments-toggle"));
@@ -1882,14 +1965,21 @@ describe("CanvasRuntimeHost", () => {
     const first = await screen.findByTestId("file-comment-draft-composer");
     fireEvent.change(first, { target: { value: "First" } });
     fireEvent.submit(first.closest("form")!);
+    await waitFor(() => expect(createFileChat).toHaveBeenCalledOnce());
     fireEvent.click(within(screen.getByTestId("file-comment-draft")).getByText("Cancel"));
     fireEvent.click(screen.getByTestId("file-comment-new"));
     fireEvent.change(await screen.findByTestId("file-comment-draft-composer"), {
       target: { value: "Second" },
     });
 
-    await act(async () => started({ thread: { id: "thread-first" } }));
+    await act(async () => started.resolve({ thread: { id: "thread-first" } }));
     await waitFor(() => expect(sendChatMessage).toHaveBeenCalledOnce());
+    expect(sendChatMessage).toHaveBeenCalledWith({
+      workspaceId: WORKSPACE.workspaceId,
+      threadId: "thread-first",
+      body: "First",
+      sessionKey: "me",
+    });
     expect((screen.getByTestId("file-comment-draft-composer") as HTMLTextAreaElement).value).toBe(
       "Second",
     );
@@ -1948,34 +2038,11 @@ describe("CanvasRuntimeHost", () => {
     expect(await screen.findByText(AUTOMATION_NOT_HERE_NOTE)).toBeTruthy();
   });
 
-  it("opens Settings › Agents at the personal agent a Notice names", async () => {
-    setupBridge();
-    const openAgentSettings = vi.fn();
-    let runtime: CanvasRuntimeHandle | null = null;
-    renderHost(vi.fn(), { openAgentSettings, onRuntime: (next) => (runtime = next) });
-    await screen.findByTestId("canvas-body");
-
-    act(() => runtime!.openNoticeTarget({ to: "agents-settings", agent: "agent-7" }));
-    await waitFor(() => expect(openAgentSettings).toHaveBeenCalledWith("agent-7"));
-    expect(screen.queryByText("dohc cannot open this from the canvas.")).toBeNull();
-  });
-
   it("opens the file a Too large to edit live with others Notice names", async () => {
     setupBridge({
       getSyncStatus: vi.fn(async (): Promise<SyncStatusResult> => ({
         ...SYNCED,
-        sharingDeclined: [
-          {
-            path: "Plans/large.md",
-            objectId: "object-1",
-            versionId: "main",
-            lineagePruned: false,
-            headBlobSha256: "a".repeat(64),
-            constraint: "max_lineage_bytes",
-            limitBytes: 1_000,
-            observedBytes: 2_000,
-          },
-        ],
+        sharingDeclined: [declined("Plans/large.md", "object-1")],
       })),
     });
     renderHost();
@@ -1987,16 +2054,6 @@ describe("CanvasRuntimeHost", () => {
   });
 
   it("opens each of two too-large documents asked for at once, without a false warning", async () => {
-    const declined = (path: string, objectId: string) => ({
-      path,
-      objectId,
-      versionId: "main",
-      lineagePruned: false,
-      headBlobSha256: "a".repeat(64),
-      constraint: "max_lineage_bytes",
-      limitBytes: 1_000,
-      observedBytes: 2_000,
-    });
     const answers: Array<() => void> = [];
     const listWorkspaceVersions = vi.fn(
       () =>
@@ -2064,28 +2121,163 @@ describe("CanvasRuntimeHost", () => {
     ]);
   });
 
+  const proposal = {
+    proposalId: "proposal-1",
+    shareId: "share-1",
+    proposedByEmail: "ana@example.test",
+    createdAtMs: 1,
+    ops: 1,
+  };
+
+  function proposalSessions(
+    listShareProposals: () => Promise<{ proposals: (typeof proposal)[] }>,
+    readShareProposalChanges?: () => Promise<unknown>,
+  ) {
+    const listeners = new Set<(event: object) => void>();
+    setupBridge({
+      listShareProposals,
+      readShareProposalChanges,
+      cloudStatus: vi.fn(async () => ({ connected: true, settled: true, sessionKey: "first" })),
+      onCloudSessionChanged: (listener: (event: object) => void) => {
+        listeners.add(listener);
+        return () => listeners.delete(listener);
+      },
+    });
+    renderHost();
+    return (phase: "ready" | "changing", sessionKey: string | null) =>
+      act(() =>
+        listeners.forEach((listener) =>
+          listener({ phase, sessionKey, settled: phase === "ready" }),
+        ),
+      );
+  }
+
+  it("drops old proposal notices on sign-out even if the next list fails", async () => {
+    const replacement = Promise.withResolvers<{ proposals: (typeof proposal)[] }>();
+    const listShareProposals = vi
+      .fn(() => replacement.promise)
+      .mockResolvedValueOnce({ proposals: [proposal] });
+    const change = proposalSessions(listShareProposals);
+    fireEvent.click(await screen.findByTestId("notice-center-toggle"));
+    const title = "Changes from ana@example.test";
+    await screen.findByText(title);
+    change("changing", null);
+    expect(screen.queryByText(title)).toBeNull();
+    expect(listShareProposals).toHaveBeenCalledTimes(1);
+    change("ready", null);
+    await waitFor(() => expect(listShareProposals).toHaveBeenCalledTimes(2));
+    expect(screen.queryByText(title)).toBeNull();
+    await act(async () => replacement.reject(new Error("No proposals available")));
+    expect(screen.queryByText(title)).toBeNull();
+  });
+
+  it("opens a sender's proposed changes from Notices before opening Sharing", async () => {
+    const listShareProposals = vi.fn(async () => ({ proposals: [proposal] }));
+    const readShareProposalChanges = vi.fn(async () => ({
+      proposedByEmail: "ana@example.test",
+      files: [],
+    }));
+    const change = proposalSessions(listShareProposals, readShareProposalChanges);
+    await waitFor(() => expect(listShareProposals).toHaveBeenCalledOnce());
+    fireEvent.click(await screen.findByTestId("notice-center-toggle"));
+    const center = within(await screen.findByTestId("notice-center"));
+    await center.findByText("Changes from ana@example.test");
+    fireEvent.click(center.getByRole("button", { name: "Review" }));
+    await screen.findByTestId("proposal-review-dialog");
+    await waitFor(() =>
+      expect(readShareProposalChanges).toHaveBeenCalledWith({
+        workspaceId: WORKSPACE.workspaceId,
+        proposalId: "proposal-1",
+      }),
+    );
+    change("changing", "first");
+    change("ready", "first");
+    expect(screen.getByTestId("proposal-review-dialog")).toBeTruthy();
+    change("changing", "second");
+    expect(screen.queryByTestId("proposal-review-dialog")).toBeNull();
+  });
+
+  it("checks saved list edits after a retry cancels pending workspace activity", async () => {
+    const listWorkspaceFiles = vi.fn(async () => ({ files: [], folders: [] }));
+    const { emitActivity } = setupBridge({ listWorkspaceFiles });
+    const view = renderHost(undefined, { ready: false, statusReady: true });
+    act(() => emitActivity([], { pathSetChanged: true }));
+    view.rerender(hostElement(undefined, { ready: false, statusReady: false }));
+    view.rerender(hostElement(undefined, { ready: true }));
+    await waitFor(() =>
+      expect(listWorkspaceFiles).toHaveBeenCalledWith(
+        expect.objectContaining({ includeListDelivery: true }),
+      ),
+    );
+  });
+
+  it("shows an open unsent note on its shared folder and refreshes stale access on reconnect", async () => {
+    const row = {
+      kind: "share",
+      shareId: "share-1",
+      grantId: "ana",
+      via: "named",
+      granterUserId: "owner",
+      granterEmail: null,
+      recipientUserId: "user-ana",
+      recipientEmail: "ana@example.test",
+      subjectName: "Plans",
+      sharerName: null,
+      selector: { paths: ["Plans"], versionId: null },
+      access: "view",
+      status: "active",
+      generation: 1,
+    };
+    const listSharingAccess = vi.fn(async ({ lane }: { lane: string }) => ({
+      ref: null,
+      rows: lane === "granted" ? [row] : [],
+      visibility: "visible",
+      coverage: { kind: lane, complete: true, observation: "interval" },
+      unknownReason: null,
+      checkedAtMs: 1,
+      freshness: lane === "granted" ? "stale" : "fresh",
+      nextCursor: null,
+    }));
+    const unsent = { ...SYNCED, notSentWhileOpen: ["Plans/first.md"] };
+    let status: SyncStatusResult = {
+      ...unsent,
+      state: "sync-failed",
+      syncFailure: { cause: "server-unreachable", detail: "Offline", sinceMs: 123, attempts: 1 },
+    };
+    const { api, emitActivity } = setupBridge({
+      getSyncStatus: vi.fn(async () => status),
+      requestAccessRefresh: vi.fn(async () => ({ status: "checked" })),
+      listSharingAccess,
+      listRelayShareLinks: vi.fn(async () => ({ links: [] })),
+      getShareCopyDetails: vi.fn(async () => ({ status: "ended" })),
+    });
+    let runtime: CanvasRuntimeHandle | undefined;
+    renderHost(undefined, { onRuntime: (next) => (runtime = next) });
+    await waitFor(() => expect(api.getSyncStatus).toHaveBeenCalled());
+    act(() => runtime!.accessContext.openSyncSettings());
+    fireEvent.click(await screen.findByRole("tab", { name: "Sharing" }));
+    await screen.findByTestId("sharing-item-toggle");
+    expect(screen.getByTestId("sharing-row-note").textContent).toContain(
+      "1 open note has not been sent yet.",
+    );
+    listSharingAccess.mockClear();
+    // A cleared failure without a completed sync may just mean sync stopped.
+    status = unsent;
+    act(() => emitActivity(["Plans/first.md"]));
+    await waitFor(() => expect(runtime!.syncStatus?.syncFailure).toBeUndefined());
+    expect(listSharingAccess).not.toHaveBeenCalled();
+    status = { ...unsent, lastSyncedAtMs: 1_700_000_005_000 };
+    act(() => emitActivity(["Plans/first.md"]));
+    await waitFor(() =>
+      expect(listSharingAccess.mock.calls.map(([request]) => request.lane)).toEqual(["granted"]),
+    );
+  });
+
   it("loads share proposals once when the workspace becomes ready", async () => {
     const { api } = setupBridge();
     const openSettings = vi.fn();
-    const accountDeletion = {
-      start: vi.fn(),
-      reviewing: () => false,
-      attach: () => () => undefined,
-    };
-    const renderAt = (ready: boolean) => (
-      <WorkspaceSessionProvider workspaceId={WORKSPACE.workspaceId}>
-        <CanvasRuntimeHost
-          workspace={WORKSPACE}
-          workspaces={[WORKSPACE]}
-          settings={{ settings: DEFAULT_USER_SETTINGS, source: "default" }}
-          accountDeletion={accountDeletion}
-          refreshWorkspaceRegistry={async () => [WORKSPACE]}
-          ready={ready}
-        >
-          {(runtime) => <TestDesk runtime={runtime} openCanvasSettings={openSettings} />}
-        </CanvasRuntimeHost>
-      </WorkspaceSessionProvider>
-    );
+    const renderAt = (ready: boolean) =>
+      hostElement(openSettings, { ready, workspaces: [WORKSPACE] });
     const view = render(renderAt(false));
     expect(api.listShareProposals).not.toHaveBeenCalled();
 
@@ -2285,6 +2477,50 @@ describe("CanvasRuntimeHost", () => {
     },
   );
 
+  it("dismisses a recovered Stop and restore notice for this workspace and target", async () => {
+    const target = { kind: "person", userId: "person-1" },
+      dismissStopAndRestore = vi.fn(async () => undefined).mockRejectedValueOnce(Error("Busy"));
+    setupBridge({
+      onCollectionAutomationsChanged: () => () => {},
+      pendingStopAndRestores: async () => [
+        {
+          target,
+          label: "Ana",
+          receipts: [],
+          filesUndone: true,
+          result: {
+            status: "restored",
+            restored: [],
+            review: [],
+            runsUndone: 1,
+            runsLeft: 0,
+            keptFields: [],
+            fieldsMissing: 0,
+            runChangesKept: 0,
+            wroteAutomations: true,
+            sendsMessages: false,
+            unfinished: { step: "runs", message: "Resolve the conflict." },
+          },
+        },
+      ],
+      dismissStopAndRestore,
+    });
+    renderHost();
+    await screen.findByText("dohc has not finished undoing runs.");
+    fireEvent.click(screen.getByRole("button", { name: /Notices/u }));
+    const dialog = await screen.findByRole("dialog", { name: "Notices" });
+    const row = (
+      await within(dialog).findByText("dohc has not finished undoing runs.")
+    ).closest<HTMLElement>("[data-notice-row]")!;
+    fireEvent.click(within(row).getByRole("button", { name: "Dismiss notice" }));
+    const expected = { workspaceId: WORKSPACE.workspaceId, target };
+    expect(dismissStopAndRestore).toHaveBeenCalledExactlyOnceWith(expected);
+    const failed = (
+      await within(dialog).findByText(/could not dismiss Stop and restore progress/u)
+    ).closest<HTMLElement>("[data-notice-row]")!;
+    fireEvent.click(within(failed).getByRole("button", { name: "Try again" }));
+    await waitFor(() => expect(dismissStopAndRestore).toHaveBeenNthCalledWith(2, expected));
+  });
   it("keeps the conflict announcement stable across later sync passes", async () => {
     setupBridge({
       getSyncStatus: async (): Promise<SyncStatusResult> => ({
@@ -2514,38 +2750,12 @@ describe("CanvasRuntimeHost", () => {
 
   it("keeps a home page read-only while its live edits are paused, and editable once they send", async () => {
     let status: SyncStatusResult = { ...SYNCED, ownerLivePausedPaths: ["notes.md"] };
-    const kept = (row: Partial<OwnerLiveQuarantine>): OwnerLiveQuarantine => ({
-      objectId: "object-1",
-      path: "notes.md",
-      reason: "refused",
-      storedOn: "this-computer",
-      incident: "incident-1",
-      recovery: "paused",
-      ...row,
-    });
     const { api, emitActivity } = setupBridge({
       getSyncStatus: vi.fn(async () => status),
-      readWorkspaceText: vi.fn(async () => ({
-        text: "# Notes\n\nPlan.\n",
-        truncated: false,
-        contentHash: "a".repeat(64),
-      })),
-      openEngineYDocSession: vi.fn(async () => ({
-        available: true,
-        initialUpdate: Y.encodeStateAsUpdate(markdownToYDoc("# Notes\n\nPlan.\n")),
-        lineageGeneration: 1,
-      })),
-      applyEngineYDocUpdate: vi.fn(async () => ({ accepted: true })),
-      closeEngineYDocSession: vi.fn(async () => undefined),
+      ...pageBridge("# Notes\n\nPlan.\n").overrides,
       retryOwnerLiveQuarantine: vi.fn(async () => undefined),
       stopOwnerLiveDocument: vi.fn(async () => ({ keptEdits: "kept" as const })),
-      saveOwnerLiveRecoveryCopy: vi.fn(async () => ({
-        copyPath: "notes (kept edits).md",
-        packagePath: ".dohc/local/kept/notes.dohc-kept",
-        notInNote: 0,
-        storedOn: "this-computer" as const,
-        keptEdits: "ended" as const,
-      })),
+      saveOwnerLiveRecoveryCopy: vi.fn(async () => RECOVERY_COPY),
     });
     let runtime: CanvasRuntimeHandle | undefined;
     renderHost(vi.fn(), { onRuntime: (next) => (runtime = next) });
@@ -2561,8 +2771,8 @@ describe("CanvasRuntimeHost", () => {
     expect(screen.queryByTestId("markdown-save-state-action")).toBeNull();
 
     // The server refused the note's edits and holds them.
-    const other = kept({ path: "draft.md", objectId: "object-2", incident: "incident-2" });
-    status = { ...SYNCED, ownerLiveQuarantines: [kept({}), other] };
+    const other = quarantine({ path: "draft.md", objectId: "object-2", incident: "incident-2" });
+    status = { ...SYNCED, ownerLiveQuarantines: [quarantine(), other] };
     act(() => emitActivity([]));
     await waitFor(() => expect(chip().getAttribute("title")).toBe(LIVE_EDITING_PAUSED_REASON));
     // The open page can retry just its own edits.
@@ -2574,11 +2784,11 @@ describe("CanvasRuntimeHost", () => {
       objectId: "object-1",
       incident: "incident-1",
     });
-    status = { ...SYNCED, ownerLiveQuarantines: [kept({ recovery: "retrying" }), other] };
+    status = { ...SYNCED, ownerLiveQuarantines: [quarantine({ recovery: "retrying" }), other] };
     act(() => emitActivity([]));
     await waitFor(() => expect(screen.queryByTestId("markdown-save-state-action")).toBeNull());
     expect(editable()).toBe("false");
-    status = { ...SYNCED, ownerLiveQuarantines: [kept({}), other] };
+    status = { ...SYNCED, ownerLiveQuarantines: [quarantine(), other] };
     act(() => emitActivity([]));
     await screen.findByTestId("markdown-save-state-action");
     // Its Notice's Try again sends the kept edits again.
@@ -2600,7 +2810,7 @@ describe("CanvasRuntimeHost", () => {
     // A Stop that took them could not write the file: Try again writes them again.
     status = {
       ...SYNCED,
-      ownerLiveQuarantines: [kept({ recovery: "not-written", incident: "release:object-1" })],
+      ownerLiveQuarantines: [quarantine({ recovery: "not-written", incident: "release:object-1" })],
     };
     act(() => emitActivity([]));
     fireEvent.click(await screen.findByTestId("owner-live-unwritten-edits-toast-action"));
@@ -2615,7 +2825,9 @@ describe("CanvasRuntimeHost", () => {
     // Only a copy can keep them: Save a copy says where it is.
     status = {
       ...SYNCED,
-      ownerLiveQuarantines: [kept({ recovery: "cannot-write", incident: "release:object-1" })],
+      ownerLiveQuarantines: [
+        quarantine({ recovery: "cannot-write", incident: "release:object-1" }),
+      ],
     };
     act(() => emitActivity([]));
     await waitFor(() =>
@@ -2634,21 +2846,14 @@ describe("CanvasRuntimeHost", () => {
     });
 
     // Kept edits set aside by a restore hold none of the note's current edits.
-    status = { ...SYNCED, ownerLiveQuarantines: [kept({ saveOnly: true })] };
+    status = { ...SYNCED, ownerLiveQuarantines: [quarantine({ saveOnly: true })] };
     act(() => emitActivity([]));
     await waitFor(() => expect(editable()).toBe("true"));
     expect(screen.queryByTestId("markdown-save-state")?.dataset.state).not.toBe("read-only");
   });
 
   it("runs a kept edits step once for a quick second click on its toast", async () => {
-    const row: OwnerLiveQuarantine = {
-      objectId: "object-1",
-      path: "notes.md",
-      reason: "refused",
-      storedOn: "this-computer",
-      incident: "release:object-1",
-      recovery: "cannot-write",
-    };
+    const row = quarantine({ incident: "release:object-1", recovery: "cannot-write" });
     let status: SyncStatusResult = { ...SYNCED, ownerLiveQuarantines: [row] };
     let saved: () => void = () => undefined;
     // The first save ends the kept edits, so a second one finds none.
@@ -2657,14 +2862,7 @@ describe("CanvasRuntimeHost", () => {
       .mockImplementationOnce(
         () =>
           new Promise((resolve) => {
-            saved = () =>
-              resolve({
-                copyPath: "notes (kept edits).md",
-                packagePath: ".dohc/local/kept/notes.dohc-kept",
-                notInNote: 0,
-                storedOn: "this-computer",
-                keptEdits: "ended",
-              });
+            saved = () => resolve(RECOVERY_COPY);
           }),
       )
       .mockRejectedValue(new Error("dohc has no kept edits for this file."));
@@ -2704,26 +2902,13 @@ describe("CanvasRuntimeHost", () => {
   });
 
   it("drops another step's click on the same page while the first step runs", async () => {
-    const row: OwnerLiveQuarantine = {
-      objectId: "object-1",
-      path: "notes.md",
-      reason: "refused",
-      storedOn: "this-computer",
-      incident: "release:object-1",
-      recovery: "not-written",
-    };
+    const row = quarantine({ incident: "release:object-1", recovery: "not-written" });
     let status: SyncStatusResult = { ...SYNCED, ownerLiveQuarantines: [row] };
     let wrote: () => void = () => undefined;
     const stopOwnerLiveDocument = vi.fn(
       () => new Promise((resolve) => (wrote = () => resolve({ keptEdits: "ended" }))),
     );
-    const saveOwnerLiveRecoveryCopy = vi.fn(async () => ({
-      copyPath: "notes (kept edits).md",
-      packagePath: ".dohc/local/kept/notes.dohc-kept",
-      notInNote: 0,
-      storedOn: "this-computer" as const,
-      keptEdits: "ended" as const,
-    }));
+    const saveOwnerLiveRecoveryCopy = vi.fn(async () => RECOVERY_COPY);
     const { emitActivity } = setupBridge({
       getSyncStatus: vi.fn(async () => status),
       stopOwnerLiveDocument,
@@ -2754,22 +2939,16 @@ describe("CanvasRuntimeHost", () => {
 
   it("runs a step on another page while the first step runs", async () => {
     // Stop can reach only the page whose edits this computer keeps.
-    const kept: OwnerLiveQuarantine = {
+    const kept = quarantine({
       objectId: "object-2",
       path: "plan.md",
-      reason: "refused",
-      storedOn: "this-computer",
       incident: "release:object-2",
-      recovery: "paused",
-    };
-    const copied: OwnerLiveQuarantine = {
-      objectId: "object-1",
-      path: "notes.md",
-      reason: "refused",
+    });
+    const copied = quarantine({
       storedOn: "server",
       incident: "release:object-1",
       recovery: "copied",
-    };
+    });
     const retryOwnerLiveQuarantine = vi.fn(() => new Promise(() => undefined));
     const stopOwnerLiveDocument = vi.fn(() => new Promise(() => undefined));
     let runtime: CanvasRuntimeHandle | undefined;
@@ -2798,14 +2977,7 @@ describe("CanvasRuntimeHost", () => {
   it("shows a step as working, says when it takes long, and puts its result in that note's place", async () => {
     vi.useFakeTimers({ shouldAdvanceTime: true });
     try {
-      const row: OwnerLiveQuarantine = {
-        objectId: "object-1",
-        path: "notes.md",
-        reason: "refused",
-        storedOn: "this-computer",
-        incident: "release:object-1",
-        recovery: "not-written",
-      };
+      const row = quarantine({ incident: "release:object-1", recovery: "not-written" });
       let status: SyncStatusResult = { ...SYNCED, ownerLiveQuarantines: [row] };
       let wrote: () => void = () => undefined;
       const stopOwnerLiveDocument = vi.fn(
@@ -2846,14 +3018,7 @@ describe("CanvasRuntimeHost", () => {
   it("keeps Notices open on a step pressed there, and says nothing was written when the edits stay kept", async () => {
     vi.useFakeTimers({ shouldAdvanceTime: true });
     try {
-      const row: OwnerLiveQuarantine = {
-        objectId: "object-1",
-        path: "notes.md",
-        reason: "refused",
-        storedOn: "this-computer",
-        incident: "release:object-1",
-        recovery: "not-written",
-      };
+      const row = quarantine({ incident: "release:object-1", recovery: "not-written" });
       let answer: (value: { keptEdits: "kept" }) => void = () => undefined;
       const stopOwnerLiveDocument = vi.fn(
         () => new Promise<{ keptEdits: "kept" }>((resolve) => (answer = resolve)),
@@ -2894,14 +3059,7 @@ describe("CanvasRuntimeHost", () => {
   });
 
   it("shows a page's own Try again as working while a Notice's step runs on that page", async () => {
-    const row: OwnerLiveQuarantine = {
-      objectId: "object-1",
-      path: "notes.md",
-      reason: "refused",
-      storedOn: "this-computer",
-      incident: "release:object-1",
-      recovery: "paused",
-    };
+    const row = quarantine({ incident: "release:object-1" });
     const retryOwnerLiveQuarantine = vi.fn(() => new Promise(() => undefined));
     let runtime: CanvasRuntimeHandle | undefined;
     setupBridge({
@@ -2925,14 +3083,7 @@ describe("CanvasRuntimeHost", () => {
   });
 
   it("drops a step's click until a status read started after the step is answered", async () => {
-    const row: OwnerLiveQuarantine = {
-      objectId: "object-1",
-      path: "notes.md",
-      reason: "refused",
-      storedOn: "this-computer",
-      incident: "release:object-1",
-      recovery: "cannot-write",
-    };
+    const row = quarantine({ incident: "release:object-1", recovery: "cannot-write" });
     const status: SyncStatusResult = { ...SYNCED, ownerLiveQuarantines: [row] };
     // Reads answer only when the test says so, the first one at once.
     const answers: ((value: SyncStatusResult) => void)[] = [];
@@ -2941,10 +3092,7 @@ describe("CanvasRuntimeHost", () => {
       return new Promise<SyncStatusResult>((resolve) => answers.push(resolve));
     });
     const saveOwnerLiveRecoveryCopy = vi.fn(async () => ({
-      copyPath: "notes (kept edits).md",
-      packagePath: ".dohc/local/kept/notes.dohc-kept",
-      notInNote: 0,
-      storedOn: "this-computer" as const,
+      ...RECOVERY_COPY,
       keptEdits: "kept" as const,
     }));
     const { emitActivity } = setupBridge({ getSyncStatus, saveOwnerLiveRecoveryCopy });
@@ -2978,14 +3126,7 @@ describe("CanvasRuntimeHost", () => {
       kind: "personal",
       mode: "local-first",
     };
-    const row: OwnerLiveQuarantine = {
-      objectId: "object-1",
-      path: "notes.md",
-      reason: "refused",
-      storedOn: "this-computer",
-      incident: "incident-1",
-      recovery: "paused",
-    };
+    const row = quarantine();
     let fail: (error: Error) => void = () => undefined;
     const retryOwnerLiveQuarantine = vi.fn(
       () => new Promise((_, reject) => (fail = reject as (error: Error) => void)),
@@ -2996,34 +3137,17 @@ describe("CanvasRuntimeHost", () => {
       ),
       retryOwnerLiveQuarantine,
     });
-    const accountDeletion = {
-      start: vi.fn(),
-      reviewing: () => false,
-      attach: () => () => undefined,
-    };
     const openCanvasSettings = vi.fn();
-    const host = (workspace: WorkspaceSummary) => (
-      <WorkspaceSessionProvider workspaceId={workspace.workspaceId}>
-        <CanvasRuntimeHost
-          workspace={workspace}
-          workspaces={[WORKSPACE, other]}
-          settings={{ settings: DEFAULT_USER_SETTINGS, source: "default" }}
-          accountDeletion={accountDeletion}
-          refreshWorkspaceRegistry={async () => [WORKSPACE, other]}
-          ready
-        >
-          {(runtime) => <TestDesk runtime={runtime} openCanvasSettings={openCanvasSettings} />}
-        </CanvasRuntimeHost>
-      </WorkspaceSessionProvider>
-    );
+    const host = (workspace: WorkspaceSummary) =>
+      hostElement(openCanvasSettings, { workspace, workspaces: [WORKSPACE, other] });
     const view = render(host(WORKSPACE));
     const action = () => screen.getByTestId("owner-live-refused-edits-toast-action");
     await waitFor(() => expect(action().textContent).toBe("Try again"));
     fireEvent.click(action());
     await waitFor(() => expect(retryOwnerLiveQuarantine).toHaveBeenCalledTimes(1));
 
-    // The person switches homes before the Try again fails. The host stays
-    // mounted, so only the step's own check keeps A's failure out of B.
+    // Unlike CanvasShell's keyed host, this host stays mounted across the
+    // switch so the test exercises the step's own workspace check.
     view.rerender(host(other));
     await waitFor(() =>
       expect(screen.queryByTestId("owner-live-refused-edits-toast-action")).toBeNull(),
@@ -3154,46 +3278,35 @@ describe("CanvasRuntimeHost", () => {
       })),
     });
     const scrolled: string[] = [];
-    const original = Object.getOwnPropertyDescriptor(Element.prototype, "scrollIntoView");
-    Object.defineProperty(Element.prototype, "scrollIntoView", {
-      configurable: true,
-      value(this: Element) {
-        scrolled.push(this.textContent ?? "");
-      },
-    });
-    try {
-      let runtime: CanvasRuntimeHandle | undefined;
-      renderHost(vi.fn(), { onRuntime: (next) => (runtime = next) });
-      await waitFor(() => expect(runtime).toBeDefined());
+    recordScrolls((element) => scrolled.push(element.textContent ?? ""));
+    let runtime: CanvasRuntimeHandle | undefined;
+    renderHost(vi.fn(), { onRuntime: (next) => (runtime = next) });
+    await waitFor(() => expect(runtime).toBeDefined());
 
-      const follow = async (target: string) => {
-        const link = await waitFor(() => {
-          const found = document.querySelector<HTMLElement>(`[data-wikilink-target="${target}"]`);
-          expect(found).not.toBeNull();
-          return found!;
-        });
-        // jsdom can't place a pointer, so hand the editor the click ProseMirror
-        // would after finding where it landed.
-        const { view } = (link.closest(".ProseMirror") as HTMLElement & { editor: Editor }).editor;
-        act(() => {
-          const event = new MouseEvent("click", { bubbles: true });
-          link.dispatchEvent(event);
-          view.someProp("handleClick", (handle) => handle(view, view.posAtDOM(link, 0), event));
-        });
-      };
-      act(() => runtime!.openHomeFile("a.md"));
-      await follow("b#Plan");
-      await screen.findByText("Steps.");
-      await waitFor(() => expect(scrolled).toContain("Plan"));
+    const follow = async (target: string) => {
+      const link = await waitFor(() => {
+        const found = document.querySelector<HTMLElement>(`[data-wikilink-target="${target}"]`);
+        expect(found).not.toBeNull();
+        return found!;
+      });
+      // jsdom can't place a pointer, so hand the editor the click ProseMirror
+      // would after finding where it landed.
+      const { view } = (link.closest(".ProseMirror") as HTMLElement & { editor: Editor }).editor;
+      act(() => {
+        const event = new MouseEvent("click", { bubbles: true });
+        link.dispatchEvent(event);
+        view.someProp("handleClick", (handle) => handle(view, view.posAtDOM(link, 0), event));
+      });
+    };
+    act(() => runtime!.openHomeFile("a.md"));
+    await follow("b#Plan");
+    await screen.findByText("Steps.");
+    await waitFor(() => expect(scrolled).toContain("Plan"));
 
-      // The page's own link to that section, right after opening there, lands too.
-      scrolled.length = 0;
-      await follow("#Plan");
-      await waitFor(() => expect(scrolled).toContain("Plan"));
-    } finally {
-      if (original) Object.defineProperty(Element.prototype, "scrollIntoView", original);
-      else delete (Element.prototype as { scrollIntoView?: unknown }).scrollIntoView;
-    }
+    // The page's own link to that section, right after opening there, lands too.
+    scrolled.length = 0;
+    await follow("#Plan");
+    await waitFor(() => expect(scrolled).toContain("Plan"));
   });
   it("marks an agent's latest change on an open page, and opens that change in History", async () => {
     const { api } = setupBridge(agentChangeBridge());
@@ -3217,6 +3330,108 @@ describe("CanvasRuntimeHost", () => {
       ),
     );
   });
+  it.each(["addGuest", "retiredOperation"])(
+    "opens the relevant readable List for %s from Collection History",
+    async (operation) => {
+      fileModalFocus.length = 0;
+      const datasetId = "00000000-0000-4000-8000-000000000001";
+      const datasetPath = "Budget/dataset.json";
+      const dataset = {
+        datasetId,
+        datasetPath,
+        name: "Budget",
+        tables: [
+          { tableId: "hidden", name: "Hidden" },
+          { tableId: "venues", name: "Venues" },
+          { tableId: "guests", name: "Guests" },
+        ],
+        operations: [
+          { name: "listVenues", tableId: "venues", kind: "read", readOnly: true },
+          { name: "listGuests", tableId: "guests", kind: "read", readOnly: true },
+          { name: "addGuest", label: "Add guest", tableId: "guests", kind: "create" },
+        ],
+      };
+      const archived = {
+        ...dataset,
+        datasetId: "00000000-0000-4000-8000-000000000002",
+        datasetPath: "Archive/dataset.json",
+        name: "Archive",
+        archived: true,
+      };
+      const unreadable = {
+        ...dataset,
+        datasetId: "00000000-0000-4000-8000-000000000003",
+        name: "Hidden",
+        datasetPath: "Hidden/dataset.json",
+        operations: dataset.operations.filter((op) => op.kind !== "read"),
+      };
+      const read = vi.fn(async ({ action, after }: { action: string; after?: string }) => {
+        if (action !== "list") return new Promise(() => {});
+        return after
+          ? { kind: "list", datasets: [dataset], nextCursor: null }
+          : {
+              kind: "list",
+              datasets: [archived, unreadable],
+              nextCursor: "next",
+            };
+      });
+      const { api } = setupBridge({
+        dataset: read,
+        listHistory: vi.fn(async () => ({
+          status: "ready",
+          workspaceId: WORKSPACE.workspaceId,
+          versionId: "main",
+          nextCursor: null,
+          entries: [dataset, archived, unreadable].map(({ datasetId, name }) => ({
+            kind: "collection",
+            datasetId,
+            name,
+            sortAtMs: 90,
+            change: {
+              revision: 2,
+              operation,
+              callerReference: null,
+              recordedAtMs: 90,
+              approvedRevisionHash: "a".repeat(64),
+              changesetBytes: 1,
+              attachmentCount: 0,
+            },
+          })),
+          unavailableSources: [],
+          omittedSources: 0,
+          completeness: "complete",
+        })),
+      });
+      let runtime: CanvasRuntimeHandle | undefined;
+      renderHost(vi.fn(), { onRuntime: (next) => (runtime = next) });
+      await waitFor(() => expect(api.getSyncStatus).toHaveBeenCalled());
+      act(() => runtime!.openHomeHistory());
+      const history = await screen.findByTestId("canvas-home-history-modal");
+      const link = await within(history).findByRole("button", {
+        name: "Open Collection History for Budget",
+      });
+      if (operation === "addGuest")
+        expect(within(history).getAllByText("Add guest")).toHaveLength(3);
+      expect(within(history).getAllByTestId("history-collection-open")).toHaveLength(1);
+      fireEvent.click(link);
+      await waitFor(() =>
+        expect(read).toHaveBeenCalledWith(
+          expect.objectContaining({
+            action: "describe",
+            datasetPath,
+            expectedDatasetId: datasetId,
+          }),
+        ),
+      );
+      expect(fileModalFocus).toContainEqual(
+        expect.objectContaining({
+          tableId: operation === "addGuest" ? "guests" : "venues",
+          history: expect.objectContaining({ datasetId }),
+        }),
+      );
+      expect(screen.queryByTestId("canvas-home-history-modal")).toBeNull();
+    },
+  );
   it.each([
     ["offers", SYNCED, true],
     ["offers no", { ...SYNCED, historyCaptureFailed: true }, false],

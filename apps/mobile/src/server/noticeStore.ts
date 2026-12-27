@@ -11,6 +11,7 @@ import {
   type NoticeMark,
 } from "@dohc/workspace-contracts/relay";
 import type { AccountState, SignIn } from "./account";
+import { parsed } from "./cacheRows";
 import { each } from "./api";
 import { ServerError, shownProblem, type ConditionalResult } from "./client";
 import { sleep } from "./deviceFlow";
@@ -191,14 +192,6 @@ function savedMark(row: Row): PendingMark | null {
     typeof atMs === "number"
     ? { key, noticeId, mark, atMs, kept: true }
     : null;
-}
-
-function parsed(text: unknown): unknown {
-  try {
-    return typeof text === "string" ? JSON.parse(text) : null;
-  } catch {
-    return null;
-  }
 }
 
 /**
@@ -602,11 +595,7 @@ export function createNoticeStore(options: {
         const delay = Math.min(NOTICE_RETRY_MS * 2 ** (failures - 1), NOTICE_RETRY_MAX_MS);
         const problem = shownProblem(error);
         // With nothing to show, the first failure shows; with a list, a failure keeps happening first.
-        if (
-          problem !== null &&
-          !shown &&
-          (!known || failures >= NOTICE_FAILURES_SHOWN || delay >= NOTICE_RETRY_MAX_MS)
-        ) {
+        if (problem !== null && !shown && (!known || failures >= NOTICE_FAILURES_SHOWN)) {
           shown = true;
           reads = { problem, failures: reads.failures + 1 };
         }
@@ -756,11 +745,7 @@ export function createNoticeStore(options: {
             failures += 1;
             const delay = Math.min(NOTICE_RETRY_MS * 2 ** (failures - 1), NOTICE_RETRY_MAX_MS);
             const problem = shownProblem(error);
-            if (
-              problem !== null &&
-              !shown &&
-              (failures >= NOTICE_FAILURES_SHOWN || delay >= NOTICE_RETRY_MAX_MS)
-            ) {
+            if (problem !== null && !shown && failures >= NOTICE_FAILURES_SHOWN) {
               shown = true;
               sendFailed(problem);
               publish();

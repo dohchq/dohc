@@ -13,10 +13,10 @@ render() {  # render <html> <out.png> <w> <h>
     "file://$DIR/$1" >/dev/null 2>&1
 }
 
-render avatar-light.html  dohc-avatar-light.png  1024 1024
-render avatar-dark.html   dohc-avatar-dark.png   1024 1024
-render mark-graphite.html dohc-mark-graphite.png 1024 1024
-render mark-bone.html     dohc-mark-bone.png     1024 1024
+render 'mark.html#avatar-light'  dohc-avatar-light.png  1024 1024
+render 'mark.html#avatar-dark'   dohc-avatar-dark.png   1024 1024
+render 'mark.html#mark-graphite' dohc-mark-graphite.png 1024 1024
+render 'mark.html#mark-bone'     dohc-mark-bone.png     1024 1024
 render banner.html        dohc-social-banner.png 1280 640
 render 'banner.html#dark' dohc-readme-banner-dark.png 1280 640
 render readme.html        readme/valley-light.png 1920 912

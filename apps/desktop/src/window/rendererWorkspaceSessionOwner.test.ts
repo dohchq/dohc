@@ -24,7 +24,6 @@ function sender(id: number) {
       destroyed = true;
       for (const listener of destroyedListeners) listener();
     },
-    destroyedListenerCount: () => destroyedListeners.length,
   };
 }
 
@@ -43,19 +42,16 @@ function physical(workspaceId: string) {
 
 function owner(input?: {
   retireSender?: (session: RendererWorkspaceSession<TestSender>) => Promise<void>;
-  retireDetachedSender?: (session: RendererWorkspaceSession<TestSender>) => Promise<void>;
   retireWorkspace?: (workspace: { workspaceId: string; attachmentId: symbol }) => Promise<void>;
-  onCleanupError?: (scope: unknown, error: unknown) => void;
 }) {
   return new RendererWorkspaceSessionOwner<TestSender>({
     retirement: {
       retireSender: (session) => ({
         requiredForAdmission: input?.retireSender?.(session) ?? Promise.resolve(),
-        detachedFromAdmission: input?.retireDetachedSender?.(session) ?? Promise.resolve(),
+        detachedFromAdmission: Promise.resolve(),
       }),
       retireWorkspace: input?.retireWorkspace ?? (async () => undefined),
     },
-    onCleanupError: input?.onCleanupError,
   });
 }
 
@@ -137,7 +133,7 @@ describe("RendererWorkspaceSessionOwner", () => {
     expect(oldSession.isCurrent()).toBe(false);
     expect(sessions.current(replacementRenderer.value)).toBeUndefined();
     senderDrain.resolve();
-    await vi.waitFor(() => expect(sessions.isWorkspaceOpen("workspace-a")).toBe(false));
+    await vi.waitFor(() => expect(sessions.isAttachmentOpen(oldSession.attachmentId)).toBe(false));
     workspaceDrain.resolve();
 
     const replacement = await replacementOpen;

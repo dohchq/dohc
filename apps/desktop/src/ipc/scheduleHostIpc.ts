@@ -21,9 +21,7 @@ export function scheduleHostHandlers<Sender, Event extends { sender: Sender }>(d
   return {
     readScheduleHost: (input, { event }) => {
       admit(event, input.workspaceId);
-      return input.localOnly
-        ? scheduleHostState(input.workspaceId, undefined, true)
-        : scheduleHostState(input.workspaceId);
+      return scheduleHostState(input.workspaceId, undefined, input.localOnly);
     },
     chooseScheduleHost: (input, { event }) => {
       admit(event, input.workspaceId);

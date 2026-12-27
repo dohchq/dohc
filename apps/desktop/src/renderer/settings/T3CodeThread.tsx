@@ -537,7 +537,7 @@ export function T3CodeAllowAgain(props: { access: T3CodeAccess }) {
 export type T3CodeThreadChoice = { id: string; title: string };
 
 /** The arrows move a thread list's choice and the focus together, as in any radiogroup. */
-export function moveInRadioGroup(event: KeyboardEvent<HTMLDivElement>, list: HTMLElement | null) {
+export function moveInRadioGroup(event: KeyboardEvent<HTMLDivElement>) {
   const step =
     event.key === "ArrowDown" || event.key === "ArrowRight"
       ? 1
@@ -545,7 +545,7 @@ export function moveInRadioGroup(event: KeyboardEvent<HTMLDivElement>, list: HTM
         ? -1
         : 0;
   if (step === 0) return;
-  const rows = [...(list?.querySelectorAll<HTMLButtonElement>('[role="radio"]') ?? [])];
+  const rows = [...event.currentTarget.querySelectorAll<HTMLButtonElement>('[role="radio"]')];
   const at = rows.indexOf(event.target as HTMLButtonElement);
   // The arrows on Show more or Try again are not the list's.
   if (at < 0) return;
@@ -774,7 +774,6 @@ function T3CodeThreadPicker(props: {
   const [more, setMore] = useState<{ list: string; cursors: number[] }>({ list: "", cursors: [] });
   const projectLabel = useId();
   const threadLabel = useId();
-  const list = useRef<HTMLDivElement>(null);
   const { onPick, newThread, checkAccess } = props;
   const all = projects.value?.projects;
   const projectId = all?.find((project) => project.id === chosenProject)?.id ?? all?.[0]?.id;
@@ -915,14 +914,13 @@ function T3CodeThreadPicker(props: {
             />
           </div>
           <div
-            ref={list}
             role="radiogroup"
             aria-labelledby={threadLabel}
             data-testid="t3-code-threads"
             // The list is about to be replaced by what the field now says. A
             // thread picked from it in that moment would be dropped with it.
             inert={typed.trim() !== query}
-            onKeyDown={(event) => moveInRadioGroup(event, list.current)}
+            onKeyDown={moveInRadioGroup}
             className="flex max-h-44 flex-col overflow-y-auto rounded-lg border border-line bg-bg p-1"
           >
             {pages.map((cursor, index) => (

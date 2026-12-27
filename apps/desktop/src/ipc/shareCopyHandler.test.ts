@@ -1,7 +1,8 @@
 import { expect, it, vi } from "vitest";
 import { createShareCopyHandler } from "./shareCopyHandler";
 import { shareCopyOperations } from "./shareCopyOperations";
-import { operationBridge, registerOperations } from "./operationTable";
+import { operationTablesBridge } from "./operationTableChannels";
+import { registerOperations } from "./operationTable";
 import type { CloudCredentials } from "../workspaces/cloudCredentialStore";
 
 const input = { shareId: "share", grantId: "grant" };
@@ -52,7 +53,7 @@ function harness() {
     shareCopyOperations,
     { getShareCopyDetails: (payload, { event }) => handler(event, payload) },
   );
-  const bridge = operationBridge(shareCopyOperations, (channel, payload) =>
+  const bridge = operationTablesBridge((channel, payload) =>
     listeners.get(channel)!({ trusted: true }, payload),
   );
   return { bridge, relay, remote, workspace, listeners };

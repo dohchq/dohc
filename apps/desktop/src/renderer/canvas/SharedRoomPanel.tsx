@@ -11,8 +11,6 @@ import { useWorkspaceSession } from "../workspace/workspaceSession";
 import { roomDraft, useRoomQuestion, useRoomReplyDraft } from "./CanvasRoom";
 import { RoomMark } from "./RoomMark";
 
-export type { SharedRoom };
-
 const READ_ONLY = "You can read this Room. Posting needs Comment or Edit on the canvas.";
 const WITHHELD = "Not sent. The Room wasn't taking your posts when dohc tried to send it.";
 const REFUSED = "Not sent. The server didn't accept it.";
@@ -84,7 +82,8 @@ export function SharedRoomPanel(props: {
   const [poll, setPoll] = useState<ComposerPollDraft | null>(null);
   const replyDraft = useRoomReplyDraft(scope, keepQuiet);
   const [sending, setSending] = useState(false);
-  // A send answers only the panel that asked, while it still shows this view.
+  // The view owns the notice, so its retry can start after the Room closes.
+  // Only update a panel that still shows the session that started the send.
   const shown = useRef<object | null>(null);
   useEffect(() => {
     shown.current = session;
@@ -93,15 +92,16 @@ export function SharedRoomPanel(props: {
     };
   }, [session]);
   const sendAgain = useCallback(async () => {
-    const asked = session;
-    setSending(true);
+    const asked = shown.current;
+    if (asked !== null && asked !== session) return;
+    if (asked) setSending(true);
     try {
       await bridge().sendSharedRoomPosts({ workspaceId: viewWorkspaceId });
     } catch (error) {
       if (shown.current === asked)
         onError("dohc could not send your post.", error, () => void sendAgain());
     } finally {
-      if (shown.current === asked) setSending(false);
+      if (asked && shown.current === asked) setSending(false);
     }
   }, [onError, session, viewWorkspaceId]);
   const writable = room.access === "read-write";

@@ -1,7 +1,7 @@
 import { describe, expect, it } from "vitest";
 import {
   createMainWindowWebPreferences,
-  decideNavigation,
+  allowsNavigation,
   isSafeExternalUrl,
   validateDevServerUrl,
 } from "./electronSecurity";
@@ -28,11 +28,11 @@ describe("navigation policy", () => {
   };
 
   it("denies origin prefix-spoofing (localhost:5173.evil.com)", () => {
-    expect(decideNavigation("http://localhost:5173.evil.com/x", policy).action).toBe("deny");
+    expect(allowsNavigation("http://localhost:5173.evil.com/x", policy)).toBe(false);
   });
 
   it("denies local files outside the renderer bundle", () => {
-    expect(decideNavigation("file:///etc/passwd", policy).action).toBe("deny");
+    expect(allowsNavigation("file:///etc/passwd", policy)).toBe(false);
   });
 });
 

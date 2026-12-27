@@ -16,14 +16,11 @@ export type BandLinesLayout = { total: number; text: number; line: number };
 
 export function SyncBand({
   problem,
-  body = phoneSyncBody[problem],
   onRetry,
   lines,
   onLinesLayout,
 }: {
   problem: SyncProblem;
-  /** In place of the phone's words for the problem. */
-  body?: string;
   onRetry?(): void;
   /** Draw the capped form in a region of whole lines. */
   lines?: BandLines;
@@ -32,6 +29,7 @@ export function SyncBand({
 }) {
   const theme = useTheme();
   const retry = problem === "serverUnreachable" || problem === "syncFailed";
+  const body = phoneSyncBody[problem];
   const title = syncStatusWords[problem];
   const action = retry ? (
     <View style={styles.action}>

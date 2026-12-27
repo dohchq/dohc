@@ -1,4 +1,5 @@
-import { createHash, randomBytes, randomUUID } from "node:crypto";
+import { atomicReplaceFile } from "../atomicReplaceFile";
+import { createHash, randomBytes } from "node:crypto";
 import { addAbortListener } from "node:events";
 import { createReadStream, type Stats } from "node:fs";
 import {
@@ -10,12 +11,11 @@ import {
   readdir,
   readlink,
   realpath,
-  rename,
   rm,
   rmdir,
   stat,
   symlink,
-  unlink,
+  writeFile,
 } from "node:fs/promises";
 import type { FileHandle } from "node:fs/promises";
 import { basename, dirname, isAbsolute, join, relative, resolve, sep } from "node:path";
@@ -27,7 +27,7 @@ import {
 import type { HistoryOperationsStore, MomentWriteAuthor } from "@dohc/workspace-contracts/engine";
 import { validateUserMaterializePath } from "@dohc/workspace-core";
 import { readOwnedFile } from "@dohc/workspace-core/owned-file";
-import { realRelativeInRoot } from "@dohc/workspace-core/realPath";
+import { errnoCode, realRelativeInRoot } from "@dohc/workspace-core/realPath";
 import { isInside } from "../security/pathContainment";
 import {
   localStateDir,
@@ -77,14 +77,12 @@ const Record = z.object({
 });
 export type RecoveryRecord = z.infer<typeof Record>;
 export type DeleteRecoveryPlan = { operationId: string; record?: RecoveryRecord; noUndo?: string };
-const code = (error: unknown) =>
-  error && typeof error === "object" && "code" in error ? error.code : undefined;
-const info = async (path: string) =>
+export const recoveryEntry = async (path: string) =>
   lstat(path).catch((error) => {
-    if (code(error) === "ENOENT") return null;
+    if (errnoCode(error) === "ENOENT") return null;
     throw error;
   });
-const recordName = (id: string, kind = "delete") =>
+export const recoveryRecordName = (id: string, kind = "delete") =>
   `${kind}-${createHash("sha256").update(id).digest("hex")}.json`;
 // Waiters never hold the workspace queue. A move read waits for its record too.
 const pendingRecoveries = new Map<string, { done: Promise<void>; waitForReads: boolean }>();
@@ -164,7 +162,12 @@ async function prune(workspace: LocalStateWorkspace): Promise<void> {
   await readOwnedLocalStateFolder(workspace.rootPath, "trash", async (dir) => {
     if (dir === null || dir === "unusable") return;
     for (const name of await readdir(dir)) {
-      if (!/^(?:delete|move)-[a-f0-9]{64}\.json(?:\.[a-f0-9-]{36}\.tmp)?$/u.test(name)) continue;
+      if (
+        !/^(?:delete|move)-[a-f0-9]{64}\.json(?:\.[a-f0-9-]{36}\.tmp|\.tmp-\d+-[a-f0-9-]{36})?$/u.test(
+          name,
+        )
+      )
+        continue;
       try {
         const path = join(dir, name),
           entry = await lstat(path);
@@ -184,22 +187,17 @@ export async function saveRecoveryRecord(
   what = "save Undo information",
 ): Promise<void> {
   const dir = await workspaceTrashForWrite(workspace, what);
-  const path = join(dir, recordName(record.operationId, kind));
-  const temp = `${path}.${randomUUID()}.tmp`;
-  try {
-    // 0600 whatever the umask: the reader refuses a record others can write.
-    const file = await open(temp, "wx", 0o600);
-    try {
-      await file.writeFile(JSON.stringify(record));
-      await file.sync();
-    } finally {
-      await file.close();
-    }
-    // Atomic replacement, not a power-loss durability guarantee on Windows.
-    await rename(temp, path);
-  } finally {
-    await unlink(temp).catch(() => undefined);
-  }
+  const path = join(dir, recoveryRecordName(record.operationId, kind));
+  await writeRecoveryJson(path, record);
+}
+
+export function writeRecoveryJson(path: string, record: object): Promise<void> {
+  // Recovery readers require a private record. Create the temp exclusively and flush it once.
+  return atomicReplaceFile(
+    path,
+    (temp) => writeFile(temp, JSON.stringify(record), { flag: "wx", mode: 0o600, flush: true }),
+    { flush: false, syncDirectory: true },
+  );
 }
 export async function removeRecoveryRecord(
   workspace: LocalStateWorkspace,
@@ -209,7 +207,7 @@ export async function removeRecoveryRecord(
   await rm(
     join(
       await workspaceTrashForWrite(workspace, "remove Undo information"),
-      recordName(operationId, kind),
+      recoveryRecordName(operationId, kind),
     ),
     { force: true },
   );
@@ -249,13 +247,13 @@ async function recordIn(
 ): Promise<RecoveryRecordRead> {
   if (dir === null) return { status: "missing" };
   if (dir === "unusable") return { status: "untrusted" };
-  return readRecoveryFileText(join(dir, recordName(id, kind)));
+  return readRecoveryFileText(join(dir, recoveryRecordName(id, kind)));
 }
 async function readRecoveryFileText(
   path: string,
   maxAge = MAX_RECORD_AGE,
 ): Promise<RecoveryRecordRead> {
-  const entry = await info(path);
+  const entry = await recoveryEntry(path);
   if (!entry || Date.now() - entry.mtimeMs > maxAge) return { status: "missing" };
   const read = await readOwnedFile(path, MAX_RECORD_BYTES).catch(() => null);
   if (read?.status === "missing") return { status: "missing" };
@@ -471,7 +469,7 @@ const fingerprint = async (path: string | FileHandle, size?: number) => {
   return hash.digest("hex");
 };
 async function alreadyPlaced(source: string, target: string): Promise<boolean> {
-  const [a, b] = await Promise.all([lstat(source), info(target)]);
+  const [a, b] = await Promise.all([lstat(source), recoveryEntry(target)]);
   if (!b) return false;
   if (a.isSymbolicLink())
     return b.isSymbolicLink() && (await readlink(source)) === (await readlink(target));
@@ -529,7 +527,7 @@ async function copyExclusive(
   mode: number,
 ): Promise<void> {
   const pending = record.copies?.find((copy) => copy.path === path),
-    occupant = await info(target);
+    occupant = await recoveryEntry(target);
   if (pending && occupant && !occupant.isFile())
     throw Object.assign(new Error("Copy target changed"), { code: "EEXIST" });
   const size = (await lstat(source)).size;
@@ -537,9 +535,9 @@ async function copyExclusive(
   let file =
     pending && occupant
       ? await open(target, "r+").catch((error) => {
-          if (code(error) === "EISDIR")
+          if (errnoCode(error) === "EISDIR")
             throw Object.assign(new Error("Copy target changed"), { code: "EEXIST" });
-          if (code(error) !== "EPERM" && code(error) !== "EACCES") throw error;
+          if (errnoCode(error) !== "EPERM" && errnoCode(error) !== "EACCES") throw error;
           writable = false;
           return open(target, "r");
         })
@@ -592,7 +590,7 @@ async function copyExclusive(
     await file.close();
   }
   const copy = record.copies!.find((copy) => copy.path === path)!,
-    placed = await info(target);
+    placed = await recoveryEntry(target);
   if (
     !placed?.isFile() ||
     placed.dev !== copy.dev ||
@@ -608,7 +606,6 @@ export async function undoDeleteRecovery(
   record: RecoveryRecord,
   author: MomentWriteAuthor,
   history: Pick<HistoryOperationsStore, "undoHistoryOperation">,
-  workspaceId: string,
   assertCurrent: () => void,
   markChanged: () => void,
 ): Promise<DeleteUndoResult> {
@@ -624,7 +621,7 @@ export async function undoDeleteRecovery(
   });
   const engineUndo = () =>
     history.undoHistoryOperation({
-      workspaceId,
+      workspaceId: workspace.workspaceId,
       operationId: record.operationId,
       requestId: `delete-undo:${record.operationId}`,
       author,
@@ -650,7 +647,7 @@ export async function undoDeleteRecovery(
   if (!record.engine) {
     for (const path of [...record.paths, ...record.emptyFolders]) {
       const target = await checkedTarget(root, path, record.base);
-      const occupant = await info(target);
+      const occupant = await recoveryEntry(target);
       if (occupant && !(record.emptyFolders.includes(path) && occupant.isDirectory()))
         return {
           ok: false,
@@ -659,10 +656,10 @@ export async function undoDeleteRecovery(
         };
       if (record.paths.includes(path)) {
         const source = await sourcePath(trash, record, path).catch((error) => {
-          if (code(error) === "ENOENT") return undefined;
+          if (errnoCode(error) === "ENOENT") return undefined;
           throw error;
         });
-        if (!source || !(await info(source)))
+        if (!source || !(await recoveryEntry(source)))
           return {
             ok: false,
             reason: `Cannot undo the delete. ${path} is no longer in ${WORKSPACE_TRASH}, and History has no copy of it. Check the ${systemTrash}.`,
@@ -720,7 +717,8 @@ export async function undoDeleteRecovery(
       retryable = true;
       if (empty || entry?.isDirectory()) {
         await mkdir(dirname(target), { recursive: true });
-        if (!(empty || resuming) || !(await info(target))?.isDirectory()) await mkdir(target);
+        if (!(empty || resuming) || !(await recoveryEntry(target))?.isDirectory())
+          await mkdir(target);
         const start = result.restored.length,
           failures = result.remaining.length;
         for (const name of source === undefined ? [] : await readdir(source))
@@ -763,7 +761,7 @@ export async function undoDeleteRecovery(
             if (process.platform === "win32" && (entry!.mode & 0o222) === 0)
               linkedModes.set(target, entry!.mode & 0o7777);
           } catch (error) {
-            if (code(error) === "EEXIST") throw error;
+            if (errnoCode(error) === "EEXIST") throw error;
             await copyExclusive(workspace, record, path, source!, target, entry!.mode);
           }
         }
@@ -779,8 +777,8 @@ export async function undoDeleteRecovery(
       const sourceMissing =
         !empty &&
         (await sourcePath(trash, record, path)
-          .then(async (source) => !(await info(source)))
-          .catch((sourceError) => code(sourceError) === "ENOENT"));
+          .then(async (source) => !(await recoveryEntry(source)))
+          .catch((sourceError) => errnoCode(sourceError) === "ENOENT"));
       const pendingCopy = record.copies?.some((copy) => copy.path === path) ?? false;
       if (sourceMissing && record.copies)
         record.copies = record.copies.filter((copy) => copy.path !== path);
@@ -788,19 +786,19 @@ export async function undoDeleteRecovery(
         path,
         reason: empty
           ? `dohc could not recreate ${path}. Check the old path, then create the folder there.`
-          : code(error) === "EEXIST"
+          : errnoCode(error) === "EEXIST"
             ? `${path} now occupies the old path. ${pendingCopy && !sourceMissing ? "Move it first. " : ""}${sourceMissing ? "Its trash copy is gone." : `The deleted ${folder ? "folder" : "file"} stays at ${trashPath}.`}`
             : sourceMissing
               ? pendingCopy &&
                 (await checkedTarget(root, path, record.base)
-                  .then(info)
+                  .then(recoveryEntry)
                   .then((entry) => entry?.isFile())
                   .catch(() => false))
                 ? `${path} may be incomplete. Its trash copy is gone.`
                 : `dohc could not put ${path} back. Its trash copy is gone.`
               : retryable &&
                   record.copies?.some((copy) => copy.path === path) &&
-                  (await info(join(root, path))
+                  (await recoveryEntry(join(root, path))
                     .then((entry) => entry?.isFile())
                     .catch(() => false))
                 ? `${path} may be incomplete. Undo again to retry, or restore it from ${trashPath}.`

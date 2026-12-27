@@ -159,6 +159,29 @@ pub fn get_binary_blob(conn: &Connection, sha256: &str) -> Result<Option<Vec<u8>
     Ok(Some(bytes))
 }
 
+/// Read and verify one materialization payload, using the same text-first
+/// lookup for replay and for checks before committing a related delete.
+pub fn get_materialization_blob(
+    conn: &Connection,
+    sha256: &str,
+) -> Result<Option<Vec<u8>>, StorageError> {
+    let row: Option<(i64, String)> = crate::text::with_length(conn, sha256)
+        .optional()
+        .map_err(StorageError::corrupt)?;
+    if let Some((byte_length, text)) = row {
+        if usize::try_from(byte_length).ok() != Some(text.len())
+            || text.len() > MAX_BLOB_BYTES
+            || hex_sha256(text.as_bytes()) != sha256
+        {
+            return Err(StorageError::BlobIntegrity {
+                sha256: sha256.to_owned(),
+            });
+        }
+        return Ok(Some(text.into_bytes()));
+    }
+    get_binary_blob(conn, sha256)
+}
+
 /// Whether a blob with this key exists (no integrity check; a cheap presence
 /// probe used by the materialization pipeline's idempotent replay).
 pub fn has_binary_blob(conn: &Connection, sha256: &str) -> Result<bool, StorageError> {

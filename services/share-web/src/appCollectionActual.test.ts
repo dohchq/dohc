@@ -1,3 +1,4 @@
+import { bootstrapApp } from "./testing/appBootstrap";
 import { it, expect } from "vitest";
 import { actualAppLaunchFixture } from "../e2e/actualAppLaunchFixture";
 
@@ -32,26 +33,7 @@ it("uses actual approved collection authority for list, idempotent create, and w
       { discriminator: session, publicationId: f.publicationId },
       { cookie: viewerCookie },
     );
-    expect(issued.status).toBe(200);
-    const { action, handoff } = await issued.json();
-    const bootstrap = await f.application.handle(
-      new Request(action, {
-        method: "POST",
-        headers: {
-          host: new URL(action).host,
-          origin: viewer,
-          "content-type": "application/x-www-form-urlencoded",
-        },
-        body: new URLSearchParams({ handoff }).toString(),
-      }),
-    );
-    expect(bootstrap.status).toBe(200);
-    const proof = /const proof="([A-Za-z0-9_-]{43})"/.exec(await bootstrap.text())![1]!,
-      cookie = bootstrap.headers
-        .getSetCookie()
-        .map((v) => v.split(";")[0])
-        .join("; "),
-      origin = new URL(action).origin;
+    const { origin, proof, cookie } = await bootstrapApp(f.application, viewer, issued);
     const call = (body: unknown, headers: Record<string, string> = {}) =>
       post(origin + "/collection", body, { cookie, "x-dohc-app-proof": proof, ...headers });
     const list = { id: "list", op: "collection.list", limit: 10 };

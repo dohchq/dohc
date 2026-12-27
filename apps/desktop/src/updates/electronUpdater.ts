@@ -48,7 +48,6 @@ export type UpdateWaitBounds = {
 };
 
 export type AutoUpdateController = {
-  state: () => UpdateState;
   publicState: () => PublicUpdateState;
   // requested: a person asked, so even a failure like the last one is news.
   checkForUpdates: (requested?: boolean) => Promise<UpdateCheckResult>;
@@ -131,10 +130,8 @@ const OFFLINE_PATTERN =
 // Whether quitting dohc installs an update the person downloaded, as well as
 // Restart to update. Never on Linux: a .deb or .rpm installs as root behind a
 // password prompt, which must never appear while someone closes the app.
-const INSTALL_ON_QUIT = true;
-
 export function installsOnQuit(platform: NodeJS.Platform): boolean {
-  return INSTALL_ON_QUIT && platform !== "linux";
+  return platform !== "linux";
 }
 
 type InstallFailure = { message: string; installCommand?: string; notInstalled?: string };
@@ -250,8 +247,7 @@ export function publicUpdateState(
 export async function startAutoUpdates(options: {
   isPackaged: boolean;
   env?: NodeJS.ProcessEnv;
-  currentVersion?: string;
-  channel?: UpdateChannel;
+  currentVersion: string;
   startupDelayMs?: number;
   pollIntervalMs?: number;
   onState?: (state: UpdateState, publicState: PublicUpdateState) => void;
@@ -282,8 +278,8 @@ export async function startAutoUpdates(options: {
     ? await options.importUpdater()
     : ((await import("electron-updater")) as UpdaterModuleLike);
   const { autoUpdater } = imported.default ?? imported;
-  const currentVersion = options.currentVersion ?? "0.0.0";
-  const channel = options.channel ?? resolveUpdateChannel(currentVersion);
+  const { currentVersion } = options;
+  const channel = resolveUpdateChannel(currentVersion);
 
   let state = initialUpdateState;
   let checkInFlight = false;
@@ -628,7 +624,6 @@ export async function startAutoUpdates(options: {
   };
 
   return {
-    state: () => state,
     publicState,
     checkForUpdates,
     downloadUpdate,

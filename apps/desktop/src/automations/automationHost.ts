@@ -265,9 +265,6 @@ export interface WorkspaceHostsDependencies {
   /** Whether this computer has schedules or Group triggers that another computer runs changed. */
   elsewhereChanged(workspaceId: string): void;
   logError(workspaceId: string, error: unknown): void;
-  /** The timer that reads the folders again; a test drives it and awaits the reads. */
-  setTimer?(wake: () => Promise<void>, delayMs: number): unknown;
-  clearTimer?(timer: unknown): void;
 }
 
 /**
@@ -279,16 +276,10 @@ export interface WorkspaceHostsDependencies {
  * anything else to happen here. Those reads ask no relay.
  */
 export function createWorkspaceHosts(dependencies: WorkspaceHostsDependencies) {
-  const setTimer =
-    dependencies.setTimer ??
-    ((wake: () => Promise<void>, delayMs: number) => setTimeout(() => void wake(), delayMs));
-  const clearTimer =
-    dependencies.clearTimer ??
-    ((timer: unknown) => clearTimeout(timer as ReturnType<typeof setTimeout>));
   const open = new Set<string>();
   const runs = new Map<string, boolean>();
   const elsewhere = new Set<string>();
-  let timer: unknown = null;
+  let timer: ReturnType<typeof setTimeout> | null = null;
   const local = (workspace: HostedWorkspace) =>
     workspace !== null && workspace.remote === undefined && workspace.shareView === undefined;
 
@@ -321,7 +312,7 @@ export function createWorkspaceHosts(dependencies: WorkspaceHostsDependencies) {
 
   function arm(): void {
     if (timer !== null || open.size === 0) return;
-    timer = setTimer(async () => {
+    timer = setTimeout(async () => {
       timer = null;
       // A workspace that does not sync never asks its relay here.
       await Promise.all(
@@ -371,7 +362,7 @@ export function createWorkspaceHosts(dependencies: WorkspaceHostsDependencies) {
       runs.delete(workspaceId);
       elsewhere.delete(workspaceId);
       if (open.size === 0 && timer !== null) {
-        clearTimer(timer);
+        clearTimeout(timer);
         timer = null;
       }
     },
@@ -582,6 +573,7 @@ export function createAutomationHosts(dependencies: AutomationHostsDependencies)
         return;
       }
       const stored = dependencies.stored(workspaceId);
+      const gone = Promise.withResolvers<void>();
       const state: HostState = {
         host: stored === null ? null : isHost(stored) ? stored : undefined,
         readAtMs: null,
@@ -592,18 +584,15 @@ export function createAutomationHosts(dependencies: AutomationHostsDependencies)
         held: new Set(),
         generation: stored !== null && isHost(stored) ? stored.generation : 0,
         open: true,
-        gone: Promise.resolve(),
-        forget: () => undefined,
+        gone: gone.promise,
+        forget: () => {
+          if (states.get(workspaceId) === state) states.delete(workspaceId);
+          gone.resolve();
+        },
         handoverTimer: null,
         handoverDelayMs: HANDOVER_READ_FIRST_MS,
         failedUnnamed: false,
       };
-      state.gone = new Promise<void>((resolve) => {
-        state.forget = () => {
-          if (states.get(workspaceId) === state) states.delete(workspaceId);
-          resolve();
-        };
-      });
       states.set(workspaceId, state);
       if (dependencies.synced(workspaceId)) void refresh(workspaceId, state);
       // A handover the kept copy shows is followed from the start.
@@ -684,10 +673,7 @@ export function createAutomationHosts(dependencies: AutomationHostsDependencies)
     hold(workspaceId: string): (() => void) | null {
       const state = states.get(workspaceId);
       if (!state?.open || state.handingOver || !runsOn(state.host)) return null;
-      let release: () => void = () => undefined;
-      const done = new Promise<void>((resolve) => {
-        release = resolve;
-      });
+      const { promise: done, resolve: release } = Promise.withResolvers<void>();
       state.held.add(done);
       return () => {
         state.held.delete(done);

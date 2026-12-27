@@ -6,15 +6,17 @@ import { hashLinkBearer } from "./linkSecurity";
 import {
   closeTestStorages,
   json,
-  jsonBody,
   LINK_KEY,
+  linkExchangeRequest,
   moment,
   request,
   seedLinkGrant,
+  seedNamedShare,
   sha256,
   testHandler,
   testStorage,
   type HandlerOverrides,
+  TEST_BROWSER_SESSION_LIMITS,
 } from "./testing";
 
 afterEach(async () => {
@@ -46,21 +48,7 @@ it.each(["edit", "read-write"] as const)(
         )
         .toBe(404);
       expect.soft((await closed(request(null, "/sync/link/log", { headers }))).status).toBe(404);
-      expect
-        .soft(
-          (
-            await closed(
-              request(null, "/sync/link-exchange", {
-                ...jsonBody({ secret: f.secret }),
-                headers: {
-                  "content-type": "application/json",
-                  "x-dohc-relay-exchange-key": "e".repeat(64),
-                },
-              }),
-            )
-          ).status,
-        )
-        .toBe(404);
+      expect.soft((await closed(linkExchangeRequest(f.secret, "e".repeat(64)))).status).toBe(404);
       const input = {
         storage: f.storage,
         capabilityToken: f.capabilityToken,
@@ -162,31 +150,19 @@ async function fixture(access: "edit" | "read-write") {
         },
       ],
     });
-  storage.createShare({
-    share: {
-      shareId: "s",
-      workspaceId: "w",
-      granterUserId: "owner@dohc.test",
-      selectorJson: JSON.stringify(
-        group
-          ? { kind: "group", channelWireId: "channel", paths: ["private/docs"], versionId: null }
-          : { paths: ["docs"], versionId: null },
-      ),
-      createdAtMs: 1,
-    },
-    grant: {
-      grantId: "named",
-      shareId: "s",
-      principalKind: "user",
-      principalUserId: "reader@dohc.test",
-      principalEmail: null,
-      access,
-      generation: 1,
-      status: "active",
-      createdAtMs: 1,
-      revokedAtMs: null,
-      parentGrantId: null,
-    },
+  seedNamedShare(storage, {
+    shareId: "s",
+    workspaceId: "w",
+    granterUserId: "owner@dohc.test",
+    selectorJson: JSON.stringify(
+      group
+        ? { kind: "group", channelWireId: "channel", paths: ["private/docs"], versionId: null }
+        : { paths: ["docs"], versionId: null },
+    ),
+    createdAtMs: 1,
+    grantId: "named",
+    principalUserId: "reader@dohc.test",
+    access,
   });
   const secret = "a".repeat(43);
   seedLinkGrant(storage, {
@@ -201,30 +177,12 @@ async function fixture(access: "edit" | "read-write") {
     publicEditRelease: { version: 1 },
     shareWebOrigin: "https://viewer.dohc.test",
     relayExchangeKey: "e".repeat(64),
-    namedBrowserSessionLimits: {
-      maxSessions: 8,
-      retentionMs: 60_000,
-      maxPendingRequests: 4,
-      maxRequestBytes: 8192,
-      maxResponseBytes: 16384,
-      timeoutMs: 1000,
-    },
+    namedBrowserSessionLimits: TEST_BROWSER_SESSION_LIMITS,
   } as HandlerOverrides;
   const h = testHandler(storage, options);
-  const exchanged = await json(
-    await h(
-      request(null, "/sync/link-exchange", {
-        ...jsonBody({ secret }),
-        headers: {
-          "content-type": "application/json",
-          "x-dohc-relay-exchange-key": "e".repeat(64),
-        },
-      }),
-    ),
-  );
+  const exchanged = await json(await h(linkExchangeRequest(secret, "e".repeat(64))));
   expect(exchanged.capabilityToken).toBeTypeOf("string");
   const capabilityToken = String(exchanged.capabilityToken);
-  let originSeq = 0;
   return {
     storage,
     options,
@@ -232,16 +190,16 @@ async function fixture(access: "edit" | "read-write") {
     capabilityToken,
     send: (path: string) =>
       h(request(null, path, { headers: { authorization: `LinkCapability ${capabilityToken}` } })),
-    publish(text = "live") {
-      const content = new TextEncoder().encode(text);
+    publish() {
+      const content = new TextEncoder().encode("live");
       storage.putBlob({ workspaceId: "w", sha256: sha256(content), content, createdAtMs: 1 });
-      const op = moment(group ? "private/docs/a.md" : "docs/a.md", text, { originSeq });
+      const op = moment(group ? "private/docs/a.md" : "docs/a.md", "live", { originSeq: 0 });
       storage.appendLogBatch({
         workspaceId: "w",
         originId: "files",
         ops: [
           {
-            originSeq: originSeq++,
+            originSeq: 0,
             opKind: op.opKind,
             recordedAtMs: op.recordedAtMs,
             payloadJson: JSON.stringify(op.payload),

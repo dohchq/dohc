@@ -10,7 +10,7 @@
     "notes.tsx",
     "controls.tsx",
     "charts.tsx",
-    "query-error.tsx",
+    "report/query-error.tsx",
     "hooks.ts",
     "stats.ts",
     "types.ts",

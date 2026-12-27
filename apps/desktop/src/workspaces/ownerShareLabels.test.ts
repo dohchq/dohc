@@ -1,5 +1,33 @@
-import { expect, it } from "vitest";
-import { ownerShareLabels } from "./ownerShareLabels";
+import { expect, it, vi } from "vitest";
+import { createOwnerShareLabelRefresh, ownerShareLabels } from "./ownerShareLabels";
+
+it("refreshes each workspace at most once per ten minutes without overlapping requests", async ({
+  onTestFinished,
+}) => {
+  vi.useFakeTimers();
+  onTestFinished(() => {
+    vi.useRealTimers();
+  });
+  const schedule = createOwnerShareLabelRefresh(vi.fn());
+  const pending = Promise.withResolvers<void>();
+  const refresh = vi.fn(() => pending.promise);
+  schedule("one", refresh);
+  await vi.advanceTimersByTimeAsync(10 * 60_000);
+  schedule("one", refresh);
+  expect(refresh).toHaveBeenCalledTimes(1);
+
+  pending.resolve();
+  await vi.advanceTimersByTimeAsync(0);
+  schedule("one", refresh);
+  schedule("two", refresh);
+  expect(refresh).toHaveBeenCalledTimes(3);
+  await vi.advanceTimersByTimeAsync(10 * 60_000 - 1);
+  schedule("one", refresh);
+  expect(refresh).toHaveBeenCalledTimes(3);
+  await vi.advanceTimersByTimeAsync(1);
+  schedule("one", refresh);
+  expect(refresh).toHaveBeenCalledTimes(4);
+});
 
 it("never substitutes the owner's workspace for an unknown Group", async () => {
   const input = {

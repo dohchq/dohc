@@ -18,18 +18,14 @@ struct Fixture {
 }
 
 impl Fixture {
-    async fn new(relation: bool) -> Self {
+    async fn new() -> Self {
         let scratch = ScratchDir::new().unwrap();
         let mut store = EngineStore::open(&engine_db_path(&scratch).unwrap(), 1).unwrap();
         VersionedTextStore::new(&mut store)
             .ensure_main_version("w", "main", 1, &NoFaults)
             .unwrap();
         std::fs::create_dir_all(scratch.path().join("tasks")).unwrap();
-        let source = if relation {
-            format!("---\nid: {RECORD}\nrelated: {TARGET}\n---\n\n- parent\n  - child\n")
-        } else {
-            "- parent\n  - child\n\n[Other](other.md)\n".into()
-        };
+        let source = format!("---\nid: {RECORD}\nrelated: {TARGET}\n---\n\n- parent\n  - child\n");
         for (object, path, text) in [
             (
                 "schema",
@@ -86,9 +82,7 @@ impl Fixture {
         store
             .write_with(&NoFaults, |tx| {
                 reconcile_collections_in_tx(tx, "w", "main")?;
-                if relation {
-                    set_collection_adoption_state_in_tx(tx, "w", "main", PATH, RECORD, "adopted")?;
-                }
+                set_collection_adoption_state_in_tx(tx, "w", "main", PATH, RECORD, "adopted")?;
                 Ok::<_, DomainError>(())
             })
             .unwrap();
@@ -196,7 +190,10 @@ impl Fixture {
         );
     }
 
-    fn cleanup(&mut self) -> CollectionRelationCleanupExecution {
+    fn cleanup(
+        &mut self,
+        faults: &dyn FaultInjector,
+    ) -> Result<CollectionRelationCleanupExecution, RuntimeError> {
         cleanup_collection_relation_on_store(
             &mut self.store,
             &mut self.cache,
@@ -214,18 +211,17 @@ impl Fixture {
             &LeaseRegistry::new(),
             &(),
             10,
-            &NoFaults,
+            faults,
             &CancellationToken::new(),
             None,
         )
-        .unwrap()
     }
 }
 
 #[tokio::test]
 async fn markdown_hold_relation_cleanup_owes_settlement_after_append_crash_and_restart() {
     for unsafe_witness in [false, true] {
-        let mut f = Fixture::new(true).await;
+        let mut f = Fixture::new().await;
         if !unsafe_witness {
             let clear = f.doc().clear_markdown_source_witness();
             f.append(&clear);
@@ -237,27 +233,7 @@ async fn markdown_hold_relation_cleanup_owes_settlement_after_append_crash_and_r
         let crash = dohc_engine_testkit::ScriptedFaults::crash_at(
             dohc_engine_storage::FaultPoint::StorageAfterCommitBeforeAck,
         );
-        let result = cleanup_collection_relation_on_store(
-            &mut f.store,
-            &mut f.cache,
-            &CollectionRelationCleanupCandidate {
-                source_record_id: RECORD.into(),
-                source_file_path: PATH.into(),
-                source_object_id: f.key.object_id.clone(),
-                field_name: "related".into(),
-                target_record_id: TARGET.into(),
-                many: false,
-            },
-            "w",
-            "main",
-            f.scratch.path(),
-            &LeaseRegistry::new(),
-            &(),
-            10,
-            crash.as_ref(),
-            &CancellationToken::new(),
-            None,
-        );
+        let result = f.cleanup(crash.as_ref());
         assert!(crash.fired());
         assert!(matches!(result, Err(RuntimeError::OperationCrashed)));
         let db = engine_db_path(&f.scratch).unwrap();
@@ -285,10 +261,8 @@ async fn markdown_hold_relation_cleanup_owes_settlement_after_append_crash_and_r
             f.prepare_unsafe().await;
             for _ in 0..2 {
                 assert!(matches!(
-                    f.cleanup(),
-                    CollectionRelationCleanupExecution::Held(
-                        RuntimeError::MarkdownWriteHeld { .. }
-                    )
+                    f.cleanup(&NoFaults).unwrap(),
+                    CollectionRelationCleanupExecution::MarkdownWriteHeld
                 ));
                 f.assert_held();
                 let pending = f
@@ -309,7 +283,7 @@ async fn markdown_hold_relation_cleanup_owes_settlement_after_append_crash_and_r
             f.append(&clear);
         }
         assert!(matches!(
-            f.cleanup(),
+            f.cleanup(&NoFaults).unwrap(),
             CollectionRelationCleanupExecution::Applied(_)
         ));
         assert!(

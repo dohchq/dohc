@@ -50,8 +50,6 @@ export function createOwnedWorkspaceReads(input: {
     hasShareState: workspaceHasReceivedShareState(input.workspace),
     searchSources,
     repairProjection: input.repairProjection,
-    ...(input.onSearchSourceFailure === undefined
-      ? {}
-      : { onSearchSourceFailure: input.onSearchSourceFailure }),
+    onSearchSourceFailure: input.onSearchSourceFailure,
   });
 }

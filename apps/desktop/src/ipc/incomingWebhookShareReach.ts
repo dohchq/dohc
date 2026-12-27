@@ -1,20 +1,17 @@
 import { canvasListsLeftOut } from "@dohc/automation-executor/canvas-lists-left-out";
 import type { IncomingWebhooksState } from "@dohc/workspace-contracts/incoming-webhooks";
-import { stripWindowsAliasSuffix, validateUserWritePath } from "@dohc/workspace-core";
+import { looseKey as normalizedKey } from "@dohc/automation-executor/automation-reach";
+import { validateUserWritePath } from "@dohc/workspace-core";
 
 // A path as the relay's pause check compares it (`loosePathKey` in
 // services/sync-relay/src/storage/incomingWebhooks.ts), from any spelling.
 function looseKey(rawPath: string): string {
-  return rawPath
-    .trim()
-    .replaceAll("\\", "/")
-    .replace(/^\/+|\/+$/gu, "")
-    .normalize("NFC")
-    .split("/")
-    .map((segment) =>
-      stripWindowsAliasSuffix(segment).toLowerCase().toUpperCase().toLowerCase().normalize("NFC"),
-    )
-    .join("/");
+  return normalizedKey(
+    rawPath
+      .trim()
+      .replaceAll("\\", "/")
+      .replace(/^\/+|\/+$/gu, ""),
+  );
 }
 
 /** What reading the server's incoming webhooks gave. */
@@ -43,21 +40,16 @@ export function webhookListingOf(read: {
 
 /**
  * The webhooks a new share of `sharePaths` would pause, or "unknown" when the
- * server's webhooks couldn't be read. It sends what sync recorded first, as
- * the share does, so the server judges the list folders the share will meet.
+ * server's webhooks couldn't be read. Callers push recorded changes first.
  */
 export async function webhooksAShareWouldPause<
   W extends { collectionPath: string; paused: boolean },
 >(
   sharePaths: readonly string[],
-  dependencies: {
-    pushRecorded(): Promise<void>;
-    list(): Promise<WebhookListing<W>>;
-  },
+  list: () => Promise<WebhookListing<W>>,
   collections: readonly string[] = [],
 ): Promise<W[] | "unknown"> {
-  await dependencies.pushRecorded();
-  const listing = await dependencies.list().catch((): WebhookListing<W> => ({ kind: "unknown" }));
+  const listing = await list().catch((): WebhookListing<W> => ({ kind: "unknown" }));
   if (listing.kind === "unknown") return "unknown";
   if (listing.kind === "none") return [];
   return webhooksAShareReaches(

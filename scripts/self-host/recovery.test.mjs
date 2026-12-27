@@ -23,43 +23,26 @@ async function fixture(t) {
   t.after(() => rm(root, { recursive: true, force: true }));
   return root;
 }
-const bound = (device, o = "bind") => ({ Driver: "local", Options: { type: "none", o, device } });
-function runner({
-  failMaintenance = false,
-  foreign = false,
-  missingVolume = false,
-  mounts = [{ Type: "volume", Name: "recovery_data", RW: true }],
-  volumes = {},
-  served = config,
-  running = "sync-relay\nshare-web\n",
-} = {}) {
+
+function runner({ served = config } = {}) {
   const calls = [];
-  const known = { recovery_data: bound("/mnt/disk/dohc/sync-relay"), ...volumes };
   return {
     calls,
     run(args) {
       calls.push(args);
       if (args.includes("config")) return JSON.stringify(served);
       if (args[0] === "volume" && args[1] === "inspect") {
-        if (missingVolume) throw new Error("missing deployment volume");
-        return JSON.stringify(
-          args.slice(2).map((name) => {
-            if (!known[name]) throw new Error("no such volume");
-            return { Name: name, ...known[name] };
-          }),
-        );
-      }
-      if (args[0] === "ps") return foreign ? "foreign-container\n" : "";
-      if (args[0] === "inspect")
+        assert.deepEqual(args.slice(2), ["recovery_data"]);
         return JSON.stringify([
           {
-            Name: "/portainer_agent",
-            Mounts: mounts,
-            Config: { Labels: { "com.docker.compose.project": "other" } },
+            Name: "recovery_data",
+            Driver: "local",
+            Options: { type: "none", o: "bind", device: "/mnt/disk/dohc/sync-relay" },
           },
         ]);
-      if (args.includes("ps")) return running;
-      if (args.includes("run") && failMaintenance) throw new Error("refused");
+      }
+      if (args[0] === "ps") return "";
+      if (args.includes("ps")) return "sync-relay\nshare-web\n";
       return "done";
     },
   };
@@ -74,14 +57,10 @@ test("backup stops before maintenance and resumes only previously running servic
     () => {},
     ["compose"],
   );
-  assert.ok(
-    mock.calls.findIndex((args) => args.includes("stop")) <
-      mock.calls.findIndex((args) => args.includes("run")),
-  );
-  assert.ok(
-    mock.calls.findIndex((args) => args[0] === "volume" && args[1] === "inspect") <
-      mock.calls.findIndex((args) => args.includes("stop")),
-  );
+  const inspect = mock.calls.findIndex((args) => args[0] === "volume" && args[1] === "inspect");
+  const stop = mock.calls.findIndex((args) => args.includes("stop"));
+  const backup = mock.calls.findIndex((args) => args.includes("run"));
+  assert.ok(inspect >= 0 && inspect < stop && stop < backup);
   assert.deepEqual(mock.calls.at(-1), ["compose", "start", "sync-relay", "share-web"]);
 });
 

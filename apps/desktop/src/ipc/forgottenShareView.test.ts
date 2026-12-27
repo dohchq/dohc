@@ -10,6 +10,7 @@ import {
 } from "./workspaceRegistryIpc";
 import {
   canonicalWorkspaceRoot,
+  createWorkspaceFolder,
   createWorkspaceFolderWithFreshness,
   movableWorkspaceFolder,
   type CreatedWorkspace,
@@ -27,7 +28,7 @@ import {
 } from "../workspaces/registryStore";
 import { createTestScratch } from "../workspaces/testTemp";
 import { createWorkspaceAuthorityOwner } from "../workspaces/workspaceAuthorityOwner";
-import { workspaceSummariesFrom } from "../workspaces/workspaceSummaryProjection";
+import { workspaceSummaryFor } from "../workspaces/workspaceSummaryProjection";
 
 type Event = { trusted: boolean };
 const computer = { installId: "install-here", label: "This Mac" };
@@ -157,9 +158,9 @@ async function harness(home: string) {
     roots: createWorkspaceRootApproval(() => home),
     effectiveHome: () => home,
     stateDir: () => stateDir,
-    workspaceSummaries: () => workspaceSummariesFrom(registry.list()),
+    workspaceSummaries: () => registry.list().map(workspaceSummaryFor),
     prioritizePreferredWorkspace: (rows) => rows,
-    createWorkspaceFolder: createWorkspaceFolderWithFreshness,
+    createWorkspaceFolder,
     thisComputer: () => computer,
     forgetWorkspace: (workspaceId) =>
       endedCopies.removeFromList(workspaceId, () => forgetWorkspace(workspaceId)),

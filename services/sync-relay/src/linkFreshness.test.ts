@@ -14,6 +14,8 @@ import {
 import type { SyncRelayLogRow } from "./storage";
 import {
   appendLog,
+  claimWorkspace,
+  createShare,
   closeTestStorages,
   json,
   jsonBody,
@@ -43,6 +45,7 @@ function memoryLog(pageSize = PAGE) {
   let read = 0;
   const storage = {
     readShareTx: (run) => run(),
+    refusedChange: () => false,
     canvasListFolders: (workspaceId) => [...(lists.get(workspaceId) ?? [])],
     largeFiles: {
       asApplied: <Row extends { relaySeq: number }>(row: Row) => ({
@@ -429,27 +432,23 @@ describe("a link on the relay", () => {
     const storage = await testStorage();
     const h = testHandler(storage);
     const workspace = "link-freshness";
-    await h(request("owner", "/sync/workspaces", jsonBody({ workspaceId: workspace })));
+    await claimWorkspace(h, "owner", workspace);
     for (const content of ["shared", "x"]) await putBlob(h, "owner", workspace, content);
     const append = (ops: Parameters<typeof appendLog>[3]) => appendLog(h, "owner", workspace, ops);
     await append([
       moment("docs/shared.md", "shared", { recordedAtMs: 5 }),
       ...Array.from({ length: 30 }, (_, index) => moment(`private/${index}.md`, "x")),
     ]);
-    const share = await json(
-      await h(
-        request(
-          "owner",
-          `/sync/${workspace}/shares`,
-          jsonBody({ recipientUserId: "recipient", paths: ["docs/shared.md"], access: "view" }),
-        ),
-      ),
-    );
+    const shareId = await createShare(h, "owner", workspace, {
+      recipientUserId: "recipient",
+      paths: ["docs/shared.md"],
+      access: "view",
+    });
     const link = await json(
       await h(
         request(
           "owner",
-          `/sync/${workspace}/shares/${String(share.shareId)}/links`,
+          `/sync/${workspace}/shares/${shareId}/links`,
           jsonBody({ access: "view" }),
         ),
       ),
@@ -474,13 +473,14 @@ describe("a link on the relay", () => {
     expect(await read("current")).toEqual({ ...settled, rows: 0 });
     await append([moment("private/later.md", "x")]);
     expect(await read("current")).toEqual({ ...settled, rows: 1 });
-    await append([moment("docs/shared.md", "x", { recordedAtMs: 9 })]);
+    const before = { beforePath: "docs/shared.md", beforeContent: "shared" };
+    await append([moment("docs/shared.md", "x", { recordedAtMs: 9, ...before })]);
     expect(await read("share")).toEqual({ ...settled, lastSettledAtMs: 9, rows: 1 });
 
     const revoked = await h(
       request(
         "owner",
-        `/sync/shares/${String(share.shareId)}/revoke`,
+        `/sync/shares/${shareId}/revoke`,
         jsonBody({ grantId: link.grantId, workspaceId: workspace, expectedDependentGrantIds: [] }),
       ),
     );

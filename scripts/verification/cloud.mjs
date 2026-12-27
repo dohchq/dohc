@@ -33,6 +33,7 @@ import {
   javascriptGroups,
   javascriptTasks,
   partitionJavascript,
+  replacesRuntime,
 } from "./shards.mjs";
 import { runBounded } from "./js-tests.mjs";
 import { plannedTask } from "./slow-tasks.mjs";
@@ -324,12 +325,7 @@ export async function runJavascript(
     } else throw new Error(`Unknown task kind ${task.kind}.`);
     record.completed.push(task.id);
   }
-  // These tests replace the packaged runtime. Its readers finish first.
-  const runtime = groups.filter((group) =>
-    group.tasks.some((task) =>
-      /\/(?:stage-app-backend-runtime|build-dev-package)\.test\.mjs/u.test(task.id),
-    ),
-  );
+  const runtime = groups.filter(replacesRuntime);
   await runBounded(
     groups.filter((group) => !runtime.includes(group)),
     execute,

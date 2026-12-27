@@ -1,15 +1,15 @@
 import { spawn } from "node:child_process";
-import { mkdir, mkdtemp, readdir, readFile, rm, symlink, writeFile } from "node:fs/promises";
-import { tmpdir } from "node:os";
+import { mkdir, readdir, readFile, symlink, writeFile } from "node:fs/promises";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { build } from "esbuild";
-import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { beforeEach, describe, expect, it, vi } from "vitest";
 import {
   MAX_OFFLINE_WRITES_BYTES,
   MAX_OFFLINE_WRITES_PER_TABLE,
   type PersistedOfflineWrite,
 } from "../ipc/offlineCollectionWritesContract";
+import { createTestScratch } from "./testTemp";
 
 // Main's memory of each change lasts one run of dohc, so every "restart" here loads the module again.
 type Store = typeof import("./offlineCollectionWrites");
@@ -95,10 +95,7 @@ const ids = async (store = open(), table = "t") =>
 
 beforeEach(async () => {
   await restart();
-  dir = await mkdtemp(join(tmpdir(), "dohc-list-changes-"));
-});
-afterEach(async () => {
-  await rm(dir, { recursive: true, force: true });
+  dir = await createTestScratch("dohc-list-changes-");
 });
 
 describe("the list changes kept on this computer", () => {

@@ -1,12 +1,11 @@
+import { setupShop, connectShop, shippingQuestion } from "./helpers/shopThreads";
 import { expect, test } from "@playwright/test";
-import { mkdir, writeFile } from "node:fs/promises";
-import { join, resolve } from "node:path";
-import { DEFAULT_USER_SETTINGS } from "../src/settings/userSettings";
-import { USER_SETTINGS_FILE } from "../src/settings/userSettingsStore";
+import { mkdir } from "node:fs/promises";
+import { join } from "node:path";
 import { startFakeT3Code } from "../src/testing/fakeT3Code";
-import { openAgentRoom } from "./helpers/agentTools";
+import { seedRunnerSettings, openAgentRoom } from "./helpers/agentTools";
 import { waitForVisibleAnimations } from "./helpers/animations";
-import { desktopRoot, launchDesktopApp } from "./helpers/desktopApp";
+import { launchDesktopApp } from "./helpers/desktopApp";
 import {
   cleanupDesktopWorkspace,
   createCanvas,
@@ -21,79 +20,13 @@ test("questions from a Room and a T3 Code thread are answered one after another 
   const t3 = await startFakeT3Code();
   let desktop: Awaited<ReturnType<typeof launchDesktopApp>> | null = null;
   try {
-    const runner = resolve(desktopRoot, "e2e/fixtures/fakeChatRunner.mjs");
-    await writeFile(
-      join(workspace.homeDir, USER_SETTINGS_FILE),
-      JSON.stringify({
-        ...DEFAULT_USER_SETTINGS,
-        agents: {
-          default: {
-            name: "Nova",
-            hue: "olive",
-            launch: { command: `node "${runner}" ask` },
-            changesFiles: true,
-            enabled: true,
-            timeoutMinutes: 5,
-          },
-        },
-      }),
-    );
-    const folder = join(workspace.homeDir, ".t3", "userdata");
-    await mkdir(folder, { recursive: true });
-    await writeFile(join(folder, "server-runtime.json"), JSON.stringify({ origin: t3.origin }));
-    let asks = false;
-    const thread = () => ({
-      threadId: "design",
-      title: "Review the launch",
-      projectId: "shop",
-      model: "Codex",
-      activeRunId: asks ? "run" : null,
-      latestRunId: "run",
-      archived: false,
-      settled: false,
-      pendingRequestCount: asks ? 1 : 0,
-      waitingForInput: asks,
-      status: asks ? "waiting" : "completed",
-      updatedAt: asks ? "2026-12-21T12:01:00Z" : "2026-12-21T12:00:00Z",
-    });
-    t3.tools.t3_project_list = () => ({
-      projects: [{ id: "shop", title: "Shop" }],
-      nextCursor: null,
-    });
-    t3.tools.t3_thread_list = ({ statuses }) => ({
-      threads: [thread()].filter(
-        ({ status }) => !statuses || (statuses as string[]).includes(status),
-      ),
-      nextCursor: null,
-    });
-    t3.tools.t3_thread_read = () => ({ thread: thread(), recentRuns: [], items: [] });
-    t3.tools.t3_pending_request = ({ action }) => {
-      if (action === "list") return { requestIds: asks ? ["shipping"] : [] };
-      if (action === "read")
-        return {
-          requestId: "shipping",
-          questions: [{ id: "where", header: "Shipping", question: "Which country?", options: [] }],
-        };
-      asks = false;
-      return { status: "answered" };
-    };
-
+    await seedRunnerSettings(workspace, "ask", { timeoutMinutes: 5, preferredName: null });
+    await setupShop(workspace, t3);
+    const askShipping = shippingQuestion(t3, "waiting");
     desktop = await launchDesktopApp({ workspace });
     let page = desktop.page;
     await openWorkspaceFromFirstRun(page, workspace);
-    const token = await desktop.app.evaluate(({ safeStorage }) =>
-      safeStorage.encryptString("token-1").toString("base64"),
-    );
-    await writeFile(
-      join(workspace.homeDir, "dohc-t3-code.json"),
-      JSON.stringify({
-        version: 2,
-        origin: t3.origin,
-        expiresAtMs: Date.now() + 3_600_000,
-        token,
-        access: null,
-      }),
-    );
+    await connectShop(workspace, t3, desktop.app);
     const shoot = async (name: string) => {
       const dir = process.env.UI_AUDIT_SHOT_DIR;
       if (!dir) return;
@@ -132,7 +65,7 @@ test("questions from a Room and a T3 Code thread are answered one after another 
     const here = (await current.getAttribute("data-current-canvas"))!;
     const composer = current.getByTestId("chats-lane-composer");
     await composer.fill("Half a thought");
-    asks = true;
+    askShipping();
     await expect(count).toHaveAccessibleName("2 questions need you", { timeout: 30_000 });
     // Nothing opened and nothing took the keyboard.
     await expect(composer).toBeFocused();

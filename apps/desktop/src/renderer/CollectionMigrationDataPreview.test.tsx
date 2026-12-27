@@ -8,73 +8,26 @@ import {
 } from "./CollectionMigrationDataPreview";
 
 afterEach(cleanup);
-const revision = {
-  definition: {
-    tables: [
-      {
-        tableId: "t-people",
-        sqlName: "people",
-        name: "Registrations",
-        primaryKey: "id",
-        fields: [
-          { fieldId: "f-name", sqlColumn: "name", name: "Name" },
-          { fieldId: "f-id", sqlColumn: "id", name: "Registration" },
-          { fieldId: "f-amount", sqlColumn: "amount", name: "Amount" },
-        ],
-      },
-    ],
-  },
-} as DatasetRevision;
-function fixture(): MigrationDataPreviewProps {
-  return {
-    workspaceId: "workspace-a",
-    preparationId: "review-a",
-    previousRevision: revision,
-    revision,
-    preview: {
-      tables: [
-        {
-          table: "people",
-          beforeRows: 2,
-          afterRows: 1,
-          changedRows: 2,
-          deletedRows: 1,
-          beforeValues: { id: 2, name: 2, amount: 2 },
-          afterValues: { id: 1, name: 1, amount: 0 },
-          clearedValues: { id: 0, name: 0, amount: 1 },
-        },
-      ],
-      firstPage: {
-        changes: [
-          {
-            table: "people",
-            kind: "update",
-            key: { id: "first" },
-            before: { name: "Old name", amount: { type: "integer", value: "9007199254740993" } },
-            after: { name: "New name", amount: null },
-          },
-        ],
-        nextCursor: "next",
-      },
-    },
-    onLoad: vi.fn<MigrationDataPreviewProps["onLoad"]>(async () => ({
-      changes: [
-        {
-          table: "people",
-          kind: "delete",
-          key: { id: "last" },
-          before: { name: "Removed" },
-          after: null,
-        },
-      ],
-      nextCursor: null,
-    })),
-    onError: vi.fn(),
-  };
+function renderSummary(
+  previousRevision: DatasetRevision,
+  revision: DatasetRevision,
+  tables: MigrationDataPreviewProps["preview"]["tables"],
+) {
+  render(
+    <CollectionMigrationDataPreview
+      workspaceId="workspace-a"
+      preparationId="review-a"
+      previousRevision={previousRevision}
+      revision={revision}
+      preview={{ tables, firstPage: { changes: [], nextCursor: null } }}
+      onLoad={vi.fn()}
+      onError={vi.fn()}
+    />,
+  );
+  return screen.getByTestId("migration-preview-summary").textContent;
 }
 it("does not hide records when a renamed table's old SQL name is reused by a new table", () => {
-  const props = fixture();
-  props.previousRevision = {
+  const previousRevision = {
     definition: {
       tables: [
         {
@@ -87,7 +40,7 @@ it("does not hide records when a renamed table's old SQL name is reused by a new
       ],
     },
   } as DatasetRevision;
-  props.revision = {
+  const revision = {
     definition: {
       tables: [
         {
@@ -107,7 +60,7 @@ it("does not hide records when a renamed table's old SQL name is reused by a new
       ],
     },
   } as DatasetRevision;
-  props.preview.tables = [
+  const summary = renderSummary(previousRevision, revision, [
     {
       table: "people",
       beforeRows: 5,
@@ -128,17 +81,13 @@ it("does not hide records when a renamed table's old SQL name is reused by a new
       afterValues: { id: 5 },
       clearedValues: {},
     },
-  ];
-  props.preview.firstPage = { changes: [], nextCursor: null };
-  render(<CollectionMigrationDataPreview {...props} />);
-  const summary = screen.getByTestId("migration-preview-summary").textContent;
+  ]);
   expect(summary).toContain(
     "8 records added and 5 records removed (5 records before, 8 records after).",
   );
 });
 it("reports renamed-field value loss even when a different field reuses the old SQL column name", () => {
-  const props = fixture();
-  props.previousRevision = {
+  const previousRevision = {
     definition: {
       tables: [
         {
@@ -154,7 +103,7 @@ it("reports renamed-field value loss even when a different field reuses the old 
       ],
     },
   } as DatasetRevision;
-  props.revision = {
+  const revision = {
     definition: {
       tables: [
         {
@@ -171,7 +120,7 @@ it("reports renamed-field value loss even when a different field reuses the old 
       ],
     },
   } as DatasetRevision;
-  props.preview.tables = [
+  const summary = renderSummary(previousRevision, revision, [
     {
       table: "notes",
       beforeRows: 3,
@@ -183,10 +132,7 @@ it("reports renamed-field value loss even when a different field reuses the old 
       clearedValues: { id: 0, body: 0 },
       replacedValues: { id: 0, body: 0 },
     },
-  ];
-  props.preview.firstPage = { changes: [], nextCursor: null };
-  render(<CollectionMigrationDataPreview {...props} />);
-  const summary = screen.getByTestId("migration-preview-summary").textContent;
+  ]);
   expect(summary).toContain("Clears existing values in Body (at least 2).");
   expect(summary).toContain("Body renames column body to summary (1 unverified value)");
 });

@@ -6,7 +6,6 @@ import {
   openCanvasSettings,
   openWorkspaceFromFirstRun,
   setCanvasTheme,
-  type TempWorkspace,
 } from "./helpers/workspace";
 
 const FATAL_LOG_PATTERNS = [
@@ -25,12 +24,6 @@ function fatalLogs(desktop: LaunchedDesktopApp): string[] {
     .filter((text) => FATAL_LOG_PATTERNS.some((pattern) => pattern.test(text)));
 }
 
-async function openWorkspace(temp: TempWorkspace): Promise<LaunchedDesktopApp> {
-  const desktop = await launchDesktopApp({ workspace: temp });
-  await openWorkspaceFromFirstRun(desktop.page, temp);
-  return desktop;
-}
-
 async function closeSettings(page: Page) {
   const settings = page.getByRole("dialog", { name: "Settings", exact: true });
   await settings.getByRole("button", { name: "Close", exact: true }).click();
@@ -42,7 +35,8 @@ test("@settings-smoke opens settings and survives a basic appearance edit", asyn
   let desktop: LaunchedDesktopApp | null = null;
 
   try {
-    desktop = await openWorkspace(temp);
+    desktop = await launchDesktopApp({ workspace: temp });
+    await openWorkspaceFromFirstRun(desktop.page, temp);
     const page = desktop.page;
     await setCanvasTheme(page, "dark");
     const settings = await openCanvasSettings(page);

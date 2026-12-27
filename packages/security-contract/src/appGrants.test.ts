@@ -53,7 +53,6 @@ describe("app grant placement", () => {
     expect(reason("share", one.external)).toBe(
       "This app calls outside services with a workspace secret. Publish it in the dohc window: open the app’s widget menu and choose Publish app.",
     );
-    expect(appGrantRefusal("stage", one.external, false)).toBeNull();
     expect(reason("approve", one.external)).toBe(
       "This app calls outside services with a workspace secret. Approve it in the dohc window: open the app and choose App access.",
     );

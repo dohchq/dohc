@@ -10,11 +10,6 @@ const PASSWORD = "correct horse battery";
 const previewToken = "expiry.digest.signature";
 const deleteArgv = ["account", "delete", "--server", server, "--preview-token", previewToken];
 
-function expectNoPassword(result: { stdout: string; stderr: string }) {
-  expect(result.stdout).not.toContain(PASSWORD);
-  expect(result.stderr).not.toContain(PASSWORD);
-}
-
 describe("dohc account delete", () => {
   it("sends the password it read, never from argv, and never prints it", async () => {
     const request = vi.fn(async (_request: CliRequestWithoutToken) => ({
@@ -43,7 +38,6 @@ describe("dohc account delete", () => {
         }),
       }),
     );
-    expect(deleteArgv.join(" ")).not.toContain(PASSWORD);
     expect(result).toEqual({
       exitCode: 0,
       stderr: "",
@@ -68,7 +62,6 @@ describe("dohc account delete", () => {
     const readPasswordInput = vi.fn(async () => PASSWORD);
     const result = await executeCli({ argv, env: {}, request, readPassword: readPasswordInput });
     expect(result).toEqual({ exitCode: 1, stdout: "", stderr: `dohc: ${message}\n` });
-    expectNoPassword(result);
     expect(readPasswordInput).not.toHaveBeenCalled();
     expect(request).not.toHaveBeenCalled();
   });

@@ -1,117 +1,29 @@
-use dohc_engine_collab::{ContentKind, Regime, Ydoc};
+use crate::support::plaintext;
+use dohc_engine_collab::Ydoc;
 use dohc_engine_domain::DomainError;
-use dohc_engine_runtime::{
-    ActorHandle, CancellationToken, RuntimeError, WorkspaceSupervisor, YdocOpenState,
-    YdocSettleOutcome,
-};
-use dohc_engine_storage::{FaultAction, FaultInjector, FaultPoint, NoFaults};
+use dohc_engine_runtime::{RuntimeError, WorkspaceSupervisor};
+use dohc_engine_storage::{FaultAction, FaultInjector, FaultPoint};
 use dohc_engine_testkit::{ScratchDir, engine_db_path};
-use std::path::{Path, PathBuf};
-use std::sync::{Arc, Mutex};
+use std::path::PathBuf;
+use std::sync::{
+    Arc,
+    atomic::{AtomicBool, Ordering},
+};
 
 const WS: &str = "settle-temp";
 const FILE: &str = "saved.txt";
 
-async fn open_and_type(actor: &ActorHandle, text: &str) -> YdocOpenState {
-    let state = actor
-        .ydoc_open_state(
-            WS.into(),
-            1,
-            true,
-            None,
-            "main".into(),
-            FILE.into(),
-            Some(ContentKind::Plaintext),
-            CancellationToken::new(),
-        )
-        .await
-        .expect("open document");
-    actor
-        .ydoc_record_update(
-            state.key.clone(),
-            FILE.into(),
-            ContentKind::Plaintext,
-            Regime::LocalOnly,
-            Ydoc::wire().plaintext_insert(0, text),
-            None,
-            None,
-            None,
-            false,
-            None,
-            None,
-            2,
-            Arc::new(NoFaults),
-            CancellationToken::new(),
-            None,
-        )
-        .await
-        .expect("admit edit");
-    state
-}
-
-async fn settle(
-    actor: &ActorHandle,
-    root: &Path,
-    state: &YdocOpenState,
-    faults: Arc<dyn FaultInjector>,
-) -> Result<YdocSettleOutcome, RuntimeError> {
-    actor
-        .ydoc_settle(
-            root.into(),
-            state.key.clone(),
-            FILE.into(),
-            ContentKind::Plaintext,
-            state.lineage_claim_id.clone(),
-            state.head_blob_sha256.clone(),
-            "temp-session".into(),
-            Arc::new(()),
-            3,
-            faults,
-            CancellationToken::new(),
-            None,
-            None,
-        )
-        .await
-}
-
-type Temps = Vec<(String, Vec<u8>)>;
-
-fn temps(root: &Path) -> Temps {
-    std::fs::read_dir(root)
-        .expect("root")
-        .map(|entry| entry.expect("entry").path())
-        .filter_map(|path| {
-            let name = path.file_name()?.to_string_lossy().into_owned();
-            name.starts_with(".dohc-write-")
-                .then(|| (name, std::fs::read(&path).expect("temp")))
-        })
-        .collect()
-}
-
 struct AtJobStart {
     root: PathBuf,
-    outside_edit: Option<&'static [u8]>,
-    seen: Mutex<Option<Temps>>,
-}
-
-impl AtJobStart {
-    fn new(root: &Path, outside_edit: Option<&'static [u8]>) -> Arc<Self> {
-        Arc::new(Self {
-            root: root.into(),
-            outside_edit,
-            seen: Mutex::new(None),
-        })
-    }
+    fired: AtomicBool,
 }
 
 impl FaultInjector for AtJobStart {
     fn poll(&self, point: FaultPoint) -> FaultAction {
-        let mut seen = self.seen.lock().unwrap();
-        if point == FaultPoint::MaterializeAfterJobCommit && seen.is_none() {
-            *seen = Some(temps(&self.root));
-            if let Some(edit) = self.outside_edit {
-                std::fs::write(self.root.join(FILE), edit).expect("outside edit");
-            }
+        if point == FaultPoint::MaterializeAfterJobCommit
+            && !self.fired.swap(true, Ordering::Relaxed)
+        {
+            std::fs::write(self.root.join(FILE), b"typed outside").expect("outside edit");
         }
         FaultAction::Continue
     }
@@ -123,11 +35,24 @@ async fn an_outside_edit_after_the_temp_is_written_is_kept() {
     let db = engine_db_path(&scratch).expect("db");
     let supervisor = WorkspaceSupervisor::new();
     let actor = supervisor.open(&db, 1).expect("actor").actor;
-    let state = open_and_type(&actor, "saved text").await;
-    let faults = AtJobStart::new(scratch.path(), Some(b"typed outside"));
-    let refused = settle(&actor, scratch.path(), &state, faults.clone())
-        .await
-        .expect_err("the outside edit wins");
+    let state = plaintext::open(&actor, WS, FILE, 1).await;
+    let update = Ydoc::wire().plaintext_insert(0, "saved text");
+    plaintext::record(&actor, FILE, &state.key, update, 2, false).await;
+    let faults = Arc::new(AtJobStart {
+        root: scratch.path().into(),
+        fired: AtomicBool::new(false),
+    });
+    let refused = plaintext::settle_with_faults(
+        &actor,
+        scratch.path(),
+        &state,
+        FILE,
+        "temp-session",
+        3,
+        faults.clone(),
+    )
+    .await
+    .expect_err("the outside edit wins");
     assert!(
         matches!(
             refused,
@@ -139,6 +64,13 @@ async fn an_outside_edit_after_the_temp_is_written_is_kept() {
         std::fs::read(scratch.path().join(FILE)).expect("file"),
         b"typed outside"
     );
-    assert!(temps(scratch.path()).is_empty());
+    assert!(faults.fired.load(Ordering::Relaxed));
+    for entry in std::fs::read_dir(scratch.path()).expect("workspace files") {
+        let name = entry.expect("entry").file_name();
+        assert!(
+            !name.to_string_lossy().starts_with(".dohc-write-"),
+            "unexpected temporary file: {name:?}"
+        );
+    }
     supervisor.close(&db).expect("stop actor");
 }

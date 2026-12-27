@@ -43,7 +43,7 @@ describe("release asset selection", () => {
           { draft: true, prerelease: false, assets: [asset("draft.exe")] },
           { draft: false, prerelease: true, assets: [asset("beta.exe")] },
           { draft: false, prerelease: false, assets: [] },
-          { draft: false, prerelease: false, assets: [asset("dohc-x64.exe")] },
+          { draft: false, prerelease: false, assets: [{}, asset("dohc-x64.exe")] },
         ]),
       ),
     ).toEqual([asset("dohc-x64.exe"), asset("beta.exe")]);
@@ -81,5 +81,6 @@ describe("release asset selection", () => {
       await releaseAssets((async () => new Response(null, { status: 403 })) as typeof fetch),
     ).toBeNull();
     expect(await releaseAssets(fetchReleases({ message: "rate limited" }))).toBeNull();
+    expect(await releaseAssets(fetchReleases([{ assets: [{}] }]))).toBeNull();
   });
 });

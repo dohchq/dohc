@@ -86,14 +86,14 @@ export async function refreshOwnerShareLabels(input: {
 
 // A sync pass can be frequent. Labels refresh in the background, with one
 // request at a time and the same ten-minute cadence as the share roster.
-export function createOwnerShareLabelRefresh(failed: (error: unknown) => void, now = Date.now) {
+export function createOwnerShareLabelRefresh(failed: (error: unknown) => void) {
   const workspaces = new Map<string, { pending: boolean; next: number }>();
   return (workspaceId: string, refresh: () => Promise<void>) => {
     const state = workspaces.get(workspaceId) ?? { pending: false, next: 0 };
-    if (state.pending || now() < state.next) return;
+    if (state.pending || Date.now() < state.next) return;
     workspaces.set(workspaceId, state);
     state.pending = true;
-    state.next = now() + 10 * 60_000;
+    state.next = Date.now() + 10 * 60_000;
     void refresh()
       .catch(failed)
       .finally(() => {

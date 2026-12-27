@@ -12,6 +12,7 @@ import {
   type BrowserContext,
   type BrowserContextOptions,
   type Page,
+  type TestInfo,
 } from "@playwright/test";
 import { getCookies } from "better-auth/cookies";
 import { UnauthorizedError, type AccountSessionSummary } from "@dohc/workspace-auth/session";
@@ -26,6 +27,8 @@ import { ensureLocalhostTls } from "../src/testing/device-control/localhostTls.j
 
 const exchangeKey = "member-workspace-browser-exchange-key-32b";
 const accounts = {
+  "ben@example.test": { id: "ben", name: "Ben" },
+  "cara@example.test": { id: "cara", name: "Cara" },
   "sam@example.test": { id: "sam", name: "Sam" },
   "ana@example.test": { id: "owner", name: "Ana" },
 } as const;
@@ -116,9 +119,7 @@ export async function openWorkspaceFixture(
       read: async () => new Map(),
     },
     lookupUserDisplayName: (userId) =>
-      userId === "owner"
-        ? "Ana"
-        : (Object.values(accounts).find((account) => account.id === userId)?.name ?? null),
+      Object.values(accounts).find((account) => account.id === userId)?.name ?? null,
     resolveUserIdByEmail: (email) => (email in accounts ? accounts[email as Email].id : null),
     lookupUserEmail: (userId) => `${userId}@example.test`,
     lookupVerifiedUserEmail: (userId) => `${userId}@example.test`,
@@ -200,32 +201,6 @@ export async function openWorkspaceFixture(
     ]);
     written.set(path, { sha, momentId });
   };
-  const group = (wireId: string, name: string) => [
-    {
-      opKind: "chat.channel.create",
-      payload: {
-        channelId: `channel-${wireId}`,
-        name,
-        slug: name,
-        kind: "channel",
-        createdAtMs: 1,
-        wireId,
-        type: "both",
-        purpose: "",
-        folderPath: name,
-      },
-    },
-    {
-      opKind: "chat.thread.create",
-      payload: {
-        threadId: `thread-${wireId}`,
-        title: "",
-        createdAtMs: 2,
-        channelSlug: name,
-        channelWireId: wireId,
-      },
-    },
-  ];
   const message = (wireId: string, id: string, body: string) => ({
     opKind: "chat.message.append",
     payload: {
@@ -366,15 +341,26 @@ export async function openWorkspaceFixture(
     relay,
     devices,
     storage,
-    datasetHost,
     failures,
     owner,
     append,
     write,
-    group,
     message,
     newPage,
     signIn,
     close,
+  };
+}
+
+export function screenshots(testInfo: TestInfo) {
+  return async (page: Page, name: string) => {
+    for (const colorScheme of ["light", "dark"] as const) {
+      await page.emulateMedia({ colorScheme });
+      await page.screenshot({
+        path: testInfo.outputPath(`${name}-${colorScheme}.png`),
+        animations: "disabled",
+      });
+    }
+    await page.emulateMedia({ colorScheme: "light" });
   };
 }

@@ -9,7 +9,6 @@ use dohc_engine_testkit::{EngineDbScan, ScratchDir, decode_hex, engine_db_path};
 use rusqlite::params;
 use std::path::Path;
 
-const NO_FAULTS: NoFaults = NoFaults;
 const WS: &str = "ws-secret";
 
 fn key() -> SecretDataKey {
@@ -19,7 +18,7 @@ fn key() -> SecretDataKey {
 fn seed_version(db: &Path, workspace: &str) {
     let mut store = EngineStore::open(db, 1).expect("open");
     let mut vt = VersionedTextStore::new(&mut store);
-    vt.ensure_main_version(workspace, "main", 1, &NO_FAULTS)
+    vt.ensure_main_version(workspace, "main", 1, &NoFaults)
         .expect("main");
 }
 
@@ -46,11 +45,62 @@ fn write(
                 now_ms,
             },
             SecretDiskIntent::Materialize {
-                check: &|_, _, _, _| Ok(Preimage::Absent),
+                check: &|_, _, _, _| Ok(Some(Preimage::Absent)),
             },
-            &NO_FAULTS,
+            &NoFaults,
         )
         .expect("write secret")
+}
+
+#[test]
+fn restoring_before_the_first_write_queues_a_delete_for_the_outgoing_tip() {
+    use dohc_engine_domain::{SecretOp, restore_secret_file_verbatim_with_metadata_and_after};
+    use dohc_engine_storage::{JobStatus, MaterializationOperation, hex_sha256};
+
+    let scratch = ScratchDir::new().unwrap();
+    let db = engine_db_path(&scratch).unwrap();
+    seed_version(&db, WS);
+    let mut store = EngineStore::open(&db, 2).unwrap();
+    write(&mut store, &key(), ".env", "first", "initial", 10);
+    let original = store
+        .load_materialization_job("secret-mat_initial")
+        .unwrap()
+        .unwrap();
+    let preimage = Preimage::Present(hex_sha256(b"first"));
+    let result = restore_secret_file_verbatim_with_metadata_and_after(
+        &mut store,
+        WS,
+        ".env",
+        "initial",
+        "undo",
+        "restore",
+        None,
+        None,
+        20,
+        &|_, _, _, _| Ok(Some(preimage.clone())),
+        &NoFaults,
+        |_, _| Ok(()),
+    )
+    .unwrap();
+
+    assert_eq!(result.restored, "deleted");
+    let moment = result.moment.expect("new delete moment");
+    assert_eq!(moment.operation, SecretOp::Delete);
+    assert!(
+        list_secret_files_keyless(&store, WS, "main")
+            .unwrap()
+            .is_empty()
+    );
+    let job = store
+        .load_materialization_job("secret-mat_undo")
+        .unwrap()
+        .unwrap();
+    assert_eq!(job.status, JobStatus::Pending);
+    assert_eq!(job.operation, MaterializationOperation::Delete);
+    assert_eq!(job.content_sha256, original.content_sha256);
+    assert_eq!(job.preimage, preimage);
+    assert_eq!(job.target_generation, moment.moment_order);
+    assert!(job.target_generation > original.target_generation);
 }
 
 #[test]
@@ -76,9 +126,9 @@ fn secret_write_and_delete_refuse_non_secret_paths() {
                 now_ms: 10,
             },
             SecretDiskIntent::Materialize {
-                check: &|_, _, _, _| Ok(Preimage::Absent),
+                check: &|_, _, _, _| Ok(Some(Preimage::Absent)),
             },
-            &NO_FAULTS,
+            &NoFaults,
         )
         .expect_err("ordinary path must not enter the secret store");
     assert_eq!(write_err.code(), "not-secret-path");
@@ -95,8 +145,8 @@ fn secret_write_and_delete_refuse_non_secret_paths() {
                 metadata_correlation_id: None,
                 now_ms: 11,
             },
-            &|_, _, _, _| Ok(Preimage::Absent),
-            &NO_FAULTS,
+            &|_, _, _, _| Ok(Some(Preimage::Absent)),
+            &NoFaults,
         )
         .expect_err("ordinary path delete must fail at the store door");
     assert_eq!(delete_err.code(), "not-secret-path");
@@ -310,17 +360,8 @@ fn capture_secret_ownership_is_enforced_in_both_directions() {
     let mut store = EngineStore::open(&db, 1).expect("open");
     let key = key();
 
+    // The write carries the same origin as capture, but has no disk ownership marker.
     write(&mut store, &key, ".env", "TOKEN=from-api", "sm-api", 10);
-    store
-        .write_with(&NO_FAULTS, |tx| {
-            tx.execute(
-                "UPDATE secret_moments SET metadata_origin = 'api' WHERE moment_id = 'sm-api'",
-                [],
-            )
-            .expect("mark the tip foreign");
-            Ok::<_, dohc_engine_domain::DomainError>(())
-        })
-        .expect("mark the tip foreign");
 
     let refused = SecretFileStore::new(&mut store, &key).capture_secret(
         &CaptureSecret {
@@ -334,7 +375,7 @@ fn capture_secret_ownership_is_enforced_in_both_directions() {
             now_ms: 20,
             claim_foreign_head: false,
         },
-        &NO_FAULTS,
+        &NoFaults,
     );
     assert!(
         matches!(
@@ -356,7 +397,7 @@ fn capture_secret_ownership_is_enforced_in_both_directions() {
             now_ms: 30,
             only_if_own_origin: true,
         },
-        &NO_FAULTS,
+        &NoFaults,
         |_, _| Ok(()),
     )
     .expect("keyless retire");
@@ -384,7 +425,7 @@ fn capture_secret_ownership_is_enforced_in_both_directions() {
                 now_ms: 40,
                 claim_foreign_head: true,
             },
-            &NO_FAULTS,
+            &NoFaults,
         )
         .expect("an observed edit is authoritative");
     assert!(claimed.changed);
@@ -405,11 +446,63 @@ fn capture_secret_ownership_is_enforced_in_both_directions() {
             now_ms: 50,
             only_if_own_origin: true,
         },
-        &NO_FAULTS,
+        &NoFaults,
         |_, _| Ok(()),
     )
     .expect("keyless retire");
     assert!(retired.is_some(), "capture retires the tip it owns");
+}
+
+/// The folder has the file once its own text is found there, whoever wrote it.
+#[test]
+fn finding_a_protected_file_that_was_set_aside_ends_that_with_the_capture() {
+    use dohc_engine_domain::{CaptureSecret, is_set_aside_in, set_aside_in_tx};
+
+    let scratch = ScratchDir::new().expect("scratch");
+    let db = engine_db_path(&scratch).expect("db");
+    seed_version(&db, WS);
+    let mut store = EngineStore::open(&db, 1).expect("open");
+    let key = key();
+    write(&mut store, &key, ".env", "TOKEN=synced", "sm-synced", 10);
+    store
+        .write_with(&NoFaults, |tx| {
+            tx.execute("UPDATE secret_moments SET metadata_origin = 'sync'", [])
+                .expect("mark the tip foreign");
+            set_aside_in_tx(tx, WS, "main", ".env", "name")
+        })
+        .expect("set aside");
+    let mut find = |text: &str| {
+        let found = SecretFileStore::new(&mut store, &key).capture_secret(
+            &CaptureSecret {
+                workspace_id: WS.to_owned(),
+                version_id: "main".to_owned(),
+                path: ".env".to_owned(),
+                text: text.to_owned(),
+                metadata_origin: "local-file".to_owned(),
+                metadata_summary: None,
+                metadata_correlation_id: None,
+                now_ms: 20,
+                claim_foreign_head: false,
+            },
+            &NoFaults,
+        );
+        let aside = store
+            .read_with(|conn| is_set_aside_in(conn, WS, "main", ".env"))
+            .expect("read");
+        (found, aside)
+    };
+
+    let (found, aside) = find("TOKEN=mine");
+    assert_eq!(
+        found.expect_err("the person's own").code(),
+        "capture-not-owned"
+    );
+    assert!(aside);
+    let (found, aside) = find("TOKEN=synced");
+    assert!(!found.expect("the file's own text").changed);
+    assert!(!aside);
+    let (found, _) = find("TOKEN=edited");
+    assert!(found.expect("a file like any other").changed);
 }
 
 /// `secret_moments` is keyed by `(workspace_id, moment_id)`, so a same-named
@@ -432,30 +525,12 @@ fn capture_ownership_never_crosses_a_workspace_boundary() {
     let mut store = EngineStore::open(&db, 1).expect("open");
     let key = key();
 
-    SecretFileStore::new(&mut store, &key)
-        .write_secret_file(
-            &SecretWrite {
-                workspace_id: WS.to_owned(),
-                version_id: "main".to_owned(),
-                path: ".env".to_owned(),
-                text: "TOKEN=mine".to_owned(),
-                moment_id: COLLIDE.to_owned(),
-                metadata_origin: "api".to_owned(),
-                metadata_summary: None,
-                metadata_correlation_id: None,
-                now_ms: 10,
-            },
-            SecretDiskIntent::Materialize {
-                check: &|_, _, _, _| Ok(Preimage::Absent),
-            },
-            &NO_FAULTS,
-        )
-        .expect("own workspace write");
+    write(&mut store, &key, ".env", "TOKEN=mine", COLLIDE, 10);
 
     // A replicated tip in another workspace carrying the same moment id: no
     // materialization job, because its plaintext never reaches local disk.
     store
-        .write_with(&NO_FAULTS, |tx| {
+        .write_with(&NoFaults, |tx| {
             tx.execute(
                 "INSERT INTO secret_moments (workspace_id, moment_order, moment_id, version_id, \
                  path, recorded_at_ms, operation, metadata_origin, after_present, \
@@ -490,7 +565,7 @@ fn capture_ownership_never_crosses_a_workspace_boundary() {
                 now_ms: 20,
                 claim_foreign_head: true,
             },
-            &NO_FAULTS,
+            &NoFaults,
         )
         .expect("verified dedupe");
 

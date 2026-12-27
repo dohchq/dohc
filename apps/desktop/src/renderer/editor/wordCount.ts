@@ -50,41 +50,9 @@ export function getDocText(doc: ProseMirrorNode): string {
   return doc.textBetween(0, doc.content.size, "\n", "\n");
 }
 
-/** A trailing-edge debouncer for a no-argument callback: `schedule()`
- *  restarts the delay, `cancel()` drops any pending call (used on
- *  unmount). Mirrors windowState.ts's `createDebouncedSaver` shape. */
-export function createDebouncer(
-  run: () => void,
-  delayMs: number,
-): { schedule(): void; cancel(): void } {
-  let timer: ReturnType<typeof setTimeout> | null = null;
-  return {
-    schedule() {
-      if (timer) clearTimeout(timer);
-      timer = setTimeout(() => {
-        timer = null;
-        run();
-      }, delayMs);
-    },
-    cancel() {
-      if (!timer) return;
-      clearTimeout(timer);
-      timer = null;
-    },
-  };
-}
-
-// Spec'd cadence: recompute the counter ~300ms after the last keystroke.
 const WORD_COUNT_DEBOUNCE_MS = 300;
 
-/** Recompute word/character counts on mount and (debounced) on every doc
- *  change, cancelling the pending run on unmount. Used by OutlinePanel (the
- *  count lives in its footer) so the timing-sensitive subscribe/debounce/
- *  cleanup dance lives in exactly one place. */
-export function useDebouncedWordCount(
-  editor: Editor | null,
-  debounceMs = WORD_COUNT_DEBOUNCE_MS,
-): WordCharCount {
+export function useDebouncedWordCount(editor: Editor | null): WordCharCount {
   const [count, setCount] = useState<WordCharCount>(EMPTY_WORD_CHAR_COUNT);
   useEffect(() => {
     if (!editor) {
@@ -92,14 +60,17 @@ export function useDebouncedWordCount(
       return;
     }
     const recompute = () => setCount(countWordsAndCharacters(getDocText(editor.state.doc)));
-    const debouncer = createDebouncer(recompute, debounceMs);
+    let timer: ReturnType<typeof setTimeout> | undefined;
     recompute();
-    const onUpdate = () => debouncer.schedule();
+    const onUpdate = () => {
+      clearTimeout(timer);
+      timer = setTimeout(recompute, WORD_COUNT_DEBOUNCE_MS);
+    };
     editor.on("update", onUpdate);
     return () => {
       editor.off("update", onUpdate);
-      debouncer.cancel();
+      clearTimeout(timer);
     };
-  }, [editor, debounceMs]);
+  }, [editor]);
   return count;
 }

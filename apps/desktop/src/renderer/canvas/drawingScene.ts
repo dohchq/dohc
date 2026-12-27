@@ -1,11 +1,9 @@
 import { type ElementSnapshot } from "@dohc/excalidraw-scene";
 import { anchorPoint } from "@dohc/excalidraw-scene/canvas";
 import { CanvasMark } from "@dohc/workspace-contracts/drawing";
-import type { z } from "zod";
-import { revise, snap } from "./canvasInk";
+import { type Binding, revise, snap } from "./canvasInk";
 import type { Placement, Point } from "./types";
 
-type Binding = z.infer<typeof CanvasMark>;
 type End = "start" | "end";
 const ENDS = ["start", "end"] as const;
 

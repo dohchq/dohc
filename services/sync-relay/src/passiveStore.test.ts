@@ -245,7 +245,6 @@ it.skipIf(engineBinary.missing)(
       await pull(r);
       untouched();
       const b = await open("owner-b", false, true);
-      await rpc(b, "versions.ensureMain", { workspaceId });
       await rpc(b, "sync.adoptJoinIdentity", { workspaceId, ...identity });
       await pull(b);
       const edit = async (p: any, text: string) => {

@@ -1,3 +1,4 @@
+import { threadRoute } from "../workspace/threadRoute";
 import { accountWords, type ServerProblemKind } from "@dohc/interface-words/account";
 import { noticesWords } from "@dohc/interface-words/notices";
 import { useRouter } from "expo-router";
@@ -56,15 +57,7 @@ export function AlertTaps() {
       androidAlerts().forgetTap(tap);
       if (target === "home") return router.navigate("/home");
       chooseWorkspace(target.workspaceId);
-      router.push({
-        pathname: "/chat/[id]",
-        params: {
-          id: target.threadId,
-          thread: "1",
-          workspace: target.workspaceId,
-          message: target.messageId,
-        },
-      });
+      router.push(threadRoute(target.workspaceId, target.threadId, { message: target.messageId }));
     });
   }, [tap, signIn, alerts, alertsState, attempt, workspaceList, chooseWorkspace, router]);
 

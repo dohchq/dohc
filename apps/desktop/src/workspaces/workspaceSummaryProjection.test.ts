@@ -151,10 +151,7 @@ describe("workspace summary projection", () => {
     expect(named({ rebuild: { rebuildId: "r-1" } })?.canOfferApps).toBeUndefined();
   });
 
-  // The share-view marker is restrictive: it is what makes the shell treat
-  // the workspace as someone else's. Dropping it would present a share view
-  // as an ordinary writable workspace — damage failing open, which is the one
-  // direction this PR must never fail in.
+  // The shell needs the marker to keep a damaged share view restricted.
   it("keeps the share-view marker when its grant is unreadable, and marks it damaged", () => {
     const summary = workspaceSummaryFor(entry({ shareView: shareView(staleSelector) }));
     expect(summary.workspaceId).toBe("ws-1");

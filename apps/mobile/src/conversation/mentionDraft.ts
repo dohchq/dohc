@@ -2,7 +2,6 @@ import {
   activeMentionQuery,
   applyMentionCompletion,
   codeRanges,
-  matchMentionCandidates,
   type MentionCandidate,
 } from "@dohc/workspace-contracts/chat-mentions";
 import type { PhoneMentionCandidate } from "@dohc/workspace-contracts/chat-wakes";
@@ -38,11 +37,6 @@ export function snapshotOf(change: FieldChange): FieldSnapshot {
     selectionEnd,
     ...(composing === undefined ? {} : { composing }),
   };
-}
-
-/** `next` when it is newer than `current`, by its report's sequence; otherwise `current`, so a stale report is dropped. */
-export function latestSnapshot(current: FieldSnapshot | null, next: FieldChange): FieldSnapshot {
-  return current !== null && !acceptsReport(current.sequence, next) ? current : snapshotOf(next);
 }
 
 /** Whether an input method is still composing text the field shows, which isn't text yet, so nothing sends it. */
@@ -178,10 +172,7 @@ export const phoneMentions = (rows: readonly PhoneMentionCandidate[]): readonly 
   }));
 
 /** The `@` the caret is typing after, in UTF-16 code units, and what was typed since. */
-export interface ActiveMention {
-  readonly start: number;
-  readonly query: string;
-}
+export type ActiveMention = NonNullable<ReturnType<typeof activeMentionQuery>>;
 
 /**
  * The mention the caret is typing, or null: none for a selection, while an input method composes, or for an `@` in
@@ -197,17 +188,6 @@ export function activeMention(snapshot: FieldSnapshot | null): ActiveMention | n
     ([start, end]) => active.start >= start && active.start < end,
   );
   return inCode ? null : active;
-}
-
-/** The candidates for `active`, best first, as the desktop ranks them, six at most. */
-export function mentionMatches(
-  active: ActiveMention,
-  candidates: readonly PhoneMention[],
-): readonly PhoneMention[] {
-  const byId = new Map(candidates.map((candidate) => [candidate.id, candidate]));
-  return matchMentionCandidates(active.query, candidates).flatMap(
-    (candidate) => byId.get(candidate.id) ?? [],
-  );
 }
 
 /** The edit that turns `active` into `candidate`'s `@handle ` with the caret after the space, keeping what follows. */

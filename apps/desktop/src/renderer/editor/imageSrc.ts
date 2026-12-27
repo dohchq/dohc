@@ -89,7 +89,21 @@ export const BLOCKED_IMAGE_SRC = "";
 // src that cannot be served safely → BLOCKED_IMAGE_SRC (no request at all).
 export function resolveWorkspaceImageSrc(context: ImageSrcContext, src: string): string {
   if (!isWorkspaceRelativeSrc(src)) return src;
-  const workspacePath = joinWorkspacePath(context.docPath, src.trim());
+  // Decode a Markdown destination once for display. Leave the stored source alone.
+  let decoded = src;
+  if (src.includes("%")) {
+    try {
+      decoded = decodeURIComponent(src);
+    } catch {
+      // A literal percent sign is also valid in a file name.
+    }
+    if (!isWorkspaceRelativeSrc(decoded)) return BLOCKED_IMAGE_SRC;
+  }
+  return resolveRelativeImage(context, decoded);
+}
+
+function resolveRelativeImage(context: ImageSrcContext, path: string) {
+  const workspacePath = joinWorkspacePath(context.docPath, path.trim());
   // Containment: refuse to mint a privileged dohc-file:// URL for a path that
   // normalizes to nothing or climbs out of the workspace root — and refuse to
   // hand the raw path back to the browser either (see BLOCKED_IMAGE_SRC). The
@@ -142,25 +156,41 @@ export function makeImageNodeView(
       dom.append(missing);
     };
     img.addEventListener("load", () => show(null));
-    img.addEventListener("error", () => show("dohc could not load this image"));
+    let primary = "";
+    let literalPath: (() => string) | undefined;
+    img.addEventListener("error", () => {
+      const fallback = literalPath?.();
+      literalPath = undefined;
+      if (fallback && fallback !== primary) img.setAttribute("src", fallback);
+      else show("dohc could not load this image");
+    });
 
     const apply = (current: ProseMirrorNode): void => {
       const src = String(current.attrs.src ?? "");
       const context = getContext();
       const resolved = context ? resolveWorkspaceImageSrc(context, src) : src;
+      const changed = path.textContent !== src || primary !== resolved;
       path.textContent = src;
+      primary = resolved;
       // A blocked (or empty) src means NO src attribute — not `src=""`, which
       // browsers resolve to the page's own URL and re-request. Nothing is
       // fetched; the node's attrs (the canonical markdown path) are untouched,
       // so the escaping link still round-trips losslessly into the .md.
       if (resolved.length === 0) {
+        literalPath = undefined;
         img.removeAttribute("src");
         show(
           src.trim().length === 0
             ? "This image has no path"
             : "This image is outside the workspace",
         );
-      } else if (img.getAttribute("src") !== resolved) {
+      } else if (changed) {
+        // Older pastes used the attachment folder name verbatim, even for
+        // names like "My%20Images". Try that spelling only if decoding failed to load.
+        literalPath =
+          context && src.includes("%") && isWorkspaceRelativeSrc(src)
+            ? () => resolveRelativeImage(context, src)
+            : undefined;
         img.setAttribute("src", resolved);
         show(null);
       }

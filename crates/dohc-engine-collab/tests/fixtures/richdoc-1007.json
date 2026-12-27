@@ -8,8 +8,6 @@
   "AQXKlqn9ARKHypap/QECAwlwYXJhZ3JhcGgHAMqWqf0BEgYGAMqWqf0BEwRib2xkBHRydWWEypap/QEUCmhlbGxvIAl0YWKGypap/QEeBGJvbGQEbnVsbAA=",
   "AQHKlqn9ASDEypap/QEEypap/QEFAVgA"
  ],
- "mergedUpdateB64": "AQ/Klqn9AQAoAQtmcm9udG1hdHRlcgVhbHBoYQF3CnZhbHVlLTEwMDcoAQtmcm9udG1hdHRlcgVjb3VudAF9lwEHAQRib2R5AwlwYXJhZ3JhcGgHAMqWqf0BAgYGAMqWqf0BAwRib2xkBHRydWWGypap/QEEBml0YWxpYwR0cnVlhMqWqf0BBQ93b3JsZNmF2LHYrdio2KeGypap/QEPBGJvbGQEbnVsbIbKlqn9ARAGaXRhbGljBG51bGyHypap/QECAwlwYXJhZ3JhcGgHAMqWqf0BEgYGAMqWqf0BEwRib2xkBHRydWWEypap/QEUCmhlbGxvIAl0YWKGypap/QEeBGJvbGQEbnVsbMTKlqn9AQTKlqn9AQUBWAA=",
- "stateVectorB64": "AcqWqf0BIQ==",
  "expected": {
   "frontmatter": {
    "alpha": "value-1007",

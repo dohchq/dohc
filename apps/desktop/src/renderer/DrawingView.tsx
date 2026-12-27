@@ -152,7 +152,7 @@ export function DrawingView({
     localBuffer,
     live: engineMode,
   });
-  useSeenDoc(engine.doc, workspaceId, path);
+  useSeenDoc(engine.doc, workspaceId, path, engine.saveState.kind === "saving");
   const blankFile = !engineMode && editor.getDraft().trim() === "";
   const [imageLoadFailures, setImageLoadFailures] = useState(0);
   const [imageLoadAttempt, setImageLoadAttempt] = useState(0);
@@ -169,12 +169,7 @@ export function DrawingView({
   // already owns that scene. Parse again only when a disk read replaces the
   // draft; this avoids restoring the whole scene on every pointer update.
   const document = useMemo(() => {
-    if (truncated) {
-      return {
-        value: null,
-        error: "dohc cannot open a partial sketch file.",
-      };
-    }
+    if (truncated) return { value: null, error: null };
     try {
       return {
         value: parseExcalidrawDocument(blankFile ? EMPTY_EXCALIDRAW_DOCUMENT : editor.getDraft()),
@@ -190,6 +185,7 @@ export function DrawingView({
   }, [editor.valueRevision, truncated]);
 
   const canvasReadOnly = readOnly || engineReadOnly;
+  const file = useMemo(() => ({ workspaceId, path }), [workspaceId, path]);
   const drawingReady = engineMode || document.value !== null;
   const editorRef = useRef(editor);
   editorRef.current = editor;
@@ -357,6 +353,7 @@ export function DrawingView({
               key={engineMode ? "engine-scene" : editor.valueRevision}
               document={document.value ?? parseExcalidrawDocument(EMPTY_EXCALIDRAW_DOCUMENT)}
               sceneDoc={engine.doc ?? undefined}
+              file={file}
               images={images}
               onImageLoadFailures={setImageLoadFailures}
               imageLoadAttempt={imageLoadAttempt}

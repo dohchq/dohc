@@ -7,11 +7,9 @@ import {
 } from "../live/daemonLiveAdapter";
 import {
   isLineageChange,
-  RemoteYdocApplyError,
   YdocLiveAdapter,
   YdocOwnerDraftPendingError,
   type ApplyLocalUpdateOptions,
-  type YdocResyncNeededError,
   type EngineTransport,
   type LargeSeedReading,
   type SeedClients,
@@ -28,6 +26,17 @@ import type {
 } from "./ydocWireContract";
 
 const DEFAULT_SETTLE_DEBOUNCE_MS = 800;
+
+/** When an edited document is saved to its file, from this edit until an edit names other timing. */
+export interface SettleTiming {
+  // Replaces the settle debounce, for remote changes too.
+  delayMs?: number;
+  // Only drawings need periodic saves during continuous edits.
+  maxWaitMs?: number;
+  // The least wait before a failed settle runs again. A settle holds the engine,
+  // so between a paused note's gathered updates it would hold back the typing.
+  retryFloorMs?: number;
+}
 
 // The retry ceiling for a settle refused `file-locked` (an external program
 // holds the artifact's handle). The edits are journaled and the write job is
@@ -68,12 +77,6 @@ export class YdocReleasedWithSettleFailureError extends Error {
 export interface EngineYdocProviderSessionOptions {
   allowLossySourceSha256?: string;
   transport: EngineTransport;
-  // Share one adapter across every doc on a given transport so request ids stay
-  // unique per session generation. When omitted a private adapter is created
-  // and disposed with this session; a shared adapter is never disposed here.
-  // A framed transport should additionally own id allocation as the hard
-  // guarantee.
-  adapter?: YdocLiveAdapter;
   workspace: string;
   versionId: string;
   path: string;
@@ -89,11 +92,9 @@ export interface EngineYdocProviderSessionOptions {
   largeSeed?: LargeSeedReading;
   // `head` comes with a resync's state and with this session's own settle.
   onRemoteUpdate: (update: Uint8Array, head?: YdocDeliveredHead) => void;
-  onRemoteApplyError?: (error: RemoteYdocApplyError) => void;
   onLocalEditError?: (error: unknown) => void;
   // Forwarded to the adapter: one list of pending edits for every generation.
   pendingEdits?: YdocPendingEdits;
-  onResyncNeeded?: (error: YdocResyncNeededError) => void;
   onLineageReplaced?: (doc: Y.Doc, recoveredPaths: string[], head?: YdocDeliveredHead) => void;
   onSessionError?: (error: unknown) => void;
   // Complete a durable set-aside handoff before a terminal release drops unsent state.
@@ -163,15 +164,13 @@ export interface EngineYdocProviderSession {
   readonly newNoteSchemaVersion?: 1 | 2;
   // `armSettle: false` journals the update without scheduling a settle, for
   // a replay the file must not receive until the person edits again.
-  // `settleDelayMs` replaces the settle debounce from this edit until an edit
-  // names none, for retries and remote changes too.
   applyLocalUpdate(
     update: Uint8Array,
-    options?: ApplyLocalUpdateOptions & { armSettle?: boolean; settleDelayMs?: number },
+    options?: ApplyLocalUpdateOptions & { armSettle?: boolean; settleTiming?: SettleTiming },
   ): Promise<void>;
   replayLocalUpdate?(
     update: Uint8Array,
-    options?: ApplyLocalUpdateOptions & { armSettle?: boolean; settleDelayMs?: number },
+    options?: ApplyLocalUpdateOptions & { armSettle?: boolean; settleTiming?: SettleTiming },
   ): Promise<void>;
   reestablishAcknowledgedState?(update: Uint8Array): Promise<void>;
   // Resolves once the engine's current state has landed. When the engine
@@ -212,8 +211,7 @@ export interface EngineYdocProviderSession {
 export async function openEngineYdocProviderSession(
   options: EngineYdocProviderSessionOptions,
 ): Promise<EngineYdocProviderSession> {
-  const ownsAdapter = options.adapter === undefined;
-  const adapter = options.adapter ?? new YdocLiveAdapter(options.transport);
+  const adapter = new YdocLiveAdapter(options.transport);
   let session: YdocAdapterSession;
   try {
     session = await adapter.openSession({
@@ -235,7 +233,7 @@ export async function openEngineYdocProviderSession(
       ...(options.pendingEdits ? { pendingEdits: options.pendingEdits } : {}),
     });
   } catch (error) {
-    if (ownsAdapter) adapter.dispose();
+    adapter.dispose();
     throw error;
   }
 
@@ -315,6 +313,7 @@ export async function openEngineYdocProviderSession(
   ): Promise<YdocSettleResult> {
     // Each outcome names its settle, including a failure before the native write.
     const token = ++settleTokens;
+    unsettledSince = null;
     notifySettleStart(token);
     // Register recovery before awaiting it so teardown waits for the whole write.
     const operation = settleChain.then(async () => {
@@ -341,7 +340,7 @@ export async function openEngineYdocProviderSession(
           settledRevision = revision;
         }
         // Any settle that reached disk resets the retry ladder.
-        transientRetryMs = settleDebounceMs;
+        transientRetryMs = null;
         return result;
       } catch (error) {
         await notifySettleError(error, token);
@@ -355,13 +354,13 @@ export async function openEngineYdocProviderSession(
     return operation;
   }
 
-  let transientRetryMs = settleDebounceMs;
-  // The settle delay the latest edit named, as the least wait for any
-  // automatic settle. A settle holds the engine, so one that starts between a
-  // paused note's gathered updates would hold back the typing that follows.
-  let namedSettleDelayMs: number | undefined;
+  let transientRetryMs: number | null = null;
+  let settleDue = 0;
+  let namedTiming: SettleTiming = {};
+  let unsettledSince: number | null = null;
 
   function armSettleTimer(ms: number): void {
+    settleDue = performance.now() + ms;
     cancelSettle = scheduleSettle(() => {
       cancelSettle = null;
       void runSettle().catch((error: unknown) => {
@@ -373,23 +372,47 @@ export async function openEngineYdocProviderSession(
 
   function scheduleTransientSettleRetry(error: unknown): void {
     const capMs = settleRetryCapMs(error);
-    if (closed || cancelSettle !== null || capMs === null) return;
+    if (closed || capMs === null) return;
     // The cap belongs to this failure, so a ladder that walked out behind a
     // file lock cannot make the next busy-database wait ten seconds.
-    const delay = Math.max(Math.min(transientRetryMs, capMs), namedSettleDelayMs ?? 0);
+    const delay = Math.max(
+      Math.min(transientRetryMs ?? settleDebounceMs, capMs),
+      namedTiming.retryFloorMs ?? 0,
+    );
+    // An edit during the failed save may already have scheduled a later write.
+    if (cancelSettle && settleDue <= performance.now() + delay) {
+      transientRetryMs ??= settleDebounceMs;
+      return;
+    }
+    cancelSettle?.();
     transientRetryMs = Math.min(delay * 2, capMs);
     armSettleTimer(delay);
   }
 
   function requestSettle(): void {
+    const now = performance.now();
+    const { maxWaitMs } = namedTiming;
+    unsettledSince = maxWaitMs === undefined ? null : (unsettledSince ?? now);
+    // A failed save is already late, so edits after it keep the short wait.
+    const retrying = transientRetryMs !== null;
+    const delay = retrying
+      ? Math.max(settleDebounceMs, namedTiming.retryFloorMs ?? 0)
+      : (namedTiming.delayMs ?? settleDebounceMs);
+    // Continued drawing must not keep moving a retry away. Paused notes still
+    // need a quiet period after each edit before the engine can retry.
+    if (retrying && cancelSettle && !namedTiming.retryFloorMs && settleDue <= now + delay) return;
     cancelSettle?.();
-    armSettleTimer(namedSettleDelayMs ?? settleDebounceMs);
+    armSettleTimer(
+      maxWaitMs === undefined || unsettledSince === null
+        ? delay
+        : Math.min(delay, Math.max(0, unsettledSince + maxWaitMs - now)),
+    );
   }
 
   function trackLocalOperation(
     operation: Promise<unknown>,
     armSettle: boolean,
-    settleDelayMs?: number,
+    timing: SettleTiming = {},
   ): Promise<void> {
     // The caller receives its refusal while the chain keeps later writes usable.
     const journaled = journalChain.then(() => operation).then(() => undefined);
@@ -401,7 +424,7 @@ export async function openEngineYdocProviderSession(
     });
     void journalChain.catch(() => undefined);
     if (armSettle) {
-      namedSettleDelayMs = settleDelayMs;
+      namedTiming = timing;
       requestSettle();
     }
     return journaled;
@@ -413,14 +436,7 @@ export async function openEngineYdocProviderSession(
     // A head with no change is nothing to save.
     if (update.byteLength > 2) requestSettle();
   });
-  const unsubscribeRemoteError = session.onRemoteApplyError((error) => {
-    noteDocumentChange();
-    options.onRemoteApplyError?.(error);
-  });
-  const unsubscribeResync = session.onResyncNeeded((error) => {
-    noteDocumentChange();
-    options.onResyncNeeded?.(error);
-  });
+  const unsubscribeResync = session.onResyncNeeded(noteDocumentChange);
   const unsubscribeReplacement = session.onLineageReplaced((replacement, recoveredPaths, head) => {
     observedDoc.off("update", noteDocumentChange);
     observedDoc = replacement;
@@ -452,7 +468,6 @@ export async function openEngineYdocProviderSession(
     cancelSettle?.();
     cancelSettle = null;
     unsubscribeRemote();
-    unsubscribeRemoteError();
     unsubscribeResync();
     unsubscribeReplacement();
     unsubscribeSessionError();
@@ -527,7 +542,7 @@ export async function openEngineYdocProviderSession(
             ),
         );
       }
-      const { armSettle = true, settleDelayMs, ...recordOptions } = applyOptions ?? {};
+      const { armSettle = true, settleTiming, ...recordOptions } = applyOptions ?? {};
       let operation: Promise<unknown>;
       try {
         operation = session.applyLocalUpdate(update, {
@@ -538,19 +553,19 @@ export async function openEngineYdocProviderSession(
         if (!isLineageChange(error)) rememberLocalEditError(error);
         throw error;
       }
-      return trackLocalOperation(operation, armSettle, settleDelayMs);
+      return trackLocalOperation(operation, armSettle, settleTiming);
     },
 
     async replayLocalUpdate(update, applyOptions) {
       if (closed) throw new Error(`Y.Doc provider session for ${options.path} is closing.`);
-      const { armSettle = false, settleDelayMs, ...recordOptions } = applyOptions ?? {};
+      const { armSettle = false, settleTiming, ...recordOptions } = applyOptions ?? {};
       return trackLocalOperation(
         session.replayLocalUpdate(update, {
           ...recordOptions,
           ...(options.trustedAutomationDraft ? { trustedAutomationDraft: true } : {}),
         }),
         armSettle,
-        settleDelayMs,
+        settleTiming,
       );
     },
 
@@ -680,7 +695,7 @@ export async function openEngineYdocProviderSession(
         // pending edits are preserved.
         await session.close({ settle: true });
       }
-      if (ownsAdapter) adapter.dispose();
+      adapter.dispose();
       observedDoc.off("update", noteDocumentChange);
       closeComplete = true;
       if (preCloseError !== undefined) {
@@ -703,7 +718,7 @@ export async function openEngineYdocProviderSession(
       }
       await preserveMissingState(resendError);
       await session.evict();
-      if (ownsAdapter) adapter.dispose();
+      adapter.dispose();
       observedDoc.off("update", noteDocumentChange);
       closeComplete = true;
     },

@@ -12,13 +12,7 @@
 /* While the person moves with the keyboard (keyboardNavigation.ts). */
 @custom-variant keyboard ([data-keyboard-nav] &);
 
-/* Warm paper + graphite palette (brand bible / packages/brand, supersedes the
- * zinc D-E5 draft). Every pair is contrast-solved — see tokens.test.ts.
- * SINGLE SOURCE OF TRUTH RULE: these values are mirrored in tokens.ts for
- * surfaces CSS cannot reach (window backgroundColor, titleBarOverlay);
- * tokens.test.ts parses this file and asserts both stay byte-identical. This
- * static block exists so first paint never waits on JS — edit values in BOTH
- * files or the sync test fails. */
+/* Keep these first-paint colors in sync with tokens.ts for native window chrome. */
 :root {
   /* Native controls (checkboxes, selects, pickers) draw in the app's theme,
    * not the OS theme that index.html's `light dark` follows. */
@@ -69,7 +63,6 @@
   --dohc-raised-line: var(--dohc-line);
   --dohc-duration-quick: 100ms;
   --dohc-duration-enter: 130ms;
-  --dohc-duration-exit: 120ms;
   --dohc-duration-move: 160ms;
   --dohc-ease-settle: cubic-bezier(0.2, 0.8, 0.3, 1);
   --dohc-ease-exit: cubic-bezier(0.4, 0, 1, 1);
@@ -426,14 +419,8 @@ table {
  * "Opening…"): blank for 150ms, so a quick load never flashes, then one fade.
  * `backwards` holds it blank only during the wait, so nothing stays on a layer
  * afterwards. Reduced motion (above) drops the fade and keeps the wait. */
-@keyframes dohc-reveal-if-slow {
-  from {
-    opacity: 0;
-  }
-}
-
 .dohc-reveal-if-slow {
-  animation: dohc-reveal-if-slow var(--dohc-duration-enter) var(--dohc-ease-settle) 150ms backwards;
+  animation: dohc-arrive var(--dohc-duration-enter) var(--dohc-ease-settle) 150ms backwards;
 }
 
 /* An indeterminate progress line: a segment that crosses its track. Reduced
@@ -481,21 +468,15 @@ table {
 /* Reduced motion turns the entrance into a 60ms fade with no movement. It
  * follows the global reduced-motion rule so it wins over it; :where keeps
  * it at no specificity, so a rule later in the page can still stop it. */
-@keyframes dohc-menu-fade {
-  from {
-    opacity: 0;
-  }
-}
-
 @media (prefers-reduced-motion: reduce) {
   :where(:root:not([data-system-reduced-motion='false']) .dohc-menu-in) {
-    animation-name: dohc-menu-fade !important;
+    animation-name: dohc-arrive !important;
     animation-duration: 60ms !important;
   }
 }
 
 :where(:root[data-system-reduced-motion='true'] .dohc-menu-in) {
-  animation-name: dohc-menu-fade !important;
+  animation-name: dohc-arrive !important;
   animation-duration: 60ms !important;
 }
 
@@ -667,7 +648,6 @@ body {
  * blocks, rendered slash-command components, and absolutely-positioned code
  * toolbar so every editable surface begins on the same left edge. */
 .dohc-tiptap-editor,
-.dohc-readable-text,
 .dohc-notion-editor {
   /* How far framed blocks (code, tables, callouts, mermaid previews) extend
    * past the text column on each side. Their inner horizontal padding equals
@@ -692,17 +672,13 @@ body {
   min-height: 0;
 }
 
-/* A document read without the editor (MarkdownView's read body, with
- * .dohc-readable-text) wears this class too, so every rule below draws its
- * blocks where the editor draws them. */
+/* MarkdownView uses the same class to align read-only blocks with the editor. */
 .dohc-notion-editor {
   position: relative;
   box-sizing: border-box;
   flex: 1 0 auto;
   min-height: 0;
-  /* Top matter (PageIdentity + inline properties) supplies the space above
-   * the body now, so this only needs a small settle gap — not the old 40px
-   * chasm that stacked under the title. */
+  /* PageIdentity and inline properties already provide space above the body. */
   padding: 6px var(--dohc-editor-gutter) 120px;
   color: var(--dohc-ink);
   cursor: text;
@@ -832,11 +808,10 @@ body {
   margin-right: 0;
 }
 
-.dohc-notion-editor :is(p, h1, h2, h3, li, blockquote, code, pre, td, th) {
+.dohc-notion-editor :is(p, h1, h2, h3, h4, h5, h6, li, blockquote, code, pre, td, th) {
   cursor: text;
 }
 
-.dohc-readable-text,
 .dohc-code-editor,
 .dohc-code-editor .cm-content,
 .dohc-code-editor .cm-line,
@@ -872,6 +847,12 @@ body {
   font-weight: 600;
   letter-spacing: -0.016em;
   line-height: 1.25;
+}
+
+.dohc-notion-editor :is(h4,h5,h6) {
+  margin: 20px auto 6px;
+  font-size: var(--dohc-editor-font-size);
+  font-weight: 600;
 }
 
 .dohc-notion-editor h3 {
@@ -913,8 +894,7 @@ body {
 
 /* Task lists exist in two DOM shapes: TipTap's TaskList/TaskItem attrs
  * (data-type) and the markdown-parsed form where the li carries only
- * data-checked. --dohc-task-ul/-li match BOTH so the styling can never go
- * dead again when the parse path changes. */
+ * data-checked. */
 .dohc-notion-editor ul:not([data-type="taskList"]):not(:has(> li[data-checked])) {
   list-style-type: disc;
 }
@@ -1506,10 +1486,6 @@ body {
   cursor: default;
 }
 
-.dohc-code-language-select:focus {
-  box-shadow: none;
-}
-
 .dohc-code-wrap-btn {
   display: inline-grid;
   width: 24px;
@@ -1533,8 +1509,7 @@ body {
   color: var(--dohc-ink);
 }
 
-.dohc-code-block-toolbar.is-wrapped + pre,
-.dohc-notion-editor pre.dohc-code-wrapped {
+.dohc-code-block-toolbar.is-wrapped + pre {
   white-space: pre-wrap;
   overflow-wrap: anywhere;
 }
@@ -1813,7 +1788,8 @@ body {
   text-decoration-color: var(--dohc-accent);
 }
 
-.dohc-notion-editor[contenteditable="false"] a {
+.dohc-notion-editor[contenteditable="false"] a,
+.dohc-notion-editor[contenteditable="false"] a code {
   cursor: pointer;
 }
 
@@ -1844,11 +1820,6 @@ body {
   color: var(--dohc-ink);
   font-family: var(--font-mono);
   font-size: 12.5px;
-  outline: none;
-}
-
-.dohc-link-menu__input:focus {
-  border-color: var(--dohc-muted);
 }
 
 .dohc-link-menu__button {
@@ -1886,12 +1857,7 @@ body {
 }
 
 /* ── find & replace ───────────────────────────────────────────────────
- * Match highlighting reuses the SAME --dohc-match blue as the search
- * panel's <mark> (SearchView.tsx) and the atom highlight above — one hue
- * means "your match", everywhere. Non-active matches get a soft tint so
- * the active one still reads as distinct; the active match gets the
- * search panel's opaque-mark treatment (paper text, bold) so it's
- * unmistakable while scanning a long document. */
+ * A soft tint for other matches keeps the active match distinct. */
 .dohc-find-match {
   border-radius: 2px;
   background: color-mix(in srgb, var(--dohc-match) 22%, transparent);
@@ -2075,10 +2041,6 @@ body {
 .dohc-table-node:hover .dohc-table-append,
 .dohc-table-node:focus-within .dohc-table-menu-btn,
 .dohc-table-node:focus-within .dohc-table-append,
-.dohc-table-grip.is-open,
-.dohc-table-grip.is-dragging,
-.dohc-table-grip.is-drop-target,
-[data-keyboard-nav] .dohc-table-grip:focus-visible,
 [data-keyboard-nav] .dohc-table-menu-btn:focus-visible,
 [data-keyboard-nav] .dohc-table-append:focus-visible {
   opacity: 1;
@@ -2131,7 +2093,6 @@ body {
   background: var(--dohc-line);
   color: var(--dohc-accent);
   box-shadow: 0 0 0 2px color-mix(in srgb, var(--dohc-accent) 28%, transparent);
-  transform: scale(1.08);
 }
 
 .dohc-table-grip--col.is-dragging {
@@ -2342,14 +2303,6 @@ body {
   transform: translateY(-50%);
 }
 
-/* The table menu (⋯) and the append strips reveal on table hover. */
-.dohc-table-node:hover .dohc-table-menu-btn,
-.dohc-table-node:hover .dohc-table-append,
-[data-keyboard-nav] .dohc-table-menu-btn:focus-visible,
-[data-keyboard-nav] .dohc-table-append:focus-visible {
-  opacity: 1;
-}
-
 /* Table menu chip: the top-left outer corner (the spreadsheet "select-all"
  * corner where the handle strips meet). */
 .dohc-table-menu-btn {
@@ -2451,9 +2404,7 @@ body {
  * that carries `.dohc-notion-editor` (both come from the editor's `attributes`
  * prop) — whenever a resize boundary is active (hover AND drag). So the cursor
  * rule must be a COMPOUND selector on that element (and its cells, which would
- * otherwise inherit the editor's `cursor: text`), NOT a descendant selector:
- * there is no `.resize-cursor` descendant, which is exactly why the cursor
- * never changed before. */
+ * otherwise inherit the editor’s text cursor). */
 .dohc-notion-editor.resize-cursor,
 .dohc-notion-editor.resize-cursor td,
 .dohc-notion-editor.resize-cursor th {
@@ -2809,11 +2760,6 @@ body {
   padding: 4px 8px;
   color: var(--dohc-ink);
   font-size: 13px;
-  outline: none;
-}
-
-.dohc-page-identity__picker-field:focus {
-  border-color: var(--dohc-ink);
 }
 
 .dohc-page-identity__picker-remove {
@@ -2854,19 +2800,19 @@ body {
   background: color-mix(in srgb, var(--dohc-callout-accent) 8%, var(--dohc-bg));
 }
 
-.dohc-callout[data-callout-type="tip"] {
+:is(.dohc-callout, .dohc-callout-type-option)[data-callout-type="tip"] {
   --dohc-callout-accent: var(--dohc-success);
 }
-.dohc-callout[data-callout-type="info"] {
+:is(.dohc-callout, .dohc-callout-type-option)[data-callout-type="info"] {
   --dohc-callout-accent: var(--dohc-accent);
 }
-.dohc-callout[data-callout-type="warning"] {
+:is(.dohc-callout, .dohc-callout-type-option)[data-callout-type="warning"] {
   --dohc-callout-accent: var(--dohc-warning);
 }
-.dohc-callout[data-callout-type="danger"] {
+:is(.dohc-callout, .dohc-callout-type-option)[data-callout-type="danger"] {
   --dohc-callout-accent: var(--dohc-danger);
 }
-.dohc-callout[data-callout-type="quote"] {
+:is(.dohc-callout, .dohc-callout-type-option)[data-callout-type="quote"] {
   --dohc-callout-accent: var(--dohc-muted);
 }
 
@@ -2884,10 +2830,10 @@ body {
 }
 
 /* Folded: keep only the header row; body content stays in the document. */
-.dohc-callout[data-fold="-"] .dohc-callout-body > *:not(.dohc-callout-header) {
+.dohc-callout-body:has(> .dohc-callout-header > .dohc-callout-fold[aria-expanded="false"]) > *:not(.dohc-callout-header) {
   display: none;
 }
-.dohc-callout[data-fold="-"] .dohc-callout-body {
+.dohc-callout-body:has(> .dohc-callout-header > .dohc-callout-fold[aria-expanded="false"]) {
   padding-bottom: 6px;
 }
 
@@ -2923,7 +2869,7 @@ body {
   transform: rotate(90deg);
   @apply transition-[transform] duration-(--dohc-duration-move);
 }
-.dohc-callout[data-fold="-"] .dohc-callout-chevron {
+.dohc-callout-fold[aria-expanded="false"] .dohc-callout-chevron {
   transform: rotate(0deg);
 }
 
@@ -2953,12 +2899,7 @@ body {
   border: 0;
   border-radius: 5px;
   background: transparent;
-  /* Label text needs to clear 4.5:1 (WCAG AA) on the 8%-tinted callout
-   * background in both themes. --dohc-callout-accent (esp. the default
-   * note/info blue) does not: ~3.4:1 light / ~3.7:1 dark. --dohc-ink does
-   * for every type in both themes (14.5–16:1). The accent stays on the
-   * icon, left bar, chevron, and hover fill, which are
-   * decorative/graphical (3:1 threshold) or non-text. */
+  /* Keep the label legible against every callout tint. */
   color: var(--dohc-ink);
   font: inherit;
   font-size: 12px;
@@ -3001,6 +2942,7 @@ body {
   content-visibility: visible;
 }
 .dohc-callout-type-option {
+  --dohc-callout-accent: var(--dohc-subtle);
   display: flex;
   width: 100%;
   align-items: center;
@@ -3020,22 +2962,7 @@ body {
   width: 13px;
   height: 13px;
   flex: 0 0 auto;
-  color: var(--dohc-subtle);
-}
-.dohc-callout-type-option[data-callout-type="tip"] .dohc-callout-type-option-icon {
-  color: var(--dohc-success);
-}
-.dohc-callout-type-option[data-callout-type="info"] .dohc-callout-type-option-icon {
-  color: var(--dohc-accent);
-}
-.dohc-callout-type-option[data-callout-type="warning"] .dohc-callout-type-option-icon {
-  color: var(--dohc-warning);
-}
-.dohc-callout-type-option[data-callout-type="danger"] .dohc-callout-type-option-icon {
-  color: var(--dohc-danger);
-}
-.dohc-callout-type-option[data-callout-type="quote"] .dohc-callout-type-option-icon {
-  color: var(--dohc-muted);
+  color: var(--dohc-callout-accent);
 }
 .dohc-callout-type-option:hover {
   @apply bg-hover;
@@ -3069,13 +2996,9 @@ body {
   color: var(--dohc-subtle);
   font-weight: 500;
 }
-.dohc-callout-title-input:focus {
-  outline: none;
-}
 
 /* Highlight mark: soft warning-family tint with ink text (warm-paper
  * calibrated), legible in both themes. */
-mark.dohc-highlight,
 .dohc-highlight {
   background: color-mix(in srgb, var(--dohc-warning) 30%, transparent);
   color: var(--dohc-ink);
@@ -3146,8 +3069,6 @@ mark.dohc-highlight,
 .dohc-mermaid-preview--skipped .dohc-mermaid-preview-status {
   border: 1px solid var(--dohc-line);
   background: var(--dohc-panel-2);
-  /* subtle-on-panel-2 fails WCAG AA at this size (light 3.46:1, dark
-   * 4.16:1). muted clears AA in both themes (light 6.37:1, dark 7.28:1). */
   color: var(--dohc-muted);
 }
 
@@ -3216,21 +3137,18 @@ mark.dohc-highlight,
 
 /* Empty math (e.g. a freshly inserted `$$` block) shows a calm hint so it is
  * visible and clickable instead of collapsing to nothing. */
-.dohc-math--empty .dohc-math__preview::after,
 .dohc-math__preview.dohc-math--empty::after {
   content: 'Empty math. Click to edit.';
   color: var(--dohc-subtle);
   font-size: 12px;
   font-style: italic;
 }
-.dohc-math-inline.dohc-math--empty .dohc-math__preview::after,
 .dohc-math-inline .dohc-math__preview.dohc-math--empty::after {
   content: 'math';
 }
 
 /* Invalid TeX: KaTeX paints its own error text in --dohc-math-error-color;
  * this adds a subtle underline so the warning reads at a glance. */
-.dohc-math--error .dohc-math__preview,
 .dohc-math__preview.dohc-math--error {
   color: var(--dohc-math-error-color);
   text-decoration: underline wavy var(--dohc-math-error-color);
@@ -3255,10 +3173,6 @@ mark.dohc-highlight,
   padding: 2px 6px;
   box-sizing: border-box;
 }
-.dohc-math__source:focus {
-  outline: none;
-  border-color: var(--dohc-muted);
-}
 textarea.dohc-math__source {
   display: block;
   width: 100%;
@@ -3269,14 +3183,6 @@ textarea.dohc-math__source {
 }
 input.dohc-math__source {
   min-width: 8ch;
-}
-
-@utility dohc-focus-input {
-  &:focus {
-    outline: none;
-    border-color: var(--dohc-muted);
-    box-shadow: inset 0 -1px 0 var(--dohc-muted);
-  }
 }
 
 @utility dohc-section-label {

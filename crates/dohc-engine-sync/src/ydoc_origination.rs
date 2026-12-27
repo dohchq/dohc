@@ -353,9 +353,7 @@ fn originate_ydoc_base_inner(
     else {
         return Ok(BaseOrigination::NothingToDo);
     };
-    // The decline is reported, not silent: it is the one branch here a
-    // user can act on, and it is indistinguishable from the four benign ones
-    // unless it says so.
+    // Report this decline because the user can act on it.
     if encoded.base.len() > dohc_engine_collab::limits::MAX_YDOC_UPDATE_BYTES {
         let mut declined = SharingDeclined {
             object_id: key.object_id.clone(),

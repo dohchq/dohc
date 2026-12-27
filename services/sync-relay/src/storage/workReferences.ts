@@ -14,9 +14,9 @@ import {
   filterOpForShare,
   pathVisibleThroughShare,
   targetVersionId,
-  type ChatShareThreadResolver,
 } from "../shareFilter";
 import { LINK_CHAT_ORIGIN_PREFIX, SHARE_MEMBER_ORIGIN_PREFIX } from "../relayLogInputs";
+import { chatShareResolver } from "./chatShareResolver";
 import type { StorageContext } from "./context";
 import { objectCurrentPath } from "./objectIndex";
 
@@ -69,18 +69,6 @@ export type WorkReferenceRead =
 const unavailable = { status: "unavailable" } as const;
 const validReference = (reference: string) => /^[A-Za-z0-9_-]{43}$/.test(reference);
 const targetJson = (target: WorkTarget) => stableJsonStringify(target);
-
-function chat(storage: StorageContext, workspaceId: string): ChatShareThreadResolver {
-  return {
-    channelKind: (id) => storage.findChannelCreateKind(workspaceId, id),
-    threadChannelWireId: (id) => storage.findThreadCreateChannelWireId(workspaceId, id),
-    threadFileBinding: (id) => storage.findThreadCreateFileBinding(workspaceId, id),
-    objectCurrentPath: (id) => storage.objectCurrentPath(workspaceId, id),
-    objectIdAtPath: (path) => storage.objectIdAtPath(workspaceId, path),
-    messageDeleted: (threadId, messageId) =>
-      storage.messageDeleted(workspaceId, threadId, messageId),
-  };
-}
 
 export type DatasetReferenceAccess = ReadonlyMap<string, () => boolean>;
 
@@ -260,7 +248,9 @@ function scope(
     if (!object) return null;
     objectId = String(object);
   } else objectId = target.objectId;
-  const moment = storage.objectMoment({ workspaceId, versionId: target.versionId, objectId });
+  // An owner's computer can link a file whose first change main refused.
+  const ofObject = { workspaceId, versionId: target.versionId, objectId };
+  const moment = storage.objectMoment({ ...ofObject, orRefused: true });
   const snapshot = moment
     ? null
     : snapshotObject(storage, workspaceId, target.versionId, "object_id", objectId);
@@ -292,6 +282,45 @@ function scope(
     path: lastPath == null ? null : String(lastPath),
     live,
   };
+}
+
+/**
+ * A file on main that its owner has not sent. A file over 10 MB is sent after everything
+ * else, and only to a server that takes it, so the owner's other computers learn early
+ * which file a widget shows. Everyone else reads only files the server has.
+ */
+function unsentFile(target: WorkTarget): Scope | null {
+  return target.kind === "file" && target.versionId === "main"
+    ? { versionId: target.versionId, objectId: target.objectId, path: null, live: false }
+    : null;
+}
+
+function storedInParts(storage: StorageContext, workspaceId: string, current: Scope): boolean {
+  if (!storage.largeFiles.present || !current.live || !current.path) return false;
+  return !!storage.db
+    .prepare(`SELECT 1 FROM sync_relay_current_files f
+    JOIN sync_relay_file_layouts l ON l.workspace_id=f.workspace_id AND l.sha256=f.blob_sha256
+    WHERE f.workspace_id=? AND f.version_id=? AND f.path=?`)
+    .get(workspaceId, current.versionId, current.path);
+}
+
+/** A live file in this version, or the owner's early reference to one still to come. */
+export function largeFileDelivery(
+  storage: StorageContext,
+  workspaceId: string,
+  versionId: string,
+  objectId: string,
+) {
+  const current = scope(storage, workspaceId, { kind: "file", versionId, objectId });
+  if (current) return storedInParts(storage, workspaceId, current) ? "sent" : null;
+  // Only the large-file sender may register a file that has never had a path.
+  const pending = storage.db
+    .prepare(`SELECT 1 FROM sync_relay_work_reference_scopes s
+    JOIN sync_relay_work_references r ON r.reference=s.reference AND r.workspace_id=s.workspace_id
+    WHERE s.workspace_id=? AND s.version_id=? AND s.object_id=? AND s.last_path IS NULL
+    AND s.deleted=1 AND json_extract(r.target_json,'$.kind')='file' LIMIT 1`)
+    .get(workspaceId, versionId, objectId);
+  return pending ? "pending" : null;
 }
 
 /** Checks the app object without making its owner-only mapping readable through a share. */
@@ -356,7 +385,7 @@ function readable(
         authorId: "reference",
         createdAtMs: 0,
       }),
-      chat(storage, workspaceId),
+      chatShareResolver(storage, workspaceId),
     ).allowed;
   }
   // A chat reads only through a share of that chat.
@@ -375,7 +404,7 @@ function readable(
           slug: "",
           createdAtMs: 0,
         }),
-        chat(storage, workspaceId),
+        chatShareResolver(storage, workspaceId),
         "chat",
       ).allowed
     );
@@ -387,7 +416,8 @@ function readable(
     !!files &&
     targetVersionId(files) === current.versionId &&
     current.path !== null &&
-    pathVisibleThroughShare(files, current.path)
+    pathVisibleThroughShare(files, current.path) &&
+    !storedInParts(storage, workspaceId, current)
   );
 }
 
@@ -423,6 +453,7 @@ export function registerWorkReferencesInTransaction(
     userId: string;
     references: readonly WorkReferenceMapping[];
     deferMissing?: boolean;
+    pendingLargeFiles?: boolean;
     datasetAccess?: DatasetReferenceAccess;
   },
 ): string[] {
@@ -445,7 +476,9 @@ export function registerWorkReferencesInTransaction(
       registered.push(mapping.reference);
       continue;
     }
-    const current = scope(storage, input.workspaceId, mapping.target, input.datasetAccess);
+    const current =
+      scope(storage, input.workspaceId, mapping.target, input.datasetAccess) ??
+      (input.deferMissing && input.pendingLargeFiles ? unsentFile(mapping.target) : null);
     if (!current && input.deferMissing) continue;
     if (!current) throw notFound();
     insert(storage, input.workspaceId, mapping, input.userId, current);
@@ -739,7 +772,6 @@ export async function listWorkReferences(
     identityKey?: string | Uint8Array;
   },
 ): Promise<{ references: WorkReferenceMapping[]; nextAfter: string; hasMore: boolean }> {
-  const observed: Parameters<typeof indexReceivedWorkTargets>[1][number][] = [];
   const owner =
     input.reader.kind === "user" &&
     storage.workspaces.isOwnedBy(input.workspaceId, input.reader.userId);
@@ -795,32 +827,7 @@ export async function listWorkReferences(
     }
   }
   if (!/^\d+$/.test(after) || !Number.isSafeInteger(Number(after))) throw notFound();
-  let scanAfter = Number(after),
-    scanned = 0,
-    exhausted = false;
-  const proofs = new Map<string, () => boolean>();
-  const admitted: { seq: number; mapping: WorkReferenceMapping }[] = [];
-  const mappingAt = (
-    row: { reference: unknown; target_json: unknown; created_at_ms: unknown },
-    datasetAccess: DatasetReferenceAccess,
-  ): WorkReferenceMapping | null => {
-    const target = decodeWorkTarget(JSON.parse(String(row.target_json)));
-    if (owner)
-      return { reference: String(row.reference), target, createdAtMs: Number(row.created_at_ms) };
-    const resolved = resolveIn(
-      storage,
-      { ...input, reference: String(row.reference) },
-      observed,
-      datasetAccess,
-    );
-    return resolved.status === "found"
-      ? {
-          reference: resolved.reference,
-          target: resolved.target,
-          createdAtMs: resolved.createdAtMs,
-        }
-      : null;
-  };
+  let scanAfter = Number(after);
   const checkAuthority = () => {
     if (authorize() !== shareVersion) throw new StaleReferenceCollection();
   };
@@ -842,6 +849,30 @@ export async function listWorkReferences(
       return { references, nextAfter, hasMore };
     });
   }
+  let scanned = 0;
+  let exhausted = false;
+  const observed: Parameters<typeof indexReceivedWorkTargets>[1][number][] = [];
+  const proofs = new Map<string, () => boolean>();
+  const admitted: { seq: number; mapping: WorkReferenceMapping }[] = [];
+  const mappingAt = (
+    row: Record<string, unknown>,
+    datasetAccess: DatasetReferenceAccess,
+  ): WorkReferenceMapping | null => {
+    decodeWorkTarget(JSON.parse(String(row.target_json)));
+    const resolved = resolveIn(
+      storage,
+      { ...input, reference: String(row.reference) },
+      observed,
+      datasetAccess,
+    );
+    return resolved.status === "found"
+      ? {
+          reference: resolved.reference,
+          target: resolved.target,
+          createdAtMs: resolved.createdAtMs,
+        }
+      : null;
+  };
   while (admitted.length <= WORK_REFERENCE_BATCH && scanned < WORK_REFERENCE_SCAN_LIMIT) {
     const limit = Math.min(WORK_REFERENCE_BATCH, WORK_REFERENCE_SCAN_LIMIT - scanned);
     const rows = storage.readLiveAuthority(() => {
@@ -856,19 +887,17 @@ export async function listWorkReferences(
       exhausted = true;
       break;
     }
-    const datasetAccess = owner
-      ? proofs
-      : await prepareDatasetAccess(
-          storage,
-          input.workspaceId,
-          input.reader,
-          rows.map((row) => decodeWorkTarget(JSON.parse(String(row.target_json)))),
-        );
+    const datasetAccess = await prepareDatasetAccess(
+      storage,
+      input.workspaceId,
+      input.reader,
+      rows.map((row) => decodeWorkTarget(JSON.parse(String(row.target_json)))),
+    );
     storage.readLiveAuthority(() => {
       checkAuthority();
       for (const row of rows) {
         scanAfter = Number(row.seq);
-        const mapping = mappingAt(row as Parameters<typeof mappingAt>[0], datasetAccess);
+        const mapping = mappingAt(row, datasetAccess);
         if (mapping) {
           const proof = datasetAccess.get(String(row.target_json));
           if (proof) proofs.set(String(row.target_json), proof);
@@ -890,29 +919,31 @@ export async function listWorkReferences(
           `SELECT reference,target_json,created_at_ms FROM sync_relay_work_references WHERE reference=?`,
         )
         .get(row.mapping.reference);
-      const mapping = stored && mappingAt(stored as Parameters<typeof mappingAt>[0], proofs);
+      const mapping = stored && mappingAt(stored, proofs);
       return mapping ? [{ seq: row.seq, mapping }] : [];
     });
     const visible = authorized.slice(0, WORK_REFERENCE_BATCH);
     const lookahead = authorized.length > WORK_REFERENCE_BATCH;
     const hasMore = lookahead || (!exhausted && scanned === WORK_REFERENCE_SCAN_LIMIT);
     const position = String(lookahead ? visible.at(-1)!.seq : scanAfter);
-    let nextAfter = position;
-    if (!owner) {
-      const plaintext = position.padStart(16, "0") + shareVersion;
-      const nonce = randomBytes(12);
-      const cipher = createCipheriv("aes-256-gcm", key!, nonce);
-      cipher.setAAD(Buffer.from(identity));
-      const bytes = Buffer.concat([cipher.update(plaintext, "utf8"), cipher.final()]);
-      nextAfter = Buffer.concat([nonce, cipher.getAuthTag(), bytes]).toString("base64url");
-    }
+    const plaintext = position.padStart(16, "0") + shareVersion;
+    const nonce = randomBytes(12);
+    const cipher = createCipheriv("aes-256-gcm", key!, nonce);
+    cipher.setAAD(Buffer.from(identity));
+    const bytes = Buffer.concat([cipher.update(plaintext, "utf8"), cipher.final()]);
+    const nextAfter = Buffer.concat([nonce, cipher.getAuthTag(), bytes]).toString("base64url");
     return { references: visible.map((row) => row.mapping), nextAfter, hasMore };
   });
   indexReceivedWorkTargets(storage, observed);
   return page;
 }
 
-function refreshScope(storage: StorageContext, reference: string, current: Scope): void {
+function refreshScope(
+  storage: StorageContext,
+  reference: string,
+  current: Scope,
+  republish = false,
+): void {
   const stored = storage.db
     .prepare(
       `SELECT version_id,object_id,last_path,deleted FROM sync_relay_work_reference_scopes WHERE reference=?`,
@@ -921,6 +952,7 @@ function refreshScope(storage: StorageContext, reference: string, current: Scope
   if (!stored) throw notFound();
   const path = current.path ?? stored.last_path;
   if (
+    !republish &&
     stored.version_id === current.versionId &&
     stored.object_id === current.objectId &&
     stored.last_path === path &&
@@ -945,6 +977,7 @@ export function updateWorkReferenceScopes(
   objectId: string,
   versionId: string,
   path: string | null,
+  becameShareable: boolean,
 ): void {
   const rows = storage.db
     .prepare(
@@ -952,10 +985,15 @@ export function updateWorkReferenceScopes(
     )
     .all(workspaceId, versionId, objectId);
   for (const row of rows)
-    refreshScope(storage, String(row.reference), {
-      versionId,
-      objectId,
-      path,
-      live: path !== null,
-    });
+    refreshScope(
+      storage,
+      String(row.reference),
+      {
+        versionId,
+        objectId,
+        path,
+        live: path !== null,
+      },
+      becameShareable,
+    );
 }

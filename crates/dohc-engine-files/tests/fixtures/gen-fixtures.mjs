@@ -6,10 +6,7 @@
 //   node crates/dohc-engine-files/tests/fixtures/gen-fixtures.mjs
 //   DOHC_FIXTURE_OUT=<directory> node crates/dohc-engine-files/tests/fixtures/gen-fixtures.mjs
 //
-// The oracle is TypeScript, so this registers tsx itself rather than requiring
-// the caller to run it under `tsx` — the same shape the dohc-engine-collab and
-// dohc-engine-sync generators use, so the fixture drift check runs all three
-// with plain node.
+// Register tsx here so the fixture drift check can run this generator with plain Node.
 //
 // ## Which floor inputs this fixture may use
 //

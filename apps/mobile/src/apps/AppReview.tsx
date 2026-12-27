@@ -9,6 +9,7 @@ import { useSafeAreaInsets } from "react-native-safe-area-context";
 import { useAccountStores } from "../account/AccountProvider";
 import { Button } from "../account/Button";
 import { ProblemLine } from "../account/ProblemLine";
+import { formatDay } from "../dateFormat";
 import { confirm } from "../confirm";
 import { ActionPill } from "../notices/ActionPill";
 import { requestGenerations, ServerError, shownProblem } from "../server/client";
@@ -31,20 +32,6 @@ import { Rotating } from "../Rotating";
 // phone, as an account-wide approval's way back. Answers land only while their request is the latest and their sign-in
 // and workspace are still open. Errors show in place, as on any screen outside the tabs.
 
-let publishedOffset = Number.NaN;
-let publishedDate: Intl.DateTimeFormat;
-const publishedOn = (ms: number) => {
-  const offset = new Date().getTimezoneOffset();
-  if (offset !== publishedOffset) {
-    publishedOffset = offset;
-    publishedDate = new Intl.DateTimeFormat(undefined, {
-      year: "numeric",
-      month: "short",
-      day: "numeric",
-    });
-  }
-  return publishedDate.format(ms);
-};
 export function AppReviewScreen() {
   const { id } = useLocalSearchParams<{ id?: string }>();
   const { apps, runner } = useAccountStores();
@@ -297,7 +284,6 @@ function Review({
   const tag = (text: string | null) =>
     text ? <Text style={[styles.mark, { color: theme.warning }]}> {text}</Text> : null;
   const controls = reviewControls(review);
-  const revocable = !review.restorable && controls.revoke;
   const working =
     running === "open"
       ? documentWords.opening
@@ -305,7 +291,7 @@ function Review({
         ? (controls.approving ?? undefined)
         : undefined;
   const checking =
-    !busy && !state.fresh && reading && (controls.open || !!controls.approve || revocable);
+    !busy && !state.fresh && reading && (controls.open || !!controls.approve || controls.revoke);
   return (
     <ScrollView
       contentInsetAdjustmentBehavior="automatic"
@@ -334,7 +320,7 @@ function Review({
         <Text style={[styles.note, { color: theme.muted }]}>{appWords.restoreNote}</Text>
       ) : null}
       <Text style={[styles.note, { color: theme.muted }]}>
-        {appWords.published(publishedOn(review.createdAtMs))}
+        {appWords.published(formatDay(review.createdAtMs))}
       </Text>
       {review.agent ? (
         <Text style={[styles.note, { color: theme.muted }]}>
@@ -349,7 +335,7 @@ function Review({
       {controls.approve ? (
         <Button label={controls.approve} onPress={approve} disabled={waiting} busy={working} />
       ) : null}
-      {revocable ? (
+      {controls.revoke ? (
         <View style={styles.row}>
           <ActionPill
             label={running === "revoke" ? appWords.revoking : appWords.revoke}
@@ -361,9 +347,9 @@ function Review({
       ) : null}
       {checking ? <CheckingLine /> : null}
       {failure ? (
-        <ProblemLine text={failure.text} onRetry={failure.retry} />
+        <ProblemLine text={failure.text} onRetry={waiting ? undefined : failure.retry} />
       ) : stoppedHere ? (
-        <ProblemLine text={appWords.stopped} onRetry={open} />
+        <ProblemLine text={appWords.stopped} onRetry={waiting ? undefined : open} />
       ) : null}
 
       <Text style={[styles.heading, { color: theme.ink }]} accessibilityRole="header">
@@ -407,7 +393,7 @@ function Review({
             {appWords.earlierVersions}
           </Text>
           {review.previousVersions.map((prev) => {
-            const approved = appWords.approvedOn(publishedOn(prev.approvedAtMs));
+            const approved = appWords.approvedOn(formatDay(prev.approvedAtMs));
             const rev = appWords.sourceRevision(shortVersion(prev));
             const params = {
               id: prev.publicationId,

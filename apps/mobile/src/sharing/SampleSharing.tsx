@@ -90,10 +90,9 @@ export function SampleSharing() {
         addNotice({
           id: `end-${share.shareId}-${Date.now()}`,
           senderKind: null,
-          senderLabel: "",
           title,
           body,
-          minutesAgo: 0,
+          atMs: Date.now(),
           read: false,
           retry: true,
           dismissible: true,

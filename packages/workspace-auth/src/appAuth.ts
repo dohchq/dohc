@@ -8,7 +8,7 @@ import {
   timingSafeEqual,
 } from "node:crypto";
 import { canonicalIpAddress, senderAddressKey } from "@dohc/service-http";
-import type { Pool, PoolClient } from "pg";
+import type { Pool, PoolClient, QueryConfig } from "pg";
 import { appSignInCodeEmail } from "./email";
 import { normalizeEmail } from "./signUp";
 import type { SendEmail } from "./smtp";
@@ -321,6 +321,10 @@ export function createAppAuth(options: {
 
 export type AppAuth = ReturnType<typeof createAppAuth>;
 
+// Deleting 300,000 app users took 8 seconds, longer than the pool lets a statement run, and trying again would take
+// as long. Without its own limit, an account whose apps have that many could never be deleted.
+const PURGE_TIMEOUT_MS = 60_000;
+
 /** Deletes every app user, session, and code of these workspaces. */
 export async function purgeAppSignInWorkspaces(
   pool: Pool,
@@ -329,23 +333,40 @@ export async function purgeAppSignInWorkspaces(
   const ids = [...new Set(workspaceIds)];
   if (ids.length === 0) return;
   await ignoringMissingTables(() =>
-    pool.query(
-      `with users as (delete from app_auth_users where workspace_id = any($1::text[]))
-       delete from app_auth_codes where workspace_id = any($1::text[])`,
-      [ids],
-    ),
+    inTransaction(pool, async (client) => {
+      await client.query(`set local statement_timeout = ${PURGE_TIMEOUT_MS}`);
+      const purge: QueryConfig & { query_timeout: number } = {
+        text: `with users as (delete from app_auth_users where workspace_id = any($1::text[]))
+          delete from app_auth_codes where workspace_id = any($1::text[])`,
+        values: [ids],
+        query_timeout: PURGE_TIMEOUT_MS,
+      };
+      return { keep: true, result: await client.query(purge) };
+    }),
   );
 }
 
-/** Deletes expired sessions and codes, and limits with no request left in their window. */
+/** How many expired rows one statement deletes. */
+export const SWEEP_BATCH_ROWS = 5_000;
+
+/**
+ * Deletes expired sessions and codes, and limits with no request left in their window. Each batch is a statement of
+ * its own, so a sweep that a time limit stops keeps what it did, and the next one goes on from there.
+ */
 export async function sweepAppSignIns(pool: Pool): Promise<void> {
-  await ignoringMissingTables(() =>
-    pool.query(
-      `with sessions as (delete from app_auth_sessions where expires_at <= now()),
-         codes as (delete from app_auth_codes where expires_at <= now())
-       delete from app_auth_limits where expires_at <= now()`,
-    ),
-  );
+  await ignoringMissingTables(async () => {
+    for (const table of ["app_auth_sessions", "app_auth_codes", "app_auth_limits"]) {
+      let deleted: number | null;
+      do {
+        // Without the outer check, Postgres 17.5 also deletes a row that a request renews while this waits for it.
+        ({ rowCount: deleted } = await pool.query(
+          `delete from ${table} where expires_at <= now() and ctid = any(array(
+             select ctid from ${table} where expires_at <= now() order by expires_at limit $1))`,
+          [SWEEP_BATCH_ROWS],
+        ));
+      } while (deleted === SWEEP_BATCH_ROWS);
+    }
+  });
 }
 
 // A server whose operator hasn't applied migration 0008 has no app users to delete.

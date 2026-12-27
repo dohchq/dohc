@@ -1,3 +1,5 @@
+import * as ownership from "./worker-ownership.ts";
+import { transactions } from "./transaction.test-helper";
 import { createHash } from "node:crypto";
 import { privateFolder } from "./private-folder.test-helper";
 import { spawn } from "node:child_process";
@@ -72,17 +74,7 @@ async function fixture(
   db.exec(
     "PRAGMA journal_mode=WAL; PRAGMA synchronous=FULL; BEGIN IMMEDIATE; CREATE TABLE grants(allowed INTEGER); INSERT INTO grants VALUES(1); CREATE TABLE files(attached INTEGER); INSERT INTO files VALUES(0); COMMIT;",
   );
-  function transaction<T>(work: () => T): T {
-    db.exec("BEGIN IMMEDIATE");
-    try {
-      const result = work();
-      db.exec("COMMIT");
-      return result;
-    } catch (error) {
-      db.exec("ROLLBACK");
-      throw error;
-    }
-  }
+  const transaction = transactions(db);
   const journal = createDatasetJournal({ db, transaction });
   const scope = { workspaceId: "workspace", datasetId: "dataset" };
   const authorize = () => {
@@ -123,8 +115,9 @@ async function fixture(
   function invoke(
     input: DatasetInvocation["input"] = {},
     overrides: Partial<DatasetInvocation> = {},
+    target = supervisor,
   ) {
-    return supervisor.invoke({
+    return target.invoke({
       scope,
       tables: options.tables ?? ["items"],
       operation: "run",
@@ -207,6 +200,31 @@ function migration(
   };
 }
 
+it("removes each preview directory once when two retirements overlap", async () => {
+  const acquire = ownership.acquireSupervisorOwnership;
+  const removed: string[] = [];
+  const spy = vi.spyOn(ownership, "acquireSupervisorOwnership").mockImplementation(async (root) => {
+    const owner = await acquire(root);
+    return {
+      ...owner,
+      removeDirectory: async (path) => {
+        removed.push(path);
+        return owner.removeDirectory(path);
+      },
+    };
+  });
+  try {
+    const f = await fixture();
+    await f.supervisor.prepareMigration({ ...migration(f), authorityKey: "owner-v1" });
+    removed.length = 0;
+    await Promise.all([f.supervisor.retire(f.scope), f.supervisor.retire(f.scope)]);
+    expect(removed.length).toBeGreaterThan(0);
+    expect(new Set(removed).size).toBe(removed.length);
+  } finally {
+    spy.mockRestore();
+  }
+});
+
 it("rejects changed owner and stale data and replaces a discarded candidate without leaks", async () => {
   let balance = 0;
   const f = await fixture({
@@ -253,8 +271,6 @@ it("rejects changed owner and stale data and replaces a discarded candidate with
 function launcher(
   hook: (command: any, controls: { stop(): void; deliver(): void }) => void,
   observe?: (message: unknown) => void,
-  pids?: number[],
-  closedPids?: number[],
 ): AppRuntimeLauncher {
   return (options) => {
     const child = spawn(
@@ -268,8 +284,6 @@ function launcher(
         windowsHide: true,
       },
     );
-    pids?.push(child.pid!);
-    child.on("close", () => closedPids?.push(child.pid!));
     child.on("error", options.onError);
     child.on("close", options.onExit);
     child.on("message", (message) => {
@@ -291,22 +305,11 @@ function launcher(
 }
 
 it("retires active and queued operations after permanent deletion without reviving their worker", async () => {
-  let entered!: () => void;
-  const running = new Promise<void>((resolve) => {
-    entered = resolve;
-  });
-  const f = await fixture({
-    launch: launcher((command, controls) => {
-      if (command.command.kind === "prepare") {
-        entered();
-        return;
-      }
-      controls.deliver();
-    }),
-  });
+  const hold = holdFirstAction();
+  const f = await fixture({ launch: hold.launch });
   const first = f.invoke({ id: "first", value: "private" });
   const firstCheck = expect(first).rejects.toThrow();
-  await running;
+  await hold.holding;
   const queued = f.invoke({ id: "queued", value: "private" }, { idempotencyKey: "queued" });
   const queuedCheck = expect(queued).rejects.toMatchObject({
     name: "DatasetChangedError",
@@ -440,6 +443,51 @@ it("saves a batch as one event and receipt per row, and skips only the row that 
     revision: 1,
   });
   expect((await f.invoke({ id: "c", value: "3" }, { idempotencyKey: "c" })).revision).toBe(3);
+});
+
+it("keeps an earlier row error when another writer saves a later key", async () => {
+  let competing = false;
+  const f = await fixture({
+    transform: (journal) => ({
+      ...journal,
+      commitDrafts(drafts, authorize) {
+        if (competing) journal.commitDrafts(drafts.slice(0, 1), authorize);
+        return journal.commitDrafts(drafts, authorize);
+      },
+    }),
+  });
+  await f.invokeMany([{ id: "a", value: "1" }]);
+  competing = true;
+  const result = await f.invokeMany([
+    { id: "a", value: "different" },
+    { id: "b", value: "2" },
+  ]);
+  expect(result.rows).toMatchObject([{ kind: "failed" }, { kind: "not_run" }]);
+  expect(result.error).toMatchObject({ message: expect.stringContaining("different") });
+
+  const rolledBack = await f.invokeMany([
+    { id: "c", value: "3" },
+    { id: "a", value: "different" },
+  ]);
+  expect(rolledBack.rows).toEqual([{ kind: "not_run" }, { kind: "not_run" }]);
+  expect(rolledBack).not.toHaveProperty("error");
+
+  competing = false;
+  const stopped = await f.invokeMany([
+    { id: "a", value: "different" },
+    {
+      id: "d",
+      value: "4",
+      accountAndAttach() {
+        throw Error("quota full");
+      },
+    },
+  ]);
+  expect(stopped.rows).toMatchObject([
+    { kind: "failed" },
+    { kind: "failed", message: "quota full" },
+  ]);
+  expect(stopped.error).toMatchObject({ message: "quota full" });
 });
 
 it("answers rows that are already saved, and fails only a key reused for other values", async () => {
@@ -1224,9 +1272,7 @@ it.each(["full hash", "schema"])(
       const path = join(f.directory, "damaged.sqlite");
       await writeFile(path, bytes);
       const db = new DatabaseSync(path);
-      if (damage === "missing marker") db.exec("DROP TABLE dohc_applied");
-      else if (damage === "wrong marker") db.exec("UPDATE dohc_applied SET revision=99");
-      else db.exec("ALTER TABLE items ADD COLUMN unexpected TEXT");
+      db.exec("ALTER TABLE items ADD COLUMN unexpected TEXT");
       db.close();
       const damaged = await readFile(path),
         sha256 = createHash("sha256").update(damaged).digest("hex");
@@ -1262,18 +1308,7 @@ it.each(["full hash", "schema"])(
       },
     });
     cleanups.push(() => reopened.close());
-    const result = await reopened.invoke({
-      scope: f.scope,
-      tables: ["items"],
-      operation: "run",
-      caller: { kind: "owner" },
-      callerKey: "owner",
-      input: {},
-      idempotencyKey: "read",
-      payloadSha256: hash("{}"),
-      readOnly: true,
-      authorize: f.authorize,
-    });
+    const result = await f.invoke({}, { idempotencyKey: "read", readOnly: true }, reopened);
     expect(result.result).toEqual([{ id: "one", value: "saved" }]);
     expect(replayed).toEqual([1]);
     expect(errors).toHaveLength(1);
@@ -1325,19 +1360,11 @@ async function fourSavesHeld() {
   });
   cleanups.push(() => supervisor.close());
   const read = (datasetId: string, signal?: AbortSignal) =>
-    supervisor.invoke({
-      scope: { ...f.scope, datasetId },
-      tables: ["items"],
-      operation: "run",
-      caller: { kind: "owner" },
-      callerKey: "owner",
-      input: {},
-      idempotencyKey: "read",
-      payloadSha256: hash("{}"),
-      readOnly: true,
-      authorize: f.authorize,
-      signal,
-    });
+    f.invoke(
+      {},
+      { scope: { ...f.scope, datasetId }, idempotencyKey: "read", readOnly: true, signal },
+      supervisor,
+    );
   const cancel = new AbortController();
   const saving = Promise.all([..."ABCD"].map((datasetId) => read(datasetId)));
   await vi.waitFor(() => expect(held).toHaveLength(4), workerWait);
@@ -1462,18 +1489,7 @@ it("enforces the worker SQLite memory ceiling and serves the next call cleanly",
     }`,
   });
   await f.invoke({ id: "one", value: "saved" });
-  const bomb = f.supervisor.invoke({
-    scope: f.scope,
-    tables: ["items"],
-    operation: "bomb",
-    caller: { kind: "owner" },
-    callerKey: "owner",
-    input: {},
-    idempotencyKey: "bomb",
-    payloadSha256: hash("{}"),
-    readOnly: true,
-    authorize: f.authorize,
-  });
+  const bomb = f.invoke({}, { operation: "bomb", idempotencyKey: "bomb", readOnly: true });
   if (sqliteEnforcesHardHeap) {
     await expect(bomb).rejects.toMatchObject({
       name: "AppBackendRuntimeError",
@@ -1557,18 +1573,7 @@ it(
     });
     cleanups.push(() => reopened.close());
     const read = (input: { find?: string; id?: string; value?: string }) =>
-      reopened.invoke({
-        scope: f.scope,
-        tables: ["items"],
-        operation: "run",
-        caller: { kind: "owner" },
-        callerKey: "owner",
-        input,
-        idempotencyKey: JSON.stringify(input),
-        payloadSha256: hash(JSON.stringify(input)),
-        readOnly: !input.id,
-        authorize: f.authorize,
-      });
+      f.invoke(input, { idempotencyKey: JSON.stringify(input), readOnly: !input.id }, reopened);
     expect((await read({})).result).toEqual([{ id: "one", value: "saved", note: "migrated" }]);
     expect((await read({ find: "saved" })).result).toEqual(["one"]);
     // The search opened a second connection to the records. The next snapshot must still

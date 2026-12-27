@@ -1,7 +1,5 @@
 import { randomUUID } from "node:crypto";
-import { posix } from "node:path";
 import {
-  datasetBaseFolder,
   datasetColumnFields,
   parseDatasetDefinition,
   type DatasetColumnField,
@@ -12,7 +10,11 @@ import {
   migratedDatasetNumber,
 } from "@dohc/security-contract/dataset-conversion";
 import type { DatasetSchemaChange } from "@dohc/cli/dataset";
-import { generateDatasetSources } from "./datasetGenerator";
+import {
+  datasetRevisionSources,
+  generateDatasetSources,
+  setDatasetRevisionPaths,
+} from "./datasetGenerator";
 import {
   completeDatasetOperations,
   hasGeneratedDatasetOperations,
@@ -107,6 +109,29 @@ export function generateDatasetSchemaChange(input: {
   const numberMarks = input.numberMarks ?? { group: ",", decimal: "." };
   const original = input.revision.definition,
     generated = hasGeneratedDatasetOperations(input.operationSource, original);
+  function checkRowRules(field: DatasetColumnField) {
+    if (
+      original.operations.some(
+        (operation) =>
+          operation.rowFilter?.fieldId === field.fieldId ||
+          operation.rowStamp?.fieldId === field.fieldId,
+      )
+    )
+      throw new Error(
+        `${field.name} keeps each person's records separate. Remove its row rules in the Collection's source first.`,
+      );
+  }
+  function checkCustomRules(field: DatasetColumnField) {
+    if (generated) return;
+    const actions = original.operations
+      .filter((operation) => operation.fieldIds.includes(field.fieldId))
+      .map((operation) => operation.label)
+      .join(", ");
+    throw new DatasetSchemaChangeError(
+      `${field.name} uses custom rules${actions ? ` in ${actions}` : ""}. Update ${original.operationsPath}, then choose Review source change.`,
+      [original.operationsPath],
+    );
+  }
   let definition = structuredClone(original),
     schemaSql = input.schemaSql,
     migrationSql = "SELECT 1;",
@@ -130,7 +155,6 @@ export function generateDatasetSchemaChange(input: {
       // A button stores nothing and no operation lists it, so this revision
       // changes no SQL and no operation.
       table.fields.push({ fieldId: randomUUID(), name: change.name, type: "button" });
-      definition = parseDatasetDefinition(definition);
       summary = `Add ${change.name}`;
     } else if (change.kind === "changeField") {
       const field = table.fields.find((candidate) => candidate.fieldId === change.fieldId);
@@ -141,26 +165,8 @@ export function generateDatasetSchemaChange(input: {
         throw new Error(
           `${field.name} is a vector. Change it in the Collection's source, then choose Review source change.`,
         );
-      if (
-        original.operations.some(
-          (operation) =>
-            operation.rowFilter?.fieldId === field.fieldId ||
-            operation.rowStamp?.fieldId === field.fieldId,
-        )
-      )
-        throw new Error(
-          `${field.name} keeps each person's records separate. Remove its row rules in the Collection's source first.`,
-        );
-      if (!generated) {
-        const actions = original.operations
-          .filter((operation) => operation.fieldIds.includes(field.fieldId))
-          .map((operation) => operation.label)
-          .join(", ");
-        throw new DatasetSchemaChangeError(
-          `${field.name} uses custom rules${actions ? ` in ${actions}` : ""}. Update ${original.operationsPath}, then choose Review source change.`,
-          [original.operationsPath],
-        );
-      }
+      checkRowRules(field);
+      checkCustomRules(field);
       if (field.sqlColumn === table.primaryKey)
         throw new Error(
           "The record ID cannot change type or become optional. Choose another field.",
@@ -244,7 +250,6 @@ export function generateDatasetSchemaChange(input: {
       const field = table.fields[fieldIndex]!;
       if (field.type === "button") {
         table.fields.splice(fieldIndex, 1);
-        definition = parseDatasetDefinition(definition);
         summary = `Remove ${field.name}`;
       } else {
         if (field.sqlColumn === table.primaryKey)
@@ -253,16 +258,7 @@ export function generateDatasetSchemaChange(input: {
           throw new Error(
             `${field.name} is a vector. Remove it in the Collection's source, then choose Review source change.`,
           );
-        if (
-          original.operations.some(
-            (operation) =>
-              operation.rowFilter?.fieldId === field.fieldId ||
-              operation.rowStamp?.fieldId === field.fieldId,
-          )
-        )
-          throw new Error(
-            `${field.name} keeps each person's records separate. Remove its row rules in the Collection's source first.`,
-          );
+        checkRowRules(field);
         if (
           definition.tables.some((candidate) =>
             datasetColumnFields(candidate).some(
@@ -273,16 +269,7 @@ export function generateDatasetSchemaChange(input: {
           throw new Error(
             `${field.name} is used by related records. Remove the relation in the Collection's source first.`,
           );
-        if (!generated) {
-          const actions = original.operations
-            .filter((operation) => operation.fieldIds.includes(field.fieldId))
-            .map((operation) => operation.label)
-            .join(", ");
-          throw new DatasetSchemaChangeError(
-            `${field.name} uses custom rules${actions ? ` in ${actions}` : ""}. Update ${original.operationsPath}, then choose Review source change.`,
-            [original.operationsPath],
-          );
-        }
+        checkCustomRules(field);
         table.fields.splice(fieldIndex, 1);
         for (const operation of definition.operations) {
           if (operation.tableId !== table.tableId) continue;
@@ -355,15 +342,7 @@ export function generateDatasetSchemaChange(input: {
       summary = `Add ${field.name}`;
     }
   }
-  const base = datasetBaseFolder(original);
-  const directory = posix.join(base, "revisions", `${input.revision.revision + 1}-${randomUUID()}`);
-  definition.schemaPath = posix.join(directory, "schema.sql");
-  definition.operationsPath = posix.join(
-    directory,
-    `operations${posix.extname(original.operationsPath)}`,
-  );
-  const descriptorPath = posix.join(directory, "revision.json"),
-    migrationPath = posix.join(directory, "migration.sql");
+  setDatasetRevisionPaths(definition, input.revision.revision);
   const removedButton =
     change.kind === "removeField" &&
     original.tables
@@ -387,18 +366,12 @@ export function generateDatasetSchemaChange(input: {
           operationSource: input.operationSource,
         });
   return {
-    definition: next.definition,
-    schemaSql,
-    operationSource,
-    migrationSql,
-    descriptorPath,
-    migrationPath,
+    ...datasetRevisionSources({
+      definition: next.definition,
+      schemaSql,
+      operationSource,
+      migrationSql,
+    }),
     summary,
-    files: {
-      [descriptorPath]: JSON.stringify(next.definition, null, 2) + "\n",
-      [definition.schemaPath]: schemaSql,
-      [definition.operationsPath]: operationSource,
-      [migrationPath]: migrationSql,
-    },
   };
 }

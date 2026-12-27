@@ -1,3 +1,5 @@
+import { storedRun } from "./testStoredRun";
+import { budget, id, TABLE, STATUS } from "./testInvoices";
 import { describe, expect, it } from "vitest";
 import { datasetPrincipalKey } from "@dohc/security-contract/dataset-artifacts";
 import type { DatasetDefinition, DatasetRevision } from "@dohc/security-contract/dataset";
@@ -16,67 +18,21 @@ import {
   type DatasetUndoReach,
 } from "./datasetAutomationUndo";
 
-const id = (number: number) => `00000000-0000-4000-8000-${String(number).padStart(12, "0")}`;
-const TABLE = id(2),
-  STATUS = id(4),
-  NOTE = id(5),
+const NOTE = id(5),
   EDIT = id(11),
   LOOSE = id(12),
   READ = id(13),
   CREATE = id(14),
-  REMOVE = id(15),
-  ARCHIVE = id(16);
-const OTHER_TABLE = id(20),
-  OTHER_REMOVE = id(21);
+  REMOVE = id(15);
 const definition: DatasetDefinition = {
-  formatVersion: 1,
-  datasetId: id(1),
-  name: "Budget",
-  schemaPath: "Budget/schema.sql",
-  operationsPath: "Budget/operations.js",
-  tables: [
-    {
-      tableId: TABLE,
-      name: "Invoices",
-      sqlName: "invoices",
-      primaryKey: "id",
-      fields: [
-        { fieldId: id(3), name: "ID", sqlColumn: "id", type: "text", required: true, unique: true },
-        {
-          fieldId: STATUS,
-          name: "Status",
-          sqlColumn: "status",
-          type: "text",
-          required: true,
-          unique: false,
-        },
-        {
-          fieldId: NOTE,
-          name: "Note",
-          sqlColumn: "note",
-          type: "text",
-          required: false,
-          unique: false,
-        },
-      ],
-    },
-    {
-      tableId: OTHER_TABLE,
-      name: "Payments",
-      sqlName: "payments",
-      primaryKey: "id",
-      fields: [
-        {
-          fieldId: id(22),
-          name: "ID",
-          sqlColumn: "id",
-          type: "text",
-          required: true,
-          unique: true,
-        },
-      ],
-    },
-  ],
+  ...budget({
+    fieldId: NOTE,
+    name: "Note",
+    sqlColumn: "note",
+    type: "text",
+    required: false,
+    unique: false,
+  }),
   operations: [
     {
       operationId: EDIT,
@@ -129,28 +85,16 @@ const definition: DatasetDefinition = {
       readOnly: false,
       fieldIds: [],
     },
-    {
-      operationId: OTHER_REMOVE,
-      name: "payments.delete",
-      label: "Delete payment",
-      tableId: OTHER_TABLE,
-      kind: "delete",
-      access: "helper",
-      readOnly: false,
-      fieldIds: [],
-    },
   ],
 };
 const rules = { datasetId: definition.datasetId, revision: 2, revisionSha256: "r".repeat(64) };
-const revisionOf = (rulesNow: DatasetDefinition) =>
-  ({
-    ...rules,
-    definitionSha256: "",
-    schemaSha256: "",
-    operationsSha256: "",
-    definition: rulesNow,
-  }) satisfies DatasetRevision;
-const revision = revisionOf(definition);
+const revision: DatasetRevision = {
+  ...rules,
+  definitionSha256: "",
+  schemaSha256: "",
+  operationsSha256: "",
+  definition,
+};
 const NO_GRANTS: ReachDatasetGrants = { workspaceId: "workspace", grants: [] };
 const OWNER: ReachRoster = { kind: "owner", ownerUserId: "user-owner", grants: [] };
 const collection = { path: "Budget", name: "Budget" };
@@ -175,28 +119,11 @@ const anaMayDelete: ReachDatasetGrants = {
 };
 
 const run = (operationId: string): StoredRun => ({
+  ...storedRun("claim", "collection:Budget#close"),
   durableEffects: 1,
-  version: 13,
-  claimId: "claim",
-  automationId: "collection:Budget#close",
   definitionHash: "h",
   keySeed: "h-1",
-  startedAtMs: 1,
-  finishedAtMs: 1,
-  steps: [],
-  created: [],
-  replans: [],
-  undoRequests: [],
-  undoCalls: [],
-  undoCovers: [],
-  readableFields: null,
-  collections: [],
-  rules: null,
-  superseded: false,
-  undo: null,
-  undoKept: [],
   settled: true,
-  outcome: { state: "done" },
   applied: [
     {
       ordinal: 0,
@@ -311,7 +238,7 @@ describe("undo of a dataset run", () => {
 
   function recordsHost(
     records: Record<string, { version: number; values: Record<string, JsonValue> }>,
-    options: { rules?: DatasetDefinition; grants?: ReachDatasetGrants } = {},
+    grants: ReachDatasetGrants = NO_GRANTS,
   ) {
     const receipts = new Map<string, DatasetInvocationResult>();
     const writes: Array<Record<string, JsonValue>> = [];
@@ -346,7 +273,7 @@ describe("undo of a dataset run", () => {
       if (change.expectedVersion !== record.version)
         throw new AppBackendRuntimeError({ code: "stale_record", message: "stale" });
       let answer: DatasetInvocationResult;
-      if (operationId === REMOVE || operationId === ARCHIVE) {
+      if (operationId === REMOVE) {
         delete records[change.id];
         answer = {
           result: { id: change.id, version: change.expectedVersion, deleted: true },
@@ -366,15 +293,14 @@ describe("undo of a dataset run", () => {
       receipts.set(idempotencyKey, answer);
       return answer;
     };
-    const rulesNow = revisionOf(options.rules ?? definition);
     return {
       writes,
       sent,
       host: {
         invokeAsOwner,
-        revision: () => rulesNow,
+        revision: () => revision,
         resolves: () => true,
-        dataGrants: () => options.grants ?? NO_GRANTS,
+        dataGrants: () => grants,
       },
     };
   }
@@ -385,25 +311,24 @@ describe("undo of a dataset run", () => {
     before: string,
     after: string,
     version: number,
-    expectedVersion = version - 1,
   ): RunWrite => ({
     kind: "dataset-edit",
     rules,
     operationId,
     tableId: TABLE,
     recordId,
-    expectedVersion,
+    expectedVersion: version - 1,
     version,
     fields: [{ fieldId, field: "Field", before, after }],
   });
-  const created = (recordId: string, deletes: string[] = [REMOVE], tableId = TABLE): RunWrite => ({
+  const created = (recordId: string): RunWrite => ({
     kind: "dataset-created",
     rules,
     operationId: CREATE,
-    tableId,
+    tableId: TABLE,
     recordId,
     version: 1,
-    deletes,
+    deletes: [REMOVE],
   });
   const runOf = (keySeed: string, startedAtMs: number, writes: RunWrite[]): StoredRun => ({
     ...run(EDIT),
@@ -413,18 +338,38 @@ describe("undo of a dataset run", () => {
   });
 
   // The executor's order: the reverses and deletes of the confirmed preview are saved with the newest run before any is sent.
-  const confirm = async (
-    host: DatasetUndoHost,
-    runs: StoredRun[],
-    reach = alone,
-    chosen: Array<{ key: string; operationId: string }> = [],
-  ) => {
+  const confirm = async (host: DatasetUndoHost, runs: StoredRun[], reach = alone) => {
     const calls = (
       await planDatasetUndo(host, reach, "claim", runs, runs, new AbortController().signal)
-    ).send(chosen);
+    ).send([]);
     if (calls !== null) runs.at(-1)!.undoCalls.push(...calls);
     return calls;
   };
+
+  it("replays a partial undo without counting a field already restored before confirmation as changed", async () => {
+    const { writes, sent, host } = recordsHost({
+      a: { version: 4, values: { [STATUS]: "Open", [NOTE]: "After" } },
+    });
+    const runs = [
+      runOf("h-1", 1, [
+        edit(EDIT, "a", STATUS, "Open", "Paid", 2),
+        edit(EDIT, "a", NOTE, "Before", "After", 3),
+      ]),
+    ];
+    const expected = { ...none, reverted: 1 };
+    expect(await undo(host, runs)).toEqual(expected);
+    expect(await undo(host, runs)).toEqual(expected);
+    expect(writes).toEqual([{ [NOTE]: "Before" }]);
+    // The first attempt was stale. Only the adjusted request is saved and replayed.
+    expect(sent).toHaveLength(3);
+    expect(sent[0]?.input).toMatchObject({ expectedVersion: 3 });
+    expect(sent[1]?.input).toMatchObject({ expectedVersion: 4 });
+    expect(sent[2]).toMatchObject({
+      operationId: EDIT,
+      input: sent[1]!.input,
+      idempotencyKey: sent[1]!.idempotencyKey,
+    });
+  });
 
   it("keeps a field someone changed after the runs' last write to it, even where it matches an earlier write", async () => {
     const records = { a: { version: 4, values: { [STATUS]: "Paid" } } };
@@ -562,7 +507,7 @@ describe("undo of a dataset run", () => {
     expect(await confirm(denied.host, runs, withAna)).toEqual([]);
     // With her grant, both deletes qualify and are saved. Then she gains Edit
     // on the Collection again, as someone new, while the first delete is sent.
-    const granted = recordsHost(records, { grants: anaMayDelete });
+    const granted = recordsHost(records, anaMayDelete);
     expect(await confirm(granted.host, runs, withAna)).toHaveLength(2);
     let reads = 0;
     const bob = {
@@ -672,10 +617,9 @@ describe("undo of a dataset run's actions", () => {
     name: string,
     forward: number,
     undo?: JsonValue,
-    under = rules,
   ): RunWrite => ({
     kind: "dataset-action",
-    rules: under,
+    rules,
     operationId,
     tableId: TABLE,
     name,

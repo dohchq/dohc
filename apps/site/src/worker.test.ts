@@ -98,108 +98,60 @@ it("forwards allowed /telemetry/batch/ JSON payloads while stripping IP headers 
 
 it("refuses /telemetry/batch/ when unconfigured, wrong media type, wrong key, wrong method, wrong path, bad JSON, or oversized", async () => {
   const validBody = JSON.stringify({ api_key: ALLOWED_KEY, batch: [{ event: "app_launched" }] });
-  const jsonHeaders = { "content-type": "application/json; charset=utf-8" };
-  const unconfigured = await worker.fetch(
-    new Request("https://dohc.computer/telemetry/batch/", {
-      method: "POST",
-      headers: jsonHeaders,
-      body: validBody,
-    }),
-    { ASSETS: assets },
-  );
+  const endpoint = "https://dohc.computer/telemetry/batch/";
+  const env: Parameters<typeof worker.fetch>[1] = {
+    ASSETS: assets,
+    ALLOWED_TELEMETRY_KEYS: ALLOWED_KEY,
+  };
+  const post = ({
+    body = validBody,
+    contentType = "application/json; charset=utf-8",
+    url = endpoint,
+    config = env,
+  } = {}) =>
+    worker.fetch(
+      new Request(url, { method: "POST", headers: { "content-type": contentType }, body }),
+      config,
+    );
+  const unconfigured = await post({ config: { ASSETS: assets } });
   expect(unconfigured.status).toBe(503);
 
-  const wrongMediaType = await worker.fetch(
-    new Request("https://dohc.computer/telemetry/batch/", {
-      method: "POST",
-      headers: { "content-type": "text/plain; charset=utf-8" },
-      body: validBody,
-    }),
-    { ASSETS: assets, ALLOWED_TELEMETRY_KEYS: ALLOWED_KEY },
-  );
+  const wrongMediaType = await post({ contentType: "text/plain; charset=utf-8" });
   expect(wrongMediaType.status).toBe(415);
 
-  const wrongMethod = await worker.fetch(
-    new Request("https://dohc.computer/telemetry/batch/", { method: "GET" }),
-    { ASSETS: assets, ALLOWED_TELEMETRY_KEYS: ALLOWED_KEY },
-  );
+  const wrongMethod = await worker.fetch(new Request(endpoint), env);
   expect(wrongMethod.status).toBe(405);
   expect(wrongMethod.headers.get("allow")).toBe("POST");
 
-  const wrongPath = await worker.fetch(
-    new Request("https://dohc.computer/telemetry/e/", {
-      method: "POST",
-      headers: jsonHeaders,
-      body: validBody,
-    }),
-    { ASSETS: assets, ALLOWED_TELEMETRY_KEYS: ALLOWED_KEY },
-  );
+  const wrongPath = await post({ url: "https://dohc.computer/telemetry/e/" });
   expect(wrongPath.status).toBe(404);
 
-  const forbidden = await worker.fetch(
-    new Request("https://dohc.computer/telemetry/batch/", {
-      method: "POST",
-      headers: jsonHeaders,
-      body: JSON.stringify({ api_key: OTHER_KEY, batch: [{ event: "app_launched" }] }),
-    }),
-    { ASSETS: assets, ALLOWED_TELEMETRY_KEYS: ALLOWED_KEY },
-  );
+  const forbidden = await post({
+    body: JSON.stringify({ api_key: OTHER_KEY, batch: [{ event: "app_launched" }] }),
+  });
   expect(forbidden.status).toBe(403);
 
-  const badJson = await worker.fetch(
-    new Request("https://dohc.computer/telemetry/batch/", {
-      method: "POST",
-      headers: jsonHeaders,
-      body: "not-json",
-    }),
-    { ASSETS: assets, ALLOWED_TELEMETRY_KEYS: ALLOWED_KEY },
-  );
+  const badJson = await post({ body: "not-json" });
   expect(badJson.status).toBe(400);
 
-  const emptyBatch = await worker.fetch(
-    new Request("https://dohc.computer/telemetry/batch/", {
-      method: "POST",
-      headers: jsonHeaders,
-      body: JSON.stringify({ api_key: ALLOWED_KEY, batch: [] }),
-    }),
-    { ASSETS: assets, ALLOWED_TELEMETRY_KEYS: ALLOWED_KEY },
-  );
+  const emptyBatch = await post({ body: JSON.stringify({ api_key: ALLOWED_KEY, batch: [] }) });
   expect(emptyBatch.status).toBe(400);
   expect(await emptyBatch.text()).toContain("1 to 200 events (got 0 events)");
 
-  const oversized = await worker.fetch(
-    new Request("https://dohc.computer/telemetry/batch/", {
-      method: "POST",
-      headers: jsonHeaders,
-      body: "a".repeat(1_048_577),
-    }),
-    { ASSETS: assets, ALLOWED_TELEMETRY_KEYS: ALLOWED_KEY },
-  );
+  const oversized = await post({ body: "a".repeat(1_048_577) });
   expect(oversized.status).toBe(413);
   expect(await oversized.text()).toContain("1048576 bytes (got at least 1048577 bytes)");
 
-  const deepNested = await worker.fetch(
-    new Request("https://dohc.computer/telemetry/batch/", {
-      method: "POST",
-      headers: jsonHeaders,
-      body: `{"api_key":"${ALLOWED_KEY}","batch":[{"event":"x","properties":{"a":${"[".repeat(64)}1${"]".repeat(64)}}}]}`,
-    }),
-    { ASSETS: assets, ALLOWED_TELEMETRY_KEYS: ALLOWED_KEY },
-  );
+  const deepNested = await post({
+    body: `{"api_key":"${ALLOWED_KEY}","batch":[{"event":"x","properties":{"a":${"[".repeat(64)}1${"]".repeat(64)}}}]}`,
+  });
   expect(deepNested.status).toBe(400);
   expect(await deepNested.text()).toContain("32 levels (reached 33 levels)");
   expect(upstream).not.toHaveBeenCalled();
   expect(assets.fetch).not.toHaveBeenCalled();
 
   const protoBody = `{"api_key":"${ALLOWED_KEY}","batch":[{"event":"app_launched","properties":{"__proto__":{"keep":1},"$ip":"1.2.3.4"}}]}`;
-  const protoResponse = await worker.fetch(
-    new Request("https://dohc.computer/telemetry/batch/", {
-      method: "POST",
-      headers: jsonHeaders,
-      body: protoBody,
-    }),
-    { ASSETS: assets, ALLOWED_TELEMETRY_KEYS: ALLOWED_KEY },
-  );
+  const protoResponse = await post({ body: protoBody });
   expect(protoResponse.status).toBe(200);
   expect(upstream.mock.calls[0]![1].body).toContain('"__proto__":{"keep":1}');
   expect(upstream.mock.calls[0]![1].body).not.toContain('"$ip"');

@@ -5,7 +5,6 @@ import { basename, extname, join } from "node:path";
 import { fileURLToPath } from "node:url";
 
 const root = join(fileURLToPath(new URL(".", import.meta.url)), "..");
-const scanner = "scripts/check-brand.mjs";
 const skippedFiles = new Set(["Cargo.lock", "pnpm-lock.yaml"]);
 const textExtensions = new Set([
   ".css",
@@ -51,7 +50,7 @@ const trackedFiles = execFileSync("git", ["ls-files", "-z"], {
   .filter(Boolean);
 
 for (const path of trackedFiles) {
-  if (path === scanner || skippedFiles.has(path)) continue;
+  if (skippedFiles.has(path)) continue;
   const name = basename(path);
   const extension = extname(name).toLowerCase();
   const isEnvironmentExample = name.startsWith(".env") && name.endsWith(".example");

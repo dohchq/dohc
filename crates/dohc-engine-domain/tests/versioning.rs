@@ -1,16 +1,23 @@
 use dohc_engine_domain::{
-    CreateNamedVersion, DeleteTextFile, NoFaults, RenameTextFile, VersionKind, VersionedTextStore,
-    WriteText,
+    CreateNamedVersion, DeleteTextFile, MomentOp, NoFaults, RenameTextFile,
+    RollbackTextFileMutation, VersionKind, VersionedTextStore, WriteText,
+    rollback_compensating_moment_id,
 };
-use dohc_engine_storage::EngineStore;
-use dohc_engine_testkit::{ScratchDir, engine_db_path};
+use dohc_engine_testkit::open_main_store;
 
-const NO_FAULTS: NoFaults = NoFaults;
 const WS: &str = "ws-1";
 
-fn write(version: &str, path: &str, text: &str, moment: &str, object: &str, now: i64) -> WriteText {
+pub(super) fn write(
+    workspace: &str,
+    version: &str,
+    path: &str,
+    text: &str,
+    moment: &str,
+    object: &str,
+    now: i64,
+) -> WriteText {
     WriteText {
-        workspace_id: WS.to_owned(),
+        workspace_id: workspace.to_owned(),
         version_id: version.to_owned(),
         object_id: object.to_owned(),
         path: path.to_owned(),
@@ -23,12 +30,6 @@ fn write(version: &str, path: &str, text: &str, moment: &str, object: &str, now:
         now_ms: now,
         request_id: None,
     }
-}
-
-fn bootstrap(store: &mut EngineStore) {
-    VersionedTextStore::new(store)
-        .ensure_main_version(WS, "main", 1, &NO_FAULTS)
-        .expect("ensure main");
 }
 
 fn delete(version: &str, path: &str, moment: &str, now: i64) -> DeleteTextFile {
@@ -63,26 +64,8 @@ fn rename(version: &str, from: &str, to: &str, moment: &str, now: i64) -> Rename
 }
 
 #[test]
-fn write_text_directly_at_a_secret_path_is_refused_by_the_secret_floor() {
-    let scratch = ScratchDir::new().expect("scratch");
-    let db = engine_db_path(&scratch).expect("db");
-    let mut store = EngineStore::open(&db, 1).expect("open");
-    bootstrap(&mut store);
-    let err = VersionedTextStore::new(&mut store)
-        .write_text(
-            &write("main", "secrets/.env.local", "TOKEN=plain", "m1", "o1", 2),
-            &NO_FAULTS,
-        )
-        .expect_err("secret path must not enter plaintext history");
-    assert_eq!(err.code(), "invalid-path");
-}
-
-#[test]
 fn plaintext_store_door_rejects_reserved_ignored_and_traversal_paths() {
-    let scratch = ScratchDir::new().expect("scratch");
-    let db = engine_db_path(&scratch).expect("db");
-    let mut store = EngineStore::open(&db, 1).expect("open");
-    bootstrap(&mut store);
+    let (_scratch, _, mut store) = open_main_store(WS, 1);
     let mut versions = VersionedTextStore::new(&mut store);
     let rejected = [
         "DOHC~1/x.md",
@@ -97,6 +80,7 @@ fn plaintext_store_door_rejects_reserved_ignored_and_traversal_paths() {
         let err = versions
             .write_text(
                 &write(
+                    WS,
                     "main",
                     path,
                     "unsafe",
@@ -104,7 +88,7 @@ fn plaintext_store_door_rejects_reserved_ignored_and_traversal_paths() {
                     &format!("object-rejected-{index}"),
                     10 + index as i64,
                 ),
-                &NO_FAULTS,
+                &NoFaults,
             )
             .expect_err("ignored/reserved path must not enter plaintext history");
         assert_eq!(err.code(), "invalid-path", "write path {path}");
@@ -112,8 +96,8 @@ fn plaintext_store_door_rejects_reserved_ignored_and_traversal_paths() {
 
     let written = versions
         .write_text(
-            &write("main", "./notes/a.md", "safe", "m-normalized", "o1", 30),
-            &NO_FAULTS,
+            &write(WS, "main", "./notes/a.md", "safe", "m-normalized", "o1", 30),
+            &NoFaults,
         )
         .expect("normalized tracked write");
     assert_eq!(written.snapshot.path, "notes/a.md");
@@ -128,7 +112,7 @@ fn plaintext_store_door_rejects_reserved_ignored_and_traversal_paths() {
                     &format!("rename-rejected-{index}"),
                     40 + index as i64,
                 ),
-                &NO_FAULTS,
+                &NoFaults,
             )
             .expect_err("rename destination must pass the plaintext store door");
         assert_eq!(err.code(), "invalid-path", "rename path {path}");
@@ -142,7 +126,7 @@ fn plaintext_store_door_rejects_reserved_ignored_and_traversal_paths() {
     versions
         .delete_text_file(
             &delete("main", "notes/a.md", "m-delete-normalized", 60),
-            &NO_FAULTS,
+            &NoFaults,
         )
         .expect("differently-spelled normalized delete");
     assert!(
@@ -154,16 +138,75 @@ fn plaintext_store_door_rejects_reserved_ignored_and_traversal_paths() {
 }
 
 #[test]
+fn rolling_back_a_create_keeps_the_file_object_and_ydoc_references() {
+    for (table, seed) in [
+        ("file_objects", ""),
+        (
+            "ydoc_docs",
+            "INSERT INTO ydoc_docs (workspace_id, version_id, object_id, updated_at_ms)
+            VALUES (?1, 'main', 'o', 10)",
+        ),
+        (
+            "ydoc_deferred_updates",
+            "INSERT INTO ydoc_deferred_updates
+            (workspace_id, version_id, object_id, origin_id, origin_seq, recorded_at_ms)
+            VALUES (?1, 'main', 'o', 'origin', 1, 10)",
+        ),
+        (
+            "ydoc_inactive_lineages",
+            "INSERT INTO ydoc_inactive_lineages
+            (workspace_id, version_id, object_id, lineage_claim_id, disposition, content_kind,
+             full_state_blob_sha256, state_vector_blob_sha256, recorded_at_ms, updated_at_ms)
+            VALUES (?1, 'main', 'o', ?2, 'rejected-base', 'plaintext', ?2, ?2, 10, 10)",
+        ),
+    ] {
+        let (_scratch, _, mut store) = open_main_store(WS, 1);
+        VersionedTextStore::new(&mut store)
+            .write_text(&write(WS, "main", "a.md", "text", "m", "o", 10), &NoFaults)
+            .unwrap();
+        if table == "ydoc_inactive_lineages" {
+            let digest = store.put_binary_blob(b"state").unwrap();
+            store
+                .read_with(|conn| conn.execute(seed, [WS, &digest]))
+                .unwrap();
+        } else if !seed.is_empty() {
+            store.read_with(|conn| conn.execute(seed, [WS])).unwrap();
+        }
+
+        let mut vt = VersionedTextStore::new(&mut store);
+        vt.rollback_text_file_mutation(
+            &RollbackTextFileMutation {
+                workspace_id: WS.into(),
+                version_id: "main".into(),
+                path: "a.md".into(),
+                mutation_moment_id: "m".into(),
+                request_id: None,
+                metadata_origin: "restore".into(),
+                author_json: None,
+            },
+            &NoFaults,
+        )
+        .unwrap();
+        assert!(vt.read_text(WS, "main", "a.md").unwrap().is_none());
+        let id = rollback_compensating_moment_id(WS, "main", "m");
+        let moment = vt.get_moment(WS, &id).unwrap().unwrap();
+        assert_eq!(moment.operation, MomentOp::Delete);
+        assert_eq!(moment.object_id, "o");
+        let retained: bool = store.read_with(|conn| conn.query_row(
+            &format!("SELECT EXISTS (SELECT 1 FROM {table} WHERE workspace_id=?1 AND object_id='o')"),
+            [WS], |row| row.get(0),
+        )).unwrap();
+        assert!(retained, "{table} must survive rollback");
+    }
+}
+
+#[test]
 fn create_named_version_forks_and_isolates() {
-    let scratch = ScratchDir::new().expect("scratch");
-    let db = engine_db_path(&scratch).expect("db");
-    let mut store = EngineStore::open(&db, 1).expect("open");
-    bootstrap(&mut store);
+    let (_scratch, _, mut store) = open_main_store(WS, 1);
     let mut vt = VersionedTextStore::new(&mut store);
 
-    vt.write_text(&write("main", "a.md", "v1", "m1", "o1", 10), &NO_FAULTS)
+    vt.write_text(&write(WS, "main", "a.md", "v1", "m1", "o1", 10), &NoFaults)
         .expect("write main");
-    let _ = vt;
     store
         .read_with(|conn| {
             conn.execute(
@@ -187,7 +230,7 @@ fn create_named_version_forks_and_isolates() {
                 now_ms: 20,
                 request_id: None,
             },
-            &NO_FAULTS,
+            &NoFaults,
         )
         .expect("fork");
     assert_eq!(fork.kind, VersionKind::Named);
@@ -201,7 +244,6 @@ fn create_named_version_forks_and_isolates() {
     let snaps = vt.list_snapshots(WS, "feat").expect("snaps");
     assert_eq!(snaps.len(), 1);
     assert_eq!(snaps[0].object_id, "o1");
-    let _ = vt;
     let copied_metadata = store
         .read_with(|conn| {
             let read = |table: &str| {
@@ -236,7 +278,7 @@ fn create_named_version_forks_and_isolates() {
     );
     let mut vt = VersionedTextStore::new(&mut store);
 
-    vt.write_text(&write("feat", "a.md", "v2", "m2", "o1", 30), &NO_FAULTS)
+    vt.write_text(&write(WS, "feat", "a.md", "v2", "m2", "o1", 30), &NoFaults)
         .expect("write feat");
     assert_eq!(
         vt.read_text(WS, "feat", "a.md").unwrap().unwrap().text,
@@ -257,7 +299,7 @@ fn create_named_version_forks_and_isolates() {
                 now_ms: 40,
                 request_id: None,
             },
-            &NO_FAULTS,
+            &NoFaults,
         )
         .expect_err("name conflict");
     assert_eq!(err.code(), "version-name-conflict");

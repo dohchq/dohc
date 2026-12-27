@@ -16,6 +16,7 @@ import { request as httpsRequest } from "node:https";
 import { dirname, join } from "node:path";
 import { pathToFileURL } from "node:url";
 import { DatabaseSync } from "node:sqlite";
+import { pathExists } from "./pathExists";
 import { datasetBlobPath } from "@dohc/app-backend-runtime/dataset-blobs";
 
 /** One manifest for cold backups and sealed off-site snapshots. Every field comes from the completed copy. */
@@ -42,21 +43,12 @@ const manifestLimit = 64 * 1024;
 /** The release image records its source commit; a source checkout reports unknown. */
 export const relayRelease = () => process.env.DOHC_REVISION?.trim() || "unknown";
 
-async function exists(path: string): Promise<boolean> {
-  return stat(path).then(
-    () => true,
-    (error) => {
-      if (error.code === "ENOENT") return false;
-      throw error;
-    },
-  );
-}
-async function digest(path: string): Promise<string> {
+export async function digest(path: string): Promise<string> {
   const hash = createHash("sha256");
   for await (const chunk of createReadStream(path)) hash.update(chunk);
   return hash.digest("hex");
 }
-async function syncFile(path: string): Promise<void> {
+export async function syncFile(path: string): Promise<void> {
   // Windows rejects fsync on a read-only descriptor.
   const handle = await open(path, process.platform === "win32" ? "r+" : "r");
   try {
@@ -65,7 +57,7 @@ async function syncFile(path: string): Promise<void> {
     await handle.close();
   }
 }
-async function syncDirectory(path: string): Promise<void> {
+export async function syncDirectory(path: string): Promise<void> {
   // Windows cannot open directory handles for fsync through Node.
   if (process.platform !== "win32") await syncFile(path);
 }
@@ -105,7 +97,7 @@ export function relayDatabaseBlobs(db: DatabaseSync): RelayBlobRef[] {
   }
   return [...refs.values()];
 }
-function databaseBlobs(path: string): RelayBlobRef[] {
+export function databaseBlobs(path: string): RelayBlobRef[] {
   const db = new DatabaseSync(path, { readOnly: true });
   try {
     return relayDatabaseBlobs(db);
@@ -180,7 +172,7 @@ export function parseRelaySnapshotManifest(value: unknown): RelaySnapshotManifes
 /** Integrity of a standalone copy. The caller decides which identity it must carry. */
 export async function checkRelaySnapshotDatabase(path: string): Promise<void> {
   for (const suffix of ["-wal", "-shm", "-journal"]) {
-    if (await exists(path + suffix))
+    if (await pathExists(path + suffix))
       throw new Error("A completed relay snapshot must not have SQLite side files.");
   }
   const db = new DatabaseSync(path, { readOnly: true });
@@ -232,7 +224,7 @@ export async function describeRelaySnapshot(
 
 /** A read-only mount cannot create SQLite's WAL index; a stopped relay uses the cold backup instead. */
 async function requireRunningRelay(relayPath: string) {
-  if (!(await exists(relayPath + "-wal"))) {
+  if (!(await pathExists(relayPath + "-wal"))) {
     throw new Error("The relay must be running. While it is stopped, use backup instead.");
   }
 }
@@ -487,7 +479,7 @@ export async function openRelaySnapshot(
       throw new Error("The relay snapshot database does not match its manifest.");
     }
     for (const blob of databaseBlobs(databasePath))
-      if (!(await exists(datasetBlobPath(blobsPath, blob.workspaceId, blob.sha256))))
+      if (!(await pathExists(datasetBlobPath(blobsPath, blob.workspaceId, blob.sha256))))
         throw new Error("The relay snapshot is missing Collection files its database names.");
     if (count) await rename(blobsPath, join(outputDirectory, "dataset-blobs"));
     await rename(databasePath, join(outputDirectory, "relay.sqlite"));
@@ -664,7 +656,7 @@ export async function saveRelaySnapshot(
   await mkdir(directory, { recursive: true, mode: 0o700 });
   const destination = join(directory, snapshot.name),
     partial = `${destination}.partial`;
-  if (await exists(destination))
+  if (await pathExists(destination))
     throw new Error(
       "A snapshot with this name already exists. Existing snapshots are never replaced.",
     );
@@ -687,26 +679,28 @@ const loopback = (host: string) =>
   ["localhost", "[::1]"].includes(host) || /^127\.\d+\.\d+\.\d+$/.test(host);
 
 /** Off-site upload is opt-in. Returns undefined when no snapshot storage is configured. */
-export function snapshotStorageFromEnv(
+export const snapshotStorageFromEnv = (env: Record<string, string | undefined>) =>
+  storageFromEnv(env, "DOHC_SNAPSHOT_S3", "Snapshot storage");
+
+/** Reads the settings of an S3-compatible bucket that start with `prefix`. Undefined when none of them is set. */
+export function storageFromEnv(
   env: Record<string, string | undefined>,
+  prefix: string,
+  label: string,
 ): SnapshotStorage | undefined {
-  const names = [
-    "DOHC_SNAPSHOT_S3_ENDPOINT",
-    "DOHC_SNAPSHOT_S3_BUCKET",
-    "DOHC_SNAPSHOT_S3_ACCESS_KEY_ID",
-    "DOHC_SNAPSHOT_S3_SECRET_ACCESS_KEY",
-  ] as const;
+  const names = ["ENDPOINT", "BUCKET", "ACCESS_KEY_ID", "SECRET_ACCESS_KEY"].map(
+    (name) => `${prefix}_${name}`,
+  );
   const values = names.map((name) => env[name]?.trim() || undefined);
   if (values.every((value) => value === undefined)) return undefined;
   const missing = names.filter((_, index) => values[index] === undefined);
-  if (missing.length)
-    throw new Error(`Snapshot storage is partly configured. Set ${missing.join(", ")}.`);
+  if (missing.length) throw new Error(`${label} is partly configured. Set ${missing.join(", ")}.`);
   const [endpointValue, bucket, accessKeyId, secretAccessKey] = values as string[];
   let endpoint: URL;
   try {
     endpoint = new URL(endpointValue!);
   } catch {
-    throw new Error("Set DOHC_SNAPSHOT_S3_ENDPOINT to the storage service's HTTPS origin.");
+    throw new Error(`Set ${prefix}_ENDPOINT to the storage service's HTTPS origin.`);
   }
   if (
     endpoint.origin !== endpointValue ||
@@ -717,14 +711,14 @@ export function snapshotStorageFromEnv(
       (endpoint.protocol === "http:" && loopback(endpoint.hostname))
     )
   ) {
-    throw new Error("Set DOHC_SNAPSHOT_S3_ENDPOINT to the storage service's HTTPS origin.");
+    throw new Error(`Set ${prefix}_ENDPOINT to the storage service's HTTPS origin.`);
   }
   if (!/^[a-z0-9][a-z0-9.-]{1,61}[a-z0-9]$/.test(bucket!))
-    throw new Error("Set DOHC_SNAPSHOT_S3_BUCKET to a valid bucket name.");
+    throw new Error(`Set ${prefix}_BUCKET to a valid bucket name.`);
   return {
     endpoint,
     bucket: bucket!,
-    region: env.DOHC_SNAPSHOT_S3_REGION?.trim() || "auto",
+    region: env[`${prefix}_REGION`]?.trim() || "auto",
     accessKeyId: accessKeyId!,
     secretAccessKey: secretAccessKey!,
   };

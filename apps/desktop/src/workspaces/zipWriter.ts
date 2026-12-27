@@ -1,3 +1,5 @@
+import { crc32 } from "node:zlib";
+
 export interface ZipEntry {
   // Forward-slash relative path inside the archive ("notes/today.md").
   path: string;
@@ -11,23 +13,6 @@ export interface ZipEntry {
 // (file count / total bytes) belong to the caller that gathers entries.
 const MAX_ENTRIES = 0xffff;
 const MAX_U32 = 0xffffffff;
-
-// CRC-32 (IEEE 802.3, reflected polynomial 0xEDB88320) — the checksum every
-// zip reader verifies per entry. Table-driven; table built once at load.
-const CRC_TABLE = new Uint32Array(256);
-for (let n = 0; n < 256; n++) {
-  let c = n;
-  for (let k = 0; k < 8; k++) c = c & 1 ? 0xedb88320 ^ (c >>> 1) : c >>> 1;
-  CRC_TABLE[n] = c >>> 0;
-}
-
-export function crc32(data: Uint8Array): number {
-  let crc = 0xffffffff;
-  for (let i = 0; i < data.length; i++) {
-    crc = CRC_TABLE[(crc ^ data[i]!) & 0xff]! ^ (crc >>> 8);
-  }
-  return (crc ^ 0xffffffff) >>> 0;
-}
 
 // DOS date/time pair (the zip header's native timestamp). Years before the
 // epoch of the format (1980) clamp to it.

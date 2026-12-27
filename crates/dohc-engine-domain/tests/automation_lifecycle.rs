@@ -4,7 +4,7 @@ use dohc_engine_domain::{
     collections::add_created_record_in_tx, reconcile_collections_in_tx, subscribe_automation,
 };
 use dohc_engine_storage::EngineStore;
-use dohc_engine_testkit::{ScratchDir, engine_db_path};
+use dohc_engine_testkit::open_main_store;
 use serde_json::json;
 
 const WS: &str = "ws-automation-lifecycle";
@@ -12,29 +12,35 @@ const MAIN: &str = "main";
 const LIFECYCLE: &str = "collection:tasks#lifecycle";
 const ALPHA: &str = "rec_aaaaaaaaaaaaaaaaaaaaaaaaaa";
 const BETA: &str = "rec_bbbbbbbbbbbbbbbbbbbbbbbbbb";
-fn open_store(scratch: &ScratchDir) -> EngineStore {
-    let db = engine_db_path(scratch).expect("engine db path");
-    let mut store = dohc_engine_testkit::open_empty_store(&db, 1);
-    VersionedTextStore::new(&mut store)
-        .ensure_main_version(WS, MAIN, 1, &NoFaults)
-        .expect("main version");
-    store
-}
 
 fn subscribe(store: &mut EngineStore, automation_id: &str, now_ms: i64) {
+    set_kinds(
+        store,
+        automation_id,
+        &[AutomationChangeKind::Added, AutomationChangeKind::Removed],
+        now_ms,
+    );
+}
+
+fn set_kinds(
+    store: &mut EngineStore,
+    automation_id: &str,
+    kinds: &[AutomationChangeKind],
+    now_ms: i64,
+) -> bool {
     subscribe_automation(
         store,
         WS,
         &AutomationSubscription {
             automation_id: automation_id.to_owned(),
             prefix: "tasks".to_owned(),
-            kinds: vec![AutomationChangeKind::Added, AutomationChangeKind::Removed],
+            kinds: kinds.to_vec(),
             fields: None,
         },
         now_ms,
         &NoFaults,
     )
-    .expect("subscribe");
+    .expect("subscribe")
 }
 
 fn write(store: &mut EngineStore, path: &str, text: &str, moment_id: &str, now_ms: i64) {
@@ -49,32 +55,12 @@ fn write_as(
     now_ms: i64,
     author_json: Option<String>,
 ) {
-    write_object(
-        store,
-        (MAIN, &format!("object:{path}")),
-        path,
-        text,
-        moment_id,
-        now_ms,
-        author_json,
-    );
-}
-
-fn write_object(
-    store: &mut EngineStore,
-    (version, object): (&str, &str),
-    path: &str,
-    text: &str,
-    moment_id: &str,
-    now_ms: i64,
-    author_json: Option<String>,
-) {
     VersionedTextStore::new(store)
         .write_text(
             &WriteText {
                 workspace_id: WS.to_owned(),
-                version_id: version.to_owned(),
-                object_id: object.to_owned(),
+                version_id: MAIN.to_owned(),
+                object_id: format!("object:{path}"),
                 path: path.to_owned(),
                 text: text.to_owned(),
                 moment_id: moment_id.to_owned(),
@@ -95,14 +81,10 @@ fn record(id: &str, status: &str) -> String {
 }
 
 fn reconcile(store: &mut EngineStore, now_ms: i64) -> Vec<AutomationClaim> {
-    reconcile_version(store, MAIN, now_ms)
-}
-
-fn reconcile_version(store: &mut EngineStore, version: &str, now_ms: i64) -> Vec<AutomationClaim> {
     match store
         .write_with(&NoFaults, |tx| {
-            let reconciliation = reconcile_collections_in_tx(tx, WS, version)?;
-            claim_record_lifecycle_in_tx(tx, WS, version, &reconciliation.lifecycle, now_ms)
+            let reconciliation = reconcile_collections_in_tx(tx, WS, MAIN)?;
+            claim_record_lifecycle_in_tx(tx, WS, MAIN, &reconciliation.lifecycle, now_ms)
         })
         .expect("reconcile")
     {
@@ -122,9 +104,121 @@ fn seed_collection(store: &mut EngineStore) {
 }
 
 #[test]
+fn enabling_added_then_correcting_the_clock_claims_only_new_files() {
+    use AutomationChangeKind::{Added, Changed};
+    let (_scratch, _, mut store) = open_main_store(WS, 1);
+    seed_collection(&mut store);
+    set_kinds(&mut store, LIFECYCLE, &[Changed], 15);
+    write(
+        &mut store,
+        "tasks/alpha.md",
+        &record(ALPHA, "open"),
+        "alpha",
+        900,
+    );
+    assert!(reconcile(&mut store, 901).is_empty());
+    set_kinds(&mut store, LIFECYCLE, &[Added], 1000);
+    write(
+        &mut store,
+        "tasks/alpha.md",
+        "---\nid: [\n---\n",
+        "broken",
+        1001,
+    );
+    assert!(reconcile(&mut store, 1002).is_empty());
+
+    // The time correction must neither revive the older entry on repair
+    // nor hide a new one written before the executor resubscribes.
+    write(
+        &mut store,
+        "tasks/beta.md",
+        &record(BETA, "open"),
+        "beta",
+        99,
+    );
+    assert!(set_kinds(&mut store, LIFECYCLE, &[Added], 100));
+    assert!(!set_kinds(&mut store, LIFECYCLE, &[Added], 101));
+    write(
+        &mut store,
+        "tasks/alpha.md",
+        &record(ALPHA, "open"),
+        "healed",
+        102,
+    );
+    let claims = reconcile(&mut store, 103);
+    assert_eq!(claims.len(), 1, "{claims:?}");
+    assert_eq!(claims[0].record_id.as_deref(), Some(BETA));
+}
+
+#[test]
+fn only_the_continuously_enabled_kind_claims_pending_changes_after_reopen() {
+    use AutomationChangeKind::{Added, Removed};
+    let (_scratch, path, mut store) = open_main_store(WS, 1);
+    seed_collection(&mut store);
+    write(
+        &mut store,
+        "tasks/alpha.md",
+        &record(ALPHA, "open"),
+        "alpha",
+        11,
+    );
+    assert!(reconcile(&mut store, 12).is_empty());
+    let keep_added = "collection:tasks#keep-added";
+    let keep_removed = "collection:tasks#keep-removed";
+    for (id, kind) in [(keep_added, Added), (keep_removed, Removed)] {
+        subscribe(&mut store, id, 13);
+        assert!(set_kinds(&mut store, id, &[kind], 14));
+    }
+    write(
+        &mut store,
+        "tasks/beta.md",
+        &record(BETA, "open"),
+        "beta",
+        20,
+    );
+    delete_record(&mut store, "tasks/alpha.md", 20);
+    // Even in the same millisecond, re-enabling comes after both writes.
+    for id in [keep_added, keep_removed] {
+        subscribe(&mut store, id, 20);
+    }
+    drop(store);
+    let mut store = EngineStore::open(&path, 21).expect("reopen");
+    for id in [keep_added, keep_removed] {
+        assert!(!set_kinds(&mut store, id, &[Added, Removed], 22));
+    }
+    let claims = reconcile(&mut store, 23);
+    assert_eq!(
+        claims
+            .iter()
+            .map(|claim| (claim.automation_id.as_str(), claim.change.kind))
+            .collect::<Vec<_>>(),
+        [(keep_added, Added), (keep_removed, Removed)]
+    );
+}
+
+fn delete_record(store: &mut EngineStore, path: &str, now_ms: i64) {
+    VersionedTextStore::new(store)
+        .delete_text_file(
+            &DeleteTextFile {
+                workspace_id: WS.to_owned(),
+                version_id: MAIN.to_owned(),
+                path: path.to_owned(),
+                moment_id: "gone-deleted".to_owned(),
+                request_id: None,
+                metadata_origin: "test".to_owned(),
+                metadata_summary: None,
+                metadata_correlation_id: None,
+                author_json: None,
+                now_ms,
+            },
+            &NoFaults,
+        )
+        .expect("delete a record");
+}
+
+#[test]
 fn an_automation_authored_creation_keeps_the_self_skip_and_the_depth_cap() {
-    let scratch = ScratchDir::new().expect("scratch");
-    let mut store = open_store(&scratch);
+    let (_scratch, _, mut store) = open_main_store(WS, 1);
     subscribe(&mut store, LIFECYCLE, 5);
     subscribe(&mut store, "collection:tasks#other", 5);
     seed_collection(&mut store);
@@ -247,8 +341,7 @@ fn a_record_added_with_its_write_is_the_one_a_reconcile_would_add() {
         ("a received share", "tasks/new.md", id_only(NEW), false),
     ] {
         let run = |with_write: bool| {
-            let scratch = ScratchDir::new().expect("scratch");
-            let mut store = open_store(&scratch);
+            let (_scratch, _, mut store) = open_main_store(WS, 1);
             subscribe(&mut store, LIFECYCLE, 5);
             write(
                 &mut store,
@@ -272,23 +365,7 @@ fn a_record_added_with_its_write_is_the_one_a_reconcile_would_add() {
                 12,
             );
             reconcile(&mut store, 13);
-            VersionedTextStore::new(&mut store)
-                .delete_text_file(
-                    &DeleteTextFile {
-                        workspace_id: WS.to_owned(),
-                        version_id: MAIN.to_owned(),
-                        path: "tasks/gone.md".to_owned(),
-                        moment_id: "gone-deleted".to_owned(),
-                        request_id: None,
-                        metadata_origin: "test".to_owned(),
-                        metadata_summary: None,
-                        metadata_correlation_id: None,
-                        author_json: None,
-                        now_ms: 14,
-                    },
-                    &NoFaults,
-                )
-                .expect("delete a record");
+            delete_record(&mut store, "tasks/gone.md", 14);
             reconcile(&mut store, 15);
             store
                 .write_with(&NoFaults, |tx| {

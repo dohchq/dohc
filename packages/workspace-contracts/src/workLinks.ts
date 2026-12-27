@@ -17,12 +17,16 @@ export function isWorkReference(value: string): boolean {
 
 /** The origin of an http(s) server URL without credentials, or null. */
 export function workLinkServerOrigin(value: string): string | null {
+  return parseWorkServerUrl(value)?.origin ?? null;
+}
+
+function parseWorkServerUrl(value: string): URL | null {
   if (value.length === 0 || value.length > MAX_WORK_LINK_LENGTH) return null;
   try {
     const url = new URL(value);
     if (url.protocol !== "http:" && url.protocol !== "https:") return null;
     if (url.username || url.password) return null;
-    return url.origin;
+    return url;
   } catch {
     return null;
   }
@@ -34,15 +38,8 @@ export function workLinkPathReference(pathname: string): string | null {
 }
 
 export function parseWorkLinkUrl(raw: string): WorkLink | null {
-  if (raw.length === 0 || raw.length > MAX_WORK_LINK_LENGTH) return null;
-  let url: URL;
-  try {
-    url = new URL(raw);
-  } catch {
-    return null;
-  }
-  if (url.protocol !== "http:" && url.protocol !== "https:") return null;
-  if (url.username || url.password || url.search || url.hash) return null;
+  const url = parseWorkServerUrl(raw);
+  if (!url || url.search || url.hash) return null;
   const reference = workLinkPathReference(url.pathname);
   return reference === null ? null : { server: url.origin, reference };
 }

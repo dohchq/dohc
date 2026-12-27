@@ -1,4 +1,6 @@
 // @vitest-environment jsdom
+import { deferred } from "../../../testing/deferred";
+import { stubDesktopBridge } from "../../desktopBridge.fixture";
 import { act, cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import { afterEach, expect, it, vi } from "vitest";
 import type {
@@ -139,17 +141,7 @@ function stubHome(asked: Asked[], threads: WaitingAgentQuestions["waiting"] = []
       return () => waits.delete(listener);
     },
   };
-  vi.stubGlobal(
-    "dohcDesktop",
-    new Proxy(desktop as Record<string, unknown>, {
-      get(target, key) {
-        if (typeof key !== "string" || key === "then") return undefined;
-        if (key in target) return target[key];
-        if (/^on[A-Z]/u.test(key)) return () => () => undefined;
-        return () => new Promise(() => undefined);
-      },
-    }),
-  );
+  stubDesktopBridge(desktop);
   const changed = (what: { chatChanged?: true; paths?: string[] }) =>
     act(async () => {
       for (const listener of activity) listener({ workspaceId: "home", ...what });
@@ -176,7 +168,7 @@ const went = { openChat: vi.fn(), openWidget: vi.fn(), openPath: vi.fn() };
 const report = vi.fn();
 // What the window holds, until dohc restarts.
 let stores: NeedsYouStores = new Map();
-function List({ behind = false }: { behind?: boolean }) {
+function List({ behind = false, place }: { behind?: boolean; place?: string }) {
   const store = useNeedsYouStore("home", report, stores);
   const home: NeedsYouHome = {
     workspaceId: "home",
@@ -185,7 +177,7 @@ function List({ behind = false }: { behind?: boolean }) {
     canvasOf: () => ({ id: SHOP, title: "Shop" }),
     ...went,
   };
-  return <NeedsYou home={home} store={store} behind={behind} />;
+  return <NeedsYou key={place} home={home} store={store} behind={behind} />;
 }
 const show = () =>
   render(
@@ -407,21 +399,7 @@ it("leaves focus alone when a question ends while the person works on the canvas
 
 it("shows what you wrote when T3 Code no longer takes the answer", async () => {
   const home = stubHome([], [branch]);
-  home.desktop.readCanvasThreadQuestion.mockResolvedValueOnce({
-    status: "open",
-    requestId: "q-1",
-    questions: [
-      {
-        id: "name",
-        header: "",
-        question: "What should it be called?",
-        options: [],
-        multiSelect: false,
-        allowCustomAnswer: true,
-        required: true,
-      },
-    ],
-  });
+  home.desktop.readCanvasThreadQuestion.mockResolvedValueOnce(words("What should it be called?"));
   show();
   const list = await openList();
   fireEvent.change(await list.findByTestId("agent-thread-answer-own"), {
@@ -490,12 +468,6 @@ const words = (question: string): AgentThreadQuestionBox => ({
     },
   ],
 });
-/** A call the test answers when it's ready. */
-function held<Value>() {
-  let done!: { take: (value: Value) => void; fail: (cause: Error) => void };
-  const promise = new Promise<Value>((take, fail) => (done = { take, fail }));
-  return { promise, ...done };
-}
 const closeList = () => fireEvent.click(screen.getByTestId("needs-you-count"));
 
 it("saves the person's words, and never the question", async () => {
@@ -513,7 +485,7 @@ it("saves the person's words, and never the question", async () => {
 
 it("sends an answer once when the list is closed and opened while it's on its way", async () => {
   const { desktop } = stubHome([NAME, STOCK]);
-  const sent = held<unknown>();
+  const sent = deferred<unknown>();
   desktop.sendChatMessage.mockReturnValueOnce(sent.promise);
   show();
   let list = await openList();
@@ -525,7 +497,7 @@ it("sends an answer once when the list is closed and opened while it's on its wa
   const send = await list.findByTestId<HTMLButtonElement>("needs-you-send");
   expect(send.disabled).toBe(true);
   closeList();
-  await act(async () => sent.fail(new Error("The engine stopped.")));
+  await act(async () => sent.reject(new Error("The engine stopped.")));
   list = await openList();
   expect((await list.findByTestId("needs-you-failure")).textContent).toContain(
     "dohc could not send your answer.",
@@ -536,7 +508,7 @@ it("sends an answer once when the list is closed and opened while it's on its wa
 
 it("lets go of a T3 Code question it answered after the list closed", async () => {
   const { desktop } = stubHome([], [branch]);
-  const sent = held<{ status: "answered" }>();
+  const sent = deferred<{ status: "answered" }>();
   desktop.answerCanvasThreadQuestion.mockReturnValueOnce(sent.promise);
   show();
   let list = await openList();
@@ -550,7 +522,7 @@ it("lets go of a T3 Code question it answered after the list closed", async () =
     true,
   );
   closeList();
-  await act(async () => sent.take({ status: "answered" }));
+  await act(async () => sent.resolve({ status: "answered" }));
   expect(screen.queryByTestId("needs-you-count")).toBeNull();
 });
 
@@ -681,7 +653,7 @@ it("still says the answer was sent after dohc restarts, and only marks it", asyn
 
 it("leaves focus on the canvas when an answer to T3 Code fails", async () => {
   const { desktop } = stubHome([], [branch]);
-  const sent = held<{ status: "answered" }>();
+  const sent = deferred<{ status: "answered" }>();
   desktop.answerCanvasThreadQuestion.mockReturnValueOnce(sent.promise);
   const elsewhere = document.body.appendChild(document.createElement("input"));
   show();
@@ -690,7 +662,7 @@ it("leaves focus on the canvas when an answer to T3 Code fails", async () => {
   fireEvent.click(list.getByRole("button", { name: "Answer" }));
   await waitFor(() => expect(desktop.answerCanvasThreadQuestion).toHaveBeenCalled());
   elsewhere.focus();
-  await act(async () => sent.fail(new Error("T3 Code stopped.")));
+  await act(async () => sent.reject(new Error("T3 Code stopped.")));
   await list.findByTestId("agent-thread-answer-failure");
   expect(document.activeElement).toBe(elsewhere);
   elsewhere.remove();
@@ -698,20 +670,9 @@ it("leaves focus on the canvas when an answer to T3 Code fails", async () => {
 
 it("keeps words written for other questions when the bar it sits in changes", async () => {
   const { desktop } = stubHome([NAME]);
-  function Moves({ place }: { place: string }) {
-    const store = useNeedsYouStore("home", report, stores);
-    const home: NeedsYouHome = {
-      workspaceId: "home",
-      report,
-      notice: vi.fn(),
-      canvasOf: () => null,
-      ...went,
-    };
-    return <NeedsYou key={place} home={home} store={store} behind={false} />;
-  }
   const at = (place: string) => (
     <WorkspaceSessionProvider workspaceId="home">
-      <Moves place={place} />
+      <List place={place} />
     </WorkspaceSessionProvider>
   );
   const { rerender } = render(at("top"));
@@ -757,7 +718,7 @@ it("shows unsent words, not Skip, when the thread was unlinked", async () => {
 
 it("keeps an answer on its way, and unsent words, when the home reloads", async () => {
   const { desktop, answeredElsewhere } = stubHome([NAME, { ...NAME, id: "price", askedAtMs: 3 }]);
-  const sent = held<unknown>();
+  const sent = deferred<unknown>();
   desktop.sendChatMessage.mockReturnValueOnce(sent.promise);
   const first = show();
   let list = await openList();
@@ -768,7 +729,7 @@ it("keeps an answer on its way, and unsent words, when the home reloads", async 
   const second = show();
   list = await openList();
   expect((await list.findByTestId<HTMLButtonElement>("needs-you-send")).disabled).toBe(true);
-  await act(async () => sent.fail(new Error("The engine stopped.")));
+  await act(async () => sent.reject(new Error("The engine stopped.")));
   await answeredElsewhere("name");
   await list.findByTestId("needs-you-next");
   second.unmount();
@@ -854,16 +815,16 @@ it("offers Next only once it has read again that a question that came back is ov
   show();
   const list = await openList();
   await list.findByText("Which branch should I use?");
-  const late = held<AgentThreadQuestionBox>();
+  const late = deferred<AgentThreadQuestionBox>();
   home.desktop.readCanvasThreadQuestion.mockReturnValueOnce(late.promise);
   await home.threadsChange([]);
   // It comes back before the read that found it closed.
-  const again = held<AgentThreadQuestionBox>();
+  const again = deferred<AgentThreadQuestionBox>();
   home.desktop.readCanvasThreadQuestion.mockReturnValueOnce(again.promise);
   await home.threadsChange([branch]);
-  await act(async () => late.take({ status: "closed" }));
+  await act(async () => late.resolve({ status: "closed" }));
   expect(list.queryByRole("button", { name: "Next" })).toBeNull();
-  await act(async () => again.fail(new Error("T3 Code stopped.")));
+  await act(async () => again.reject(new Error("T3 Code stopped.")));
   expect(list.queryByRole("button", { name: "Next" })).toBeNull();
   fireEvent.click(await list.findByTestId("agent-thread-answer-retry"));
   expect(await list.findByText("Which branch should I use?")).toBeTruthy();
@@ -976,7 +937,7 @@ it("shows words saved in another window that had this home since", async () => {
 it("doesn't say an answer wasn't sent when nobody can tell", async () => {
   const home = stubHome([], [branch]);
   home.desktop.readCanvasThreadQuestion.mockResolvedValueOnce(words("What should it be called?"));
-  const sent = held<{ status: "answered" }>();
+  const sent = deferred<{ status: "answered" }>();
   home.desktop.answerCanvasThreadQuestion.mockReturnValueOnce(sent.promise);
   const first = show();
   let list = await openList();
@@ -987,7 +948,7 @@ it("doesn't say an answer wasn't sent when nobody can tell", async () => {
   await waitFor(() => expect(home.desktop.answerCanvasThreadQuestion).toHaveBeenCalled());
   first.unmount();
   // The window went to another home, so main can't say what became of it.
-  await act(async () => sent.fail(new Error("The window moved on.")));
+  await act(async () => sent.reject(new Error("The window moved on.")));
   home.desktop.readCanvasThreadQuestion.mockResolvedValue({ status: "already-answered" });
   show();
   list = await openList();

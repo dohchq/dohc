@@ -1,6 +1,6 @@
 use super::{cache, incoming, resolver::Resolver, sql};
 use crate::{ActorHandle, RuntimeError};
-use dohc_engine_crypto::{SealedSecret, SecretDataKey, open, seal};
+use dohc_engine_crypto::SecretDataKey;
 use dohc_engine_domain::{FileResolution, FileResolveTarget, VersionedTextStore};
 use dohc_engine_storage::StorageError;
 use rusqlite::params;
@@ -12,8 +12,15 @@ type CursorPosition = (String, usize, bool, bool);
 type CursorPayload = (String, String, String, String, usize, bool, bool);
 
 pub(super) fn invalid() -> RuntimeError {
-    StorageError::InvalidInput {
+    dohc_engine_domain::DomainError::InvalidInput {
         reason: "invalid links cursor or subject",
+    }
+    .into()
+}
+
+pub(super) fn page_error() -> RuntimeError {
+    StorageError::InvalidInput {
+        reason: "links page unavailable",
     }
     .into()
 }
@@ -22,7 +29,7 @@ pub(crate) fn cursor_key() -> Result<&'static SecretDataKey, RuntimeError> {
     static KEY: OnceLock<Result<SecretDataKey, dohc_engine_crypto::CryptoError>> = OnceLock::new();
     KEY.get_or_init(SecretDataKey::generate)
         .as_ref()
-        .map_err(|_| invalid())
+        .map_err(|_| page_error())
 }
 
 pub(super) fn encode_cursor(
@@ -31,15 +38,19 @@ pub(super) fn encode_cursor(
     subject: &str,
     after: &CursorPosition,
 ) -> Result<String, RuntimeError> {
-    let bytes = json!([version, subject, "in", after.0, after.1, after.2, after.3]).to_string();
-    let sealed = seal(cursor_key()?, ws, "links.in", bytes.as_bytes()).map_err(|_| invalid())?;
-    Ok(json!([
-        sealed.iv_base64(),
-        sealed.auth_tag_base64(),
-        sealed.ciphertext_base64(),
-        sealed.byte_length()
-    ])
-    .to_string())
+    seal_position(
+        ws,
+        "links.in",
+        &(version, subject, "in", &after.0, after.1, after.2, after.3),
+    )
+}
+
+pub(super) fn seal_position(
+    ws: &str,
+    purpose: &str,
+    value: &impl serde::Serialize,
+) -> Result<String, RuntimeError> {
+    crate::chat_mentions::seal_cursor(ws, purpose, value).map_err(|_| page_error())
 }
 
 pub(super) fn decode_cursor(
@@ -51,15 +62,7 @@ pub(super) fn decode_cursor(
     let Some(cursor) = cursor else {
         return Ok((String::new(), 0, true, false));
     };
-    if cursor.len() > 32768 {
-        return Err(invalid());
-    }
-    let (iv, tag, body, length): (String, String, String, usize) =
-        serde_json::from_str(&cursor).map_err(|_| invalid())?;
-    let sealed = SealedSecret::from_base64(&iv, &tag, &body, length).map_err(|_| invalid())?;
-    let plaintext = open(cursor_key()?, ws, "links.in", &sealed).map_err(|_| invalid())?;
-    let decoded: CursorPayload =
-        serde_json::from_slice(plaintext.as_bytes()).map_err(|_| invalid())?;
+    let decoded: CursorPayload = open_position(ws, "links.in", &cursor)?;
     let (v, s, direction, path, ordinal, complete, building) = decoded;
     if v != version || s != subject || direction != "in" {
         return Err(invalid());
@@ -67,7 +70,18 @@ pub(super) fn decode_cursor(
     Ok((path, ordinal, complete, building))
 }
 
-pub(super) fn resolve<'a>(
+pub(super) fn open_position<T: serde::de::DeserializeOwned>(
+    ws: &str,
+    purpose: &str,
+    cursor: &str,
+) -> Result<T, RuntimeError> {
+    crate::chat_mentions::unseal_cursor(ws, purpose, cursor).map_err(|err| match err {
+        RuntimeError::Domain(dohc_engine_domain::DomainError::InvalidInput { .. }) => invalid(),
+        other => other,
+    })
+}
+
+pub(crate) fn resolve<'a>(
     resolver: &'a Resolver,
     source: &str,
     literal: &str,
@@ -130,7 +144,7 @@ impl ActorHandle {
             Ok(json!({"versionId":version,"results":results,"mountsCovered":true}))
         })
         .await
-        .map_err(|_| invalid())?
+        .map_err(|_| page_error())?
     }
 
     pub async fn incoming_links(
@@ -158,11 +172,8 @@ impl ActorHandle {
                 store.read_with(|c| {
                     let snapshot = c.unchecked_transaction().map_err(sql)?;
                     let candidates =
-                        incoming::candidates(c, &ws, &version, &target, &["wikilink", "markdown"])?;
-                    let complete: bool = c.query_row(
-                        "SELECT coalesce((SELECT seed_phase='ready' AND parser_generation=?3 FROM link_index_state WHERE workspace_id=?1 AND version_id=?2),0) AND NOT EXISTS(SELECT 1 FROM link_pending WHERE workspace_id=?1 AND version_id=?2)",
-                        params![ws, version, super::PARSER_GENERATION], |r| r.get(0),
-                    ).map_err(sql)?;
+                        incoming::candidates(c, &ws, &version, &target)?;
+                    let complete = super::index_ready(c, &ws, &version).map_err(sql)?;
                     let missing: bool = c.query_row(
                         "SELECT EXISTS(SELECT 1 FROM link_aliases a WHERE a.workspace_id=?1 AND a.version_id=?2
                          AND NOT EXISTS(SELECT 1 FROM link_sources s WHERE s.workspace_id=a.workspace_id AND s.version_id=a.version_id AND s.object_id=a.object_id))",
@@ -313,11 +324,11 @@ impl ActorHandle {
                 Value::Null
             };
             if page.to_string().len() > 64 * 1024 {
-                return Err(invalid());
+                return Err(page_error());
             }
             Ok(page)
         })
         .await
-        .map_err(|_| invalid())?
+        .map_err(|_| page_error())?
     }
 }

@@ -1,4 +1,3 @@
-import { createHash } from "node:crypto";
 import { mkdir, readFile, rm, writeFile } from "node:fs/promises";
 import { writeFileSync } from "node:fs";
 import { join } from "node:path";
@@ -51,10 +50,6 @@ const ATTACHMENT_ID = Symbol("test-workspace-attachment");
 const PATH = "notes/solo.md";
 const INITIAL_MARKDOWN = "# Solo\n\nStart here.\n";
 
-vi.mock("node:fs", async (importOriginal) => {
-  const fs = await importOriginal<typeof import("node:fs")>();
-  return { ...fs, createReadStream: vi.fn(fs.createReadStream) };
-});
 const lstatGate = vi.hoisted(() => ({
   held: null as { path: string; entered: () => void; release: Promise<void> } | null,
 }));
@@ -78,10 +73,6 @@ vi.mock("node:fs/promises", async (importOriginal) => {
 });
 
 let root = "";
-// Milliseconds the loopback daemon takes to answer one journal RPC. A busy
-// machine is what makes the session's update queue back up behind the settle
-// debounce; this is that machine, made deterministic.
-let recordUpdateDelayMs = 0;
 let requests: Request[] = [];
 // Armed by a test to make the next ydoc.settle requests refuse. The loopback
 // engine cannot refuse a settle, and it should not learn to: this is what the
@@ -90,7 +81,6 @@ let requests: Request[] = [];
 // close path reads.
 let settleRefusal: unknown = null;
 let claimedLineage = false;
-let blockedMaterialization = false;
 // The same, for the RELEASE. The daemon refuses a local-only prune-close with
 // `unsettled-close` when the CRDT projection no longer matches
 // `last_settled_sha` (crates/dohc-engine-collab/src/durable.rs) and reinserts
@@ -98,22 +88,13 @@ let blockedMaterialization = false;
 let closeRefusal: unknown = null;
 let beforeRecordUpdate: (() => Promise<void>) | null = null;
 let beforeClose: (() => Promise<void>) | null = null;
-let beforeResync: (() => Promise<void>) | null = null;
 let beforeSettle: (() => Promise<void>) | null = null;
-let enforceRecordOwner = false;
 // Refuses the next journal write once, the way the daemon refuses it on the
 // wire, then lets later writes (the adapter's recovery included) through.
 let nextRecordRefusal: unknown = null;
 let nextOpenRefusal: unknown = null;
-let busyRecordAttempts = 0;
-// Records the next journal write, then loses its answer with the connection;
-// the resync that recovery sends next is lost the same way.
-let loseNextRecordAnswer = false;
-let loseNextResync = false;
 // The claim a claimed lineage answers under. A restore gives it another one.
 let servedClaim = "owner-claim";
-let resyncCount = 0;
-let lostResyncs = new Set<number>();
 // The engine answers nothing: every request fails as a lost connection does.
 let engineDown = false;
 // Sessions whose daemon was killed. A relaunched one answers everything else.
@@ -137,14 +118,6 @@ function transportLost(): Error {
 }
 let captureErrors: string[];
 let onCaptureError: (context: string) => void;
-let busyOutsideCapture: {
-  path: string;
-  text: string;
-  flushes: number;
-  hideDeferredWrite?: boolean;
-} | null = null;
-let outsideTake: "taken" | "kept" | null = null;
-let outsideTaken = 0;
 let versioned: VersionedLoopbackEngine;
 let ydoc: YdocLoopbackEngine;
 // The daemon's disk side: ingests the folder on `capture.flush`, rewrites it
@@ -175,53 +148,9 @@ function daemonSessions(): EngineWorkspaceSessions {
         throw recordRefusal;
       if (request.method === "versions.createNamed" && createRefusal !== null) throw createRefusal;
       requests.push(request);
-      if (outsideTake && request.method === "ydoc.takeOutsideChange") {
-        const text = await readFile(join(fixtureRoot, PATH));
-        return {
-          id: request.id,
-          result: {
-            status: outsideTake,
-            fileSha256:
-              outsideTake === "taken" ? createHash("sha256").update(text).digest("hex") : null,
-          },
-        };
-      }
-      if (busyOutsideCapture && request.method === "watcher.status") {
-        const ready = daemonCaptureLifecycleAnswer(request)!;
-        return {
-          ...ready,
-          result: {
-            ...(ready.result as Record<string, JsonValue>),
-            deferredWrites: busyOutsideCapture.hideDeferredWrite ? [] : [busyOutsideCapture.path],
-            phase: busyOutsideCapture.flushes > 0 ? "importing" : "ready",
-          },
-        };
-      }
-      if (busyOutsideCapture && request.method === "capture.flush") {
-        if (busyOutsideCapture.flushes > 0) {
-          busyOutsideCapture.flushes -= 1;
-          return {
-            id: request.id,
-            result: {
-              deferredWrites: busyOutsideCapture.hideDeferredWrite ? [] : [busyOutsideCapture.path],
-              settled: busyOutsideCapture.hideDeferredWrite === true,
-              running: !busyOutsideCapture.hideDeferredWrite,
-              degraded: false,
-              heldFiles: [],
-            },
-          };
-        }
-        seedYdoc("main", busyOutsideCapture.text);
-        busyOutsideCapture = null;
-      }
       if (request.method === YDOC_METHOD.recordUpdate && beforeRecordUpdate) {
         const hook = beforeRecordUpdate;
         beforeRecordUpdate = null;
-        await hook();
-      }
-      if (request.method === YDOC_METHOD.resync && beforeResync) {
-        const hook = beforeResync;
-        beforeResync = null;
         await hook();
       }
       if (request.method === YDOC_METHOD.close && beforeClose) {
@@ -230,15 +159,6 @@ function daemonSessions(): EngineWorkspaceSessions {
         await hook();
       }
       const params = request.params as Record<string, JsonValue | undefined>;
-      // The packaged daemon refuses a second owner. The generic loopback
-      // also supports replica tests, so enforce that rule for record writes.
-      if (
-        enforceRecordOwner &&
-        request.method === YDOC_METHOD.open &&
-        [...daemon.leases.values()].includes(String(params.path))
-      ) {
-        throw wireRefusal("ydoc-session-busy");
-      }
       if (request.method === "workspace.open") {
         return {
           id: request.id,
@@ -272,30 +192,10 @@ function daemonSessions(): EngineWorkspaceSessions {
         nextOpenRefusal = null;
         throw refusal;
       }
-      if (request.method === YDOC_METHOD.recordUpdate && busyRecordAttempts > 0) {
-        busyRecordAttempts -= 1;
-        throw wireRefusal("engine-store-busy", "OVERLOADED");
-      }
       if (request.method === YDOC_METHOD.recordUpdate && nextRecordRefusal !== null) {
         const refusal = nextRecordRefusal;
         nextRecordRefusal = null;
         throw refusal;
-      }
-      if (request.method === YDOC_METHOD.resync && loseNextResync) {
-        loseNextResync = false;
-        throw transportLost();
-      }
-      if (request.method === YDOC_METHOD.resync) {
-        const count = ++resyncCount;
-        if (lostResyncs.has(count)) throw transportLost();
-      }
-      if (request.method === YDOC_METHOD.recordUpdate && loseNextRecordAnswer) {
-        loseNextRecordAnswer = false;
-        await ydoc.sendRequest(request);
-        throw transportLost();
-      }
-      if (recordUpdateDelayMs > 0 && request.method === YDOC_METHOD.recordUpdate) {
-        await new Promise((resolve) => setTimeout(resolve, recordUpdateDelayMs));
       }
       // A claimed lineage is this fixture's; the loopback keeps no claims. It
       // refuses an edit made against any other claim, as the engine does.
@@ -325,12 +225,6 @@ function daemonSessions(): EngineWorkspaceSessions {
               lineageClaimId: servedClaim,
               lineageOriginatedHere: true,
             },
-          };
-        }
-        if (request.method === YDOC_METHOD.settle && blockedMaterialization) {
-          return {
-            ...answered,
-            result: { ...(answered.result as Record<string, JsonValue>), materialized: false },
           };
         }
         return answered;
@@ -383,6 +277,14 @@ function typeIntoBody(doc: Y.Doc, text: string): void {
   });
 }
 
+function typedUpdate(doc: Y.Doc, text: string): Uint8Array {
+  const scratch = new Y.Doc();
+  Y.applyUpdate(scratch, Y.encodeStateAsUpdate(doc));
+  const before = Y.encodeStateVector(scratch);
+  typeIntoBody(scratch, text);
+  return Y.encodeStateAsUpdate(scratch, before);
+}
+
 function methodCount(method: string): number {
   return requests.filter((request) => request.method === method).length;
 }
@@ -406,21 +308,13 @@ beforeEach(async () => {
   requests = [];
   settleRefusal = null;
   claimedLineage = false;
-  blockedMaterialization = false;
   closeRefusal = null;
   beforeRecordUpdate = null;
   beforeClose = null;
-  beforeResync = null;
   beforeSettle = null;
-  enforceRecordOwner = false;
   nextRecordRefusal = null;
   nextOpenRefusal = null;
-  busyRecordAttempts = 0;
-  loseNextRecordAnswer = false;
-  loseNextResync = false;
   servedClaim = "owner-claim";
-  resyncCount = 0;
-  lostResyncs = new Set();
   engineDown = false;
   lostSessions = new Set();
   clientGeneration = 0;
@@ -432,10 +326,6 @@ beforeEach(async () => {
   const errors: string[] = [];
   captureErrors = errors;
   onCaptureError = (context) => errors.push(context);
-  busyOutsideCapture = null;
-  outsideTake = null;
-  outsideTaken = 0;
-  recordUpdateDelayMs = 0;
   versioned = new VersionedLoopbackEngine();
   versioned.seedTextFile({
     workspace: WORKSPACE_ID,
@@ -451,7 +341,7 @@ beforeEach(async () => {
     projectRichdoc: (doc) => documentMarkdown(Y.encodeStateAsUpdate(doc)),
     materialize: ({ path, content }) => {
       saved.push(content);
-      if (!blockedMaterialization) writeFileSync(join(root, path), content, "utf8");
+      writeFileSync(join(root, path), content, "utf8");
     },
   });
   seedYdoc("main");
@@ -468,7 +358,6 @@ beforeEach(async () => {
     attachmentId: ATTACHMENT_ID,
     rustEngineSessions: sessions,
     onError: onCaptureError,
-    onOutsideChangeTaken: () => (outsideTaken += 1),
   });
 });
 
@@ -498,14 +387,6 @@ function recordContext(personId = "person") {
   });
 }
 
-function deferred() {
-  let resolve!: () => void;
-  const promise = new Promise<void>((done) => {
-    resolve = done;
-  });
-  return { promise, resolve };
-}
-
 async function openRecordEditor(assertRecordWritable?: () => void) {
   const editor = new Y.Doc();
   const remoteOrigin = Symbol("record-remote");
@@ -522,100 +403,87 @@ async function openRecordEditor(assertRecordWritable?: () => void) {
   return { owner, editor };
 }
 
-it.each(["borrowed"])(
-  "names the person who asked for a %s record write, and an automation's run person",
-  async (mode) => {
-    const opened = mode === "borrowed" ? await openRecordEditor() : null;
-    const context = recordContext("account-alice");
-    await expect(
-      setCollectionRecordFields(context, {
-        recordPath: PATH,
-        fields: { Owner: "Alice" },
-        author: createLocalChangeAuthor("Alice"),
-      }),
-    ).resolves.toMatchObject({ replaced: { Owner: null } });
-    // A run Bob's synced edit started works for Bob, whoever is signed in here.
-    await expect(
-      setCollectionRecordFields(context, {
-        recordPath: PATH,
-        fields: { "Finished on": "2026-10-01" },
-        author: { ...recordAutomation, onBehalfOf: "bob" },
-      }),
-    ).resolves.toMatchObject({ replaced: { "Finished on": null } });
-    // A closed record reopens with a seed, which names nobody, before each write.
-    const fieldWrites = requests
-      .filter(
-        (request) =>
-          request.method === YDOC_METHOD.recordUpdate &&
-          (request.params as { seed?: boolean }).seed !== true,
-      )
-      .slice(-2);
-    // A generated key still names each write, so a refusal reaches only its caller.
-    for (const request of fieldWrites) expect(request.idempotencyKey).toEqual(expect.any(String));
-    const params = (request: Request) =>
-      request.params as { actorOriginId?: string; attribution?: unknown };
-    expect(
-      fieldWrites.map((request) => ({
-        actorOriginId: params(request).actorOriginId,
-        attribution: params(request).attribution,
-      })),
-    ).toEqual([
-      {
-        actorOriginId: "account-alice",
-        attribution: { actorKind: "human", onBehalfOf: "account-alice", depth: 0 },
-      },
-      {
-        actorOriginId: recordAutomation.automationId,
-        attribution: {
-          actorKind: "automation",
-          onBehalfOf: "bob",
-          depth: 1,
-          run: recordAutomation.run,
-        },
-      },
-    ]);
-    if (opened) {
-      expect(opened.editor.getMap("frontmatter").get("Owner")).toBe("Alice");
-      await opened.owner.close();
-      opened.editor.destroy();
-    }
-  },
-);
-
-it.each(["update-too-large"])(
-  "refuses an unkeyed agent write without losing queued typing (%s)",
-  async (refusal) => {
-    const { owner, editor } = await openRecordEditor();
-    const entered = deferred();
-    const release = deferred();
-    beforeRecordUpdate = async () => {
-      entered.resolve();
-      await release.promise;
-    };
-    nextRecordRefusal = wireRefusal(refusal);
-    const write = setCollectionRecordFields(recordContext(), {
+it("attributes writes in an open record to the person or the automation's run person", async () => {
+  const opened = await openRecordEditor();
+  const context = recordContext("account-alice");
+  await expect(
+    setCollectionRecordFields(context, {
+      recordPath: PATH,
+      fields: { Owner: "Alice" },
+      author: createLocalChangeAuthor("Alice"),
+    }),
+  ).resolves.toMatchObject({ replaced: { Owner: null } });
+  // A run Bob's synced edit started works for Bob, whoever is signed in here.
+  await expect(
+    setCollectionRecordFields(context, {
       recordPath: PATH,
       fields: { "Finished on": "2026-10-01" },
-      author: { kind: "agent", agentId: "cli-agent", onBehalfOf: "person", depth: 1 },
-    });
-    const refused = expect(write).rejects.toThrow(refusal);
-    await entered.promise;
-    typeIntoBody(editor, "Typing queued behind the refused agent write.");
-    release.resolve();
-    await refused;
-    await owner.settleNow();
-    expect(editor.getMap("frontmatter").get("Finished on")).toBeUndefined();
-    expect(documentMarkdown(Y.encodeStateAsUpdate(owner.doc))).toContain(
-      "Typing queued behind the refused agent write.",
-    );
-    expect(captureErrors).toEqual([]);
-    expect(await readFile(join(root, PATH), "utf8")).toContain(
-      "Typing queued behind the refused agent write.",
-    );
-    await owner.close();
-    editor.destroy();
-  },
-);
+      author: { ...recordAutomation, onBehalfOf: "bob" },
+    }),
+  ).resolves.toMatchObject({ replaced: { "Finished on": null } });
+  const fieldWrites = requests
+    .filter(
+      (request) =>
+        request.method === YDOC_METHOD.recordUpdate &&
+        (request.params as { seed?: boolean }).seed !== true,
+    )
+    .slice(-2);
+  // A generated key still names each write, so a refusal reaches only its caller.
+  for (const request of fieldWrites) expect(request.idempotencyKey).toEqual(expect.any(String));
+  const params = (request: Request) =>
+    request.params as { actorOriginId?: string; attribution?: unknown };
+  expect(
+    fieldWrites.map((request) => ({
+      actorOriginId: params(request).actorOriginId,
+      attribution: params(request).attribution,
+    })),
+  ).toEqual([
+    {
+      actorOriginId: "account-alice",
+      attribution: { actorKind: "human", onBehalfOf: "account-alice", depth: 0 },
+    },
+    {
+      actorOriginId: recordAutomation.automationId,
+      attribution: {
+        actorKind: "automation",
+        onBehalfOf: "bob",
+        depth: 1,
+        run: recordAutomation.run,
+      },
+    },
+  ]);
+  expect(opened.editor.getMap("frontmatter").get("Owner")).toBe("Alice");
+  await opened.owner.close();
+  opened.editor.destroy();
+});
+
+it("refuses an oversized unkeyed agent write without losing queued typing", async () => {
+  const refusal = "update-too-large";
+  const { owner, editor } = await openRecordEditor();
+  const recording = holdNext((hook) => (beforeRecordUpdate = hook));
+  nextRecordRefusal = wireRefusal(refusal);
+  const write = setCollectionRecordFields(recordContext(), {
+    recordPath: PATH,
+    fields: { "Finished on": "2026-10-01" },
+    author: { kind: "agent", agentId: "cli-agent", onBehalfOf: "person", depth: 1 },
+  });
+  const refused = expect(write).rejects.toThrow(refusal);
+  await recording.reached;
+  typeIntoBody(editor, "Typing queued behind the refused agent write.");
+  recording.answer();
+  await refused;
+  await owner.settleNow();
+  expect(editor.getMap("frontmatter").get("Finished on")).toBeUndefined();
+  expect(documentMarkdown(Y.encodeStateAsUpdate(owner.doc))).toContain(
+    "Typing queued behind the refused agent write.",
+  );
+  expect(captureErrors).toEqual([]);
+  expect(await readFile(join(root, PATH), "utf8")).toContain(
+    "Typing queued behind the refused agent write.",
+  );
+  await owner.close();
+  editor.destroy();
+});
 
 it("settles an open record before a person's delete and credits the person in History", async () => {
   await mkdir(join(root, ".dohc"), { recursive: true });
@@ -939,17 +807,9 @@ function keyedWrite(
   text: string,
   idempotencyKey = "claim/1/0",
 ): Promise<boolean> {
-  return session.applyDecidedLocalUpdate(
-    (doc) => {
-      const scratch = new Y.Doc();
-      Y.applyUpdate(scratch, Y.encodeStateAsUpdate(doc));
-      const before = Y.encodeStateVector(scratch);
-      typeIntoBody(scratch, text);
-      return Y.encodeStateAsUpdate(scratch, before);
-    },
-    undefined,
-    { idempotencyKey },
-  );
+  return session.applyDecidedLocalUpdate((doc) => typedUpdate(doc, text), undefined, {
+    idempotencyKey,
+  });
 }
 
 function journalMarkdown(): string {
@@ -982,15 +842,7 @@ it("refuses a reused idempotency key with other content, and none of that conten
   expect(notices).not.toHaveBeenCalled();
   expect(replacements).not.toHaveBeenCalled();
 
-  session.applyLocalUpdate(
-    (() => {
-      const scratch = new Y.Doc();
-      Y.applyUpdate(scratch, Y.encodeStateAsUpdate(session.doc));
-      const before = Y.encodeStateVector(scratch);
-      typeIntoBody(scratch, "Next edit.");
-      return Y.encodeStateAsUpdate(scratch, before);
-    })(),
-  );
+  session.applyLocalUpdate(typedUpdate(session.doc, "Next edit."));
   await session.settleNow();
   const settled = await readFile(join(root, PATH), "utf8");
   expect(settled).toContain("First attempt.");
@@ -1067,25 +919,20 @@ async function heldRelease(prepare?: () => Promise<void>) {
   await session.settleNow();
   await prepare?.();
   requests = [];
-  const releasing = Promise.withResolvers<void>();
-  const answer = Promise.withResolvers<void>();
-  beforeClose = async () => {
-    releasing.resolve();
-    await answer.promise;
-  };
-  return { session, type, releasing: releasing.promise, answer };
+  const releasing = holdNext((hook) => (beforeClose = hook));
+  return { session, type, releasing };
 }
 
 it.each(["saved", "deleted"] as const)(
   "refuses an edit that arrives while a %s page is being released",
   async (file) => {
-    const { session, type, releasing, answer } = await heldRelease(async () => {
+    const { session, type, releasing } = await heldRelease(async () => {
       if (file === "deleted") await rm(join(root, PATH));
     });
     const closing = session.close();
-    await releasing;
+    await releasing.reached;
     expect(() => type("Too late.")).toThrow(YDocSessionClosedError);
-    answer.resolve();
+    releasing.answer();
     await closing;
     expect(captureErrors).toEqual([]);
     expect(methodCount(YDOC_METHOD.recordUpdate)).toBe(0);
@@ -1094,36 +941,31 @@ it.each(["saved", "deleted"] as const)(
 );
 
 it("records an edit accepted while a close waits its turn, before it releases", async () => {
-  const { session, type, releasing, answer } = await heldRelease();
-  const recording = Promise.withResolvers<void>();
-  const record = Promise.withResolvers<void>();
-  beforeRecordUpdate = async () => {
-    recording.resolve();
-    await record.promise;
-  };
+  const { session, type, releasing } = await heldRelease();
+  const recording = holdNext((hook) => (beforeRecordUpdate = hook));
   type("First.");
-  await recording.promise;
+  await recording.reached;
   const closing = session.close();
   await new Promise((resolve) => setImmediate(resolve));
   type("Accepted while the close waits.");
-  record.resolve();
-  await releasing;
+  recording.answer();
+  await releasing.reached;
   expect(methodCount(YDOC_METHOD.recordUpdate)).toBe(2);
   expect(() => type("Too late.")).toThrow(YDocSessionClosedError);
-  answer.resolve();
+  releasing.answer();
   await closing;
   expect(captureErrors).toEqual([]);
   expect(await readFile(join(root, PATH), "utf8")).toContain("Accepted while the close waits.");
 });
 
 it("takes edits again once a release fails", async () => {
-  const { session, type, releasing, answer } = await heldRelease();
+  const { session, type, releasing } = await heldRelease();
   closeRefusal = wireRefusal("ydoc-unsettled-close");
   const closing = session.close();
   const failed = expect(closing).rejects.toThrow("ydoc-unsettled-close");
-  await releasing;
+  await releasing.reached;
   expect(() => type("Too late.")).toThrow(YDocSessionClosedError);
-  answer.resolve();
+  releasing.answer();
   await failed;
   closeRefusal = null;
   type("After the failed release.");
@@ -1190,11 +1032,7 @@ function holdNext(arm: (hook: () => Promise<void>) => void) {
 }
 
 function editElsewhere(page: Pick<OpenPage, "session">, text: string, sessionId?: string): void {
-  const peer = new Y.Doc();
-  Y.applyUpdate(peer, Y.encodeStateAsUpdate(page.session.doc));
-  const before = Y.encodeStateVector(peer);
-  typeIntoBody(peer, text);
-  const update = Y.encodeStateAsUpdate(peer, before);
+  const update = typedUpdate(page.session.doc, text);
   ydoc.applyRemoteUpdate(sessionId ?? ydoc.activeSessionIds()[0]!, update);
 }
 
@@ -1416,42 +1254,28 @@ it("keeps a draft that holds more than the save finishing after it", async () =>
   expect(await page.drafts()).toEqual([expect.stringContaining("Typed while the save finished.")]);
 });
 
-it("names a synced page whose tab closes over its deleted file as the change looks at it", async () => {
-  const page = await openPage();
-  typeIntoBody(page.editor, "Only here.");
-  await page.session.applyDecidedLocalUpdate(() => null);
-  ydoc.markSessionReplicated(ydoc.activeSessionIds()[0]!);
-  const looking = Promise.withResolvers<void>();
-  const answer = Promise.withResolvers<void>();
-  lstatGate.held = { path: join(root, PATH), entered: looking.resolve, release: answer.promise };
-  const change = capture.createVersion("Ideas");
-  await looking.promise;
-  await page.gone();
-  // Its save is refused, and a synced engine lets the page go all the same.
-  await expect(page.session.close()).rejects.toThrow("released, but its pre-close settle failed");
-  answer.resolve();
-  await expect(change).resolves.toMatchObject({ keptPages: [PATH] });
-  expect(await page.drafts()).toEqual([expect.stringContaining("Only here.")]);
-});
-
-it("names a synced page whose tab closes in that look, also when its file came back", async () => {
-  const onDisk = await readFile(join(root, PATH), "utf8");
-  const page = await openPage();
-  typeIntoBody(page.editor, "Only here.");
-  await page.session.applyDecidedLocalUpdate(() => null);
-  ydoc.markSessionReplicated(ydoc.activeSessionIds()[0]!);
-  const looking = Promise.withResolvers<void>();
-  const answer = Promise.withResolvers<void>();
-  lstatGate.held = { path: join(root, PATH), entered: looking.resolve, release: answer.promise };
-  const change = capture.createVersion("Ideas");
-  await looking.promise;
-  await page.gone();
-  await expect(page.session.close()).rejects.toThrow("released, but its pre-close settle failed");
-  await writeFile(join(root, PATH), onDisk);
-  answer.resolve();
-  await expect(change).resolves.toMatchObject({ keptPages: [PATH] });
-  expect(await page.drafts()).toEqual([expect.stringContaining("Only here.")]);
-});
+it.each(["stays deleted", "comes back"] as const)(
+  "names a synced page whose tab closes during a version change when its file %s",
+  async (file) => {
+    const onDisk = file === "comes back" ? await readFile(join(root, PATH), "utf8") : undefined;
+    const page = await openPage();
+    typeIntoBody(page.editor, "Only here.");
+    await page.session.applyDecidedLocalUpdate(() => null);
+    ydoc.markSessionReplicated(ydoc.activeSessionIds()[0]!);
+    const looking = Promise.withResolvers<void>();
+    const answer = Promise.withResolvers<void>();
+    lstatGate.held = { path: join(root, PATH), entered: looking.resolve, release: answer.promise };
+    const change = capture.createVersion("Ideas");
+    await looking.promise;
+    await page.gone();
+    // Its save is refused, and a synced engine lets the page go all the same.
+    await expect(page.session.close()).rejects.toThrow("released, but its pre-close settle failed");
+    if (onDisk !== undefined) await writeFile(join(root, PATH), onDisk);
+    answer.resolve();
+    await expect(change).resolves.toMatchObject({ keptPages: [PATH] });
+    expect(await page.drafts()).toEqual([expect.stringContaining("Only here.")]);
+  },
+);
 
 it("changes version over a page whose engine died as the page was opened on it", async () => {
   const page = await openPage();

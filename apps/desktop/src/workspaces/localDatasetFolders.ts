@@ -1,5 +1,4 @@
 import {
-  deniedWords,
   localStateFolder,
   LocalStateUnavailableError,
   readOwnedLocalStateFolder,
@@ -54,29 +53,18 @@ export async function localDatasetFolder(
     });
   } catch (error) {
     if (!(error instanceof LocalStateUnavailableError)) throw error;
-    throw new LocalStateUnavailableError(
-      error.refusal,
-      error.refusal === "denied"
-        ? deniedWords(what)
-        : error.refusal === "not-opened"
-          ? `dohc did not ${what} because the workspace has not finished opening. Try again when it opens.`
-          : `dohc did not ${what} because it can't keep this workspace's .dohc/local out of iCloud Drive. Restart dohc to try again.`,
-    );
+    throw error.forAction(what);
   }
 }
 
 /**
- * Whether there is a folder at this place, for a caller that must not make
- * one. A folder dohc can't trust counts, so that localDatasetFolder says why.
+ * Check for an offline copy folder without creating it. An unusable folder
+ * counts as present so localDatasetFolder can explain why it cannot open it.
  */
-export function hasLocalDatasetFolder(
-  rootPath: string,
-  folder: LocalDatasetFolder,
-  child: string,
-): Promise<boolean> {
+export function hasLocalDatasetCopyFolder(rootPath: string, key: string): Promise<boolean> {
   return readOwnedLocalStateFolder(
     rootPath,
-    `${FOLDERS[folder].path}/${child}`,
+    `${FOLDERS.copies.path}/${key}`,
     async (dir) => dir !== null,
   );
 }

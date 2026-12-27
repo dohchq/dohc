@@ -5,26 +5,10 @@ import { afterEach, expect, it, vi } from "vitest";
 import { createNamedDatasetCacheRegistry, savedPagesAuthority } from "./namedDatasetCache";
 import { createNamedDatasetData } from "./namedDataset";
 import { NamedDatasetOfflineError } from "./namedDatasetTransport";
+import { ipcWireError, isDatasetRateLimited } from "../ipc/errorWords";
 
-const disk = vi.hoisted(() => ({ beforeSync: null as null | (() => Promise<void>) }));
-vi.mock("node:fs/promises", async (importOriginal) => {
-  const actual = await importOriginal<typeof import("node:fs/promises")>();
-  return {
-    ...actual,
-    open: async (...args: Parameters<typeof actual.open>) => {
-      const file = await actual.open(...args),
-        sync = file.sync.bind(file);
-      file.sync = async () => {
-        await disk.beforeSync?.();
-        await sync();
-      };
-      return file;
-    },
-  };
-});
 const cleanups: Array<() => Promise<void>> = [];
 afterEach(async () => {
-  disk.beforeSync = null;
   for (const cleanup of cleanups.splice(0).reverse()) await cleanup();
 });
 const id = (n: number) => `00000000-0000-4000-8000-${String(n).padStart(12, "0")}`;
@@ -79,9 +63,9 @@ const result = {
   revision: 7,
   replayed: false,
 };
-async function fixture(maxBytes?: number) {
+async function fixture() {
   const directory = await mkdtemp(join(tmpdir(), "named-dataset-pages-"));
-  let registry = createNamedDatasetCacheRegistry({ directory: () => directory, maxBytes });
+  let registry = createNamedDatasetCacheRegistry({ directory: () => directory });
   await registry.credentialsChanged(owner);
   cleanups.push(async () => {
     await registry.close();
@@ -90,11 +74,9 @@ async function fixture(maxBytes?: number) {
   let offline = false,
     status = 200,
     token = fingerprint,
-    generation = 1,
-    malformed = false;
+    generation = 1;
   const relayResponse = vi.fn(async (_credentials: unknown, path: string) => {
     if (offline) throw new NamedDatasetOfflineError("fetch failed");
-    if (malformed) return new Response("not json", { headers: { "x-dohc-dataset-access": token } });
     return Response.json(
       status === 200
         ? path.endsWith("/invoke")
@@ -107,18 +89,8 @@ async function fixture(maxBytes?: number) {
     );
   });
   const onAccessChanged = vi.fn();
-  const saves: Promise<unknown>[] = [];
-  const cache = (binding: unknown = ["workspace", "share"]) => {
-    const scoped = registry.scope({ owner, binding, assertCurrent() {} });
-    return {
-      ...scoped,
-      put: (...args: Parameters<typeof scoped.put>) => {
-        const pending = scoped.put(...args);
-        saves.push(pending.catch(() => undefined));
-        return pending;
-      },
-    };
-  };
+  const cache = (binding: unknown = ["workspace", "share"]) =>
+    registry.scope({ owner, binding, assertCurrent() {} });
   const data = (binding?: unknown) =>
     createNamedDatasetData({
       workspaceId: "local-share",
@@ -148,12 +120,8 @@ async function fixture(maxBytes?: number) {
     directory,
     data,
     cache,
-    relayResponse,
     onAccessChanged,
     registry: () => registry,
-    async settled() {
-      await Promise.all(saves.splice(0));
-    },
     offline(value = true) {
       offline = value;
     },
@@ -163,15 +131,12 @@ async function fixture(maxBytes?: number) {
     token(value: string) {
       token = value;
     },
-    malformed() {
-      malformed = true;
-    },
     accountChanged() {
       generation++;
     },
     async restart() {
       await registry.close();
-      registry = createNamedDatasetCacheRegistry({ directory: () => directory, maxBytes });
+      registry = createNamedDatasetCacheRegistry({ directory: () => directory });
       await registry.credentialsChanged(owner);
     },
   };
@@ -179,6 +144,7 @@ async function fixture(maxBytes?: number) {
 
 it("saves only exact authorized result pages across restart, with honest stale scope and no offline writes", async () => {
   const f = await fixture();
+  const list = await f.data().list({});
   expect(await f.data().inspect!(id(1))).toEqual({ dataset: description, copy: undefined });
   expect(await f.data().invoke(invocation)).toEqual({
     ...result,
@@ -186,6 +152,7 @@ it("saves only exact authorized result pages across restart, with honest stale s
   });
   await f.restart();
   f.offline();
+  expect(await f.data().list({})).toEqual(list);
   expect(await f.data().invoke({ ...invocation, idempotencyKey: "another-read" })).toMatchObject({
     ...result,
     copy: { offline: true, coverage: "saved-pages" },
@@ -198,6 +165,32 @@ it("saves only exact authorized result pages across restart, with honest stale s
   expect(bytes).toContain("Sarah");
   for (const forbidden of ["private-token", "operationSource", "schemaSql", "history", "retry"])
     expect(bytes).not.toContain(forbidden);
+});
+
+it("requires a connection to upload or open attachments", async () => {
+  const f = await fixture();
+  f.offline();
+  const data = f.data();
+  const pinned = { workspaceId: "local-share", datasetId: id(1), revision: 1, revisionSha256 };
+  await expect(
+    data.upload({
+      ...pinned,
+      action: "upload",
+      fieldId: id(6),
+      idempotencyKey: "upload",
+      name: "note.txt",
+      contentType: "text/plain",
+      bytes: Buffer.from("note"),
+    }),
+  ).rejects.toThrow(/offline/);
+  await expect(
+    data.file({
+      ...pinned,
+      action: "file",
+      fileId: "example-attachment",
+      read: { operationId: id(4), fieldId: id(6), input: {} },
+    }),
+  ).rejects.toThrow(/offline/);
 });
 
 it("tells once when a read's answer came under other access or rules, or was refused for them", async () => {
@@ -224,6 +217,24 @@ it("tells once when a read's answer came under other access or rules, or was ref
   await expect(f.data().invoke(invocation)).rejects.toThrow(/429/);
   expect(f.onAccessChanged).toHaveBeenCalledTimes(2);
 });
+
+it.each([401, 403, 404, 409, 429, 500, 503])(
+  "tells the window that too many requests refused a read only for a 429: %i",
+  async (status) => {
+    const f = await fixture();
+    await f.data().inspect!(id(1));
+    f.status(status);
+    const refused: unknown = await f
+      .data()
+      .invoke(invocation)
+      .catch((error: unknown) => error);
+    expect(refused).toBeInstanceOf(Error);
+    const wire = new Error(
+      `Error invoking remote method 'desktop:dataset': ${String(ipcWireError(refused))}`,
+    );
+    expect(isDatasetRateLimited(wire)).toBe(status === 429);
+  },
+);
 
 it("isolates share/workspace scopes and removes the previous account's disk pages", async () => {
   const f = await fixture();

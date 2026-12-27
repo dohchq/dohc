@@ -15,12 +15,7 @@ import { workspaceName } from "../Titlebar";
 import { CopyButton } from "../ui/CopyButton";
 import { PrimaryButton, SecondaryButton } from "../ui/controls";
 import { PathLine } from "../ui/PathLine";
-import {
-  UpdateStepLabel,
-  updateStatusLine,
-  type DesktopUpdate,
-  type UpdateAction,
-} from "../UpdateButton";
+import { UpdateStepLabel, updateStatusLine, type DesktopUpdate } from "../UpdateButton";
 
 export function OldWindowScreen(props: {
   workspace: Workspace;
@@ -106,8 +101,8 @@ export function WorkspaceFolderMissingCover(props: {
   unreadable?: boolean;
   // While unreadable, Try again checks again: a reload would reopen a folder
   // dohc can't read.
-  onCheckAgain?: () => void;
-  onManageWorkspaces?: () => void;
+  onCheckAgain: () => void;
+  onManageWorkspaces: () => void;
 }) {
   return (
     <div
@@ -148,11 +143,7 @@ export function WorkspaceFolderMissingCover(props: {
         >
           Try again
         </PrimaryButton>
-        {props.onManageWorkspaces ? (
-          <SecondaryButton onClick={props.onManageWorkspaces}>
-            Open another workspace
-          </SecondaryButton>
-        ) : null}
+        <SecondaryButton onClick={props.onManageWorkspaces}>Open another workspace</SecondaryButton>
       </div>
     </div>
   );
@@ -163,8 +154,7 @@ export function EngineStoreRefusedCover(props: {
   refusal: EngineStoreRefusal;
   detail?: string;
   update: DesktopUpdate;
-  onRunUpdate: (action: UpdateAction) => Promise<void>;
-  onManageWorkspaces?: () => void;
+  onManageWorkspaces: () => void;
 }) {
   const [detailsOpen, setDetailsOpen] = useState(false);
   const storeDetailFields = [
@@ -206,7 +196,7 @@ export function EngineStoreRefusedCover(props: {
               disabled={props.update.step.action === null}
               onClick={() => {
                 const action = props.update.step?.action;
-                if (action) void props.onRunUpdate(action);
+                if (action) void props.update.run(action);
               }}
               className="inline-flex items-center gap-1.5"
             >
@@ -214,11 +204,9 @@ export function EngineStoreRefusedCover(props: {
               <UpdateStepLabel step={props.update.step} />
             </PrimaryButton>
           ) : null}
-          {props.onManageWorkspaces ? (
-            <SecondaryButton onClick={props.onManageWorkspaces}>
-              Open another workspace
-            </SecondaryButton>
-          ) : null}
+          <SecondaryButton onClick={props.onManageWorkspaces}>
+            Open another workspace
+          </SecondaryButton>
         </div>
         <p
           data-testid="workspace-update-check-result"

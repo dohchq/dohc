@@ -12,13 +12,12 @@ import {
 const person = { kind: "human" as const, humanId: "local:installation" };
 const agent = { kind: "agent" as const, agentId: "test-agent", onBehalfOf: "local:installation" };
 
-async function workspace(untracked: string[] | null) {
+async function workspace(untracked: string[]) {
   const rootPath = await createTestScratch("not-versioned");
   for (const file of ["Notes/Page.md", "Media/clip.mp4", "Media/cover.png"]) {
     await mkdir(dirname(join(rootPath, file)), { recursive: true });
     await writeFile(join(rootPath, file), "body\n");
   }
-  const asked: string[][] = [];
   // The capture stops each change as it starts: these tests check only
   // whether the change got that far.
   const stopped = () => new Error("stopped at capture");
@@ -30,9 +29,7 @@ async function workspace(untracked: string[] | null) {
       throw stopped();
     }),
     notVersioned: vi.fn(async (files: () => Promise<readonly string[]>) => {
-      if (untracked === null) return null;
       const listed = await files();
-      asked.push([...listed]);
       return listed.filter((file) => untracked.includes(file));
     }),
   };
@@ -50,7 +47,7 @@ async function workspace(untracked: string[] | null) {
   };
   const reachedCapture = () =>
     capture.changePathsAs.mock.calls.length + capture.beginFileRename.mock.calls.length > 0;
-  return { rootPath, capture, operation, options, asked, reachedCapture };
+  return { rootPath, operation, options, reachedCapture };
 }
 
 it("refuses the app's delete until it is confirmed", async () => {

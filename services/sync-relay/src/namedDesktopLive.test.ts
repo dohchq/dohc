@@ -1,5 +1,5 @@
 import { afterEach, expect, it, vi } from "vitest";
-import { LIVE_FRAME_DECLARED_SUBMIT_MAX_BYTES } from "@dohc/live-session-contract/live-frame";
+import { frames, relayHost } from "./namedLiveRoutes.test-helper";
 import { createNamedDesktopLive } from "./namedDesktopLive";
 import { createNamedFrameChanges } from "./namedLiveFrameHost";
 import { fixture as ticketFixture, binding, scope } from "./liveTickets.test-helper";
@@ -9,8 +9,7 @@ import { moment, sha256 } from "./testing";
 // server that hosts such records. The open asks for hosting once, before any
 // wait, and a refusal answers at once.
 
-const relayHost = "relay.example.test",
-  origin = "https://share.example.test";
+const origin = "https://share.example.test";
 const CANVAS = "canvas-11111111-2222-4333-8444-555555555555";
 const cleanups: Array<() => Promise<void>> = [];
 afterEach(async () => {
@@ -18,7 +17,7 @@ afterEach(async () => {
   vi.restoreAllMocks();
 });
 
-async function fixture(options: { level?: "comment" | "edit" } = {}) {
+async function fixture(options: { level?: "comment" | "edit"; diverged?: boolean } = {}) {
   const f = await ticketFixture();
   cleanups.push(f.close);
   f.storage.claimWorkspaceIdentity({
@@ -77,6 +76,7 @@ async function fixture(options: { level?: "comment" | "edit" } = {}) {
       }) as never,
     hostsMemberDocuments: () => true,
     hostBlocked: () => undefined,
+    diverged: () => options.diverged ?? false,
     readinessLimits: { maxPendingRequests: 8, maxPendingPerUser: 4, timeoutMs: 5000 },
     limits: {
       maxSessions: 10,
@@ -88,19 +88,7 @@ async function fixture(options: { level?: "comment" | "edit" } = {}) {
     },
     editorLimits: {
       provider: {
-        frames: {
-          receive: {
-            maxFrameBytes: LIVE_FRAME_DECLARED_SUBMIT_MAX_BYTES,
-            maxStateVectorBytes: 1024,
-            maxUpdateBytes: 4096,
-            maxSyncBytes: 4096,
-          },
-          maxQueuedBytes: 4096,
-          maxQueuedFrames: 32,
-          maxControlBytes: 4096,
-          maxControlFrames: 8,
-          maxAssemblyBytes: 4096,
-        },
+        frames,
         maxPendingUpdateBytes: 8192,
         maxPendingUpdates: 4,
         maxDeliveryAttempts: 3,
@@ -113,25 +101,16 @@ async function fixture(options: { level?: "comment" | "edit" } = {}) {
     },
   });
   const enroll = vi.spyOn(f.storage, "ensureOwnedLiveDocument");
-  function post(
-    route: "open" | "ready",
-    body: { shareId: string; path: string } = {
-      shareId: "canvas-share",
-      path: binding.currentPath,
-    },
-    who = "recipient",
-    signal?: AbortSignal,
-  ) {
+  function post(route: "open" | "ready") {
     return live.handle(
       new Request(`https://${relayHost}/sync/live/desktop-${route}`, {
         method: "POST",
         headers: {
           host: relayHost,
-          authorization: `Bearer ${who}`,
+          authorization: "Bearer recipient",
           "content-type": "application/json",
         },
-        body: JSON.stringify(body),
-        signal,
+        body: JSON.stringify({ shareId: "canvas-share", path: binding.currentPath }),
       }),
     );
   }
@@ -175,6 +154,69 @@ it("refuses a recipient's waiting open at once after a revoke", async () => {
   expect(f.storage.revokeShareGrant({ ...grant, revokedAtMs: 9 }).ok).toBe(true);
   await vi.waitFor(() => expect(status).toBe(404), { timeout: 1000 });
   expect(f.tickets.mint).toHaveBeenCalledTimes(1);
+});
+
+it("says a deleted record's name can't be freed when the host detached its copy", async () => {
+  const options = { diverged: false };
+  const f = await fixture(options);
+  f.tickets.mint.mockResolvedValue({ token: "ab".repeat(32), expiresAtMs: 61_000 });
+  expect((await f.post("open")).status).toBe(200);
+  const text = "remade\n";
+  f.storage.putBlob({
+    workspaceId: scope.workspaceId,
+    sha256: sha256(text),
+    content: new TextEncoder().encode(text),
+    createdAtMs: 2,
+  });
+  const before = "x\n";
+  f.raw
+    .prepare("UPDATE sync_relay_current_files SET blob_sha256=? WHERE path=?")
+    .run(sha256(before), binding.currentPath);
+  const originSeq = f.storage.maxOriginSeq(scope.workspaceId, "owner-desktop") + 1;
+  const ops = [
+    moment(binding.currentPath, "", {
+      originSeq,
+      objectId: binding.objectId,
+      operation: "delete",
+      beforePath: binding.currentPath,
+      afterPath: null,
+      afterContent: null,
+      beforeContent: before,
+      payload: { path: null },
+    }),
+    moment(binding.currentPath, text, {
+      originSeq: originSeq + 1,
+      objectId: "remade",
+      payload: { payloadAfterContentKind: "text", payloadAfterByteLength: text.length },
+    }),
+  ].map(({ payload, ...op }) => ({
+    ...op,
+    payloadJson: JSON.stringify({ ...payload, recordedAtMs: 2 }),
+  }));
+  f.storage.appendLogBatch({ workspaceId: scope.workspaceId, originId: "owner-desktop", ops });
+  options.diverged = true;
+  const held = f.storage.readServiceHostEnrollment(scope.workspaceId, binding.currentPath);
+  const response = await f.post("open");
+  expect(response.status).toBe(409);
+  expect(await response.json()).toEqual({ ok: false, code: "session-host-diverged" });
+  // The wait for a host ends as ready, so the desktop opens again and hears why.
+  expect(await (await f.post("ready")).text()).toBe("waiting\nready\n");
+  expect(f.storage.readServiceHostEnrollment(scope.workspaceId, binding.currentPath)).toEqual(held);
+});
+
+it("tells a desktop that waits for a record's host once the host detaches its copy", async () => {
+  const options = { diverged: false };
+  const f = await fixture(options);
+  const waiting = await f.post("ready");
+  await vi.waitFor(() => expect(f.tickets.mint).toHaveBeenCalled());
+  await waiting.body!.cancel();
+  options.diverged = true;
+  f.tickets.mint.mockClear();
+  expect(await (await f.post("ready")).text()).toBe("waiting\nready\n");
+  const response = await f.post("open");
+  expect(response.status).toBe(409);
+  expect(await response.json()).toEqual({ ok: false, code: "session-host-diverged" });
+  expect(f.tickets.mint).not.toHaveBeenCalled();
 });
 
 it("refuses a recipient's open at Comment at once and hosts nothing", async () => {

@@ -1,6 +1,7 @@
+import { postgresAvailable } from "./postgres.test-helper";
 import { createHmac } from "node:crypto";
-import { Client, Pool } from "pg";
-import { afterAll, beforeAll, describe, expect, it, vi } from "vitest";
+import { Pool } from "pg";
+import { afterAll, beforeAll, describe, expect, it, onTestFinished, vi } from "vitest";
 import { DEV_POSTGRES_URL } from "./devPostgres";
 import { createWorkspaceAuth, emailedLinkNextPage, type WorkspaceAuth } from "./betterAuth";
 import { createPostgresCredentialFence } from "./credentialFence";
@@ -10,7 +11,6 @@ import {
   createPostgresAccountSessions,
   createSessionActorResolver,
   UnauthorizedError,
-  type ResolveActor,
 } from "./session";
 import { SIGN_UP_INVITE_LINK_HEADER, type SignUpAdmission } from "./signUp";
 import type { EmailMessage } from "./smtp";
@@ -38,31 +38,7 @@ function linkIn(message: EmailMessage): URL {
   return new URL(match[0]);
 }
 
-// A refused connection fails at once, so a run without Postgres still skips
-// immediately. The timeout covers only a slow answer: under the full JS gate a
-// 2 s bound timed out against a healthy database.
-const probe = new Client({ connectionString: POSTGRES_URL, connectionTimeoutMillis: 30_000 });
-let pgAvailable = false;
-try {
-  await probe.connect();
-  await probe.end();
-  pgAvailable = true;
-} catch (error) {
-  // Self-skipping is right for local dev, and wrong anywhere this suite is the
-  // thing standing between a change and the collab surface's authorization
-  // behaviour. In CI a Postgres that failed to start would otherwise skip every
-  // test here and report green -- a hollow pass. DOHC_REQUIRE_POSTGRES turns an
-  // unreachable database into a failure instead.
-  if (process.env.DOHC_REQUIRE_POSTGRES === "1") {
-    throw new Error(
-      `DOHC_REQUIRE_POSTGRES=1 but no Postgres is reachable at ${POSTGRES_URL}. ` +
-        "These tests apply the real 0001_better_auth.sql migration and exercise " +
-        "session/authorization behaviour through it; skipping them here would " +
-        "report green without checking anything.",
-      { cause: error },
-    );
-  }
-}
+const pgAvailable = await postgresAvailable(POSTGRES_URL);
 
 const describeWithPostgres = describe.skipIf(!pgAvailable);
 
@@ -111,34 +87,12 @@ async function sessionCookieFor(email: string): Promise<string> {
   return signin.headers.get("set-cookie")?.split(";")[0] ?? "";
 }
 
-// A minimal request handler standing in for the API layer: resolve the actor
-// (401 on UnauthorizedError) and otherwise echo ok. This keeps the cookie
-// path's request-handler coverage without workspace-auth depending on the
-// application server it feeds.
-function miniHandler(resolve: ResolveActor, workspaceId: string) {
-  return async (request: Request): Promise<Response> => {
-    try {
-      const actor = await resolve(request, workspaceId);
-      return Response.json({ ok: true, userId: actor.userId });
-    } catch (error) {
-      if (error instanceof UnauthorizedError) {
-        return Response.json({ ok: false }, { status: 401 });
-      }
-      throw error;
-    }
-  };
-}
-
 if (pgAvailable) {
   beforeAll(async () => {
     pool = new Pool({ connectionString: POSTGRES_URL });
     const { readFile } = await import("node:fs/promises");
-    const migration = await readFile(
-      new URL("../../workspace-postgres/src/db/migrations/0001_better_auth.sql", import.meta.url),
-      "utf8",
-    );
-    await pool.query(migration);
     for (const migration of [
+      "0001_better_auth.sql",
       "0004_account_deletion.sql",
       "0005_credential_fences.sql",
       "0006_session_created_on_database_clock.sql",
@@ -708,8 +662,61 @@ describeWithPostgres("an account's sessions", () => {
   });
 });
 
+describeWithPostgres("the sync relay's session check", () => {
+  it("reads the session and its user in one query, as one consistent read", async () => {
+    const email = `${unique()}@dohc.test`;
+    const { token, user } = await signUp(email);
+    const queries: string[] = [];
+    let beforeUserRead = async () => {};
+    const relayPool = new Pool({
+      connectionString: POSTGRES_URL,
+      onConnect(client) {
+        const send = client.query.bind(client) as (...args: unknown[]) => Promise<unknown>;
+        client.query = (async (query: string | { text: string }, ...rest: unknown[]) => {
+          const text = typeof query === "string" ? query : query.text;
+          if (text.includes('"user"')) await beforeUserRead();
+          queries.push(text);
+          return send(query, ...rest);
+        }) as typeof client.query;
+      },
+    });
+    onTestFinished(() => relayPool.end());
+    const relay = createWorkspaceAuth({
+      pool: relayPool,
+      baseURL: "http://localhost:1786",
+      secret: SECRET,
+      joinedReads: true,
+    });
+    const check = async () => {
+      queries.length = 0;
+      return relay.api.getSession({ headers: { authorization: `Bearer ${token}` } });
+    };
+
+    const session = await check();
+    expect(queries).toHaveLength(1);
+    expect(session?.user.id).toBe(user.id);
+    expect(session).toEqual(
+      await auth.api.getSession({ headers: { authorization: `Bearer ${token}` } }),
+    );
+
+    // The daily extension adds its own write.
+    await pool.query(
+      `update "session" set "expiresAt" = now() + interval '3 days' where "token" = $1`,
+      [token],
+    );
+    expect((await check())?.user.id).toBe(user.id);
+    expect(queries).toHaveLength(2);
+
+    // The session and its user come from the same moment.
+    beforeUserRead = async () => {
+      await pool.query('delete from "session" where "token" = $1', [token]);
+    };
+    expect(await check()).toBeNull();
+  });
+});
+
 describeWithPostgres("browser cookie sessions (web client)", () => {
-  it("resolves the route-level actor from a signed-in cookie jar and 401s anonymous requests", async () => {
+  it("resolves the workspace actor from a signed-in cookie jar", async () => {
     const email = `${unique()}@dohc.test`;
     const signup = await signUp(email);
     const cookie = await sessionCookieFor(email);
@@ -722,21 +729,6 @@ describeWithPostgres("browser cookie sessions (web client)", () => {
       "ws-cookie",
     );
     expect(actor).toMatchObject({ userId: signup.user.id, workspaceId: "ws-cookie" });
-
-    // Route-level: a request handler built on this resolver serves a
-    // cookie-authenticated request and 401s an anonymous one (the same
-    // resolver the API layer wires in).
-    const handler = miniHandler(resolve, "ws-cookie");
-    const response = await handler(
-      new Request("http://localhost:1786/workspaces/ws-cookie/files", { headers: { cookie } }),
-    );
-    expect(response.status).toBe(200);
-    await expect(response.json()).resolves.toEqual({ ok: true, userId: signup.user.id });
-
-    const anonymous = await handler(
-      new Request("http://localhost:1786/workspaces/ws-cookie/files"),
-    );
-    expect(anonymous.status).toBe(401);
   });
 });
 

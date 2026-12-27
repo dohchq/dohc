@@ -19,6 +19,9 @@ const draft = (...ids: string[]): SketchDraft => ({
   base: Object.fromEntries(ids.map((id) => [id, null])),
 });
 
+const readyDrafts = (store: Parameters<typeof createSketchDrafts>[0]["store"]) =>
+  createSketchDrafts({ store, held: () => false, hasRoom: () => true });
+
 const home = (drafts: SketchDrafts, signIn: SignIn) => drafts.read(signIn, "home", "sketch");
 /** A canvas that had these strokes unsaved. */
 const canvas = (...had: string[]) => canvasFor(draft(...had), true);
@@ -30,21 +33,13 @@ afterEach(() => void vi.useRealTimers());
 
 it("keeps each sketch's changes across a launch, for its own account and workspace", async () => {
   const disk = keptDisk();
-  const first = createSketchDrafts({
-    store: disk.launch(),
-    held: () => false,
-    hasRoom: () => true,
-  });
+  const first = readyDrafts(disk.launch());
   const me = account("a");
   write(first, me, draft("one"));
   write(first, me, draft("two"));
   expect(await first.count(me)).toBe(1);
   disk.crash();
-  const again = createSketchDrafts({
-    store: disk.launch(),
-    held: () => false,
-    hasRoom: () => true,
-  });
+  const again = readyDrafts(disk.launch());
   expect(await home(again, me)).toEqual(draft("two"));
   expect(await again.read(me, "studio", "sketch")).toBeNull();
   expect(await home(again, account("b"))).toBeNull();
@@ -54,11 +49,7 @@ it("keeps each sketch's changes across a launch, for its own account and workspa
 
 it("tries a failed write again, and reads what it still has to write", async () => {
   const disk = keptDisk();
-  const drafts = createSketchDrafts({
-    store: disk.launch(),
-    held: () => false,
-    hasRoom: () => true,
-  });
+  const drafts = readyDrafts(disk.launch());
   const me = account("a");
   write(drafts, me, draft("one"));
   await drafts.count(me);
@@ -101,11 +92,7 @@ it("Sign out deletes them, and nothing is added after it", async () => {
 
 it("rejects a row it can't read rather than calling it none", async () => {
   const disk = keptDisk();
-  const drafts = createSketchDrafts({
-    store: disk.launch(),
-    held: () => false,
-    hasRoom: () => true,
-  });
+  const drafts = readyDrafts(disk.launch());
   write(drafts, account("a"), draft("one"));
   await drafts.count(account("a"));
   disk.sql(`UPDATE sketch_drafts SET draft = '{"elements":[{}],"base":{}}'`);
@@ -287,11 +274,7 @@ it("keeps changes to a stroke it was given set aside, so they never replace anot
 });
 
 it("drops every revision its canvas had of a change set aside once a Save has it", async () => {
-  const drafts = createSketchDrafts({
-    store: keptDisk().launch(),
-    held: () => false,
-    hasRoom: () => true,
-  });
+  const drafts = readyDrafts(keptDisk().launch());
   const me = account("a");
   const edit = (id: string, version: number): SketchDraft => ({
     elements: [{ ...stroke(id), version }],

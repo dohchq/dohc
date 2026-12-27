@@ -3,7 +3,8 @@ import { haptics } from "../haptics";
 import { SymbolView } from "expo-symbols";
 import type { LucideIcon } from "lucide-react-native";
 import { Children, Fragment, isValidElement, type ReactNode } from "react";
-import { Platform, Pressable, StyleSheet, Switch, Text, View } from "react-native";
+import { useSafeAreaInsets } from "react-native-safe-area-context";
+import { ScrollView, Platform, Pressable, StyleSheet, Switch, Text, View } from "react-native";
 import { ProblemLine } from "../account/ProblemLine";
 import { countText } from "../chats/chatLabels";
 import { ActionPill } from "../notices/ActionPill";
@@ -14,6 +15,20 @@ import { pressFill, ripple, TOUCH } from "../touch";
 import { HoldRow } from "../workspace/ListStates";
 import { WorkspaceMark } from "../WorkspaceMark";
 import type { ServerLoad } from "./useServerList";
+
+export function SettingsPage({ children }: { children: ReactNode }) {
+  const theme = useTheme();
+  const insets = useSafeAreaInsets();
+  return (
+    <ScrollView
+      contentInsetAdjustmentBehavior="automatic"
+      style={{ backgroundColor: theme.bg }}
+      contentContainerStyle={[settingsStyles.page, { paddingBottom: 48 + insets.bottom }]}
+    >
+      {children}
+    </ScrollView>
+  );
+}
 
 const decorative = {
   accessible: false,

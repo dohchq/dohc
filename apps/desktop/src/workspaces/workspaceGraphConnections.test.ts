@@ -146,6 +146,7 @@ function workspace(files: Record<string, string>, overrides: Partial<RegistryEnt
   } as Entry;
   return {
     entry,
+    adapter,
     engines,
     reader: createWorkspaceGraphConnections(deps),
   };
@@ -166,6 +167,18 @@ const FILES = {
     dataset: { kind: "dataset", datasetPath: "Ledger/dataset.json", operations: ["list"] },
   }),
 };
+
+it("retries an incomplete graph after a temporary file read failure", async () => {
+  const { reader, entry, adapter } = workspace(FILES);
+  adapter.readTextFile.mockRejectedValueOnce(new Error("read interrupted"));
+  expect((await reader.connections(entry)).complete).toBe(false);
+  const retried = await reader.connections(entry);
+  expect(retried.complete).toBe(true);
+  expect(retried.nodes).toContainEqual(
+    expect.objectContaining({ kind: "dataset", firstTableId: uuid(11) }),
+  );
+  expect(await reader.connections(entry)).toBe(retried);
+});
 
 it("connects Collections, Datasets, apps, automations, and Groups from workspace files", async () => {
   const { reader, entry } = workspace(FILES);

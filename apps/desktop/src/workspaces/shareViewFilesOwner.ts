@@ -22,8 +22,6 @@ export interface ShareViewFilesOwnerResource {
   attachmentId?: symbol;
 }
 
-export type ShareViewFilesOwnerResourceExpectation = Partial<ShareViewFilesOwnerResource>;
-
 const activeShareViewFilesOwners = new WeakMap<
   ShareViewFilesOwnerCapability,
   {
@@ -39,7 +37,7 @@ function samePath(left: string, right: string): boolean {
 
 export function assertActiveShareViewFilesOwner(
   owner: ShareViewFilesOwnerCapability,
-  expected: ShareViewFilesOwnerResourceExpectation = {},
+  expected: Partial<ShareViewFilesOwnerResource> = {},
 ): Readonly<ShareViewFilesOwnerResource> {
   const active = activeShareViewFilesOwners.get(owner);
   if (active === undefined) {
@@ -65,7 +63,7 @@ export function assertActiveShareViewFilesOwner(
 
 export function withActiveShareViewFilesOwnerOperation<T>(
   owner: ShareViewFilesOwnerCapability,
-  expected: ShareViewFilesOwnerResourceExpectation,
+  expected: Partial<ShareViewFilesOwnerResource>,
   operation: () => Promise<T>,
 ): Promise<T> {
   assertActiveShareViewFilesOwner(owner, expected);

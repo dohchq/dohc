@@ -159,165 +159,6 @@ const LOCAL_RESULTS: Record<string, z.ZodType> = {
   "workspace info": WorkspaceInfoResult,
 };
 
-// Command lines for every `dohc chat` verb. reference.test.ts parses each one
-// and requires every flag the verb declares to appear in its examples.
-export const CHAT_EXAMPLES: Record<string, string[][]> = {
-  links: [["chat", "links", "general", "--cursor", "sealed"]],
-  "file-mentions": [
-    ["chat", "file-mentions", "--subject", '{"path":"notes/plan.md"}', "--cursor", "sealed"],
-  ],
-  groups: [["chat", "groups"]],
-  link: [
-    ["chat", "link", "--group", "#trip"],
-    ["chat", "link", "--thread", "th_1"],
-    ["chat", "link", "--message", "msg_1"],
-    ["chat", "link", "--path", "plans/trip.md"],
-    [
-      "chat",
-      "link",
-      "--path",
-      "Volunteers",
-      "--table",
-      "c41a38d8-d313-4237-809a-3f3711d8b67f",
-      "--record",
-      '"007"',
-    ],
-  ],
-  "create-group": [
-    ["chat", "create-group", "needs-ice", "--purpose", "Questions for Ice", "--type", "posts"],
-    ["chat", "create-group", "board", "--level", "none"],
-  ],
-  threads: [["chat", "threads", "general"]],
-  watch: [
-    [
-      "chat",
-      "watch",
-      "--once",
-      "--cursor",
-      "cursor",
-      "--group",
-      "general",
-      "--thread",
-      "th_1",
-      "--timeout",
-      "25",
-    ],
-  ],
-  inbox: [["chat", "inbox"]],
-  show: [
-    ["chat", "show", "th_1", "--peek"],
-    ["chat", "show", "general", "--before", "1730000000000:posts:th_1", "--limit", "20"],
-  ],
-  post: [
-    [
-      "chat",
-      "post",
-      "general",
-      "--title",
-      "Plan",
-      "--attach",
-      "notes.md",
-      "--needs-decision",
-      "--option",
-      "Yes",
-      "--option",
-      "No",
-      "--as-agent",
-      "--agent",
-      "Scout",
-      "Ship",
-      "it?",
-    ],
-    [
-      "chat",
-      "post",
-      "general",
-      "--as-agent",
-      "--work",
-      "working",
-      "--link",
-      "https://example.com/threads/7",
-      "Fixing",
-      "the",
-      "login",
-      "redirect",
-    ],
-  ],
-  reply: [
-    ["chat", "reply", "th_1", "--canvas-title", "Japan Trip", "I’ll check the train routes."],
-    [
-      "chat",
-      "reply",
-      "th_1",
-      "--to",
-      "msg_1",
-      "--attach",
-      "notes.md",
-      "--needs-decision",
-      "--option",
-      "A",
-      "Which?",
-    ],
-    [
-      "chat",
-      "reply",
-      "th_1",
-      "--resolve",
-      "msg_2",
-      "--choose",
-      "Yes",
-      "--as-agent",
-      "--agent",
-      "Scout",
-      "Done",
-    ],
-    [
-      "chat",
-      "reply",
-      "th_1",
-      "--as-agent",
-      "--work",
-      "done",
-      "--link",
-      "https://example.com/pull/7",
-      "Opened",
-      "a",
-      "pull",
-      "request",
-    ],
-  ],
-  retry: [["chat", "retry", "th_1"]],
-  react: [["chat", "react", "msg_1", "👍"]],
-  delete: [["chat", "delete", "msg_1"]],
-  grep: [
-    [
-      "chat",
-      "grep",
-      "--group",
-      "general",
-      "--thread",
-      "th_1",
-      "--from",
-      "agent",
-      "--since",
-      "7d",
-      "-i",
-      "-l",
-      "-C",
-      "2",
-      "--limit",
-      "10",
-      "--regex",
-      "launch",
-    ],
-  ],
-  export: [
-    ["chat", "export", "--all", "--out", "exports"],
-    ["chat", "export", "--group", "general", "--out", "exports"],
-    ["chat", "export", "--thread", "th_1", "--out", "exports"],
-  ],
-};
-
 // What each MCP tool returns. A CLI verb means the tool passes on that
 // verb's result schema; a string is written from the tool in tools.ts.
 export const MCP_RETURNS: Record<string, { cli: CliSocketVerb } | string> = distinct(
@@ -429,63 +270,53 @@ export const MCP_RETURNS: Record<string, { cli: CliSocketVerb } | string> = dist
   } as const,
 );
 
-// One request per operation an app page can send over its app channel. The
-// fields are the example's keys, and reference.test.ts sends each example
-// through the real broker (packages/app-browser/src/broker.ts).
-export const APP_CHANNEL_REQUESTS: {
-  example: Record<string, unknown>;
+const APP_CHANNEL_REQUESTS: {
+  op: string;
+  fields: string[];
   does: string;
   returns: string;
 }[] = [
   {
-    example: { op: "backend.invoke", operation: "listOrders", input: {}, idempotencyKey: "read-1" },
+    op: "backend.invoke",
+    fields: ["operation", "input", "idempotencyKey"],
     does: "Calls one operation the app's publication exposes, by name. Reads use it too, with a new `idempotencyKey` for each call. Retry an uncertain write with the same `input` and `idempotencyKey`.",
     returns:
       "`{ result, revision, replayed }`. A refusal from the operation arrives as status 409 with `error: { code, message }`.",
   },
   {
-    example: {
-      op: "backend.upload",
-      name: "receipt.pdf",
-      contentType: "application/pdf",
-      bytes: new Uint8Array([37, 80, 68, 70]).buffer,
-      idempotencyKey: "upload-1",
-    },
+    op: "backend.upload",
+    fields: ["name", "contentType", "bytes", "idempotencyKey"],
     does: "Uploads one file, at most 100 MiB, as a transferred `ArrayBuffer` for a later operation to attach.",
     returns: "`{ file, replayed }`",
   },
   {
-    example: {
-      op: "backend.file",
-      fileId: "file_0123456789abcdef",
-      operation: "readReceipt",
-      input: {},
-    },
+    op: "backend.file",
+    fields: ["fileId", "operation", "input"],
     does: "Reads an uploaded file through an exposed read operation.",
     returns: "`{ file, bytes }` (`bytes` is a transferred `ArrayBuffer`)",
   },
   {
-    example: { op: "backend.attempt", operation: "register", request: { action: "resume" } },
+    op: "backend.attempt",
+    fields: ["operation", "request"],
     does: 'Keeps one submission per caller, app and operation across reloads. Use `{ action: "save", idempotencyKey, input }` before sending. If the returned key differs, another submission is in progress. Keep your draft and stop. On reload, `{ action: "resume" }` checks for a receipt. Plain `{ action: "get" }` reads the saved input without checking. To start another response, use `{ action: "clear", token }` with the saved token or committedToken.',
     returns:
       "`{ attempt: { token, idempotencyKey, input } | null }`. Only `resume` can return `{ attempt: null, committedToken }` instead. This confirms the original submission without returning its answers. It says nothing about later edits",
   },
   {
-    example: { op: "collection.list", limit: 50 },
+    op: "collection.list",
+    fields: ["limit"],
     does: "Lists records of the document Collection a published app binds to, at most 100 at a time. Add `afterPath` to read the next page. Only a published app opened from a share link can send it.",
     returns: "`{ records: { path, recordId, fields }[], nextPath }`",
   },
   {
-    example: { op: "collection.create", fields: { title: "Tokyo" }, idempotencyKey: "vote-1" },
+    op: "collection.create",
+    fields: ["fields", "idempotencyKey"],
     does: "Adds a record to that Collection. Only a published app opened from a share link can send it.",
     returns: '`{ kind: "accepted", acceptanceId, acceptedAtMs, momentId, objectId, path }`',
   },
   {
-    example: {
-      op: "host.openCollection",
-      table: "00000000-0000-4000-8000-000000000001",
-      history: true,
-    },
+    op: "host.openCollection",
+    fields: ["table", "history"],
     does: "Asks the desktop to show a table beside the app after a click or key press. Use a stable table ID used by an approved operation. Include `dataset` to select a binding. Include `history: true` to ask for History, or `record` with a record's ID, as text or a safe integer, to open that record for editing. A request with both answers `false`.",
     returns: "`true` if the desktop accepts the request, or `false` if it refuses.",
   },
@@ -622,10 +453,6 @@ async function listTools(
     await client.close();
     await server.close();
   }
-}
-
-export async function mcpToolNames(shareAccess?: ShareAccess): Promise<string[]> {
-  return (await listTools(shareAccess)).tools.map((tool) => tool.name);
 }
 
 const OWNER_SHARING =
@@ -1081,11 +908,10 @@ function cliSection(): string {
 }
 
 function appChannelSection(): string {
-  return APP_CHANNEL_REQUESTS.map(({ example, does, returns }) => {
-    const { op, ...fields } = example;
-    const keys = Object.keys(fields).map((key) => `\`${key}\``);
+  return APP_CHANNEL_REQUESTS.map(({ op, fields, does, returns }) => {
+    const keys = fields.map((key) => `\`${key}\``);
     return [
-      `### \`${String(op)}\``,
+      `### \`${op}\``,
       does,
       `Fields: ${keys.join(", ")}.`,
       `Answers ${returns.replace(/\.?$/, ".")}`,

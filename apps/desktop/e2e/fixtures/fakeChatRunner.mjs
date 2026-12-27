@@ -5,11 +5,12 @@ import { appendFileSync, existsSync, readFileSync, realpathSync, writeFileSync }
 import { dirname, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 
-// Dispatch spawns the runner with the mode on argv and the prompt on stdin,
-// never argv (chatRunnerProcess.ts spawnConfiguredRunner). Read stdin the way
-// a real harness does, before branching on the mode, so both modes pin the
-// delivery.
+// spawnConfiguredRunner sends the mode on argv and the prompt on stdin.
 const mode = process.argv[2];
+const cliBin = fileURLToPath(new URL("../../../../packages/cli/bin/dohc.js", import.meta.url));
+function replyArgsFor(threadId, args) {
+  return [cliBin, "chat", "reply", threadId, "--as-agent", ...args, "-"];
+}
 const profileTool = mode?.startsWith("profile-") ? mode.slice("profile-".length) : null;
 // What each fake tool answers to detection's version and sign-in checks.
 const PROBE_ANSWERS = {
@@ -126,24 +127,6 @@ if (mode === "silent-fail") {
 // the same on every platform. It writes its pid to the file named after the mode.
 if (mode === "hold") {
   writeFileSync(process.argv[3], JSON.stringify({ runner: process.pid }));
-  setInterval(() => {}, 1000);
-  await new Promise(() => {});
-}
-
-// Starts a process that outlives its parent, as an agent's tools can, then
-// works on (hold-tree) or exits (leave-tree). It writes the pids of its parent,
-// itself and that process to the file named after the mode.
-if (mode === "hold-tree" || mode === "leave-tree") {
-  const child = spawn(process.execPath, ["-e", "setInterval(() => {}, 1000)"], {
-    stdio: "ignore",
-    windowsHide: true,
-    detached: true,
-  });
-  writeFileSync(
-    process.argv[3],
-    JSON.stringify({ parent: process.ppid, runner: process.pid, child: child.pid }),
-  );
-  if (mode === "leave-tree") process.exit(0);
   setInterval(() => {}, 1000);
   await new Promise(() => {});
 }
@@ -441,6 +424,36 @@ function replyThroughMcp(args, body) {
   );
 }
 
+function writeAndReply(writes, printResults) {
+  callMcpTools(
+    {
+      args: [
+        "--workspace",
+        process.cwd(),
+        "--home",
+        process.env.DOHC_STATE_DIR,
+        "--tool",
+        "dohc_write_file",
+        "--tool",
+        "dohc_reply_to_chat",
+      ],
+      cwd: process.cwd(),
+    },
+    (names) =>
+      names.length === 2 &&
+      names.includes("dohc_write_file") &&
+      names.includes("dohc_reply_to_chat"),
+    [
+      ...writes.map((write) => ({ name: "dohc_write_file", arguments: write })),
+      {
+        name: "dohc_reply_to_chat",
+        arguments: { threadId, runId, body: "done: checked the exports" },
+      },
+    ],
+    printResults,
+  );
+}
+
 // A chat run continues the agent's conversation in the workspace. Write down
 // which, then check the rest of the launch as a run that keeps nothing.
 function forgetSession(args) {
@@ -499,105 +512,25 @@ if (profileTool) {
     process.env.FAKE_RUNNER_RUN_FILE,
     JSON.stringify({ secret: process.env.DOHC_RUN_SECRET, threadId, runId }),
   );
-  callMcpTools(
-    {
-      args: [
-        "--workspace",
-        process.cwd(),
-        "--home",
-        process.env.DOHC_STATE_DIR,
-        "--tool",
-        "dohc_write_file",
-        "--tool",
-        "dohc_reply_to_chat",
-      ],
-      cwd: process.cwd(),
-    },
-    // The server offers these tools and nothing else.
-    (names) =>
-      names.length === 2 &&
-      names.includes("dohc_write_file") &&
-      names.includes("dohc_reply_to_chat"),
-    [
-      { name: "dohc_write_file", arguments: { path: "notes/run.txt", content: "Run notes.\n" } },
-      {
-        name: "dohc_reply_to_chat",
-        arguments: { threadId, runId, body: "done: checked the exports" },
-      },
-    ],
-    true,
-  );
+  writeAndReply([{ path: "notes/run.txt", content: "Run notes.\n" }], true);
 } else if (mode === "write-files") {
-  // Write each file the JSON file named after the mode lists, as the run,
-  // then reply. An entry with `place` puts that file on the Room's canvas
-  // instead. With a gate folder after it, the run first writes `started`
-  // there and waits for `go`, so a test can act while the run holds the workspace.
-  const entries = JSON.parse(readFileSync(process.argv[3], "utf8"));
-  const writes = entries.filter((entry) => entry.place === undefined);
+  const writes = JSON.parse(readFileSync(process.argv[3], "utf8"));
+  // A gate lets the test act while the run holds the workspace.
   const gate = process.argv[4];
   if (gate) {
     writeFileSync(resolve(gate, "started"), String(process.pid));
     while (!existsSync(resolve(gate, "go"))) await new Promise((done) => setTimeout(done, 50));
   }
-  const cliBin = resolve(
-    dirname(fileURLToPath(import.meta.url)),
-    "../../../../packages/cli/bin/dohc.js",
-  );
-  const cli = (args) => {
-    const out = spawnSync(process.execPath, [cliBin, "--json", ...args], {
+  writeAndReply(writes, false);
+} else if (mode === "multi-ask") {
+  const reply = (args, body) => {
+    const out = spawnSync(process.execPath, replyArgsFor(threadId, args), {
       cwd: process.cwd(),
       env: process.env,
+      input: body,
       encoding: "utf8",
-      stdio: ["ignore", "pipe", "inherit"],
+      stdio: ["pipe", "inherit", "inherit"],
     });
-    if (out.status !== 0) process.exit(out.status ?? 1);
-    return JSON.parse(out.stdout);
-  };
-  for (const { place } of entries.filter((entry) => entry.place !== undefined)) {
-    cli(["canvas", "place", "--", cli(["chat", "link", "--path", place]).reference]);
-  }
-  callMcpTools(
-    {
-      args: [
-        "--workspace",
-        process.cwd(),
-        "--home",
-        process.env.DOHC_STATE_DIR,
-        "--tool",
-        "dohc_write_file",
-        "--tool",
-        "dohc_reply_to_chat",
-      ],
-      cwd: process.cwd(),
-    },
-    (names) =>
-      names.length === 2 &&
-      names.includes("dohc_write_file") &&
-      names.includes("dohc_reply_to_chat"),
-    [
-      ...writes.map((write) => ({ name: "dohc_write_file", arguments: write })),
-      {
-        name: "dohc_reply_to_chat",
-        arguments: { threadId, runId, body: "done: checked the exports" },
-      },
-    ],
-  );
-} else if (mode === "multi-ask") {
-  const fixtureDir = dirname(fileURLToPath(import.meta.url));
-  const repoRoot = resolve(fixtureDir, "../../../..");
-  const cliBin = resolve(repoRoot, "packages/cli/bin/dohc.js");
-  const reply = (args, body) => {
-    const out = spawnSync(
-      process.execPath,
-      [cliBin, "chat", "reply", threadId, "--as-agent", ...args, "-"],
-      {
-        cwd: process.cwd(),
-        env: process.env,
-        input: body,
-        encoding: "utf8",
-        stdio: ["pipe", "inherit", "inherit"],
-      },
-    );
     if (out.status !== 0) process.exit(out.status ?? 1);
   };
   if (prompt.includes("Declined.")) {
@@ -664,9 +597,6 @@ if (profileTool) {
                 "Which day do we ship?",
               ];
 
-  const fixtureDir = dirname(fileURLToPath(import.meta.url));
-  const repoRoot = resolve(fixtureDir, "../../../..");
-  const cliBin = resolve(repoRoot, "packages/cli/bin/dohc.js");
   if (mode === "react") {
     const cli = (args) =>
       spawnSync(process.execPath, [cliBin, ...args], {
@@ -681,15 +611,11 @@ if (profileTool) {
     const reacted = cli(["chat", "react", asked, "👍", "--as-agent"]);
     if (reacted.status !== 0) process.exit(reacted.status ?? 1);
   }
-  const child = spawn(
-    process.execPath,
-    [cliBin, "chat", "reply", threadId, "--as-agent", ...replyArgs.slice(0, -1), "-"],
-    {
-      cwd: process.cwd(),
-      env: process.env,
-      stdio: ["pipe", "inherit", "inherit"],
-    },
-  );
+  const child = spawn(process.execPath, replyArgsFor(threadId, replyArgs.slice(0, -1)), {
+    cwd: process.cwd(),
+    env: process.env,
+    stdio: ["pipe", "inherit", "inherit"],
+  });
   child.stdin.end(replyArgs.at(-1));
 
   child.once("error", (error) => {

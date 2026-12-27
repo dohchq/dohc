@@ -1,6 +1,10 @@
 import { CloudOff, Folder, UserX } from "lucide-react";
 import { useEffect, useRef, useState } from "react";
-import { formatStoredBytes, type ServerAccountDeletionPreview } from "@dohc/cli/account";
+import {
+  formatStoredBytes,
+  type ServerAccountDeleteResult,
+  type ServerAccountDeletionPreview,
+} from "@dohc/cli/account";
 import { bridge } from "./bridge";
 import { ipcErrorMessage } from "./ipcError";
 import { openLinkExternally } from "./linkActivation";
@@ -14,12 +18,7 @@ import {
 } from "./ui/ConfirmDialog";
 import { PendingState } from "./ui/PendingState";
 
-export interface ServerAccountDeleted {
-  finished: boolean;
-  email: string;
-  server: string;
-  disconnectError: string | null;
-}
+export type ServerAccountDeleted = Extract<ServerAccountDeleteResult, { ok: true }>;
 
 export interface ServerAccountDeleteDialogProps {
   // The account the panel shows. A different session gets a new dialog.
@@ -34,10 +33,6 @@ export interface ServerAccountDeleteDialogProps {
 
 export function ServerAccountDeleteDialog(props: ServerAccountDeleteDialogProps) {
   return <Delete key={`${props.server}\n${props.email}`} {...props} />;
-}
-
-function counted(count: number, one: string, many: string): string {
-  return `${count} ${count === 1 ? one : many}`;
 }
 
 function Delete(props: ServerAccountDeleteDialogProps) {
@@ -120,12 +115,7 @@ function Delete(props: ServerAccountDeleteDialogProps) {
       });
       if (!alive.current || request.current !== token) return;
       if (result.ok) {
-        props.onDeleted({
-          finished: result.finished,
-          email: result.email,
-          server: result.server,
-          disconnectError: result.disconnectError,
-        });
+        props.onDeleted(result);
         return;
       }
       if (sessionChanged.current) {
@@ -223,8 +213,10 @@ function Delete(props: ServerAccountDeleteDialogProps) {
                         className="flex items-center gap-1.5 text-muted"
                       >
                         <CloudOff size={13} aria-hidden className="shrink-0 text-subtle" />
-                        {counted(preview.workspacesElsewhere, "workspace", "workspaces")} not on
-                        this computer
+                        {preview.workspacesElsewhere === 1
+                          ? "1 workspace"
+                          : `${preview.workspacesElsewhere} workspaces`}{" "}
+                        not on this computer
                       </li>
                     ) : null}
                   </ul>

@@ -4,18 +4,33 @@ use crate::capture_folders::DiskNames;
 use crate::lock;
 use crate::rpc::error::initial_capture_updating;
 use crate::rpc::files::MAX_RESOLVE_TARGETS;
+use crate::rpc::reads::BlobKind;
 use crate::rpc::workspace::WorkspaceOpenMode;
 use dohc_engine_files::floor::path_collision_key;
 use dohc_engine_protocol::error::ErrorCode;
 use dohc_engine_protocol::error::WireError;
+use dohc_engine_protocol::transport::BlobEgress;
 use dohc_engine_protocol::transport::RequestContext;
 use dohc_engine_protocol::transport::ServiceResponse;
 use dohc_engine_protocol::wire::Request;
+use dohc_engine_protocol::wire::RequestId;
 use dohc_engine_protocol::wire::Response;
 use dohc_engine_protocol::wire::WorkspaceHandle;
 use dohc_engine_runtime::LifecycleState;
 use serde_json::Value;
 use serde_json::json;
+
+fn response_with_blob(
+    id: RequestId,
+    result: Value,
+    blob_egress: Option<BlobEgress>,
+) -> ServiceResponse {
+    ServiceResponse {
+        output_guard: None,
+        response: Response { id, result },
+        blob_egress,
+    }
+}
 
 fn method_requires_initial_capture_ready(method: &str) -> bool {
     (method.starts_with("sync.")
@@ -48,8 +63,8 @@ fn method_requires_initial_capture_ready(method: &str) -> bool {
             "files.resolve"
                 | "files.materializeHeads"
                 | "files.large"
+                | "files.largeSync"
                 | "files.trackLarge"
-                | "workReferences.make"
                 | "workReferences.resolve"
                 | "documents.heldChange"
                 | "capture.reconcile"
@@ -367,11 +382,7 @@ impl EngineService {
             let result = self
                 .owner_ydoc_stop(&ctx, request.workspace, request.params, action)
                 .await?;
-            return Ok(ServiceResponse {
-                response: Response { id, result },
-                blob_egress: None,
-                output_guard: None,
-            });
+            return Ok(ServiceResponse::response(Response { id, result }));
         }
         if request.method == "replica.frontiers" {
             if request.params != serde_json::json!({}) {
@@ -418,29 +429,18 @@ impl EngineService {
         if request.method == "liveApplication.ack" {
             return self.live_application_ack(ctx, request).await;
         }
-        if request.method == "versionedBinary.readBlob" {
-            let (result, blob_egress) = self
-                .versioned_binary_read_blob(&ctx, request.workspace, request.params, id)
-                .await?;
-            return Ok(ServiceResponse {
-                output_guard: None,
-                response: Response { id, result },
-                blob_egress,
-            });
+        let blob_kind = match request.method.as_str() {
+            "versionedBinary.readBlob" => Some(BlobKind::Binary),
+            "versionedText.readBlob" => Some(BlobKind::Text),
+            _ => None,
+        };
+        if let Some(kind) = blob_kind {
+            let (result, blob_egress) = self.versioned_read_blob(&ctx, request, kind).await?;
+            return Ok(response_with_blob(id, result, blob_egress));
         }
         if request.method == "sync.heldDocument" {
             return Box::pin(self.sync_held_document(&ctx, request.workspace, request.params, id))
                 .await;
-        }
-        if request.method == "versionedText.readBlob" {
-            let (result, blob_egress) = self
-                .versioned_text_read_blob(&ctx, request.workspace, request.params, id)
-                .await?;
-            return Ok(ServiceResponse {
-                output_guard: None,
-                response: Response { id, result },
-                blob_egress,
-            });
         }
         if request.method == "liveApplication.captureOwnerActivation" {
             return self.capture_owner_activation(ctx, request).await;
@@ -452,51 +452,31 @@ impl EngineService {
             let (result, blob_egress) = self
                 .ydoc_open(&ctx, request.workspace, request.params, id)
                 .await?;
-            return Ok(ServiceResponse {
-                output_guard: None,
-                response: Response { id, result },
-                blob_egress: Some(blob_egress),
-            });
+            return Ok(response_with_blob(id, result, Some(blob_egress)));
         }
         if request.method == "ydoc.resync" {
             let (result, blob_egress) = self
                 .ydoc_resync(&ctx, request.workspace, request.params, id)
                 .await?;
-            return Ok(ServiceResponse {
-                output_guard: None,
-                response: Response { id, result },
-                blob_egress: Some(blob_egress),
-            });
+            return Ok(response_with_blob(id, result, Some(blob_egress)));
         }
         if request.method == "collections.get" {
             let (result, blob_egress) = self
                 .collections_get(&ctx, request.workspace, request.params, id)
                 .await?;
-            return Ok(ServiceResponse {
-                output_guard: None,
-                response: Response { id, result },
-                blob_egress,
-            });
+            return Ok(response_with_blob(id, result, blob_egress));
         }
         if request.method == "collections.query" {
             let (result, blob_egress) = self
                 .collections_query(&ctx, request.workspace, request.params, id)
                 .await?;
-            return Ok(ServiceResponse {
-                output_guard: None,
-                response: Response { id, result },
-                blob_egress,
-            });
+            return Ok(response_with_blob(id, result, blob_egress));
         }
         if request.method == "collections.getRecord" {
             let (result, blob_egress) = self
                 .collections_get_record(&ctx, request.workspace, request.params, id)
                 .await?;
-            return Ok(ServiceResponse {
-                output_guard: None,
-                response: Response { id, result },
-                blob_egress,
-            });
+            return Ok(response_with_blob(id, result, blob_egress));
         }
         let result = match request.method.as_str() {
             "liveApplication.provisionOwner" => {
@@ -584,6 +564,10 @@ impl EngineService {
                     .await?
             }
             "files.large" => self.files_large(request.workspace).await?,
+            "files.largeSync" => {
+                self.files_large_sync(request.workspace, request.params)
+                    .await?
+            }
             "files.trackLarge" => {
                 Box::pin(self.files_track_large(&ctx, request.workspace, request.params)).await?
             }
@@ -607,6 +591,10 @@ impl EngineService {
             "workspace.close" => self.workspace_close(request.workspace).await?,
             "sync.push" => {
                 Box::pin(self.sync_push(&ctx, request.workspace, request.params)).await?
+            }
+            "sync.sendLargeFiles" => {
+                Box::pin(self.sync_send_large_files(&ctx, request.workspace, request.params))
+                    .await?
             }
             "sync.fetchPull" => {
                 Box::pin(self.sync_fetch_pull(&ctx, request.workspace, request.params)).await?
@@ -851,7 +839,6 @@ impl EngineService {
                 Box::pin(self.conflicts_resolve(
                     &ctx,
                     request.id,
-                    request.deadline_ms,
                     request.workspace,
                     request.params,
                     request.idempotency_key,
@@ -1036,6 +1023,10 @@ impl EngineService {
             }
             "secrets.recorded" => {
                 self.secrets_recorded(&ctx, request.workspace, request.params)
+                    .await?
+            }
+            "secrets.setAside" => {
+                self.secrets_set_aside(&ctx, request.workspace, request.params)
                     .await?
             }
             "chats.channels.create" => {
@@ -1586,7 +1577,9 @@ impl EngineService {
     /// explicit `Degraded`; recovery may continue from there, like any later
     /// watcher pass. The classifier is centralized so an early handle cannot
     /// leak an unreported import prefix through one handler while another stays
-    /// fenced.
+    /// fenced. `workReferences.make` applies this fence itself: it answers for
+    /// one file or app on main named by its path, from that file's own record,
+    /// and refuses every other target.
     fn require_initial_capture_ready(
         &self,
         handle: Option<&WorkspaceHandle>,
@@ -1598,12 +1591,7 @@ impl EngineService {
         let Some(handle) = handle else {
             return Ok(());
         };
-        let open = self.open(Some(handle))?;
-        let phase = lock(&open.capture)
-            .as_ref()
-            .map(|driver| driver.status_snapshot().phase)
-            .unwrap_or(capture_driver::CapturePhase::Ready);
-        if !initial_capture_phase_requires_fence(phase) {
+        if !self.open(Some(handle))?.initial_capture_is_running() {
             return Ok(());
         }
         Err(initial_capture_updating())
@@ -1647,17 +1635,10 @@ mod tests {
         use dohc_engine_protocol::transport::ConnectionOwner;
         let attached = dohc_engine_testkit::ScratchDir::new().unwrap();
         let private = dohc_engine_testkit::ScratchDir::new().unwrap();
-        let config = serde_json::from_value(json!({
-            "version": 1, "relayNamespace": "relay",
-            "host": {"hostId": "host", "hostEpoch": 1, "instanceId": "instance", "connectionId": "connection"},
-            "workspaces": [
-                {"root": attached.path(), "workspaceId": "attached", "maxRegistrations": 4,
-                    "relay": {"baseUrl": "https://relay.example", "bearerToken": "actual-owner-credential"}},
-                {"root": private.path(), "workspaceId": "private", "maxRegistrations": 4}
-            ],
-            "ingress": {"aggregateBytes": 512 * 1024 * 1024, "applicationWorkingReserveBytes": 8 * 1024 * 1024,
-                "maxUploads": 2, "uploadDeadlineMs": 30_000}
-        })).unwrap();
+        let config = crate::rpc::configured_live_host::fixtures::attached_config(
+            attached.path(),
+            Some(private.path()),
+        );
         let (service, owner, _ingress) = EngineService::configured_live_host(config).await.unwrap();
         let mut ctx = RequestContext::unbounded();
         ctx.connection = Some(owner.handle());
@@ -1795,8 +1776,14 @@ mod tests {
     }
 
     #[test]
-    fn only_version_bootstrap_and_version_metadata_bypass_the_initial_capture_fence() {
-        for method in ["versions.ensureMain", "versions.active", "versions.list"] {
+    fn only_version_metadata_and_a_reference_to_one_file_bypass_the_initial_capture_fence() {
+        for method in [
+            "versions.ensureMain",
+            "versions.active",
+            "versions.list",
+            // Fences every target but one file named by its path.
+            "workReferences.make",
+        ] {
             assert!(!method_requires_initial_capture_ready(method), "{method}");
         }
         for method in [
@@ -1804,7 +1791,6 @@ mod tests {
             "links.in",
             "links.resolve",
             "files.resolve",
-            "workReferences.make",
             "workReferences.resolve",
             "ydoc.ownerStop.request",
             "ydoc.ownerStop.requestRetired",

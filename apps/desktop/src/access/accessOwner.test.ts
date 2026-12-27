@@ -12,8 +12,7 @@ const path = { kind: "path" as const, path: "Notes/a.md", versionId: null };
 function harness() {
   let scope = "one";
   let generation = 1;
-  let signedIn = true;
-  let relayUrl: string | undefined = "https://relay.test";
+  const relayUrl = "https://relay.test";
   const resolve = vi.fn(
     async (_workspace: string, ref: AccessObjectRef): Promise<ResolvedAccessObject> => ({
       ref,
@@ -46,32 +45,23 @@ function harness() {
     checkedAtMs: null,
     freshness: "unknown",
   }));
-  const scopePort = vi.fn(() => scope);
   const owner = createAccessOwner({
     resolve,
     permissions,
     refresh,
-    account: () =>
-      signedIn ? { userId: "recipient", email: "recipient@test.dev", relayUrl, generation } : null,
+    account: () => ({ userId: "recipient", email: "recipient@test.dev", relayUrl, generation }),
     roster: () => ({ listing: null, checkedAtMs: null, freshness: "unknown" }),
     received,
-    scope: scopePort,
+    scope: () => scope,
     assertCurrent: () => undefined,
     nowMs: () => 42,
   });
   return {
-    removeRelay: () => {
-      relayUrl = undefined;
-    },
-    signOut: () => {
-      signedIn = false;
-    },
     owner,
     permissions,
     resolve,
     refresh,
     received,
-    scopePort,
     change: () => {
       scope = "two";
       generation++;

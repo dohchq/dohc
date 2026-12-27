@@ -1,4 +1,4 @@
-import { mkdir, symlink, writeFile } from "node:fs/promises";
+import { mkdir, symlink } from "node:fs/promises";
 import { join } from "node:path";
 import { beforeAll, describe, expect, it, vi } from "vitest";
 import { canonicalWorkspaceRoot, FOLDER_CHANGED } from "./createWorkspaceFolder";
@@ -29,29 +29,23 @@ beforeAll(async () => {
 });
 
 let next = 0;
-async function workspace(
-  folder: "never-synced" | "unwritable-folder" | "unwritable-record",
-  received: Pick<RegistryEntry, "shareMounts" | "sharedChannels"> = {},
-) {
+async function neverSyncedWorkspace() {
   const rootPath = canonicalWorkspaceRoot(await createTestScratch("dohc-registry-workspace-"));
-  if (folder === "unwritable-folder") await writeFile(join(rootPath, ".dohc"), "");
-  else await mkdir(join(rootPath, ".dohc"));
-  if (folder === "never-synced")
-    await recordNeverSynced(rootPath, { installId: "install-here", label: "This Mac" });
-  if (folder === "unwritable-record") await writeFile(join(rootPath, ".dohc", "sync-history"), "");
+  await mkdir(join(rootPath, ".dohc"));
+  await recordNeverSynced(rootPath, { installId: "install-here", label: "This Mac" });
   const workspaceId = `w-${next++}`;
-  registerWorkspace({ workspaceId, rootPath, kind: "personal", mode: "local-first", ...received });
+  registerWorkspace({ workspaceId, rootPath, kind: "personal", mode: "local-first" });
   return { workspaceId, rootPath };
 }
 
 describe("the registry and the folder's sync record", () => {
   it("records a sync or opened share in the folder along with the registry", async () => {
-    const synced = await workspace("never-synced");
+    const synced = await neverSyncedWorkspace();
     await setWorkspaceRemote(synced.workspaceId, remote);
     expect(findWorkspace(synced.workspaceId)?.remote).toEqual(remote);
     expect(await readSyncHistory(synced.rootPath)).toBe("synced");
 
-    const opened = await workspace("never-synced");
+    const opened = await neverSyncedWorkspace();
     await setWorkspaceShareView(opened.workspaceId, shareView);
     expect(findWorkspace(opened.workspaceId)?.shareView).toEqual(shareView);
     expect(await readSyncHistory(opened.rootPath)).toBe("synced");

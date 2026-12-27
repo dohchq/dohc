@@ -23,11 +23,15 @@ const {
   sha256,
 } = relayProcessFixture();
 
+/** How many sign-in checks run at once: signInTurns.ts. */
+const SIGN_IN_TURNS = 6;
+
 /**
- * Speaks just enough of the Postgres protocol to answer every statement with no rows, except those `drops` cuts off
- * and the settings each new connection checks, which it answers as a database that stores commits safely.
+ * Speaks just enough of the Postgres protocol to answer every statement with no rows, except those `fault` cuts off
+ * or never answers, and the settings each new connection checks, which it answers as a database that stores commits
+ * safely.
  */
-async function emptyPostgres(drops: (sql: string) => boolean): Promise<string> {
+async function emptyPostgres(fault: (sql: string) => "cut" | "silent" | null): Promise<string> {
   const message = (type: string, body: string | Buffer = "") => {
     const head = Buffer.alloc(5);
     head.write(type);
@@ -79,7 +83,9 @@ async function emptyPostgres(drops: (sql: string) => boolean): Promise<string> {
         if (!started) socket.write(Buffer.concat([message("R", "\0\0\0\0"), ready]));
         else if (type === "Q" || type === "S") {
           const sql = type === "Q" ? text[0]! : parsed;
-          if (drops(sql)) return void socket.destroy();
+          const failure = fault(sql);
+          if (failure === "cut") return void socket.destroy();
+          if (failure === "silent") continue;
           socket.write(Buffer.concat([settings(sql), message("C", "SELECT 0\0"), ready]));
         }
         started = true;
@@ -94,8 +100,10 @@ async function emptyPostgres(drops: (sql: string) => boolean): Promise<string> {
 
 describe.skipIf(loopbackListenDenied)("sync relay main process", () => {
   it("fails only the request whose database connection breaks", async () => {
-    let lookups = 0;
-    const postgres = await emptyPostgres((sql) => /from "session"/.test(sql) && ++lookups === 1);
+    const lookups: string[] = [];
+    const postgres = await emptyPostgres((sql) =>
+      /from "session"/.test(sql) && lookups.push(sql) === 1 ? "cut" : null,
+    );
     const relay = await spawnRunningRelay(
       join(await tempRoot("lost-database-connection"), "relay.sqlite"),
       {
@@ -113,9 +121,40 @@ describe.skipIf(loopbackListenDenied)("sync relay main process", () => {
     expect(await read()).toEqual([503, "2"]);
     // The next request gets a new connection, whose empty answer means nobody is signed in.
     expect(await read()).toEqual([401, null]);
-    expect(lookups).toBe(2);
+    expect(lookups).toHaveLength(2);
+    // Each check asks for the session and its user together.
+    for (const sql of lookups) expect(sql).toContain('left join "user"');
     await relay.settleOutput();
     expect(relay.stderr()).toContain("[sync-relay] A database connection failed.");
+  });
+
+  it("checks the next sign-in after reads the database never answered filled every turn", async () => {
+    let lookups = 0;
+    const postgres = await emptyPostgres((sql) =>
+      /from "session"/.test(sql) && ++lookups <= SIGN_IN_TURNS ? "silent" : null,
+    );
+    const relay = await spawnRunningRelay(
+      join(await tempRoot("unanswered-sign-in-checks"), "relay.sqlite"),
+      {
+        SYNC_RELAY_TEST_AUTH: undefined,
+        POSTGRES_URL: postgres,
+        BETTER_AUTH_SECRET: "x".repeat(32),
+      },
+    );
+    const read = async () => {
+      const response = await fetch(`${relay.baseUrl}/sync/${WORKSPACE_ID}/log?since=0`, {
+        headers: { authorization: "Bearer unknown-session" },
+        signal: AbortSignal.timeout(15_000),
+      });
+      return response.status;
+    };
+
+    const stuck = await Promise.allSettled(Array.from({ length: SIGN_IN_TURNS }, read));
+    const next = await Promise.allSettled([read()]);
+
+    expect(stuck).toEqual(stuck.map(() => ({ status: "fulfilled", value: 503 })));
+    // The empty answer means nobody is signed in.
+    expect(next).toEqual([{ status: "fulfilled", value: 401 }]);
   });
 
   // The transport must cap request bodies at the stream. A client streaming

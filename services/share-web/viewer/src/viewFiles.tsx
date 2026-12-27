@@ -8,11 +8,12 @@ import {
   type KeyboardEvent,
   type ReactNode,
   useEffect,
+  useLayoutEffect,
   useMemo,
   useRef,
   useState,
 } from "react";
-import { parsePublicExcalidrawScene } from "./excalidraw";
+import { parsePublicExcalidrawScene, type PublicExcalidrawScene } from "./excalidraw";
 import { useImageRetryHandlers } from "./imageRetry";
 import { MarkdownContent } from "./MarkdownContent";
 import { DohcMark, Icon, fileIcon } from "./icons";
@@ -39,7 +40,7 @@ import {
 export const ExcalidrawView = lazy(() => import("./ExcalidrawView"));
 
 export class ExcalidrawRenderBoundary extends Component<
-  { children: ReactNode; fallback: ReactNode },
+  { children: ReactNode; onError: () => void },
   { failed: boolean }
 > {
   state = { failed: false };
@@ -48,8 +49,12 @@ export class ExcalidrawRenderBoundary extends Component<
     return { failed: true };
   }
 
+  componentDidCatch() {
+    this.props.onError();
+  }
+
   render(): ReactNode {
-    return this.state.failed ? this.props.fallback : this.props.children;
+    return this.state.failed ? null : this.props.children;
   }
 }
 
@@ -132,7 +137,7 @@ async function tooManyFiles(response: Response): Promise<TooManyFilesError | nul
 }
 
 export class EpochFloorChangedError extends Error {
-  constructor() {
+  constructor(readonly reason: "epoch" | "files" = "epoch") {
     super("epoch floor changed");
   }
 }
@@ -200,6 +205,23 @@ export function waitForRetry(delayMs: number, signal?: AbortSignal): Promise<voi
       resolve();
     }, delayMs);
     signal?.addEventListener("abort", cancel, { once: true });
+  });
+}
+
+/** Waits until the tab is showing, or until the signal aborts. */
+export function untilVisible(signal: AbortSignal): Promise<void> {
+  return new Promise((resolve) => {
+    const check = () => {
+      if (document.visibilityState === "hidden" && !signal.aborted) return;
+      document.removeEventListener("visibilitychange", check);
+      window.removeEventListener("pageshow", check);
+      signal.removeEventListener("abort", check);
+      resolve();
+    };
+    document.addEventListener("visibilitychange", check);
+    window.addEventListener("pageshow", check);
+    signal.addEventListener("abort", check);
+    check();
   });
 }
 
@@ -316,13 +338,15 @@ export async function loadLog(
   expectedEpochLogFloor?: number,
   holdMs?: number,
   currentOnly = false,
-): Promise<LoadedLog> {
+  /** Makes the read that waits. Pass `api` to hear at once that the server is busy. */
+  firstRead = apiWithThrottleRetry,
+): Promise<LoadedLog & { hasMore: boolean }> {
   let cursor = initialCursor;
   let pageNumber = 0;
   let foldEpochLogFloor: number | undefined;
-  while (maxPages === undefined || pageNumber < maxPages) {
+  while (true) {
     pageNumber += 1;
-    const response = await apiWithThrottleRetry(
+    const response = await (pageNumber === 1 ? firstRead : apiWithThrottleRetry)(
       session,
       `/api/view/log?since=${cursor}&limit=500${currentOnly ? "&current=true" : ""}${
         pageNumber === 1 && holdMs !== undefined ? `&hold=${String(holdMs)}` : ""
@@ -371,18 +395,19 @@ export async function loadLog(
       throw new EpochFloorChangedError();
     }
     if ((page.ops as RelayOp[]).some((op) => op.opKind === "files.reset"))
-      throw new EpochFloorChangedError();
+      throw new EpochFloorChangedError("files");
     foldLogOps(fileAccumulator, page.ops as RelayOp[]);
-    if (page.hasMore !== true) {
+    // With `hasMore`, the page limit was reached and the next call goes on from there.
+    if (page.hasMore !== true || pageNumber === maxPages) {
       return {
         fileAccumulator,
         nextCursor: page.nextCursor,
         epochLogFloor: foldEpochLogFloor,
+        hasMore: page.hasMore,
       };
     }
     cursor = page.nextCursor;
   }
-  throw new Error("refused");
 }
 
 export function relayOp(value: unknown, currentOnly = false): value is RelayOp {
@@ -454,7 +479,7 @@ export function viewMeta(value: unknown): ViewMeta | null {
   };
 }
 
-export async function loadCurrentProjection(
+export async function loadCurrentState(
   session: string,
   signal?: AbortSignal,
 ): Promise<LoadedCurrentState> {
@@ -465,8 +490,16 @@ export async function loadCurrentProjection(
       (await tooManyFiles(response)) ??
       new ViewResponseError(response.status)
     );
-  const body = (await response.json()) as Record<string, unknown>;
-  const meta = viewMeta(body);
+  const loaded = currentState(await response.json());
+  if (!loaded) throw new Error("refused");
+  return loaded;
+}
+
+/** The current files in a server's answer, or null when it isn't a complete list. */
+export function currentState(value: unknown): LoadedCurrentState | null {
+  const meta = viewMeta(value);
+  if (!meta) return null;
+  const body = value as Record<string, unknown>;
   const fileAccumulator = accumulatorFromCurrentFiles(body.files);
   if (
     body.ok !== true ||
@@ -477,10 +510,9 @@ export async function loadCurrentProjection(
     typeof body.epochLogFloor !== "number" ||
     !Number.isSafeInteger(body.epochLogFloor) ||
     body.epochLogFloor < 0 ||
-    body.nextCursor < body.epochLogFloor ||
-    !meta
+    body.nextCursor < body.epochLogFloor
   ) {
-    throw new Error("refused");
+    return null;
   }
   return {
     meta,
@@ -489,34 +521,6 @@ export async function loadCurrentProjection(
     nextCursor: body.nextCursor,
     epochLogFloor: body.epochLogFloor,
   };
-}
-
-export async function loadCurrentState(
-  session: string,
-  signal?: AbortSignal,
-): Promise<LoadedCurrentState> {
-  for (let attempt = 0; attempt < 3; attempt += 1) {
-    const projection = await loadCurrentProjection(session, signal);
-    if (projection.meta.access !== "edit") return projection;
-    try {
-      const caughtUp = await loadLog(
-        session,
-        projection.nextCursor,
-        projection.fileAccumulator,
-        MAX_LOG_PAGES,
-        signal,
-        projection.epochLogFloor,
-      );
-      return { ...caughtUp, meta: projection.meta, levels: projection.levels };
-    } catch (error: unknown) {
-      if (error instanceof ViewResponseError && error.status === 404) {
-        const meta = await loadMeta(session, signal);
-        if (meta.access !== "edit") continue;
-      }
-      if (!(error instanceof EpochFloorChangedError)) throw error;
-    }
-  }
-  throw new Error("refused");
 }
 
 export async function loadMeta(session: string, signal?: AbortSignal): Promise<ViewMeta> {
@@ -748,48 +752,82 @@ export function FileTree(props: {
   );
 }
 
-export function FileView(props: {
+// The selected page can remount when a member switches between live notes.
+// Keep the destination with the selection, and consume it only on that page.
+export function useFileHeading(scope: string | null) {
+  const [destination, setDestination] = useState<{ scope: string; path: string; hash: string }>();
+  return {
+    select(path: string, hash?: string) {
+      setDestination(scope && hash ? { scope, path, hash } : undefined);
+    },
+    take(path: string) {
+      if (!destination || scope !== destination.scope || destination.path !== path) return;
+      setDestination(undefined);
+      return destination.hash;
+    },
+  };
+}
+
+interface FileViewProps {
+  /** Null while a reset has invalidated the file list and the next one hasn't arrived. */
+  scope: string | null;
   session: string;
   file: SharedFile;
   files: SharedFile[];
   cache?: BlobPreviewCache;
-  onSelect: (path: string) => void;
+  onSelect: (path: string, hash?: string) => void;
+  takeHeading?: () => string | undefined;
   onStaleBlob: (path: string, blobSha256: string) => Promise<boolean>;
   /** The page names a file that `files` lacks, as when only this file has been read. */
   onMissingFile?: () => void;
-}) {
+}
+
+export function FileView(props: FileViewProps) {
+  if (props.scope === null) return <FileLoading />;
+  // A new object at the same path is a different file. Without an object ID
+  // we can't distinguish a save from a replacement, so reset on each hash.
+  const { file, session } = props;
+  const identity = file.objectId ?? file.blobSha256;
+  return (
+    <FilePreview
+      key={JSON.stringify([props.scope, session, file.path, identity, file.contentKind])}
+      {...props}
+    />
+  );
+}
+
+type Preview =
+  | TextPreview
+  | { status: "drawing"; scene: PublicExcalidrawScene }
+  | { status: "refreshing" | "unavailable" };
+
+function FilePreview(props: FileViewProps) {
   const missing = useRef(false);
   const cacheKey = `${props.session}:${props.file.blobSha256}`;
-  const initial = props.cache?.get(cacheKey);
-  const [previewText, setPreviewText] = useState<string | null>(
-    initial?.status === "ready" ? initial.text : null,
-  );
-  const [previewIsDownload, setPreviewIsDownload] = useState(initial?.status === "download");
-  const [fileStatus, setFileStatus] = useState<"ready" | "refreshing" | "unavailable">("ready");
+  const [preview, setPreview] = useState<Preview>();
   const [readAttempt, setReadAttempt] = useState(0);
-  const rendersMarkdown = props.file.contentKind === "text" && isMarkdown(props.file.path);
-  const rendersExcalidraw = props.file.contentKind === "text" && isExcalidraw(props.file.path);
-  // Any other text file shows its source as plain text, never as markup.
-  const rendersSourceText =
-    props.file.contentKind === "text" &&
-    !rendersMarkdown &&
-    !rendersExcalidraw &&
-    !isRasterImage(props.file.path);
-  const rendersTextPreview = rendersMarkdown || rendersExcalidraw || rendersSourceText;
+  const rendersTextPreview = props.file.contentKind === "text" && !isRasterImage(props.file.path);
+  const rendersExcalidraw = isExcalidraw(props.file.path);
   const fileMap = useMemo(
     () => new Map(props.files.map((file) => [file.path, file])),
     [props.files],
   );
-  useEffect(() => {
-    let current = true;
-    const cached = readAttempt === 0 && rendersTextPreview ? props.cache?.get(cacheKey) : undefined;
-    setPreviewText(cached?.status === "ready" ? cached.text : null);
-    setPreviewIsDownload(cached?.status === "download");
-    setFileStatus("ready");
-    if (!rendersTextPreview || cached)
-      return () => {
-        current = false;
-      };
+  // Cancel a superseded read at commit and replace any old status before paint.
+  useLayoutEffect(() => {
+    if (!rendersTextPreview) return;
+    const show = (value: TextPreview) => {
+      if (rendersExcalidraw && value.status === "ready") {
+        const scene = parsePublicExcalidrawScene(value.text);
+        setPreview(scene ? { status: "drawing", scene } : { status: "download" });
+      } else setPreview(value);
+    };
+    const cached = props.cache?.get(cacheKey);
+    if (cached) return show(cached);
+    // Only a completed preview can stay while the next read runs. Errors
+    // and download links belong to the exact revision that produced them.
+    setPreview((last) =>
+      last?.status === "ready" || last?.status === "drawing" ? last : undefined,
+    );
     const abortController = new AbortController();
     void apiWithThrottleRetry(
       props.session,
@@ -798,30 +836,34 @@ export function FileView(props: {
     )
       .then(async (response) => {
         if (!response.ok) throw new ViewResponseError(response.status);
-        const preview = await readTextPreview(response);
-        if (!current) return;
-        props.cache?.set(cacheKey, preview);
-        if (preview.status === "download") setPreviewIsDownload(true);
-        else setPreviewText(preview.text);
+        const value = await readTextPreview(response);
+        if (abortController.signal.aborted) return;
+        props.cache?.set(cacheKey, value);
+        show(value);
       })
       .catch(async (error: unknown) => {
-        if (!current || abortController.signal.aborted) return;
+        if (abortController.signal.aborted) return;
         props.cache?.clear();
         if (!(error instanceof ViewResponseError) || error.status !== 404) {
-          setFileStatus("unavailable");
+          setPreview({ status: "unavailable" });
           return;
         }
-        setFileStatus("refreshing");
+        setPreview({ status: "refreshing" });
         const changed = await props.onStaleBlob(props.file.path, props.file.blobSha256);
-        if (current && !abortController.signal.aborted && !changed) {
-          setFileStatus("unavailable");
+        if (!abortController.signal.aborted && !changed) {
+          setPreview({ status: "unavailable" });
         }
       });
-    return () => {
-      current = false;
-      abortController.abort();
-    };
-  }, [cacheKey, props.cache, props.file.path, props.onStaleBlob, readAttempt, rendersTextPreview]);
+    return () => abortController.abort();
+  }, [
+    cacheKey,
+    props.cache,
+    props.file.path,
+    props.onStaleBlob,
+    readAttempt,
+    rendersTextPreview,
+    rendersExcalidraw,
+  ]);
 
   const onMissingFile = props.onMissingFile;
   useEffect(() => {
@@ -834,10 +876,10 @@ export function FileView(props: {
     return value;
   };
 
-  if (fileStatus === "refreshing") {
+  if (preview?.status === "refreshing") {
     return <p className="file-status muted">This file changed. Refreshing.</p>;
   }
-  if (fileStatus === "unavailable") {
+  if (preview?.status === "unavailable") {
     return (
       <div role="alert">
         <p className="file-status muted">This file isn't available right now.</p>
@@ -851,14 +893,11 @@ export function FileView(props: {
       </div>
     );
   }
-  if (rendersMarkdown) {
-    if (previewIsDownload) {
-      return <DownloadCard file={props.file} session={props.session} />;
-    }
-    if (previewText === null) return <FileLoading />;
+  if (rendersTextPreview && !preview) return <FileLoading />;
+  if (preview?.status === "ready" && isMarkdown(props.file.path)) {
     return (
       <MarkdownContent
-        markdown={previewText}
+        markdown={preview.text}
         resolveImage={(href) =>
           found(href, resolveSharedImage(href, props.file.path, fileMap, props.session))
         }
@@ -866,36 +905,25 @@ export function FileView(props: {
           found(href, resolveSharedFile(href, props.file.path, fileMap)?.path ?? null)
         }
         onNavigate={props.onSelect}
+        takeHeading={props.takeHeading}
         collapseProperties
       />
     );
   }
-  if (rendersExcalidraw) {
-    if (previewIsDownload) {
-      return <DownloadCard file={props.file} session={props.session} />;
-    }
-    if (previewText === null) return <FileLoading />;
-    const scene = parsePublicExcalidrawScene(previewText);
-    if (!scene) return <DownloadCard file={props.file} session={props.session} />;
+  if (preview?.status === "drawing") {
     return (
-      <ExcalidrawRenderBoundary
-        key={props.file.blobSha256}
-        fallback={<DownloadCard file={props.file} session={props.session} />}
-      >
+      <ExcalidrawRenderBoundary onError={() => setPreview({ status: "download" })}>
         <Suspense fallback={<FileLoading />}>
-          <ExcalidrawView scene={scene} />
+          <ExcalidrawView scene={preview.scene} />
         </Suspense>
       </ExcalidrawRenderBoundary>
     );
   }
-  if (rendersSourceText) {
-    if (previewIsDownload) {
-      return <DownloadCard file={props.file} session={props.session} />;
-    }
-    if (previewText === null) return <FileLoading />;
+  // Any other text file shows its source as plain text, never as markup.
+  if (preview?.status === "ready") {
     return (
       <pre className="source-text">
-        <code>{previewText}</code>
+        <code>{preview.text}</code>
       </pre>
     );
   }
@@ -995,6 +1023,18 @@ export function DownloadCard(props: { file: SharedFile; session: string }) {
 }
 
 /** A page that stands alone: the mark, what happened, and the next step when there is one. */
+export function VersionMismatchPage({ children }: { children?: ReactNode }) {
+  return (
+    <StatePage icon="refresh" title="This page does not match its server.">
+      <p>Reload it to get the version the server expects.</p>
+      <button className="handoff-button secondary" type="button" onClick={() => location.reload()}>
+        Reload
+      </button>
+      {children}
+    </StatePage>
+  );
+}
+
 export function StatePage(props: {
   icon: "unlink" | "alert" | "refresh" | "users" | "info";
   failed?: boolean;
@@ -1030,7 +1070,7 @@ function FileLoading() {
   );
 }
 
-export function Opening() {
+export function Opening({ label = "Opening shared files" }: { label?: string }) {
   return (
     <div className="state-page">
       <span className="bar-mark">
@@ -1039,7 +1079,7 @@ export function Opening() {
       <main className="state opening" aria-busy="true">
         <div className="pending-state">
           <span className="pending-ring" aria-hidden="true" />
-          <span>Opening shared files</span>
+          <span>{label}</span>
         </div>
       </main>
     </div>

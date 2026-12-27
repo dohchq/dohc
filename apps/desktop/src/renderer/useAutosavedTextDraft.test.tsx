@@ -4,43 +4,26 @@ import { act, cleanup, renderHook, screen, waitFor } from "@testing-library/reac
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { DohcDesktopBridge } from "../ipc/bridgeContract";
 import { deferred } from "../testing/deferred";
-import { advanceReopenKey, documentVersionKey, noteOpenVersion } from "./documentVersionKey";
+import { advanceReopenKey, noteOpenVersion } from "./documentVersionKey";
 import { resetOrphanedDrafts, useOrphanedDrafts } from "./orphanedDrafts";
 import { loadStoredDrafts } from "./orphanedDraftStorage";
 import { draftFilesForTests } from "./orphanedDraftFiles.testHarness";
-import {
-  acquireSharedLocalDocument,
-  resetSharedLocalDocumentsForTests,
-} from "./sharedLocalDocument";
+import { resetSharedLocalDocumentsForTests } from "./sharedLocalDocument";
+import { localFileProps } from "./sharedLocalDocument.testSupport";
 import { useAutosavedTextDraft } from "./useAutosavedTextDraft";
 import { SeenWidgetContext, type SeenWidget } from "./canvas/seen";
-import { editorHoldsDraft, saveShareDrafts } from "./pendingEditorDrafts";
+import {
+  editorHoldsDraft,
+  saveShareDrafts,
+  settlePendingEditorDrafts,
+} from "./pendingEditorDrafts";
 import { RecoveryCloseGuard, resetGuardedExits } from "./RecoveryCloseGuard";
 
 type WriteResult = Awaited<ReturnType<DohcDesktopBridge["writeWorkspaceText"]>>;
 const releases: Array<() => void> = [];
 
-function documentProps(workspaceId: string, path: string, body: string) {
-  const { buffer, release } = acquireSharedLocalDocument(
-    documentVersionKey(workspaceId, path, undefined),
-  );
-  releases.push(release);
-  const contentReadTicket = buffer.beginRead();
-  const contentHash = `${workspaceId}-hash`;
-  buffer.initializeRead(body, contentHash, contentReadTicket);
-  return {
-    workspaceId,
-    path,
-    body,
-    contentHash,
-    contentReadTicket,
-    contentRequestId: 1,
-    latestContentRequestId: 1,
-    switchReadPending: false,
-    switchUnresyncedRef: { current: false },
-    refreshAfterConflict: vi.fn(),
-    localBuffer: buffer,
-  };
+function documentProps(workspaceId: string, path: string, body: string, reopenKey?: number) {
+  return localFileProps(releases, workspaceId, path, body, `${workspaceId}-hash`, reopenKey);
 }
 
 let disk = draftFilesForTests();
@@ -61,6 +44,22 @@ afterEach(() => {
 });
 
 describe("useAutosavedTextDraft", () => {
+  it("flushes the reopened buffer when the window closes before autosave", async () => {
+    const writeWorkspaceText = vi.fn(async () => ({ status: "written", contentHash: "saved" }));
+    vi.stubGlobal("dohcDesktop", { ...disk.calls, platform: "linux", writeWorkspaceText });
+    const editor = renderHook(useAutosavedTextDraft, {
+      initialProps: documentProps("reopened", "notes.txt", "old"),
+    });
+    const reopened = documentProps("reopened", "notes.txt", "new", 1);
+    editor.rerender({ ...reopened, contentRequestId: 2, latestContentRequestId: 2 });
+    act(() => editor.result.current.setDraft("edited after reopening"));
+    await act(async () => expect(await settlePendingEditorDrafts()).toBe(true));
+    expect(writeWorkspaceText).toHaveBeenCalledWith(
+      expect.objectContaining({ text: "edited after reopening" }),
+    );
+    expect(reopened.localBuffer.getSnapshot().dirty).toBe(false);
+  });
+
   it("tells the widget it is in which file a change from elsewhere came with", () => {
     const edited = vi.fn();
     const widget = { edited, editing: () => () => {} } as unknown as SeenWidget;

@@ -79,13 +79,6 @@ export function tokenMatches(expected: string, supplied: string): boolean {
   );
 }
 
-export async function resolveCliWorkspace(
-  cwd: string,
-  workspaces: readonly CliRegistryWorkspace[],
-): Promise<CliRegistryWorkspace | null> {
-  return folderAround(cwd, workspaces);
-}
-
 // Answers a verb gives both from a received share's folder and when its
 // workspace lacks the port.
 const unavailable = (reason: string) => () => ({ ok: false as const, reason });
@@ -539,7 +532,7 @@ export async function admitSocketCall(
   }
   const admission = admissionOf(request);
   if (admission.share !== "anywhere") {
-    workspace ??= await resolveCliWorkspace(request.args.cwd, options.listWorkspaces());
+    workspace ??= await folderAround(request.args.cwd, options.listWorkspaces());
     if (await isInReceivedShare(request.args.cwd, workspace)) {
       if (admission.share === "owner" || admission.share === "standalone")
         throw new CliCommandError(OWNER_COMMAND_IN_RECEIVED_SHARE);
@@ -581,7 +574,7 @@ export async function admitSocketCall(
     };
   }
   if (workspace === undefined)
-    workspace = await resolveCliWorkspace(request.args.cwd, options.listWorkspaces());
+    workspace = await folderAround(request.args.cwd, options.listWorkspaces());
   if (!workspace) throw new CliCommandError("not inside a dohc workspace");
   const found = workspace;
   const onCanvas = admission.receivedCanvas && found.readOnly && !!found.canvasShareId;
@@ -639,7 +632,7 @@ async function namedWorkspace(
   if (!named) throw new CliCommandError("No workspace on this computer has this id.");
   // Two registry entries can share a folder. The request must run in the
   // one it named, never in the other.
-  const resolved = await resolveCliWorkspace(named.rootPath, options.listWorkspaces());
+  const resolved = await folderAround(named.rootPath, options.listWorkspaces());
   if (!resolved) throw new CliCommandError("This workspace's folder is missing on this computer.");
   if (resolved.workspaceId !== workspaceId)
     throw new CliCommandError(
@@ -648,7 +641,7 @@ async function namedWorkspace(
   return named;
 }
 
-async function isInReceivedShare(
+export async function isInReceivedShare(
   cwd: string,
   workspace: CliRegistryWorkspace | null,
 ): Promise<boolean> {

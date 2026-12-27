@@ -23,16 +23,10 @@ import {
 import type { StorageContext } from "../../../services/sync-relay/src/storage/context.js";
 import { liveJournalCheckpointDue } from "../../../services/sync-relay/src/storage/liveJournalCheckpoint.js";
 import { openEmptyRelayTestStorage } from "../../../services/sync-relay/src/testing/emptyRelayStorage.js";
+import { seedCurrentFiles } from "../../../services/sync-relay/src/testing/seedCurrentFiles.js";
+import { fixturePolicy as policy } from "./liveValidationTestPolicy.js";
 
-export const policy = {
-  maxStructVisits: 1_000_000,
-  maxValueNodeVisits: 5_000_000,
-  maxDecodedPayloadByteVisits: 100_000_000,
-  maxStructClientGroupVisits: 1_000_000,
-  maxDeleteClientGroupVisits: 1_000_000,
-  maxDeleteIntervalVisits: 1_000_000,
-  maxIndexOperations: 10_000_000,
-};
+export { policy };
 const validate = createLiveMarkdownRegistrationValidator(policy);
 const validateJournal = createLiveMarkdownJournalValidator(policy);
 export const { DatabaseSync } = createRequire(import.meta.url)(
@@ -51,7 +45,7 @@ export function cleanupLiveDeliveryFixtures() {
   for (const root of roots.splice(0)) rmSync(root, { recursive: true, force: true });
 }
 
-function checkpoint(markdown = "Hello", edit?: (doc: Y.Doc) => void): Uint8Array {
+export function checkpoint(markdown = "Hello", edit?: (doc: Y.Doc) => void): Uint8Array {
   const doc = markdownToYDoc(markdown);
   try {
     edit?.(doc);
@@ -60,7 +54,7 @@ function checkpoint(markdown = "Hello", edit?: (doc: Y.Doc) => void): Uint8Array
     doc.destroy();
   }
 }
-function validated(
+export function validated(
   bytes = checkpoint(),
   currentPath = "docs/a.md",
   objectId = "object",
@@ -92,7 +86,7 @@ function validated(
     registeredAtMs: 10,
   };
 }
-function fixture(
+export function fixture(
   options: {
     temporaryDirectory?: string;
     workspaceQuotaBytes?: number;
@@ -165,6 +159,7 @@ function fixture(
           .join(",")})`,
       ).run(...(Object.values(row) as Array<string | number | null>));
     });
+    seedCurrentFiles(path);
   };
   const rows = () => ({
     documents: raw

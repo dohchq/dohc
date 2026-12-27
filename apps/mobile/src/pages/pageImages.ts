@@ -2,7 +2,8 @@ import { isSafeRasterImage } from "./rasterImage";
 import type { WorkspaceData } from "../server/workspaceData";
 import type { WorkspaceFile } from "../server/workspaceReads";
 import { views } from "../server/workspaceData";
-import { resolvePageLink } from "./pageLinks";
+import { fromBase64 } from "../base64";
+import { decoded, resolvePageLink } from "./pageLinks";
 
 /**
  * Images one page shows at most, by count and by their bytes together. Past either, an image shows its alt text. Each
@@ -26,14 +27,7 @@ const typeOf = (path: string) => {
 };
 
 const nameOf = (path: string) => path.slice(path.lastIndexOf("/") + 1).toLowerCase();
-const decodedName = (src: string) => {
-  const target = src.trim().replace(/[?#].*/s, "");
-  try {
-    return nameOf(decodeURIComponent(target));
-  } catch {
-    return nameOf(target);
-  }
-};
+const decodedName = (src: string) => nameOf(decoded(src.trim().replace(/[?#].*/s, "")));
 
 /**
  * The workspace file an image in the page at `pagePath` shows, as a link resolves (`resolvePageLink`): a PNG, JPEG,
@@ -93,7 +87,7 @@ export function createPageImages(input: {
     const type = path && typeOf(path);
     if (!path || !type || !live() || shown.bytes >= PAGE_IMAGE_BYTES) return null;
     const base64 = await input.read(path);
-    const head = Uint8Array.from(atob(base64.slice(0, 24)), (char) => char.charCodeAt(0));
+    const head = fromBase64(base64.slice(0, 24));
     if (!isSafeRasterImage(type, head) || shown.mount !== mount) return null;
     const bytes = decodedBytes(base64);
     if (shown.bytes + bytes > PAGE_IMAGE_BYTES) return null;

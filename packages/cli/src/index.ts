@@ -1,6 +1,6 @@
 import { randomUUID } from "node:crypto";
 import { resolve } from "node:path";
-import { fileURLToPath } from "node:url";
+import { isEntryModule } from "./entry";
 import { isWatchCommand, parseCliArguments, type ParsedCliCommand } from "./args";
 import { sendCliRequest, type CliClientOptions } from "./client";
 import { cliErrorLine, DohcCliError } from "./errors";
@@ -12,15 +12,12 @@ import {
   versionResolutionSchema,
   parseCliResult,
   UNREADABLE_CLI_RESULT,
-  isDeclaredVerb,
   DECLARED_WRITES,
   isDeclaredWriteVerb,
   type CliRequestWithoutToken,
   type CliResultByVerb,
-  type DeclaredVerb,
-  type DeclaredWriteVerb,
 } from "./protocol";
-import { renderCliResult } from "./render";
+import { renderCliResult, unreadablePolicy } from "./render";
 import type { LocalCommand } from "./local";
 import { readPassword, readStdinText } from "./stdin";
 import {
@@ -86,18 +83,6 @@ async function bodyForCommand(
   return body;
 }
 
-function isDeclaredCommand(
-  command: ResolvedCliCommand,
-): command is Extract<ResolvedCliCommand, { verb: DeclaredVerb }> {
-  return isDeclaredVerb(command.verb);
-}
-
-function isDeclaredWriteCommand(
-  command: ResolvedCliCommand,
-): command is Extract<ResolvedCliCommand, { verb: DeclaredWriteVerb }> {
-  return isDeclaredWriteVerb(command.verb);
-}
-
 function buildCliRequest(
   command: ResolvedCliCommand,
   cwdInput: string,
@@ -110,110 +95,7 @@ function buildCliRequest(
     cwd: resolve(cwdInput),
     actor: command.actor,
   } as const;
-  if (isDeclaredCommand(command)) {
-    // A declared verb sends its parsed fields as they are. The cast pairs each
-    // verb with its fields, which TypeScript does not do across a union.
-    const {
-      verb,
-      actor: _actor,
-      agentId: _agentId,
-      agentSecret: _agentSecret,
-      workspaceId: _workspaceId,
-      json: _json,
-      ...fields
-    } = command;
-    return {
-      protocolVersion: common.protocolVersion,
-      verb,
-      args: { cwd: common.cwd, actor: common.actor, ...fields },
-    } as CliRequestWithoutToken;
-  }
-  if (isDeclaredWriteCommand(command)) {
-    // A declared write sends its parsed fields as they are, and the run's id
-    // when its declaration lets a request name its run.
-    const {
-      verb,
-      actor: _actor,
-      agentId: _agentId,
-      agentSecret: _agentSecret,
-      workspaceId: _workspaceId,
-      json: _json,
-      ...fields
-    } = command;
-    const namesRun = DECLARED_WRITES[verb].socket.admission.run === "may-name-its-run";
-    return {
-      protocolVersion: common.protocolVersion,
-      verb,
-      args: {
-        cwd: common.cwd,
-        actor: common.actor,
-        ...(namesRun && runId ? { runId } : {}),
-        ...fields,
-      },
-    } as CliRequestWithoutToken;
-  }
   switch (command.verb) {
-    case "historyOperation":
-      return {
-        protocolVersion: common.protocolVersion,
-        verb: command.verb,
-        args: {
-          cwd: common.cwd,
-          actor: common.actor,
-          operationId: command.operationId,
-          ...(command.cursor ? { cursor: command.cursor } : {}),
-        },
-      };
-    case "versionList":
-      return {
-        protocolVersion: common.protocolVersion,
-        verb: command.verb,
-        args: {
-          cwd: common.cwd,
-          actor: common.actor,
-          ...(command.includeArchived ? { includeArchived: true } : {}),
-        },
-      };
-    case "versionCompare":
-      return {
-        protocolVersion: common.protocolVersion,
-        verb: command.verb,
-        args: {
-          cwd: common.cwd,
-          actor: common.actor,
-          version: command.version,
-          ...(command.afterPath ? { afterPath: command.afterPath } : {}),
-        },
-      };
-    case "versionConflicts":
-      return {
-        protocolVersion: common.protocolVersion,
-        verb: command.verb,
-        args: {
-          cwd: common.cwd,
-          actor: common.actor,
-          ...(command.afterConflictId ? { afterConflictId: command.afterConflictId } : {}),
-        },
-      };
-    case "versionSwitch":
-    case "versionMerge":
-    case "versionUpdate":
-      return {
-        protocolVersion: common.protocolVersion,
-        verb: command.verb,
-        args: { cwd: common.cwd, actor: common.actor, version: command.version },
-      };
-    case "versionArchive":
-      return {
-        protocolVersion: common.protocolVersion,
-        verb: command.verb,
-        args: {
-          cwd: common.cwd,
-          actor: common.actor,
-          version: command.version,
-          restore: command.restore,
-        },
-      };
     case "versionResolve":
       return {
         protocolVersion: common.protocolVersion,
@@ -238,103 +120,8 @@ function buildCliRequest(
           cwd: common.cwd,
           actor: common.actor,
           path: command.path,
-          requestId: command.requestId ?? randomUUID(),
-          agent: command.agent,
+          requestId: randomUUID(),
         },
-      };
-    case "historyUndo":
-      return {
-        protocolVersion: common.protocolVersion,
-        verb: command.verb,
-        args: { cwd: common.cwd, actor: common.actor, operationId: command.operationId },
-      };
-    case "stopSync":
-      return {
-        verb: command.verb,
-        protocolVersion: common.protocolVersion,
-        args: {
-          cwd: common.cwd,
-          actor: common.actor,
-          ...(command.agent ? { agent: command.agent } : {}),
-        },
-      };
-    case "shareCopy":
-      return {
-        protocolVersion: common.protocolVersion,
-        verb: command.verb,
-        args: {
-          cwd: common.cwd,
-          actor: common.actor,
-          shareId: command.shareId,
-          grantId: command.grantId,
-        },
-      };
-    case "shareAgents":
-      return {
-        protocolVersion: common.protocolVersion,
-        verb: command.verb,
-        args: {
-          cwd: common.cwd,
-          actor: common.actor,
-          shareId: command.shareId,
-          grantId: command.grantId,
-          ...(command.cursor ? { cursor: command.cursor } : {}),
-        },
-      };
-    case "shareDisconnect":
-      return {
-        protocolVersion: common.protocolVersion,
-        verb: command.verb,
-        args: {
-          cwd: common.cwd,
-          actor: common.actor,
-          shareId: command.shareId,
-          grantId: command.grantId,
-          connectionId: command.connectionId,
-        },
-      };
-    case "shareCanvas":
-      return {
-        protocolVersion: common.protocolVersion,
-        verb: command.verb,
-        args: {
-          cwd: common.cwd,
-          actor: common.actor,
-          canvas: command.canvas,
-          to: command.to,
-          level: command.level,
-          ...(command.lists ? { lists: command.lists } : {}),
-        },
-      };
-    case "shareLevel":
-      return {
-        protocolVersion: common.protocolVersion,
-        verb: command.verb,
-        args: {
-          cwd: common.cwd,
-          actor: common.actor,
-          shareId: command.shareId,
-          grantId: command.grantId,
-          level: command.level,
-        },
-      };
-    case "shareEnd":
-      return {
-        protocolVersion: common.protocolVersion,
-        verb: command.verb,
-        args: {
-          cwd: common.cwd,
-          actor: common.actor,
-          shareId: command.shareId,
-          grantId: command.grantId,
-        },
-      };
-    case "accountDeletePreview":
-    case "workspaceStatus":
-      return {
-        verb: command.verb,
-        protocolVersion: common.protocolVersion,
-        args: { cwd: common.cwd, actor: common.actor },
       };
     case "accountDelete":
       return {
@@ -348,24 +135,6 @@ function buildCliRequest(
           password: password ?? "",
         },
       };
-    case "accessRefresh":
-      return {
-        protocolVersion: common.protocolVersion,
-        verb: command.verb,
-        args: { cwd: common.cwd, actor: common.actor },
-      };
-    case "accessObject":
-      return {
-        protocolVersion: common.protocolVersion,
-        verb: command.verb,
-        args: { cwd: common.cwd, actor: common.actor, ref: command.ref, cursor: command.cursor },
-      };
-    case "accessSharing":
-      return {
-        protocolVersion: common.protocolVersion,
-        verb: command.verb,
-        args: { cwd: common.cwd, actor: common.actor, lane: command.lane, cursor: command.cursor },
-      };
     case "collectionQuery":
     case "collectionRecord":
     case "collectionCreateRecord":
@@ -375,44 +144,6 @@ function buildCliRequest(
         protocolVersion: common.protocolVersion,
         args: { cwd: common.cwd, actor: common.actor, ...command.args },
       } as CliRequestWithoutToken;
-    case "fileChats":
-    case "documentRead":
-    case "documentHeld":
-    case "keepOutsideChange":
-      return {
-        verb: command.verb,
-        protocolVersion: common.protocolVersion,
-        args: { cwd: common.cwd, actor: common.actor, path: command.path },
-      };
-    case "saveRecoveryCopy":
-      return {
-        verb: command.verb,
-        protocolVersion: common.protocolVersion,
-        args: {
-          cwd: common.cwd,
-          actor: common.actor,
-          path: command.path,
-          ...(command.incident === undefined ? {} : { incident: command.incident }),
-        },
-      };
-    case "liveKeptEdits":
-      return {
-        verb: command.verb,
-        protocolVersion: common.protocolVersion,
-        args: { cwd: common.cwd, actor: common.actor },
-      };
-    case "retryKeptEdits":
-    case "stopAgain":
-      return {
-        verb: command.verb,
-        protocolVersion: common.protocolVersion,
-        args: {
-          cwd: common.cwd,
-          actor: common.actor,
-          path: command.path,
-          incident: command.incident,
-        },
-      };
     case "heldNoteChange":
       return {
         verb: command.verb,
@@ -427,27 +158,6 @@ function buildCliRequest(
                 action: command.action,
                 token: command.token!,
               },
-      };
-    case "liveDocuments":
-      return {
-        verb: command.verb,
-        protocolVersion: common.protocolVersion,
-        args: {
-          cwd: common.cwd,
-          actor: common.actor,
-          ...(command.cursor === undefined ? {} : { cursor: command.cursor }),
-        },
-      };
-    case "liveStop":
-      return {
-        verb: command.verb,
-        protocolVersion: common.protocolVersion,
-        args: {
-          cwd: common.cwd,
-          actor: common.actor,
-          path: command.path,
-          ...(command.objectId === undefined ? {} : { objectId: command.objectId }),
-        },
       };
     case "documentEdit":
     case "documentCreate": {
@@ -495,67 +205,6 @@ function buildCliRequest(
         protocolVersion: common.protocolVersion,
         args: { cwd: common.cwd, actor: common.actor, request: command.request },
       };
-    case "appPublication":
-      return {
-        verb: command.verb,
-        protocolVersion: common.protocolVersion,
-        args: { cwd: common.cwd, actor: common.actor, request: command.request },
-      };
-    case "ownerAppResponses":
-      return {
-        verb: command.verb,
-        protocolVersion: common.protocolVersion,
-        args: { cwd: common.cwd, actor: common.actor, request: command.request },
-      };
-    case "browser":
-      return {
-        verb: command.verb,
-        protocolVersion: common.protocolVersion,
-        args: { cwd: common.cwd, actor: common.actor, request: command.request },
-      };
-    case "groupCreate":
-      return {
-        verb: command.verb,
-        protocolVersion: common.protocolVersion,
-        args: {
-          cwd: common.cwd,
-          actor: common.actor,
-          name: command.name,
-          ...(command.purpose !== undefined ? { purpose: command.purpose } : {}),
-          ...(command.type ? { type: command.type } : {}),
-        },
-      };
-    case "groups":
-      return {
-        verb: command.verb,
-        protocolVersion: common.protocolVersion,
-        args: { cwd: common.cwd, actor: common.actor },
-      };
-    case "canvasPlace":
-      return {
-        verb: command.verb,
-        protocolVersion: common.protocolVersion,
-        args: {
-          cwd: common.cwd,
-          actor: common.actor,
-          reference: command.reference,
-          ...(command.canvas !== undefined ? { canvas: command.canvas } : {}),
-          ...(command.view !== undefined ? { view: command.view } : {}),
-          ...(command.bounds !== undefined ? { bounds: command.bounds } : {}),
-        },
-      };
-    case "link":
-      return {
-        verb: command.verb,
-        protocolVersion: common.protocolVersion,
-        args: { cwd: common.cwd, actor: common.actor, target: command.target },
-      };
-    case "threads":
-      return {
-        verb: command.verb,
-        protocolVersion: common.protocolVersion,
-        args: { cwd: common.cwd, actor: common.actor, group: command.group },
-      };
     case "watch":
       return {
         verb: "watch",
@@ -569,226 +218,50 @@ function buildCliRequest(
           timeoutMs: command.timeoutMs,
         },
       };
-    case "inbox":
-    case "notices":
-      return {
-        verb: command.verb,
-        protocolVersion: common.protocolVersion,
-        args: { cwd: common.cwd, actor: common.actor },
-      };
-    case "show":
-      return {
-        verb: command.verb,
-        protocolVersion: common.protocolVersion,
-        args: {
-          cwd: common.cwd,
-          actor: common.actor,
-          target: command.target,
-          peek: command.peek,
-          ...(command.before ? { before: command.before } : {}),
-          ...(command.limit ? { limit: command.limit } : {}),
-        },
-      };
-    case "post":
-      return {
-        verb: command.verb,
-        protocolVersion: common.protocolVersion,
-        args: {
-          cwd: common.cwd,
-          actor: common.actor,
-          ...(runId ? { runId } : {}),
-          group: command.group,
-          ...(command.title ? { title: command.title } : {}),
-          attachments: command.attachments,
-          needsDecision: command.needsDecision,
-          ...(command.options ? { options: command.options } : {}),
-          ...(command.work ? { work: command.work } : {}),
-          body: stdinBody ?? command.body,
-          ...(command.agent ? { agent: command.agent } : {}),
-        },
-      };
-    case "reply":
-      return {
-        verb: command.verb,
-        protocolVersion: common.protocolVersion,
-        args: {
-          cwd: common.cwd,
-          actor: common.actor,
-          ...(runId ? { runId } : {}),
-          thread: command.thread,
-          ...(command.to ? { to: command.to } : {}),
-          attachments: command.attachments,
-          needsDecision: command.needsDecision,
-          ...(command.options ? { options: command.options } : {}),
-          ...(command.work ? { work: command.work } : {}),
-          ...(command.resolve ? { resolve: command.resolve } : {}),
-          ...(command.choose ? { choose: command.choose } : {}),
-          ...(command.canvasTitle ? { canvasTitle: command.canvasTitle } : {}),
-          body: stdinBody ?? command.body,
-          ...(command.agent ? { agent: command.agent } : {}),
-        },
-      };
-    case "react":
-      return {
-        verb: command.verb,
-        protocolVersion: common.protocolVersion,
-        args: {
-          cwd: common.cwd,
-          actor: common.actor,
-          ...(runId ? { runId } : {}),
-          message: command.message,
-          emoji: command.emoji,
-          ...(command.agent ? { agent: command.agent } : {}),
-        },
-      };
-    case "chatDelete":
-      return {
-        verb: command.verb,
-        protocolVersion: common.protocolVersion,
-        args: { cwd: common.cwd, actor: common.actor, message: command.message },
-      };
-    case "grep":
-      return {
-        verb: command.verb,
-        protocolVersion: common.protocolVersion,
-        args: {
-          cwd: common.cwd,
-          actor: common.actor,
-          pattern: command.pattern,
-          ...(command.group ? { group: command.group } : {}),
-          ...(command.thread ? { thread: command.thread } : {}),
-          ...(command.from ? { from: command.from } : {}),
-          ...(command.since ? { since: command.since } : {}),
-          ignoreCase: command.ignoreCase,
-          filesWithMatches: command.filesWithMatches,
-          context: command.context,
-          limit: command.limit,
-          regex: command.regex,
-        },
-      };
-    case "export":
-      return {
-        verb: command.verb,
-        protocolVersion: common.protocolVersion,
-        args: {
-          cwd: common.cwd,
-          actor: common.actor,
-          scope: command.scope,
-          outDir: command.outDir,
-        },
-      };
-    case "moments":
-      return {
-        verb: command.verb,
-        protocolVersion: common.protocolVersion,
-        args: {
-          cwd: common.cwd,
-          actor: common.actor,
-          limit: command.limit,
-          ...(command.path ? { path: command.path } : {}),
-          ...(command.pathPrefix !== undefined ? { pathPrefix: command.pathPrefix } : {}),
-          ...(command.before !== undefined ? { before: command.before } : {}),
-        },
-      };
     case "moment":
       return {
         verb: command.verb,
         protocolVersion: common.protocolVersion,
         args: { cwd: common.cwd, actor: common.actor, id: command.id },
       };
-    case "automationRuns":
+    default: {
+      // Only parsed verb fields belong on the socket. Keep CLI routing and credentials separate.
+      const {
+        verb,
+        actor,
+        agentId: _agentId,
+        agentSecret: _agentSecret,
+        workspaceId: _workspaceId,
+        json: _json,
+        ...fields
+      } = command;
+      const namesRun = isDeclaredWriteVerb(verb)
+        ? DECLARED_WRITES[verb].socket.admission.run === "may-name-its-run"
+        : verb === "post" || verb === "reply" || verb === "react";
+      // TypeScript loses the pairing between verb and fields across the union.
       return {
-        verb: command.verb,
         protocolVersion: common.protocolVersion,
+        verb,
         args: {
           cwd: common.cwd,
-          actor: common.actor,
-          collectionPath: command.collectionPath,
-          automation: command.automation,
-          ...(command.page === undefined ? {} : { page: command.page }),
-          ...(command.server ? { server: true } : {}),
+          actor,
+          ...fields,
+          ...(namesRun && runId ? { runId } : {}),
+          ...(stdinBody !== undefined && (verb === "post" || verb === "reply")
+            ? { body: stdinBody }
+            : {}),
         },
-      };
-    case "automationList":
-      return {
-        verb: command.verb,
-        protocolVersion: common.protocolVersion,
-        args: { cwd: common.cwd, actor: common.actor, collectionPath: command.collectionPath },
-      };
-    case "automationSwitch":
-      return {
-        verb: command.verb,
-        protocolVersion: common.protocolVersion,
-        args: {
-          cwd: common.cwd,
-          actor: common.actor,
-          collectionPath: command.collectionPath,
-          automation: command.automation,
-          enabled: command.enabled,
-          expectedContentHash: command.expectedContentHash,
-          reformat: command.reformat,
-          submitId: command.submitId,
-        },
-      };
-    case "automationRun":
-      return {
-        verb: command.verb,
-        protocolVersion: common.protocolVersion,
-        args: {
-          cwd: common.cwd,
-          actor: common.actor,
-          collectionPath: command.collectionPath,
-          automation: command.automation,
-          run: command.run,
-          ...(command.server ? { server: true } : {}),
-        },
-      };
-    case "automationRetry":
-      return {
-        verb: command.verb,
-        protocolVersion: common.protocolVersion,
-        args: {
-          cwd: common.cwd,
-          actor: common.actor,
-          collectionPath: command.collectionPath,
-          automation: command.automation,
-          run: command.run,
-          startOver: command.startOver,
-        },
-      };
-    case "automationButtons":
-      return {
-        verb: command.verb,
-        protocolVersion: common.protocolVersion,
-        args: {
-          cwd: common.cwd,
-          actor: common.actor,
-          collectionPath: command.collectionPath,
-          ...(command.table ? { table: command.table } : {}),
-        },
-      };
-    case "automationPress":
-      return {
-        verb: command.verb,
-        protocolVersion: common.protocolVersion,
-        args: {
-          cwd: common.cwd,
-          actor: common.actor,
-          collectionPath: command.collectionPath,
-          field: command.field,
-          record: command.record,
-          ...(command.table ? { table: command.table } : {}),
-          confirm: command.confirm,
-          ...(command.requestId ? { requestId: command.requestId } : {}),
-        },
-      };
+      } as CliRequestWithoutToken;
+    }
   }
 }
 
 // A verb that could not do what was asked exits 1. Without --json its reason
 // goes to stderr; with --json the reply prints whole, so its fields survive.
 // A refused Try again for another computer's run adds the notice that names it.
-function refusal(verb: string, result: CliResultByVerb[keyof CliResultByVerb]): string | null {
+function refusal(result: CliResultByVerb[keyof CliResultByVerb]): string | null {
+  if (result && "policyUnreadable" in result && result.policyUnreadable?.length)
+    return unreadablePolicy(result.policyUnreadable);
   if (result !== null && "kind" in result && result.kind === "collections-refused") {
     return result.refusal.words;
   }
@@ -892,12 +365,20 @@ export async function executeCli(options: CliExecutionOptions): Promise<CliExecu
         });
       }
       if (options.signal?.aborted) return { exitCode: 0, stdout: "", stderr: "" };
-      const refused = refusal(command.verb, result);
+      const refused = refusal(result);
       if (refused !== null && !command.json) throw new DohcCliError(refused);
+      const undoFailed =
+        command.verb === "undoAgentRun" &&
+        result !== null &&
+        "failed" in result &&
+        Array.isArray(result.failed) &&
+        result.failed.length > 0;
       const output = command.json
-        ? result === null
-          ? "null"
-          : jsonOutput(result)
+        ? refused && result && "policyUnreadable" in result
+          ? jsonOutput({ ...result, ok: false, reason: refused })
+          : result === null
+            ? "null"
+            : jsonOutput(result)
         : renderCliResult(command.verb, result, {
             grepFilesWithMatches: command.verb === "grep" ? command.filesWithMatches : false,
             grepContext: command.verb === "grep" ? command.context : 0,
@@ -931,6 +412,7 @@ export async function executeCli(options: CliExecutionOptions): Promise<CliExecu
       return {
         exitCode:
           refused !== null ||
+          undoFailed ||
           (result !== null &&
             (("ok" in result && result.ok === false) ||
               // A merge a person hasn't answered yet: a script must not go on as if it landed.
@@ -980,7 +462,6 @@ async function runCliProcess(argv = process.argv.slice(2)): Promise<void> {
   process.exitCode = result.exitCode;
 }
 
-const invokedPath = process.argv[1] ? resolve(process.argv[1]) : null;
-if (invokedPath && invokedPath === fileURLToPath(import.meta.url)) {
+if (isEntryModule(import.meta)) {
   await runCliProcess();
 }

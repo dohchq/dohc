@@ -78,7 +78,7 @@ pub fn read_relay_cursor(
         value
             .map(|(cursor, replication_epoch, stream_identity, bootstrap_complete)| {
                 Ok(RelayCursor {
-                    cursor: parse_relay_cursor(&cursor)?,
+                    cursor: parse_cursor(&cursor, "persisted relay cursor is invalid")?,
                     replication_epoch,
                     stream_identity,
                     bootstrap_complete,
@@ -292,14 +292,12 @@ pub(crate) fn release_settlement_report_in_tx(
     Ok(deferred + settled > 0)
 }
 
-fn parse_relay_cursor(value: &str) -> Result<i64, SyncError> {
+fn parse_cursor(value: &str, reason: &'static str) -> Result<i64, SyncError> {
     value
         .parse::<i64>()
         .ok()
         .filter(|cursor| (0..=crate::MAX_WIRE_INTEGER).contains(cursor))
-        .ok_or(SyncError::InvalidInput {
-            reason: "persisted relay cursor is invalid",
-        })
+        .ok_or(SyncError::InvalidInput { reason })
 }
 
 pub fn read_pushed_seq(
@@ -329,6 +327,7 @@ pub(crate) fn has_relay_position(conn: &Connection, workspace_id: &str) -> Resul
     .map_err(SyncError::corrupt)
 }
 
+/// Report first-time enrolment backfill so callers can clear a warm writer cache.
 pub(crate) fn write_pushed_seq(
     store: &mut EngineStore,
     workspace_id: &str,
@@ -337,34 +336,8 @@ pub(crate) fn write_pushed_seq(
     faults: &dyn FaultInjector,
     leases: &dyn crate::LeaseProbe,
     now_ms: i64,
-) -> Result<TxnOutcome<Vec<crate::SharingDeclined>>, SyncError> {
-    match write_pushed_seq_tracking_backfill(
-        store,
-        workspace_id,
-        origin_id,
-        pushed_seq,
-        faults,
-        leases,
-        now_ms,
-    )? {
-        TxnOutcome::Committed((declined, _)) => Ok(TxnOutcome::Committed(declined)),
-        TxnOutcome::Crashed { committed } => Ok(TxnOutcome::Crashed { committed }),
-    }
-}
-
-/// Like [`write_pushed_seq`], also reporting whether the transaction ran
-/// first-time enrolment backfill so callers preserving a warm `WriterDocCache`
-/// know to clear it.
-pub(crate) fn write_pushed_seq_tracking_backfill(
-    store: &mut EngineStore,
-    workspace_id: &str,
-    origin_id: &str,
-    pushed_seq: i64,
-    faults: &dyn FaultInjector,
-    leases: &dyn crate::LeaseProbe,
-    now_ms: i64,
 ) -> Result<TxnOutcome<(Vec<crate::SharingDeclined>, bool)>, SyncError> {
-    write_pushed_seq_with_refusals_inner(
+    write_pushed_seq_with_refusals(
         store,
         workspace_id,
         origin_id,
@@ -382,36 +355,6 @@ pub(crate) fn write_pushed_seq_tracking_backfill(
 /// returned for the batch it acknowledged, so a crash keeps both or neither.
 #[allow(clippy::too_many_arguments)]
 pub(crate) fn write_pushed_seq_with_refusals(
-    store: &mut EngineStore,
-    workspace_id: &str,
-    origin_id: &str,
-    pushed_seq: i64,
-    refusals: &[crate::SettlementPublicationRefusal],
-    hosted_refusals: &[crate::HostedPushRefusal],
-    batch: &[crate::ReplicationEnvelope],
-    faults: &dyn FaultInjector,
-    leases: &dyn crate::LeaseProbe,
-    now_ms: i64,
-) -> Result<TxnOutcome<Vec<crate::SharingDeclined>>, SyncError> {
-    match write_pushed_seq_with_refusals_inner(
-        store,
-        workspace_id,
-        origin_id,
-        pushed_seq,
-        refusals,
-        hosted_refusals,
-        batch,
-        faults,
-        leases,
-        now_ms,
-    )? {
-        TxnOutcome::Committed((declined, _)) => Ok(TxnOutcome::Committed(declined)),
-        TxnOutcome::Crashed { committed } => Ok(TxnOutcome::Crashed { committed }),
-    }
-}
-
-#[allow(clippy::too_many_arguments)]
-fn write_pushed_seq_with_refusals_inner(
     store: &mut EngineStore,
     workspace_id: &str,
     origin_id: &str,
@@ -492,26 +435,36 @@ pub fn read_shared_peer_position(
     origin_id: &str,
 ) -> Result<SharedPeerPosition, SyncError> {
     store.read_with(|conn| {
-        conn.query_row(
-            "SELECT applied_origin_seq,dense_seq FROM shared_channel_peers \
-             WHERE workspace_id=?1 AND share_id=?2 AND origin_id=?3",
-            params![workspace_id, share_id, origin_id],
-            |row| {
-                Ok(SharedPeerPosition {
-                    applied_origin_seq: row.get(0)?,
-                    dense_seq: row.get(1)?,
-                })
-            },
+        Ok(
+            shared_peer_position(conn, workspace_id, share_id, origin_id)?.unwrap_or(
+                SharedPeerPosition {
+                    applied_origin_seq: -1,
+                    dense_seq: -1,
+                },
+            ),
         )
-        .optional()
-        .map(|value| {
-            value.unwrap_or(SharedPeerPosition {
-                applied_origin_seq: -1,
-                dense_seq: -1,
-            })
-        })
-        .map_err(SyncError::corrupt)
     })
+}
+
+fn shared_peer_position(
+    conn: &Connection,
+    workspace_id: &str,
+    share_id: &str,
+    origin_id: &str,
+) -> Result<Option<SharedPeerPosition>, SyncError> {
+    conn.query_row(
+        "SELECT applied_origin_seq,dense_seq FROM shared_channel_peers \
+             WHERE workspace_id=?1 AND share_id=?2 AND origin_id=?3",
+        params![workspace_id, share_id, origin_id],
+        |row| {
+            Ok(SharedPeerPosition {
+                applied_origin_seq: row.get(0)?,
+                dense_seq: row.get(1)?,
+            })
+        },
+    )
+    .optional()
+    .map_err(SyncError::corrupt)
 }
 
 pub fn read_share_cursor(
@@ -531,7 +484,9 @@ pub fn read_share_cursor(
             })
             .optional()
             .map_err(SyncError::corrupt)?;
-        value.map_or(Ok(0), |cursor| parse_share_cursor(&cursor))
+        value.map_or(Ok(0), |cursor| {
+            parse_cursor(&cursor, "persisted share cursor is invalid")
+        })
     })
 }
 
@@ -616,40 +571,17 @@ fn share_cursor_table(kind: CursorKind) -> Result<&'static str, SyncError> {
     }
 }
 
-fn parse_share_cursor(value: &str) -> Result<i64, SyncError> {
-    value
-        .parse::<i64>()
-        .ok()
-        .filter(|cursor| (0..=crate::MAX_WIRE_INTEGER).contains(cursor))
-        .ok_or(SyncError::InvalidInput {
-            reason: "persisted share cursor is invalid",
-        })
-}
-
 pub(crate) fn advance_shared_peer_tx(
     tx: &rusqlite::Transaction<'_>,
     workspace_id: &str,
     share_id: &str,
     origin_id: &str,
     source_seq: i64,
-) -> Result<i64, SyncError> {
-    let current: Option<SharedPeerPosition> = tx
-        .query_row(
-            "SELECT applied_origin_seq,dense_seq FROM shared_channel_peers \
-             WHERE workspace_id=?1 AND share_id=?2 AND origin_id=?3",
-            params![workspace_id, share_id, origin_id],
-            |row| {
-                Ok(SharedPeerPosition {
-                    applied_origin_seq: row.get(0)?,
-                    dense_seq: row.get(1)?,
-                })
-            },
-        )
-        .optional()
-        .map_err(SyncError::corrupt)?;
+) -> Result<(), SyncError> {
+    let current = shared_peer_position(tx, workspace_id, share_id, origin_id)?;
     if let Some(position) = &current {
         if source_seq <= position.applied_origin_seq {
-            return Ok(position.dense_seq);
+            return Ok(());
         }
     } else if source_seq < 0 {
         return Err(SyncError::InvalidInput {
@@ -668,5 +600,5 @@ pub(crate) fn advance_shared_peer_tx(
         params![workspace_id, share_id, origin_id, source_seq, dense],
     )
     .map_err(SyncError::persist)?;
-    Ok(dense)
+    Ok(())
 }

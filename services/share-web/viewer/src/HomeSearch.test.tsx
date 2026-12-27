@@ -4,7 +4,7 @@ import { createRoot, type Root } from "react-dom/client";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import type { BrowserSearch } from "@dohc/workspace-contracts/browser-search";
 import { HomeSearch, useSearchShortcut } from "./HomeSearch";
-import { jsonResponse, setControlValue } from "./testing";
+import { jsonResponse, setControlValue, stubDialogs } from "./testing";
 
 const hit = { path: "trip/plan.md", title: "Plan", snippet: "Leave at nine." };
 const ready = (extra: object = {}): BrowserSearch["result"] => ({
@@ -24,6 +24,7 @@ const calls = { onOpen: vi.fn(), onClose: vi.fn(), onSignedOut: vi.fn(), onRefus
 const found = (result: BrowserSearch["result"], userId = "ana") =>
   jsonResponse({ ok: true, userId, workspaceId: "home-1", result });
 
+beforeEach(stubDialogs);
 beforeEach(() => {
   Object.assign(globalThis, { IS_REACT_ACT_ENVIRONMENT: true });
   vi.useFakeTimers();
@@ -32,12 +33,6 @@ beforeEach(() => {
   root = createRoot(host);
   sent = [];
   reply = () => found(ready());
-  HTMLDialogElement.prototype.showModal = function () {
-    this.open = true;
-  };
-  HTMLDialogElement.prototype.close = function () {
-    this.open = false;
-  };
   vi.stubGlobal(
     "fetch",
     vi.fn(async (_input: unknown, init: RequestInit) => {
@@ -52,8 +47,6 @@ afterEach(async () => {
   vi.clearAllMocks();
   vi.unstubAllGlobals();
   vi.useRealTimers();
-  Reflect.deleteProperty(HTMLDialogElement.prototype, "showModal");
-  Reflect.deleteProperty(HTMLDialogElement.prototype, "close");
 });
 
 const open = (opensFiles = true) =>

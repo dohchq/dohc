@@ -3,7 +3,7 @@
 use super::ActorHandle;
 use super::history_operations::compared_file_kind;
 use super::materialization::{SelfWriteRecorder, replay_for_fence, switch_job_matches_active};
-use super::versions::{SwitchProjection, is_folder, load_projection_secret_key};
+use super::versions::{SwitchProjection, is_folder, projection_secret_key};
 use crate::error::RuntimeError;
 use dohc_engine_crypto::SecretDataKey;
 use dohc_engine_domain::{
@@ -23,6 +23,25 @@ use dohc_engine_storage::{
 use std::collections::HashSet;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
+
+/// The text at the protected `path`, when History holds it, so that replacing
+/// it loses nothing.
+pub(super) fn recorded_secret_on_disk(
+    store: &mut EngineStore,
+    workspace_id: &str,
+    root_dir: &Path,
+    path: &str,
+) -> Result<Option<Preimage>, RuntimeError> {
+    let Ok(probe) = ProjectionProbe::new(root_dir) else {
+        return Ok(None);
+    };
+    let ProjectionTargetState::Text { sha256 } = probe.probe(path, ProjectionTargetKind::Secret)
+    else {
+        return Ok(None);
+    };
+    let held = FileHistory::default().holds(store, workspace_id, &probe, path, true, &sha256)?;
+    Ok(held.then_some(Preimage::Present(sha256)))
+}
 
 /// Why a file stops a version change. Nothing has changed when one does.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
@@ -112,10 +131,7 @@ impl FileHistory {
         &'a mut self,
         store: &'a mut EngineStore,
     ) -> Result<SecretFileStore<'a>, RuntimeError> {
-        if self.key.is_none() {
-            self.key = Some(load_projection_secret_key(store)?);
-        }
-        let key = self.key.as_ref().expect("secret key loaded");
+        let key = projection_secret_key(store, &mut self.key)?;
         Ok(SecretFileStore::new(store, key))
     }
 

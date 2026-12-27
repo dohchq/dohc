@@ -1,4 +1,15 @@
-import { memo, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
+import {
+  createContext,
+  useContext,
+  type ReactNode,
+  memo,
+  useCallback,
+  useEffect,
+  useLayoutEffect,
+  useMemo,
+  useRef,
+  useState,
+} from "react";
 import { History as HistoryIcon, X } from "lucide-react";
 import { z } from "zod";
 import { joinComposerDraft, splitComposerDraft } from "@dohc/workspace-contracts/chat-draft";
@@ -13,12 +24,14 @@ import {
 } from "@dohc/workspace-contracts/chat-mentions";
 import {
   agentMentionCandidates,
+  personalAgentMentionCandidates,
   forwardingAgents,
   listAgents,
   runnableAgents,
   type Agent,
 } from "../../settings/userSettings";
 import { bridge } from "../bridge";
+import { collectionFile } from "../shell/findNoticeAutomation";
 import { nextLinkNavigation } from "../MarkdownView";
 import { basenameOf } from "../path";
 import { refuseWidget } from "../reducedMotion";
@@ -26,6 +39,8 @@ import { useChatDispatchPaused } from "../useChatDispatchPaused";
 import { AgentToolSymbol } from "../ui/KindGlyph";
 import { CopyButton } from "../ui/CopyButton";
 
+import { knownPersonalAgents, usePersonalAgents } from "../usePersonalAgents";
+import { setPersonalAgents } from "../workbench/chosenColors";
 import { useWorkspaceQuery } from "../workspace/useWorkspaceQuery";
 import { useWorkspaceSession } from "../workspace/workspaceSession";
 
@@ -46,6 +61,29 @@ import { pageTitle, quoteExcerpt } from "./browserUrl";
 import { PrivateAsk } from "./PrivateAsk";
 import { RoomMark } from "./RoomMark";
 import "./room.css";
+
+const PersonalMentions = createContext<ReturnType<typeof personalAgentMentionCandidates>>([]);
+
+// One cache subscription for every Room in this home. Settings refreshes the roster.
+export function RoomAgents({
+  workspaceId,
+  children,
+}: {
+  workspaceId: string;
+  children: ReactNode;
+}) {
+  const { state } = usePersonalAgents(workspaceId, false);
+  const agents = useMemo(() => knownPersonalAgents(state), [state]);
+  const mentions = useMemo(
+    () => personalAgentMentionCandidates(agents ?? [], workspaceId),
+    [agents, workspaceId],
+  );
+  useLayoutEffect(() => {
+    setPersonalAgents(agents);
+  }, [agents]);
+  useLayoutEffect(() => () => setPersonalAgents(null), []);
+  return <PersonalMentions.Provider value={mentions}>{children}</PersonalMentions.Provider>;
+}
 
 function read(key: string) {
   try {
@@ -343,6 +381,10 @@ const Room = memo(function Room({
   const links = useWorkReferenceLinks(
     workspaceId,
     {
+      isCollectionFolder(folder) {
+        const path = collectionFile(folder);
+        return ctx.files.some((entry) => entry.kind === "file" && entry.path === path);
+      },
       open(target) {
         const source = widgetSource(target);
         if (source) ctx.open(source, undefined, "reference");
@@ -387,9 +429,10 @@ const Room = memo(function Room({
   useLayoutEffect(() => {
     if (!selected) setChoice("");
   }, [selected]);
+  const personal = useContext(PersonalMentions);
   const mentions = useMemo(
-    () => (shared ? [] : agentMentionCandidates(reachable)),
-    [reachable, shared],
+    () => (shared ? [] : [...agentMentionCandidates(reachable), ...personal]),
+    [reachable, personal, shared],
   );
   const files = useMemo(
     () =>
@@ -438,7 +481,6 @@ const Room = memo(function Room({
   const picker = selected && (
     <button
       className="cv-room-agent"
-      data-selected="true"
       type="button"
       aria-label={`Remove ${selected.name} from this message`}
       onClick={() => setChoice("")}

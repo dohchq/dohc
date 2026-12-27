@@ -76,6 +76,7 @@ export function createShareReadQueries(
     | "findThreadCreateFileBinding"
     | "objectCurrentPath"
     | "objectIdAtPath"
+    | "threadsBeforeFile"
     | "messageDeleted"
     | "largeFiles"
     | "fetchLogPage"
@@ -92,7 +93,7 @@ export function createShareReadQueries(
     | "laterObjectMomentPaths"
     | "listLinkRevisionLogRows"
     | "currentObjectFile"
-    | "currentFileRelaySeq"
+    | "refusedChange"
     | "isCurrentFileState"
     | "listCurrentFileLogRowsByBlob"
     | "indexReceivedWorkTargets"
@@ -191,21 +192,12 @@ export function createShareReadQueries(
     );
     if (!moved?.decision.allowed) return null;
     if (audience === "accountless") return moved.decision;
-    // The log keeps a move the server refused because a file changed or was in
-    // the way. An arrival is served only while it is the current file, so a
-    // refused one never is. Whatever replaces it is served on its own.
-    const file = {
-      workspaceId: row.workspaceId,
-      versionId: targetVersionId(files),
-      path: String(moved.departs ? record.payloadBeforePath : record.payloadAfterPath),
-    };
+    // An arrival is served only while it is the current file. Whatever
+    // replaces it is served on its own.
     if (!moved.departs)
-      return storage.isCurrentFileState({ ...file, relaySeq: row.relaySeq })
+      return isCurrentState(row.workspaceId, files, row, record.payloadAfterPath)
         ? moved.decision
         : null;
-    // A departure that took effect left nothing older where it started.
-    const at = storage.currentFileRelaySeq(file);
-    if (at !== null && at < row.relaySeq) return null;
     // Only the name goes: the reader may never have been served what the file
     // held. A link's page needs that digest to take the file away.
     (moved.decision.payload as Record<string, unknown>).payloadBeforeBlobSha256 = null;
@@ -213,7 +205,8 @@ export function createShareReadQueries(
   };
 
   // What a share's reader gets of a log row. The log and the blob door both ask
-  // this, so a reader is never told of a file they can't download.
+  // this, so a reader is never told of a file they can't download, and a change
+  // the server refused changes nothing for them.
   const readDecision = (
     selector: AnyShareSelector,
     row: Pick<SyncRelayLogRow, "workspaceId" | "relaySeq" | "opKind" | "payloadJson">,
@@ -222,9 +215,10 @@ export function createShareReadQueries(
     half?: "chat" | "files",
   ): ShareOpDecision => {
     const decision = filterOpForShare(selector, row.opKind, row.payloadJson, chatResolver, half);
-    return decision.allowed
+    const seen = decision.allowed
       ? decision
       : (visibleHalfOfMove(selector, row, chatResolver, audience, half) ?? decision);
+    return seen.allowed && storage.refusedChange(row.relaySeq) ? { allowed: false } : seen;
   };
 
   // Below Edit a recipient reads current files only. A moment or fork
@@ -308,10 +302,9 @@ export function createShareReadQueries(
   // A share carries no file kept in parts. An op that leaves one becomes a delete
   // of the path it started from, so a recipient never keeps an outdated copy there.
   // One that starts from such a file becomes a new file, for they had none there.
-  // An outdated op that the relay only logged changes nothing for them.
   const withoutLargeFiles = (
     workspaceId: string,
-    row: Pick<SyncRelayLogRow, "relaySeq" | "opKind">,
+    row: Pick<SyncRelayLogRow, "opKind">,
     served: Record<string, unknown>,
   ): Record<string, unknown> | null => {
     const isLarge = (sha256: unknown) =>
@@ -325,7 +318,6 @@ export function createShareReadQueries(
       return served;
     }
     if (row.opKind !== "moment.append") return served;
-    if (storage.largeFiles.outdated(row.relaySeq)) return null;
     const { payloadBeforeBlobSha256: before, payloadBeforePath: _, ...created } = served;
     const fromLarge = isLarge(before);
     // The engine records the deleted content as a delete's after-hash.
@@ -447,7 +439,7 @@ export function createShareReadQueries(
               selector,
               chat: chatResolver,
               opKind: row.opKind,
-              original,
+              original: decision.ofAnother ? {} : original,
               served: payload as Record<string, unknown>,
               ...(accountlessProjection ? { projectPath: accountlessProjection.projectPath } : {}),
             });
@@ -495,13 +487,25 @@ export function createShareReadQueries(
               },
             };
           }
+          // A computer can send comments before their file, and a copy that read on in between
+          // was given none of them. A thread this reader doesn't get isn't mentioned.
+          if (recipient && authenticatedMoment && original) {
+            const served = payload as Record<string, unknown>;
+            const first =
+              served.operation !== "delete" &&
+              storage
+                .threadsBeforeFile(workspaceId, String(original.objectId))
+                .find(
+                  (thread) => readDecision(selector, thread, chatResolver, audience, half).allowed,
+                );
+            if (first) served.commentsFrom = first.relaySeq - 1;
+          }
           if (authenticatedMoment && original) {
             (payload as Record<string, unknown>).authors = sharedMomentAuthors(
               row.admittedAuthorSnapshot,
             );
-            const mark = original.attributionUnavailable;
-            if (mark && typeof mark === "object" && !Array.isArray(mark)) {
-              const unavailable = mark as Record<string, unknown>;
+            const unavailable = asRecord(original.attributionUnavailable);
+            if (unavailable) {
               if (
                 typeof unavailable.settlementId === "string" &&
                 unavailable.settlementId.length > 0 &&
@@ -562,8 +566,9 @@ export function createShareReadQueries(
     workspaceId: string,
     selector: ShareSelector,
     epochLogFloor: number,
+    owner: boolean,
   ): LinkFreshness => {
-    const key = freshnessKey(workspaceId, selector, epochLogFloor);
+    const key = freshnessKey(workspaceId, selector, epochLogFloor, owner);
     const checked = key === null ? undefined : freshnessChecked.get(key);
     const afterRelaySeq = checked?.checkedTo ?? epochLogFloor;
     let checkedTo = afterRelaySeq;
@@ -586,9 +591,25 @@ export function createShareReadQueries(
             continue;
           if (!FILE_FRESHNESS_OP_KINDS.has(logged.opKind)) continue;
           const row = storage.largeFiles.asApplied(logged);
-          if (readDecision(selector, row, chatResolver, "accountless").allowed) {
-            return { lastSettledAtMs: row.recordedAtMs, lastSettledKnown: true };
-          }
+          const decision = readDecision(selector, row, chatResolver, "accountless");
+          if (!decision.allowed) continue;
+          // Only the owner sees files stored in parts. A link still sees
+          // the removal of a smaller file replaced by a large one.
+          const payload = decision.payload as Record<string, unknown>;
+          const visible =
+            !owner && storage.largeFiles.present
+              ? withoutLargeFiles(workspaceId, row, payload)
+              : payload;
+          if (!visible) continue;
+          // A draft can send a starting copy long after a visible edit.
+          // An empty snapshot list changes no files for this reader.
+          if (
+            row.opKind === "version.create" &&
+            Array.isArray(visible.forkSnapshots) &&
+            visible.forkSnapshots.length === 0
+          )
+            continue;
+          return { lastSettledAtMs: row.recordedAtMs, lastSettledKnown: true };
         }
         // Every newer row is checked, so the earlier answer stands.
         if (rows.length < linkFreshnessPageSize) {
@@ -616,6 +637,7 @@ export function createShareReadQueries(
     workspaceId: string,
     selector: ShareSelector,
     epochLogFloor: number,
+    owner: boolean,
   ): string | null => {
     const leavesOutLists = leavesOutCanvasLists(selector);
     // Which records a shared list holds follows where each file is now.
@@ -625,7 +647,7 @@ export function createShareReadQueries(
     }
     const lists = leavesOutLists ? storage.canvasListFolders(workspaceId).sort() : null;
     return createHash("sha256")
-      .update(JSON.stringify([workspaceId, epochLogFloor, selector, lists]))
+      .update(JSON.stringify([workspaceId, epochLogFloor, selector, lists, owner]))
       .digest("base64");
   };
 
@@ -842,9 +864,10 @@ export function createShareReadQueries(
       workspaceId: string,
       authorize: () => ShareSelector,
       epochLogFloor: number,
+      owner = false,
     ) =>
       readAuthorized(storage, authorize, (selector) =>
-        newestFilteredOpFreshness(workspaceId, selector, epochLogFloor),
+        newestFilteredOpFreshness(workspaceId, selector, epochLogFloor, owner),
       ),
     namedShareBlob: (workspaceId: string, authorize: () => AnyShareSelector, sha256: string) =>
       readAuthorized(storage, authorize, (selector) =>
@@ -909,14 +932,8 @@ function revisionObjectIds(
   source: BlobSource,
 ): string[] {
   const versionId = targetVersionId(selector);
-  let payload: unknown;
-  try {
-    payload = JSON.parse(row.payloadJson);
-  } catch {
-    return [];
-  }
-  if (!payload || typeof payload !== "object" || Array.isArray(payload)) return [];
-  const record = payload as Record<string, unknown>;
+  const record = asRecord(JSON.parse(row.payloadJson));
+  if (!record) return [];
   const objectId = (value: unknown): value is string =>
     typeof value === "string" && value.length > 0;
 
@@ -934,8 +951,8 @@ function revisionObjectIds(
       : [];
   if (row.opKind !== "version.create" || !Array.isArray(record.forkSnapshots)) return [];
   return record.forkSnapshots.flatMap((raw: unknown) => {
-    if (!raw || typeof raw !== "object" || Array.isArray(raw)) return [];
-    const snapshot = raw as Record<string, unknown>;
+    const snapshot = asRecord(raw);
+    if (!snapshot) return [];
     return snapshot.blobSha256 === sha256 &&
       matchesSource(storage, workspaceId, versionId, sha256, snapshot.path, source, row.relaySeq) &&
       objectId(snapshot.objectId) &&

@@ -14,7 +14,7 @@ import { createOwnedWorkspaceReadPort } from "../workspaces/ownedWorkspaceReadPo
 import { createTestScratch } from "../workspaces/testTemp";
 import { readWorkspaceText } from "../workspaces/workspaceAssets";
 import { workspaceVersionOperations, type WorkspacePathListing } from "./bridgeContract";
-import { linksOperations } from "./linksOperations";
+import { linksOperations } from "./declaredOperations";
 import { registerOperations } from "./operationTable";
 import { createSitesIpcHandlers } from "./sitesIpc";
 import { createDescribeWorkReferencesHandler } from "./workLinksIpc";

@@ -23,8 +23,7 @@ export interface AgentProbeDependencies {
   signal: AbortSignal;
   run(executable: string, args: readonly string[], signal: AbortSignal): Promise<ProbeOutput>;
   codexMayRunWithoutLogin(): boolean;
-  // The version an executable reports. Without it, detection runs `--version`.
-  version?(tool: AgentToolId, executable: string, signal: AbortSignal): Promise<string | null>;
+  version(tool: AgentToolId, executable: string, signal: AbortSignal): Promise<string | null>;
 }
 
 // Only tools dohc can start are probed. Cursor's launcher alone takes seconds,
@@ -112,11 +111,6 @@ export async function probeAgentTools(deps: AgentProbeDependencies): Promise<Age
       !mayBeInside(canonical)
     );
   };
-  const reportedVersion = async (tool: AgentToolId, executable: string) => {
-    if (deps.version) return deps.version(tool, executable, deps.signal);
-    const output = await deps.run(executable, ["--version"], deps.signal);
-    return output.exitCode === 0 ? parseToolVersion(output.stdout) : null;
-  };
   // Join every started probe before reporting cancellation, so no probe outlives detection.
   const probes = await Promise.allSettled(
     PROBED_TOOLS.map(async (tool): Promise<AgentToolDetection> => {
@@ -132,8 +126,8 @@ export async function probeAgentTools(deps: AgentProbeDependencies): Promise<Age
       // Version and sign-in are checked side by side. Both settle before
       // detection returns, and a failed sign-in check keeps the version.
       const [version, auth] = await Promise.allSettled([
-        reportedVersion(tool.id, executable),
-        tool.authArgs ? deps.run(executable, tool.authArgs, deps.signal) : null,
+        deps.version(tool.id, executable, deps.signal),
+        deps.run(executable, tool.authArgs, deps.signal),
       ]);
       if (version.status === "rejected") {
         if (!deps.signal.aborted) throw version.reason;
@@ -143,8 +137,7 @@ export async function probeAgentTools(deps: AgentProbeDependencies): Promise<Age
       result.version = version.value;
       result.probe = "detected";
       try {
-        if (auth.status === "fulfilled" && auth.value)
-          result.auth = parseAgentAuth(tool.id, auth.value);
+        if (auth.status === "fulfilled") result.auth = parseAgentAuth(tool.id, auth.value);
         // Codex reports only a saved login. A key or another provider can still reach a model.
         if (tool.id === "codex" && result.auth === "signed-out" && deps.codexMayRunWithoutLogin())
           result.auth = "unknown";

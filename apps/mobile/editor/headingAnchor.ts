@@ -20,11 +20,32 @@ export function headingSlug(text: string): string {
 
 /** Index of the heading matching `rawHeading` (desktop anchor including `-1`/`-2` duplicates, or plain text), or -1. */
 export function matchHeadingIndex(headings: readonly string[], rawHeading: string): number {
-  const wanted = headingText(rawHeading.replace(/^#/, ""));
-  if (!wanted) return -1;
+  const exact = rawHeading.replace(/^#/, "").trim().normalize("NFC");
+  if (!exact) return -1;
+  // The desktop strips Markdown punctuation and tag-like text before allocating duplicate suffixes.
+  const desktop = headings.map((text) => text.replace(/<[^>]+>/g, "").replace(/[*_~]/g, ""));
+  const canonical = anchorsFor(desktop);
+  const byAnchorText = canonical.indexOf(exact);
+  if (byAnchorText >= 0) return byAnchorText;
+  const byTitle = headings.findIndex((text) => text.trim().normalize("NFC") === exact);
+  if (byTitle >= 0) return byTitle;
+  // Older phone links also accepted case-insensitive and literal punctuation variants.
+  const wanted = headingText(exact);
+  const byDesktop = canonical.indexOf(wanted);
+  if (byDesktop >= 0) return byDesktop;
+  const anchors = anchorsFor(headings);
+  const byAnchor = anchors.indexOf(wanted);
+  if (byAnchor >= 0) return byAnchor;
+  const byText = headings.findIndex((text) => headingText(text) === wanted);
+  return byText >= 0 ? byText : anchors.indexOf(headingSlug(wanted));
+}
+
+function anchorsFor(headings: readonly string[]) {
   const counts = new Map<string, number>();
   const used = new Set<string>();
-  const anchors = headings.map((text) => {
+  return headings.map((text) => {
+    // Keep the DOM index, but desktop omits empty headings from its anchor sequence.
+    if (!text.trim()) return "";
     const base = headingSlug(text);
     const seen = counts.get(base) ?? 0;
     counts.set(base, seen + 1);
@@ -37,10 +58,4 @@ export function matchHeadingIndex(headings: readonly string[], rawHeading: strin
     used.add(anchor);
     return anchor;
   });
-  const byAnchor = anchors.indexOf(wanted);
-  if (byAnchor >= 0) return byAnchor;
-  const byText = headings.findIndex((text) => headingText(text) === wanted);
-  if (byText >= 0) return byText;
-  const wantedSlug = headingSlug(wanted);
-  return wantedSlug ? anchors.indexOf(wantedSlug) : -1;
 }

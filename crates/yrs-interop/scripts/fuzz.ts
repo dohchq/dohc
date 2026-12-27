@@ -1,25 +1,13 @@
-// Criterion 2 (+4) — seeded alternating-driver fuzz: a Yjs (JS) peer and a
-// yrs (Rust) peer edit the same doc in alternating rounds; update delivery is
-// randomly ordered, duplicated, and adversarially truncated; some rounds sync
-// via state-vector diffs instead of raw update delivery. At the end both
-// peers must converge to identical content (canonical doc JSON), identical
-// semantic state vectors, and an identical markdown projection; a yrs
-// merge_updates of the full update log and a yrs full-state re-encode
-// (compaction/snapshot analogs) must reconstruct the same converged content.
-//
-// Deterministic BY CONSTRUCTION: every random choice comes from one seeded
-// PRNG, and every item in the run — including the base lineage — is minted
-// under a fixed, seed-derived client id (the seed content is rebuilt on a
-// fixed-clientID doc rather than imported from the projection helpers, whose
-// docs mint random client ids). A failing seed replays exactly. This is the
-// permanent R11 regression harness.
-//
+// Yjs and yrs alternate edits with seeded, reordered and duplicated delivery.
+// Both peers, the merged update log and a snapshot must converge.
+
 // Usage: pnpm --filter @dohc/yrs-interop-scripts fuzz [-- --seeds 200 --start 1 --strict]
 // Certification runs must pass --strict: it promotes fault-injection
 // caveats (e.g. a truncated update being accepted) to hard failures.
 
+import { parseArgs } from "node:util";
 import * as Y from "yjs";
-import { markdownToYDoc, plainTextToYDoc, yDocToMarkdown } from "@dohc/ydoc-projection";
+import { formatOneNote, plainTextToYDoc, yDocToMarkdown } from "@dohc/ydoc-projection";
 import { canonicalContent, contentDiff, contentsEqual, undeclaredRoots } from "./canonical.js";
 import { DOHC_SCHEMA, RustPeer, type EditResult, type RootSchema } from "./rustPeer.js";
 
@@ -54,13 +42,7 @@ interface FuzzResult {
 
 const WORDS = ["alpha", "beta", "gamma", "delta", "épsilon", "ζeta", "😀emoji", "汉字", "tab\tin", "line"];
 
-// Every edit position is snapped to a code-point boundary (mirroring what
-// ProseMirror-driven edits produce; yjs sanitizes mid-pair splits to U+FFFD
-// anyway — pinned by the surrogate probe in fidelity.ts). The hard-won
-// finding behind this area: yrs's DEFAULT OffsetKind::Bytes counts text
-// lengths in UTF-8 bytes and is wire-INCOMPATIBLE with Yjs for non-ASCII
-// text (seed 9 diverged and later crashed Yjs's struct store before the
-// harness switched every doc to OffsetKind::Utf16).
+// Keep edits on code point boundaries. The fidelity probe covers split pairs.
 function snapBoundary(s: string, idx: number): number {
   let at = Math.max(0, Math.min(idx, s.length));
   while (at > 0 && at < s.length) {
@@ -78,41 +60,28 @@ const MARKS: Array<Record<string, unknown> | undefined> = [
   { bold: {}, italic: {} },
 ];
 
-// Build the seed doc so every item — including the base lineage — is minted
-// under the fixed, seed-derived clientID. The projection helpers create docs
-// with random client ids, so their content is cloned onto a fixed-id doc
-// (same clone pattern as ydocEngineDriver.replaceDocContent) instead of
-// setting clientID after the fact, which would leave the base items random.
 function seedJsDoc(mode: "plaintext" | "richdoc", seed: number): Y.Doc {
-  const tmp =
-    mode === "plaintext"
-      ? plainTextToYDoc(`seed ${seed}\nbase line\n`)
-      : markdownToYDoc(`# Seed ${seed}\n\nBase paragraph with **bold**.\n\n- item one\n- item two`);
+  const clientID = 1_000_000 + seed;
+  if (mode === "richdoc") {
+    // Both drivers issue XML edits against the format-1 body.
+    return formatOneNote(`# Seed ${seed}\n\nBase paragraph with **bold**.\n\n- item one\n- item two`, { clientID });
+  }
+
+  // The plaintext importer chooses a random client. Remint all seed items for replay.
+  const tmp = plainTextToYDoc(`seed ${seed}\nbase line\n`);
   const doc = new Y.Doc();
-  doc.clientID = 1_000_000 + seed;
+  doc.clientID = clientID;
   for (const field of ["frontmatter", "meta"] as const) {
     const target = doc.getMap(field);
-    for (const [k, v] of tmp.getMap(field).entries()) target.set(k, v);
+    for (const [k, v] of tmp.getMap(field)) target.set(k, v);
   }
-  if (mode === "plaintext") {
-    doc.getText("plainText").insert(0, tmp.getText("plainText").toString());
-  } else {
-    const clones = tmp
-      .getXmlFragment("body")
-      .toArray()
-      .filter(
-        (node): node is Y.XmlElement | Y.XmlText =>
-          node instanceof Y.XmlElement || node instanceof Y.XmlText,
-      )
-      .map((node) => node.clone() as Y.XmlElement | Y.XmlText);
-    if (clones.length > 0) doc.getXmlFragment("body").insert(0, clones);
-  }
+  doc.getText("plainText").insert(0, tmp.getText("plainText").toString());
   tmp.destroy();
   return doc;
 }
 
 async function fuzzOne(rust: RustPeer, seed: number, mode: "plaintext" | "richdoc"): Promise<FuzzResult> {
-  const rand = mulberry32(seed * 2 + (mode === "richdoc" ? 1 : 0));
+  const rand = mulberry32((seed >>> 0) * 2 + (mode === "richdoc" ? 1 : 0));
   const pick = (n: number) => Math.floor(rand() * n);
   const word = () => WORDS[pick(WORDS.length)]!;
   const r: FuzzResult = {
@@ -192,13 +161,7 @@ async function fuzzOne(rust: RustPeer, seed: number, mode: "plaintext" | "richdo
     });
   };
 
-  // r.rustEdits counts landed edits: the harness reports per-op whether the
-  // doc actually changed (a clamped out-of-range delete is a legal no-op,
-  // and a no-op's encoded "delta" is still non-empty — it carries the full
-  // delete set — so byte length cannot tell). An attempt that misses (typed
-  // not-editable target) or no-ops is replaced by a guaranteed fallback
-  // edit, so every attempt changes the yrs doc and the alternating-driver
-  // guarantee cannot silently degrade to one driver.
+  // Even a no-op delta can carry the delete set. Check changed before counting an edit.
   const rustEdit = async () => {
     let result: EditResult | null = null;
     try {
@@ -237,7 +200,8 @@ async function fuzzOne(rust: RustPeer, seed: number, mode: "plaintext" | "richdo
           ? await rust.textInsert(rustId, "plainText", 0, `fb${r.rustEdits} `)
           : await rust.xmlInsertParagraph(rustId, "body", 0, `fallback ${r.rustEdits}`);
     }
-    r.rustEdits += 1; // landed: the op above verifiably changed the yrs doc
+    if (!result.changed) throw new Error(`${rustId}: fallback did not change the document`);
+    r.rustEdits += 1;
     toJs.push(result.update);
   };
 
@@ -355,12 +319,6 @@ async function fuzzOne(rust: RustPeer, seed: number, mode: "plaintext" | "richdo
   await flush(1);
 
   // ---- convergence checks ----
-  // The alternating-driver guarantee requires that Rust-side edits actually
-  // landed; a run where every rust edit skipped would silently degrade to a
-  // one-driver test.
-  if (r.rustEdits === 0) {
-    fail("rust edits", "no Rust-side edit landed in this run (all skipped)");
-  }
   const jsContent = canonicalContent(jsDoc, schema);
   const rustContent = await rust.content(rustId, schema);
   for (const [side, content] of [["js", jsContent], ["rust", rustContent]] as const) {
@@ -377,8 +335,6 @@ async function fuzzOne(rust: RustPeer, seed: number, mode: "plaintext" | "richdo
     fail("state vectors", `js=${svOf(Y.encodeStateVector(jsDoc))} rust=${svOf(rustState.sv)}`);
   }
 
-  // Markdown projection of both converged states (projection runs on
-  // throwaway docs: yDocToMarkdown can normalize schema-invalid content).
   const project = (state: Uint8Array) => {
     const d = new Y.Doc();
     Y.applyUpdate(d, state);
@@ -426,15 +382,24 @@ async function fuzzOne(rust: RustPeer, seed: number, mode: "plaintext" | "richdo
 // ---- main --------------------------------------------------------------------
 
 const args = process.argv.slice(2);
-function argNum(name: string, fallback: number): number {
-  const at = args.indexOf(`--${name}`);
-  return at >= 0 ? Number(args[at + 1]) : fallback;
+const { values } = parseArgs({
+  args: args[0] === "--" ? args.slice(1) : args,
+  options: {
+    seeds: { type: "string", default: "200" },
+    start: { type: "string", default: "1" },
+    strict: { type: "boolean" },
+  },
+});
+const seeds = Number(values.seeds);
+const start = Number(values.start);
+const strict = values.strict;
+if (!Number.isSafeInteger(seeds) || seeds < 1) throw new Error("--seeds requires a positive integer");
+if (!values.start.trim() || !Number.isSafeInteger(start) || start < 0) {
+  throw new Error("--start requires a nonnegative integer");
 }
-const seeds = argNum("seeds", 200);
-const start = argNum("start", 1);
-// Certification mode: fault-injection caveats (truncated-update acceptance)
-// are promoted to hard failures instead of warnings.
-const strict = args.includes("--strict");
+// Both seed-derived client IDs must fit in the wire format.
+const maxSeed = Number.MAX_SAFE_INTEGER - 2_000_000;
+if (start + seeds - 1 > maxSeed) throw new Error(`Last seed ${start + seeds - 1} exceeds the limit of ${maxSeed}`);
 
 const rust = new RustPeer();
 const totals = { jsEdits: 0, rustEdits: 0, deliveries: 0, duplicates: 0, truncations: 0, partialApplies: 0, svSyncs: 0 };

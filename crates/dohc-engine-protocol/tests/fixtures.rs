@@ -7,20 +7,13 @@ use dohc_engine_protocol::{Envelope, Frame, FrameDecoder, WireLimits};
 use serde_json::Value;
 use std::path::Path;
 
-fn canonicalize(value: &Value) -> String {
-    // serde_json's default object representation is key-sorted, so a
-    // Value -> String pass is canonical (compact, sorted keys).
-    let reparsed: Value = serde_json::from_str(&value.to_string()).expect("valid JSON");
-    reparsed.to_string()
-}
-
 #[test]
 fn fixture_entries_round_trip_typed_canonical_and_framed() {
     let path = Path::new(env!("CARGO_MANIFEST_DIR")).join("fixtures/envelopes.json");
     let document: Value =
         serde_json::from_str(&std::fs::read_to_string(path).expect("fixtures readable"))
             .expect("fixtures parse");
-    let limits = WireLimits::SPIKE_DEFAULTS;
+    let limits = WireLimits::default();
     let entries = document["entries"].as_array().expect("entries array");
     assert!(entries.len() >= 8, "fixture corpus unexpectedly small");
 
@@ -50,7 +43,7 @@ fn fixture_entries_round_trip_typed_canonical_and_framed() {
             "fixture {name}: typed canonical encoding drifted"
         );
         assert_eq!(
-            canonicalize(raw),
+            raw.to_string(),
             committed,
             "fixture {name}: raw fixture value drifted from canonical form"
         );

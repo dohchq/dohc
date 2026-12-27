@@ -1,4 +1,3 @@
-import type { ComponentType } from "react";
 import type { PropertiesPanelProps } from "../PropertiesPanel";
 import { preloadableLazy } from "../preloadableLazy";
 
@@ -15,7 +14,5 @@ export const LazyDatabaseStudioView = preloadableLazy(() =>
   import("../DatabaseStudioView").then((mod) => mod.DatabaseStudioView),
 );
 export const LazyPropertiesPanel = preloadableLazy<PropertiesPanelProps>(() =>
-  import("../PropertiesPanel").then(
-    (mod) => mod.PropertiesPanel as ComponentType<PropertiesPanelProps>,
-  ),
+  import("../PropertiesPanel").then((mod) => mod.PropertiesPanel),
 );

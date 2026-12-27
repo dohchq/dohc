@@ -50,20 +50,6 @@ struct PendingThreadReadSet {
 
 #[derive(serde::Deserialize)]
 #[serde(rename_all = "camelCase")]
-struct PendingAttachmentAdd {
-    attachment_id: String,
-    thread_id: String,
-    message_id: String,
-    object_id: Option<String>,
-    path_hint: Option<String>,
-    heading_text: Option<String>,
-    heading_anchor: Option<String>,
-    heading_occurrence: Option<i64>,
-    created_at_ms: i64,
-}
-
-#[derive(serde::Deserialize)]
-#[serde(rename_all = "camelCase")]
 struct PendingMessageAppend {
     message_id: String,
     thread_id: String,
@@ -379,16 +365,10 @@ fn replay_pending_chat_operation(
                 .map_err(|_| DomainError::StateCorrupt {
                     reason: "pending chat follow payload is corrupt",
                 })?;
-            let target_kind = match payload.target_kind.as_str() {
-                "person" => FollowTargetKind::Person,
-                "agent" => FollowTargetKind::Agent,
-                "channel" => FollowTargetKind::Channel,
-                "thread" => FollowTargetKind::Thread,
-                _ => {
-                    return Ok(PendingReplayOutcome::Refused(
-                        "chat follow payload is invalid",
-                    ));
-                }
+            let Some(target_kind) = FollowTargetKind::parse(&payload.target_kind) else {
+                return Ok(PendingReplayOutcome::Refused(
+                    "chat follow payload is invalid",
+                ));
             };
             match resolve_follow_target(tx, workspace_id, target_kind, &payload.target_id)? {
                 FollowTargetResolution::Missing => {
@@ -547,10 +527,10 @@ fn replay_pending_chat_operation(
             }
         }
         "chat.attachment.add" => {
-            let payload: PendingAttachmentAdd = serde_json::from_value(operation.payload.clone())
+            let payload: super::ChatAttachment = serde_json::from_value(operation.payload.clone())
                 .map_err(|_| DomainError::StateCorrupt {
-                reason: "pending chat attachment payload is corrupt",
-            })?;
+                    reason: "pending chat attachment payload is corrupt",
+                })?;
             match resolve_thread_message(tx, workspace_id, &payload.thread_id, &payload.message_id)?
             {
                 ThreadMessageResolution::Missing => {
@@ -573,29 +553,7 @@ fn replay_pending_chat_operation(
                     Ok(PendingReplayOutcome::Applied)
                 }
                 ThreadMessageResolution::Present => {
-                    let inserted = tx
-                        .execute(
-                            "INSERT OR IGNORE INTO chat_attachments \
-                         (workspace_id,attachment_id,thread_id,message_id,target_kind,object_id, \
-                          path_hint,heading_text,heading_anchor,heading_occurrence,created_at_ms) \
-                         VALUES (?1,?2,?3,?4,'file',?5,?6,?7,?8,?9,?10)",
-                            params![
-                                workspace_id,
-                                payload.attachment_id,
-                                payload.thread_id,
-                                payload.message_id,
-                                payload.object_id,
-                                payload.path_hint,
-                                payload.heading_text,
-                                payload.heading_anchor,
-                                payload.heading_occurrence,
-                                payload.created_at_ms
-                            ],
-                        )
-                        .map_err(DomainError::sql_persist)?;
-                    if inserted > 0 {
-                        bump_chat_conversation_revision(tx, workspace_id, &payload.thread_id)?;
-                    }
+                    super::insert_attachment(tx, workspace_id, &payload)?;
                     mark_live_bookmarks_pending(
                         tx,
                         workspace_id,
@@ -611,6 +569,12 @@ fn replay_pending_chat_operation(
                 .map_err(|_| DomainError::StateCorrupt {
                 reason: "pending chat message payload is corrupt",
             })?;
+            // An older build could park an ID that cannot be a feed cursor.
+            if super::validate_message_id(&payload.message_id).is_err() {
+                return Ok(PendingReplayOutcome::Refused(
+                    "pending chat message id is invalid",
+                ));
+            }
             let Some(author_reported) = pending_reported_agent(&payload) else {
                 return Ok(PendingReplayOutcome::Refused(
                     "pending chat message reported agent is invalid",
@@ -714,6 +678,16 @@ fn replay_deleted_message(
     held_thread: Option<String>,
     author_agent_id: Option<&str>,
 ) -> Result<PendingReplayOutcome, DomainError> {
+    if super::validate_message_id(&payload.message_id).is_err()
+        && !matches!(
+            resolve_thread_message(tx, workspace_id, &payload.thread_id, &payload.message_id)?,
+            ThreadMessageResolution::Present
+        )
+    {
+        return Ok(PendingReplayOutcome::Refused(
+            "pending chat message id is invalid",
+        ));
+    }
     const OTHER_THREAD: PendingReplayOutcome =
         PendingReplayOutcome::Refused("a message delete names another thread");
     let (Ok(owner_name), Ok(author_display_name), Ok(author_user_id)) = (
@@ -908,22 +882,14 @@ fn apply_pending_message(
     let order = previous.checked_add(1).ok_or(DomainError::StateCorrupt {
         reason: "pending chat message order overflowed",
     })?;
-    let parent_exists = if let Some(parent) = &payload.parent_message_id {
-        tx.query_row(
-            "SELECT EXISTS(SELECT 1 FROM chat_messages \
-             WHERE workspace_id=?1 AND thread_id=?2 AND message_id=?3)",
-            params![workspace_id, payload.thread_id, parent],
-            |row| row.get::<_, bool>(0),
-        )
-        .map_err(DomainError::sql_corrupt)?
-    } else {
-        false
+    let parent_exists = match &payload.parent_message_id {
+        Some(parent) => super::thread_has_message(tx, workspace_id, &payload.thread_id, parent)?,
+        None => false,
     };
-    let stored_parent = if parent_exists {
-        payload.parent_message_id.as_deref()
-    } else {
-        None
-    };
+    let stored_parent = payload
+        .parent_message_id
+        .as_deref()
+        .filter(|_| parent_exists);
     let inserted = tx
         .execute(
             "INSERT OR IGNORE INTO chat_messages \

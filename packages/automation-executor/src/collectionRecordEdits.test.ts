@@ -6,7 +6,6 @@ import { markdownToYDoc, yDocToMarkdown } from "@dohc/ydoc-projection";
 import type { ChangeAttributionWire } from "@dohc/workspace-engine-client";
 import {
   AutomationCreationSkipped,
-  actorOriginIdFor,
   createCollectionRecord,
   collectionRecordWrites,
   setCollectionRecordFields,
@@ -185,11 +184,8 @@ interface FakeSessionLog {
 
 function fakeSession(
   options: {
-    journaledKeys?: Map<string, string>;
     settleError?: Error;
     onSettle?: () => Promise<void>;
-    /** Runs just before each update's turn on the session chain, as a remote update would land. */
-    beforeTurn?: (doc: Y.Doc) => void;
   } = {},
 ): {
   session: RecordEditSession;
@@ -199,7 +195,7 @@ function fakeSession(
   const log: FakeSessionLog = { doc, order: [], journaled: [], updates: [] };
   // The engine's rule (durable.rs): a key already journaled with other
   // update bytes refuses, so a re-run that reuses a key with a new update fails.
-  const journaledKeys = options.journaledKeys ?? new Map<string, string>();
+  const journaledKeys = new Map<string, string>();
   // Local updates take turns on one chain, as the real session's do.
   let chain: Promise<unknown> = Promise.resolve();
   const session = {
@@ -217,7 +213,6 @@ function fakeSession(
       },
     ): Promise<boolean> {
       const turn = chain.then(() => {
-        options.beforeTurn?.(doc);
         const update = decide(doc);
         if (update === null) return false;
         session.applyLocalUpdate(update, onArmed, applyOptions);
@@ -334,7 +329,6 @@ function fakeEngine() {
   const waitingForListener: Array<() => void> = [];
   const lookups: string[] = [];
   const waitingForLookups: Array<{ count: number; resolve: () => void }> = [];
-  let refusal: Error | null = null;
   const overrides: Partial<CollectionRecordEditContext> = {
     withAdapter: async (work) =>
       await work({
@@ -346,7 +340,6 @@ function fakeEngine() {
             waitingForLookups.splice(waitingForLookups.indexOf(waiter), 1);
             waiter.resolve();
           }
-          if (refusal) throw refusal;
           const path = records.get(recordId);
           if (path === undefined) throw new Error("collection-record-not-found");
           return {
@@ -381,9 +374,6 @@ function fakeEngine() {
       if (lookups.length >= count) return Promise.resolve();
       return new Promise((resolve) => waitingForLookups.push({ count, resolve }));
     },
-    refuseLookups(error: Error | null) {
-      refusal = error;
-    },
     announce(paths: readonly string[] | null) {
       for (const listener of [...listeners]) listener(paths);
     },
@@ -393,15 +383,6 @@ function fakeEngine() {
       if (!recordId) throw new Error(`Not a new record file: ${text}`);
       records.set(recordId, path);
       return recordId;
-    },
-    /**
-     * Adopts the file at `path` under a new id, as the engine does when the
-     * file's own id belongs to another record now or in history, and writes
-     * that id back into the file.
-     */
-    async adoptUnderNewId(root: string, path: string, recordId: string) {
-      await writeFile(join(root, path), `---\nid: ${recordId}\n---\n`);
-      records.set(recordId, path);
     },
   };
 }
@@ -504,7 +485,6 @@ describe("setCollectionRecordFields", () => {
         idempotencyKey: "claim-7/1/0/status",
       },
     ]);
-    expect(actorOriginIdFor(AUTOMATION)).toBe(AUTOMATION.automationId);
   });
 
   it("keeps a field named __proto__ in the replaced values", async () => {

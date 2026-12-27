@@ -6,15 +6,17 @@ mod quiet_limit;
 #[cfg(unix)]
 mod unix_socket;
 
+use std::collections::HashMap;
 use std::net::IpAddr;
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::time::Duration;
 
+use base64::Engine as _;
 use dohc_engine_sync::{
     BlobDownloadBatchRequest, BlobDownloadBatchResponse, BlobDownloadResponse, BlobHaveRequest,
     BlobHaveResponse, BlobUploadRequest, ClaimRequest, ClaimResponse, EpochRequest, EpochResponse,
-    FileParts, HostedPullRequest, HostedPullResponse, HostedScope, HostedScopeDocument,
-    KeyEnvelopeDownloadRequest, KeyEnvelopeDownloadResponse, KeyEnvelopeRequest,
+    FileParts, FileUploadRequest, FileUploadResponse, HostedPullRequest, HostedPullResponse,
+    HostedScope, KeyEnvelopeDownloadRequest, KeyEnvelopeDownloadResponse, KeyEnvelopeRequest,
     KeyEnvelopeResponse, LogCoordinateRequest, LogCoordinateResponse, MAX_BLOB_DOWNLOAD_BATCH,
     MAX_INGEST_BLOB_BYTES, MAX_PAYLOAD_JSON_BYTES, MAX_PULL_OPS, MAX_SHARE_BLOB_BATCH,
     ObservedBytes, ProbeRequest, ProbeResponse, PullRequest, PullResponse, PushRequest,
@@ -157,7 +159,13 @@ fn read_json_limited<T: DeserializeOwned>(body: &mut Body, limit: u64) -> Result
         body.with_config().limit(wire_read_limit(limit)).reader(),
         limit,
     );
-    serde_json::from_reader(reader).map_err(|_| RelayError::InvalidResponse)
+    serde_json::from_reader(reader).map_err(|error| {
+        if error.is_io() {
+            map_body_read_error(error.into(), &RelayError::InvalidResponse)
+        } else {
+            RelayError::InvalidResponse
+        }
+    })
 }
 
 fn gzip_if_smaller(bytes: &[u8]) -> Option<Vec<u8>> {
@@ -227,6 +235,19 @@ fn map_body_read_error(error: std::io::Error, overflow: &RelayError) -> RelayErr
     match ureq::Error::from(error) {
         ureq::Error::BodyExceedsLimit(_) => overflow.clone(),
         ureq::Error::Timeout(_) => RelayError::Partitioned,
+        ureq::Error::Io(error)
+            if matches!(
+                error.kind(),
+                std::io::ErrorKind::TimedOut
+                    | std::io::ErrorKind::UnexpectedEof
+                    | std::io::ErrorKind::ConnectionReset
+                    | std::io::ErrorKind::ConnectionAborted
+                    | std::io::ErrorKind::NotConnected
+                    | std::io::ErrorKind::BrokenPipe
+            ) =>
+        {
+            RelayError::Partitioned
+        }
         _ => RelayError::InvalidResponse,
     }
 }
@@ -326,6 +347,16 @@ pub struct HttpRelayTransport {
     hosted: bool,
     next_share_blobs_width: AtomicUsize,
     relay_accepts_gzip_request: std::sync::Arc<AtomicBool>,
+    /// The typed updates that came with the last log page, by digest. A download
+    /// takes them from here, and they are checked and stored like any other.
+    page_updates: std::sync::Mutex<Option<PageUpdates>>,
+}
+
+struct PageUpdates {
+    workspace_id: String,
+    replication_epoch: String,
+    stream_identity: String,
+    blobs: HashMap<String, Vec<u8>>,
 }
 
 impl std::fmt::Debug for HttpRelayTransport {
@@ -368,6 +399,7 @@ impl HttpRelayTransport {
                 hosted: false,
                 next_share_blobs_width: AtomicUsize::new(1),
                 relay_accepts_gzip_request,
+                page_updates: std::sync::Mutex::default(),
                 agent: Agent::with_parts(
                     config,
                     unix_socket::UnixConnector(socket_path.into())
@@ -406,7 +438,7 @@ impl HttpRelayTransport {
     /// signatures and the address, requires HTTPS, and refuses redirects.
     /// `debug_assertions` is not a security boundary: callers must select this
     /// only on an explicit runtime test opt-in.
-    #[cfg(debug_assertions)]
+    #[cfg(any(debug_assertions, test))]
     pub fn new_with_test_ca_for_tests(
         base_url: impl Into<String>,
         token: impl Into<String>,
@@ -473,6 +505,7 @@ impl HttpRelayTransport {
             hosted: false,
             next_share_blobs_width: AtomicUsize::new(1),
             relay_accepts_gzip_request,
+            page_updates: std::sync::Mutex::default(),
         })
     }
 
@@ -512,7 +545,7 @@ impl HttpRelayTransport {
         let suffix = format!(
             "{}/log/{}/{}",
             self.feed(),
-            encode_segment(&req.origin_id),
+            encode(&req.origin_id),
             req.origin_seq
         );
         let url = self.workspace_url(
@@ -532,25 +565,15 @@ impl HttpRelayTransport {
             }
             None => self.json(request.call(), RequestContext::Workspace)?,
         };
-        let (mut op, below_epoch_floor) = match wire {
+        let (op, below_epoch_floor) = match wire {
             WireLogCoordinateResponse::Absent => return Ok(LogCoordinateResponse::Absent),
             WireLogCoordinateResponse::Present { op } => (op, false),
             WireLogCoordinateResponse::PresentBelowEpochFloor { op } => (op, true),
         };
-        let workspace_id = op.workspace_id.take().ok_or(RelayError::InvalidResponse)?;
-        if workspace_id != req.workspace_id
-            || op.origin_id != req.origin_id
-            || op.origin_seq != req.origin_seq
-        {
+        if op.origin_id != req.origin_id || op.origin_seq != req.origin_seq {
             return Err(RelayError::InvalidResponse);
         }
-        let envelope = op.into_workspace_envelope(workspace_id);
-        if envelope
-            .relay_seq
-            .is_none_or(|relay_seq| !(0..=dohc_engine_sync::MAX_WIRE_INTEGER).contains(&relay_seq))
-        {
-            return Err(RelayError::InvalidResponse);
-        }
+        let envelope = workspace_envelope(op, &req.workspace_id)?;
         Ok(if below_epoch_floor {
             LogCoordinateResponse::PresentBelowEpochFloor(envelope)
         } else {
@@ -613,13 +636,31 @@ impl HttpRelayTransport {
                 if blob.limit_bytes > MAX_INGEST_BLOB_BYTES {
                     return Err(RelayError::InvalidResponse);
                 }
-                let read_limit_bytes = blob
-                    .limit_bytes
-                    .checked_add(1)
-                    .ok_or(RelayError::InvalidResponse)?;
+                let read_limit_bytes = blob.limit_bytes + 1;
+                let too_large = || RelayError::BlobTooLarge {
+                    constraint: "MAX_INGEST_BLOB_BYTES",
+                    limit_bytes: blob.limit_bytes,
+                    observed: ObservedBytes::AtLeast(read_limit_bytes),
+                };
+                if !self.hosted
+                    && blob.part.is_none()
+                    && let Some(page) = self.page_updates().as_ref()
+                    && page.workspace_id == req.workspace_id
+                    && page.replication_epoch == req.replication_epoch
+                    && page.stream_identity == req.stream_identity
+                    && let Some(bytes) = page.blobs.get(&blob.sha256)
+                {
+                    if bytes.len() > blob.limit_bytes {
+                        return Err(too_large());
+                    }
+                    return Ok(BlobDownloadResponse {
+                        bytes: bytes.clone(),
+                        parts: None,
+                    });
+                }
                 let url = self.workspace_url(
                     &req.workspace_id,
-                    &format!("{}/blobs/{}", self.feed(), encode_segment(&blob.sha256)),
+                    &format!("{}/blobs/{}", self.feed(), encode(&blob.sha256)),
                     &req.replication_epoch,
                     &req.stream_identity,
                     blob.part.map(|part| ("part", part.to_string())).as_slice(),
@@ -639,33 +680,10 @@ impl HttpRelayTransport {
                 // its transport timeout, so header and body reads share the
                 // same bounded worker budget.
                 let permit = acquire_body_read_worker(reader, &cancelled)?;
-                let (response_tx, response_rx) = std::sync::mpsc::channel();
-                let worker = std::thread::Builder::new()
-                    .name("dohc-relay-header-read".to_owned())
-                    .spawn(move || {
-                        let _permit = permit;
-                        let _ = response_tx.send(request.call());
-                    })
-                    .map_err(|_| RelayError::InvalidResponse)?;
-                let response = loop {
-                    match response_rx.recv_timeout(CANCELLABLE_BODY_READ_POLL_INTERVAL) {
-                        Ok(response) => {
-                            worker.join().map_err(|_| RelayError::InvalidResponse)?;
-                            break response;
-                        }
-                        Err(std::sync::mpsc::RecvTimeoutError::Timeout) => {}
-                        Err(std::sync::mpsc::RecvTimeoutError::Disconnected) => {
-                            worker.join().map_err(|_| RelayError::InvalidResponse)?;
-                            return Err(RelayError::InvalidResponse);
-                        }
-                    }
-                    if cancelled() {
-                        return Err(cancelled_relay_request());
-                    }
-                };
-                if cancelled() {
-                    return Err(cancelled_relay_request());
-                }
+                let response =
+                    run_cancellable(permit, "dohc-relay-header-read", &cancelled, move || {
+                        request.call()
+                    })?;
                 let lists_parts = blob.part.is_none()
                     && response.as_ref().is_ok_and(|response| {
                         response.status().is_success()
@@ -677,32 +695,22 @@ impl HttpRelayTransport {
                 let (read_limit_bytes, overflow) = if lists_parts {
                     (MAX_FILE_PARTS_LIST_BYTES, RelayError::InvalidResponse)
                 } else {
-                    let overflow = RelayError::BlobTooLarge {
-                        constraint: "MAX_INGEST_BLOB_BYTES",
-                        limit_bytes: blob.limit_bytes,
-                        observed: ObservedBytes::AtLeast(read_limit_bytes),
-                    };
-                    (read_limit_bytes, overflow)
+                    (read_limit_bytes, too_large())
                 };
-                let (bytes, _) = self.bytes_cancellable(
+                let (bytes, _) = self.bytes_with_cancellation(
                     response,
-                    RequestContext::Blob,
+                    RequestContext::Workspace,
                     read_limit_bytes,
                     overflow,
-                    reader,
-                    &cancelled,
+                    Some(reader),
+                    Some(&cancelled),
                 )?;
                 if lists_parts {
-                    let WireFileParts {
-                        byte_length,
-                        part_sha256s,
-                    } = serde_json::from_slice(&bytes).map_err(|_| RelayError::InvalidResponse)?;
+                    let parts: FileParts =
+                        serde_json::from_slice(&bytes).map_err(|_| RelayError::InvalidResponse)?;
                     return Ok(BlobDownloadResponse {
                         bytes: Vec::new(),
-                        parts: Some(FileParts {
-                            byte_length,
-                            part_sha256s,
-                        }),
+                        parts: Some(parts),
                     });
                 }
                 Ok(BlobDownloadResponse { bytes, parts: None })
@@ -713,6 +721,12 @@ impl HttpRelayTransport {
             results.push(result);
         }
         Ok(BlobDownloadBatchResponse { results })
+    }
+
+    fn page_updates(&self) -> std::sync::MutexGuard<'_, Option<PageUpdates>> {
+        self.page_updates
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
     }
 
     fn authorization(&self) -> String {
@@ -739,7 +753,7 @@ impl HttpRelayTransport {
     }
 
     fn workspace_path(&self, workspace_id: &str, suffix: &str) -> String {
-        format!("/sync/{}{}", encode_segment(workspace_id), suffix)
+        format!("/sync/{}{}", encode(workspace_id), suffix)
     }
 
     fn workspace_url(
@@ -750,23 +764,17 @@ impl HttpRelayTransport {
         stream_identity: &str,
         extra_query: &[(&str, String)],
     ) -> Result<String, RelayError> {
-        let mut query = vec![
-            (
-                "replicationEpoch",
-                encode_query_component(replication_epoch),
-            ),
-            ("streamIdentity", encode_query_component(stream_identity)),
+        let fixed = [
+            ("replicationEpoch", replication_epoch),
+            ("streamIdentity", stream_identity),
         ];
-        query.extend(
-            extra_query
-                .iter()
-                .map(|(key, value)| (*key, encode_query_component(value))),
+        let encoded = encode_query(
+            fixed.into_iter().chain(
+                extra_query
+                    .iter()
+                    .map(|(key, value)| (*key, value.as_str())),
+            ),
         );
-        let encoded = query
-            .into_iter()
-            .map(|(key, value)| format!("{key}={value}"))
-            .collect::<Vec<_>>()
-            .join("&");
         self.url(&format!(
             "{}?{}",
             self.workspace_path(workspace_id, suffix),
@@ -780,16 +788,12 @@ impl HttpRelayTransport {
         suffix: &str,
         query: &[(&str, String)],
     ) -> Result<String, RelayError> {
-        let mut path = format!("/sync/shares/{}{}", encode_segment(share_id), suffix);
+        let mut path = format!("/sync/shares/{}{}", encode(share_id), suffix);
         if !query.is_empty() {
             path.push('?');
-            path.push_str(
-                &query
-                    .iter()
-                    .map(|(key, value)| format!("{key}={}", encode_query_component(value)))
-                    .collect::<Vec<_>>()
-                    .join("&"),
-            );
+            path.push_str(&encode_query(
+                query.iter().map(|(key, value)| (*key, value.as_str())),
+            ));
         }
         self.url(&path)
     }
@@ -925,7 +929,7 @@ impl HttpRelayTransport {
         }
         let url = self.share_url(
             &req.share_id,
-            &format!("/blobs/{}", encode_segment(&req.sha256)),
+            &format!("/blobs/{}", encode(&req.sha256)),
             &[],
         )?;
         let request = self
@@ -952,12 +956,18 @@ impl HttpRelayTransport {
     ) -> Result<(), RelayError> {
         let url = self.workspace_url(
             &req.workspace_id,
-            &format!("{}/blobs/{}", self.feed(), encode_segment(&req.sha256)),
+            &format!("{}/blobs/{}", self.feed(), encode(&req.sha256)),
             &req.replication_epoch,
             &req.stream_identity,
             &[],
         )?;
-        self.put_blob(&url, &req.bytes, RequestContext::Blob, limit, cancelled)
+        self.put_blob(
+            &url,
+            &req.bytes,
+            RequestContext::Workspace,
+            limit,
+            cancelled,
+        )
     }
 
     fn put_blob(
@@ -1013,66 +1023,9 @@ impl HttpRelayTransport {
             MAX_CANCELLABLE_COORDINATE_READ_WORKERS,
             cancelled,
         )?;
-        let (response_tx, response_rx) = std::sync::mpsc::channel();
-        let worker = std::thread::Builder::new()
-            .name("dohc-relay-json-read".to_owned())
-            .spawn(move || {
-                let _permit = permit;
-                let _ = response_tx.send(decode_json_response(request(), context));
-            })
-            .map_err(|_| RelayError::InvalidResponse)?;
-        loop {
-            if cancelled() {
-                return Err(cancelled_relay_request());
-            }
-            match response_rx.recv_timeout(CANCELLABLE_BODY_READ_POLL_INTERVAL) {
-                Ok(result) => {
-                    worker.join().map_err(|_| RelayError::InvalidResponse)?;
-                    return if cancelled() {
-                        Err(cancelled_relay_request())
-                    } else {
-                        result
-                    };
-                }
-                Err(std::sync::mpsc::RecvTimeoutError::Timeout) => {}
-                Err(std::sync::mpsc::RecvTimeoutError::Disconnected) => {
-                    worker.join().map_err(|_| RelayError::InvalidResponse)?;
-                    return Err(RelayError::InvalidResponse);
-                }
-            }
-        }
-    }
-
-    fn bytes(
-        &self,
-        response: Result<Response<Body>, ureq::Error>,
-        context: RequestContext,
-        read_limit_bytes: usize,
-        overflow: RelayError,
-    ) -> Result<(Vec<u8>, Option<String>), RelayError> {
-        self.bytes_with_cancellation(response, context, read_limit_bytes, overflow, None, None)
-    }
-
-    fn bytes_cancellable<C>(
-        &self,
-        response: Result<Response<Body>, ureq::Error>,
-        context: RequestContext,
-        read_limit_bytes: usize,
-        overflow: RelayError,
-        body_reader: BodyReader,
-        cancelled: &C,
-    ) -> Result<(Vec<u8>, Option<String>), RelayError>
-    where
-        C: Fn() -> bool,
-    {
-        self.bytes_with_cancellation(
-            response,
-            context,
-            read_limit_bytes,
-            overflow,
-            Some(body_reader),
-            Some(cancelled),
-        )
+        run_cancellable(permit, "dohc-relay-json-read", cancelled, move || {
+            decode_json_response(request(), context)
+        })?
     }
 
     fn bytes_with_cancellation(
@@ -1125,6 +1078,44 @@ impl HttpRelayTransport {
             cancelled,
         )
         .map(|bytes| (bytes, etag))
+    }
+}
+
+/// The worker owns its permit until the blocking call returns, even
+/// when the caller has cancelled the wait.
+fn run_cancellable<T: Send + 'static>(
+    permit: ReadWorkerPermit,
+    name: &'static str,
+    cancelled: &(impl Fn() -> bool + ?Sized),
+    call: impl FnOnce() -> T + Send + 'static,
+) -> Result<T, RelayError> {
+    let (response_tx, response_rx) = std::sync::mpsc::channel();
+    let worker = std::thread::Builder::new()
+        .name(name.to_owned())
+        .spawn(move || {
+            let _permit = permit;
+            let _ = response_tx.send(call());
+        })
+        .map_err(|_| RelayError::InvalidResponse)?;
+    loop {
+        if cancelled() {
+            return Err(cancelled_relay_request());
+        }
+        match response_rx.recv_timeout(CANCELLABLE_BODY_READ_POLL_INTERVAL) {
+            Ok(result) => {
+                worker.join().map_err(|_| RelayError::InvalidResponse)?;
+                return if cancelled() {
+                    Err(cancelled_relay_request())
+                } else {
+                    Ok(result)
+                };
+            }
+            Err(std::sync::mpsc::RecvTimeoutError::Timeout) => {}
+            Err(std::sync::mpsc::RecvTimeoutError::Disconnected) => {
+                worker.join().map_err(|_| RelayError::InvalidResponse)?;
+                return Err(RelayError::InvalidResponse);
+            }
+        }
     }
 }
 
@@ -1207,10 +1198,7 @@ fn read_response_body(
 
     loop {
         match message_rx.recv_timeout(CANCELLABLE_BODY_READ_POLL_INTERVAL) {
-            Ok(BodyReadWorkerMessage::Progress) => {
-                #[cfg(test)]
-                tests::signal_body_read_progress();
-            }
+            Ok(BodyReadWorkerMessage::Progress) => {}
             Ok(BodyReadWorkerMessage::Larger) => {
                 let _ = full_reader_tx.send(acquire_body_read_worker(BodyReader::Full, cancelled)?);
             }
@@ -1323,13 +1311,6 @@ fn relay_middleware(
     }
 }
 
-#[derive(Deserialize)]
-#[serde(rename_all = "camelCase")]
-struct WireFileParts {
-    byte_length: u64,
-    part_sha256s: Vec<String>,
-}
-
 impl RelayTransport for HttpRelayTransport {
     fn publishes_native_settlements(&self) -> bool {
         // main.ts mounts this credential prefix for the native service replica.
@@ -1342,6 +1323,8 @@ impl RelayTransport for HttpRelayTransport {
     }
 
     fn pull(&self, req: PullRequest) -> Result<PullResponse, RelayError> {
+        // A failed pull retires the previous page too.
+        *self.page_updates() = None;
         let url = self.workspace_url(
             &req.workspace_id,
             "/log",
@@ -1352,6 +1335,8 @@ impl RelayTransport for HttpRelayTransport {
                 ("limit", req.limit.to_string()),
                 ("includeReferences", req.include_work_references.to_string()),
                 ("referenceAfter", req.reference_after.unwrap_or_default()),
+                // An older relay ignores this, and each update is downloaded.
+                ("updates", "true".to_owned()),
             ],
         )?;
         let response = self
@@ -1359,12 +1344,25 @@ impl RelayTransport for HttpRelayTransport {
             .get(&url)
             .header("authorization", &self.authorization())
             .call();
-        let wire: WireLogPage = self.json(response, RequestContext::Workspace)?;
+        let mut wire: WireLogPage = self.json(response, RequestContext::Workspace)?;
+        let mut remaining = 128 * 1024;
+        let blobs = wire
+            .ops
+            .iter_mut()
+            .filter_map(|row| row.take_update(&mut remaining))
+            .collect();
+        let ops = workspace_envelopes(wire.ops, &req.workspace_id)?;
+        *self.page_updates() = Some(PageUpdates {
+            workspace_id: req.workspace_id,
+            replication_epoch: req.replication_epoch,
+            stream_identity: req.stream_identity,
+            blobs,
+        });
         Ok(PullResponse {
             work_references: wire.work_references,
             next_reference_after: wire.next_reference_after,
             reference_has_more: wire.reference_has_more,
-            ops: workspace_envelopes(wire.ops, &req.workspace_id)?,
+            ops,
             next_cursor: wire.next_cursor,
             has_more: wire.has_more,
         })
@@ -1396,18 +1394,7 @@ impl RelayTransport for HttpRelayTransport {
             .call();
         let wire: WireHostedLogPage = self.json(response, RequestContext::Workspace)?;
         Ok(HostedPullResponse {
-            scope: HostedScope {
-                token: wire.scope.token,
-                documents: wire
-                    .scope
-                    .documents
-                    .into_iter()
-                    .map(|document| HostedScopeDocument {
-                        object_id: document.object_id,
-                        path: document.path,
-                    })
-                    .collect(),
-            },
+            scope: wire.scope,
             ops: workspace_envelopes(wire.ops, &req.workspace_id)?,
             next_cursor: wire.next_cursor,
             has_more: wire.has_more,
@@ -1483,7 +1470,7 @@ impl RelayTransport for HttpRelayTransport {
                 .post(&self.url("/sync/workspaces")?)
                 .header("authorization", &self.authorization())
                 .send_json(body),
-            RequestContext::Claim,
+            RequestContext::Workspace,
         )?;
         Ok(ClaimResponse)
     }
@@ -1500,18 +1487,13 @@ impl RelayTransport for HttpRelayTransport {
             &req.stream_identity,
             &[],
         )?;
-        let wire: WireEpochResponse = self.json(
+        self.json(
             self.agent
                 .post(&url)
                 .header("authorization", &self.authorization())
                 .send_json(body),
             RequestContext::Workspace,
-        )?;
-        Ok(EpochResponse {
-            rotated: wire.rotated,
-            replication_epoch: wire.replication_epoch,
-            stream_identity: wire.stream_identity,
-        })
+        )
     }
 
     fn blobs_have(&self, req: BlobHaveRequest) -> Result<BlobHaveResponse, RelayError> {
@@ -1527,15 +1509,43 @@ impl RelayTransport for HttpRelayTransport {
             &req.stream_identity,
             &[],
         )?;
-        let wire: WireBlobHaveResponse =
-            self.json(self.post_json(&url, &body), RequestContext::Workspace)?;
-        Ok(BlobHaveResponse {
-            missing: wire.missing,
-        })
+        self.json(self.post_json(&url, &body), RequestContext::Workspace)
     }
 
     fn upload_blob(&self, req: BlobUploadRequest) -> Result<(), RelayError> {
         self.upload_files_cancellable(std::slice::from_ref(&req), || false)
+    }
+
+    fn upload_file(&self, req: FileUploadRequest) -> Result<FileUploadResponse, RelayError> {
+        let url = self.workspace_url(
+            &req.workspace_id,
+            &format!("/files/{}", encode(&req.sha256)),
+            &req.replication_epoch,
+            &req.stream_identity,
+            &[],
+        )?;
+        let body = WireFileUploadRequest {
+            object_id: &req.object_id,
+            version_id: &req.version_id,
+            byte_length: req.parts.byte_length,
+            part_sha256s: &req.parts.part_sha256s,
+        };
+        let wire: BlobHaveResponse = self
+            .json(
+                self.agent
+                    .put(&url)
+                    .header("authorization", &self.authorization())
+                    .send_json(body),
+                RequestContext::Workspace,
+            )
+            .map_err(|error| match error {
+                // How a relay without them answers, before it reads any content.
+                RelayError::WorkspaceUnavailable => RelayError::LargeFilesUnsupported,
+                error => error,
+            })?;
+        Ok(FileUploadResponse {
+            missing: wire.missing,
+        })
     }
 
     fn upload_blobs(&self, requests: Vec<BlobUploadRequest>) -> Result<(), RelayError> {
@@ -1571,7 +1581,7 @@ impl RelayTransport for HttpRelayTransport {
         let response = request.send(req.envelope_json.as_bytes());
         let mut response = response.map_err(map_transport_error)?;
         if !response.status().is_success() {
-            return Err(map_http_error(&mut response, RequestContext::Key));
+            return Err(map_http_error(&mut response, RequestContext::Workspace));
         }
         let etag = response
             .headers()
@@ -1600,14 +1610,16 @@ impl RelayTransport for HttpRelayTransport {
             &req.stream_identity,
             &[],
         )?;
-        let (bytes, etag) = self.bytes(
+        let (bytes, etag) = self.bytes_with_cancellation(
             self.agent
                 .get(&url)
                 .header("authorization", &self.authorization())
                 .call(),
-            RequestContext::Key,
+            RequestContext::Workspace,
             16 * 1024,
             RelayError::InvalidResponse,
+            None,
+            None,
         )?;
         Ok(KeyEnvelopeDownloadResponse {
             envelope_json: String::from_utf8(bytes).map_err(|_| RelayError::InvalidResponse)?,
@@ -1655,19 +1667,9 @@ impl RelayTransport for HttpRelayTransport {
         validate_outbound_payloads(req.ops.iter().map(|op| &op.payload))?;
         let body = WireSharePushRequest {
             origin_id: &req.origin_id,
-            ops: req.ops.iter().map(WireShareLogInput::from).collect(),
+            ops: req.ops.iter().map(WireLogInput::from).collect(),
         };
-        let wire: WirePushResponse =
-            self.json(self.post_json(&url, &body), RequestContext::Share)?;
-        Ok(PushResponse {
-            registered_references: wire.registered_references,
-            settlement_refusals: wire.settlement_refusals,
-            hosted_refusals: wire.hosted_refusals,
-            accepted: wire.accepted,
-            inserted: wire.inserted,
-            skipped: wire.skipped,
-            current_max_origin_seq: wire.current_max_origin_seq,
-        })
+        self.json(self.post_json(&url, &body), RequestContext::Share)
     }
 
     fn share_view_pull(&self, req: ShareViewRequest) -> Result<ShareViewResponse, RelayError> {
@@ -1734,14 +1736,14 @@ impl RelayTransport for HttpRelayTransport {
     fn share_blob_upload(&self, req: ShareBlobUploadRequest) -> Result<(), RelayError> {
         let url = self.share_url(
             &req.share_id,
-            &format!("/blobs/{}", encode_segment(&req.sha256)),
+            &format!("/blobs/{}", encode(&req.sha256)),
             &[],
         )?;
         self.put_blob(
             &url,
             &req.bytes,
             RequestContext::Share,
-            REQUEST_TIMEOUT,
+            file_limit(req.bytes.len()),
             &|| false,
         )
     }
@@ -1755,12 +1757,7 @@ impl RelayTransport for HttpRelayTransport {
             ops: &req.ops,
         };
         let url = self.share_url(&req.share_id, "/proposals", &[])?;
-        let wire: WireShareProposalSubmitResponse =
-            self.json(self.post_json(&url, &body), RequestContext::Share)?;
-        Ok(ShareProposalSubmitResponse {
-            proposal_id: wire.proposal_id,
-            ops: wire.ops,
-        })
+        self.json(self.post_json(&url, &body), RequestContext::Share)
     }
 
     fn share_collection_write(
@@ -1828,23 +1825,14 @@ impl HttpRelayTransport {
         )?;
         validate_outbound_payloads(req.ops.iter().map(|op| &op.payload))?;
         let body = WirePushRequest {
+            pending_large_files: req.pending_large_files.then_some(true),
             work_references: &req.work_references,
             replication_epoch: &req.replication_epoch,
             stream_identity: &req.stream_identity,
             origin_id: &req.origin_id,
             ops: req.ops.iter().map(WireLogInput::from).collect(),
         };
-        let wire: WirePushResponse =
-            self.json(self.post_json(&url, &body), RequestContext::Workspace)?;
-        Ok(PushResponse {
-            registered_references: wire.registered_references,
-            settlement_refusals: wire.settlement_refusals,
-            hosted_refusals: wire.hosted_refusals,
-            accepted: wire.accepted,
-            inserted: wire.inserted,
-            skipped: wire.skipped,
-            current_max_origin_seq: wire.current_max_origin_seq,
-        })
+        self.json(self.post_json(&url, &body), RequestContext::Workspace)
     }
 
     fn read_share_log(
@@ -1870,10 +1858,7 @@ impl HttpRelayTransport {
 
 #[derive(Debug, Clone, Copy)]
 enum RequestContext {
-    Claim,
     Workspace,
-    Blob,
-    Key,
     Share,
 }
 
@@ -1908,7 +1893,7 @@ fn base_url_is_allowed(base_url: &str, allow_insecure_loopback: bool) -> bool {
     }
 }
 
-#[cfg(debug_assertions)]
+#[cfg(any(debug_assertions, test))]
 fn names_ip_loopback(base_url: &str) -> bool {
     let Ok(uri) = base_url.parse::<Uri>() else {
         return false;
@@ -1923,20 +1908,26 @@ fn workspace_envelopes(
     workspace_id: &str,
 ) -> Result<Vec<ReplicationEnvelope>, RelayError> {
     rows.into_iter()
-        .map(|mut row| {
-            let row_workspace_id = row.workspace_id.take().ok_or(RelayError::InvalidResponse)?;
-            if row_workspace_id != workspace_id {
-                return Err(RelayError::InvalidResponse);
-            }
-            let envelope = row.into_workspace_envelope(row_workspace_id);
-            if envelope.relay_seq.is_none_or(|relay_seq| {
-                !(0..=dohc_engine_sync::MAX_WIRE_INTEGER).contains(&relay_seq)
-            }) {
-                return Err(RelayError::InvalidResponse);
-            }
-            Ok(envelope)
-        })
+        .map(|row| workspace_envelope(row, workspace_id))
         .collect()
+}
+
+fn workspace_envelope(
+    mut row: WireLogRow,
+    workspace_id: &str,
+) -> Result<ReplicationEnvelope, RelayError> {
+    let row_workspace_id = row.workspace_id.take().ok_or(RelayError::InvalidResponse)?;
+    if row_workspace_id != workspace_id {
+        return Err(RelayError::InvalidResponse);
+    }
+    let envelope = row.into_workspace_envelope(row_workspace_id);
+    if envelope
+        .relay_seq
+        .is_none_or(|relay_seq| !(0..=dohc_engine_sync::MAX_WIRE_INTEGER).contains(&relay_seq))
+    {
+        return Err(RelayError::InvalidResponse);
+    }
+    Ok(envelope)
 }
 
 fn validate_outbound_payloads<'a>(
@@ -1972,11 +1963,6 @@ fn map_transport_error(error: ureq::Error) -> RelayError {
         | ureq::Error::RequireHttpsOnly(_)
         | ureq::Error::ConnectProxyFailed(_)
         | ureq::Error::TlsRequired => RelayError::BadRequest,
-        ureq::Error::Protocol(_)
-        | ureq::Error::BodyExceedsLimit(_)
-        | ureq::Error::LargeResponseHeader(_, _)
-        | ureq::Error::Json(_)
-        | ureq::Error::BodyStalled => RelayError::InvalidResponse,
         _ => RelayError::InvalidResponse,
     }
 }
@@ -2107,10 +2093,7 @@ define_server_error_codes! {
 fn unavailable(context: RequestContext) -> RelayError {
     match context {
         RequestContext::Share => RelayError::ShareUnavailable,
-        RequestContext::Blob
-        | RequestContext::Key
-        | RequestContext::Workspace
-        | RequestContext::Claim => RelayError::WorkspaceUnavailable,
+        RequestContext::Workspace => RelayError::WorkspaceUnavailable,
     }
 }
 
@@ -2131,12 +2114,11 @@ fn parse_etag(value: &str) -> Option<String> {
     }
 }
 
-fn encode_segment(value: &str) -> String {
-    encode(value)
-}
-
-fn encode_query_component(value: &str) -> String {
-    encode(value)
+fn encode_query<'a>(query: impl Iterator<Item = (&'a str, &'a str)>) -> String {
+    query
+        .map(|(key, value)| format!("{key}={}", encode(value)))
+        .collect::<Vec<_>>()
+        .join("&")
 }
 
 fn encode(value: &str) -> String {
@@ -2167,17 +2149,11 @@ struct WireEpochRequest<'a> {
     stream_identity: &'a str,
 }
 
-#[derive(Deserialize)]
-#[serde(rename_all = "camelCase")]
-struct WireEpochResponse {
-    rotated: bool,
-    replication_epoch: String,
-    stream_identity: String,
-}
-
 #[derive(Serialize)]
 #[serde(rename_all = "camelCase")]
 struct WirePushRequest<'a> {
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pending_large_files: Option<bool>,
     work_references: &'a [dohc_engine_sync::WorkReferenceMapping],
     replication_epoch: &'a str,
     stream_identity: &'a str,
@@ -2209,19 +2185,10 @@ impl<'a> From<&'a ReplicationEnvelope> for WireLogInput<'a> {
 #[serde(rename_all = "camelCase")]
 struct WireSharePushRequest<'a> {
     origin_id: &'a str,
-    ops: Vec<WireShareLogInput<'a>>,
+    ops: Vec<WireLogInput<'a>>,
 }
 
-#[derive(Serialize)]
-#[serde(rename_all = "camelCase")]
-struct WireShareLogInput<'a> {
-    origin_seq: i64,
-    op_kind: &'a str,
-    payload: &'a serde_json::Value,
-    recorded_at_ms: i64,
-}
-
-impl<'a> From<&'a ShareReplicationEnvelope> for WireShareLogInput<'a> {
+impl<'a> From<&'a ShareReplicationEnvelope> for WireLogInput<'a> {
     fn from(value: &'a ShareReplicationEnvelope) -> Self {
         Self {
             origin_seq: value.origin_seq,
@@ -2239,13 +2206,6 @@ struct WireShareProposalSubmitRequest<'a> {
     /// Serialized straight from the contract type: the relay's field names are
     /// its camelCase names, so a mirror here would only be a copy that drifts.
     ops: &'a [ShareProposalChange],
-}
-
-#[derive(Deserialize)]
-#[serde(rename_all = "camelCase")]
-struct WireShareProposalSubmitResponse {
-    proposal_id: String,
-    ops: usize,
 }
 
 #[derive(Serialize)]
@@ -2272,22 +2232,6 @@ struct WireCollectionWriteError {
     error: Option<String>,
     path: Option<String>,
     current_blob_sha256: Option<String>,
-}
-
-#[derive(Deserialize)]
-#[serde(rename_all = "camelCase")]
-struct WirePushResponse {
-    #[serde(default)]
-    registered_references: Vec<String>,
-    #[serde(default)]
-    settlement_refusals: Vec<dohc_engine_sync::SettlementPublicationRefusal>,
-    /// Only the hosted log refuses ops one at a time. Sync validates which push may carry them.
-    #[serde(default, rename = "refusals")]
-    hosted_refusals: Vec<dohc_engine_sync::HostedPushRefusal>,
-    accepted: usize,
-    inserted: usize,
-    skipped: usize,
-    current_max_origin_seq: i64,
 }
 
 #[derive(Deserialize)]
@@ -2322,23 +2266,10 @@ struct WireListedReach {
 #[derive(Deserialize)]
 #[serde(rename_all = "camelCase")]
 struct WireHostedLogPage {
-    scope: WireHostedScope,
+    scope: HostedScope,
     ops: Vec<WireLogRow>,
     next_cursor: i64,
     has_more: bool,
-}
-
-#[derive(Deserialize)]
-struct WireHostedScope {
-    token: String,
-    documents: Vec<WireHostedScopeDocument>,
-}
-
-#[derive(Deserialize)]
-#[serde(rename_all = "camelCase")]
-struct WireHostedScopeDocument {
-    object_id: String,
-    path: String,
 }
 
 #[derive(Deserialize)]
@@ -2352,11 +2283,8 @@ enum WireLogCoordinateResponse {
 #[derive(Deserialize)]
 #[serde(rename_all = "camelCase")]
 struct WireLogRow {
-    #[serde(default)]
     settlement_admission: Option<dohc_engine_sync::SettlementAdmission>,
-    #[serde(default)]
     admitted_author_snapshot: Option<serde_json::Value>,
-    #[serde(rename = "relaySeq", default)]
     relay_seq: Option<i64>,
     workspace_id: Option<String>,
     origin_id: String,
@@ -2368,9 +2296,35 @@ struct WireLogRow {
     // which it serves as a delete or a write.
     #[serde(default)]
     reach_move: Option<String>,
+    // The bytes of a small typed update, in base64, on the owner's pages only.
+    #[serde(default)]
+    update: Option<String>,
 }
 
 impl WireLogRow {
+    /// The digest this row names and the bytes that came with it. Bytes that
+    /// can't be read are left out, and downloaded instead.
+    fn take_update(&mut self, remaining: &mut usize) -> Option<(String, Vec<u8>)> {
+        let update = self.update.take()?;
+        if self.op_kind != "ydoc.update" || self.payload.get("isBaseState")?.as_bool()? {
+            return None;
+        }
+        let sha256 = self.payload.get("updateBlobSha256")?.as_str()?;
+        // Mirror the relay's per-update and per-page limits before retaining bytes.
+        let limit = (*remaining).min(1024);
+        if update.len() > limit.div_ceil(3) * 4 {
+            return None;
+        }
+        let bytes = base64::engine::general_purpose::STANDARD
+            .decode(update)
+            .ok()?;
+        if bytes.len() > limit {
+            return None;
+        }
+        *remaining -= bytes.len();
+        Some((sha256.to_owned(), bytes))
+    }
+
     fn into_workspace_envelope(self, workspace_id: String) -> ReplicationEnvelope {
         ReplicationEnvelope {
             settlement_admission: self.settlement_admission,
@@ -2387,6 +2341,7 @@ impl WireLogRow {
 
     fn into_share_envelope(self) -> ShareReplicationEnvelope {
         ShareReplicationEnvelope {
+            relay_seq: self.relay_seq,
             origin_id: self.origin_id,
             origin_seq: self.origin_seq,
             op_kind: self.op_kind,
@@ -2404,9 +2359,13 @@ struct WireBlobHaveRequest<'a> {
     sha256s: &'a [String],
 }
 
-#[derive(Deserialize)]
-struct WireBlobHaveResponse {
-    missing: Vec<String>,
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+struct WireFileUploadRequest<'a> {
+    object_id: &'a str,
+    version_id: &'a str,
+    byte_length: u64,
+    part_sha256s: &'a [String],
 }
 
 #[derive(Deserialize)]
@@ -2423,24 +2382,10 @@ mod tests {
     use std::sync::Arc;
     use std::thread;
 
-    use base64::Engine as _;
-    use rustls::pki_types::{CertificateDer, PrivateKeyDer, PrivatePkcs8KeyDer};
+    use rustls::pki_types::{CertificateDer, PrivateKeyDer};
     use rustls::{ServerConfig, ServerConnection, StreamOwned};
 
     use super::*;
-
-    thread_local! {
-        static BODY_READ_PROGRESS: std::cell::RefCell<Option<std::sync::mpsc::Sender<()>>> =
-            const { std::cell::RefCell::new(None) };
-    }
-
-    pub(super) fn signal_body_read_progress() {
-        BODY_READ_PROGRESS.with_borrow_mut(|signal| {
-            if let Some(signal) = signal.take() {
-                let _ = signal.send(());
-            }
-        });
-    }
 
     #[derive(Deserialize)]
     struct RelayErrorFixture {
@@ -2448,23 +2393,83 @@ mod tests {
         status: u16,
     }
 
+    fn read_log<T: DeserializeOwned>(json: &str) -> Result<T, RelayError> {
+        let mut body = Body::builder().data(json.as_bytes().to_vec());
+        read_json_limited(&mut body, MAX_JSON_RESPONSE_BYTES)
+    }
+
     #[test]
-    fn a_404_without_a_relay_code_never_says_the_workspace_is_gone() {
-        for context in [
-            RequestContext::Claim,
-            RequestContext::Workspace,
-            RequestContext::Blob,
-            RequestContext::Key,
+    fn positional_log_page_can_end_after_has_more() {
+        let page: WireLogPage = read_log("[[],null,false,null,[],0,false]").unwrap();
+        assert!(page.reach.is_none());
+        assert_eq!(page.log_head, None);
+        assert!(read_log::<WireLogPage>("[[],null,false,null,[],0]").is_err());
+    }
+
+    #[test]
+    fn positional_log_page_can_end_after_reach() {
+        let page: WireLogPage =
+            read_log(r#"[[],null,false,null,[],7,true,["scope","visible"]]"#).unwrap();
+        assert_eq!(page.reach.unwrap().signature, "scope");
+        assert_eq!(page.log_head, None);
+    }
+
+    #[test]
+    fn positional_log_row_can_end_after_recorded_at_ms() {
+        let row: WireLogRow =
+            read_log(r#"[null,null,7,"ws","peer",1,"probe.local",{},123]"#).unwrap();
+        assert_eq!(row.relay_seq, Some(7));
+        assert_eq!(row.recorded_at_ms, 123);
+        assert_eq!(row.reach_move, None);
+        assert_eq!(row.update, None);
+        assert!(read_log::<WireLogRow>(r#"[null,null,7,"ws","peer",1,"probe.local",{}]"#).is_err());
+    }
+
+    #[test]
+    fn a_dropped_or_stalled_body_is_distinct_from_invalid_json() {
+        use std::io::{Error, ErrorKind};
+        struct InterruptedBody(ErrorKind);
+        impl Read for InterruptedBody {
+            fn read(&mut self, _: &mut [u8]) -> std::io::Result<usize> {
+                Err(Error::from(self.0))
+            }
+        }
+        for kind in [
+            ErrorKind::TimedOut,
+            ErrorKind::UnexpectedEof,
+            ErrorKind::ConnectionReset,
         ] {
+            let mut body =
+                Body::builder().reader((&b"{\"value\":"[..]).chain(InterruptedBody(kind)));
             assert_eq!(
-                classify_http_error(404, None, context),
-                RelayError::HttpStatus(404)
+                read_json_limited::<serde_json::Value>(&mut body, 100),
+                Err(RelayError::Partitioned)
             );
             assert_eq!(
-                classify_http_error(404, Some("not_found"), context),
-                RelayError::WorkspaceUnavailable
+                map_body_read_error(Error::from(kind), &RelayError::InvalidResponse),
+                RelayError::Partitioned
             );
         }
+        for (data, limit) in [("{", 100), ("{}", 1)] {
+            let mut body = Body::builder().data(data.as_bytes().to_vec());
+            assert_eq!(
+                read_json_limited::<serde_json::Value>(&mut body, limit),
+                Err(RelayError::InvalidResponse)
+            );
+        }
+    }
+
+    #[test]
+    fn a_404_without_a_relay_code_never_says_the_workspace_is_gone() {
+        let context = RequestContext::Workspace;
+        assert_eq!(
+            classify_http_error(404, None, context),
+            RelayError::HttpStatus(404)
+        );
+        assert_eq!(
+            classify_http_error(404, Some("not_found"), context),
+            RelayError::WorkspaceUnavailable
+        );
     }
 
     /// The relay reads a proposed change's base pair as a stated fact — both
@@ -2484,47 +2489,19 @@ mod tests {
             recorded_at_ms: 7,
         };
         let wire = serde_json::to_value(&change).expect("serialize");
-        let record = wire.as_object().expect("a change is a JSON object");
-        for field in [
-            "basedOnPath",
-            "basedOnBlobSha256",
-            "afterPath",
-            "afterBlobSha256",
-            "afterContentKind",
-            "afterByteLength",
-        ] {
-            assert_eq!(
-                record.get(field),
-                Some(&serde_json::Value::Null),
-                "{field} must be sent as an explicit null, never skipped",
-            );
-        }
         assert_eq!(
-            record.get("operation").and_then(serde_json::Value::as_str),
-            Some("delete"),
-        );
-        assert_eq!(
-            record
-                .get("recordedAtMs")
-                .and_then(serde_json::Value::as_i64),
-            Some(7),
-        );
-        // The exact field set. `ShareProposalChange` derives `Serialize`, so a
-        // field added to the struct reaches the granter's relay without anyone
-        // deciding it should. This is what makes that a test failure instead.
-        assert_eq!(
-            record.keys().map(String::as_str).collect::<BTreeSet<_>>(),
-            BTreeSet::from([
-                "basedOnPath",
-                "basedOnBlobSha256",
-                "operation",
-                "afterPath",
-                "afterBlobSha256",
-                "afterContentKind",
-                "afterByteLength",
-                "recordedAtMs",
-            ]),
-            "a new field on ShareProposalChange must not silently join the wire",
+            wire,
+            serde_json::json!({
+                "basedOnPath": null,
+                "basedOnBlobSha256": null,
+                "operation": "delete",
+                "afterPath": null,
+                "afterBlobSha256": null,
+                "afterContentKind": null,
+                "afterByteLength": null,
+                "recordedAtMs": 7,
+            }),
+            "send absent fields as explicit nulls and expose only the agreed fields",
         );
     }
 
@@ -2556,9 +2533,6 @@ mod tests {
             "the Rust code map and relay fixture must contain the same codes"
         );
     }
-
-    const TEST_CERT_DER_BASE64: &str = "MIIDJTCCAg2gAwIBAgIUEHQ492IM8Ral38aCrsQtLAty8wAwDQYJKoZIhvcNAQELBQAwFDESMBAGA1UEAwwJbG9jYWxob3N0MB4XDTI2MDcyNjIyMzQyNloXDTI2MDcyODIyMzQyNlowFDESMBAGA1UEAwwJbG9jYWxob3N0MIIBIjANBgkqhkiG9w0BAQEFAAOCAQ8AMIIBCgKCAQEAlas3XDBWs7j98PENiunFPUWT5X7I+PKLO7A+HFd3JMBwtYVtWBvxmBsLcZ+2Rx4eVJXtAjR4xxBHekNs3z44Ao9didAx485uOPPO8Ksj+cWNgZ4bAYrJrqF7sWEvhP7dilFLKT/vi0BnG/zrac8CEaHl5LzxpBZDOvsQ0mDY0RWXysq6QV37woJIY6wxJ0zJP93T5fl/a3sHE29WkSPgNIEBz85jVkbmmQBWXPEH4sQ0Ey7dOC2q+qZPOrfkgQrbXMHnPxO6LKrwVwRGnFgjIxqnjaOnBEsxyhVzgxe9oXoAIgooibIx7lZUFg72D+Wo9cRs2wTL3ZLJji8z0HD1JQIDAQABo28wbTAdBgNVHQ4EFgQU91mseAS1pHPttIK0/FAofXtrkIkwHwYDVR0jBBgwFoAU91mseAS1pHPttIK0/FAofXtrkIkwDwYDVR0TAQH/BAUwAwEB/zAaBgNVHREEEzARgglsb2NhbGhvc3SHBH8AAAEwDQYJKoZIhvcNAQELBQADggEBAAgv1+SbYGUsfw7FpwATOjt4lLSZYItTel9FtszmWsCnD2l9NaFaOeGLjHN/A/maczv3QGEIDu5ZD9jkNkabsPQeOsV2aR/266AW4OjbCCQ8GujSZxZzdoaUhjTumwI9sIkni6Z7FJuCL0ch8ljGh9YxIvtgmX05E9k1md9wsXOT56pCvQ8jmcdkxROpoGZOkJqyqmJ5P/rEf+bHsnjR9PGv2YqvS/984MaYBKmgZ4BhRd8QksAum7KHSczJ/pZL/YEg8AQowEf6vXgS7reXDjOQfc+Er+Lh9im01E56Fqp78RlnEo5ifGw/sn8vM0FescNxLs9pqZRX6haaYjT5S7o=";
-    const TEST_KEY_DER_BASE64: &str = "MIIEvgIBADANBgkqhkiG9w0BAQEFAASCBKgwggSkAgEAAoIBAQCVqzdcMFazuP3w8Q2K6cU9RZPlfsj48os7sD4cV3ckwHC1hW1YG/GYGwtxn7ZHHh5Ule0CNHjHEEd6Q2zfPjgCj12J0DHjzm44887wqyP5xY2BnhsBismuoXuxYS+E/t2KUUspP++LQGcb/OtpzwIRoeXkvPGkFkM6+xDSYNjRFZfKyrpBXfvCgkhjrDEnTMk/3dPl+X9rewcTb1aRI+A0gQHPzmNWRuaZAFZc8QfixDQTLt04Lar6pk86t+SBCttcwec/E7osqvBXBEacWCMjGqeNo6cESzHKFXODF72hegAiCiiJsjHuVlQWDvYP5aj1xGzbBMvdksmOLzPQcPUlAgMBAAECggEAAv3QL/QGL5zRdCWyEkyedOoombKUiSetfiZrv2MSJ9zLnYOXgWZuYdtpUz6Qq2nTMl6cXtBpeS6x0KRIKOTt93ZVG/v0Abkh1w3GEGWWfpei8ewukjPR2L80ITUvkkMKO4lpBqyKX0HZlCO65ggz4uIina7j54mYYDWEPkHR45ZSj5UAxhvTGoY+AdECQy7J96+czeKf2qsciBOtfwQDeivO+BHLFCKWYcgmMb+Dq91eXL4vdWZr29duWpr/7WXLmPfo9/4B6dkZbKxPxDg4PBUOSUsi4B0L2lXOBQY++To0FUdfFB9EiBBNHD9RrAqXHpNvLD77CFd4xsVzCUPScQKBgQDPuDZT2JYchrrdvBue8JS21JrMw2IHzQ5zIhMTWhFcGSNF/YhuLrVSsSFdYrmOFJ1aE5d7NQ1p7G19Pe/OcSoEkxeqMZaMjki1UAxqMoAmdC/lgYSkPsxZYjSw1VqpvHGlbyyg/FNbQC9U2mrYP+oo6lCxrYTwprDpApsbUfSELQKBgQC4dNnxwIL/loKoEXe8SuC7apTqvSfJwvAlBC3QH/hURHgIBpQ4R+ZzpT2+WPY3YY92ZxCSWJfySHaoHj/Dls1Q5wmQdrw5bn/sJ7dNGFSf7fdUoiHoydl0mdHgjhC5ZN76jFqiuAtboOA8MvpCo9xRApuhIVA7qDbPPadTMyx32QKBgQCZKbfFc3qcZiv7u+yR8ct2VKYgPiFWpzj0ZDe0mUEbq916ikvDEuXYp4t2lIlF3qV3+eJEkwXlCNRi+PyOOJtG7D8S26Wq1m9+YhwFYl9j+2Al1q67fSKo9eTsTyWe6rjRx3wc6HF+Y4GDC9qkwdwjd0MxAEV6PS9NYQKFzpSBsQKBgBWpIy7QfJGnCxDRfE4QPPPFQFeQfuuiiLDQHNEj7/V1VOMcYqt5RgaukOGZcNBwFHjDAZ8t6Cn7eHOlmbdOLi4h822Tg+b6ousIfu3+vXFKcJDvuSutCGw44/yKskwTHFwvvzT8h9jqu2pWUi0hMO4ScFQrpVBcIJOVmeCbUc2BAoGBALy89w8VTTKbHZ9EMHthbOF1DLxu939/li1J+q9vHh7Ie7T37CKZ+XZFS2od54g451QSDeaYHCihcC7YR2y/EfefPRRRjio157ULeZ2avB4Gd7tvVntYPv9+HG5pxLXkbgZL7b077vSL4kFi9m32V8Vo5SRsI8J722Npyq7q2spR";
 
     #[test]
     fn plaintext_bearer_transport_requires_the_debug_loopback_opt_in() {
@@ -2598,110 +2572,6 @@ mod tests {
                 .is_err()
             );
         }
-    }
-
-    fn unverified_tls_transport(port: u16) -> HttpRelayTransport {
-        let tls_config = ureq::tls::TlsConfig::builder()
-            .provider(ureq::tls::TlsProvider::Rustls)
-            .disable_verification(true)
-            .build();
-        let base_url = format!("https://localhost:{port}");
-        let endpoint_key = normalize_http_endpoint_key(&base_url);
-        let relay_accepts_gzip_request = touch_relay_gzip_flag(&endpoint_key, None);
-        HttpRelayTransport {
-            base_url,
-            token: "token".to_owned(),
-            agent: configured_agent(
-                Duration::from_secs(5),
-                false,
-                Some(tls_config),
-                &endpoint_key,
-                &relay_accepts_gzip_request,
-            ),
-            endpoint_key,
-            hosted: false,
-            next_share_blobs_width: AtomicUsize::new(1),
-            relay_accepts_gzip_request,
-        }
-    }
-
-    #[test]
-    fn cancelling_a_stalled_tls_blob_header_wait_settles_before_header_release() {
-        use std::sync::atomic::{AtomicBool, Ordering};
-        use std::sync::mpsc;
-        use std::time::Duration;
-
-        let cert = base64::engine::general_purpose::STANDARD
-            .decode(TEST_CERT_DER_BASE64)
-            .expect("test certificate");
-        let key = base64::engine::general_purpose::STANDARD
-            .decode(TEST_KEY_DER_BASE64)
-            .expect("test key");
-        let server = ServerConfig::builder()
-            .with_no_client_auth()
-            .with_single_cert(
-                vec![CertificateDer::from(cert)],
-                PrivateKeyDer::Pkcs8(PrivatePkcs8KeyDer::from(key)),
-            )
-            .expect("TLS server config");
-        let listener = TcpListener::bind("127.0.0.1:0").expect("TLS listener");
-        let port = listener.local_addr().expect("TLS address").port();
-        let server = Arc::new(server);
-        let (request_received_tx, request_received_rx) = mpsc::channel();
-        let (release_headers_tx, release_headers_rx) = mpsc::channel();
-        let server_thread = thread::spawn(move || {
-            let (stream, _) = listener.accept().expect("TLS accept");
-            let connection = ServerConnection::new(server).expect("TLS connection");
-            let mut stream = StreamOwned::new(connection, stream);
-            let mut request = [0_u8; 4096];
-            let _ = stream.read(&mut request).expect("TLS request");
-            request_received_tx
-                .send(())
-                .expect("request received signal");
-            release_headers_rx.recv().expect("release stalled headers");
-            let _ = stream.write_all(
-                b"HTTP/1.1 200 OK\r\ncontent-length: 8\r\nconnection: close\r\n\r\npartdone",
-            );
-            let _ = stream.flush();
-        });
-        let transport = unverified_tls_transport(port);
-        let (outcome_tx, outcome_rx) = mpsc::channel();
-        let cancelled = Arc::new(AtomicBool::new(false));
-        let request_cancelled = Arc::clone(&cancelled);
-        let request_thread = thread::spawn(move || {
-            let outcome = transport.download_blobs_cancellable(
-                BlobDownloadBatchRequest {
-                    workspace_id: "workspace".to_owned(),
-                    replication_epoch: "epoch".to_owned(),
-                    stream_identity: "stream".to_owned(),
-                    likely_small: false,
-                    blobs: vec![dohc_engine_sync::BlobDownloadSpec {
-                        sha256: "blob".to_owned(),
-                        limit_bytes: 8,
-                        part: None,
-                    }],
-                },
-                || request_cancelled.load(Ordering::SeqCst),
-            );
-            outcome_tx.send(outcome).expect("blob request outcome");
-        });
-
-        request_received_rx
-            .recv_timeout(Duration::from_secs(10))
-            .expect("TLS server receives blob request before cancellation");
-        cancelled.store(true, Ordering::SeqCst);
-        let outcome_before_release = outcome_rx.recv_timeout(Duration::from_secs(1));
-
-        release_headers_tx.send(()).expect("release TLS server");
-        request_thread.join().expect("blob request thread");
-        server_thread.join().expect("TLS server thread");
-
-        let outcome = outcome_before_release
-            .expect("cancellation must settle while response headers are still stalled");
-        assert!(
-            matches!(&outcome, Err(RelayError::Local(reason)) if reason == "relay-io-cancelled"),
-            "a cancelled header wait must not produce a relay response: {outcome:?}"
-        );
     }
 
     /// Answers one request with `length` bytes, over real HTTP, and says when
@@ -2829,11 +2699,10 @@ mod tests {
         assert!(small_readers.is_ok(), "a small reader was never returned");
     }
 
-    /// The debug-only constructor that trusts one test CA, against a real TLS
+    /// The test constructor that trusts one test CA, against a real TLS
     /// server. The synthetic fixtures come from
     /// services/share-web/src/testing/mintRelayTlsFixtures.ts; nothing outside
     /// these tests trusts their CA or uses their key.
-    #[cfg(debug_assertions)]
     mod test_ca {
         use rustls::pki_types::pem::PemObject as _;
 
@@ -2849,13 +2718,81 @@ mod tests {
         const IMPOSTOR_LEAF: &str =
             include_str!("../tests/fixtures/tls/relay-test-impostor-leaf.pem");
 
-        /// Serves one TLS connection and answers 401. Hands back the request
-        /// it read, or `None` when the client refused the handshake.
-        fn answer_once(leaf: &str) -> (u16, thread::JoinHandle<Option<String>>) {
+        fn test_server(leaf: &str) -> Arc<ServerConfig> {
             let leaf = CertificateDer::from_pem_slice(leaf.as_bytes()).expect("test leaf");
             let key = PrivateKeyDer::from_pem_slice(LEAF_KEY.as_bytes()).expect("test key");
             let server = ServerConfig::builder().with_no_client_auth();
-            let server = Arc::new(server.with_single_cert(vec![leaf], key).unwrap());
+            Arc::new(server.with_single_cert(vec![leaf], key).unwrap())
+        }
+
+        #[test]
+        fn cancelling_a_stalled_tls_blob_header_wait_settles_before_header_release() {
+            use std::sync::atomic::{AtomicBool, Ordering};
+            use std::sync::mpsc;
+            use std::time::Duration;
+
+            let server = test_server(LEAF);
+            let listener = TcpListener::bind("127.0.0.1:0").expect("TLS listener");
+            let port = listener.local_addr().expect("TLS address").port();
+            let (request_received_tx, request_received_rx) = mpsc::channel();
+            let (release_headers_tx, release_headers_rx) = mpsc::channel();
+            let server_thread = thread::spawn(move || {
+                let (stream, _) = listener.accept().expect("TLS accept");
+                let connection = ServerConnection::new(server).expect("TLS connection");
+                let mut stream = StreamOwned::new(connection, stream);
+                let mut request = [0_u8; 4096];
+                let _ = stream.read(&mut request).expect("TLS request");
+                request_received_tx
+                    .send(())
+                    .expect("request received signal");
+                release_headers_rx.recv().expect("release stalled headers");
+                let _ = stream.write_all(
+                    b"HTTP/1.1 200 OK\r\ncontent-length: 8\r\nconnection: close\r\n\r\npartdone",
+                );
+                let _ = stream.flush();
+            });
+            let transport = trusting_the_test_ca(format!("https://127.0.0.1:{port}"));
+            let (outcome_tx, outcome_rx) = mpsc::channel();
+            let cancelled = Arc::new(AtomicBool::new(false));
+            let request_cancelled = Arc::clone(&cancelled);
+            let request_thread = thread::spawn(move || {
+                let outcome = transport.download_blobs_cancellable(
+                    BlobDownloadBatchRequest {
+                        workspace_id: "workspace".to_owned(),
+                        replication_epoch: "epoch".to_owned(),
+                        stream_identity: "stream".to_owned(),
+                        likely_small: false,
+                        blobs: vec![dohc_engine_sync::BlobDownloadSpec {
+                            sha256: "blob".to_owned(),
+                            limit_bytes: 8,
+                            part: None,
+                        }],
+                    },
+                    || request_cancelled.load(Ordering::SeqCst),
+                );
+                outcome_tx.send(outcome).expect("blob request outcome");
+            });
+
+            request_received_rx
+                .recv_timeout(Duration::from_secs(10))
+                .expect("TLS server receives blob request before cancellation");
+            cancelled.store(true, Ordering::SeqCst);
+            let outcome_before_release = outcome_rx.recv_timeout(Duration::from_secs(1));
+
+            release_headers_tx.send(()).expect("release TLS server");
+            request_thread.join().expect("blob request thread");
+            server_thread.join().expect("TLS server thread");
+
+            let outcome = outcome_before_release
+                .expect("cancellation must settle while response headers are still stalled");
+            assert!(
+                matches!(&outcome, Err(RelayError::Local(reason)) if reason == "relay-io-cancelled"),
+                "a cancelled header wait must not produce a relay response: {outcome:?}"
+            );
+        }
+
+        fn answer_once(leaf: &str) -> (u16, thread::JoinHandle<Option<String>>) {
+            let server = test_server(leaf);
             let listener = TcpListener::bind("127.0.0.1:0").expect("TLS listener");
             let port = listener.local_addr().expect("TLS address").port();
             let handle = thread::spawn(move || {

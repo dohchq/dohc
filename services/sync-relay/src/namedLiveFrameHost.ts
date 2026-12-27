@@ -1,3 +1,5 @@
+import { untilAborted } from "./untilAborted.js";
+import { liveDocumentFrom, liveDocumentId } from "./liveDocumentKey.js";
 import { LiveConnectionLimitError } from "@dohc/live-session-contract/live-connection";
 import type { StorageContext } from "./storage/context.js";
 import {
@@ -233,18 +235,7 @@ function reportLiveSubmit(
  */
 export type PersonalFreshRead = () => Promise<unknown>;
 
-/**
- * Waits for a read until `signal` aborts. Other callers may share the read,
- * so a closing session stops waiting for it rather than cancelling it.
- */
-export function untilAborted<T>(read: Promise<T>, signal: AbortSignal): Promise<T> {
-  return new Promise<T>((resolve, reject) => {
-    const abort = () => reject(signal.reason);
-    signal.addEventListener("abort", abort, { once: true });
-    void read.then(resolve, reject).finally(() => signal.removeEventListener("abort", abort));
-    if (signal.aborted) abort();
-  });
-}
+export { untilAborted };
 
 /**
  * One check per note at a time. A save checked beside another save of the same
@@ -261,12 +252,7 @@ const checkQueues = new WeakMap<object, Map<string, Promise<void>>>();
 async function enterCheckQueue(storage: object, document: LiveDocumentKey, signal: AbortSignal) {
   let queues = checkQueues.get(storage);
   if (!queues) checkQueues.set(storage, (queues = new Map()));
-  const key = JSON.stringify([
-    document.workspaceId,
-    document.mainVersionId,
-    document.objectId,
-    document.lineageClaimId,
-  ]);
+  const key = liveDocumentId(document);
   const earlier = queues.get(key) ?? Promise.resolve();
   let leave!: () => void;
   const mine = new Promise<void>((resolve) => {
@@ -287,14 +273,7 @@ async function enterCheckQueue(storage: object, document: LiveDocumentKey, signa
   return leave;
 }
 
-/**
- * Wraps an established authenticated native registration. It never owns host
- * retirement. A personal agent's capture reads its access again before its
- * initial sync, each update it is sent, and each update admitted.
- */
-export function captureNamedLiveFrameHost(options: {
-  ticket: RedeemedLiveTicket;
-  actor: CurrentLiveBindingRequest["actor"];
+interface FrameHostOptions {
   trustedAccount?: TrustedLiveAccount;
   storage: SyncRelayStorage;
   native: NamedFrameNativeHost;
@@ -302,10 +281,22 @@ export function captureNamedLiveFrameHost(options: {
   validate: CapacityLiveAdmissionValidator;
   reserveBytes?: (size: number) => () => void;
   validationBudget?: NamedFrameValidationBudget;
-  fresh?: PersonalFreshRead;
   guard?: () => void;
   personOnly?: boolean;
-}): NamedFrameRoomHost & { readonly ticket: RedeemedLiveTicket } {
+}
+
+/**
+ * Wraps an established authenticated native registration. It never owns host
+ * retirement. A personal agent's capture reads its access again before its
+ * initial sync, each update it is sent, and each update admitted.
+ */
+export function captureNamedLiveFrameHost(
+  options: FrameHostOptions & {
+    ticket: RedeemedLiveTicket;
+    actor: CurrentLiveBindingRequest["actor"];
+    fresh?: PersonalFreshRead;
+  },
+): NamedFrameRoomHost & { readonly ticket: RedeemedLiveTicket } {
   const ticket = parseRedeemedLiveTicket(options.ticket);
   Object.freeze(ticket.binding.selectorPaths);
   Object.freeze(ticket.binding);
@@ -330,26 +321,13 @@ export function captureNamedLiveFrameHost(options: {
  * frame. A phone's connection also supplies `guard`, which throws once its
  * sign-in or the phone's access ends; every check of the capture runs it.
  */
-export function captureOwnerLiveFrameHost(options: {
-  authenticatedUserId: string;
-  trustedAccount?: TrustedLiveAccount;
-  storage: SyncRelayStorage;
-  native: NamedFrameNativeHost;
-  bounds: NamedFrameHostBounds;
-  validate: CapacityLiveAdmissionValidator;
-  reserveBytes?: (size: number) => () => void;
-  validationBudget?: NamedFrameValidationBudget;
-  guard?: () => void;
-  /** Refuses an edit that names an agent or an automation, as a browser's edits are the owner's own. */
-  personOnly?: boolean;
-}): NamedFrameRoomHost {
+export function captureOwnerLiveFrameHost(
+  options: FrameHostOptions & {
+    authenticatedUserId: string;
+  },
+): NamedFrameRoomHost {
   const binding = parseLiveObjectBinding(options.native.binding);
-  const document = {
-    workspaceId: binding.workspaceId,
-    mainVersionId: binding.mainVersionId,
-    objectId: binding.objectId,
-    lineageClaimId: binding.lineageClaimId,
-  };
+  const document = liveDocumentFrom(binding);
   const request = snapshotCurrentBindingRequest({
     document,
     actor: { kind: "owner", userId: options.authenticatedUserId },
@@ -365,22 +343,15 @@ export function captureOwnerLiveFrameHost(options: {
   });
 }
 
-function captureLiveFrameHost(options: {
-  actor: CurrentLiveBindingRequest["actor"];
-  trustedAccount?: TrustedLiveAccount;
-  binding: LiveObjectBinding;
-  authority: ServerDerivedLiveUpdateAuthority;
-  hostEpoch: NamedFrameNativeHost["coordinate"]["hostEpoch"];
-  storage: SyncRelayStorage;
-  native: NamedFrameNativeHost;
-  bounds: NamedFrameHostBounds;
-  validate: CapacityLiveAdmissionValidator;
-  reserveBytes?: (size: number) => () => void;
-  validationBudget?: NamedFrameValidationBudget;
-  fresh?: PersonalFreshRead;
-  guard?: () => void;
-  personOnly?: boolean;
-}): NamedFrameRoomHost {
+function captureLiveFrameHost(
+  options: FrameHostOptions & {
+    actor: CurrentLiveBindingRequest["actor"];
+    binding: LiveObjectBinding;
+    authority: ServerDerivedLiveUpdateAuthority;
+    hostEpoch: NamedFrameNativeHost["coordinate"]["hostEpoch"];
+    fresh?: PersonalFreshRead;
+  },
+): NamedFrameRoomHost {
   const guard = options.guard;
   const binding = parseLiveObjectBinding(options.binding);
   Object.freeze(binding.selectorPaths);
@@ -428,12 +399,7 @@ function captureLiveFrameHost(options: {
     if (native.binding[field] !== binding[field])
       throw new Error("Native registration binding changed.");
   }
-  const document: LiveDocumentKey = {
-    workspaceId: binding.workspaceId,
-    mainVersionId: binding.mainVersionId,
-    objectId: binding.objectId,
-    lineageClaimId: binding.lineageClaimId,
-  };
+  const document: LiveDocumentKey = liveDocumentFrom(binding);
   const actor = Object.freeze(
     snapshotCurrentBindingRequest({ document, actor: options.actor }).actor,
   );
@@ -649,12 +615,12 @@ function captureLiveFrameHost(options: {
           timing.suffixBytes = cut.suffix.reduce((sum, row) => sum + row.bytes.length, 0);
           timing.checkpointBytes = cut.checkpoint.bytes.length;
           if (
-            cut.checkpoint.bytes.length +
-              cut.suffix.reduce((sum, row) => sum + row.bytes.length, updateBytes.length) >
+            timing.checkpointBytes + timing.suffixBytes + updateBytes.length >
             bounds.maxAdmissionBytes
           ) {
             return { result: "refused", reason: "capacity-refused" };
           }
+          const metadata = cut.suffix.map((row) => row.metadata);
           const validation = await validate(
             {
               document,
@@ -663,20 +629,12 @@ function captureLiveFrameHost(options: {
               suffix: cut.suffix.map((row) => row.bytes),
               candidate: updateBytes,
               retainStateUpdate:
-                (room !== undefined &&
-                  liveAuthorCheckpointAnticipated(
-                    cut.suffix.map((row) => row.metadata),
-                    room.authors,
-                  )) ||
-                (actor.kind === "owner" &&
-                  liveAuthorCheckpointAnticipated(
-                    cut.suffix.map((row) => row.metadata),
-                    [],
-                  )) ||
+                (room !== undefined && liveAuthorCheckpointAnticipated(metadata, room.authors)) ||
+                (actor.kind === "owner" && liveAuthorCheckpointAnticipated(metadata, [])) ||
                 liveAuthorCheckpointAnticipated(
-                  cut.suffix.map((row) => row.metadata),
+                  metadata,
                   limitLiveDeclaredAgents(
-                    cut.suffix.map((row) => row.metadata),
+                    metadata,
                     authority,
                     trustedAutomation
                       ? [{ kind: "automation", ...trustedAutomation }]
@@ -718,12 +676,7 @@ function captureLiveFrameHost(options: {
             }
             check(admissionSignal);
           }
-          if (
-            !room &&
-            liveEditors(storage as unknown as SyncRelayStorage).isWorkspaceDraining(
-              document.workspaceId,
-            )
-          )
+          if (!room && liveEditors(storage).isWorkspaceDraining(document.workspaceId))
             return { result: "retry", reason: "admission-unavailable" };
           timing.commitAt = performance.now();
           const committed = asRelayWrite("save", () =>

@@ -1,7 +1,7 @@
 import { describe, expect, it } from "vitest";
 import * as Y from "yjs";
 import { markdownToYDoc, yDocToMarkdown } from "@dohc/ydoc-projection";
-import { VersionedTextStoreError, type VersionRecord } from "@dohc/workspace-contracts/engine";
+import type { VersionRecord } from "@dohc/workspace-contracts/engine";
 import type { EngineYdocProviderSession } from "@dohc/workspace-engine-client";
 import { setCollectionRecordFields } from "@dohc/automation-executor/collection-record-edits";
 import { derivedRecordId } from "@dohc/automation-executor/record-ids";
@@ -25,17 +25,12 @@ const MAIN: VersionRecord = {
   createdAtMs: 1,
 };
 
-/**
- * A replica's engine over a map of files: a create adopts its record at once,
- * as the engine does for a workspace without capture, and each session
- * records what it journaled and how it ended.
- */
+/** Each session records what it journaled and how it ended. */
 function replicaEngine(options: { deleted?: readonly string[] } = {}) {
   const files = new Map<string, string>();
   const events: string[] = [];
   const journaled: unknown[] = [];
   const writes: unknown[] = [];
-  const records = new Map<string, string>();
   const engine: ReplicaRecordEngine = {
     adapter: {
       sharedFileUpdateStates: async (writes) => writes.map(() => "absent"),
@@ -48,30 +43,10 @@ function replicaEngine(options: { deleted?: readonly string[] } = {}) {
       },
       writeTextFile: async (input) => {
         writes.push(input);
-        if (input.createOnly && files.has(input.path))
-          throw new VersionedTextStoreError(
-            "target-path-exists",
-            `File already exists: ${input.path}`,
-          );
-        files.set(input.path, input.text);
-        const id = /^---\nid: (rec_[a-z2-7]{26})\n/.exec(input.text)?.[1];
-        if (id) records.set(id, input.path);
-        return {} as Awaited<ReturnType<ReplicaRecordEngine["adapter"]["writeTextFile"]>>;
+        throw new Error("Unexpected file write");
       },
-      getCollectionRecord: async ({ collectionPath, recordId }) => {
-        const path = records.get(recordId);
-        if (path === undefined) throw new Error("collection-record-not-found");
-        return {
-          collection: {
-            path: collectionPath,
-            objectId: "collection-tasks",
-            status: "valid",
-            reasons: [],
-          },
-          record: { id: recordId, path, conflicted: false, values: [] },
-          history: [],
-          nextBeforeHistoryId: null,
-        };
+      getCollectionRecord: async () => {
+        throw new Error("collection-record-not-found");
       },
     },
     async openSession({ path, versionId, expectedObjectId }) {

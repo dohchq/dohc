@@ -1,5 +1,6 @@
 // @vitest-environment jsdom
-import { cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
+import { sizeListTable, resetListPages } from "../testing/listPage";
+import { act, cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import type { ComponentProps } from "react";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
@@ -8,16 +9,19 @@ import type { AppBackendJson } from "@dohc/security-contract/app-backend";
 import { SeenWidgetContext, type SeenWidget } from "./canvas/seen";
 import { WidgetFrame } from "./canvas/WidgetSettings";
 import {
-  resetKeptCollectionEditsForTests,
   TransactionalCollectionPage,
   type TransactionalInvoke,
   type TransactionalDatasetDescription,
 } from "./TransactionalCollectionPage";
 import type { CollectionTableView } from "./collectionTableViews";
 import { admitCollectionChanges, openCollectionChangeShell } from "./collectionChangeShells";
+import { deferred } from "../testing/deferred";
+// What the board draws over its records' values, as for a change the queue saved.
+const drawn = vi.hoisted(() => ({ statuses: undefined as BoardViewProps["cellStatuses"] }));
 vi.mock("@dohc/collection-views", () => ({
   BoardView: (props: BoardViewProps) => (
     <div
+      ref={() => void (drawn.statuses = props.cellStatuses)}
       data-testid="board"
       data-open-record={props.openRecordId ?? ""}
       data-field-names={props.schema.fields
@@ -183,21 +187,10 @@ const enabled = (name: string) =>
   waitFor(() =>
     expect(screen.getByRole<HTMLButtonElement>("button", { name }).disabled).toBe(false),
   );
-// The table's virtualizer reads offsetWidth and offsetHeight, which jsdom reports as 0, so every element
-// gets a nonzero box and a table view's rows render.
-const offsetDescriptors = {
-  offsetHeight: Object.getOwnPropertyDescriptor(HTMLElement.prototype, "offsetHeight"),
-  offsetWidth: Object.getOwnPropertyDescriptor(HTMLElement.prototype, "offsetWidth"),
-};
-beforeEach(() => {
-  Object.defineProperty(HTMLElement.prototype, "offsetHeight", { configurable: true, value: 600 });
-  Object.defineProperty(HTMLElement.prototype, "offsetWidth", { configurable: true, value: 900 });
-});
-afterEach(() => {
+beforeEach(() => sizeListTable(900));
+afterEach(async () => {
   cleanup();
-  resetKeptCollectionEditsForTests();
-  for (const [key, descriptor] of Object.entries(offsetDescriptors))
-    if (descriptor) Object.defineProperty(HTMLElement.prototype, key, descriptor);
+  await resetListPages();
 });
 function writableBoard(requireDate = false, save?: Promise<void>, groups = ["Todo", "Done"]) {
   const writes: AppBackendJson[] = [];
@@ -622,6 +615,129 @@ it("routes board moves through approved edits with the real version, then offers
     input: { id: 4, expectedVersion: 7, values: { status: "Done" } },
   });
 });
+it.each([
+  ["a read in place", false],
+  ["a Refresh", true],
+])(
+  "shows where someone else moved a card since, once online after the connection dropped, while %s is out",
+  async (_what, refreshes) => {
+    const never = new Promise<void>(() => {});
+    const server = { status: "Todo", version: 7, reads: 0, hold: Promise.resolve() };
+    const result = setup(async ({ operationId, input }): Promise<{ result: AppBackendJson }> => {
+      if (operationId === "edit") {
+        const priorValues = { status: server.status };
+        server.status = (input as { values: { status: string } }).values.status;
+        return { result: { id: 4, version: ++server.version, priorValues } };
+      }
+      server.reads += 1;
+      const { status, version, hold } = server;
+      await hold;
+      const group = (input as Record<string, AppBackendJson>).group as { value: string };
+      const rows = [{ id: 4, version, values: { name: "Task", status } }];
+      return { result: { ...empty, group, rows: group.value === status ? rows : [] } };
+    });
+    const show = (offline: boolean, recordsVersion?: number) =>
+      result.rerender(
+        <TransactionalCollectionPage
+          {...result.props}
+          copy={offline ? { offline: true, savedAtMs: 1 } : undefined}
+          recordsVersion={recordsVersion}
+        />,
+      );
+    await enabled("Move 4");
+    // The move saves, and the read that would show it is still out as the connection drops. So is the next one.
+    server.hold = never;
+    const opened = server.reads;
+    fireEvent.click(screen.getByRole("button", { name: "Move 4" }));
+    await waitFor(() => expect(server.reads).toBe(opened + 1));
+    expect(drawn.statuses!.get("4", "status")?.value).toBe("Done");
+    show(true);
+    await waitFor(() => expect(server.reads).toBe(opened + 2));
+    const refresh = deferred<void>();
+    if (refreshes) {
+      server.hold = refresh.promise;
+      show(true, 1);
+      await waitFor(() => expect(server.reads).toBe(opened + 3));
+    }
+
+    Object.assign(server, { status: "Todo", version: 9, hold: Promise.resolve(), reads: 0 });
+    show(false, refreshes ? 1 : undefined);
+    await act(async () => refresh.resolve());
+    await waitFor(() => expect(drawn.statuses!.get("4", "status")).toBeUndefined());
+    await viewIdle("board");
+    // At most a whole read of the two columns and one more.
+    expect(server.reads).toBeLessThanOrEqual(4);
+  },
+);
+it("keeps a saved move on a board when the connection drops while a Refresh is out", async () => {
+  const saved = deferred<void>(),
+    refresh = deferred<void>();
+  // The reads never show the move, as an offline copy from before it does not.
+  const server = { reads: 0, hold: Promise.resolve() };
+  const result = setup(async ({ operationId, input }): Promise<{ result: AppBackendJson }> => {
+    if (operationId === "edit") {
+      await saved.promise;
+      return { result: { id: 4, version: 8, priorValues: { status: "Todo" } } };
+    }
+    server.reads += 1;
+    await server.hold;
+    const group = (input as Record<string, AppBackendJson>).group as { value: string };
+    const rows = [{ id: 4, version: 7, values: { name: "Task", status: "Todo" } }];
+    return { result: { ...empty, group, rows: group.value === "Todo" ? rows : [] } };
+  });
+  const show = (offline: boolean, recordsVersion?: number) =>
+    result.rerender(
+      <TransactionalCollectionPage
+        {...result.props}
+        copy={offline ? { offline: true, savedAtMs: 1 } : undefined}
+        recordsVersion={recordsVersion}
+      />,
+    );
+  await enabled("Move 4");
+  const opened = server.reads;
+  show(true);
+  await waitFor(() => expect(server.reads).toBe(opened + 2));
+  await act(async () => {});
+  // Online again, the read in place gives way to a Refresh, and the move saves while that is out.
+  server.hold = refresh.promise;
+  show(false);
+  await enabled("Move 4");
+  fireEvent.click(screen.getByRole("button", { name: "Move 4" }));
+  show(false, 1);
+  await waitFor(() => expect(server.reads).toBe(opened + 4));
+  await act(async () => saved.resolve());
+  show(true, 1);
+  await act(async () => refresh.resolve());
+  // The Refresh still ends with its second column, and the copy is read after it.
+  await waitFor(() => expect(server.reads).toBe(opened + 8));
+  await viewIdle("board");
+  await act(async () => {});
+  expect(drawn.statuses!.get("4", "status")?.value).toBe("Done");
+});
+it("moves a card back once its move has saved, when Undo is pressed before that", async () => {
+  const edits: { input: AppBackendJson; answer: (result: AppBackendJson) => void }[] = [];
+  setup(({ operationId, input }: TransactionalInvoke): Promise<{ result: AppBackendJson }> => {
+    if (operationId === "edit")
+      return new Promise((resolve) =>
+        edits.push({ input: input!, answer: (result) => resolve({ result }) }),
+      );
+    const group = (input as Record<string, AppBackendJson>).group as { value: string };
+    const rows =
+      group.value === "Todo"
+        ? [{ id: 4, version: 7, values: { name: "Task", status: "Todo" } }]
+        : [];
+    return Promise.resolve({ result: { ...empty, group, rows } });
+  });
+  await enabled("Move 4");
+  const move = screen.getByRole("button", { name: "Move 4" });
+  fireEvent.click(move);
+  expect(fireEvent.keyDown(move, { key: "z", ctrlKey: true })).toBe(false);
+  expect(edits).toHaveLength(1);
+  await act(async () => edits[0]!.answer({ id: 4, version: 8, priorValues: { status: "Todo" } }));
+  expect(edits.slice(1).map(({ input }) => input)).toEqual([
+    { id: 4, expectedVersion: 8, values: { status: "Todo" } },
+  ]);
+});
 it("does not move offline records and refuses an authored read that ignores board filtering", async () => {
   const invoke = vi.fn(async () => ({
     result: { ...empty, rows: [{ id: 4, version: 7, values: { name: "Task", status: "Todo" } }] },
@@ -949,6 +1065,138 @@ function telling(view: CollectionTableView, answer: (input: AppBackendJson) => P
 }
 const rose = { id: 1, version: 1, values: { name: "Rose", status: "Todo", note: "Red" } };
 
+it.each(["0050-05-06", "0202-05-06", "0001-01-01"])(
+  "opens the calendar at the nearest date %s",
+  async (date) => {
+    const { props } = setup(
+      async ({ input }): Promise<{ result: AppBackendJson }> => {
+        const { range } = input as { range?: { fieldId: string; start: string; end: string } };
+        if (!range) throw Error("This host supports only ranges");
+        const { start, end } = range;
+        if (start.length !== 10 || end.length !== 10 || start >= end)
+          throw Error("Invalid calendar range");
+        return {
+          result: {
+            ...empty,
+            range,
+            rows: start <= date && date < end ? [{ ...rose, values: { date } }] : [],
+          },
+        };
+      },
+      { ...table, kind: "calendar", dateField: "date" },
+    );
+    expect(await screen.findByRole("button", { name: "Show 1" })).toBeTruthy();
+    expect(props.onError).not.toHaveBeenCalled();
+  },
+);
+it("finds a lone record on the last date an exclusive range cannot include", async () => {
+  const date = "9999-12-31";
+  setup(
+    async ({ input }) => {
+      const { range, group } = input as { range?: AppBackendJson; group?: { value: string } };
+      if (range) return { result: { ...empty, range } as AppBackendJson };
+      return {
+        result: {
+          ...empty,
+          group,
+          rows: group?.value === date ? [{ ...rose, values: { date } }] : [],
+        } as AppBackendJson,
+      };
+    },
+    { ...table, kind: "calendar", dateField: "date" },
+  );
+  await screen.findByRole("button", { name: "Show 1" });
+  expect(screen.getByTestId("calendar").dataset.month).toBe("9999-12");
+});
+it("pages through December 9999 including its last day with the host's exclusive date ranges", async () => {
+  const last = "9999-12-31",
+    date = "9999-12-14";
+  const groupReads: unknown[] = [];
+  const { props } = setup(
+    async ({ input }): Promise<{ result: AppBackendJson }> => {
+      const { range, group, after, limit } = input as {
+        range?: { fieldId: string; start: string; end: string };
+        group?: { fieldId: string; value: string };
+        after?: { id: number };
+        limit: number;
+      };
+      if (group) {
+        groupReads.push(input);
+        if (group.value !== last || group.fieldId !== "date") throw Error("Wrong day");
+        const rows = [51, 52]
+          .filter((id) => id > (after?.id ?? 0))
+          .slice(0, limit)
+          .map((id) => ({ id, version: 1, values: { date: last } }));
+        return {
+          result: {
+            rows,
+            group,
+            nextCursor: rows.at(-1)?.id === 51 ? { id: 51, value: 51 } : null,
+          },
+        };
+      }
+      if (!range) return { result: empty };
+      if (range.end.length !== 10 || range.end > last || range.start >= range.end)
+        throw Error("Invalid calendar range");
+      const rows =
+        range.start <= date && range.end > date
+          ? Array.from({ length: Math.min(49, limit) }, (_, index) => ({
+              id: index + 1,
+              version: 1,
+              values: { date },
+            }))
+          : [];
+      return { result: { ...empty, range, rows } };
+    },
+    { ...table, kind: "calendar", dateField: "date" },
+  );
+  await screen.findByRole("button", { name: "Show 51" });
+  expect(screen.queryByRole("button", { name: "Show 52" })).toBeNull();
+  expect(groupReads[0]).toMatchObject({ limit: 1 });
+  fireEvent.click(screen.getByRole("button", { name: "Next records in this calendar" }));
+  await screen.findByRole("button", { name: "Show 52" });
+  expect(groupReads[1]).toMatchObject({ limit: 50, after: { id: 51, value: 51 } });
+  fireEvent.click(screen.getByRole("button", { name: "Previous records in this calendar" }));
+  await screen.findByRole("button", { name: "Show 51" });
+  expect(props.onError).not.toHaveBeenCalled();
+});
+it("reports only whether another page exists when December's last day is beyond this page", async () => {
+  const day = "9999-12-02",
+    last = "9999-12-31";
+  const list = telling({ ...table, kind: "calendar", dateField: "date" }, async (input) => {
+    const { group, range, limit } = input as {
+      group?: { value: unknown };
+      range?: { start: string; end: string };
+      limit: number;
+    };
+    if (group)
+      return {
+        ...empty,
+        group,
+        rows:
+          group.value === last
+            ? [{ id: 51, version: 1, values: { name: "Unseen", date: last } }]
+            : [],
+      };
+    if (!range) throw Error("Expected a date range");
+    const rows =
+      range.start <= day && day < range.end
+        ? Array.from({ length: limit }, (_, index) => ({
+            id: index + 1,
+            version: 1,
+            values: { date: day },
+          }))
+        : [];
+    return { ...empty, range, rows };
+  });
+  await screen.findByRole("button", { name: "Show 50" });
+  await waitFor(() =>
+    expect(JSON.stringify(list.mock.calls.map(([, reply]) => reply))).toContain('"more":true'),
+  );
+  expect(JSON.stringify(list.mock.calls)).not.toContain("Unseen");
+  fireEvent.click(screen.getByRole("button", { name: "Next records in this calendar" }));
+  await screen.findByRole("button", { name: "Show 51" });
+});
 it("tells a widget only the part of a read that its calendar shows", async () => {
   const list = telling({ ...table, kind: "calendar", dateField: "date" }, async (input) => {
     const { range, group } = input as Record<string, AppBackendJson>;

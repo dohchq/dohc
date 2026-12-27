@@ -1,33 +1,30 @@
+use super::chats::{send_msg, start_thread};
 use dohc_engine_domain::{
     ChatActorKind, ChatChannelKind, ChatThreadLane, CreateFileThread, LinkedChatStore, NoFaults,
     OPEN_QUESTIONS_MAX, OpenQuestions, ResolveDecision, SendMessage, StartChannelThread,
 };
 use dohc_engine_storage::{EngineStore, StorageError};
-use dohc_engine_testkit::{ScratchDir, engine_db_path};
+use dohc_engine_testkit::{ScratchDir, open_store};
 use rusqlite::Connection;
-use std::time::{Duration, Instant};
 
 const WS: &str = "home";
 const OWNER: &str = "owner";
-const NO_FAULTS: NoFaults = NoFaults;
 
 fn store() -> (ScratchDir, EngineStore) {
-    let scratch = ScratchDir::new().expect("scratch");
-    let path = engine_db_path(&scratch).expect("db path");
-    let mut store = EngineStore::open(&path, 1).expect("store");
+    let (scratch, _, mut store) = open_store();
     channel(&mut store, "general", ChatChannelKind::Channel);
     (scratch, store)
 }
 
 fn channel(store: &mut EngineStore, id: &str, kind: ChatChannelKind) {
     LinkedChatStore::new(store)
-        .create_channel(WS, id, id, kind, 1, &NO_FAULTS)
+        .create_channel(WS, id, id, kind, 1, &NoFaults)
         .expect("channel");
 }
 
 fn sql(store: &mut EngineStore, statements: &str) {
     store
-        .write_with(&NO_FAULTS, |tx| {
+        .write_with(&NoFaults, |tx| {
             let conn: &Connection = tx;
             conn.execute_batch(statements)
                 .map_err(StorageError::persist_public)
@@ -46,33 +43,21 @@ fn ask(
     LinkedChatStore::new(store)
         .start_channel_thread(
             &StartChannelThread {
-                automation: None,
                 workspace_id: WS.to_owned(),
-                channel_id: channel_id.to_owned(),
-                thread_id: format!("thread-{id}"),
-                message_id: id.to_owned(),
-                title: None,
-                lane: ChatThreadLane::Posts,
-                own_thread: false,
-                author_kind: kind,
                 // Everyone claims the same name, so only the account tells them apart.
                 author_display_name: "Nova".to_owned(),
-                author_owner_display_name: None,
                 author_user_id: account.map(str::to_owned),
-                origin: None,
-                body: format!("Question {id}?"),
                 needs_decision: true,
-                options: Vec::new(),
-                option_details: Vec::new(),
-                attachments: Vec::new(),
-                author_agent_id: None,
-                author_reported: None,
-                work: None,
-                wake_agent_ids: Vec::new(),
-                now_ms,
-                request_id: None,
+                ..start_thread(
+                    channel_id,
+                    &format!("thread-{id}"),
+                    id,
+                    &format!("Question {id}?"),
+                    kind,
+                    now_ms,
+                )
             },
-            &NO_FAULTS,
+            &NoFaults,
         )
         .expect("ask");
 }
@@ -94,35 +79,26 @@ fn ask_on_file(store: &mut EngineStore, id: &str, object: &str, hint: Option<&st
                 now_ms,
                 request_id: format!("request-{id}"),
             },
-            &NO_FAULTS,
+            &NoFaults,
         )
         .expect("file thread");
     chats
         .send_message(
             &SendMessage {
                 workspace_id: WS.to_owned(),
-                thread_id: format!("thread-{id}"),
-                message_id: id.to_owned(),
                 author_kind: ChatActorKind::Agent,
                 author_display_name: "Nova".to_owned(),
-                author_owner_display_name: None,
                 author_user_id: None,
-                parent_message_id: None,
-                origin: None,
-                body: format!("Question {id}?"),
                 needs_decision: true,
-                options: Vec::new(),
-                option_details: Vec::new(),
-                attachments: Vec::new(),
-                automation: None,
-                author_agent_id: None,
-                author_reported: None,
-                work: None,
-                wake_agent_ids: Vec::new(),
-                now_ms,
-                request_id: None,
+                ..send_msg(
+                    &format!("thread-{id}"),
+                    id,
+                    None,
+                    &format!("Question {id}?"),
+                    now_ms,
+                )
             },
-            &NO_FAULTS,
+            &NoFaults,
         )
         .expect("ask on file");
 }
@@ -230,7 +206,7 @@ fn answered_and_deleted_questions_leave_the_list() {
                 now_ms: 40,
                 request_id: "resolve".to_owned(),
             },
-            &NO_FAULTS,
+            &NoFaults,
         )
         .expect("resolve");
     // A poll that outlives its message still names a deleted one.
@@ -252,7 +228,7 @@ fn answered_and_deleted_questions_leave_the_list() {
 fn direct_messages_placeholders_and_joined_groups_are_left_out() {
     let (_scratch, mut store) = store();
     let agent_chat = LinkedChatStore::new(&mut store)
-        .ensure_agent_channel(WS, "default", "My agent", 1, &NO_FAULTS)
+        .ensure_agent_channel(WS, "default", "My agent", 1, &NoFaults)
         .expect("agent chat")
         .channel_id;
     channel(&mut store, "direct", ChatChannelKind::Dm);
@@ -505,65 +481,4 @@ fn a_read_stopped_at_the_decision_limit_says_so() {
     assert!(!read(&mut store, None).truncated);
     sql(&mut store, &decisions(100_001, 100_001));
     assert!(read(&mut store, None).truncated);
-}
-
-/// Puts each seeded question on its own file, in a home of `files` files.
-fn seed_files(store: &mut EngineStore, files: i64, folder: &str) {
-    sql(
-        store,
-        &format!(
-            "INSERT INTO versioned_workspaces (workspace_id, main_version_id) \
-               VALUES ('home', 'main'); \
-             INSERT INTO versions (workspace_id, version_id, kind, name, created_at_ms) \
-               VALUES ('home', 'main', 'main', 'Main', 1); \
-             WITH RECURSIVE n(i) AS (SELECT 1 UNION ALL SELECT i+1 FROM n WHERE i<{files}) \
-             INSERT INTO file_objects (workspace_id, object_id, created_at_ms) \
-             SELECT 'home', printf('file-%07d', i), 1 FROM n; \
-             WITH RECURSIVE n(i) AS (SELECT 1 UNION ALL SELECT i+1 FROM n WHERE i<{files}) \
-             INSERT INTO path_aliases (workspace_id, version_id, path, object_id) \
-             SELECT 'home', 'main', printf('{folder}/%07d.md', i), printf('file-%07d', i) FROM n; \
-             UPDATE chat_threads SET channel_id=NULL, \
-               linked_object_id=replace(thread_id, 'seed-thread-', 'file-');"
-        ),
-    );
-}
-
-/// Run with `--ignored --nocapture` to measure the read on a large history.
-#[test]
-#[ignore = "manual measurement of the open question read"]
-fn measure_open_questions_on_a_large_history() {
-    for (decisions, open, files) in [
-        (1_000, 100, None),
-        (10_000, 1_000, None),
-        (100_000, 200, None),
-        (100_000, 10_000, None),
-        (100_001, 200, None),
-        (1_000, 200, Some((50_000, "notes"))),
-        // None is listed, so every file is looked up.
-        (10_000, 10_000, Some((50_000, ".dohc"))),
-    ] {
-        let (_scratch, mut store) = store();
-        seed(&mut store, decisions, open, "agent");
-        if let Some((files, folder)) = files {
-            seed_files(&mut store, files, folder);
-        }
-        let mut taken: Vec<Duration> = Vec::new();
-        let mut found = None;
-        for _ in 0..21 {
-            let started = Instant::now();
-            found = Some(read(&mut store, None));
-            taken.push(started.elapsed());
-        }
-        let first = taken[0];
-        taken.sort();
-        let found = found.expect("read");
-        println!(
-            "decisions={decisions} open={open} files={files:?} listed={} truncated={} \
-             first={first:?} p50={:?} max={:?}",
-            found.questions.len(),
-            found.truncated,
-            taken[10],
-            taken[20],
-        );
-    }
 }

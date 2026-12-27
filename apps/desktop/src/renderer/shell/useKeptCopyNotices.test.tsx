@@ -2,7 +2,7 @@
 import { act, cleanup, configure, renderHook, waitFor } from "@testing-library/react";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import type { KeptCopy, SaveKeptCopyResult } from "../../ipc/bridgeContract";
-import { keptCopyMessage, useKeptCopyNotices } from "./useKeptCopyNotices";
+import { useKeptCopyNotices } from "./useKeptCopyNotices";
 import { useShellError } from "./useShellError";
 
 configure({ asyncUtilTimeout: 10_000 });
@@ -15,9 +15,8 @@ afterEach(() => {
 
 function harness(initial: KeptCopy[]) {
   let kept = initial;
-  let more = false;
   const bridge = {
-    listKeptCopies: vi.fn(async () => ({ keptCopies: kept, more })),
+    listKeptCopies: vi.fn(async () => ({ keptCopies: kept, more: false })),
     saveKeptCopy: vi.fn(
       async ({ id }: { workspaceId: string; id: number }): Promise<SaveKeptCopyResult> => {
         const copy = kept.find((entry) => entry.id === id);
@@ -47,10 +46,6 @@ function harness(initial: KeptCopy[]) {
     bridge,
     openFile,
     result: rendered.result,
-    keep: (copies: KeptCopy[], past = false) => {
-      kept = copies;
-      more = past;
-    },
   };
 }
 
@@ -62,7 +57,6 @@ describe("useKeptCopyNotices", () => {
     expect(row.message).toBe(
       "Another program changed notes/a.md while dohc was saving it. dohc kept both copies.",
     );
-    expect(row.message).toBe(keptCopyMessage("notes/a.md"));
     expect(row.seen).toBe(false);
     expect(row.action?.label).toBe("Save copy");
 

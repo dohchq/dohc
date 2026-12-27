@@ -36,12 +36,8 @@ export interface WorkspaceDatabaseIpcDependencies<Event, Workspace> {
     input: {
       relativePath: string;
       edit: DatabaseEdit;
-      nowMs: number;
-      operationId: string;
     },
   ): Promise<unknown>;
-  now(): number;
-  createId(): string;
 }
 
 export function registerWorkspaceDatabaseIpcHandlers<Event, Workspace>(
@@ -90,8 +86,6 @@ export function registerWorkspaceDatabaseIpcHandlers<Event, Workspace>(
           await dependencies.edit(operation, {
             relativePath: input.relativePath,
             edit: input.edit,
-            nowMs: dependencies.now(),
-            operationId: dependencies.createId(),
           }),
         );
       },

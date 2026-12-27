@@ -345,6 +345,16 @@ it("keeps a release that could not write the file only while the queue it came f
         recovery: "cannot-write",
       },
     ]);
+  // A pause may have saved a package and then failed before consuming the queue.
+  // Saving the queue does not remove that record. It needs its own Save action.
+  const rows = await readOwnerLiveQuarantines(client, "handle", {
+    unwritten: [{ ...unwritten[0]!, retry: false }],
+    heads,
+  });
+  expect(rows.filter((row) => row.objectId === "q")).toMatchObject([
+    { outboxId: "outbox-q", recovery: "paused" },
+    { outboxId: null, recovery: "cannot-write" },
+  ]);
   expect(outboxes.reads.filter((read) => read.startsWith("recovery:"))).toEqual([
     "recovery:outbox-q",
     "recovery:outbox-restored",

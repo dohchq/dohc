@@ -3,19 +3,17 @@ import { createCipheriv, createHash, randomBytes } from "node:crypto";
 import {
   existsSync,
   mkdirSync,
-  mkdtempSync,
   readdirSync,
   readFileSync,
   rmSync,
   statSync,
   writeFileSync,
 } from "node:fs";
-import { createServer, type IncomingMessage, type Server } from "node:http";
-import { tmpdir } from "node:os";
+import { createServer, type Server } from "node:http";
 import { dirname, join, relative } from "node:path";
 import { createInterface } from "node:readline";
 import { DatabaseSync } from "node:sqlite";
-import { afterEach, describe, expect, it, vi } from "vitest";
+import { onTestFinished, describe, expect, it, vi } from "vitest";
 
 /** What each removed directory held at removal: what a run interrupted at that point would leave behind. */
 const removed = vi.hoisted(() => new Map<string, string[]>());
@@ -32,7 +30,8 @@ vi.mock("node:fs/promises", async (importOriginal) => {
 });
 
 import { datasetBlobPath } from "@dohc/app-backend-runtime/dataset-blobs";
-import { initializeRelayDeployment, openRelayDeployment } from "./relayDeployment";
+import { openRelayDeployment } from "./relayDeployment";
+import { deploymentFixture } from "./testing/deploymentFixture";
 import { checkRelayBackup, restoreRelayDeployment } from "./relayDeploymentRecovery";
 import {
   openRelaySnapshot,
@@ -44,19 +43,9 @@ import {
   type SnapshotStorage,
 } from "./relaySnapshot";
 
-const cleanups: (() => void | Promise<void>)[] = [];
-afterEach(async () => {
-  for (const cleanup of cleanups.splice(0).reverse()) await cleanup();
-});
 function fixture() {
-  const root = mkdtempSync(join(tmpdir(), "dohc-relay-snapshot-"));
-  cleanups.push(() => rmSync(root, { recursive: true, force: true }));
-  const input = {
-    configPath: join(root, "control", "deployment.json"),
-    relayPath: join(root, "relay", "relay.sqlite"),
-    continuityDirectory: join(root, "continuity"),
-  };
-  initializeRelayDeployment(input);
+  const input = deploymentFixture("dohc-relay-snapshot-");
+  const { root } = input;
   const state = join(root, "snapshots"),
     key = randomBytes(32);
   const options = {
@@ -66,7 +55,7 @@ function fixture() {
     release: "r",
     space: async () => ({ free: 1024 * gib, total: 1024 * gib }),
   };
-  return { ...input, root, state, key, options };
+  return { ...input, state, key, options };
 }
 const afterRun = ["snapshot.lock"];
 const gib = 1024 ** 3;
@@ -83,7 +72,10 @@ let stopped = false;
 process.stdin.on("end", () => { stopped = true; }).resume();
 (function write() {
   if (stopped) { db.close(); return; }
-  for (let i = 0; i < 1; i++) { db.exec("BEGIN IMMEDIATE"); const { stamp } = step.get(); evidence.run(stamp); db.exec("COMMIT"); }
+  db.exec("BEGIN IMMEDIATE");
+  const { stamp } = step.get();
+  evidence.run(stamp);
+  db.exec("COMMIT");
   console.log(db.prepare("SELECT stamp FROM sync_relay_continuity").get().stamp);
   setImmediate(write);
 })();`;
@@ -94,7 +86,7 @@ function startWriter(relayPath: string) {
     windowsHide: true,
   });
   const exited = new Promise<number | null>((resolve) => child.on("exit", resolve));
-  cleanups.push(async () => {
+  onTestFinished(async () => {
     if (child.exitCode === null) {
       child.kill();
       await exited;
@@ -121,21 +113,13 @@ function startWriter(relayPath: string) {
   };
 }
 
-interface StoredObject {
-  body: Buffer;
-  headers: IncomingMessage["headers"];
-}
 const skew = 15 * 60 * 1000;
 const amzTime = (value: string) =>
   Date.parse(value.replace(/^(\d{4})(\d{2})(\d{2})T(\d{2})(\d{2})(\d{2})Z$/, "$1-$2-$3T$4:$5:$6Z"));
 
-/**
- * Multipart S3 as the upload uses it. Each request is checked against its signature, its body
- * checksums, and a clock that advances 10 minutes per request.
- */
-async function fakeS3(behavior: { dropAfterBytes?: number; completeBody?: string } = {}) {
-  const objects = new Map<string, StoredObject>(),
-    uploads = new Map<string, Map<number, Buffer>>(),
+/** Interrupt part uploads, checking signed requests against a clock that advances ten minutes per request. */
+async function interruptedS3() {
+  const uploads = new Set<string>(),
     methods: string[] = [],
     received: Buffer[] = [];
   let clock = Date.parse("2026-10-17T00:00:00Z");
@@ -148,7 +132,7 @@ async function fakeS3(behavior: { dropAfterBytes?: number; completeBody?: string
     request.on("data", (chunk: Buffer) => {
       chunks.push(chunk);
       length += chunk.length;
-      if (behavior.dropAfterBytes !== undefined && length >= behavior.dropAfterBytes) {
+      if (request.method === "PUT" && length >= 1024) {
         received.push(Buffer.concat(chunks));
         request.socket.destroy();
       }
@@ -184,58 +168,36 @@ async function fakeS3(behavior: { dropAfterBytes?: number; completeBody?: string
         body.length !== Number(headers["content-length"])
       )
         return fail(400, "BadDigest");
-      const upload = uploads.get(query.uploadId!);
       if (request.method === "POST" && "uploads" in query) {
         // Upload ids may hold +, / and =, which the query must encode.
         const id = `${randomBytes(6).toString("base64")}+/=`;
-        uploads.set(id, new Map());
+        uploads.add(id);
         return response
           .writeHead(200)
           .end(
             `<InitiateMultipartUploadResult><UploadId>${id}</UploadId></InitiateMultipartUploadResult>`,
           );
       }
-      if (!upload) return fail(404, "NoSuchUpload");
+      if (!uploads.has(query.uploadId!)) return fail(404, "NoSuchUpload");
       if (request.method === "PUT") {
-        const part = Number(query.partNumber);
-        upload.set(part, body);
         return response.writeHead(200, { etag: `"${md5Hex(body)}"` }).end();
       }
       if (request.method === "DELETE") {
         uploads.delete(query.uploadId!);
         return response.writeHead(204).end();
       }
-      if (behavior.completeBody !== undefined)
-        return response.writeHead(200).end(behavior.completeBody);
-      const listed = [
-        ...body.toString().matchAll(/<PartNumber>(\d+)<\/PartNumber><ETag>([^<]+)<\/ETag>/g),
-      ];
-      if (
-        listed.length !== upload.size ||
-        listed.some(([, part], index) => Number(part) !== index + 1) ||
-        listed.some(([, part, etag]) => etag !== `"${md5Hex(upload.get(Number(part))!)}"`)
-      )
-        return fail(400, "InvalidPart");
-      objects.set(url.pathname, {
-        body: Buffer.concat(listed.map(([, part]) => upload.get(Number(part))!)),
-        headers,
-      });
-      uploads.delete(query.uploadId!);
-      // S3 holds a slow completion open with whitespace before the result.
-      response
-        .writeHead(200)
-        .end("  \n<CompleteMultipartUploadResult></CompleteMultipartUploadResult>");
+      return fail(400, "InvalidPart");
     });
   });
   await new Promise<void>((resolve) => server.listen(0, "127.0.0.1", resolve));
-  cleanups.push(() => new Promise<void>((resolve) => server.close(() => resolve())));
+  onTestFinished(() => new Promise<void>((resolve) => server.close(() => resolve())));
   const address = server.address() as { port: number };
   const storage: SnapshotStorage = {
     endpoint: new URL(`http://127.0.0.1:${address.port}`),
     bucket: "dohc-snapshots",
     ...credentials,
   };
-  return { storage, objects, uploads, methods, received, now: () => new Date(clock) };
+  return { storage, uploads, methods, received, now: () => new Date(clock) };
 }
 const md5Hex = (bytes: Uint8Array) => createHash("md5").update(bytes).digest("hex");
 const credentials = {
@@ -525,20 +487,18 @@ describe("sealed snapshot packages", () => {
 
 /** Uploads one fresh package in about three parts. */
 async function uploadInParts(
-  s3: Awaited<ReturnType<typeof fakeS3>>,
-  f = fixture(),
-  saved?: string,
+  s3: Awaited<ReturnType<typeof interruptedS3>>,
+  f: ReturnType<typeof fixture>,
 ) {
   const live = openRelayDeployment(f.configPath);
   try {
     live.storage.workspaces.claim({ workspaceId: "w", ownerUserId: "owner", createdAtMs: 1 });
     return await withRelaySnapshot(f.options, async (snapshot) => {
       const partBytes = Math.ceil(statSync(snapshot.path).size / 3);
-      const key = await uploadRelaySnapshot(snapshot, s3.storage, "daily", {
+      return uploadRelaySnapshot(snapshot, s3.storage, "daily", {
         now: s3.now,
         partBytes,
       });
-      return { key, saved: saved && (await saveRelaySnapshot(snapshot, saved)) };
     });
   } finally {
     live.storage.close();
@@ -547,10 +507,10 @@ async function uploadInParts(
 
 describe("off-site upload", () => {
   it("leaves no stored object after an interrupted upload, and the partial bytes do not verify", async () => {
-    const s3 = await fakeS3({ dropAfterBytes: 1024 }),
+    const s3 = await interruptedS3(),
       f = fixture();
     await expect(uploadInParts(s3, f)).rejects.toThrow();
-    expect(s3.objects.size).toBe(0);
+    expect(s3.methods.filter((method) => method.startsWith("POST "))).toEqual(["POST uploads"]);
     expect(s3.uploads.size).toBe(0);
     expect(s3.methods.at(-1)).toBe("DELETE uploadId");
     const partial = join(f.root, "partial.dohc-snapshot");

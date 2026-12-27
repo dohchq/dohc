@@ -401,7 +401,7 @@ fn nested1b_export_differential_witnesses() {
             if doc.lineage_epoch_tag().is_none() {
                 doc.validate_public_baseline(&doc.encode_full_state()).unwrap();
             }
-            json!({"nativeBase64": base64_encode(&doc.encode_full_state()), "witness": witness(doc)})
+            json!({"nativeBase64": STANDARD.encode(doc.encode_full_state()), "witness": witness(doc)})
         }).collect();
         rows.push(json!({"source": source, "canonical": canonical, "body": doc.canonical_content()["body"], "builders": builders}));
     }

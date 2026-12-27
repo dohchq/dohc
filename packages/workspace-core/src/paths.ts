@@ -1,3 +1,4 @@
+import { isAbsolutePathLike } from "@dohc/workspace-contracts/workspace-paths";
 import { SITE_SOURCE_CODE_EXT_RE } from "@dohc/workspace-contracts/domain-values";
 
 export function defaultWorkspaceRoot(homeDir: string): string {
@@ -5,11 +6,6 @@ export function defaultWorkspaceRoot(homeDir: string): string {
 }
 
 type FolderValidation = { ok: true } | { ok: false; reason: string };
-
-// POSIX absolute, Windows drive-qualified (C:\ or C:/), or UNC (\\server).
-function isAbsolutePathLike(path: string): boolean {
-  return path.startsWith("/") || /^[A-Za-z]:[\\/]/.test(path) || path.startsWith("\\\\");
-}
 
 const NOT_ABSOLUTE_REFUSAL = "attached folders must be absolute paths";
 
@@ -166,14 +162,8 @@ export function stateFolderOverlap(
 
 export type PathClassification = { kind: "database" } | { kind: "file" };
 
-const DATABASE_EXTENSIONS = [".sqlite", ".sqlite3", ".db"];
-
 export function classifyPath(relativePath: string): PathClassification {
-  const lower = relativePath.toLowerCase();
-  if (DATABASE_EXTENSIONS.some((ext) => lower.endsWith(ext))) {
-    return { kind: "database" };
-  }
-  return { kind: "file" };
+  return /\.(?:db|sqlite|sqlite3)$/i.test(relativePath) ? { kind: "database" } : { kind: "file" };
 }
 
 // The one extension -> media-type table (check-architecture-debt single-owner

@@ -7,7 +7,6 @@ import { dirname, join } from "node:path";
 import { execFileSync } from "node:child_process";
 import { fileURLToPath } from "node:url";
 import { build } from "esbuild";
-import { load } from "js-yaml";
 import { createInstalledAppCompiler } from "../src/workspaces/installedAppCompiler.ts";
 import { createInstalledDatasetCompiler } from "../src/workspaces/installedDatasetCompiler.ts";
 import {
@@ -18,23 +17,15 @@ import {
 } from "./stage-app-compiler.mjs";
 
 import { PINNED_NODE } from "./pinned-node.mjs";
-import { builderRequire } from "./electron-builder.testSupport.mjs";
-
-const { getFileMatchers, copyFiles } = builderRequire("app-builder-lib/out/fileMatcher.js");
+import { packageExtraResources } from "./electron-builder.testSupport.mjs";
 
 async function packageCompiler(sourceRoot, resourcesRoot) {
-  const config = load(await readFile(new URL("../electron-builder.yml", import.meta.url), "utf8"));
-  const extraResources = config.extraResources.filter(
+  await packageExtraResources(
+    sourceRoot,
+    resourcesRoot,
     (entry) =>
       entry.from === "resources/app-compiler" || entry.from.startsWith("resources/app-compiler/"),
   );
-  const matchers = getFileMatchers({ extraResources }, "extraResources", resourcesRoot, {
-    defaultSrc: sourceRoot,
-    globalOutDir: resourcesRoot,
-    customBuildOptions: {},
-    macroExpander: (value) => value,
-  });
-  await copyFiles(matchers);
 }
 
 test("staging refuses an unpinned executable without running it", async (t) => {

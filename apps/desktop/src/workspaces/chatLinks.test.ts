@@ -92,27 +92,23 @@ function harness(share = false) {
   };
 }
 describe("chat Links authority", () => {
-  it("admits the conversation before reading candidates; unknown and unreadable answer null", async () => {
+  it("returns null for an unknown conversation before reading candidates", async () => {
     const h = harness();
     h.store.listChannels.mockResolvedValue([]);
     expect(await h.read("w", { channelWireId: "missing" })).toBeNull();
-    expect(await h.read("w", { channelWireId: "wire" })).toBeNull();
     expect(h.store.linksPage).not.toHaveBeenCalled();
   });
-  it.each(["absent"] as const)(
-    "a chat grant never grants its %s file; omission has the empty page shape",
-    async (status) => {
-      const h = harness();
-      h.resolveEngineFiles.mockResolvedValue([{ status }] as never);
-      const denied = await h.read("w", { channelWireId: "wire" });
-      h.store.linksPage.mockResolvedValue({ ...raw(), entries: [] });
-      const empty = await h.read("w", { channelWireId: "wire" });
-      expect(denied).toEqual(empty);
-      expect(denied).toEqual({ ...raw(), entries: [] });
-      expect(h.present).not.toHaveBeenCalled();
-      expect(JSON.stringify(denied)).not.toMatch(/notes|object|secret|author|omitted|count/);
-    },
-  );
+  it("omitting an absent file gives the same page as an empty conversation", async () => {
+    const h = harness();
+    h.resolveEngineFiles.mockResolvedValue([{ status: "absent" }] as never);
+    const denied = await h.read("w", { channelWireId: "wire" });
+    h.store.linksPage.mockResolvedValue({ ...raw(), entries: [] });
+    const empty = await h.read("w", { channelWireId: "wire" });
+    expect(denied).toEqual(empty);
+    expect(denied).toEqual({ ...raw(), entries: [] });
+    expect(h.present).not.toHaveBeenCalled();
+    expect(JSON.stringify(denied)).not.toMatch(/notes|object|secret|author|omitted|count/);
+  });
   it("refuses unknown authority instead of returning a partial success", async () => {
     const h = harness();
     h.requireChatScope.mockRejectedValue(new Error("unknown authority"));
@@ -164,9 +160,11 @@ it("binds continuation scope to authority between pages and preserves engine ref
   );
 });
 
-it.each([".dohc/private.md"])("omits reserved or escaping resolved paths: %s", async (path) => {
+it("omits reserved resolved paths", async () => {
   const h = harness();
-  h.resolveEngineFiles.mockResolvedValue([{ status: "found", objectId: "object", path }]);
+  h.resolveEngineFiles.mockResolvedValue([
+    { status: "found", objectId: "object", path: ".dohc/private.md" },
+  ]);
   expect(await h.read("w", { channelWireId: "wire" })).toMatchObject({ entries: [] });
   expect(h.present).not.toHaveBeenCalled();
 });

@@ -1,6 +1,6 @@
 import { createHash } from "node:crypto";
 import type { Dirent } from "node:fs";
-import { lstat, mkdir, open, readdir, realpath, utimes } from "node:fs/promises";
+import { mkdir, open, readdir, realpath, utimes } from "node:fs/promises";
 import { dirname, join, resolve } from "node:path";
 import { AUTOMATIONS_FILE_NAME } from "@dohc/automation-executor/collection-automations";
 import { parseAutomationsFile, writeAutomationsFile } from "@dohc/workspace-contracts/automations";
@@ -9,6 +9,7 @@ import { isFolderMarkerPath } from "@dohc/security-contract/access-rules";
 import { resolveEffectivePolicy } from "@dohc/security-contract/effective-policy";
 import { isCanvasLayoutPath } from "../canvasFolder";
 import { isInsideOrUnknown } from "../security/pathContainment";
+import { entryExists } from "./diskSpelling";
 import { historyPathAdmission, readWorkspaceEnginePolicy } from "./workspaceEnginePolicyFile";
 import { resolveWorkspaceMetadataDir } from "./workspaceMetadata";
 
@@ -248,15 +249,6 @@ export function automationsSwitchedOff(text: string): string | null {
     : null;
 }
 
-const exists = (path: string) =>
-  lstat(path).then(
-    () => true,
-    (error: NodeJS.ErrnoException) => {
-      if (error.code === "ENOENT" || error.code === "ENOTDIR") return false;
-      throw error;
-    },
-  );
-
 /**
  * A copy inside another workspace would sync or be shared with it. Checks the
  * folders dohc lists and any workspace folder above it that dohc doesn't list.
@@ -271,7 +263,7 @@ export async function assertSeparateDestination(
     );
   let above = resolve(destination);
   const missing: string[] = [];
-  while (!(await exists(above)) && dirname(above) !== above) {
+  while (!(await entryExists(above)) && dirname(above) !== above) {
     missing.unshift(above.slice(dirname(above).length).replace(/^[\\/]+/u, ""));
     above = dirname(above);
   }
@@ -290,6 +282,6 @@ export async function assertSeparateDestination(
   // The new folder's own record is not another workspace's.
   for (let at = real; dirname(at) !== at;) {
     at = dirname(at);
-    if (await exists(join(at, ".dohc", "manifest.json"))) throw refuse();
+    if (await entryExists(join(at, ".dohc", "manifest.json"))) throw refuse();
   }
 }

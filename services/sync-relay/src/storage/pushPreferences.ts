@@ -12,9 +12,10 @@ import {
   type PushMessage,
 } from "../chatMessageInterest";
 import { badRequest, notFound } from "../errors";
-import { accountIsFenced, workspaceIsDeleted } from "./accountDeletion";
+import { workspaceIsDeleted } from "./accountDeletion";
 import type { StorageContext } from "./context";
-import { PUSH_REVOKED_SESSIONS } from "./pushSchema";
+import { assertMayBind } from "./pushDevices";
+import { matchesSchemaSql } from "./schemaComparison";
 import type { SqliteDb } from "./types";
 
 export const PUSH_ALERT_PREFERENCES = "sync_relay_phone_alert_preferences";
@@ -54,7 +55,6 @@ const PREFERENCES_SCHEMA = {
   ON sync_relay_phone_muted_workspaces(workspace_id)`,
 } as const;
 
-const normalize = (sql: string) => sql.trim().replace(/;$/u, "").replace(/\s+/gu, " ");
 const marked = (db: SqliteDb) =>
   db.prepare("SELECT 1 FROM sync_relay_migrations WHERE migration_id = ?").get(MARKER) !==
   undefined;
@@ -62,7 +62,7 @@ const marked = (db: SqliteDb) =>
 function assertSchema(db: SqliteDb): void {
   for (const [name, sql] of Object.entries(PREFERENCES_SCHEMA)) {
     const row = db.prepare("SELECT sql FROM sqlite_schema WHERE name = ?").get(name);
-    if (typeof row?.sql !== "string" || normalize(row.sql) !== normalize(sql))
+    if (!matchesSchemaSql(row?.sql, sql))
       throw new Error("push preferences schema is missing or damaged");
   }
 }
@@ -212,7 +212,7 @@ export function updatePushNotificationPreferences(
   storage: StorageContext,
   input: UpdatePushPreferencesInput,
 ): PushNotificationPreferences {
-  const { userId, sessionId, patch, nowMs } = input;
+  const { userId, patch, nowMs } = input;
   let quietHours = patch.quietHours;
   if (quietHours) {
     const timeZone = canonicalTimeZoneName(quietHours.timeZone);
@@ -222,17 +222,7 @@ export function updatePushNotificationPreferences(
 
   return storage.tx(() => {
     const db = storage.db;
-    if (
-      accountIsFenced(storage, userId) ||
-      db
-        .prepare(
-          `SELECT 1 FROM ${PUSH_REVOKED_SESSIONS}
-          WHERE session_id = ? AND account_user_id = ? AND expires_at_ms > ?`,
-        )
-        .get(sessionId, userId, nowMs)
-    )
-      throw notFound();
-
+    assertMayBind(storage, input);
     if (patch.workspaceMute !== undefined) {
       const { workspaceId, muted } = patch.workspaceMute;
       if (

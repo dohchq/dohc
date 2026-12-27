@@ -11,7 +11,7 @@ import {
 import { DEMO_PAGES, DEMO_WORKSPACE_NAME } from "../../site/src/demoWorkspace";
 import { DEFAULT_USER_SETTINGS } from "../src/settings/userSettings";
 import { USER_SETTINGS_FILE } from "../src/settings/userSettingsStore";
-import { desktopRoot, launchDesktopApp } from "./helpers/desktopApp";
+import { desktopRoot, launchDesktopApp, waitForPaintedFrames } from "./helpers/desktopApp";
 import { runDohcCli, waitForCliEndpoint } from "./helpers/dohcCli";
 import {
   cameraStill,
@@ -47,9 +47,7 @@ async function setTheme(desktop: Desktop, theme: Theme): Promise<void> {
   );
   await expect.poll(() => desktop.page.evaluate(settledIn(theme))).toBe(true);
   await expect.poll(() => inApp(desktop, settledIn(theme))).toBe("true");
-  await desktop.page.evaluate(
-    () => new Promise((done) => requestAnimationFrame(() => requestAnimationFrame(done))),
-  );
+  await waitForPaintedFrames(desktop.page);
 }
 
 async function inApp(desktop: Desktop, script: string): Promise<string | null> {

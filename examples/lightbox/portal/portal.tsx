@@ -1,7 +1,7 @@
 import { useEffect, useMemo, useRef, useState, type FormEvent, type KeyboardEvent } from "react";
 import { createRoot } from "react-dom/client";
 import { AppProvider, useApp } from "dohc/app";
-import { ArrowDown, Check, Heart, MessageSquare } from "dohc/icons";
+import { Aperture, Columns2, ArrowDown, Check, Heart, MessageSquare } from "dohc/icons";
 import {
   errorMessage,
   formatDay,
@@ -14,7 +14,6 @@ import {
   type Gallery,
   type Note,
 } from "./api";
-import { ApertureGlyph, CompareGlyph } from "./glyphs";
 import type { NoteRules } from "./notes";
 import { Photo, useSize, type FileAccess } from "./photo";
 import { sceneUrl } from "./scenes";
@@ -43,7 +42,7 @@ function saveCode(code: string) {
 function Brand() {
   return (
     <span className="pt-brand">
-      <ApertureGlyph size={16} strokeWidth={1.5} />
+      <Aperture size={16} strokeWidth={1.5} aria-hidden="true" />
       <span>Lightbox</span>
     </span>
   );
@@ -692,7 +691,7 @@ function ClientGallery({
           disabled={shown.length < 2}
           onClick={() => setChoosing(choosing ? null : [])}
         >
-          <CompareGlyph size={15} />
+          <Columns2 size={15} strokeWidth={1.75} aria-hidden="true" />
           <span className="pt-tab-action-text">Compare</span>
         </button>
       </nav>

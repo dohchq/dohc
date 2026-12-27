@@ -58,11 +58,11 @@ import { INBOX_COLLECTION_PATH } from "@dohc/workspace-contracts/inbox";
 import { OfflineBand } from "../notices/OfflineBand";
 import { shownProblem } from "../server/client";
 import { captureTitle, type QueuedCapture } from "../server/captureQueue";
-import { canWriteFiles, isLifecycleManagedPath } from "../server/fileWrites";
+import { canWriteFiles } from "../server/fileWrites";
 import { appName, type PhoneApp } from "../server/phoneApps";
 import { createSketch } from "../server/phoneSketches";
 import { views, type ReadProblem } from "../server/workspaceData";
-import { allSketchRows, uniqueSketchPath } from "../sketches/sketchList";
+import { uniqueSketchPath } from "../sketches/sketchList";
 import { useExpectSketch } from "../sketches/useExpectSketch";
 import { useTheme } from "../theme";
 import { pressFill, pressOpacity, ripple, TOUCH } from "../touch";
@@ -83,7 +83,6 @@ import {
   keepHomeItems,
   NO_HOME_ITEMS,
   revealedPages,
-  unsentOnly,
   withUnsent,
   type HomeItem,
   type HomeRow,
@@ -364,15 +363,14 @@ function Files({
     [state.value, docCollectionPaths, names],
   );
   const rows = useMemo(
-    () => (homeTree ? flattenHomeTree(homeTree, expanded, showAllOthers) : null),
-    [homeTree, expanded, showAllOthers],
+    () => (homeTree ? flattenHomeTree(homeTree, expanded, showAllOthers, showAllSketches) : null),
+    [homeTree, expanded, showAllOthers, showAllSketches],
   );
   const openRowActions = useCallback(
     (item: EditableRow) =>
       openActions({ title: item.name, path: item.path, objectId: item.objectId }),
     [openActions],
   );
-  const canOpenSketch = data !== null;
   const canCreateSketch =
     data !== null && rows !== null && !state.fromCache && state.problem === null;
   useEffect(() => () => createAbort.current?.abort(), []);
@@ -388,12 +386,11 @@ function Files({
     (row: HomeRow) => {
       if (row.kind === "folder") toggle(setExpanded, row.path);
       else if (row.kind === "page") router.push(fileRoute("page", workspaceId, row.path));
-      else if (row.kind === "sketch" && canOpenSketch)
-        router.push(fileRoute("sketch", workspaceId, row.path));
+      else if (row.kind === "sketch") router.push(fileRoute("sketch", workspaceId, row.path));
       else if (row.kind === "other")
         router.push(fileRoute("file", workspaceId, row.path, { objectId: row.objectId }));
     },
-    [router, toggle, canOpenSketch, workspaceId],
+    [router, toggle, workspaceId],
   );
   const startNewSketch = useCallback(async () => {
     if (!data || !canCreateSketch || creatingSketch) return;
@@ -439,20 +436,12 @@ function Files({
     sketchFailure,
     startNewSketch,
   );
-  const shownSketches = useMemo(
-    () =>
-      showAllSketches && state.value
-        ? allSketchRows(state.value, names)
-        : (rows?.sketches.shown ?? []),
-    [showAllSketches, state.value, rows, names],
-  );
-  useExpectSketch(canOpenSketch && shownSketches.length > 0);
+  useExpectSketch((rows?.sketches.count ?? 0) > 0);
   const pressInRow = useCallback(
     (row: HomeRow) => {
       if (row.kind === "page") data?.prefetch(views.page(row.path));
-      else if (row.kind === "sketch" && canOpenSketch) data?.prefetch(views.sketch(row.path));
     },
-    [data, canOpenSketch],
+    [data],
   );
   const prefetchApp = useCallback(
     (publicationId: string) => {
@@ -480,10 +469,6 @@ function Files({
   const groupedApps = useMemo(
     () => (appsState.apps ? appGroups(appsState.apps) : null),
     [appsState.apps],
-  );
-  const unsentApps = useMemo(
-    () => (groupedApps ? unsentOnly(groupedApps, appsState.unsent) : []),
-    [groupedApps, appsState.unsent],
   );
   const focused = useIsFocused();
   useEffect(() => {
@@ -534,18 +519,13 @@ function Files({
         pendingCaptures,
         refusedCaptures,
         apps: groupedApps,
-        unsentApps,
         unsentKeys: appsState.unsent,
         appsFailed: appsFailedShown,
         rows,
         filesFailed,
-        sketches: shownSketches,
-        showAllSketches,
         canCreateSketch,
         creatingSketch,
-        canOpenSketch,
         canEditFiles,
-        managed: isLifecycleManagedPath,
         deletingPath,
         collections: collectionsList,
         documentCollections,
@@ -557,16 +537,12 @@ function Files({
     pendingCaptures,
     refusedCaptures,
     groupedApps,
-    unsentApps,
     appsState.unsent,
     appsFailedShown,
     rows,
     filesFailed,
-    shownSketches,
-    showAllSketches,
     canCreateSketch,
     creatingSketch,
-    canOpenSketch,
     canEditFiles,
     deletingPath,
     collectionsList,
@@ -695,8 +671,7 @@ function Files({
             <Row
               row={item.row}
               onPress={press}
-              {...(item.pressIn ? { onPressIn: pressInRow } : {})}
-              openable={item.openable}
+              onPressIn={pressInRow}
               {...(item.actions ? { onActions: openRowActions } : {})}
               busy={item.busy}
             />
@@ -942,14 +917,12 @@ const Row = memo(function Row({
   row,
   onPress,
   onPressIn,
-  openable,
   onActions,
   busy,
 }: {
   row: HomeRow;
   onPress(row: HomeRow): void;
   onPressIn?(row: HomeRow): void;
-  openable?: boolean;
   onActions?(row: EditableRow): void;
   busy?: boolean;
 }) {
@@ -958,7 +931,6 @@ const Row = memo(function Row({
     onPressIn: () => onPressIn?.(row),
     onPress: () => onPress(row),
   });
-  const listed = row.kind === "sketch" && !openable;
   const depth = row.kind === "folder" || row.kind === "page" ? row.depth : 0;
   const Icon = row.kind === "folder" ? (row.open ? FolderOpen : Folder) : kindIcon(row.path);
   const content = (
@@ -971,7 +943,7 @@ const Row = memo(function Row({
         ) : null}
       </View>
       <Icon size={18} color={row.kind === "folder" ? theme.ink : theme.subtle} strokeWidth={1.9} />
-      <Text style={[styles.name, { color: listed ? theme.muted : theme.ink }]} numberOfLines={1}>
+      <Text style={[styles.name, { color: theme.ink }]} numberOfLines={1}>
         {row.name}
       </Text>
       {(row.kind === "sketch" || row.kind === "other") && row.folder ? (
@@ -1004,15 +976,7 @@ const Row = memo(function Row({
     { paddingLeft: 8 + depth * 20, paddingRight: actionButton ? 4 : 16 },
     actionButton ? styles.rowMain : null,
   ];
-  const main = listed ? (
-    <View
-      style={style}
-      accessible
-      accessibilityLabel={row.folder ? `${row.name}, ${row.folder}` : row.name}
-    >
-      {content}
-    </View>
-  ) : (
+  const main = (
     <Pressable
       {...press.handlers}
       android_ripple={ripple(theme)}

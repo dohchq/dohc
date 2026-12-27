@@ -132,20 +132,20 @@ describe("link spelling", () => {
 });
 
 describe("a Markdown edit beside a short link", () => {
-  it.each([["See https://a.example then old\n", "See https://a.example then new *x*\n"]])(
-    "replaces only the text asked for in %j and keeps the link's spelling",
-    (markdown, edited) => {
-      const doc = markdownToYDoc(markdown, { linkSpelling: true });
-      const update = documentEditUpdate(
-        Y.encodeStateAsUpdate(doc),
-        { find: "old", replacement: "new *x*" },
-        { keepBlocks: true },
-      )!;
-      Y.applyUpdate(doc, update);
-      expect(yDocToMarkdown(doc)).toBe(edited);
-      doc.destroy();
-    },
-  );
+  it("replaces text next to a bare link and keeps the link spelling", () => {
+    const markdown = "See https://a.example then old\n";
+    const edited = "See https://a.example then new *x*\n";
+
+    const doc = markdownToYDoc(markdown, { linkSpelling: true });
+    const update = documentEditUpdate(
+      Y.encodeStateAsUpdate(doc),
+      { find: "old", replacement: "new *x*" },
+      { keepBlocks: true },
+    )!;
+    Y.applyUpdate(doc, update);
+    expect(yDocToMarkdown(doc)).toBe(edited);
+    doc.destroy();
+  });
 
   it("still changes a short link whose destination the edit changes", () => {
     const doc = markdownToYDoc("See https://a.example then old\n", { linkSpelling: true });

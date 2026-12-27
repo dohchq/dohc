@@ -4,9 +4,33 @@ import { createRoot } from "react-dom/client";
 import { describe, expect, it } from "vitest";
 import { MarkdownContent } from "./MarkdownContent";
 import { MARKDOWN_SANITIZE_CONFIG, renderSafeMarkdown } from "./markdown";
-import { resolveSharedImage, type SharedFile } from "./model";
+import { resolveSharedFile, resolveSharedImage, type SharedFile } from "./model";
 
 describe("renderSafeMarkdown", () => {
+  it("resolves relative links and images under literal folder names", () => {
+    const file: SharedFile = {
+      path: "a #?%20/b.png",
+      blobSha256: "a".repeat(64),
+      contentKind: "binary",
+    };
+    const files = new Map([[file.path, file]]);
+    expect(resolveSharedFile("b.png", "a #?%20/a.md", files)).toBe(file);
+    expect(resolveSharedImage("b.png", "a #?%20/a.md", files, "session")).toContain(
+      file.blobSha256,
+    );
+  });
+
+  it("keeps shared heading links and numbers the first repeat from one", () => {
+    const html = renderSafeMarkdown(
+      "# Plan\n# Plan\n[Next](B.md#plan-1) [[B#plan-1]] [Missing](C.md#plan)",
+      undefined,
+      (path) => (path === "B.md" ? "Team #1/B.md" : null),
+    );
+    expect(html).toContain('id="h-plan-1"');
+    expect(html.split('href="/Team%20%231/B.md#plan-1"')).toHaveLength(3);
+    expect(html).not.toContain("C.md");
+  });
+
   it("renders hostile Markdown inert in the viewer component", async () => {
     const markdown = `
 # Shared note

@@ -1,3 +1,4 @@
+import { liveStopError, readLiveStopRefusal } from "./liveEditingStop";
 import { CollectionsRefusalError } from "../workspaces/collectionsHolder";
 import { readFileSync } from "node:fs";
 import { describe, expect, it } from "vitest";
@@ -28,10 +29,28 @@ const engineCodes = [
 ].map((match) => match[1]!);
 
 describe("error words", () => {
+  it("keeps Stop details in main and sends the reason and server state to the window", () => {
+    const refusal = { code: "host-not-loaded", sessionHost: "starting" } as const;
+    const error = liveStopError(refusal);
+    expect(readLiveStopRefusal(error)).toEqual(refusal);
+    const received = acrossIpc(error);
+    expect(readError(received).words).toBe(error.message);
+    expect(error.message).toMatch(/^Live editing did not stop\..*Server: starting$/);
+    expect(received.message).not.toContain("LiveStopRefusal");
+  });
+
   it("has words, or the caller's words by decision, for every code the engine refuses with", () => {
     expect(engineCodes.length).toBeGreaterThan(30);
     const refusals = ERROR_WORDS.DaemonRefusalError!;
     expect(engineCodes.filter((code) => !Object.hasOwn(refusals, code))).toEqual([]);
+  });
+
+  it("explains what a pending upload needs before an action can finish", () => {
+    const error = Object.assign(new Error("relay-large-files-unsupported"), {
+      name: "DaemonRefusalError",
+      wireCode: "RELAY_METHOD_NOT_ALLOWED",
+    });
+    expect(readError(acrossIpc(error)).words).toContain("allow files over 10 MB");
   });
 
   it("tells a refused action from one that failed after crossing IPC", () => {

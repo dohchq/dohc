@@ -8,7 +8,7 @@ import {
 } from "@dohc/workspace-contracts/links";
 import { errorMessage } from "./workspaceError";
 import type { ShareUnconfirmedChanges } from "./shareViewInfo";
-import { createHash } from "node:crypto";
+import { sha256Hex } from "@dohc/workspace-core/hash";
 import { resolve } from "node:path";
 import {
   classifyPath,
@@ -354,6 +354,7 @@ type ActiveShareViewFilesTarget = ResolvedShareViewFilesTarget & {
 };
 
 export type PreparedShareViewFilesMount = ActiveShareViewFilesTarget & {
+  receivedIdentity?: import("./workspaceFileReferenceScopes").ReceivedReferencePin;
   kind: "mount";
   mountLabel: string;
   relayUrl: string;
@@ -394,12 +395,6 @@ function samePath(left: string, right: string): boolean {
   return resolve(left) === resolve(right);
 }
 
-function targetKey(target: ShareViewFilesTarget): string {
-  return target.kind === "standalone"
-    ? `standalone:${target.workspaceId}`
-    : `mount:${target.workspaceId}:${target.shareId}`;
-}
-
 function assertSameTarget(
   expected: ResolvedShareViewFilesTarget,
   current: ResolvedShareViewFilesTarget,
@@ -413,13 +408,11 @@ function assertSameTarget(
     !samePath(expected.rootPath, current.rootPath) ||
     !samePath(expected.schedulingRootPath, current.schedulingRootPath)
   ) {
-    throw new Error(
-      `Received-share target changed while ${targetKey({
-        kind: expected.kind,
-        workspaceId: expected.workspaceId,
-        ...(expected.kind === "mount" ? { shareId: expected.shareId } : {}),
-      } as ShareViewFilesTarget)} was waiting. Retry the operation.`,
-    );
+    const key =
+      expected.kind === "mount"
+        ? `mount:${expected.workspaceId}:${expected.shareId}`
+        : `standalone:${expected.workspaceId}`;
+    throw new Error(`Received-share target changed while ${key} was waiting. Retry the operation.`);
   }
 }
 
@@ -429,6 +422,25 @@ function assertActiveTarget(
   if (target.shareId === null) {
     throw new SharePinInvalidError(target.workspaceId);
   }
+}
+
+function standaloneCapture(
+  target: ActiveShareViewFilesTarget,
+  store: ShareViewFilesStore,
+  lease: WorkspaceOperationLease,
+) {
+  return {
+    rootDir: target.rootPath,
+    workspaceId: target.storeWorkspaceId,
+    store,
+    pinnedSelector: target.grantedSelector,
+    reach: target.reach,
+    editingNotReady: target.editingNotReady,
+    shareId: target.shareId,
+    ended: target.ended,
+    workspaceLease: lease,
+    preservedPaths: target.unsavedPaths,
+  };
 }
 
 function writableSelector(target: ActiveShareViewFilesTarget, writer: ShareViewWriter | undefined) {
@@ -664,12 +676,12 @@ function changeIsFullyApplied(
   switch (change.kind) {
     case "save": {
       const path = normalizedWritePath(change.path);
-      const expected = createHash("sha256").update(change.text).digest("hex");
+      const expected = sha256Hex(change.text);
       return path !== null && after.get(path)?.sha256 === expected;
     }
     case "create": {
       const path = normalizedMaterializePath(change.path);
-      const expected = createHash("sha256").update(change.initialText).digest("hex");
+      const expected = sha256Hex(change.initialText);
       return path !== null && after.get(path)?.sha256 === expected;
     }
     case "move": {
@@ -712,7 +724,7 @@ function committedValueAfterFailure(
     case "save":
       return {
         status: "written",
-        contentHash: createHash("sha256").update(change.text).digest("hex"),
+        contentHash: sha256Hex(change.text),
       };
     case "create":
       return normalizedMaterializePath(change.path) ?? change.path;
@@ -797,19 +809,10 @@ export function createShareViewFiles(dependencies: ShareViewFilesDependencies): 
     }
     const store = dependencies.openStore(target);
     const divergenceScopes = localDivergenceScopes(change);
-    if (target.kind === "standalone" && divergenceScopes.length > 0) {
+    if (divergenceScopes.length > 0) {
       const captured = await lifecycle.captureStandalone({
-        rootDir: target.rootPath,
-        workspaceId: target.storeWorkspaceId,
-        store,
-        pinnedSelector: target.grantedSelector,
-        reach: target.reach,
-        editingNotReady: target.editingNotReady,
-        shareId: target.shareId,
-        ended: target.ended,
+        ...standaloneCapture(target, store, lease),
         paths: divergenceScopes,
-        preservedPaths: target.unsavedPaths,
-        workspaceLease: lease,
       });
       await recordRecoveredPaths(target, captured);
       assertShareChangesJournalable(captured.unjournalablePaths);
@@ -823,7 +826,6 @@ export function createShareViewFiles(dependencies: ShareViewFilesDependencies): 
       });
     }
     const before = await canonicalSnapshot(store, target.storeWorkspaceId, change);
-    const storeResolver = () => store;
     const fileChanges = createShareViewFileChanges(owner);
     try {
       let value: ShareViewFileChangeValue;
@@ -833,7 +835,7 @@ export function createShareViewFiles(dependencies: ShareViewFilesDependencies): 
             relativePath: change.path,
             text: change.text,
             expectedContentHash: change.expectedContentHash,
-            shareViewStore: storeResolver,
+            store,
             assertAdmitted,
           });
           break;
@@ -841,7 +843,7 @@ export function createShareViewFiles(dependencies: ShareViewFilesDependencies): 
           value = await fileChanges.createFile({
             relativePath: change.path,
             initialText: change.initialText,
-            shareViewStore: storeResolver,
+            store,
             assertAdmitted,
           });
           break;
@@ -849,14 +851,14 @@ export function createShareViewFiles(dependencies: ShareViewFilesDependencies): 
           value = await fileChanges.movePath({
             fromPath: change.fromPath,
             toPath: change.toPath,
-            shareViewStore: storeResolver,
+            store,
             assertAdmitted,
           });
           break;
         case "delete":
           value = await fileChanges.deletePath({
             relativePath: change.path,
-            shareViewStore: storeResolver,
+            store,
             assertAdmitted,
           });
           break;
@@ -865,7 +867,7 @@ export function createShareViewFiles(dependencies: ShareViewFilesDependencies): 
             absolutePaths: change.absolutePaths,
             screenAgainstRoots: change.screenAgainstRoots,
             targetDir: change.targetDir,
-            shareViewStore: storeResolver,
+            store,
             assertAdmitted,
             assertPathAllowed: assertWritable,
           });
@@ -958,16 +960,7 @@ export function createShareViewFiles(dependencies: ShareViewFilesDependencies): 
     }
     const store = dependencies.openStore(target);
     const standaloneCaptureInput = () => ({
-      rootDir: target.rootPath,
-      workspaceId: target.storeWorkspaceId,
-      store,
-      pinnedSelector: target.grantedSelector,
-      reach: target.reach,
-      editingNotReady: target.editingNotReady,
-      shareId: target.shareId,
-      ended: target.ended,
-      workspaceLease: lease,
-      preservedPaths: target.unsavedPaths,
+      ...standaloneCapture(target, store, lease),
       bestEffort: target.unsavedPaths === null || (target.unsavedPaths?.length ?? 0) > 0,
     });
     const capture = () =>
@@ -1041,48 +1034,30 @@ export function createShareViewFiles(dependencies: ShareViewFilesDependencies): 
           notAsked = true;
           outcome = localOutcome(localChanges > 0 ? "updated" : "unchanged");
         } else {
-          const pull: Parameters<
-            ReturnType<typeof createShareViewLifecycle>["refreshOnce"]
-          >[0]["pull"] = async (input) =>
-            dependencies.pull(target, relay, {
-              grantedSelector: input.grantedSelector,
-              recordRefusals: input.recordRefusals,
-              recordCollisions: input.recordCollisions,
-              recordChangedPaths: input.recordChangedPaths,
-              shareStands: input.shareStands,
-            });
-          const recordRefusals = async (refusals: ShareViewRefusal[]) =>
-            dependencies.recordRefusals(target, refusals);
-
+          const refresh: Parameters<typeof lifecycle.refreshCaptured>[0] = {
+            rootDir: target.rootPath,
+            workspaceId: target.storeWorkspaceId,
+            relay,
+            shareId: target.shareId,
+            pull: async (input) =>
+              dependencies.pull(target, relay, {
+                grantedSelector: input.grantedSelector,
+                recordRefusals: input.recordRefusals,
+                recordCollisions: input.recordCollisions,
+                recordChangedPaths: input.recordChangedPaths,
+                shareStands: input.shareStands,
+              }),
+            store,
+            pinnedSelector: target.grantedSelector,
+            recordRefusals: async (refusals) => dependencies.recordRefusals(target, refusals),
+            captured: recovered,
+            preservedPaths: target.unsavedPaths,
+            onPullCommitted,
+          };
           outcome =
             target.kind === "standalone"
-              ? await lifecycle.reconcileStandalone({
-                  rootDir: target.rootPath,
-                  workspaceId: target.storeWorkspaceId,
-                  relay,
-                  shareId: target.shareId,
-                  pull,
-                  store,
-                  pinnedSelector: target.grantedSelector,
-                  recordRefusals,
-                  captured: recovered,
-                  preservedPaths: target.unsavedPaths,
-                  onPullCommitted,
-                  onKeptEdits,
-                })
-              : await lifecycle.refreshCaptured({
-                  rootDir: target.rootPath,
-                  workspaceId: target.storeWorkspaceId,
-                  relay,
-                  shareId: target.shareId,
-                  pull,
-                  store,
-                  pinnedSelector: target.grantedSelector,
-                  recordRefusals,
-                  captured: recovered,
-                  preservedPaths: target.unsavedPaths,
-                  onPullCommitted,
-                });
+              ? await lifecycle.reconcileStandalone({ ...refresh, onKeptEdits })
+              : await lifecycle.refreshCaptured(refresh);
         }
       }
       if ("ok" in outcome ? outcome.ok && outcome.status === "ended" : outcome.status === "ended") {
@@ -1109,19 +1084,9 @@ export function createShareViewFiles(dependencies: ShareViewFilesDependencies): 
     target: ActiveShareViewFilesTarget,
     captured: CaptureSharedViewLocalDivergenceOutcome,
   ): Promise<void> {
-    const remaining = captured.remainingPreservedPaths;
-    if (
-      target.kind !== "standalone" ||
-      target.unsavedPaths === undefined ||
-      remaining === undefined
-    )
-      return;
-    const paths = remaining;
-    if (
-      target.unsavedPaths !== null &&
-      JSON.stringify(target.unsavedPaths) === JSON.stringify(paths)
-    )
-      return;
+    const paths = captured.remainingPreservedPaths;
+    if (target.unsavedPaths === undefined || paths === undefined) return;
+    if (JSON.stringify(target.unsavedPaths) === JSON.stringify(paths)) return;
     await dependencies.updateUnsavedPaths(target, paths);
     target.unsavedPaths = paths;
   }
@@ -1130,7 +1095,7 @@ export function createShareViewFiles(dependencies: ShareViewFilesDependencies): 
     target: ActiveShareViewFilesTarget,
   ): Promise<ShareUnconfirmedChanges> {
     const grant = recordedShareSelector(target.grantedSelector);
-    if (!grant || !target.shareId) throw new SharePinInvalidError(target.shareId ?? "");
+    if (!grant || !target.shareId) throw new SharePinInvalidError(target.shareId);
     return dependencies.openStore(target).listUnconfirmedSharePaths({
       workspaceId: target.storeWorkspaceId,
       shareId: target.shareId,
@@ -1142,21 +1107,11 @@ export function createShareViewFiles(dependencies: ShareViewFilesDependencies): 
     lease: WorkspaceOperationLease,
     target: ActiveShareViewFilesTarget,
   ): Promise<string[] | null> {
-    if (target.kind !== "standalone")
-      return target.unsavedPaths === null ? null : (target.unsavedPaths ?? []);
+    if (target.kind !== "standalone") return [];
     try {
       return await withOwnerCapability(lease, target, async (owner) => {
         const captured = await createShareViewLifecycle(owner).captureStandalone({
-          rootDir: target.rootPath,
-          workspaceId: target.storeWorkspaceId,
-          store: dependencies.openStore(target),
-          pinnedSelector: target.grantedSelector,
-          reach: target.reach,
-          editingNotReady: target.editingNotReady,
-          shareId: target.shareId,
-          ended: target.ended,
-          workspaceLease: lease,
-          preservedPaths: target.unsavedPaths,
+          ...standaloneCapture(target, dependencies.openStore(target), lease),
           bestEffort: true,
         });
         return [

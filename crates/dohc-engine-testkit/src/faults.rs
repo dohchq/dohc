@@ -12,7 +12,7 @@
 
 use dohc_engine_storage::{FaultAction, FaultInjector, FaultPoint};
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::{Arc, Condvar, Mutex};
+use std::sync::{Arc, OnceLock};
 
 /// A single-shot crash injector. Returns [`FaultAction::Crash`] the first time
 /// the armed point is reached, then [`FaultAction::Continue`] forever after.
@@ -74,46 +74,10 @@ impl FaultInjector for PanicFaults {
 /// An injector that blocks inside `poll` at the armed point until
 /// [`GateFaults::release`] is called, then lets every future traversal proceed.
 /// Wedging the worker this way lets a test hold a write open at a named point.
-mod wait_flag {
-    use super::{Condvar, Mutex};
-
-    /// One sticky predicate and its permanently paired condition variable.
-    /// Private fields prevent callers from waiting on `changed` with any other
-    /// mutex guard.
-    pub(super) struct WaitFlag {
-        value: Mutex<bool>,
-        changed: Condvar,
-    }
-
-    impl WaitFlag {
-        pub(super) fn new() -> Self {
-            Self {
-                value: Mutex::new(false),
-                changed: Condvar::new(),
-            }
-        }
-
-        pub(super) fn wait(&self) {
-            let mut value = self.value.lock().unwrap_or_else(|p| p.into_inner());
-            while !*value {
-                value = self.changed.wait(value).unwrap_or_else(|p| p.into_inner());
-            }
-        }
-
-        pub(super) fn set(&self) {
-            let mut value = self.value.lock().unwrap_or_else(|p| p.into_inner());
-            *value = true;
-            self.changed.notify_all();
-        }
-    }
-}
-
-use wait_flag::WaitFlag;
-
 pub struct GateFaults {
     point: FaultPoint,
-    open: WaitFlag,
-    reached: WaitFlag,
+    open: OnceLock<()>,
+    reached: OnceLock<()>,
 }
 
 impl GateFaults {
@@ -121,8 +85,8 @@ impl GateFaults {
     pub fn at(point: FaultPoint) -> Arc<Self> {
         Arc::new(GateFaults {
             point,
-            open: WaitFlag::new(),
-            reached: WaitFlag::new(),
+            open: OnceLock::new(),
+            reached: OnceLock::new(),
         })
     }
 
@@ -133,14 +97,14 @@ impl GateFaults {
 
     /// Open the gate, releasing the parked worker and all future traversals.
     pub fn release(&self) {
-        self.open.set();
+        let _ = self.open.set(());
     }
 }
 
 impl FaultInjector for GateFaults {
     fn poll(&self, point: FaultPoint) -> FaultAction {
         if point == self.point {
-            self.reached.set();
+            let _ = self.reached.set(());
             self.open.wait();
         }
         FaultAction::Continue

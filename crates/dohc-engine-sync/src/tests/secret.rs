@@ -1,13 +1,41 @@
 use super::*;
+use base64::Engine as _;
+use base64::engine::general_purpose::STANDARD;
+
+#[track_caller]
+fn apply_without_conflict(engine: &mut EngineStore, op: &ReplicationEnvelope) {
+    let result = applied(apply_replication_envelope(
+        engine,
+        &mut dohc_engine_collab::WriterDocCache::new(),
+        op,
+        &NoFaults,
+        &NoLiveLeases,
+    ));
+    assert!(result.conflict.is_none(), "{result:?}");
+}
+
+fn secret_put(origin: &str, path: &str, sha: &str, byte_length: usize) -> ReplicationEnvelope {
+    envelope(
+        origin,
+        0,
+        "secret.file.put",
+        json!({
+            "versionId": "main",
+            "path": path,
+            "metadata": {"origin": "sync"},
+            "ivBase64": STANDARD.encode([1_u8; SECRET_IV_BYTES]),
+            "authTagBase64": STANDARD.encode([2_u8; SECRET_TAG_BYTES]),
+            "ciphertextSha256": sha,
+            "byteLength": byte_length
+        }),
+    )
+}
 
 /// Once a delete wins, a later delivery of an older put must not resurrect
 /// the deleted secret (rank against tombstones, not the materialized
 /// secret_files tip).
 #[test]
 fn secret_delete_tombstone_blocks_older_put_resurrection() {
-    use base64::Engine as _;
-    use base64::engine::general_purpose::STANDARD;
-
     let (_scratch, _path, mut engine) = open_store();
     let cipher_a: &[u8] = b"ciphertext-A-payload";
     let cipher_b: &[u8] = b"ciphertext-B-different-payload";
@@ -50,17 +78,10 @@ fn secret_delete_tombstone_blocks_older_put_resurrection() {
         recorded_at_ms: at,
         relay_seq: Some(seq),
     };
-    assert!(matches!(
-        apply_secret_envelope(
-            &mut engine,
-            &put(0, 10, &sha_a, cipher_a.len() as i64),
-            &NoFaults
-        ),
-        Ok(ApplyOutcome {
-            primary: ApplyDisposition::Applied(()),
-            refusals: ref outcome_refusals,
-            sharing_declined: ref outcome_sharing_declined,
-        }) if outcome_refusals.is_empty() && outcome_sharing_declined.is_empty()
+    applied(apply_secret_envelope(
+        &mut engine,
+        &put(0, 10, &sha_a, cipher_a.len() as i64),
+        &NoFaults,
     ));
     let delete = ReplicationEnvelope {
         settlement_admission: None,
@@ -73,25 +94,11 @@ fn secret_delete_tombstone_blocks_older_put_resurrection() {
         recorded_at_ms: 20,
         relay_seq: Some(1),
     };
-    assert!(matches!(
-        apply_secret_envelope(&mut engine, &delete, &NoFaults),
-        Ok(ApplyOutcome {
-            primary: ApplyDisposition::Applied(()),
-            refusals: ref outcome_refusals,
-            sharing_declined: ref outcome_sharing_declined,
-        }) if outcome_refusals.is_empty() && outcome_sharing_declined.is_empty()
-    ));
-    assert!(matches!(
-        apply_secret_envelope(
-            &mut engine,
-            &put(2, 5, &sha_b, cipher_b.len() as i64),
-            &NoFaults
-        ),
-        Ok(ApplyOutcome {
-            primary: ApplyDisposition::Applied(()),
-            refusals: ref outcome_refusals,
-            sharing_declined: ref outcome_sharing_declined,
-        }) if outcome_refusals.is_empty() && outcome_sharing_declined.is_empty()
+    applied(apply_secret_envelope(&mut engine, &delete, &NoFaults));
+    applied(apply_secret_envelope(
+        &mut engine,
+        &put(2, 5, &sha_b, cipher_b.len() as i64),
+        &NoFaults,
     ));
     let materialized: i64 = engine
         .read_with(|conn| {
@@ -109,10 +116,48 @@ fn secret_delete_tombstone_blocks_older_put_resurrection() {
     );
 }
 
-fn seed_secret_fork_state(engine: &mut EngineStore, ciphertext: &[u8]) -> (String, String, String) {
-    use base64::Engine as _;
-    use base64::engine::general_purpose::STANDARD;
+struct ForkSource {
+    sha: String,
+    iv: String,
+    tag: String,
+    len: usize,
+}
 
+impl ForkSource {
+    fn chunk(
+        &self,
+        origin: &str,
+        seq: i64,
+        index: i64,
+        total: i64,
+        entries: &[(&str, i64)],
+    ) -> ReplicationEnvelope {
+        let rows: Vec<_> = entries
+            .iter()
+            .map(|(path, updated)| {
+                json!({
+                    "path": path,
+                    "ivBase64": self.iv,
+                    "authTagBase64": self.tag,
+                    "ciphertextSha256": self.sha,
+                    "byteLength": self.len,
+                    "updatedAtMs": updated
+                })
+            })
+            .collect();
+        envelope(
+            origin,
+            seq,
+            "secret.version.fork",
+            json!({
+                "fromVersionId": "main", "toVersionId": "feature",
+                "chunkIndex": index, "totalRows": total, "rows": rows
+            }),
+        )
+    }
+}
+
+fn seed_secret_fork_state(engine: &mut EngineStore, ciphertext: &[u8]) -> ForkSource {
     seed_replication_version(engine, "main", "main");
     seed_replication_version(engine, "feature", "named");
     let sha = engine
@@ -123,20 +168,6 @@ fn seed_secret_fork_state(engine: &mut EngineStore, ciphertext: &[u8]) -> (Strin
     let ciphertext_base64 = STANDARD.encode(ciphertext);
     engine
         .write_with(&NoFaults, |tx| {
-            tx.execute(
-                "INSERT INTO secret_files \
-                 (workspace_id,version_id,path,iv_base64,auth_tag_base64,ciphertext_base64,byte_length,updated_at_ms,latest_moment_id) \
-                 VALUES ('ws','main','app/.env',?1,?2,?3,?4,100,'source-tip')",
-                params![iv, tag, ciphertext_base64, ciphertext.len() as i64],
-            )
-            .map_err(SyncError::persist)?;
-            tx.execute(
-                "INSERT INTO secret_files \
-                 (workspace_id,version_id,path,iv_base64,auth_tag_base64,ciphertext_base64,byte_length,updated_at_ms,latest_moment_id) \
-                 VALUES ('ws','main','config/prod.env',?1,?2,?3,?4,101,'source-tip-2')",
-                params![iv, tag, ciphertext_base64, ciphertext.len() as i64],
-            )
-            .map_err(SyncError::persist)?;
             tx.execute(
                 "INSERT INTO secret_files \
                  (workspace_id,version_id,path,iv_base64,auth_tag_base64,ciphertext_base64,byte_length,updated_at_ms,latest_moment_id) \
@@ -154,55 +185,28 @@ fn seed_secret_fork_state(engine: &mut EngineStore, ciphertext: &[u8]) -> (Strin
             Ok::<_, SyncError>(())
         })
         .expect("seed secret fork state");
-    (sha, iv, tag)
+    ForkSource {
+        sha,
+        iv,
+        tag,
+        len: ciphertext.len(),
+    }
 }
 
 #[test]
 fn secret_version_fork_router_copies_the_complete_payload_and_replays_idempotently() {
     let (_scratch, _path, mut engine) = open_store();
     let ciphertext = b"sealed source bytes";
-    let (sha, iv, tag) = seed_secret_fork_state(&mut engine, ciphertext);
-    let operation = envelope(
+    let source = seed_secret_fork_state(&mut engine, ciphertext);
+    let operation = source.chunk(
         "secret-fork-peer",
         0,
-        "secret.version.fork",
-        json!({
-            "fromVersionId": "main",
-            "toVersionId": "feature",
-            "chunkIndex": 0,
-            "totalRows": 2,
-            "rows": [{
-                "path": "app/.env",
-                "ivBase64": iv,
-                "authTagBase64": tag,
-                "ciphertextSha256": sha,
-                "byteLength": ciphertext.len(),
-                "updatedAtMs": 100
-            }, {
-                "path": "config/prod.env",
-                "ivBase64": iv,
-                "authTagBase64": tag,
-                "ciphertextSha256": sha,
-                "byteLength": ciphertext.len(),
-                "updatedAtMs": 101
-            }]
-        }),
+        0,
+        2,
+        &[("app/.env", 100), ("config/prod.env", 101)],
     );
 
-    assert!(matches!(
-        apply_replication_envelope(
-            &mut engine,
-            &mut dohc_engine_collab::WriterDocCache::new(),
-            &operation,
-            &NoFaults,
-            &NoLiveLeases
-        ),
-        Ok(ApplyOutcome {
-            primary: ApplyDisposition::Applied(RoutedApply { conflict: None, .. }),
-            refusals: ref outcome_refusals,
-            sharing_declined: ref outcome_sharing_declined,
-        }) if outcome_refusals.is_empty() && outcome_sharing_declined.is_empty()
-    ));
+    apply_without_conflict(&mut engine, &operation);
     let rows: (Vec<String>, Vec<String>) = engine
         .read_with(|conn| {
             let files = conn
@@ -229,20 +233,7 @@ fn secret_version_fork_router_copies_the_complete_payload_and_replays_idempotent
     );
     let mut applier_replay = operation.clone();
     applier_replay.origin_id = "secret-fork-applier-replay-peer".into();
-    assert!(matches!(
-        apply_replication_envelope(
-            &mut engine,
-            &mut dohc_engine_collab::WriterDocCache::new(),
-            &applier_replay,
-            &NoFaults,
-            &NoLiveLeases
-        ),
-        Ok(ApplyOutcome {
-            primary: ApplyDisposition::Applied(RoutedApply { conflict: None, .. }),
-            refusals: ref outcome_refusals,
-            sharing_declined: ref outcome_sharing_declined,
-        }) if outcome_refusals.is_empty() && outcome_sharing_declined.is_empty()
-    ));
+    apply_without_conflict(&mut engine, &applier_replay);
     let replayed_rows: (i64, i64) = engine
         .read_with(|conn| {
             Ok::<_, rusqlite::Error>((
@@ -287,42 +278,17 @@ fn secret_version_fork_refuses_divergent_chunk_assembly() {
     ] {
         let (_scratch, _path, mut engine) = open_store();
         let ciphertext = b"fork assembly bytes";
-        let (sha, iv, tag) = seed_secret_fork_state(&mut engine, ciphertext);
-        let chunk = |seq, chunk_index, total_rows, path: &str| {
-            envelope(
+        let source = seed_secret_fork_state(&mut engine, ciphertext);
+        let chunk = |seq, index, total, path: &str| {
+            source.chunk(
                 "divergent-secret-fork-peer",
                 seq,
-                "secret.version.fork",
-                json!({
-                    "fromVersionId": "main",
-                    "toVersionId": "feature",
-                    "chunkIndex": chunk_index,
-                    "totalRows": total_rows,
-                    "rows": [{
-                        "path": path,
-                        "ivBase64": iv,
-                        "authTagBase64": tag,
-                        "ciphertextSha256": sha,
-                        "byteLength": ciphertext.len(),
-                        "updatedAtMs": 100 + chunk_index
-                    }]
-                }),
+                index,
+                total,
+                &[(path, 100 + index)],
             )
         };
-        assert!(matches!(
-            apply_replication_envelope(
-                &mut engine,
-                &mut dohc_engine_collab::WriterDocCache::new(),
-                &chunk(0, 0, 2, "app/.env"),
-                &NoFaults,
-                &NoLiveLeases
-            ),
-            Ok(ApplyOutcome {
-                primary: ApplyDisposition::Applied(RoutedApply { conflict: None, .. }),
-                refusals: ref outcome_refusals,
-                sharing_declined: ref outcome_sharing_declined,
-            }) if outcome_refusals.is_empty() && outcome_sharing_declined.is_empty()
-        ));
+        apply_without_conflict(&mut engine, &chunk(0, 0, 2, "app/.env"));
         let result = apply_replication_envelope(
             &mut engine,
             &mut dohc_engine_collab::WriterDocCache::new(),
@@ -354,9 +320,6 @@ fn secret_version_fork_refuses_divergent_chunk_assembly() {
 /// ciphertext the local secret write path would have refused.
 #[test]
 fn secret_put_over_the_domain_cap_is_refused_without_a_tip_or_moment() {
-    use base64::Engine as _;
-    use base64::engine::general_purpose::STANDARD;
-
     let (_scratch, _path, mut engine) = open_store();
     seed_replication_version(&mut engine, "main", "main");
     let oversized = vec![7_u8; MAX_SECRET_FILE_BYTES + 1];
@@ -364,20 +327,7 @@ fn secret_put_over_the_domain_cap_is_refused_without_a_tip_or_moment() {
         .put_binary_blob(&oversized)
         .expect("oversized ciphertext blob");
 
-    let operation = envelope(
-        "oversized-secret-peer",
-        0,
-        "secret.file.put",
-        json!({
-            "versionId": "main",
-            "path": "app/.env",
-            "metadata": {"origin": "sync"},
-            "ivBase64": STANDARD.encode([1_u8; SECRET_IV_BYTES]),
-            "authTagBase64": STANDARD.encode([2_u8; SECRET_TAG_BYTES]),
-            "ciphertextSha256": sha,
-            "byteLength": oversized.len()
-        }),
-    );
+    let operation = secret_put("oversized-secret-peer", "app/.env", &sha, oversized.len());
 
     let refusal = apply_replication_envelope(
         &mut engine,
@@ -413,85 +363,26 @@ fn secret_put_over_the_domain_cap_is_refused_without_a_tip_or_moment() {
     let at_cap_sha = engine
         .put_binary_blob(&at_cap)
         .expect("at-cap ciphertext blob");
-    let admitted = envelope(
-        "at-cap-secret-peer",
-        0,
-        "secret.file.put",
-        json!({
-            "versionId": "main",
-            "path": "app/.env",
-            "metadata": {"origin": "sync"},
-            "ivBase64": STANDARD.encode([1_u8; SECRET_IV_BYTES]),
-            "authTagBase64": STANDARD.encode([2_u8; SECRET_TAG_BYTES]),
-            "ciphertextSha256": at_cap_sha,
-            "byteLength": at_cap.len()
-        }),
-    );
-    assert!(matches!(
-        apply_replication_envelope(
-            &mut engine,
-            &mut dohc_engine_collab::WriterDocCache::new(),
-            &admitted,
-            &NoFaults,
-            &NoLiveLeases
-        ),
-        Ok(ApplyOutcome {
-            primary: ApplyDisposition::Applied(RoutedApply { conflict: None, .. }),
-            refusals: ref outcome_refusals,
-            sharing_declined: ref outcome_sharing_declined,
-        }) if outcome_refusals.is_empty() && outcome_sharing_declined.is_empty()
-    ));
+    let admitted = secret_put("at-cap-secret-peer", "app/.env", &at_cap_sha, at_cap.len());
+    apply_without_conflict(&mut engine, &admitted);
 }
 
 #[test]
 fn secret_put_rejects_noncanonical_shadow_path_but_accepts_canonical_spelling() {
-    use base64::Engine as _;
-    use base64::engine::general_purpose::STANDARD;
-
     let (_scratch, _path, mut engine) = open_store();
     seed_replication_version(&mut engine, "main", "main");
     let ciphertext = b"canonical-secret-ciphertext";
     let sha = engine
         .put_binary_blob(ciphertext)
         .expect("secret ciphertext blob");
-    let payload = |path: &str| {
-        json!({
-            "versionId": "main",
-            "path": path,
-            "metadata": {"origin": "sync"},
-            "ivBase64": STANDARD.encode([1_u8; SECRET_IV_BYTES]),
-            "authTagBase64": STANDARD.encode([2_u8; SECRET_TAG_BYTES]),
-            "ciphertextSha256": sha,
-            "byteLength": ciphertext.len()
-        })
-    };
+    let seed = secret_put("canonical-secret-seed", "a/b.env", &sha, ciphertext.len());
+    apply_without_conflict(&mut engine, &seed);
 
-    let seed = envelope(
-        "canonical-secret-seed",
-        0,
-        "secret.file.put",
-        payload("a/b.env"),
-    );
-    assert!(matches!(
-        apply_replication_envelope(
-            &mut engine,
-            &mut dohc_engine_collab::WriterDocCache::new(),
-            &seed,
-            &NoFaults,
-            &NoLiveLeases
-        ),
-        Ok(ApplyOutcome {
-            primary: ApplyDisposition::Applied(RoutedApply { conflict: None, .. }),
-            refusals: ref outcome_refusals,
-            sharing_declined: ref outcome_sharing_declined,
-        }) if outcome_refusals.is_empty() && outcome_sharing_declined.is_empty()
-    ));
-
-    let shadow = envelope(
+    let shadow = secret_put(
         "noncanonical-secret-peer",
-        0,
-        "secret.file.put",
-        payload("a//b.env"),
+        "a//b.env",
+        &sha,
+        ciphertext.len(),
     );
     let refusal = apply_replication_envelope(
         &mut engine,
@@ -510,19 +401,6 @@ fn secret_put_rejects_noncanonical_shadow_path_but_accepts_canonical_spelling() 
             .collect::<Result<Vec<String>, _>>()
         })
         .expect("secret paths");
-    if matches!(
-        refusal,
-        Ok(ApplyOutcome {
-            primary: ApplyDisposition::Applied(RoutedApply { conflict: None, .. }),
-            ..
-        })
-    ) {
-        assert_eq!(
-            paths,
-            vec!["a//b.env", "a/b.env"],
-            "current-code bug proof: the raw wire spelling persists beside its canonical alias"
-        );
-    }
     assert!(matches!(
         refusal,
         Ok(ApplyOutcome { primary: ApplyDisposition::Refused(ReplicationRefusal {
@@ -542,27 +420,9 @@ fn secret_put_rejects_noncanonical_shadow_path_but_accepts_canonical_spelling() 
         0
     );
 
-    let mut canonical = envelope(
-        "canonical-secret-update",
-        0,
-        "secret.file.put",
-        payload("a/b.env"),
-    );
+    let mut canonical = secret_put("canonical-secret-update", "a/b.env", &sha, ciphertext.len());
     canonical.recorded_at_ms = 3_000;
-    assert!(matches!(
-        apply_replication_envelope(
-            &mut engine,
-            &mut dohc_engine_collab::WriterDocCache::new(),
-            &canonical,
-            &NoFaults,
-            &NoLiveLeases
-        ),
-        Ok(ApplyOutcome {
-            primary: ApplyDisposition::Applied(RoutedApply { conflict: None, .. }),
-            refusals: ref outcome_refusals,
-            sharing_declined: ref outcome_sharing_declined,
-        }) if outcome_refusals.is_empty() && outcome_sharing_declined.is_empty()
-    ));
+    apply_without_conflict(&mut engine, &canonical);
     assert_eq!(
         read_replication_acked_seq(&engine, "ws", "canonical-secret-update").expect("ack"),
         0
@@ -571,9 +431,6 @@ fn secret_put_rejects_noncanonical_shadow_path_but_accepts_canonical_spelling() 
 
 #[test]
 fn secret_put_rejects_synthesized_moment_id_owned_by_unrelated_local_history() {
-    use base64::Engine as _;
-    use base64::engine::general_purpose::STANDARD;
-
     let (_scratch, _path, mut engine) = open_store();
     seed_replication_version(&mut engine, "main", "main");
     let ciphertext = b"collision-secret-ciphertext";
@@ -593,20 +450,7 @@ fn secret_put_rejects_synthesized_moment_id_owned_by_unrelated_local_history() {
         })
         .expect("seed colliding local secret moment");
 
-    let operation = envelope(
-        "collision-peer",
-        0,
-        "secret.file.put",
-        json!({
-            "versionId": "main",
-            "path": "target.env",
-            "metadata": {"origin": "sync"},
-            "ivBase64": STANDARD.encode([1_u8; SECRET_IV_BYTES]),
-            "authTagBase64": STANDARD.encode([2_u8; SECRET_TAG_BYTES]),
-            "ciphertextSha256": sha,
-            "byteLength": ciphertext.len()
-        }),
-    );
+    let operation = secret_put("collision-peer", "target.env", &sha, ciphertext.len());
     let refusal = apply_replication_envelope(
         &mut engine,
         &mut dohc_engine_collab::WriterDocCache::new(),
@@ -632,19 +476,6 @@ fn secret_put_rejects_synthesized_moment_id_owned_by_unrelated_local_history() {
             ))
         })
         .expect("secret collision state");
-    if matches!(
-        refusal,
-        Ok(ApplyOutcome {
-            primary: ApplyDisposition::Applied(RoutedApply { conflict: None, .. }),
-            ..
-        })
-    ) {
-        assert_eq!(
-            state,
-            (1, "unrelated.env".to_owned()),
-            "current-code bug proof: the tip references an unrelated pre-existing history row"
-        );
-    }
     assert!(matches!(
         refusal,
         Ok(ApplyOutcome { primary: ApplyDisposition::Refused(ReplicationRefusal {
@@ -669,7 +500,7 @@ fn secret_put_rejects_synthesized_moment_id_owned_by_unrelated_local_history() {
 fn a_secret_fork_drops_env_template_rows_and_keeps_the_rest() {
     let (_scratch, _path, mut engine) = open_store();
     let ciphertext = b"sealed source bytes";
-    let (sha, iv, tag) = seed_secret_fork_state(&mut engine, ciphertext);
+    let source = seed_secret_fork_state(&mut engine, ciphertext);
     engine
         .write_with(&NoFaults, |tx| {
             tx.execute(
@@ -683,43 +514,14 @@ fn a_secret_fork_drops_env_template_rows_and_keeps_the_rest() {
             Ok::<_, SyncError>(())
         })
         .expect("seed a template row an older build kept");
-    let row = |path: &str| {
-        json!({
-            "path": path,
-            "ivBase64": iv,
-            "authTagBase64": tag,
-            "ciphertextSha256": sha,
-            "byteLength": ciphertext.len(),
-            "updatedAtMs": 100
-        })
-    };
-    let fork = envelope(
+    let fork = source.chunk(
         "template-fork-peer",
         0,
-        "secret.version.fork",
-        json!({
-            "fromVersionId": "main",
-            "toVersionId": "feature",
-            "chunkIndex": 0,
-            "totalRows": 2,
-            "rows": [row("app/.env"), row("apps/web/.env.template")]
-        }),
+        0,
+        2,
+        &[("app/.env", 100), ("apps/web/.env.template", 100)],
     );
-
-    assert!(matches!(
-        apply_replication_envelope(
-            &mut engine,
-            &mut dohc_engine_collab::WriterDocCache::new(),
-            &fork,
-            &NoFaults,
-            &NoLiveLeases
-        ),
-        Ok(ApplyOutcome {
-            primary: ApplyDisposition::Applied(RoutedApply { conflict: None, .. }),
-            refusals: ref outcome_refusals,
-            sharing_declined: ref outcome_sharing_declined,
-        }) if outcome_refusals.is_empty() && outcome_sharing_declined.is_empty()
-    ));
+    apply_without_conflict(&mut engine, &fork);
     let destination: Vec<String> = engine
         .read_with(|conn| {
             conn.prepare(

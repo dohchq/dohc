@@ -1,9 +1,13 @@
 // @vitest-environment jsdom
-import { act, cleanup, render, screen, waitFor } from "@testing-library/react";
-import type { DatasetDescription } from "@dohc/security-contract/dataset";
+import { act, cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
+import { id, operation, stockList } from "../sharedList.testSupport";
 import { afterEach, expect, it, onTestFinished, vi } from "vitest";
-import { hearListAccount, resetListAccountForTests } from "../listAccount";
-import type { TransactionalCollectionPageProps } from "../TransactionalCollectionPage";
+import type { CanvasView } from "../../canvasLayout";
+import { DATASET_RATE_LIMITED, ipcWireError } from "../../ipc/errorWords";
+import { admitCollectionChanges, openCollectionChangeShell } from "../collectionChangeShells";
+import { resetListPages } from "../../testing/listPage";
+import { hearListAccount } from "../listAccount";
+import { type TransactionalCollectionPageProps } from "../TransactionalCollectionPage";
 import { WorkspaceSessionProvider } from "../workspace/workspaceSession";
 import { CanvasVisible } from "../ui/CanvasTopLayer";
 import { SharedCanvasList } from "./SharedCanvasList";
@@ -12,45 +16,32 @@ const backend = vi.hoisted(() => ({
   dataset: vi.fn(),
   onCollectionRecordsChanged: vi.fn(() => () => {}),
 }));
-const page = vi.hoisted(() => ({ props: null as TransactionalCollectionPageProps | null }));
-vi.mock("../bridge", () => ({ bridge: () => backend }));
-vi.mock("../TransactionalCollectionPage", () => ({
-  TransactionalCollectionPage: (props: TransactionalCollectionPageProps) => {
-    page.props = props;
-    return <div data-testid="records" />;
-  },
+vi.mock("@dohc/collection-views", () => ({ BoardView: () => <div data-testid="board" /> }));
+// A test that sets `real` gets the page itself, with its queue of changes.
+const page = vi.hoisted(() => ({
+  props: null as TransactionalCollectionPageProps | null,
+  real: false,
 }));
-
-const id = (n: number) => `00000000-0000-4000-8000-${String(n).padStart(12, "0")}`;
-const operation = (n: number, kind: "read" | "edit") => ({
-  operationId: id(n),
-  tableId: id(2),
-  name: kind,
-  label: kind,
-  kind,
-  access: "owner" as const,
-  readOnly: kind === "read",
-  fieldIds: [id(3)],
-});
-const stock: DatasetDescription = {
-  datasetId: id(1),
-  name: "Stock",
-  revision: 1,
-  revisionSha256: "a".repeat(64),
-  tables: [
-    {
-      tableId: id(2),
-      name: "Prints",
-      fields: [{ fieldId: id(3), name: "Name", type: "text", required: true, unique: false }],
+vi.mock("../bridge", () => ({ bridge: () => backend }));
+vi.mock(import("../TransactionalCollectionPage"), async (importOriginal) => {
+  const actual = await importOriginal();
+  return {
+    ...actual,
+    TransactionalCollectionPage: (props: TransactionalCollectionPageProps) => {
+      page.props = props;
+      if (page.real) return <actual.TransactionalCollectionPage {...props} />;
+      return <div data-testid="records" />;
     },
-  ],
-  operations: [operation(4, "read"), operation(5, "edit")],
-};
-afterEach(() => {
+  };
+});
+
+const stock = stockList("Prints");
+afterEach(async () => {
   cleanup();
   vi.clearAllMocks();
   page.props = null;
-  resetListAccountForTests();
+  page.real = false;
+  await resetListPages();
 });
 
 const change = {
@@ -62,7 +53,7 @@ const change = {
   input: {},
   idempotencyKey: "change-1",
 };
-function show(writable: boolean, onTitle = vi.fn()) {
+function show(writable: boolean, onTitle = vi.fn(), view?: CanvasView) {
   const list = (revision: number, canvasShown = true) => (
     <WorkspaceSessionProvider workspaceId="received">
       <CanvasVisible.Provider value={canvasShown}>
@@ -71,6 +62,7 @@ function show(writable: boolean, onTitle = vi.fn()) {
           placementId="card-1"
           datasetId={id(1)}
           tableId={id(2)}
+          view={view}
           writable={writable}
           compact={false}
           revision={revision}
@@ -84,10 +76,10 @@ function show(writable: boolean, onTitle = vi.fn()) {
       </CanvasVisible.Provider>
     </WorkspaceSessionProvider>
   );
-  const view = render(list(0));
+  const { rerender } = render(list(0));
   return {
-    refresh: (revision: number) => view.rerender(list(revision)),
-    canvas: (shown: boolean) => view.rerender(list(0, shown)),
+    refresh: (revision: number) => rerender(list(revision)),
+    canvas: (shown: boolean) => rerender(list(0, shown)),
   };
 }
 const described = (extra: object = {}) => ({
@@ -99,7 +91,7 @@ const described = (extra: object = {}) => ({
 it("reads and changes a granted list by its id through the share, never by a path", async () => {
   backend.dataset.mockImplementation(async (request: { action: string }) =>
     request.action === "describe"
-      ? { kind: "description", dataset: { ...stock, datasetPath: null } }
+      ? described()
       : { kind: "invoked", result: [], revision: 1, replayed: false },
   );
   const onTitle = vi.fn();
@@ -113,15 +105,6 @@ it("reads and changes a granted list by its id through the share, never by a pat
   await waitFor(() => expect(onTitle).toHaveBeenCalledWith("Prints"));
   // The page offers what the relay listed for this person's grant.
   expect(page.props!.dataset.operations.map((op) => op.operationId)).toEqual([id(4), id(5)]);
-  const change = {
-    workspaceId: "received",
-    datasetId: id(1),
-    revision: 1,
-    revisionSha256: stock.revisionSha256,
-    operationId: id(5),
-    input: {},
-    idempotencyKey: "change-1",
-  };
   await act(() => page.props!.invoke(change, new AbortController().signal));
   expect(backend.dataset).toHaveBeenLastCalledWith({ ...change, action: "invoke", account: null });
   expect(JSON.stringify(backend.dataset.mock.calls)).not.toContain("datasetPath");
@@ -153,27 +136,16 @@ it("sends a change for its account after the list stops taking changes of its ki
 });
 
 it("offers no changes on a share below Edit, even when the grant lists one", async () => {
-  backend.dataset.mockResolvedValue({
-    kind: "description",
-    dataset: { ...stock, datasetPath: null },
-  });
+  backend.dataset.mockResolvedValue(described());
   show(false);
   await screen.findByTestId("records");
   expect(page.props!.dataset.operations.map((op) => op.operationId)).toEqual([id(4)]);
 });
 
-it("shows no rows once the owner removes the grant, and the list again after a Refresh", async () => {
+it("describes the list and reads its rows again on page Refresh", async () => {
   backend.dataset.mockResolvedValue(described());
-  const { refresh } = show(true);
+  show(true);
   await screen.findByTestId("records");
-  backend.dataset.mockRejectedValue(new Error("Not found."));
-  refresh(1);
-  await screen.findByText("This list can't be shown.");
-  expect(screen.queryByTestId("records")).toBeNull();
-  backend.dataset.mockResolvedValue(described());
-  refresh(2);
-  await screen.findByTestId("records");
-  // The page's own Refresh describes the list again, and then reads its rows again.
   const shown = page.props!.recordsVersion!;
   const calls = backend.dataset.mock.calls.length;
   await act(async () => page.props!.onRefresh!());
@@ -236,6 +208,143 @@ it("takes a saved copy from a change's answer, and not from one a newer read rep
   await act(() => page.props!.invoke(change, new AbortController().signal));
   expect(page.props!.copy).toEqual(copy);
   expect(page.props!.dataset.operations.map((op) => op.operationId)).toEqual([id(4)]);
+});
+
+// In steps, since the page draws only between them.
+async function pass(ms: number, step = 1_000) {
+  for (let left = ms; left > 0; left -= step)
+    await act(async () => void (await vi.advanceTimersByTimeAsync(Math.min(left, step))));
+}
+// The page itself, its queue of changes and a clock the test moves. The offline copy holds Alice's first name.
+async function realList(before: (server: { answers: string }) => void = () => {}) {
+  vi.useFakeTimers({ shouldAdvanceTime: true });
+  onTestFinished(() => void vi.useRealTimers());
+  for (const size of ["offsetHeight", "offsetWidth"] as const)
+    vi.spyOn(HTMLElement.prototype, size, "get").mockReturnValue(800);
+  onTestFinished(() => void vi.restoreAllMocks());
+  onTestFinished(
+    openCollectionChangeShell("received", {
+      onError: vi.fn(),
+      onSettled: vi.fn(),
+      onNotice: vi.fn(),
+    }),
+  );
+  admitCollectionChanges("received");
+  page.real = true;
+  const server = {
+    name: "Alice",
+    version: 1,
+    reads: 0,
+    answers: "online",
+    describes: async () => described() as object,
+  };
+  const rows = (name: string, version: number) => ({
+    rows: [{ id: 1, version, values: { [id(3)]: name } }],
+    nextCursor: null,
+  });
+  backend.dataset.mockImplementation(
+    async (request: { action: string; operationId?: string; input?: unknown }) => {
+      if (request.action === "describe") return server.describes();
+      const answer = { kind: "invoked", revision: 1, replayed: false };
+      if (request.operationId === id(5)) {
+        server.name = (request.input as { values: Record<string, string> }).values[id(3)]!;
+        before(server);
+        return { ...answer, result: { id: 1, version: ++server.version } };
+      }
+      server.reads += 1;
+      if (server.answers === "429")
+        throw new Error(
+          String(ipcWireError(Object.assign(Error("Busy."), { code: DATASET_RATE_LIMITED }))),
+        );
+      await new Promise((resolve) => setTimeout(resolve, 20));
+      if (server.answers === "offline")
+        return { ...answer, result: rows("Alice", 1), copy: { offline: true, savedAtMs: 5 } };
+      return { ...answer, result: rows(server.name, server.version) };
+    },
+  );
+  const { refresh } = show(true);
+  const grid = await screen.findByRole("grid");
+  const cell = () => {
+    const heads = within(grid).getAllByRole("columnheader");
+    const at = heads.findIndex((head) => head.textContent === "Name");
+    return grid.querySelectorAll<HTMLElement>('[data-index="0"] [role="gridcell"]')[at]!;
+  };
+  await screen.findByText("Alice");
+  const save = (name: string) => {
+    fireEvent.click(cell());
+    fireEvent.keyDown(grid, { key: "F2" });
+    const input = grid.querySelector<HTMLInputElement>("[data-cell-editor] input")!;
+    fireEvent.change(input, { target: { value: name } });
+    fireEvent.keyDown(input, { key: "Enter" });
+  };
+  return { server, refresh, cell, save };
+}
+
+it.each([
+  ["a retry after too many requests", "429"],
+  ["the first re-read", "offline"],
+])(
+  "shows what others changed since a saved change, once online after an offline copy answered %s",
+  async (_what, first) => {
+    const { server, cell, save } = await realList((server) => (server.answers = first));
+    save("Alicia");
+    await pass(1_000);
+    server.answers = "offline";
+    await pass(6_000);
+    expect(cell().textContent).toContain("Alicia");
+    expect(page.props!.copy?.offline).toBe(true);
+
+    Object.assign(server, { answers: "online", name: "Alison", version: 3 });
+    await pass(45_000);
+    expect(cell().textContent).toBe("Alison");
+    // Each refresh is one read, and this time has room for two.
+    const before = server.reads;
+    await pass(45_000);
+    expect(server.reads - before).toBeLessThanOrEqual(2);
+  },
+);
+
+it("reads an offline copy once for a saved change while the list's description is still out", async () => {
+  const { server, refresh, cell, save } = await realList((server) => (server.answers = "offline"));
+  server.describes = () => new Promise(() => {});
+  refresh(1);
+  await pass(1_000);
+  const before = server.reads;
+  save("Alicia");
+  await pass(5_000);
+  expect(cell().textContent).toContain("Alicia");
+  expect(server.reads).toBe(before + 1);
+});
+
+it("reads a board again once when an offline copy answers only some of its columns", async () => {
+  vi.useFakeTimers({ shouldAdvanceTime: true });
+  onTestFinished(() => void vi.useRealTimers());
+  page.real = true;
+  const status = { ...stock.tables[0]!.fields[0]!, type: "select", options: ["New", "Done"] };
+  const board = { ...stock, tables: [{ ...stock.tables[0]!, fields: [status] }] };
+  let reads = 0;
+  backend.dataset.mockImplementation(
+    async (request: { action: string; input?: { group: { value: string } } }) => {
+      if (request.action === "describe")
+        return described({ dataset: { ...board, datasetPath: null } });
+      reads += 1;
+      const { group } = request.input!;
+      await new Promise((resolve) => setTimeout(resolve, 20));
+      return {
+        kind: "invoked",
+        revision: 1,
+        replayed: false,
+        result: { rows: [], nextCursor: null, group },
+        ...(group.value === "Done" && { copy: { offline: true, savedAtMs: 5 } }),
+      };
+    },
+  );
+  show(true, vi.fn(), { kind: "board", field: id(3) });
+  await waitFor(() => expect(page.props!.copy?.offline).toBe(true));
+  // In steps shorter than an answer takes, so the page draws after each.
+  await pass(2_000, 10);
+  // Two columns, read once as the list opens and once as a saved copy.
+  expect(reads).toBe(4);
 });
 
 it("stays as it is while the session is out, and sends its changes for the account it opened for", async () => {

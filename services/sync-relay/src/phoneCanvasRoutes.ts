@@ -16,7 +16,6 @@ import {
   appendNamedChatMessage,
   asDeletedLine,
   type createNamedRecipientChat,
-  namedByAccount,
   readSharedChannelPage,
 } from "./namedRecipientChat";
 import { deletedMessageKey } from "./storage/messageDeletes";
@@ -332,7 +331,7 @@ export function createPhoneCanvasRoutes(
     const page = await readSharedChannelPage({
       ...target,
       query,
-      resolver: options.reads.chatResolverFor(workspaceId),
+      resolver: () => options.reads.chatResolverFor(workspaceId),
       authorize: () => authorize().effectiveSelector,
       activity: options.activity,
       waiter: "phone:" + userId,
@@ -341,12 +340,11 @@ export function createPhoneCanvasRoutes(
       personOf: accountNames(options.lookupUserDisplayName),
       project: (message) => message,
     });
-    const named = await namedByAccount(page.messages, options.lookupUserDisplayName);
     await recheck();
     return storage.readShareTx(() => {
       authorize();
-      const deleted = storage.deletedMessageTimes(workspaceId, named);
-      const messages = named.map((row) => {
+      const deleted = storage.deletedMessageTimes(workspaceId, page.messages);
+      const messages = page.messages.map((row) => {
         const at = deleted.get(deletedMessageKey(row));
         const m = at === undefined ? row : asDeletedLine(row, at);
         return {

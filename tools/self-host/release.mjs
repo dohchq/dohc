@@ -39,9 +39,13 @@ try {
       "Commit the release source before building. Use --allow-dirty only for a local proof.",
     );
   const budget = resolveBuildBudget(),
+    floor = budget?.diskFloorGb ?? 40,
     free = freeDiskGb(process.cwd());
-  if (free === null || free < (budget?.diskFloorGb ?? 40))
-    throw new Error("Release build requires at least 40 GB of verified free disk space.");
+  if (free === null || free < floor)
+    throw new Error(
+      `Release build requires at least ${floor} GB of free disk space. ` +
+        (free === null ? "Could not verify free space." : `Found ${free.toFixed(1)} GB free.`),
+    );
   if (budget) slot = await acquireBuildSlot(budget);
   run("docker", [
     "build",

@@ -1,4 +1,4 @@
-import { randomUUID } from "node:crypto";
+import { randomInt, randomUUID } from "node:crypto";
 import { WaiterRegistry } from "@dohc/service-http";
 
 // The ephemeral awareness transport: presence, typing, and co-viewing. It is
@@ -40,8 +40,8 @@ export interface PresenceEntry {
 }
 
 export interface PresenceSnapshot {
-  // Monotonic per-scope version. A poller passes it back as `since`; the relay
-  // returns immediately when the scope has advanced past it, else parks.
+  // A poller passes this cursor back as `since`. It increases within a live scope.
+  // Zero identifies a scope that hasn't had any peers yet.
   version: number;
   peers: PresenceEntry[];
 }
@@ -253,7 +253,7 @@ export class PresenceHub {
     return snapshot;
   }
 
-  // Long-poll: resolve immediately if the scope has advanced past `since`,
+  // Long-poll: resolve immediately if the current cursor differs from `since`,
   // otherwise park until the next change or `holdMs`, then return the current
   // snapshot (the poller re-parks). Aborting the request (client disconnect)
   // resolves early and releases the parked slot. Parked waiters are capped —
@@ -282,8 +282,6 @@ export class PresenceHub {
       });
   }
 
-  // In-memory footprint, for tests/no-leak assertions. There is no durable
-  // counterpart anywhere — this IS the entire presence state.
   deleteAccount(userId: string, workspaceIds: readonly string[]): void {
     const groups = new Set(workspaceIds);
     for (const [key, scope] of this.scopes) {
@@ -296,6 +294,7 @@ export class PresenceHub {
     }
   }
 
+  // Counts only live in-memory state.
   stats(): { scopes: number; entries: number; waiters: number } {
     return {
       scopes: this.scopes.size,
@@ -368,7 +367,9 @@ export class PresenceHub {
   }
 
   private bump(scopeKey: string, scope: Scope): void {
-    scope.version += 1;
+    // Start a new scope at an independent cursor so a poll from before reclamation
+    // sees its first peer. A global counter would reveal activity in other scopes.
+    scope.version = scope.version === 0 ? randomInt(1, 2 ** 48) : scope.version + 1;
     scope.snapshot = undefined;
     if (this.waiters.waiting(scopeKey) === 0) return;
     this.waiters.wake(scopeKey, this.snapshotOf(scope));
@@ -404,7 +405,6 @@ export class PresenceHub {
       if (this.prune(scope, nowMs)) this.bump(scopeKey, scope);
       this.gc(scopeKey, scope);
     }
-    if (this.scopes.size === 0) this.stopSweeper();
   }
 
   private ensureSweeper(): void {

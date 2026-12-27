@@ -1,4 +1,5 @@
-import { ProtocolShapeError, mutableStruct } from "../wireSchema";
+import { isWellFormedUtf16 } from "./utf16Ledger";
+import { ProtocolShapeError, mutableStruct, decodeWireSchema } from "../wireSchema";
 import * as Result from "effect/Result";
 import * as Effect from "effect/Effect";
 import * as Schema from "effect/Schema";
@@ -128,16 +129,7 @@ function decodeYdocSchema<S extends Schema.ConstraintDecoder<unknown>>(
   value: JsonValue,
   label: string,
 ): S["Type"] {
-  const decoded = Schema.decodeUnknownResult(schema)(value);
-  if (Result.isFailure(decoded)) {
-    const issue = SchemaIssue.makeFormatterStandardSchemaV1()(decoded.failure.issue).issues[0];
-    const path =
-      issue?.path
-        ?.map((part) => (typeof part === "number" ? `[${part}]` : `.${String(part)}`))
-        .join("") ?? "";
-    throw new ProtocolShapeError(`${label}${path}: ${issue?.message ?? decoded.failure.message}`);
-  }
-  return decoded.success;
+  return decodeWireSchema(schema, value, label, "ignore");
 }
 
 const YdocContentKindSchema = Schema.Literals(["richdoc", "plaintext", "scene"]);
@@ -153,11 +145,12 @@ const LiveIdentifierSchema = Schema.String.check(
 );
 const PositiveSafeIntegerSchema = Schema.Int.check(Schema.isGreaterThan(0));
 const NonnegativeSafeIntegerSchema = Schema.Int.check(Schema.isGreaterThanOrEqualTo(0));
+const DigestSchema = Schema.String.check(Schema.isPattern(/^[0-9a-f]{64}$/));
 const OwnerAppendFields = {
   outboxId: LiveIdentifierSchema,
   sequence: PositiveSafeIntegerSchema,
   deliveryId: LiveIdentifierSchema,
-  updateDigest: Schema.String.check(Schema.isPattern(/^[0-9a-f]{64}$/)),
+  updateDigest: DigestSchema,
   pendingBytes: PositiveSafeIntegerSchema,
   state: Schema.Literals(["active", "sealed"]),
 };
@@ -203,13 +196,7 @@ const OwnerDraftSchema = mutableStruct({
 );
 export type YdocOwnerDraft = typeof OwnerDraftSchema.Type;
 
-/** The particular locally committed write, independent of its current path. */
-export interface SharedFileUpdate {
-  outboxId: string | null;
-  binding: YdocOwnerDraft["binding"];
-  nativeHeadSequence: number;
-  appendKey: string;
-}
+export type { SharedFileUpdate } from "@dohc/workspace-contracts/shared-file-settlement";
 export type SharedFileUpdateState = "pending" | "settled" | "not-accepted" | "absent";
 
 export function decodeOwnerYDocDraftDescriptor(value: unknown): YdocOwnerDraft {
@@ -230,6 +217,16 @@ const ArtifactAssetDescriptorSchema = mutableStruct({
   lastRetrieved: Schema.optionalKey(Schema.Int),
   version: Schema.optionalKey(Schema.Int),
 });
+// Open and put require a usable descriptor. Resync accepts the wire shape.
+const StoredAssetSchema = mutableStruct({
+  id: Schema.NonEmptyString,
+  mimeType: Schema.NonEmptyString,
+  created: NonnegativeSafeIntegerSchema,
+  ref: Schema.String.check(Schema.makeFilter(isNormalizedWorkspaceRef)),
+  sha256: DigestSchema,
+  lastRetrieved: Schema.optionalKey(NonnegativeSafeIntegerSchema),
+  version: Schema.optionalKey(NonnegativeSafeIntegerSchema),
+});
 const OpenResultSchema = mutableStruct({
   headSha256: Schema.NullOr(Schema.String),
   ownerDraft: Schema.optionalKey(OwnerDraftSchema),
@@ -244,7 +241,7 @@ const OpenResultSchema = mutableStruct({
   // The resumed lineage holds updates its workspace file may not. Always
   // false when the lineage is absent.
   unsettled: Schema.Boolean,
-  artifactAssets: Schema.optionalKey(Schema.mutable(Schema.Array(ArtifactAssetDescriptorSchema))),
+  artifactAssets: Schema.optionalKey(Schema.mutable(Schema.Array(StoredAssetSchema))),
   seedContent: Schema.optionalKey(Schema.String),
   // The Yjs client the seed of seedContent is built under. The engine derives
   // it from the head it seeds, so every device seeding that head sends the
@@ -284,7 +281,7 @@ const ResyncResultSchema = mutableStruct({
   artifactAssets: Schema.mutable(Schema.Array(ArtifactAssetDescriptorSchema)),
 });
 const PutSceneAssetResultSchema = Schema.Union([
-  mutableStruct({ status: Schema.Literal("stored"), asset: ArtifactAssetDescriptorSchema }),
+  mutableStruct({ status: Schema.Literal("stored"), asset: StoredAssetSchema }),
   mutableStruct({
     status: Schema.Literal("tooLarge"),
     actualBytes: PositiveSafeIntegerSchema,
@@ -332,57 +329,17 @@ type YdocMethodResultMap = {
   [M in YdocMethod]: (typeof YdocResultSchemas)[M]["Type"];
 };
 
-function isValidAsset(asset: ArtifactAssetDescriptor): boolean {
-  return (
-    asset.id.length > 0 &&
-    asset.mimeType.length > 0 &&
-    isNonnegativeSafeInteger(asset.created) &&
-    (asset.lastRetrieved === undefined || isNonnegativeSafeInteger(asset.lastRetrieved)) &&
-    (asset.version === undefined || isNonnegativeSafeInteger(asset.version)) &&
-    isNormalizedWorkspaceRef(asset.ref) &&
-    /^[0-9a-f]{64}$/.test(asset.sha256)
-  );
-}
-
-function validateOpenAssets(assets: ArtifactAssetDescriptor[] | undefined): void {
-  assets?.forEach((asset, index) => {
-    if (!isValidAsset(asset)) {
-      throw new ProtocolShapeError(
-        `ydoc.open result.artifactAssets[${index}] is not a valid asset descriptor.`,
-      );
-    }
-  });
-}
-
-function isNonnegativeSafeInteger(value: number): boolean {
-  return Number.isSafeInteger(value) && value >= 0;
-}
-
 function isNormalizedWorkspaceRef(ref: string): boolean {
   if (
     !ref ||
     ref.includes("\\") ||
     ref.startsWith("/") ||
     /[:\u0000-\u001f\u007f-\u009f]/.test(ref) ||
-    !hasWellFormedSurrogates(ref)
+    !isWellFormedUtf16(ref)
   ) {
     return false;
   }
   return ref.split("/").every((part) => part.length > 0 && part !== "." && part !== "..");
-}
-
-function hasWellFormedSurrogates(value: string): boolean {
-  for (let index = 0; index < value.length; index += 1) {
-    const unit = value.charCodeAt(index);
-    if (unit >= 0xd800 && unit <= 0xdbff) {
-      const next = value.charCodeAt(index + 1);
-      if (!(next >= 0xdc00 && next <= 0xdfff)) return false;
-      index += 1;
-    } else if (unit >= 0xdc00 && unit <= 0xdfff) {
-      return false;
-    }
-  }
-  return true;
 }
 
 export function decodeYdocResult<M extends YdocMethod>(
@@ -391,7 +348,6 @@ export function decodeYdocResult<M extends YdocMethod>(
 ): YdocMethodResultMap[M] {
   if (method === YDOC_METHOD.open) {
     const decoded = decodeYdocSchema(OpenResultSchema, value, `${method} result`);
-    validateOpenAssets(decoded.artifactAssets);
     if (
       decoded.ownerDraft &&
       (decoded.contentKind !== "richdoc" ||
@@ -401,13 +357,6 @@ export function decodeYdocResult<M extends YdocMethod>(
         decoded.ownerDraft.binding.lineageClaimId !== decoded.lineageClaimId)
     ) {
       throw new ProtocolShapeError("ydoc.open owner draft does not match the editor session.");
-    }
-    return decoded as YdocMethodResultMap[M];
-  }
-  if (method === YDOC_METHOD.putSceneAsset) {
-    const decoded = decodeYdocSchema(PutSceneAssetResultSchema, value, `${method} result`);
-    if (decoded.status === "stored" && !isValidAsset(decoded.asset)) {
-      throw new ProtocolShapeError(`${method} result.asset is not a valid asset descriptor.`);
     }
     return decoded as YdocMethodResultMap[M];
   }

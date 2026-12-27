@@ -1,7 +1,5 @@
-import type { VersionedLiveAdapter } from "@dohc/workspace-engine-client";
+import type { WorkReferenceResolution } from "@dohc/workspace-engine-client/daemon";
 import { WorkRecordId, type WorkReferenceView } from "@dohc/workspace-contracts/links";
-
-type WorkReferenceResolution = Awaited<ReturnType<VersionedLiveAdapter["resolveWorkReference"]>>;
 
 const folderOf = (path: string) => path.slice(0, Math.max(0, path.lastIndexOf("/")));
 

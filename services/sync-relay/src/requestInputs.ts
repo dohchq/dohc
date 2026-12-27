@@ -1,3 +1,4 @@
+import { readBoundedJson } from "@dohc/service-http";
 import { asRecord, RESERVED_WORKSPACE_IDS } from "@dohc/workspace-core";
 import { SHA256_HEX_PATTERN } from "@dohc/security-contract/wire-patterns";
 import {
@@ -5,9 +6,7 @@ import {
   MAX_SHARE_ID_CHARS,
   MAX_DISCUSSION_ACTIVITY_HOLD_MS,
 } from "./wireLimits";
-import { badRequest, notFound } from "./errors";
-
-export { RESERVED_WORKSPACE_IDS };
+import { badRequest, notFound, relayError } from "./errors";
 
 // A request path's segments as the relay routes them: empty segments
 // dropped and each one decoded. Throws a URIError for a malformed escape.
@@ -15,13 +14,36 @@ export function relayPathSegments(pathname: string): string[] {
   return pathname.split("/").filter(Boolean).map(decodeURIComponent);
 }
 
-export async function readJsonObject(request: Request): Promise<Record<string, unknown>> {
-  let value: unknown;
+/** Service host routes keep empty segments and treat a malformed escape as an unknown path. */
+export function decodeServiceHostSegment(segment: string): string {
   try {
-    value = await request.json();
+    return decodeURIComponent(segment);
   } catch {
-    throw badRequest("request body must be valid JSON");
+    throw notFound();
   }
+}
+
+export async function readRequestJson(
+  request: Request,
+  maxBytes: number | undefined,
+  invalid = "request body must be valid JSON",
+): Promise<unknown> {
+  try {
+    return maxBytes === undefined
+      ? await request.json()
+      : await readBoundedJson(request, maxBytes, request.signal);
+  } catch (error) {
+    if (maxBytes !== undefined && error instanceof RangeError)
+      throw relayError("payload_too_large");
+    throw badRequest(invalid);
+  }
+}
+
+export async function readJsonObject(
+  request: Request,
+  maxBytes?: number,
+): Promise<Record<string, unknown>> {
+  const value = await readRequestJson(request, maxBytes);
   if (!value || typeof value !== "object" || Array.isArray(value)) {
     throw badRequest("request body must be a JSON object");
   }
@@ -108,14 +130,7 @@ export function cursorCodec<Cursor extends object>(
           }
           cursor[name] = field;
         } else {
-          if (
-            typeof field !== "string" ||
-            field.length === 0 ||
-            field.length > MAX_SHARE_ID_CHARS ||
-            !/^[a-z0-9][a-z0-9-]*$/u.test(field)
-          ) {
-            throw invalid();
-          }
+          if (!isShareId(field)) throw invalid();
           cursor[name] = field;
         }
       }
@@ -132,6 +147,15 @@ export function parseWorkspaceId(value: unknown): string {
   return workspaceId;
 }
 
+// Account routes treat an invalid workspace like one the caller does not own.
+export function workspaceIdOrNotFound(value: unknown): string {
+  try {
+    return parseWorkspaceId(value);
+  } catch {
+    throw notFound();
+  }
+}
+
 const DEFAULT_LOG_PAGE_SIZE = 100;
 
 export function parseLimit(value: string | null): number {
@@ -146,15 +170,16 @@ export function assertSha256(value: string): void {
     throw badRequest("sha256 must be 64 lowercase hex characters");
 }
 
+export function isShareId(value: unknown): value is string {
+  return (
+    typeof value === "string" &&
+    value.length <= MAX_SHARE_ID_CHARS &&
+    /^[a-z0-9][a-z0-9-]*$/u.test(value)
+  );
+}
+
 export function parseShareId(value: string | undefined): string {
-  if (
-    typeof value !== "string" ||
-    value.length === 0 ||
-    value.length > MAX_SHARE_ID_CHARS ||
-    !/^[a-z0-9][a-z0-9-]*$/u.test(value)
-  ) {
-    throw notFound();
-  }
+  if (!isShareId(value)) throw notFound();
   return value;
 }
 

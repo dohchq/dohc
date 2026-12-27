@@ -1,20 +1,20 @@
 use super::*;
 use crate::EngineService;
+use crate::rpc::tests::seed_text;
 use base64::{Engine as _, engine::general_purpose::STANDARD};
 use dohc_engine_collab::{ContentKind, DocKey, Ydoc, reader_resolver};
-use dohc_engine_domain::{VersionedTextStore, WriteText};
+use dohc_engine_domain::VersionedTextStore;
 use dohc_engine_protocol::transport::RequestContext;
 use dohc_engine_storage::{EngineStore, StorageError, hex_sha256};
 use dohc_engine_testkit::{ScratchDir, engine_db_path};
 use serde_json::{Value, json};
-use std::path::PathBuf;
 use tokio::sync::mpsc::UnboundedReceiver;
 use yrs::{Map, ReadTxn, Transact, updates::decoder::Decode};
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn markdown_recovery_preparation_exhaustion_survives_workspace_restart_without_a_session() {
     for queued in [false, true] {
-        preparation_exhaustion_without_session(queued, true).await;
+        preparation_exhaustion_without_session(queued).await;
     }
 }
 
@@ -66,7 +66,24 @@ fn connected_store(scratch: &ScratchDir) -> EngineStore {
     store
 }
 
-async fn preparation_exhaustion_without_session(queued: bool, restart: bool) {
+async fn configure_witness_reader(
+    open: &OpenWorkspace,
+    scratch: &ScratchDir,
+) -> Arc<dohc_engine_reader::Reader> {
+    let reader = Arc::new(dohc_engine_reader::Reader::new(Some(witness_reader(
+        scratch,
+        "witness-safe",
+    ))));
+    open.actor
+        .configure_reader_resolver(Arc::new(reader_resolver::ReaderResolver::new(
+            reader.clone(),
+        )))
+        .await
+        .unwrap();
+    reader
+}
+
+async fn preparation_exhaustion_without_session(queued: bool) {
     let scratch = ScratchDir::new().unwrap();
     let mut store = connected_store(&scratch);
     let db = engine_db_path(&scratch).unwrap();
@@ -89,25 +106,7 @@ async fn preparation_exhaustion_without_session(queued: bool, restart: bool) {
         .unwrap();
     wire.get_or_insert_map("meta")
         .remove(&mut wire.transact_mut(), "dohcLineageEpoch");
-    VersionedTextStore::new(&mut store)
-        .write_text(
-            &WriteText {
-                workspace_id: "w".into(),
-                version_id: "main".into(),
-                object_id: "note".into(),
-                path: "note.md".into(),
-                text: source.clone(),
-                moment_id: "source".into(),
-                metadata_origin: "test".into(),
-                metadata_summary: None,
-                metadata_correlation_id: None,
-                author_json: None,
-                now_ms: 2,
-                request_id: None,
-            },
-            &NoFaults,
-        )
-        .unwrap();
+    seed_text(&mut store, &key, "note.md", &source, "source", 2);
     dohc_engine_collab::claim_base(
         &mut store,
         &key,
@@ -160,17 +159,7 @@ async fn preparation_exhaustion_without_session(queued: bool, restart: bool) {
         .unwrap()
         .modified()
         .unwrap();
-    let service = EngineService::new();
-    let opened = service
-        .workspace_open(
-            &RequestContext::unbounded(),
-            json!({
-                "rootDir":scratch.path(),"workspaceId":"w","captureMode":"none",
-            }),
-        )
-        .await
-        .unwrap();
-    let handle: WorkspaceHandle = serde_json::from_value(opened["workspace"].clone()).unwrap();
+    let Restart { service, handle } = Restart::open(&scratch, false).await;
     let open = service.open(Some(&handle)).unwrap();
     let gate = open.session_ops.lock().await;
     let edit_seq = record_reader_edit(
@@ -180,16 +169,7 @@ async fn preparation_exhaustion_without_session(queued: bool, restart: bool) {
         doc.encode_full_state(),
     )
     .await;
-    let reader = Arc::new(dohc_engine_reader::Reader::new(Some(witness_reader(
-        &scratch,
-        "witness-safe",
-    ))));
-    open.actor
-        .configure_reader_resolver(Arc::new(reader_resolver::ReaderResolver::new(
-            reader.clone(),
-        )))
-        .await
-        .unwrap();
+    let _first_reader = configure_witness_reader(&open, &scratch).await;
     let changed_key = key.clone();
     open.actor
         .markdown_settlement_fault_for_harness(
@@ -295,38 +275,14 @@ async fn preparation_exhaustion_without_session(queued: bool, restart: bool) {
             .unwrap(),
         modified
     );
-    let (open, handle, reader) = if restart {
-        open.shutdown_capture().await;
-        drop(gate);
-        service.workspace_close(Some(handle)).await.unwrap();
-        drop(open);
-        let opened = service
-            .workspace_open(
-                &RequestContext::unbounded(),
-                json!({
-                    "rootDir":scratch.path(),"workspaceId":"w","captureMode":"none",
-                }),
-            )
-            .await
-            .unwrap();
-        let handle: WorkspaceHandle = serde_json::from_value(opened["workspace"].clone()).unwrap();
-        let open = service.open(Some(&handle)).unwrap();
-        let reader = Arc::new(dohc_engine_reader::Reader::new(Some(witness_reader(
-            &scratch,
-            "witness-safe",
-        ))));
-        open.actor
-            .configure_reader_resolver(Arc::new(reader_resolver::ReaderResolver::new(
-                reader.clone(),
-            )))
-            .await
-            .unwrap();
-        assert!(service.sessions.lock_for_test().is_empty());
-        (open, handle, reader)
-    } else {
-        drop(gate);
-        (open, handle, reader)
-    };
+    open.shutdown_capture().await;
+    drop(gate);
+    service.workspace_close(Some(handle)).await.unwrap();
+    drop(open);
+    let handle = Restart::open_handle(&service, &scratch, false).await;
+    let open = service.open(Some(&handle)).unwrap();
+    let reader = configure_witness_reader(&open, &scratch).await;
+    assert!(service.sessions.lock_for_test().is_empty());
     tokio::time::timeout(std::time::Duration::from_secs(60), async {
         loop {
             if open
@@ -348,7 +304,7 @@ async fn preparation_exhaustion_without_session(queued: bool, restart: bool) {
         saved.matches("Accepted edit awaiting preparation").count(),
         1
     );
-    assert_eq!(reader.dispatch_count(), if restart { 1 } else { 2 });
+    assert_eq!(reader.dispatch_count(), 1);
     {
         let store = EngineStore::open_read_only(&db).unwrap();
         assert_eq!(store.table_row_count("moments").unwrap(), 2);
@@ -408,25 +364,14 @@ impl SetAsideNotes {
             let key = DocKey::new("w", "main", format!("set-aside-{index}")).unwrap();
             let path = format!("{}.md", key.object_id);
             let (doc, source) = edited_note(index);
-            VersionedTextStore::new(&mut store)
-                .write_text(
-                    &WriteText {
-                        workspace_id: "w".into(),
-                        version_id: "main".into(),
-                        object_id: key.object_id.clone(),
-                        path: path.clone(),
-                        text: source.clone(),
-                        moment_id: format!("source-{index}"),
-                        metadata_origin: "test".into(),
-                        metadata_summary: None,
-                        metadata_correlation_id: None,
-                        author_json: None,
-                        now_ms: 2,
-                        request_id: None,
-                    },
-                    &NoFaults,
-                )
-                .unwrap();
+            seed_text(
+                &mut store,
+                &key,
+                &path,
+                &source,
+                format!("source-{index}"),
+                2,
+            );
             std::fs::write(scratch.path().join(&path), &source).unwrap();
             dohc_engine_collab::claim_base(
                 &mut store,
@@ -496,15 +441,7 @@ impl SetAsideNotes {
             keys.push(key);
         }
         drop(store);
-        let service = EngineService::new();
-        let opened = service
-            .workspace_open(
-                &RequestContext::unbounded(),
-                json!({"rootDir":scratch.path(),"workspaceId":"w","captureMode":"none"}),
-            )
-            .await
-            .unwrap();
-        let handle: WorkspaceHandle = serde_json::from_value(opened["workspace"].clone()).unwrap();
+        let Restart { service, handle } = Restart::open(&scratch, false).await;
         let open = service.open(Some(&handle)).unwrap();
         // The tests run recovery themselves.
         open.shutdown_capture().await;
@@ -586,6 +523,51 @@ impl SetAsideNotes {
     }
 }
 
+// Windows holds the workspace folder open for the lifetime of the binding.
+#[cfg(unix)]
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn markdown_recovery_retries_when_the_workspace_folder_returns() {
+    let scratch = ScratchDir::new().unwrap();
+    let reader = witness_reader(&scratch, "witness-safe");
+    let notes = SetAsideNotes::new(2, None, reader, scratch).await;
+    let root = notes.scratch.path();
+    let other = ScratchDir::new().unwrap();
+    let away = other.path().join("away");
+    std::fs::rename(root, &away).unwrap();
+    let (cancel, mut passes, task) = notes.recover();
+    assert!(next_pass(&mut passes).await.is_empty());
+
+    // A replacement folder is not the home whose saves are pending.
+    {
+        let _gate = notes.open.capture_apply_gate.lock().await;
+        // Discard passes from before this swap while no new write can start.
+        while let Ok(attempts) = passes.try_recv() {
+            assert!(attempts.is_empty());
+        }
+        std::fs::create_dir_all(root.join(".dohc/engine")).unwrap();
+        std::fs::write(root.join(".dohc/engine/engine.db"), []).unwrap();
+    }
+    assert!(next_pass(&mut passes).await.is_empty());
+    {
+        let _gate = notes.open.capture_apply_gate.lock().await;
+        std::fs::rename(root, other.path().join("replacement")).unwrap();
+        std::fs::rename(away, root).unwrap();
+    }
+    // No new edit, epoch change or explicit wake.
+    notes.wait_until_waiting(&[]).await;
+    cancel.cancel();
+    task.await.unwrap();
+    for (index, key) in notes.keys.iter().enumerate() {
+        let edited = edited_note(index).0.project(ContentKind::Richdoc).unwrap();
+        assert_eq!(notes.head(key), edited.content);
+    }
+    notes
+        .service
+        .workspace_close(Some(notes.handle))
+        .await
+        .unwrap();
+}
+
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn set_aside_notes_leave_room_for_other_note_checks() {
     let scratch = ScratchDir::new().unwrap();
@@ -663,37 +645,7 @@ async fn set_aside_notes_are_written_once_the_reader_works_and_they_are_closed()
 }
 
 pub(crate) fn witness_reader(scratch: &ScratchDir, mode: &str) -> dohc_engine_reader::Config {
-    let node = std::env::var_os("DOHC_READER_TEST_NODE").unwrap_or_else(|| "node".into());
-    let output = std::process::Command::new(node).args(["-p", "JSON.stringify({path:process.execPath,version:process.versions.node,platform:process.platform,arch:process.arch,unicode:process.versions.unicode,icu:process.versions.icu})"]).output().unwrap();
-    assert!(output.status.success());
-    let mut runtime: Value = serde_json::from_slice(&output.stdout).unwrap();
-    let node = PathBuf::from(
-        runtime
-            .as_object_mut()
-            .unwrap()
-            .remove("path")
-            .unwrap()
-            .as_str()
-            .unwrap(),
-    );
-    runtime["sha256"] = hex_sha256(&std::fs::read(&node).unwrap()).into();
-    let mut manifest = json!({"version":1,"runtime":runtime,"buildSha256":"test","parentCwd":std::env::current_dir().unwrap()});
-    let script = include_str!("../../../dohc-engine-reader/src/fake.cjs")
-        .replace("MANIFEST", &manifest.to_string())
-        .replace("MODE", &serde_json::to_string(mode).unwrap());
-    static NEXT_READER: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
-    let id = NEXT_READER.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
-    let bundle = scratch.path().join(format!("reader-{id}.cjs"));
-    std::fs::write(&bundle, &script).unwrap();
-    manifest["bundleSha256"] = hex_sha256(script.as_bytes()).into();
-    manifest["sources"] = json!([]);
-    let manifest_path = scratch.path().join(format!("reader-{id}-manifest.json"));
-    std::fs::write(&manifest_path, manifest.to_string()).unwrap();
-    dohc_engine_reader::Config {
-        node,
-        bundle,
-        manifest: manifest_path,
-    }
+    dohc_engine_reader::test_support::fake_reader(scratch.path(), mode)
 }
 
 struct Restart {
@@ -704,6 +656,15 @@ struct Restart {
 impl Restart {
     async fn open(scratch: &ScratchDir, capture: bool) -> Self {
         let service = EngineService::new();
+        let handle = Self::open_handle(&service, scratch, capture).await;
+        Self { service, handle }
+    }
+
+    async fn open_handle(
+        service: &EngineService,
+        scratch: &ScratchDir,
+        capture: bool,
+    ) -> WorkspaceHandle {
         let mut params = json!({"rootDir":scratch.path(),"workspaceId":"w"});
         if !capture {
             params["captureMode"] = json!("none");
@@ -712,8 +673,7 @@ impl Restart {
             .workspace_open(&RequestContext::unbounded(), params)
             .await
             .unwrap();
-        let handle = serde_json::from_value(result["workspace"].clone()).unwrap();
-        Self { service, handle }
+        serde_json::from_value(result["workspace"].clone()).unwrap()
     }
 
     async fn close(self) {
@@ -1027,5 +987,131 @@ async fn markdown_recovery_protects_deleted_and_externally_changed_files() {
             std::fs::read_to_string(path).unwrap(),
             format!("typed {base}")
         );
+    }
+}
+
+fn sketch_with(element: &str) -> String {
+    json!({
+        "type": "excalidraw", "version": 2, "source": "https://excalidraw.com",
+        "elements": [{ "id": element, "type": "rectangle", "version": 1, "versionNonce": 1,
+            "isDeleted": false, "x": 0, "y": 0, "width": 10, "height": 10, "index": "a0" }],
+        "appState": {}, "files": {}
+    })
+    .to_string()
+}
+
+// The app stops before it saves what was drawn: the engine holds the stroke,
+// the file does not.
+async fn interrupted_sketch(base: &str, draw: bool) -> ScratchDir {
+    let scratch = ScratchDir::new().unwrap();
+    let file = scratch.path().join("board.excalidraw");
+    std::fs::write(&file, base).unwrap();
+    // New File can open the empty sketch before its first capture.
+    let home = Restart::open(&scratch, !base.is_empty()).await;
+    let ctx = RequestContext::unbounded();
+    let handle = Some(home.handle.clone());
+    let (session, egress) = home
+        .service
+        .ydoc_open(
+            &ctx,
+            handle.clone(),
+            json!({"versionId":"main","path":"board.excalidraw","contentKind":"scene",
+                "seedFromArtifact":true}),
+            1,
+        )
+        .await
+        .unwrap();
+    drop(egress);
+    if base.is_empty() {
+        assert_eq!(session["head"], "absent");
+    }
+    if draw {
+        let stroke = dohc_engine_collab::import_portable_scene(&sketch_with("stroke")).unwrap();
+        home.service
+            .ydoc_record_update(
+                &ctx,
+                handle.clone(),
+                None,
+                json!({
+                    "sessionId":session["sessionId"],
+                    "expectedLineageClaimId":session["lineageClaimId"],
+                    "updateBase64":STANDARD.encode(stroke.initial_update)
+                }),
+            )
+            .await
+            .unwrap();
+    }
+    home.service
+        .ydoc_evict(&ctx, handle, json!({"sessionId":session["sessionId"]}))
+        .await
+        .unwrap();
+    home.close().await;
+    assert_eq!(std::fs::read_to_string(file).unwrap(), base);
+    scratch
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn markdown_recovery_keeps_the_first_stroke_before_a_sketch_is_captured() {
+    let scratch = interrupted_sketch("", true).await;
+    let home = Restart::open(&scratch, true).await;
+    assert_eq!(home.wait_for_recovery().await, None);
+    home.close().await;
+    let saved = std::fs::read_to_string(scratch.path().join("board.excalidraw")).unwrap();
+    assert!(saved.contains("stroke"), "{saved:?}");
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn markdown_recovery_saves_an_interrupted_sketch_once_on_workspace_open() {
+    for draw in [true, false] {
+        let scratch = interrupted_sketch(&sketch_with("kept"), draw).await;
+        let path = scratch.path().join("board.excalidraw");
+        let modified = || std::fs::metadata(&path).unwrap().modified().unwrap();
+        let mut prior = (!draw).then(modified);
+        for _ in 0..2 {
+            let reopened = Restart::open(&scratch, true).await;
+            assert_eq!(reopened.wait_for_recovery().await, None);
+            reopened.close().await;
+            let saved = std::fs::read_to_string(&path).unwrap();
+            assert!(saved.contains("kept"), "{saved}");
+            assert_eq!(saved.contains("stroke"), draw, "{saved}");
+            if let Some(time) = prior {
+                assert_eq!(modified(), time);
+            }
+            prior = Some(modified());
+        }
+    }
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn markdown_recovery_keeps_captured_sketch_replacements_and_truncations() {
+    for (base, outside) in [
+        (String::new(), sketch_with("elsewhere")),
+        (sketch_with("kept"), String::new()),
+    ] {
+        let scratch = interrupted_sketch(&base, true).await;
+        let path = scratch.path().join("board.excalidraw");
+        std::fs::write(&path, &outside).unwrap();
+        let home = Restart::open(&scratch, true).await;
+        assert_eq!(home.wait_for_recovery().await, None);
+        home.close().await;
+        assert_eq!(std::fs::read_to_string(path).unwrap(), outside);
+    }
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn markdown_recovery_keeps_a_sketch_changed_or_deleted_elsewhere() {
+    for outside in [Some(sketch_with("elsewhere")), None] {
+        let scratch = interrupted_sketch(&sketch_with("kept"), true).await;
+        let path = scratch.path().join("board.excalidraw");
+        match &outside {
+            Some(text) => std::fs::write(&path, text).unwrap(),
+            None => std::fs::remove_file(&path).unwrap(),
+        }
+        // Without capture, nothing has taken the outside change yet.
+        let home = Restart::open(&scratch, false).await;
+        let notice = home.wait_for_recovery().await.unwrap();
+        assert_eq!(notice["document"]["path"], "board.excalidraw");
+        home.close().await;
+        assert_eq!(std::fs::read_to_string(&path).ok(), outside);
     }
 }

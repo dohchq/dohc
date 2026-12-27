@@ -109,10 +109,7 @@ pub fn retain_owner_base_source_in_tx(
     let baseline = durable::binary_blob_for_gate(tx, baseline_digest)?;
     let doc = Ydoc::wire();
     doc.apply(&baseline)?;
-    if doc.has_missing_updates()
-        || (source.require_exact
-            && (doc.note_schema_version() != 2 || doc.has_pending_dependencies()))
-    {
+    if doc.has_pending_dependencies() || (source.require_exact && doc.note_schema_version() != 2) {
         return Ok(false);
     }
     let canonical = match doc.project(ContentKind::Richdoc) {
@@ -192,21 +189,7 @@ mod tests {
     fn reader_origination_never_substitutes_a_seed_for_a_larger_document() {
         let (baseline, _) = crate::reader_resolver::tests::witness_case("valid");
         let scratch = dohc_test_scratch::ScratchDir::new_named("reader-origination").unwrap();
-        let mut store = EngineStore::open(&scratch.join("engine.db"), 0).unwrap();
-        VersionedTextStore::new(&mut store)
-            .ensure_main_version("workspace", "main", 0, &NoFaults)
-            .unwrap();
-        write(&mut store, "source", "source", 1);
-        let key = DocKey::new("workspace", "main", "object").unwrap();
-        durable::claim_base(
-            &mut store,
-            &key,
-            ContentKind::Richdoc,
-            &baseline,
-            &NoFaults,
-            1,
-        )
-        .unwrap();
+        let (mut store, key) = setup(&scratch, &baseline, 1);
         let independent = Ydoc::wire();
         independent
             .rewrite_content_to_markdown(ContentKind::Richdoc, "independent seed")
@@ -242,26 +225,45 @@ mod tests {
             .unwrap();
     }
 
-    fn write(store: &mut EngineStore, text: &str, moment: &str, now: i64) {
-        VersionedTextStore::new(store)
+    fn setup(
+        scratch: &dohc_test_scratch::ScratchDir,
+        baseline: &[u8],
+        now: i64,
+    ) -> (EngineStore, DocKey) {
+        let mut store = EngineStore::open(&scratch.join("engine.db"), 0).unwrap();
+        VersionedTextStore::new(&mut store)
+            .ensure_main_version("workspace", "main", 0, &NoFaults)
+            .unwrap();
+        VersionedTextStore::new(&mut store)
             .write_text(
                 &WriteText {
                     workspace_id: "workspace".into(),
                     version_id: "main".into(),
                     object_id: "object".into(),
                     path: "owner.md".into(),
-                    text: text.into(),
-                    moment_id: moment.into(),
+                    text: "source".into(),
+                    moment_id: "source".into(),
                     metadata_origin: "user".into(),
                     metadata_summary: None,
                     metadata_correlation_id: None,
                     author_json: None,
-                    now_ms: now,
+                    now_ms: 1,
                     request_id: None,
                 },
                 &NoFaults,
             )
             .unwrap();
+        let key = DocKey::new("workspace", "main", "object").unwrap();
+        durable::claim_base(
+            &mut store,
+            &key,
+            ContentKind::Richdoc,
+            baseline,
+            &NoFaults,
+            now,
+        )
+        .unwrap();
+        (store, key)
     }
 
     #[test]
@@ -296,21 +298,7 @@ mod tests {
                 other => panic!("expected projection limit, got {other:?}"),
             }
             let scratch = dohc_test_scratch::ScratchDir::new_named("owner-source-limit").unwrap();
-            let mut store = EngineStore::open(&scratch.join("engine.db"), 0).unwrap();
-            VersionedTextStore::new(&mut store)
-                .ensure_main_version("workspace", "main", 0, &NoFaults)
-                .unwrap();
-            write(&mut store, "source", "source", 1);
-            let key = DocKey::new("workspace", "main", "object").unwrap();
-            durable::claim_base(
-                &mut store,
-                &key,
-                ContentKind::Richdoc,
-                &baseline,
-                &NoFaults,
-                2,
-            )
-            .unwrap();
+            let (mut store, key) = setup(&scratch, &baseline, 2);
             let source = OwnerSeedSource {
                 require_exact: false,
                 moment_id: "source".into(),

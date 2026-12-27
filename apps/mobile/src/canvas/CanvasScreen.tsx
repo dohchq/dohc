@@ -56,7 +56,7 @@ import { HoldScreen, NoWorkspace } from "../workspace/ListStates";
 import { useServerUnreachable } from "../workspace/serverUnreachable";
 import { useFailureReport, useKeptContentProblem } from "../workspace/useView";
 import { useCanvasSession } from "./CanvasSession";
-import { shownCards, type DrawnCanvas } from "./connected";
+import { shownCards, type DrawnCanvas } from "./connected/model";
 import { canvasRows, gap, selectedCanvas } from "./overview";
 import { Sight } from "../agents/Sight";
 import { RoomWidget } from "./room/RoomWidget";

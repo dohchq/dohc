@@ -29,16 +29,11 @@ function setup() {
     if (auth.userId !== "owner") throw new DatasetHostError("not_authorized", "Unavailable.");
     return { cleared: true };
   });
-  const cancelAttempt = vi.fn((auth: { userId: string }) => {
-    if (auth.userId !== "owner") throw new DatasetHostError("not_authorized", "Unavailable.");
-    return { cancelled: true };
-  });
   const handler = createSyncRelayHandler({
     storage,
     datasetHost: {
       pendingAttempts,
       reconcileAttempt,
-      cancelAttempt,
       memberAdmin: () => false,
     } as unknown as RelayDatasetHost,
     nowMs: () => 10,
@@ -54,7 +49,7 @@ function setup() {
         ...(body === undefined ? {} : { body: JSON.stringify(body) }),
       }),
     );
-  return { pendingAttempts, reconcileAttempt, cancelAttempt, request };
+  return { pendingAttempts, reconcileAttempt, request };
 }
 
 it("routes bounded pending attempt pages and explicit reconciliation with verified identity", async () => {

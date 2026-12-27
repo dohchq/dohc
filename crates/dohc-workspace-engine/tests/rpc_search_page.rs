@@ -1,10 +1,7 @@
 use crate::common;
 
 use common::*;
-use dohc_engine_protocol::{
-    transport::{InProcessTransport, RequestContext},
-    wire::WorkspaceHandle,
-};
+use dohc_engine_protocol::{transport::InProcessTransport, wire::WorkspaceHandle};
 use dohc_engine_testkit::ScratchDir;
 use dohc_workspace_engine::{EngineService, root_binding::write_root_binding};
 use serde_json::json;
@@ -17,46 +14,12 @@ async fn open_workspace(
     workspace_id: &str,
 ) -> WorkspaceHandle {
     write_root_binding(scratch.path(), TOKEN).expect("root binding");
-    let opened = call_with_busy_retry(
+    common::open_workspace(
         transport,
-        RequestContext::unbounded(),
-        request(
-            id,
-            "workspace.open",
-            None,
-            json!({
-                "rootDir": scratch.path().to_string_lossy(),
-                "workspaceId": workspace_id,
-            }),
-        ),
+        id,
+        json!({"rootDir": scratch.path().to_string_lossy(), "workspaceId": workspace_id}),
     )
     .await
-    .expect("open");
-    serde_json::from_value(opened.result["workspace"].clone()).expect("handle")
-}
-
-async fn write(
-    transport: &InProcessTransport<EngineService>,
-    handle: &WorkspaceHandle,
-    id: u64,
-    version_id: &str,
-    path: &str,
-    text: &str,
-) {
-    call_keyed(
-        transport,
-        handle,
-        id,
-        "versionedText.write",
-        &format!("write-{id}"),
-        json!({
-            "versionId": version_id,
-            "path": path,
-            "text": text,
-            "origin": "api",
-        }),
-    )
-    .await;
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
@@ -65,7 +28,7 @@ async fn query_page_returns_ranked_snippets_from_the_active_version() {
     let transport = InProcessTransport::new(Arc::new(EngineService::new()));
     let workspace_id = "ws-search-page-active";
     let handle = open_workspace(&transport, &scratch, 1, workspace_id).await;
-    write(
+    write_text(
         &transport,
         &handle,
         2,
@@ -87,7 +50,7 @@ async fn query_page_returns_ranked_snippets_from_the_active_version() {
     )
     .await;
     let feature_id = feature["id"].as_str().expect("feature id");
-    write(
+    write_text(
         &transport,
         &handle,
         4,
@@ -237,7 +200,7 @@ async fn profiles_search_rpc_first_and_late_pages() {
         }
         if surface == "file" {
             let path = format!("{}.txt", "long-path-".repeat(20));
-            write(&transport, &handle, 2, "main", &path, &text).await;
+            write_text(&transport, &handle, 2, "main", &path, &text).await;
         } else {
             call(
                 &transport,

@@ -14,6 +14,7 @@ import { dirname, join } from "node:path";
 import test from "node:test";
 import { assertNativeProof, runJavascript } from "./cloud.mjs";
 import { runBounded } from "./js-tests.mjs";
+import { simulateJavascript } from "./shards.mjs";
 import { affectedPackages } from "./selection.mjs";
 import { copyFlakyFixture } from "./flaky-fixture.mjs";
 
@@ -66,22 +67,13 @@ test("a native file task passes only when every test in its file ran and passed"
   );
 });
 
-function deferred() {
-  let resolve, reject;
-  const promise = new Promise((pass, fail) => {
-    resolve = pass;
-    reject = fail;
-  });
-  return { promise, resolve, reject };
-}
-
 for (const [limit, slots] of [
   [3, 2],
   [2, 2],
   [2, 4],
 ]) {
   test(`slot reservations at limit ${limit} keep a ${slots}-slot task within its capacity`, async () => {
-    const hold = deferred(),
+    const hold = Promise.withResolvers(),
       started = [],
       active = new Set(),
       snapshots = [];
@@ -113,6 +105,48 @@ for (const [limit, slots] of [
   });
 }
 
+test("a ready browser proof gets the next two slots before smaller tasks refill them", async () => {
+  const prepared = Promise.withResolvers(),
+    slow = Promise.withResolvers(),
+    fast = Promise.withResolvers();
+  const groups = [
+    { id: "browser", weight: 12, native: true, slots: 2 },
+    { id: "slow", weight: 10 },
+    { id: "fast", weight: 6 },
+    { id: "small", weight: 4 },
+  ];
+  const started = [];
+  let ready = false;
+  const run = runBounded(
+    groups,
+    async ({ id }) => {
+      started.push(id);
+      if (id === "slow") await slow.promise;
+      if (id === "fast") await fast.promise;
+    },
+    2,
+    prepared.promise,
+    { changed: prepared.promise, canRun: (group) => ready || !group.native },
+  );
+  try {
+    await new Promise(setImmediate);
+    ready = true;
+    prepared.resolve();
+    await new Promise(setImmediate);
+    assert.deepEqual(started, ["slow", "fast"]);
+    fast.resolve();
+    await new Promise(setImmediate);
+    assert.deepEqual(started, ["slow", "fast", "browser", "small"]);
+  } finally {
+    prepared.resolve();
+    fast.resolve();
+    slow.resolve();
+    await run;
+  }
+  const plan = simulateJavascript(groups, { inventory: 0, postgres: 0, nativeReady: 2 });
+  assert.equal(plan.steps.find((step) => step.id === "browser").startedAt, 6);
+});
+
 test("package scheduling bounds concurrency and serializes shared database consumers", async () => {
   const tasks = [
     { name: "db-one", resource: "postgres" },
@@ -120,10 +154,10 @@ test("package scheduling bounds concurrency and serializes shared database consu
     { name: "disk" },
     { name: "last" },
   ];
-  const controls = new Map(tasks.map((task) => [task.name, deferred()]));
+  const controls = new Map(tasks.map((task) => [task.name, Promise.withResolvers()]));
   const started = [],
     active = new Set();
-  const arrivals = new Map(tasks.map((task) => [task.name, deferred()]));
+  const arrivals = new Map(tasks.map((task) => [task.name, Promise.withResolvers()]));
   const run = runBounded(tasks, async (task) => {
     started.push(task.name);
     active.add(task.name);
@@ -146,13 +180,16 @@ test("package scheduling bounds concurrency and serializes shared database consu
   assert.equal(active.size, 0);
 });
 
-test("a node:test step that failed only in its tests runs once more and records them as flaky, or as failed when the retry fails too", (t) => {
-  const root = mkdtempSync(join(tmpdir(), "dohc-js-rerun-"));
-  t.after(() => rmSync(root, { recursive: true, force: true }));
-  mkdirSync(join(root, "scripts/verification"), { recursive: true });
+function copyJsTestFixture(root) {
   copyFlakyFixture(root);
   for (const file of ["js-tests.mjs", "timing.mjs", "cancellation.mjs", "selection.mjs"])
     copyFileSync(new URL(file, import.meta.url), join(root, "scripts/verification", file));
+}
+
+test("a node:test step that failed only in its tests runs once more and records them as flaky, or as failed when the retry fails too", (t) => {
+  const root = mkdtempSync(join(tmpdir(), "dohc-js-rerun-"));
+  t.after(() => rmSync(root, { recursive: true, force: true }));
+  copyJsTestFixture(root);
   mkdirSync(join(root, "packages/tail"), { recursive: true });
   writeFileSync(
     join(root, "packages/tail/package.json"),
@@ -303,10 +340,7 @@ test("a change affects its own packages and every package that depends on them",
 test("a narrowed run tests only the affected packages, and records the rest as skipped", (t) => {
   const root = mkdtempSync(join(tmpdir(), "dohc-js-only-"));
   t.after(() => rmSync(root, { recursive: true, force: true }));
-  mkdirSync(join(root, "scripts/verification"), { recursive: true });
-  copyFlakyFixture(root);
-  for (const file of ["js-tests.mjs", "timing.mjs", "cancellation.mjs", "selection.mjs"])
-    copyFileSync(new URL(file, import.meta.url), join(root, "scripts/verification", file));
+  copyJsTestFixture(root);
   for (const name of ["tail", "head"]) {
     mkdirSync(join(root, "packages", name), { recursive: true });
     writeFileSync(
@@ -401,10 +435,7 @@ for (const scenario of [
           }),
         );
       }
-      copyFlakyFixture(root);
-      for (const file of ["js-tests.mjs", "timing.mjs", "cancellation.mjs", "selection.mjs"]) {
-        put(`scripts/verification/${file}`, readFileSync(new URL(file, import.meta.url)));
-      }
+      copyJsTestFixture(root);
       put(
         "scripts/verification/process.mjs",
         `
@@ -594,11 +625,7 @@ for (const {
         "package.json",
         '{"type":"module","scripts":{"test":"node scripts/verification/js-tests.mjs"}}',
       );
-      copyFlakyFixture(root);
-      for (const file of ["js-tests.mjs", "timing.mjs", "cancellation.mjs", "selection.mjs"]) {
-        mkdirSync(join(root, "scripts/verification"), { recursive: true });
-        copyFileSync(new URL(file, import.meta.url), join(root, "scripts/verification", file));
-      }
+      copyJsTestFixture(root);
       put(
         "apps/desktop/package.json",
         JSON.stringify({

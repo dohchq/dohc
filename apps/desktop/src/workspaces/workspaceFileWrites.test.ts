@@ -74,6 +74,19 @@ describe("workspace file write admission", () => {
     await expect(readFile(join(f.rootPath, "plain.txt"))).rejects.toMatchObject({ code: "ENOENT" });
   });
 
+  it.skipIf(process.platform !== "win32")(
+    "checks every Windows name before starting the batch",
+    async () => {
+      const f = await fixture();
+      expect(await f.run([file("first.txt"), file("a?.txt")])).toMatchObject({
+        ok: false,
+        written: [],
+        reason: expect.stringContaining("question mark"),
+      });
+      expect(f.capture.writeAuthoredFile).not.toHaveBeenCalled();
+    },
+  );
+
   it.skipIf(process.platform !== "win32")("refuses a Windows alias before writing", async () => {
     const f = await fixture();
     await writeFile(
@@ -83,7 +96,7 @@ describe("workspace file write admission", () => {
     expect(await f.run([file("first.txt"), file("build./x")])).toMatchObject({
       ok: false,
       written: [],
-      reason: expect.stringContaining("trailing dots and spaces"),
+      reason: expect.stringContaining("dots and spaces at the end"),
     });
     expect(f.capture.writeAuthoredFile).not.toHaveBeenCalled();
   });

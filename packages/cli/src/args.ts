@@ -1,3 +1,4 @@
+import { CANVAS_FLAG } from "@dohc/workspace-contracts/operation-declaration";
 import { DATASET_BATCH_ROWS } from "@dohc/security-contract/app-backend";
 import {
   CanvasFolder,
@@ -22,7 +23,6 @@ import {
   MAX_INBOX_LIST_LIMIT,
 } from "@dohc/workspace-contracts/inbox";
 import {
-  LinksConnectionsInput,
   LinksEdgesInput,
   LinksInInput,
   LinksResolveInput,
@@ -36,7 +36,6 @@ import {
   AgentIncomingWebhookUpdateInput,
   IncomingWebhookId,
 } from "@dohc/workspace-contracts/incoming-webhooks";
-import { OutsideChangesInput } from "@dohc/workspace-contracts/outside-changes";
 import {
   DrawingCreateInput,
   DrawingEditInput,
@@ -257,7 +256,7 @@ type CliCommandBody =
       stdin: boolean;
     }
   | { verb: "historyUndo"; operationId: string }
-  | { verb: "fileDuplicate"; path: string; agent?: string; requestId?: string }
+  | { verb: "fileDuplicate"; path: string }
   | { verb: "moment"; id: string; side: "before" | "after" }
   | {
       verb: "automationRuns";
@@ -511,9 +510,7 @@ function webhookIdInput(input: VerbInput, verb: string): { webhookId: string } {
   const [webhookId, ...extra] = input.operands;
   noExtraArgs(extra, verb);
   if (!webhookId) fail(`${verb} requires a webhook id. dohc webhook list shows each one.`);
-  const parsed = IncomingWebhookId.safeParse(webhookId);
-  if (!parsed.success) fail(parsed.error.issues[0]?.message ?? "Invalid webhook ID.");
-  return { webhookId: parsed.data };
+  return { webhookId: checkedInput(IncomingWebhookId, webhookId) };
 }
 
 function lastValue(input: VerbInput, flag: string): string | undefined {
@@ -600,10 +597,9 @@ const chatAgentFlag: CliFlag = {
   value: "name",
   text: "Record this agent name when --as-agent is set.",
 };
-function chatAgent(input: VerbInput): { agent?: string } {
+function chatAgent(input: VerbInput, message = "invalid --agent name"): { agent?: string } {
   const agent = lastValue(input, "--agent");
-  if (agent !== undefined && !documentAgentNameSchema.safeParse(agent).success)
-    fail("invalid --agent name");
+  if (agent !== undefined && !documentAgentNameSchema.safeParse(agent).success) fail(message);
   return agent === undefined ? {} : { agent };
 }
 const decisionFlags: readonly CliFlag[] = [
@@ -626,19 +622,23 @@ const documentTextFlags: readonly CliFlag[] = [
   { name: "--agent", value: "name", text: "Record this agent name with the change." },
 ];
 
-function versionOperand({ operands }: VerbInput, name: string): string {
-  const [version, ...extra] = operands;
-  if (!version) fail(`${name} requires a version name or id`);
-  noExtraArgs(extra, name);
-  return version;
+function singleOperand(operands: readonly string[], command: string, noun: string): string {
+  const [value, ...extra] = operands;
+  if (!value) fail(`${command} requires ${noun}`);
+  noExtraArgs(extra, command);
+  return value;
 }
 
-function parsePath({ operands }: VerbInput, name: string): string {
-  const [path, ...extra] = operands;
-  if (!path) fail(`${name} requires a path`);
-  noExtraArgs(extra, name);
-  return path;
+function versionOperand(input: VerbInput, name: string): string {
+  return singleOperand(input.operands, name, "a version name or id");
 }
+
+function parsePath(input: VerbInput, name: string): string {
+  return singleOperand(input.operands, name, "a path");
+}
+
+const DOCUMENT_AGENT_ERROR =
+  "invalid --agent name; use 1 to 64 letters, numbers, spaces, dots, underscores, or hyphens, starting with a letter or number";
 
 function documentWrite(input: VerbInput, verb: "documentEdit" | "documentCreate"): CliCommandBody {
   const [path, body, ...extra] = input.operands;
@@ -650,14 +650,10 @@ function documentWrite(input: VerbInput, verb: "documentEdit" | "documentCreate"
   if (verb === "documentEdit" && body === undefined && text === undefined)
     fail("document edit requires - for stdin or --text <markdown>");
   const find = lastValue(input, "--find");
-  const agent = lastValue(input, "--agent");
   const requestId = lastValue(input, "--request-id");
   if (find !== undefined && !documentEditTextSchema.min(1).safeParse(find).success)
     fail("--find requires non-empty Markdown of at most 256 KiB");
-  if (agent !== undefined && !documentAgentNameSchema.safeParse(agent).success)
-    fail(
-      "invalid --agent name; use 1 to 64 letters, numbers, spaces, dots, underscores, or hyphens, starting with a letter or number",
-    );
+  const { agent } = chatAgent(input, DOCUMENT_AGENT_ERROR);
   if (requestId !== undefined && !requestIdSchema.safeParse(requestId).success)
     fail("--request-id requires 1 to 64 printable ASCII characters");
   return {
@@ -713,15 +709,7 @@ function recordFields(input: VerbInput): Record<string, unknown> {
 
 function socketCommand(verb: CollectionVerb, given: Record<string, unknown>): CliCommandBody {
   const args = Object.fromEntries(Object.entries(given).filter(([, value]) => value !== undefined));
-  const parsed = cliRequestSchemas[verb].shape.args.safeParse({
-    cwd: ".",
-    actor: "agent",
-    ...args,
-  });
-  if (!parsed.success) {
-    const issue = parsed.error.issues[0];
-    fail(`invalid ${issue?.path.join(".") || "input"}: ${issue?.message ?? "unrecognized shape"}`);
-  }
+  checkedInput(cliRequestSchemas[verb].shape.args, { cwd: ".", actor: "agent", ...args });
   return { verb, args };
 }
 
@@ -896,13 +884,9 @@ const DOCUMENT_VERBS = {
         fail("use either - for stdin or --text <markdown>");
       if (body === undefined && text === undefined)
         fail("use either - for stdin or --text <markdown>");
-      const agent = lastValue(input, "--agent");
       const requestId = lastValue(input, "--request-id");
       const runId = lastValue(input, "--run-id");
-      if (agent !== undefined && !documentAgentNameSchema.safeParse(agent).success)
-        fail(
-          "invalid --agent name; use 1 to 64 letters, numbers, spaces, dots, underscores, or hyphens, starting with a letter or number",
-        );
+      const { agent } = chatAgent(input, DOCUMENT_AGENT_ERROR);
       if (requestId !== undefined && !requestIdSchema.safeParse(requestId).success)
         fail("--request-id requires 1 to 64 printable ASCII characters");
       if (runId !== undefined && !runId) fail("--run-id requires a value that is not empty");
@@ -936,10 +920,7 @@ const DOCUMENT_VERBS = {
       "pendingShare lists shared notes whose edits wait on this computer for the server. Each file holds older text until the server accepts them; document read returns the current text.",
       "pendingShareWhileOpen lists new notes shared by a link or with a person, which the server has no file for yet. Each file is current here and reaches the server once its editor in dohc is left. A share made on another computer counts after dohc next lists this workspace's shares.",
     ],
-    parse: (input) => {
-      noExtraArgs(input.operands, "document kept-edits");
-      return { verb: "liveKeptEdits" };
-    },
+    parse: (input) => ({ verb: "liveKeptEdits", ...noArguments(input, "document kept-edits") }),
   },
   "keep-outside-change": {
     verb: "keepOutsideChange",
@@ -952,9 +933,7 @@ const DOCUMENT_VERBS = {
       "kept is false when the file no longer holds an outside change.",
     ],
     parse: (input) => {
-      const [path, ...extra] = input.operands;
-      if (!path) fail("document keep-outside-change requires a path");
-      noExtraArgs(extra, "document keep-outside-change");
+      const path = singleOperand(input.operands, "document keep-outside-change", "a path");
       return { verb: "keepOutsideChange", path };
     },
   },
@@ -1059,17 +1038,13 @@ const DOCUMENT_VERBS = {
       },
     ],
     parse: (input) => {
-      const [path, ...extra] = input.operands;
-      if (!path) fail("document stop requires a path");
-      noExtraArgs(extra, "document stop");
+      const path = singleOperand(input.operands, "document stop", "a path");
       const objectId = lastValue(input, "--object-id");
       return { verb: "liveStop", path, ...(objectId ? { objectId } : {}) };
     },
   },
   resume: declaredWrite("liveResume", ({ operands }) => {
-    const [path, ...extra] = operands;
-    if (!path) fail("document resume requires a path");
-    noExtraArgs(extra, "document resume");
+    const path = singleOperand(operands, "document resume", "a path");
     return { path };
   }),
 } satisfies Record<string, CliVerbSpec>;
@@ -1118,10 +1093,7 @@ const CHAT_VERBS = {
     capabilityId: "group.list",
     summary: "List the Groups in this workspace.",
     operands: "",
-    parse: ({ operands }) => {
-      noExtraArgs(operands, "groups");
-      return { verb: "groups" };
-    },
+    parse: (input) => ({ verb: "groups", ...noArguments(input, "groups") }),
   },
   link: {
     verb: "link",
@@ -1213,9 +1185,7 @@ const CHAT_VERBS = {
     ],
     notes: ["The folder is the Group's name as a slug. A Group with the same name is refused."],
     parse: (input) => {
-      const [name, ...extra] = input.operands;
-      if (!name) fail("create-group requires a name");
-      noExtraArgs(extra, "create-group");
+      const name = singleOperand(input.operands, "create-group", "a name");
       const type = lastValue(input, "--type");
       if (type !== undefined && type !== "posts" && type !== "chat" && type !== "both")
         fail("--type must be posts, chat or both");
@@ -1234,9 +1204,7 @@ const CHAT_VERBS = {
     summary: "List the threads in a Group.",
     operands: "<group>",
     parse: ({ operands }) => {
-      const [group, ...extra] = operands;
-      if (!group) fail("threads requires a group");
-      noExtraArgs(extra, "threads");
+      const group = singleOperand(operands, "threads", "a group");
       return { verb: "threads", group };
     },
   },
@@ -1285,10 +1253,7 @@ const CHAT_VERBS = {
     summary:
       "List unread threads. For an agent, also list its unread requests: your mentions of it, its DMs, and your replies in threads it posted in.",
     operands: "",
-    parse: ({ operands }) => {
-      noExtraArgs(operands, "inbox");
-      return { verb: "inbox" };
-    },
+    parse: (input) => ({ verb: "inbox", ...noArguments(input, "inbox") }),
   },
   show: {
     verb: "show",
@@ -1313,19 +1278,16 @@ const CHAT_VERBS = {
       },
     ],
     parse: (input) => {
-      const [target, ...extra] = input.operands;
-      if (!target) fail("show requires a thread, message or group");
-      noExtraArgs(extra, "show");
-      const before = lastValue(input, "--before");
-      const limit = lastValue(input, "--limit");
+      const target = singleOperand(input.operands, "show", "a thread, message or group");
+      const rawBefore = lastValue(input, "--before");
+      const before = rawBefore === undefined ? undefined : streamPosition(rawBefore);
+      const limit = countFlag(input, "--limit");
       return {
         verb: "show",
         target,
         peek: input.flags.has("--peek"),
-        ...(before === undefined ? {} : { before: streamPosition(before) }),
-        ...(limit === undefined
-          ? {}
-          : { limit: Math.min(integerFlag(limit, "--limit", { allowZero: false }), 100) }),
+        ...(before === undefined ? {} : { before }),
+        ...(limit === undefined ? {} : { limit: Math.min(limit, 100) }),
       };
     },
   },
@@ -1412,9 +1374,7 @@ const CHAT_VERBS = {
     },
   },
   retry: declaredWrite("chatRetry", ({ operands }) => {
-    const [thread, ...extra] = operands;
-    if (!thread) fail("retry requires a thread id");
-    noExtraArgs(extra, "retry");
+    const thread = singleOperand(operands, "retry", "a thread id");
     return { thread };
   }),
   react: {
@@ -1441,9 +1401,7 @@ const CHAT_VERBS = {
       "It needs a workspace that syncs and a connection.",
     ],
     parse: ({ operands }) => {
-      const [message, ...extra] = operands;
-      if (!message) fail("delete requires a message id");
-      noExtraArgs(extra, "delete");
+      const message = singleOperand(operands, "delete", "a message id");
       return { verb: "chatDelete", message };
     },
   },
@@ -1551,7 +1509,7 @@ const HISTORY_VERBS = {
       return {
         verb: "historyOperation",
         operationId: operationId(id),
-        cursor: lastValue(input, "--cursor"),
+        cursor: lastValue(input, "--cursor") || undefined,
       };
     },
   },
@@ -1625,9 +1583,7 @@ const HISTORY_VERBS = {
       "Find the change's ID with history list. With --json, print both sides and the change's details.",
     ],
     parse: (input) => {
-      const [id, ...extra] = input.operands;
-      if (!id) fail("history show requires a change id");
-      noExtraArgs(extra, "history show");
+      const id = singleOperand(input.operands, "history show", "a change id");
       return { verb: "moment", id, side: input.flags.has("--before") ? "before" : "after" };
     },
   },
@@ -1792,9 +1748,7 @@ const AUTOMATION_VERBS = {
     summary: "Read a Collection's automation definitions and on/off file state.",
     operands: "<collection>",
     parse: (input) => {
-      const [collectionPath, ...extra] = input.operands;
-      if (!collectionPath) fail("automation list requires a Collection");
-      noExtraArgs(extra, "automation list");
+      const collectionPath = singleOperand(input.operands, "automation list", "a Collection");
       return { verb: "automationList", collectionPath };
     },
   },
@@ -1867,9 +1821,7 @@ const AUTOMATION_VERBS = {
       },
     ],
     parse: (input) => {
-      const [collectionPath, ...extra] = input.operands;
-      if (!collectionPath) fail("automation buttons requires a Collection");
-      noExtraArgs(extra, "automation buttons");
+      const collectionPath = singleOperand(input.operands, "automation buttons", "a Collection");
       const table = lastValue(input, "--table");
       return { verb: "automationButtons", collectionPath, ...(table ? { table } : {}) };
     },
@@ -2042,10 +1994,10 @@ const ACCOUNT_VERBS = {
     notes: [
       "The result holds the server and previewToken that delete needs. The token expires after five minutes.",
     ],
-    parse: ({ operands }) => {
-      noExtraArgs(operands, "account deletePreview");
-      return { verb: "accountDeletePreview" };
-    },
+    parse: (input) => ({
+      verb: "accountDeletePreview",
+      ...noArguments(input, "account deletePreview"),
+    }),
   },
   delete: {
     verb: "accountDelete",
@@ -2079,13 +2031,7 @@ const ACCOUNT_VERBS = {
   },
 } satisfies Record<string, CliVerbSpec>;
 
-interface JsonVerbHelp {
-  summary: string;
-  flags?: readonly CliFlag[];
-  notes?: readonly string[];
-  required?: readonly string[];
-  take?: readonly CliFieldSource[];
-}
+type JsonVerbHelp = Pick<CliVerbSpec, "summary" | "flags" | "notes" | "required" | "take">;
 
 function formatJsonVerbError(error: unknown, help: JsonVerbHelp): string | undefined {
   if (!(error instanceof z.ZodError) || error.issues.length === 0) return undefined;
@@ -2405,10 +2351,11 @@ const DATASET_HELP: Record<CliDatasetRequest["action"], JsonVerbHelp> = {
     summary: "Run an approved operation by its name, with fields by their names.",
     notes: [
       'For example: {"workspaceId":"...","datasetPath":"tasks/dataset.json","operation":"createTask","input":{"values":{"Title":"Ship it"}},"idempotencyKey":"<new key>"}.',
-      "It runs under the rules approved when it runs, so it needs no describe first. A wrong operation name changes nothing and answers with the ones there are. So does a wrong field or value, where dohc made every operation.",
-      "Where someone wrote the code for any operation, input and answer stay as they are, so fields go by ID and a guess may save. Read that code first.",
+      "It runs under the rules approved when it runs, so it needs no describe first. A wrong operation name changes nothing and answers with the ones there are. So does a wrong field or value, where dohc wrote the operation.",
+      "An operation someone wrote gets input as it is, and a guess may save, so read its code first.",
       "Each change needs a new idempotencyKey. When no answer comes, send the same call with the same key and expectedDatasetId, and it saves once. replayed: true means an earlier call with this key saved it, and this one changed nothing.",
       "expectedDatasetId refuses the call when another Collection now has this path.",
+      "An action can need a person's yes each time. It answers refused with needs_approval while dohc asks them in its window. Send the same call with the same key to hear the answer. declined means they said no.",
     ],
   },
   invoke: {
@@ -2417,7 +2364,7 @@ const DATASET_HELP: Record<CliDatasetRequest["action"], JsonVerbHelp> = {
       'Use describe to find approved operation IDs and whether each operation is readOnly. Generated create operations take input: { values: { "<fieldId>": value } }; generated edit operations take input: { id, expectedVersion, values: { "<fieldId>": value } } (keyed by field UUIDs).',
       "When place.kind is server, writes (readOnly: false) commit directly on place.host at the returned revision and fail offline rather than queuing. When copy is present, the read ran on a local replica or saved copy; direct relay reads omit copy. Use history with limit 1 for the server's live headRevision.",
       "In a received canvas, use datasetId from links work. Changes require Edit and the specific operation.",
-      "Retry an uncertain write with the same input and idempotencyKey.",
+      "Retry an uncertain write with the same input and idempotencyKey. Do the same after needs_approval, which means dohc is asking a person in its window.",
       "Send a fresh invocationId to allow cancelInvoke to stop this running request. Cancellation cannot undo committed changes.",
       "To change many records, use invokeMany.",
     ],
@@ -2426,6 +2373,7 @@ const DATASET_HELP: Record<CliDatasetRequest["action"], JsonVerbHelp> = {
     summary: "Run one approved create, edit, or delete operation on many records.",
     notes: [
       `Owner only. Send up to ${DATASET_BATCH_ROWS} rows and 2 MiB. Each row takes the same input as invoke and its own idempotencyKey.`,
+      "An action that needs a person's yes each time runs only with invoke or call.",
       "rows answers each row in order. saved changed the record. refused and failed did not, and message says why. One row's refusal does not stop the others.",
       "not_run means dohc stopped before that row, which also happens after about a second of work. Send those rows again with the same idempotencyKeys until none are left.",
       "uncertain means the row may be saved. If the request itself fails, every row is uncertain. Send the same rows and idempotencyKeys again. A saved row answers replayed and is not saved twice.",
@@ -2793,10 +2741,7 @@ const DECLARED_PARSERS: {
     if (!parsed.success) return fail("Give a canvas folder name (canvas-<uuid>).");
     return parsed.data;
   },
-  linksConnections: (input, command) => {
-    noExtraArgs(input.operands, command);
-    return LinksConnectionsInput.parse({});
-  },
+  linksConnections: noArguments,
   linksEdges: (input, command) => {
     noExtraArgs(input.operands, command);
     return LinksEdgesInput.parse({ cursor: lastValue(input, "--cursor") });
@@ -2832,31 +2777,24 @@ const DECLARED_PARSERS: {
     const [group, ...extra] = input.operands;
     if (!group) fail("links requires a group");
     noExtraArgs(extra, command);
-    const parsed = chatLinksGroupInputSchema.parse({ group, cursor: lastValue(input, "--cursor") });
-    // The request names the Group before the cursor.
-    return { group: parsed.group, cursor: parsed.cursor };
+    return checkedInput(chatLinksGroupInputSchema, { group, cursor: lastValue(input, "--cursor") });
   },
   chatFileMentions: (input, command) => {
     noExtraArgs(input.operands, command);
-    const subject = lastValue(input, "--subject");
-    return ChatFileMentionsInput.parse({
-      ...(subject ? { subject: JSON.parse(subject) } : {}),
+    const subject = jsonFlag(input, "--subject");
+    return checkedInput(ChatFileMentionsInput, {
+      ...(subject === undefined ? {} : { subject }),
       cursor: lastValue(input, "--cursor"),
     });
   },
   planUndoAgentRun: (input, command) => {
-    const [agentRunId, ...extra] = input.operands;
-    if (!agentRunId) fail(`${command} requires an agent run id`);
-    noExtraArgs(extra, command);
+    const agentRunId = singleOperand(input.operands, command, "an agent run id");
     return PlanUndoAgentRunInput.parse({
       agentRunId,
       ...(input.flags.has("--restore-batch") ? { kind: "restore-batch" as const } : {}),
     });
   },
-  outsideChanges: (input, command) => {
-    noExtraArgs(input.operands, command);
-    return OutsideChangesInput.parse({});
-  },
+  outsideChanges: noArguments,
   drawingRead: (input, command) => {
     const [path, ...extra] = input.operands;
     if (!path) fail(`${command} requires a path`);
@@ -2959,14 +2897,17 @@ function withDeclaredVerbs(
   return joined;
 }
 
+function shareGrant(input: VerbInput, command: string) {
+  const [shareId, grantId, ...extra] = input.operands;
+  noExtraArgs(extra, command);
+  if (!shareId || !grantId) return fail("Provide a share id and grant id.");
+  return { shareId, grantId };
+}
+
 function widgetChange(input: VerbInput) {
-  const json = (flag: string) => {
-    const text = lastValue(input, flag);
-    return text === undefined ? undefined : jsonOperand(text, flag);
-  };
   return checkedInput(CanvasUpdateInput.pick({ view: true, bounds: true }), {
-    view: json("--view"),
-    bounds: json("--bounds"),
+    view: jsonFlag(input, "--view"),
+    bounds: jsonFlag(input, "--bounds"),
   });
 }
 
@@ -2995,11 +2936,7 @@ export const CLI_COMMANDS: Readonly<Record<string, CliCommandSpec>> = withDeclar
         flags: [
           { name: "--view", value: "json", text: "Show a list in this view." },
           { name: "--bounds", value: "json", text: "Place it at { x, y, width, height }." },
-          {
-            name: "--canvas",
-            value: "folder",
-            text: "Target this canvas folder (defaults to the Room canvas or the only canvas).",
-          },
+          CANVAS_FLAG,
         ],
         notes: [
           "Run dohc chat link --path <path> on the Markdown file or the app or list folder. For a list, supply --table there if needed. Use the 43 characters inside the work link. Repeating a placement returns the existing widget.",
@@ -3098,9 +3035,7 @@ export const CLI_COMMANDS: Readonly<Record<string, CliCommandSpec>> = withDeclar
     ],
     verbs: {
       preview: declaredWrite("endedCopyPreview", ({ operands }) => {
-        const [workspaceId, ...extra] = operands;
-        if (!workspaceId) fail("ended-copy preview requires a workspace id");
-        noExtraArgs(extra, "ended-copy preview");
+        const workspaceId = singleOperand(operands, "ended-copy preview", "a workspace id");
         return { copyId: workspaceId };
       }),
       trash: declaredWrite("endedCopyTrash", (input) => endedCopyAction(input, "trash")),
@@ -3117,21 +3052,14 @@ export const CLI_COMMANDS: Readonly<Record<string, CliCommandSpec>> = withDeclar
     ],
     verbs: {
       create: declaredWrite("privateCopyCreate", ({ operands, flags }) => {
-        const [name, ...extra] = operands;
-        if (!name) fail("copy create requires a name, such as faster-checkout");
-        noExtraArgs(extra, "copy create");
+        const name = singleOperand(operands, "copy create", "a name, such as faster-checkout");
         return { name, ...(flags.has("--empty") ? { empty: true } : {}) };
       }),
-      list: declaredWrite("privateCopyList", ({ operands }) => {
-        noExtraArgs(operands, "copy list");
-        return {};
-      }),
+      list: declaredWrite("privateCopyList", (input) => noArguments(input, "copy list")),
       update: declaredWrite("privateCopyUpdate", (input) => copyName(input, "update")),
       review: declaredWrite("privateCopyReview", (input) => copyName(input, "review")),
       resolve: declaredWrite("privateCopyResolve", (input) => {
-        const [file, ...extra] = input.operands;
-        if (!file) fail("copy resolve requires a path from dohc copy update");
-        noExtraArgs(extra, "copy resolve");
+        const file = singleOperand(input.operands, "copy resolve", "a path from dohc copy update");
         const keep = lastValue(input, "--keep");
         if (keep !== "copy" && keep !== "workspace")
           fail("copy resolve requires --keep copy or --keep workspace");
@@ -3149,18 +3077,9 @@ export const CLI_COMMANDS: Readonly<Record<string, CliCommandSpec>> = withDeclar
     summary: "Check for, download, and restart into a dohc update.",
     notes: ["It works from any folder and updates the dohc app on this computer."],
     verbs: {
-      check: declaredWrite("updateCheck", ({ operands }) => {
-        noExtraArgs(operands, "update check");
-        return {};
-      }),
-      download: declaredWrite("updateDownload", ({ operands }) => {
-        noExtraArgs(operands, "update download");
-        return {};
-      }),
-      restart: declaredWrite("updateRestart", ({ operands }) => {
-        noExtraArgs(operands, "update restart");
-        return {};
-      }),
+      check: declaredWrite("updateCheck", (input) => noArguments(input, "update check")),
+      download: declaredWrite("updateDownload", (input) => noArguments(input, "update download")),
+      restart: declaredWrite("updateRestart", (input) => noArguments(input, "update restart")),
     },
   },
   notices: {
@@ -3173,10 +3092,7 @@ export const CLI_COMMANDS: Readonly<Record<string, CliCommandSpec>> = withDeclar
         summary:
           "List this workspace's Notices, newest first: each row's title, text, sender, time, whether you have read it, and where it opens.",
         operands: "",
-        parse: ({ operands }) => {
-          noExtraArgs(operands, "notices list");
-          return { verb: "notices" };
-        },
+        parse: (input) => ({ verb: "notices", ...noArguments(input, "notices list") }),
       },
     },
   },
@@ -3199,21 +3115,15 @@ export const CLI_COMMANDS: Readonly<Record<string, CliCommandSpec>> = withDeclar
         if (!title?.trim() && !url?.trim() && !body?.trim()) {
           fail("incoming add requires --title, --url, or body text");
         }
-        const parsed = InboxAddInput.safeParse({
+        return checkedInput(InboxAddInput, {
           ...(title !== undefined ? { title } : {}),
           ...(url !== undefined ? { url } : {}),
           ...(kind !== undefined ? { kind } : {}),
           ...(body !== undefined ? { body } : {}),
         });
-        if (!parsed.success) {
-          fail(parsed.error.issues[0]?.message ?? "invalid incoming add input");
-        }
-        return parsed.data;
       }),
       archive: declaredWrite("inboxArchive", ({ operands }) => {
-        const [item, ...extra] = operands;
-        if (!item) fail("incoming archive requires a path under Incoming/");
-        noExtraArgs(extra, "incoming archive");
+        const item = singleOperand(operands, "incoming archive", "a path under Incoming/");
         return InboxArchiveInput.parse({ item });
       }),
       move: declaredWrite("inboxMove", ({ operands }) => {
@@ -3247,7 +3157,7 @@ export const CLI_COMMANDS: Readonly<Record<string, CliCommandSpec>> = withDeclar
         if (!name || !collection) fail("webhook create requires a name and --collection <path>");
         const formFields = lastValue(input, "--form-fields");
         const action = lastValue(input, "--action");
-        const parsed = AgentIncomingWebhookCreateInput.safeParse({
+        return checkedInput(AgentIncomingWebhookCreateInput, {
           name,
           collection,
           ...(action === undefined ? {} : { action }),
@@ -3256,9 +3166,6 @@ export const CLI_COMMANDS: Readonly<Record<string, CliCommandSpec>> = withDeclar
             ? {}
             : { form: { fields: formFields.split(",").map((field) => field.trim()) } }),
         });
-        if (!parsed.success)
-          fail(parsed.error.issues[0]?.message ?? "invalid webhook create input");
-        return parsed.data;
       }),
       update: declaredWrite("webhookUpdate", (input) => {
         const [webhookId, ...extra] = input.operands;
@@ -3282,15 +3189,12 @@ export const CLI_COMMANDS: Readonly<Record<string, CliCommandSpec>> = withDeclar
           fail(
             "webhook update requires --name, --pause, --resume, --signing, --no-signing, --event-types, or --all-events",
           );
-        const parsed = AgentIncomingWebhookUpdateInput.safeParse({
+        return checkedInput(AgentIncomingWebhookUpdateInput, {
           webhookId,
           name,
           paused,
           ...signing,
         });
-        if (!parsed.success)
-          fail(parsed.error.issues[0]?.message ?? "invalid webhook update input");
-        return parsed.data;
       }),
       rotate: declaredWrite("webhookRotate", (input) => webhookIdInput(input, "webhook rotate")),
       delete: declaredWrite("webhookDelete", (input) => webhookIdInput(input, "webhook delete")),
@@ -3310,19 +3214,10 @@ export const CLI_COMMANDS: Readonly<Record<string, CliCommandSpec>> = withDeclar
         capabilityId: "workspace.sync.stop",
         summary: "Stop this computer's sync after saving live document edits.",
         operands: "",
-        flags: [
-          {
-            name: "--agent",
-            value: "name",
-            text: "Record this agent name when --as-agent is set.",
-          },
-        ],
+        flags: [chatAgentFlag],
         parse: (input) => {
           noExtraArgs(input.operands, "sync stop");
-          const agent = lastValue(input, "--agent");
-          if (agent !== undefined && !documentAgentNameSchema.safeParse(agent).success)
-            fail("invalid --agent name");
-          return { verb: "stopSync", ...(agent === undefined ? {} : { agent }) };
+          return { verb: "stopSync", ...chatAgent(input) };
         },
       },
     },
@@ -3342,10 +3237,7 @@ export const CLI_COMMANDS: Readonly<Record<string, CliCommandSpec>> = withDeclar
         notes: [
           "Reports requested, joined, paced, or unavailable. Requested and joined wait for started or existing attempts to settle, without promising success. Within a minute of the workspace's last check, it waits for the next one. Paced means only shares with you follow the existing refresh schedule. Read access sharing afterward to inspect observations.",
         ],
-        parse: (input) => {
-          noExtraArgs(input.operands, "access refresh");
-          return { verb: "accessRefresh" };
-        },
+        parse: (input) => ({ verb: "accessRefresh", ...noArguments(input, "access refresh") }),
       },
       object: {
         verb: "accessObject",
@@ -3458,9 +3350,7 @@ export const CLI_COMMANDS: Readonly<Record<string, CliCommandSpec>> = withDeclar
         operands: "<shareId> <grantId>",
         notes: [SHARE_WHO],
         parse: (input) => {
-          const [shareId, grantId, ...extra] = input.operands;
-          noExtraArgs(extra, "share end");
-          if (!shareId || !grantId) return fail("Provide a share id and grant id.");
+          const { shareId, grantId } = shareGrant(input, "share end");
           return { verb: "shareEnd", shareId, grantId };
         },
       },
@@ -3470,9 +3360,7 @@ export const CLI_COMMANDS: Readonly<Record<string, CliCommandSpec>> = withDeclar
         summary: "Read a grant's share code and named-account invite link.",
         operands: "<shareId> <grantId>",
         parse: (input) => {
-          const [shareId, grantId, ...extra] = input.operands;
-          noExtraArgs(extra, "share copy");
-          if (!shareId || !grantId) return fail("Provide a share id and grant id.");
+          const { shareId, grantId } = shareGrant(input, "share copy");
           return { verb: "shareCopy", shareId, grantId };
         },
       },
@@ -3487,9 +3375,7 @@ export const CLI_COMMANDS: Readonly<Record<string, CliCommandSpec>> = withDeclar
         ],
         flags: [{ name: "--cursor", value: "cursor", text: "Continue the previous page." }],
         parse: (input) => {
-          const [shareId, grantId, ...extra] = input.operands;
-          noExtraArgs(extra, "share agents");
-          if (!shareId || !grantId) return fail("Provide a share id and grant id.");
+          const { shareId, grantId } = shareGrant(input, "share agents");
           const cursor = lastValue(input, "--cursor");
           return { verb: "shareAgents", shareId, grantId, ...(cursor ? { cursor } : {}) };
         },
@@ -3561,9 +3447,7 @@ export const CLI_COMMANDS: Readonly<Record<string, CliCommandSpec>> = withDeclar
         summary: "Duplicate one file beside its source.",
         operands: "<path>",
         parse: (input) => {
-          const [path, ...extra] = input.operands;
-          if (!path) fail("file duplicate requires a path");
-          noExtraArgs(extra, "file duplicate");
+          const path = singleOperand(input.operands, "file duplicate", "a path");
           return { verb: "fileDuplicate", path };
         },
       },
@@ -3630,7 +3514,10 @@ export const CLI_COMMANDS: Readonly<Record<string, CliCommandSpec>> = withDeclar
             text: "Continue after this conflict ID from the previous page.",
           },
         ],
-        notes: ["With --json, print each conflict's sides, and the review id of a sync conflict."],
+        notes: [
+          "With --json, print each conflict's sides, and the review id of a sync conflict.",
+          "When two computers changed one note, dohc asks only about words both changed in different ways. Your own text from before is in the note's history.",
+        ],
         parse: (input) => {
           noExtraArgs(input.operands, "version conflicts");
           const afterConflictId = lastValue(input, "--after");
@@ -3777,10 +3664,7 @@ export const CLI_COMMANDS: Readonly<Record<string, CliCommandSpec>> = withDeclar
         notes: [
           "Runs without the dohc app. Marks as current the workspace --workspace names, or else the one this folder is in.",
         ],
-        parse: ({ operands }) => {
-          noExtraArgs(operands, "workspace info");
-          return { verb: "workspaceInfo" };
-        },
+        parse: (input) => ({ verb: "workspaceInfo", ...noArguments(input, "workspace info") }),
       },
       status: {
         verb: "workspaceStatus",
@@ -3792,10 +3676,7 @@ export const CLI_COMMANDS: Readonly<Record<string, CliCommandSpec>> = withDeclar
           "Asks the running dohc app without starting or waiting on a cold workspace engine. In a joined workspace or received share, omits owner sync details.",
           "For shared-note pendingShare and kept edits from the CLI, run dohc document kept-edits --json.",
         ],
-        parse: ({ operands }) => {
-          noExtraArgs(operands, "workspace status");
-          return { verb: "workspaceStatus" };
-        },
+        parse: (input) => ({ verb: "workspaceStatus", ...noArguments(input, "workspace status") }),
       },
     },
   },
@@ -3817,12 +3698,6 @@ export const GLOBAL_FLAGS: readonly CliFlag[] = [
   { name: "--help", text: "Show help. -h does the same." },
 ];
 
-const VALUE_FLAGS = new Set(
-  Object.values(CLI_COMMANDS)
-    .flatMap((command) => Object.values(command.verbs))
-    .flatMap((verb) => (verb.flags ?? []).filter((flag) => flag.value).map((flag) => flag.name)),
-);
-
 function stripGlobalFlags(argv: readonly string[]): {
   actorFlag: boolean;
   agentId?: string;
@@ -3838,6 +3713,7 @@ function stripGlobalFlags(argv: readonly string[]): {
   let json = false;
   let optionsEnded = false;
   let expectsOptionValue = false;
+  let flags: readonly CliFlag[] = [];
   const tokens: string[] = [];
   for (let index = 0; index < argv.length; index += 1) {
     const token = argv[index]!;
@@ -3883,8 +3759,11 @@ function stripGlobalFlags(argv: readonly string[]): {
       continue;
     }
     tokens.push(token);
-    if (!optionsEnded && VALUE_FLAGS.has(token)) {
-      expectsOptionValue = true;
+    if (tokens.length === 2) {
+      const command = lookup(CLI_COMMANDS, tokens[0]!);
+      if (command) flags = lookup(command.verbs, token)?.flags ?? [];
+    } else if (!optionsEnded && token.startsWith("-")) {
+      expectsOptionValue = flags.some((flag) => flag.name === token && flag.value);
     }
   }
   return {

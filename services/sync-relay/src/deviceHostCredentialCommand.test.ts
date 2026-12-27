@@ -1,6 +1,6 @@
 import { execFile } from "node:child_process";
 import { promisify } from "node:util";
-import { chmod, mkdir, mkdtemp, readFile, rm, stat } from "node:fs/promises";
+import { chmod, mkdir, mkdtemp, readFile, rm, stat, writeFile } from "node:fs/promises";
 import { join } from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
 import { build } from "esbuild";
@@ -55,17 +55,16 @@ function deployment(name: string): string {
   return configPath;
 }
 
-async function run(args: string[], umask?: number, platform?: "darwin", preload?: string) {
+async function run(args: string[], platform?: "darwin") {
   try {
     const invocation =
-      umask === undefined && platform === undefined
+      platform === undefined
         ? [command, ...args]
         : [
             "--input-type=module",
             "--eval",
-            `if (${umask !== undefined}) process.umask(${umask}); if (${platform !== undefined}) Object.defineProperty(process, "platform", { value: ${JSON.stringify(platform)} }); process.argv = [process.execPath, ${JSON.stringify(command)}, ...${JSON.stringify(args)}]; await import(${JSON.stringify(pathToFileURL(command).href)});`,
+            `Object.defineProperty(process, "platform", { value: ${JSON.stringify(platform)} }); process.argv = [process.execPath, ${JSON.stringify(command)}, ...${JSON.stringify(args)}]; await import(${JSON.stringify(pathToFileURL(command).href)});`,
           ];
-    if (preload) invocation.unshift("--import", pathToFileURL(preload).href);
     const result = await exec(process.execPath, invocation, {
       windowsHide: true,
       timeout: runTimeout(),
@@ -77,6 +76,26 @@ async function run(args: string[], umask?: number, platform?: "darwin", preload?
     return { code: result.code, stdout: result.stdout, stderr: result.stderr };
   }
 }
+
+it.skipIf(process.platform === "darwin")(
+  "tells why the relay's second copy keeps it from starting",
+  async () => {
+    const config = deployment("second-copy");
+    const settings = JSON.parse(await readFile(config, "utf8"));
+    await writeFile(config, JSON.stringify({ ...settings, secondCopy: true }));
+    const result = await run([
+      "provision",
+      "--deployment-config",
+      config,
+      "--host-id",
+      "configured-device",
+      "--output-directory",
+      join(root, "no-credential"),
+    ]);
+    expect(result).toMatchObject({ code: 1, stdout: "" });
+    expect(result.stderr).toContain("Set DOHC_SECOND_COPY_S3_* and its key.");
+  },
+);
 
 it.skipIf(process.platform === "darwin")(
   "runs the actual provision/replay/revoke commands without printing the credential or changing its instance",
@@ -132,7 +151,7 @@ it.skipIf(process.platform === "darwin")(
       credential.instanceId,
     ];
     expect((await run(revoke)).code).toBe(1);
-    const revoked = await run([...revoke, "--confirm-revoke"], undefined, "darwin");
+    const revoked = await run([...revoke, "--confirm-revoke"], "darwin");
     expect(revoked).toMatchObject({
       code: 0,
       stdout: `Device host credential revoked.\nDeployment config: ${JSON.stringify(config)}\nHost admission: closed\n`,

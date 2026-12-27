@@ -10,6 +10,9 @@ on:
     types: [opened, synchronize, reopened, ready_for_review, converted_to_draft]
   merge_group:
     types: [checks_requested]
+  # A waiting run on main gives way to the newest merge, so each one runs every gate.
+  push:
+    branches: [main]
   workflow_dispatch:
     inputs:
       gate:
@@ -34,7 +37,8 @@ on:
         default: "4"
 
 concurrency:
-  group: pr-checks-${{ github.event_name }}-${{ github.event.pull_request.number || github.event.merge_group.head_sha || github.ref }}-${{ inputs.gate || 'selected' }}
+  # Re-running an old main run must not replace the newest merge's waiting run.
+  group: pr-checks-${{ github.event_name }}-${{ github.event.pull_request.number || github.event.merge_group.head_sha || (github.event_name == 'push' && github.run_attempt > 1 && github.run_id) || github.ref }}-${{ inputs.gate || 'selected' }}
   cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 permissions:
@@ -54,15 +58,16 @@ jobs:
     if: >-
       github.event_name == 'workflow_dispatch' ||
       github.event_name == 'merge_group' ||
+      github.event_name == 'push' ||
       (!github.event.pull_request.draft && github.event.pull_request.head.repo.full_name == github.repository)
     runs-on: ${{ fromJSON((vars.BLACKSMITH_ENABLED == 'true' || (github.event_name == 'workflow_dispatch' && inputs.runner_provider == 'blacksmith')) && '["blacksmith-2vcpu-ubuntu-2404"]' || '["ubuntu-24.04"]') }}
     timeout-minutes: 10
     outputs:
-      js: ${{ steps.filter.outputs.js }}
-      rust: ${{ steps.filter.outputs.rust }}
-      android: ${{ steps.filter.outputs.android }}
-      together: ${{ steps.filter.outputs.together }}
-      windows: ${{ steps.filter.outputs.windows }}
+      js: ${{ github.event_name == 'push' || steps.filter.outputs.js }}
+      rust: ${{ github.event_name == 'push' || steps.filter.outputs.rust }}
+      android: ${{ github.event_name == 'push' || steps.filter.outputs.android }}
+      together: ${{ github.event_name == 'push' || steps.filter.outputs.together }}
+      windows: ${{ github.event_name == 'push' || steps.filter.outputs.windows }}
     steps:
       - uses: actions/checkout@34e114876b0b11c390a56381ad16ebd13914f8d5 # v4
         if: github.event_name == 'pull_request' || github.event_name == 'merge_group'
@@ -111,7 +116,9 @@ jobs:
               - 'rust-toolchain.toml'
               - 'deny.toml'
               - 'tools/rust-engine-program/**'
-              - 'scripts/verification/**'
+              # No Rust job reads the JavaScript shard times or the phone UI scripts.
+              - 'scripts/verification/!(shard-times.json|ios-ui.mjs|android-ui.mjs|android-app.mjs)'
+              - 'scripts/verification/*/**'
               - 'packages/ydoc-projection/**'
               # The live fixture oracles and dependency setup are Rust inputs.
               - 'packages/security-contract/**'
@@ -156,6 +163,7 @@ jobs:
               - '.github/workflows/desktop-release.yml'
               - '.github/workflows/packaged-sync.yml'
               - '.github/workflows/packaged-sync-mac.yml'
+              - '.github/workflows/warm-android-app.yml'
               - '.github/workflows/warm-ci-caches.yml'
               # packages/mcp's reference test compares cli-mcp-sdk.md; apps/site renders docs/ into hosted pages.
               - 'docs/README.md'
@@ -163,18 +171,8 @@ jobs:
               - 'docs/reference/**'
               # packages/mcp and share-web serve the public skill as guides and test their copies against it.
               - 'skills/dohc/**'
-              # Source-backed example apps are compiled and staged by the desktop scripts.
-              - 'examples/trip-poll/**'
-              - 'examples/fundraiser/**'
-              - 'examples/stock-orders/**'
-              - 'examples/personal-control-tower/**'
-              - 'examples/accounting/**'
-              - 'examples/lightbox/**'
-              - 'examples/tournament/**'
-              - 'examples/hex-tactics/**'
-              - 'examples/workshop-island/**'
-              - 'examples/quant-workbench/**'
-              - 'examples/team-roadmap/**'
+              # Desktop checks example apps and the site packages their sources and license.
+              - 'examples/**'
               # The desktop daemon prebuild reads Cargo configuration.
               - '.cargo/**'
               - '.npmrc'
@@ -220,7 +218,6 @@ jobs:
               - '.node-version'
               - '.nvmrc'
               - 'patches/**'
-              - 'scripts/verification/**'
               - '.github/workflows/pr-checks.yml'
             # The editing-together check and the share page's end-to-end tests. Every
             # path here is also in js, so shared preparation has built the engine and
@@ -339,6 +336,9 @@ jobs:
               - 'apps/desktop/src/shutdownBudgets.ts'
               # shards.test.mjs plans the native proofs from this list of files.
               - 'services/share-web/vitest.self-host-native.config.ts'
+              # verification.test.mjs checks the files that these read by path.
+              - 'apps/mobile/plugins/**'
+              - 'apps/mobile/modules/*/android/**/*.gradle'
 
   javascript-prepare:
     name: shared preparation
@@ -403,8 +403,14 @@ jobs:
           path: ${{ steps.pnpm-store.outputs.path }}
           key: node-cache-${{ runner.os }}-x64-pnpm-${{ hashFiles('pnpm-lock.yaml') }}
           restore-keys: node-cache-${{ runner.os }}-x64-pnpm-
-      - name: Rust toolchain
-        run: rustup show active-toolchain || rustup toolchain install
+      # The toolchain download overlaps the install. The engine's cache key needs rustc.
+      - name: Install dependencies and the Rust toolchain
+        run: |
+          (rustup show active-toolchain || rustup toolchain install) &
+          toolchain=$!
+          pnpm install --frozen-lockfile
+          pnpm --filter @dohc/app-backend-runtime build
+          wait "$toolchain"
       - id: linux-engine-key
         if: inputs.cache != 'cold'
         run: echo "key=$(node scripts/verification/build.mjs --engine-cache-key linux-debug)" >> "$GITHUB_OUTPUT"
@@ -416,14 +422,15 @@ jobs:
             target/debug/dohc-workspace-engine
             .dohc-dev/verification/build.json
           key: ${{ steps.linux-engine-key.outputs.key }}
-      - name: Install dependencies
-        run: pnpm install --frozen-lockfile && pnpm --filter @dohc/app-backend-runtime build
       - uses: Swatinem/rust-cache@c19371144df3bb44fab255c43d04cbc2ab54d1c4
         if: inputs.cache != 'cold' && steps.linux-engine-bin.outputs.cache-hit != 'true'
         with:
           shared-key: js-daemon
           save-if: false
       - name: Build the native engine and desktop once
+        # A rebuilt engine takes longer than the whole desktop build, and a second bundler slows it.
+        env:
+          DOHC_DESKTOP_PARALLEL_BUILD: ${{ steps.linux-engine-bin.outputs.cache-hit == 'true' && '1' || '0' }}
         run: node scripts/verification/cloud.mjs prepare
       - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
         if: always()
@@ -531,7 +538,9 @@ jobs:
           path: ${{ steps.pnpm-store.outputs.path }}
           key: node-cache-${{ runner.os }}-x64-pnpm-${{ hashFiles('pnpm-lock.yaml') }}
           restore-keys: node-cache-${{ runner.os }}-x64-pnpm-
+      # The last worker only lints. The others run rustc to check the prepared engine.
       - name: Rust toolchain
+        if: matrix.shard != 13
         run: rustup show active-toolchain || rustup toolchain install
       - name: Install dependencies
         run: pnpm install --frozen-lockfile && pnpm --filter @dohc/app-backend-runtime build
@@ -554,6 +563,7 @@ jobs:
     timeout-minutes: 25
     outputs:
       artifact: ${{ steps.archive-artifact.outputs.name }}
+      run: ${{ steps.archive-artifact.outputs.run }}
     env:
       NEXTEST_PROFILE: without-confinement
       CARGO_INCREMENTAL: '0'
@@ -571,10 +581,28 @@ jobs:
           dir="$(mktemp -d)"
           install -m 0500 "$(command -v node)" "$dir/node"
           echo "DOHC_READER_TEST_NODE=$dir/node" >> "$GITHUB_ENV"
+      # When main has compiled exactly these inputs, take its archive. Every test still runs.
+      - name: Look for an archive that main compiled from the same inputs
+        id: main-archive
+        if: inputs.cache != 'cold'
+        env:
+          GITHUB_TOKEN: ${{ github.token }}
+        run: node scripts/verification/rust-archive.mjs
+      - id: reused-archive
+        if: steps.main-archive.outputs.run != ''
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333
+        timeout-minutes: 2
+        continue-on-error: true
+        with:
+          name: ${{ steps.main-archive.outputs.name }}
+          # A partial download must not leave files where the fallback build writes.
+          path: .agent-artifacts/verification/reused
+          run-id: ${{ steps.main-archive.outputs.run }}
+          github-token: ${{ github.token }}
       - name: Rust toolchain
         run: rustup show active-toolchain || rustup toolchain install
       - uses: Swatinem/rust-cache@c19371144df3bb44fab255c43d04cbc2ab54d1c4
-        if: inputs.cache != 'cold'
+        if: inputs.cache != 'cold' && steps.reused-archive.outcome != 'success'
         with:
           shared-key: engine-archive
           save-if: false
@@ -582,21 +610,46 @@ jobs:
         with:
           tool: cargo-nextest@0.9.143
       - name: Compile and inventory every workspace test
+        id: archive
+        env:
+          RUST_ARCHIVE_RUN: ${{ steps.reused-archive.outcome == 'success' && steps.main-archive.outputs.run || '' }}
         run: node scripts/verification/cloud-rust.mjs archive
+      - name: Name the Rust archive
+        id: archive-artifact
+        env:
+          MAIN_NAME: ${{ steps.main-archive.outputs.name }}
+          MAIN_RUN: ${{ steps.reused-archive.outcome == 'success' && steps.main-archive.outputs.run || '' }}
+          KEYED: ${{ steps.archive.outputs.keyed }}
+          SHARE_ARCHIVE: ${{ github.event_name == 'push' && github.ref == 'refs/heads/main' }}
+        run: |
+          if [ -n "$MAIN_RUN" ] || { [ "$SHARE_ARCHIVE" = true ] && [ "$KEYED" = true ] && [ -n "$MAIN_NAME" ]; }; then
+            echo "name=$MAIN_NAME" >> "$GITHUB_OUTPUT"
+          else
+            echo "name=rust-tests-$GITHUB_RUN_ATTEMPT" >> "$GITHUB_OUTPUT"
+          fi
+          echo "run=${MAIN_RUN:-$GITHUB_RUN_ID}" >> "$GITHUB_OUTPUT"
       - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        if: steps.reused-archive.outcome != 'success'
         with:
-          name: rust-tests-${{ github.run_attempt }}
+          name: ${{ steps.archive-artifact.outputs.name }}
+          overwrite: true
           path: |-
             .agent-artifacts/verification/rust-tests.tar.zst
             .agent-artifacts/verification/rust-inventory.json
-            .agent-artifacts/verification/empty-store.db
+          include-hidden-files: true
+          if-no-files-found: error
+          # Up to five days for reuse and a full week for rerunning failed shards.
+          retention-days: ${{ github.event_name == 'push' && github.ref == 'refs/heads/main' && 12 || 7 }}
+          compression-level: 0
+      # The empty store is generated once per run, even when the binaries came from main.
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        with:
+          name: rust-empty-store
+          path: .agent-artifacts/verification/empty-store.db
+          overwrite: true
           include-hidden-files: true
           if-no-files-found: error
           retention-days: 7
-          compression-level: 0
-      - name: Record Rust archive name
-        id: archive-artifact
-        run: echo "name=rust-tests-${{ github.run_attempt }}" >> "$GITHUB_OUTPUT"
       - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
         if: always()
         with:
@@ -621,8 +674,6 @@ jobs:
           - 0
           - 1
           - 2
-          - 3
-          - 4
     env:
       NEXTEST_PROFILE: without-confinement
       CARGO_INCREMENTAL: '0'
@@ -659,7 +710,7 @@ jobs:
         with:
           name: ${{ needs.rust-archive.outputs.artifact }}
           path: .agent-artifacts/verification
-          run-id: ${{ github.run_id }}
+          run-id: ${{ needs.rust-archive.outputs.run }}
           github-token: ${{ github.token }}
       - name: Download the shared Rust archive again after a stalled transfer
         if: steps.rust-archive-download.outcome == 'failure'
@@ -668,6 +719,13 @@ jobs:
         with:
           name: ${{ needs.rust-archive.outputs.artifact }}
           path: .agent-artifacts/verification
+          run-id: ${{ needs.rust-archive.outputs.run }}
+          github-token: ${{ github.token }}
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333
+        with:
+          name: rust-empty-store
+          path: .agent-artifacts/verification
+          # A failed shard may rerun after an earlier attempt of this run built the database.
           run-id: ${{ github.run_id }}
           github-token: ${{ github.token }}
       - name: Run every assigned test from the shared native archive
@@ -784,28 +842,36 @@ jobs:
       # Gradle installs the SDK platform, build tools, and NDK that React Native's version catalog names; the runner's
       # SDK licenses are already accepted. Every project's Java and Kotlin compiles: the app, its own modules, and each
       # autolinked library, so a new native dependency compiles here before it merges. The JS bundle isn't built.
+      # What main compiled from the same inputs comes from its build cache (warm-ci-caches.yml); nothing here saves one.
       - name: Compile the app and its native modules
         working-directory: apps/mobile/android
-        run: ./gradlew compileDebugSources --no-daemon --console=plain --stacktrace
+        run: ./gradlew compileDebugSources --build-cache --no-daemon --console=plain --stacktrace
 
-  # Headless browsers against a dohc server of its own on the runner. One leg has people edit one
-  # shared note together; the other runs the share page's end-to-end tests. Neither is part of a
-  # gate's time: the job has its own filter and its own limit.
+  # Headless browsers against a dohc server of its own on the runner. The share page's end-to-end
+  # tests run while shared preparation builds the engine, then people edit one shared note together,
+  # whether or not the first suite passed. Neither is part of a gate's time: the job has its own
+  # filter and its own limit.
   together:
-    name: ${{ matrix.suite }}
+    name: editing together and share page
     needs: [changes]
     if: (github.event_name == 'workflow_dispatch' && (inputs.gate == 'all' || inputs.gate == 'together')) || needs.changes.outputs.together == 'true'
     runs-on: ${{ fromJSON((vars.BLACKSMITH_ENABLED == 'true' || (github.event_name == 'workflow_dispatch' && inputs.runner_provider == 'blacksmith')) && format('["blacksmith-{0}vcpu-ubuntu-2404"]', inputs.runner_size == '8' && '8' || '4') || '["ubuntu-24.04"]') }}
-    timeout-minutes: 20
-    strategy:
-      fail-fast: false
-      matrix:
-        suite:
-          - editing together
-          - share page
+    timeout-minutes: 25
     env:
       DOHC_CONFINEMENT_SUITES: exclude
       CARGO_INCREMENTAL: '0'
+    services:
+      postgres:
+        image: postgres:17-alpine
+        env:
+          POSTGRES_USER: dohc
+          POSTGRES_PASSWORD: dohc
+          POSTGRES_DB: dohc
+        ports:
+          - 5432/tcp
+        options: >-
+          --health-cmd "pg_isready -U dohc -d dohc"
+          --health-interval 5s --health-timeout 5s --health-retries 12
     steps:
       - uses: actions/checkout@34e114876b0b11c390a56381ad16ebd13914f8d5
         with:
@@ -827,14 +893,25 @@ jobs:
           restore-keys: node-cache-${{ runner.os }}-x64-pnpm-
       - name: Install dependencies
         run: pnpm install --frozen-lockfile && pnpm --filter @dohc/app-backend-runtime build
-      - name: Install the browser
+      - id: install-browser
+        name: Install the browser
         run: pnpm --filter @dohc/desktop exec playwright install chromium
+      # These tests start no engine and build the viewer themselves in seconds, so they use the time
+      # this job would spend waiting. A hung suite ends here, so people still edit together below.
+      - name: Open and use share links
+        timeout-minutes: 10
+        env:
+          POSTGRES_URL: postgres://dohc:dohc@127.0.0.1:${{ job.services.postgres.ports[5432] }}/dohc
+        run: pnpm --filter @dohc/share-web test:e2e
+      # From here on, each step runs when the step it needs passed, also after the share page's tests failed.
       - id: wait-prepared
         name: Wait for shared preparation
+        if: ${{ !cancelled() && steps.install-browser.outcome == 'success' }}
         env:
           GITHUB_TOKEN: ${{ github.token }}
         run: node scripts/verification/wait-preparation.mjs js
       - id: prepared-download
+        if: ${{ !cancelled() && steps.wait-prepared.outcome == 'success' }}
         uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333
         timeout-minutes: 2
         continue-on-error: true
@@ -843,8 +920,9 @@ jobs:
           path: ${{ runner.temp }}
           run-id: ${{ github.run_id }}
           github-token: ${{ github.token }}
-      - name: Download the prepared engine and share page again
-        if: steps.prepared-download.outcome == 'failure'
+      - id: prepared-download-again
+        name: Download the prepared engine and share page again
+        if: ${{ !cancelled() && steps.prepared-download.outcome == 'failure' }}
         uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333
         timeout-minutes: 3
         with:
@@ -852,26 +930,22 @@ jobs:
           path: ${{ runner.temp }}
           run-id: ${{ github.run_id }}
           github-token: ${{ github.token }}
-      - name: Unpack the prepared engine and share page
+      - id: unpack-prepared
+        name: Unpack the prepared engine and share page
+        if: ${{ !cancelled() && (steps.prepared-download.outcome == 'success' || steps.prepared-download-again.outcome == 'success') }}
         run: |
           tar -I zstd -xf "$RUNNER_TEMP/javascript-prepared.tar.zst"
           mkdir -p apps/desktop/target/debug
           cp target/debug/dohc-workspace-engine apps/desktop/target/debug/dohc-workspace-engine
       - name: Edit together
-        if: matrix.suite == 'editing together'
+        if: ${{ !cancelled() && steps.unpack-prepared.outcome == 'success' }}
+        timeout-minutes: 10
         env:
           DOHC_REQUIRE_ENGINE_E2E: '1'
         run: pnpm test:together
-      # The viewer is already built, so this starts Playwright without the package's build step.
-      - name: Open and use share links
-        if: matrix.suite == 'share page'
-        working-directory: services/share-web
-        env:
-          DOHC_SHARE_WEB_PREBUILT_VIEWER: '1'
-        run: node ../../apps/desktop/scripts/run-playwright.mjs --config playwright.config.ts
       # Words and service output only: traces and screenshots stay on the runner.
       - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
-        if: always() && matrix.suite == 'editing together'
+        if: always()
         with:
           name: editing-together-${{ github.run_attempt }}
           path: test-results/together-report.json
@@ -943,13 +1017,18 @@ jobs:
         env:
           DOHC_DESKTOP_DIST: win-x64
         run: pnpm build:desktop
+      # A pull request compiles dohc's own crates without optimization, which takes
+      # about a quarter of the time. Every other run builds the engine that ships.
+      # This job saves no cache, so that engine never reaches another run.
       - name: Build the engine
         if: steps.windows-engine-bin.outputs.cache-hit != 'true'
-        run: pnpm --filter @dohc/desktop run build:engine --target x86_64-pc-windows-msvc
+        run: pnpm --filter @dohc/desktop run build:engine --target x86_64-pc-windows-msvc ${{ github.event_name == 'pull_request' && '--unoptimized' || '' }}
       - name: Verify cached engine binary
         if: steps.windows-engine-bin.outputs.cache-hit == 'true'
         shell: bash
-        run: test -s apps/desktop/resources/workspace-engine/dohc-workspace-engine.exe
+        run: |
+          test -s apps/desktop/resources/workspace-engine/dohc-workspace-engine.exe
+          echo "Workspace engine: restored from main's cache, optimized." | tee -a "$GITHUB_STEP_SUMMARY"
       - name: Check the package's settings
         run: pnpm smoke:package:desktop
       # The unpacked app only: no installer and no signing, which the release owns.
@@ -969,7 +1048,7 @@ jobs:
             --label candidate --runs 1 --scenario canvas-smoke --keystrokes 5
 
   verification:
-    name: ${{ (github.event_name == 'pull_request' || github.event_name == 'merge_group') && 'PR verification' || 'Manual verification' }}
+    name: ${{ (github.event_name == 'pull_request' || github.event_name == 'merge_group') && 'PR verification' || github.event_name == 'push' && 'Main verification' || 'Manual verification' }}
     needs: [changes, javascript-prepare, javascript-workers, rust-archive, rust-policy, rust-tests, android, together, windows]
     if: ${{ always() && !cancelled() && needs.changes.result != 'skipped' }}
     runs-on: ${{ fromJSON((vars.BLACKSMITH_ENABLED == 'true' || (github.event_name == 'workflow_dispatch' && inputs.runner_provider == 'blacksmith')) && '["blacksmith-2vcpu-ubuntu-2404"]' || '["ubuntu-24.04"]') }}
@@ -1022,7 +1101,7 @@ jobs:
             ['windows', ['windows'], null],
           ];
           const verdicts = await Promise.allSettled(gates.map(async ([gate, gateJobs, directory]) => {
-            if (process.env.EVENT_NAME === 'pull_request' || process.env.EVENT_NAME === 'merge_group') {
+            if (process.env.EVENT_NAME !== 'workflow_dispatch') {
               assert.ok(['true', 'false'].includes(jobs.changes.outputs[gate]), `${gate} selection is missing`);
             }
             const selected = process.env.EVENT_NAME === 'workflow_dispatch'

@@ -42,6 +42,30 @@ async function serve(
   return { port: address.port, server };
 }
 
+function rawRequest(port: number, path: string, headers: Record<string, string>, body?: Buffer) {
+  return new Promise<{ status: number; headers: IncomingMessage["headers"]; body: Buffer }>(
+    (resolve, reject) => {
+      const req = httpRequest(
+        `http://127.0.0.1:${port}${path}`,
+        { method: body ? "POST" : "GET", headers },
+        (res) => {
+          const chunks: Buffer[] = [];
+          res.on("data", (c: Buffer) => chunks.push(c));
+          res.on("end", () =>
+            resolve({
+              status: res.statusCode ?? 0,
+              headers: res.headers,
+              body: Buffer.concat(chunks),
+            }),
+          );
+        },
+      );
+      req.on("error", reject);
+      req.end(body);
+    },
+  );
+}
+
 describe("serveFetchHandler", () => {
   it("refuses an upload that does not arrive in time while its handler reads it", async () => {
     let readFailed = false;
@@ -262,27 +286,7 @@ describe("serveFetchHandler", () => {
       },
     });
     const rawGet = (path: string, acceptEncoding?: string) =>
-      new Promise<{ status: number; headers: IncomingMessage["headers"]; body: Buffer }>(
-        (resolve, reject) => {
-          const req = httpRequest(
-            `http://127.0.0.1:${port}${path}`,
-            { headers: acceptEncoding ? { "accept-encoding": acceptEncoding } : {} },
-            (res) => {
-              const chunks: Buffer[] = [];
-              res.on("data", (c: Buffer) => chunks.push(c));
-              res.on("end", () =>
-                resolve({
-                  status: res.statusCode ?? 0,
-                  headers: res.headers,
-                  body: Buffer.concat(chunks),
-                }),
-              );
-            },
-          );
-          req.on("error", reject);
-          req.end();
-        },
-      );
+      rawRequest(port, path, acceptEncoding ? { "accept-encoding": acceptEncoding } : {});
 
     // Preference order: zstd > br > gzip
     const zstdRes = await rawGet("/ok/big", "gzip, br, zstd");
@@ -393,27 +397,7 @@ describe("serveFetchHandler", () => {
     });
 
     const rawPost = (path: string, body: Buffer, headers: Record<string, string>) =>
-      new Promise<{ status: number; headers: IncomingMessage["headers"]; body: string }>(
-        (resolve, reject) => {
-          const req = httpRequest(
-            `http://127.0.0.1:${port}${path}`,
-            { method: "POST", headers: { "content-length": String(body.byteLength), ...headers } },
-            (res) => {
-              const chunks: Buffer[] = [];
-              res.on("data", (c: Buffer) => chunks.push(c));
-              res.on("end", () =>
-                resolve({
-                  status: res.statusCode ?? 0,
-                  headers: res.headers,
-                  body: Buffer.concat(chunks).toString("utf8"),
-                }),
-              );
-            },
-          );
-          req.on("error", reject);
-          req.end(body);
-        },
-      );
+      rawRequest(port, path, { "content-length": String(body.byteLength), ...headers }, body);
 
     const payload = "hello-world-".repeat(200);
     for (const [enc, compressed] of [
@@ -426,7 +410,7 @@ describe("serveFetchHandler", () => {
       const res = await rawPost("/echo", compressed, { "content-encoding": enc });
       expect(res.status, enc).toBe(200);
       expect(res.headers["accept-encoding"]).toBe("gzip, zstd");
-      expect(JSON.parse(res.body)).toEqual({
+      expect(JSON.parse(res.body.toString("utf8"))).toEqual({
         length: Buffer.byteLength(payload),
         sample: "hello-world-",
       });

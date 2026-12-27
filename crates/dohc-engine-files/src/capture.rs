@@ -76,6 +76,10 @@ pub enum IngestOutcome {
     /// The bytes were durably observed but could not be recorded. A separate
     /// hold protects them; acknowledging this identity must not claim capture.
     Held { size: u64, sha256: String },
+    /// The store holds a move to this path, and the file could not be read
+    /// there. The manifest follows it with no hash, and the run fails, so
+    /// another scan finds what became of it before anything relies on this one.
+    MovedUnread { size: u64 },
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -162,13 +166,15 @@ pub trait CaptureSink {
 }
 
 /// A file capture last saw at `from` that the disk now shows at `to`, with
-/// the same bytes.
+/// the same bytes, or past the size History keeps whatever its bytes.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct MovePair {
     pub from: String,
     pub to: String,
     pub size: u64,
-    /// The bytes capture last saw at `from` and the scan found at `to`.
+    /// The bytes the scan found at `to`, which capture last saw at `from`
+    /// unless the pair is [`Self::outgrown`]. Empty for a file past the size
+    /// the scan reads.
     pub sha256: String,
     /// The media type of `to`.
     pub media_type: String,
@@ -178,10 +184,20 @@ pub struct MovePair {
 }
 
 impl MovePair {
+    /// Whether the file is past the size History keeps, so what moves is the
+    /// older version History has.
+    pub fn outgrown(&self) -> bool {
+        crate::bounds::outgrows_history(&self.to, self.size)
+    }
+
     /// Whether `file`, opened at `to`, is still the file the scan found
     /// there, unchanged: the same identity, size and mtime, and no other
-    /// name.
+    /// name. For an [`Self::outgrown`] one the identity is enough, because
+    /// none of its bytes are recorded.
     pub fn still_names(&self, file: &std::fs::File) -> bool {
+        if self.outgrown() {
+            return FileIdentity::of_file(file) == Some(self.file_identity);
+        }
         file.metadata().is_ok_and(|metadata| {
             metadata.len() == self.size && crate::hash::mtime_ms(&metadata) == self.mtime_ms
         }) && FileIdentity::of_file(file) == Some(self.file_identity)
@@ -245,7 +261,7 @@ const RESPELLED_RETIRE_WAITS: CaptureError = CaptureError {
 };
 
 /// Bounded receipt from the apply phase.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, Default)]
 pub struct CaptureApplyResult {
     /// Paths safe for the controller to acknowledge as applied (captured
     /// ingests and completed retires).
@@ -363,7 +379,11 @@ pub fn apply_reconcile_plan_cancellable(
     cancel: &CancellationToken,
     priority: Option<&ImportPriority>,
 ) -> CaptureApplyResult {
-    let mut receipt = Receipt::with_capacity(plan.ops.len());
+    let mut receipt = CaptureApplyResult {
+        applied_paths: Vec::with_capacity(plan.ops.len()),
+        captured: Vec::with_capacity(plan.ops.len()),
+        ..Default::default()
+    };
     let reorderable = priority.is_some()
         && !plan.ops.iter().any(|op| crate::is_access_marker(op.path()))
         && plan.ops.iter().all(|op| {
@@ -555,7 +575,8 @@ pub fn apply_reconcile_plan_cancellable(
         }
         cursor += 1;
     }
-    receipt.finish(plan.degraded)
+    receipt.degraded = plan.degraded || !receipt.failed_applies.is_empty();
+    receipt
 }
 
 /// The move the plan pairs at `cursor`: an added path's ingest that the
@@ -604,6 +625,7 @@ enum Applied {
     DeferredWrite,
     DeferredRetire,
     Held { size: u64, sha256: String },
+    MovedUnread { size: u64 },
 }
 
 impl From<RetireOutcome> for Applied {
@@ -624,35 +646,12 @@ impl From<IngestOutcome> for Applied {
             IngestOutcome::WriteDeferred => Self::DeferredWrite,
             IngestOutcome::RetireDeferred => Self::DeferredRetire,
             IngestOutcome::Held { size, sha256 } => Self::Held { size, sha256 },
+            IngestOutcome::MovedUnread { size } => Self::MovedUnread { size },
         }
     }
 }
 
-struct Receipt {
-    applied_paths: Vec<String>,
-    captured: Vec<CapturedIngest>,
-    not_owned_paths: Vec<String>,
-    failed_applies: Vec<String>,
-    deferred_paths: Vec<String>,
-    deferred_retires: Vec<String>,
-    deferred_writes: Vec<String>,
-    held_observations: Vec<HeldObservation>,
-}
-
-impl Receipt {
-    fn with_capacity(capacity: usize) -> Self {
-        Self {
-            applied_paths: Vec::with_capacity(capacity),
-            captured: Vec::with_capacity(capacity),
-            not_owned_paths: Vec::new(),
-            failed_applies: Vec::new(),
-            deferred_paths: Vec::new(),
-            deferred_retires: Vec::new(),
-            deferred_writes: Vec::new(),
-            held_observations: Vec::new(),
-        }
-    }
-
+impl CaptureApplyResult {
     fn fold(&mut self, op: &CaptureOp, outcome: Result<Applied, CaptureError>) {
         match outcome {
             Ok(Applied::Ingested { size, sha256 }) => {
@@ -662,6 +661,11 @@ impl Receipt {
                     size,
                     sha256,
                 });
+            }
+            Ok(Applied::MovedUnread { size }) => {
+                self.failed_applies.push(op.path().to_owned());
+                let sha256 = String::new();
+                self.fold(op, Ok(Applied::Ingested { size, sha256 }));
             }
             Ok(Applied::Retired) => self.applied_paths.push(op.path().to_owned()),
             Ok(Applied::NotOwned) => self.not_owned_paths.push(op.path().to_owned()),
@@ -688,35 +692,10 @@ impl Receipt {
             .extend(ops.iter().map(|op| op.path().to_owned()));
     }
 
-    fn crashed(self, boundary_path: &str) -> CaptureApplyResult {
-        CaptureApplyResult {
-            applied_paths: self.applied_paths,
-            captured: self.captured,
-            not_owned_paths: self.not_owned_paths,
-            failed_applies: self.failed_applies,
-            deferred_paths: self.deferred_paths,
-            deferred_retires: self.deferred_retires,
-            deferred_writes: self.deferred_writes,
-            held_observations: self.held_observations,
-            crashed_after_durable_boundary: Some(boundary_path.to_owned()),
-            degraded: true,
-        }
-    }
-
-    fn finish(self, scan_degraded: bool) -> CaptureApplyResult {
-        let degraded = scan_degraded || !self.failed_applies.is_empty();
-        CaptureApplyResult {
-            applied_paths: self.applied_paths,
-            captured: self.captured,
-            not_owned_paths: self.not_owned_paths,
-            failed_applies: self.failed_applies,
-            deferred_paths: self.deferred_paths,
-            deferred_retires: self.deferred_retires,
-            deferred_writes: self.deferred_writes,
-            held_observations: self.held_observations,
-            crashed_after_durable_boundary: None,
-            degraded,
-        }
+    fn crashed(mut self, boundary_path: &str) -> Self {
+        self.crashed_after_durable_boundary = Some(boundary_path.to_owned());
+        self.degraded = true;
+        self
     }
 }
 

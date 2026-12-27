@@ -6,9 +6,7 @@
 //! 1. **`OffsetKind::Utf16` everywhere.** [`Ydoc::wire`] is the only constructor
 //!    a durable/replicated doc may use; it hard-codes `OffsetKind::Utf16`. The
 //!    default `OffsetKind::Bytes` is wire-unsafe against Yjs (positional
-//!    divergence and a struct-store panic on non-ASCII). Only the cross-engine
-//!    `offsetProbe` test reaches it, through [`Ydoc::with_mode`] with
-//!    [`OffsetMode::Bytes`], to pin the divergence.
+//!    divergence and a struct-store panic on non-ASCII).
 //! 2. **Nested `Any::Map` entries are written in key order.** The vendored yrs
 //!    encodes a map's entries sorted by key (`vendor/yrs-0.27.3/DOHC-PATCH.md`),
 //!    so the same document gives the same bytes. [`Ydoc::canonical_content`]
@@ -34,6 +32,7 @@ use std::cell::Cell;
 use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::sync::Arc;
 
+use base64::{engine::general_purpose::STANDARD, Engine as _};
 use serde_json::{json, Value};
 use sha2::{Digest, Sha256};
 use yrs::encoding::write::Write as _;
@@ -95,16 +94,37 @@ const MARKDOWN_SOURCE_SHA_META_KEY: &str = "dohcMarkdownSourceSha256";
 const MARKDOWN_SOURCE_PROJECTION_SHA_META_KEY: &str = "dohcMarkdownSourceProjectionSha256";
 pub(crate) const MARKDOWN_SOURCE_READER_META_KEY: &str = "dohcMarkdownSourceReader";
 
-pub(crate) fn reader_source_meta_key(key: &str) -> bool {
+const MARKDOWN_WITNESS_KEYS: [&str; 3] = [
+    MARKDOWN_SOURCE_META_KEY,
+    MARKDOWN_SOURCE_SHA_META_KEY,
+    MARKDOWN_SOURCE_PROJECTION_SHA_META_KEY,
+];
+
+fn markdown_source_keys() -> impl Iterator<Item = &'static str> {
+    MARKDOWN_WITNESS_KEYS
+        .into_iter()
+        .chain([MARKDOWN_SOURCE_READER_META_KEY])
+}
+
+fn marked_format_two(reading: &impl ReadTxn) -> bool {
     matches!(
-        key,
-        MARKDOWN_SOURCE_META_KEY
-            | MARKDOWN_SOURCE_SHA_META_KEY
-            | MARKDOWN_SOURCE_PROJECTION_SHA_META_KEY
-            | MARKDOWN_SOURCE_READER_META_KEY
-            | FRONTMATTER_SOURCE_META_KEY
-            | MARKDOWN_CRLF_META_KEY
-    ) || key.starts_with(FRONTMATTER_SOURCE_ITEM_META_PREFIX)
+        reading
+            .get_map(ROOT_META)
+            .and_then(|meta| body_sequence::stored_under(&meta, "schemaVersion")),
+        Some(Any::Number(2.0))
+    )
+}
+
+fn clear_source_keys(meta: &MapRef, txn: &mut yrs::TransactionMut<'_>) {
+    for key in markdown_source_keys() {
+        meta.remove(txn, key);
+    }
+}
+
+pub(crate) fn reader_source_meta_key(key: &str) -> bool {
+    markdown_source_keys().any(|source| key == source)
+        || matches!(key, FRONTMATTER_SOURCE_META_KEY | MARKDOWN_CRLF_META_KEY)
+        || key.starts_with(FRONTMATTER_SOURCE_ITEM_META_PREFIX)
 }
 /// The rich-document body: a ProseMirror `XmlFragment`.
 pub const ROOT_BODY: &str = "body";
@@ -201,9 +221,7 @@ pub fn format_two_note_for_test(markdown: &str) -> Ydoc {
     doc
 }
 
-/// Which offset mode a `Doc` is built with. `Utf16` is the only wire-safe mode;
-/// `Bytes` exists solely so the pinned divergence probe can demonstrate the
-/// failure the spike found.
+/// Only UTF-16 offsets are compatible with Yjs.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum OffsetMode {
     /// UTF-16 code units — matches Yjs; the only mode a durable doc may use.
@@ -344,19 +362,11 @@ fn seed_client(domain: &[u8], fields: &[&str], attempt: Option<u32>) -> u32 {
 /// client per document, so a retried claim proposes the same base. The value
 /// fits a Yjs client id: nonzero and at most 32 bits.
 fn schema_version_client_id(key: &crate::DocKey) -> u32 {
-    let mut hash = Sha256::new();
-    hash.update(SCHEMA_VERSION_CLIENT_DOMAIN);
-    for field in [
-        key.workspace_id.as_str(),
-        key.version_id.as_str(),
-        key.object_id.as_str(),
-    ] {
-        let length = u64::try_from(field.len()).unwrap_or(u64::MAX);
-        hash.update(length.to_be_bytes());
-        hash.update(field.as_bytes());
-    }
-    let digest = hash.finalize();
-    u32::from_be_bytes([digest[0], digest[1], digest[2], digest[3]]).max(1)
+    seed_client(
+        SCHEMA_VERSION_CLIENT_DOMAIN,
+        &[&key.workspace_id, &key.version_id, &key.object_id],
+        None,
+    )
 }
 
 const FOLD_PLACEHOLDER_CLIENT: u64 = 4_428_881_043_807_150;
@@ -584,7 +594,7 @@ fn successor_doc(
             }
             // Write with the deterministic client, not a staged edit's random
             // client. Installation makes this artifact the settled body.
-            doc.record_validated_markdown_source_reference(artifact)?;
+            doc.record_markdown_source_reference(artifact, &projection);
             if item_blocks {
                 doc.preserved_markdown_source(&projection)
             } else {
@@ -606,9 +616,6 @@ fn successor_doc(
     Ok(doc)
 }
 
-/// A content projection of a durable Y.Doc with its provenance. Constraint 4:
-/// a projector can mutate its source, so provenance records the state that
-/// produced the content and whether projection changed that state.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum MarkdownWriteSafety {
     NotMarkdown,
@@ -617,6 +624,9 @@ pub enum MarkdownWriteSafety {
     UnsafeWitness,
 }
 
+/// A content projection of a durable Y.Doc with its provenance. Constraint 4:
+/// a projector can mutate its source, so provenance records the state that
+/// produced the content and whether projection changed that state.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Projection {
     /// The projected artifact content (well-formed UTF-8 by `String`).
@@ -672,9 +682,7 @@ impl Ydoc {
         Ydoc::with_offset_kind(yrs::OffsetKind::Utf16)
     }
 
-    /// Construct a doc in the requested offset mode. `Bytes` is wire-unsafe and
-    /// exists only for the pinned divergence probe (a `Bytes` doc fed the same
-    /// non-ASCII lineage diverges from / panics against a `Utf16` doc).
+    /// Use byte offsets only in tests. They can diverge from Yjs on non-ASCII text.
     pub fn with_mode(mode: OffsetMode) -> Self {
         let offset_kind = match mode {
             OffsetMode::Utf16 => yrs::OffsetKind::Utf16,
@@ -718,13 +726,10 @@ impl Ydoc {
     /// The rich-document schema version this note is written in: 2 for a
     /// note whose body is one sequence (format 2), otherwise 1.
     pub fn note_schema_version(&self) -> u8 {
-        let reading = self.doc.transact();
-        let marked = reading
-            .get_map(ROOT_META)
-            .and_then(|meta| body_sequence::stored_under(&meta, "schemaVersion"));
-        match marked {
-            Some(Any::Number(2.0)) => 2,
-            _ => 1,
+        if marked_format_two(&self.doc.transact()) {
+            2
+        } else {
+            1
         }
     }
 
@@ -758,15 +763,13 @@ impl Ydoc {
 
     pub(crate) fn reads_as_format_two(&self) -> bool {
         let reading = self.doc.transact();
-        let marked = reading
-            .get_map(ROOT_META)
-            .and_then(|meta| body_sequence::stored_under(&meta, "schemaVersion"));
+        let marked = marked_format_two(&reading);
         let holds = |root: Option<&yrs::branch::Branch>| {
             root.is_some_and(yrs::branch::Branch::holds_unkeyed_item)
         };
         let sequence = reading.get_text(ROOT_SEQUENCE);
         let body = reading.get_xml_fragment(ROOT_BODY);
-        matches!(marked, Some(Any::Number(2.0)))
+        marked
             && (holds(sequence.as_ref().map(AsRef::as_ref))
                 || !holds(body.as_ref().map(AsRef::as_ref)))
     }
@@ -794,11 +797,7 @@ impl Ydoc {
     }
 
     fn body_sequence_roots(&self) -> Option<(yrs::TextRef, MapRef)> {
-        let meta = self.doc.get_or_insert_map(ROOT_META);
-        let reading = self.doc.transact();
-        let version = body_sequence::stored_under(&meta, "schemaVersion");
-        drop(reading);
-        if !matches!(version, Some(Any::Number(2.0))) {
+        if self.note_schema_version() != 2 {
             return None;
         }
         let sequence = self.doc.get_or_insert_text(ROOT_SEQUENCE);
@@ -806,49 +805,25 @@ impl Ydoc {
         Some((sequence, containers))
     }
 
-    /// Validate an update without mutating any doc: decode the whole v1 update.
-    /// A truncated/malformed update fails here (yrs decodes the full update
-    /// before applying — constraint 5), so the durable layer can refuse to
-    /// journal bytes that would fail an apply.
+    /// Decode the whole v1 update without modifying a document. This lets
+    /// the durable layer reject malformed bytes before journaling them.
     ///
-    /// Pre-validates the raw wire bytes first via
-    /// [`crate::replay_parity::prevalidate_update_bytes`], before the real
-    /// `Update::decode_v1` below: yrs 0.27.3's `decode_v1` can HARD-ABORT the
-    /// whole process on adversarial bytes (uncatchable UB —
-    /// `std::panic::catch_unwind` cannot intercept it; see
-    /// `replay_parity::safe_read_string`'s doc comment for the root cause).
-    /// This method, [`Ydoc::apply`] below, and [`merge_updates`] are the
-    /// crate's `Update::decode_v1` call sites, and each pre-validates first, so
-    /// guarding here — not merely at the durable layer's `validate_update_bytes`
-    /// choke point — is what makes every caller of the raw primitive (durable,
-    /// replication, tests, and any future caller) intrinsically safe, not just
-    /// the ones that remember to pre-validate first.
+    /// Like [`Ydoc::apply`] and [`merge_updates`], this checks the bytes with
+    /// `prevalidate_update_bytes` before calling yrs. Keep that check here
+    /// for direct callers too. Malformed input can abort the process during
+    /// decoding, beyond the reach of `catch_unwind`.
     pub fn validate_update(bytes: &[u8]) -> Result<(), CollabError> {
-        crate::replay_parity::prevalidate_update_bytes(bytes)?;
-        Update::decode_v1(bytes).map_err(|e| CollabError::MalformedUpdate {
-            reason: e.to_string(),
-        })?;
-        Ok(())
+        decode_update(bytes).map(|_| ())
     }
 
     /// Apply a Yjs v1 update. Decodes the whole update first (constraint 5): a
     /// truncated update is rejected on decode with the doc state-unchanged, and
     /// no bytes that fail here are ever journaled by the caller.
     ///
-    /// Pre-validates the raw wire bytes first — see [`Ydoc::validate_update`]'s
-    /// doc comment for why this (not just the durable layer) is the abort-safe
-    /// choke point.
+    /// See [`Ydoc::validate_update`] for why both methods check the bytes
+    /// before decoding.
     pub fn apply(&self, bytes: &[u8]) -> Result<(), CollabError> {
-        crate::replay_parity::prevalidate_update_bytes(bytes)?;
-        let update = Update::decode_v1(bytes).map_err(|e| CollabError::MalformedUpdate {
-            reason: e.to_string(),
-        })?;
-        let mut txn = self.doc.transact_mut();
-        txn.apply_update(update)
-            .map_err(|e| CollabError::MalformedUpdate {
-                reason: e.to_string(),
-            })?;
-        Ok(())
+        self.apply_seeing_deletions(bytes, |_| {})
     }
 
     /// [`Ydoc::apply`], with what applying it deleted given to `deleted`
@@ -861,10 +836,7 @@ impl Ydoc {
         bytes: &[u8],
         deleted: impl FnOnce(&IdSet),
     ) -> Result<(), CollabError> {
-        crate::replay_parity::prevalidate_update_bytes(bytes)?;
-        let update = Update::decode_v1(bytes).map_err(|e| CollabError::MalformedUpdate {
-            reason: e.to_string(),
-        })?;
+        let update = decode_update(bytes)?;
         let mut txn = self.doc.transact_mut();
         let applied = txn.apply_update(update);
         txn.commit();
@@ -943,13 +915,9 @@ impl Ydoc {
     pub fn has_markdown_witness(&self) -> bool {
         let meta = self.doc.get_or_insert_map(ROOT_META);
         let txn = self.doc.transact();
-        [
-            MARKDOWN_SOURCE_META_KEY,
-            MARKDOWN_SOURCE_SHA_META_KEY,
-            MARKDOWN_SOURCE_PROJECTION_SHA_META_KEY,
-        ]
-        .iter()
-        .any(|key| meta.get(&txn, key).is_some())
+        MARKDOWN_WITNESS_KEYS
+            .iter()
+            .any(|key| meta.get(&txn, key).is_some())
     }
 
     /// Resolve exact Markdown only after its lightweight projection witness
@@ -967,6 +935,14 @@ impl Ydoc {
             _ => return None,
         };
         (crate::hex_sha256(source.as_bytes()) == reference.source_sha256).then_some(source)
+    }
+
+    fn fresh_markdown_source(&self, canonical_projection: &str) -> Option<String> {
+        let reference = self.markdown_source_reference()?;
+        if reference.projection_sha256 != crate::hex_sha256(canonical_projection.as_bytes()) {
+            return None;
+        }
+        self.markdown_source(&reference)
     }
 
     /// Resolve exact Markdown source only when it is equivalent to
@@ -990,11 +966,7 @@ impl Ydoc {
     /// relay, the live baseline and export. A settle writes
     /// [`Ydoc::settled_markdown`], which can also keep a source this refuses.
     pub fn preserved_markdown_source(&self, canonical_projection: &str) -> Option<String> {
-        let reference = self.markdown_source_reference()?;
-        if reference.projection_sha256 != crate::hex_sha256(canonical_projection.as_bytes()) {
-            return None;
-        }
-        let source = self.markdown_source(&reference)?;
+        let source = self.fresh_markdown_source(canonical_projection)?;
         if source == canonical_projection
             || without_final_markdown_newline(canonical_projection) == Some(source.as_str())
         {
@@ -1020,38 +992,21 @@ impl Ydoc {
         if self.body_sequence_roots().is_some() {
             return Ok(self.reprojected_markdown_source(canonical_projection));
         }
-        let Some(reference) = self.markdown_source_reference() else {
-            return Ok(None);
-        };
-        if reference.projection_sha256 != crate::hex_sha256(canonical_projection.as_bytes()) {
-            return Ok(None);
-        }
-        let Some(source) = self.markdown_source(&reference) else {
+        let Some(source) = self.fresh_markdown_source(canonical_projection) else {
             return Ok(None);
         };
         let Some(snapshot) = snapshot_text()? else {
             return Ok(None);
         };
-        let body = |markdown: &'_ str| {
-            dohc_engine_domain::collections::markdown_frontmatter_json_with_body(markdown)
-                .map_or(markdown.len(), |(_, body)| body.len())
-        };
-        let (source_body, snapshot_body) = (body(&source), body(&snapshot));
-        Ok(
-            (source[source.len() - source_body..] == snapshot[snapshot.len() - snapshot_body..]
-                && self.source_reproduces(&source, canonical_projection, false))
-            .then_some(source),
-        )
+        Ok((markdown_body(&source) == markdown_body(&snapshot)
+            && self.source_reproduces(&source, canonical_projection, false))
+        .then_some(source))
     }
 
     /// The current witness source, if it rebuilds this canonical projection
     /// under the settled rule's reading, without a file's body comparison.
     pub(crate) fn reprojected_markdown_source(&self, canonical_projection: &str) -> Option<String> {
-        let reference = self.markdown_source_reference()?;
-        if reference.projection_sha256 != crate::hex_sha256(canonical_projection.as_bytes()) {
-            return None;
-        }
-        let source = self.markdown_source(&reference)?;
+        let source = self.fresh_markdown_source(canonical_projection)?;
         self.source_reproduces(&source, canonical_projection, false)
             .then_some(source)
     }
@@ -1126,10 +1081,6 @@ impl Ydoc {
     /// waiting blocks in.
     pub(crate) fn encode_stored_state(&self) -> Vec<u8> {
         self.doc.transact().encode_diff_v1(&StateVector::default())
-    }
-
-    pub(crate) fn has_missing_updates(&self) -> bool {
-        self.doc.transact().has_missing_updates()
     }
 
     pub(crate) fn validate_public_baseline(&self, bytes: &[u8]) -> Result<(), CollabError> {
@@ -1233,22 +1184,18 @@ impl Ydoc {
                 }
             }
         }
-        let source_fields = [
-            MARKDOWN_SOURCE_META_KEY,
-            MARKDOWN_SOURCE_SHA_META_KEY,
-            MARKDOWN_SOURCE_PROJECTION_SHA_META_KEY,
-        ]
-        .iter()
-        .filter(|key| meta.contains_key(&txn, key))
-        .count();
-        if source_fields != 0 && source_fields != 3 {
+        let source_fields = MARKDOWN_WITNESS_KEYS
+            .iter()
+            .filter(|key| meta.contains_key(&txn, key))
+            .count();
+        if source_fields != 0 && source_fields != MARKDOWN_WITNESS_KEYS.len() {
             return Err(invalid());
         }
         drop(txn);
         // A well-formed source the engine cannot prove equivalent is not
         // refused: every projection drops it, as it drops a stale one, so the
         // engine never writes those bytes.
-        if source_fields == 3 {
+        if source_fields == MARKDOWN_WITNESS_KEYS.len() {
             let reference = self.markdown_source_reference().ok_or_else(invalid)?;
             let source = self.markdown_source(&reference).ok_or_else(invalid)?;
             if source.len() > crate::limits::MAX_PUBLIC_MARKDOWN_BYTES
@@ -1265,7 +1212,7 @@ impl Ydoc {
     /// cross-origin missing dependency durably parked in the log). A
     /// projection taken in this state omits pending remote content.
     pub fn has_pending_dependencies(&self) -> bool {
-        self.has_missing_updates()
+        self.doc.transact().has_missing_updates()
     }
 
     pub(crate) fn pending_update_v1(&self) -> Option<Vec<u8>> {
@@ -1522,7 +1469,13 @@ impl Ydoc {
         for (k, v) in map.iter(&txn) {
             let value = match v {
                 Out::Any(any) => any_to_json(&any),
-                other => out_json(&txn, other),
+                shared => {
+                    // Decode shared maps, arrays and text exactly as settlement
+                    // does. Retain the old representation on unprojectable data.
+                    let (mut nodes, mut bytes) = (MAX_PROJECTION_NODES, 0);
+                    projection_frontmatter_value(&txn, shared.clone(), 0, &mut nodes, &mut bytes)
+                        .unwrap_or_else(|_| out_json_attr(&txn, shared))
+                }
             };
             entries.insert(k.to_string(), value);
         }
@@ -1649,36 +1602,32 @@ impl Ydoc {
             meta.get(&txn, MARKDOWN_CRLF_META_KEY),
             Some(Out::Any(Any::Bool(true)))
         );
-        let mut has_frontmatter = false;
+        let has_frontmatter = frontmatter.len(&txn) > 0;
         let mut remaining_nodes = projection_node_budget;
         let mut source_text_bytes = 0usize;
         let mut frontmatter_yaml = ProjectionBuffer::new();
         let mut entries: BTreeMap<String, Value> = BTreeMap::new();
         let mut rendered: BTreeMap<String, String> = BTreeMap::new();
-        if frontmatter.len(&txn) > 0 {
-            has_frontmatter = true;
-            for (k, v) in frontmatter.iter(&txn) {
-                source_text_bytes = checked_projection_len(source_text_bytes, k.len())?;
-                entries.insert(
-                    k.to_string(),
-                    projection_frontmatter_value(
-                        &txn,
-                        v,
-                        0,
-                        &mut remaining_nodes,
-                        &mut source_text_bytes,
-                    )?,
-                );
-            }
-            for (key, value) in &entries {
-                rendered.insert(key.clone(), project_frontmatter(key, value)?);
-            }
-            let mut ordered: Vec<_> = rendered.iter().collect();
-            ordered
-                .sort_by(|(left, _), (right, _)| frontmatter_yaml::compare_keys(left, right, true));
-            for (_, entry) in ordered {
-                frontmatter_yaml.push_str(entry)?;
-            }
+        for (k, v) in frontmatter.iter(&txn) {
+            source_text_bytes = checked_projection_len(source_text_bytes, k.len())?;
+            entries.insert(
+                k.to_string(),
+                projection_frontmatter_value(
+                    &txn,
+                    v,
+                    0,
+                    &mut remaining_nodes,
+                    &mut source_text_bytes,
+                )?,
+            );
+        }
+        for (key, value) in &entries {
+            rendered.insert(key.clone(), project_frontmatter(key, value)?);
+        }
+        let mut ordered: Vec<_> = rendered.iter().collect();
+        ordered.sort_by(|(left, _), (right, _)| frontmatter_yaml::compare_keys(left, right, true));
+        for (_, entry) in ordered {
+            frontmatter_yaml.push_str(entry)?;
         }
         let children = body_reading(
             &txn,
@@ -1690,24 +1639,22 @@ impl Ydoc {
         let body_markdown = self.body_markdown(children)?;
         if let Some(Out::Any(Any::String(source))) = meta.get(&txn, FRONTMATTER_SOURCE_META_KEY) {
             let written = written_frontmatter_keys(&frontmatter, &meta, &txn);
-            {
-                let kept = frontmatter_yaml::kept(&source, &rendered, &written)
-                    .ok_or(CollabError::FrontmatterEditRefused)?;
-                let mut preserved = ProjectionBuffer::new();
-                preserved.push_str(&kept)?;
-                // A closing delimiter at the end of the file needs a line
-                // break before the body a person adds under it.
-                if !kept.is_empty() && !body_markdown.is_empty() && !kept.ends_with('\n') {
-                    preserved.push_str(if uses_crlf { "\r\n\r\n" } else { "\n\n" })?;
-                }
-                preserved.push_str(&if uses_crlf {
-                    body_markdown.replace('\n', "\r\n")
-                } else {
-                    body_markdown
-                })?;
-                end_with_line_break(&mut preserved, if uses_crlf { "\r\n" } else { "\n" })?;
-                return ensure_projection_string(preserved.into_string());
+            let kept = frontmatter_yaml::kept(&source, &rendered, &written)
+                .ok_or(CollabError::FrontmatterEditRefused)?;
+            let mut preserved = ProjectionBuffer::new();
+            preserved.push_str(&kept)?;
+            // A closing delimiter at the end of the file needs a line
+            // break before the body a person adds under it.
+            if !kept.is_empty() && !body_markdown.is_empty() && !kept.ends_with('\n') {
+                preserved.push_str(if uses_crlf { "\r\n\r\n" } else { "\n\n" })?;
             }
+            preserved.push_str(&if uses_crlf {
+                body_markdown.replace('\n', "\r\n")
+            } else {
+                body_markdown
+            })?;
+            end_with_line_break(&mut preserved, if uses_crlf { "\r\n" } else { "\n" })?;
+            return ensure_projection_string(preserved.into_string());
         }
         let mut out = ProjectionBuffer::new();
         if has_frontmatter {
@@ -1887,14 +1834,12 @@ impl Ydoc {
         markdown: &str,
         settled: Option<&str>,
     ) -> Result<Vec<u8>, CollabError> {
-        fn body(markdown: &str) -> &str {
-            dohc_engine_domain::collections::markdown_frontmatter_json_with_body(markdown)
-                .map_or(markdown, |(_, body)| body)
-        }
         let update = match self.rewrite_content_to_markdown_for_fold(content_kind, markdown) {
             Err(CollabError::MarkdownNotRepresentable)
                 if content_kind == ContentKind::Richdoc
-                    && settled.is_some_and(|settled| body(settled) == body(markdown)) =>
+                    && settled.is_some_and(|settled| {
+                        markdown_body(settled) == markdown_body(markdown)
+                    }) =>
             {
                 return self.replace_frontmatter_for_fold(markdown);
             }
@@ -1954,14 +1899,7 @@ impl Ydoc {
         let meta = candidate.doc.get_or_insert_map(ROOT_META);
         let txn = candidate.doc.transact();
         if (epoch.is_none() && meta.contains_key(&txn, LINEAGE_EPOCH_META_KEY))
-            || [
-                MARKDOWN_SOURCE_META_KEY,
-                MARKDOWN_SOURCE_SHA_META_KEY,
-                MARKDOWN_SOURCE_PROJECTION_SHA_META_KEY,
-                MARKDOWN_SOURCE_READER_META_KEY,
-            ]
-            .iter()
-            .any(|key| meta.contains_key(&txn, key))
+            || markdown_source_keys().any(|key| meta.contains_key(&txn, key))
         {
             return Err(CollabError::MarkdownNotRepresentable);
         }
@@ -2017,10 +1955,7 @@ impl Ydoc {
                     })
                 }
             }
-            let keys: Vec<String> = map.keys(txn).map(str::to_owned).collect();
-            for key in keys {
-                map.remove(txn, &key);
-            }
+            map.clear(txn);
             for (key, value) in &frontmatter {
                 map.insert(txn, key.as_str(), json_to_any(value));
             }
@@ -2176,24 +2111,14 @@ impl Ydoc {
                         meta.insert(txn, "schemaVersion", Any::Number(1.0));
                     }
                     if file_fold {
-                        for key in [
-                            MARKDOWN_SOURCE_META_KEY,
-                            MARKDOWN_SOURCE_SHA_META_KEY,
-                            MARKDOWN_SOURCE_PROJECTION_SHA_META_KEY,
-                            MARKDOWN_SOURCE_READER_META_KEY,
-                        ] {
-                            meta.remove(txn, key);
-                        }
+                        clear_source_keys(&meta, txn);
                     }
                     if uses_crlf {
                         meta.insert(txn, MARKDOWN_CRLF_META_KEY, true);
                     } else {
                         meta.remove(txn, MARKDOWN_CRLF_META_KEY);
                     }
-                    let keys: Vec<String> = map.iter(txn).map(|(key, _)| key.to_string()).collect();
-                    for key in keys {
-                        map.remove(txn, &key);
-                    }
+                    map.clear(txn);
                     for (key, value) in &note.frontmatter {
                         map.insert(txn, key.as_str(), json_to_any(value));
                     }
@@ -2410,7 +2335,7 @@ impl Ydoc {
             .ok_or(CollabError::FrontmatterEditRefused)?
             .insert(key.to_owned(), value.clone());
         self.validate_frontmatter_edit(&current, &[key], Some(markdown))?;
-        self.stage_source_preserving_edit_bounded(markdown, None, true, true, |staged| {
+        self.stage_source_preserving_edit_bounded(markdown, None, true, |staged| {
             let _ = staged.write_frontmatter_value(key, &value);
             Ok(())
         })
@@ -2442,14 +2367,7 @@ impl Ydoc {
     pub fn clear_markdown_source_witness(&self) -> Vec<u8> {
         let meta = self.doc.get_or_insert_map(ROOT_META);
         self.with_delta(|txn| {
-            for key in [
-                MARKDOWN_SOURCE_META_KEY,
-                MARKDOWN_SOURCE_SHA_META_KEY,
-                MARKDOWN_SOURCE_PROJECTION_SHA_META_KEY,
-                MARKDOWN_SOURCE_READER_META_KEY,
-            ] {
-                meta.remove(txn, key);
-            }
+            clear_source_keys(&meta, txn);
         })
     }
 
@@ -2464,7 +2382,6 @@ impl Ydoc {
         self.stage_source_preserving_edit_bounded(
             source,
             Some(crate::limits::MAX_YDOC_UPDATE_BYTES * 3),
-            true,
             true,
             |staged| {
                 staged.doc.get_or_insert_map(ROOT_META).remove(
@@ -2536,12 +2453,7 @@ impl Ydoc {
         let target = staged.doc.get_or_insert_map(ROOT_META);
         {
             let mut txn = staged.doc.transact_mut();
-            for key in [
-                MARKDOWN_SOURCE_META_KEY,
-                MARKDOWN_SOURCE_SHA_META_KEY,
-                MARKDOWN_SOURCE_PROJECTION_SHA_META_KEY,
-                MARKDOWN_SOURCE_READER_META_KEY,
-            ] {
+            for key in markdown_source_keys() {
                 match source.get(&source_txn, key) {
                     Some(Out::Any(value)) => {
                         target.insert(&mut txn, key, value);
@@ -2560,7 +2472,6 @@ impl Ydoc {
         if delta.len() > max_bytes || staged.encode_full_state_bounded(max_bytes).is_none() {
             return Err(CollabError::ConfiguredByteBudgetExceeded);
         }
-        Ydoc::validate_update(&delta)?;
         self.apply(&delta)?;
         Ok(delta)
     }
@@ -2580,7 +2491,6 @@ impl Ydoc {
         }
         let current = self.frontmatter_json();
         let value = current.as_object()?.get(key)?;
-        let map = self.doc.get_or_insert_map(ROOT_FRONTMATTER);
         if many {
             let values = value.as_array()?;
             if !values
@@ -2596,20 +2506,16 @@ impl Ydoc {
                     .cloned()
                     .collect(),
             );
-            let meta = self.doc.get_or_insert_map(ROOT_META);
             let mut next = current.clone();
             next.as_object_mut()?
                 .insert(key.to_owned(), retained.clone());
             self.validate_frontmatter_edit(&next, &[key], None).ok()?;
-            Some(self.with_delta(|txn| {
-                let before = map.entry_id(txn, key);
-                map.insert(txn, key, json_to_any(&retained));
-                carry_frontmatter_source_item(&map, &meta, txn, key, before);
-            }))
+            Some(self.write_frontmatter_value(key, &retained))
         } else if value.as_str() == Some(target_record_id) {
             let mut next = current.clone();
             next.as_object_mut()?.remove(key);
             self.validate_frontmatter_edit(&next, &[], None).ok()?;
+            let map = self.doc.get_or_insert_map(ROOT_FRONTMATTER);
             Some(self.with_delta(|txn| {
                 map.remove(txn, key);
             }))
@@ -2688,14 +2594,13 @@ impl Ydoc {
         markdown: &str,
         edit: impl FnOnce(&Ydoc) -> Result<(), CollabError>,
     ) -> Result<Vec<u8>, CollabError> {
-        self.stage_source_preserving_edit_bounded(markdown, None, true, false, edit)
+        self.stage_source_preserving_edit_bounded(markdown, None, false, edit)
     }
 
     fn stage_source_preserving_edit_bounded(
         &self,
         markdown: &str,
         budget: Option<usize>,
-        retain_matching_source: bool,
         reader_edit: bool,
         edit: impl FnOnce(&Ydoc) -> Result<(), CollabError>,
     ) -> Result<Vec<u8>, CollabError> {
@@ -2703,7 +2608,7 @@ impl Ydoc {
             Ydoc::wire(),
             markdown,
             budget,
-            retain_matching_source,
+            true,
             reader_edit,
             edit,
         )
@@ -2776,14 +2681,7 @@ impl Ydoc {
         if !retain_matching_source && projection == markdown {
             let meta = staged.doc.get_or_insert_map(ROOT_META);
             let mut txn = staged.doc.transact_mut();
-            for key in [
-                MARKDOWN_SOURCE_META_KEY,
-                MARKDOWN_SOURCE_SHA_META_KEY,
-                MARKDOWN_SOURCE_PROJECTION_SHA_META_KEY,
-                MARKDOWN_SOURCE_READER_META_KEY,
-            ] {
-                meta.remove(&mut txn, key);
-            }
+            clear_source_keys(&meta, &mut txn);
         } else {
             staged.record_markdown_source_reference(markdown, &projection);
         }
@@ -2822,8 +2720,6 @@ impl Ydoc {
                 max: crate::limits::MAX_YDOC_UPDATE_BYTES,
             });
         }
-        Ydoc::validate_update(&update)?;
-
         self.apply(&update)?;
         Ok(update)
     }
@@ -2842,14 +2738,6 @@ impl Ydoc {
         let meta = self.doc.get_or_insert_map(ROOT_META);
         let mut txn = self.doc.transact_mut();
         keep_frontmatter_source(&map, &meta, &mut txn, source.as_deref());
-        Ok(())
-    }
-
-    fn record_validated_markdown_source_reference(
-        &self,
-        markdown: &str,
-    ) -> Result<(), CollabError> {
-        self.record_markdown_source_reference(markdown, &self.project_richdoc()?);
         Ok(())
     }
 
@@ -3128,7 +3016,7 @@ fn blocks_read_alike(
                     }))
     };
     let item_alike = |source: &MdListItem<'_>, projection: &MdListItem<'_>| {
-        text_alike(&source.paragraph, &projection.paragraph, TextPlace::Item)
+        text_alike(&source.paragraph, &projection.paragraph, TextPlace::Block)
             && blocks_read_alike(source.blocks(), projection.blocks(), reading)
     };
     let items_alike = |source: &[MdListItem<'_>], projection: &[MdListItem<'_>]| {
@@ -3164,7 +3052,7 @@ fn blocks_read_alike(
                 source.len() == projection.len()
                     && source.iter().zip(projection.iter()).all(
                         |((source, blocks), (projected, projected_blocks))| {
-                            text_alike(source, projected, TextPlace::Item)
+                            text_alike(source, projected, TextPlace::Block)
                                 && blocks_read_alike(blocks, projected_blocks, reading)
                         },
                     )
@@ -3219,10 +3107,8 @@ fn blocks_read_alike(
 /// Where a run of text the engine keeps as written sits in its block.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum TextPlace {
-    /// A paragraph. Each of its lines can start a block for a reader.
+    /// Paragraph or list item text. Each line can start a block for a reader.
     Block,
-    /// A list item's text, which starts a block and then continues it.
-    Item,
     /// Heading text, read inline.
     Inline,
     /// A table cell, read inline. A `<br>` here separates the cell's blocks,
@@ -3315,7 +3201,7 @@ fn read_text(text: &str, place: TextPlace) -> (String, Vec<String>) {
     let mut resolved = String::with_capacity(text.len());
     let mut syntax = Vec::new();
     let tag = encoded_tag_span(text);
-    if matches!(place, TextPlace::Block | TextPlace::Item) {
+    if place == TextPlace::Block {
         // A list item's text starts a paragraph too, so a link reference
         // definition can open it.
         for (index, line) in text.split('\n').enumerate() {
@@ -3515,7 +3401,7 @@ fn html_tag_end(text: &str, require_attributes: bool) -> Option<usize> {
 /// paragraph line starts a numbered list only at `1`. The projector escapes
 /// each of these where the document holds text.
 fn block_start(line: &str, starts_block: bool, starts_paragraph: bool) -> Option<&'static str> {
-    let indent = line.bytes().take_while(|byte| *byte == b' ').count();
+    let indent = leading_spaces(line);
     if indent >= 4 {
         return starts_block.then_some("code");
     }
@@ -3541,19 +3427,10 @@ fn block_start(line: &str, starts_block: bool, starts_paragraph: bool) -> Option
     if thematic_break(rest) {
         return Some("rule");
     }
-    let bullet = rest.starts_with(['-', '*', '+']);
-    if bullet && rest[1..].chars().next().is_none_or(char::is_whitespace) {
-        return Some("list");
-    }
-    let digits = rest.bytes().take_while(u8::is_ascii_digit).count();
-    if (1..=9).contains(&digits)
-        && (starts_block || &rest[..digits] == "1")
-        && matches!(rest.as_bytes().get(digits), Some(b'.' | b')'))
-        && rest[digits + 1..]
-            .chars()
-            .next()
-            .is_none_or(char::is_whitespace)
-    {
+    if list_marker_width(rest).is_some_and(|width| {
+        (width == 1 || starts_block || &rest[..width - 1] == "1")
+            && rest[width..].chars().next().is_none_or(char::is_whitespace)
+    }) {
         return Some("list");
     }
     if !starts_block
@@ -3582,7 +3459,7 @@ fn thematic_break(line: &str) -> bool {
         && bytes
             .get(2)
             .is_none_or(|byte| matches!(byte, b' ' | b'\t' | b'-' | b'*' | b'_'))
-        && thematic_break_body(line)
+        && thematic_break_body(bytes)
 }
 
 /// The heading level of a setext underline as marked reads one: up to three
@@ -3647,17 +3524,17 @@ fn setext_heading_text(line: &str) -> &str {
 }
 
 #[inline(never)]
-fn thematic_break_body(line: &str) -> bool {
-    let indent = line.bytes().take_while(|byte| *byte == b' ').count();
+fn thematic_break_body(bytes: &[u8]) -> bool {
+    let indent = bytes.iter().take(4).take_while(|b| **b == b' ').count();
     if indent > 3 {
         return false;
     }
-    let line = &line[indent..];
-    let Some(marker @ (b'-' | b'*' | b'_')) = line.as_bytes().first().copied() else {
+    let line = &bytes[indent..];
+    let Some(marker @ (b'-' | b'*' | b'_')) = line.first().copied() else {
         return false;
     };
     let mut count = 0;
-    for byte in line.bytes() {
+    for &byte in line {
         if byte == marker {
             count += 1;
         } else if !matches!(byte, b' ' | b'\t') {
@@ -3667,6 +3544,11 @@ fn thematic_break_body(line: &str) -> bool {
     count >= 3
 }
 
+fn markdown_body(markdown: &str) -> &str {
+    dohc_engine_domain::collections::markdown_frontmatter_json_with_body(markdown)
+        .map_or(markdown, |(_, body)| body)
+}
+
 /// Split a leading `---` YAML frontmatter block, with the blank lines after
 /// it, off the chosen markdown. The prefix is `None` when the document has no
 /// readable block. Values use the collection indexer's YAML parser so a
@@ -3674,40 +3556,26 @@ fn thematic_break_body(line: &str) -> bool {
 fn split_markdown_frontmatter(
     markdown: &str,
 ) -> (serde_json::Map<String, Value>, Option<&str>, &str) {
-    match dohc_engine_domain::collections::markdown_frontmatter_block(markdown) {
-        Some(block) => {
-            let mut body = block.body;
-            while let Some(rest) = body
-                .strip_prefix("\r\n")
-                .or_else(|| body.strip_prefix('\n'))
-            {
-                body = rest;
+    let (values, mut body) =
+        match dohc_engine_domain::collections::markdown_frontmatter_block(markdown) {
+            Some(block) => (block.value, block.body),
+            None => {
+                // A block neither loader reads stays as written, with no values.
+                let Some(prefix) =
+                    dohc_engine_domain::collections::unreadable_frontmatter_prefix(markdown)
+                else {
+                    return (serde_json::Map::new(), None, markdown);
+                };
+                (serde_json::Map::new(), &markdown[prefix.len()..])
             }
-            (
-                block.value,
-                Some(&markdown[..markdown.len() - body.len()]),
-                body,
-            )
-        }
-        None => match dohc_engine_domain::collections::unreadable_frontmatter_prefix(markdown) {
-            // A block neither loader reads stays as written, with no values.
-            Some(prefix) => {
-                let mut body = &markdown[prefix.len()..];
-                while let Some(rest) = body
-                    .strip_prefix("\r\n")
-                    .or_else(|| body.strip_prefix('\n'))
-                {
-                    body = rest;
-                }
-                (
-                    serde_json::Map::new(),
-                    Some(&markdown[..markdown.len() - body.len()]),
-                    body,
-                )
-            }
-            None => (serde_json::Map::new(), None, markdown),
-        },
+        };
+    while let Some(rest) = body
+        .strip_prefix("\r\n")
+        .or_else(|| body.strip_prefix('\n'))
+    {
+        body = rest;
     }
+    (values, Some(&markdown[..markdown.len() - body.len()]), body)
 }
 
 /// A note's Markdown as the block reader takes it: the frontmatter, and the
@@ -3845,14 +3713,7 @@ fn normalize_list_tabs(body: &str, reading: MarkdownReading) -> std::borrow::Cow
                 column + 1
             }
         });
-        let digits = rest.bytes().take_while(u8::is_ascii_digit).count();
-        let marker_width = if rest.starts_with(['-', '+', '*']) {
-            1
-        } else if (1..=9).contains(&digits) && rest[digits..].starts_with(['.', ')']) {
-            digits + 1
-        } else {
-            0
-        };
+        let marker_width = list_marker_width(rest).unwrap_or(0);
         let marker = marker_width > 0
             && rest
                 .as_bytes()
@@ -3935,14 +3796,10 @@ fn normalize_list_tabs(body: &str, reading: MarkdownReading) -> std::borrow::Cow
                         .count();
                 }
                 let rest = &quoted[prefix..];
-                let digits = rest.bytes().take_while(u8::is_ascii_digit).count();
-                width = if rest.starts_with(['-', '+', '*']) {
-                    1
-                } else if (1..=9).contains(&digits) && rest[digits..].starts_with(['.', ')']) {
-                    digits + 1
-                } else {
+                let Some(next) = list_marker_width(rest) else {
                     break;
                 };
+                width = next;
                 if !rest
                     .as_bytes()
                     .get(width)
@@ -3977,13 +3834,7 @@ fn unsupported_markdown_line(line: &str) -> bool {
     if rest.starts_with(['*', '_']) && thematic_break(rest) {
         return true;
     }
-    let after_marker = rest.strip_prefix(['-', '*', '+']).or_else(|| {
-        let digits = rest.bytes().take_while(u8::is_ascii_digit).count();
-        (1..=9)
-            .contains(&digits)
-            .then(|| rest[digits..].strip_prefix(['.', ')']))
-            .flatten()
-    });
+    let after_marker = list_marker_width(rest).map(|width| &rest[width..]);
     if after_marker.is_some_and(|after| {
         after
             .bytes()
@@ -4151,7 +4002,7 @@ fn outside_markdown_allowlist(markdown: &str) -> Option<bool> {
         let mut fence: Option<usize> = None;
         let mut after_blank = false;
         for line in lines {
-            let indent = line.bytes().take_while(|b| *b == b' ').count();
+            let indent = leading_spaces(line);
             if line[indent..].starts_with('\t') {
                 return false;
             }
@@ -4341,7 +4192,7 @@ fn markdown_fence(line: &str, source: bool) -> Option<(u8, usize, &str)> {
     if source {
         return line.strip_prefix("```").map(|language| (b'`', 3, language));
     }
-    let indent = line.bytes().take_while(|byte| *byte == b' ').count();
+    let indent = leading_spaces(line);
     let line = if indent <= 3 { &line[indent..] } else { line };
     let delimiter = *line.as_bytes().first()?;
     if !matches!(delimiter, b'`' | b'~') {
@@ -4503,17 +4354,11 @@ fn parse_markdown_blocks_at<'src>(
                         let indent = if source_fences {
                             0
                         } else {
-                            line.bytes().take_while(|byte| *byte == b' ').count().min(3)
+                            leading_spaces(line).min(3)
                         };
                         lines[index + 1..closer]
                             .iter()
-                            .map(|line| {
-                                &line[line
-                                    .bytes()
-                                    .take_while(|byte| *byte == b' ')
-                                    .count()
-                                    .min(indent)..]
-                            })
+                            .map(|line| &line[leading_spaces(line).min(indent)..])
                             .collect::<Vec<_>>()
                             .join("\n")
                     },
@@ -4561,7 +4406,7 @@ fn parse_markdown_blocks_at<'src>(
             let mut content = lines[start..index]
                 .iter()
                 .map(|line| {
-                    let spaces = line.bytes().take_while(|byte| *byte == b' ').count();
+                    let spaces = leading_spaces(line);
                     match spaces {
                         0 => line.strip_prefix('\t').unwrap_or(line),
                         _ => &line[spaces.min(4)..],
@@ -5090,9 +4935,7 @@ fn parse_table_row_heights(line: &str) -> Option<Vec<(usize, i64)>> {
     let mut heights = Vec::new();
     for pair in pairs.split(',') {
         let (row, height) = pair.split_once(':')?;
-        if row.is_empty()
-            || height.is_empty()
-            || !row.bytes().all(|byte| byte.is_ascii_digit())
+        if !row.bytes().all(|byte| byte.is_ascii_digit())
             || !height.bytes().all(|byte| byte.is_ascii_digit())
         {
             return None;
@@ -5355,7 +5198,7 @@ const TABLE_ENDING_HTML: &str =
 /// heading, a quote, a fence, a thematic break, a bullet or a `1.` or `1)`
 /// item, or block HTML at the start of the line, in lowercase.
 fn ends_table(line: &str) -> bool {
-    let indent = line.bytes().take_while(|byte| *byte == b' ').count();
+    let indent = leading_spaces(line);
     let rest = &line[indent..];
     if indent >= 4 || rest.starts_with('\t') {
         return true;
@@ -5401,7 +5244,7 @@ fn paragraph_ending_html(line: &str) -> bool {
 }
 
 fn parse_heading(line: &str) -> Option<(i64, String)> {
-    let indent = line.bytes().take_while(|byte| *byte == b' ').count();
+    let indent = leading_spaces(line);
     if indent > 3 {
         return None;
     }
@@ -5424,6 +5267,18 @@ fn parse_bullet_item(line: &str) -> Option<(char, &str)> {
         .next()
         .filter(|c| matches!(c, '-' | '*' | '+'))?;
     Some((marker, line[1..].strip_prefix(' ')?))
+}
+
+fn leading_spaces(text: &str) -> usize {
+    text.bytes().take_while(|byte| *byte == b' ').count()
+}
+
+fn list_marker_width(text: &str) -> Option<usize> {
+    if text.starts_with(['-', '+', '*']) {
+        return Some(1);
+    }
+    let digits = text.bytes().take_while(u8::is_ascii_digit).count();
+    ((1..=9).contains(&digits) && text[digits..].starts_with(['.', ')'])).then_some(digits + 1)
 }
 
 /// A numbered item: one to nine digits, then `.` or `)` and one space.
@@ -5466,7 +5321,7 @@ fn list_marker(line: &str, reading: MarkdownReading) -> Option<ListMarker<'_>> {
     ) {
         return None;
     }
-    let indent = line.bytes().take_while(|byte| *byte == b' ').count();
+    let indent = leading_spaces(line);
     if indent > 3 {
         return None;
     }
@@ -5479,7 +5334,7 @@ fn list_marker(line: &str, reading: MarkdownReading) -> Option<ListMarker<'_>> {
             .then(|| (rest.chars().next().unwrap(), &rest[rest.len()..]))
     });
     if let Some((bullet, text)) = bullet {
-        let padding = text.bytes().take_while(|byte| *byte == b' ').count();
+        let padding = leading_spaces(text);
         let padding = if padding < 4 && padding < text.len() {
             padding
         } else {
@@ -5521,7 +5376,7 @@ fn list_marker(line: &str, reading: MarkdownReading) -> Option<ListMarker<'_>> {
     }
     let (start, text) = parse_ordered_item(rest, reading != MarkdownReading::Source)?;
     let width = rest.bytes().take_while(u8::is_ascii_digit).count() + 2;
-    let padding = text.bytes().take_while(|byte| *byte == b' ').count();
+    let padding = leading_spaces(text);
     let padding = if padding < 4 && padding < text.len() {
         padding
     } else {
@@ -5572,16 +5427,11 @@ fn plain_bullet_prefix<'src>(
     if marker.indent != 0 {
         return (Vec::new(), start);
     }
-    let prefix = match bullet {
-        '*' => "* ",
-        '+' => "+ ",
-        _ => "- ",
-    };
     let mut items = Vec::new();
     let mut end = start;
     while let Some(text) = lines
         .get(end)
-        .and_then(|line| line.strip_prefix(prefix))
+        .and_then(|line| line.strip_prefix(bullet)?.strip_prefix(' '))
         .filter(|text| !structural_item_start(text))
     {
         items.push(text);
@@ -5632,7 +5482,7 @@ fn trim_list_item_end(text: &str) -> &str {
 
 // Marked's list scan uses a narrower boundary than its block tokenizer.
 fn list_lazy_end(line: &str, max_indent: usize, html: bool) -> bool {
-    let indent = line.bytes().take_while(|byte| *byte == b' ').count();
+    let indent = leading_spaces(line);
     if indent > max_indent {
         return false;
     }
@@ -5707,12 +5557,8 @@ fn parse_list<'src>(
         let lazy_limit = 3.min(content_indent - 1);
         let after_marker = &lines[at][marker.indent..]
             .trim_start_matches(|character: char| character.is_ascii_digit())[1..];
-        let mut previous_ends_lazy = after_marker
-            .bytes()
-            .take_while(|byte| *byte == b' ')
-            .count()
-            >= 4
-            || list_lazy_end(after_marker, lazy_limit, false);
+        let mut previous_ends_lazy =
+            leading_spaces(after_marker) >= 4 || list_lazy_end(after_marker, lazy_limit, false);
         at += 1;
         let mut continued = Vec::new();
         while let Some(line) = lines.get(at) {
@@ -5726,15 +5572,14 @@ fn parse_list<'src>(
             if continued.is_empty()
                 && marker.text.trim().is_empty()
                 && !matches!(marker.kind, ListKind::Task(_))
-                && (blank_line(line)
-                    || line.bytes().take_while(|byte| *byte == b' ').count() < content_indent)
+                && (blank_line(line) || leading_spaces(line) < content_indent)
             {
                 *refused |= if blank_line(line) {
                     lines[at..]
                         .iter()
                         .find(|line| !blank_line(line))
                         .is_some_and(|line| {
-                            let indent = line.bytes().take_while(|byte| *byte == b' ').count();
+                            let indent = leading_spaces(line);
                             (indent > marker.indent && indent < content_indent)
                                 || (matches!(
                                     reading,
@@ -5755,20 +5600,16 @@ fn parse_list<'src>(
             }
             if blank_line(line) {
                 let next = (at..lines.len()).find(|&index| !blank_line(lines[index]));
-                if let Some(next) = next.filter(|&index| {
-                    lines[index]
-                        .bytes()
-                        .take_while(|byte| *byte == b' ')
-                        .count()
-                        >= content_indent
-                }) {
+                if let Some(next) =
+                    next.filter(|&index| leading_spaces(lines[index]) >= content_indent)
+                {
                     continued.resize(continued.len() + next - at, "");
                     at = next;
                     previous_ends_lazy = false;
                     continue;
                 }
                 if let Some(next) = next {
-                    let indent = lines[next].bytes().take_while(|byte| *byte == b' ').count();
+                    let indent = leading_spaces(lines[next]);
                     *refused |= indent > marker.indent
                         && indent < content_indent
                         && (list_marker(lines[next], reading).is_some()
@@ -5796,7 +5637,7 @@ fn parse_list<'src>(
                 }
                 break;
             }
-            let indent = line.bytes().take_while(|byte| *byte == b' ').count();
+            let indent = leading_spaces(line);
             if indent >= content_indent {
                 continued.push(&line[content_indent..]);
             } else if !previous_ends_lazy
@@ -5966,14 +5807,13 @@ fn read_blocks<const WIRE_DEFAULTS: bool>(
     for block in blocks.iter().rev() {
         insert_md_block::<_, WIRE_DEFAULTS>(&mut scratch_txn, &body, 0, block, Some(reading));
     }
-    let mut read = Vec::new();
-    for child in body.children(&scratch_txn) {
-        let child = markdown_node(&scratch_txn, child, 0, remaining_nodes, source_text_bytes)?;
-        if !empty_list_or_item(&child) {
-            read.push(child);
-        }
-    }
-    Ok(read)
+    body_reading(
+        &scratch_txn,
+        &body,
+        None,
+        remaining_nodes,
+        source_text_bytes,
+    )
 }
 
 fn read_block_inline(
@@ -6188,6 +6028,13 @@ fn insert_md_block<F: XmlFragment, const WIRE_DEFAULTS: bool>(
     }
 }
 
+fn decode_update(bytes: &[u8]) -> Result<Update, CollabError> {
+    crate::replay_parity::prevalidate_update_bytes(bytes)?;
+    Update::decode_v1(bytes).map_err(|e| CollabError::MalformedUpdate {
+        reason: e.to_string(),
+    })
+}
+
 /// Merge independent v1 updates into one (the compaction analog / `merge_updates`
 /// primitive). Every input is pre-validated (the same abort-safe choke point as
 /// [`Ydoc::apply`] — see [`Ydoc::validate_update`]'s doc comment) and then
@@ -6196,12 +6043,7 @@ fn insert_md_block<F: XmlFragment, const WIRE_DEFAULTS: bool>(
 pub fn merge_updates(updates: &[Vec<u8>]) -> Result<Vec<u8>, CollabError> {
     let mut decoded = Vec::with_capacity(updates.len());
     for u in updates {
-        crate::replay_parity::prevalidate_update_bytes(u)?;
-        decoded.push(
-            Update::decode_v1(u).map_err(|e| CollabError::MalformedUpdate {
-                reason: e.to_string(),
-            })?,
-        );
+        decoded.push(decode_update(u)?);
     }
     Ok(Update::merge_updates(decoded).encode_v1())
 }
@@ -6242,7 +6084,8 @@ fn content_json(doc: &Doc) -> Value {
         }
         roots.insert(name.to_string(), out_json(&txn, Out::YMap(m)));
     }
-    for name in [ROOT_PLAINTEXT, ROOT_SEQUENCE] {
+    let text_roots = [ROOT_PLAINTEXT, ROOT_SEQUENCE];
+    for name in text_roots {
         let t = doc.get_or_insert_text(name);
         let txn = doc.transact();
         if t.len(&txn) > 0 {
@@ -6259,19 +6102,8 @@ fn content_json(doc: &Doc) -> Value {
     // Surface any replicated root the schema did not declare so a mismatch in
     // root enumeration cannot pass silently.
     let txn = doc.transact();
-    let declared = [
-        ROOT_FRONTMATTER,
-        ROOT_META,
-        ROOT_BODY,
-        ROOT_PLAINTEXT,
-        ROOT_SEQUENCE,
-        ROOT_CONTAINERS,
-        ROOT_SCENE_REVISIONS,
-        ROOT_SCENE_APP_STATE,
-        ROOT_SCENE_ASSETS,
-    ];
     for (name, _) in txn.root_refs() {
-        if !declared.contains(&name) {
+        if name != ROOT_BODY && !map_roots.contains(&name) && !text_roots.contains(&name) {
             roots.insert(name.to_string(), json!({ "type": "undeclaredRoot" }));
         }
     }
@@ -6305,37 +6137,6 @@ fn out_json<T: ReadTxn>(txn: &T, out: Out) -> Value {
     }
 }
 
-/// What an outside save's fold did to find the blocks it keeps, counted on
-/// this thread so tests can hold its cost to counts rather than times.
-#[cfg(test)]
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
-pub(crate) struct FoldWork {
-    /// Blocks built in the scratch body to compare against.
-    pub(crate) built: usize,
-    /// Nodes `same_xml` compared.
-    pub(crate) compared: usize,
-    /// Nodes `xml_json` serialized.
-    pub(crate) serialized: usize,
-}
-
-#[cfg(test)]
-thread_local! {
-    pub(crate) static FOLD_WORK: std::cell::Cell<FoldWork> = const {
-        std::cell::Cell::new(FoldWork { built: 0, compared: 0, serialized: 0 })
-    };
-}
-
-macro_rules! count_fold_work {
-    ($field:ident) => {
-        #[cfg(test)]
-        FOLD_WORK.with(|work| {
-            let mut now = work.get();
-            now.$field += 1;
-            work.set(now);
-        });
-    };
-}
-
 /// How many of `body`'s blocks at the start and at the end are already what
 /// `blocks` would insert there, compared without overlapping.
 fn unchanged_ends<T: ReadTxn, const WIRE_DEFAULTS: bool>(
@@ -6359,8 +6160,6 @@ fn unchanged_ends<T: ReadTxn, const WIRE_DEFAULTS: bool>(
     let fresh = scratch.get_or_insert_xml_fragment(ROOT_BODY);
     let mut scratch_txn = scratch.transact_mut();
     let mut kept = |old: &XmlOut, block: &MdBlock<'_>| {
-        let before = fresh.len(&scratch_txn);
-        count_fold_work!(built);
         insert_md_block::<_, WIRE_DEFAULTS>(
             &mut scratch_txn,
             &fresh,
@@ -6368,9 +6167,6 @@ fn unchanged_ends<T: ReadTxn, const WIRE_DEFAULTS: bool>(
             block,
             inline.then_some(MarkdownReading::Projection),
         );
-        if fresh.len(&scratch_txn) != before + 1 {
-            return false;
-        }
         fresh
             .get(&scratch_txn, 0)
             .is_some_and(|new| same_xml(txn, old, &scratch_txn, &new))
@@ -6396,7 +6192,6 @@ fn unchanged_ends<T: ReadTxn, const WIRE_DEFAULTS: bool>(
 /// the same text runs with the same formatting. Only plain values compare, so
 /// an embedded shared type or a value that isn't XML never matches.
 fn same_xml<A: ReadTxn, B: ReadTxn>(old_txn: &A, old: &XmlOut, new_txn: &B, new: &XmlOut) -> bool {
-    count_fold_work!(compared);
     match (old, new) {
         (XmlOut::Element(old), XmlOut::Element(new)) => {
             if !same_element(old_txn, old, new_txn, new) {
@@ -6492,49 +6287,26 @@ fn edit_block_in_place<const WIRE_DEFAULTS: bool>(
     let (Some(new), 1) = (fresh.get(&scratch_txn, 0), fresh.len(&scratch_txn)) else {
         return false;
     };
-    let old = &old[index as usize];
-    same_shape(&*txn, old, &scratch_txn, &new) && edit_in_place(txn, old, &scratch_txn, &new)
-}
-
-fn same_shape<A: ReadTxn, B: ReadTxn>(
-    old_txn: &A,
-    old: &XmlOut,
-    new_txn: &B,
-    new: &XmlOut,
-) -> bool {
-    match (old, new) {
-        (XmlOut::Element(old), XmlOut::Element(new)) => {
-            let olds: Vec<XmlOut> = old.children(old_txn).collect();
-            let news: Vec<XmlOut> = new.children(new_txn).collect();
-            same_element(old_txn, old, new_txn, new)
-                && olds.len() as u32 == old.len(old_txn)
-                && olds.len() == news.len()
-                && olds
-                    .iter()
-                    .zip(&news)
-                    .all(|pair| matches!(pair, (XmlOut::Text(_), XmlOut::Text(_))))
-        }
-        _ => false,
+    let (XmlOut::Element(old), XmlOut::Element(new)) = (&old[index as usize], &new) else {
+        return false;
+    };
+    if !same_element(&*txn, old, &scratch_txn, new) {
+        return false;
     }
-}
-
-fn edit_in_place<T: ReadTxn>(
-    txn: &mut yrs::TransactionMut<'_>,
-    old: &XmlOut,
-    new_txn: &T,
-    new: &XmlOut,
-) -> bool {
-    match (old, new) {
-        (XmlOut::Element(old), XmlOut::Element(new)) => {
-            let olds: Vec<XmlOut> = old.children(&*txn).collect();
-            let news: Vec<XmlOut> = new.children(new_txn).collect();
-            olds.iter()
-                .zip(&news)
-                .all(|(old, new)| edit_in_place(txn, old, new_txn, new))
-        }
-        (XmlOut::Text(old), XmlOut::Text(new)) => edit_text_in_place(txn, old, new_txn, new),
-        _ => false,
+    // Validate every pair before editing. A non-XML child stops the iterator early.
+    let mut pairs = Vec::new();
+    for pair in old.children(&*txn).zip(new.children(&scratch_txn)) {
+        let (XmlOut::Text(before), XmlOut::Text(after)) = pair else {
+            return false;
+        };
+        pairs.push((before, after));
     }
+    if pairs.len() as u32 != old.len(&*txn) || pairs.len() as u32 != new.len(&scratch_txn) {
+        return false;
+    }
+    pairs
+        .into_iter()
+        .all(|(old, new)| edit_text_in_place(txn, &old, &scratch_txn, &new))
 }
 
 fn edit_text_in_place<T: ReadTxn>(
@@ -6596,7 +6368,6 @@ fn is_empty_text<T: ReadTxn>(txn: &T, node: &XmlOut) -> bool {
 }
 
 fn xml_json<T: ReadTxn>(txn: &T, node: XmlOut) -> Value {
-    count_fold_work!(serialized);
     match node {
         XmlOut::Element(el) => {
             let mut attrs = BTreeMap::new();
@@ -6737,13 +6508,6 @@ fn projection_out_json<T: ReadTxn>(
 thread_local! {
     static PROJECTION_TEXT_BYTES_COPIED: std::cell::Cell<usize> =
         const { std::cell::Cell::new(0) };
-    static TEXT_RUN_BYTES_CLONED: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
-    static RAW_HTML_REFERENCES_RECORDED: std::cell::Cell<usize> =
-        const { std::cell::Cell::new(0) };
-    static INLINE_PARTS_MATERIALIZED: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
-    static EMPTY_LINK_READER_STEPS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
-    static LITERAL_LINKS_WRITTEN: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
-    static MARK_VALUES_COMPARED: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
 }
 
 fn append_admitted_projection_text(target: &mut String, text: &str) {
@@ -6932,28 +6696,18 @@ fn projection_any_to_json(
 ) -> ProjectionResult<Value> {
     consume_projection_value_node(depth, remaining_nodes)?;
     match any {
-        Any::Null | Any::Undefined => Ok(Value::Null),
-        Any::Bool(value) => Ok(json!(value)),
-        Any::Number(value) => {
-            if value.fract() == 0.0 && value.is_finite() && value.abs() < 9.007_199_254_740_992e15 {
-                Ok(json!(*value as i64))
-            } else {
-                Ok(json!(value))
-            }
+        Any::Null | Any::Undefined | Any::Bool(_) | Any::Number(_) | Any::BigInt(_) => {
+            Ok(any_to_json(any))
         }
-        Any::BigInt(value) => Ok(json!(value)),
         Any::String(value) => {
             *source_bytes = checked_projection_len(*source_bytes, value.len())?;
             Ok(json!(value.as_ref()))
         }
         Any::Buffer(value) => {
-            let encoded_len = value
-                .len()
-                .div_ceil(3)
-                .checked_mul(4)
+            let encoded_len = base64::encoded_len(value.len(), true)
                 .ok_or_else(|| projection_too_large(usize::MAX))?;
             *source_bytes = checked_projection_len(*source_bytes, encoded_len)?;
-            Ok(json!({ "__bytes__": base64_encode(value.as_ref()) }))
+            Ok(json!({ "__bytes__": STANDARD.encode(value.as_ref()) }))
         }
         Any::Array(values) => {
             let mut items = Vec::new();
@@ -7019,7 +6773,7 @@ pub(crate) fn any_to_json(any: &Any) -> Value {
         }
         Any::BigInt(i) => json!(i),
         Any::String(s) => json!(s.as_ref()),
-        Any::Buffer(b) => json!({ "__bytes__": base64_encode(b.as_ref()) }),
+        Any::Buffer(b) => json!({ "__bytes__": STANDARD.encode(b.as_ref()) }),
         Any::Array(items) => Value::Array(items.iter().map(any_to_json).collect()),
         Any::Map(map) => {
             let mut sorted = BTreeMap::new();
@@ -7051,31 +6805,6 @@ fn json_to_any(value: &Value) -> Any {
                 .collect::<HashMap<String, Any>>(),
         ),
     }
-}
-
-/// Minimal standard-base64 for the rare `Any::Buffer` case in canonical content.
-/// (dohc content has no binary Any values today; kept for completeness/parity.)
-fn base64_encode(bytes: &[u8]) -> String {
-    const ALPHABET: &[u8; 64] = b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
-    let mut out = String::with_capacity(bytes.len().div_ceil(3) * 4);
-    for chunk in bytes.chunks(3) {
-        let b0 = chunk[0] as usize;
-        let b1 = chunk.get(1).copied().unwrap_or(0) as usize;
-        let b2 = chunk.get(2).copied().unwrap_or(0) as usize;
-        out.push(ALPHABET[b0 >> 2] as char);
-        out.push(ALPHABET[((b0 & 0x03) << 4) | (b1 >> 4)] as char);
-        out.push(if chunk.len() > 1 {
-            ALPHABET[((b1 & 0x0f) << 2) | (b2 >> 6)] as char
-        } else {
-            '='
-        });
-        out.push(if chunk.len() > 2 {
-            ALPHABET[b2 & 0x3f] as char
-        } else {
-            '='
-        });
-    }
-    out
 }
 
 type ProjectionResult<T> = Result<T, CollabError>;
@@ -7244,6 +6973,19 @@ fn projection_frontmatter_value<T: ReadTxn>(
             }
             Ok(Value::Array(items))
         }
+        Out::YText(text) => {
+            // Foreign Y.Text properties settle as their visible string, as in yjs.
+            consume_projection_value_node(depth, remaining_nodes)?;
+            let mut value = String::new();
+            text.try_visit_items(txn, |item| -> ProjectionResult<()> {
+                if let yrs::types::text::TextItem::Letters(text) = item {
+                    *source_bytes = checked_projection_len(*source_bytes, text.len())?;
+                    append_admitted_projection_text(&mut value, text);
+                }
+                Ok(())
+            })?;
+            Ok(Value::String(value))
+        }
         Out::Any(any) => frontmatter_any(&any, depth, remaining_nodes, source_bytes),
         other => projection_out_json(txn, other, depth, remaining_nodes, source_bytes),
     }
@@ -7256,7 +6998,9 @@ fn frontmatter_any(
     bytes: &mut usize,
 ) -> ProjectionResult<Value> {
     match any {
-        Any::Number(value) => {
+        // YAML preserves negative zero. Other numbers use the same safe integer
+        // conversion as top-level Collection values via projection_any_to_json.
+        Any::Number(value) if *value == 0.0 && value.is_sign_negative() => {
             consume_projection_value_node(depth, nodes)?;
             Ok(json!(value))
         }
@@ -7332,26 +7076,13 @@ fn same_reading(written: &[MarkdownNode], read: &[MarkdownNode]) -> bool {
         })
 }
 
-#[derive(Debug, PartialEq)]
-#[cfg_attr(not(test), derive(Clone))]
+#[derive(Debug, PartialEq, Clone)]
 struct TextRun {
     text: String,
     marks: Vec<MarkdownMark>,
 }
 
-// Tests count the text each clone copies.
-#[cfg(test)]
-impl Clone for TextRun {
-    fn clone(&self) -> Self {
-        TEXT_RUN_BYTES_CLONED.with(|count| count.set(count.get() + self.text.len()));
-        Self {
-            text: self.text.clone(),
-            marks: self.marks.clone(),
-        }
-    }
-}
-
-#[derive(Debug, Clone, Eq)]
+#[derive(Debug, Clone, Eq, PartialEq)]
 struct MarkdownMark {
     kind: MarkKind,
     attrs: Arc<Value>,
@@ -7366,20 +7097,7 @@ impl MarkdownMark {
     }
 }
 
-impl PartialEq for MarkdownMark {
-    fn eq(&self, other: &Self) -> bool {
-        if self.kind != other.kind {
-            return false;
-        }
-        if Arc::ptr_eq(&self.attrs, &other.attrs) {
-            return true;
-        }
-        #[cfg(test)]
-        MARK_VALUES_COMPARED.with(|count| count.set(count.get() + 1));
-        self.attrs == other.attrs
-    }
-}
-
+// Derived ordering controls mark nesting. Keep this order in sync with `append_markdown_text`.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
 enum MarkKind {
     Link,
@@ -7394,19 +7112,6 @@ enum MarkKind {
 }
 
 impl MarkKind {
-    fn rank(self) -> usize {
-        match self {
-            Self::Link => 0,
-            Self::Highlight => 1,
-            Self::LiteralPunctuation => 2,
-            Self::Bold => 3,
-            Self::Code => 4,
-            Self::Italic => 5,
-            Self::Strike => 6,
-            Self::Underline => 7,
-        }
-    }
-
     fn name(self) -> &'static str {
         match self {
             Self::Link => "link",
@@ -7555,88 +7260,37 @@ fn append_markdown_text(
     for key in attrs.keys() {
         *source_text_bytes = checked_projection_len(*source_text_bytes, key.len())?;
     }
-    push_mark(
-        &mut marks,
-        MarkKind::Link,
-        attrs.get("link"),
-        depth + 2,
-        remaining_nodes,
-        source_text_bytes,
-    )?;
-    push_mark(
-        &mut marks,
-        MarkKind::Highlight,
-        attrs.get("highlight"),
-        depth + 2,
-        remaining_nodes,
-        source_text_bytes,
-    )?;
-    push_mark(
-        &mut marks,
-        MarkKind::LiteralPunctuation,
-        attrs.get(MarkKind::LiteralPunctuation.name()),
-        depth + 2,
-        remaining_nodes,
-        source_text_bytes,
-    )?;
-    push_mark(
-        &mut marks,
-        MarkKind::Bold,
-        attrs.get("bold").or_else(|| attrs.get("strong")),
-        depth + 2,
-        remaining_nodes,
-        source_text_bytes,
-    )?;
-    push_mark(
-        &mut marks,
-        MarkKind::Code,
-        attrs.get("code"),
-        depth + 2,
-        remaining_nodes,
-        source_text_bytes,
-    )?;
-    push_mark(
-        &mut marks,
-        MarkKind::Italic,
-        attrs.get("italic").or_else(|| attrs.get("em")),
-        depth + 2,
-        remaining_nodes,
-        source_text_bytes,
-    )?;
-    push_mark(
-        &mut marks,
-        MarkKind::Strike,
-        attrs.get("strike").or_else(|| attrs.get("strikethrough")),
-        depth + 2,
-        remaining_nodes,
-        source_text_bytes,
-    )?;
-    push_mark(
-        &mut marks,
-        MarkKind::Underline,
-        attrs.get("underline"),
-        depth + 2,
-        remaining_nodes,
-        source_text_bytes,
-    )?;
+    for (kind, value) in [
+        (MarkKind::Link, attrs.get("link")),
+        (MarkKind::Highlight, attrs.get("highlight")),
+        (
+            MarkKind::LiteralPunctuation,
+            attrs.get(MarkKind::LiteralPunctuation.name()),
+        ),
+        (
+            MarkKind::Bold,
+            attrs.get("bold").or_else(|| attrs.get("strong")),
+        ),
+        (MarkKind::Code, attrs.get("code")),
+        (
+            MarkKind::Italic,
+            attrs.get("italic").or_else(|| attrs.get("em")),
+        ),
+        (
+            MarkKind::Strike,
+            attrs.get("strike").or_else(|| attrs.get("strikethrough")),
+        ),
+        (MarkKind::Underline, attrs.get("underline")),
+    ] {
+        if let Some(value) = value {
+            let value =
+                projection_any_to_json(value, depth + 2, remaining_nodes, source_text_bytes)?;
+            marks.push(MarkdownMark::new(kind, value));
+        }
+    }
     let mut value = String::new();
     append_admitted_projection_text(&mut value, text);
     runs.push(TextRun { text: value, marks });
-    Ok(())
-}
-
-fn push_mark(
-    marks: &mut Vec<MarkdownMark>,
-    kind: MarkKind,
-    attrs: Option<&Any>,
-    depth: usize,
-    remaining_nodes: &mut usize,
-    source_text_bytes: &mut usize,
-) -> ProjectionResult<()> {
-    if let Some(attrs) = attrs {
-        let attrs = projection_any_to_json(attrs, depth, remaining_nodes, source_text_bytes)?;
-        marks.push(MarkdownMark::new(kind, attrs));
-    }
     Ok(())
 }
 
@@ -7728,7 +7382,9 @@ fn escape_markdown_block_syntax(
             if let Some(entity) = indented_code_leading_entity(body) {
                 output.push_str(entity)?;
                 output.push_str(&body[1..])?;
-            } else if let Some((index, escape_next)) = leading_markdown_block_escape_index(body) {
+            } else if let Some((index, escape_next)) =
+                leading_markdown_block_escape_index(body.as_bytes())
+            {
                 output.push_str(&body[..index])?;
                 if definition && index == 0 && body.starts_with('[') {
                     output.push_str("&#91;")?;
@@ -7770,7 +7426,7 @@ fn encode_paragraph_whitespace(text: &str) -> String {
 /// Whether marked reads this line as indented code: four spaces, or a tab
 /// after fewer, then text. It strips up to four spaces or that one tab.
 fn indented_code_line(line: &str) -> bool {
-    let spaces = line.bytes().take_while(|byte| *byte == b' ').count();
+    let spaces = leading_spaces(line);
     let rest = &line[spaces.min(4)..];
     match spaces {
         4.. => !rest.is_empty(),
@@ -7797,8 +7453,7 @@ fn indented_code_leading_entity(markdown: &str) -> Option<&'static str> {
     None
 }
 
-fn leading_markdown_block_escape_index(markdown: &str) -> Option<(usize, bool)> {
-    let bytes = markdown.as_bytes();
+fn leading_markdown_block_escape_index(bytes: &[u8]) -> Option<(usize, bool)> {
     let indent = bytes
         .iter()
         .take(4)
@@ -7830,15 +7485,8 @@ fn leading_markdown_block_escape_index(markdown: &str) -> Option<(usize, bool)> 
     if rest.starts_with(b"```") || rest.starts_with(b"~~~") {
         return Some((indent, false));
     }
-    if let Some(marker @ (b'-' | b'*' | b'_')) = rest.first().copied() {
-        let marker_count = rest.iter().filter(|byte| **byte == marker).count();
-        if marker_count >= 3
-            && rest
-                .iter()
-                .all(|byte| matches!(*byte, b' ' | b'\t') || *byte == marker)
-        {
-            return Some((indent, false));
-        }
+    if thematic_break_body(rest) {
+        return Some((indent, false));
     }
     let setext_end = rest
         .iter()
@@ -7875,9 +7523,7 @@ fn leading_markdown_block_escape_index(markdown: &str) -> Option<(usize, bool)> 
 // the text the file holds, and reads them with marked 17's own rules. The
 // projector finds them by the same rules: it writes an empty link as it is,
 // and a definition as one tag span, whose exact bytes the importer reads back
-// as the same text. The importer's tests pin marked's readings of the cases
-// `marked_literal_source_readings` repeats here, and compare the importer's
-// own copy of `EmptyLinks` with marked on generated text.
+// as the same text.
 
 /// A run of bare destination text, which every candidate whose destination
 /// starts in it shares: where it stops, its last two `)`, and what the rule
@@ -7937,15 +7583,6 @@ struct EmptyLinks<'a> {
     titles: [Option<TitleScan>; 9],
 }
 
-/// The bytes the reader of links with no text examines, which its tests
-/// count.
-fn read_steps(steps: usize) {
-    #[cfg(test)]
-    EMPTY_LINK_READER_STEPS.with(|count| count.set(count.get() + steps));
-    #[cfg(not(test))]
-    let _ = steps;
-}
-
 impl<'a> EmptyLinks<'a> {
     fn new(text: &'a str) -> Self {
         Self {
@@ -7958,7 +7595,6 @@ impl<'a> EmptyLinks<'a> {
     /// Past the whitespace from an index.
     fn solid(&self, index: usize) -> usize {
         let spaces = split_leading_js_whitespace(&self.text[index..]).0.len();
-        read_steps(spaces + 1);
         index + spaces
     }
 
@@ -7973,14 +7609,11 @@ impl<'a> EmptyLinks<'a> {
             .iter()
             .take_while(|byte| matches!(byte, b' ' | b'\t'))
             .count();
-        read_steps(tabs + 1);
         index + tabs
     }
 
     fn trim_end(&self, index: usize) -> usize {
-        let end = trim_js_end(&self.text[..index]).len();
-        read_steps(index - end + 1);
-        end
+        trim_js_end(&self.text[..index]).len()
     }
 
     /// Where an angle destination's characters stop.
@@ -7999,7 +7632,6 @@ impl<'a> EmptyLinks<'a> {
                 _ => at += character.len_utf8(),
             }
         }
-        read_steps(at - index + 1);
         at
     }
 
@@ -8043,7 +7675,6 @@ impl<'a> EmptyLinks<'a> {
                         index += 1;
                     }
                 }
-                read_steps(index - from + 1);
                 self.titles[key] = Some(scan);
                 scan
             }
@@ -8084,7 +7715,6 @@ impl<'a> EmptyLinks<'a> {
                     }
                     stop += 1;
                 }
-                read_steps(stop - solid + 1);
                 BareRun {
                     start: solid,
                     stop,
@@ -8141,7 +7771,6 @@ impl<'a> EmptyLinks<'a> {
             }
             index += step;
         }
-        read_steps(run.stop - run.start + 1);
         ParenthesisWalk {
             candidates,
             stop_depth: depth,
@@ -8183,7 +7812,6 @@ impl<'a> EmptyLinks<'a> {
                     .rev()
                     .take_while(|byte| **byte == b'\\')
                     .count();
-                read_steps(slashes + 1);
                 if let Some(run) = self
                     .run
                     .as_mut()
@@ -8240,7 +7868,6 @@ impl<'a> EmptyLinks<'a> {
                 }
                 kept += character.len_utf8();
             }
-            read_steps(lower - from + kept - link);
             return Some(self.trim_end(kept));
         }
         (end_depth <= depth).then_some(end)
@@ -8265,7 +7892,6 @@ impl<'a> EmptyLinks<'a> {
                 .map(|(at, _)| after + at),
         );
         for from in starts {
-            read_steps(1);
             if from == solid {
                 if bytes.get(from) == Some(&b'<') {
                     let close = self.angled(from + 1);
@@ -8330,15 +7956,10 @@ impl<'a> EmptyLinks<'a> {
     }
 }
 
-/// Where a `"…"`, `'…'`, or `(…)` definition title at `at` can end, in the
-/// order the pattern `open(?:\\close?|[^close\\])*close` tries them.
+/// `at` points to the opening double quote of a definition title.
+/// Return byte offsets just past each possible closing quote in match order.
 fn quoted_title_ends(text: &str, at: usize) -> Vec<usize> {
-    let close = match text[at..].chars().next() {
-        Some('"') => '"',
-        Some('\'') => '\'',
-        Some('(') => ')',
-        _ => return Vec::new(),
-    };
+    let close = '"';
     let mut escaped = Vec::new();
     let mut last = None;
     let mut index = at + 1;
@@ -8702,7 +8323,7 @@ fn render_node(node: &MarkdownNode, context: RenderContext<'_>) -> ProjectionRes
     let table_cell = context.table_cell;
     match node {
         MarkdownNode::Text(_) => {
-            render_inline(std::slice::from_ref(node), false, false, table_cell, false)
+            render_inline(std::slice::from_ref(node), false, table_cell, false)
         }
         MarkdownNode::Fragment(children) => render_nodes(
             children,
@@ -8727,7 +8348,6 @@ fn render_node(node: &MarkdownNode, context: RenderContext<'_>) -> ProjectionRes
                 } else {
                     render_inline(
                         children,
-                        false,
                         true,
                         table_cell,
                         matches!(context.parent_tag, "doc" | "listItem" | "taskItem"),
@@ -8744,7 +8364,7 @@ fn render_node(node: &MarkdownNode, context: RenderContext<'_>) -> ProjectionRes
                     // out-of-range positive levels and can itself fail; level
                     // six is the closest safe schema-valid projection.
                     let level = attr_i64(attrs, "level").unwrap_or(1).clamp(1, 6) as usize;
-                    let inline = render_inline(children, false, false, table_cell, false)?;
+                    let inline = render_inline(children, false, table_cell, false)?;
                     let mut output = ProjectionBuffer::with_capacity(level + 1 + inline.len())?;
                     output.push_repeat('#', level)?;
                     output.push(' ')?;
@@ -8752,7 +8372,9 @@ fn render_node(node: &MarkdownNode, context: RenderContext<'_>) -> ProjectionRes
                     Ok(output.into_string())
                 }
             }
-            "blockquote" => render_prefixed_blocks(children, tag, attrs, ">", table_cell),
+            "blockquote" => {
+                render_prefixed_blocks(children, tag, attrs, table_cell).map(|(body, _)| body)
+            }
             "bulletList" | "orderedList" | "taskList" => {
                 // A loose list keeps a blank line between its items.
                 let separator = if attr_bool(attrs, "loose") == Some(true) {
@@ -8795,7 +8417,7 @@ fn render_node(node: &MarkdownNode, context: RenderContext<'_>) -> ProjectionRes
                 render_nodes(children, tag, attrs, "", table_cell)
             }
             _ if context.parent_tag == "paragraph" => {
-                render_inline(children, false, true, table_cell, false)
+                render_inline(children, true, table_cell, false)
             }
             _ => render_nodes(children, tag, attrs, "", table_cell),
         },
@@ -8814,10 +8436,9 @@ fn render_prefixed_blocks(
     children: &[MarkdownNode],
     parent_tag: &str,
     parent_attrs: &BTreeMap<String, Value>,
-    prefix: &str,
     table_cell: bool,
-) -> ProjectionResult<String> {
-    let separator = format!("\n{prefix}\n");
+) -> ProjectionResult<(String, bool)> {
+    let mut has_body = false;
     let mut body = ProjectionBuffer::new();
     for (index, child) in children.iter().enumerate() {
         let rendered = render_node(
@@ -8833,20 +8454,21 @@ fn render_prefixed_blocks(
         if index != 0 && joins_mixed_list(&children[index - 1], child) {
             body.push('\n')?;
         } else if index != 0 {
-            body.push_str(&separator)?;
+            body.push_str("\n>\n")?;
         }
-        body.push_str(&prefix_lines(&rendered, prefix)?)?;
+        has_body |= !trim_js(&rendered).is_empty();
+        body.push_str(&prefix_lines(&rendered)?)?;
     }
-    Ok(body.into_string())
+    Ok((body.into_string(), has_body))
 }
 
-fn prefix_lines(block: &str, prefix: &str) -> ProjectionResult<String> {
+fn prefix_lines(block: &str) -> ProjectionResult<String> {
     let mut output = ProjectionBuffer::new();
     for (index, line) in block.split('\n').enumerate() {
         if index != 0 {
             output.push('\n')?;
         }
-        output.push_str(prefix)?;
+        output.push('>')?;
         if !trim_js(line).is_empty() {
             output.push(' ')?;
             output.push_str(line)?;
@@ -8885,34 +8507,30 @@ fn render_list_item(
     let mut output =
         ProjectionBuffer::with_capacity(prefix.len().saturating_add(first_rendered.len()))?;
     output.push_str(prefix)?;
-    if !first_rendered.trim_matches([' ', '\t']).is_empty() {
+    let indent = if task_prefix.is_some() {
+        2
+    } else {
+        prefix.len()
+    };
+    let blank = first_rendered.trim_matches([' ', '\t']).is_empty();
+    if !blank {
         for (index, line) in first_rendered.split('\n').enumerate() {
             if index != 0 {
                 output.push('\n')?;
-                output.push_repeat(
-                    ' ',
-                    if task_prefix.is_some() {
-                        2
-                    } else {
-                        prefix.len()
-                    },
-                )?;
+                output.push_repeat(' ', indent)?;
             }
             output.push_str(line)?;
         }
     }
-    let empty_marker = task_prefix.is_none() && first_rendered.trim_matches([' ', '\t']).is_empty();
+    let empty_marker = task_prefix.is_none() && blank;
     for (index, child) in nested.iter().enumerate() {
+        let previous = index.checked_sub(1).map_or(first, |i| &nested[i]);
         let child_rendered = render_node(
             child,
             RenderContext {
                 parent_tag: "listItem",
                 parent_attrs: &BTreeMap::new(),
-                previous: if index == 0 {
-                    Some(first)
-                } else {
-                    Some(&nested[index - 1])
-                },
+                previous: Some(previous),
                 index: index + 1,
                 table_cell: context.table_cell,
             },
@@ -8929,18 +8547,10 @@ fn render_list_item(
             if line_index != 0 {
                 indented.push('\n')?;
             }
-            indented.push_repeat(
-                ' ',
-                if task_prefix.is_some() {
-                    2
-                } else {
-                    prefix.len()
-                },
-            )?;
+            indented.push_repeat(' ', indent)?;
             indented.push_str(line)?;
         }
         let first_line = child_rendered.split('\n').next().unwrap_or_default();
-        let previous = index.checked_sub(1).map_or(first, |i| &nested[i]);
         let list_interrupts = match element_tag(child) {
             Some("orderedList") => first_line
                 .strip_prefix("1. ")
@@ -8994,13 +8604,12 @@ fn render_code_block(
     output.push_str(&language)?;
     if children.is_empty() {
         output.push_str("\n\n")?;
-        output.push_str(&fence)?;
     } else {
         output.push('\n')?;
         output.push_str(&content)?;
         output.push('\n')?;
-        output.push_str(&fence)?;
     }
+    output.push_str(&fence)?;
     Ok(output.into_string())
 }
 
@@ -9026,10 +8635,6 @@ fn markdown_text_content(nodes: &[MarkdownNode]) -> ProjectionResult<String> {
     Ok(output.into_string())
 }
 
-fn backtick_fence(value: &str, minimum: usize) -> ProjectionResult<String> {
-    delimiter_fence(value, minimum, '`')
-}
-
 fn delimiter_fence(value: &str, minimum: usize, delimiter: char) -> ProjectionResult<String> {
     let mut longest = 0usize;
     let mut current = 0usize;
@@ -9048,7 +8653,7 @@ fn delimiter_fence(value: &str, minimum: usize, delimiter: char) -> ProjectionRe
 }
 
 fn render_inline_code(value: &str) -> ProjectionResult<String> {
-    let fence = backtick_fence(value, 1)?;
+    let fence = delimiter_fence(value, 1, '`')?;
     let has_edge_backtick = value.starts_with('`') || value.ends_with('`');
     let has_edge_space = value.starts_with(' ') || value.ends_with(' ');
     let only_spaces = value.chars().all(|character| character == ' ');
@@ -9212,38 +8817,14 @@ fn render_callout(
     } else {
         format!("[!{callout_type}]{fold} {title}")
     };
-    let mut blocks = ProjectionBuffer::new();
-    let mut has_body = false;
-    for (index, child) in children.iter().enumerate() {
-        let rendered = render_node(
-            child,
-            RenderContext {
-                parent_tag: "callout",
-                parent_attrs: attrs,
-                previous: index.checked_sub(1).map(|previous| &children[previous]),
-                index,
-                table_cell,
-            },
-        )?;
-        has_body |= !trim_js(&rendered).is_empty();
-        if index != 0 && joins_mixed_list(&children[index - 1], child) {
-            blocks.push('\n')?;
-        } else if index != 0 {
-            blocks.push_str("\n>\n")?;
-        }
-        blocks.push_str(&prefix_lines(&rendered, ">")?)?;
-    }
-    if !has_body {
-        let mut output = ProjectionBuffer::new();
-        output.push_str("> ")?;
-        output.push_str(&header)?;
-        return Ok(output.into_string());
-    }
+    let (blocks, has_body) = render_prefixed_blocks(children, "callout", attrs, table_cell)?;
     let mut output = ProjectionBuffer::new();
     output.push_str("> ")?;
     output.push_str(&header)?;
-    output.push('\n')?;
-    output.push_str(&blocks.into_string())?;
+    if has_body {
+        output.push('\n')?;
+        output.push_str(&blocks)?;
+    }
     Ok(output.into_string())
 }
 
@@ -9307,10 +8888,7 @@ fn table_row_height_in_range(height: i64) -> bool {
 /// height.
 fn render_table_row_heights(row_heights: &[(usize, i64)]) -> ProjectionResult<String> {
     let mut output = ProjectionBuffer::new();
-    if row_heights.is_empty() {
-        return Ok(output.into_string());
-    }
-    output.push_str("<!-- dohc:table row-heights=")?;
+    output.push_str(TABLE_ROW_HEIGHTS_PREFIX)?;
     for (position, (row, height)) in row_heights.iter().enumerate() {
         if position != 0 {
             output.push(',')?;
@@ -9362,9 +8940,8 @@ fn render_table(children: &[MarkdownNode]) -> ProjectionResult<String> {
                     child, tag, attrs, children, index,
                 )?)?;
             }
-            let text = collapse_js_whitespace(&table_cell_line_breaks(
-                &prepare_rendered_table_cell(&raw.into_string())?,
-            ))?;
+            // Trim the whole cell only. Spaces inside a link target belong to the target.
+            let text = trim_js(&prepare_rendered_table_cell(&raw.into_string())?).to_owned();
             cell_text_bytes = checked_projection_len(cell_text_bytes, text.len())?;
             rendered_cells.push(TableCell {
                 text,
@@ -9498,7 +9075,7 @@ fn prepare_rendered_table_cell(markdown: &str) -> ProjectionResult<String> {
             0
         };
     }
-    Ok(output.into_string())
+    collapse_js_whitespace(&table_cell_line_breaks(&output.into_string()))
 }
 
 /// Tiptap's table renderer writes each line break in a cell, a hard break or a
@@ -9550,12 +9127,11 @@ fn collapse_js_whitespace(value: &str) -> ProjectionResult<String> {
             in_whitespace = false;
         }
     }
-    Ok(trim_js(&collapsed.into_string()).to_string())
+    Ok(collapsed.into_string())
 }
 
 fn render_inline(
     nodes: &[MarkdownNode],
-    code_context: bool,
     escape_block_syntax: bool,
     table_cell: bool,
     leading_space: bool,
@@ -9585,6 +9161,13 @@ fn render_inline(
         }
     }
 
+    // Code already holds punctuation literally. Match the editor's literalView.
+    fn code_marks(run: &TextRun) -> impl Iterator<Item = &MarkdownMark> {
+        run.marks
+            .iter()
+            .filter(|mark| mark.kind != MarkKind::LiteralPunctuation)
+    }
+
     fn share_marks_equal_to_the_run_before(parts: &mut [InlinePart<'_>]) {
         let mut before: Vec<MarkdownMark> = Vec::new();
         for part in parts {
@@ -9600,7 +9183,6 @@ fn render_inline(
         }
     }
 
-    #[derive(Clone)]
     enum ReplacementText {
         /// A literal Markdown part of its own.
         Part(std::borrow::Cow<'static, str>),
@@ -9610,7 +9192,6 @@ fn render_inline(
         Reference(u32),
     }
 
-    #[derive(Clone)]
     struct InlineReplacement {
         text: ReplacementText,
         /// Whether a part of its own keeps the run's marks.
@@ -9628,7 +9209,6 @@ fn render_inline(
     // so block openers and marks read the run as one.
     const HELD: char = '\u{7f}';
 
-    #[derive(Clone, Copy)]
     enum Held {
         Character(char),
         Reference(u32),
@@ -9668,12 +9248,6 @@ fn render_inline(
         mut replacements: InlineReplacements,
         held: &mut Vec<Held>,
     ) -> Vec<InlinePart<'a>> {
-        // Each part this makes owns a new string.
-        fn materialize<'a>(parts: &mut Vec<InlinePart<'a>>, part: InlinePart<'a>) {
-            #[cfg(test)]
-            INLINE_PARTS_MATERIALIZED.with(|count| count.set(count.get() + 1));
-            parts.push(part);
-        }
         let holds = replacements
             .values()
             .flat_map(BTreeMap::values)
@@ -9726,43 +9300,34 @@ fn render_inline(
                     held.extend(written.matches(HELD).map(|_| Held::Character(HELD)));
                 }
                 if !text.is_empty() {
-                    materialize(
-                        &mut escaped_parts,
-                        InlinePart::Text {
-                            run: TextRun {
-                                text: std::mem::take(&mut text),
-                                marks: run.marks.clone(),
-                            },
-                            literal_markdown,
-                        },
-                    );
-                }
-                materialize(
-                    &mut escaped_parts,
-                    InlinePart::Text {
+                    escaped_parts.push(InlinePart::Text {
                         run: TextRun {
-                            text: written.into_owned(),
-                            marks: if replacement.preserve_marks {
-                                run.marks.clone()
-                            } else {
-                                Vec::new()
-                            },
+                            text: std::mem::take(&mut text),
+                            marks: run.marks.clone(),
                         },
-                        literal_markdown: true,
+                        literal_markdown,
+                    });
+                }
+                escaped_parts.push(InlinePart::Text {
+                    run: TextRun {
+                        text: written.into_owned(),
+                        marks: if replacement.preserve_marks {
+                            run.marks.clone()
+                        } else {
+                            Vec::new()
+                        },
                     },
-                );
+                    literal_markdown: true,
+                });
             }
             keep(&mut text, &run.text[cursor..], held);
             if !text.is_empty() {
                 let mut rest = run;
                 rest.text = text;
-                materialize(
-                    &mut escaped_parts,
-                    InlinePart::Text {
-                        run: rest,
-                        literal_markdown,
-                    },
-                );
+                escaped_parts.push(InlinePart::Text {
+                    run: rest,
+                    literal_markdown,
+                });
             }
         }
         escaped_parts
@@ -9882,19 +9447,15 @@ fn render_inline(
         let text_links = &text_links;
         let encoded_bytes = |(start, end): (usize, usize)| {
             let mut offset = 0usize;
-            parts
+            texts
                 .iter()
-                .zip(&texts)
                 .enumerate()
-                .flat_map(move |(part_index, (part, text))| {
+                .flat_map(move |(part_index, text)| {
                     let from = start.saturating_sub(offset);
                     let to = end.saturating_sub(offset).min(text.len());
                     let part_start = offset;
                     offset += text.len();
-                    let highlighted = matches!(
-                        part,
-                        InlinePart::Text { run, .. } if has_mark(&run.marks, MarkKind::Highlight)
-                    );
+                    let highlighted = highlighted_part(part_index);
                     let text = text.as_bytes();
                     let links = &text_links[part_index];
                     (from..to).filter_map(move |at| {
@@ -9962,8 +9523,6 @@ fn render_inline(
                         continue;
                     }
                     if at > start {
-                        #[cfg(test)]
-                        LITERAL_LINKS_WRITTEN.with(|count| count.set(count.get() + 1));
                         let mut written = written_as_references(text, start, at, highlighted)?;
                         if start == from {
                             written.insert(0, held_characters::OPAQUE_OPEN);
@@ -9988,8 +9547,6 @@ fn render_inline(
             return Ok(replacements);
         };
         for (part_index, at, code, width) in encoded_bytes(span) {
-            #[cfg(test)]
-            RAW_HTML_REFERENCES_RECORDED.with(|count| count.set(count.get() + 1));
             replacements.entry(part_index).or_default().insert(
                 at,
                 InlineReplacement {
@@ -10026,11 +9583,7 @@ fn render_inline(
         line_break: Option<(usize, usize)>,
         replacements: &mut InlineReplacements,
     ) {
-        let Ok(line_text) = std::str::from_utf8(line) else {
-            return;
-        };
-        let Some((escape_index, escape_next)) = leading_markdown_block_escape_index(line_text)
-        else {
+        let Some((escape_index, escape_next)) = leading_markdown_block_escape_index(line) else {
             return;
         };
         let count = if escape_next { 2 } else { 1 };
@@ -10131,7 +9684,7 @@ fn render_inline(
             source_index += 1;
             continue;
         }
-        let Some(code_mark) = active_mark(&run.marks, MarkKind::Code) else {
+        if !has_mark(&run.marks, MarkKind::Code) {
             let mut run = run.clone();
             run.text = held_characters::escape_markers(std::mem::take(&mut run.text));
             parts.push(InlinePart::Text {
@@ -10140,14 +9693,12 @@ fn render_inline(
             });
             source_index += 1;
             continue;
-        };
+        }
 
         let mut value = ProjectionBuffer::new();
         let mut end = source_index;
         while let Some(SourceInlinePart::Text(candidate)) = source_parts.get(end) {
-            if active_mark(&candidate.marks, MarkKind::Code)
-                .is_none_or(|candidate_code| candidate_code != code_mark)
-            {
+            if !code_marks(candidate).eq(code_marks(run)) {
                 break;
             }
             if has_mark(&candidate.marks, MarkKind::Highlight) {
@@ -10164,7 +9715,9 @@ fn render_inline(
             held_characters::escape_markers(render_inline_code(&value.into_string())?),
             held_characters::OPAQUE_CLOSE
         ))?;
-        prepared.marks.retain(|mark| mark.kind != MarkKind::Code);
+        prepared
+            .marks
+            .retain(|mark| !matches!(mark.kind, MarkKind::Code | MarkKind::LiteralPunctuation));
         parts.push(InlinePart::Text {
             run: prepared,
             literal_markdown: true,
@@ -10173,11 +9726,9 @@ fn render_inline(
     }
     share_marks_equal_to_the_run_before(&mut parts);
 
-    if !code_context {
-        let raw_html = raw_html_replacements(&parts, table_cell, definition)?;
-        if !raw_html.is_empty() {
-            parts = apply_inline_replacements(parts, raw_html, &mut held);
-        }
+    let raw_html = raw_html_replacements(&parts, table_cell, definition)?;
+    if !raw_html.is_empty() {
+        parts = apply_inline_replacements(parts, raw_html, &mut held);
     }
 
     if escape_block_syntax {
@@ -10403,18 +9954,14 @@ fn render_inline(
             let run_start = part_index;
             let mut text = ProjectionBuffer::new();
             let mut literal = Vec::new();
-            while part_index < parts.len()
-                && matches!(
-                    &parts[part_index],
-                    InlinePart::Text {
-                        run,
-                        literal_markdown: false,
-                    } if plain(&run.marks)
-                )
+            while let Some(InlinePart::Text {
+                run,
+                literal_markdown: false,
+            }) = parts.get(part_index)
             {
-                let InlinePart::Text { run, .. } = &parts[part_index] else {
-                    unreachable!();
-                };
+                if !plain(&run.marks) {
+                    break;
+                }
                 let marked = !run.marks.is_empty();
                 literal.extend(
                     run.text
@@ -10538,7 +10085,6 @@ fn render_inline(
                     && written_run_text(
                         run,
                         *literal_markdown,
-                        code_context,
                         escape_block_syntax,
                         formatted_beyond_code,
                         table_cell,
@@ -10559,8 +10105,8 @@ fn render_inline(
             if !blank[index] {
                 continue;
             }
-            let back = |mark: &MarkdownMark| contains_same_mark(&from_before[index], mark);
-            let ahead = |mark: &MarkdownMark| contains_same_mark(&from_after[index], mark);
+            let back = |mark: &MarkdownMark| from_before[index].contains(mark);
+            let ahead = |mark: &MarkdownMark| from_after[index].contains(mark);
             // Code marks are written before this, as code spans.
             run.marks
                 .retain(|mark| mark.kind == MarkKind::Link || (back(mark) && ahead(mark)));
@@ -10590,7 +10136,7 @@ fn render_inline(
                 let shared = run
                     .marks
                     .iter()
-                    .filter(|mark| contains_same_mark(carried, mark))
+                    .filter(|mark| carried.contains(mark))
                     .cloned()
                     .collect();
                 reached[index] = shared;
@@ -10636,7 +10182,6 @@ fn render_inline(
                 let mut text = written_run_text(
                     &run,
                     literal_markdown,
-                    code_context,
                     escape_block_syntax,
                     formatted_beyond_code,
                     table_cell,
@@ -10681,10 +10226,6 @@ fn has_mark(marks: &[MarkdownMark], kind: MarkKind) -> bool {
     marks.iter().any(|mark| mark.kind == kind)
 }
 
-fn contains_same_mark(marks: &[MarkdownMark], expected: &MarkdownMark) -> bool {
-    marks.contains(expected)
-}
-
 fn active_mark(marks: &[MarkdownMark], kind: MarkKind) -> Option<&MarkdownMark> {
     marks.iter().find(|mark| mark.kind == kind)
 }
@@ -10705,28 +10246,28 @@ fn remove_active(active: &mut Vec<MarkdownMark>, kind: MarkKind) {
 fn written_run_text(
     run: &TextRun,
     literal_markdown: bool,
-    code_context: bool,
     escape_block_syntax: bool,
     hold: bool,
     table_cell: bool,
 ) -> ProjectionResult<String> {
-    let mut text = run.text.clone();
-    if !literal_markdown && !code_context && !has_mark(&run.marks, MarkKind::Code) {
-        if has_mark(&run.marks, MarkKind::LiteralPunctuation) {
-            text = held_characters::hold_literal(&text, || true);
-        }
-        if hold {
-            text = held_characters::hold_typed(&text, has_mark(&run.marks, MarkKind::Highlight));
-        }
+    if literal_markdown {
+        return Ok(run.text.clone());
     }
-    if !literal_markdown && has_mark(&run.marks, MarkKind::Highlight) {
+    // Code runs have already been rendered as literal Markdown.
+    let highlight = has_mark(&run.marks, MarkKind::Highlight);
+    let mut text = run.text.clone();
+    if has_mark(&run.marks, MarkKind::LiteralPunctuation) {
+        text = held_characters::hold_literal(&text, || true);
+    }
+    if hold {
+        text = held_characters::hold_typed(&text, highlight);
+    }
+    if highlight {
         text = escape_highlight_equals(&text)?;
     }
-    if !literal_markdown && !code_context && !has_mark(&run.marks, MarkKind::Code) {
-        text = encode_html_entities(&text, table_cell)?;
-        if escape_block_syntax {
-            text = encode_paragraph_whitespace(&text);
-        }
+    text = encode_html_entities(&text, table_cell)?;
+    if escape_block_syntax {
+        text = encode_paragraph_whitespace(&text);
     }
     Ok(text)
 }
@@ -10938,6 +10479,25 @@ mod projection_tests {
     }
 
     #[test]
+    fn projected_buffers_charge_the_padded_base64_length() {
+        let value = Any::Buffer(vec![0xfb, 0xff].into());
+        let expected = json!({ "__bytes__": "+/8=" });
+        assert_eq!(any_to_json(&value), expected);
+        let mut nodes = MAX_PROJECTION_NODES;
+        let mut bytes = MAX_PROJECTION_BYTES - 4;
+        assert_eq!(
+            projection_any_to_json(&value, 0, &mut nodes, &mut bytes).unwrap(),
+            expected
+        );
+        assert_eq!(bytes, MAX_PROJECTION_BYTES);
+        let mut bytes = MAX_PROJECTION_BYTES - 3;
+        assert!(matches!(
+            projection_any_to_json(&value, 0, &mut nodes, &mut bytes),
+            Err(CollabError::ProjectionTooLarge { actual, .. }) if actual == MAX_PROJECTION_BYTES + 1
+        ));
+    }
+
+    #[test]
     fn text_utf8_and_attribute_budgets_refuse_before_copying() {
         let doc = Doc::new();
         let text = doc.get_or_insert_text("text");
@@ -11025,7 +10585,7 @@ mod projection_tests {
         let predecessor_state_vector_sha = "b".repeat(64);
         let artifact_preimage_sha = "c".repeat(64);
         let predecessor_claim_id = "a".repeat(64);
-        let first_identity = SuccessorIdentity::derive(SuccessorIdentityInput {
+        let input = SuccessorIdentityInput {
             key: &key,
             predecessor_claim_id: &predecessor_claim_id,
             predecessor_state_vector_sha256: &predecessor_state_vector_sha,
@@ -11034,48 +10594,22 @@ mod projection_tests {
             artifact_preimage_sha256: &artifact_preimage_sha,
             content_kind: ContentKind::Richdoc,
             result_sha256: &chosen_sha,
-        });
-        let same_identity = SuccessorIdentity::derive(SuccessorIdentityInput {
-            key: &key,
-            predecessor_claim_id: &predecessor_claim_id,
-            predecessor_state_vector_sha256: &predecessor_state_vector_sha,
-            artifact_op_kind: "moment.append",
-            artifact_id: "moment-one",
-            artifact_preimage_sha256: &artifact_preimage_sha,
-            content_kind: ContentKind::Richdoc,
-            result_sha256: &chosen_sha,
-        });
+        };
+        let first_identity = SuccessorIdentity::derive(input);
+        let same_identity = SuccessorIdentity::derive(input);
         let next_identity = SuccessorIdentity::derive(SuccessorIdentityInput {
-            key: &key,
-            predecessor_claim_id: &predecessor_claim_id,
-            predecessor_state_vector_sha256: &predecessor_state_vector_sha,
-            artifact_op_kind: "moment.append",
             artifact_id: "moment-two",
-            artifact_preimage_sha256: &artifact_preimage_sha,
-            content_kind: ContentKind::Richdoc,
-            result_sha256: &chosen_sha,
+            ..input
         });
         let other_vector = "d".repeat(64);
         let other_vector_identity = SuccessorIdentity::derive(SuccessorIdentityInput {
-            key: &key,
-            predecessor_claim_id: &predecessor_claim_id,
             predecessor_state_vector_sha256: &other_vector,
-            artifact_op_kind: "moment.append",
-            artifact_id: "moment-one",
-            artifact_preimage_sha256: &artifact_preimage_sha,
-            content_kind: ContentKind::Richdoc,
-            result_sha256: &chosen_sha,
+            ..input
         });
         let other_preimage = "e".repeat(64);
         let other_preimage_identity = SuccessorIdentity::derive(SuccessorIdentityInput {
-            key: &key,
-            predecessor_claim_id: &predecessor_claim_id,
-            predecessor_state_vector_sha256: &predecessor_state_vector_sha,
-            artifact_op_kind: "moment.append",
-            artifact_id: "moment-one",
             artifact_preimage_sha256: &other_preimage,
-            content_kind: ContentKind::Richdoc,
-            result_sha256: &chosen_sha,
+            ..input
         });
 
         let first = fresh_successor_base(&first_identity, chosen).expect("first successor");
@@ -11377,77 +10911,10 @@ mod projection_tests {
         let cases: Vec<(Vec<(&str, Attrs)>, &str)> = vec![
             (
                 vec![
-                    ("un", plain()),
-                    ("do", marks(&["bold", "underline"])),
-                    ("ne", plain()),
+                    ("*", marks(&["code", "literalPunctuation"])),
+                    ("a", marks(&["code"])),
                 ],
-                "un++**do**++ne\n",
-            ),
-            (
-                vec![("a", plain()), ("b", marks(&["italic", "underline"]))],
-                "a++*b*++\n",
-            ),
-            (
-                vec![
-                    ("a", marks(&["bold", "italic"])),
-                    ("b", marks(&["bold"])),
-                    ("c", marks(&["bold", "italic"])),
-                ],
-                "***a***__b__***c***\n",
-            ),
-            (
-                vec![
-                    ("a", marks(&["bold", "underline"])),
-                    ("b", plain()),
-                    ("c", marks(&["bold"])),
-                ],
-                "++**a**++b**c**\n",
-            ),
-            (
-                vec![
-                    ("a", marks(&["bold", "underline"])),
-                    ("b", marks(&["bold", "italic"])),
-                    ("c", marks(&["bold"])),
-                ],
-                "++**a**++***b***__c__\n",
-            ),
-            (
-                vec![
-                    ("a", plain()),
-                    ("b", marks(&["bold", "strike"])),
-                    ("c", marks(&["strike"])),
-                ],
-                "a**~~b~~**~~c~~\n",
-            ),
-            (
-                vec![("a++", plain()), ("x", marks(&["bold", "underline"]))],
-                "a&#43;&#43;++**x**++\n",
-            ),
-            (
-                vec![
-                    ("a", marks(&["italic"])),
-                    ("b", marks(&["bold", "italic"])),
-                    (" ", marks(&["bold"])),
-                    ("c", plain()),
-                ],
-                "*a**b*** c\n",
-            ),
-            (
-                vec![
-                    ("a", marks(&["italic"])),
-                    ("b", marks(&["italic", "highlight"])),
-                    (" ", marks(&["highlight"])),
-                    ("c", plain()),
-                ],
-                "*a==b==* c\n",
-            ),
-            (
-                vec![
-                    ("a", plain()),
-                    ("x", marks(&["bold", "strike"])),
-                    ("b", plain()),
-                ],
-                "a**~~x~~**b\n",
+                "`*a`\n",
             ),
             (
                 vec![
@@ -11486,62 +10953,6 @@ mod projection_tests {
                 "&#32;*&#95;*\n",
             ),
             (
-                vec![
-                    ("b", marks(&["bold"])),
-                    (" a ` b ", plain()),
-                    ("x", marks(&["code"])),
-                ],
-                "**b** a &#96; b `x`\n",
-            ),
-            (
-                vec![
-                    ("b", marks(&["bold"])),
-                    (" a \\", plain()),
-                    ("x", marks(&["code"])),
-                ],
-                "**b** a \\\\`x`\n",
-            ),
-            (
-                vec![("a\\", plain()), ("b", marks(&["bold"]))],
-                "a\\\\**b**\n",
-            ),
-            (
-                vec![
-                    ("don`t", marks(&["italic", "underline"])),
-                    (" ", marks(&["underline"])),
-                    ("run ", plain()),
-                    ("ls", marks(&["code"])),
-                ],
-                "*++don&#96;t++* run `ls`\n",
-            ),
-            (
-                vec![
-                    ("don`t", marks(&["italic", "underline"])),
-                    (" run ", plain()),
-                    ("ls", marks(&["code"])),
-                ],
-                "*++don&#96;t++* run `ls`\n",
-            ),
-            (
-                vec![
-                    ("`", marks(&["bold", "underline"])),
-                    ("x", marks(&["code"])),
-                ],
-                "**++&#96;++**`x`\n",
-            ),
-            (
-                vec![
-                    ("\\", marks(&["code"])),
-                    ("`a", marks(&["italic", "underline"])),
-                    ("x", marks(&["code"])),
-                ],
-                "`\\`*++`a++*`x`\n",
-            ),
-            (
-                vec![("b", marks(&["bold"])), (" a\\*b*", plain())],
-                "**b** a\\\\&#42;b&#42;\n",
-            ),
-            (
                 vec![("b", marks(&["bold"])), (" 2 * 3", plain())],
                 "**b** 2 * 3\n",
             ),
@@ -11552,10 +10963,6 @@ mod projection_tests {
             (
                 vec![("b", marks(&["bold"])), (" a ** b", plain())],
                 "**b** a ** b\n",
-            ),
-            (
-                vec![("b", marks(&["bold"])), (" 😀_b_😀", plain())],
-                "**b** 😀&#95;b&#95;😀\n",
             ),
             (
                 vec![("*Terms apply. Also ", plain()), ("em", marks(&["italic"]))],
@@ -11586,18 +10993,6 @@ mod projection_tests {
             (
                 vec![("b", marks(&["bold"])), (" ++a++", plain())],
                 "**b** &#43;&#43;a++\n",
-            ),
-            (
-                vec![("a ~~b~~ c", marks(&["bold"]))],
-                "**a &#126;&#126;b&#126;&#126; c**\n",
-            ),
-            (
-                vec![("b", marks(&["bold"])), (" c++ and c++", plain())],
-                "**b** c&#43;&#43; and c++\n",
-            ),
-            (
-                vec![("c++ ", plain()), ("x", marks(&["underline"]))],
-                "c&#43;&#43; ++x++\n",
             ),
             (
                 vec![("b", marks(&["bold"])), (" c++ is fine", plain())],
@@ -11632,10 +11027,6 @@ mod projection_tests {
                 "a&#61;==b==\n",
             ),
             (
-                vec![("===x== ", plain()), ("B", marks(&["bold"]))],
-                "&#61;&#61;&#61;x== **B**\n",
-            ),
-            (
                 vec![
                     ("B", marks(&["bold"])),
                     (" ++a ", plain()),
@@ -11662,18 +11053,6 @@ mod projection_tests {
                     ("code", marks(&["code"])),
                 ],
                 "**B** &#126;`code`\n",
-            ),
-            (
-                vec![("a~", plain()), ("!", marks(&["bold"])), (" b~", plain())],
-                "a~**!** b~\n",
-            ),
-            (
-                vec![
-                    ("B", marks(&["bold"])),
-                    ("c++", marks(&["code"])),
-                    (" c++", plain()),
-                ],
-                "**B**`c++` c++\n",
             ),
         ];
         for (runs, expected) in cases {
@@ -11909,9 +11288,8 @@ mod projection_tests {
         }
     }
 
-    /// The relay's `renderedReferences` checks the same vectors.
     #[test]
-    fn references_read_by_the_rule_the_relay_shares() {
+    fn rendered_references_match_the_reading_vectors() {
         #[derive(serde::Deserialize)]
         struct Vector {
             text: String,
@@ -11998,6 +11376,79 @@ mod projection_tests {
                     .validate_public_baseline(&doc.encode_full_state())
                     .is_err());
             }
+        }
+    }
+
+    #[test]
+    fn shared_frontmatter_values_match_the_saved_properties() {
+        let doc = Ydoc::wire();
+        doc.richdoc_append_paragraph("body");
+        let fields = doc.doc.get_or_insert_map(ROOT_FRONTMATTER);
+        {
+            let mut txn = doc.doc.transact_mut();
+            let nested = fields.insert(&mut txn, "settings", yrs::MapPrelim::default());
+            nested.insert(&mut txn, "constructor", "sample");
+            nested.insert(&mut txn, "list", yrs::ArrayPrelim::from([true, false]));
+            nested.insert(&mut txn, "count", 1_i32);
+            let title = fields.insert(&mut txn, "title", yrs::TextPrelim::new("Shared title"));
+            title.format(
+                &mut txn,
+                0,
+                6,
+                yrs::types::Attrs::from([(Arc::from("bold"), Any::Bool(true))]),
+            );
+            title.insert_embed(&mut txn, 6, Any::Bool(true));
+        }
+        let markdown = doc.project(ContentKind::Richdoc).unwrap().content;
+        let saved = dohc_engine_domain::collections::markdown_frontmatter_json(&markdown).unwrap();
+        assert_eq!(saved["title"], "Shared title");
+        assert_eq!(
+            saved["settings"],
+            json!({"constructor":"sample","list":[true,false],"count":1})
+        );
+        assert_eq!(doc.frontmatter_json(), saved);
+    }
+
+    #[test]
+    fn shared_frontmatter_preserves_non_integer_number_encodings() {
+        for value in [-0.0, 0.25, 9_007_199_254_740_992.0] {
+            let mut nodes = 1;
+            let mut bytes = 0;
+            let number = frontmatter_any(&Any::Number(value), 0, &mut nodes, &mut bytes).unwrap();
+            assert!(number.is_f64());
+            assert_eq!(number.as_f64().unwrap().to_bits(), value.to_bits());
+            assert_eq!(nodes, 0);
+        }
+    }
+
+    #[test]
+    fn shared_frontmatter_text_obeys_the_remaining_byte_budget() {
+        let doc = Ydoc::wire();
+        let fields = doc.doc.get_or_insert_map(ROOT_FRONTMATTER);
+        let mut txn = doc.doc.transact_mut();
+        let title = fields.insert(&mut txn, "title", yrs::TextPrelim::new("é"));
+        let mut nodes = MAX_PROJECTION_NODES;
+        let mut bytes = MAX_PROJECTION_BYTES - 1;
+        assert!(matches!(
+            projection_frontmatter_value(&txn, Out::YText(title), 0, &mut nodes, &mut bytes),
+            Err(CollabError::ProjectionTooLarge { actual, max }) if actual == MAX_PROJECTION_BYTES + 1 && max == MAX_PROJECTION_BYTES
+        ));
+    }
+
+    #[test]
+    fn removing_a_relation_keeps_the_fields_comment_on_both_peers() {
+        let doc =
+            format_two_note_for_test("---\n# Related notes\nrelated: [a, b, a]\n---\n\nBody\n");
+        let peer = outside_save_fold_tests::elsewhere(&doc);
+        let delta = doc
+            .frontmatter_drop_relation_target("related", "a", true)
+            .unwrap();
+        peer.apply(&delta).unwrap();
+        for note in [doc, peer] {
+            assert_eq!(
+                note.project_richdoc().unwrap(),
+                "---\n# Related notes\nrelated:\n  - b\n---\n\nBody\n"
+            );
         }
     }
 

@@ -1,4 +1,6 @@
+import { chatMessage, queued } from "../server/testMessages";
 import { describe, expect, it } from "vitest";
+import { deferred } from "../server/testServer";
 import {
   clearedBy,
   clearStatus,
@@ -12,24 +14,17 @@ import { verifiedQuestion, type MessageTarget, type TargetRead } from "./noticeW
 
 const SCOPE = { origin: "https://dohc.example", accountId: "u1" };
 
-const question = (fields: Partial<ChatMessage> = {}): ChatMessage => ({
-  id: "q1",
-  threadId: "t1",
-  authorKind: "agent",
-  authorName: "Scout",
-  body: "Which return train?",
-  createdAtMs: 1,
-  parentMessageId: null,
-  attachments: [],
-  needsDecision: true,
-  decisionState: "open",
-  options: [],
-  optionDetails: [],
-  chosenOption: null,
-  resolvedByMessageId: null,
-  reactions: [],
-  ...fields,
-});
+const question = (fields: Partial<ChatMessage> = {}): ChatMessage =>
+  chatMessage({
+    id: "q1",
+    threadId: "t1",
+    authorKind: "agent",
+    authorName: "Scout",
+    body: "Which return train?",
+    needsDecision: true,
+    decisionState: "open",
+    ...fields,
+  });
 const thread = (messages: readonly ChatMessage[]): ChatThread => ({
   kind: "thread",
   id: "t1",
@@ -51,27 +46,14 @@ function record(fields: Partial<OutboxRecord> = {}): OutboxRecord {
     operationId: "op-1",
     messageId: "m-op-1",
     sequence: 1,
-    dependsOn: null,
+    ...queued,
     target: { kind: "thread", id: "t1" },
     write: {
       operation: "reply",
       args: { threadId: "t1", body: "19:52", resolves: { messageId: "q1", chosenOption: "19:52" } },
     },
-    stage: "queued",
-    attempted: false,
-    withheld: false,
-    pendingSinceMs: null,
-    result: null,
     ...fields,
   };
-}
-
-function deferred() {
-  let resolve!: () => void;
-  const promise = new Promise<void>((yes) => {
-    resolve = yes;
-  });
-  return { promise, resolve };
 }
 
 function fakeOutbox() {
@@ -170,7 +152,7 @@ describe("answering a Notice's question in its row", () => {
   it("sends once on a double tap", async () => {
     const { editor, box } = harness();
     editor.open("relay:n1");
-    const gate = deferred();
+    const gate = deferred<void>();
     box.holdUntil(gate.promise);
     const visit = visitOf(editor);
     const first = editor.submit(visit, "Yes");
@@ -224,8 +206,6 @@ describe("answering a Notice's question in its row", () => {
 });
 
 describe("an answer the person is still writing or sending", () => {
-  /** The row's view now, as a recycled row coming back on screen draws it. */
-
   it("closes a free answer only once its field cleared the text sent, so text typed meanwhile stays", async () => {
     const { editor } = harness();
     editor.open("relay:n1");

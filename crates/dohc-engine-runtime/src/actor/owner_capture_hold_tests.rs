@@ -20,17 +20,13 @@ use std::sync::Arc;
 const PATH: &str = "owner.md";
 const OUTSIDE: &str = "Changed outside dohc.\n";
 
-/// The desktop's shape: `owner.md` recorded, its lineage claimed, and the
-/// owner's binding installed, with no activation. With `quarantined`, the
-/// owner typed and the draft holding that typing was quarantined. Returns
-/// the recorded text.
-fn bound_owner(db: &Path, quarantined: bool) -> String {
-    let fixture: serde_json::Value = serde_json::from_str(include_str!(
-        "../../../dohc-engine-collab/tests/owner-source/owner-source-seed.json"
-    ))
-    .unwrap();
-    let original: Vec<u8> = serde_json::from_value(fixture["bytes"].clone()).unwrap();
-    let markdown = fixture["markdown"].as_str().unwrap().to_owned();
+pub(super) fn seed_bound_owner(
+    db: &Path,
+    path: &str,
+    markdown: &str,
+    moment: &str,
+    original: &[u8],
+) -> (EngineStore, LiveObjectBinding, Vec<u8>) {
     let mut store = EngineStore::open(db, 1_000).unwrap();
     dohc_engine_domain::VersionedTextStore::new(&mut store)
         .ensure_main_version("ws", "main", 1_000, &NoFaults)
@@ -41,9 +37,9 @@ fn bound_owner(db: &Path, quarantined: bool) -> String {
                 workspace_id: "ws".into(),
                 version_id: "main".into(),
                 object_id: "object".into(),
-                path: PATH.into(),
-                text: markdown.clone(),
-                moment_id: "owned".into(),
+                path: path.into(),
+                text: markdown.to_owned(),
+                moment_id: moment.into(),
                 metadata_origin: "test".into(),
                 metadata_summary: None,
                 metadata_correlation_id: None,
@@ -63,13 +59,18 @@ fn bound_owner(db: &Path, quarantined: bool) -> String {
         &mut store,
         &key,
         ContentKind::Richdoc,
-        &original,
+        original,
         &NoFaults,
         2,
     )
     .unwrap();
     store
-        .read_with(|conn| conn.execute("UPDATE ydoc_docs SET path=?1", [PATH]))
+        .read_with(|conn| {
+            conn.execute(
+                "UPDATE ydoc_docs SET path=?1 WHERE object_id=?2",
+                [path, "object"],
+            )
+        })
         .unwrap();
     let checkpoint = store
         .read_with(|conn| dohc_engine_collab::load_doc_in(conn, &key))
@@ -79,9 +80,9 @@ fn bound_owner(db: &Path, quarantined: bool) -> String {
         workspace_id: "ws".into(),
         main_version_id: "main".into(),
         object_id: "object".into(),
-        lineage_claim_id: hex_sha256(&original),
-        current_path: PATH.into(),
-        selector_paths: vec![PATH.into()],
+        lineage_claim_id: hex_sha256(original),
+        current_path: path.into(),
+        selector_paths: vec![path.into()],
         restore_fence_generation: 0,
     };
     let observed = ObservedOwnerBinding {
@@ -105,6 +106,22 @@ fn bound_owner(db: &Path, quarantined: bool) -> String {
             install_observed_binding_in_tx(tx, "ws", &observed, &checkpoint)
         })
         .unwrap();
+    (store, binding, checkpoint)
+}
+
+/// The desktop's shape: `owner.md` recorded, its lineage claimed, and the
+/// owner's binding installed, with no activation. With `quarantined`, the
+/// owner typed and the draft holding that typing was quarantined. Returns
+/// the recorded text.
+fn bound_owner(db: &Path, quarantined: bool) -> String {
+    let fixture: serde_json::Value = serde_json::from_str(include_str!(
+        "../../../dohc-engine-collab/tests/owner-source/owner-source-seed.json"
+    ))
+    .unwrap();
+    let original: Vec<u8> = serde_json::from_value(fixture["bytes"].clone()).unwrap();
+    let markdown = fixture["markdown"].as_str().unwrap().to_owned();
+    let (mut store, binding, checkpoint) =
+        seed_bound_owner(db, PATH, &markdown, "owned", &original);
     if quarantined {
         let typed = Ydoc::wire();
         typed.apply(&checkpoint).unwrap();

@@ -463,13 +463,6 @@ export function pressureLabel(tournament: Tournament, match: Match, side: Side):
   return "Match point";
 }
 
-export function nextLabel(tournament: Tournament, snapshot: Snapshot, match: Match): string {
-  const next = match.nextMatchId
-    ? snapshot.matches.find((entry) => entry.id === match.nextMatchId)
-    : undefined;
-  return next ? matchRound(tournament, next, "short") : "the title";
-}
-
 export function playersById(snapshot: Snapshot): Map<string, Standing> {
   return new Map(snapshot.standings.map((player) => [player.id, player]));
 }

@@ -8,7 +8,9 @@ support it. The gate's steps are the rows of the evidence line under
 - A required step that skips fails the verdict. `cargo deny check` and
   `cargo audit` skip with a warning when they are not installed.
 - The `test --workspace` row runs `cargo nextest run`. The `doctests` row runs
-  `cargo test --doc`, because nextest runs no doctests by design.
+  `cargo test --workspace --doc` when a library's sources may hold a doctest,
+  because nextest runs no doctests by design. [`doctests.mjs`](doctests.mjs)
+  finds them.
 - The verdict verifier also requires the scratch cleanup row to pass.
 - On a host with a build-slot root, the gate enforces the machine budget. The
   [`rust-gate` skill](../../.agents/skills/rust-gate/SKILL.md) says what to do

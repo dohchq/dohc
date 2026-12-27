@@ -9,6 +9,8 @@ import { unrecordedEffect } from "./automationStepRun";
 import type { DatasetUndoRequest, StoredRun } from "./automationRunStore";
 import {
   documentUndoChanges,
+  emptyUndone,
+  countWebhooks,
   undoCollectionAutomationRuns,
   type CollectionAutomationUndoDependencies,
   type CollectionAutomationUndone,
@@ -26,20 +28,6 @@ type Target =
   | { kind: "document"; recordId: string }
   | { kind: "dataset"; datasetId: string; tableId: string; recordId: string | number }
   | { kind: "action"; datasetId: string; revision: number; operationId: string };
-const empty = (): CollectionAutomationUndone => ({
-  reverted: 0,
-  removed: 0,
-  kept: 0,
-  deleted: 0,
-  keptChanged: 0,
-  gone: 0,
-  changedSince: 0,
-  missing: 0,
-  irreversible: 0,
-  actions: 0,
-  actionsReversed: 0,
-});
-
 /** Reverse the last write to each record in journal order, coalescing each field's unbroken chain. */
 export async function undoAutomationRuns(
   documents: CollectionAutomationUndoDependencies,
@@ -114,37 +102,14 @@ export async function undoAutomationRuns(
     }),
   );
   const datasetChanges = host === null ? [] : datasetUndoChanges(host, runs);
-  const result = empty();
-  const webhooksSent = runs.reduce(
-    (total, run) =>
-      total +
-      run.applied.reduce(
-        (stepTotal, applied) =>
-          stepTotal +
-          applied.writes.filter((write) => write.kind === "http-sent" && write.method !== "GET")
-            .length,
-        0,
-      ),
-    0,
-  );
+  const result: CollectionAutomationUndone = emptyUndone();
+  const webhooksSent = countWebhooks(runs);
   if (webhooksSent > 0) result.webhooksSent = webhooksSent;
   const keptFields: UndoKeptField[] = [];
   const undoWrites: UndoWrite[] = [];
-  const NUMERIC_UNDO_KEYS = [
-    "reverted",
-    "removed",
-    "kept",
-    "changedSince",
-    "missing",
-    "irreversible",
-    "actions",
-    "actionsReversed",
-    "deleted",
-    "keptChanged",
-    "gone",
-  ] as const;
+  const numericKeys = Object.keys(emptyUndone()) as Array<keyof ReturnType<typeof emptyUndone>>;
   const accumulate = (next: CollectionAutomationUndone) => {
-    for (const key of NUMERIC_UNDO_KEYS) {
+    for (const key of numericKeys) {
       result[key] += next[key];
     }
   };

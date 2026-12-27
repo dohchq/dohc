@@ -41,10 +41,14 @@ export async function releaseAssets(
     const published = (releases as Release[]).filter(
       (release) => !release.draft && Array.isArray(release.assets),
     );
-    return [
+    const assets = [
       ...published.filter((release) => !release.prerelease),
       ...published.filter((release) => release.prerelease),
     ].flatMap((release) => release.assets);
+    const usable = assets.filter(
+      (asset) => typeof asset?.name === "string" && typeof asset.browser_download_url === "string",
+    );
+    return assets.length > 0 && usable.length === 0 ? null : usable;
   } catch {
     return null;
   }

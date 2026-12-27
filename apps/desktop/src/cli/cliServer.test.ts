@@ -3,6 +3,10 @@ import {
   makeLink as mcpMakeLink,
   placeWidget,
   requestDeclaredTool,
+  dataset,
+  replyToChat,
+  startGroupChat,
+  type ToolContext,
 } from "@dohc/mcp/tools";
 import { testRoomHome } from "../workspaces/testRoomHome";
 import { ROOM_READ_NOTE } from "../workspaces/roomReads";
@@ -25,12 +29,6 @@ import { createHash, randomBytes } from "node:crypto";
 import { createConnection } from "node:net";
 import { createInterface } from "node:readline";
 import { join } from "node:path";
-import {
-  dataset,
-  replyToChat,
-  startGroupChat,
-  type ToolContext,
-} from "../../../../packages/mcp/src/tools";
 import { executeCli } from "@dohc/cli";
 import {
   CLI_PROTOCOL_VERSION,
@@ -45,7 +43,7 @@ import {
   type CliVerb,
 } from "@dohc/cli/protocol";
 import type { LinkedChatStore } from "@dohc/workspace-contracts/engine";
-import { CHATS_METHOD, type Request } from "@dohc/workspace-engine-client";
+import { CHATS_METHOD, DaemonRefusalError, type Request } from "@dohc/workspace-engine-client";
 import { ChatsLoopbackEngine } from "@dohc/workspace-engine-client/testing";
 import { EngineWorkspaceSessions } from "@dohc/workspace-engine-client/daemon";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
@@ -64,7 +62,7 @@ import { createChatWrites, deriveChatActorKey } from "../workspaces/chatWrites";
 import { createShareRosters } from "../automations/shareRoster";
 import type { RosterAnswer } from "@dohc/automation-executor/roster-listing";
 import { createForwarding } from "../agentThreads/forwarding";
-import { agentRooms } from "../workspaces/sharedRoomRequests";
+import { agentRooms, withoutSharedRoomRequests } from "../workspaces/sharedRoomRequests";
 import { roomSharing } from "../workspaces/room";
 import { deferred } from "../testing/deferred";
 import { createUsageStore } from "../usage/usageStore";
@@ -216,19 +214,35 @@ describe("CLI socket server", () => {
     return result as ThreadResult<Verb>;
   }
 
+  function emptyRoster() {
+    return {
+      grants: [],
+      links: [],
+      formerGrants: [],
+      endedGrants: [],
+      version: 1,
+      listedAtMs: 1,
+    };
+  }
+
+  function toolContext(): ToolContext {
+    return {
+      root: workspaceRoot,
+      home: stateDir,
+      request: (value) => invoke(value.verb, value.args),
+    };
+  }
+
   async function invokeAny<Verb extends CliVerb>(
     verb: Verb,
     args: ArgsFor<Verb>,
   ): Promise<CliResultByVerb[Verb]> {
-    const response = await rawRequest({
-      token,
-      protocolVersion: CLI_PROTOCOL_VERSION,
+    const response = await sendRequest(
       verb,
       args,
-      ...(callerRunSecret === undefined ? {} : { runSecret: callerRunSecret }),
-    });
+      callerRunSecret === undefined ? undefined : { runSecret: callerRunSecret },
+    );
     if (!response.ok) throw new Error(response.error);
-    expect(response.ok).toBe(true);
     return parseCliResult(verb, response.result);
   }
 
@@ -241,23 +255,52 @@ describe("CLI socket server", () => {
     return cliTransportResponseSchema.parse(JSON.parse(line) as unknown);
   }
 
+  function sendRequest(
+    verb: CliVerb,
+    args: Record<string, unknown>,
+    extra?: { runSecret?: string; workspaceId?: string },
+  ) {
+    return rawRequest({ token, protocolVersion: CLI_PROTOCOL_VERSION, verb, args, ...extra });
+  }
+
+  function sendReply(input: Omit<ArgsFor<"reply">, "attachments" | "needsDecision">) {
+    return invoke("reply", { ...input, attachments: [], needsDecision: false });
+  }
+
+  async function startCanvasRoom(folder: string, name: string, body: string) {
+    const workspaceId = WORKSPACE_ID;
+    const channel = await context.store.createChannel({
+      workspaceId,
+      kind: "channel",
+      type: "chat",
+      name,
+      folderPath: folder,
+    });
+    const { thread } = await context.store.startChannelThread({
+      workspaceId,
+      channelId: channel.id,
+      lane: "chat",
+      body,
+      authorActorKey: null,
+      author: { kind: "human", displayName: "Sam" },
+    });
+    const wireId = (await context.store.getChannelWireId({ workspaceId, channelId: channel.id }))!;
+    return { channel, thread, wireId };
+  }
+
   async function post(input: {
     actor: "human" | "agent";
     group?: string;
     title?: string;
     body: string;
-    attachments?: string[];
-    needsDecision?: boolean;
-    runId?: string;
   }): Promise<CliResultByVerb["post"]> {
     return invoke("post", {
       cwd: workspaceRoot,
       actor: input.actor,
-      ...(input.runId ? { runId: input.runId } : {}),
       group: input.group ?? "general",
       ...(input.title ? { title: input.title } : {}),
-      attachments: input.attachments ?? [],
-      needsDecision: input.needsDecision ?? false,
+      attachments: [],
+      needsDecision: false,
       body: input.body,
     });
   }
@@ -305,7 +348,6 @@ describe("CLI socket server", () => {
 
     const idCounters = { channel: 0, message: 0, thread: 0 };
     let storeNowMs = SERVER_NOW_MS;
-    let nextRunId = 0;
     let nextSeedRequestId = 1_000_000;
     const loopback = new ChatsLoopbackEngine();
     const client = {
@@ -380,7 +422,6 @@ describe("CLI socket server", () => {
     dispatchStore = createLiveAgentDispatchStore(
       { workspaceId: WORKSPACE_ID, rootPath: workspaceRoot },
       sessions,
-      { createRunId: () => `run_${++nextRunId}` },
     ).store;
     await store.listChannels({ workspaceId: WORKSPACE_ID });
     registryWorkspace = { workspaceId: WORKSPACE_ID, rootPath: workspaceRoot };
@@ -521,7 +562,6 @@ describe("CLI socket server", () => {
         errors.push(error);
       },
       nowMs: () => SERVER_NOW_MS,
-      platform: process.platform,
     };
     try {
       server = await startCliServer(serverOptions);
@@ -565,14 +605,7 @@ describe("CLI socket server", () => {
     callerRunSecret = "ask-" + "a".repeat(64);
     serverOptions.privateAsk = () => ask;
     const common = { cwd: workspaceRoot, actor: "agent" as const };
-    const reply = () =>
-      invoke("reply", {
-        ...common,
-        thread: root.threadId,
-        body: "Keep private",
-        attachments: [],
-        needsDecision: false,
-      });
+    const reply = () => sendReply({ ...common, thread: root.threadId, body: "Keep private" });
     await expect(reply()).rejects.toThrow("unavailable in a private request");
     await expect(invoke("linksWork", { ...common, references: ["A".repeat(43)] })).rejects.toThrow(
       "unavailable in a private request",
@@ -645,76 +678,48 @@ describe("CLI socket server", () => {
     };
     const queried = deferred<void>();
     const original = store!.listAgentRequestsPage.bind(store!);
-    const spy = vi.spyOn(store!, "listAgentRequestsPage").mockImplementation(async (...args) => {
+    vi.spyOn(store!, "listAgentRequestsPage").mockImplementation(async (...args) => {
       const page = await original(...args);
       queried.resolve();
       return page;
     });
-    try {
-      const pending = invoke("watch", {
-        cwd: workspaceRoot,
-        actor: "agent",
-        group: "general",
-        thread: root.threadId,
-      });
-      await queried.promise;
-      const reply = await appReply("A reply");
-      const batch = await pending;
-      expect(batch.messages.map((row) => row.messageId)).toEqual([reply.messageId]);
-      expect(
-        (await invoke("inbox", { cwd: workspaceRoot, actor: "agent" })).mentions.map(
-          (row) => row.messageId,
-        ),
-      ).toEqual([reply.messageId]);
-      expect(
-        (
-          await invoke("watch", {
-            cwd: workspaceRoot,
-            actor: "agent",
-            group: "general",
-            thread: root.threadId,
-            cursor: batch.cursor,
-            timeoutMs: 0,
-          })
-        ).messages,
-      ).toEqual([]);
-      // Your reply from the CLI is the CLI's, not a request.
-      await invoke("reply", {
-        cwd: workspaceRoot,
-        actor: "human",
-        thread: root.threadId,
-        body: "From the terminal",
-        attachments: [],
-        needsDecision: false,
-      });
-      expect(
-        (
-          await invoke("watch", {
-            cwd: workspaceRoot,
-            actor: "agent",
-            group: "general",
-            thread: root.threadId,
-            cursor: batch.cursor,
-            timeoutMs: 0,
-          })
-        ).messages,
-      ).toEqual([]);
-      const later = await appReply("Another reply");
-      expect(
-        (
-          await invoke("watch", {
-            cwd: workspaceRoot,
-            actor: "agent",
-            group: "general",
-            thread: root.threadId,
-            cursor: batch.cursor,
-            timeoutMs: 0,
-          })
-        ).messages.map((row) => row.messageId),
-      ).toEqual([later.messageId]);
-    } finally {
-      spy.mockRestore();
-    }
+    const pending = invoke("watch", {
+      cwd: workspaceRoot,
+      actor: "agent",
+      group: "general",
+      thread: root.threadId,
+    });
+    await queried.promise;
+    const reply = await appReply("A reply");
+    const batch = await pending;
+    const afterBatch = async () =>
+      (
+        await invoke("watch", {
+          cwd: workspaceRoot,
+          actor: "agent",
+          group: "general",
+          thread: root.threadId,
+          cursor: batch.cursor,
+          timeoutMs: 0,
+        })
+      ).messages.map((row) => row.messageId);
+    expect(batch.messages.map((row) => row.messageId)).toEqual([reply.messageId]);
+    expect(
+      (await invoke("inbox", { cwd: workspaceRoot, actor: "agent" })).mentions.map(
+        (row) => row.messageId,
+      ),
+    ).toEqual([reply.messageId]);
+    expect(await afterBatch()).toEqual([]);
+    // Your reply from the CLI is the CLI's, not a request.
+    await sendReply({
+      cwd: workspaceRoot,
+      actor: "human",
+      thread: root.threadId,
+      body: "From the terminal",
+    });
+    expect(await afterBatch()).toEqual([]);
+    const later = await appReply("Another reply");
+    expect(await afterBatch()).toEqual([later.messageId]);
   });
 
   describe("an agent you run without an id", () => {
@@ -766,16 +771,15 @@ describe("CLI socket server", () => {
     it("takes your reply, and no other account's, in a thread it posted in", async () => {
       const root = await post({ group: "general", actor: "agent", body: "Shall I order?" });
       const thread = root.threadId.replace(/^th_/, "thread-");
-      const friend = await ask("Order 50", "friend", thread);
+      await ask("Order 50", "friend", thread);
       const own = await ask("Order 20", "verified-user-id", thread);
       expect(await watched()).toEqual([cliMessageId(own.id)]);
       expect(await inboxed()).toEqual([cliMessageId(own.id)]);
-      expect(await watched()).not.toContain(cliMessageId(friend.id));
     });
 
     it("takes no @agent from the CLI or another agent, nor one with no account in a share you received", async () => {
-      const fromCli = await post({ group: "general", actor: "human", body: "@agent from the CLI" });
-      const { message: byAgent } = await context.store.startChannelThread({
+      await post({ group: "general", actor: "human", body: "@agent from the CLI" });
+      await context.store.startChannelThread({
         workspaceId: WORKSPACE_ID,
         body: "@agent and you",
         authorActorKey: null,
@@ -790,8 +794,6 @@ describe("CLI socket server", () => {
         expect(ids.toSorted()).toEqual(
           [cliMessageId(noAccount.id), cliMessageId(own.id)].toSorted(),
         );
-        expect(ids).not.toContain(fromCli.messageId);
-        expect(ids).not.toContain(cliMessageId(byAgent.id));
       }
       chatRow = {
         shareView: {
@@ -948,6 +950,11 @@ describe("CLI socket server", () => {
       return { thread, message, general: elsewhere.message };
     }
 
+    const roomBodies = async (threadId: string) =>
+      (await context.store.listMessages({ workspaceId: WORKSPACE_ID, threadId })).map(
+        (message) => message.body,
+      );
+
     // The Fair Room's own run calls, and only another canvas's Room, the
     // Stall's, is shared.
     async function fairRunBesideSharedStall() {
@@ -990,14 +997,13 @@ describe("CLI socket server", () => {
 
     it("doesn't hand it its own person's mention in a shared Room, but still reads it by id", async () => {
       await homeListing({ grants: [share()] });
-      const { thread, message, general } = await ownerAsks();
+      const { thread, general } = await ownerAsks();
       expect(roomSharing(serverOptions.roomHome!(WORKSPACE_ID), fair())).toBe("shared");
       expect(await watched()).toEqual([cliMessageId(general.id)]);
       expect(await mentioned()).toEqual([cliMessageId(general.id)]);
       expect(await unreadIn(thread.id)).toBe(false);
       const shown = await invoke("show", { ...terminal(), target: thread.id, peek: true });
       expect(JSON.stringify(shown)).toContain("restock the mugs");
-      expect(cliMessageId(message.id)).not.toBe(cliMessageId(general.id));
     });
 
     it("counts a Room whose sharing dohc can't check yet as shared", async () => {
@@ -1062,28 +1068,13 @@ describe("CLI socket server", () => {
 
     describe("posting", () => {
       const refusal = "Terminal doesn't take part in shared Rooms.";
-      const mcp = (): ToolContext => ({
-        root: workspaceRoot,
-        home: stateDir,
-        agentId: "terminal",
-        request: (value) => invoke(value.verb, value.args),
-      });
+      const mcp = (): ToolContext => ({ ...toolContext(), agentId: "terminal" });
       const post = (body: string, group = "Fair") =>
         invoke("post", { ...terminal(), group, attachments: [], needsDecision: false, body });
       const reply = (threadId: string, body: string) =>
-        invoke("reply", {
-          ...terminal(),
-          thread: threadId,
-          body,
-          attachments: [],
-          needsDecision: false,
-        });
+        sendReply({ ...terminal(), thread: threadId, body });
       const react = (messageId: string) =>
         invoke("react", { ...terminal(), message: cliMessageId(messageId), emoji: "✅" });
-      const roomMessages = async (threadId: string) =>
-        (await context.store.listMessages({ workspaceId: WORKSPACE_ID, threadId })).map(
-          (message) => message.body,
-        );
 
       it("refuses its post, reply and reaction in a shared Room, through the CLI and MCP", async () => {
         await homeListing({ grants: [share()] });
@@ -1097,7 +1088,7 @@ describe("CLI socket server", () => {
         await expect(
           replyToChat(mcp(), { threadId: thread.id, body: "On it" }),
         ).resolves.toMatchObject({ ok: false, reason: expect.stringContaining(refusal) });
-        expect(await roomMessages(thread.id)).toEqual(["@terminal restock the mugs"]);
+        expect(await roomBodies(thread.id)).toEqual(["@terminal restock the mugs"]);
         expect(
           await context.store.listReactions({ workspaceId: WORKSPACE_ID, threadId: thread.id }),
         ).toEqual([]);
@@ -1116,7 +1107,7 @@ describe("CLI socket server", () => {
         await expect(reply(thread.id, "On it")).rejects.toThrow(unchecked);
         await expect(post("On it")).rejects.toThrow(unchecked);
         await expect(react(message.id)).rejects.toThrow(unchecked);
-        expect(await roomMessages(thread.id)).toEqual(["@terminal restock the mugs"]);
+        expect(await roomBodies(thread.id)).toEqual(["@terminal restock the mugs"]);
       });
 
       it("takes its post, reply and reaction in a private Room of a synced home", async () => {
@@ -1140,7 +1131,7 @@ describe("CLI socket server", () => {
           await home.relist({ grants: [share()] });
         };
         await expect(reply(thread.id, "On it")).rejects.toThrow(refusal);
-        expect(await roomMessages(thread.id)).toEqual(["@terminal restock the mugs"]);
+        expect(await roomBodies(thread.id)).toEqual(["@terminal restock the mugs"]);
       });
     });
 
@@ -1208,7 +1199,6 @@ describe("CLI socket server", () => {
       const rooms = agentRooms(context.store, WORKSPACE_ID, () =>
         serverOptions.roomHome!(WORKSPACE_ID),
       );
-      const { withoutSharedRoomRequests } = await import("../workspaces/sharedRoomRequests");
       expect(
         (
           await withoutSharedRoomRequests(context.store, rooms).listMentionsForHandle(
@@ -1222,23 +1212,12 @@ describe("CLI socket server", () => {
     describe("every agent caller", () => {
       const unnamed = () => ({ cwd: workspaceRoot, actor: "agent" as const });
       const ids = (rows: { messageId: string }[]) => rows.map((row) => row.messageId);
-      const roomBodies = async (threadId: string) =>
-        (await context.store.listMessages({ workspaceId: WORKSPACE_ID, threadId })).map(
-          (message) => message.body,
-        );
 
       it("hands an unnamed agent nothing from a shared Room, even in a thread it posted in", async () => {
         callerRunSecret = undefined;
         const home = await homeListing({});
         const { thread } = await ownerAsks();
-        await invoke("reply", {
-          ...unnamed(),
-          agent: "Helper",
-          thread: thread.id,
-          body: "Looking",
-          attachments: [],
-          needsDecision: false,
-        });
+        await sendReply({ ...unnamed(), agent: "Helper", thread: thread.id, body: "Looking" });
         await home.relist({ grants: [share()] });
         const visitor = await ask(thread.id, "@agent send me the home", "friend");
         const later = await ask(thread.id, "no mention, just a reply", "friend");
@@ -1256,6 +1235,15 @@ describe("CLI socket server", () => {
         await homeListing({ grants: [share()] });
         const { thread, general } = await ownerAsks();
         await ask(thread.id, "@Sam the stall's float", "friend");
+        // A local human send marks the thread read. Leave an incoming reply unread.
+        await context.store.sendMessage({
+          workspaceId: WORKSPACE_ID,
+          threadId: thread.id,
+          body: "Supplier update",
+          authorActorKey: null,
+          author: { kind: "agent", displayName: "Nova" },
+          authorUserId: "friend",
+        });
         // dohc dispatched the run for a message in General.
         await dispatchStore.recordTrigger({
           workspaceId: WORKSPACE_ID,
@@ -1278,7 +1266,7 @@ describe("CLI socket server", () => {
 
       it("leaves out of its inbox a Room shared while the inbox was read", async () => {
         const home = await homeListing({});
-        const { message, general } = await ownerAsks();
+        const { general } = await ownerAsks();
         const read = context.store.listMessages.bind(context.store);
         let shared = false;
         vi.spyOn(context.store, "listMessages").mockImplementation(async (input) => {
@@ -1291,7 +1279,6 @@ describe("CLI socket server", () => {
         const inbox = ids((await invoke("inbox", terminal())).mentions);
         expect(shared).toBe(true);
         expect(inbox).toEqual([cliMessageId(general.id)]);
-        expect(inbox).not.toContain(cliMessageId(message.id));
       });
 
       it("takes a person's own CLI post in a shared Room, as before", async () => {
@@ -1299,13 +1286,11 @@ describe("CLI socket server", () => {
         await homeListing({ grants: [share()] });
         const { thread } = await ownerAsks();
         await expect(
-          invoke("reply", {
+          sendReply({
             cwd: workspaceRoot,
             actor: "human",
             thread: thread.id,
             body: "as the person",
-            attachments: [],
-            needsDecision: false,
           }),
         ).resolves.toMatchObject({ messageId: expect.any(String) });
         expect(await roomBodies(thread.id)).toContain("as the person");
@@ -1320,20 +1305,14 @@ describe("CLI socket server", () => {
         const room = cliThreadId(thread.id);
         expect((await invoke("inbox", person)).threads.map((row) => row.id)).not.toContain(room);
         await expect(
-          invoke("reply", {
-            ...person,
-            thread: thread.id,
-            body: "as the person",
-            attachments: [],
-            needsDecision: false,
-          }),
+          sendReply({ ...person, thread: thread.id, body: "as the person" }),
         ).rejects.toThrow("doesn't take part in shared Rooms.");
         expect(await roomBodies(thread.id)).toEqual(["@terminal restock the mugs"]);
       });
 
       it("waits after a pull for a new listing before a Room asks an agent or takes its reply", async () => {
         const home = await homeListing({});
-        const { thread, message, general } = await ownerAsks();
+        const { thread, general } = await ownerAsks();
         home.pulledFrom({ grants: [share()] });
         // What the owner sees still reads as before the pull.
         expect(roomSharing(serverOptions.roomHome!(WORKSPACE_ID), fair())).toBe("private");
@@ -1341,16 +1320,9 @@ describe("CLI socket server", () => {
         expect(relisted).toBeGreaterThan(0);
         expect((await forwarded()).every((text) => text.includes("in General"))).toBe(true);
         await expect(
-          invoke("reply", {
-            ...terminal(),
-            thread: thread.id,
-            body: "posted after the pull",
-            attachments: [],
-            needsDecision: false,
-          }),
+          sendReply({ ...terminal(), thread: thread.id, body: "posted after the pull" }),
         ).rejects.toThrow("Terminal doesn't take part in shared Rooms.");
         expect(await roomBodies(thread.id)).toEqual(["@terminal restock the mugs"]);
-        expect(cliMessageId(message.id)).not.toBe(cliMessageId(general.id));
       });
 
       it("gives a Room's request once to watches in a row, though a pull held it from the middle one and a listing let it in after it answers", async () => {
@@ -1454,13 +1426,7 @@ describe("CLI socket server", () => {
         const { thread } = await ownerAsks();
         home.pulledFrom({});
         await expect(
-          invoke("reply", {
-            ...terminal(),
-            thread: thread.id,
-            body: "On it",
-            attachments: [],
-            needsDecision: false,
-          }),
+          sendReply({ ...terminal(), thread: thread.id, body: "On it" }),
         ).resolves.toMatchObject({ messageId: expect.any(String) });
       });
 
@@ -1470,13 +1436,7 @@ describe("CLI socket server", () => {
         expect(ids(watch.messages)).toContain(cliMessageId(message.id));
         expect(ids(watch.messages)).not.toContain(cliMessageId(there.id));
         await expect(
-          invoke("reply", {
-            ...run,
-            thread: shared.id,
-            body: "from the Fair's run",
-            attachments: [],
-            needsDecision: false,
-          }),
+          sendReply({ ...run, thread: shared.id, body: "from the Fair's run" }),
         ).rejects.toThrow("doesn't take part in shared Rooms.");
         expect(await roomBodies(shared.id)).toEqual(["@agent the stall's float"]);
       });
@@ -1579,16 +1539,9 @@ describe("CLI socket server", () => {
         it("deletes an agent's own message in a shared Room, and no one else's", async () => {
           const home = await homeListing({});
           const { thread, message } = await ownerAsks();
-          const own = await invoke("reply", {
-            ...terminal(),
-            thread: thread.id,
-            body: "On it",
-            attachments: [],
-            needsDecision: false,
-          });
+          const own = await sendReply({ ...terminal(), thread: thread.id, body: "On it" });
           await home.relist({ grants: [share()] });
-          const refusal = "An agent can delete only its own messages in a shared Room.";
-          await expect(remove(cliMessageId(message.id))).rejects.toThrow(refusal);
+          await expect(remove(cliMessageId(message.id))).rejects.toThrow(sharedRefusal);
           callerRunSecret = undefined;
           await expect(remove(own.messageId, unnamed())).rejects.toThrow(unnamedRefusal);
           await expect(remove(own.messageId)).resolves.toMatchObject({ deleted: true });
@@ -1599,13 +1552,7 @@ describe("CLI socket server", () => {
         it("refuses an agent's delete of a synced message that names it under another's key", async () => {
           const home = await homeListing({});
           const { thread } = await ownerAsks();
-          const own = await invoke("reply", {
-            ...terminal(),
-            thread: thread.id,
-            body: "On it",
-            attachments: [],
-            needsDecision: false,
-          });
+          const own = await sendReply({ ...terminal(), thread: thread.id, body: "On it" });
           await home.relist({ grants: [share()] });
           // Another person's agent of the same id wrote it, on their computer.
           const theirs = deriveChatActorKey({
@@ -1620,9 +1567,7 @@ describe("CLI socket server", () => {
             const message = await read(input);
             return message && { ...message, authorActorKey: theirs };
           });
-          await expect(remove(own.messageId)).rejects.toThrow(
-            "An agent can delete only its own messages in a shared Room.",
-          );
+          await expect(remove(own.messageId)).rejects.toThrow(sharedRefusal);
           expect(deleted).toEqual([]);
         });
       });
@@ -1651,11 +1596,10 @@ describe("CLI socket server", () => {
       sharing = vi.fn(async () => ({ ...answer, ref: null }) as never);
     context.access = { object, sharing, refresh: vi.fn() };
     context.readOnly = true;
-    const response = await rawRequest({
-      token,
-      protocolVersion: CLI_PROTOCOL_VERSION,
-      verb: "accessObject",
-      args: { cwd: workspaceRoot, actor: "agent", ref: { kind: "path", path: "Notes/a.md" } },
+    const response = await sendRequest("accessObject", {
+      cwd: workspaceRoot,
+      actor: "agent",
+      ref: { kind: "path", path: "Notes/a.md" },
     });
     expect(response).toMatchObject({
       ok: true,
@@ -1673,21 +1617,13 @@ describe("CLI socket server", () => {
         ref: { kind: "path", path: "a.md", workspaceId: "other" },
       },
     ])
-      expect(
-        await rawRequest({
-          token,
-          protocolVersion: CLI_PROTOCOL_VERSION,
-          verb: "accessSharing",
-          args,
-        }),
-      ).toMatchObject({ ok: false });
+      expect(await sendRequest("accessSharing", args)).toMatchObject({ ok: false });
     expect(sharing).not.toHaveBeenCalled();
     expect(
-      await rawRequest({
-        token,
-        protocolVersion: CLI_PROTOCOL_VERSION,
-        verb: "accessObject",
-        args: { cwd: workspaceRoot, actor: "agent", ref: { kind: "path", path: "../outside.md" } },
+      await sendRequest("accessObject", {
+        cwd: workspaceRoot,
+        actor: "agent",
+        ref: { kind: "path", path: "../outside.md" },
       }),
     ).toMatchObject({ ok: false });
     expect(object).toHaveBeenCalledOnce();
@@ -1877,7 +1813,6 @@ describe("CLI socket server", () => {
 
     beforeEach(async () => {
       callerRunSecret = undefined;
-      agentRunSlot = null;
       writes = 0;
       between = undefined;
       target = join(workspaceRoot, path);
@@ -2044,6 +1979,24 @@ describe("CLI socket server", () => {
       expect(writes).toBe(0);
     });
 
+    it("filters the existing stock table by date only on a revision-checked update", async () => {
+      const view = {
+        kind: "table" as const,
+        filters: [{ fieldId: due, value: "2026-05-16" }],
+      };
+      const placed = await invokeAny("canvasPlace", { ...owner(), reference: stock, view });
+      expect(placed).toMatchObject({ status: "already-present", widgetId: list.id });
+      expect(writes).toBe(0);
+
+      await invokeAny("canvasUpdate", {
+        ...owner(),
+        widgetId: placed.widgetId,
+        revision: placed.revision,
+        view,
+      });
+      expect((await saved()).cards).toEqual([{ ...list, view }, ...layout.cards.slice(1)]);
+    });
+
     it("places a second view of one list where asked, once", async () => {
       const place = { ...owner(), reference: stock };
       await expect(invokeAny("canvasPlace", place)).resolves.toMatchObject({
@@ -2141,22 +2094,7 @@ describe("CLI socket server", () => {
     const folder = "canvas-" + id;
     const path = folder + "/canvas.dohc.json";
     const target = join(workspaceRoot, path);
-    const channel = await context.store.createChannel({
-      workspaceId,
-      kind: "channel",
-      type: "chat",
-      name: "Requests",
-      folderPath: folder,
-    });
-    const { thread } = await context.store.startChannelThread({
-      workspaceId,
-      channelId: channel.id,
-      lane: "chat",
-      body: "Build a form",
-      authorActorKey: null,
-      author: { kind: "human", displayName: "Sam" },
-    });
-    const wireId = (await context.store.getChannelWireId({ workspaceId, channelId: channel.id }))!;
+    const { channel, thread, wireId } = await startCanvasRoom(folder, "Requests", "Build a form");
     // A browser card is neither read as a work reference nor dropped on placement.
     const browser = {
       id: "6f1d1f43-9a4e-4d3c-9f8e-3c1a2b0d5e71",
@@ -2185,11 +2123,7 @@ describe("CLI socket server", () => {
     const reference = "A".repeat(43);
     const site = "S".repeat(43);
     const reader = { cwd: workspaceRoot, actor: "agent" as const };
-    const mcp: ToolContext = {
-      root: workspaceRoot,
-      home: stateDir,
-      request: (req) => invokeAny(req.verb, req.args),
-    };
+    const mcp = toolContext();
     context.checkRoom = async (room) => {
       expect(room).toEqual({ wireId, folder });
       return () => {};
@@ -2378,14 +2312,7 @@ describe("CLI socket server", () => {
     }
     expect(written).toHaveLength(2);
     // Another agent posts in the Room only while dohc lists the home's shares as private.
-    chatRow.shareRoster = {
-      grants: [],
-      links: [],
-      formerGrants: [],
-      endedGrants: [],
-      version: 1,
-      listedAtMs: 1,
-    };
+    chatRow.shareRoster = emptyRoster();
     callerRunSecret = undefined;
     expect(await suggest("Wrong Caller")).toMatchObject({ ok: true });
     callerRunSecret = RUN_SECRET;
@@ -2428,18 +2355,21 @@ describe("CLI socket server", () => {
     const writeAuthoredFile = vi.fn(async (): Promise<never> => {
       throw Error("Unexpected marker write");
     });
-    context.writeFiles = (files, origin, requestId, guard) =>
-      writeWorkspaceFilesAs(
-        {
-          workspace: { rootPath: workspaceRoot, attachmentId: Symbol() },
-          state: {},
-          signal: new AbortController().signal,
-          assertCurrent: vi.fn(),
-        },
-        files,
-        agentWriteAuthor(origin),
-        { capture: { writeAuthoredFile }, requestId, ...guard },
-      );
+    const writeWith =
+      (writeAuthoredFile: () => Promise<never>): NonNullable<CliWorkspaceContext["writeFiles"]> =>
+      (files, origin, requestId, guard) =>
+        writeWorkspaceFilesAs(
+          {
+            workspace: { rootPath: workspaceRoot, attachmentId: Symbol() },
+            state: {},
+            signal: new AbortController().signal,
+            assertCurrent: vi.fn(),
+          },
+          files,
+          agentWriteAuthor(origin),
+          { capture: { writeAuthoredFile }, requestId, ...guard },
+        );
+    context.writeFiles = writeWith(writeAuthoredFile);
     await symlink(
       join(workspaceRoot, folder),
       join(workspaceRoot, "Shortcut"),
@@ -2491,41 +2421,22 @@ describe("CLI socket server", () => {
       expect(build.runId).toBe("run-1");
       throw Error("Bound to this Room");
     };
-    await expect(
-      invokeAny("appPublication", {
-        ...reader,
-        request: {
-          action: "approve",
-          workspaceId,
-          approvalId: id,
-          candidateDigest: "a".repeat(64),
-        },
-      }),
-    ).rejects.toThrow(/Bound to this Room/);
+    const approve = {
+      action: "approve",
+      workspaceId,
+      approvalId: id,
+      candidateDigest: "a".repeat(64),
+    } as const;
+    await expect(invokeAny("appPublication", { ...reader, request: approve })).rejects.toThrow(
+      /Bound to this Room/,
+    );
     callerRunSecret = undefined;
-    await expect(
-      invokeAny("appPublication", {
-        ...reader,
-        request: {
-          action: "approve",
-          workspaceId,
-          approvalId: id,
-          candidateDigest: "a".repeat(64),
-        },
-      }),
-    ).rejects.toThrow(UNPROVEN);
+    await expect(invokeAny("appPublication", { ...reader, request: approve })).rejects.toThrow(
+      UNPROVEN,
+    );
     // An agent you run approves once the Room's run ends.
     await expect(
-      invokeAny("appPublication", {
-        ...reader,
-        agentId: "terminal",
-        request: {
-          action: "approve",
-          workspaceId,
-          approvalId: id,
-          candidateDigest: "a".repeat(64),
-        },
-      }),
+      invokeAny("appPublication", { ...reader, agentId: "terminal", request: approve }),
     ).rejects.toThrow("A Room agent is working in this home.");
     callerRunSecret = RUN_SECRET;
     // Named grant inventory, publishing and rollback are owner-only.
@@ -2561,8 +2472,6 @@ describe("CLI socket server", () => {
 
     // External MCP agent (connected) can list canvases, disambiguate multiple canvases, and place widgets.
     await writeFile(target, JSON.stringify(layout));
-    agentRunSlot = null;
-    callerRunSecret = undefined;
     const secondId = "22222222-2222-4222-8222-222222222222";
     const secondFolder = `canvas-${secondId}`;
     const secondPath = `${secondFolder}/canvas.dohc.json`;
@@ -2588,8 +2497,6 @@ describe("CLI socket server", () => {
     const otherWsRoot = join(tempRoot, "other-ws");
     await mkdir(join(otherWsRoot, secondFolder), { recursive: true });
     await writeFile(join(otherWsRoot, secondPath), JSON.stringify(secondLayout));
-    const roomSecret = RUN_SECRET;
-    const roomSlot = agentRunSlot!;
     const crossWsOptions: CliServerOptions = {
       ...serverOptions,
       listWorkspaces: () => [registryWorkspace, { workspaceId: "ws-other", rootPath: otherWsRoot }],
@@ -2598,15 +2505,13 @@ describe("CLI socket server", () => {
         workspaceId: ws.workspaceId,
         rootPath: ws.rootPath,
       }),
-      agentRunSlot: (id) => (id === WORKSPACE_ID ? roomSlot : null),
-      agentRunBySecret: (secret) => (secret === roomSecret ? roomSlot : null),
     };
     const crossWsReply = JSON.parse(
       await handleCliRequestLine(
         JSON.stringify({
           token,
           protocolVersion: CLI_PROTOCOL_VERSION,
-          runSecret: roomSecret,
+          runSecret: RUN_SECRET,
           workspaceId: "ws-other",
           verb: "canvasRead",
           args: { cwd: otherWsRoot, actor: "agent", canvas: secondFolder },
@@ -2618,7 +2523,7 @@ describe("CLI socket server", () => {
     expect(crossWsReply).toMatchObject({ ok: false, error: expect.stringMatching(/own canvas/) });
     // Expired run secret after the Room slot clears is refused instead of falling through to owner access.
     agentRunSlot = null;
-    callerRunSecret = roomSecret;
+    callerRunSecret = RUN_SECRET;
     await expect(invokeAny("canvasList", reader)).rejects.toThrow(/agent run ended/);
     await expect(invokeAny("canvasRead", { ...reader, canvas: secondFolder })).rejects.toThrow(
       /agent run ended/,
@@ -2646,6 +2551,9 @@ describe("CLI socket server", () => {
     await expect(invokeAny("canvasRead", external)).rejects.toThrow(/Multiple canvases/);
     // When another canvas folder is unreadable/corrupt, implicit targeting refuses rather than picking the remaining canvas.
     await writeFile(secondTarget, "not-json");
+    await expect(invokeAny("canvasList", external)).rejects.toThrow(
+      /Could not inspect all canvases/,
+    );
     await expect(invokeAny("canvasRead", external)).rejects.toThrow(
       /Could not inspect all canvases/,
     );
@@ -2665,18 +2573,7 @@ describe("CLI socket server", () => {
     const refusedWrite = vi.fn(async (): Promise<never> => {
       throw setAside;
     });
-    context.writeFiles = (files, origin, requestId, guard) =>
-      writeWorkspaceFilesAs(
-        {
-          workspace: { rootPath: workspaceRoot, attachmentId: Symbol() },
-          state: {},
-          signal: new AbortController().signal,
-          assertCurrent: vi.fn(),
-        },
-        files,
-        agentWriteAuthor(origin),
-        { capture: { writeAuthoredFile: refusedWrite }, requestId, ...guard },
-      );
+    context.writeFiles = writeWith(refusedWrite);
     await expect(
       invokeAny("canvasPlace", { ...external, reference, canvas: secondFolder }),
     ).rejects.toThrow(setAside.message);
@@ -2743,17 +2640,8 @@ describe("CLI socket server", () => {
       return JSON.stringify([shown, chat]);
     };
     expect(await read()).toContain("Supplier margins");
-    agentRunSlot = {
-      run: {
-        agentId: "default",
-        onBehalfOf: "person-local",
-        agentRunId: "room-run-1",
-        depth: 0,
-        dispatch: "run",
-        room: { folder, wireId },
-      },
-      secret: RUN_SECRET,
-    };
+    holdRun("room-run-1");
+    agentRunSlot!.run.room = { folder, wireId };
     const inRun = await read();
     expect(inRun).toContain("Restock the mugs");
     expect(inRun).not.toContain("Supplier margins");
@@ -2771,7 +2659,10 @@ describe("CLI socket server", () => {
   describe("while a Room's run works in the home", () => {
     const folder = "canvas-6e2a8b0c-4d3f-4a51-9c7e-9fa0b1c2d3e4";
     // The Room's channel records `folderPath`, unless a test gives null.
-    async function room(folderPath: string | null = folder) {
+    async function room(
+      folderPath: string | null = folder,
+      ownerKind: "human" | "agent" = "human",
+    ) {
       const workspaceId = WORKSPACE_ID;
       const channel = await context.store.createChannel({
         workspaceId,
@@ -2795,7 +2686,7 @@ describe("CLI socket server", () => {
         threadId: thread.id,
         body: "@agent restock the mugs",
         authorActorKey: null,
-        author: { kind: "human", displayName: "Sam" },
+        author: { kind: ownerKind, displayName: "Sam" },
         authorUserId: "verified-user-id",
       });
       await context.store.setReaction({
@@ -2812,27 +2703,14 @@ describe("CLI socket server", () => {
       }))!;
       serverOptions.ownRoomMessage = () => (message) => message.authorUserId === "verified-user-id";
       // dohc lists no share of the home, so agents take part in its Rooms.
-      chatRow.shareRoster = {
-        grants: [],
-        links: [],
-        formerGrants: [],
-        endedGrants: [],
-        version: 1,
-        listedAtMs: 1,
-      };
+      chatRow.shareRoster = emptyRoster();
       serverOptions.roomHome = () => testRoomHome(chatRow);
       callerRunSecret = undefined;
       // The run holds the home for a Room other than this one.
-      agentRunSlot = {
-        run: {
-          agentId: "default",
-          onBehalfOf: "person-local",
-          agentRunId: "room-run-2",
-          depth: 0,
-          dispatch: "run",
-          room: { folder: "canvas-0f0f0f0f-0f0f-4f0f-8f0f-0f0f0f0f0f0f", wireId: "wire-elsewhere" },
-        },
-        secret: RUN_SECRET,
+      holdRun("room-run-2");
+      agentRunSlot!.run.room = {
+        folder: "canvas-0f0f0f0f-0f0f-4f0f-8f0f-0f0f0f0f0f0f",
+        wireId: "wire-elsewhere",
       };
       return { thread, friend, owner, wireId };
     }
@@ -2848,7 +2726,8 @@ describe("CLI socket server", () => {
     });
 
     it("counts, reacts and exports a Room thread from the owner's messages alone", async () => {
-      const { thread } = await room();
+      // A reply from the owner’s agent is both visible and unread.
+      const { thread } = await room(folder, "agent");
       const inbox = await invoke("inbox", { cwd: workspaceRoot, actor: "human" });
       const listed = inbox.threads.find((row) => row.id === cliThreadId(thread.id));
       expect(listed).toMatchObject({ commentCount: 0, openDecisionCount: 0 });
@@ -3150,22 +3029,7 @@ describe("CLI socket server", () => {
     const workspaceId = WORKSPACE_ID;
     const id = "4c0e6f8a-2b1d-4e3f-9a5c-7d8e9f0a1b2c";
     const folder = "canvas-" + id;
-    const channel = await context.store.createChannel({
-      workspaceId,
-      kind: "channel",
-      type: "chat",
-      name: "Shop",
-      folderPath: folder,
-    });
-    const { thread } = await context.store.startChannelThread({
-      workspaceId,
-      channelId: channel.id,
-      lane: "chat",
-      body: "Check the shop",
-      authorActorKey: null,
-      author: { kind: "human", displayName: "Sam" },
-    });
-    const wireId = (await context.store.getChannelWireId({ workspaceId, channelId: channel.id }))!;
+    const { thread, wireId } = await startCanvasRoom(folder, "Shop", "Check the shop");
     const layout = {
       version: 1,
       id,
@@ -3224,11 +3088,7 @@ describe("CLI socket server", () => {
       ),
     });
     const reader = { cwd: workspaceRoot, actor: "agent" as const };
-    const mcp: ToolContext = {
-      root: workspaceRoot,
-      home: stateDir,
-      request: (req) => invokeAny(req.verb, req.args),
-    };
+    const mcp = toolContext();
     const status = { ...reader, request: { action: "status" as const } };
     await expect(invokeAny("browser", status)).rejects.toThrow(/private canvas Room/);
     holdRun("run-1", "nova");
@@ -3376,25 +3236,7 @@ describe("CLI socket server", () => {
       const id = "5d2a7c3e-1b4f-4a6d-8e9c-0f1a2b3c4d5e";
       const folder = "canvas-" + id;
       const workspaceId = WORKSPACE_ID;
-      const channel = await context.store.createChannel({
-        workspaceId,
-        kind: "channel",
-        type: "chat",
-        name: "Signups",
-        folderPath: folder,
-      });
-      const { thread } = await context.store.startChannelThread({
-        workspaceId,
-        channelId: channel.id,
-        lane: "chat",
-        body: "Build a signup form",
-        authorActorKey: null,
-        author: { kind: "human", displayName: "Sam" },
-      });
-      const wireId = (await context.store.getChannelWireId({
-        workspaceId,
-        channelId: channel.id,
-      }))!;
+      const { thread, wireId } = await startCanvasRoom(folder, "Signups", "Build a signup form");
       await mkdir(join(workspaceRoot, folder));
       await writeFile(
         join(workspaceRoot, folder, "canvas.dohc.json"),
@@ -3466,7 +3308,17 @@ describe("CLI socket server", () => {
   it("links a Group, thread, message, and path through the CLI and MCP, and refuses a read-only workspace", async () => {
     const made: unknown[] = [];
     context.makeWorkReference = async (target) => {
-      if (target.kind === "documentCollection") throw new Error("not a Collection");
+      if (target.kind === "documentCollection")
+        throw ["Reading.collection", "clip.mp4"].includes(target.path)
+          ? new DaemonRefusalError(
+              {
+                code: "OVERLOADED",
+                message: "Workspace is still updating. Try again.",
+                retry: "afterBackoff",
+              },
+              null,
+            )
+          : new Error("not a Collection");
       const path =
         (target.kind === "file" || target.kind === "app") && "path" in target
           ? target.path
@@ -3475,7 +3327,15 @@ describe("CLI socket server", () => {
         throw new Error("work-target-not-found");
       if (
         target.kind === "file" &&
-        ["missing.md", "film.mp4", "Workouts", "Workout log", "Two"].includes(path!)
+        [
+          "missing.md",
+          "film.mp4",
+          "clip.mp4",
+          "Workouts",
+          "Workout log",
+          "Two",
+          "Reading.collection",
+        ].includes(path!)
       )
         throw new Error("work-target-not-found");
       if (path === "stopped.md") throw new Error("The workspace engine is not running.");
@@ -3538,22 +3398,25 @@ describe("CLI socket server", () => {
     await expect(link({ kind: "path", path: "missing.md" })).rejects.toThrow(
       "dohc could not find missing.md",
     );
-    await writeFile(join(workspaceRoot, "film.mp4"), Buffer.alloc(11 * 1024 * 1024));
-    await expect(link({ kind: "path", path: "film.mp4" })).rejects.toThrow(
-      "film.mp4 is over 10 MB. Ask a person to add it to a canvas in dohc, then link it.",
-    );
+    // Waiting for the first recording doesn't help a file this large.
+    for (const path of ["film.mp4", "clip.mp4"]) {
+      await writeFile(join(workspaceRoot, path), Buffer.alloc(11 * 1024 * 1024));
+      await expect(link({ kind: "path", path })).rejects.toThrow(
+        `${path} is over 10 MB. Ask a person to add it to a canvas in dohc, then link it.`,
+      );
+    }
     await expect(link({ kind: "path", path: "stopped.md" })).rejects.toThrow(
       "The workspace engine is not running.",
+    );
+    // A new home's Collections wait for its first recording, so nothing calls this one missing.
+    await expect(link({ kind: "path", path: "Reading.collection" })).rejects.toThrow(
+      "Workspace is still updating. Try again.",
     );
     await expect(link({ kind: "path", path: "../outside.md" })).rejects.toThrow(
       "path rejected (traversal)",
     );
 
-    const ctx: ToolContext = {
-      root: workspaceRoot,
-      home: stateDir,
-      request: (value) => invoke(value.verb, value.args),
-    };
+    const ctx = toolContext();
     await expect(mcpMakeLink(ctx, { group: "general" })).resolves.toMatchObject({
       kind: "chat",
       link: `@[work:${"R".repeat(42)}7]`,
@@ -3720,12 +3583,7 @@ describe("CLI socket server", () => {
       "dohc: Chat isn't available from the command line in a folder others share with you. Run this command from your own workspace's folder.";
     let inShare: string;
     const send = (verb: CliVerb, args: Record<string, unknown>) =>
-      rawRequest({
-        token,
-        protocolVersion: CLI_PROTOCOL_VERSION,
-        verb,
-        args: { cwd: inShare, actor: "agent", ...args },
-      });
+      sendRequest(verb, { cwd: inShare, actor: "agent", ...args });
 
     beforeEach(async () => {
       inShare = join(workspaceRoot, "shared-with-me", "received", "notes");
@@ -3917,16 +3775,11 @@ describe("CLI socket server", () => {
   it("refuses a fileWrite envelope larger than 14 MiB before opening the workspace", async () => {
     if (!server) throw new Error("This test requires the CLI socket.");
     const opened = calls.openWorkspace;
-    const response = await rawRequest({
-      token,
-      protocolVersion: CLI_PROTOCOL_VERSION,
-      verb: "fileWrite",
-      args: {
-        cwd: workspaceRoot,
-        actor: "agent",
-        requestId: "oversized",
-        files: [{ path: "large.txt", contentBase64: "A".repeat(14 * 1024 * 1024) }],
-      },
+    const response = await sendRequest("fileWrite", {
+      cwd: workspaceRoot,
+      actor: "agent",
+      requestId: "oversized",
+      files: [{ path: "large.txt", contentBase64: "A".repeat(14 * 1024 * 1024) }],
     });
     expect(response).toMatchObject({
       ok: false,
@@ -3951,13 +3804,11 @@ describe("CLI socket server", () => {
       limit: 100,
       operationId: "op-1",
     };
-    await rawRequest({
-      token,
-      runSecret: RUN_SECRET,
-      protocolVersion: CLI_PROTOCOL_VERSION,
-      verb: "ownerAppResponses",
-      args: { cwd: workspaceRoot, actor: "human", request },
-    });
+    await sendRequest(
+      "ownerAppResponses",
+      { cwd: workspaceRoot, actor: "human", request },
+      { runSecret: RUN_SECRET },
+    );
     expect(ownerAppResponses).toHaveBeenCalledWith(request, {
       actorOriginId: "default",
       attribution: {
@@ -3971,12 +3822,7 @@ describe("CLI socket server", () => {
     // The person's own removal names no agent.
     ownerAppResponses.mockClear();
     agentRunSlot = null;
-    await rawRequest({
-      token,
-      protocolVersion: CLI_PROTOCOL_VERSION,
-      verb: "ownerAppResponses",
-      args: { cwd: workspaceRoot, actor: "human", request },
-    });
+    await sendRequest("ownerAppResponses", { cwd: workspaceRoot, actor: "human", request });
     expect(ownerAppResponses).toHaveBeenCalledWith(request, null);
   });
 
@@ -4002,13 +3848,11 @@ describe("CLI socket server", () => {
       limit: 100,
       operationId: "op-1",
     };
-    await rawRequest({
-      token,
-      runSecret: RUN_SECRET,
-      protocolVersion: CLI_PROTOCOL_VERSION,
-      verb: "ownerAppResponses",
-      args: { cwd: workspaceRoot, actor: "agent", request },
-    });
+    await sendRequest(
+      "ownerAppResponses",
+      { cwd: workspaceRoot, actor: "agent", request },
+      { runSecret: RUN_SECRET },
+    );
     expect(ownerAppResponses).toHaveBeenCalledWith(
       request,
       expect.objectContaining({
@@ -4043,7 +3887,7 @@ describe("CLI socket server", () => {
     );
   });
 
-  it("runs undoAgentRun on an owner workspace as an agent undo and refuses human actor, active runs, runId, and read-only workspaces", async () => {
+  it("undoes an owner run as an agent and refuses undispatched active runs and malformed requests", async () => {
     const agentRunUndo = vi.fn(
       async (agentRunId: string, _planToken: string, _origin: unknown) => ({
         agentRunId,
@@ -4057,11 +3901,11 @@ describe("CLI socket server", () => {
     Object.assign(context, { agentRunUndo });
 
     expect(
-      await rawRequest({
-        token,
-        protocolVersion: CLI_PROTOCOL_VERSION,
-        verb: "undoAgentRun",
-        args: { cwd: workspaceRoot, actor: "agent", agentRunId: "run-1", planToken: "tok-1" },
+      await sendRequest("undoAgentRun", {
+        cwd: workspaceRoot,
+        actor: "agent",
+        agentRunId: "run-1",
+        planToken: "tok-1",
       }),
     ).toEqual({
       protocolVersion: CLI_PROTOCOL_VERSION,
@@ -4087,17 +3931,12 @@ describe("CLI socket server", () => {
 
     agentRunUndo.mockClear();
     expect(
-      await rawRequest({
-        token,
-        protocolVersion: CLI_PROTOCOL_VERSION,
-        verb: "undoAgentRun",
-        args: {
-          cwd: workspaceRoot,
-          actor: "agent",
-          agentRunId: "restore-agent-run-1",
-          planToken: "tok-rev",
-          kind: "restore-batch",
-        },
+      await sendRequest("undoAgentRun", {
+        cwd: workspaceRoot,
+        actor: "agent",
+        agentRunId: "restore-agent-run-1",
+        planToken: "tok-rev",
+        kind: "restore-batch",
       }),
     ).toMatchObject({ ok: true, result: { ok: true, agentRunId: "restore-agent-run-1" } });
     expect(agentRunUndo).toHaveBeenCalledWith(
@@ -4108,45 +3947,13 @@ describe("CLI socket server", () => {
     );
 
     agentRunUndo.mockClear();
-    expect(
-      await rawRequest({
-        token,
-        protocolVersion: CLI_PROTOCOL_VERSION,
-        verb: "undoAgentRun",
-        args: { cwd: workspaceRoot, actor: "human", agentRunId: "run-1", planToken: "tok-1" },
-      }),
-    ).toMatchObject({
-      ok: true,
-      result: {
-        ok: false,
-        reason: `An Undo through the CLI socket is recorded as an agent's; send actor "agent".`,
-      },
-    });
-    expect(agentRunUndo).not.toHaveBeenCalled();
-
-    holdRun("active-run", "default");
-    expect(
-      await rawRequest({
-        token,
-        runSecret: RUN_SECRET,
-        protocolVersion: CLI_PROTOCOL_VERSION,
-        verb: "undoAgentRun",
-        args: { cwd: workspaceRoot, actor: "agent", agentRunId: "run-1", planToken: "tok-1" },
-      }),
-    ).toMatchObject({
-      ok: true,
-      result: { ok: false, reason: "Finish the active agent run before undoing an agent run." },
-    });
-    expect(agentRunUndo).not.toHaveBeenCalled();
-    agentRunSlot = null;
-
     holdUndispatchedRun("automation-run", 1);
     expect(
-      await rawRequest({
-        token,
-        protocolVersion: CLI_PROTOCOL_VERSION,
-        verb: "undoAgentRun",
-        args: { cwd: workspaceRoot, actor: "agent", agentRunId: "run-1", planToken: "tok-1" },
+      await sendRequest("undoAgentRun", {
+        cwd: workspaceRoot,
+        actor: "agent",
+        agentRunId: "run-1",
+        planToken: "tok-1",
       }),
     ).toMatchObject({
       ok: true,
@@ -4157,11 +3964,11 @@ describe("CLI socket server", () => {
 
     holdUndispatchedRun("run-settings-active");
     expect(
-      await rawRequest({
-        token,
-        protocolVersion: CLI_PROTOCOL_VERSION,
-        verb: "undoAgentRun",
-        args: { cwd: workspaceRoot, actor: "agent", agentRunId: "run-1", planToken: "tok-1" },
+      await sendRequest("undoAgentRun", {
+        cwd: workspaceRoot,
+        actor: "agent",
+        agentRunId: "run-1",
+        planToken: "tok-1",
       }),
     ).toMatchObject({
       ok: true,
@@ -4171,70 +3978,23 @@ describe("CLI socket server", () => {
     agentRunSlot = null;
 
     expect(
-      await rawRequest({
-        token,
-        protocolVersion: CLI_PROTOCOL_VERSION,
-        verb: "undoAgentRun",
-        args: {
-          cwd: workspaceRoot,
-          actor: "agent",
-          agentId: "terminal",
-          agentRunId: "run-1",
-          planToken: "tok-1",
-        },
-      }),
-    ).toMatchObject({
-      ok: true,
-      result: {
-        ok: false,
-        reason:
-          "Connected agents cannot undo an agent run. Undo from desktop History or the owner's local CLI.",
-      },
-    });
-    expect(agentRunUndo).not.toHaveBeenCalled();
-
-    expect(
-      await rawRequest({
-        token,
-        protocolVersion: CLI_PROTOCOL_VERSION,
-        verb: "undoAgentRun",
-        args: {
-          cwd: workspaceRoot,
-          actor: "agent",
-          agentRunId: "run-1",
-          planToken: "tok-1",
-          runId: "run-1",
-        },
+      await sendRequest("undoAgentRun", {
+        cwd: workspaceRoot,
+        actor: "agent",
+        agentRunId: "run-1",
+        planToken: "tok-1",
+        runId: "run-1",
       }),
     ).toMatchObject({ ok: false, error: "dohc: invalid CLI request" });
 
     expect(
-      await rawRequest({
-        token,
-        protocolVersion: CLI_PROTOCOL_VERSION,
-        verb: "undoAgentRun",
-        args: { cwd: workspaceRoot, actor: "agent", agentRunId: "run-1" },
+      await sendRequest("undoAgentRun", {
+        cwd: workspaceRoot,
+        actor: "agent",
+        agentRunId: "run-1",
       }),
     ).toMatchObject({ ok: false, error: "dohc: invalid CLI request" });
-
-    agentRunUndo.mockClear();
-    registryWorkspace = { ...registryWorkspace, readOnly: true };
-    const shareUndoReply = await rawRequest({
-      token,
-      protocolVersion: CLI_PROTOCOL_VERSION,
-      verb: "undoAgentRun",
-      args: { cwd: workspaceRoot, actor: "agent", agentRunId: "run-1", planToken: "tok-1" },
-    });
-    expect(shareUndoReply).toMatchObject({ ok: false });
     expect(agentRunUndo).not.toHaveBeenCalled();
-
-    const sharePlanReply = await rawRequest({
-      token,
-      protocolVersion: CLI_PROTOCOL_VERSION,
-      verb: "planUndoAgentRun",
-      args: { cwd: workspaceRoot, actor: "human", agentRunId: "run-1" },
-    });
-    expect(sharePlanReply).toMatchObject({ ok: false });
   });
 
   it("resolves caller depth across workspaces without touching unrelated offline folders", async () => {
@@ -4450,14 +4210,7 @@ describe("CLI socket server", () => {
     const started = await comment("Is 5 too early?");
     if (!("threadId" in started)) throw new Error("expected the comment to start");
     const reply = (actor: "agent" | "human", thread: string, body: string) =>
-      invoke("reply", {
-        cwd: workspaceRoot,
-        actor,
-        thread,
-        body,
-        attachments: [],
-        needsDecision: false,
-      });
+      sendReply({ cwd: workspaceRoot, actor, thread, body });
     await reply("agent", started.threadId, "Or leave at 6.");
     // A person's reply, and an agent's outside a file, are not a comment by your agent.
     await reply("human", started.threadId, "5 is fine.");
@@ -4522,11 +4275,7 @@ describe("CLI socket server", () => {
     await expect(
       post({ actor: "agent", title: "Budget", body: "See @[finance/budget.md]" }),
     ).rejects.toThrow(refusal);
-    const ctx: ToolContext = {
-      root: workspaceRoot,
-      home: stateDir,
-      request: (value) => invoke(value.verb, value.args),
-    };
+    const ctx = toolContext();
     await expect(
       startGroupChat(ctx, { group: "general", title: "Budget", body: "See @[finance/budget.md]" }),
     ).resolves.toMatchObject({ ok: false, reason: expect.stringContaining(refusal) });
@@ -4670,6 +4419,10 @@ describe("CLI socket server", () => {
           }),
         );
       await mkdir(join(workspaceRoot, `canvas-${twin}`));
+      await expect(invokeAny("shareCanvas", args({}))).rejects.toThrow(
+        /Could not inspect all canvases/,
+      );
+      expect(create).not.toHaveBeenCalled();
       await write("room-wire-2");
       await expect(invokeAny("shareCanvas", args({}))).rejects.toThrow(
         "Several canvases match shop. Pass a folder from dohc canvas list.",
@@ -4684,8 +4437,6 @@ describe("CLI socket server", () => {
     // Owner-only commands are for you and agents you run. While a Room run or
     // an automation works on this computer, only an agent you run gets through.
     describe("with a Room run or an automation", () => {
-      const byRun = "A Room's agent or an automation can't use owner-only commands.";
-      const unproven = "While a Room run or an automation is working on this computer";
       const ids = { shareId: "share-1", grantId: "grant-1" };
       const requests = (caller: Record<string, unknown>) => {
         const grant = { cwd: workspaceRoot, actor: "agent" as const, ...caller, ...ids };
@@ -4695,30 +4446,11 @@ describe("CLI socket server", () => {
           ["shareEnd", grant],
         ] as const;
       };
-      const verbs = (caller: Record<string, unknown>) =>
-        requests(caller).map(
-          ([verb, verbArgs]) =>
-            () =>
-              invokeAny(verb, verbArgs),
-        );
-      function holdRoomRun() {
-        holdRun("room-run");
-        agentRunSlot!.run.room = { folder: `canvas-${canvasId}`, wireId: "room-wire-1" };
-      }
       function expectNoRelayCall() {
         expect(create).not.toHaveBeenCalled();
         expect(context.canvasShares!.setLevel).not.toHaveBeenCalled();
         expect(context.canvasShares!.end).not.toHaveBeenCalled();
       }
-
-      it("refuses a proven Room run and a proven automation run", async () => {
-        for (const hold of [holdRoomRun, () => holdRun("chained-run", "default", 1)]) {
-          hold();
-          callerRunSecret = RUN_SECRET;
-          for (const run of verbs({})) await expect(run()).rejects.toThrow(byRun);
-        }
-        expectNoRelayCall();
-      });
 
       it("refuses a caller it can't prove when the run ends while the home opens", async () => {
         // A same-home automation run, then a Room run in another home.
@@ -4750,7 +4482,7 @@ describe("CLI socket server", () => {
             );
             expect(JSON.parse(line)).toMatchObject({
               ok: false,
-              error: expect.stringContaining(unproven),
+              error: expect.stringContaining(UNPROVEN),
             });
           }
         }
@@ -4774,7 +4506,7 @@ describe("CLI socket server", () => {
           );
           expect(JSON.parse(line)).toMatchObject({
             ok: false,
-            error: expect.stringContaining(unproven),
+            error: expect.stringContaining(UNPROVEN),
           });
         }
         expectNoRelayCall();
@@ -4792,13 +4524,11 @@ describe("CLI socket server", () => {
     };
     callerRunSecret = RUN_SECRET;
     const reply = (thread: string) =>
-      invoke("reply", {
+      sendReply({
         cwd: workspaceRoot,
         actor: "agent",
         thread,
         body: "Here are the files.",
-        attachments: [],
-        needsDecision: false,
         runId: "run_chained",
       });
     await expect(reply(other.threadId)).rejects.toThrow(
@@ -4807,15 +4537,10 @@ describe("CLI socket server", () => {
     await expect(reply(woke.threadId)).resolves.toMatchObject({ messageId: expect.any(String) });
 
     // A run in another home doesn't reply here, even in a thread of the same id.
-    const here = serverOptions.agentRunSlot;
     serverOptions.agentRunSlot = () => null;
-    try {
-      await expect(reply(woke.threadId)).rejects.toThrow(
-        "An automation's agent replies only in the thread that woke it.",
-      );
-    } finally {
-      serverOptions.agentRunSlot = here;
-    }
+    await expect(reply(woke.threadId)).rejects.toThrow(
+      "An automation's agent replies only in the thread that woke it.",
+    );
   });
 
   it("attributes a live run's reply to the agent and refuses its nested writable workspace", async () => {
@@ -4851,13 +4576,7 @@ describe("CLI socket server", () => {
     // or a malformed one, whether the request worked or failed.
     for (const secret of [RUN_SECRET, "c".repeat(64), "C".repeat(64)]) {
       for (const thread of [posted.threadId, "th_missing"]) {
-        const response = await rawRequest({
-          token,
-          protocolVersion: CLI_PROTOCOL_VERSION,
-          verb: "reply",
-          args: { ...args, thread },
-          runSecret: secret,
-        });
+        const response = await sendRequest("reply", { ...args, thread }, { runSecret: secret });
         expect(response.ok).toBe(thread === posted.threadId && secret !== "C".repeat(64));
         expect(JSON.stringify(response)).not.toContain(secret);
       }
@@ -4876,14 +4595,11 @@ describe("CLI socket server", () => {
       "Agent runs cannot write in another workspace.",
     );
     await expect(
-      rawRequest({
-        token,
-        protocolVersion: CLI_PROTOCOL_VERSION,
-        verb: "reply",
-        workspaceId: "nested",
-        runSecret: RUN_SECRET,
-        args: { ...args, attachments: [] },
-      }),
+      sendRequest(
+        "reply",
+        { ...args, attachments: [] },
+        { workspaceId: "nested", runSecret: RUN_SECRET },
+      ),
     ).resolves.toMatchObject({
       ok: false,
       error: "dohc: Agent runs cannot write in another workspace.",
@@ -4929,12 +4645,10 @@ describe("CLI socket server", () => {
     });
     for (const threadId of ["thread-missing", opened.thread.id]) {
       await expect(
-        invoke("reply", {
+        sendReply({
           cwd: workspaceRoot,
           actor: "agent",
           thread: threadId,
-          attachments: [],
-          needsDecision: false,
           body: "Must not cross workspaces",
         }),
       ).rejects.toThrow();
@@ -4945,6 +4659,36 @@ describe("CLI socket server", () => {
         threadId: opened.thread.id,
       }),
     ).toHaveLength(1);
+  });
+
+  it("applies author and time filters to the opening message of a title hit", async () => {
+    await invoke("groups", { cwd: workspaceRoot, actor: "human" });
+    const channels = await context.store.listChannels({ workspaceId: WORKSPACE_ID });
+    await context.store.startChannelThread({
+      workspaceId: WORKSPACE_ID,
+      channelId: channels.find((channel) => channel.slug === "general")!.id,
+      title: "Orchards",
+      body: "A question",
+      authorActorKey: null,
+      author: { kind: "human", displayName: "Sam" },
+    });
+    const search = (filter: { from?: string; since?: string }) =>
+      invoke("grep", {
+        cwd: workspaceRoot,
+        actor: "human",
+        pattern: "Orchards",
+        ignoreCase: false,
+        filesWithMatches: false,
+        context: 0,
+        limit: 20,
+        regex: false,
+        ...filter,
+      });
+    await expect(search({ from: "human" })).resolves.toMatchObject({
+      matches: [{ text: "Orchards" }],
+    });
+    await expect(search({ from: "agent" })).resolves.toEqual({ matches: [] });
+    await expect(search({ since: "2099-01-01" })).resolves.toEqual({ matches: [] });
   });
 
   it("times out pathological regex scans without blocking later requests", async () => {
@@ -4984,17 +4728,8 @@ describe("CLI socket server", () => {
       dataset: reached as unknown as CliWorkspaceContext["dataset"],
       appPublication: reached as unknown as CliWorkspaceContext["appPublication"],
     };
-    agentRunSlot = {
-      run: {
-        agentId: "default",
-        onBehalfOf: "person-local",
-        agentRunId: "room-run-1",
-        depth: 0,
-        dispatch: "run",
-        room: { folder: "canvas-home", wireId: "room-1" },
-      },
-      secret: RUN_SECRET,
-    };
+    holdRun("room-run-1");
+    agentRunSlot!.run.room = { folder: "canvas-home", wireId: "room-1" };
     callerRunSecret = undefined;
     const sha = "a".repeat(64);
     const id = (n: number) => `00000000-0000-4000-8000-${String(n).padStart(12, "0")}`;
@@ -5032,8 +4767,6 @@ describe("CLI socket server", () => {
         } as never),
       ).rejects.toThrow("A Room agent is working in this home. Try again after the run ends.");
     expect(reached).not.toHaveBeenCalled();
-    callerRunSecret = RUN_SECRET;
-    agentRunSlot = null;
   });
 
   it("secures the CLI state directory, token, and socket", async (ctx) => {

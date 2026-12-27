@@ -17,10 +17,7 @@ export interface WorkspaceActivityScope {
 }
 
 /** Independent capture and observation wakes share one bounded IPC window. */
-export function coalesceWorkspaceActivity(
-  send: (scope?: WorkspaceActivityScope) => void,
-  delayMs = 100,
-) {
+export function coalesceWorkspaceActivity(send: (scope?: WorkspaceActivityScope) => void) {
   let timer: ReturnType<typeof setTimeout> | undefined;
   let global = false;
   const pending = new Map<
@@ -96,7 +93,7 @@ export function coalesceWorkspaceActivity(
         }
     }
     if (!timer) {
-      timer = setTimeout(flush, delayMs);
+      timer = setTimeout(flush, 100);
       timer.unref?.();
     }
   };

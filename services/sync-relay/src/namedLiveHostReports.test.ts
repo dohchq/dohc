@@ -11,14 +11,6 @@ afterEach(async () => {
 
 const allow = () => undefined;
 
-function deferred<T>() {
-  let resolve!: (value: T) => void;
-  const promise = new Promise<T>((done) => {
-    resolve = done;
-  });
-  return { promise, resolve };
-}
-
 function nativeHost(
   change: Partial<Pick<NamedFrameNativeHost, "binding">> = {},
 ): NamedFrameNativeHost {
@@ -68,13 +60,10 @@ function beginTransition(f: Fixture) {
     guard: allow,
   });
   if (!begun.ok || begun.snapshot.transition === null) throw new Error("fixture transition failed");
-  return begun.snapshot.transition.transitionGeneration;
 }
 
 const changedDuringCapture: Record<string, (f: Fixture) => void> = {
-  "draining host": (f) => {
-    beginTransition(f);
-  },
+  "draining host": beginTransition,
   "revoked grant": (f) =>
     f.raw.exec("UPDATE sync_relay_share_grants SET status='revoked', revoked_at_ms=3"),
   "restore fence": (f) =>
@@ -87,7 +76,7 @@ it.each(Object.keys(changedDuringCapture))(
   "rechecks durable standing after capture: %s",
   async (name) => {
     const f = await setup();
-    const pending = deferred<NamedFrameNativeHost>();
+    const pending = Promise.withResolvers<NamedFrameNativeHost>();
     f.captureNative.mockReturnValueOnce(pending.promise);
     const attempt = f.reports.currentBinding(scope, binding.objectId);
     changedDuringCapture[name]!(f);

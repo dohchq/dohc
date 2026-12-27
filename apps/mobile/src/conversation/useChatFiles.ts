@@ -131,7 +131,6 @@ export function useChatFiles(folder: string | null): ChatFiles | null {
         return refuse(
           workspaceWords.fileOverLimit(file.name, bytes.byteLength, MAX_WORKSPACE_UPLOAD_BYTES),
         );
-      if (signal.aborted) return;
       setItems((current) => [
         ...current,
         { id, name: file.name, picture: file.picture ? file.uri : null, path: null },
@@ -190,12 +189,6 @@ export function useChatFiles(folder: string | null): ChatFiles | null {
           else if (name === null) {
             discard(file.uri);
             refused(file.name, workspaceWords.filePathNotAllowed);
-          } else if (file.size !== null && file.size > MAX_WORKSPACE_UPLOAD_BYTES) {
-            discard(file.uri);
-            refused(
-              name,
-              workspaceWords.fileOverLimit(name, file.size, MAX_WORKSPACE_UPLOAD_BYTES),
-            );
           } else {
             const requestId = newFileRequestId();
             await save(requestId, {
@@ -254,7 +247,6 @@ export function useChatFiles(folder: string | null): ChatFiles | null {
         uris.map((uri) => ({
           name: uri.slice(uri.lastIndexOf("/") + 1),
           uri,
-          size: null,
           picture: true,
         })),
       );

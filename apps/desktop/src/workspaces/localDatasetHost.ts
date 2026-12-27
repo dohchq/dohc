@@ -1,5 +1,8 @@
+import { sha256Hex } from "@dohc/workspace-core/hash";
+import type { LocalDatasetHistoryInput } from "./localDatasetHistory";
+import { abortable } from "../window/browserSessionControl";
 import { createLocalDatasetHistoryReader } from "./localDatasetHistoryReader";
-import { createHash, randomUUID } from "node:crypto";
+import { randomUUID } from "node:crypto";
 import {
   lstat,
   mkdtemp,
@@ -14,7 +17,7 @@ import { dirname, join, resolve } from "node:path";
 import { pathToFileURL } from "node:url";
 import type { DatabaseSync } from "node:sqlite";
 import type { AutomationPressActor, VersionedLiveAdapter } from "@dohc/workspace-engine-client";
-import { isSharedWithMePath } from "@dohc/workspace-core";
+import { decodeDatasetSource } from "./datasetSourceCapture";
 import { isShareablePath } from "@dohc/security-contract/share-selector";
 import {
   APP_BACKEND_UPLOAD_BYTES,
@@ -114,12 +117,12 @@ import {
 } from "./localDatasetFolders";
 import {
   currentLocalStateOpen,
-  localStateOpened,
+  retryAfterLocalStateOpen,
   LocalStateUnavailableError,
   readOwnedLocalState,
   type LocalStateWorkspace,
 } from "./workspaceLocalState";
-import { renameWithRetry } from "../atomicReplaceFile";
+import { renameWithRetry, syncAndClose } from "../atomicReplaceFile";
 import {
   admitCollectionsStore,
   CollectionsRefusalError,
@@ -138,6 +141,7 @@ import {
   INTAKE_LIMITS,
   INTAKE_TABLE,
   intakeAppId,
+  intakeChangeHint,
   intakeColumns,
   intakeInput,
   intakeLocalCompatibilityRefusal,
@@ -289,11 +293,13 @@ export interface LocalDatasetInvocation {
    * agent and the claims it makes carry the run's chain on.
    */
   agent?: LocalDatasetAgent;
+  /** Set by main when a person said yes to this call in dohc's window. */
+  approved?: true;
 }
 /** The same operation on many records, each with its own retry key. */
 export interface LocalDatasetBatch extends Omit<
   LocalDatasetInvocation,
-  "input" | "idempotencyKey"
+  "input" | "idempotencyKey" | "approved"
 > {
   rows: Pick<LocalDatasetInvocation, "input" | "idempotencyKey">[];
 }
@@ -321,12 +327,6 @@ const storageSize = (bytes: number) =>
   bytes < 1024 * 1024
     ? `${Math.ceil(bytes / 1024)} KB`
     : `${(bytes / (1024 * 1024)).toFixed(1)} MB`;
-const digest = (value: string | Uint8Array) => createHash("sha256").update(value).digest("hex");
-const decode = (value: Uint8Array) => new TextDecoder("utf-8", { fatal: true }).decode(value);
-const allowed = (path: string) =>
-  isShareablePath(path) &&
-  !isSharedWithMePath(path) &&
-  !path.toLowerCase().split("/").includes(".dohc");
 const datasetAuthorityAgent = (agent: LocalDatasetAgent) =>
   agent.agentId === undefined
     ? { depth: agent.depth }
@@ -381,10 +381,10 @@ export async function createLocalDatasetHost(options: LocalDatasetHostOptions) {
   const workspaceId = options.workspaceId;
   // Owner retries must retain their identity when a fenced local dataset moves to the relay.
   // The workspace owns this identity, so it does not depend on a device or account session.
-  const ownerId = digest(JSON.stringify(["dohc-dataset-owner-v1", workspaceId]));
+  const ownerId = sha256Hex(JSON.stringify(["dohc-dataset-owner-v1", workspaceId]));
   // Each automation's retries keep their own identity, derived from the workspace like the owner's.
   const automationKey = (automationId: string) =>
-    digest(JSON.stringify(["dohc-dataset-automation-v1", workspaceId, automationId]));
+    sha256Hex(JSON.stringify(["dohc-dataset-automation-v1", workspaceId, automationId]));
   const automationContexts = new WeakSet<LocalDatasetAutomationContext>();
   const agentContexts = new WeakSet<AgentContext>();
   const intakeContexts = new WeakSet<IntakeContext>();
@@ -596,6 +596,25 @@ export async function createLocalDatasetHost(options: LocalDatasetHostOptions) {
       ),
   };
   let supervisor: Awaited<ReturnType<typeof createDatasetSupervisor>> | undefined;
+  async function closeStore(...before: Array<() => Promise<unknown>>) {
+    // Keep closing in order even if a staged recovery file is busy.
+    let failure: { error: unknown } | undefined;
+    const steps: Array<() => Promise<unknown> | void> = [
+      ...before,
+      () => historyReader.close(),
+      () => supervisor?.close(),
+      () => db.close(),
+    ];
+    for (const close of steps) {
+      try {
+        const closing = close();
+        if (closing) await closing;
+      } catch (error) {
+        failure ??= { error };
+      }
+    }
+    if (failure) throw failure.error;
+  }
   try {
     db.exec(
       "PRAGMA journal_mode=WAL; PRAGMA synchronous=FULL; PRAGMA foreign_keys=ON; PRAGMA busy_timeout=0;",
@@ -637,24 +656,22 @@ export async function createLocalDatasetHost(options: LocalDatasetHostOptions) {
         );
     });
     // Collection file bytes, beside the store that names them.
-    const fileRefs = `SELECT 1 FROM local_dataset_files WHERE workspace_id=? AND json_extract(metadata,'$.sha256')=?
-      UNION ALL SELECT 1 FROM local_dataset_recovery_files WHERE workspace_id=? AND json_extract(metadata,'$.sha256')=? LIMIT 1`;
-    let fileRefsStmt: ReturnType<DatabaseSync["prepare"]> | undefined;
+    const fileRefsStmt =
+      db.prepare(`SELECT 1 FROM local_dataset_files WHERE workspace_id=? AND json_extract(metadata,'$.sha256')=?
+      UNION ALL SELECT 1 FROM local_dataset_recovery_files WHERE workspace_id=? AND json_extract(metadata,'$.sha256')=? LIMIT 1`);
     const blobs = createDatasetBlobStore({
       root: await localDatasetFolder(localState, "blobs"),
-      referenced: (id, sha256) =>
-        (fileRefsStmt ??= db.prepare(fileRefs)).get(id, sha256, id, sha256) !== undefined,
+      referenced: (id, sha256) => fileRefsStmt.get(id, sha256, id, sha256) !== undefined,
       workspaces: () => [workspaceId],
       busy: () => db.isTransaction,
     });
     for (const table of ["local_dataset_files", "local_dataset_recovery_files"])
-      await moveInlineDatasetFiles(db, table, blobs, (work) => transaction(work));
+      await moveInlineDatasetFiles(db, table, blobs, (work) => transaction(work), workspaceId);
     // Build sha256 expression indexes after inline content migration drops legacy columns.
     transaction(() => {
       db.exec(`CREATE INDEX IF NOT EXISTS local_dataset_files_sha256 ON local_dataset_files(workspace_id,json_extract(metadata,'$.sha256'));
       CREATE INDEX IF NOT EXISTS local_dataset_recovery_files_sha256 ON local_dataset_recovery_files(workspace_id,json_extract(metadata,'$.sha256'));`);
     });
-    fileRefsStmt = db.prepare(fileRefs);
     const hasDatasetFilesStmt = db.prepare(
       "SELECT 1 FROM local_dataset_files WHERE workspace_id=? AND dataset_id=? LIMIT 1",
     );
@@ -665,34 +682,24 @@ export async function createLocalDatasetHost(options: LocalDatasetHostOptions) {
       datasetId: string,
       nextRevision?: DatasetRevision,
       nextSchemaSql?: string,
-      nextOperationSource?: string,
     ) {
       const linked = intakesFor(datasetId);
       if (!linked.length) return null;
       if (nextRevision && nextSchemaSql !== undefined) {
         for (const record of linked) {
-          const refusal = intakeLocalCompatibilityRefusal(
-            record,
-            nextRevision,
-            nextSchemaSql,
-            nextOperationSource,
-          );
+          const refusal = intakeLocalCompatibilityRefusal(record, nextRevision, nextSchemaSql);
           if (refusal) return refusal;
         }
         return null;
       }
-      const record = linked[0]!;
-      return record.phase === "draining"
-        ? `Wait for submissions from ${record.appRoot} to arrive.`
-        : `End the link for ${record.appRoot} in Settings → Published apps and wait for all submissions to arrive.`;
+      return intakeChangeHint(linked[0]!);
     }
     function assertCanChange(
       datasetId: string,
       nextRevision?: DatasetRevision,
       nextSchemaSql?: string,
-      nextOperationSource?: string,
     ) {
-      const refusal = changeRefusal(datasetId, nextRevision, nextSchemaSql, nextOperationSource);
+      const refusal = changeRefusal(datasetId, nextRevision, nextSchemaSql);
       if (refusal)
         throw new JournalError(
           "conflict",
@@ -1202,7 +1209,6 @@ export async function createLocalDatasetHost(options: LocalDatasetHostOptions) {
       },
     });
     function readFileBytes(input: LocalDatasetFileRequest, attachedOnly: boolean) {
-      assertCurrent();
       signal(input.signal).throwIfAborted();
       if (typeof input.fileId !== "string" || !DATASET_FILE_ID.test(input.fileId))
         throw new Error("Invalid Collection file.");
@@ -1236,7 +1242,7 @@ export async function createLocalDatasetHost(options: LocalDatasetHostOptions) {
       };
     }
     const exclusiveDatasets = new Map<string, symbol>();
-    const activeDatasetOperations = new Map<string, Set<Promise<void>>>();
+    const activeDatasetOperations = new Map<string, Set<Promise<unknown>>>();
     const assertDatasetWritable = (datasetId: string, token?: symbol) => {
       const holder = exclusiveDatasets.get(datasetId);
       if (holder !== undefined && holder !== token)
@@ -1254,18 +1260,12 @@ export async function createLocalDatasetHost(options: LocalDatasetHostOptions) {
         set = new Set();
         activeDatasetOperations.set(datasetId, set);
       }
-      let release!: () => void;
-      const done = new Promise<void>((resolve) => {
-        release = resolve;
+      const task = Promise.resolve().then(work);
+      set.add(task);
+      return task.finally(() => {
+        set.delete(task);
+        if (set.size === 0) activeDatasetOperations.delete(datasetId);
       });
-      set.add(done);
-      return Promise.resolve()
-        .then(work)
-        .finally(() => {
-          set.delete(done);
-          if (set.size === 0) activeDatasetOperations.delete(datasetId);
-          release();
-        });
     };
     const transfers = createLocalDatasetTransfers({
       db,
@@ -1292,7 +1292,7 @@ export async function createLocalDatasetHost(options: LocalDatasetHostOptions) {
       return tracked(async () => {
         const abort = signal(input.signal);
         if (
-          !allowed(input.descriptorPath) ||
+          !isShareablePath(input.descriptorPath) ||
           (input.descriptorPath !== "dataset.json" &&
             !input.descriptorPath.endsWith("/dataset.json"))
         )
@@ -1324,24 +1324,27 @@ export async function createLocalDatasetHost(options: LocalDatasetHostOptions) {
               (file) =>
                 !paths.includes(file.path) ||
                 file.bytes.byteLength > artifactBytes ||
-                digest(file.bytes) !== file.sha256,
+                sha256Hex(file.bytes) !== file.sha256,
             )
           )
             throw new Error("Collection source capture is invalid.");
           return { metadata, files };
         }
         const first = await capture([input.descriptorPath]);
-        const definition = parseDatasetDefinition(JSON.parse(decode(first.files[0]!.bytes)), {
-          descriptorPath: input.descriptorPath,
-        });
+        const definition = parseDatasetDefinition(
+          JSON.parse(decodeDatasetSource(first.files[0]!.bytes)),
+          {
+            descriptorPath: input.descriptorPath,
+          },
+        );
         const paths = [input.descriptorPath, definition.schemaPath, definition.operationsPath];
-        if (new Set(paths).size !== 3 || paths.some((path) => !allowed(path)))
+        if (new Set(paths).size !== 3 || paths.some((path) => !isShareablePath(path)))
           throw new Error("Collection source paths must stay inside this workspace.");
         const captured = await capture(paths);
         const descriptor = captured.files.find((file) => file.path === input.descriptorPath);
         if (descriptor?.sha256 !== first.files[0]!.sha256)
           throw new Error("The Collection definition changed. Prepare it again.");
-        const schemaSql = decode(
+        const schemaSql = decodeDatasetSource(
           captured.files.find((file) => file.path === definition.schemaPath)!.bytes,
         );
         const { datasetId } = definition;
@@ -1349,7 +1352,7 @@ export async function createLocalDatasetHost(options: LocalDatasetHostOptions) {
           {
             definition,
             schemaSql,
-            operationSource: decode(
+            operationSource: decodeDatasetSource(
               captured.files.find((file) => file.path === definition.operationsPath)!.bytes,
             ),
           },
@@ -1412,6 +1415,7 @@ export async function createLocalDatasetHost(options: LocalDatasetHostOptions) {
             operationId: input.operationId,
             input: input.input,
             idempotencyKey: input.idempotencyKey,
+            ...(input.approved ? { approved: true as const } : {}),
             signal: signal(input.signal),
           });
           return { ...result, place: { kind: "here" as const } };
@@ -1720,13 +1724,7 @@ export async function createLocalDatasetHost(options: LocalDatasetHostOptions) {
         assertCurrent();
         return host.historyRevision(owner, { workspaceId, ...input });
       },
-      historyHeads(
-        input: {
-          positions?: Array<{ datasetId: string; beforeRevision: number }>;
-          limit?: number;
-          sourceIds?: string[];
-        } = {},
-      ) {
+      historyHeads(input: LocalDatasetHistoryInput = {}) {
         return tracked(async () => {
           const result = await historyReader.read(input);
           assertCurrent();
@@ -1762,9 +1760,9 @@ export async function createLocalDatasetHost(options: LocalDatasetHostOptions) {
         assertCurrent();
         return host.approvedArtifacts(owner, { workspaceId, datasetId });
       },
-      async approvedRevision(datasetId: string) {
+      async approvedRules(datasetId: string) {
         assertCurrent();
-        return host.approvedRevision(owner, { workspaceId, datasetId });
+        return host.approvedArtifacts(owner, { workspaceId, datasetId });
       },
       prepareRecovery(input: Parameters<typeof recovery.prepare>[0]) {
         return tracked(async () => {
@@ -1890,24 +1888,12 @@ export async function createLocalDatasetHost(options: LocalDatasetHostOptions) {
           }
           try {
             const activeSignal = signal(callerSignal);
-            while (true) {
-              activeSignal.throwIfAborted();
-              const pendingOps = unique.flatMap((datasetId) => [
-                ...(activeDatasetOperations.get(datasetId) ?? []),
-              ]);
-              if (pendingOps.length === 0) break;
-              let stopWait: (() => void) | undefined;
-              const aborted = new Promise<void>((resolve) => {
-                const onAbort = () => resolve();
-                stopWait = onAbort;
-                activeSignal.addEventListener("abort", onAbort, { once: true });
-              });
-              try {
-                await Promise.race([Promise.allSettled(pendingOps), aborted]);
-              } finally {
-                if (stopWait) activeSignal.removeEventListener("abort", stopWait);
-              }
-            }
+            activeSignal.throwIfAborted();
+            // The exclusive token prevents new operations joining while these settle.
+            const pendingOps = unique.flatMap((datasetId) => [
+              ...(activeDatasetOperations.get(datasetId) ?? []),
+            ]);
+            if (pendingOps.length) await abortable(Promise.allSettled(pendingOps), activeSignal);
             assertCurrent();
             activeSignal.throwIfAborted();
             return await work({
@@ -2372,7 +2358,7 @@ export async function createLocalDatasetHost(options: LocalDatasetHostOptions) {
                   error.message.includes("retry key")
                 ) {
                   input.assertCurrent();
-                  const callerKey = digest(
+                  const callerKey = sha256Hex(
                     JSON.stringify([intakePrincipal(workspaceId, record.deploymentId), access]),
                   );
                   const receipt = db
@@ -2400,7 +2386,7 @@ export async function createLocalDatasetHost(options: LocalDatasetHostOptions) {
                         return false;
                       }
                       return (
-                        digest(JSON.stringify([prev.revisionSha256, operationId, prevBody])) ===
+                        sha256Hex(JSON.stringify([prev.revisionSha256, operationId, prevBody])) ===
                         receipt.payload_sha256
                       );
                     });
@@ -2427,21 +2413,14 @@ export async function createLocalDatasetHost(options: LocalDatasetHostOptions) {
           changeListeners.clear();
           pending.clear();
           lifetime.abort();
-          // Admitted Collection responses settle within their own deadline and still record their outcomes.
-          await localApps.close();
-          // A withdrawal not sent by now is not sent, so it cannot undo an approval made after reopening.
-          await onServer.close();
-          await Promise.allSettled([...active]);
-          await recovery.close();
-          try {
-            await historyReader.close();
-          } finally {
-            try {
-              await supervisor!.close();
-            } finally {
-              db.close();
-            }
-          }
+          await closeStore(
+            // Admitted Collection responses settle within their own deadline and still record their outcomes.
+            () => localApps.close(),
+            // A withdrawal not sent by now is not sent, so it cannot undo an approval made after reopening.
+            () => onServer.close(),
+            () => Promise.allSettled([...active]),
+            () => recovery.close(),
+          );
         })());
       },
     };
@@ -2637,15 +2616,7 @@ export async function createLocalDatasetHost(options: LocalDatasetHostOptions) {
   } catch (error) {
     closed = true;
     lifetime.abort();
-    try {
-      await historyReader.close();
-    } finally {
-      try {
-        await supervisor?.close();
-      } finally {
-        db.close();
-      }
-    }
+    await closeStore().catch(() => undefined);
     throw error;
   }
 }
@@ -2676,18 +2647,11 @@ async function assertStoreFiles(path: string): Promise<void> {
 // A Collection folder in `.dohc/local`, which only the engine's open
 // prepares. It waits for an open already under way, never starts one, and
 // refuses if the folder still isn't ready.
-async function folderOnceOpened(
+function folderOnceOpened(
   localState: LocalStateWorkspace,
   folder: LocalDatasetFolder,
 ): Promise<string> {
-  try {
-    return await localDatasetFolder(localState, folder);
-  } catch (error) {
-    if (!(error instanceof LocalStateUnavailableError) || error.refusal !== "not-opened")
-      throw error;
-    await localStateOpened(localState);
-    return await localDatasetFolder(localState, folder);
-  }
+  return retryAfterLocalStateOpen(localState, () => localDatasetFolder(localState, folder));
 }
 
 // The folder of the store at `store`, such as OLD_STORE_PATH, once each
@@ -2770,12 +2734,7 @@ const tableCount = (db: DatabaseSync) =>
 // Writes a file's bytes, or a folder's entries, to disk. Windows opens no folder.
 async function flush(path: string, folder = false): Promise<void> {
   if (folder && process.platform === "win32") return;
-  const handle = await openFile(path, folder ? "r" : "r+");
-  try {
-    await handle.sync();
-  } finally {
-    await handle.close();
-  }
+  await syncAndClose(await openFile(path, folder ? "r" : "r+"));
 }
 
 /**

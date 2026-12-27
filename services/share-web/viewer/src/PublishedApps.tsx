@@ -46,24 +46,6 @@ export function PublishedApps({
   onState?: (state: AppsState) => void;
   onPublications?: (publications: readonly PublishedAppItem[], hasMore: boolean) => void;
 }) {
-  return (
-    <PublicationList
-      key={session}
-      session={session}
-      onState={onState}
-      onPublications={onPublications}
-    />
-  );
-}
-function PublicationList({
-  session,
-  onState,
-  onPublications,
-}: {
-  session: string;
-  onState?: (state: AppsState) => void;
-  onPublications?: (publications: readonly PublishedAppItem[], hasMore: boolean) => void;
-}) {
   const [publications, setPublications] = useState<PublishedAppItem[]>([]);
   const [cursor, setCursor] = useState<string | null>(null);
   const [status, setStatus] = useState<"loading" | "ready" | "failed">("loading");

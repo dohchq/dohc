@@ -1,4 +1,4 @@
-import { describe, expect, it, vi } from "vitest";
+import { expect, it, vi } from "vitest";
 import { EngineRequestError, type EngineClient } from "@dohc/workspace-engine-client/daemon";
 import {
   hostedWindowCovers,
@@ -10,10 +10,10 @@ import {
   type ServiceHostedPullPage,
 } from "./serviceHostedReplication.js";
 
-const attachment = (maxPagesPerPull = 3) => ({
+const attachment = () => ({
   relay: { baseUrl: "https://relay.example", bearerToken: "service-credential" },
   identity: { replicationEpoch: "actual-epoch", streamIdentity: "actual-stream" },
-  maxPagesPerPull,
+  maxPagesPerPull: 3,
 });
 let issued = 0;
 const pass = (patch: Partial<HostedSyncMethodResultMap["sync.pullHosted"]> = {}) => ({
@@ -65,8 +65,7 @@ const diverged = () =>
     retry: "no",
   });
 
-function fixture(config = attachment()) {
-  const abort = new AbortController();
+function fixture() {
   const answers: Record<string, () => unknown> = {
     "sync.createHostedReplica": () => ({ hosted: true }),
     "sync.pullHosted": () => pass(),
@@ -91,32 +90,30 @@ function fixture(config = attachment()) {
       workspaceId: "workspace",
       nextRequestId: () => ++requestId,
       deadlineMs: 1000,
-      signal: abort.signal,
+      signal: new AbortController().signal,
       assertCurrent: () => {},
     },
-    config,
+    attachment(),
   );
   return {
     driver,
     sendRequest,
     answers,
-    abort,
     methods: () => sendRequest.mock.calls.map(([request]) => request.method),
   };
 }
 
-describe("hosted attachment", () => {
-  it.each([{ relay: { baseUrl: "http://relay.example", bearerToken: "secret-bearer" } }])(
-    "rejects malformed configuration without echoing credentials: %j",
-    (patch) => {
-      expect(() => parseServiceHostedReplicationConfig({ ...attachment(), ...patch })).toThrow();
-      try {
-        parseServiceHostedReplicationConfig({ ...attachment(), ...patch });
-      } catch (error) {
-        expect(String(error)).not.toContain("secret-bearer");
-      }
-    },
-  );
+it("rejects malformed hosted attachment configuration without echoing credentials", () => {
+  try {
+    parseServiceHostedReplicationConfig({
+      ...attachment(),
+      relay: { baseUrl: "http://relay.example", bearerToken: "secret-bearer" },
+    });
+  } catch (error) {
+    expect(String(error)).not.toContain("secret-bearer");
+    return;
+  }
+  expect.fail("Expected the malformed configuration to be rejected.");
 });
 
 it("creates the hosted replica once under its identity, then commits each pass only after materializing it", async () => {

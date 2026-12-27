@@ -6,7 +6,6 @@ import { type AgentToolsResult } from "../../agents/agentToolCatalog";
 import type {
   AgentsListeningEvent,
   ChatChannelRecord,
-  ChatDispatchPausedEvent,
   PersonalAgent,
   PersonalAgentChange,
   PersonalAgentChangeResult,
@@ -31,15 +30,8 @@ const bridgeMock = {
     settings: SETTINGS,
     source: "stored",
   })),
-  setUserSettings: vi.fn(
-    async (payload: {
-      settings: DesktopUserSettings;
-      base: DesktopUserSettings;
-    }): Promise<DesktopUserSettingsResult> => ({ settings: payload.settings, source: "stored" }),
-  ),
   readChatDispatchPaused: vi.fn(async () => ({ paused: false })),
   onChatDispatchPaused: vi.fn(() => () => undefined),
-  setChatDispatchPaused: vi.fn(async (_event: ChatDispatchPausedEvent) => undefined),
   listChatChannels: vi.fn(
     async (_payload: {
       workspaceId: string;
@@ -47,13 +39,6 @@ const bridgeMock = {
       channels: [],
       fileThreads: [],
     }),
-  ),
-  setChatArchived: vi.fn(
-    async (_payload: {
-      workspaceId: string;
-      channelId: string;
-      state: string;
-    }): Promise<DesktopUserSettingsResult> => ({ settings: SETTINGS, source: "stored" }),
   ),
   readAgentsListening: vi.fn(
     async (_payload: Record<string, never>): Promise<AgentsListeningEvent> => ({ agentIds: [] }),
@@ -121,17 +106,33 @@ const SETTINGS: DesktopUserSettings = {
 };
 
 const detectTools = bridgeMock.detectAgentTools.getMockImplementation()!;
-const listThreads = bridgeMock.listAgentToolThreads.getMockImplementation()!;
-const readSettings = bridgeMock.getUserSettings.getMockImplementation()!;
-const selfTest = bridgeMock.runnerSelfTest.getMockImplementation()!;
 beforeEach(() => {
   vi.clearAllMocks();
-  bridgeMock.getUserSettings.mockImplementation(readSettings);
-  bridgeMock.runnerSelfTest.mockImplementation(selfTest);
   bridgeMock.detectAgentTools.mockImplementation(detectTools);
-  bridgeMock.listAgentToolThreads.mockImplementation(listThreads);
 });
 afterEach(cleanup);
+
+it("clears a picked conversation as soon as its search changes", async () => {
+  const user = userEvent.setup();
+  bridgeMock.listAgentToolThreads.mockResolvedValueOnce({
+    threads: [{ id: "t1", title: "Trip", updatedAt: "2026-12-01T12:01:00Z" }],
+    limit: null,
+  });
+  renderList();
+  await openAgent("Codex");
+  await user.click(screen.getByTestId("agent-page-thread-change"));
+  const conversation = await screen.findByTestId("tool-thread");
+  screen.getByTestId("tool-thread-new").focus();
+  await user.keyboard("{ArrowDown}");
+  expect(document.activeElement).toBe(conversation);
+  const confirm = screen.getByTestId<HTMLButtonElement>("tool-thread-change-confirm");
+  expect(confirm.disabled).toBe(false);
+  await user.type(screen.getByTestId("tool-thread-search"), "City");
+  expect(confirm.disabled).toBe(true);
+  await screen.findByTestId("tool-threads-empty");
+  expect(screen.getByTestId("tool-thread-new").tabIndex).toBe(0);
+  expect(screen.getByTestId("tool-thread-new").getAttribute("aria-checked")).toBe("false");
+});
 
 function renderList(fields: Partial<Parameters<typeof AgentList>[0]> = {}) {
   const onSave = vi.fn(
@@ -145,7 +146,7 @@ function renderList(fields: Partial<Parameters<typeof AgentList>[0]> = {}) {
   const onOrder = vi.fn(async (_order: readonly string[]) => true);
   const onNotice = vi.fn((_message: string, _undo?: () => void) => undefined);
   const list = (more: Partial<Parameters<typeof AgentList>[0]> = {}) => (
-    <WorkspaceSessionProvider workspaceId={more.workspaceId ?? fields.workspaceId ?? "ws-1"}>
+    <WorkspaceSessionProvider workspaceId="ws-1">
       <AgentList
         workspaceId="ws-1"
         workspaceName="Trip"
@@ -162,14 +163,10 @@ function renderList(fields: Partial<Parameters<typeof AgentList>[0]> = {}) {
       />
     </WorkspaceSessionProvider>
   );
-  const { rerender, unmount } = render(list());
+  const { rerender } = render(list());
   return {
     onSave,
-    onOrder,
     onNotice,
-    onError,
-    onOpenSettingsFile,
-    unmount,
     rerender: (more: Partial<Parameters<typeof AgentList>[0]>) => rerender(list(more)),
   };
 }
@@ -205,7 +202,7 @@ async function addClaude() {
   await userEvent.click(screen.getByTestId("agent-add-confirm"));
 }
 
-it("toggles Commands directly with explicit allowShell: false and defaults new Claude/OpenCode agents to allowShell: true", async () => {
+function detectClaudeAndCodex() {
   bridgeMock.detectAgentTools.mockResolvedValue({
     workingDirectory: "C:\\Work",
     tools: [
@@ -225,6 +222,40 @@ it("toggles Commands directly with explicit allowShell: false and defaults new C
       },
     ],
   });
+}
+
+it("does not submit a hidden conversation when switching tools during setup", async () => {
+  detectClaudeAndCodex();
+  bridgeMock.listAgentToolThreads.mockResolvedValueOnce({
+    threads: [{ id: "t1", title: "Trip", updatedAt: "2026-12-01T12:01:00Z" }],
+    limit: null,
+  });
+  const user = userEvent.setup();
+  renderList();
+  await user.click(screen.getByRole("button", { name: "Add agent" }));
+  const setup = async (tool: string) => {
+    const option = screen.getByTestId("agent-runs-with-" + tool);
+    await within(option).findByText("Ready");
+    await user.click(option);
+    await user.click(screen.getByTestId("agent-add-next"));
+  };
+  await setup("claude");
+  await user.click(await screen.findByTestId("tool-thread"));
+  await user.click(screen.getByTestId("agent-add-back"));
+  await setup("codex");
+  await user.type(screen.getByTestId("tool-thread-search"), "City");
+  await user.click(screen.getByTestId("agent-add-back"));
+  await setup("claude");
+  expect(screen.getByTestId<HTMLInputElement>("tool-thread-search").value).toBe("");
+  expect(screen.getByTestId("tool-thread-new").getAttribute("aria-checked")).toBe("true");
+  await user.click(screen.getByTestId("agent-add-confirm"));
+  expect(bridgeMock.chooseAgentToolThread).toHaveBeenCalledWith(
+    expect.objectContaining({ tool: "claude", threadId: null }),
+  );
+});
+
+it("toggles Commands directly with explicit allowShell: false and defaults new Claude/OpenCode agents to allowShell: true", async () => {
+  detectClaudeAndCodex();
   const ada = testAgent({
     name: "Ada",
     launch: { tool: "claude", executable: "C:\\Tools\\claude.exe" },
@@ -381,9 +412,7 @@ const NOVA: PersonalAgent = {
   reach: [],
 };
 const ACCOUNT_KEY = "https://server.test#https://relay.test#user-1";
-function account(
-  agents: readonly PersonalAgent[] = [{ ...GROK, lastActionAtMs: Date.now() - 120_000 }, NOVA],
-): PersonalAgentsAccount {
+function account(agents: readonly PersonalAgent[]): PersonalAgentsAccount {
   return {
     accountKey: ACCOUNT_KEY,
     host: "relay.test",

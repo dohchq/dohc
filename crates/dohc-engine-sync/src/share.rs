@@ -295,6 +295,18 @@ pub fn apply_shared_envelope(
     envelope: &ReplicationEnvelope,
     faults: &dyn FaultInjector,
 ) -> Result<ApplyOutcome<Vec<dohc_engine_domain::AutomationClaim>>, SyncError> {
+    apply_shared(store, boundary, envelope, false, faults)
+}
+
+/// `late`: later ops of the same source may have applied, so the source's
+/// position says nothing about this one.
+pub(crate) fn apply_shared(
+    store: &mut EngineStore,
+    boundary: &ShareBoundary,
+    envelope: &ReplicationEnvelope,
+    late: bool,
+    faults: &dyn FaultInjector,
+) -> Result<ApplyOutcome<Vec<dohc_engine_domain::AutomationClaim>>, SyncError> {
     crate::model::bounded(&boundary.share_id, "share_id must be non-empty and bounded")?;
     // `replicated_source_origin` reads the source after the first `:` of `shared:<shareId>:`.
     if boundary.share_id.contains(':') {
@@ -327,16 +339,17 @@ pub fn apply_shared_envelope(
         &boundary.share_id,
         &source_origin_id,
     )?;
-    if source_origin_seq <= position.applied_origin_seq {
+    if !late && source_origin_seq <= position.applied_origin_seq {
         return Ok(ApplyOutcome::new(ApplyDisposition::Skipped));
     }
-    let dense_seq = position
-        .dense_seq
-        .checked_add(1)
-        .ok_or(SyncError::CoordinateDiverged)?;
     let mut dense = envelope.clone();
+    dense.relay_seq = None;
     dense.origin_id = format!("shared:{}:{}", boundary.share_id, source_origin_id);
-    dense.origin_seq = dense_seq;
+    // After what this copy journaled, which a stop can leave past the position.
+    dense.origin_seq =
+        crate::read_replication_acked_seq(store, &envelope.workspace_id, &dense.origin_id)?
+            .checked_add(1)
+            .ok_or(SyncError::CoordinateDiverged)?;
 
     let mut replay_refusals = Vec::new();
     let mut outcome = apply_envelope_with(store, &dense, faults, |tx, op| {
@@ -513,7 +526,7 @@ pub(crate) fn file_chat_within_grant(path: &str, granted: &ShareGrant) -> bool {
 /// granted PATH.
 ///
 /// Token links carry a serve-time path hint checked against the pinned grant.
-fn enforce_share_view_thread_create(
+pub(crate) fn enforce_share_view_thread_create(
     boundary: &ShareBoundary,
     op: &ReplicationEnvelope,
 ) -> Result<(), SyncError> {
@@ -573,8 +586,8 @@ fn enforce_share_view_thread_create(
 ///
 /// Unresolved denies at every hop. A thread this store does not have, a thread
 /// bound to no file, and a file whose object no longer sits at any path are all
-/// the same answer: the share does not cover this op. A shared file this store
-/// has yet to get is at the path its thread's create was checked by.
+/// the same answer: the share does not cover this op. A pull never brings one
+/// whose shared file this store has yet to get ([`crate::share_comments`]).
 fn enforce_share_view_chat_boundary(
     tx: &Transaction<'_>,
     boundary: &ShareBoundary,
@@ -780,22 +793,7 @@ fn thread_linked_path(
     let Some(object_id) = thread_linked_object(tx, workspace_id, thread_id)? else {
         return Ok(None);
     };
-    let here = object_main_path(tx, workspace_id, &object_id)?;
-    if here.is_some() || !super::relay::received_object_token(&object_id) {
-        return Ok(here);
-    }
-    // The owner's log can hold a comment before the version of the file this
-    // copy is served. Until this copy first gets the file, the path its
-    // thread's create was checked by stands in. A file that has left does not.
-    tx.query_row(
-        "SELECT linked_path_hint FROM chat_threads WHERE workspace_id = ?1 AND thread_id = ?2 \
-           AND NOT EXISTS(SELECT 1 FROM file_objects WHERE workspace_id = ?1 AND object_id = ?3)",
-        params![workspace_id, thread_id, object_id],
-        |row| row.get(0),
-    )
-    .optional()
-    .map(Option::flatten)
-    .map_err(SyncError::corrupt)
+    object_main_path(tx, workspace_id, &object_id)
 }
 
 /// Whether `thread_id` resolves to a channel carrying the granted wire id.

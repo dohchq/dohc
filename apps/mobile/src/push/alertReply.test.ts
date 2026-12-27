@@ -369,17 +369,8 @@ describe("a reply typed in a question's alert", () => {
     Object.assign(f.disk, fault);
     await f.send();
     const alert = f.shown.at(-1);
-    const { store } = f;
     if (alert && !alert.kept && f.alert.says !== null) {
-      const drafts = createDraftStore({ store, held: () => false });
-      const tapped = createTappedReplies({
-        outbox: f.outbox,
-        drafts,
-        generation: async () => DATA.generation,
-      });
-      const stop = tapped.follow({ state: () => f.state, subscribe: () => () => undefined });
-      const data = { ...DATA, owner: alert.owner, reply: REPLY.text, replyId: REPLY.id };
-      tapped.hold({ content: { data }, trigger: null });
+      const tapped = tapOn(f, alert.owner);
       await new Promise((resolve) => setTimeout(resolve, 30));
       // It can be retried, and says so, for as long as the fault lasts.
       if (tapped.words(REPLY.id, f.signIn) === undefined)
@@ -388,7 +379,6 @@ describe("a reply typed in a question's alert", () => {
       tapped.retry([REPLY.id]);
       await vi.waitFor(() => expect(tapped.words(REPLY.id, f.signIn)).toBe(REPLY.text));
       expect(tapped.state()).toEqual({ unread: [], unsaved: null });
-      stop();
     }
     f.disk.failCommits = f.disk.failReads = null;
     f.disk.crash();
@@ -401,12 +391,12 @@ describe("a reply typed in a question's alert", () => {
   });
 
   /** The store of tapped replies over one run of the app, and a tap on this reply's alert. */
-  function tapOn(f: Awaited<ReturnType<typeof phone>>) {
+  function tapOn(f: Awaited<ReturnType<typeof phone>>, owner = ownerOf(f.signIn)) {
     const drafts = createDraftStore({ store: f.store, held: () => false });
     const generation = async () => DATA.generation;
     const tapped = createTappedReplies({ outbox: f.outbox, drafts, generation });
     onTestFinished(tapped.follow({ state: () => f.state, subscribe: () => () => undefined }));
-    const data = { ...DATA, owner: ownerOf(f.signIn), reply: REPLY.text, replyId: REPLY.id };
+    const data = { ...DATA, owner, reply: REPLY.text, replyId: REPLY.id };
     tapped.hold({ content: { data }, trigger: null });
     return tapped;
   }

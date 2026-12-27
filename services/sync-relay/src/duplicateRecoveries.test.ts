@@ -3,8 +3,10 @@ import { afterEach, describe, expect, it } from "vitest";
 import {
   claimWorkspace,
   closeTestStorages,
+  createShare,
   inspect,
   jsonBody,
+  replayNamedShare,
   request,
   storagePath,
   testHandler,
@@ -120,7 +122,18 @@ async function relay() {
         )
         .all(),
     }));
-  return { push, projected };
+  // Someone the owner shares the renamed file and the recovered ones with, reading from the start.
+  const shareId = await createShare(handler, "owner", "workspace", {
+    recipientEmail: "reader@dohc.test",
+    paths: [RECOVERED, "Renamed.md"],
+    access: "edit",
+  });
+  const received = async () => {
+    const page = await handler(request("reader", `/sync/shares/${shareId}/log?since=0`));
+    const { ops } = (await page.json()) as { ops: Parameters<typeof replayNamedShare>[1] };
+    return Object.fromEntries(replayNamedShare(new Map(), ops));
+  };
+  return { push, projected, received };
 }
 
 describe("a recovery that a second replica publishes late", () => {
@@ -136,6 +149,7 @@ describe("a recovery that a second replica publishes late", () => {
     expect(late).toMatchObject({ inserted: 2 });
     expect(late).not.toHaveProperty("refusals");
 
+    expect(await f.received()).toEqual({ "Renamed.md": sha256(SECOND) });
     const projected = f.projected();
     expect(projected.paths).toEqual([{ path: "Renamed.md" }]);
     expect(projected.files).toEqual([{ path: "Renamed.md", blob_sha256: sha256(SECOND) }]);
@@ -161,6 +175,7 @@ describe("a recovery that a second replica publishes late", () => {
     ]);
     await f.push("server-copy", [op(0, creation)]);
     expect(f.projected().paths).toEqual([{ path: null }]);
+    expect(await f.received()).toEqual({});
   });
 
   it("places the numbered copy and its continuation when the first copy's continuation found the path taken too", async () => {

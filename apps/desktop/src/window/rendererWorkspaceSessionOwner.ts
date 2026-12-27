@@ -72,10 +72,7 @@ export class RendererWorkspaceSessionOwner<Sender extends RendererWorkspaceSende
   >;
   readonly #statesBySender = new WeakMap<Sender, SenderState<Sender>>();
   readonly #stateBySenderId = new Map<number, SenderState<Sender>>();
-  readonly #workspaceMembers = new Map<
-    symbol,
-    { readonly workspaceId: string; readonly members: Set<SenderState<Sender>> }
-  >();
+  readonly #workspaceMembers = new Map<symbol, Set<SenderState<Sender>>>();
   readonly #workspaceRetirements = new Map<symbol, Promise<void>>();
   readonly #detachedSenderRetirements = new Map<symbol, Set<Promise<void>>>();
   readonly #sessionAborts = new WeakMap<RendererWorkspaceSession<Sender>, AbortController>();
@@ -126,11 +123,9 @@ export class RendererWorkspaceSessionOwner<Sender extends RendererWorkspaceSende
 
     const session = this.#createSession(state, workspace, rendererDocumentId);
     state.active = session;
-    const membership = this.#workspaceMembers.get(workspace.attachmentId) ?? {
-      workspaceId: workspace.workspaceId,
-      members: new Set<SenderState<Sender>>(),
-    };
-    membership.members.add(state);
+    const membership =
+      this.#workspaceMembers.get(workspace.attachmentId) ?? new Set<SenderState<Sender>>();
+    membership.add(state);
     this.#workspaceMembers.set(workspace.attachmentId, membership);
     return session;
   }
@@ -157,17 +152,8 @@ export class RendererWorkspaceSessionOwner<Sender extends RendererWorkspaceSende
     return session?.rendererDocumentId === rendererDocumentId ? session : undefined;
   }
 
-  isWorkspaceOpen(workspaceId: string): boolean {
-    for (const membership of this.#workspaceMembers.values()) {
-      if (membership.workspaceId === workspaceId && membership.members.size > 0) {
-        return true;
-      }
-    }
-    return false;
-  }
-
   isAttachmentOpen(attachmentId: symbol): boolean {
-    return (this.#workspaceMembers.get(attachmentId)?.members.size ?? 0) > 0;
+    return (this.#workspaceMembers.get(attachmentId)?.size ?? 0) > 0;
   }
 
   retireForReload(sender: Sender, rendererDocumentId: string): Promise<boolean> {
@@ -276,8 +262,7 @@ export class RendererWorkspaceSessionOwner<Sender extends RendererWorkspaceSende
     const generation = ++this.#nextGeneration;
     state.admitted += 1;
     const retired = new AbortController();
-    let session!: RendererWorkspaceSession<Sender>;
-    session = Object.freeze({
+    const session: RendererWorkspaceSession<Sender> = Object.freeze({
       sender: state.sender,
       senderId: state.sender.id,
       workspaceId: workspace.workspaceId,
@@ -379,8 +364,8 @@ export class RendererWorkspaceSessionOwner<Sender extends RendererWorkspaceSende
     state: SenderState<Sender>,
   ): void {
     const membership = this.#workspaceMembers.get(workspace.attachmentId);
-    membership?.members.delete(state);
-    if (membership?.members.size === 0) {
+    membership?.delete(state);
+    if (membership?.size === 0) {
       this.#workspaceMembers.delete(workspace.attachmentId);
     }
   }

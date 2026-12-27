@@ -83,22 +83,8 @@ impl EngineService {
             return Err(workspace_unavailable());
         }
         let cancellation = super::super::request::OperationCancellation::new(&ctx);
-        if ctx.cancel.is_cancelled() {
-            return Err(cancellation.interruption("applied sync"));
-        }
-        if ctx.deadline.is_some_and(|end| Instant::now() >= end) {
-            return Err(WireError::new(
-                ErrorCode::DeadlineExceeded,
-                "applied sync deadline elapsed",
-            ));
-        }
-        let guard = Arc::new(ApplicationOutputGuard {
-            activation_id: registration.activation_id(),
-            registration: registration.clone(),
-            cancel: ctx.cancel.clone(),
-            deadline: ctx.deadline,
-            reservation: Mutex::new(Some(reservation.clone())),
-        });
+        cancellation.check_read(&ctx, "applied sync")?;
+        let guard = Arc::new(registration.output_guard(&ctx, reservation.clone()));
         if !guard.is_current() {
             return Err(workspace_unavailable());
         }

@@ -25,7 +25,7 @@ const refusedChecks = () =>
         .join(" ") ?? [],
   );
 
-import { createHash } from "node:crypto";
+import { sha256Hex as hash } from "@dohc/workspace-core/hash";
 
 import { encodeStateAsUpdate } from "yjs";
 import { createLiveMarkdownRegistrationValidator } from "@dohc/ydoc-projection/live-journal-validation";
@@ -40,7 +40,6 @@ import {
   attachLiveJournalHistory,
   createLiveJournalHistoryAuthority,
 } from "./liveJournalHistory.js";
-const hash = (value: Uint8Array | string) => createHash("sha256").update(value).digest("hex");
 const policy = {
   maxStructVisits: 1_000_000,
   maxValueNodeVisits: 5_000_000,
@@ -51,20 +50,7 @@ const policy = {
   maxIndexOperations: 10_000_000,
 };
 const normalize = createLiveMarkdownRegistrationValidator(policy);
-function publication(
-  f: ReturnType<typeof registered>,
-  id: string,
-  previous = 0,
-  before = f.input.evidence.projectedMarkdownSha256,
-  originSeq = 0,
-  automation?: import("@dohc/live-session-contract/live-authorship").AutomationDeclaration,
-  update?: Uint8Array,
-  agentId = "trip",
-  owner = false,
-  // The owner engine's writer, which may spell the proven state differently
-  // from the relay's.
-  engine = (markdown: string) => markdown,
-) {
+function admitEdit(f: ReturnType<typeof registered>, id: string, accountId: "reader" | "owner") {
   f.doc.gc = false;
   const baselineBytes = new TextEncoder().encode(f.input.evidence.projectedMarkdown);
   f.storage.putBlob({
@@ -73,38 +59,27 @@ function publication(
     content: baselineBytes,
     createdAtMs: 1,
   });
-  const accountId = owner ? "owner" : "reader";
   const captured = f.capture(
-    update ?? f.update("title", id),
+    f.update("title", id),
     id,
-    automation || owner
-      ? { kind: "owner", userId: "owner" }
-      : {
-          kind: "named",
-          userId: "reader",
-          grantId: "grant",
-        },
+    accountId === "owner"
+      ? { kind: "owner", userId: accountId }
+      : { kind: "named", userId: accountId, grantId: "grant" },
   );
   const accepted = f.storage.commitLiveUpdateJournal({
     ...captured,
-    ...(automation
-      ? { trustedAutomation: automation }
-      : { trustedAccount: { accountId, name: owner ? "Owner" : "Reader" } }),
-    metadata: automation
-      ? captured.metadata
-      : {
-          ...captured.metadata,
-          authorContext: {
-            kind: "account",
-            accountId,
-            agent: {
-              agentId,
-              agentName: "Trip",
-              onBehalfOf: "owner",
-              depth: 2,
+    trustedAccount: { accountId, name: accountId === "owner" ? "Owner" : "Reader" },
+    metadata:
+      accountId === "owner"
+        ? captured.metadata
+        : {
+            ...captured.metadata,
+            authorContext: {
+              kind: "account",
+              accountId,
+              agent: { agentId: "trip", agentName: "Trip", onBehalfOf: "owner", depth: 2 },
             },
           },
-        },
   });
   expect(accepted.result).toMatchObject({ kind: "accepted" });
   const receipt = accepted.admitted!.metadata.accepted.receipt;
@@ -116,8 +91,22 @@ function publication(
     checkpoint: bytes,
   });
   if (projected.kind !== "accepted") throw new Error(JSON.stringify(projected));
-  const markdown = new TextEncoder().encode(engine(projected.evidence.projectedMarkdown)),
+  const markdown = new TextEncoder().encode(projected.evidence.projectedMarkdown),
     markdownSha = hash(markdown);
+  return {
+    id,
+    binding: captured.metadata.binding,
+    receipt,
+    bytes,
+    stateSha,
+    markdown,
+    markdownSha,
+  };
+}
+type PriorPublication = { previous: number; before: string; originSeq: number };
+function publication(f: ReturnType<typeof registered>, id: string, prior?: PriorPublication) {
+  const edit = admitEdit(f, id, "reader");
+  const { stateSha, bytes, markdownSha, markdown } = edit;
   for (const [sha, content] of [
     [stateSha, bytes],
     [markdownSha, markdown],
@@ -128,6 +117,19 @@ function publication(
       content,
       createdAtMs: 1,
     });
+  return settlementOp(f, edit, 1, prior);
+}
+function settlementOp(
+  f: ReturnType<typeof registered>,
+  edit: ReturnType<typeof admitEdit>,
+  recordedAtMs: number,
+  { previous, before, originSeq }: PriorPublication = {
+    previous: 0,
+    before: f.input.evidence.projectedMarkdownSha256,
+    originSeq: 0,
+  },
+) {
+  const { id, binding, receipt, stateSha, markdown, markdownSha } = edit;
   const row = f.raw
     .prepare("SELECT * FROM sync_relay_live_update_journal WHERE journal_cursor=?")
     .get(receipt.journalCursor)!;
@@ -143,7 +145,7 @@ function publication(
   const record = {
     settlementId: "",
     relayDatabaseNamespace: namespace,
-    binding: captured.metadata.binding,
+    binding,
     hostCoordinate: {
       hostId: "host",
       hostEpoch: 1,
@@ -179,7 +181,7 @@ function publication(
     markdownDigest: markdownSha,
     sourceStateVectorDigest: hash(`state-vector-${id}`),
     acceptedStateBlobSha256: stateSha,
-    recordedAtMs: 1,
+    recordedAtMs,
     restoreOperationId: null,
   };
   record.settlementId = nativeSettlementId(record);
@@ -187,16 +189,16 @@ function publication(
     momentId: id,
     objectId: document.objectId,
     versionId: "main",
-    path: captured.metadata.binding.currentPath,
+    path: binding.currentPath,
     operation: "write",
-    payloadBeforePath: captured.metadata.binding.currentPath,
-    payloadAfterPath: captured.metadata.binding.currentPath,
+    payloadBeforePath: binding.currentPath,
+    payloadAfterPath: binding.currentPath,
     payloadBeforeContentKind: "text",
     payloadBeforeBlobSha256: before,
     payloadAfterBlobSha256: markdownSha,
     payloadAfterByteLength: markdown.length,
     payloadAfterContentKind: "text",
-    recordedAtMs: 1,
+    recordedAtMs,
     settlementReference: {
       formatVersion: 1,
       recordDigest: settlementRecordDigest(record),
@@ -207,7 +209,7 @@ function publication(
     originSeq,
     opKind: "moment.append",
     payloadJson: stableJsonStringify(payload),
-    recordedAtMs: 1,
+    recordedAtMs,
   };
   return { op, payload, record, receipt, markdownSha };
 }
@@ -262,7 +264,11 @@ it("authenticates full accepted state and publishes exact journal contributors t
         )
         .run(),
     );
-    const second = publication(f, "second", first.receipt.journalCursor, first.markdownSha, 1);
+    const second = publication(f, "second", {
+      previous: first.receipt.journalCursor,
+      before: first.markdownSha,
+      originSeq: 1,
+    });
     await prepare(f, [second.op]);
     expect(append(f, [second.op])).toMatchObject({ inserted: 1 });
     expect(second.op).toMatchObject({
@@ -276,159 +282,157 @@ it("authenticates full accepted state and publishes exact journal contributors t
   }
 });
 
-it.each([true])(
-  "settles the cut before a receipt in the adoption pass, restart=%s",
-  async (restart) => {
-    const f = registered();
-    const history = createLiveJournalHistoryAuthority({
-      namespace: "handover-test",
-      reconciled: true,
-    });
-    attachLiveJournalHistory(f.storage as StorageContext, history);
-    try {
-      f.write((db) =>
-        db
-          .prepare(
-            "INSERT INTO sqlite_sequence(name,seq) VALUES ('sync_relay_live_update_journal',6)",
-          )
-          .run(),
-      );
-      const first = publication(f, "handover");
-      await prepare(f, [first.op]);
-      expect(append(f, [first.op]).settlementRefusals).toBeUndefined();
-      expect(first.receipt.journalCursor).toBe(7);
-      let fileDigest = f.input.evidence.projectedMarkdownSha256,
-        terminal = first.receipt,
-        requestId = 0;
-      let next: ReturnType<typeof publication> | undefined,
-        failSettle = restart,
-        cutSettled = false;
-      const methods: string[] = [];
-      const client = {
-        async sendRequest(input: Parameters<EngineClient["sendRequest"]>[0]) {
-          methods.push(input.method);
-          if (input.method === "liveApplication.register")
-            return { id: input.id, result: { registrationId: 1 } };
-          if (input.method === "liveApplication.ownerState")
-            return {
-              id: input.id,
-              result: {
-                adoptionId: "handover",
-                expectedLocalSequence: 1,
-                throughCursor: null,
-                sessionId: "session",
-              },
-            };
-          if (input.method === "liveApplication.ownerOutbox") {
-            // A collaborator keeps typing while this delivery pass drains the
-            // outbox. The pass reads the empty queue once before the cut, too.
-            if (cutSettled) next ??= publication(f, "typed-through-handover", 7, fileDigest, 1);
-            return {
-              id: input.id,
-              result: { outboxId: null, pendingBytes: 0, state: "active", retryDeliveryId: null },
-            };
-          }
-          expect(input.method).toBe("liveApplication.settle");
-          if (failSettle) {
-            failSettle = false;
-            throw new Error("relay restarted before empty settle");
-          }
-          const empty = terminal.journalCursor === 7;
-          fileDigest = empty ? first.markdownSha : next!.markdownSha;
-          cutSettled = true;
+it("settles the cut before a receipt in the adoption pass after a restart", async () => {
+  const f = registered();
+  const history = createLiveJournalHistoryAuthority({
+    namespace: "handover-test",
+    reconciled: true,
+  });
+  attachLiveJournalHistory(f.storage as StorageContext, history);
+  try {
+    f.write((db) =>
+      db
+        .prepare(
+          "INSERT INTO sqlite_sequence(name,seq) VALUES ('sync_relay_live_update_journal',6)",
+        )
+        .run(),
+    );
+    const first = publication(f, "handover");
+    await prepare(f, [first.op]);
+    expect(append(f, [first.op]).settlementRefusals).toBeUndefined();
+    expect(first.receipt.journalCursor).toBe(7);
+    let fileDigest = f.input.evidence.projectedMarkdownSha256,
+      terminal = first.receipt,
+      requestId = 0;
+    let next: ReturnType<typeof publication> | undefined,
+      failSettle = true,
+      cutSettled = false;
+    const methods: string[] = [];
+    const client = {
+      async sendRequest(input: Parameters<EngineClient["sendRequest"]>[0]) {
+        methods.push(input.method);
+        if (input.method === "liveApplication.register")
+          return { id: input.id, result: { registrationId: 1 } };
+        if (input.method === "liveApplication.ownerState")
           return {
             id: input.id,
             result: {
-              status: "settled",
-              settlement: {
-                settlementId: empty ? null : next!.record.settlementId,
-                previousCursor: 7,
-                terminalCursor: terminal.journalCursor,
-                applicationCount: empty ? 0 : 1,
-                localYDocSequence: empty ? 1 : 2,
-                momentId: empty ? "cut" : "typed-through-handover",
-                markdownDigest: fileDigest,
-                materialized: true,
-                collectionReconcileRequired: false,
-              },
+              adoptionId: "handover",
+              expectedLocalSequence: 1,
+              throughCursor: null,
+              sessionId: "session",
             },
           };
-        },
-        async sendLiveOwnerAdoption(input: Parameters<EngineClient["sendLiveOwnerAdoption"]>[0]) {
+        if (input.method === "liveApplication.ownerOutbox") {
+          // A collaborator keeps typing while this delivery pass drains the
+          // outbox. The pass reads the empty queue once before the cut, too.
+          if (cutSettled)
+            next ??= publication(f, "typed-through-handover", {
+              previous: 7,
+              before: fileDigest,
+              originSeq: 1,
+            });
           return {
             id: input.id,
-            result: {
-              status: "adopted",
-              adoption: {
-                adoptionId: "handover",
-                localYDocSequence: 1,
-                terminalCursor: 7,
-                adoptionReplayed: false,
-              },
-            },
+            result: { outboxId: null, pendingBytes: 0, state: "active", retryDeliveryId: null },
           };
-        },
-        async sendLiveApplication(
-          input: Parameters<EngineClient["sendLiveApplication"]>[0],
-          event: Parameters<EngineClient["sendLiveApplication"]>[1],
-        ) {
-          terminal = event.metadata.accepted.receipt;
-          return {
-            id: input.id,
-            result: {
-              status: "applied",
-              ack: { ...terminal, localYDocSequence: 2, applicationReplayed: false },
-            },
-          };
-        },
-      } as unknown as EngineClient;
-      const consumer = () =>
-        new OwnerCommittedDelivery(f.storage, history, {
-          client,
-          workspace: "handle",
-          host: f.input.host,
-          deadlineMs: 1000,
-          nextRequestId: () => ++requestId,
-          bounds: { maxBytes: 1_000_000, maxEvents: 100 },
-          ownerAdmission: {
-            trustedAccount: () => ({ accountId: "owner", name: "Owner" }),
-            workspaceIds: new Set(["workspace"]),
-            maxEntriesPerDrain: 10,
-            maxBytesPerDrain: 1_000_000,
-            refusals: new OwnerKnownRefusals(),
-            validate: () => {
-              throw new Error("Empty outbox");
+        }
+        expect(input.method).toBe("liveApplication.settle");
+        if (failSettle) {
+          failSettle = false;
+          throw new Error("relay restarted before empty settle");
+        }
+        const empty = terminal.journalCursor === 7;
+        fileDigest = empty ? first.markdownSha : next!.markdownSha;
+        cutSettled = true;
+        return {
+          id: input.id,
+          result: {
+            status: "settled",
+            settlement: {
+              settlementId: empty ? null : next!.record.settlementId,
+              previousCursor: 7,
+              terminalCursor: terminal.journalCursor,
+              applicationCount: empty ? 0 : 1,
+              localYDocSequence: empty ? 1 : 2,
+              momentId: empty ? "cut" : "typed-through-handover",
+              markdownDigest: fileDigest,
+              materialized: true,
+              collectionReconcileRequired: false,
             },
           },
-        });
-      let delivery = consumer();
-      if (restart) {
-        await expect(delivery.drain(f.input.evidence.document)).rejects.toThrow("relay restarted");
-        expect(methods.filter((method) => method === "liveApplication.ownerOutbox")).toHaveLength(
-          1,
-        );
-        expect(methods.at(-1)).toBe("liveApplication.settle");
-        delivery = consumer();
-      }
-      expect(await delivery.drain(f.input.evidence.document)).toMatchObject({
-        kind: "done",
-        terminalReceipt: { journalCursor: 8 },
+        };
+      },
+      async sendLiveOwnerAdoption(input: Parameters<EngineClient["sendLiveOwnerAdoption"]>[0]) {
+        return {
+          id: input.id,
+          result: {
+            status: "adopted",
+            adoption: {
+              adoptionId: "handover",
+              localYDocSequence: 1,
+              terminalCursor: 7,
+              adoptionReplayed: false,
+            },
+          },
+        };
+      },
+      async sendLiveApplication(
+        input: Parameters<EngineClient["sendLiveApplication"]>[0],
+        event: Parameters<EngineClient["sendLiveApplication"]>[1],
+      ) {
+        terminal = event.metadata.accepted.receipt;
+        return {
+          id: input.id,
+          result: {
+            status: "applied",
+            ack: { ...terminal, localYDocSequence: 2, applicationReplayed: false },
+          },
+        };
+      },
+    } as unknown as EngineClient;
+    const consumer = () =>
+      new OwnerCommittedDelivery(f.storage, history, {
+        client,
+        workspace: "handle",
+        host: f.input.host,
+        deadlineMs: 1000,
+        nextRequestId: () => ++requestId,
+        bounds: { maxBytes: 1_000_000, maxEvents: 100 },
+        ownerAdmission: {
+          trustedAccount: () => ({ accountId: "owner", name: "Owner" }),
+          workspaceIds: new Set(["workspace"]),
+          maxEntriesPerDrain: 10,
+          maxBytesPerDrain: 1_000_000,
+          refusals: new OwnerKnownRefusals(),
+          validate: () => {
+            throw new Error("Empty outbox");
+          },
+        },
       });
-      const settledAt = methods.lastIndexOf("liveApplication.settle");
-      expect(methods[settledAt - 1]).toBe("liveApplication.ownerOutbox");
-      expect(methods.slice(settledAt + 1)).toContain("liveApplication.ownerOutbox");
-      expect(next!.payload.payloadBeforeBlobSha256).toBe(first.markdownSha);
-      await delivery.settle(f.input.evidence.document);
-      await prepare(f, [next!.op]);
-      expect(append(f, [next!.op]).settlementRefusals).toBeUndefined();
-      expect(next!.op).toMatchObject({ settlementAdmission: { status: "accepted" } });
-      expect(f.doc.getMap("frontmatter").get("title")).toBe("typed-through-handover");
-      expect(refusedChecks()).toEqual([]);
-    } finally {
-      f.close();
-    }
-  },
-);
+    let delivery = consumer();
+    await expect(delivery.drain(f.input.evidence.document)).rejects.toThrow("relay restarted");
+    expect(methods.filter((method) => method === "liveApplication.ownerOutbox")).toHaveLength(1);
+    expect(methods.at(-1)).toBe("liveApplication.settle");
+    delivery = consumer();
+    expect(await delivery.drain(f.input.evidence.document)).toMatchObject({
+      kind: "done",
+      terminalReceipt: { journalCursor: 8 },
+    });
+    const settledAt = methods.lastIndexOf("liveApplication.settle");
+    expect(methods[settledAt - 1]).toBe("liveApplication.ownerOutbox");
+    expect(methods.slice(settledAt + 1)).toContain("liveApplication.ownerOutbox");
+    expect(next!.payload.payloadBeforeBlobSha256).toBe(first.markdownSha);
+    await delivery.settle(f.input.evidence.document);
+    await prepare(f, [next!.op]);
+    expect(append(f, [next!.op]).settlementRefusals).toBeUndefined();
+    expect(next!.op).toMatchObject({ settlementAdmission: { status: "accepted" } });
+    expect(f.doc.getMap("frontmatter").get("title")).toBe("typed-through-handover");
+    expect(refusedChecks()).toEqual([]);
+  } finally {
+    f.close();
+  }
+});
 it.each([
   ["scope", "record-namespace"],
   ["authors", "client-authors"],
@@ -436,7 +440,7 @@ it.each([
 ])("consumes forged %s proof without changing current content", async (field, check) => {
   const f = registered({ deployment: true });
   try {
-    const first = publication(f, "first", 0, f.input.evidence.projectedMarkdownSha256, 0);
+    const first = publication(f, "first");
     const payload = structuredClone(first.payload) as Record<string, unknown>,
       reference = payload.settlementReference as {
         record: Record<string, unknown>;
@@ -519,35 +523,8 @@ it("refuses a different full CRDT state even when its Markdown projection is unc
 it("refuses new live updates when the account is full, while letting already-admitted edits upload settlement blobs and settle", async () => {
   const f = registered({ deployment: true });
   try {
-    f.doc.gc = false;
-    const baselineBytes = new TextEncoder().encode(f.input.evidence.projectedMarkdown);
-    f.storage.putBlob({
-      workspaceId: "workspace",
-      sha256: hash(baselineBytes),
-      content: baselineBytes,
-      createdAtMs: 1,
-    });
-    // Admit one live edit while the account is unlimited.
-    const firstCaptured = f.capture(f.update("title", "before-cap"), "before-cap", {
-      kind: "owner",
-      userId: "owner",
-    });
-    const accepted = f.storage.commitLiveUpdateJournal({
-      ...firstCaptured,
-      trustedAccount: { accountId: "owner", name: "Owner" },
-    });
-    expect(accepted.result).toMatchObject({ kind: "accepted" });
-    const receipt = accepted.admitted!.metadata.accepted.receipt;
-    const stateBytes = encodeStateAsUpdate(f.doc);
-    const stateSha = hash(stateBytes);
-    const projected = normalize({
-      document: f.input.evidence.document,
-      currentPath: firstCaptured.metadata.binding.currentPath,
-      checkpoint: stateBytes,
-    });
-    if (projected.kind !== "accepted") throw new Error(JSON.stringify(projected));
-    const markdownBytes = new TextEncoder().encode(projected.evidence.projectedMarkdown);
-    const markdownSha = hash(markdownBytes);
+    const edit = admitEdit(f, "before-cap", "owner");
+    const { receipt, bytes: stateBytes, stateSha, markdown: markdownBytes, markdownSha } = edit;
 
     // Downgrade the owner to a 1-byte storage cap before settlement blobs upload.
     (f.storage as StorageContext).tx(() =>
@@ -653,77 +630,7 @@ it("refuses new live updates when the account is full, while letting already-adm
       }).alreadyHad,
     ).toBe(false);
 
-    const row = f.raw
-      .prepare("SELECT * FROM sync_relay_live_update_journal WHERE journal_cursor=?")
-      .get(receipt.journalCursor)!;
-    const namespace = String(row.relay_database_namespace);
-    const document = f.input.evidence.document;
-    const acceptedEventCount = Number(row.accepted_event_count);
-    const record = {
-      settlementId: "",
-      relayDatabaseNamespace: namespace,
-      binding: firstCaptured.metadata.binding,
-      hostCoordinate: {
-        hostId: "host",
-        hostEpoch: 1,
-        instanceId: "instance",
-        connectionId: "connection",
-      },
-      previousCursor: 0,
-      terminalCursor: receipt.journalCursor,
-      previousYdocSequence: 0,
-      localYdocSequence: 1,
-      applicationCount: acceptedEventCount,
-      nativeIntervalDigest: hash("native-interval-before-cap"),
-      acceptedEventCount,
-      acceptedIntervalDigest: hash(
-        JSON.stringify([
-          "live-settlement-accepted-interval-v1",
-          [
-            namespace,
-            document.workspaceId,
-            document.mainVersionId,
-            document.objectId,
-            document.lineageClaimId,
-          ],
-          [0, 0, initialAcceptedHistoryDigest(namespace, document)],
-          [acceptedEventCount, receipt.journalCursor, row.accepted_evidence_digest],
-        ]),
-      ),
-      momentId: "before-cap",
-      markdownDigest: markdownSha,
-      sourceStateVectorDigest: hash("state-vector-before-cap"),
-      acceptedStateBlobSha256: stateSha,
-      recordedAtMs: 2,
-      restoreOperationId: null,
-    };
-    record.settlementId = nativeSettlementId(record);
-    const payload = {
-      momentId: "before-cap",
-      objectId: document.objectId,
-      versionId: "main",
-      path: firstCaptured.metadata.binding.currentPath,
-      operation: "write",
-      payloadBeforePath: firstCaptured.metadata.binding.currentPath,
-      payloadAfterPath: firstCaptured.metadata.binding.currentPath,
-      payloadBeforeContentKind: "text",
-      payloadBeforeBlobSha256: f.input.evidence.projectedMarkdownSha256,
-      payloadAfterBlobSha256: markdownSha,
-      payloadAfterByteLength: markdownBytes.length,
-      payloadAfterContentKind: "text",
-      recordedAtMs: 2,
-      settlementReference: {
-        formatVersion: 1,
-        recordDigest: settlementRecordDigest(record),
-        record,
-      },
-    };
-    const op = {
-      originSeq: 0,
-      opKind: "moment.append",
-      payloadJson: stableJsonStringify(payload),
-      recordedAtMs: 2,
-    };
+    const { op } = settlementOp(f, edit, 2);
     await prepare(f, [op]);
     expect(append(f, [op])).toMatchObject({ inserted: 1 });
     expect(op).toMatchObject({ settlementAdmission: { status: "accepted" } });
@@ -739,10 +646,13 @@ it("starts the first settlement after a Stop from the owner's save, looked up by
     const first = publication(f, "first");
     await prepare(f, [first.op]);
     append(f, [first.op]);
-    const next = publication(f, "after-resume", first.receipt.journalCursor, "", 1);
+    const next = publication(f, "after-resume", {
+      previous: first.receipt.journalCursor,
+      before: "",
+      originSeq: 1,
+    });
     next.payload.payloadBeforeBlobSha256 = next.markdownSha;
     next.op.payloadJson = stableJsonStringify(next.payload);
-    next.op.originSeq = 1;
     const path = first.record.binding.currentPath;
     f.storage.appendLogBatch({
       workspaceId: "workspace",

@@ -8,14 +8,9 @@ import { answerChatParse, type ChatParseRequest } from "./chatMarkdownParse";
 import { CHAT_PARSE_DEADLINE_MS } from "./chatMarkdownWorker";
 
 vi.mock("../bridge", () => ({ bridge: vi.fn() }));
-vi.mock("./chatMarkdownParse", async (original) => {
-  const actual = await original<typeof import("./chatMarkdownParse")>();
-  return { ...actual, parseChatMarkdown: vi.fn(actual.parseChatMarkdown) };
-});
 
-let workerMode: "answer" | "hang" | "crash" | "hold" = "answer";
+let workerMode: "answer" | "hang" = "answer";
 const workers: FakeWorker[] = [];
-const held: Array<() => void> = [];
 class FakeWorker {
   onmessage: ((event: { data: unknown }) => void) | null = null;
   onerror: ((event: unknown) => void) | null = null;
@@ -25,13 +20,8 @@ class FakeWorker {
   }
   postMessage(data: ChatParseRequest) {
     if (workerMode === "hang") return;
-    if (workerMode === "crash") {
-      queueMicrotask(() => this.onerror?.(new Event("error")));
-      return;
-    }
     const answer = structuredClone(answerChatParse(data));
-    if (workerMode === "hold") held.push(() => this.onmessage?.({ data: answer }));
-    else queueMicrotask(() => this.onmessage?.({ data: answer }));
+    queueMicrotask(() => this.onmessage?.({ data: answer }));
   }
   terminate() {
     this.terminated = true;
@@ -47,7 +37,6 @@ afterEach(() => {
   vi.clearAllMocks();
   vi.useRealTimers();
   workerMode = "answer";
-  held.length = 0;
 });
 
 const CANDIDATES: MentionCandidate[] = [
@@ -55,8 +44,8 @@ const CANDIDATES: MentionCandidate[] = [
   { id: "agent", kind: "agent", handle: "agent", label: "Claude Code" },
 ];
 
-function renderBody(body: string, extra: Partial<Parameters<typeof ChatMarkdown>[0]> = {}) {
-  return render(<ChatMarkdown body={body} candidates={CANDIDATES} testId="body" {...extra} />);
+function renderBody(body: string) {
+  return render(<ChatMarkdown body={body} candidates={CANDIDATES} testId="body" />);
 }
 
 // The external open waits on the confirm gate, a microtask after the click.
@@ -96,7 +85,7 @@ describe("ChatMarkdown", () => {
   });
 
   describe("bodies the main thread does not parse", () => {
-    const long = (unit: string, size = 1500) => unit.repeat(Math.ceil(size / unit.length));
+    const long = (unit: string, size: number) => unit.repeat(Math.ceil(size / unit.length));
 
     it("keep their words when the worker runs past its deadline, and a new worker takes the next body", async () => {
       vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });

@@ -10,22 +10,15 @@ import type {
   EngineWorkspace,
   EngineWorkspaceSessions,
 } from "@dohc/workspace-engine-client/daemon";
+import { byteToCharOffset } from "./workspaceSearch";
 import type { WorkspaceSearchEngineInput } from "./workspaceSearchOwner";
 
 export interface WorkspaceSearchDaemonReader {
   queryPage(params: SearchQueryPageParams): Promise<JsonValue>;
 }
 
-export interface QueryWorkspaceSearchDaemonInput extends Omit<
-  WorkspaceSearchEngineInput,
-  "isCurrent" | "signal"
-> {
+interface QueryWorkspaceSearchDaemonInput extends Omit<WorkspaceSearchEngineInput, "signal"> {
   daemon: WorkspaceSearchDaemonReader;
-  isCurrent: () => boolean;
-}
-
-function utf8ByteOffsetToUtf16(bytes: Buffer, byteOffset: number): number {
-  return bytes.subarray(0, Math.min(Math.max(byteOffset, 0), bytes.length)).toString("utf8").length;
 }
 
 function rendererSearchResult(result: SearchResult): SearchResult {
@@ -34,8 +27,8 @@ function rendererSearchResult(result: SearchResult): SearchResult {
     ...result,
     // The Rust search runtime returns UTF-8 byte offsets. The renderer
     // indexes JavaScript strings in UTF-16 code units.
-    matchStart: utf8ByteOffsetToUtf16(previewBytes, result.matchStart),
-    matchEnd: utf8ByteOffsetToUtf16(previewBytes, result.matchEnd),
+    matchStart: byteToCharOffset(result.preview, previewBytes, result.matchStart),
+    matchEnd: byteToCharOffset(result.preview, previewBytes, result.matchEnd),
   };
 }
 

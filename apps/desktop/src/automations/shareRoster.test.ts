@@ -69,29 +69,20 @@ const ana: ListedGrant = {
   access: "edit",
 };
 
-type Page = { status: number; body: unknown } | Error;
-
-function relay(pages: Record<string, Page>) {
-  return vi.fn(async (path: string) => {
-    const page = pages[path];
-    if (page === undefined) throw new Error(`unexpected ${path}`);
-    if (page instanceof Error) throw page;
-    return page.body !== null && typeof page.body === "object" && "granted" in page.body
-      ? { ...page, body: { granterUserId, granterEmail, ...page.body } }
-      : page;
+async function listed(shares: { granted: unknown[] }): Promise<RosterListing> {
+  const answer = await listRosterGrants(WORKSPACE, async (path) => {
+    switch (path) {
+      case "/sync/shares?workspaceId=ws-trip":
+        return { status: 200, body: { granterUserId, granterEmail, ...shares } };
+      case "/sync/ws-trip/shares/links":
+        return { status: 200, body: { ok: true, links: [] } };
+      case "/sync/ws-trip/webhooks":
+        // Older servers do not list canvas list folders.
+        return { status: 404, body: {} };
+      default:
+        throw new Error("unexpected " + path);
+    }
   });
-}
-
-async function listed(shares: unknown): Promise<RosterListing> {
-  const answer = await listRosterGrants(
-    WORKSPACE,
-    relay({
-      "/sync/shares?workspaceId=ws-trip": { status: 200, body: shares },
-      "/sync/ws-trip/shares/links": { status: 200, body: { ok: true, links: [] } },
-      // A server that doesn't list canvas list folders, as an older one.
-      "/sync/ws-trip/webhooks": { status: 404, body: {} },
-    }),
-  );
   if (answer.kind !== "answered") throw new Error("the relay answered every request");
   return answer.listing;
 }
@@ -209,9 +200,20 @@ describe("roster from the relay's listings", () => {
   });
 });
 
+function rosterDefaults(store: ReturnType<typeof createRegistryStore>) {
+  return {
+    findWorkspace: store.find,
+    saveRoster: store.setShareRoster,
+    markRosterPulled: store.markShareRosterPulled,
+    localUserId: async () => null,
+    localPersonId: async () => null,
+    syncHistory: async () => "never-synced" as const,
+    logError: () => {},
+  };
+}
+
 describe("keeping the roster current", () => {
   let store: ReturnType<typeof createRegistryStore>;
-  let now: number;
 
   beforeEach(async () => {
     vi.useFakeTimers();
@@ -223,7 +225,6 @@ describe("keeping the roster current", () => {
       mode: "local-first",
       remote,
     });
-    now = 1_000_000;
   });
 
   afterEach(() => {
@@ -248,28 +249,19 @@ describe("keeping the roster current", () => {
 
   function rosters(
     listRoster: (workspace: RegistryEntry) => Promise<RosterAnswer>,
-    save = store.setShareRoster,
-    markRosterPulled = store.markShareRosterPulled,
-    context = (): unknown => null,
+    overrides: Partial<
+      Pick<Parameters<typeof createShareRosters>[0], "markRosterPulled" | "context">
+    > = {},
   ) {
-    const logError = vi.fn();
     const list = vi.fn(listRoster);
-    const saveRoster = vi.fn(save);
     return {
       list,
-      logError,
-      saveRoster,
       rosters: createShareRosters({
-        findWorkspace: store.find,
-        context,
-        saveRoster,
-        markRosterPulled,
+        ...rosterDefaults(store),
+        context: () => null,
+        ...overrides,
         listRoster: list,
-        localUserId: async () => null,
-        localPersonId: async () => null,
-        syncHistory: async () => "never-synced",
-        logError,
-        nowMs: () => now,
+        nowMs: () => 1_000_000,
       }),
     };
   }
@@ -278,15 +270,9 @@ describe("keeping the roster current", () => {
     const answer = deferred<RosterAnswer>();
     const said: string[] = [];
     const r = createShareRosters({
-      findWorkspace: store.find,
+      ...rosterDefaults(store),
       context: () => 1,
-      saveRoster: store.setShareRoster,
-      markRosterPulled: store.markShareRosterPulled,
       listRoster: () => answer.promise,
-      localUserId: async () => null,
-      localPersonId: async () => null,
-      syncHistory: async () => "never-synced",
-      logError: () => {},
       onChanged: (id) => said.push(`changed ${id}`),
       onListed: (id) => said.push(`listed ${id}`),
     });
@@ -301,12 +287,7 @@ describe("keeping the roster current", () => {
     let generation = 1;
     const context = () => generation;
     const listing = { grants: [ana], links: [], formerGrants: [], endedGrants: [] };
-    const { rosters: r, list } = rosters(
-      async () => ({ kind: "answered", listing }),
-      undefined,
-      undefined,
-      context,
-    );
+    const { rosters: r, list } = rosters(async () => ({ kind: "answered", listing }), { context });
     const read = () => syncedLiveReloadRoster(WORKSPACE, r, context);
     expect(await read()).toMatchObject({ kind: "owner" });
     expect(await read()).toMatchObject({ kind: "owner" });
@@ -368,14 +349,8 @@ describe("keeping the roster current", () => {
     const list = vi.fn(listRoster);
     const onRoomListed = vi.fn();
     const r = createShareRosters({
-      findWorkspace: store.find,
-      saveRoster: store.setShareRoster,
-      markRosterPulled: store.markShareRosterPulled,
+      ...rosterDefaults(store),
       listRoster: list,
-      localUserId: async () => null,
-      localPersonId: async () => null,
-      syncHistory: async () => "never-synced",
-      logError: vi.fn(),
       onRoomListed: (workspaceId) => onRoomListed(workspaceId),
       nowMs: () => Date.now(),
     });
@@ -483,18 +458,12 @@ describe("keeping the roster current", () => {
       const woken = new Map<string, Array<() => void>>();
       const listed: Array<{ atMs: number }> = [];
       const r = createShareRosters({
-        findWorkspace: store.find,
-        saveRoster: store.setShareRoster,
-        markRosterPulled: store.markShareRosterPulled,
+        ...rosterDefaults(store),
         listRoster: async () => {
           listed.push({ atMs: Date.now() });
           await new Promise((resolve) => setTimeout(resolve, LIST_MS));
           return { kind: "answered", listing: usable };
         },
-        localUserId: async () => null,
-        localPersonId: async () => null,
-        syncHistory: async () => "never-synced",
-        logError: vi.fn(),
         onRoomListed: (workspaceId) => {
           for (const wake of woken.get(workspaceId)?.splice(0) ?? []) wake();
         },
@@ -596,14 +565,12 @@ describe("keeping the roster current", () => {
   it("refuses the pull when the mark cannot be saved, and names the write", async () => {
     seed();
     let fail = true;
-    const { rosters: r } = rosters(
-      async () => failing,
-      store.setShareRoster,
-      (id) => {
+    const { rosters: r } = rosters(async () => failing, {
+      markRosterPulled(id) {
         if (fail) throw new Error("disk full");
         store.markShareRosterPulled(id);
       },
-    );
+    });
     expect(() => r.pullStarting(WORKSPACE)).toThrow(
       "dohc did not pull because it could not save the share roster's pull mark to the workspace registry: disk full",
     );
@@ -634,14 +601,10 @@ describe("a shared workspace forgotten and attached again", () => {
     const listing = { grants: [ana], links: [], formerGrants: [], endedGrants: [] };
     let now = 0;
     const rosters = createShareRosters({
-      findWorkspace: store.find,
-      saveRoster: store.setShareRoster,
-      markRosterPulled: store.markShareRosterPulled,
+      ...rosterDefaults(store),
       listRoster: async () => ({ kind: "answered", listing }),
       localUserId: async () => "u-owner",
-      localPersonId: async () => null,
       syncHistory: (workspace) => readSyncHistory(workspace.rootPath),
-      logError: vi.fn(),
       nowMs: () => now,
     });
     const check = async () =>

@@ -1,25 +1,18 @@
+import { isRecord } from "@dohc/workspace-core/records";
 import { readBoundedJson } from "@dohc/service-http";
-import { opaqueLinkRefusal, relayLinkRefusal } from "./linkRefusal";
+import { responseHeaders } from "./appBackendProxy";
+import { opaqueLinkRefusal, relayLinkRefusal, unavailableLinkRefusal } from "./linkRefusal";
 import {
   parseAppCollectionCreateRequest,
   parseAppCollectionReadQuery,
   APP_COLLECTION_REQUEST_BYTES,
 } from "@dohc/security-contract/app-publication";
-const record = (value: unknown): value is Record<string, unknown> =>
-  !!value && typeof value === "object" && !Array.isArray(value);
-const responseHeaders = {
-  "cache-control": "private, no-store",
-  "cross-origin-resource-policy": "same-origin",
-  "x-content-type-options": "nosniff",
-};
 
 export async function forwardAppCollection(input: {
   request: Request;
   relayUrl: string;
   publicationId: string;
   authorityRevision: number;
-  capability: string;
-  profileSecret: string;
   signal: AbortSignal;
   fetchRelay(request: Request): Promise<Response>;
 }): Promise<Response> {
@@ -30,7 +23,7 @@ export async function forwardAppCollection(input: {
   } catch {
     return opaqueLinkRefusal();
   }
-  if (!record(body) || typeof body.id !== "string" || !/^[A-Za-z0-9_-]{1,64}$/.test(body.id))
+  if (!isRecord(body) || typeof body.id !== "string" || !/^[A-Za-z0-9_-]{1,64}$/.test(body.id))
     return opaqueLinkRefusal();
   const keys = Object.keys(body).sort().join(),
     url = new URL(`/sync/link/app-publications/${input.publicationId}/collection`, input.relayUrl);
@@ -41,9 +34,6 @@ export async function forwardAppCollection(input: {
       if (
         !["id,limit,op", "afterPath,id,limit,op"].includes(keys) ||
         typeof body.limit !== "number" ||
-        !Number.isSafeInteger(body.limit) ||
-        body.limit < 1 ||
-        body.limit > 100 ||
         (body.afterPath !== undefined && typeof body.afterPath !== "string")
       )
         return opaqueLinkRefusal();
@@ -68,6 +58,7 @@ export async function forwardAppCollection(input: {
   } catch {
     return opaqueLinkRefusal();
   }
+  const lostReply = method === "GET" ? opaqueLinkRefusal : unavailableLinkRefusal;
   let relay: Response;
   try {
     relay = await input.fetchRelay(
@@ -78,20 +69,18 @@ export async function forwardAppCollection(input: {
         redirect: "manual",
         signal: input.signal,
         headers: {
-          authorization: `LinkCapability ${input.capability}`,
-          "x-dohc-link-profile-secret": input.profileSecret,
           ...(payload ? { "content-type": "application/json" } : {}),
         },
       }),
     );
   } catch {
-    return opaqueLinkRefusal();
+    return lostReply();
   }
   try {
     if (relay.status !== 200 || relay.redirected || relay.headers.has("location"))
       return await relayLinkRefusal(relay, input.signal);
     const value = await readBoundedJson(relay, 1024 * 1024, input.signal);
-    if (!record(value)) return opaqueLinkRefusal();
+    if (!isRecord(value)) return lostReply();
     if (method === "GET") {
       if (
         Object.keys(value).sort().join() !== "nextPath,records" ||
@@ -102,11 +91,11 @@ export async function forwardAppCollection(input: {
         return opaqueLinkRefusal();
       for (const row of value.records)
         if (
-          !record(row) ||
+          !isRecord(row) ||
           Object.keys(row).sort().join() !== "fields,path,recordId" ||
           typeof row.path !== "string" ||
           (row.recordId !== null && typeof row.recordId !== "string") ||
-          !record(row.fields)
+          !isRecord(row.fields)
         )
           return opaqueLinkRefusal();
     } else if (
@@ -118,11 +107,11 @@ export async function forwardAppCollection(input: {
       ) ||
       !Number.isSafeInteger(value.acceptedAtMs)
     )
-      return opaqueLinkRefusal();
+      return lostReply();
     input.signal.throwIfAborted();
     return Response.json(value, { headers: responseHeaders });
   } catch {
-    return opaqueLinkRefusal();
+    return lostReply();
   } finally {
     await relay.body?.cancel().catch(() => {});
   }

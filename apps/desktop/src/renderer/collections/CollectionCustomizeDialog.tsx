@@ -1,7 +1,7 @@
 import { X } from "lucide-react";
-import { useEffect, useRef, useState } from "react";
+import { useEffect, useRef } from "react";
 import { Overlay } from "../Overlay";
-import { AUTOMATIONS_FILE } from "./AutomationsPanel";
+import { AUTOMATIONS_FILE } from "./AutomationParts";
 import { CopyField } from "../ui/CopyButton";
 import { IconButton, SecondaryButton } from "../ui/controls";
 
@@ -23,21 +23,10 @@ export function CollectionCustomizeDialog(props: {
   onOpenFile: (path: string) => void;
   onClose: () => void;
 }) {
-  // What opened this dialog, read before Close takes focus. Dismissing it
-  // returns focus there; a menu item inside a closed <details> hands it to
-  // that menu's summary. Open moves on to the file's tab, so focus goes with it.
-  const [opener] = useState(() =>
-    document.activeElement instanceof HTMLElement ? document.activeElement : null,
-  );
-  const dismiss = () => {
-    props.onClose();
-    const summary = opener?.closest("details:not([open])")?.querySelector("summary");
-    (summary ?? opener)?.focus();
-  };
   const closeRef = useRef<HTMLButtonElement | null>(null);
   useEffect(() => closeRef.current?.focus(), []);
   return (
-    <Overlay onClose={dismiss}>
+    <Overlay onClose={props.onClose}>
       <div
         role="dialog"
         aria-modal="true"
@@ -52,7 +41,7 @@ export function CollectionCustomizeDialog(props: {
           >
             {`Customize ${props.name}`}
           </h2>
-          <IconButton ref={closeRef} aria-label="Close" title="Close" onClick={dismiss}>
+          <IconButton ref={closeRef} aria-label="Close" title="Close" onClick={props.onClose}>
             <X size={14} aria-hidden />
           </IconButton>
         </div>

@@ -3,7 +3,7 @@ use super::{
     ACTOR_SLICE_BUDGET, Prepared, SETTLE_TO_INDEX_BUDGET, Staged, Work, defer_sources, gc_step,
     now_ms, prepare_batch, reseed_step, seed_step, stage_batch,
 };
-use dohc_engine_storage::{EngineStore, NoFaults, StorageError};
+use dohc_engine_storage::{EngineStore, StorageError};
 use std::sync::{Arc, Mutex, mpsc};
 use std::thread::JoinHandle;
 use std::time::{Duration, Instant};
@@ -12,14 +12,6 @@ use std::time::{Duration, Instant};
 pub struct LinkDrainMetrics {
     #[cfg(test)]
     pub(crate) worker_starts: u64,
-    #[cfg(test)]
-    pub(crate) timer_starts: u64,
-    #[cfg(test)]
-    pub(crate) idle_slots: u64,
-    #[cfg(test)]
-    pub(crate) worker_starts_at_publication: Option<u64>,
-    #[cfg(test)]
-    pub(crate) actor_batches_at_publication: Option<u64>,
     pub actor_batches: u64,
     pub max_actor_us: u64,
     pub total_actor_us: u64,
@@ -44,10 +36,6 @@ pub struct DrainWorker {
     staged: std::collections::VecDeque<Staged>,
     retry_at: Instant,
     metrics: SharedMetrics,
-    #[cfg(test)]
-    measurement_initialized: bool,
-    #[cfg(test)]
-    phase: &'static str,
 }
 impl DrainWorker {
     pub fn new(metrics: SharedMetrics) -> std::io::Result<Self> {
@@ -82,10 +70,6 @@ impl DrainWorker {
             staged: std::collections::VecDeque::new(),
             retry_at: Instant::now(),
             metrics,
-            #[cfg(test)]
-            measurement_initialized: false,
-            #[cfg(test)]
-            phase: "prepare",
         })
     }
     pub fn waiting_for_parser(&self) -> bool {
@@ -108,15 +92,6 @@ impl DrainWorker {
         #[cfg(feature = "fault-injection")]
         let mut phase =
             dohc_engine_storage::capture_phase::Phase::new("link_drain_tick", None, 0, true);
-        #[cfg(test)]
-        {
-            if !self.measurement_initialized {
-                super::tests::observe_checkpoints(store);
-                self.measurement_initialized = true;
-            }
-            super::tests::begin_tick_measurement();
-            self.phase = "prepare";
-        }
         let began = Instant::now();
         let delay = self.tick_inner(store);
         let mut m = self
@@ -128,8 +103,6 @@ impl DrainWorker {
         m.max_actor_us = m.max_actor_us.max(us);
         m.total_actor_us = m.total_actor_us.saturating_add(us);
         m.over_budget_batches += u64::from(us > ACTOR_SLICE_BUDGET.as_micros() as u64);
-        #[cfg(test)]
-        super::tests::report_slow_tick(Duration::from_micros(us), self.phase);
         #[cfg(feature = "fault-injection")]
         {
             phase.field("actor_us", us);
@@ -182,11 +155,7 @@ impl DrainWorker {
     }
     fn step(&mut self, store: &mut EngineStore) -> Result<Duration, StorageError> {
         if !self.staged.is_empty() {
-            #[cfg(test)]
-            {
-                self.phase = "stage";
-            }
-            let certified = stage_batch(&mut self.staged, store, &NoFaults)?;
+            let certified = stage_batch(&mut self.staged, store)?;
             let mut m = self
                 .metrics
                 .lock()
@@ -219,10 +188,6 @@ impl DrainWorker {
         } else {
             // Obsolete generations are invisible to readers. Drain pending
             // sources first; cleanup runs only with no parse or staging active.
-            #[cfg(test)]
-            {
-                self.phase = "cleanup";
-            }
             if gc_step(store)? || reseed_step(store)? {
                 return Ok(Duration::ZERO);
             }

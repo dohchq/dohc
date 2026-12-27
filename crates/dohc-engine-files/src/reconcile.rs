@@ -112,6 +112,9 @@ pub struct Respelling {
     /// none, or when several old spellings now reach this one file, so none of
     /// them alone is the file.
     pub seen_sha256: Option<String>,
+    /// Whether those bytes were past the size History keeps, so it holds an
+    /// older version instead.
+    pub seen_outgrown: bool,
 }
 
 /// A reconcile plan: the ordered capture ops plus the generation transition.
@@ -136,6 +139,9 @@ pub struct ReconcilePlan {
     pub respelled_retires: BTreeMap<String, Respelling>,
     /// What each retired path held when capture last saw its file.
     pub removed_sha256: BTreeMap<String, String>,
+    /// What each changed file now past the size History keeps held when
+    /// capture last saw it.
+    pub outgrown_from: BTreeMap<String, String>,
     /// The files the scan found moved, as new path to old path. Each new
     /// path's ingest is followed at once by its old path's retire, and the
     /// two apply as one move.
@@ -262,6 +268,7 @@ impl ReconcilePlan {
                             path: stored,
                             sha256,
                             seen_sha256: None,
+                            seen_outgrown: false,
                         },
                     );
                 }
@@ -311,6 +318,7 @@ impl ReconcilePlan {
             unconfirmed_removed: diff.unconfirmed_removed,
             respelled_retires,
             removed_sha256: BTreeMap::new(),
+            outgrown_from: BTreeMap::new(),
             moves,
             file_identities,
             degraded,
@@ -381,7 +389,7 @@ fn include_disk_markers(
                 let Some(name) = name.to_str().filter(|name| is_access_marker(name)) else {
                     continue;
                 };
-                let path = folder.join(name).to_string_lossy().replace('\\', "/");
+                let path = crate::scan::display(&folder.join(name));
                 if !entry.file_type().map_err(io)?.is_file()
                     || listing
                         .files
@@ -726,7 +734,6 @@ fn stored_name_among(
 pub struct ReconcileController {
     manifest: ScanManifest,
     generation: ScanGeneration,
-    dirty: bool,
     dirty_epoch: u64,
     full_dirty: bool,
     full_dirty_epoch: u64,
@@ -748,6 +755,9 @@ pub struct ReconcileController {
     /// Acknowledged non-owned paths still too large for either capture format.
     /// Never persisted or used as a source of content or stat hints.
     oversized: BTreeSet<String>,
+    /// Manifest paths last seen holding a file past the size History keeps,
+    /// where the entry has the smaller one capture recorded. Never persisted.
+    grown: BTreeSet<String>,
     /// Folded collision keys across `manifest`, `retire_candidates`, and
     /// `oversized`, refcounted so scoped checks catch case/NFC variants in O(1).
     collision_counts: BTreeMap<String, usize>,
@@ -799,8 +809,8 @@ impl ReconcileController {
         ReconcileController {
             manifest: ScanManifest::empty(),
             oversized: BTreeSet::new(),
+            grown: BTreeSet::new(),
             generation: ScanGeneration::default(),
-            dirty: true,
             dirty_epoch: 1,
             full_dirty: true,
             full_dirty_epoch: 1,
@@ -842,40 +852,12 @@ impl ReconcileController {
     /// Entries the path floor now excludes are dropped. A `.DS_Store`
     /// captured before the floor named it can never be listed again, and the
     /// file still on disk would otherwise hold every pass degraded.
-    ///
-    /// Building the seed `ScanManifest` from the domain's own captured-file
-    /// records (rather than a caller-supplied one, as here) is a deliberate
-    /// follow-up: this crate does not depend on the domain layer (see
-    /// `capture.rs`), so the actual rehydration SOURCE lives above this
-    /// primitive.
     pub fn rehydrated(mut manifest: ScanManifest, generation: ScanGeneration) -> Self {
         manifest.drop_excluded();
         let mut controller = ReconcileController {
             manifest,
             generation,
-            oversized: BTreeSet::new(),
-            dirty: true,
-            dirty_epoch: 1,
-            full_dirty: true,
-            full_dirty_epoch: 1,
-            dirty_paths: BTreeMap::new(),
-            has_completed_full_baseline: false,
-            has_hard_linked_files: false,
-            outstanding: false,
-            outstanding_scoped: false,
-            scoped_scans: 0,
-            full_scans: 0,
-            degraded_signature: None,
-            degraded_epoch: 0,
-            identical_degraded_count: 0,
-            quarantined_paths: Vec::new(),
-            deferred_paths: Vec::new(),
-            retire_candidates: BTreeSet::new(),
-            collision_counts: BTreeMap::new(),
-            folder_collision_counts: BTreeMap::new(),
-            unpaired_paths: BTreeMap::new(),
-            pending_unpaired_deadlines: BTreeMap::new(),
-            manifest_revision: 0,
+            ..Self::new()
         };
         let seeded: Vec<(String, bool)> = controller
             .manifest
@@ -896,9 +878,9 @@ impl ReconcileController {
         self.generation
     }
 
-    /// Whether a full rescan is pending.
+    /// Whether a full or scoped rescan is pending.
     pub fn is_dirty(&self) -> bool {
-        self.dirty
+        self.full_dirty || !self.dirty_paths.is_empty()
     }
 
     /// Number of files in the last committed manifest.
@@ -946,6 +928,33 @@ impl ReconcileController {
             .collect()
     }
 
+    /// Each tracked file [`Self::stat_hints`] leaves out whose identity is
+    /// known, such as one past the size a scan reads. Nothing is said about
+    /// its bytes, so it has no hash. A small file written moments ago waits
+    /// until it settles. One past the size History keeps does not, because its
+    /// identity alone tells where it goes.
+    pub fn unread_file_ids(&self) -> Vec<StatHintEntry> {
+        self.manifest
+            .iter()
+            .filter(|(path, entry)| {
+                entry.mtime_ms == 0
+                    && entry.file_identity.is_some()
+                    && (crate::bounds::outgrows_history(path, entry.size)
+                        || self
+                            .unpaired_paths
+                            .get(*path)
+                            .is_none_or(|settle_at| *settle_at == 0))
+            })
+            .map(|(path, entry)| StatHintEntry {
+                path: path.clone(),
+                size: entry.size,
+                mtime_ms: 0,
+                sha256: String::new(),
+                file_identity: entry.file_identity,
+            })
+            .collect()
+    }
+
     /// Whether the committed manifest still tracks an exact normalized path.
     pub fn tracks_path(&self, path: &str) -> bool {
         self.manifest.get(path).is_some()
@@ -970,7 +979,6 @@ impl ReconcileController {
         self.full_dirty = true;
         self.full_dirty_epoch = self.dirty_epoch;
         self.dirty_paths.clear();
-        self.dirty = true;
     }
 
     /// Record a bounded set of workspace-relative path hints for scoped
@@ -1007,7 +1015,6 @@ impl ReconcileController {
             self.full_dirty_epoch = self.dirty_epoch;
             self.dirty_paths.clear();
         }
-        self.dirty = self.full_dirty || !self.dirty_paths.is_empty();
     }
 
     fn track_collision_path(&mut self, path: &str) {
@@ -1015,8 +1022,7 @@ impl ReconcileController {
             .collision_counts
             .entry(crate::floor::path_collision_key(path))
             .or_insert(0) += 1;
-        for (index, _) in path.match_indices('/') {
-            let ancestor = &path[..index];
+        for ancestor in crate::folder_names::folders_above(path) {
             *self
                 .folder_collision_counts
                 .entry(crate::floor::path_collision_key(ancestor))
@@ -1033,8 +1039,8 @@ impl ReconcileController {
                 *count -= 1;
             }
         }
-        for (index, _) in path.match_indices('/') {
-            let ancestor_key = crate::floor::path_collision_key(&path[..index]);
+        for ancestor in crate::folder_names::folders_above(path) {
+            let ancestor_key = crate::floor::path_collision_key(ancestor);
             if let Some(count) = self.folder_collision_counts.get_mut(&ancestor_key) {
                 if *count <= 1 {
                     self.folder_collision_counts.remove(&ancestor_key);
@@ -1045,12 +1051,56 @@ impl ReconcileController {
         }
     }
 
+    fn record_ingest(&mut self, plan: &ReconcilePlan, op: &CaptureOp, size: u64, sha256: &str) {
+        let CaptureOp::Ingest {
+            path,
+            size: scanned_size,
+            sha256: scanned_hash,
+            mtime_ms,
+            ..
+        } = op
+        else {
+            // Receipt validation already rejected held retire operations.
+            return;
+        };
+        // Only pair the observed mtime with the bytes the scan actually read.
+        // Keep the identity of a growing file so History can still follow it.
+        let matched = size == *scanned_size && sha256 == scanned_hash;
+        let mtime_ms = if matched { *mtime_ms } else { 0 };
+        let file_identity = plan
+            .file_identities
+            .get(path)
+            .copied()
+            .filter(|_| matched || crate::bounds::outgrows_history(path, size));
+        let deadline = if mtime_ms > 0 {
+            None
+        } else if matched {
+            self.pending_unpaired_deadlines
+                .get(path)
+                .copied()
+                .unwrap_or(Some(0))
+        } else {
+            Some(0)
+        };
+        self.insert_manifest(
+            path.clone(),
+            ManifestEntry {
+                size,
+                sha256: sha256.to_owned(),
+                mtime_ms,
+                file_identity,
+            },
+            deadline,
+        );
+    }
+
     fn insert_manifest(
         &mut self,
         path: String,
         entry: ManifestEntry,
         unpaired_deadline: Option<i64>,
     ) {
+        self.grown.remove(&path);
         let was_present = self.manifest.get(&path).is_some();
         let unpaired = entry.mtime_ms == 0 && !is_access_marker(&path);
         self.manifest.insert(path.clone(), entry);
@@ -1067,17 +1117,15 @@ impl ReconcileController {
     fn remove_manifest(&mut self, path: &str) {
         if self.manifest.get(path).is_some() {
             self.manifest.remove(path);
+            self.grown.remove(path);
             self.untrack_collision_path(path);
             self.unpaired_paths.remove(path);
         }
     }
 
-    fn insert_retire_candidate(&mut self, path: String) -> bool {
+    fn insert_retire_candidate(&mut self, path: String) {
         if self.retire_candidates.insert(path.clone()) {
             self.track_collision_path(&path);
-            true
-        } else {
-            false
         }
     }
 
@@ -1174,6 +1222,29 @@ impl ReconcileController {
         if self.outstanding {
             return Err(FilesError::StaleReconcilePlan);
         }
+        // Its older version would be deleted everywhere, so a file too large
+        // for History counts as deleted only once two looks miss it.
+        let mut missed = BTreeSet::new();
+        if let Some(run) = self.look(scanner, root, token, absence_probe, &mut missed, false)? {
+            return Ok(run);
+        }
+        let run = self.look(scanner, root, token, absence_probe, &mut missed, true)?;
+        Ok(run.unwrap_or(ReconcileRun::Cancelled))
+    }
+
+    /// One scan and its plan. When files too large for History are gone and
+    /// the scan didn't see where to, the first look notes them in `missed` and
+    /// plans nothing. The `last` one plans the deletion of those, and leaves
+    /// others for the next reconcile.
+    fn look(
+        &mut self,
+        scanner: &Scanner,
+        root: &Path,
+        token: &CancellationToken,
+        absence_probe: &dyn AbsenceProbe,
+        missed: &mut BTreeSet<String>,
+        last: bool,
+    ) -> Result<Option<ReconcileRun>, FilesError> {
         let scan_started_ms = now_ms();
         let (outcome, has_hard_linked_files) = scanner.scan_for_capture_with_link_flag(
             root,
@@ -1184,7 +1255,7 @@ impl ReconcileController {
         let mut listing = match outcome {
             // Cancelled mid-scan: commit nothing. Dirty and generation stay put
             // — the state is consistent and the work is resumable.
-            ScanOutcome::Cancelled => return Ok(ReconcileRun::Cancelled),
+            ScanOutcome::Cancelled => return Ok(Some(ReconcileRun::Cancelled)),
             ScanOutcome::Completed(listing) => listing,
         };
         self.has_hard_linked_files = has_hard_linked_files;
@@ -1200,8 +1271,11 @@ impl ReconcileController {
         self.replace_oversized(next_oversized);
 
         let pending_unpaired_deadlines = clamp_mtimes(&mut listing.files, scan_started_ms);
+        crate::moves::identify_outgrown(root, &self.manifest, &mut listing.files);
         for file in &listing.files {
-            self.refresh_unchanged(file, &pending_unpaired_deadlines);
+            if !self.refresh_unchanged(file, &pending_unpaired_deadlines) {
+                self.note_grown(file);
+            }
         }
         // Skipped files (evicted, over-cap, unowned) are never in `listing.files`
         // and cannot be refreshed by scoped scans; drop them plus any matured
@@ -1210,6 +1284,7 @@ impl ReconcileController {
         for skipped in &listing.skipped {
             self.unpaired_paths.remove(&skipped.path);
         }
+        self.refresh_unread_identities(root, &listing);
         self.unpaired_paths
             .retain(|_, settle_at| *settle_at > scan_started_ms);
 
@@ -1250,15 +1325,33 @@ impl ReconcileController {
         degraded_paths.extend(diff.unconfirmed_removed.iter().cloned());
         degraded_paths.sort();
         degraded_paths.dedup();
-        let degraded = scan_degraded || !diff.unconfirmed_removed.is_empty();
+        let mut degraded = scan_degraded || !diff.unconfirmed_removed.is_empty();
 
         if !include_disk_markers(root, &listing, &mut diff, scanner.bounds(), token)? {
-            return Ok(ReconcileRun::Cancelled);
+            return Ok(Some(ReconcileRun::Cancelled));
         }
+        crate::moves::find_outgrown(root, &self.manifest, &listing, &mut diff);
         let moves = crate::moves::pair_moves(root, &self.manifest, &listing, &diff);
+        // Until a scan has read everything, any file may have grown unseen.
+        let grown = self.has_completed_full_baseline.then_some(&self.grown);
+        let mut lost = crate::moves::lost_outgrown(&self.manifest, grown, &diff, &moves);
+        if !last && !lost.is_empty() {
+            *missed = lost;
+            return Ok(None);
+        }
+        lost.retain(|path| !missed.contains(path));
+        if !lost.is_empty() {
+            diff.removed.retain(|path| !lost.contains(path));
+            removed_sha256.retain(|path, _| !lost.contains(path));
+            degraded_paths.extend(lost.iter().cloned());
+            degraded_paths.sort();
+            diff.unconfirmed_removed.extend(lost);
+            diff.unconfirmed_removed.sort();
+            degraded = true;
+        }
         let from = self.generation;
         let to = from.next();
-        let prepared_from_dirty = self.dirty;
+        let prepared_from_dirty = self.is_dirty();
         let dirty_epoch = self.dirty_epoch;
         let mut plan = ReconcilePlan::from_diff(
             diff,
@@ -1278,15 +1371,20 @@ impl ReconcileController {
         for (from, to) in &mut plan.respelled_retires {
             if spellings.get(&to.path) == Some(&1) {
                 to.seen_sha256 = removed_sha256.get(from).cloned();
+                to.seen_outgrown = self
+                    .manifest
+                    .get(from)
+                    .is_some_and(|entry| crate::bounds::outgrows_history(from, entry.size));
             }
         }
         plan.removed_sha256 = removed_sha256;
+        plan.outgrown_from = self.outgrown_from(&plan.ops);
         plan.respelled_folders = listing.respelled_folders;
         self.outstanding = true;
         self.outstanding_scoped = false;
         self.pending_unpaired_deadlines = pending_unpaired_deadlines;
         self.full_scans = self.full_scans.saturating_add(1);
-        Ok(ReconcileRun::Completed(Box::new(plan)))
+        Ok(Some(ReconcileRun::Completed(Box::new(plan))))
     }
 
     /// Look again at files whose own fence has passed, so their time and
@@ -1333,10 +1431,10 @@ impl ReconcileController {
         root: &Path,
         token: &CancellationToken,
     ) -> Result<ReconcileRun, FilesError> {
-        if !self.dirty && self.can_scan_scoped(scanner) {
+        if !self.is_dirty() && self.can_scan_scoped(scanner) {
             self.mark_settled_files_dirty();
         }
-        if !self.dirty {
+        if !self.is_dirty() {
             return Ok(ReconcileRun::Converged);
         }
         let scoped_eligible = !self.full_dirty
@@ -1395,6 +1493,67 @@ impl ReconcileController {
         true
     }
 
+    /// Note which file a tracked path names now that is past the size History
+    /// keeps. Whatever becomes of this scan, it may be the last to see the file
+    /// here, and the next one finds it under another name only by this.
+    fn note_grown(&mut self, file: &FileEntry) {
+        if !crate::bounds::outgrows_history(&file.path, file.size) {
+            return;
+        }
+        let Some(entry) = self.manifest.entry_mut(&file.path) else {
+            return;
+        };
+        self.grown.insert(file.path.clone());
+        if file.file_identity.is_some() && entry.file_identity != file.file_identity {
+            entry.mtime_ms = 0;
+            entry.file_identity = file.file_identity;
+            self.manifest_revision = self.manifest_revision.wrapping_add(1);
+        }
+    }
+
+    /// Note which file each tracked path past the scan's size limit names now.
+    /// A save that replaced the file gave it a new identity, and a rename that
+    /// follows is found only by that.
+    fn refresh_unread_identities(&mut self, root: &Path, listing: &ScanListing) {
+        let identity = FileIdentity::below(root);
+        for skipped in &listing.skipped {
+            if skipped.reason != crate::SkipReason::OverCap
+                || !crate::bounds::outgrows_history(&skipped.path, skipped.size)
+            {
+                continue;
+            }
+            if self.manifest.get(&skipped.path).is_some() {
+                self.grown.insert(skipped.path.clone());
+            }
+            if let Some(entry) = self.manifest.entry_mut(&skipped.path)
+                && let Some(now) = identity(&skipped.path)
+                && entry.file_identity != Some(now)
+            {
+                // The time belongs to the file that was replaced. Beside the
+                // new one it could pass a later file off as read.
+                entry.mtime_ms = 0;
+                entry.file_identity = Some(now);
+                self.manifest_revision = self.manifest_revision.wrapping_add(1);
+            }
+        }
+    }
+
+    fn outgrown_from(&self, ops: &[CaptureOp]) -> BTreeMap<String, String> {
+        ops.iter()
+            .filter_map(|op| match op {
+                CaptureOp::Ingest {
+                    path,
+                    size,
+                    reason: IngestReason::Changed,
+                    ..
+                } if crate::bounds::outgrows_history(path, *size) => {
+                    Some((path.clone(), self.manifest.get(path)?.sha256.clone()))
+                }
+                _ => None,
+            })
+            .collect()
+    }
+
     fn try_reconcile_scoped(
         &mut self,
         scanner: &Scanner,
@@ -1419,10 +1578,7 @@ impl ReconcileController {
             }
             if self.manifest.get(path).is_some() {
                 tracked_paths.push(path.clone());
-            } else if self.retire_candidates.contains(path)
-                || self.oversized.contains(path)
-                || self.collision_counts.contains_key(&folded)
-            {
+            } else if self.collision_counts.contains_key(&folded) {
                 return Ok(ScopedReconcileAttempt::EscalateToFull);
             } else if crate::floor::is_excluded_file(path) {
                 excluded_paths.push(path.clone());
@@ -1460,9 +1616,11 @@ impl ReconcileController {
         };
 
         let pending_unpaired_deadlines = clamp_mtimes(&mut listing.files, scan_started_ms);
+        crate::moves::identify_outgrown(root, &self.manifest, &mut listing.files);
         let mut changed = Vec::new();
         for file in listing.files {
             if !self.refresh_unchanged(&file, &pending_unpaired_deadlines) {
+                self.note_grown(&file);
                 changed.push(file);
             }
         }
@@ -1482,9 +1640,9 @@ impl ReconcileController {
         };
         let from = self.generation;
         let to = from.next();
-        let prepared_from_dirty = self.dirty;
+        let prepared_from_dirty = self.is_dirty();
         let dirty_epoch = self.dirty_epoch;
-        let plan = ReconcilePlan::from_diff(
+        let mut plan = ReconcilePlan::from_diff(
             diff,
             |_| None,
             BTreeMap::new(),
@@ -1495,6 +1653,7 @@ impl ReconcileController {
             false,
             Vec::new(),
         );
+        plan.outgrown_from = self.outgrown_from(&plan.ops);
         self.outstanding = true;
         self.outstanding_scoped = true;
         self.pending_unpaired_deadlines = pending_unpaired_deadlines;
@@ -1576,42 +1735,7 @@ impl ReconcileController {
         }
         for op in &plan.ops {
             if let Some(held) = held.get(op.path()) {
-                let CaptureOp::Ingest {
-                    size,
-                    sha256,
-                    mtime_ms,
-                    ..
-                } = op
-                else {
-                    // Refused above.
-                    continue;
-                };
-                let matched_scan = *size == held.size && sha256 == &held.sha256;
-                let (mtime_ms, file_identity) = if matched_scan {
-                    (*mtime_ms, plan.file_identities.get(op.path()).copied())
-                } else {
-                    (0, None)
-                };
-                let deadline = if mtime_ms > 0 {
-                    None
-                } else if matched_scan {
-                    self.pending_unpaired_deadlines
-                        .get(&held.path)
-                        .copied()
-                        .unwrap_or(Some(0))
-                } else {
-                    Some(0)
-                };
-                self.insert_manifest(
-                    held.path.clone(),
-                    ManifestEntry {
-                        size: held.size,
-                        sha256: held.sha256.clone(),
-                        mtime_ms,
-                        file_identity,
-                    },
-                    deadline,
-                );
+                self.record_ingest(plan, op, held.size, &held.sha256);
                 continue;
             }
             if not_owned.contains(op.path()) {
@@ -1645,13 +1769,12 @@ impl ReconcileController {
                 continue;
             }
             match op {
-                CaptureOp::Ingest {
-                    path,
-                    size: op_size,
-                    sha256: op_sha,
-                    mtime_ms: op_mtime_ms,
-                    ..
-                } => {
+                CaptureOp::Ingest { path, .. } => {
+                    // A file left out as too large is followed again once a
+                    // move takes History's older version there.
+                    if self.oversized.remove(path) {
+                        self.untrack_collision_path(path);
+                    }
                     // A re-reading sink can persist newer bytes than the scan
                     // hashed; record what was actually captured so a later
                     // revert to the scan-time bytes still diffs as a change.
@@ -1659,37 +1782,7 @@ impl ReconcileController {
                         // Refused above.
                         continue;
                     };
-                    // The scan-time mtime pairs only with the scan-time hash: a
-                    // sink that persisted different bytes than the scan hashed
-                    // leaves no mtime observation for what it captured, so
-                    // that entry records 0 and the next scan re-hashes it once
-                    // (the refresh pass then records a real pairing).
-                    let matched_scan = *size == *op_size && *sha == op_sha.as_str();
-                    let (mtime_ms, file_identity) = if matched_scan {
-                        (*op_mtime_ms, plan.file_identities.get(path).copied())
-                    } else {
-                        (0, None)
-                    };
-                    let deadline = if mtime_ms > 0 {
-                        None
-                    } else if matched_scan {
-                        self.pending_unpaired_deadlines
-                            .get(path)
-                            .copied()
-                            .unwrap_or(Some(0))
-                    } else {
-                        Some(0)
-                    };
-                    self.insert_manifest(
-                        path.clone(),
-                        ManifestEntry {
-                            size: *size,
-                            sha256: (*sha).to_owned(),
-                            mtime_ms,
-                            file_identity,
-                        },
-                        deadline,
-                    );
+                    self.record_ingest(plan, op, *size, sha);
                 }
                 CaptureOp::Retire { path } => {
                     self.remove_manifest(path);
@@ -1766,7 +1859,6 @@ impl ReconcileController {
             self.full_dirty = self.full_dirty && self.full_dirty_epoch > plan.dirty_epoch;
             self.dirty_paths
                 .retain(|_, epoch| *epoch > plan.dirty_epoch);
-            self.dirty = self.full_dirty || !self.dirty_paths.is_empty();
             return;
         }
 
@@ -1784,7 +1876,6 @@ impl ReconcileController {
             .retain(|_, epoch| *epoch > plan.dirty_epoch);
         self.full_dirty = (self.full_dirty && self.full_dirty_epoch > plan.dirty_epoch)
             || self.identical_degraded_count < DEGRADED_RESCAN_BACKOFF;
-        self.dirty = self.full_dirty || !self.dirty_paths.is_empty();
     }
 }
 
@@ -1794,7 +1885,7 @@ enum ScopedReconcileAttempt {
     Cancelled,
 }
 
-fn is_valid_scoped_hint(path: &str) -> bool {
+pub(crate) fn is_valid_scoped_hint(path: &str) -> bool {
     if path.is_empty() {
         return false;
     }
@@ -1819,7 +1910,8 @@ const MTIME_GRANULARITY_MARGIN_MS: i64 = 2000;
 /// hashes ([`recordable_mtime_ms`], the racy-write fence). Everything
 /// downstream — the refresh and the plan's ops — carries the clamped value,
 /// never the raw observation. A file identity is recorded only beside a
-/// non-zero mtime. Returns when each clamped file settles, or `None` for an
+/// non-zero mtime, or for a file past the size History keeps, which may be
+/// renamed before it settles. Returns when each clamped file settles, or `None` for an
 /// unstable read: waiting will not pair it. Access markers are left out, so
 /// nothing waits for them.
 fn clamp_mtimes(files: &mut [FileEntry], scan_started_ms: i64) -> BTreeMap<String, Option<i64>> {
@@ -1836,7 +1928,9 @@ fn clamp_mtimes(files: &mut [FileEntry], scan_started_ms: i64) -> BTreeMap<Strin
                 let deadline = (raw > 0).then(|| raw.saturating_add(MTIME_GRANULARITY_MARGIN_MS));
                 pending_unpaired_deadlines.insert(file.path.clone(), deadline);
             }
-            file.file_identity = None;
+            if !crate::bounds::outgrows_history(&file.path, file.size) {
+                file.file_identity = None;
+            }
         }
     }
     pending_unpaired_deadlines
@@ -1908,9 +2002,9 @@ mod ack_receipt_tests {
         let plan = empty_plan(&controller);
         controller.mark_dirty();
         controller
-            .acknowledge_capture(&plan, &empty_receipt())
+            .acknowledge_capture(&plan, &CaptureApplyResult::default())
             .unwrap();
-        assert!(controller.dirty);
+        assert!(controller.is_dirty());
 
         for _ in 0..DEGRADED_RESCAN_BACKOFF {
             controller.outstanding = true;
@@ -1918,10 +2012,10 @@ mod ack_receipt_tests {
             plan.degraded = true;
             plan.degraded_paths.push("unreadable.md".to_owned());
             controller
-                .acknowledge_capture(&plan, &empty_receipt())
+                .acknowledge_capture(&plan, &CaptureApplyResult::default())
                 .unwrap();
         }
-        assert!(!controller.dirty);
+        assert!(!controller.is_dirty());
         assert_eq!(controller.quarantined_paths, vec!["unreadable.md"]);
     }
 
@@ -1982,7 +2076,7 @@ mod ack_receipt_tests {
             applied_paths: strings(&["a.md", "b.md", "gone.md", "c.md"]),
             captured: vec![captured("a.md"), captured("b.md")],
             not_owned_paths: strings(&["b.md"]),
-            ..empty_receipt()
+            ..CaptureApplyResult::default()
         };
         // A held observation for a retire, after ops that apply.
         let held_retire = CaptureApplyResult {
@@ -1993,7 +2087,7 @@ mod ack_receipt_tests {
                 size: 1,
                 sha256: "h".repeat(64),
             }],
-            ..empty_receipt()
+            ..CaptureApplyResult::default()
         };
         for (receipt, bad_path) in [(missing_identity, "c.md"), (held_retire, "held.md")] {
             let refused = controller.acknowledge_capture(&plan, &receipt);
@@ -2011,7 +2105,7 @@ mod ack_receipt_tests {
             applied_paths: strings(&["a.md", "b.md", "gone.md", "c.md"]),
             captured: vec![captured("a.md"), captured("c.md")],
             not_owned_paths: strings(&["b.md"]),
-            ..empty_receipt()
+            ..CaptureApplyResult::default()
         };
         controller.acknowledge_capture(&plan, &valid).unwrap();
         assert_eq!(
@@ -2050,6 +2144,7 @@ mod ack_receipt_tests {
             unconfirmed_removed: Vec::new(),
             respelled_retires: BTreeMap::new(),
             removed_sha256: Default::default(),
+            outgrown_from: Default::default(),
             moves: Default::default(),
             file_identities: Default::default(),
             degraded: false,
@@ -2059,37 +2154,66 @@ mod ack_receipt_tests {
             respelled_folders: Vec::new(),
         }
     }
+}
 
-    fn empty_receipt() -> CaptureApplyResult {
-        CaptureApplyResult {
-            applied_paths: Vec::new(),
-            captured: Vec::new(),
-            not_owned_paths: Vec::new(),
-            failed_applies: Vec::new(),
-            deferred_paths: Vec::new(),
-            deferred_retires: Vec::new(),
-            deferred_writes: Vec::new(),
-            held_observations: Vec::new(),
-            crashed_after_durable_boundary: None,
-            degraded: false,
+#[cfg(test)]
+mod fixtures {
+    use super::*;
+    use crate::capture::{CaptureApplyResult, CapturedIngest};
+    use std::time::{Duration, SystemTime};
+
+    #[track_caller]
+    pub(super) fn stamp_file(path: &Path, modified: SystemTime) {
+        std::fs::File::options()
+            .write(true)
+            .open(path)
+            .unwrap()
+            .set_modified(modified)
+            .unwrap();
+    }
+
+    #[track_caller]
+    pub(super) fn write_backdated(root: &Path, name: &str, bytes: &[u8]) {
+        let path = root.join(name);
+        std::fs::write(&path, bytes).unwrap();
+        stamp_file(&path, SystemTime::now() - Duration::from_secs(60));
+    }
+
+    /// The receipt of a sink that captured exactly what the plan ingests.
+    pub(super) fn captured_as_planned(plan: &ReconcilePlan) -> CaptureApplyResult {
+        let mut receipt = CaptureApplyResult::default();
+        for op in &plan.ops {
+            receipt.applied_paths.push(op.path().to_owned());
+            if let CaptureOp::Ingest {
+                path, size, sha256, ..
+            } = op
+            {
+                receipt.captured.push(CapturedIngest {
+                    path: path.clone(),
+                    size: *size,
+                    sha256: sha256.clone(),
+                });
+            }
         }
+        receipt
+    }
+
+    #[track_caller]
+    pub(super) fn ack_as_planned(controller: &mut ReconcileController, plan: &ReconcilePlan) {
+        controller
+            .acknowledge_capture(plan, &captured_as_planned(plan))
+            .unwrap();
     }
 }
 
 #[cfg(test)]
 mod stat_hint_tests {
+    use super::fixtures::{stamp_file, write_backdated};
     use super::*;
     use crate::bounds::ScanBounds;
+    use crate::capture::CaptureApplyResult;
     use crate::scan::{ScanOutcome, Scanner};
     use dohc_test_scratch::ScratchDir;
-
-    fn write_backdated(root: &Path, name: &str, bytes: &[u8], age: std::time::Duration) {
-        let path = root.join(name);
-        std::fs::write(&path, bytes).unwrap();
-        let file = std::fs::File::options().write(true).open(&path).unwrap();
-        file.set_modified(std::time::SystemTime::now() - age)
-            .unwrap();
-    }
 
     /// A rehydrated seed has no mtimes. The first scan pairs every settled
     /// file with its mtime and moves the revision once; a file written inside
@@ -2099,12 +2223,7 @@ mod stat_hint_tests {
     fn hints_pair_only_settled_files_and_the_revision_moves_only_on_change() {
         let scratch = ScratchDir::new_named("stat-hints").unwrap();
         let root = scratch.path();
-        write_backdated(
-            root,
-            "old.md",
-            b"settled",
-            std::time::Duration::from_secs(60),
-        );
+        write_backdated(root, "old.md", b"settled");
         std::fs::write(root.join("fresh.md"), b"just written").unwrap();
         let scanner = Scanner::new(ScanBounds::default()).unwrap();
         let ScanOutcome::Completed(listing) =
@@ -2144,21 +2263,7 @@ mod stat_hint_tests {
             .collect();
         assert_eq!(seen, [("fresh.md", false), ("old.md", true)]);
         controller
-            .acknowledge_capture(
-                &plan,
-                &crate::capture::CaptureApplyResult {
-                    applied_paths: Vec::new(),
-                    captured: Vec::new(),
-                    not_owned_paths: Vec::new(),
-                    failed_applies: Vec::new(),
-                    deferred_paths: Vec::new(),
-                    deferred_retires: Vec::new(),
-                    deferred_writes: Vec::new(),
-                    held_observations: Vec::new(),
-                    crashed_after_durable_boundary: None,
-                    degraded: false,
-                },
-            )
+            .acknowledge_capture(&plan, &CaptureApplyResult::default())
             .unwrap();
         // An empty acknowledgement changes no pairing.
         assert_eq!(controller.manifest_revision(), after_first);
@@ -2175,13 +2280,10 @@ mod stat_hint_tests {
         assert_eq!(controller.manifest_revision(), after_first);
         controller.outstanding = false;
         drop(plan);
-        let file = std::fs::File::options()
-            .write(true)
-            .open(root.join("fresh.md"))
-            .unwrap();
-        file.set_modified(std::time::SystemTime::now() - std::time::Duration::from_secs(60))
-            .unwrap();
-        drop(file);
+        stamp_file(
+            &root.join("fresh.md"),
+            std::time::SystemTime::now() - std::time::Duration::from_secs(60),
+        );
         let ReconcileRun::Completed(_) = controller
             .reconcile(&scanner, root, &CancellationToken::new())
             .unwrap()
@@ -2203,20 +2305,12 @@ mod stat_hint_tests {
 
 #[cfg(test)]
 mod file_identity_tests {
+    use super::fixtures::{ack_as_planned, captured_as_planned, stamp_file, write_backdated};
     use super::*;
     use crate::bounds::ScanBounds;
-    use crate::capture::{CaptureApplyResult, CapturedIngest};
     use crate::scan::{ScanOutcome, Scanner};
     use dohc_test_scratch::ScratchDir;
     use std::time::{Duration, SystemTime};
-
-    fn write_backdated(root: &Path, name: &str, bytes: &[u8]) {
-        let path = root.join(name);
-        std::fs::write(&path, bytes).unwrap();
-        let file = std::fs::File::options().write(true).open(&path).unwrap();
-        file.set_modified(SystemTime::now() - Duration::from_secs(60))
-            .unwrap();
-    }
 
     fn identity_on_disk(root: &Path, name: &str) -> Option<FileIdentity> {
         FileIdentity::of_file(&std::fs::File::open(root.join(name)).unwrap())
@@ -2231,36 +2325,6 @@ mod file_identity_tests {
             panic!("expected a plan");
         };
         *plan
-    }
-
-    /// The receipt of a sink that captured exactly what the plan ingests.
-    fn captured_as_planned(plan: &ReconcilePlan) -> CaptureApplyResult {
-        let mut receipt = CaptureApplyResult {
-            applied_paths: Vec::new(),
-            captured: Vec::new(),
-            not_owned_paths: Vec::new(),
-            failed_applies: Vec::new(),
-            deferred_paths: Vec::new(),
-            deferred_retires: Vec::new(),
-            deferred_writes: Vec::new(),
-            held_observations: Vec::new(),
-            crashed_after_durable_boundary: None,
-            degraded: false,
-        };
-        for op in &plan.ops {
-            receipt.applied_paths.push(op.path().to_owned());
-            if let CaptureOp::Ingest {
-                path, size, sha256, ..
-            } = op
-            {
-                receipt.captured.push(CapturedIngest {
-                    path: path.clone(),
-                    size: *size,
-                    sha256: sha256.clone(),
-                });
-            }
-        }
-        receipt
     }
 
     /// An acknowledged ingest records which file the scan read, beside its
@@ -2309,9 +2373,7 @@ mod file_identity_tests {
             plan.ops
         );
         assert_eq!(plan.file_identities.get("folder/note.md"), Some(&note));
-        controller
-            .acknowledge_capture(&plan, &captured_as_planned(&plan))
-            .unwrap();
+        ack_as_planned(&mut controller, &plan);
         assert_eq!(
             entry(&controller, "folder/note.md").file_identity,
             Some(note)
@@ -2363,17 +2425,11 @@ mod file_identity_tests {
         let settled = SystemTime::now() - Duration::from_secs(60);
         for (name, bytes) in [("note.md", b"note"), ("twin.md", b"twin")] {
             std::fs::write(root.join(name), bytes).unwrap();
-            let file = std::fs::File::options()
-                .write(true)
-                .open(root.join(name))
-                .unwrap();
-            file.set_modified(settled).unwrap();
+            stamp_file(&root.join(name), settled);
         }
         let mut controller = ReconcileController::new();
         let plan = completed(&mut controller, root);
-        controller
-            .acknowledge_capture(&plan, &captured_as_planned(&plan))
-            .unwrap();
+        ack_as_planned(&mut controller, &plan);
         std::fs::rename(root.join("twin.md"), root.join("note.md")).unwrap();
         controller
     }
@@ -2441,9 +2497,7 @@ mod file_identity_tests {
         write_backdated(root, "note.md", b"note");
         let mut controller = ReconcileController::new();
         let plan = completed(&mut controller, root);
-        controller
-            .acknowledge_capture(&plan, &captured_as_planned(&plan))
-            .unwrap();
+        ack_as_planned(&mut controller, &plan);
         let before = controller.manifest.get("note.md").cloned().unwrap();
 
         let modified = std::fs::metadata(root.join("note.md"))
@@ -2451,12 +2505,7 @@ mod file_identity_tests {
             .modified()
             .unwrap();
         std::fs::write(root.join("copy.md"), b"note").unwrap();
-        std::fs::File::options()
-            .write(true)
-            .open(root.join("copy.md"))
-            .unwrap()
-            .set_modified(modified)
-            .unwrap();
+        stamp_file(&root.join("copy.md"), modified);
         std::fs::rename(root.join("copy.md"), root.join("note.md")).unwrap();
         let replaced = identity_on_disk(root, "note.md");
         assert_ne!(replaced, before.file_identity);
@@ -2597,38 +2646,21 @@ mod stored_name_tests {
 
 #[cfg(test)]
 mod scoped_reconcile_tests {
+    use super::fixtures::{ack_as_planned, captured_as_planned, stamp_file};
     use super::*;
     use crate::bounds::ScanBounds;
-    use crate::capture::{CaptureApplyResult, CapturedIngest};
     use dohc_test_scratch::ScratchDir;
 
-    fn ack_all_applied(plan: &ReconcilePlan) -> CaptureApplyResult {
-        let mut applied_paths = Vec::new();
-        let mut captured = Vec::new();
-        for op in &plan.ops {
-            applied_paths.push(op.path().to_owned());
-            if let CaptureOp::Ingest {
-                path, size, sha256, ..
-            } = op
-            {
-                captured.push(CapturedIngest {
-                    path: path.clone(),
-                    size: *size,
-                    sha256: sha256.clone(),
-                });
-            }
-        }
-        CaptureApplyResult {
-            applied_paths,
-            captured,
-            not_owned_paths: Vec::new(),
-            failed_applies: Vec::new(),
-            deferred_paths: Vec::new(),
-            deferred_retires: Vec::new(),
-            deferred_writes: Vec::new(),
-            held_observations: Vec::new(),
-            crashed_after_durable_boundary: None,
-            degraded: false,
+    #[track_caller]
+    fn dirty_plan(
+        controller: &mut ReconcileController,
+        scanner: &Scanner,
+        root: &Path,
+        token: &CancellationToken,
+    ) -> Box<ReconcilePlan> {
+        match controller.reconcile_if_dirty(scanner, root, token).unwrap() {
+            ReconcileRun::Completed(plan) => plan,
+            other => panic!("expected a reconcile plan, got {other:?}"),
         }
     }
 
@@ -2641,12 +2673,7 @@ mod scoped_reconcile_tests {
         std::fs::write(root.join("notes/sub/b.md"), b"beta-v1").unwrap();
         std::fs::write(root.join("notes/sub/c.md"), b"gamma-v1").unwrap();
         let stamp = |path: &str, modified: std::time::SystemTime| {
-            std::fs::OpenOptions::new()
-                .write(true)
-                .open(root.join(path))
-                .unwrap()
-                .set_modified(modified)
-                .unwrap();
+            stamp_file(&root.join(path), modified);
         };
         let now = std::time::SystemTime::now();
         let (minute, hour) = (
@@ -2663,20 +2690,13 @@ mod scoped_reconcile_tests {
         let mut full = ReconcileController::new();
 
         // Mandatory initial full baseline.
-        let ReconcileRun::Completed(p_scoped) =
-            scoped.reconcile_if_dirty(&scanner, root, &token).unwrap()
-        else {
-            panic!("expected baseline");
-        };
-        scoped
-            .acknowledge_capture(&p_scoped, &ack_all_applied(&p_scoped))
-            .unwrap();
+        let p_scoped = dirty_plan(&mut scoped, &scanner, root, &token);
+        ack_as_planned(&mut scoped, &p_scoped);
         let ReconcileRun::Completed(p_full) = full.reconcile(&scanner, root, &token).unwrap()
         else {
             panic!("expected full baseline");
         };
-        full.acknowledge_capture(&p_full, &ack_all_applied(&p_full))
-            .unwrap();
+        ack_as_planned(&mut full, &p_full);
         assert_eq!(scoped.full_scan_count(), 1);
         assert_eq!(scoped.scoped_scan_count(), 0);
 
@@ -2690,11 +2710,7 @@ mod scoped_reconcile_tests {
         scoped.mark_paths_dirty(
             ["notes/sub/a.md", "notes/sub/b.md", "notes/sub/c.md"].map(str::to_owned),
         );
-        let ReconcileRun::Completed(scoped_plan) =
-            scoped.reconcile_if_dirty(&scanner, root, &token).unwrap()
-        else {
-            panic!("expected scoped plan");
-        };
+        let scoped_plan = dirty_plan(&mut scoped, &scanner, root, &token);
         assert_eq!(scoped.scoped_scan_count(), 1);
         assert_eq!(scoped.full_scan_count(), 1);
 
@@ -2730,25 +2746,17 @@ mod scoped_reconcile_tests {
         // Hint the SAME path again while the scoped plan is outstanding (Fable condition #1).
         std::fs::write(root.join("notes/sub/b.md"), b"beta-v3-during-apply").unwrap();
         scoped.mark_paths_dirty(["notes/sub/b.md".to_owned()]);
-        scoped
-            .acknowledge_capture(&scoped_plan, &ack_all_applied(&scoped_plan))
-            .unwrap();
+        ack_as_planned(&mut scoped, &scoped_plan);
         assert!(
             scoped.is_dirty(),
             "same-path hint during apply must survive acknowledgement"
         );
 
-        let ReconcileRun::Completed(follow_up) =
-            scoped.reconcile_if_dirty(&scanner, root, &token).unwrap()
-        else {
-            panic!("expected follow-up scoped plan");
-        };
+        let follow_up = dirty_plan(&mut scoped, &scanner, root, &token);
         assert_eq!(scoped.scoped_scan_count(), 2);
         assert_eq!(scoped.full_scan_count(), 1);
         assert_eq!(follow_up.ops.len(), 1);
-        scoped
-            .acknowledge_capture(&follow_up, &ack_all_applied(&follow_up))
-            .unwrap();
+        ack_as_planned(&mut scoped, &follow_up);
         assert!(!scoped.is_dirty());
     }
 
@@ -2767,60 +2775,34 @@ mod scoped_reconcile_tests {
         let mut controller = ReconcileController::new();
 
         // Establish clean baseline.
-        let ReconcileRun::Completed(base) = controller
-            .reconcile_if_dirty(&scanner, root, &token)
-            .unwrap()
-        else {
-            panic!("baseline");
-        };
-        controller
-            .acknowledge_capture(&base, &ack_all_applied(&base))
-            .unwrap();
+        let base = dirty_plan(&mut controller, &scanner, root, &token);
+        ack_as_planned(&mut controller, &base);
         assert_eq!(controller.full_scan_count(), 1);
 
         // Still-present single-link excluded file stays scoped (no full walk).
         std::fs::write(root.join(".dohc/chats/c.json"), b"{\"ok\":true}").unwrap();
         controller.mark_paths_dirty([".dohc/chats/c.json".to_owned()]);
-        let ReconcileRun::Completed(excl_plan) = controller
-            .reconcile_if_dirty(&scanner, root, &token)
-            .unwrap()
-        else {
-            panic!("excluded scoped");
-        };
+        let excl_plan = dirty_plan(&mut controller, &scanner, root, &token);
         assert!(excl_plan.ops.is_empty());
         assert_eq!(controller.scoped_scan_count(), 1);
         assert_eq!(controller.full_scan_count(), 1);
-        controller
-            .acknowledge_capture(&excl_plan, &ack_all_applied(&excl_plan))
-            .unwrap();
+        ack_as_planned(&mut controller, &excl_plan);
 
         // Vanished excluded alias (e.g. transient hard-link created, written, unlinked)
         // MUST escalate to full so any write through it is captured.
         std::fs::remove_file(root.join(".dohc/chats/c.json")).unwrap();
         std::fs::write(root.join("notes/a.md"), b"alpha-via-transient-alias").unwrap();
         controller.mark_paths_dirty([".dohc/chats/c.json".to_owned()]);
-        let ReconcileRun::Completed(full_alias) = controller
-            .reconcile_if_dirty(&scanner, root, &token)
-            .unwrap()
-        else {
-            panic!("alias escalation");
-        };
+        let full_alias = dirty_plan(&mut controller, &scanner, root, &token);
         assert_eq!(controller.full_scan_count(), 2);
         assert!(full_alias.ops.iter().any(|op| op.path() == "notes/a.md"));
-        controller
-            .acknowledge_capture(&full_alias, &ack_all_applied(&full_alias))
-            .unwrap();
+        ack_as_planned(&mut controller, &full_alias);
 
         // Deferred path disables scoping so deferred_paths is never wiped by a scoped ack.
         std::fs::write(root.join("notes/a.md"), b"alpha-deferred").unwrap();
         controller.mark_paths_dirty(["notes/a.md".to_owned()]);
-        let ReconcileRun::Completed(def_plan) = controller
-            .reconcile_if_dirty(&scanner, root, &token)
-            .unwrap()
-        else {
-            panic!("def plan");
-        };
-        let mut def_receipt = ack_all_applied(&def_plan);
+        let def_plan = dirty_plan(&mut controller, &scanner, root, &token);
+        let mut def_receipt = captured_as_planned(&def_plan);
         def_receipt.applied_paths.clear();
         def_receipt.captured.clear();
         def_receipt.deferred_paths.push("notes/a.md".to_owned());
@@ -2832,28 +2814,16 @@ mod scoped_reconcile_tests {
 
         std::fs::write(root.join("notes/b.md"), b"beta-while-a-deferred").unwrap();
         controller.mark_paths_dirty(["notes/b.md".to_owned()]);
-        let ReconcileRun::Completed(non_scoped) = controller
-            .reconcile_if_dirty(&scanner, root, &token)
-            .unwrap()
-        else {
-            panic!("must escalate while deferred_paths is non-empty");
-        };
+        let non_scoped = dirty_plan(&mut controller, &scanner, root, &token);
         assert_eq!(controller.full_scan_count(), 3);
         assert!(non_scoped.ops.iter().any(|op| op.path() == "notes/a.md"));
         assert!(non_scoped.ops.iter().any(|op| op.path() == "notes/b.md"));
-        controller
-            .acknowledge_capture(&non_scoped, &ack_all_applied(&non_scoped))
-            .unwrap();
+        ack_as_planned(&mut controller, &non_scoped);
 
         // Rename/move escalates to full so #5978 move pairing runs identically.
         std::fs::rename(root.join("notes/b.md"), root.join("notes/moved.md")).unwrap();
         controller.mark_paths_dirty(["notes/b.md".to_owned(), "notes/moved.md".to_owned()]);
-        let ReconcileRun::Completed(move_plan) = controller
-            .reconcile_if_dirty(&scanner, root, &token)
-            .unwrap()
-        else {
-            panic!("move escalation");
-        };
+        let move_plan = dirty_plan(&mut controller, &scanner, root, &token);
         assert_eq!(controller.full_scan_count(), 4);
         assert!(move_plan.ops.iter().any(|op| matches!(
             op,
@@ -2867,9 +2837,7 @@ mod scoped_reconcile_tests {
             op,
             CaptureOp::Retire { path } if path == "notes/b.md"
         )));
-        controller
-            .acknowledge_capture(&move_plan, &ack_all_applied(&move_plan))
-            .unwrap();
+        ack_as_planned(&mut controller, &move_plan);
     }
 
     #[test]
@@ -2889,15 +2857,8 @@ mod scoped_reconcile_tests {
         let token = CancellationToken::new();
         let mut controller = ReconcileController::new();
 
-        let ReconcileRun::Completed(base) = controller
-            .reconcile_if_dirty(&scanner, root, &token)
-            .unwrap()
-        else {
-            panic!("baseline");
-        };
-        controller
-            .acknowledge_capture(&base, &ack_all_applied(&base))
-            .unwrap();
+        let base = dirty_plan(&mut controller, &scanner, root, &token);
+        ack_as_planned(&mut controller, &base);
         let full_after_base = controller.full_scan_count();
 
         // Even with >64 freshly written unpaired entries (mtime clamped to 0 by the
@@ -2909,17 +2870,10 @@ mod scoped_reconcile_tests {
         }
         std::fs::write(root.join("file-000.md"), b"updated-body").unwrap();
         controller.mark_paths_dirty(["file-000.md".to_owned()]);
-        let ReconcileRun::Completed(p1) = controller
-            .reconcile_if_dirty(&scanner, root, &token)
-            .unwrap()
-        else {
-            panic!("scoped edit");
-        };
+        let p1 = dirty_plan(&mut controller, &scanner, root, &token);
         assert_eq!(controller.scoped_scan_count(), 1);
         assert_eq!(controller.full_scan_count(), full_after_base);
-        controller
-            .acknowledge_capture(&p1, &ack_all_applied(&p1))
-            .unwrap();
+        ack_as_planned(&mut controller, &p1);
 
         // Once >64 unpaired entries pass their own 2s fence, an edit refreshes
         // as many as fit in its scoped scan and leaves the rest for later.
@@ -2929,17 +2883,10 @@ mod scoped_reconcile_tests {
         }
         std::fs::write(root.join("file-000.md"), b"updated-body-post-fence").unwrap();
         controller.mark_paths_dirty(["file-000.md".to_owned()]);
-        let ReconcileRun::Completed(p_post_fence) = controller
-            .reconcile_if_dirty(&scanner, root, &token)
-            .unwrap()
-        else {
-            panic!("post-fence unpaired refresh");
-        };
+        let p_post_fence = dirty_plan(&mut controller, &scanner, root, &token);
         assert_eq!(controller.scoped_scan_count(), 2);
         assert_eq!(controller.full_scan_count(), full_after_base);
-        controller
-            .acknowledge_capture(&p_post_fence, &ack_all_applied(&p_post_fence))
-            .unwrap();
+        ack_as_planned(&mut controller, &p_post_fence);
         let waiting = controller.unpaired_paths.values().filter(|ts| **ts == 0);
         assert_eq!(
             waiting.count(),
@@ -2951,79 +2898,40 @@ mod scoped_reconcile_tests {
         // instead of looping full scans.
         let future_time = std::time::SystemTime::now() + std::time::Duration::from_secs(3600);
         for idx in 1..70 {
-            let file = std::fs::OpenOptions::new()
-                .write(true)
-                .open(root.join(format!("file-{idx:03}.md")))
-                .unwrap();
-            file.set_modified(future_time).unwrap();
+            stamp_file(&root.join(format!("file-{idx:03}.md")), future_time);
         }
         for ts in controller.unpaired_paths.values_mut() {
             *ts = 0;
         }
         controller.mark_dirty();
-        let ReconcileRun::Completed(p_future_full) = controller
-            .reconcile_if_dirty(&scanner, root, &token)
-            .unwrap()
-        else {
-            panic!("future full scan");
-        };
-        controller
-            .acknowledge_capture(&p_future_full, &ack_all_applied(&p_future_full))
-            .unwrap();
+        let p_future_full = dirty_plan(&mut controller, &scanner, root, &token);
+        ack_as_planned(&mut controller, &p_future_full);
         let full_after_future = controller.full_scan_count();
         std::fs::write(root.join("file-000.md"), b"updated-body-settled").unwrap();
         controller.mark_paths_dirty(["file-000.md".to_owned()]);
-        let ReconcileRun::Completed(p_settled) = controller
-            .reconcile_if_dirty(&scanner, root, &token)
-            .unwrap()
-        else {
-            panic!("settled scoped edit");
-        };
+        let p_settled = dirty_plan(&mut controller, &scanner, root, &token);
         assert_eq!(controller.scoped_scan_count(), 3);
         assert_eq!(controller.full_scan_count(), full_after_future);
-        controller
-            .acknowledge_capture(&p_settled, &ack_all_applied(&p_settled))
-            .unwrap();
+        ack_as_planned(&mut controller, &p_settled);
 
         // Direct policy hints via `mark_paths_dirty` also escalate to Full.
         let full_before_policy = controller.full_scan_count();
         controller.mark_paths_dirty([".dohc/files.toml".to_owned()]);
-        let ReconcileRun::Completed(p_policy) = controller
-            .reconcile_if_dirty(&scanner, root, &token)
-            .unwrap()
-        else {
-            panic!("policy escalation");
-        };
+        let p_policy = dirty_plan(&mut controller, &scanner, root, &token);
         assert_eq!(controller.full_scan_count(), full_before_policy + 1);
-        controller
-            .acknowledge_capture(&p_policy, &ack_all_applied(&p_policy))
-            .unwrap();
+        ack_as_planned(&mut controller, &p_policy);
 
         // Offer an untracked retire candidate inside `ghost/`; hinting `ghost`
         // (folder renamed away) must escalate to Full via `folder_collision_counts`.
         controller.offer_retire_candidates(["ghost/untracked.md".to_owned()]);
-        let ReconcileRun::Completed(p2) = controller
-            .reconcile_if_dirty(&scanner, root, &token)
-            .unwrap()
-        else {
-            panic!("offer rescan");
-        };
-        controller
-            .acknowledge_capture(&p2, &ack_all_applied(&p2))
-            .unwrap();
+        let p2 = dirty_plan(&mut controller, &scanner, root, &token);
+        ack_as_planned(&mut controller, &p2);
         let full_before_folder = controller.full_scan_count();
         controller.insert_retire_candidate("ghost/still-pending.md".to_owned());
         controller.mark_paths_dirty(["ghost".to_owned()]);
-        let ReconcileRun::Completed(p3) = controller
-            .reconcile_if_dirty(&scanner, root, &token)
-            .unwrap()
-        else {
-            panic!("folder escalation");
-        };
+        let p3 = dirty_plan(&mut controller, &scanner, root, &token);
         assert_eq!(controller.full_scan_count(), full_before_folder + 1);
-        controller
-            .acknowledge_capture(&p3, &ack_all_applied(&p3))
-            .unwrap();
+        ack_as_planned(&mut controller, &p3);
     }
 
     #[test]
@@ -3036,33 +2944,16 @@ mod scoped_reconcile_tests {
         let b_path = root.join("notes/b.md");
         std::fs::write(&a_path, b"alpha-body").unwrap();
         std::fs::write(&b_path, b"beta-body").unwrap();
-        std::fs::OpenOptions::new()
-            .write(true)
-            .open(&a_path)
-            .unwrap()
-            .set_modified(past)
-            .unwrap();
-        std::fs::OpenOptions::new()
-            .write(true)
-            .open(&b_path)
-            .unwrap()
-            .set_modified(past)
-            .unwrap();
+        stamp_file(&a_path, past);
+        stamp_file(&b_path, past);
 
         let scanner = Scanner::new(ScanBounds::default()).unwrap();
         let token = CancellationToken::new();
         let mut controller = ReconcileController::new();
 
         // Baseline full scan pairs both `notes/a.md` and `notes/b.md` (old mtimes).
-        let ReconcileRun::Completed(base) = controller
-            .reconcile_if_dirty(&scanner, root, &token)
-            .unwrap()
-        else {
-            panic!("baseline");
-        };
-        controller
-            .acknowledge_capture(&base, &ack_all_applied(&base))
-            .unwrap();
+        let base = dirty_plan(&mut controller, &scanner, root, &token);
+        ack_as_planned(&mut controller, &base);
         assert!(controller.manifest.get("notes/a.md").unwrap().mtime_ms > 0);
         assert!(controller.unpaired_paths.is_empty());
 
@@ -3072,15 +2963,8 @@ mod scoped_reconcile_tests {
         std::fs::write(&a_path, b"alpha-body").unwrap();
         std::fs::write(root.join("notes/new.md"), b"new-file").unwrap();
         controller.mark_paths_dirty(["notes/new.md".to_owned()]);
-        let ReconcileRun::Completed(touch_full) = controller
-            .reconcile_if_dirty(&scanner, root, &token)
-            .unwrap()
-        else {
-            panic!("touch full");
-        };
-        controller
-            .acknowledge_capture(&touch_full, &ack_all_applied(&touch_full))
-            .unwrap();
+        let touch_full = dirty_plan(&mut controller, &scanner, root, &token);
+        ack_as_planned(&mut controller, &touch_full);
         assert_eq!(controller.manifest.get("notes/a.md").unwrap().mtime_ms, 0);
         assert!(
             controller.unpaired_paths.contains_key("notes/a.md"),
@@ -3090,25 +2974,13 @@ mod scoped_reconcile_tests {
         // Age `notes/a.md` past the 2 s racy fence and edit unrelated `notes/b.md`
         // via scoped reconcile: scoped refresh must restore `notes/a.md`'s pairing.
         let settled_past = std::time::SystemTime::now() - std::time::Duration::from_secs(10);
-        std::fs::OpenOptions::new()
-            .write(true)
-            .open(&a_path)
-            .unwrap()
-            .set_modified(settled_past)
-            .unwrap();
+        stamp_file(&a_path, settled_past);
         controller.unpaired_paths.insert("notes/a.md".to_owned(), 0);
         std::fs::write(b_path, b"beta-body-edited").unwrap();
         controller.mark_paths_dirty(["notes/b.md".to_owned()]);
-        let ReconcileRun::Completed(scoped_plan) = controller
-            .reconcile_if_dirty(&scanner, root, &token)
-            .unwrap()
-        else {
-            panic!("scoped refresh");
-        };
+        let scoped_plan = dirty_plan(&mut controller, &scanner, root, &token);
         assert_eq!(controller.scoped_scan_count(), 1);
-        controller
-            .acknowledge_capture(&scoped_plan, &ack_all_applied(&scoped_plan))
-            .unwrap();
+        ack_as_planned(&mut controller, &scoped_plan);
         assert!(
             controller.manifest.get("notes/a.md").unwrap().mtime_ms > 0,
             "scoped refresh must restore mtime pairing for notes/a.md"
@@ -3126,21 +2998,14 @@ mod scoped_reconcile_tests {
         // Renaming `notes/a.md` -> `notes/a-moved.md` now preserves #5978 move pairing.
         std::fs::rename(a_path, root.join("notes/a-moved.md")).unwrap();
         controller.mark_dirty();
-        let ReconcileRun::Completed(move_plan) = controller
-            .reconcile_if_dirty(&scanner, root, &token)
-            .unwrap()
-        else {
-            panic!("move plan");
-        };
+        let move_plan = dirty_plan(&mut controller, &scanner, root, &token);
         assert_eq!(
             move_plan.moves.get("notes/a-moved.md").map(String::as_str),
             Some("notes/a.md"),
             "expected #5978 move pairing after scoped refresh, got {:?}",
             move_plan.moves
         );
-        controller
-            .acknowledge_capture(&move_plan, &ack_all_applied(&move_plan))
-            .unwrap();
+        ack_as_planned(&mut controller, &move_plan);
     }
 
     #[test]
@@ -3149,12 +3014,7 @@ mod scoped_reconcile_tests {
         let root = scratch.path();
         let write = |path: &str, modified: std::time::SystemTime| {
             std::fs::write(root.join(path), path).unwrap();
-            std::fs::OpenOptions::new()
-                .write(true)
-                .open(root.join(path))
-                .unwrap()
-                .set_modified(modified)
-                .unwrap();
+            stamp_file(&root.join(path), modified);
         };
         let now = std::time::SystemTime::now();
         write("new.md", now);
@@ -3162,31 +3022,17 @@ mod scoped_reconcile_tests {
         let scanner = Scanner::new(ScanBounds::default()).unwrap();
         let token = CancellationToken::new();
         let mut controller = ReconcileController::new();
-        let ReconcileRun::Completed(base) = controller
-            .reconcile_if_dirty(&scanner, root, &token)
-            .unwrap()
-        else {
-            panic!("baseline");
-        };
-        controller
-            .acknowledge_capture(&base, &ack_all_applied(&base))
-            .unwrap();
+        let base = dirty_plan(&mut controller, &scanner, root, &token);
+        ack_as_planned(&mut controller, &base);
         assert_eq!(controller.manifest.get("new.md").unwrap().mtime_ms, 0);
 
         std::thread::sleep(std::time::Duration::from_millis(
             u64::try_from(MTIME_GRANULARITY_MARGIN_MS).unwrap() + 100,
         ));
         // Nothing else changed in the folder.
-        let ReconcileRun::Completed(look) = controller
-            .reconcile_if_dirty(&scanner, root, &token)
-            .unwrap()
-        else {
-            panic!("the settled file is looked at");
-        };
+        let look = dirty_plan(&mut controller, &scanner, root, &token);
         assert!(look.ops.is_empty());
-        controller
-            .acknowledge_capture(&look, &ack_all_applied(&look))
-            .unwrap();
+        ack_as_planned(&mut controller, &look);
         assert_eq!(controller.scoped_scan_count(), 1);
         assert!(controller.manifest.get("new.md").unwrap().mtime_ms > 0);
         assert!(matches!(
@@ -3213,15 +3059,8 @@ mod scoped_reconcile_tests {
             let scanner = Scanner::new(ScanBounds::default()).unwrap();
             let token = CancellationToken::new();
             let mut controller = ReconcileController::new();
-            let ReconcileRun::Completed(base) = controller
-                .reconcile_if_dirty(&scanner, root, &token)
-                .unwrap()
-            else {
-                panic!("baseline");
-            };
-            controller
-                .acknowledge_capture(&base, &ack_all_applied(&base))
-                .unwrap();
+            let base = dirty_plan(&mut controller, &scanner, root, &token);
+            ack_as_planned(&mut controller, &base);
             std::thread::sleep(std::time::Duration::from_millis(
                 u64::try_from(MTIME_GRANULARITY_MARGIN_MS).unwrap() + 100,
             ));
@@ -3233,9 +3072,7 @@ mod scoped_reconcile_tests {
             {
                 looks += 1;
                 assert!(looks <= 2, "a settled file is looked at once");
-                controller
-                    .acknowledge_capture(&look, &ack_all_applied(&look))
-                    .unwrap();
+                ack_as_planned(&mut controller, &look);
             }
             // Unix sees a hard link in the listing and leaves every look to a full
             // scan. Windows sees it only on opening the file, so that look becomes
@@ -3264,30 +3101,18 @@ mod scoped_reconcile_tests {
         // Place `notes/a.md` 1,850 ms in the past: still inside the 2,000 ms
         // racy fence during the initial scan, but its real fence expires in ~150 ms.
         let near_fence = std::time::SystemTime::now() - std::time::Duration::from_millis(1850);
-        std::fs::OpenOptions::new()
-            .write(true)
-            .open(&a_path)
-            .unwrap()
-            .set_modified(near_fence)
-            .unwrap();
+        stamp_file(&a_path, near_fence);
 
         let scanner = Scanner::new(ScanBounds::default()).unwrap();
         let token = CancellationToken::new();
         let mut controller = ReconcileController::new();
 
-        let ReconcileRun::Completed(base) = controller
-            .reconcile_if_dirty(&scanner, root, &token)
-            .unwrap()
-        else {
-            panic!("baseline");
-        };
+        let base = dirty_plan(&mut controller, &scanner, root, &token);
         // Simulate a slow acknowledgement (> 250 ms) that completes AFTER
         // `raw_mtime + 2000 ms` has already elapsed, while `ack_time + 2000 ms`
         // would still be ~2 s in the future.
         std::thread::sleep(std::time::Duration::from_millis(300));
-        controller
-            .acknowledge_capture(&base, &ack_all_applied(&base))
-            .unwrap();
+        ack_as_planned(&mut controller, &base);
         assert_eq!(controller.manifest.get("notes/a.md").unwrap().mtime_ms, 0);
 
         // Immediately edit unrelated `notes/b.md` WITHOUT touching `unpaired_paths`:
@@ -3295,16 +3120,9 @@ mod scoped_reconcile_tests {
         // mtime deadline and restore its `(mtime_ms, file_identity)` for #5978.
         std::fs::write(b_path, b"beta-body-edited").unwrap();
         controller.mark_paths_dirty(["notes/b.md".to_owned()]);
-        let ReconcileRun::Completed(scoped_plan) = controller
-            .reconcile_if_dirty(&scanner, root, &token)
-            .unwrap()
-        else {
-            panic!("scoped refresh");
-        };
+        let scoped_plan = dirty_plan(&mut controller, &scanner, root, &token);
         assert_eq!(controller.scoped_scan_count(), 1);
-        controller
-            .acknowledge_capture(&scoped_plan, &ack_all_applied(&scoped_plan))
-            .unwrap();
+        ack_as_planned(&mut controller, &scoped_plan);
         assert!(
             controller.manifest.get("notes/a.md").unwrap().mtime_ms > 0,
             "slow ack must not delay pairing past observed raw_mtime + 2 s"
@@ -3320,12 +3138,7 @@ mod scoped_reconcile_tests {
 
         std::fs::rename(a_path, root.join("notes/a-moved.md")).unwrap();
         controller.mark_dirty();
-        let ReconcileRun::Completed(move_plan) = controller
-            .reconcile_if_dirty(&scanner, root, &token)
-            .unwrap()
-        else {
-            panic!("move plan");
-        };
+        let move_plan = dirty_plan(&mut controller, &scanner, root, &token);
         assert_eq!(
             move_plan.moves.get("notes/a-moved.md").map(String::as_str),
             Some("notes/a.md")
@@ -3373,15 +3186,8 @@ mod scoped_reconcile_tests {
 
         // Mandatory initial full scan puts the 70 over-cap files in `listing.skipped`;
         // their manifest entries stay intact, but they leave `unpaired_paths`.
-        let ReconcileRun::Completed(base) = controller
-            .reconcile_if_dirty(&scanner, root, &token)
-            .unwrap()
-        else {
-            panic!("initial full");
-        };
-        controller
-            .acknowledge_capture(&base, &ack_all_applied(&base))
-            .unwrap();
+        let base = dirty_plan(&mut controller, &scanner, root, &token);
+        ack_as_planned(&mut controller, &base);
         assert_eq!(controller.full_scan_count(), 1);
         assert!(controller.tracks_path("big-000.md"));
         assert!(controller.tracks_path("big-069.md"));
@@ -3397,17 +3203,10 @@ mod scoped_reconcile_tests {
         // Editing the small tracked file now stays scoped instead of looping Full.
         std::fs::write(root.join("ok.md"), b"ok-v2").unwrap();
         controller.mark_paths_dirty(["ok.md".to_owned()]);
-        let ReconcileRun::Completed(scoped_plan) = controller
-            .reconcile_if_dirty(&scanner, root, &token)
-            .unwrap()
-        else {
-            panic!("scoped edit");
-        };
+        let scoped_plan = dirty_plan(&mut controller, &scanner, root, &token);
         assert_eq!(controller.scoped_scan_count(), 1);
         assert_eq!(controller.full_scan_count(), 1);
-        controller
-            .acknowledge_capture(&scoped_plan, &ack_all_applied(&scoped_plan))
-            .unwrap();
+        ack_as_planned(&mut controller, &scoped_plan);
     }
 
     #[test]
@@ -3421,26 +3220,14 @@ mod scoped_reconcile_tests {
         std::fs::write(&b_path, b"beta-body").unwrap();
         // Set `notes/a.md` 500 ms ahead of the local clock (slight clock skew).
         let slight_future = std::time::SystemTime::now() + std::time::Duration::from_millis(500);
-        std::fs::OpenOptions::new()
-            .write(true)
-            .open(&a_path)
-            .unwrap()
-            .set_modified(slight_future)
-            .unwrap();
+        stamp_file(&a_path, slight_future);
 
         let scanner = Scanner::new(ScanBounds::default()).unwrap();
         let token = CancellationToken::new();
         let mut controller = ReconcileController::new();
 
-        let ReconcileRun::Completed(base) = controller
-            .reconcile_if_dirty(&scanner, root, &token)
-            .unwrap()
-        else {
-            panic!("baseline");
-        };
-        controller
-            .acknowledge_capture(&base, &ack_all_applied(&base))
-            .unwrap();
+        let base = dirty_plan(&mut controller, &scanner, root, &token);
+        ack_as_planned(&mut controller, &base);
         assert_eq!(controller.manifest.get("notes/a.md").unwrap().mtime_ms, 0);
         let recorded_deadline = controller
             .unpaired_paths
@@ -3453,16 +3240,9 @@ mod scoped_reconcile_tests {
         std::thread::sleep(std::time::Duration::from_millis(2700));
         std::fs::write(b_path, b"beta-body-edited").unwrap();
         controller.mark_paths_dirty(["notes/b.md".to_owned()]);
-        let ReconcileRun::Completed(scoped_plan) = controller
-            .reconcile_if_dirty(&scanner, root, &token)
-            .unwrap()
-        else {
-            panic!("scoped refresh");
-        };
+        let scoped_plan = dirty_plan(&mut controller, &scanner, root, &token);
         assert_eq!(controller.scoped_scan_count(), 1);
-        controller
-            .acknowledge_capture(&scoped_plan, &ack_all_applied(&scoped_plan))
-            .unwrap();
+        ack_as_planned(&mut controller, &scoped_plan);
         assert!(
             controller.manifest.get("notes/a.md").unwrap().mtime_ms > 0,
             "slightly future-dated file must acquire mtime pairing once settled"
@@ -3478,12 +3258,7 @@ mod scoped_reconcile_tests {
 
         std::fs::rename(a_path, root.join("notes/a-moved.md")).unwrap();
         controller.mark_dirty();
-        let ReconcileRun::Completed(move_plan) = controller
-            .reconcile_if_dirty(&scanner, root, &token)
-            .unwrap()
-        else {
-            panic!("move plan");
-        };
+        let move_plan = dirty_plan(&mut controller, &scanner, root, &token);
         assert_eq!(
             move_plan.moves.get("notes/a-moved.md").map(String::as_str),
             Some("notes/a.md"),

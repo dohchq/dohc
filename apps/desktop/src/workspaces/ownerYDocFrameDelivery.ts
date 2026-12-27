@@ -1,5 +1,5 @@
+import { sha256Hex } from "@dohc/workspace-core/hash";
 import type { LiveAuthorContext } from "@dohc/live-session-contract/live-authorship";
-import { createHash } from "node:crypto";
 import { isDeepStrictEqual } from "node:util";
 import {
   connectOwnerLiveTransport,
@@ -23,6 +23,7 @@ import {
   parseAgentDeclaration,
   type AgentDeclaration,
 } from "@dohc/live-session-contract/live-update-admission";
+import { abortable } from "../window/browserSessionControl";
 import type {
   FreshOwnerAuthority,
   OwnerAuthorityResult,
@@ -82,22 +83,6 @@ export interface OwnerYDocFrameDeliveryOptions {
   connect?: typeof connectOwnerLiveTransport;
 }
 
-const digest = (bytes: Uint8Array) => createHash("sha256").update(bytes).digest("hex");
-function deferred<T>() {
-  let resolve!: (value: T) => void;
-  const promise = new Promise<T>((done) => {
-    resolve = done;
-  });
-  return { promise, resolve };
-}
-function abortable<T>(work: Promise<T>, signal: AbortSignal): Promise<T> {
-  return new Promise((resolve, reject) => {
-    const abort = () => reject(signal.reason);
-    signal.addEventListener("abort", abort, { once: true });
-    work.then(resolve, reject).finally(() => signal.removeEventListener("abort", abort));
-    if (signal.aborted) abort();
-  });
-}
 interface Transfer {
   begin: LiveFrameBegin;
   bytes: Uint8Array;
@@ -109,11 +94,11 @@ interface Attempt {
   signal: AbortSignal;
   abort: AbortController;
   protocol: ReturnType<typeof createLiveFrameSession>;
-  ready: ReturnType<typeof deferred<OwnerAuthorityResult>>;
+  ready: PromiseWithResolvers<OwnerAuthorityResult>;
   /** The route's opening sync is installed. */
   open: boolean;
-  delivered: ReturnType<typeof deferred<OwnerYDocDeliveryResult>>;
-  ended: ReturnType<typeof deferred<void>>;
+  delivered: PromiseWithResolvers<OwnerYDocDeliveryResult>;
+  ended: PromiseWithResolvers<void>;
   authority?: FreshOwnerAuthority;
   transport?: OwnerLiveTransport;
   controls: LiveFrame[];
@@ -246,10 +231,10 @@ export class OwnerYDocFrameDelivery implements OwnerYDocDelivery {
       abort,
       signal: AbortSignal.any([abort.signal, this.options.signal]),
       protocol: createLiveFrameSession("client", this.options.frames),
-      ready: deferred(),
+      ready: Promise.withResolvers(),
       open: false,
-      delivered: deferred(),
-      ended: deferred(),
+      delivered: Promise.withResolvers(),
+      ended: Promise.withResolvers(),
       controls: [{ kind: "hello", receivePolicy: this.options.frames.receive }],
       vector: new Uint8Array(),
       vectorSent: false,
@@ -336,7 +321,7 @@ export class OwnerYDocFrameDelivery implements OwnerYDocDelivery {
       return { kind: "retry" };
     if (
       envelopeValue.update.length > this.options.frames.receive.maxUpdateBytes ||
-      digest(envelopeValue.update) !== envelopeValue.updateDigest
+      sha256Hex(envelopeValue.update) !== envelopeValue.updateDigest
     ) {
       this.stop(attempt);
       return { kind: "retry" };
@@ -401,7 +386,7 @@ export class OwnerYDocFrameDelivery implements OwnerYDocDelivery {
     attempt.pumping = true;
     try {
       while (this.current(attempt)) {
-        let control = attempt.controls[0];
+        const control = attempt.controls[0];
         if (!control && !attempt.transfer) {
           if (!attempt.authority) return;
           if (!attempt.vectorSent) {
@@ -411,13 +396,13 @@ export class OwnerYDocFrameDelivery implements OwnerYDocDelivery {
                 purpose: "client-vector",
                 transferId: attempt.nextTransfer++,
                 totalBytes: attempt.vector.length,
-                digest: digest(attempt.vector),
+                digest: sha256Hex(attempt.vector),
               },
               bytes: attempt.vector,
               begun: false,
               offset: 0,
             };
-          } else if (attempt.authority && attempt.envelope && !attempt.submitted) {
+          } else if (attempt.envelope && !attempt.submitted) {
             const entry = attempt.envelope;
             attempt.transfer = {
               begin: {
@@ -434,7 +419,6 @@ export class OwnerYDocFrameDelivery implements OwnerYDocDelivery {
               offset: 0,
             };
           } else return;
-          control = attempt.controls[0];
         }
         const transfer = attempt.transfer;
         let frame: LiveFrame;
@@ -547,7 +531,7 @@ export class OwnerYDocFrameDelivery implements OwnerYDocDelivery {
               const delivered = attempt.delivered;
               attempt.envelope = undefined;
               attempt.submitted = false;
-              attempt.delivered = deferred();
+              attempt.delivered = Promise.withResolvers();
               delivered.resolve({
                 kind: "receipt",
                 receipt: { deliveryId, updateDigest, journalCursor, acceptingHostEpoch },
@@ -568,7 +552,8 @@ export class OwnerYDocFrameDelivery implements OwnerYDocDelivery {
           }
           if (transfer && this.current(attempt)) {
             const { begin, bytes: update } = transfer.value;
-            if (digest(update) !== begin.digest) throw new Error("Owner transfer digest mismatch.");
+            if (sha256Hex(update) !== begin.digest)
+              throw new Error("Owner transfer digest mismatch.");
             if (begin.purpose === "initial-sync") {
               const sync = decodeLiveFrameSync(update, this.options.frames.receive);
               if (!isDeepStrictEqual(sync.binding, attempt.binding)) {

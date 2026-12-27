@@ -8,15 +8,20 @@ import {
   type RendererWorkspaceSender,
 } from "./rendererWorkspaceSessionOwner";
 
+vi.mock("node:fs", async (load) => ({
+  ...(await load<typeof import("node:fs")>()),
+  readFileSync: () => null,
+  writeFileSync: vi.fn(),
+}));
 vi.mock("electron", () => ({
-  app: { isPackaged: false, getGPUFeatureStatus: () => ({ gpu_compositing: "enabled" }) },
-  BrowserWindow: Object.assign(vi.fn(), { getAllWindows: vi.fn() }),
+  app: { isPackaged: false },
+  BrowserWindow: vi.fn(),
   nativeTheme: { shouldUseDarkColors: false },
   screen: { getAllDisplays: () => [] },
 }));
 vi.mock("../workspaces/WorkspaceRegistry", () => ({ stateDir: () => "/state" }));
 
-import { createMainWindow, resetChromeThemeForTests } from "./createMainWindow";
+import { createMainWindow } from "./createMainWindow";
 
 class TestWindow extends EventEmitter {
   webContents = Object.assign(new EventEmitter(), {
@@ -25,10 +30,6 @@ class TestWindow extends EventEmitter {
     isDestroyed: () => false,
     reload: vi.fn(),
   });
-  icon = "";
-  setIcon(icon: string) {
-    this.icon = icon;
-  }
   show = vi.fn();
   loadFile = vi.fn();
 }
@@ -48,7 +49,6 @@ function startNavigation(window: TestWindow) {
 beforeEach(() => {
   vi.clearAllMocks();
   vi.stubEnv("ELECTRON_RENDERER_URL", "");
-  resetChromeThemeForTests({ read: () => null, write: () => undefined });
   vi.mocked(BrowserWindow).mockImplementation(function () {
     return new TestWindow() as unknown as BrowserWindow;
   });
@@ -56,7 +56,6 @@ beforeEach(() => {
 
 afterEach(() => {
   vi.unstubAllEnvs();
-  resetChromeThemeForTests();
 });
 
 it("drains the old document and lets a retry replace an interrupted open", async () => {

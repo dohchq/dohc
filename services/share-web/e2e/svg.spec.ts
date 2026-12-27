@@ -36,7 +36,6 @@ test("keeps a shared SVG inert and downloads it as an attachment", async ({
   const svgBytes = new TextEncoder().encode(svg);
   const seeded = await seedShare({
     relayUrl: stack.relayUrl,
-    paths: ["docs"],
     files: [{ path: "docs/attack.svg", content: svgBytes, contentKind: "binary" }],
   });
   const svgFile = seeded.files.find((file) => file.path === "docs/attack.svg");
@@ -67,7 +66,7 @@ test("keeps a shared SVG inert and downloads it as an attachment", async ({
     await expectSentinelUnchanged(page);
     expect(probe.requests).toEqual([]);
 
-    const [downloadResponse, startedDownload] = await Promise.all([
+    const [downloadResponse, download] = await Promise.all([
       page.waitForResponse(
         (response) =>
           response.request().method() === "GET" &&
@@ -76,7 +75,6 @@ test("keeps a shared SVG inert and downloads it as an attachment", async ({
       page.waitForEvent("download"),
       downloadLink.click(),
     ]);
-    const download = startedDownload;
 
     expect(downloadResponse.status()).toBe(200);
     expect(downloadResponse.headers()["content-type"]).toBe("application/octet-stream");

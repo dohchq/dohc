@@ -7,6 +7,7 @@ import {
   type CredentialFence,
   type CredentialFenceChange,
 } from "@dohc/workspace-auth/credentialFence";
+import type { PersonalCredential } from "./storage/personalAgentChat";
 import type { DiscussionActivityHub } from "./discussionActivity";
 import { badRequest, notFound, relayError } from "./errors";
 import type { SyncRelayStorage } from "./storage";
@@ -130,10 +131,21 @@ export function parsePersonalReach(value: unknown): PersonalReachChoice[] | null
   }
 }
 
-async function readOwnerBody(request: Request): Promise<Record<string, unknown>> {
+export function personalCredential({
+  check,
+  connectionId,
+  fenceEpoch,
+}: PersonalCredential): PersonalCredential {
+  return { check, connectionId, fenceEpoch };
+}
+
+export async function readPersonalBody(
+  request: Request,
+  maxBytes: number,
+): Promise<Record<string, unknown>> {
   let body: unknown;
   try {
-    body = await readBoundedJson(request, MAX_OWNER_BODY_BYTES, request.signal);
+    body = await readBoundedJson(request, maxBytes, request.signal);
   } catch {
     throw badRequest("invalid request");
   }
@@ -149,7 +161,7 @@ export async function respondToWorkspaceName(
   ownerUserId: string,
 ): Promise<Response> {
   if (request.method !== "PUT") throw relayError("method_not_allowed");
-  const body = await readOwnerBody(request);
+  const body = await readPersonalBody(request, MAX_OWNER_BODY_BYTES);
   const name = typeof body.name === "string" ? body.name.trim() : "";
   const characters = [...name].length;
   if (
@@ -329,7 +341,7 @@ export function createPersonalAgents(input: {
       return { kind: action };
     }
     if (request.method !== "PUT") throw relayError("method_not_allowed");
-    const body = await readOwnerBody(request);
+    const body = await readPersonalBody(request, MAX_OWNER_BODY_BYTES);
     const keys = action === "reach" ? "reach,revision" : action;
     if (Object.keys(body).sort().join() !== keys) throw badRequest("invalid request");
     if (action === "reach") {
@@ -386,6 +398,11 @@ export function createPersonalAgents(input: {
         nowMs: input.nowMs(),
       });
       if (!result.ok) {
+        if (result.reason === "roster-full")
+          throw relayError(
+            "conflict",
+            `This account allows up to ${result.limit} personal agents and already has ${result.count}. Remove an agent before restoring this one.`,
+          );
         if (result.reason === "conflict") throw relayError("conflict");
         if (result.reason === "invalid") throw badRequest(`${route.action} is invalid`);
         throw notFound();

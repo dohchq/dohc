@@ -11,25 +11,18 @@ import { useSafeAreaInsets } from "react-native-safe-area-context";
 import { HeaderButton as AndroidHeaderButton } from "../AndroidHeader";
 import { useAccountStores } from "../account/AccountProvider";
 import { useLatest } from "../useLatest";
-import { askDiscardEdits, confirm } from "../confirm";
-import type {
-  CollectionField,
-  RecordCursor,
-  RecordId,
-  RecordValue,
-} from "../server/phoneCollections";
+import { useAskDiscardEdits, confirm } from "../confirm";
+import type { RecordCursor, RecordId, RecordValue } from "../server/phoneCollections";
 import { useTheme } from "../theme";
 import { pressOpacity, ripple, TOUCH } from "../touch";
 import { ScreenFailure } from "../workspace/ListStates";
+import { draftOf, hasFieldEditor, heldInstead, valueOf, type Draft } from "./collectionFields";
 import {
-  draftOf,
-  editorKind,
-  heldInstead,
-  valueOf,
-  type Draft,
-  type EditorKind,
-} from "./collectionFields";
-import { recordKey, type Taken, type WorkspaceCollections } from "./collectionStore";
+  recordKey,
+  type FieldEdit,
+  type Taken,
+  type WorkspaceCollections,
+} from "./collectionStore";
 import { FieldInput, useAttachmentUpload } from "./FieldInput";
 import { keyOf } from "./KeptChangeLine";
 import { RelationPicker } from "./RelationPicker";
@@ -63,22 +56,15 @@ export function FieldEditorScreen() {
       ? { store: collections, edit, labels, fileNames, unsaved, reread }
       : null;
   });
-  const kind = opened ? editorKind(opened.edit.field) : null;
-  if (!opened || !kind) return <ScreenFailure text={collectionWords.recordMissing} />;
+  if (!opened || !hasFieldEditor(opened.edit.field))
+    return <ScreenFailure text={collectionWords.recordMissing} />;
   const { store, edit, labels, fileNames, unsaved, reread } = opened;
   const current = edit.from.value;
   return (
     <Editor
       store={store}
-      datasetId={edit.from.datasetId}
-      tableId={edit.from.tableId}
-      recordId={edit.from.recordId}
-      revision={edit.from.revision}
-      revisionSha256={edit.from.revisionSha256}
-      field={edit.field}
-      kind={kind}
+      edit={edit}
       start={value === undefined ? current : parsed(value, current)}
-      current={current}
       unsaved={unsaved}
       reread={reread}
       initialLabels={labels}
@@ -111,15 +97,8 @@ function parsed(text: string, otherwise: RecordValue): RecordValue {
 
 function Editor(props: {
   store: WorkspaceCollections;
-  datasetId: string;
-  tableId: string;
-  recordId: RecordId;
-  revision: number;
-  revisionSha256: string;
-  field: CollectionField;
-  kind: EditorKind;
+  edit: FieldEdit;
   start: RecordValue;
-  current: RecordValue;
   /** The field shows a change that didn't save, so Save sends even the record's own value to settle it. */
   unsaved: boolean;
   /** Reload read the record since that change, so Save replaces what it holds now. */
@@ -132,7 +111,14 @@ function Editor(props: {
     fileNames?: Readonly<Record<string, string>>,
   ): Promise<Taken>;
 }) {
-  const { store, datasetId, tableId, recordId, revision, revisionSha256, field, kind } = props;
+  const {
+    store,
+    edit: {
+      field,
+      from: { datasetId, tableId, recordId, revision, revisionSha256, value: current },
+    },
+  } = props;
+  const kind = field.type;
   const theme = useTheme();
   const insets = useSafeAreaInsets();
   const router = useRouter();
@@ -144,6 +130,7 @@ function Editor(props: {
     setDraft(fileId);
   }, []);
   const upload = useAttachmentUpload({ store, tableId, revision, revisionSha256, onUploaded });
+  const askDiscardEdits = useAskDiscardEdits();
   const [leaving, setLeaving] = useState<(() => void) | null>(null);
   const sent = useRef(false);
   const [saving, setSaving] = useState(false);
@@ -162,7 +149,7 @@ function Editor(props: {
       haptics.refused();
       return;
     }
-    if (props.unsaved || JSON.stringify(result.value) !== JSON.stringify(props.current)) {
+    if (props.unsaved || JSON.stringify(result.value) !== JSON.stringify(current)) {
       const taken = props.onSave(
         result.value,
         kind === "relation" ? labels : undefined,
@@ -227,7 +214,7 @@ function Editor(props: {
   );
   const header = <Stack.Screen options={options} />;
   const held = props.reread
-    ? heldInstead(field, props.start, props.current, props.initialFiles, props.initialLabels)
+    ? heldInstead(field, props.start, current, props.initialFiles, props.initialLabels)
     : null;
   const now =
     held === null ? null : (
@@ -282,7 +269,7 @@ function Editor(props: {
           inlineDate
           autoFocus
           error={upload.errors[field.fieldId] ?? null}
-          onClearDate={props.current === null || props.current === "" ? null : () => void save("")}
+          onClearDate={current === null || current === "" ? null : () => void save("")}
           attachmentName={typeof draft === "string" && draft ? (files[draft] ?? null) : null}
           uploadingAttachment={upload.uploadingField === field.fieldId}
           onPickAttachment={
@@ -301,7 +288,7 @@ function Editor(props: {
             kind === "attachment" &&
             typeof draft === "string" &&
             draft.length > 0 &&
-            draft === props.current
+            draft === current
               ? () =>
                   router.push({
                     pathname: "/file",

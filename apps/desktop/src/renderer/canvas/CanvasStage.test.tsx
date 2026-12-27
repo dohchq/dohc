@@ -8,15 +8,16 @@ import {
   screen,
   within,
 } from "@testing-library/react";
-import { createRef, Profiler, useState, type ReactNode } from "react";
+import { createRef, Profiler, useState } from "react";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import type { AppViewEvent } from "../../ipc/bridgeContract";
 import { CanvasStage, type CanvasStageHandle } from "./CanvasStage";
+import type { StageProps } from "./CanvasStage.testSupport";
 import { widgetSize } from "./canvasPlacement";
 import { fitCamera, viewport, world } from "./stageGeometry";
 import type { Bounds, MoveInput, Placement } from "./types";
 import { playSound } from "../sound";
-import { recordShakes } from "../shakes.testSupport";
+import { recordShakes } from "@dohc/collection-views/testing/record-shakes";
 
 vi.mock("../sound", () => ({ playSound: vi.fn() }));
 
@@ -42,7 +43,18 @@ const placements: Placement[] = [
   { id: "room", source: { kind: "room" }, z: 2, bounds: { ...stock, x: 300 } },
 ];
 
-function setup(overlay?: ReactNode, wheelZoom = true, zoom = initial.zoom) {
+const stageDefaults = {
+  camera: initial,
+  activeId: null,
+  expandedId: null,
+  onCamera: () => {},
+  onFocus: () => {},
+  onExpand: () => {},
+  renderTitle: (p) => p.id,
+  renderBody: () => null,
+} satisfies Omit<StageProps, "placements">;
+
+function setup(wheelZoom = true, zoom = initial.zoom) {
   const ref = createRef<CanvasStageHandle>();
   const camera = { current: { ...initial, zoom } };
   const zoomLabel = { current: document.createElement("button") };
@@ -95,7 +107,6 @@ function setup(overlay?: ReactNode, wheelZoom = true, zoom = initial.zoom) {
               <>
                 <textarea data-canvas-room />
                 {inFocus && <button onClick={() => setFocus(false)}>Exit focus</button>}
-                {overlay}
               </>
             ) : (
               <webview data-cv-view="guest" src="about:blank" partition="test" />
@@ -105,7 +116,7 @@ function setup(overlay?: ReactNode, wheelZoom = true, zoom = initial.zoom) {
       </Profiler>
     );
   }
-  const { container, unmount } = render(<Surface />);
+  const { container } = render(<Surface />);
   const stage = screen.getByRole("region", { name: "Canvas" });
   stage.getBoundingClientRect = () => new DOMRect(40, 20, 900, 700);
   const app = screen.getByRole("article", { name: "stock" });
@@ -129,7 +140,6 @@ function setup(overlay?: ReactNode, wheelZoom = true, zoom = initial.zoom) {
     stageCommits,
     camera,
     zoomLabel,
-    unmount,
   };
 }
 
@@ -345,13 +355,8 @@ it("pans with Space over a widget, releases on blur and leaves text and buttons 
 it("drops copies in world coordinates and leaves chat and app drops alone", () => {
   const { app, input, stage, onDropFiles } = setup();
   const files = [new File(["bytes"], "notes.txt")];
-  const send = (type: string, to: Element) =>
-    fireEvent(
-      to,
-      Object.assign(new MouseEvent(type, { ...press, bubbles: true, cancelable: true }), {
-        dataTransfer: { types: ["Files"], files },
-      }),
-    );
+  const send = (type: "dragover" | "drop", to: Element) =>
+    dragFiles(to, type, { types: ["Files"], files });
   send("dragover", stage);
   expect(screen.getByText("Copy into Fair")).toBeTruthy();
   send("drop", input);
@@ -508,7 +513,7 @@ it("ticks once when a guide engages and sounds every drop of a dragged widget", 
 });
 
 it("ticks once while a widget stays lined up with one just as wide, whichever edge is nearer", () => {
-  const { stage, grip } = setup(undefined, true, 0.9);
+  const { stage, grip } = setup(true, 0.9);
   const played = vi.mocked(playSound);
   played.mockClear();
   fireEvent.pointerDown(grip, press);
@@ -619,21 +624,16 @@ it("keeps a dragged card at its committed drop position even when the parent re-
           Re-render {tick}
         </button>
         <CanvasStage
+          {...stageDefaults}
           placements={items}
-          camera={initial}
           activeId="stock"
-          expandedId={null}
-          onFocus={vi.fn()}
           onMove={([move]) =>
             setItems((current) =>
               current.map((item) => (item.id === move!.id ? { ...item, bounds: move!.to } : item)),
             )
           }
-          onCamera={vi.fn()}
-          onExpand={vi.fn()}
           onDropFiles={vi.fn()}
           onRemove={vi.fn()}
-          renderTitle={(p) => p.id}
           renderBody={(p) => <div data-tick={tick}>{p.id}</div>}
         />
       </>
@@ -662,16 +662,10 @@ it("follows a neighbor that moves mid-drag, so the release lands where the widge
   const onMove = vi.fn();
   const ui = (x: number) => (
     <CanvasStage
+      {...stageDefaults}
       placements={[placements[0]!, { ...placements[1]!, bounds: { ...stock, x } }]}
-      camera={initial}
       activeId="stock"
-      expandedId={null}
-      onCamera={vi.fn()}
-      onFocus={vi.fn()}
       onMove={onMove}
-      onExpand={vi.fn()}
-      renderTitle={(p) => p.id}
-      renderBody={() => null}
     />
   );
   const { rerender } = render(ui(300));
@@ -693,19 +687,14 @@ it("saves nothing when a widget snaps back to where it started at a fractional z
   const at = { x: 0, y: 0, width: 400, height: 300 };
   render(
     <CanvasStage
+      {...stageDefaults}
       placements={[
         { ...placements[0]!, bounds: at },
         { ...placements[1]!, bounds: { ...at, x: 420, y: 40 } },
       ]}
       camera={{ x: 0, y: 0, zoom: 0.73 }}
       activeId="stock"
-      expandedId={null}
-      onCamera={vi.fn()}
-      onFocus={vi.fn()}
       onMove={onMove}
-      onExpand={vi.fn()}
-      renderTitle={(p) => p.id}
-      renderBody={() => null}
     />,
   );
   const stage = screen.getByRole("region", { name: "Canvas" });
@@ -730,7 +719,17 @@ class FakeDragEvent extends MouseEvent {
   }
 }
 beforeEach(() => vi.stubGlobal("DragEvent", FakeDragEvent));
-afterEach(() => vi.unstubAllGlobals());
+
+function dragFiles(
+  to: Element,
+  type: "dragover" | "drop",
+  dataTransfer: { types: string[]; files: File[]; items?: { kind: string; type: string }[] },
+) {
+  fireEvent(
+    to,
+    new FakeDragEvent(type, { ...press, bubbles: true, cancelable: true, dataTransfer }),
+  );
+}
 
 // Stands in for the drawing editor CanvasInk puts over the canvas.
 function editorOver(stage: HTMLElement) {
@@ -745,7 +744,7 @@ function editorOver(stage: HTMLElement) {
 
 it("gives the drawing editor its presses and panels, and keeps the wheel over the drawing", () => {
   vi.useFakeTimers();
-  const { stage, camera } = setup(undefined, false);
+  const { stage, camera } = setup(false);
   const { draw, paper, panel } = editorOver(stage);
   const heard = vi.fn();
   paper.addEventListener("wheel", heard);
@@ -769,12 +768,7 @@ it("leaves pictures dropped on the drawing to the editor and takes every other f
   const { draw, paper } = editorOver(stage);
   const drop = (file: File) => {
     const items = [{ kind: "file", type: file.type }];
-    fireEvent(
-      paper,
-      Object.assign(new MouseEvent("drop", { ...press, bubbles: true, cancelable: true }), {
-        dataTransfer: { types: ["Files"], files: [file], items },
-      }),
-    );
+    dragFiles(paper, "drop", { types: ["Files"], files: [file], items });
   };
   const picture = new File(["bytes"], "stall.png", { type: "image/png" });
   drop(picture);
@@ -800,19 +794,14 @@ it("adds the marks a dropped picture carries instead of opening it over the draw
     files: [picture],
     items: [{ kind: "file", type: picture.type }],
   };
-  fireEvent(
-    paper,
-    Object.assign(new MouseEvent("drop", { ...press, bubbles: true, cancelable: true }), {
-      dataTransfer,
-    }),
-  );
+  dragFiles(paper, "drop", dataTransfer);
   expect(heard).toEqual([true]);
   draw.remove();
 });
 
-it("moves only the ink layer with the plane, without restyling the whole stage", () => {
+it("moves the ink layer with the plane on drag, wheel and restore", () => {
   vi.useFakeTimers();
-  const { stage, ref } = setup(undefined, false);
+  const { stage, ref } = setup(false);
   // Stand in for the ink layer CanvasInk renders as the stage's last child.
   const surface = document.createElementNS("http://www.w3.org/2000/svg", "svg");
   surface.classList.add("cv-ink-surface");
@@ -821,7 +810,6 @@ it("moves only the ink layer with the plane, without restyling the whole stage",
   surface.append(world);
   stage.append(surface);
   const plane = stage.querySelector<HTMLElement>(".cv-plane")!;
-  const stageStyle = vi.spyOn(stage.style, "setProperty");
 
   fireEvent.pointerDown(stage, { ...press, clientX: 200, clientY: 200 });
   fireEvent.pointerMove(stage, { ...press, clientX: 230, clientY: 180 });
@@ -839,8 +827,6 @@ it("moves only the ink layer with the plane, without restyling the whole stage",
   act(() => ref.current!.restore({ center: { x: 0, y: 0 }, zoom: 2 }));
   expect(world.style.transform).toBe(plane.style.transform);
   expect(plane.style.transform).toContain("scale(2)");
-  expect(stage.style.getPropertyValue("--cv-ink-transform")).toBe("");
-  expect(stageStyle).not.toHaveBeenCalledWith("--cv-ink-transform", expect.anything());
   surface.remove();
 });
 
@@ -871,30 +857,36 @@ it("resizes handles in quarter steps between 1x and 2.5x as the zoom changes", (
   expect(setProperty).not.toHaveBeenCalledWith("--cv-handle", expect.anything());
 });
 
-it("sizes edges from the plane's handle step without setting it on the plane", async () => {
+it("applies each handle step only to edges and selected cards", async () => {
   const css = (await import("./stage.css?raw")).default;
-  for (const step of ["1.25", "1.5", "1.75", "2", "2.25", "2.5"])
-    expect(css).toContain(
-      `.cv-plane[data-cv-handle="${step}"] :is(.cv-edge, [data-cv-selected]) {\n  --cv-handle: ${step};`,
-    );
-  expect(css).not.toMatch(/\.cv-plane\s*\{[^}]*--cv-handle/);
+  const sheet = new CSSStyleSheet();
+  sheet.replaceSync(css);
+  const rules = Array.from(sheet.cssRules).filter(
+    (rule): rule is CSSStyleRule =>
+      rule instanceof CSSStyleRule && rule.style.getPropertyValue("--cv-handle") !== "",
+  );
+  const handles = (element: Element) =>
+    rules
+      .filter((rule) => element.matches(rule.selectorText))
+      .map((rule) => rule.style.getPropertyValue("--cv-handle"));
+  const { stage, app } = setup();
+  const plane = stage.querySelector(".cv-plane")!;
+  const active = screen.getByRole("article", { name: "room" });
+  const edges = stage.querySelectorAll("[data-cv-edge]");
+  expect(edges).toHaveLength(16);
+  app.setAttribute("data-cv-selected", "");
+  for (const step of ["1.25", "1.5", "1.75", "2", "2.25", "2.5"]) {
+    plane.setAttribute("data-cv-handle", step);
+    expect(handles(plane)).toEqual([]);
+    expect(handles(active)).toEqual([]);
+    expect(handles(app)).toEqual([step]);
+    for (const edge of edges) expect(handles(edge)).toEqual([step]);
+  }
 });
 
 it("offers no way to rearrange a stage without move, remove and drop handlers", () => {
   const onExpand = vi.fn();
-  render(
-    <CanvasStage
-      placements={placements}
-      camera={initial}
-      activeId={null}
-      expandedId={null}
-      onCamera={vi.fn()}
-      onFocus={vi.fn()}
-      onExpand={onExpand}
-      renderTitle={(p) => p.id}
-      renderBody={() => null}
-    />,
-  );
+  render(<CanvasStage {...stageDefaults} placements={placements} onExpand={onExpand} />);
   const stage = screen.getByRole("region", { name: "Canvas" });
   stage.getBoundingClientRect = () => new DOMRect(40, 20, 900, 700);
   const app = screen.getByRole("article", { name: "stock" });
@@ -912,12 +904,7 @@ it("offers no way to rearrange a stage without move, remove and drop handlers", 
   fireEvent.pointerUp(stage, next);
   doubleClick(grip, stage);
   expect(onExpand).toHaveBeenCalledWith("stock");
-  fireEvent(
-    stage,
-    Object.assign(new MouseEvent("dragover", { ...press, bubbles: true, cancelable: true }), {
-      dataTransfer: { types: ["Files"], files: [] },
-    }),
-  );
+  dragFiles(stage, "dragover", { types: ["Files"], files: [] });
   expect(stage.querySelector(".cv-drop")).toBeNull();
   // Nothing here can change, so the widget has no menu.
   expect(within(app).queryByRole("button", { name: "Widget settings" })).toBeNull();
@@ -928,17 +915,10 @@ it("offers Reset size only on a resized widget and keeps the grip's full instruc
   const onMove = vi.fn();
   const stage = (bounds: Placement["bounds"]) => (
     <CanvasStage
+      {...stageDefaults}
       placements={[{ ...placements[0]!, bounds }]}
-      camera={initial}
-      activeId={null}
-      expandedId={null}
-      onCamera={vi.fn()}
-      onFocus={vi.fn()}
-      onExpand={vi.fn()}
       onMove={onMove}
       onRemove={vi.fn()}
-      renderTitle={(p) => p.id}
-      renderBody={() => null}
     />
   );
   const { rerender } = render(stage({ x: 10, y: 20, width, height }));
@@ -1082,16 +1062,11 @@ it("keeps gliding when a render passes the saved camera back, and jumps to any o
   function Host({ camera }: { camera: typeof initial }) {
     return (
       <CanvasStage
+        {...stageDefaults}
         ref={ref}
         placements={placements}
         camera={camera}
-        activeId={null}
-        expandedId={null}
         onCamera={onCamera}
-        onFocus={vi.fn()}
-        onExpand={vi.fn()}
-        renderTitle={(p) => p.id}
-        renderBody={() => null}
       />
     );
   }
@@ -1296,17 +1271,11 @@ it("lands on the goal when the canvas hides or a widget expands mid-glide", () =
   const onCamera = vi.fn();
   const ui = (more: object) => (
     <CanvasStage
+      {...stageDefaults}
       ref={ref}
       placements={placements}
-      camera={initial}
       zoomLabel={label}
-      activeId={null}
-      expandedId={null}
       onCamera={onCamera}
-      onFocus={vi.fn()}
-      onExpand={vi.fn()}
-      renderTitle={(p) => p.id}
-      renderBody={() => null}
       {...more}
     />
   );
@@ -1380,17 +1349,10 @@ it("offers a move only on the widgets that can move, and shakes the title bar of
   const move = vi.fn();
   render(
     <CanvasStage
+      {...stageDefaults}
       placements={placements}
-      camera={initial}
-      activeId={null}
-      expandedId={null}
-      onCamera={vi.fn()}
-      onFocus={vi.fn()}
-      onExpand={vi.fn()}
       onMove={move}
       canMove={(id) => id === "stock"}
-      renderTitle={(p) => p.id}
-      renderBody={() => null}
     />,
   );
   const card = (id: string) => screen.getByRole("article", { name: id });

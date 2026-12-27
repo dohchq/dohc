@@ -1,6 +1,6 @@
-import { mkdir, readFile, rename, rm, writeFile } from "node:fs/promises";
+import { mkdir, readFile, rename, rm } from "node:fs/promises";
 import { existsSync } from "node:fs";
-import { dirname, join } from "node:path";
+import { join } from "node:path";
 import { describe, expect, it, vi } from "vitest";
 import { VERSIONED_METHOD, DaemonRefusalError, type Request } from "@dohc/workspace-engine-client";
 import { VersionedLoopbackEngine } from "@dohc/workspace-engine-client/testing";
@@ -13,7 +13,7 @@ import {
 import { RESTORE_REFUSAL_WORDS } from "../ipc/errorWords";
 import { restoreRequestId } from "./restoreWriteIdentity";
 
-import { createTestScratch } from "./testTemp";
+import { createTestScratch, writeTestFile as write } from "./testTemp";
 import { createHash } from "node:crypto";
 import * as Y from "yjs";
 import {
@@ -36,12 +36,6 @@ function keyed(momentId: string, extra?: { aloneInFolder: true }) {
 function restoredOf(outcome: RestoreOutcome) {
   if (outcome.kind !== "restored") throw new Error(`Expected a restore, got ${outcome.kind}`);
   return outcome;
-}
-
-async function write(root: string, path: string, contents: string) {
-  const absolute = join(root, path);
-  await mkdir(dirname(absolute), { recursive: true });
-  await writeFile(absolute, contents);
 }
 
 async function readText(root: string, path: string): Promise<string> {
@@ -247,8 +241,6 @@ describe("engine restore", () => {
     expect(after.moments[0].authors).toEqual([RESTORER]);
     expect(after.moments[1].authors).toBeUndefined();
 
-    // The watcher's observation of our own materialized write consumes the
-    // registered expected event instead of re-capturing a duplicate moment.
     engine.observeFileEvents([{ path: "doc.md", operation: "update" }]);
     await engine.flush();
     expect((await engine.listMoments()).moments.length).toBe(after.moments.length);

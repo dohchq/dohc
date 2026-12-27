@@ -11,18 +11,14 @@ use dohc_engine_domain::{
 use dohc_engine_storage::{
     EngineStore, FILE_PART_BYTES, StorageError, is_large_file, is_stored_in_parts, put_binary_blob,
 };
-use dohc_engine_testkit::{ScratchDir, engine_db_path, open_empty_store};
+use dohc_engine_testkit::{ScratchDir, open_main_store};
 
 const WS: &str = "ws";
 const PATH: &str = "film.mov";
 const LARGE: usize = MAX_CAPTURE_BINARY_FILE_BYTES + FILE_PART_BYTES;
 
 fn enabled_store() -> (ScratchDir, EngineStore) {
-    let scratch = ScratchDir::new().unwrap();
-    let mut store = open_empty_store(&engine_db_path(&scratch).unwrap(), 1);
-    VersionedTextStore::new(&mut store)
-        .ensure_main_version(WS, "main", 1, &NoFaults)
-        .unwrap();
+    let (scratch, _, mut store) = open_main_store(WS, 1);
     store.enable_large_files(1).unwrap();
     (scratch, store)
 }
@@ -210,13 +206,13 @@ fn history(store: &mut EngineStore) -> Vec<MomentRecord> {
         .moments
 }
 
-fn writing(path: &str, bytes: &[u8], id: &str) -> WriteBinary {
+fn writing(path: &str, bytes: Vec<u8>, id: &str) -> WriteBinary {
     WriteBinary {
         workspace_id: WS.into(),
         version_id: "main".into(),
         object_id: format!("object-{id}"),
         path: path.into(),
-        bytes: bytes.to_vec(),
+        bytes,
         moment_id: format!("moment-{id}"),
         metadata_origin: "api".into(),
         metadata_summary: None,
@@ -231,7 +227,7 @@ fn writing(path: &str, bytes: &[u8], id: &str) -> WriteBinary {
 fn restore(store: &mut EngineStore, path: &str, moment: &str, bytes: &[u8], id: &str) -> String {
     let input = WriteBinary {
         metadata_origin: "restore".into(),
-        ..writing(path, bytes, id)
+        ..writing(path, bytes.to_vec(), id)
     };
     store
         .write_with(&NoFaults, |tx| {
@@ -425,7 +421,7 @@ fn a_file_that_took_a_deleted_name_is_not_tracked_when_it_is_replaced() {
             .write_with(&NoFaults, |tx| {
                 write_published_binary_in_tx(
                     tx,
-                    &writing(name, b"\xfftheirs", "in"),
+                    &writing(name, b"\xfftheirs".to_vec(), "in"),
                     None,
                     None,
                     true,
@@ -524,18 +520,9 @@ fn text_path_refuses_large_content(inline: bool) {
     let tracked = track(&mut store, &bytes);
     assert_eq!(in_parts(&store, &tracked.binary_sha256), !inline);
     let input = WriteBinary {
-        workspace_id: WS.into(),
-        version_id: "main".into(),
-        object_id: "object-notes".into(),
-        path: "notes.md".into(),
-        bytes,
         moment_id: "notes".into(),
-        metadata_origin: "api".into(),
-        metadata_summary: None,
-        metadata_correlation_id: None,
-        author_json: None,
         now_ms: 20,
-        request_id: None,
+        ..writing("notes.md", bytes, "notes")
     };
     let error = store
         .write_with(&NoFaults, |tx| {
@@ -630,11 +617,11 @@ fn a_file_that_syncs_is_never_tracked() {
     delete(&mut store, PATH, 20);
     let deletion = history(&mut store)[0].moment_id.clone();
     VersionedTextStore::new(&mut store)
-        .write_binary(&writing(PATH, &content(9, 2), "other"), &NoFaults)
+        .write_binary(&writing(PATH, content(9, 2), "other"), &NoFaults)
         .unwrap();
     let input = WriteBinary {
         metadata_origin: "restore".into(),
-        ..writing(PATH, &content(9, 1), "back")
+        ..writing(PATH, content(9, 1), "back")
     };
     refused(
         store
@@ -669,11 +656,7 @@ fn a_tracked_file_takes_no_text_name_at_any_size() {
 
 #[test]
 fn an_emptied_row_is_damage_in_a_store_without_large_files() {
-    let scratch = ScratchDir::new().unwrap();
-    let mut plain = open_empty_store(&engine_db_path(&scratch).unwrap(), 1);
-    VersionedTextStore::new(&mut plain)
-        .ensure_main_version(WS, "main", 1, &NoFaults)
-        .unwrap();
+    let (_plain_scratch, _, mut plain) = open_main_store(WS, 1);
     capture(&mut plain, PATH, &content(2 * FILE_PART_BYTES, 1), 10).unwrap();
     plain
         .write_with(&NoFaults, |tx| {
@@ -709,11 +692,7 @@ fn nothing_passes_the_storage_limit_or_a_store_without_large_files() {
     assert!(matches!(error, DomainError::InvalidInput { .. }));
     assert_eq!(head(&mut store, "main", PATH).1.len(), LARGE);
 
-    let scratch = ScratchDir::new().unwrap();
-    let mut plain = open_empty_store(&engine_db_path(&scratch).unwrap(), 1);
-    VersionedTextStore::new(&mut plain)
-        .ensure_main_version(WS, "main", 1, &NoFaults)
-        .unwrap();
+    let (_plain_scratch, _, mut plain) = open_main_store(WS, 1);
     let input = CaptureIngestBinary {
         track_large: true,
         ..ingest(PATH, &content(LARGE, 1), 10)

@@ -195,7 +195,6 @@ fn production_moment_deleters_preserve_published_and_pinned_history() {
                 CHECKED_DELETE_DISCARD.to_owned(),
                 "delete moments".to_owned()
             ),
-            (ROLLBACK.to_owned(), "delete file_objects".to_owned()),
             (ROLLBACK.to_owned(), "delete moments".to_owned()),
         ]
     );

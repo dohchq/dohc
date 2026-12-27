@@ -136,17 +136,10 @@ function startOwner(context, args) {
     cwd: context.owner.root,
     env: { SystemRoot: process.env.SystemRoot },
     windowsHide: true,
-    stdio: ["pipe", "pipe", "pipe"],
+    stdio: ["pipe", "ignore", "ignore"],
   });
-  const output = { stdout: [], stderr: [] };
-  child.stdout.on("data", (chunk) => output.stdout.push(chunk));
-  child.stderr.on("data", (chunk) => output.stderr.push(chunk));
   child.stdin.on("error", () => {});
-  const closed = once(child, "close").then(([code]) => ({
-    code,
-    stdout: Buffer.concat(output.stdout).toString(),
-    stderr: Buffer.concat(output.stderr).toString(),
-  }));
+  const closed = once(child, "close");
   return { child, closed };
 }
 

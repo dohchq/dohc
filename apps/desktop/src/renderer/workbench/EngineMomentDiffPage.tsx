@@ -28,12 +28,11 @@ import { dirnameOf } from "../path";
 import { FolderLabel } from "../ui/PathLine";
 import { NameLine } from "../ui/NameLine";
 import {
-  DiffCounts,
-  UnifiedDiffLines,
   buildUnifiedDiffLines,
   computeTextDiff,
   type UnifiedDiffLine,
-} from "./unifiedDiff";
+} from "@dohc/workspace-contracts/text-diff";
+import { DiffCounts, UnifiedDiffLines } from "./unifiedDiff";
 import {
   MomentAuthor,
   MomentName,
@@ -45,7 +44,6 @@ import {
   type MomentSteps,
 } from "./EngineHistory";
 import { formatChatTime } from "../time";
-import { parseTab } from "./workbenchState";
 import { PendingState } from "../ui/PendingState";
 import { EmptyState, IconButton, PrimaryButton, SecondaryButton } from "../ui/controls";
 
@@ -134,7 +132,7 @@ type MomentCredit = {
 // moment — history is never rewritten.
 export function EngineMomentDiffPage({
   workspaceId,
-  tabPath,
+  momentId,
   readOnly = false,
   onBeforeRestore,
   onOpenFile,
@@ -157,15 +155,15 @@ export function EngineMomentDiffPage({
   isPathReadOnly,
 }: {
   workspaceId: string;
-  tabPath: string;
+  momentId: string;
   // A shared view shows the change its share imported and offers no restore.
   readOnly?: boolean;
   // Settles drafts and queued collection writes, and pauses new cell edits
   // until the returned release runs — held across the restore IPC so no cell
   // edit lands between the drain and the lineage change.
   onBeforeRestore: () => Promise<() => void>;
-  onOpenFile: (path: string) => void;
-  onOpenRulesFile: (file: WorkspacePolicyFile) => void;
+  onOpenFile?: ((path: string) => void) | undefined;
+  onOpenRulesFile?: ((file: WorkspacePolicyFile) => void) | undefined;
   // The tab's title names the change's path, or nothing once History's rules
   // hide the change.
   onPathResolved: (momentId: string, path: string | null) => void;
@@ -174,7 +172,7 @@ export function EngineMomentDiffPage({
   onClosePath?: (path: string) => void;
   // Opens the shell's Stop and restore for a person the owner shared with,
   // or for the Edit share link that wrote this change.
-  onStopAndRestore: (target: StopTarget) => void;
+  onStopAndRestore?: ((target: StopTarget) => void) | undefined;
   // A failed restore or undo goes to the shell's toast and Notices row. A
   // later success clears that row.
   onError: (
@@ -202,10 +200,6 @@ export function EngineMomentDiffPage({
   onUndoRestoreBatch?: ((correlationId: string) => void) | undefined;
   isPathReadOnly?: ((path: string) => boolean) | undefined;
 }) {
-  const momentId = useMemo(() => {
-    const tab = parseTab(tabPath);
-    return tab.kind === "momentDiff" ? tab.momentId : null;
-  }, [tabPath]);
   const [state, setState] = useState<
     | { status: "loading" }
     | { status: "ready"; moment: EngineMomentDetailRecord | null; credit: MomentCredit }
@@ -221,14 +215,15 @@ export function EngineMomentDiffPage({
       }),
     [workspaceId],
   );
-  const [restoreState, setRestoreState] = useState<
-    | { status: "idle" }
-    | { status: "restoring" }
-    | { status: "undoing" }
-    | { status: "restored"; restored: "text" | "deleted"; message: string; undoOffered: boolean }
-  >({ status: "idle" });
+  // A failed undo leaves the last successful restore in effect.
+  const [restoreState, setRestoreState] = useState<{
+    restored: "text" | "deleted";
+    message: string;
+    undoMomentId: string | null;
+  } | null>(null);
+  const undoMomentId = restoreState?.undoMomentId ?? null;
+  const [restoreBusy, setRestoreBusy] = useState(false);
   const [moreOpen, setMoreOpen] = useState(false);
-  const [undoMomentId, setUndoMomentId] = useState<string | null>(null);
   // Restore and Undo restore take each other's place when one finishes, so
   // a press on one hands the focus to the other, unless focus has moved on.
   const actionRef = useRef<HTMLButtonElement | null>(null);
@@ -319,10 +314,10 @@ export function EngineMomentDiffPage({
     };
   }, [historyAnswer, momentId, onPathResolved, onRestoreRequestTaken, readAttempt, workspaceId]);
   useEffect(() => {
-    setRestoreState({ status: "idle" });
+    setRestoreState(null);
     setMoreOpen(false);
-    setUndoMomentId(null);
-  }, [tabPath]);
+    setRestoreBusy(false);
+  }, [momentId]);
   // A step reads the next change in this page's place, which drops focus
   // while it loads. Focus goes back to the step's arrow, so the next step
   // needs no click. At either end that arrow stays focusable, so the page
@@ -366,23 +361,24 @@ export function EngineMomentDiffPage({
           newLineNumber: line.newLineNumber === null ? null : line.newLineNumber + after.lines,
         }))
       : [];
-    const changed = properties.changes.length;
-    const counts = {
-      added:
-        (textChanged ? (diff.counts?.added ?? 0) : 0) +
-        properties.changes.filter((change) => change.after !== null).length,
-      removed:
-        (textChanged ? (diff.counts?.removed ?? 0) : 0) +
-        properties.changes.filter((change) => change.before !== null).length,
-    };
+    const counts =
+      diff.counts === null
+        ? null
+        : {
+            added:
+              diff.counts.added +
+              properties.changes.filter((change) => change.after !== null).length,
+            removed:
+              diff.counts.removed +
+              properties.changes.filter((change) => change.before !== null).length,
+          };
     return {
       sides,
       properties,
       lines,
-      counts: diff.counts === null && changed === 0 ? null : counts,
+      counts,
     };
   }, [diffMoment]);
-  const restoreBusy = restoreState.status === "restoring" || restoreState.status === "undoing";
   // A change a person cannot see, such as the record id dohc writes, has
   // nothing to restore.
   const unchanged = prepared?.properties.unchanged === true && moment?.operation === "write";
@@ -409,7 +405,7 @@ export function EngineMomentDiffPage({
       restoreInFlight.current = true;
       const live = () => token === liveToken.current;
       const identity = `history-restore:${path}`;
-      if (live()) setRestoreState({ status: kind === "undo" ? "undoing" : "restoring" });
+      if (live()) setRestoreBusy(true);
       let releaseOperation: (() => void) | null = null;
       try {
         releaseOperation = await onBeforeRestore();
@@ -427,7 +423,7 @@ export function EngineMomentDiffPage({
         onSettled(identity);
         if (!live()) return;
         setRestoreState({
-          status: "restored",
+          undoMomentId: kind === "undo" ? null : result.restoredMomentId,
           restored: result.restored,
           message:
             kind === "undo"
@@ -437,9 +433,7 @@ export function EngineMomentDiffPage({
               : result.restored === "deleted"
                 ? "Removed the file this change created."
                 : "Restored the earlier state.",
-          undoOffered: kind !== "undo",
         });
-        setUndoMomentId(kind === "undo" ? null : result.restoredMomentId);
       } catch (error) {
         onError(
           kind === "undo"
@@ -456,8 +450,8 @@ export function EngineMomentDiffPage({
           identity,
           path,
         );
-        if (live()) setRestoreState({ status: "idle" });
       } finally {
+        if (live()) setRestoreBusy(false);
         releaseOperation?.();
         restoreInFlight.current = false;
       }
@@ -621,21 +615,14 @@ export function EngineMomentDiffPage({
         ? "Restoring returns this binary file byte-for-byte to how it was before this change."
         : "Restoring returns this file to how it was before this change.";
   // Restoring a create moment removes the file ("deleted"): no open-file
-  // affordances for a file that is no longer in the folder (mirrors the
-  // legacy HistoryDiffPage guard).
-  const canOpenFile =
-    restoreState.status === "restored" && restoreState.restored === "deleted"
-      ? false
-      : moment.operation !== "delete" ||
-        (restoreState.status === "restored" && restoreState.restored === "text");
+  // affordances for a file that is no longer in the folder.
+  const canOpenFile = restoreState
+    ? restoreState.restored === "text"
+    : moment.operation !== "delete";
   const diffLines: UnifiedDiffLine[] = prepared.lines;
   // A recovery change's before side is the typing capture kept.
   const keptTyping = isCaptureRecoveryOrigin(moment.origin) ? prepared.sides.before : undefined;
 
-  const restoreFile = async () => {
-    if (!canRestore || restoreBusy) return;
-    await runRestore("restore", moment.id, moment.path, liveToken.current);
-  };
   const effectiveReadOnly = readOnly || (moment !== null && isPathReadOnly?.(moment.path) === true);
   const agentRunId =
     !effectiveReadOnly && moment !== null && !moment.syncRecordOnly && !undoMomentId
@@ -657,7 +644,7 @@ export function EngineMomentDiffPage({
   // shared file is not offered: a restore that stops a note's last Edit
   // access can leave it and other shared notes stuck.
   const moreItems: MenuItem[] = [
-    ...(!readOnly && stopTarget
+    ...(!readOnly && stopTarget && onStopAndRestore
       ? [
           {
             id: "stop-and-restore",
@@ -668,7 +655,7 @@ export function EngineMomentDiffPage({
           },
         ]
       : []),
-    ...(canOpenFile
+    ...(canOpenFile && onOpenFile
       ? [
           {
             id: "open-file",
@@ -721,7 +708,7 @@ export function EngineMomentDiffPage({
             aria-label={moment.path}
             className="m-0 min-w-0 text-[14px] font-normal leading-7 text-ink"
           >
-            {canOpenFile ? (
+            {canOpenFile && onOpenFile ? (
               <button
                 type="button"
                 data-testid="engine-diff-title-open-file"
@@ -766,7 +753,7 @@ export function EngineMomentDiffPage({
             </p>
           ) : null}
           <div role="status" aria-live="polite" className="col-start-2">
-            {restoreState.status === "restored" ? (
+            {restoreState && !restoreBusy ? (
               <p
                 data-testid="engine-diff-restore-status"
                 className="m-0 mt-1 text-[12px] text-success"
@@ -774,7 +761,7 @@ export function EngineMomentDiffPage({
                 {restoreState.message}
                 {/* Undo restore sits beside the line, so only a screen
                     reader is told it is there. */}
-                {restoreState.undoOffered ? (
+                {undoMomentId ? (
                   <span className="sr-only"> Undo restore is available here.</span>
                 ) : null}
               </p>
@@ -827,7 +814,7 @@ export function EngineMomentDiffPage({
               }}
               disabled={restoreBusy}
             >
-              {restoreState.status === "undoing" ? "Undoing…" : "Undo restore"}
+              {restoreBusy ? "Undoing…" : "Undo restore"}
             </SecondaryButton>
           ) : (
             // Restore records a new change and offers Undo, so it asks
@@ -840,7 +827,7 @@ export function EngineMomentDiffPage({
               data-testid="engine-diff-restore-file"
               onClick={() => {
                 actionPressed.current = true;
-                void restoreFile();
+                void runRestore("restore", moment.id, moment.path, liveToken.current);
               }}
               disabled={!canRestore || restoreBusy}
               title={
@@ -851,7 +838,7 @@ export function EngineMomentDiffPage({
                     : "This change cannot be restored directly."
               }
             >
-              {restoreState.status === "restoring" ? "Restoring…" : "Restore earlier state"}
+              {restoreBusy ? "Restoring…" : "Restore earlier state"}
             </PrimaryButton>
           )}
           {moreItems.length > 0 ? (

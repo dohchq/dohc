@@ -1,27 +1,11 @@
 use std::sync::Arc;
 
-use dohc_engine_collab::{ContentKind, Regime};
-use dohc_engine_domain::CaptureIngest;
+use crate::support::capture::ingest;
+use crate::support::plaintext;
 use dohc_engine_runtime::{CancellationToken, NoFaults, SearchResult, WorkspaceSupervisor};
 use dohc_engine_testkit::{ScratchDir, engine_db_path};
 
 const VERSION: &str = "main";
-
-fn capture_text(workspace_id: &str, path: &str, text: &str, now_ms: i64) -> CaptureIngest {
-    CaptureIngest {
-        workspace_id: workspace_id.to_owned(),
-        version_id: VERSION.to_owned(),
-        path: path.to_owned(),
-        text: text.to_owned(),
-        metadata_origin: "capture".to_owned(),
-        metadata_summary: None,
-        metadata_correlation_id: None,
-        author_json: None,
-        now_ms,
-        request_id: None,
-        claim_foreign_head: true,
-    }
-}
 
 async fn search(
     actor: &dohc_engine_runtime::ActorHandle,
@@ -66,7 +50,7 @@ async fn ydoc_settle_replaces_old_search_content_with_projected_text() {
     let actor = supervisor.open(&db, 1).expect("open actor").actor;
     actor
         .capture_ingest(
-            capture_text(WS, PATH, OLD, 10),
+            ingest(WS, VERSION, PATH, OLD, 10, true),
             dohc_engine_collab::LeaseRegistry::new(),
             Arc::new(NoFaults),
             CancellationToken::new(),
@@ -86,58 +70,18 @@ async fn ydoc_settle_replaces_old_search_content_with_projected_text() {
         .expect("certify old index");
     assert_eq!(search(&actor, scratch.path(), WS, OLD, 21).await.len(), 1);
 
-    let open = actor
-        .ydoc_open_state(
-            WS.to_owned(),
-            30,
-            true,
-            None,
-            VERSION.to_owned(),
-            PATH.to_owned(),
-            Some(ContentKind::Plaintext),
-            CancellationToken::new(),
-        )
-        .await
-        .expect("open ydoc");
+    let open = plaintext::open(&actor, WS, PATH, 30).await;
     let update = dohc_engine_collab::Ydoc::wire().plaintext_insert(0, NEW);
-    actor
-        .ydoc_record_update(
-            open.key.clone(),
-            PATH.to_owned(),
-            ContentKind::Plaintext,
-            Regime::LocalOnly,
-            update,
-            None,
-            None,
-            None,
-            true,
-            None,
-            None,
-            40,
-            Arc::new(NoFaults),
-            CancellationToken::new(),
-            None,
-        )
-        .await
-        .expect("record ydoc edit");
-    actor
-        .ydoc_settle(
-            scratch.path().to_path_buf(),
-            open.key,
-            PATH.to_owned(),
-            ContentKind::Plaintext,
-            open.lineage_claim_id,
-            open.head_blob_sha256,
-            "fts-settle-session".to_owned(),
-            Arc::new(()),
-            50,
-            Arc::new(NoFaults),
-            CancellationToken::new(),
-            None,
-            None,
-        )
-        .await
-        .expect("settle ydoc");
+    plaintext::record(&actor, PATH, &open.key, update, 40, true).await;
+    plaintext::settle(
+        &actor,
+        scratch.path(),
+        &open,
+        PATH,
+        "fts-settle-session",
+        50,
+    )
+    .await;
 
     let new_hits = search(&actor, scratch.path(), WS, NEW, 60).await;
     assert_eq!(

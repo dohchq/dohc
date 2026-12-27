@@ -233,14 +233,7 @@ function personFloor(rootPath: string, word?: string, action: "read" | "undo" = 
       });
     else {
       const target = await realRelativeInRoot(rootPath, join(rootPath, path), true);
-      if (
-        !target.ok ||
-        target.relative !== path ||
-        !validateUserMaterializePath(target.relative, {
-          platform: process.platform,
-          allowIgnoredSegments: true,
-        }).ok
-      ) {
+      if (!target.ok || target.relative !== path) {
         throw new Error(`${refusal} ` + path + " now leads somewhere else.");
       }
     }
@@ -569,7 +562,6 @@ export async function undoWorkspaceHistoryOperation(
             move,
             author,
             history,
-            workspaceId,
             () => writable(operation),
             markChanged,
             (root, from, to) => placeBack(root, from, to, "", true),
@@ -623,7 +615,6 @@ export async function undoWorkspaceHistoryOperation(
           record,
           author,
           history,
-          workspaceId,
           () => writable(operation),
           markChanged,
         );
@@ -643,7 +634,6 @@ export async function undoWorkspaceHistoryOperation(
           const record = await readMoveRecovery(operation.workspace.rootPath, input.operationId);
           if (record && !("noUndo" in record))
             scheduleLinkRewrite(operation.workspace, record, {
-              workspaceId: operation.workspace.workspaceId,
               signal: operation.signal,
               history: {
                 rewriteHistoryLinks: (input) => options.history.rewriteHistoryLinks!(input),

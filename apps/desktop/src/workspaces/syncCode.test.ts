@@ -1,10 +1,21 @@
 import { describe, expect, it } from "vitest";
-import { buildSyncCode, parseSyncCode, relayUrlsMatch } from "./syncCode";
+import { buildSyncCode, parseSyncCode } from "./syncCode";
 
 describe("syncCode", () => {
+  it("accepts workspace IDs up to 200 characters on input and output", () => {
+    const relayUrl = "https://relay.test";
+    const workspaceId = "a".repeat(200);
+    const code = buildSyncCode({ workspaceId, relayUrl });
+    expect(parseSyncCode(code)).toEqual({ workspaceId, relayUrl });
+    for (const invalid of [workspaceId + "a", "Upper", "-leading", "with space"]) {
+      expect(parseSyncCode(`dohc-sync:${invalid}:${relayUrl}`)).toBeNull();
+      expect(() => buildSyncCode({ workspaceId: invalid, relayUrl })).toThrow(/Workspace id/);
+    }
+  });
+
   // Security gate: a pasted code is untrusted input and the
   // built code is copyable/screenshot-readable. Credentials, query strings,
-  // and fragments must never ride a relay URL — in, out, or in comparison.
+  // and fragments must never ride a relay URL — on input or output.
   it("rejects relay URLs carrying credentials, query strings, or fragments", () => {
     expect(parseSyncCode("dohc-sync:ws:https://user:pass@relay.test")).toBeNull();
     expect(parseSyncCode("dohc-sync:ws:https://user@relay.test")).toBeNull();
@@ -20,10 +31,6 @@ describe("syncCode", () => {
     expect(() =>
       buildSyncCode({ workspaceId: "ws", relayUrl: "https://relay.test#fragment" }),
     ).toThrow();
-
-    expect(relayUrlsMatch("https://user:pass@relay.test", "https://relay.test")).toBe(false);
-    expect(relayUrlsMatch("https://relay.test", "https://relay.test?token=x")).toBe(false);
-    expect(relayUrlsMatch("https://relay.test#f", "https://relay.test#f")).toBe(false);
   });
 });
 

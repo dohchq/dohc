@@ -39,59 +39,7 @@ fn solo_typing_credits_deltas_but_not_full_state_bases() {
     );
 }
 
-fn queue_legacy_moment(engine: &mut EngineStore, authors: serde_json::Value) -> serde_json::Value {
-    queue_legacy_moment_as(engine, "record-moment", authors)
-}
-
-fn queue_legacy_moment_as(
-    engine: &mut EngineStore,
-    moment_id: &str,
-    authors: serde_json::Value,
-) -> serde_json::Value {
-    seed_identity(engine);
-    VersionedTextStore::new(engine)
-        .ensure_main_version("ws", "main", 1000, &NoFaults)
-        .unwrap();
-    VersionedTextStore::new(engine)
-        .write_text(
-            &WriteText {
-                workspace_id: "ws".into(),
-                version_id: "main".into(),
-                object_id: "record".into(),
-                path: "tasks/record.md".into(),
-                text: "hand-made record".into(),
-                moment_id: moment_id.into(),
-                metadata_origin: "local-file".into(),
-                metadata_summary: None,
-                metadata_correlation_id: None,
-                author_json: Some(serde_json::to_string(&authors).unwrap()),
-                now_ms: 2000,
-                request_id: None,
-            },
-            &NoFaults,
-        )
-        .unwrap();
-    let mut legacy = serde_json::Value::Null;
-    engine
-        .write_with(&NoFaults, |tx| {
-            let (mut payload, recorded_at_ms) =
-                crate::outbound::moment_append_payload_in_tx(tx, "ws", moment_id)?;
-            // Restore the affected build's already-serialized author list.
-            payload["authors"] = authors;
-            payload
-                .as_object_mut()
-                .unwrap()
-                .remove("attributionUnavailable");
-            payload["metadata"]["summary"] = serde_json::Value::Null;
-            journal_local_op_in_tx(tx, "ws", "moment.append", &payload, recorded_at_ms)?;
-            legacy = payload;
-            Ok::<_, SyncError>(())
-        })
-        .unwrap();
-    legacy
-}
-
-fn queue_fresh_moment_as(engine: &mut EngineStore, moment_id: &str, authors: &serde_json::Value) {
+fn write_record_moment(engine: &mut EngineStore, moment_id: &str, authors: &serde_json::Value) {
     seed_identity(engine);
     VersionedTextStore::new(engine)
         .ensure_main_version("ws", "main", 1000, &NoFaults)
@@ -115,6 +63,36 @@ fn queue_fresh_moment_as(engine: &mut EngineStore, moment_id: &str, authors: &se
             &NoFaults,
         )
         .unwrap();
+}
+
+fn queue_legacy_moment_as(
+    engine: &mut EngineStore,
+    moment_id: &str,
+    authors: serde_json::Value,
+) -> serde_json::Value {
+    write_record_moment(engine, moment_id, &authors);
+    let mut legacy = serde_json::Value::Null;
+    engine
+        .write_with(&NoFaults, |tx| {
+            let (mut payload, recorded_at_ms) =
+                crate::outbound::moment_append_payload_in_tx(tx, "ws", moment_id)?;
+            // Restore the affected build's already-serialized author list.
+            payload["authors"] = authors;
+            payload
+                .as_object_mut()
+                .unwrap()
+                .remove("attributionUnavailable");
+            payload["metadata"]["summary"] = serde_json::Value::Null;
+            journal_local_op_in_tx(tx, "ws", "moment.append", &payload, recorded_at_ms)?;
+            legacy = payload;
+            Ok::<_, SyncError>(())
+        })
+        .unwrap();
+    legacy
+}
+
+fn queue_fresh_moment_as(engine: &mut EngineStore, moment_id: &str, authors: &serde_json::Value) {
+    write_record_moment(engine, moment_id, authors);
     engine
         .write_with(&NoFaults, |tx| {
             crate::journal_moment_append_in_tx(tx, "ws", moment_id)
@@ -218,8 +196,9 @@ fn a_fresh_journal_publishes_unproved_shared_credit_as_unavailable() {
 #[test]
 fn a_crashed_queued_author_repair_sends_nothing_and_recovers_on_retry() {
     let (_scratch, path, mut engine) = open_store();
-    let legacy = queue_legacy_moment(
+    let legacy = queue_legacy_moment_as(
         &mut engine,
+        "record-moment",
         json!([{"kind":"human","humanId":"person","humanName":"Person"}]),
     );
     let client = RelaySyncClient::new(FakeRelay::default());

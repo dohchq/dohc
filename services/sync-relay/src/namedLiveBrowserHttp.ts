@@ -30,6 +30,29 @@ const minimumResponseBytes = Buffer.byteLength(
   }),
 );
 
+// Reply on cancellation immediately. The handler keeps its slot until the
+// underlying work settles, even if an authentication call outlasts the request.
+export function runNamedRequest(
+  request: Request,
+  timeoutMs: number,
+  cancelledResponse: () => Response,
+  work: (signal: AbortSignal) => Promise<Response>,
+): Promise<Response> {
+  const controller = new AbortController();
+  const abort = () => controller.abort();
+  const cancelled = new Promise<Response>((resolve) =>
+    controller.signal.addEventListener("abort", () => resolve(cancelledResponse()), { once: true }),
+  );
+  request.signal.addEventListener("abort", abort, { once: true });
+  if (request.signal.aborted) abort();
+  const timer = setTimeout(abort, timeoutMs);
+  const result = work(controller.signal).finally(() => {
+    clearTimeout(timer);
+    request.signal.removeEventListener("abort", abort);
+  });
+  return Promise.race([result, cancelled]);
+}
+
 export interface NamedLiveBrowserHttpLimits {
   maxSessions: number;
   retentionMs: number;
@@ -114,16 +137,9 @@ export function createNamedLiveBrowserHttp(options: {
     )
       return refusal();
     pending++;
-    const controller = new AbortController();
-    const abort = () => controller.abort();
-    request.signal.addEventListener("abort", abort, { once: true });
-    const timer = setTimeout(abort, limits.timeoutMs);
-    const cancelled = new Promise<Response>((resolve) =>
-      controller.signal.addEventListener("abort", () => resolve(refusal()), { once: true }),
-    );
-    const work = (async () => {
+    return runNamedRequest(request, limits.timeoutMs, refusal, async (signal) => {
       try {
-        const input = await readBoundedJson(request, limits.maxRequestBytes, controller.signal);
+        const input = await readBoundedJson(request, limits.maxRequestBytes, signal);
         const field = create ? "grantId" : "discriminator";
         if (
           !input ||
@@ -135,7 +151,7 @@ export function createNamedLiveBrowserHttp(options: {
         const value = (input as Record<string, unknown>)[field];
         const authenticated = new Request(request.url, {
           headers: { cookie: request.headers.get("cookie") ?? "" },
-          signal: controller.signal,
+          signal,
         });
         let result: unknown;
         if (create) {
@@ -148,7 +164,7 @@ export function createNamedLiveBrowserHttp(options: {
             shareId: share.shareId,
             workspaceId: share.workspaceId,
           });
-          controller.signal.throwIfAborted();
+          signal.throwIfAborted();
           if (!context) return refusal();
           result = sessions.create(context);
         } else {
@@ -167,7 +183,7 @@ export function createNamedLiveBrowserHttp(options: {
             shareId: context.shareId,
             grantId: context.grantId,
           };
-          controller.signal.throwIfAborted();
+          signal.throwIfAborted();
         }
         if (result === null) return refusal();
         const body = JSON.stringify(result);
@@ -180,11 +196,8 @@ export function createNamedLiveBrowserHttp(options: {
       } finally {
         // A cancelled authentication still occupies its slot until it settles.
         pending--;
-        clearTimeout(timer);
-        request.signal.removeEventListener("abort", abort);
       }
-    })();
-    return Promise.race([work, cancelled]);
+    });
   };
   return Object.assign(handle, {
     resolve: sessions.resolve.bind(sessions),

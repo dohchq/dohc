@@ -13,6 +13,7 @@ import type { createLinkResponseStreams } from "./linkResponseStreams";
 import {
   isAccountRequest,
   readsAsAccount,
+  reserveLinkEgress,
   type LinkAuthority,
   type LinkAuthorityResolver,
   type LinkJsonResponse,
@@ -115,8 +116,9 @@ export function createLinkReadRoutes(
     const etag = `"${createHash("sha256").update(bytes).digest("hex")}"`;
     if (matchesIfNoneMatch(request.headers.get("if-none-match"), etag))
       return notModified(etag, "Accept-Encoding");
-    const settleEgress = linkGrantEgressRateLimiter.reserve(
-      fresh.grantId,
+    const settleEgress = reserveLinkEgress(
+      linkGrantEgressRateLimiter,
+      fresh,
       bytes.byteLength,
       nowMs(),
     );
@@ -166,6 +168,7 @@ export function createLinkReadRoutes(
         share.workspaceId,
         () => requireFresh().effectiveSelector,
         epochLogFloor,
+        owner,
       );
       const fresh = requireFresh();
       const presentation = createAccountlessPathProjection(fresh.effectiveSelector);
@@ -212,6 +215,7 @@ export function createLinkReadRoutes(
           share.workspaceId,
           () => requireFresh().effectiveSelector,
           snapshot.epochLogFloor,
+          owner,
         );
         const fresh = requireFresh();
         const presentation = createAccountlessPathProjection(fresh.effectiveSelector);
@@ -229,6 +233,10 @@ export function createLinkReadRoutes(
           (file) => visibleSharePath(fresh.effectiveSelector, file.path) !== null,
         );
         if (visible.length > linkCurrentFileLimit) return tooManyFiles();
+        // share-web asks for a short list only, so a longer one is refused before the work on each file.
+        const maxFiles = new URL(request.url).searchParams.get("maxFiles");
+        if (maxFiles !== null && visible.length > Number(maxFiles))
+          return linkRefusal("link_too_many_files");
         const files = visible.map((file) => {
           const path = presentation.projectPath(file.path);
           const blobSha256 = layouts.project(
@@ -259,10 +267,8 @@ export function createLinkReadRoutes(
                     pathLevel(fresh.effectiveSelector, file.path) === "edit" &&
                     fresh.effectiveSelector.versionId === null &&
                     (fresh.effectiveSelector.wholeWorkspace === true ||
-                      fresh.effectiveSelector.paths.some(
-                        (root) =>
-                          file.path.slice(0, -"/automations.yaml".length) === root ||
-                          file.path.startsWith(`${root}/`),
+                      fresh.effectiveSelector.paths.some((root) =>
+                        file.path.startsWith(`${root}/`),
                       )) &&
                     storage.automationSwitchableFolder(
                       share.workspaceId,
@@ -307,22 +313,23 @@ export function createLinkReadRoutes(
       const since = Math.max(requestedSince, epochLogFloor);
       const limit = parseLimit(url.searchParams.get("limit"));
       const hold = parseLinkLogHold(url.searchParams.get("hold"));
-      let page = filteredLogPage(
-        share.workspaceId,
-        share.shareId,
-        () => freshRead().effectiveSelector,
-        since,
-        limit,
-        "accountless",
-
-        undefined,
-
-        ["link", capability.grantId],
-        currentOnly,
-        epochLogFloor,
-        undefined,
-        owner,
-      );
+      const readPage = (cursor: number, floor: number) =>
+        filteredLogPage(
+          share.workspaceId,
+          share.shareId,
+          () => freshRead().effectiveSelector,
+          cursor,
+          limit,
+          "accountless",
+          undefined,
+          ["link", capability.grantId],
+          currentOnly,
+          floor,
+          undefined,
+          owner,
+        );
+      let pageFloor = epochLogFloor;
+      let page = readPage(since, pageFloor);
       if (
         hold > 0 &&
         page.ops.length === 0 &&
@@ -331,126 +338,53 @@ export function createLinkReadRoutes(
       ) {
         const deadlineAtMs = Date.now() + hold;
         let scanSince = since;
+        const shouldPark = () => {
+          try {
+            if (storage.getEpochLogFloor(share.workspaceId) !== epochLogFloor) return false;
+            const checked = readPage(scanSince, epochLogFloor);
+            if (checked.ops.length > 0 || checked.hasMore) return false;
+            scanSince = checked.nextCursor;
+            return true;
+          } catch {
+            return false;
+          }
+        };
         for (;;) {
           freshRead();
           const remainingHoldMs = Math.max(0, deadlineAtMs - Date.now());
-          if (remainingHoldMs === 0) break;
-          try {
-            await discussionActivity.wait(
-              linkLogWaitGroup(share.workspaceId),
-              `link:${capability.callerKey}`,
-              {
-                holdMs: remainingHoldMs,
-                signal: request.signal,
-                shouldPark: () => {
-                  try {
-                    const currentEpochLogFloor = storage.getEpochLogFloor(share.workspaceId);
-                    if (currentEpochLogFloor !== epochLogFloor) return false;
-                    const checked = filteredLogPage(
-                      share.workspaceId,
-                      share.shareId,
-                      () => freshRead().effectiveSelector,
-                      scanSince,
-                      limit,
-                      "accountless",
-
-                      undefined,
-
-                      ["link", capability.grantId],
-                      currentOnly,
-                      currentEpochLogFloor,
-                      undefined,
-                      owner,
-                    );
-                    if (checked.ops.length > 0 || checked.hasMore) return false;
-                    scanSince = checked.nextCursor;
-                    return true;
-                  } catch {
-                    return false;
-                  }
-                },
-              },
-            );
-          } catch (error) {
-            if (error instanceof DiscussionActivityCapacityError) {
-              throw relayError("link_read_rate_limited");
+          if (remainingHoldMs > 0) {
+            try {
+              await discussionActivity.wait(
+                linkLogWaitGroup(share.workspaceId),
+                `link:${capability.callerKey}`,
+                { holdMs: remainingHoldMs, signal: request.signal, shouldPark },
+              );
+            } catch (error) {
+              if (error instanceof DiscussionActivityCapacityError) {
+                throw relayError("link_read_rate_limited");
+              }
+              throw error;
             }
-            throw error;
           }
-
-          const currentEpochLogFloor = storage.getEpochLogFloor(share.workspaceId);
-          page = filteredLogPage(
-            share.workspaceId,
-            share.shareId,
-            () => freshRead().effectiveSelector,
-            Math.max(scanSince, currentEpochLogFloor),
-            limit,
-            "accountless",
-
-            undefined,
-
-            ["link", capability.grantId],
-            currentOnly,
-            currentEpochLogFloor,
-            undefined,
-            owner,
-          );
-          scanSince = page.nextCursor;
+          // Refresh the page even if the deadline passed just before the wait.
+          pageFloor = storage.getEpochLogFloor(share.workspaceId);
+          page = readPage(Math.max(scanSince, pageFloor), pageFloor);
           if (
+            remainingHoldMs === 0 ||
             page.ops.length > 0 ||
             page.hasMore ||
-            currentEpochLogFloor !== epochLogFloor ||
+            pageFloor !== epochLogFloor ||
             Date.now() >= deadlineAtMs ||
             request.signal.aborted
-          ) {
-            freshRead();
-            return linkJsonResponse(
-              capability,
-              {
-                ok: true,
-                ...page,
-                epochLogFloor: currentEpochLogFloor,
-              },
-              request.signal,
-            );
-          }
+          )
+            break;
+          scanSince = page.nextCursor;
         }
-        const currentEpochLogFloor = storage.getEpochLogFloor(share.workspaceId);
-        page = filteredLogPage(
-          share.workspaceId,
-          share.shareId,
-          () => freshRead().effectiveSelector,
-          Math.max(scanSince, currentEpochLogFloor),
-          limit,
-          "accountless",
-
-          undefined,
-
-          ["link", capability.grantId],
-          currentOnly,
-          currentEpochLogFloor,
-          undefined,
-          owner,
-        );
-        freshRead();
-        return linkJsonResponse(
-          capability,
-          {
-            ok: true,
-            ...page,
-            epochLogFloor: currentEpochLogFloor,
-          },
-          request.signal,
-        );
       }
       freshRead();
       return linkJsonResponse(
         capability,
-        {
-          ok: true,
-          ...page,
-          epochLogFloor,
-        },
+        { ok: true, ...page, epochLogFloor: pageFloor },
         request.signal,
       );
     }
@@ -514,10 +448,26 @@ export function createLinkReadRoutes(
       throw notFound();
     }
 
+    const requireFreshRead = () => {
+      const fresh = requireFresh();
+      if (!current && !readsAsAccount(fresh.credential) && fresh.access !== "edit")
+        throw notFound();
+      return fresh;
+    };
+    const etag = `"${route.sha256}"`;
+    const held = matchesIfNoneMatch(request.headers.get("if-none-match"), etag);
+    // Someone who already holds the file needs no bytes, so this comes before the download allowance and the blob read.
+    // A shared layout is made from another file, so it is read and checked first.
+    if (held && !source) {
+      requireFreshRead();
+      return notModified(etag);
+    }
+
     const releaseBytes = admitLinkBlobBytes(capability.grantId, byteLength);
     if (!releaseBytes) throw relayError("link_read_rate_limited");
-    const settleEgress = linkGrantEgressRateLimiter.reserve(
-      capability.grantId,
+    const settleEgress = reserveLinkEgress(
+      linkGrantEgressRateLimiter,
+      capability,
       byteLength,
       nowMs(),
     );
@@ -531,11 +481,8 @@ export function createLinkReadRoutes(
         ? readSharedLayout(storage.getBlob(share.workspaceId, source), route.sha256)
         : storage.getBlob(share.workspaceId, route.sha256);
       if (!blob || blob.byteLength !== byteLength) throw notFound();
-      const fresh = requireFresh();
-      if (!current && !readsAsAccount(fresh.credential) && fresh.access !== "edit")
-        throw notFound();
-      const etag = `"${route.sha256}"`;
-      if (matchesIfNoneMatch(request.headers.get("if-none-match"), etag)) return notModified(etag);
+      const fresh = requireFreshRead();
+      if (held) return notModified(etag);
       // An agent's download checks its token before every chunk, so it stops
       // once the token expires or its connection or link ends.
       const guard =

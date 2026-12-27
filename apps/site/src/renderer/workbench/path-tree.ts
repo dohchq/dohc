@@ -1,4 +1,3 @@
-import type { FolderInput } from "../../../../desktop/src/renderer/workbench/file-tree-optimistic";
 import type { DemoFile } from "../../demoFile";
 
 export type TreeNode = {
@@ -22,7 +21,7 @@ type BuilderTreeNode = {
 // first-class containers (can sit empty), files are leaves at their full path.
 export function buildTree(
   files: ReadonlyArray<DemoFile>,
-  folders: ReadonlyArray<FolderInput> = [],
+  folders: ReadonlyArray<string> = [],
 ): TreeNode {
   const root: BuilderTreeNode = {
     segment: "",

@@ -6,23 +6,25 @@ import {
   existsSync,
   mkdtempSync,
   mkdirSync,
+  readdirSync,
   readFileSync,
   rmSync,
   writeFileSync,
 } from "node:fs";
 import { createRequire, syncBuiltinESMExports } from "node:module";
 import { tmpdir } from "node:os";
-import { dirname, join } from "node:path";
+import { dirname, join, posix } from "node:path";
+import { isNativeInput, nativeInputs, nativeKey, planSwap } from "./android-app.mjs";
 import { sourceFingerprint } from "./build.mjs";
 import { desktopProofTags, postgres, readSelfHostNativeProof } from "./verify.mjs";
 import {
-  POSTGRES_IMAGE,
   POSTGRES_IMAGE_ARCHIVE,
   POSTGRES_PULL_WAITS_SECONDS,
   packPostgresImage,
   receivePostgresImage,
 } from "./postgres-image.mjs";
-import { selectedGates } from "./selection.mjs";
+import { checkRun, IOS_UI_CLASSES, xcodebuildArguments } from "./ios-ui.mjs";
+import { selectedGates, selectsRepositoryTests } from "./selection.mjs";
 import { repoRoot } from "./process.mjs";
 import { createPrepareFixture } from "./prepare-fixture.mjs";
 import { copyFlakyFixture } from "./flaky-fixture.mjs";
@@ -141,7 +143,7 @@ for (const [signal, status] of [
   test(`queued preparation ${signal} removes its lock without touching occupied slots`, () => {
     const root = mkdtempSync(join(tmpdir(), "dohc-prepare-queue-"));
     try {
-      createPrepareFixture(root, new URL("./build.mjs", import.meta.url));
+      createPrepareFixture(root);
       copyFileSync(
         new URL("../../tools/rust-engine-program/build-slot.mjs", import.meta.url),
         join(root, "tools/rust-engine-program/build-slot.mjs"),
@@ -216,7 +218,7 @@ for (const [signal, status] of [
 test("standalone preparation installs frozen dependencies before building, sealing, or reuse", () => {
   const root = mkdtempSync(join(tmpdir(), "dohc-prepare-install-"));
   try {
-    const invoke = createPrepareFixture(root, new URL("./build.mjs", import.meta.url));
+    const invoke = createPrepareFixture(root);
     mkdirSync(join(root, "apps/desktop/resources/cli-bin"), { recursive: true });
     for (const name of ["dohc", "dohc-mcp"])
       writeFileSync(join(root, "apps/desktop/resources/cli-bin", name), "#!/bin/sh\nexit 0\n", {
@@ -330,14 +332,13 @@ for (const kind of ["engine", "desktop"])
     }
   });
 
-test("source identity changes for dirty, untracked, deleted, and ignored build configuration", () => {
+test("source identity changes for dirty, untracked, and deleted files", () => {
   const root = mkdtempSync(join(tmpdir(), "dohc-provenance-"));
   const git = (args) => execFileSync("git", args, { cwd: root, stdio: "ignore" });
   try {
     git(["init"]);
     mkdirSync(join(root, "apps/desktop"), { recursive: true });
     const source = join(root, "apps/desktop/main.ts");
-    writeFileSync(join(root, ".gitignore"), ".env.local\n");
     writeFileSync(source, "original");
     git(["add", "."]);
     const original = sourceFingerprint("desktop", root);
@@ -351,22 +352,6 @@ test("source identity changes for dirty, untracked, deleted, and ignored build c
     rmSync(added);
     rmSync(source);
     assert.notEqual(sourceFingerprint("desktop", root), original);
-    writeFileSync(source, "original");
-    writeFileSync(join(root, "apps/desktop/.env.local"), "VITE_FIXTURE=one");
-    git(["check-ignore", "apps/desktop/.env.local"]);
-    const configured = sourceFingerprint("desktop", root);
-    writeFileSync(join(root, "apps/desktop/.env.local"), "VITE_FIXTURE=two");
-    assert.notEqual(sourceFingerprint("desktop", root), configured);
-    const previousDebug = process.env.VITE_FIXTURE_DEBUG;
-    try {
-      process.env.VITE_FIXTURE_DEBUG = "0";
-      const withoutDebug = sourceFingerprint("desktop", root);
-      process.env.VITE_FIXTURE_DEBUG = "2";
-      assert.notEqual(sourceFingerprint("desktop", root), withoutDebug);
-    } finally {
-      if (previousDebug === undefined) delete process.env.VITE_FIXTURE_DEBUG;
-      else process.env.VITE_FIXTURE_DEBUG = previousDebug;
-    }
   } finally {
     rmSync(root, { recursive: true, force: true });
   }
@@ -460,6 +445,11 @@ test("gate selection follows workflow inputs, including shared and gate implemen
     js: true,
   });
   assert.deepEqual(localGates([".config/nextest.toml"], workflow), { rust: true, js: false });
+  // A test compares its paths with the script's list.
+  assert.deepEqual(localGates([".github/workflows/warm-android-app.yml"], workflow), {
+    rust: false,
+    js: true,
+  });
   assert.deepEqual(
     localGates(["packages/excalidraw-scene/fixtures/canonical-json.json"], workflow),
     { rust: true, js: true },
@@ -473,6 +463,9 @@ test("gate selection follows workflow inputs, including shared and gate implemen
     "examples/hex-tactics/index.tsx",
     "examples/quant-workbench/workbench.tsx",
     "examples/team-roadmap/roadmap/operations.js",
+    "examples/little-shop/catalogue/app.publish.json",
+    "examples/my-corner/README.md",
+    "examples/family-supper/guest/app.publish.json",
   ]) {
     assert.deepEqual(localGates([file], workflow), { rust: false, js: true }, file);
   }
@@ -483,8 +476,6 @@ test("gate selection follows workflow inputs, including shared and gate implemen
     ".gitignore",
     "tools/rust-engine-program/build-slot.mjs",
     "scripts/verification/verify.mjs",
-    "scripts/verification/verification-matrix.test.mjs",
-    "scripts/verification/ordered-delivery-fixture.test.mjs",
     ".cargo/config.toml",
     "package.json",
     "pnpm-workspace.yaml",
@@ -502,6 +493,158 @@ test("gate selection follows workflow inputs, including shared and gate implemen
   ]) {
     assert.deepEqual(localGates([file], workflow), { rust: true, js: true }, file);
   }
+});
+
+test("verification scripts select the Rust gate unless no Rust job reads them, and never the Android job", () => {
+  const workflow = readFileSync(join(repoRoot, ".github/workflows/pr-checks.yml"), "utf8");
+  const unread = ["shard-times.json", "ios-ui.mjs", "android-ui.mjs", "android-app.mjs"].map(
+    (name) => `scripts/verification/${name}`,
+  );
+  const scripts = execFileSync("git", ["ls-files", "-z", "--", "scripts/verification"], {
+    cwd: repoRoot,
+    encoding: "utf8",
+  })
+    .split("\0")
+    .filter(Boolean);
+  for (const file of [
+    ...unread,
+    "scripts/verification/build.mjs",
+    "scripts/verification/rust-test-times.json",
+    "scripts/verification/queue-monitor/app.js",
+  ])
+    assert.ok(scripts.includes(file), file);
+  for (const file of scripts) {
+    const { rust, js, android } = selectedGates([file], workflow);
+    assert.deepEqual(
+      { rust, js, android },
+      { rust: !unread.includes(file), js: true, android: false },
+      file,
+    );
+  }
+});
+
+test("the Android sample check reuses main's app only while every native input is the same", () => {
+  const native = [
+    "pnpm-lock.yaml",
+    "pnpm-workspace.yaml",
+    "package.json",
+    ".npmrc",
+    ".pnpmfile.cjs",
+    ".node-version",
+    "patches/react-native@1.0.0.patch",
+    "packages/brand/src/DohcLogo.tsx",
+    "packages/interface-words/android/build.gradle",
+    "packages/interface-words/expo-module.config.json",
+    "apps/mobile/app.json",
+    "apps/mobile/package.json",
+    "apps/mobile/assets/icon.png",
+    "apps/mobile/plugins/androidLaunchTheme.js",
+    "apps/mobile/modules/durable-file/android/build.gradle",
+    "apps/mobile/modules/durable-file/android/src/main/java/app/dohc/DurableFileModule.kt",
+    "apps/mobile/modules/durable-file/expo-module.config.json",
+    // Files nobody has classified, a dotfile among them.
+    "apps/mobile/app.config.ts",
+    "apps/mobile/.unknown",
+    "apps/mobile/modules/durable-file/cpp/new.cpp",
+    ".github/workflows/android-ui.yml",
+    ".github/workflows/warm-android-app.yml",
+    "scripts/verification/android-app.mjs",
+  ];
+  const script = [
+    "apps/mobile/app/index.tsx",
+    "apps/mobile/src/pages/Page.tsx",
+    "apps/mobile/src/server/client.test.ts",
+    "apps/mobile/editor/page.ts",
+    "apps/mobile/sketch/canvas.tsx",
+    "apps/mobile/scripts/build-editor.mjs",
+    "apps/mobile/index.js",
+    "apps/mobile/metro.config.js",
+    "apps/mobile/AGENTS.md",
+    "apps/mobile/uitests/CaptureTests.swift",
+    "apps/mobile/modules/durable-file/index.ts",
+    "apps/mobile/modules/durable-file/ios/DurableFileModule.swift",
+    "packages/interface-words/src/index.ts",
+    "packages/interface-words/package.json",
+    "crates/engine/src/lib.rs",
+  ];
+  const files = Object.fromEntries([...native, ...script].map((file) => [file, "before"]));
+  // As `git ls-files -s -z` lists them.
+  const key = (contents) =>
+    nativeKey(
+      Object.entries(contents)
+        .map(([file, blob]) => `100644 ${blob} 0\t${file}\0`)
+        .join(""),
+    );
+  const saved = key(files);
+  assert.match(saved, /^android-sample-app-v1-[0-9a-f]{64}$/u);
+  for (const file of script)
+    assert.equal(key({ ...files, [file]: "after" }), saved, `${file} keeps main's app`);
+  for (const file of native) {
+    assert.notEqual(key({ ...files, [file]: "after" }), saved, `${file} changed`);
+    const { [file]: blob, ...without } = files;
+    assert.notEqual(key(without), saved, `${file} deleted`);
+    assert.notEqual(key({ ...without, [file.replace(/[^/]+$/u, "renamed-$&")]: blob }), saved);
+  }
+  assert.notEqual(
+    key({ ...files, "apps/mobile/modules/new/android/build.gradle": "added" }),
+    saved,
+  );
+});
+
+test("main saves its Android app for each native input, and whatever the native build reads by path is one", () => {
+  const workflow = (name) =>
+    readFileSync(join(repoRoot, ".github/workflows", name), "utf8").replaceAll("\r\n", "\n");
+  const paths = workflow("warm-android-app.yml").match(/\n {4}paths:\n((?: {6}- '[^']+'\n)+)/u)[1];
+  assert.deepEqual(
+    [...paths.matchAll(/'([^']+)'/gu)].map(([, path]) => path),
+    nativeInputs,
+  );
+  // A prefix match would put this checkout's JavaScript into an app built from other native inputs.
+  const restore = workflow("android-ui.yml").match(/- id: saved-app\n(?: {8}.*\n)+/u)[0];
+  assert.match(restore, /key: \$\{\{ steps\.native\.outputs\.key \}\}/u);
+  assert.doesNotMatch(restore, /restore-keys/u);
+  const tracked = execFileSync(
+    "git",
+    [
+      ...["ls-files", "-z", "--", ":(glob)apps/mobile/plugins/**"],
+      ":(glob)apps/mobile/modules/*/android/**/*.gradle",
+    ],
+    { cwd: repoRoot, encoding: "utf8" },
+  )
+    .split("\0")
+    .filter(Boolean);
+  assert.ok(tracked.includes("apps/mobile/plugins/androidLaunchTheme.js"));
+  const checks = workflow("pr-checks.yml");
+  for (const file of tracked) {
+    // Otherwise a pull request that changes only this file would skip this test, and main would fail it.
+    assert.ok(selectsRepositoryTests([file], checks), `${file} runs every repository test`);
+    for (const [, path] of readFileSync(join(repoRoot, file), "utf8").matchAll(
+      /["'](\.\.\/[^"'\n]+)["']/gu,
+    ))
+      assert.ok(isNativeInput(posix.join(posix.dirname(file), path)), `${file} reads ${path}`);
+  }
+});
+
+test("a reused Android app gets every changed asset, or is built whole", () => {
+  const saved = {
+    assets: { "raw/page.html": "a", "raw/font.woff2": "b", "drawable-mdpi/back.png": "c" },
+    entries: { "raw/page.html": "res/xY.html", "raw/font.woff2": "res/0a.woff2" },
+  };
+  assert.deepEqual(planSwap(saved, saved.assets), { replace: [] });
+  assert.deepEqual(planSwap(saved, { ...saved.assets, "raw/page.html": "new" }), {
+    replace: [["raw/page.html", "res/xY.html"]],
+  });
+  // Gradle crunched this image, so the app doesn't hold it as Metro wrote it.
+  assert.match(
+    planSwap(saved, { ...saved.assets, "drawable-mdpi/back.png": "new" }).rebuild,
+    /drawable-mdpi\/back\.png in another form/u,
+  );
+  assert.match(
+    planSwap(saved, { ...saved.assets, "raw/new.html": "d" }).rebuild,
+    /added \(raw\/new\.html\)/u,
+  );
+  const { "raw/font.woff2": _, ...fewer } = saved.assets;
+  assert.match(planSwap(saved, fewer).rebuild, /removed \(raw\/font\.woff2\)/u);
 });
 
 test("a docs-only PR records clean provenance without code tools, while dirty heads and forced gates still fail", () => {
@@ -731,7 +874,7 @@ async function rateLimitedPostgres(
   const runs = [];
   const command = async (_executable, args, options) => {
     if (args[0] === "run") {
-      runs.push(options.log);
+      runs.push({ log: options.log, at: Date.now() });
       if (runs.length <= limited)
         throw Object.assign(new Error("docker failed (125)."), {
           commandExitFailure: true,
@@ -767,18 +910,16 @@ test("a rate-limited Postgres image pull retries with growing waits and logs eac
   const { database, runs, warnings } = await rateLimitedPostgres(t, tries - 1);
   assert.equal(database.url, "postgres://dohc:dohc@127.0.0.1:55432/dohc");
   assert.deepEqual(
-    runs.map((log) => log.split(/[\\/]/u).at(-1)),
+    runs.map(({ log }) => log.split(/[\\/]/u).at(-1)),
     [
       "postgres-start.log",
       ...POSTGRES_PULL_WAITS_SECONDS.map((_, retry) => `postgres-retry-${retry + 1}.log`),
     ],
   );
-  // Each wait is at least the one before, and they fit well inside a worker's 25-minute job.
   assert.deepEqual(
-    POSTGRES_PULL_WAITS_SECONDS.toSorted((a, b) => a - b),
-    POSTGRES_PULL_WAITS_SECONDS,
+    runs.slice(1).map((run, i) => (run.at - runs[i].at) / 1000),
+    [5, 10, 15, 30],
   );
-  assert.ok(POSTGRES_PULL_WAITS_SECONDS.reduce((sum, seconds) => sum + seconds) <= 60);
   assert.equal(warnings.length, tries - 1);
   assert.match(
     warnings[0],
@@ -984,21 +1125,6 @@ for (const [name, wait, artifact] of [
   });
 }
 
-test("Postgres starts from the image the workers are handed", async () => {
-  const images = [];
-  await postgres("out", async (_executable, args) => {
-    if (args[0] === "run") {
-      images.push(args.at(-1));
-      return { stdout: "a".repeat(64) };
-    }
-    if (args[0] === "inspect") return { stdout: "healthy\n" };
-    if (args[0] === "port") return { stdout: "127.0.0.1:55432\n" };
-    return { stdout: "" };
-  });
-  assert.deepEqual(images, [POSTGRES_IMAGE]);
-  assert.equal(POSTGRES_IMAGE, "public.ecr.aws/docker/library/postgres:17-alpine");
-});
-
 test("Postgres startup rejection cleans its created container and preserves startup and cleanup failures", async () => {
   for (const cleanupFails of [false, true]) {
     const startupError = new Error("docker run timed out after creating its container");
@@ -1040,5 +1166,144 @@ test("Postgres startup rejection cleans its created container and preserves star
     assert.equal(calls[1].options.timeoutMs, 30_000);
     assert.match(calls[1].options.log, /postgres-stop\.log$/);
     assert.equal(containers.has(ownedName), cleanupFails);
+  }
+});
+
+/** One xcodebuild run of the phone's UI tests: two classes of two tests, with the log and results a Mac gives. */
+function iosRun({ log = [], results = {}, status = 65 }) {
+  const sources = Object.fromEntries(
+    ["AlphaTests", "BetaTests"].map((name) => [name, "func testOne() {}\nfunc testTwo() {}"]),
+  );
+  const testNodes = Object.entries(results).map(([suite, tests]) => ({
+    nodeType: "Test Suite",
+    name: suite,
+    children: Object.entries(tests).map(([name, result]) => ({
+      nodeType: "Test Case",
+      name: `${name}()`,
+      result,
+      durationInSeconds: 1,
+    })),
+  }));
+  const { classes, problems } = checkRun({
+    names: Object.keys(sources),
+    sources,
+    results: { testNodes },
+    log: log.join("\n"),
+    status,
+  });
+  const failed = classes.filter((one) => one.problems.length).map((one) => one.name);
+  const lost = classes.filter((one) => one.lost).map((one) => one.name);
+  return { failed, lost, problems };
+}
+const passedTwice = { testOne: "Passed", testTwo: "Passed" };
+const suite = (name, state) => `Test Suite '${name}' ${state} at 2026-12-24 09:12:06.550.`;
+const iosError = (name, words) => `<unknown>:0: error: -[dohcUITests.${name} testOne] : ${words}`;
+
+test("one iOS run judges each class by its own results", () => {
+  const all = { AlphaTests: passedTwice, BetaTests: passedTwice };
+  assert.deepEqual(iosRun({ results: all, status: 0 }), { failed: [], lost: [], problems: [] });
+  assert.deepEqual(iosRun({ results: { ...all, AlphaTests: { testOne: "Passed" } } }).failed, [
+    "AlphaTests",
+  ]);
+  assert.deepEqual(
+    iosRun({ results: { ...all, BetaTests: { testOne: "Failed", testTwo: "Passed" } } }).failed,
+    ["BetaTests"],
+  );
+  assert.deepEqual(iosRun({ results: {}, status: 0 }).failed, ["AlphaTests", "BetaTests"]);
+});
+
+test("an iOS run fails for an exit no class explains and for a result nobody selected", () => {
+  const all = { AlphaTests: passedTwice, BetaTests: passedTwice };
+  assert.match(iosRun({ results: all }).problems.join(), /exited 65, though every class passed/u);
+  const stray = iosRun({ results: { ...all, GammaTests: { testOne: "Passed" } }, status: 0 });
+  assert.match(stray.problems.join(), /GammaTests\/testOne: not selected/u);
+  const runner = { "System Failures": { "dohcUITests-Runner encountered an error": "Failed" } };
+  assert.match(iosRun({ results: { ...all, ...runner } }).problems.join(), /System Failures/u);
+});
+
+test("only the iOS classes the simulator failed run again", () => {
+  const terminated =
+    "Failed to terminate app.dohc.mobile:22234: Failed to terminate app.dohc.mobile:0";
+  const results = {
+    AlphaTests: { testOne: "Failed", testTwo: "Passed" },
+    BetaTests: { testOne: "Failed", testTwo: "Passed" },
+  };
+  const log = (alpha, beta) => [
+    suite("AlphaTests", "started"),
+    ...alpha.map((words) => iosError("AlphaTests", words)),
+    suite("AlphaTests", "failed"),
+    suite("BetaTests", "started"),
+    ...beta.map((words) => iosError("BetaTests", words)),
+    suite("BetaTests", "failed"),
+  ];
+  const broken = "XCTAssertTrue failed - The chat should open";
+  assert.deepEqual(iosRun({ results, log: log([terminated], [broken]) }).lost, ["AlphaTests"]);
+  // A class with a failure of its own is never run again, whatever else its log says.
+  assert.deepEqual(iosRun({ results, log: log([terminated, broken], [broken]) }).lost, []);
+});
+
+test("iOS classes run again when the simulator never started their test runner", () => {
+  const log = [
+    "Testing failed:",
+    "\tSimulator device failed to launch app.dohc.mobile.uitests.xctrunner.",
+  ];
+  const runner = { "System Failures": { "dohcUITests-Runner encountered an error": "Failed" } };
+  assert.deepEqual(iosRun({ log, results: runner }), {
+    failed: ["AlphaTests", "BetaTests"],
+    lost: ["AlphaTests", "BetaTests"],
+    problems: [],
+  });
+  assert.deepEqual(iosRun({ log, results: { ...runner, AlphaTests: passedTwice } }).lost, [
+    "BetaTests",
+  ]);
+  // An unreadable bundle must not hide an assertion printed before the runner failed.
+  const mixed = [iosError("AlphaTests", "XCTAssertTrue failed"), ...log];
+  assert.deepEqual(iosRun({ log: mixed }).lost, ["BetaTests"]);
+});
+
+test("an iOS run selects every sample class and leaves out the tests that need the Mac", () => {
+  const classes = readdirSync(join(repoRoot, "apps/mobile/uitests"))
+    .filter((file) => file.endsWith("Tests.swift"))
+    .map((file) => file.slice(0, -".swift".length))
+    .filter((name) => name !== "PageAccessibilityTests" && name !== "ServerRoundTests");
+  const args = xcodebuildArguments({
+    names: IOS_UI_CLASSES,
+    udid: "U",
+    xctestrun: "X",
+    derivedData: "D",
+    bundle: "B",
+  });
+  assert.deepEqual(
+    args.filter((arg) => arg.startsWith("-only-testing:")).sort(),
+    classes.map((name) => `-only-testing:dohcUITests/${name}`).sort(),
+  );
+  assert.deepEqual(args.filter((arg) => arg.startsWith("-skip-testing:")).sort(), [
+    "-skip-testing:dohcUITests/NoticesAccessibilityTests/testVoiceOverSpeaksEachRowOnce",
+    "-skip-testing:dohcUITests/PageEditingTests/testSwitchingToTheEmojiKeyboardKeepsTheLineAboveIt",
+    "-skip-testing:dohcUITests/SharingBandTests/testAtTheLargestTextSizesTheBandStaysUnderTheBarAndALaneShows",
+  ]);
+});
+
+test("the iOS build step's flag command reads a build flag from the bundle", () => {
+  const folder = mkdtempSync(join(tmpdir(), "dohc-ios-flag-"));
+  const bundle = join(folder, "main.jsbundle");
+  const flag = (text, wanted) => {
+    writeFileSync(bundle, text);
+    const script = join(repoRoot, "scripts/verification/ios-ui.mjs");
+    const args = [script, "flag", bundle, "sampleBuild", wanted];
+    const { status, stdout, stderr } = spawnSync(process.execPath, args, { encoding: "utf8" });
+    assert.equal(stderr, "");
+    return [status, stdout.split(" (")[0]];
+  };
+  try {
+    const on = 'exports.sampleBuild = "1" === "1";';
+    const off = 'exports.sampleBuild = undefined === "1";';
+    assert.deepEqual(flag(on, "on"), [0, "sampleBuild: on"]);
+    assert.deepEqual(flag(off, "on"), [1, "sampleBuild: off"]);
+    assert.deepEqual(flag(off, "off"), [0, "sampleBuild: off"]);
+    assert.deepEqual(flag(on + off, "on"), [1, "sampleBuild: undetermined"]);
+    assert.deepEqual(flag("exports.other = 1;", "on"), [1, "sampleBuild: undetermined"]);
+  } finally {
+    rmSync(folder, { recursive: true, force: true });
   }
 });

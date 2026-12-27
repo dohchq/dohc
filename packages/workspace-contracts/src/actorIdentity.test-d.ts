@@ -39,11 +39,12 @@ recordAssurance("owner-asserted");
 // @ts-expect-error Self-display is not an assurance an author can declare.
 recordAssurance("verified-self");
 
-const hue = actorHueInput(actorKey);
-if (hue !== null) {
-  // @ts-expect-error Hue input is not a dataset principalKey, even when its value is the same ID.
-  authorize(hue);
-}
+declare const human: ActorOwnerKey;
+const hue = actorHueInput(human);
+// @ts-expect-error Hue input is not a dataset principalKey, even when its value is the same ID.
+authorize(hue);
+// @ts-expect-error Only human identities supply a hue.
+actorHueInput(actorKey);
 // @ts-expect-error Hue input requires its own brand.
 const forgedHue: ActorHueInput = { value: "alice" };
 void forgedHue;

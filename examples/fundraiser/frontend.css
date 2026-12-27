@@ -6,7 +6,6 @@
   --line: #d6d1c4;
   --ink: #23261f;
   --muted: #5d6154;
-  --subtle: #7f8377;
   --accent: #3f5a3c;
   --accent-ink: #f7f9f4;
   --danger: #9a3c2e;
@@ -27,7 +26,6 @@
     --line: #3c3e35;
     --ink: #ecebe4;
     --muted: #b3b3a8;
-    --subtle: #8f9086;
     --accent: #9cc494;
     --accent-ink: #14200f;
     --danger: #e08a7b;
@@ -116,7 +114,6 @@ table { border-collapse: collapse; width: 100%; }
 th, td { text-align: left; padding: .45rem .5rem; border-bottom: 1px solid var(--line); vertical-align: top; }
 th { color: var(--muted); font-weight: 600; font-size: .9rem; }
 td.num, th.num { text-align: right; font-variant-numeric: tabular-nums; }
-.totals td:last-child, .totals th + td { text-align: right; }
 .totals tfoot th, .totals tfoot td { font-weight: 700; border-bottom: 0; }
 .scroll { overflow-x: auto; }
 .totals-table th[scope="row"] { color: var(--ink); }
@@ -129,7 +126,6 @@ td.num, th.num { text-align: right; font-variant-numeric: tabular-nums; }
 .pill-pay_at_venue { color: var(--accent); }
 
 .facts { display: grid; grid-template-columns: repeat(auto-fit, minmax(11rem, 1fr)); gap: .6rem 1rem; margin: 0 0 1rem; }
-.facts div { margin: 0; }
 .facts .wide { grid-column: 1 / -1; }
 .facts dt { color: var(--muted); font-size: .85rem; }
 .facts dd { margin: 0; }
@@ -154,7 +150,6 @@ td.num, th.num { text-align: right; font-variant-numeric: tabular-nums; }
 
 .detail { border: 1px solid var(--line); border-radius: 12px; background: var(--bg); color: var(--ink); padding: 1.25rem; width: min(40rem, calc(100vw - 2rem)); max-height: calc(100vh - 2rem); overflow: auto; }
 .detail::backdrop { background: rgb(0 0 0 / .35); }
-.detail .group { background: var(--panel); }
 .receipt-image { display: block; max-width: 100%; max-height: 60vh; border: 1px solid var(--line); border-radius: 6px; margin-bottom: .5rem; }
 
 @media (max-width: 40rem) {
@@ -162,7 +157,6 @@ td.num, th.num { text-align: right; font-variant-numeric: tabular-nums; }
   .rows tr { display: block; border: 1px solid var(--line); border-radius: var(--radius); background: var(--panel); padding: .5rem .75rem; margin-bottom: .6rem; }
   .rows td { display: grid; grid-template-columns: 7rem 1fr; gap: .5rem; border: 0; padding: .2rem 0; text-align: left; }
   .rows td::before { content: attr(data-label); color: var(--muted); font-size: .85rem; }
-  .rows td.num { text-align: left; }
   .totals-table th, .totals-table td { padding: .35rem .18rem; font-size: .78rem; }
   .totals-table th:first-child, .totals-table td:first-child { padding-left: 0; }
   .totals-table th:last-child, .totals-table td:last-child { padding-right: 0; }

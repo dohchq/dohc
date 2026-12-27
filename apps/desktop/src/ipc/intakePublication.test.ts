@@ -193,6 +193,7 @@ test("end-to-end: broader fields + null fidelity, in-place frontend & schema upd
       headers?: Record<string, string>;
     },
   ) => {
+    const method = init?.method ?? (init?.body === undefined ? "GET" : "POST");
     if (path.endsWith("/prepare-migration")) {
       prepareMigrationCalls += 1;
       if (injectBeforeFirstPrepareMigration) {
@@ -203,41 +204,30 @@ test("end-to-end: broader fields + null fidelity, in-place frontend & schema upd
     }
     if (
       injectBeforeNextBackendActivate &&
-      (init?.method ?? (init?.body === undefined ? "GET" : "POST")) === "POST" &&
+      method === "POST" &&
       path.endsWith("/backend/activate")
     ) {
       const hook = injectBeforeNextBackendActivate;
       injectBeforeNextBackendActivate = null;
       await hook();
     }
-    const req = new Request(`https://relay.test${path}`, {
-      method: init?.method ?? (init?.body === undefined ? "GET" : "POST"),
+    const answer = await relayStream(creds, path, {
+      method,
       headers: {
-        authorization: `Bearer ${creds.token}`,
         ...(init?.body !== undefined ? { "content-type": "application/json" } : {}),
         ...init?.headers,
       },
       ...(init?.body !== undefined ? { body: init.body } : {}),
     });
-    const res = await relayHandler(req);
-    const text = await res.text();
-    if (!res.ok) {
-      let msg = text;
-      try {
-        const parsed = JSON.parse(text) as { message?: string };
-        if (parsed.message) msg = parsed.message;
-      } catch {}
-      throw new Error(msg || `HTTP ${res.status}`);
-    }
     if (
       dropNextBackendActivateResponse &&
-      (init?.method ?? (init?.body === undefined ? "GET" : "POST")) === "POST" &&
+      method === "POST" &&
       path.endsWith("/backend/activate")
     ) {
       dropNextBackendActivateResponse = false;
       throw new Error("Simulated lost HTTP response after backend/activate.");
     }
-    return text ? JSON.parse(text) : null;
+    return answer;
   };
   const upload = async (
     creds: CloudCredentials,

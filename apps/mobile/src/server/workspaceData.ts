@@ -1,3 +1,4 @@
+import { sameFields } from "../sameFields";
 import type { ServerProblemKind } from "@dohc/interface-words/account";
 import { z } from "zod";
 import { canvasView } from "../canvas/connected/marker";
@@ -186,18 +187,10 @@ const sameOptionalList = <T>(
   b: readonly T[] | undefined,
   same: (x: T, y: T) => boolean,
 ) => a === b || (a !== undefined && b !== undefined && sameList(a, b, same));
-const sameRecord = <V>(a: Readonly<Record<string, V>>, b: Readonly<Record<string, V>>) => {
-  if (a === b) return true;
-  const keys = Object.keys(a);
-  return (
-    keys.length === Object.keys(b).length &&
-    keys.every((key) => Object.hasOwn(b, key) && a[key] === b[key])
-  );
-};
 const sameOptionalRecord = <V>(
   a: Readonly<Record<string, V>> | undefined,
   b: Readonly<Record<string, V>> | undefined,
-) => a === b || (a !== undefined && b !== undefined && sameRecord(a, b));
+) => a === b || (a !== undefined && b !== undefined && sameFields(a, b));
 const equal = <T>(a: T, b: T) => a === b;
 
 const sameFile = (a: WorkspaceFile, b: WorkspaceFile) =>
@@ -216,8 +209,8 @@ const sameChatGroup = (a: ChatGroup, b: ChatGroup) =>
   sameOptionalList(a.postThreadIds, b.postThreadIds, equal) &&
   sameOptionalRecord(a.postTitles, b.postTitles) &&
   sameList(a.unreadThreadIds, b.unreadThreadIds, equal) &&
-  sameRecord(a.unreadByThread, b.unreadByThread) &&
-  sameRecord(a.messagesByThread, b.messagesByThread);
+  sameFields(a.unreadByThread, b.unreadByThread) &&
+  sameFields(a.messagesByThread, b.messagesByThread);
 
 const filesByPathCache = new WeakMap<
   readonly WorkspaceFile[],
@@ -643,12 +636,7 @@ export interface Cached {
   readonly prefetched?: boolean;
 }
 
-export interface LazyCached {
-  readonly view: View<unknown>;
-  readonly cursor: string | null;
-  readonly stale: boolean;
-  readonly prefetched?: boolean;
-}
+export type LazyCached = Omit<Cached, "value">;
 
 /**
  * Views read for each server, account and workspace, in memory and, given `files`, in cache.db (cacheRows.ts), with
@@ -658,19 +646,19 @@ export interface LazyCached {
  */
 export interface ReadCache {
   entries(scope: string): readonly Cached[];
-  lazyEntries?(scope: string): readonly LazyCached[];
+  lazyEntries(scope: string): readonly LazyCached[];
   /** Whether `viewId` still has lazy metadata tracked on disk for `scope`. */
-  hasLazy?(scope: string, viewId: string): boolean;
+  hasLazy(scope: string, viewId: string): boolean;
   /** The scope's persisted/in-memory feed watermark, or null when none is safe to use. */
-  watermark?(scope: string): string | null;
+  watermark(scope: string): string | null;
   /** Updates the scope's feed watermark atomically with any queued cache invalidations/saves. */
-  setWatermark?(scope: string, cursor: string): void;
+  setWatermark(scope: string, cursor: string): void;
   get(scope: string, viewId: string): Cached | undefined;
   set(scope: string, cached: Cached): void;
   /** Marks a view (in memory or still resting on disk) stale and queues a lightweight stale update. */
-  markStale?(scope: string, viewId: string): void;
+  markStale(scope: string, viewId: string): void;
   /** Hydrates one non-listing view from disk by primary key, returning null if absent or overtaken. */
-  hydrate?(scope: string, viewId: string): Promise<Cached | null> | null;
+  hydrate(scope: string, viewId: string): Promise<Cached | null> | null;
   drop(scope: string): void;
   clear(): void;
   /**
@@ -883,55 +871,43 @@ export function createReadCache(files?: CacheRows, pictures?: ScopedFiles): Read
       const pending = hydrating.get(key);
       if (pending) return pending;
       const expected = generation(scope);
-      const readOne = files.readViewChecked
-        ? files.readViewChecked(scope, viewId)
-        : files
-            .readView(scope, viewId)
-            .then((found) =>
-              found
-                ? ({ status: "found", view: found } as const)
-                : ({ status: "missing" } as const),
-            )
-            .catch(() => ({ status: "error" }) as const);
-      const done = readOne
-        .catch(() => ({ status: "error" }) as const)
-        .then((res) => {
-          hydrating.delete(key);
-          if (generation(scope) !== expected) return null;
-          const currentLoaded = scopes.get(scope)?.get(viewId);
-          if (currentLoaded) return currentLoaded;
-          const latestMeta = lazyScopes.get(scope)?.get(viewId);
-          if (!latestMeta) return null;
-          if (res.status === "error") {
-            // Preserve lazy metadata on transient SQLite read failures so disk rows stay tracked for invalidation.
-            return null;
-          }
-          if (res.status !== "found") {
-            lazyScopes.get(scope)?.delete(viewId);
-            return null;
-          }
-          const found = res.view;
-          const view = viewOf(found.id);
-          const checked = view?.codec.safeParse(found.value);
-          if (!view || !checked?.success || (found.cursor !== null && !isCursor(found.cursor))) {
-            lazyScopes.get(scope)?.delete(viewId);
-            if (!found.stale) queueStaleId(scope, viewId);
-            return null;
-          }
-          const hydrated: Cached = {
-            view,
-            value: checked.data,
-            cursor: found.cursor,
-            // Honor any feed invalidation that landed while SQLite read this row.
-            stale: found.stale || latestMeta.stale,
-            prefetched: latestMeta.prefetched ?? found.prefetched,
-          };
+      const done = files.readViewChecked(scope, viewId).then((res) => {
+        hydrating.delete(key);
+        if (generation(scope) !== expected) return null;
+        const currentLoaded = scopes.get(scope)?.get(viewId);
+        if (currentLoaded) return currentLoaded;
+        const latestMeta = lazyScopes.get(scope)?.get(viewId);
+        if (!latestMeta) return null;
+        if (res.status === "error") {
+          // Preserve lazy metadata on transient SQLite read failures so disk rows stay tracked for invalidation.
+          return null;
+        }
+        if (res.status !== "found") {
           lazyScopes.get(scope)?.delete(viewId);
-          const viewsMap = scopes.get(scope) ?? new Map<string, Cached>();
-          scopes.set(scope, viewsMap);
-          viewsMap.set(view.id, hydrated);
-          return hydrated;
-        });
+          return null;
+        }
+        const found = res.view;
+        const view = viewOf(found.id);
+        const checked = view?.codec.safeParse(found.value);
+        if (!view || !checked?.success || (found.cursor !== null && !isCursor(found.cursor))) {
+          lazyScopes.get(scope)?.delete(viewId);
+          if (!found.stale) queueStaleId(scope, viewId);
+          return null;
+        }
+        const hydrated: Cached = {
+          view,
+          value: checked.data,
+          cursor: found.cursor,
+          // Honor any feed invalidation that landed while SQLite read this row.
+          stale: found.stale || latestMeta.stale,
+          prefetched: latestMeta.prefetched ?? found.prefetched,
+        };
+        lazyScopes.get(scope)?.delete(viewId);
+        const viewsMap = scopes.get(scope) ?? new Map<string, Cached>();
+        scopes.set(scope, viewsMap);
+        viewsMap.set(view.id, hydrated);
+        return hydrated;
+      });
       hydrating.set(key, done);
       return done;
     },
@@ -1153,6 +1129,12 @@ export interface WorkspaceData {
    * whatever a later read does.
    */
   refresh(view: View<unknown>): Promise<void>;
+  /**
+   * Until the returned release, the page's text also arrives over its live connection, so changes that only wrote
+   * content read it at most every LIVE_READ_MS. Any other change, and every other call, still reads at once. The release
+   * reads it once if it is behind, whether or not a screen still shows it, and `pause` does too.
+   */
+  holdLive(view: View<PageRead>): () => void;
   /** Marks a view stale (or drops it) and reads it again if a screen is subscribed. */
   invalidate(view: View<unknown>, drop?: boolean): void;
   /** Keeps a value a screen learned outside a view's read. It goes whenever the store's reads do. */
@@ -1204,6 +1186,8 @@ export const FEED_FAILURES_SHOWN = 3;
  */
 export const BUSY_RETRIES = 2;
 export const BUSY_RETRY_MS = 1000;
+/** The shortest time between the background reads of a page while it is live. */
+export const LIVE_READ_MS = 5000;
 export const PREFETCH_MAX = 10;
 export const PROBE_TIMEOUT_MS = 3000;
 export const SLOW_PROBE_TIMEOUT_MS = 7000;
@@ -1230,6 +1214,16 @@ interface Entry {
   feedAgain?: boolean;
   /** Latest affecting feed cursor received while `inFlight` was on its way, or "mismatch" if incompatible. */
   feedAgainCursor?: string | "mismatch" | null;
+  /** Everything behind `feedAgain` only wrote content, so a live page can wait its turn. */
+  feedAgainPaced?: boolean;
+  /** How many screens hold this page live. */
+  liveHolds?: number;
+  /** When the latest read started, in ms since the epoch. */
+  readStartedAt?: number;
+  /** The wait for a live page's next read, until any read starts. */
+  liveWait?: object | null;
+  /** The read on its way is the one a live page ends with, so it lands though no screen shows the page. */
+  closing?: boolean;
   /** Only file content changed while the file list's `inFlight` was on its way: it reads again unless that settles it. */
   contentChanged?: boolean;
 }
@@ -1257,6 +1251,8 @@ export function createWorkspaceData(options: {
   const scope = cacheScope(signIn, workspaceId);
   const lane = readLane(signIn);
   const everything = new AbortController();
+  let hasGone = false;
+  let restoring = false;
   const entries = new Map<string, Entry>();
   const readsOf = (view: View<unknown>) =>
     requestGenerations(view.mustConfirm ? everything.signal : undefined);
@@ -1331,30 +1327,19 @@ export function createWorkspaceData(options: {
     const found = clearing.get(threadId);
     if (found?.messageId !== messageId) return;
     found.taken = true;
-    const stillUnreadNow =
-      chatsRead?.some((group) => (group.unreadByThread[threadId] ?? 0) > 0) ?? true;
-    if (!stillUnreadNow) {
+    const cleared = () => {
+      if (!chatsRead || chatsRead.some((group) => (group.unreadByThread[threadId] ?? 0) > 0))
+        return false;
       clearing.delete(threadId);
       showChats();
-      return;
-    }
-    const chatsEntry = entries.get(views.chats.id);
-    const inFlight = chatsEntry?.inFlight;
-    if (inFlight) {
-      void inFlight.then(() => {
-        if (!live() || clearing.get(threadId) !== found) return;
-        const stillUnread =
-          chatsRead?.some((group) => (group.unreadByThread[threadId] ?? 0) > 0) ?? true;
-        if (!stillUnread) {
-          clearing.delete(threadId);
-          showChats();
-          return;
-        }
-        void store.refresh(views.chats);
-      });
-      return;
-    }
-    void store.refresh(views.chats);
+      return true;
+    };
+    if (cleared()) return;
+    const inFlight = entries.get(views.chats.id)?.inFlight;
+    if (!inFlight) return void store.refresh(views.chats);
+    void inFlight.then(() => {
+      if (live() && clearing.get(threadId) === found && !cleared()) void store.refresh(views.chats);
+    });
   }
   function seed(
     found: readonly Cached[],
@@ -1370,70 +1355,34 @@ export function createWorkspaceData(options: {
     };
     for (const cached of found) {
       if (cached.stale && cached.prefetched) continue;
-      const target = entries.get(cached.view.id);
+      const target = entry(cached.view);
       const value = received(cached.view, cached.value);
-      if (target) {
-        const stale = target.stale || cached.stale;
-        target.onDisk = false;
-        target.state = {
-          ...target.state,
-          value,
-          fromCache: true,
-          ...(stale ? { stale: true } : {}),
-        };
-        target.stale = stale;
-        if (stale && !cached.stale) cache.markStale?.(scope, cached.view.id);
-        target.cursor = cached.cursor;
-        target.prefetched = cached.prefetched;
-        shown(target);
-      } else {
-        entries.set(cached.view.id, {
-          view: cached.view,
-          state: {
-            value,
-            loading: false,
-            problem: null,
-            failures: 0,
-            fromCache: true,
-            ...(cached.stale ? { stale: true } : {}),
-          },
-          listeners: new Set(),
-          stale: cached.stale,
-          cursor: cached.cursor,
-          prefetched: cached.prefetched,
-          reads: readsOf(cached.view),
-        });
-      }
+
+      const stale = target.stale || cached.stale;
+      target.onDisk = false;
+      target.state = {
+        ...target.state,
+        value,
+        fromCache: true,
+        ...(stale ? { stale: true } : {}),
+      };
+      target.stale = stale;
+      if (stale && !cached.stale) cache.markStale(scope, cached.view.id);
+      target.cursor = cached.cursor;
+      target.prefetched = cached.prefetched;
+      shown(target);
       noteCursor(cached.cursor);
     }
     for (const meta of lazy) {
       if (meta.stale && meta.prefetched) continue;
-      const target = entries.get(meta.view.id);
-      if (target) {
-        if (target.state.value === null) {
-          const stale = target.stale || meta.stale;
-          target.onDisk = true;
-          target.stale = stale;
-          if (stale && !meta.stale) cache.markStale?.(scope, meta.view.id);
-          target.cursor = meta.cursor;
-          target.prefetched = meta.prefetched;
-        }
-      } else {
-        entries.set(meta.view.id, {
-          view: meta.view,
-          state: {
-            value: null,
-            loading: false,
-            problem: null,
-            failures: 0,
-          },
-          listeners: new Set(),
-          stale: meta.stale,
-          cursor: meta.cursor,
-          prefetched: meta.prefetched,
-          onDisk: true,
-          reads: readsOf(meta.view),
-        });
+      const target = entry(meta.view);
+      if (target.state.value === null) {
+        const stale = target.stale || meta.stale;
+        target.onDisk = true;
+        target.stale = stale;
+        if (stale && !meta.stale) cache.markStale(scope, meta.view.id);
+        target.cursor = meta.cursor;
+        target.prefetched = meta.prefetched;
       }
       noteCursor(meta.cursor);
     }
@@ -1459,7 +1408,7 @@ export function createWorkspaceData(options: {
       filesChangedSinceRead = null;
     }
   }
-  seed(cache.entries(scope), cache.lazyEntries?.(scope) ?? [], cache.watermark?.(scope) ?? null);
+  seed(cache.entries(scope), cache.lazyEntries(scope), cache.watermark(scope));
 
   function applyCached(
     target: Entry,
@@ -1493,7 +1442,7 @@ export function createWorkspaceData(options: {
       applyCached(target, loaded, {}, true);
       return false;
     }
-    const pending = cache.hydrate?.(scope, target.view.id);
+    const pending = cache.hydrate(scope, target.view.id);
     if (!pending) {
       target.onDisk = false;
       return false;
@@ -1521,7 +1470,7 @@ export function createWorkspaceData(options: {
         return;
       }
       // Preserve onDisk when lazy metadata survived a transient SQLite read failure so feed guards still apply.
-      target.onDisk = cache.hasLazy?.(scope, target.view.id) ?? false;
+      target.onDisk = cache.hasLazy(scope, target.view.id);
       if (target.listeners.size > 0 && live() && target.state.value === null) void read(target);
       else if (target.state.loading) set(target, { ...target.state, loading: false });
     });
@@ -1531,7 +1480,6 @@ export function createWorkspaceData(options: {
   // A scope with nothing in memory, as at launch, reads its listing rows + non-listing metadata first. Until it has,
   // every view shows as loading and nothing reads from the server; then each open view without a fresh value reads
   // (hydrating from disk first if present), and the feed starts from the cursors of what the file held.
-  let restoring = false;
   const pendingInvalidations = new Map<string, { readonly view: View<unknown>; drop: boolean }>();
   const restored = cache.restore(scope);
   if (restored) {
@@ -1540,20 +1488,12 @@ export function createWorkspaceData(options: {
       restoring = false;
       if (stopped) return;
       // What the cache holds now, so a drop or clear since the file was read wins here too.
-      seed(
-        cache.entries(scope),
-        cache.lazyEntries?.(scope) ?? [],
-        cache.watermark?.(scope) ?? null,
-      );
+      seed(cache.entries(scope), cache.lazyEntries(scope), cache.watermark(scope));
       if (pendingInvalidations.size > 0) {
         const queuedInvalidations = [...pendingInvalidations.values()];
         pendingInvalidations.clear();
         for (const { view, drop } of queuedInvalidations) {
-          if (cache.markStale) cache.markStale(scope, view.id);
-          else {
-            const cached = cache.get(scope, view.id);
-            if (cached) cache.set(scope, { ...cached, stale: true });
-          }
+          cache.markStale(scope, view.id);
           const target = entries.get(view.id);
           if (!target) continue;
           if (drop) {
@@ -1591,7 +1531,6 @@ export function createWorkspaceData(options: {
   const sending = new Map<string, SentMark>();
   const marked = new Map<string, SentMark>();
   const isGone = (error: unknown) => error instanceof ServerError && error.problem === "not-found";
-  let hasGone = false;
 
   /**
    * The workspace may no longer reach this phone: nothing of it stays, in the cache or on screen, and each view shows
@@ -1669,7 +1608,9 @@ export function createWorkspaceData(options: {
     const prevByPath = previous ? filesByPathOf(previous) : null;
     const nextByPath = filesByPathOf(next);
     for (const [id, target] of entries) {
-      if (target.stale || (target.state.value === null && !target.onDisk)) continue;
+      // A stale view already reads again, but a live page's next read can wait its turn.
+      if ((target.stale && !target.liveHolds) || (target.state.value === null && !target.onDisk))
+        continue;
       let path: string | null = null;
       let loadedObjectId: string | null | undefined;
       if (id.startsWith("page:")) {
@@ -1715,6 +1656,9 @@ export function createWorkspaceData(options: {
     attempt = 0,
   ): Promise<unknown> {
     target.ahead = null;
+    target.liveWait = null;
+    target.closing = false;
+    target.readStartedAt = Date.now();
     if (typeof by === "string") {
       // A screen's or feed's read starts after every change reported so far, so it answers them all.
       target.inFlight = null;
@@ -1788,10 +1732,13 @@ export function createWorkspaceData(options: {
         const shownAs = target.view.shownAs;
         target.prefetched =
           target.listeners.size === 0 &&
+          !target.closing &&
           shownAs !== undefined &&
           (unseen || shownAs(value) !== shownAs(previous));
         const saved = { view: target.view, value, cursor: answer.cursor, stale };
         cache.set(scope, { ...saved, prefetched: target.prefetched || undefined });
+        // The app saved what it had as it went to the background, before this answer.
+        if (!running && (target.liveHolds || target.closing)) cache.flush();
         if (target.view.id === views.files.id) {
           reconcileFiles(
             previous as readonly WorkspaceFile[] | null,
@@ -1887,7 +1834,7 @@ export function createWorkspaceData(options: {
         target.feedAgain = false;
         target.feedAgainCursor = null;
         if (!live()) return;
-        if (target.listeners.size > 0) reread(target);
+        if (target.listeners.size > 0) reread(target, false, null, target.feedAgainPaced);
         else markStale(target);
       });
     }
@@ -1982,14 +1929,14 @@ export function createWorkspaceData(options: {
   function follow(readCursor: string) {
     if (cursor === null) {
       cursor = readCursor;
-      cache.setWatermark?.(scope, cursor);
+      cache.setWatermark(scope, cursor);
       startFeed();
       return;
     }
     const earlier = earlierCursor(cursor, readCursor);
     if (earlier === cursor) return;
     cursor = earlier;
-    cache.setWatermark?.(scope, cursor);
+    cache.setWatermark(scope, cursor);
     stopFeed();
     startFeed();
   }
@@ -2065,7 +2012,7 @@ export function createWorkspaceData(options: {
       cursor = answer.cursor;
       apply(answer);
       if (!answer.replace && cursor !== null && cursor !== prevCursor)
-        cache.setWatermark?.(scope, cursor);
+        cache.setWatermark(scope, cursor);
       for (const listener of changeListeners)
         listener(answer.replace ? null : answer.changed, answer.cursor);
       if (recovered) options.onMessages?.([]);
@@ -2075,6 +2022,8 @@ export function createWorkspaceData(options: {
   /** Drops the answer of a read in flight for a view no screen has open: it may predate the change. */
   function forget(target: Entry) {
     target.ahead = null;
+    target.liveWait = null;
+    target.closing = false;
     target.inFlight = null;
     target.feedAgain = false;
     target.feedAgainCursor = null;
@@ -2085,11 +2034,7 @@ export function createWorkspaceData(options: {
   /** Marks the view stale internally and in ReadCache without flipping `state.stale` on an open UI view. */
   function markCacheStale(target: Entry) {
     target.stale = true;
-    if (cache.markStale) cache.markStale(scope, target.view.id);
-    else {
-      const cached = cache.get(scope, target.view.id);
-      if (cached) cache.set(scope, { ...cached, stale: true });
-    }
+    cache.markStale(scope, target.view.id);
   }
 
   function markStale(target: Entry) {
@@ -2106,9 +2051,11 @@ export function createWorkspaceData(options: {
   /**
    * Reads an open view again for a change. While a read is already on its way, later changes coalesce onto it and
    * take one more read only if its answer does not already cover `atCursor`. `now`, as for `replace`, reads at once.
+   * `paced`, for a change that only wrote content, waits until a live page's last read is LIVE_READ_MS old.
    */
-  function reread(target: Entry, now = false, atCursor: string | null = null) {
+  function reread(target: Entry, now = false, atCursor: string | null = null, paced = false) {
     if (target.inFlight && !now) {
+      target.feedAgainPaced = paced && (!target.feedAgain || target.feedAgainPaced === true);
       target.feedAgain = true;
       if (atCursor === null) {
         target.feedAgainCursor = "mismatch";
@@ -2122,7 +2069,20 @@ export function createWorkspaceData(options: {
       }
       return;
     }
-    void read(target, "feed");
+    // A clock moved back never makes the wait longer.
+    const left =
+      paced && target.liveHolds
+        ? Math.min(LIVE_READ_MS, (target.readStartedAt ?? 0) + LIVE_READ_MS - Date.now())
+        : 0;
+    if (left <= 0) return void read(target, "feed");
+    if (target.liveWait) return;
+    const own = (target.liveWait = {});
+    void wait(left, everything.signal).then(
+      () => {
+        if (live() && target.liveWait === own) void read(target, "feed");
+      },
+      () => {},
+    );
   }
 
   /** Whether the file list stays right until a file is added, moved or removed. */
@@ -2204,6 +2164,8 @@ export function createWorkspaceData(options: {
       ...(answer.changed.pages ? { changedPagesSet: new Set(answer.changed.pages) } : {}),
       ...(answer.changed.chats ? { changedChatsSet: new Set(answer.changed.chats) } : {}),
     };
+    const onlyContent =
+      answer.changed.files === undefined || answer.changed.fileListUnchanged === true;
     for (const target of entries.values()) {
       if (
         !target.stale &&
@@ -2213,9 +2175,9 @@ export function createWorkspaceData(options: {
       )
         continue;
       if (!target.view.affectedBy(answer.changed, known, target.state.value)) continue;
-      if (target.listeners.size > 0) {
+      if (target.listeners.size > 0 || (target.closing && target.inFlight && onlyContent)) {
         markOpenStale(target);
-        reread(target, false, answer.cursor);
+        reread(target, false, answer.cursor, onlyContent);
         continue;
       }
       forget(target);
@@ -2298,6 +2260,21 @@ export function createWorkspaceData(options: {
       };
       return restoring && restored ? restored.then(start) : start();
     },
+    holdLive(view) {
+      const target = entry(view);
+      target.liveHolds = (target.liveHolds ?? 0) + 1;
+      let held = true;
+      return () => {
+        if (!held) return;
+        held = false;
+        target.liveHolds! -= 1;
+        // An entry dropped since, as by a delete, has nothing to catch up.
+        if (target.liveHolds! > 0 || !live() || entries.get(view.id) !== target) return;
+        // A read that started after the last change already catches up.
+        if (target.stale && (!target.inFlight || target.feedAgain)) void read(target, "feed");
+        target.closing = Boolean(target.inFlight);
+      };
+    },
     invalidate(view, drop = false) {
       if (view.id.startsWith("page:")) tried.delete(view.id.slice("page:".length));
       if (restoring) {
@@ -2305,11 +2282,7 @@ export function createWorkspaceData(options: {
         pendingInvalidations.set(view.id, { view, drop: drop || Boolean(prior?.drop) });
       }
       const target = entries.get(view.id);
-      if (cache.markStale) cache.markStale(scope, view.id);
-      else {
-        const cached = cache.get(scope, view.id);
-        if (cached) cache.set(scope, { ...cached, stale: true });
-      }
+      cache.markStale(scope, view.id);
       if (!target) return;
       if (drop) {
         target.onDisk = false;
@@ -2376,6 +2349,11 @@ export function createWorkspaceData(options: {
       running = false;
       setFeed({ ...feedState, drops: feedState.drops + 1 });
       stopFeed();
+      // The app may not come back, so a live page's next read doesn't wait its turn.
+      for (const target of entries.values()) {
+        target.feedAgainPaced = false;
+        if (target.liveWait && live()) void read(target, "feed");
+      }
     },
     stop() {
       stopped = true;

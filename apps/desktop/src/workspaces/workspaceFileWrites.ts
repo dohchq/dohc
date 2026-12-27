@@ -1,5 +1,5 @@
-import { createHash, randomUUID } from "node:crypto";
-import { createReadStream } from "node:fs";
+import { workspaceDestinationError } from "@dohc/workspace-contracts/workspace-paths";
+import { randomUUID } from "node:crypto";
 import { join } from "node:path";
 import {
   MAX_FILE_WRITE_BYTES,
@@ -12,9 +12,10 @@ import { liveDocumentKindForPath } from "@dohc/workspace-contracts/live-document
 import { VersionedTextStoreError, type MomentWriteAuthor } from "@dohc/workspace-contracts/engine";
 import type { WorkspaceAuthorityOperation } from "./workspaceAuthorityOwner";
 import { withOrderedWorkspaceTargetPath } from "./workspaceAssets";
+import { fileSha256 } from "./fileSha256";
 import { assertResolvedWorkspacePath } from "./workspaceRealPath";
 import {
-  historyPathAdmission,
+  historyAdmission,
   readWorkspaceEnginePolicy,
   type WorkspaceEnginePolicySnapshot,
 } from "./workspaceEnginePolicyFile";
@@ -49,21 +50,12 @@ async function admit(
   policy: WorkspaceEnginePolicySnapshot,
   check?: (path: string) => void,
 ) {
-  if (policy.errors.length)
-    throw new Error(
-      `dohc could not read the workspace file policy: ${policy.errors.join("; ")}. Fix the reported policy errors.`,
-    );
+  const allowed = historyAdmission(policy);
   const checked = validateUserMaterializePath(path, { platform: process.platform });
   if (!checked.ok)
     throw new Error(`Cannot write ${path}: ${checked.reason}. Choose a writable workspace path.`);
-  if (
-    process.platform === "win32" &&
-    checked.normalized.split("/").some((segment) => /[. ]$/u.test(segment))
-  ) {
-    throw new Error(
-      `Cannot write ${path}: Windows removes trailing dots and spaces. Choose a path without those endings.`,
-    );
-  }
+  const nameError = workspaceDestinationError(checked.normalized, process.platform);
+  if (nameError) throw new Error(nameError);
   const target = await assertResolvedWorkspacePath({
     rootPath,
     absolutePath: join(rootPath, checked.normalized),
@@ -75,7 +67,6 @@ async function admit(
     check?.(name);
     if (liveDocumentKindForPath(name) !== null) throw new Error(FILE_DOCUMENT_REFUSAL);
   }
-  const allowed = historyPathAdmission(policy);
   if (!allowed(checked.normalized) || !allowed(target.relative)) {
     throw new Error(
       `History cannot record ${path}. Choose a non-secret path included by files.toml.`,
@@ -167,7 +158,7 @@ export async function writeWorkspaceFilesAs<
       error instanceof AuthoredTextChangedError &&
       !(error instanceof HistoryBehindDiskError && !error.writeAgainHelps) &&
       failedAbsolute
-        ? await currentFileHash(failedAbsolute).catch(() => null)
+        ? await fileSha256(failedAbsolute).catch(() => null)
         : undefined;
     // A person's create keeps its own words.
     const notOnDisk =
@@ -190,10 +181,4 @@ export async function writeWorkspaceFilesAs<
       ...(currentSha256 !== undefined ? { currentSha256 } : {}),
     };
   }
-}
-
-async function currentFileHash(path: string): Promise<string> {
-  const hash = createHash("sha256");
-  for await (const chunk of createReadStream(path)) hash.update(chunk);
-  return hash.digest("hex");
 }

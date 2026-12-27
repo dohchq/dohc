@@ -1,7 +1,5 @@
 import { randomUUID } from "node:crypto";
-import { posix } from "node:path";
 import {
-  datasetBaseFolder,
   datasetColumnFields,
   parseDatasetDefinition,
   parseDatasetRevision,
@@ -12,6 +10,7 @@ import {
   generateDatasetOperations,
   ownDatasetOperations,
 } from "@dohc/security-contract/dataset-operations";
+import { datasetRevisionSources, setDatasetRevisionPaths } from "./datasetGenerator";
 
 /** Prepare a separate source revision. Only owner approval can activate the public read action. */
 export function generateDatasetRelationChoices(input: {
@@ -46,13 +45,7 @@ export function generateDatasetRelationChoices(input: {
     readOnly: true,
     fieldIds: [...new Set([key.fieldId, label.fieldId])],
   });
-  const base = datasetBaseFolder(definition);
-  const directory = posix.join(base, "revisions", `${revision.revision + 1}-${randomUUID()}`);
-  definition.schemaPath = posix.join(directory, "schema.sql");
-  definition.operationsPath = posix.join(
-    directory,
-    `operations${posix.extname(revision.definition.operationsPath)}`,
-  );
+  setDatasetRevisionPaths(definition, revision.revision);
   const parsed = parseDatasetDefinition(definition);
   const quote = (value: string) => `"${value}"`;
   // Row rules need dohc's generated source, so their Collection gets a generated read.
@@ -75,23 +68,14 @@ export function generateDatasetRelationChoices(input: {
     { definition: parsed, schemaSql: input.schemaSql, operationSource: authored },
     revision,
   );
-  const descriptorPath = posix.join(directory, "revision.json"),
-    migrationPath = posix.join(directory, "migration.sql"),
-    migrationSql = "SELECT 1;";
   return {
-    definition: parsed,
-    schemaSql: input.schemaSql,
-    operationSource,
-    descriptorPath,
-    migrationPath,
-    migrationSql,
+    ...datasetRevisionSources({
+      definition: parsed,
+      schemaSql: input.schemaSql,
+      operationSource,
+      migrationSql: "SELECT 1;",
+    }),
     summary: `Allow apps to request ${key.name} and ${label.name} from ${target.name}`,
-    files: {
-      [descriptorPath]: JSON.stringify(parsed, null, 2) + "\n",
-      [parsed.schemaPath]: input.schemaSql,
-      [parsed.operationsPath]: operationSource,
-      [migrationPath]: migrationSql,
-    },
   };
 }
 

@@ -1,11 +1,7 @@
 use super::*;
 
 fn open_document_pull_fixture(later: i64, live: bool) -> (i64, i64, u128) {
-    let (_scratch, _path, mut engine) = open_store();
-    seed_identity(&mut engine);
-    VersionedTextStore::new(&mut engine)
-        .ensure_main_version("ws", "main", 1000, &NoFaults)
-        .unwrap();
+    let (_scratch, _path, mut engine) = open_synced_store();
     let key = dohc_engine_collab::DocKey::new("ws", "main", "shared").unwrap();
     let doc = dohc_engine_collab::Ydoc::wire();
     doc.plaintext_insert(0, "before");
@@ -60,17 +56,7 @@ fn open_document_pull_fixture(later: i64, live: bool) -> (i64, i64, u128) {
         .map(|chunk| {
             let start = cursor;
             cursor += chunk.len() as i64;
-            (
-                start,
-                PullResponse {
-                    work_references: Vec::new(),
-                    next_reference_after: None,
-                    reference_has_more: false,
-                    ops: chunk.to_vec(),
-                    next_cursor: cursor,
-                    has_more: cursor < total as i64,
-                },
-            )
+            (start, page(chunk.to_vec(), cursor, cursor < total as i64))
         })
         .collect::<Vec<_>>();
     let mut relay = PagedRelay::new(pages);
@@ -140,95 +126,6 @@ fn open_document_pull_measurement() {
     }
 }
 
-#[derive(Default)]
-pub(super) struct ClaimRelay {
-    relay: FakeRelay,
-    pub(super) refusal: Mutex<Option<RelayError>>,
-    claims: Mutex<Vec<ClaimRequest>>,
-}
-
-impl RelayTransport for ClaimRelay {
-    fn claim_workspace(&self, req: ClaimRequest) -> Result<ClaimResponse, RelayError> {
-        self.claims.lock().unwrap().push(req);
-        match self.refusal.lock().unwrap().clone() {
-            Some(error) => Err(error),
-            None => Ok(ClaimResponse),
-        }
-    }
-    fn push(&self, req: PushRequest) -> Result<PushResponse, RelayError> {
-        self.relay.push(req)
-    }
-    fn pull(&self, req: PullRequest) -> Result<PullResponse, RelayError> {
-        self.relay.pull(req)
-    }
-    fn lookup_log_coordinate(
-        &self,
-        req: LogCoordinateRequest,
-    ) -> Result<LogCoordinateResponse, RelayError> {
-        self.relay.lookup_log_coordinate(req)
-    }
-    fn probe(&self, req: ProbeRequest) -> Result<ProbeResponse, RelayError> {
-        self.relay.probe(req)
-    }
-    fn rotate_epoch(&self, req: EpochRequest) -> Result<EpochResponse, RelayError> {
-        self.relay.rotate_epoch(req)
-    }
-    fn blobs_have(&self, req: BlobHaveRequest) -> Result<BlobHaveResponse, RelayError> {
-        self.relay.blobs_have(req)
-    }
-    fn upload_blob(&self, req: BlobUploadRequest) -> Result<(), RelayError> {
-        self.relay.upload_blob(req)
-    }
-    fn download_blobs(
-        &self,
-        req: BlobDownloadBatchRequest,
-    ) -> Result<BlobDownloadBatchResponse, RelayError> {
-        self.relay.download_blobs(req)
-    }
-    fn upload_key_envelope(
-        &self,
-        req: KeyEnvelopeRequest,
-    ) -> Result<KeyEnvelopeResponse, RelayError> {
-        self.relay.upload_key_envelope(req)
-    }
-    fn download_key_envelope(
-        &self,
-        req: KeyEnvelopeDownloadRequest,
-    ) -> Result<KeyEnvelopeDownloadResponse, RelayError> {
-        self.relay.download_key_envelope(req)
-    }
-    fn shared_channel_pull(
-        &self,
-        req: SharedChannelRequest,
-    ) -> Result<SharedChannelResponse, RelayError> {
-        self.relay.shared_channel_pull(req)
-    }
-    fn share_log_push(&self, req: ShareLogPushRequest) -> Result<PushResponse, RelayError> {
-        self.relay.share_log_push(req)
-    }
-    fn share_view_pull(&self, req: ShareViewRequest) -> Result<ShareViewResponse, RelayError> {
-        self.relay.share_view_pull(req)
-    }
-    fn share_blob(&self, req: ShareBlobRequest) -> Result<BlobDownloadResponse, RelayError> {
-        self.relay.share_blob(req)
-    }
-    fn share_blob_upload(&self, req: ShareBlobUploadRequest) -> Result<(), RelayError> {
-        self.relay.share_blob_upload(req)
-    }
-    fn share_proposal_submit(
-        &self,
-        req: ShareProposalSubmitRequest,
-    ) -> Result<ShareProposalSubmitResponse, RelayError> {
-        self.relay.share_proposal_submit(req)
-    }
-    fn share_collection_write(
-        &self,
-        req: ShareCollectionWriteRequest,
-    ) -> Result<ShareCollectionWriteResponse, RelayError> {
-        self.relay.share_collection_write(req)
-    }
-}
-
 #[test]
 fn relay_claim_refusal_survives_restart_until_successful_retry() {
     for refusal in [
@@ -243,8 +140,8 @@ fn relay_claim_refusal_survives_restart_until_successful_retry() {
             replication_epoch: identity.replication_epoch.clone(),
             stream_identity: identity.stream_identity.clone(),
         };
-        let client = RelaySyncClient::new(ClaimRelay::default());
-        *client.transport().refusal.lock().unwrap() = Some(refusal.clone());
+        let client = RelaySyncClient::new(FakeRelay::default());
+        *client.transport().claim_refusal.lock().unwrap() = Some(refusal.clone());
         assert_eq!(
             client.claim_workspace(&mut engine, request.clone(), Some("account-a"), &NoFaults),
             Err(refusal.clone())
@@ -262,22 +159,14 @@ fn relay_claim_refusal_survives_restart_until_successful_retry() {
                 .unwrap(),
             "account-a"
         );
-        let restarted = RelaySyncClient::new(ClaimRelay::default());
+        let restarted = RelaySyncClient::new(FakeRelay::default());
         assert_eq!(
             restarted.push_workspace(&mut reopened, "ws", &NoFaults, &NoLiveLeases, 2_001, 0),
             Err(RelayError::ClaimRefused(Box::new(refusal.clone())))
         );
-        assert!(
-            restarted
-                .transport()
-                .relay
-                .pushes
-                .lock()
-                .unwrap()
-                .is_empty()
-        );
+        assert!(restarted.transport().pushes.lock().unwrap().is_empty());
         assert!(restarted.transport().claims.lock().unwrap().is_empty());
-        *restarted.transport().refusal.lock().unwrap() = Some(RelayError::Partitioned);
+        *restarted.transport().claim_refusal.lock().unwrap() = Some(RelayError::Partitioned);
         assert_eq!(
             restarted.claim_workspace(&mut reopened, request.clone(), Some("account-a"), &NoFaults),
             Err(RelayError::Partitioned)
@@ -288,7 +177,7 @@ fn relay_claim_refusal_survives_restart_until_successful_retry() {
             restarted.push_workspace(&mut reopened, "ws", &NoFaults, &NoLiveLeases, 2_003, 0),
             Err(RelayError::ClaimRefused(Box::new(refusal)))
         );
-        *restarted.transport().refusal.lock().unwrap() = None;
+        *restarted.transport().claim_refusal.lock().unwrap() = None;
         restarted
             .claim_workspace(&mut reopened, request.clone(), Some("account-a"), &NoFaults)
             .unwrap();
@@ -320,147 +209,45 @@ fn join_identity_adoption_refuses_any_existing_replication_state() {
     let (_scratch, _path, mut engine) = open_store();
     engine
         .write_with(&NoFaults, |tx| {
-            tx.execute(
-                "INSERT INTO replication_log \
-                 (workspace_id,origin_id,origin_seq,op_kind,payload_json,recorded_at_ms,imported) \
-                 VALUES ('ws-log','origin-old',0,'workspace.init','{}',1,0)",
-                [],
-            )
-            .map_err(SyncError::persist)?;
-            tx.execute(
-                "INSERT INTO sync_relay_cursors \
-                 (workspace_id,cursor,replication_epoch,stream_identity) \
-                 VALUES ('ws-cursor','0','epoch-old','stream-old')",
-                [],
-            )
-            .map_err(SyncError::persist)?;
-            tx.execute(
-                "INSERT INTO replication_peers (workspace_id,origin_id,acked_seq) \
-                 VALUES ('ws-peer','origin-old',0)",
-                [],
-            )
-            .map_err(SyncError::persist)?;
-            tx.execute(
-                "INSERT INTO sync_relay_push_state (workspace_id,origin_id,pushed_seq) \
-                 VALUES ('ws-push','origin-old',0)",
-                [],
-            )
-            .map_err(SyncError::persist)?;
-            tx.execute(
-                "INSERT INTO shared_channel_cursors (workspace_id,share_id,cursor) \
-                 VALUES ('ws-channel-cursor','share-old','0')",
-                [],
-            )
-            .map_err(SyncError::persist)?;
-            tx.execute(
-                "INSERT INTO shared_channel_peers \
-                 (workspace_id,share_id,origin_id,applied_origin_seq,dense_seq) \
-                 VALUES ('ws-channel-peer','share-old','origin-old',0,0)",
-                [],
-            )
-            .map_err(SyncError::persist)?;
-            tx.execute(
-                "INSERT INTO shared_channel_push_state (workspace_id,share_id,pushed_seq) \
-                 VALUES ('ws-channel-push','share-old',0)",
-                [],
-            )
-            .map_err(SyncError::persist)?;
-            tx.execute(
-                "INSERT INTO share_view_cursors (workspace_id,share_id,cursor) \
-                 VALUES ('ws-view-cursor','share-old','0')",
-                [],
-            )
-            .map_err(SyncError::persist)?;
-            tx.execute(
-                "INSERT INTO chat_pending_replication \
-                 (workspace_id,origin_id,origin_seq,dependency_kind,dependency_id) \
-                 VALUES ('ws-chat-pending','origin-old',0,'message-thread','thread-old')",
-                [],
-            )
-            .map_err(SyncError::persist)?;
-            tx.execute(
-                "INSERT INTO versioned_workspaces (workspace_id,main_version_id) \
-                 VALUES ('ws-ydoc-pending','main')",
-                [],
-            )
-            .map_err(SyncError::persist)?;
-            tx.execute(
-                "INSERT INTO file_objects (workspace_id,object_id,created_at_ms) \
-                 VALUES ('ws-ydoc-pending','object-ydoc-pending',1)",
-                [],
-            )
-            .map_err(SyncError::persist)?;
-            tx.execute(
-                "INSERT INTO ydoc_deferred_updates \
-                  (workspace_id,version_id,object_id,origin_id,origin_seq,recorded_at_ms) \
-                  VALUES ('ws-ydoc-pending','main','object-ydoc-pending','origin-old',0,1)",
-                [],
-            )
-            .map_err(SyncError::persist)?;
-            tx.execute(
-                "INSERT INTO versioned_workspaces (workspace_id,main_version_id) \
-                 VALUES ('ws-conflict-pending','main')",
-                [],
-            )
-            .map_err(SyncError::persist)?;
-            tx.execute(
-                "INSERT INTO replication_pending_conflict_bundles \
-                 (workspace_id,conflict_id,format_version,pre_effect_moment_order,created_at_ms) \
-                 VALUES ('ws-conflict-pending','conflict-pending',1,0,1)",
-                [],
-            )
-            .map_err(SyncError::persist)?;
-            tx.execute(
-                "INSERT INTO versioned_workspaces (workspace_id,main_version_id) \
-                 VALUES ('ws-ydoc-candidate','main')",
-                [],
-            )
-            .map_err(SyncError::persist)?;
-            tx.execute(
-                "INSERT INTO file_objects (workspace_id,object_id,created_at_ms) \
-                 VALUES ('ws-ydoc-candidate','object-ydoc-candidate',1)",
-                [],
-            )
-            .map_err(SyncError::persist)?;
-            tx.execute(
-                "INSERT INTO versioned_workspaces (workspace_id,main_version_id) \
-                 VALUES ('ws-ydoc-recovery','main')",
-                [],
-            )
-            .map_err(SyncError::persist)?;
-            tx.execute(
-                "INSERT INTO binary_blobs (sha256,byte_length,bytes) \
-                 VALUES ('aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa',1,X'00')",
-                [],
-            )
-            .map_err(SyncError::persist)?;
-            tx.execute(
-                "INSERT INTO ydoc_base_relay_candidates \
-                 (workspace_id,version_id,object_id,lineage_claim_id,origin_id,origin_seq) \
-                 VALUES ('ws-ydoc-candidate','main','object-ydoc-candidate', \
-                         'aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa', \
-                         'origin-old',0)",
-                [],
-            )
-            .map_err(SyncError::persist)?;
-            tx.execute(
-                "INSERT INTO ydoc_recovery_decisions ( \
-                     workspace_id,origin_id,origin_seq,version_id,object_id,original_path, \
-                     incoming_content_kind,incoming_update_blob_sha256, \
-                     incoming_lineage_claim_id,incoming_is_base_state,losing_claim_id, \
-                     recovered_path,recovery_collision_ordinal,recovery_object_id, \
-                     recovery_moment_id,recorded_at_ms \
-                 ) VALUES ( \
-                     'ws-ydoc-recovery','origin-old',0,'main','object-ydoc-recovery','doc.md', \
-                     'plaintext', \
-                     'aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa', \
-                     'aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa',1, \
-                     'aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa', \
-                     'doc.recovered.md','0','recovery-object','recovery-moment',1 \
-                 )",
-                [],
-            )
-            .map_err(SyncError::persist)?;
+            tx.execute_batch(
+                "INSERT INTO versioned_workspaces (workspace_id,main_version_id)
+                  VALUES ('ws-ydoc-pending','main'),
+                 ('ws-conflict-pending','main'),
+                 ('ws-ydoc-candidate','main'),
+                 ('ws-ydoc-recovery','main');
+                 INSERT INTO replication_log (workspace_id,origin_id,origin_seq,op_kind,payload_json,recorded_at_ms,imported)
+                  VALUES ('ws-log','origin-old',0,'workspace.init','{}',1,0);
+                 INSERT INTO sync_relay_cursors (workspace_id,cursor,replication_epoch,stream_identity)
+                  VALUES ('ws-cursor','0','epoch-old','stream-old');
+                 INSERT INTO replication_peers (workspace_id,origin_id,acked_seq)
+                  VALUES ('ws-peer','origin-old',0);
+                 INSERT INTO sync_relay_push_state (workspace_id,origin_id,pushed_seq)
+                  VALUES ('ws-push','origin-old',0);
+                 INSERT INTO shared_channel_cursors (workspace_id,share_id,cursor)
+                  VALUES ('ws-channel-cursor','share-old','0');
+                 INSERT INTO shared_channel_peers (workspace_id,share_id,origin_id,applied_origin_seq,dense_seq)
+                  VALUES ('ws-channel-peer','share-old','origin-old',0,0);
+                 INSERT INTO shared_channel_push_state (workspace_id,share_id,pushed_seq)
+                  VALUES ('ws-channel-push','share-old',0);
+                 INSERT INTO share_view_cursors (workspace_id,share_id,cursor)
+                  VALUES ('ws-view-cursor','share-old','0');
+                 INSERT INTO chat_pending_replication (workspace_id,origin_id,origin_seq,dependency_kind,dependency_id)
+                  VALUES ('ws-chat-pending','origin-old',0,'message-thread','thread-old');
+                 INSERT INTO file_objects (workspace_id,object_id,created_at_ms)
+                  VALUES ('ws-ydoc-pending','object-ydoc-pending',1);
+                 INSERT INTO ydoc_deferred_updates (workspace_id,version_id,object_id,origin_id,origin_seq,recorded_at_ms)
+                  VALUES ('ws-ydoc-pending','main','object-ydoc-pending','origin-old',0,1);
+                 INSERT INTO replication_pending_conflict_bundles (workspace_id,conflict_id,format_version,pre_effect_moment_order,created_at_ms)
+                  VALUES ('ws-conflict-pending','conflict-pending',1,0,1);
+                 INSERT INTO file_objects (workspace_id,object_id,created_at_ms)
+                  VALUES ('ws-ydoc-candidate','object-ydoc-candidate',1);
+                 INSERT INTO binary_blobs (sha256,byte_length,bytes)
+                  VALUES ('aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa',1,X'00');
+                 INSERT INTO ydoc_base_relay_candidates (workspace_id,version_id,object_id,lineage_claim_id,origin_id,origin_seq)
+                  VALUES ('ws-ydoc-candidate','main','object-ydoc-candidate', 'aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa', 'origin-old',0);
+                 INSERT INTO ydoc_recovery_decisions ( workspace_id,origin_id,origin_seq,version_id,object_id,original_path, incoming_content_kind,incoming_update_blob_sha256, incoming_lineage_claim_id,incoming_is_base_state,losing_claim_id, recovered_path,recovery_collision_ordinal,recovery_object_id, recovery_moment_id,recorded_at_ms )
+                  VALUES ( 'ws-ydoc-recovery','origin-old',0,'main','object-ydoc-recovery','doc.md', 'plaintext', 'aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa', 'aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa',1, 'aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa', 'doc.recovered.md','0','recovery-object','recovery-moment',1 );",
+            ).map_err(SyncError::persist)?;
             Ok::<_, SyncError>(())
         })
         .expect("seed non-pristine state");
@@ -577,17 +364,7 @@ pub(super) fn seed_base_repair_candidate(
 }
 
 pub(super) fn empty_base_repair_relay() -> PagedRelay {
-    PagedRelay::new([(
-        0,
-        PullResponse {
-            work_references: Vec::new(),
-            next_reference_after: None,
-            reference_has_more: false,
-            ops: Vec::new(),
-            next_cursor: 0,
-            has_more: false,
-        },
-    )])
+    PagedRelay::new([(0, page(Vec::new(), 0, false))])
 }
 
 #[test]
@@ -606,17 +383,7 @@ fn pull_rejects_op_for_foreign_workspace() {
         relay_seq: Some(0),
     };
     let fake = FakeRelay {
-        refuse_oversized_proofs: false,
-        push_budget_limit: None,
-        pushes: Mutex::new(Vec::new()),
-        pull: Mutex::new(Some(PullResponse {
-            work_references: Vec::new(),
-            next_reference_after: None,
-            reference_has_more: false,
-            ops: vec![foreign],
-            next_cursor: 1,
-            has_more: false,
-        })),
+        pull: Mutex::new(Some(page(vec![foreign], 1, false))),
         ..Default::default()
     };
     let client = RelaySyncClient::new(fake);
@@ -653,18 +420,6 @@ fn relay_pull_rejects_a_tampered_own_ydoc_echo() {
     VersionedTextStore::new(&mut engine)
         .ensure_main_version("ws", "main", 1_300, &NoFaults)
         .expect("main version");
-    engine
-        .write_with(&NoFaults, |tx| {
-            tx.execute(
-                "INSERT OR IGNORE INTO file_objects (workspace_id, object_id, created_at_ms) \
-                 VALUES ('ws','own-echo-tamper',1_400)",
-                [],
-            )
-            .map_err(SyncError::persist)?;
-            Ok::<_, SyncError>(())
-        })
-        .expect("scaffolding");
-
     let local_doc = dohc_engine_collab::Ydoc::wire();
     local_doc.plaintext_insert(0, "local");
     let local_bytes = local_doc.encode_full_state();
@@ -751,17 +506,7 @@ fn relay_pull_rejects_a_tampered_own_ydoc_echo() {
         "direct tampering must leave the acknowledgement unchanged"
     );
 
-    let mut relay = PagedRelay::new([(
-        0,
-        PullResponse {
-            work_references: Vec::new(),
-            next_reference_after: None,
-            reference_has_more: false,
-            ops: vec![tampered],
-            next_cursor: 2,
-            has_more: false,
-        },
-    )]);
+    let mut relay = PagedRelay::new([(0, page(vec![tampered], 2, false))]);
     relay.blobs.insert(tampered_sha, tampered_bytes);
     let result = RelaySyncClient::new(relay).pull_chat_workspace(
         &mut engine,
@@ -807,119 +552,6 @@ fn workspace_push_excludes_origins_imported_from_share_views() {
             .all(|push| !push.origin_id.starts_with("shared:")),
         "an unfiltered origin scan sends the imported share row through the owner lane"
     );
-}
-
-#[test]
-#[ignore = "manual partial-index insert measurement"]
-fn ydoc_update_index_insert_measurement() {
-    for local in [true, false] {
-        for live in [true, false] {
-            for indexed in [true, false, false, true] {
-                let (_scratch, _path, mut store) = open_store();
-                seed_identity(&mut store);
-                VersionedTextStore::new(&mut store)
-                    .ensure_main_version("ws", "main", 1, &NoFaults)
-                    .unwrap();
-                let key = dohc_engine_collab::DocKey::new("ws", "main", "measured").unwrap();
-                let doc = dohc_engine_collab::Ydoc::wire();
-                doc.plaintext_insert(0, "base");
-                let sha = store.put_binary_blob(&doc.encode_full_state()).unwrap();
-                let base = envelope(
-                    "peer",
-                    0,
-                    "ydoc.update",
-                    json!({"versionId":"main","objectId":"measured","path":"measured.md","contentKind":"plaintext","updateBlobSha256":sha,"lineageClaimId":sha,"isBaseState":true}),
-                );
-                let mut cache = Default::default();
-                apply_ydoc_envelope(&mut store, &mut cache, &base, &NoFaults, &NoLiveLeases)
-                    .unwrap();
-                store.write_with(&NoFaults,|tx| {
-                    for origin in ["history-a","history-b","history-c"] {
-                        for seq in 0..3334 {
-                            tx.execute("INSERT INTO replication_log(workspace_id,origin_id,origin_seq,op_kind,payload_json,recorded_at_ms,imported) VALUES ('ws',?1,?2,'ydoc.update',?3,1,1)",params![origin,seq,base.payload.to_string()]).unwrap();
-                        }
-                    }
-                    if !indexed { tx.execute_batch("DROP INDEX replication_ydoc_origin_document").unwrap(); }
-                    Ok::<_,SyncError>(())
-                }).unwrap();
-                let leases = dohc_engine_collab::LeaseRegistry::new();
-                let held = live.then(|| leases.acquire(&key).unwrap());
-                if let Some(held) = &held {
-                    held.bind_claim(Some(&sha)).unwrap();
-                }
-                let mut samples = Vec::new();
-                let mut inserts = Vec::new();
-                for seq in 1..=110 {
-                    let update = doc.plaintext_insert((seq + 3) as u32, "x");
-                    let mut op = base.clone();
-                    op.origin_seq = seq;
-                    op.payload["isBaseState"] = json!(false);
-                    // Hydration is outside the timed remote apply, as in a pull.
-                    if !local {
-                        op.payload["updateBlobSha256"] =
-                            json!(store.put_binary_blob(&update).unwrap());
-                    }
-                    let started = std::time::Instant::now();
-                    if local {
-                        dohc_engine_collab::record_local_update(
-                            &mut store,
-                            &mut cache,
-                            &key,
-                            &update,
-                            Default::default(),
-                            &NoFaults,
-                            seq + 2,
-                            |tx, _, update_sha| {
-                                op.payload["updateBlobSha256"] = json!(update_sha);
-                                let journal = std::time::Instant::now();
-                                crate::journal_local_op_in_tx(
-                                    tx,
-                                    "ws",
-                                    "ydoc.update",
-                                    &op.payload,
-                                    seq + 2,
-                                )
-                                .unwrap();
-                                inserts.push(journal.elapsed().as_nanos());
-                                Ok(())
-                            },
-                        )
-                        .unwrap();
-                    } else {
-                        apply_ydoc_envelope(&mut store, &mut cache, &op, &NoFaults, &leases)
-                            .unwrap();
-                    }
-                    if seq > 10 {
-                        samples.push(started.elapsed().as_nanos());
-                    }
-                }
-                samples.sort_unstable();
-                inserts = inserts.into_iter().skip(10).collect();
-                inserts.sort_unstable();
-                println!(
-                    "OPENHOLD index local={local} live={live} indexed={indexed} n=100 p50_ns={} p95_ns={} journal_p50_ns={} journal_p95_ns={}",
-                    samples[49],
-                    samples[94],
-                    inserts.get(49).copied().unwrap_or(0),
-                    inserts.get(94).copied().unwrap_or(0)
-                );
-                // Isolate the journal insert from remote projection and local replay costs.
-                let payload = base.payload.to_string();
-                store.write_with(&NoFaults,|tx| {
-                    let mut timings=Vec::new();
-                    let mut statement=tx.prepare_cached("INSERT INTO replication_log(workspace_id,origin_id,origin_seq,op_kind,payload_json,recorded_at_ms,imported,apply_disposition) VALUES ('ws','insert-only',?1,'ydoc.update',?2,1,?3,'applied')").unwrap();
-                    for seq in 0..1010 {
-                        let start=std::time::Instant::now();
-                        statement.execute(params![seq,payload,i64::from(!local)]).unwrap();
-                        if seq>=10 { timings.push(start.elapsed().as_nanos()); }
-                    }
-                    timings.sort_unstable();
-                    println!("OPENHOLD insert local={local} live={live} indexed={indexed} n=1000 p50_ns={} p95_ns={}",timings[499],timings[949]);
-                    Ok::<_,SyncError>(())
-                }).unwrap();
-            }
-        }
-    }
 }
 
 /// A different first version of `base`'s document, as another device seeds it.
@@ -968,17 +600,7 @@ pub(crate) fn edit_page_unsent(engine: &mut EngineStore) -> ReplicationEnvelope 
 /// A relay that holds another device's first edit to the page `local` edits.
 pub(crate) fn relay_with_another_devices_edit(local: &ReplicationEnvelope) -> (PagedRelay, String) {
     let (other, other_sha, bytes) = other_device_base(local, 0);
-    let mut relay = PagedRelay::new([(
-        0,
-        PullResponse {
-            work_references: Vec::new(),
-            next_reference_after: None,
-            reference_has_more: false,
-            ops: vec![other],
-            next_cursor: 10,
-            has_more: false,
-        },
-    )]);
+    let mut relay = PagedRelay::new([(0, page(vec![other], 10, false))]);
     relay.blobs.insert(other_sha.clone(), bytes);
     (relay, other_sha)
 }
@@ -1079,19 +701,9 @@ fn a_page_whose_edit_is_unsent_opens_again_after_another_devices_edit_arrives() 
 fn an_order_proved_before_this_device_recovered_its_origin_is_not_used() {
     let (_scratch, _path, mut engine) = synced_store();
     let (local, _) = queue_another_devices_edit_behind_an_unsent_one(&mut engine);
-    RelaySyncClient::new(PagedRelay::new([(
-        0,
-        PullResponse {
-            work_references: Vec::new(),
-            next_reference_after: None,
-            reference_has_more: false,
-            ops: Vec::new(),
-            next_cursor: 0,
-            has_more: false,
-        },
-    )]))
-    .recover_origin(&mut engine, "ws", "recovered", &NoFaults)
-    .expect("recover this device's origin");
+    RelaySyncClient::new(empty_base_repair_relay())
+        .recover_origin(&mut engine, "ws", "recovered", &NoFaults)
+        .expect("recover this device's origin");
     let key = dohc_engine_collab::DocKey::new("ws", "main", "page").unwrap();
     let drain = |engine: &mut EngineStore| {
         drain_deferred_ydoc_for_key(
@@ -1157,17 +769,7 @@ fn a_pull_finishes_when_it_touches_more_unsent_pages_than_one_repair_batch() {
                 Ok::<_, SyncError>(())
             })
             .unwrap();
-        let mut relay = PagedRelay::new([(
-            0,
-            PullResponse {
-                work_references: Vec::new(),
-                next_reference_after: None,
-                reference_has_more: false,
-                ops,
-                next_cursor: 1_000,
-                has_more: false,
-            },
-        )]);
+        let mut relay = PagedRelay::new([(0, page(ops, 1_000, false))]);
         relay.blobs = blobs;
         for index in unsent..unsent + repairs {
             relay = relay.with_coordinate("replaced", index + 1, LogCoordinateResponse::Absent);

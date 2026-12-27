@@ -5,20 +5,7 @@ use dohc_engine_storage::EngineStore;
 use dohc_engine_testkit::{ScratchDir, engine_db_path};
 
 fn write(object: &str, path: &str, moment: &str) -> WriteText {
-    WriteText {
-        workspace_id: "ws".into(),
-        version_id: "main".into(),
-        object_id: object.into(),
-        path: path.into(),
-        text: "response".into(),
-        moment_id: moment.into(),
-        metadata_origin: "user".into(),
-        metadata_summary: None,
-        metadata_correlation_id: None,
-        author_json: None,
-        now_ms: 1,
-        request_id: None,
-    }
+    super::versioning::write("ws", "main", path, "response", moment, object, 1)
 }
 
 fn delete(path: &str) -> DeleteTextFile {
@@ -61,8 +48,8 @@ fn expected_object_refuses_replaced_path_and_deletes_renamed_object() {
                 moment_id: "rename-response".into(),
                 request_id: None,
                 metadata_origin: "user".into(),
-                metadata_summary: None,
-                metadata_correlation_id: None,
+                metadata_summary: Some("Moved response".into()),
+                metadata_correlation_id: Some("move-response".into()),
                 author_json: None,
                 now_ms: 2,
             },
@@ -113,6 +100,7 @@ fn expected_object_refuses_replaced_path_and_deletes_renamed_object() {
         .unwrap();
     assert!(replay.deduped);
     assert_eq!(replay.moment.moment_id, deleted.moment.moment_id);
+    assert_eq!(replay.before, deleted.before);
     assert_eq!(
         files
             .read_text("ws", "main", "renamed.md")

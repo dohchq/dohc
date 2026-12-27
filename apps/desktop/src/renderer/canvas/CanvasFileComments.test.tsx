@@ -3,6 +3,7 @@ import { act, cleanup, fireEvent, render, screen, within } from "@testing-librar
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import { deferred } from "../../testing/deferred";
 import { WorkspaceSessionProvider } from "../workspace/workspaceSession";
+import { requestFileComment } from "../workbench/fileComments";
 import {
   FileCommentsBeside,
   FileCommentsToggle,
@@ -101,6 +102,26 @@ const marked = () =>
       return label !== null && !label.classList.contains("invisible");
     })
     .map((card) => within(card).getByText(/^Says /).textContent);
+
+it("returns to a typed comment without replacing its text or quote", async () => {
+  await show(async () => ({ threadIds: [] }));
+  const start = (quote: string) =>
+    act(() => requestFileComment(file.workspaceId, file.path, { kind: "comment", quote }));
+  start("First selection");
+  const field = screen.getByPlaceholderText("Comment on this text…") as HTMLTextAreaElement;
+  fireEvent.change(field, { target: { value: "In progress" } });
+  for (const again of [
+    () => fireEvent.click(screen.getByTestId("file-comment-new")),
+    () => start("Next selection"),
+  ]) {
+    field.blur();
+    again();
+    await wait(30);
+    expect(field.value).toBe("In progress");
+    expect(screen.getByText("First selection")).toBeTruthy();
+    expect(document.activeElement).toBe(field);
+  }
+});
 
 it("marks a comment that nobody the file is shared with can read, and no other", async () => {
   const { asked } = await show(async () => ({ threadIds: ["mine"] }));

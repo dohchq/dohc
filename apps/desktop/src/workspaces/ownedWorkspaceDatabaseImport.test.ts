@@ -1,23 +1,18 @@
 import { existsSync } from "node:fs";
 import { mkdir, writeFile } from "node:fs/promises";
 import { join } from "node:path";
-import type { ImportDataInput } from "@dohc/sqlite-worker";
-import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { afterEach, describe, expect, it, vi } from "vitest";
 import type { ShareMountRecord } from "./registryStore";
-import {
-  createShareViewFiles,
-  type ShareViewFilesDependencies,
-  type ShareViewFilesStore,
-} from "./shareViewFiles";
+import { createShareViewFiles, type ShareViewFilesStore } from "./shareViewFiles";
 import { resolveRegisteredShareViewFilesTarget } from "./shareViewFilesTarget";
 import { importOwnedWorkspaceDatabase } from "./ownedWorkspaceDatabaseImport";
-import { readDatabaseSnapshot, workspaceDatabaseWorker } from "./workspaceDatabase";
+import { createOwnedWorkspaceFileReader } from "./ownedWorkspaceFileReader";
+import { workspaceDatabaseWorker } from "./workspaceDatabase";
+import { unusedReconcilePorts } from "../testing/unusedReconcilePorts";
 import { createTestScratch } from "./testTemp";
 import { WORKSPACE_TEXT_EDITOR_MAX_BYTES } from "./workspaceTextLimits";
 
 const SOURCE_PATH = "shared-with-me/alice/data.csv";
-const importDataInputs: ImportDataInput[] = [];
-const runImport = workspaceDatabaseWorker.importData.bind(workspaceDatabaseWorker);
 
 function mount(): ShareMountRecord {
   return {
@@ -51,48 +46,14 @@ function ownerFiles(input: {
     readBinaryFile: vi.fn(async () => null),
     listTextFileMetadata: vi.fn(async () => []),
   } as unknown as ShareViewFilesStore;
-  const unused: Pick<
-    ShareViewFilesDependencies,
-    | "resolveRelay"
-    | "pull"
-    | "recordRefusals"
-    | "markEnded"
-    | "updateUnsavedPaths"
-    | "retireTarget"
-    | "assertProjectionRoot"
-    | "createMount"
-    | "removeMount"
-    | "signedInAccount"
-  > = {
-    signedInAccount: { settle: async () => undefined, current: () => null },
-    resolveRelay: async () => null,
-    pull: async () => {
-      throw new Error("Unexpected pull");
-    },
-    recordRefusals: async () => undefined,
-    updateUnsavedPaths: async () => undefined,
-    markEnded: async () => undefined,
-    retireTarget: async () => undefined,
-    assertProjectionRoot: async () => undefined,
-    createMount: async () => undefined,
-    removeMount: async () => ({ folderLeft: false }),
-  };
   return createShareViewFiles({
-    ...unused,
+    ...unusedReconcilePorts,
     resolveTarget: (target) => resolveRegisteredShareViewFilesTarget(input.workspace, target),
     openStore: () => store,
   });
 }
 
 describe("owned database import", () => {
-  beforeEach(() => {
-    importDataInputs.length = 0;
-    vi.spyOn(workspaceDatabaseWorker, "importData").mockImplementation((input, signal) => {
-      importDataInputs.push(input);
-      return runImport(input, signal);
-    });
-  });
-
   afterEach(() => vi.restoreAllMocks());
 
   it("refuses leftover projection bytes after the mount registry becomes empty", async () => {
@@ -127,6 +88,7 @@ describe("owned database import", () => {
   });
 
   it("refuses a source that isn't UTF-8 instead of replacing its characters", async () => {
+    const importData = vi.spyOn(workspaceDatabaseWorker, "importData");
     const rootPath = await createTestScratch("dohc-owned-db-encoding-");
     await writeFile(join(rootPath, "names.csv"), Buffer.from("id,name\n1,José\n", "latin1"));
     await expect(
@@ -138,7 +100,7 @@ describe("owned database import", () => {
         tableName: "rows",
       }),
     ).rejects.toThrow("UTF-8");
-    expect(importDataInputs).toEqual([]);
+    expect(importData).not.toHaveBeenCalled();
     expect(existsSync(join(rootPath, "names.sqlite"))).toBe(false);
   });
 
@@ -166,7 +128,8 @@ describe("owned database import", () => {
       tableName: "rows",
     });
 
-    const snapshot = await readDatabaseSnapshot(rootPath, "data.sqlite");
+    const reader = createOwnedWorkspaceFileReader({ workspace, files });
+    const snapshot = await reader.readDatabase("data.sqlite");
     expect(snapshot.tables[0]?.rows).toEqual([
       expect.objectContaining({ value: "canonical owner" }),
     ]);

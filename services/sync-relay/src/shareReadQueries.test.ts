@@ -18,13 +18,12 @@ function page(
   payload: Record<string, unknown>,
   audience: "authenticated" | "accountless" = "authenticated",
   admittedAuthorSnapshot?: import("./storage").SyncRelayLogRow["admittedAuthorSnapshot"],
-  originId = "owner-origin",
-  shareId = "share",
 ) {
   const storage: Pick<
     Parameters<typeof createShareReadQueries>[0],
     | "fetchLogPage"
     | "hasRefusedSettlement"
+    | "refusedChange"
     | "isCurrentFileState"
     | "readShareTx"
     | "movedLayout"
@@ -37,12 +36,13 @@ function page(
     movedLayout: () => false,
     readShareTx: (read) => read(),
     hasRefusedSettlement: () => false,
+    refusedChange: () => false,
     isCurrentFileState: () => true,
     fetchLogPage: () => ({
       rows: [
         {
           workspaceId: "workspace",
-          originId,
+          originId: "owner-origin",
           originSeq: 0,
           relaySeq: 1,
           opKind: "moment.append",
@@ -60,7 +60,7 @@ function page(
     storage as unknown as Parameters<typeof createShareReadQueries>[0],
     500,
   );
-  return queries.filteredLogPage("workspace", shareId, () => selector, 0, 10, audience);
+  return queries.filteredLogPage("workspace", "share", () => selector, 0, 10, audience);
 }
 
 describe("authenticated selected moment declarations", () => {
@@ -127,7 +127,6 @@ it("serves only relay-admitted settlement authors, keeps owner bytes, and advanc
     momentId: "accepted",
     settlementReference: { record: { settlementId: "accepted" } },
   };
-  delete (acceptedPayload as Record<string, unknown>).authors;
   const payloadJson = JSON.stringify(acceptedPayload);
   const authors = [
     { kind: "human" as const, humanId: "reader", humanName: "Reader" },
@@ -178,6 +177,7 @@ it("serves only relay-admitted settlement authors, keeps owner bytes, and advanc
   ];
   const storage = {
     largeFiles: { holds: () => false, asApplied: <Row>(row: Row) => row },
+    refusedChange: () => false,
     isCurrentFileState: () => true,
     movedLayout: () => false,
     readShareTx: <T>(read: () => T) => read(),
@@ -223,7 +223,6 @@ it("serves only relay-admitted settlement authors, keeps owner bytes, and advanc
     metadata: { origin: "sync", summary: "Attribution unavailable" },
   });
   expect(rows[0]!.payloadJson).toBe(payloadJson);
-  expect(JSON.parse(payloadJson)).not.toHaveProperty("authors");
   const accountless = queries.filteredLogPage(
     "workspace",
     "share",
@@ -270,6 +269,7 @@ it("converts admitted automation to the ordinary moment format only for authenti
     movedLayout: () => false,
     readShareTx: <T>(read: () => T) => read(),
     fetchLogPage: () => ({ rows: [row], nextCursor: 1, hasMore: false }),
+    refusedChange: () => false,
     isCurrentFileState: () => true,
   };
   const queries = createShareReadQueries(

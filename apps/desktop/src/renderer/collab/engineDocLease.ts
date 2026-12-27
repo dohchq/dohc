@@ -2,6 +2,7 @@ import type { SharedDocumentOpenState } from "../../ipc/sharedDocumentOpenState"
 import {
   SAVED_HERE,
   SAVING,
+  SKETCH_SAVE_DELAY_MS,
   UNKNOWN_SAVE_STATE,
   saveProblem,
   saveStateEqual,
@@ -14,7 +15,6 @@ import type { LiveDocumentKind } from "@dohc/workspace-contracts/live-documents"
 import { declareSceneRoots, exportPortableScene, stableJson } from "@dohc/excalidraw-scene";
 import { declareBodySequence } from "@dohc/ydoc-projection/body-sequence-yjs";
 import type { BinaryFileData } from "@excalidraw/excalidraw/types";
-import type { ArtifactAssetDescriptor } from "@dohc/workspace-engine-client";
 import type { EngineYDocSaveStateEvent, ReadOnlyTransitionCause } from "../../ipc/bridgeContract";
 import { readError, withErrorWords } from "../../ipc/errorWords";
 import { bridge } from "../bridge";
@@ -86,21 +86,6 @@ function portableSceneRecovery(
   };
 }
 
-function recoveryTextFromSnapshot(kind: LiveDocumentKind, snapshot: Uint8Array): Promise<string> {
-  return kind === "scene"
-    ? Promise.resolve(sceneFromSnapshot(snapshot))
-    : markdownFromSnapshot(snapshot);
-}
-
-// The immediate fallback the recovery boundary persists before the
-// projection module is even guaranteed to load. A scene exports losslessly
-// without the module; a rich document embeds its canonical snapshot in an
-// inert comment (durableMarkdownFromSnapshot) so a crash before the faithful
-// projection cannot lose structure.
-function crudeRecoveryText(kind: LiveDocumentKind, doc: Y.Doc, snapshot: Uint8Array): string {
-  return kind === "scene" ? exportPortableScene(doc) : durableMarkdownFromSnapshot(doc, snapshot);
-}
-
 function snapshotsEqual(a: Uint8Array, b: Uint8Array): boolean {
   if (a.length !== b.length) return false;
   for (let i = 0; i < a.length; i += 1) {
@@ -134,7 +119,6 @@ export function engineDocRequestKey(input: {
 
 type EngineDocOpenOutcome =
   | {
-      token: number;
       kind: "bound";
       doc: Y.Doc;
       // The file head `doc`'s state was installed with. Undefined while the
@@ -145,7 +129,6 @@ type EngineDocOpenOutcome =
       pairedInstalls: number;
       objectId: string | null;
       versionId: string | null;
-      artifactAssets: readonly ArtifactAssetDescriptor[];
       keptEditsPath: string | null;
       readArtifactAsset: EngineYDocBinding["readArtifactAsset"];
       addImage: EngineYDocBinding["addImage"];
@@ -205,28 +188,7 @@ function makeTransport(
       if (result.available && result.lineageGeneration !== undefined) {
         lineageGeneration = result.lineageGeneration;
       }
-      return {
-        available: result.available,
-        headSha256: result.headSha256,
-        ...(result.initialUpdate ? { initialUpdate: result.initialUpdate } : {}),
-        ...(result.objectId ? { objectId: result.objectId } : {}),
-        ...(result.versionId ? { versionId: result.versionId } : {}),
-        ...(result.artifactAssets ? { artifactAssets: result.artifactAssets } : {}),
-        ...(result.keptEditsPath ? { keptEditsPath: result.keptEditsPath } : {}),
-        ...(result.available && result.lineageGeneration !== undefined
-          ? { lineageGeneration: result.lineageGeneration }
-          : {}),
-        ...(result.notInVersion ? { notInVersion: true } : {}),
-        ...(result.liveHostUnavailable ? { liveHostUnavailable: true } : {}),
-        ...(result.sharedWaiting ? { sharedWaiting: result.sharedWaiting } : {}),
-        ...(result.documentUnavailable ? { documentUnavailable: true } : {}),
-        ...(result.captureHeld ? { captureHeld: true } : {}),
-        ...(result.outsideWriteWaiting ? { outsideWriteWaiting: true } : {}),
-        ...(result.engineMayHoldDocument ? { engineMayHoldDocument: true } : {}),
-        ...(result.engineRefusedOpen ? { engineRefusedOpen: result.engineRefusedOpen } : {}),
-        ...(result.artifactAssetsInvalid ? { artifactAssetsInvalid: true } : {}),
-        ...(result.removalInProgress ? { removalInProgress: result.removalInProgress } : {}),
-      };
+      return result;
     },
     readArtifactAsset(descriptor) {
       return bridge().readEngineYDocArtifactAsset({ sessionId, descriptor });
@@ -283,13 +245,7 @@ function makeTransport(
       return bridge().onEngineYDocLineageReplacement((event) => {
         if (event.sessionId !== sessionId) return;
         if (event.lineageGeneration <= lineageGeneration) return;
-        void listener({
-          update: event.update,
-          recoveredPaths: event.recoveredPaths,
-          artifactAssets: event.artifactAssets,
-          ...(event.head ? { head: event.head } : {}),
-          lineageGeneration: event.lineageGeneration,
-        });
+        void listener(event);
       });
     },
     async acknowledgeLineageReplacement(nextLineageGeneration) {
@@ -341,27 +297,24 @@ export type EngineDocLeaseSnapshot = {
   saveUnanswered: boolean;
   authorCapacity: boolean;
   deletion: {
-    token: number;
     draftId: number | null;
     cause: DocumentGoneCause;
   } | null;
   // The draft this transition set aside, when it set one aside. A failed
   // history replacement keeps its Try again here for the frozen editor.
   readOnlyTransition: {
-    token: number;
     cause: ReadOnlyTransitionCause;
     draftId: number | null;
     retry?: () => void;
   } | null;
-  permanentFailure: { token: number; draftId: number | null } | null;
+  permanentFailure: { draftId: number | null } | null;
   // The file changed outside dohc while this session held it, and whether
   // the document then had edits no save carried.
-  changedOutside: { token: number; unsaved: boolean } | null;
+  changedOutside: { unsaved: boolean } | null;
   // The drafts holding edits a history replacement set aside, once the new
   // history shows.
   replacedDraftIds: readonly number[];
   sceneRecoveryAssets: {
-    token: number;
     state: "loading" | "missing";
     count: number;
   } | null;
@@ -379,8 +332,8 @@ type EngineDocSession = {
 
 export type EngineDocLease = Omit<EngineDocSession, "start"> & {
   workspaceId: string;
+  path: string;
   documentKey: string;
-  startAfter: (barrier: Promise<void> | undefined) => void;
   retain: () => void;
   release: () => void;
   disposeIfReleased: () => void;
@@ -395,7 +348,6 @@ export const SAVE_SLOW_MS = 3_000;
 
 const engineDocLeases = new Map<string, EngineDocLease>();
 const engineDocDisposalBarriers = new Map<string, Promise<void>>();
-let engineDocLeaseCounter = 0;
 
 // A page whose pane closes while its tab stays open keeps its session, so its
 // undo history is there when the tab shows again. Only the few pages left most
@@ -534,7 +486,6 @@ function trackEngineDocDisposal(lease: EngineDocLease): Promise<void> {
 function createEngineDocSession(input: EngineDocInput, requestKey: string): EngineDocSession {
   const { workspaceId, path } = input;
   const documentKind = input.kind ?? "richdoc";
-  const token = ++engineDocLeaseCounter;
   const sessionId = nextSessionId();
   const listeners = new Set<() => void>();
   const saveStateRef = { current: UNKNOWN_SAVE_STATE as SaveState };
@@ -552,15 +503,11 @@ function createEngineDocSession(input: EngineDocInput, requestKey: string): Engi
   );
 
   let snapshot = emptyLeaseSnapshot(requestKey);
-  let started = false;
   let disposed = false;
   let binding: EngineYDocBinding | null = null;
-  const recoveryIdentity = (
-    bytes: Uint8Array,
-    objectId: string | null = binding?.objectId ?? null,
-  ) => (objectId ? { objectId, updateBase64: bytesToBase64(bytes) } : undefined);
+  const recoveryIdentity = (bytes: Uint8Array, objectId: string | null) =>
+    objectId ? { objectId, updateBase64: bytesToBase64(bytes) } : undefined;
   let retiredBinding: EngineYDocBinding | null = null;
-  let bindingDestroyed = false;
   let detachSaveObserver: (() => void) | null = null;
   let unsubscribeSaveState: (() => void) | null = null;
   let deletionPending = false;
@@ -627,7 +574,6 @@ function createEngineDocSession(input: EngineDocInput, requestKey: string): Engi
   // are async now).
   let recoveryQueue: Promise<void> = Promise.resolve();
   let recoveryStatusRevision = 0;
-  let releaseStarted = false;
   const recoveryAssetReads = new Map<string, Promise<ArtifactAssetRead | null>>();
 
   const publish = (update: (current: EngineDocLeaseSnapshot) => EngineDocLeaseSnapshot): void => {
@@ -640,12 +586,7 @@ function createEngineDocSession(input: EngineDocInput, requestKey: string): Engi
     publish((current) => ({ ...current, outcome }));
   };
 
-  const boundOutcome = (
-    doc: Y.Doc,
-    bound: EngineYDocBinding,
-    artifactAssets: readonly ArtifactAssetDescriptor[],
-  ): EngineDocOpenOutcome => ({
-    token,
+  const boundOutcome = (doc: Y.Doc, bound: EngineYDocBinding): EngineDocOpenOutcome => ({
     kind: "bound",
     doc,
     objectId: bound.objectId,
@@ -653,7 +594,6 @@ function createEngineDocSession(input: EngineDocInput, requestKey: string): Engi
     lastSave: bound.lastSave,
     pairedInstalls: bound.pairedInstalls,
     versionId: bound.versionId,
-    artifactAssets,
     keptEditsPath: bound.keptEditsPath,
     readArtifactAsset: (descriptor) => bound.readArtifactAsset(descriptor),
     addImage: (file) => bound.addImage(file),
@@ -665,6 +605,7 @@ function createEngineDocSession(input: EngineDocInput, requestKey: string): Engi
     if (slowTimer !== null) clearTimeout(slowTimer);
     slowTimer = null;
   };
+  const slowAfterMs = SAVE_SLOW_MS + (documentKind === "scene" ? SKETCH_SAVE_DELAY_MS : 0);
   const armSlowTimer = (): void => {
     if (snapshot.saveSlow) return;
     stopSlowTimer();
@@ -672,7 +613,7 @@ function createEngineDocSession(input: EngineDocInput, requestKey: string): Engi
       slowTimer = null;
       if (!disposed && snapshot.saveState.kind === "saving")
         publish((current) => ({ ...current, saveSlow: true }));
-    }, SAVE_SLOW_MS);
+    }, slowAfterMs);
   };
 
   const reportSaveState = (
@@ -711,15 +652,15 @@ function createEngineDocSession(input: EngineDocInput, requestKey: string): Engi
   // whatever main counted, so the document must not reload over them.
   const noteChangedOutside = (unsaved: boolean): void => {
     const current = snapshot.changedOutside;
-    if (current?.token === token && (current.unsaved || !unsaved)) return;
-    publish((latest) => ({ ...latest, changedOutside: { token, unsaved } }));
+    if (current && (current.unsaved || !unsaved)) return;
+    publish((latest) => ({ ...latest, changedOutside: { unsaved } }));
   };
 
   const onDeliveryPendingChange = (pending: boolean): void => {
     deliveryPending = pending;
     if (pending) {
       pendingSavedSeq = null;
-      if (snapshot.changedOutside?.token === token) noteChangedOutside(true);
+      if (snapshot.changedOutside) noteChangedOutside(true);
       return;
     }
     if (
@@ -814,35 +755,45 @@ function createEngineDocSession(input: EngineDocInput, requestKey: string): Engi
     };
   };
 
-  const setSceneRecoveryAssets = (value: EngineDocLeaseSnapshot["sceneRecoveryAssets"]): void => {
-    publish((current) => ({ ...current, sceneRecoveryAssets: value }));
+  const setSceneRecoveryAssets = (state: "loading" | "missing", count: number): void => {
+    publish((current) => ({
+      ...current,
+      sceneRecoveryAssets: count === 0 ? null : { state, count },
+    }));
   };
 
-  // `forceCreate` false means: nothing was unsettled at the moment this
-  // snapshot was taken (the dominant delete path, settled before removal)
-  // — no draft is worth creating for it. A later snapshot always forces
-  // creation: it only runs because the doc changed since the last one.
+  // Persist the newest edit before any async projection or asset read can
+  // outlive this session. Rich text keeps the canonical snapshot in the
+  // fallback Markdown. Drawings get their images in a later refinement.
+  const persistRecoveryDraft = (
+    slot: RecoverySlot | RetiredDraft,
+    doc: Y.Doc,
+    bytes: Uint8Array,
+    authority: EngineYDocBinding | null,
+  ) => {
+    const sceneRecovery = documentKind === "scene" ? prepareSceneRecovery(bytes, authority) : null;
+    const text = sceneRecovery?.immediateText ?? durableMarkdownFromSnapshot(doc, bytes);
+    const identity = recoveryIdentity(bytes, authority?.objectId ?? null);
+    if (slot.draftId === null) {
+      slot.draftId = captureOrphanedDraft(workspaceId, path, text, identity);
+    } else {
+      replaceOrphanedDraft(workspaceId, path, slot.draftId, text, identity);
+    }
+    return { draftId: slot.draftId, sceneRecovery };
+  };
+
   const enqueueRecoverySnapshot = (
     bytes: Uint8Array,
-    forceCreate: boolean,
-    transition: "deletion" | "read-only" | "permanent-failure" | null,
-    sceneRecovery: SceneRecoveryWork | null = null,
+    sceneRecovery: SceneRecoveryWork | null,
   ): void => {
     const slot = recovery;
     const snapshotObjectId = binding?.objectId ?? null;
-    const draftId = slot.draftId;
-    const revision = draftId === null ? 0 : claimDraftRevision(draftId);
+    const { draftId, transition } = slot;
+    if (draftId === null) return;
+    const revision = claimDraftRevision(draftId);
     const statusRevision = transition && sceneRecovery ? ++recoveryStatusRevision : null;
     if (transition && sceneRecovery) {
-      setSceneRecoveryAssets(
-        sceneRecovery.requiredAssetCount === 0
-          ? null
-          : {
-              token,
-              state: "loading",
-              count: sceneRecovery.requiredAssetCount,
-            },
-      );
+      setSceneRecoveryAssets("loading", sceneRecovery.requiredAssetCount);
     }
     recoveryQueue = recoveryQueue
       .then(async () => {
@@ -851,56 +802,27 @@ function createEngineDocSession(input: EngineDocInput, requestKey: string): Engi
         // back to text the user has already moved past — that row is the
         // only copy of the newer edit.
         const newest = slot.snapshotBytes ?? bytes;
-        const text =
-          sceneRecovery?.immediateText ?? (await recoveryTextFromSnapshot(documentKind, newest));
+        const text = sceneRecovery?.immediateText ?? (await markdownFromSnapshot(newest));
         if (slot.snapshotBytes !== null && slot.snapshotBytes !== newest) {
           // A newer snapshot was captured while this one projected. Its own
           // refinement owns the row; applying this result would roll the
           // durable text back past an edit that exists nowhere else.
           return;
         }
-        let written: number;
-        if (draftId === null) {
-          if (!forceCreate || slot.draftId !== null) return;
-          written = slot.draftId = captureOrphanedDraft(
-            workspaceId,
-            path,
-            text,
-            recoveryIdentity(newest, snapshotObjectId),
-          );
-        } else {
-          // A later write to this draft, from either path, holds newer text.
-          if (!isNewestDraftRevision(draftId, revision)) return;
-          written = draftId;
-          replaceOrphanedDraft(
-            workspaceId,
-            path,
-            draftId,
-            text,
-            recoveryIdentity(newest, snapshotObjectId),
-          );
-        }
+        if (!isNewestDraftRevision(draftId, revision)) return;
+        replaceOrphanedDraft(
+          workspaceId,
+          path,
+          draftId,
+          text,
+          recoveryIdentity(newest, snapshotObjectId),
+        );
         // Only the published render state dies with the session — the draft
         // itself is already durable in the module-level store, unmount or not.
         if (transition === "deletion" && slot === recovery) {
           publish((current) => ({
             ...current,
-            deletion: { token, draftId: slot.draftId, cause: deletionCause },
-          }));
-        }
-        // An edit after a read-only status that set nothing aside.
-        if (
-          transition === "read-only" &&
-          slot === recovery &&
-          snapshot.readOnlyTransition &&
-          snapshot.readOnlyTransition.draftId !== slot.draftId
-        ) {
-          publish((current) => ({
-            ...current,
-            readOnlyTransition: current.readOnlyTransition && {
-              ...current.readOnlyTransition,
-              draftId: slot.draftId,
-            },
+            deletion: { draftId: slot.draftId, cause: deletionCause },
           }));
         }
         if (!sceneRecovery) return;
@@ -908,27 +830,16 @@ function createEngineDocSession(input: EngineDocInput, requestKey: string): Engi
         // must replace the immediate draft now, even if this older image
         // read is slow. Only the newest snapshot may apply its async result.
         void sceneRecovery.completed.then((recovered) => {
-          if (!isNewestDraftRevision(written, revision)) return;
-          replaceOrphanedDraft(workspaceId, path, written, recovered.text);
+          if (!isNewestDraftRevision(draftId, revision)) return;
+          replaceOrphanedDraft(workspaceId, path, draftId, recovered.text);
           if (transition && statusRevision === recoveryStatusRevision) {
-            setSceneRecoveryAssets(
-              recovered.missingAssetCount === 0
-                ? null
-                : {
-                    token,
-                    state: "missing",
-                    count: recovered.missingAssetCount,
-                  },
-            );
+            setSceneRecoveryAssets("missing", recovered.missingAssetCount);
           }
         });
       })
       .catch((error: unknown) => {
-        // This draft is the last copy of the user's text — a load failure
-        // here must not disappear silently. When a crude draft already made
-        // the text durable, only the faithful refinement was lost.
         console.error(
-          transition === "deletion" || slot.draftId === null
+          transition === "deletion"
             ? `[desktop] could not write a recovery draft for ${workspaceId}:${path}:`
             : `[desktop] could not refine the recovery draft for ${workspaceId}:${path}:`,
           error,
@@ -953,33 +864,18 @@ function createEngineDocSession(input: EngineDocInput, requestKey: string): Engi
     // serializer would otherwise get to read it.
     const bytes = Y.encodeStateAsUpdate(doc);
     recovery.snapshotBytes = bytes;
-    const forceCreate =
+    const recoverEdits =
       edited ||
       (saveStateRef.current.kind !== "saved-here" && saveStateRef.current.kind !== "unknown");
-    const sceneRecovery =
-      forceCreate && documentKind === "scene" && binding
-        ? prepareSceneRecovery(bytes, binding)
-        : null;
-    if (forceCreate) {
-      // Persisted now, before the projection module is even guaranteed to
-      // load: a renderer close/reload/crash while that import is still in
-      // flight must not lose text that exists only in this queue's promise
-      // closure, with the file already gone and no draft for the recovery
-      // close guard to find. The queue below upgrades this row to the
-      // faithful markdown a microtask later; it never creates a second one.
-      recovery.draftId = captureOrphanedDraft(
-        workspaceId,
-        path,
-        sceneRecovery?.immediateText ?? crudeRecoveryText(documentKind, doc, bytes),
-        recoveryIdentity(bytes),
-      );
-    }
+    const sceneRecovery = recoverEdits
+      ? persistRecoveryDraft(recovery, doc, bytes, binding).sceneRecovery
+      : null;
     publish((current) => ({
       ...current,
-      deletion: { token, draftId: recovery.draftId, cause },
+      deletion: { draftId: recovery.draftId, cause },
     }));
     reportSaveState(UNKNOWN_SAVE_STATE);
-    enqueueRecoverySnapshot(bytes, forceCreate, recovery.transition, sceneRecovery);
+    if (recoverEdits) enqueueRecoverySnapshot(bytes, sceneRecovery);
   };
 
   // A refused update always leaves work behind. A read-only status can also
@@ -994,27 +890,20 @@ function createEngineDocSession(input: EngineDocInput, requestKey: string): Engi
     recovery.transition = "read-only";
     const bytes = Y.encodeStateAsUpdate(doc);
     recovery.snapshotBytes = bytes;
-    const sceneRecovery =
-      recoverEdits && documentKind === "scene" && binding
-        ? prepareSceneRecovery(bytes, binding)
-        : null;
-    if (recoverEdits) {
-      // Persist the waiting document synchronously before the session closes.
-      recovery.draftId = captureOrphanedDraft(
-        workspaceId,
-        path,
-        sceneRecovery?.immediateText ?? crudeRecoveryText(documentKind, doc, bytes),
-        recoveryIdentity(bytes),
-      );
-    }
+    const sceneRecovery = recoverEdits
+      ? persistRecoveryDraft(recovery, doc, bytes, binding).sceneRecovery
+      : null;
     publish((current) => ({
       ...current,
-      readOnlyTransition: { token, cause, draftId: recovery.draftId },
+      readOnlyTransition: { cause, draftId: recovery.draftId },
     }));
     reportSaveState(UNKNOWN_SAVE_STATE);
     if (recoverEdits) {
-      enqueueRecoverySnapshot(bytes, true, recovery.transition, sceneRecovery);
+      enqueueRecoverySnapshot(bytes, sceneRecovery);
     }
+    // Drain the rejected update and close the session. The live binding
+    // returns this same promise when disposal needs to wait for the close.
+    void settleEngineDocCleanup(binding?.destroy());
   };
 
   const refreshRecoveryDraft = (doc: Y.Doc): void => {
@@ -1022,38 +911,20 @@ function createEngineDocSession(input: EngineDocInput, requestKey: string): Engi
     const bytes = Y.encodeStateAsUpdate(doc);
     if (snapshotsEqual(bytes, recovery.snapshotBytes)) return;
     recovery.snapshotBytes = bytes;
-    const sceneRecovery =
-      documentKind === "scene" && binding ? prepareSceneRecovery(bytes, binding) : null;
-    if (recovery.draftId !== null) {
-      // The newest text is durable immediately — the faithful projection
-      // refines this row later, and a crash before it cannot lose the edit.
-      replaceOrphanedDraft(
-        workspaceId,
-        path,
-        recovery.draftId,
-        sceneRecovery?.immediateText ?? crudeRecoveryText(documentKind, doc, bytes),
-        recoveryIdentity(bytes),
-      );
-    } else {
-      const draftId = captureOrphanedDraft(
-        workspaceId,
-        path,
-        sceneRecovery?.immediateText ?? crudeRecoveryText(documentKind, doc, bytes),
-      );
-      recovery.draftId = draftId;
-      // An edit after a read-only status that set nothing aside. Name its
-      // draft now: the projection below can fail, and disposal stops publishing.
-      if (recovery.transition === "read-only") {
-        publish((current) => ({
-          ...current,
-          readOnlyTransition: current.readOnlyTransition && {
-            ...current.readOnlyTransition,
-            draftId,
-          },
-        }));
-      }
+    const firstEdit = recovery.draftId === null;
+    const { draftId, sceneRecovery } = persistRecoveryDraft(recovery, doc, bytes, binding);
+    // Name the first late edit before a failed projection or disposal can
+    // prevent the read-only view from finding its draft.
+    if (firstEdit && recovery.transition === "read-only") {
+      publish((current) => ({
+        ...current,
+        readOnlyTransition: current.readOnlyTransition && {
+          ...current.readOnlyTransition,
+          draftId,
+        },
+      }));
     }
-    enqueueRecoverySnapshot(bytes, true, recovery.transition, sceneRecovery);
+    enqueueRecoverySnapshot(bytes, sceneRecovery);
   };
 
   const capturePermanentFailure = (error: Error, doc: Y.Doc): void => {
@@ -1061,18 +932,11 @@ function createEngineDocSession(input: EngineDocInput, requestKey: string): Engi
     recovery.transition = "permanent-failure";
     const bytes = Y.encodeStateAsUpdate(doc);
     recovery.snapshotBytes = bytes;
-    const sceneRecovery =
-      documentKind === "scene" && binding ? prepareSceneRecovery(bytes, binding) : null;
-    recovery.draftId = captureOrphanedDraft(
-      workspaceId,
-      path,
-      sceneRecovery?.immediateText ?? crudeRecoveryText(documentKind, doc, bytes),
-      recoveryIdentity(bytes),
-    );
+    const { sceneRecovery } = persistRecoveryDraft(recovery, doc, bytes, binding);
     if (!disposed) {
       publish((current) => ({
         ...current,
-        permanentFailure: { token, draftId: recovery.draftId },
+        permanentFailure: { draftId: recovery.draftId },
       }));
       reportSaveState(
         saveProblem("error", "dohc could not confirm the file was saved."),
@@ -1081,21 +945,12 @@ function createEngineDocSession(input: EngineDocInput, requestKey: string): Engi
         !(error instanceof EngineYDocUpdateTooLargeError),
       );
     }
-    enqueueRecoverySnapshot(bytes, true, recovery.transition, sceneRecovery);
-  };
-
-  const releaseBinding = (): void => {
-    if (!binding || releaseStarted) return;
-    releaseStarted = true;
-    // The rejected apply is an acknowledged no-op. destroy() drains that
-    // acknowledgement, refuses queued follow-ups through writesRefused, and
-    // then closes the main session instead of leaving it alive to retry.
-    void destroyBinding();
+    enqueueRecoverySnapshot(bytes, sceneRecovery);
   };
 
   // The provider's one failure hook: an oversized update, or a refusal main
   // returned as data. Routed to the capture that owns the user-facing state.
-  const captureDeliveryFailure = (_snapshot: Uint8Array, error: unknown, source: Y.Doc): void => {
+  const captureDeliveryFailure = (error: unknown, source: Y.Doc): void => {
     if (error instanceof EngineYDocDeliveryRefusedError && error.reason === "lineage-transition") {
       // The replacement protocol preserves the retired mirror itself
       // (onDocumentReplacing persists it before main installs the winner).
@@ -1107,7 +962,6 @@ function createEngineDocSession(input: EngineDocInput, requestKey: string): Engi
     }
     if (error instanceof EngineYDocDeliveryRefusedError && error.reason === "read-only") {
       captureReadOnlyTransition(source);
-      releaseBinding();
       return;
     }
     if (
@@ -1138,11 +992,11 @@ function createEngineDocSession(input: EngineDocInput, requestKey: string): Engi
     });
     publish((current) => ({
       ...current,
-      readOnlyTransition: { token, cause: "lineage-failure", draftId: null, retry: tryAgain },
+      readOnlyTransition: { cause: "lineage-failure", draftId: null, retry: tryAgain },
     }));
     const bound = retiredBinding ?? binding;
     if (bound) {
-      setOutcome(boundOutcome(retired, bound, [...bound.artifactAssets]));
+      setOutcome(boundOutcome(retired, bound));
     }
     reportSaveState(
       saveProblem("error", "dohc could not finish replacing this document."),
@@ -1170,7 +1024,7 @@ function createEngineDocSession(input: EngineDocInput, requestKey: string): Engi
         recovery.transition = "deletion";
         publish((current) => ({
           ...current,
-          deletion: { token, draftId: recovery.draftId, cause },
+          deletion: { draftId: recovery.draftId, cause },
         }));
         reportSaveState(UNKNOWN_SAVE_STATE);
         refreshRecoveryDraft(doc);
@@ -1200,7 +1054,6 @@ function createEngineDocSession(input: EngineDocInput, requestKey: string): Engi
         event.seq > 0 || deliveryPending || localSeq.current > confirmedLocalSeq,
         event.readOnlyCause ?? "access-ended",
       );
-      releaseBinding();
       return;
     }
     if (event.state.kind === "saved-here" || event.state.kind === "saved-to-host") {
@@ -1252,7 +1105,7 @@ function createEngineDocSession(input: EngineDocInput, requestKey: string): Engi
     detachSaveObserver?.();
     const onUpdate = (_update: Uint8Array, origin: unknown) => {
       if (disposed) return;
-      if (snapshot.changedOutside?.token === token && !snapshot.changedOutside.unsaved) {
+      if (snapshot.changedOutside && !snapshot.changedOutside.unsaved) {
         changedSinceCleanSignal = true;
         noteChangedOutside(true);
       }
@@ -1326,61 +1179,29 @@ function createEngineDocSession(input: EngineDocInput, requestKey: string): Engi
     }
     const persist = (): void => {
       const bytes = Y.encodeStateAsUpdate(retired);
-      if (documentKind === "scene") {
-        const publishesRecoveryStatus = retiredRecoverySlot === recovery;
-        const statusRevision = ++recoveryStatusRevision;
-        const sceneRecovery = prepareSceneRecovery(bytes, retiredAuthority);
-        if (retiredDraft.draftId === null) {
-          retiredDraft.draftId = captureOrphanedDraft(
-            workspaceId,
-            path,
-            sceneRecovery.immediateText,
-            recoveryIdentity(bytes, retiredAuthority?.objectId ?? null),
-          );
-        } else {
-          replaceOrphanedDraft(
-            workspaceId,
-            path,
-            retiredDraft.draftId,
-            sceneRecovery.immediateText,
-            recoveryIdentity(bytes, retiredAuthority?.objectId ?? null),
-          );
-        }
-        const draftId = retiredDraft.draftId;
-        const revision = claimDraftRevision(draftId);
-        if (replacedDoc === retired) replacedDraftId = draftId;
-        if (publishesRecoveryStatus) {
-          setSceneRecoveryAssets(
-            sceneRecovery.requiredAssetCount === 0
-              ? null
-              : {
-                  token,
-                  state: "loading",
-                  count: sceneRecovery.requiredAssetCount,
-                },
-          );
-        }
-        if (publishesRecoveryStatus) {
-          // The slot must know about this draft and snapshot: a deletion or
-          // read-only push arriving after the preserve refines this row
-          // instead of capturing a sibling from the same mirror.
-          retiredRecoverySlot.snapshotBytes = bytes;
-          retiredRecoverySlot.draftId = draftId;
-        }
+      const publishesRecoveryStatus = retiredRecoverySlot === recovery;
+      const statusRevision = documentKind === "scene" ? ++recoveryStatusRevision : null;
+      const { draftId, sceneRecovery } = persistRecoveryDraft(
+        retiredDraft,
+        retired,
+        bytes,
+        retiredAuthority,
+      );
+      const revision = claimDraftRevision(draftId);
+      if (replacedDoc === retired) replacedDraftId = draftId;
+      if (publishesRecoveryStatus) {
+        if (sceneRecovery) setSceneRecoveryAssets("loading", sceneRecovery.requiredAssetCount);
+        // A later deletion or read-only push should refine this same draft.
+        retiredRecoverySlot.snapshotBytes = bytes;
+        retiredRecoverySlot.draftId = draftId;
+      }
+      if (sceneRecovery) {
         void sceneRecovery.completed
           .then((recovered) => {
             if (!isNewestDraftRevision(draftId, revision)) return;
             replaceOrphanedDraft(workspaceId, path, draftId, recovered.text);
             if (publishesRecoveryStatus && statusRevision === recoveryStatusRevision) {
-              setSceneRecoveryAssets(
-                recovered.missingAssetCount === 0
-                  ? null
-                  : {
-                      token,
-                      state: "missing",
-                      count: recovered.missingAssetCount,
-                    },
-              );
+              setSceneRecoveryAssets("missing", recovered.missingAssetCount);
             }
           })
           .catch((error: unknown) => {
@@ -1390,33 +1211,6 @@ function createEngineDocSession(input: EngineDocInput, requestKey: string): Engi
             );
           });
         return;
-      }
-      const crude = durableMarkdownFromSnapshot(retired, bytes);
-      if (retiredDraft.draftId === null) {
-        retiredDraft.draftId = captureOrphanedDraft(
-          workspaceId,
-          path,
-          crude,
-          recoveryIdentity(bytes, retiredAuthority?.objectId ?? null),
-        );
-      } else {
-        replaceOrphanedDraft(
-          workspaceId,
-          path,
-          retiredDraft.draftId,
-          crude,
-          recoveryIdentity(bytes, retiredAuthority?.objectId ?? null),
-        );
-      }
-      const draftId = retiredDraft.draftId;
-      const revision = claimDraftRevision(draftId);
-      if (replacedDoc === retired) replacedDraftId = draftId;
-      if (retiredRecoverySlot === recovery) {
-        // The slot must know about this draft and snapshot: a deletion or
-        // read-only push arriving after the preserve refines this row
-        // instead of capturing a sibling from the same mirror.
-        retiredRecoverySlot.snapshotBytes = bytes;
-        retiredRecoverySlot.draftId = draftId;
       }
       retiredDraft.projection = retiredDraft.projection
         .then(async () => {
@@ -1463,12 +1257,6 @@ function createEngineDocSession(input: EngineDocInput, requestKey: string): Engi
     if (replacedDraftUnstored()) throw new Error("Storage refused the earlier edits.");
   };
 
-  const destroyBinding = async (): Promise<void> => {
-    if (!binding || bindingDestroyed) return;
-    bindingDestroyed = true;
-    await binding.destroy();
-  };
-
   const session: EngineDocSession = {
     subscribe(listener) {
       listeners.add(listener);
@@ -1479,8 +1267,6 @@ function createEngineDocSession(input: EngineDocInput, requestKey: string): Engi
     },
     unsavedEditsPending,
     start() {
-      if (started) return;
-      started = true;
       lifecycle = (async () => {
         if (disposed) return;
 
@@ -1509,7 +1295,7 @@ function createEngineDocSession(input: EngineDocInput, requestKey: string): Engi
           });
           binding = bound;
           if (disposed) {
-            await destroyBinding();
+            await bound.destroy();
             return;
           }
 
@@ -1519,36 +1305,32 @@ function createEngineDocSession(input: EngineDocInput, requestKey: string): Engi
           // captureDeletion/refreshRecoveryDraft keeps a genuinely cold start
           // (import still in flight) correct regardless.
           if (documentKind === "richdoc") void loadProjectionModule();
-          if (!bound.available || !bound.doc) {
-            // Resolved: not engine-backed. The caller may offer the plain
-            // local editor again — that is what `opening` was holding back.
-            // Except when the path is not in this version, where offering it
-            // would write the phantom the engine just refused, and
-            // when the engine may still hold the document, where a plain
-            // autosave would race the session it still binds.
-            if (bound.captureHeld) {
+          if (!bound.available) {
+            // Only an open without a specific reason permits the writable local editor.
+            const { unavailable } = bound;
+            if (unavailable.captureHeld) {
               setOutcome({ kind: "capture-held" });
-            } else if (bound.outsideWriteWaiting) {
+            } else if (unavailable.outsideWriteWaiting) {
               setOutcome({ kind: "outside-write-waiting" });
-            } else if (bound.notInVersion) {
+            } else if (unavailable.notInVersion) {
               setOutcome({ kind: "not-in-version" });
-            } else if (bound.sharedWaiting) {
-              setOutcome({ kind: "shared-waiting", waiting: bound.sharedWaiting });
-            } else if (bound.liveHostUnavailable) {
+            } else if (unavailable.sharedWaiting) {
+              setOutcome({ kind: "shared-waiting", waiting: unavailable.sharedWaiting });
+            } else if (unavailable.liveHostUnavailable) {
               setOutcome({ kind: "live-host-unavailable" });
-            } else if (bound.documentUnavailable) {
+            } else if (unavailable.documentUnavailable) {
               setOutcome({ kind: "document-unavailable" });
-            } else if (bound.artifactAssetsInvalid) {
+            } else if (unavailable.artifactAssetsInvalid) {
               setOutcome({ kind: "artifact-assets-invalid" });
-            } else if (bound.engineMayHoldDocument) {
+            } else if (unavailable.engineMayHoldDocument) {
               setOutcome({ kind: "engine-may-hold-document" });
-            } else if (bound.engineRefusedOpen) {
-              setOutcome({ kind: "engine-refused-open", ...bound.engineRefusedOpen });
-            } else if (bound.removalInProgress) {
+            } else if (unavailable.engineRefusedOpen) {
+              setOutcome({ kind: "engine-refused-open", ...unavailable.engineRefusedOpen });
+            } else if (unavailable.removalInProgress) {
               writesRefused.current = true;
               setOutcome({
                 kind: "removal-in-progress",
-                removal: bound.removalInProgress,
+                removal: unavailable.removalInProgress,
               });
             } else {
               setOutcome({ kind: "unavailable" });
@@ -1595,7 +1377,7 @@ function createEngineDocSession(input: EngineDocInput, requestKey: string): Engi
             replacementSaveState = null;
             if (checkedState) onSaveState(checkedState);
             observeSaveState(replacement);
-            setOutcome(boundOutcome(replacement, bound, bound.artifactAssets));
+            setOutcome(boundOutcome(replacement, bound));
           });
           // The head changes in the task that applied its state, so a check
           // never reads one without the other.
@@ -1622,7 +1404,7 @@ function createEngineDocSession(input: EngineDocInput, requestKey: string): Engi
           const doc = bound.doc;
           observeSaveState(doc);
           if (deletionPending) captureDeletion(doc, deletionCause);
-          setOutcome(boundOutcome(doc, bound, bound.artifactAssets));
+          setOutcome(boundOutcome(doc, bound));
         } catch {
           if (!disposed) {
             setOutcome({ kind: "unavailable" });
@@ -1647,13 +1429,13 @@ function createEngineDocSession(input: EngineDocInput, requestKey: string): Engi
       detachSaveObserver = null;
       for (const retired of retiredDrafts.values()) retired.detach();
       retiredDrafts.clear();
-      const immediateDestroy = binding ? destroyBinding() : null;
-      closeBarrierPromise = immediateDestroy
-        ? immediateDestroy
-        : lifecycle.then(
-            () => undefined,
-            () => undefined,
-          );
+      const immediateDestroy = binding?.destroy();
+      closeBarrierPromise =
+        immediateDestroy ??
+        lifecycle.then(
+          () => undefined,
+          () => undefined,
+        );
       disposePromise = (async () => {
         if (immediateDestroy) {
           await closeBarrierPromise;
@@ -1691,7 +1473,6 @@ function createEngineDocLease(
   let snapshot = emptyLeaseSnapshot(requestKey);
   let refCount = 0;
   let releaseToken = 0;
-  let started = false;
   let disposed = false;
   let transitionGeneration = 0;
   let transition: Promise<void> = Promise.resolve();
@@ -1729,6 +1510,7 @@ function createEngineDocLease(
 
   lease = {
     workspaceId: input.workspaceId,
+    path: input.path,
     documentKey: stableDocumentKey,
     withClosedSession(work, options) {
       const generation = ++transitionGeneration;
@@ -1816,25 +1598,6 @@ function createEngineDocLease(
     unsavedEditsPending() {
       return activeSession?.unsavedEditsPending() ?? false;
     },
-    startAfter(barrier) {
-      if (started) return;
-      started = true;
-      if (!barrier) {
-        attach(initialSession);
-        return;
-      }
-      const generation = transitionGeneration;
-      transition = settleEngineDocCleanup(
-        settleEngineDocCleanup(barrier).then(async () => {
-          if (disposed || generation !== transitionGeneration) {
-            await settleEngineDocCleanup(initialSession.dispose());
-            await settleEngineDocCleanup(initialSession.whenClosed());
-            return;
-          }
-          attach(initialSession);
-        }),
-      );
-    },
     dispose() {
       if (disposePromise) return disposePromise;
       disposed = true;
@@ -1861,6 +1624,24 @@ function createEngineDocLease(
       return closeBarrierPromise ?? disposePromise ?? Promise.resolve();
     },
   };
+  // Register before opening so every pane for this version shares the session.
+  engineDocLeases.set(versionKey, lease);
+  const barrier = engineDocDisposalBarriers.get(stableDocumentKey);
+  if (!barrier) {
+    attach(initialSession);
+  } else {
+    const generation = transitionGeneration;
+    transition = settleEngineDocCleanup(
+      settleEngineDocCleanup(barrier).then(async () => {
+        if (disposed || generation !== transitionGeneration) {
+          await settleEngineDocCleanup(initialSession.dispose());
+          await settleEngineDocCleanup(initialSession.whenClosed());
+          return;
+        }
+        attach(initialSession);
+      }),
+    );
+  }
   return lease;
 }
 
@@ -1933,6 +1714,24 @@ export async function withClosedEngineDocSession(
   await close(0);
 }
 
+/** Saves the open documents that wait to save now, so a restore finds them clean. */
+export async function saveWaitingEngineDocs(
+  workspaceId: string,
+  paths?: readonly string[],
+): Promise<void> {
+  const targets = paths && new Set(paths);
+  // A document that can't save stays unsaved, and the restore skips it.
+  await Promise.allSettled(
+    [...engineDocLeases.values()].map(async (lease) => {
+      if (lease.workspaceId !== workspaceId || (targets && !targets.has(lease.path))) return;
+      const { outcome, saveState } = lease.getSnapshot();
+      if (saveState.kind !== "saving") return;
+      if (outcome?.kind === "bound") await outcome.flushPendingLocalUpdates();
+      await bridge().retryEngineYDocSave({ workspaceId, path: lease.path });
+    }),
+  );
+}
+
 /**
  * Temporarily close clean open editor sessions for `paths` in this window around a batch restore,
  * leaving any dirty or errored session open so main skips it instead of discarding edits.
@@ -1944,6 +1743,7 @@ export async function withClosedCleanEngineDocSessions(
   shouldReopen: (path: string) => boolean = () => true,
 ): Promise<void> {
   const uniquePaths = [...new Set(paths)];
+  await saveWaitingEngineDocs(workspaceId, uniquePaths);
   const closeAt = (index: number): Promise<void> => {
     if (index === uniquePaths.length) return work();
     const path = uniquePaths[index]!;
@@ -1975,8 +1775,6 @@ export function retainEngineDocLease(
       }
     }
     lease = createEngineDocLease(input, requestKey, versionKey);
-    engineDocLeases.set(versionKey, lease);
-    lease.startAfter(engineDocDisposalBarriers.get(stableDocumentKey));
   } else if (isRetry) {
     lease.reopenForRetry(input, requestKey);
   }

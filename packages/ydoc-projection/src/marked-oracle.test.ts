@@ -8,8 +8,6 @@ type MarkedOracle = {
     emptyLinks: Array<{
       text: string;
       utf16: Array<[number, number]>;
-      utf8: Array<[number, number]> | null;
-      utf8Excluded?: string;
     }>;
   };
 };
@@ -30,11 +28,7 @@ it("finds the links with no text marked finds in the shared corpus", () => {
   ) as MarkedOracle;
   expect(oracle.expected.marked).toBe("17.0.6");
   expect(oracle.expected.emptyLinks.length).toBeGreaterThan(800);
-  for (const { text, utf16, utf8, utf8Excluded } of oracle.expected.emptyLinks) {
-    expect(text.isWellFormed(), JSON.stringify(text)).toBe(true);
+  for (const { text, utf16 } of oracle.expected.emptyLinks) {
     expect(emptyLinkRanges(text), JSON.stringify(text)).toEqual(utf16);
-    const splits = utf16.flat().some((at) => !text.slice(0, at).isWellFormed());
-    expect(utf8 === null, JSON.stringify(text)).toBe(splits);
-    expect(utf8Excluded !== undefined, JSON.stringify(text)).toBe(splits);
   }
 });

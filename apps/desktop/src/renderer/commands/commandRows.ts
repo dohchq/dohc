@@ -1,32 +1,3 @@
-import type { CapabilityId } from "@dohc/workspace-contracts/capabilities";
-import type { UpdateStateEvent } from "../../ipc/bridgeContract";
-import { workspaceCreateOffers, type ShareViewWriteScope } from "../../workspaces/shareWriteGate";
-
-export interface CommandContext {
-  // The share view this workspace is, or null for an ordinary workspace.
-  shareView: ShareViewWriteScope | null;
-  activeDocumentKind: string | null;
-  activeDocumentShareable: boolean;
-  pinnedApps: readonly { root: string; label: string }[];
-  updateStatus: UpdateStateEvent["status"] | null;
-}
-
-export const COMMAND_AVAILABILITY = {
-  always: (_context: CommandContext) => true,
-  workspaceWritable: (context: CommandContext) => workspaceCreateOffers(context.shareView).write,
-  folderCreatable: (context: CommandContext) => workspaceCreateOffers(context.shareView).folder,
-  collectionCreatable: (context: CommandContext) =>
-    workspaceCreateOffers(context.shareView).collection,
-  activeSourceToggle: (context: CommandContext) =>
-    context.activeDocumentKind === "markdown" || context.activeDocumentKind === "html",
-  activeShareable: (context: CommandContext) => context.activeDocumentShareable,
-  localWorkspace: (context: CommandContext) => context.shareView === null,
-  updateAvailable: (context: CommandContext) => context.updateStatus === "available",
-  updateReady: (context: CommandContext) => context.updateStatus === "ready",
-  pinnedApp: (context: CommandContext, id: PinnedAppCommandId) =>
-    context.pinnedApps.some((app) => pinnedAppCommandId(app.root) === id),
-};
-
 export type CommandIconId =
   | "file-plus"
   | "pen-tool"
@@ -63,356 +34,41 @@ export type CommandIconId =
   | "zoom-out"
   | "rotate-ccw";
 
-export type CommandGroup = "Create" | "Files" | "Editor & layout" | "Views" | "Settings & app";
-
-interface StaticRow {
-  label: string;
-  availability: Exclude<keyof typeof COMMAND_AVAILABILITY, "pinnedApp">;
-  capabilityId?: CapabilityId;
-  group: CommandGroup;
-  icon: CommandIconId;
-  keywords?: readonly string[];
-}
-
 export const COMMAND_ROWS = {
-  "new-file": {
-    label: "New page",
-    availability: "workspaceWritable",
-    group: "Create",
-    icon: "file-plus",
-    keywords: ["page", "document", "markdown", "note", "create"],
-  },
-  "new-file-at-path": {
-    label: "New file…",
-    availability: "workspaceWritable",
-    group: "Create",
-    icon: "file-plus",
-    keywords: ["path", "create", "document", "page"],
-  },
-  "new-drawing": {
-    label: "New sketch",
-    availability: "workspaceWritable",
-    group: "Create",
-    icon: "pen-tool",
-    keywords: ["drawing", "sketch", "canvas", "excalidraw", "diagram"],
-  },
-  "new-folder": {
-    label: "New folder",
-    availability: "folderCreatable",
-    capabilityId: "folder.create",
-    group: "Create",
-    icon: "folder-plus",
-    keywords: ["directory", "create"],
-  },
-  "new-collection": {
-    label: "New Collection",
-    availability: "collectionCreatable",
-    group: "Create",
-    icon: "collection",
-    keywords: ["database", "table", "dataset", "records", "list"],
-  },
-  "new-app": {
-    label: "New app",
-    availability: "localWorkspace",
-    group: "Create",
-    icon: "app-window",
-    keywords: ["form", "signup", "list", "blank", "create"],
-  },
-  "quick-capture": {
-    label: "Add to Incoming",
-    availability: "localWorkspace",
-    group: "Create",
-    icon: "inbox",
-    keywords: ["incoming", "inbox", "capture", "quick capture", "drop", "triage", "clip"],
-  },
-  "quick-open": {
-    label: "Go to",
-    availability: "always",
-    group: "Files",
-    icon: "search",
-    keywords: ["quick open", "find file", "jump", "switch"],
-  },
-  "open-workspace": {
-    label: "Open workspace folder…",
-    availability: "always",
-    group: "Files",
-    icon: "folder-open",
-    keywords: ["directory", "folder", "project"],
-  },
-  "import-files": {
-    label: "Import files",
-    availability: "workspaceWritable",
-    group: "Files",
-    icon: "upload",
-    keywords: ["add", "upload", "copy"],
-  },
-  "export-workspace": {
-    label: "Export workspace as ZIP",
-    availability: "always",
-    group: "Files",
-    icon: "download",
-    keywords: ["backup", "archive", "download"],
-  },
-  "toggle-sidebar": {
-    label: "Show or hide sidebar",
-    availability: "always",
-    group: "Editor & layout",
-    icon: "panel-left",
-    keywords: ["toggle", "sidebar", "panel", "explorer", "hide", "show"],
-  },
-  "close-tab": {
-    label: "Close tab",
-    availability: "always",
-    group: "Editor & layout",
-    icon: "x",
-    keywords: ["editor", "dismiss"],
-  },
-  "close-all-tabs": {
-    label: "Close all tabs",
-    availability: "always",
-    group: "Editor & layout",
-    icon: "x",
-    keywords: ["editor", "editors", "dismiss", "close all"],
-  },
-  "reopen-closed-tab": {
-    label: "Reopen closed tab",
-    availability: "always",
-    group: "Editor & layout",
-    icon: "rotate-ccw",
-    keywords: ["editor", "restore", "undo"],
-  },
-  "next-tab": {
-    label: "Show next tab",
-    availability: "always",
-    group: "Editor & layout",
-    icon: "arrow-right",
-    keywords: ["switch tab", "cycle"],
-  },
-  "previous-tab": {
-    label: "Show previous tab",
-    availability: "always",
-    group: "Editor & layout",
-    icon: "arrow-left",
-    keywords: ["switch tab", "cycle"],
-  },
-  "new-editor-group-right": {
-    label: "Split right",
-    availability: "always",
-    group: "Editor & layout",
-    icon: "columns",
-    keywords: ["editor group", "split", "pane", "side by side", "columns"],
-  },
-  "toggle-markdown-source": {
-    label: "Show or hide source",
-    availability: "activeSourceToggle",
-    group: "Editor & layout",
-    icon: "code",
-    keywords: ["toggle", "raw", "code", "source", "markdown", "html", "preview"],
-  },
-  "share-file": {
-    label: "Share…",
-    availability: "activeShareable",
-    group: "Editor & layout",
-    icon: "share",
-    keywords: ["link", "invite", "collaborate"],
-  },
-  "toggle-about": {
-    label: "Show or hide About",
-    availability: "always",
-    group: "Editor & layout",
-    icon: "panel-right",
-    keywords: ["toggle", "inspector", "right sidebar", "info", "details", "sidebar"],
-  },
-  "show-explorer": {
-    label: "Show Files",
-    availability: "always",
-    group: "Views",
-    icon: "files",
-    keywords: ["files", "tree", "sidebar"],
-  },
-  "show-chats": {
-    label: "Open Chats",
-    availability: "localWorkspace",
-    group: "Views",
-    icon: "message-circle",
-    keywords: ["messages", "channels", "discussion"],
-  },
-  "show-search": {
-    label: "Search in workspace",
-    availability: "always",
-    group: "Views",
-    icon: "search",
-    keywords: ["find", "grep", "text"],
-  },
-  "show-graph": {
-    label: "Open Graph",
-    availability: "always",
-    group: "Views",
-    icon: "waypoints",
-    keywords: ["links", "backlinks", "network"],
-  },
-  "show-history": {
-    label: "Open History",
-    availability: "always",
-    group: "Views",
-    icon: "history",
-    keywords: ["timeline", "changes", "diff", "restore"],
-  },
-  "show-sharing": {
-    label: "Open Sharing",
-    availability: "localWorkspace",
-    group: "Views",
-    icon: "share",
-    keywords: ["shares", "links", "members"],
-  },
-  "open-home": {
-    label: "Open Home",
-    availability: "always",
-    group: "Views",
-    icon: "home",
-    keywords: ["new tab", "start", "overview", "workspace"],
-  },
-  "open-versions": {
-    label: "Show all versions",
-    availability: "localWorkspace",
-    group: "Views",
-    icon: "layers",
-    keywords: ["branches", "versions", "merge"],
-  },
-  "connect-cloud": {
-    label: "Sign in to sync",
-    availability: "always",
-    group: "Settings & app",
-    icon: "cloud",
-    keywords: ["connect", "server", "drive", "login", "account", "relay"],
-  },
-  settings: {
-    label: "Settings",
-    availability: "always",
-    group: "Settings & app",
-    icon: "settings",
-    keywords: ["prefs", "preferences", "options", "config"],
-  },
-  "settings-appearance": {
-    label: "Appearance settings",
-    availability: "always",
-    group: "Settings & app",
-    icon: "palette",
-    keywords: ["prefs", "preferences", "theme", "dark", "light", "font", "accent", "sidebar"],
-  },
-  "settings-agents": {
-    label: "Agent settings",
-    availability: "always",
-    group: "Settings & app",
-    icon: "agent",
-    keywords: ["prefs", "preferences", "mcp", "ai", "claude", "codex", "opencode"],
-  },
-  "check-updates": {
-    label: "Check for updates",
-    availability: "always",
-    group: "Settings & app",
-    icon: "refresh",
-    keywords: ["upgrade", "version", "release"],
-  },
-  "download-update": {
-    label: "Update dohc",
-    availability: "updateAvailable",
-    group: "Settings & app",
-    icon: "download",
-    keywords: ["upgrade", "install"],
-  },
-  "install-update": {
-    label: "Restart to update",
-    availability: "updateReady",
-    group: "Settings & app",
-    icon: "refresh",
-    keywords: ["upgrade", "relaunch"],
-  },
-  "whats-new": {
-    label: "What's new",
-    availability: "always",
-    group: "Settings & app",
-    icon: "gift",
-    keywords: ["changelog", "release notes", "updates"],
-  },
-  "toggle-theme": {
-    label: "Switch between light and dark",
-    availability: "always",
-    group: "Settings & app",
-    icon: "sun-moon",
-    keywords: ["toggle", "theme", "dark", "light", "appearance", "color scheme"],
-  },
-  "zoom-in": {
-    label: "Zoom in",
-    availability: "always",
-    group: "Settings & app",
-    icon: "zoom-in",
-    keywords: ["scale", "bigger", "font size"],
-  },
-  "zoom-out": {
-    label: "Zoom out",
-    availability: "always",
-    group: "Settings & app",
-    icon: "zoom-out",
-    keywords: ["scale", "smaller", "font size"],
-  },
-  "zoom-reset": {
-    label: "Reset zoom",
-    availability: "always",
-    group: "Settings & app",
-    icon: "rotate-ccw",
-    keywords: ["scale", "default", "100%"],
-  },
-} as const satisfies Record<string, StaticRow>;
+  "new-file": { label: "New page" },
+  "new-folder": { label: "New folder" },
+  "new-collection": { label: "New Collection" },
+  "quick-capture": { label: "Add to Incoming" },
+  "quick-open": { label: "Go to" },
+  "open-workspace": { label: "Open workspace folder…" },
+  "import-files": { label: "Import files" },
+  "export-workspace": { label: "Export workspace as ZIP" },
+  "toggle-sidebar": { label: "Show or hide sidebar" },
+  "close-tab": { label: "Close tab" },
+  "reopen-closed-tab": { label: "Reopen closed tab" },
+  "next-tab": { label: "Show next tab" },
+  "previous-tab": { label: "Show previous tab" },
+  "new-editor-group-right": { label: "Split right" },
+  "toggle-markdown-source": { label: "Show or hide source" },
+  "toggle-about": { label: "Show or hide About" },
+  "show-explorer": { label: "Show Files" },
+  "show-chats": { label: "Open Chats" },
+  "show-search": { label: "Search in workspace" },
+  "show-graph": { label: "Open Graph" },
+  "show-history": { label: "Open History" },
+  "open-home": { label: "Open Home" },
+  settings: { label: "Settings" },
+  "check-updates": { label: "Check for updates" },
+  "install-update": { label: "Restart to update" },
+  "toggle-theme": { label: "Switch between light and dark" },
+  "zoom-in": { label: "Zoom in" },
+  "zoom-out": { label: "Zoom out" },
+  "zoom-reset": { label: "Reset zoom" },
+} as const;
 
 export type StaticCommandId = keyof typeof COMMAND_ROWS;
-const PINNED_APP_COMMAND_PREFIX = "show-app-view:";
-export type PinnedAppCommandId = `${typeof PINNED_APP_COMMAND_PREFIX}${string}`;
-export type CommandId = StaticCommandId | PinnedAppCommandId;
-export type CommandHandlers = Record<CommandId, () => void>;
-
-export interface CommandRow {
-  id: CommandId;
-  label: string;
-  availability: keyof typeof COMMAND_AVAILABILITY;
-  capabilityId?: CapabilityId;
-  group: CommandGroup;
-  icon: CommandIconId;
-  keywords?: readonly string[];
-}
-
-export function pinnedAppCommandId(root: string): PinnedAppCommandId {
-  return `${PINNED_APP_COMMAND_PREFIX}${encodeURIComponent(root)}`;
-}
+export type CommandId = StaticCommandId;
 
 export function isStaticCommandId(id: string): id is StaticCommandId {
   return Object.hasOwn(COMMAND_ROWS, id);
-}
-
-export function isCommandAvailable(id: CommandId, context: CommandContext): boolean {
-  if (isStaticCommandId(id)) return COMMAND_AVAILABILITY[COMMAND_ROWS[id].availability](context);
-  if (!id.startsWith(PINNED_APP_COMMAND_PREFIX)) throw new Error(`Unknown command: ${id}`);
-  return COMMAND_AVAILABILITY.pinnedApp(context, id);
-}
-
-// Pinned app rows keep their position before Sign in to sync.
-export function paletteCommandRows(context: CommandContext): CommandRow[] {
-  const rows: CommandRow[] = [];
-  for (const id of Object.keys(COMMAND_ROWS) as StaticCommandId[]) {
-    if (id === "connect-cloud") {
-      rows.push(
-        ...context.pinnedApps.map((app) => ({
-          id: pinnedAppCommandId(app.root),
-          label: `Open ${app.label}`,
-          availability: "pinnedApp" as const,
-          group: "Views" as const,
-          icon: "app-window" as const,
-          keywords: ["app", "pinned", "sidebar"],
-        })),
-      );
-    }
-    const row: StaticRow = COMMAND_ROWS[id];
-    if (isCommandAvailable(id, context)) rows.push({ id, ...row });
-  }
-  return rows;
 }

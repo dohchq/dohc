@@ -28,8 +28,9 @@ export type LibraryItem = {
   line?: number;
   // How to read a table's records.
   read?: { operationId: string; revision: number; revisionSha256: string; fieldIds: string[] };
-  // The table record that Search matched.
+  // The table record that Search matched, and the value it matched in.
   recordId?: string;
+  found?: string;
 };
 
 export async function readApps(workspaceId: string): Promise<LibraryItem[]> {
@@ -57,20 +58,32 @@ export async function readApps(workspaceId: string): Promise<LibraryItem[]> {
     }));
 }
 
-export async function readTables(workspaceId: string, signal: AbortSignal): Promise<LibraryItem[]> {
-  const items: LibraryItem[] = [];
+export async function* datasetPages(
+  workspaceId: string,
+  signal: AbortSignal,
+  includeArchived = false,
+) {
   let after: string | null = null;
   do {
     const result = await bridge().dataset({
       action: "list",
       workspaceId,
       limit: 50,
+      ...(includeArchived && { includeArchived }),
       ...(after && { after }),
     });
     signal.throwIfAborted();
     if (result.kind === "collections-refused") throw collectionsRefusalError(result.refusal);
     if (result.kind !== "list") throw Error("Could not load tables.");
-    for (const dataset of result.datasets) {
+    yield result.datasets;
+    after = result.nextCursor;
+  } while (after);
+}
+
+export async function readTables(workspaceId: string, signal: AbortSignal): Promise<LibraryItem[]> {
+  const items: LibraryItem[] = [];
+  for await (const datasets of datasetPages(workspaceId, signal)) {
+    for (const dataset of datasets) {
       const { datasetPath: path, datasetId, datasetAddressStatus } = dataset;
       if (
         !path ||
@@ -107,8 +120,7 @@ export async function readTables(workspaceId: string, signal: AbortSignal): Prom
         });
       }
     }
-    after = result.nextCursor;
-  } while (after);
+  }
   return items;
 }
 
@@ -210,6 +222,7 @@ export async function findRecords(
           ...(match === first ? {} : { excerpt: match.name + " · " + match.value }),
           source,
           recordId: String(row.id),
+          found: match.value,
         });
         if (++found === RECORDS_PER_TABLE) return;
       }
@@ -283,6 +296,9 @@ export function widgetLocations(layouts: readonly Layout[], sources?: ReadonlyMa
   return locations;
 }
 
+/** A content search the engine refused because it is still recording the home's files. */
+export class HomeUpdating extends Error {}
+
 // The first batch can precede the reply to searchWorkspace.
 export async function findContent(workspaceId: string, query: string, signal: AbortSignal) {
   const searchId = crypto.randomUUID();
@@ -314,7 +330,7 @@ export async function findContent(workspaceId: string, query: string, signal: Ab
       { once: true },
     );
     api.searchWorkspace({ workspaceId, searchId, query }).then((result) => {
-      if (result.status === "refused") reject(Error("This home is updating."));
+      if (result.status === "refused") reject(new HomeUpdating("This home is updating."));
     }, reject);
   });
   try {

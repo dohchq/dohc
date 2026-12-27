@@ -5,7 +5,7 @@ import { workspaceWords } from "@dohc/interface-words/workspace";
 import { workspaceName } from "../chats/workspaceName";
 import type { CaptureEvent } from "../server/captureQueue";
 import type { WorkspaceList } from "../server/workspaceList";
-import type { PhoneNotice } from "./phoneNotice";
+import { failureNotice, type PhoneNotice } from "./phoneNotice";
 import type { ToastMessage } from "./Toast";
 
 // Which toast the app shows. One shows at a time. A toast holding the only Undo for a change stays until it's closed
@@ -129,18 +129,6 @@ export function captureFeedback(
   const body = [event.reason, workspaceWords.captureRecovery].filter(Boolean).join(" ");
   return {
     ...(here ? { toast: { workspaceId, id, tone: "failure", title, body } } : {}),
-    notice: {
-      id,
-      senderKind: null,
-      senderLabel: "",
-      title,
-      body,
-      ...(home ? { folder: workspaceName(home) } : {}),
-      minutesAgo: 0,
-      atMs: Date.now(),
-      read: false,
-      dismissible: true,
-      failed: true,
-    },
+    notice: { ...failureNotice(id, title, body), ...(home ? { folder: workspaceName(home) } : {}) },
   };
 }

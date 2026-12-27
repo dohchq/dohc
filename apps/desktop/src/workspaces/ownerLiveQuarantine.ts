@@ -402,10 +402,9 @@ export async function readOwnerLiveQuarantines(
       if (current) current.snapshot = snapshot;
       return snapshot;
     };
-    // While the queue a record came from remains, its row speaks for both. A
-    // later queue, even under the same binding and head, holding other edits
-    // leaves the record its own row, and so does a record not read whole or
-    // whose queue's head the engine refused to read.
+    // A retryable release can share its queue's row only for the same edits.
+    // A save-only package needs its own Save action even when an interrupted
+    // pause left the queue in place. Saving the queue won't end that record.
     const queues = found.filter((row) => row.recovery !== "unreadable");
     for (const release of options.unwritten ?? []) {
       const queue =
@@ -417,7 +416,12 @@ export async function readOwnerLiveQuarantines(
                 row.headDeliveryId === release.headDeliveryId &&
                 sameBinding(row.binding, release.binding),
             );
-      if (queue?.outboxId && (await snapshotOf(queue.outboxId)) === release.snapshot) continue;
+      if (
+        release.retry &&
+        queue?.outboxId &&
+        (await snapshotOf(queue.outboxId)) === release.snapshot
+      )
+        continue;
       found.push({
         objectId: release.objectId,
         path: release.path,

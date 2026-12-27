@@ -8,20 +8,14 @@ import type {
 } from "../../settings/userSettings";
 import { bridge } from "../bridge";
 import { ipcErrorMessage } from "../ipcError";
-import type { ErrorDetailField } from "../shell/copyDetails";
-import { AgentList, type AgentsOpen } from "./AgentList";
+import { RetryRow } from "../ui/controls";
+import { AgentList, type AgentsOpen, type ReportError } from "./AgentList";
 
 export function AgentsMcpSettings(props: {
   workspaceId: string;
   workspaceName: string;
   openAgent?: AgentsOpen;
-  onError?: (
-    message: string,
-    cause?: unknown,
-    retry?: () => Promise<void>,
-    details?: ReadonlyArray<ErrorDetailField>,
-    identity?: string,
-  ) => void;
+  onError?: ReportError;
   onClearError?: (identity: string) => void;
   settings: DesktopUserSettings;
   agentProblems?: readonly AgentProblem[];
@@ -39,12 +33,7 @@ export function AgentsMcpSettings(props: {
   const [retry, setRetry] = useState<(() => Promise<void>) | null>(null);
   // Workspace async safety invariant: IPC responses are allowed to update this
   // panel only if they belong to the latest workspace/request version.
-  const requestVersionRef = useRequestSequence();
-
-  const isCurrentRequest = useCallback(
-    (version: number) => requestVersionRef.isCurrent(version),
-    [],
-  );
+  const { next, isCurrent } = useRequestSequence();
 
   const refresh = useCallback(
     async (version: number): Promise<AgentRunStatusResult> => {
@@ -52,30 +41,30 @@ export function AgentsMcpSettings(props: {
         bridge().getAgentRunStatus({ workspaceId }),
         bridge().getMcpConfig({ workspaceId }),
       ]);
-      if (isCurrentRequest(version)) {
+      if (isCurrent(version)) {
         setStatus(nextStatus);
         setConfig(nextConfig);
       }
       return nextStatus;
     },
-    [isCurrentRequest, workspaceId],
+    [isCurrent, workspaceId],
   );
 
   const loadSettings = useCallback(
     (version: number) => {
       let inFlight: Promise<void> | null = null;
       const attempt = async (retrying: boolean) => {
-        if (isCurrentRequest(version)) setBusy(true);
+        if (isCurrent(version)) setBusy(true);
         try {
           await refresh(version);
-          if (isCurrentRequest(version)) setRetry(null);
+          if (isCurrent(version)) setRetry(null);
         } catch (cause) {
-          if (!retrying && !isCurrentRequest(version)) return;
+          if (!retrying && !isCurrent(version)) return;
           const askAgain = () => execute(true);
-          if (isCurrentRequest(version)) setRetry(() => askAgain);
+          if (isCurrent(version)) setRetry(() => askAgain);
           onError?.(ipcErrorMessage(cause, "dohc could not load agent settings."), cause, askAgain);
         } finally {
-          if (isCurrentRequest(version)) setBusy(false);
+          if (isCurrent(version)) setBusy(false);
         }
       };
       const execute = (retrying = false): Promise<void> => {
@@ -87,41 +76,37 @@ export function AgentsMcpSettings(props: {
       };
       void execute();
     },
-    [isCurrentRequest, onError, refresh],
+    [isCurrent, onError, refresh],
   );
 
   useEffect(() => {
-    const version = requestVersionRef.next();
+    const version = next();
     setStatus(null);
     setConfig(null);
     setRetry(null);
-    setBusy(false);
     loadSettings(version);
-    return () => {
-      requestVersionRef.next();
-    };
-  }, [loadSettings, workspaceId]);
+  }, [loadSettings, next]);
 
   // Starts a run for this agent, or stops the run that is on, whichever agent it is for.
   const toggle = useCallback(
     async (agentId: string) => {
-      const version = requestVersionRef.next();
+      const version = next();
       const renderedRunId = status?.activeRun?.id ?? null;
       const starting = renderedRunId === null;
       let attempted = false;
       let changed = false;
       let inFlight: Promise<void> | null = null;
       const attempt = async (retrying: boolean) => {
-        if (isCurrentRequest(version)) setBusy(true);
+        if (isCurrent(version)) setBusy(true);
         try {
           if (!attempted || (starting && !changed)) {
             const latestStatus = await refresh(version);
-            if (!retrying && !isCurrentRequest(version)) return;
+            if (!retrying && !isCurrent(version)) return;
             const latestRun = latestStatus.activeRun;
             if ((latestRun?.id ?? null) !== renderedRunId) {
               // The run changed under the rendered label, so this click only
               // shows what the reread saw. Nothing was started or ended.
-              if (isCurrentRequest(version)) setRetry(null);
+              if (isCurrent(version)) setRetry(null);
               return;
             }
           }
@@ -139,11 +124,11 @@ export function AgentsMcpSettings(props: {
             changed = true;
           }
           await refresh(version);
-          if (isCurrentRequest(version)) setRetry(null);
+          if (isCurrent(version)) setRetry(null);
         } catch (cause) {
-          if (!retrying && !isCurrentRequest(version)) return;
+          if (!retrying && !isCurrent(version)) return;
           const askAgain = () => execute(true);
-          if (isCurrentRequest(version)) setRetry(() => askAgain);
+          if (isCurrent(version)) setRetry(() => askAgain);
           const fallback =
             changed || !attempted
               ? "dohc could not load agent settings."
@@ -156,12 +141,12 @@ export function AgentsMcpSettings(props: {
           // does not say whether the run changed.
           try {
             const observed = await bridge().getAgentRunStatus({ workspaceId });
-            if (isCurrentRequest(version)) setStatus(observed);
+            if (isCurrent(version)) setStatus(observed);
           } catch {
             // The failure above is already this click's notice.
           }
         } finally {
-          if (isCurrentRequest(version)) setBusy(false);
+          if (isCurrent(version)) setBusy(false);
         }
       };
       const execute = (retrying = false): Promise<void> => {
@@ -173,7 +158,7 @@ export function AgentsMcpSettings(props: {
       };
       await execute();
     },
-    [workspaceId, refresh, isCurrentRequest, status?.activeRun?.id, onError, onNotice],
+    [workspaceId, refresh, next, isCurrent, status?.activeRun?.id, onError, onNotice],
   );
 
   return (
@@ -194,26 +179,13 @@ export function AgentsMcpSettings(props: {
         {...(props.onClearError ? { onClearError: props.onClearError } : {})}
         {...(onNotice ? { onNotice } : {})}
         run={{
-          activeRun: status?.activeRun
-            ? { id: status.activeRun.id, agentId: status.activeRun.agentId }
-            : null,
+          activeRun: status?.activeRun ?? null,
           busy,
           onToggle: (agentId) => void toggle(agentId),
         }}
       />
 
-      {retry ? (
-        <div data-testid="mcp-load-error" className="mt-3 flex justify-end text-[12px]">
-          <button
-            type="button"
-            disabled={busy}
-            onClick={retry}
-            className="rounded-md border border-line px-2 py-1 text-muted transition-colors hover:bg-hover hover:text-ink disabled:opacity-50"
-          >
-            Try again
-          </button>
-        </div>
-      ) : null}
+      {retry ? <RetryRow testId="mcp-load-error" disabled={busy} onRetry={retry} /> : null}
     </div>
   );
 }

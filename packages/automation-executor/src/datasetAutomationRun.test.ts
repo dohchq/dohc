@@ -1,3 +1,4 @@
+import { budget, id, TABLE, STATUS } from "./testInvoices";
 import { afterAll, describe, expect, it } from "vitest";
 import { AppBackendRuntimeError, type JsonValue } from "@dohc/app-backend-runtime";
 import type {
@@ -35,14 +36,28 @@ import {
 
 // A run checks reach again before each record effect, against the roster
 // last read. Unless a test changes it, that is the roster the run began with.
+type TestDefaults =
+  | "cachedRoster"
+  | "targets"
+  | "collectionPathOf"
+  | "collectionIdOf"
+  | "withReads"
+  | "withRecordWrites"
+  | "isButtonField";
 function runWithRoster(
-  dependencies: Omit<DatasetAutomationRunDependencies, "cachedRoster" | "targets"> &
-    Partial<Pick<DatasetAutomationRunDependencies, "cachedRoster" | "targets">>,
+  dependencies: Omit<DatasetAutomationRunDependencies, TestDefaults> &
+    Partial<Pick<DatasetAutomationRunDependencies, TestDefaults>>,
   input: DatasetAutomationRunInput,
 ) {
   return runDatasetAutomation(
     {
       cachedRoster: async () => input.roster,
+      collectionIdOf: () => null,
+      withReads: async () => null,
+      withRecordWrites: async () => {
+        throw new Error("Unexpected document write");
+      },
+      isButtonField: async () => false,
       collectionPathOf: () => input.collection.path,
       targets: {
         validate: async (target) => target,
@@ -65,36 +80,10 @@ const noCode = async (): Promise<never> => {
   throw new Error("This automation has no code step.");
 };
 
-const id = (number: number) => `00000000-0000-4000-8000-${String(number).padStart(12, "0")}`;
-const TABLE = id(2),
-  STATUS = id(4),
-  LIST = id(10),
+const LIST = id(10),
   EDIT = id(11);
 const definition: DatasetDefinition = {
-  formatVersion: 1,
-  datasetId: id(1),
-  name: "Budget",
-  schemaPath: "Budget/schema.sql",
-  operationsPath: "Budget/operations.js",
-  tables: [
-    {
-      tableId: TABLE,
-      name: "Invoices",
-      sqlName: "invoices",
-      primaryKey: "id",
-      fields: [
-        { fieldId: id(3), name: "ID", sqlColumn: "id", type: "text", required: true, unique: true },
-        {
-          fieldId: STATUS,
-          name: "Status",
-          sqlColumn: "status",
-          type: "text",
-          required: true,
-          unique: false,
-        },
-      ],
-    },
-  ],
+  ...budget(),
   operations: [
     {
       operationId: LIST,
@@ -239,12 +228,7 @@ const TEAM: ChatDirectoryChannel = {
   wireId: "team-wire",
 };
 
-function chatSpy(
-  script: {
-    write?: (message: AutomationChatMessage) => void;
-    notice?: (notice: AutomationNotice) => void;
-  } = {},
-) {
+function chatSpy() {
   const messages: AutomationChatMessage[] = [];
   const notices: AutomationNotice[] = [];
   const dependencies = {
@@ -255,12 +239,10 @@ function chatSpy(
         chatDirectoryOf([TEAM], roster),
       write: async (_signal: AbortSignal, message: AutomationChatMessage) => {
         messages.push(message);
-        script.write?.(message);
       },
     },
     postNotice: async (notice: AutomationNotice) => {
       notices.push(notice);
-      script.notice?.(notice);
     },
     recipientVerdicts: async (input: { recipients: readonly unknown[] }) =>
       input.recipients.map(() => "allowed" as const),
@@ -640,7 +622,7 @@ describe("a dataset action a run invokes", () => {
     fact: { ...added, recordId: 12 },
   };
   // Operations someone wrote: the run reads nothing, and formulas see the record's id alone.
-  function actionHost(invoke: (input: DatasetInvocation) => Promise<DatasetInvocationResult>) {
+  function actionHost() {
     const sent: DatasetInvocation[] = [];
     const surface: DatasetRunHost = {
       context: (input) => Object.freeze({ ...input }) satisfies DatasetAutomationContext,
@@ -651,12 +633,11 @@ describe("a dataset action a run invokes", () => {
       resolves: () => true,
       invoke: async (_context, input) => {
         sent.push(input);
-        return await invoke(input);
+        throw new Error("The action must not run.");
       },
     };
     return { surface, sent };
   }
-  const scopes: AutomationScope[] = [];
   const evaluator = {
     runCode: noCode,
     evaluate: async (
@@ -664,7 +645,6 @@ describe("a dataset action a run invokes", () => {
       scope: AutomationScope,
       formulas: readonly unknown[],
     ) => {
-      scopes.push(scope);
       return formulas.map(() => ({
         ok: true as const,
         value: (scope.record?.id ?? null) as JsonValue,
@@ -697,9 +677,7 @@ describe("a dataset action a run invokes", () => {
         return await evaluator.evaluate(automationId, scope, formulas);
       },
     };
-    const host = actionHost(async () => {
-      throw new Error("The action must not run.");
-    });
+    const host = actionHost();
     expect(
       await runWithRoster(
         {
@@ -768,9 +746,7 @@ describe("a dataset action a run invokes", () => {
       );
 
     it("refuses code that changes records, before anything runs, since only an action can change them", async () => {
-      const host = actionHost(async () => {
-        throw new Error("The action must not run.");
-      });
+      const host = actionHost();
       expect(await run(coded("return { set: { Status: 'Paid' } };"), host)).toEqual({
         kind: "failed",
         timedOut: false,

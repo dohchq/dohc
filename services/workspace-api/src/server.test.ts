@@ -96,17 +96,15 @@ describe("workspace server", () => {
     return { client, said };
   }
 
-  it.each([200_000])(
-    "answers the next request on a connection whose %i-byte upload it refused unread",
-    async (bytes) => {
-      const { client, said } = await refused(await listen(REQUEST_TIMEOUTS, refuse), bytes);
-      // The upload arrives in pieces, as a browser sends it.
-      for (let left = bytes; left > 0; left -= 16_384) {
-        client.write(Buffer.alloc(Math.min(left, 16_384), "a"));
-        await delay(5);
-      }
-      client.write("GET /health HTTP/1.1\r\nHost: api.example.test\r\n\r\n");
-      await vi.waitFor(() => expect(said.text).toContain("HTTP/1.1 200 "), 3_000);
-    },
-  );
+  it("answers the next request on a connection whose 200,000-byte upload it refused unread", async () => {
+    const bytes = 200_000;
+    const { client, said } = await refused(await listen(REQUEST_TIMEOUTS, refuse), bytes);
+    // The upload arrives in pieces, as a browser sends it.
+    for (let left = bytes; left > 0; left -= 16_384) {
+      client.write(Buffer.alloc(Math.min(left, 16_384), "a"));
+      await delay(5);
+    }
+    client.write("GET /health HTTP/1.1\r\nHost: api.example.test\r\n\r\n");
+    await vi.waitFor(() => expect(said.text).toContain("HTTP/1.1 200 "), 3_000);
+  });
 });

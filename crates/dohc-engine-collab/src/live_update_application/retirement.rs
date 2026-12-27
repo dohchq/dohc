@@ -382,26 +382,9 @@ pub(crate) fn validate_retirement(
             None
         }
         None => {
-            let descriptor: String = conn
-                .query_row(
-                    "SELECT descriptor_json FROM ydoc_owner_activation_sources WHERE activation_id=?1
-                       AND relay_database_namespace=?2 AND workspace_id=?3 AND version_id=?4
-                       AND object_id=?5 AND lineage_claim_id=?6",
-                    params![
-                        key.activation_id,
-                        scope.namespace,
-                        doc.workspace_id,
-                        doc.version_id,
-                        doc.object_id,
-                        lineage
-                    ],
-                    |row| row.get(0),
-                )
-                .optional()
-                .map_err(read_sql)?
-                .ok_or(ApplicationError::Conflict)?;
-            let source: ImportedOwnerSource =
-                serde_json::from_str(&descriptor).map_err(|_| ApplicationError::Corrupt)?;
+            let (_, source) =
+                captured_source(conn, &key.activation_id, scope.namespace, &doc, lineage)?
+                    .ok_or(ApplicationError::Conflict)?;
             Some(source.current_path)
         }
     };
@@ -543,7 +526,7 @@ pub(crate) struct RetainedEntry {
 }
 
 /// A native source names one binding and its origin. A larger one is corrupt.
-const MAX_NATIVE_SOURCE_BYTES: i64 = 262_144;
+pub(super) const MAX_NATIVE_SOURCE_BYTES: i64 = 262_144;
 
 /// The native outbox entries of the document's lineage that `filter` selects,
 /// with `e` and `o` naming each entry and its outbox.
@@ -1356,7 +1339,7 @@ fn strictly_terminal(
 /// An entry's retained native source, valid for that entry: within its
 /// bound, keyed by its append key, naming the document's lineage and the
 /// entry's own bytes. Anything else is corrupt.
-fn native_source(
+pub(super) fn native_source(
     json: &str,
     length: i64,
     append_key: &str,
@@ -1453,10 +1436,7 @@ pub(super) fn refused_entry(
                 lineage,
                 &update_digest,
             )?;
-            source.verify_retained_row(conn).map_err(outbox_error)?;
-            if matches!(source.origin, OwnerOutboxNativeOrigin::AdoptionSeed)
-                && !captured_seed(conn, namespace, doc, lineage, &source)?
-            {
+            if !native_provenance(conn, namespace, doc, lineage, &source)? {
                 return Ok(None);
             }
             Some(source)
@@ -1488,13 +1468,29 @@ fn captured_seed(
     {
         return Ok(false);
     }
+    let Some((captured_digest, captured)) =
+        captured_source(conn, &source.adoption_id, namespace, doc, lineage)?
+    else {
+        return Ok(false);
+    };
+    Ok(captured_digest == source.update_digest
+        && captured.native_head_sequence == source.native_sequence)
+}
+
+fn captured_source(
+    conn: &Connection,
+    activation_id: &str,
+    namespace: &str,
+    doc: &DocKey,
+    lineage: &str,
+) -> Result<Option<(String, ImportedOwnerSource)>, ApplicationError> {
     let captured: Option<(String, String)> = conn
         .query_row(
             "SELECT full_state_digest,descriptor_json FROM ydoc_owner_activation_sources
              WHERE activation_id=?1 AND relay_database_namespace=?2 AND workspace_id=?3
                AND version_id=?4 AND object_id=?5 AND lineage_claim_id=?6",
             params![
-                source.adoption_id,
+                activation_id,
                 namespace,
                 doc.workspace_id,
                 doc.version_id,
@@ -1505,13 +1501,13 @@ fn captured_seed(
         )
         .optional()
         .map_err(read_sql)?;
-    let Some((captured_digest, descriptor)) = captured else {
-        return Ok(false);
-    };
-    let captured: ImportedOwnerSource =
-        serde_json::from_str(&descriptor).map_err(|_| ApplicationError::Corrupt)?;
-    Ok(captured_digest == source.update_digest
-        && captured.native_head_sequence == source.native_sequence)
+    captured
+        .map(|(digest, descriptor)| {
+            let source =
+                serde_json::from_str(&descriptor).map_err(|_| ApplicationError::Corrupt)?;
+            Ok((digest, source))
+        })
+        .transpose()
 }
 
 /// Whether `entry` is the retiring activation's adoption seed, never
@@ -1970,25 +1966,7 @@ fn applications(
         Some(after) if terminal.as_ref() == Some(after) => adopted.terminal_cursor,
         Some(after) => {
             after.validate()?;
-            let applied: bool = conn
-                .query_row(
-                    "SELECT EXISTS(SELECT 1 FROM live_device_update_applications WHERE relay_database_namespace=?1
-                       AND workspace_id=?2 AND main_version_id=?3 AND object_id=?4 AND lineage_claim_id=?5
-                       AND delivery_id=?6 AND update_digest=?7 AND journal_cursor=?8 AND accepting_host_epoch=?9)",
-                    params![
-                        scope.namespace,
-                        doc.workspace_id,
-                        doc.version_id,
-                        doc.object_id,
-                        lineage,
-                        after.delivery_id,
-                        after.update_digest,
-                        after.journal_cursor,
-                        after.accepting_host_epoch
-                    ],
-                    |row| row.get(0),
-                )
-                .map_err(read_sql)?;
+            let applied = applied(conn, scope.namespace, doc, lineage, after)?;
             if !applied
                 || after.journal_cursor <= adopted.terminal_cursor
                 || after.journal_cursor > through
@@ -2331,9 +2309,9 @@ fn drop_kept_edits(
         proof.apply(&get_binary_blob(tx, digest)?.ok_or(ApplicationError::Corrupt)?)?;
     }
     let local = durable::load_doc_in(tx, doc)?;
-    if state.has_missing_updates()
-        || proof.has_missing_updates()
-        || local.has_missing_updates()
+    if state.has_pending_dependencies()
+        || proof.has_pending_dependencies()
+        || local.has_pending_dependencies()
         || !crate::replay_parity::structurally_equal_v2(&proof, &local)?
     {
         return Ok(());
@@ -2392,24 +2370,8 @@ fn release_unadopted(
 ) -> Result<Release, ApplicationError> {
     let doc = &retiring.doc;
     let lineage = retiring.lineage_claim_id.as_str();
-    let descriptor: String = tx
-        .query_row(
-            "SELECT descriptor_json FROM ydoc_owner_activation_sources WHERE activation_id=?1
-               AND relay_database_namespace=?2 AND workspace_id=?3 AND version_id=?4 AND object_id=?5
-               AND lineage_claim_id=?6",
-            params![
-                key.activation_id,
-                scope.namespace,
-                doc.workspace_id,
-                doc.version_id,
-                doc.object_id,
-                lineage
-            ],
-            |row| row.get(0),
-        )
-        .map_err(read_sql)?;
-    let source: ImportedOwnerSource =
-        serde_json::from_str(&descriptor).map_err(|_| ApplicationError::Corrupt)?;
+    let (_, source) = captured_source(tx, &key.activation_id, scope.namespace, doc, lineage)?
+        .ok_or_else(|| read_sql(rusqlite::Error::QueryReturnedNoRows))?;
     let binding = match read_bound_binding(tx, scope.namespace, doc)? {
         Some((binding, Some(named))) if named == key.activation_id => binding,
         _ => LiveObjectBinding {
@@ -2985,7 +2947,6 @@ pub(super) fn retiring_registration(
     let (binding, _) = read_bound_binding(conn, scope.namespace, &retiring.doc)?
         .ok_or(ApplicationError::Conflict)?;
     let mut held = Registration {
-        workspace_id: scope.workspace_id.to_owned(),
         namespace: scope.namespace.to_owned(),
         coordinate: host.clone(),
         binding,

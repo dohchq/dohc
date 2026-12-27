@@ -12,6 +12,16 @@ export interface SignedInDevice {
   readonly kind: SignInKind | null;
 }
 
+// The time tells two sign-ins of one kind of device apart.
+export const signedInAt = (ms: number) =>
+  new Date(ms).toLocaleString(undefined, {
+    year: "numeric",
+    month: "short",
+    day: "numeric",
+    hour: "numeric",
+    minute: "2-digit",
+  });
+
 const BROWSERS: readonly (readonly [RegExp, string])[] = [
   [/\bEdg(?:A|iOS)?\//, "Edge"],
   [/\b(?:OPR|Opera)\//, "Opera"],

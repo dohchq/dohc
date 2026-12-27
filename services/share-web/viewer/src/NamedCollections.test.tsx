@@ -2,6 +2,7 @@
 import { act } from "react";
 import { createRoot, type Root } from "react-dom/client";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
+import type { CollectionTarget } from "./collectionCall";
 import { CollectionTable } from "./NamedCollections";
 import { jsonResponse, settle, setControlValue } from "./testing";
 
@@ -24,37 +25,69 @@ const hotel = (version: number, amount = 960): Row => ({
   values: { [ITEM]: "Hotel", [AMOUNT]: amount, [NOTES]: "Late check-in\nRoom 4", [PAID]: null },
 });
 
-function described(reversible: boolean) {
-  return {
-    datasetId: "trip",
-    name: "Trip budget",
-    revision: 1,
-    revisionSha256: "a".repeat(64),
-    tables: [
-      {
-        tableId: "records",
-        name: "Trip budget",
-        primaryFieldId: null,
-        canCreate: false,
-        canDelete: false,
-        fields: [
-          { fieldId: ITEM, name: "Item", type: "text", editable: false, reversible: false },
-          { fieldId: AMOUNT, name: "Amount", type: "number", editable: true, reversible },
-          { fieldId: NOTES, name: "Notes", type: "text", editable: true, reversible },
-          { fieldId: PAID, name: "Paid", type: "checkbox", editable: true, reversible },
-        ],
-      },
-    ],
-  };
+const collection = { datasetId: "trip", name: "Trip budget" };
+const expenses = { tableId: "records", name: "Expenses", primaryFieldId: ITEM, canCreate: true };
+
+function described(...tables: Record<string, unknown>[]) {
+  return jsonResponse({
+    ok: true,
+    result: {
+      ...collection,
+      revision: 1,
+      revisionSha256: "a".repeat(64),
+      tables,
+      ...(tables.some((table) => table.canDelete)
+        ? { history: "1".repeat(64), supportsDeleteHistory: true }
+        : {}),
+    },
+  });
 }
 
-async function open(reversible = false) {
+function show(
+  target: CollectionTarget,
+  onDirty: (dirty: boolean) => void = () => {},
+  search?: string,
+) {
+  act(() =>
+    root.render(
+      <CollectionTable
+        {...(search
+          ? { widget: { tableId: "records", view: { kind: "table" as const, search } } }
+          : {})}
+        target={target}
+        collection={collection}
+        onDirty={onDirty}
+      />,
+    ),
+  );
+}
+
+function budget(reversible: boolean) {
+  return described({
+    tableId: "records",
+    name: "Trip budget",
+    primaryFieldId: null,
+    canCreate: false,
+    canDelete: false,
+    fields: [
+      { fieldId: ITEM, name: "Item", type: "text", editable: false, reversible: false },
+      { fieldId: AMOUNT, name: "Amount", type: "number", editable: true, reversible },
+      { fieldId: NOTES, name: "Notes", type: "text", editable: true, reversible },
+      { fieldId: PAID, name: "Paid", type: "checkbox", editable: true, reversible },
+    ],
+  });
+}
+
+async function open(
+  reversible = false,
+  search?: string,
+  describe: (reversible: boolean) => Response | Promise<Response> = budget,
+) {
   vi.stubGlobal(
     "fetch",
     vi.fn(async (_input: RequestInfo | URL, init?: RequestInit) => {
       const { operation, args } = JSON.parse(String(init?.body));
-      if (operation === "collection")
-        return jsonResponse({ ok: true, result: described(reversible) });
+      if (operation === "collection") return describe(reversible);
       if (operation === "collectionRecords") {
         if (args.recordId) await rowRead;
         return jsonResponse({
@@ -66,16 +99,10 @@ async function open(reversible = false) {
       return answers.shift()!();
     }),
   );
-  act(() =>
-    root.render(
-      <CollectionTable
-        target={{ grantId: "grant" }}
-        collection={{ datasetId: "trip", name: "Trip budget" }}
-        onDirty={() => {}}
-      />,
-    ),
+  show({ grantId: "grant" }, undefined, search);
+  await settle(
+    () => host.querySelector("table") !== null || /No (matching )?records/u.test(host.textContent!),
   );
-  await settle(() => host.querySelector("table") !== null);
 }
 
 const button = (name: string) =>
@@ -98,6 +125,7 @@ async function change(value: string, cell = "Edit Amount: 960") {
 }
 
 beforeEach(() => {
+  vi.stubGlobal("IS_REACT_ACT_ENVIRONMENT", true);
   edits = [];
   answers = [];
   rows = [hotel(4)];
@@ -195,58 +223,44 @@ it("supports creating and deleting records, editing multi-select and relation fi
       const { operation, args } = JSON.parse(String(init?.body));
       calls.push({ operation, args });
       if (operation === "collection") {
-        return jsonResponse({
-          ok: true,
-          result: {
-            datasetId: "trip",
-            name: "Trip budget",
-            revision: 1,
-            revisionSha256: "a".repeat(64),
-            tables: [
-              {
-                tableId: "records",
-                name: "Expenses",
-                primaryFieldId: ITEM,
-                canCreate: true,
-                canDelete: true,
-                fields: [
-                  { fieldId: ITEM, name: "Item", type: "text", editable: true, reversible: false },
-                  {
-                    fieldId: TAGS,
-                    name: "Tags",
-                    type: "multi-select",
-                    options: ["Work", "Urgent"],
-                    editable: true,
-                    reversible: false,
-                  },
-                  {
-                    fieldId: OWNER,
-                    name: "Person",
-                    type: "relation",
-                    relation: { many: false },
-                    editable: true,
-                    reversible: false,
-                  },
-                  {
-                    fieldId: RECEIPT,
-                    name: "Receipt",
-                    type: "attachment",
-                    editable: false,
-                    reversible: false,
-                  },
-                ],
-                createFields: [
-                  { fieldId: ITEM, name: "Item", type: "text", required: true },
-                  {
-                    fieldId: TAGS,
-                    name: "Tags",
-                    type: "multi-select",
-                    options: ["Work", "Urgent"],
-                  },
-                ],
-              },
-            ],
-          },
+        return described({
+          ...expenses,
+          canDelete: true,
+          fields: [
+            { fieldId: ITEM, name: "Item", type: "text", editable: true, reversible: false },
+            {
+              fieldId: TAGS,
+              name: "Tags",
+              type: "multi-select",
+              options: ["Work", "Urgent"],
+              editable: true,
+              reversible: false,
+            },
+            {
+              fieldId: OWNER,
+              name: "Person",
+              type: "relation",
+              relation: { many: false },
+              editable: true,
+              reversible: false,
+            },
+            {
+              fieldId: RECEIPT,
+              name: "Receipt",
+              type: "attachment",
+              editable: false,
+              reversible: false,
+            },
+          ],
+          createFields: [
+            { fieldId: ITEM, name: "Item", type: "text", required: true },
+            {
+              fieldId: TAGS,
+              name: "Tags",
+              type: "multi-select",
+              options: ["Work", "Urgent"],
+            },
+          ],
         });
       }
       if (operation === "collectionRecords") {
@@ -254,6 +268,7 @@ it("supports creating and deleting records, editing multi-select and relation fi
           ok: true,
           result: {
             status: "ready",
+            history: "1".repeat(64),
             rows: currentRows,
             nextCursor: null,
             files: { file_abcdef1234567890: "invoice.pdf" },
@@ -300,15 +315,7 @@ it("supports creating and deleting records, editing multi-select and relation fi
     }),
   );
 
-  act(() =>
-    root.render(
-      <CollectionTable
-        target={{ workspaceId: "ws-1" }}
-        collection={{ datasetId: "trip", name: "Trip budget" }}
-        onDirty={() => {}}
-      />,
-    ),
-  );
+  show({ workspaceId: "ws-1" });
   await settle(() => host.querySelector("table") !== null);
   // Attachment shows filename and relation shows resolved label.
   expect(host.textContent).toContain("invoice.pdf");
@@ -335,10 +342,7 @@ it("supports creating and deleting records, editing multi-select and relation fi
   )!;
   act(() => benRadio.click());
   act(() => host.querySelector("form")!.requestSubmit());
-  await settle(
-    () =>
-      host.textContent!.includes("Edit Person: Ben") || button("Edit Person: Ben") !== undefined,
-  );
+  await settle(() => button("Edit Person: Ben") !== undefined);
 
   // Create new record.
   act(() => button("New record")!.click());
@@ -353,6 +357,7 @@ it("supports creating and deleting records, editing multi-select and relation fi
   act(() => button("Confirm delete")!.click());
   await settle(() => calls.some((c) => c.operation === "collectionDelete"));
   expect(calls.find((c) => c.operation === "collectionDelete")?.args.recordId).toBe("r1");
+  expect(calls.find((c) => c.operation === "collectionDelete")?.args.history).toBe("1".repeat(64));
 });
 
 it("uploads attachment files on create and downloads attached files from table cells", async () => {
@@ -391,37 +396,23 @@ it("uploads attachment files on create and downloads attached files from table c
       }
       const { operation, args } = JSON.parse(String(init?.body));
       if (operation === "collection") {
-        return jsonResponse({
-          ok: true,
-          result: {
-            datasetId: "trip",
-            name: "Trip budget",
-            revision: 1,
-            revisionSha256: "a".repeat(64),
-            tables: [
-              {
-                tableId: "records",
-                name: "Expenses",
-                primaryFieldId: ITEM,
-                canCreate: true,
-                canDelete: false,
-                fields: [
-                  { fieldId: ITEM, name: "Item", type: "text", editable: true, reversible: false },
-                  {
-                    fieldId: RECEIPT,
-                    name: "Receipt",
-                    type: "attachment",
-                    editable: true,
-                    reversible: false,
-                  },
-                ],
-                createFields: [
-                  { fieldId: ITEM, name: "Item", type: "text", required: true },
-                  { fieldId: RECEIPT, name: "Receipt", type: "attachment", required: true },
-                ],
-              },
-            ],
-          },
+        return described({
+          ...expenses,
+          canDelete: false,
+          fields: [
+            { fieldId: ITEM, name: "Item", type: "text", editable: true, reversible: false },
+            {
+              fieldId: RECEIPT,
+              name: "Receipt",
+              type: "attachment",
+              editable: true,
+              reversible: false,
+            },
+          ],
+          createFields: [
+            { fieldId: ITEM, name: "Item", type: "text", required: true },
+            { fieldId: RECEIPT, name: "Receipt", type: "attachment", required: true },
+          ],
         });
       }
       if (operation === "collectionRecords") {
@@ -451,15 +442,7 @@ it("uploads attachment files on create and downloads attached files from table c
   );
 
   try {
-    act(() =>
-      root.render(
-        <CollectionTable
-          target={{ workspaceId: "ws-1" }}
-          collection={{ datasetId: "trip", name: "Trip budget" }}
-          onDirty={() => {}}
-        />,
-      ),
-    );
+    show({ workspaceId: "ws-1" });
     await settle(() => host.querySelector("table") !== null);
 
     // Download existing attachment from table cell.
@@ -504,28 +487,26 @@ it("locks uncertain create drafts so retries reuse the exact attempt and warns o
     vi.fn(async (_input: RequestInfo | URL, init?: RequestInit) => {
       const { operation, args } = JSON.parse(String(init?.body));
       if (operation === "collection") {
-        return jsonResponse({
-          ok: true,
-          result: {
-            datasetId: "trip",
-            name: "Trip budget",
-            revision: 1,
-            revisionSha256: "a".repeat(64),
-            tables: [
-              {
-                tableId: "records",
-                name: "Expenses",
-                primaryFieldId: ITEM,
-                canCreate: true,
-                canDelete: false,
-                fields: [
-                  { fieldId: ITEM, name: "Item", type: "text", editable: true, reversible: false },
-                ],
-                createFields: [{ fieldId: ITEM, name: "Item", type: "text", required: true }],
-              },
+        return described(
+          {
+            ...expenses,
+            canDelete: false,
+            fields: [
+              { fieldId: ITEM, name: "Item", type: "text", editable: true, reversible: false },
+            ],
+            createFields: [{ fieldId: ITEM, name: "Item", type: "text", required: true }],
+          },
+          {
+            tableId: "receipts",
+            name: "Receipts",
+            primaryFieldId: ITEM,
+            canCreate: false,
+            canDelete: false,
+            fields: [
+              { fieldId: ITEM, name: "Item", type: "text", editable: false, reversible: false },
             ],
           },
-        });
+        );
       }
       if (operation === "collectionRecords") {
         return jsonResponse({
@@ -550,15 +531,7 @@ it("locks uncertain create drafts so retries reuse the exact attempt and warns o
     }),
   );
 
-  act(() =>
-    root.render(
-      <CollectionTable
-        target={{ workspaceId: "ws-1" }}
-        collection={{ datasetId: "trip", name: "Trip budget" }}
-        onDirty={() => {}}
-      />,
-    ),
-  );
+  show({ workspaceId: "ws-1" });
   await settle(() => button("New record") !== undefined);
   act(() => button("New record")!.click());
   const input = host.querySelector<HTMLTextAreaElement>("form.named-create-form textarea")!;
@@ -584,6 +557,13 @@ it("locks uncertain create drafts so retries reuse the exact attempt and warns o
   expect(creates[0]!.idempotencyKey).toBe(creates[1]!.idempotencyKey);
   expect(creates[1]!.idempotencyKey).toBe(creates[2]!.idempotencyKey);
   expect(creates[0]!.revisionSha256).toBe(creates[2]!.revisionSha256);
+  const table = host.querySelector<HTMLSelectElement>('select[aria-label="Table"]')!;
+  act(() => {
+    table.value = "receipts";
+    table.dispatchEvent(new Event("change", { bubbles: true }));
+  });
+  await settle(() => table.value === "receipts");
+  expect(host.textContent).not.toContain("while retrying an unconfirmed save");
 });
 
 it("preserves typing during attachment upload, aborts upload on Cancel without resurrecting forms, and isolates downloads from edits", async () => {
@@ -618,43 +598,29 @@ it("preserves typing during attachment upload, aborts upload on Cancel without r
       }
       const { operation } = JSON.parse(String(init?.body));
       if (operation === "collection") {
-        return jsonResponse({
-          ok: true,
-          result: {
-            datasetId: "trip",
-            name: "Trip budget",
-            revision: 1,
-            revisionSha256: "a".repeat(64),
-            tables: [
-              {
-                tableId: "records",
-                name: "Expenses",
-                primaryFieldId: ITEM,
-                canCreate: true,
-                canDelete: false,
-                fields: [
-                  { fieldId: ITEM, name: "Item", type: "text", editable: true, reversible: false },
-                  {
-                    fieldId: RECEIPT,
-                    name: "Receipt",
-                    type: "attachment",
-                    editable: true,
-                    reversible: false,
-                  },
-                ],
-                createFields: [
-                  { fieldId: ITEM, name: "Item", type: "text", required: true },
-                  { fieldId: RECEIPT, name: "Receipt", type: "attachment", required: false },
-                  {
-                    fieldId: RECEIPT2,
-                    name: "Second receipt",
-                    type: "attachment",
-                    required: false,
-                  },
-                ],
-              },
-            ],
-          },
+        return described({
+          ...expenses,
+          canDelete: false,
+          fields: [
+            { fieldId: ITEM, name: "Item", type: "text", editable: true, reversible: false },
+            {
+              fieldId: RECEIPT,
+              name: "Receipt",
+              type: "attachment",
+              editable: true,
+              reversible: false,
+            },
+          ],
+          createFields: [
+            { fieldId: ITEM, name: "Item", type: "text", required: true },
+            { fieldId: RECEIPT, name: "Receipt", type: "attachment", required: false },
+            {
+              fieldId: RECEIPT2,
+              name: "Second receipt",
+              type: "attachment",
+              required: false,
+            },
+          ],
         });
       }
       if (operation === "collectionRecords") {
@@ -686,15 +652,7 @@ it("preserves typing during attachment upload, aborts upload on Cancel without r
   );
 
   try {
-    act(() =>
-      root.render(
-        <CollectionTable
-          target={{ workspaceId: "ws-1" }}
-          collection={{ datasetId: "trip", name: "Trip budget" }}
-          onDirty={(dirty) => dirtyChanges.push(dirty)}
-        />,
-      ),
-    );
+    show({ workspaceId: "ws-1" }, (dirty) => dirtyChanges.push(dirty));
     await settle(() => host.querySelector("table") !== null);
 
     // 1) Start a download, edit and save a cell while downloading, then let download finish.
@@ -736,31 +694,93 @@ it("preserves typing during attachment upload, aborts upload on Cancel without r
       "Train ticket",
     );
 
-    // 3) Start another upload and click Cancel mid-upload: aborts upload, clears dirty, and never reopens form.
-    uploadAborted = false;
-    resolveUpload = null;
-    const file2 = new File(["more"], "second.pdf", { type: "application/pdf" });
-    Object.defineProperty(fileInputs[1]!, "files", { value: [file2], configurable: true });
-    act(() => fileInputs[1]!.dispatchEvent(new Event("change", { bubbles: true })));
-    act(() => button("Cancel")!.click());
-    expect(uploadAborted).toBe(true);
+    // A late response must neither reopen a cancelled form nor fill a replacement draft.
+    const cancelUpload = () => {
+      uploadAborted = false;
+      resolveUpload = null;
+      const input = host.querySelectorAll<HTMLInputElement>('input[type="file"]')[1]!;
+      const file = new File(["more"], "second.pdf", { type: "application/pdf" });
+      Object.defineProperty(input, "files", { value: [file], configurable: true });
+      act(() => input.dispatchEvent(new Event("change", { bubbles: true })));
+      act(() => button("Cancel")!.click());
+      expect(uploadAborted).toBe(true);
+      expect(host.querySelector("form.named-create-form")).toBeNull();
+      expect(dirtyChanges.at(-1)).toBe(false);
+    };
+    const finishUpload = () =>
+      act(async () => {
+        resolveUpload!(
+          jsonResponse({
+            ok: true,
+            result: {
+              file: { fileId: "file_2222222222222222", name: "second.pdf" },
+              replayed: false,
+            },
+          }),
+        );
+      });
+    cancelUpload();
+    await finishUpload();
     expect(host.querySelector("form.named-create-form")).toBeNull();
     expect(dirtyChanges.at(-1)).toBe(false);
-    act(() =>
-      resolveUpload!(
-        jsonResponse({
-          ok: true,
-          result: {
-            file: { fileId: "file_2222222222222222", name: "second.pdf" },
-            replayed: false,
-          },
-        }),
-      ),
-    );
-    await Promise.resolve();
-    expect(host.querySelector("form.named-create-form")).toBeNull();
+
+    act(() => button("New record")!.click());
+    cancelUpload();
+    act(() => button("New record")!.click());
+    const fresh = host.querySelector<HTMLTextAreaElement>("form.named-create-form textarea")!;
+    setControlValue(fresh, "Next trip");
+    await finishUpload();
+    expect(host.querySelector("form.named-create-form textarea")).toBe(fresh);
+    expect(fresh.value).toBe("Next trip");
+    expect(host.textContent).not.toContain("second.pdf");
   } finally {
     URL.createObjectURL = origCreateUrl;
     URL.revokeObjectURL = origRevokeUrl;
   }
+});
+
+it("keeps Undo available if a refresh leaves the saved record off the page", async () => {
+  await open(true);
+  answers.push(saved(5, 960), saved(6, 1010));
+  await change("1010");
+  await settle(() => button("Undo") !== undefined);
+  rows = [];
+  act(() => button("Refresh")!.click());
+  await settle(() => host.textContent!.includes("No records yet"));
+  act(() => button("Undo")!.click());
+  expect(host.textContent).toContain("Load the record");
+  expect(edits).toHaveLength(1);
+  rows = [hotel(5, 1010)];
+  act(() => button("Refresh")!.click());
+  await settle(() => button("Edit Amount: 1010") !== undefined);
+  act(() => button("Undo")!.click());
+  await settle(() => edits.length === 2);
+  expect(edits[1]).toMatchObject({ value: 960, expectedVersion: 5 });
+});
+
+it("distinguishes an empty search result from an empty table", async () => {
+  rows = [];
+  await open(false, "train");
+  expect(host.textContent).toContain("No matching records.");
+});
+
+it("keeps a received edit for copying when the rules change under it", async () => {
+  await open(false, undefined, async (reversible) => {
+    const { result: rules } = await budget(reversible).json();
+    if (edits.length) {
+      rules.revision = 2;
+      rules.tables[0]!.tableId = "other";
+    }
+    return jsonResponse({ ok: true, result: rules });
+  });
+  answers.push(() => {
+    rows = [hotel(4, 200)];
+    return jsonResponse({ ok: true, result: { rulesChanged: true } });
+  });
+  await change("123");
+  await settle(() => !!button("Edit Amount: 200"));
+  expect(host.textContent).toContain("123");
+  expect(button("Copy unsent change")).toBeDefined();
+  expect(button("Save")).toBeUndefined();
+  expect(edits).toHaveLength(1);
 });

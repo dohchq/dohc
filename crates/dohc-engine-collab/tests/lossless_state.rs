@@ -2,8 +2,8 @@ use crate::common;
 
 use common::*;
 use dohc_engine_collab::{
-    ensure_marker, load_persisted, maybe_compact, record_local_update, CompactOutcome, ContentKind,
-    LocalAppend, Regime, WriterDocCache, Ydoc,
+    ensure_marker, load_persisted, maybe_compact, CompactOutcome, ContentKind, Regime,
+    WriterDocCache, Ydoc,
 };
 use dohc_engine_storage::{NoFaults, TxnOutcome};
 use serde::Deserialize;
@@ -20,7 +20,6 @@ struct Fixture {
 fn deleted_yjs_payload_survives_native_replay_compaction_and_restart() {
     let fixture: Fixture =
         serde_json::from_str(include_str!("lossless-fixtures/deleted-history.json")).unwrap();
-    assert_ne!(fixture.retained_state, fixture.collected_state);
     let doc = Ydoc::wire();
     for update in &fixture.updates {
         doc.apply(update).unwrap();
@@ -41,17 +40,7 @@ fn deleted_yjs_payload_survives_native_replay_compaction_and_restart() {
     .unwrap();
     let mut cache = WriterDocCache::new();
     for (index, update) in fixture.updates.iter().enumerate() {
-        record_local_update(
-            &mut store,
-            &mut cache,
-            &key,
-            update,
-            LocalAppend::default(),
-            &NoFaults,
-            1_001 + index as i64,
-            |_, _, _| Ok(()),
-        )
-        .unwrap();
+        append_local(&mut store, &mut cache, &key, update, 1_001 + index as i64).unwrap();
     }
     assert_eq!(
         load_persisted(&store, &key)
@@ -94,4 +83,5 @@ fn deleted_yjs_payload_survives_native_replay_compaction_and_restart() {
     let collected = Ydoc::wire();
     collected.apply(&fixture.collected_state).unwrap();
     assert_ne!(collected.encode_full_state(), fixture.retained_state);
+    assert_eq!(collected.canonical_content(), doc.canonical_content());
 }

@@ -6,7 +6,7 @@ import { RangePicker, Shortcuts } from "./controls";
 import { useDebounced, useMedia, useSticky, typing } from "./hooks";
 import { Importer } from "./importer";
 import { Notes, useNotebook, type Drawer } from "./notes";
-import { QueryError } from "./query-error";
+import { QueryError } from "./report/query-error";
 import { Rail } from "./rail";
 import {
   DAY,
@@ -16,7 +16,7 @@ import {
   type Overlays,
   type Snapshot,
 } from "./report/model";
-import { Trend } from "./report/trend";
+import { OverlayToggles, Trend } from "./report/trend";
 import type { Analysis, CatalogEntry, Comparison, Outlier, Overview, Preset, Range } from "./types";
 
 const PRESETS: Record<Preset, number> = { "30D": 30, "90D": 90, "1Y": 365, All: 0 };
@@ -143,7 +143,8 @@ export function Workbench() {
     setSelection(next);
   }
 
-  function openDrawer(mode: Drawer) {
+  function toggleDrawer(mode: Drawer) {
+    if (drawer === mode) return setDrawer(null);
     const active = document.activeElement;
     opener.current = active instanceof HTMLElement || active instanceof SVGElement ? active : null;
     setHelpOpen(false);
@@ -155,11 +156,6 @@ export function Workbench() {
     opener.current.focus();
     opener.current = null;
   }, [drawer]);
-
-  function toggleDrawer(mode: Drawer) {
-    if (drawer === mode) setDrawer(null);
-    else openDrawer(mode);
-  }
 
   function zoom(next: Range | null) {
     setFocus(null);
@@ -289,28 +285,7 @@ export function Workbench() {
               </button>
             ))}
           </div>
-          <div className="toolbar-group" role="group" aria-label="Moving averages">
-            <button
-              type="button"
-              className="sb-toggle"
-              aria-pressed={overlays.ma7}
-              onClick={() => setOverlays({ ...overlays, ma7: !overlays.ma7 })}
-              title="7-day moving average"
-            >
-              <span className="sb-dash" aria-hidden="true" />
-              MA 7
-            </button>
-            <button
-              type="button"
-              className="sb-toggle"
-              aria-pressed={overlays.ma30}
-              onClick={() => setOverlays({ ...overlays, ma30: !overlays.ma30 })}
-              title="30-day moving average"
-            >
-              <span className="sb-dot" aria-hidden="true" />
-              MA 30
-            </button>
-          </div>
+          <OverlayToggles overlays={overlays} onChange={setOverlays} />
           <div className="range-fields">
             <RangePicker range={range} custom={Boolean(custom)} onChange={zoom} />
             {custom && (
@@ -377,16 +352,7 @@ export function Workbench() {
                 overlays={overlays}
                 label="Time series. Move with the arrow keys or drag to select a date range."
                 focus={focused}
-                onBrush={
-                  analysis.loading
-                    ? undefined
-                    : (start, end) => {
-                        const from = start < range.start ? range.start : start;
-                        const to = end > range.end ? range.end : end;
-                        if (from > to) return;
-                        zoom({ start: from, end: to });
-                      }
-                }
+                onBrush={analysis.loading ? undefined : (start, end) => zoom({ start, end })}
                 onReset={analysis.loading || !custom ? undefined : () => zoom(null)}
               />
             </div>

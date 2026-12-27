@@ -59,16 +59,16 @@ it("preserves the exact accepted receipt after the presser is revoked", () => {
     f.close();
   }
 });
-it("refuses a press borrowed from another automation or presser", () => {
+it("refuses a press borrowed from another presser", () => {
   const f = fixture();
   try {
-    for (const changed of [
-      { ...declaration, attribution: { ...declaration.attribution, onBehalfOf: "other-reader" } },
-    ]) {
-      expect(
-        f.storage.commitLiveUpdateJournal({ ...f.input, trustedAutomation: changed }).result,
-      ).toEqual({ kind: "refused", reason: "authority-refused" });
-    }
+    const changed = {
+      ...declaration,
+      attribution: { ...declaration.attribution, onBehalfOf: "other-reader" },
+    };
+    expect(
+      f.storage.commitLiveUpdateJournal({ ...f.input, trustedAutomation: changed }).result,
+    ).toEqual({ kind: "refused", reason: "authority-refused" });
     expect(f.journalRows().journal).toHaveLength(0);
   } finally {
     f.close();

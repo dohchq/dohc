@@ -71,17 +71,7 @@ async function fixture() {
 describe("work reference registration and resolution", () => {
   it("filters mappings by target access, projects identities, and rechecks revocation", async () => {
     const { handler } = await fixture();
-    await handler(
-      request(
-        "owner",
-        `/sync/${ws}/log`,
-        jsonBody({
-          originId: "reference-probe",
-          ops: [],
-          workReferences: [{ reference: ref, target, createdAtMs: 1 }],
-        }),
-      ),
-    );
+    await register(handler, [{ reference: ref, target, createdAtMs: 1 }]);
     const shareId = await createShare(handler, "owner", ws, {
       paths: ["notes"],
       recipientUserId: "reader",
@@ -124,17 +114,7 @@ describe("work reference registration and resolution", () => {
 
   it("keeps unknown, deleted, and forbidden responses identical and retains the deletion scope", async () => {
     const { handler, storage } = await fixture();
-    await handler(
-      request(
-        "owner",
-        `/sync/${ws}/log`,
-        jsonBody({
-          originId: "reference-probe",
-          ops: [],
-          workReferences: [{ reference: ref, target, createdAtMs: 1 }],
-        }),
-      ),
-    );
+    await register(handler, [{ reference: ref, target, createdAtMs: 1 }]);
     await appendLog(
       handler,
       "owner",
@@ -179,19 +159,77 @@ describe("work reference registration and resolution", () => {
     );
   });
 
+  it("tells only the owner which file a widget shows before that file is sent", async () => {
+    const { handler } = await fixture();
+    const film = { kind: "file", versionId: "main", objectId: "film" } as const;
+    const inDraft = { ...film, versionId: "draft" };
+    const mapping = { reference: ref, target: film, createdAtMs: 1 };
+    const others = [
+      { reference: "B".repeat(43), target: inDraft, createdAtMs: 1 },
+      { reference: "C".repeat(43), target: { ...film, kind: "app" }, createdAtMs: 1 },
+    ];
+    // An ordinary registration still defers unknown files. Only a separate
+    // owner probe for pending large files may register one before a write.
+    const probe = (parts: boolean) =>
+      handler(
+        request("owner", `/sync/${ws}/log`, {
+          ...jsonBody({
+            originId: "reference-probe",
+            ops: [],
+            pendingLargeFiles: true,
+            workReferences: [mapping, ...others],
+          }),
+          headers: {
+            "content-type": "application/json",
+            ...(parts ? { "x-dohc-file-parts": "1" } : {}),
+          },
+        }),
+      );
+    for (const response of [await register(handler, [mapping]), await probe(false)]) {
+      expect(await json(response)).toMatchObject({ registeredReferences: [] });
+    }
+    for (let time = 0; time < 2; time += 1)
+      expect(await json(await probe(true))).toMatchObject({
+        registeredReferences: [ref],
+      });
+    const shareId = await createShare(handler, "owner", ws, {
+      paths: ["notes"],
+      recipientUserId: "reader",
+      access: "view",
+    });
+    const read = (user: string) => handler(request(user, `/sync/work-references/${ref}`));
+    const list = async (user: string, after?: string) => {
+      const reader = user === "owner" ? ws : `shares/${shareId}`;
+      const from = after === undefined ? "" : `?after=${encodeURIComponent(after)}`;
+      return (await json(
+        await handler(request(user, `/sync/${reader}/work-references${from}`)),
+      )) as { references: { reference: string }[]; nextAfter: string };
+    };
+    const unknown = await denialBytes(
+      await handler(request("reader", `/sync/work-references/${"Z".repeat(43)}`)),
+    );
+    for (const user of ["owner", "reader", "stranger"])
+      expect(await denialBytes(await read(user))).toBe(unknown);
+    expect((await list("owner")).references).toEqual([mapping]);
+    const before = await list("reader");
+    expect(before.references).toEqual([]);
+
+    await appendLog(
+      handler,
+      "owner",
+      ws,
+      [moment("notes/film.mov", "Plan", { originSeq: 1, objectId: "film", recordedAtMs: 2 })],
+      { originId: "device" },
+    );
+    expect(await json(await read("owner"))).toMatchObject({ status: "found", target: film });
+    expect(await json(await read("reader"))).toMatchObject({ status: "found" });
+    expect((await list("reader", before.nextAfter)).references).toMatchObject([{ reference: ref }]);
+    expect(await denialBytes(await read("stranger"))).toBe(unknown);
+  });
+
   it("requires the reader's own received token when minting through a share", async () => {
     const { handler } = await fixture();
-    await handler(
-      request(
-        "owner",
-        `/sync/${ws}/log`,
-        jsonBody({
-          originId: "reference-probe",
-          ops: [],
-          workReferences: [{ reference: ref, target, createdAtMs: 1 }],
-        }),
-      ),
-    );
+    await register(handler, [{ reference: ref, target, createdAtMs: 1 }]);
     await createShare(handler, "owner", ws, {
       paths: ["notes"],
       recipientUserId: "reader",
@@ -270,6 +308,7 @@ describe("work reference registration and resolution", () => {
       { originId: "chat-device" },
     );
     const chatRef = "C".repeat(43);
+    const messageRef = "M".repeat(43);
     const chat = { kind: "chat", channelId: "channel-group" };
     const thread = { kind: "thread", threadId: "thread", channelId: "channel-group" };
     expect(
@@ -277,9 +316,14 @@ describe("work reference registration and resolution", () => {
         await register(handler, [
           { reference: chatRef, target: chat, createdAtMs: 1 },
           { reference: ref, target: thread, createdAtMs: 1 },
+          {
+            reference: messageRef,
+            target: { ...thread, kind: "message", messageId: "message" },
+            createdAtMs: 1,
+          },
         ]),
       ),
-    ).toMatchObject({ registeredReferences: [chatRef, ref] });
+    ).toMatchObject({ registeredReferences: [chatRef, ref, messageRef] });
     expect(
       await json(
         await register(handler, [

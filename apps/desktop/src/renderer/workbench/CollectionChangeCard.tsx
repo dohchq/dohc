@@ -1,6 +1,6 @@
 import { useEffect, useRef, useState, type ReactNode } from "react";
 import { createPortal } from "react-dom";
-import { ChevronRight, CircleAlert, LoaderCircle, LockKeyhole } from "lucide-react";
+import { ChevronRight, CircleAlert, LoaderCircle } from "lucide-react";
 import type { ChatMessageRecord } from "../../ipc/bridgeContract";
 import { isDatasetOwnerOnly, isDatasetServerNotFound } from "../../ipc/errorWords";
 import {
@@ -26,12 +26,12 @@ import {
 } from "../collections/collectionChangeFlow";
 import { ipcErrorMessage } from "../ipcError";
 import { formatClock } from "../time";
-import { CopyButton } from "../ui/CopyButton";
 import { DangerButton, PrimaryButton, RetryRow, SecondaryButton } from "../ui/controls";
 import { PendingState } from "../ui/PendingState";
 import {
   CHANGE_ICONS,
   CHANGE_LOSS,
+  ChangeFailure,
   CollectionChangeReviewDialog,
 } from "./CollectionChangeReviewDialog";
 /** Not now is one person's choice on one device. It posts nothing. */
@@ -156,6 +156,7 @@ export function CollectionChangeCard(props: {
       if (!current) return;
       setUnread(read === "unread");
       if (read === "unread") {
+        remember(shownKey, null);
         setChange(null);
         setLoadFailure({ words: "dohc could not read this change.", ownerOnly: false });
         return;
@@ -176,7 +177,11 @@ export function CollectionChangeCard(props: {
         remember(shownKey, loaded);
         setChange(loaded);
       } catch (error) {
-        if (current) setLoadFailure(collectionLoadFailure(read.name)(error));
+        if (!current) return;
+        // A cached change would hide the retry and leave its old actions available.
+        remember(shownKey, null);
+        setChange(null);
+        setLoadFailure(collectionLoadFailure(read.name)(error));
       }
     })();
     return () => {
@@ -454,29 +459,12 @@ export function CollectionChangeCardView(props: {
             data-testid={testId("load-failed")}
             className="flex items-start gap-2 px-3.5 py-2.5 text-[12px] text-ink"
           >
-            {loadFailure.ownerOnly ? (
-              <LockKeyhole
-                size={14}
-                strokeWidth={1.9}
-                aria-hidden
-                data-testid={testId("owner-only")}
-                className="mt-px shrink-0 text-muted"
-              />
-            ) : (
-              <CircleAlert
-                size={14}
-                strokeWidth={1.9}
-                aria-hidden
-                className="mt-px shrink-0 text-danger"
-              />
-            )}
-            <span className="min-w-0">{loadFailure.words}</span>
-            <CopyButton iconOnly label="Copy" pinName getText={() => loadFailure.words} />
-            {loadFailure.ownerOnly ? null : (
-              <SecondaryButton size="row" className="ml-auto shrink-0" onClick={props.onRetryLoad}>
-                Try again
-              </SecondaryButton>
-            )}
+            <ChangeFailure
+              words={loadFailure.words}
+              {...(loadFailure.ownerOnly
+                ? { ownerOnlyId: testId("owner-only") }
+                : { retry: props.onRetryLoad })}
+            />
           </div>
         ) : (
           <div className="flex min-h-8 items-center py-1.5 pl-10 pr-3.5">
@@ -626,14 +614,7 @@ export function CollectionChangeCardView(props: {
           data-testid={testId("failed")}
           className="mx-3.5 mb-2.5 mt-0.5 flex items-start gap-2 rounded-md border border-danger/45 bg-bg px-2.5 py-2 text-[12px] text-ink"
         >
-          <CircleAlert
-            size={14}
-            strokeWidth={1.9}
-            aria-hidden
-            className="mt-px shrink-0 text-danger"
-          />
-          <span className="min-w-0">{phase.words}</span>
-          <CopyButton iconOnly label="Copy" pinName getText={() => phase.words} />
+          <ChangeFailure words={phase.words} />
         </div>
       ) : null}
       {state.kind === "edited" && !busy ? (
@@ -697,7 +678,7 @@ function ChangeRow(props: {
             {words.danger && !props.note ? (
               <CircleAlert size={12} strokeWidth={1.9} aria-hidden className="shrink-0" />
             ) : null}
-            <span className={words.file && !props.note ? "text-[12px]" : undefined}>{effect}</span>
+            <span>{effect}</span>
           </div>
         ) : null}
       </div>

@@ -147,7 +147,7 @@ Returns `{ ok: true, recordPath } | { ok: false, reason }`.
 
 ### `dohc_call`
 
-Read or change a Data Collection's records in the owning workspace, by running one of its approved operations by name. Address it with datasetPath, its dataset.json path relative to the MCP server folder, such as tasks/dataset.json. Use the names of its operations and fields, not their IDs. If you don't know them, call it with your best guess: where dohc made every operation, a wrong operation, field, or value changes nothing and answers with what the Collection takes. Where someone wrote the code for any of them, your input reaches it unchanged, so fields go by ID and a guess may save. Read that code first. Edits and deletes need the record's id, and its version as expectedVersion, from a read. Each change needs a new idempotencyKey. An answer with replayed: true means an earlier call with that key saved it, and this one changed nothing. For many records at once, use dohc_dataset action invokeMany.
+Read or change a Data Collection's records in the owning workspace, by running one of its approved operations by name. Address it with datasetPath, its dataset.json path relative to the MCP server folder, such as tasks/dataset.json. Use the names of its operations and fields, not their IDs. If you don't know them, call it with your best guess: a wrong operation name changes nothing and answers with the ones the Collection has, and so does a wrong field or value where dohc wrote the operation. An operation someone wrote gets your input unchanged and a guess may save, so read its code first. Edits and deletes need the record's id, and its version as expectedVersion, from a read. Each change needs a new idempotencyKey. An answer with replayed: true means an earlier call with that key saved it, and this one changed nothing. For many records at once, use dohc_dataset action invokeMany.
 
 Changes the workspace, so a shared view does not offer it.
 
@@ -381,7 +381,7 @@ Available on an existing file in a received canvas with Edit access.
 - `path`: `string`. Required.
 - `content`: `string`. Required.
 - `encoding`: `"utf8" | "base64"`
-- `expectedSha256`: `string`
+- `expectedSha256`: `SHA-256 hex`
 
 Returns `{ ok: true, path, bytes, sha256, recipientCopy? }`. In a received canvas, recipientCopy explains how to send the local change for review. Uses the desktop `fileWrite` verb. On failure: `{ ok: false, reason, written?, path?, currentSha256? }`. `written` lists published files in a partial batch.
 
@@ -1043,7 +1043,7 @@ Returns `{ ok: true, version: { id, name }, archived } | { ok: false, reason }`.
 
 ### `dohc_list_version_conflicts`
 
-Read one page of open conflicts from merges and from sync, with each side's text. origin sync means two computers changed the file; waiting says another computer's newer version waits until that conflict is resolved. Files History does not track are left out. Continue with afterConflictId set to nextAfterConflictId until it is null. Owner workspace only.
+Read one page of open conflicts from merges and from sync, with each side's text. origin sync means two computers changed the file; waiting says another computer's newer version waits until that conflict is resolved. When two computers changed one note, dohc asks only about words both changed in different ways, and this computer's own text from before is in the note's history: call dohc_list_changes with its path. Files History does not track are left out. Continue with afterConflictId set to nextAfterConflictId until it is null. Owner workspace only.
 
 A shared view keeps no versions of its own, so it does not offer this tool.
 
@@ -3384,7 +3384,7 @@ Returns `{ kind: "approval", revisionSha256, approvedBy: { role, name, former, a
 
 Run an approved operation by its name, with fields by their names.
 
-For example: {"workspaceId":"...","datasetPath":"tasks/dataset.json","operation":"createTask","input":{"values":{"Title":"Ship it"}},"idempotencyKey":"<new key>"}. It runs under the rules approved when it runs, so it needs no describe first. A wrong operation name changes nothing and answers with the ones there are. So does a wrong field or value, where dohc made every operation. Where someone wrote the code for any operation, input and answer stay as they are, so fields go by ID and a guess may save. Read that code first. Each change needs a new idempotencyKey. When no answer comes, send the same call with the same key and expectedDatasetId, and it saves once. replayed: true means an earlier call with this key saved it, and this one changed nothing. expectedDatasetId refuses the call when another Collection now has this path.
+For example: {"workspaceId":"...","datasetPath":"tasks/dataset.json","operation":"createTask","input":{"values":{"Title":"Ship it"}},"idempotencyKey":"<new key>"}. It runs under the rules approved when it runs, so it needs no describe first. A wrong operation name changes nothing and answers with the ones there are. So does a wrong field or value, where dohc wrote the operation. An operation someone wrote gets input as it is, and a guess may save, so read its code first. Each change needs a new idempotencyKey. When no answer comes, send the same call with the same key and expectedDatasetId, and it saves once. replayed: true means an earlier call with this key saved it, and this one changed nothing. expectedDatasetId refuses the call when another Collection now has this path. An action can need a person's yes each time. It answers refused with needs_approval while dohc asks them in its window. Send the same call with the same key to hear the answer. declined means they said no.
 
 - `workspaceId`: `string`. Required.
 - `datasetPath`: `string`. Required.
@@ -3399,7 +3399,7 @@ Returns `{ kind: "invoked", result, profile?: "bulk", revision, replayed, copy?:
 
 Run an approved operation by its ID, under the revision you name.
 
-Use describe to find approved operation IDs and whether each operation is readOnly. Generated create operations take input: { values: { "<fieldId>": value } }; generated edit operations take input: { id, expectedVersion, values: { "<fieldId>": value } } (keyed by field UUIDs). When place.kind is server, writes (readOnly: false) commit directly on place.host at the returned revision and fail offline rather than queuing. When copy is present, the read ran on a local replica or saved copy; direct relay reads omit copy. Use history with limit 1 for the server's live headRevision. In a received canvas, use datasetId from links work. Changes require Edit and the specific operation. Retry an uncertain write with the same input and idempotencyKey. Send a fresh invocationId to allow cancelInvoke to stop this running request. Cancellation cannot undo committed changes. To change many records, use invokeMany.
+Use describe to find approved operation IDs and whether each operation is readOnly. Generated create operations take input: { values: { "<fieldId>": value } }; generated edit operations take input: { id, expectedVersion, values: { "<fieldId>": value } } (keyed by field UUIDs). When place.kind is server, writes (readOnly: false) commit directly on place.host at the returned revision and fail offline rather than queuing. When copy is present, the read ran on a local replica or saved copy; direct relay reads omit copy. Use history with limit 1 for the server's live headRevision. In a received canvas, use datasetId from links work. Changes require Edit and the specific operation. Retry an uncertain write with the same input and idempotencyKey. Do the same after needs_approval, which means dohc is asking a person in its window. Send a fresh invocationId to allow cancelInvoke to stop this running request. Cancellation cannot undo committed changes. To change many records, use invokeMany.
 
 - `workspaceId`: `string`. Required.
 - `datasetPath`: `string`. Required.
@@ -3417,7 +3417,7 @@ Returns `{ kind: "invoked", result, profile?: "bulk", revision, replayed, copy?:
 
 Run one approved create, edit, or delete operation on many records.
 
-Owner only. Send up to 500 rows and 2 MiB. Each row takes the same input as invoke and its own idempotencyKey. rows answers each row in order. saved changed the record. refused and failed did not, and message says why. One row's refusal does not stop the others. not_run means dohc stopped before that row, which also happens after about a second of work. Send those rows again with the same idempotencyKeys until none are left. uncertain means the row may be saved. If the request itself fails, every row is uncertain. Send the same rows and idempotencyKeys again. A saved row answers replayed and is not saved twice. Each row is its own change in History and starts the same automations as invoke.
+Owner only. Send up to 500 rows and 2 MiB. Each row takes the same input as invoke and its own idempotencyKey. An action that needs a person's yes each time runs only with invoke or call. rows answers each row in order. saved changed the record. refused and failed did not, and message says why. One row's refusal does not stop the others. not_run means dohc stopped before that row, which also happens after about a second of work. Send those rows again with the same idempotencyKeys until none are left. uncertain means the row may be saved. If the request itself fails, every row is uncertain. Send the same rows and idempotencyKeys again. A saved row answers replayed and is not saved twice. Each row is its own change in History and starts the same automations as invoke.
 
 - `workspaceId`: `string`. Required.
 - `datasetPath`: `string`. Required.
@@ -3922,7 +3922,7 @@ dohc version conflicts [options]
 
 List open conflicts from merges and from sync.
 
-With --json, print each conflict's sides, and the review id of a sync conflict.
+With --json, print each conflict's sides, and the review id of a sync conflict. When two computers changed one note, dohc asks only about words both changed in different ways. Your own text from before is in the note's history.
 
 - `--after <conflict>`: Continue after this conflict ID from the previous page.
 

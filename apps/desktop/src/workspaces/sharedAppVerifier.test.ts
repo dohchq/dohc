@@ -1,6 +1,7 @@
 import { expect, it, vi } from "vitest";
 import { compileDatasetOperations } from "@dohc/app-backend-runtime/dataset-compiler";
 import type { DatasetDefinition } from "@dohc/security-contract/dataset";
+import { openAppSession } from "../testing/openAppSession";
 import { sourceCaptureAdapter } from "../testing/sourceCaptureAdapter";
 import { createOwnerAppPublicationHandler } from "../ipc/ownerAppPublicationIpc";
 import { OwnerAppPublicationResult } from "../ipc/ownerAppPublicationContract";
@@ -82,8 +83,6 @@ function receivedShare(options: {
   state?: "ended" | "damaged";
   /** Action names to run through backend.invoke, or raw broker requests. */
   invoke?: (string | Record<string, unknown>)[];
-  without?: string[];
-  settle?: (sources: Map<string, string>) => Promise<{ deferredWrites: readonly string[] }>;
 }) {
   const sources = new Map<string, string>([
     ["trips/dataset.json", JSON.stringify(trips)],
@@ -95,7 +94,6 @@ function receivedShare(options: {
     ["signups/collection.yaml", "version: 1\nname: Signups\nfields:\n  Name:\n    type: text\n"],
     ...(options.files as [string, string][]),
   ]);
-  for (const path of options.without ?? []) sources.delete(path);
   const shareView = {
     shareId: "s",
     recipientUserId: options.state === "damaged" ? undefined : "ana",
@@ -124,23 +122,11 @@ function receivedShare(options: {
   const relay = vi.fn(async () => {
     throw new Error("A received share's verification reaches no server.");
   });
-  const compile = vi.fn((request: Parameters<typeof compileClosedApp>[0]) =>
-    compileClosedApp(request),
-  );
   const calls: unknown[] = [];
   const runBrowser = vi.fn(async (input: AppFrontendBrowserVerifyInput) => {
     const started = await input.startSession();
     try {
-      const url = new URL(started.url);
-      const post = (path: string, body: unknown, headers: Record<string, string> = {}) =>
-        fetch(url.origin + path, {
-          method: "POST",
-          headers: { origin: url.origin, "content-type": "application/json", ...headers },
-          body: JSON.stringify(body),
-        });
-      const { proof } = (await (await post("/session", { handoff: url.hash.slice(1) })).json()) as {
-        proof: string;
-      };
+      const { post, proof } = await openAppSession(started.url);
       for (const call of options.invoke ?? []) {
         const body =
           typeof call === "string"
@@ -179,7 +165,7 @@ function receivedShare(options: {
     currentCredentialGeneration: () => 1,
     flushCapture: relay,
     withAdapter: async (_workspace, work) => work(adapter),
-    compile,
+    compile: compileClosedApp,
     relayJson: relay,
     relayJsonOrUnavailable: relay,
     upload: relay,
@@ -187,20 +173,19 @@ function receivedShare(options: {
     personalPublication,
     sharedVerifyFrontend: createSharedAppVerifier<typeof workspace>({
       withAdapter: async (_workspace, work) => work(adapter),
-      compile,
+      compile: compileClosedApp,
       verify: () => ({
         compileDataset: async (source, path) => compileDatasetOperations(source, path),
         datasetRuntime: {},
         runBrowser,
       }),
-      ...(options.settle ? { settle: () => options.settle!(sources) } : {}),
     }),
   });
   const invoke = async (request: Record<string, unknown>) =>
     OwnerAppPublicationResult.parse(
       await publish("ana-cli", { workspaceId: "local", ...request }, null),
     );
-  return { invoke, relay, compile, runBrowser, calls, requests, personalPublication };
+  return { invoke, relay, runBrowser, calls, requests, personalPublication };
 }
 
 const reads = (operations: string[], extra: Record<string, unknown> = {}) => ({
@@ -241,7 +226,8 @@ it("verifies a received share's app offline against the share's Collection rules
   const view = receivedShare({
     paths: ["trip", "trips"],
     access: "view",
-    files: app(reads(["whoami"])),
+    // The share's own code gets its input as sent, though the app names fields for dohc's.
+    files: app(reads(["whoami"], { fieldNames: true })),
     invoke: ["whoami"],
   });
   expect(await view.invoke({ action: "verifyFrontend", appRoot: "trip" })).toMatchObject({

@@ -1,11 +1,10 @@
-import { Client } from "@modelcontextprotocol/sdk/client/index.js";
-import { InMemoryTransport } from "@modelcontextprotocol/sdk/inMemory.js";
+import { connectInMemory } from "./testTransport";
 import { createHash } from "node:crypto";
 import { mkdtemp, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { afterEach, describe, expect, it, vi } from "vitest";
-import { createDohcMcpServer, parseArgs } from "./server";
+import { afterEach, describe, expect, it, onTestFinished, vi } from "vitest";
+import { parseArgs } from "./server";
 import { type ToolContext } from "./tools";
 
 const roots: string[] = [];
@@ -18,30 +17,15 @@ afterEach(async () => {
   await Promise.all(roots.splice(0).map((root) => rm(root, { recursive: true, force: true })));
 });
 
-const connections: Array<{ client: Client; server: ReturnType<typeof createDohcMcpServer> }> = [];
-afterEach(async () => {
-  await Promise.all(
-    connections.splice(0).map(async ({ client, server }) => {
-      await client.close();
-      await server.close();
-    }),
-  );
-});
-
-async function connectedToolNames(
-  ctx: ToolContext,
-  clientName = "test",
-): Promise<{ names: string[]; client: Client }> {
-  const server = createDohcMcpServer(ctx);
-  const [clientTransport, serverTransport] = InMemoryTransport.createLinkedPair();
-  const client = new Client({ name: clientName, version: "0.0.0" });
-  await Promise.all([server.connect(serverTransport), client.connect(clientTransport)]);
-  connections.push({ client, server });
+async function connectedToolNames(ctx: ToolContext, clientName = "test") {
+  const { client, close } = await connectInMemory(ctx, clientName, "0.0.0");
+  onTestFinished(close);
   const listed = await client.listTools();
   return { names: listed.tools.map((tool) => tool.name), client };
 }
 
-it.each(["🌍clair"])("reads %s across the default file window", async (tail) => {
+it("reads a split emoji across the default file window", async () => {
+  const tail = "🌍clair";
   const root = await workspaceRoot();
   const path = "text.txt";
   const prefix = "a".repeat(1024 * 1024 - 1);
@@ -216,8 +200,10 @@ describe("share-level tool profiles", () => {
 
   it("offers only the tools named with --tool", async () => {
     const ctx = parseArgs(["--workspace", "/w", "--home", "/h", "--tool", "dohc_reply_to_chat"]);
-    expect(ctx.tools).toEqual(new Set(["dohc_reply_to_chat"]));
-    expect((await connectedToolNames(ctx)).names).toEqual(["dohc_reply_to_chat"]);
+    const { names, client } = await connectedToolNames(ctx);
+    expect(names).toEqual(["dohc_reply_to_chat"]);
+    expect(client.getInstructions()).toContain("dohc_reply_to_chat");
+    expect(client.getInstructions()).not.toMatch(/dohc_read_chat|dohc_wait_for_messages/);
     const view = parseArgs([
       "--share-access",
       "view",

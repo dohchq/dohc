@@ -2,10 +2,8 @@ import { createHash } from "node:crypto";
 import { join } from "node:path";
 import {
   AutomationCreationCommitted,
-  runCollectionRecordCreation,
   type CollectionRecordEditAdapter,
   type CollectionRecordEditContext,
-  type CreateCollectionRecordInput,
   type RecordEditSession,
 } from "@dohc/automation-executor/collection-record-edits";
 import { isIdempotencyKeyReuseRefusal } from "@dohc/workspace-engine-client";
@@ -90,30 +88,4 @@ export function desktopRecordEditContext(host: DesktopRecordEditHost): Collectio
     onRecordsChanged: host.onCaptureSettled,
     signal,
   };
-}
-
-/**
- * A person's request to create a record by hand. The person is read when the
- * request arrives, before it waits for its workspace and engine capture.
- */
-export async function createRecordByHand<Operation>(
-  input: Omit<CreateCollectionRecordInput, "author">,
-  host: {
-    author: CreateCollectionRecordInput["author"];
-    localPerson(): Promise<LocalPersonAuthor>;
-    withWorkspaceOperation<T>(work: (operation: Operation) => Promise<T>): Promise<T>;
-    editContext(
-      operation: Operation,
-      person: LocalPersonAuthor,
-    ): Promise<CollectionRecordEditContext>;
-  },
-): ReturnType<typeof runCollectionRecordCreation> {
-  const person = await host.localPerson();
-  return runCollectionRecordCreation(
-    (work) =>
-      host.withWorkspaceOperation(async (operation) =>
-        work(await host.editContext(operation, person)),
-      ),
-    { ...input, author: host.author },
-  );
 }

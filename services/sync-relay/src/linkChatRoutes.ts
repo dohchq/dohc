@@ -1,7 +1,7 @@
 import { readBoundedJson, type TokenBucketLimiter } from "@dohc/service-http";
 import { LINK_SECRET_PATTERN } from "@dohc/security-contract/wire-patterns";
 import type { RefreshMentionAccountNames } from "./accountDisplayName";
-import type { DiscussionActivityHub } from "./discussionActivity";
+import { releaseWaitSlot, type DiscussionActivityHub } from "./discussionActivity";
 import { badRequest, notFound, relayError } from "./errors";
 import { linkRefusal } from "./linkRefusal";
 import { isAgentRequest, type LinkAuthorityResolver, type LinkJsonResponse } from "./linkAuthority";
@@ -83,6 +83,7 @@ export function refusePost(
     case "rate-limit":
       throw relayError("link_read_rate_limited");
     case "principal-limit":
+      return linkRefusal("link_full");
     case "lifetime-limit":
     case "share-limit":
       throw relayError("discussion_limit_reached", "chat message limit reached");
@@ -135,11 +136,6 @@ export function createLinkChatRoutes(options: {
   const { storage } = options;
   const followsByWorkspace = new Map<string, number>();
   const followsByGrant = new Map<string, number>();
-  const release = (counts: Map<string, number>, key: string) => {
-    const count = (counts.get(key) ?? 1) - 1;
-    if (count === 0) counts.delete(key);
-    else counts.set(key, count);
-  };
   // Who posts comes from the capability and the profile secret alone. The
   // request names no workspace, share, grant or author, and an account
   // cookie is refused, so it can never change who the author is.
@@ -314,7 +310,7 @@ export function createLinkChatRoutes(options: {
       return respond(
         await readSharedChannelPage({
           storage,
-          resolver: options.reads.chatResolverFor(share.workspaceId),
+          resolver: () => options.reads.chatResolverFor(share.workspaceId),
           workspaceId: share.workspaceId,
           shareId: share.shareId,
           channelWireId,
@@ -323,6 +319,14 @@ export function createLinkChatRoutes(options: {
             const fresh = current().effectiveSelector;
             if (fresh.channelWireId !== channelWireId) throw notFound();
             return fresh;
+          },
+          // Each window costs what the visitor's own request for it would.
+          admitWindow: () => {
+            const now = options.nowMs();
+            return (
+              limiters.capability.allow(capability.callerKey, now) &&
+              limiters.grant.allow(capability.grantId, now)
+            );
           },
           activity: options.activity,
           waiter: `link:${capability.callerKey}`,
@@ -334,8 +338,8 @@ export function createLinkChatRoutes(options: {
       );
     } finally {
       if (following) {
-        release(followsByWorkspace, share.workspaceId);
-        release(followsByGrant, capability.grantId);
+        releaseWaitSlot(followsByWorkspace, share.workspaceId);
+        releaseWaitSlot(followsByGrant, capability.grantId);
       }
     }
   };

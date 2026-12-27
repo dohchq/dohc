@@ -1,6 +1,6 @@
 import type { DesktopDatasetRequest } from "@dohc/cli/dataset";
-import { createHash } from "node:crypto";
 import { parseDatasetPath, type DatasetDescription } from "@dohc/security-contract/dataset";
+import { sha256Hex } from "@dohc/workspace-core/hash";
 import type { VersionedLiveAdapter } from "@dohc/workspace-engine-client";
 import { isWorkspaceVisibilityPolicyPath } from "../ipc/bridgeContract";
 
@@ -60,7 +60,7 @@ function addresses(adapter: Adapter, workspaceId: string, versionId: string, sig
   const cached = catalogs.get(key);
   if (cached) return cached.value;
   // Concurrent callers share the read, but retain their own cancellation checks.
-  const value = readAddresses(adapter, workspaceId, versionId, new AbortController().signal);
+  const value = readAddresses(adapter, workspaceId, versionId);
   const entry = { workspaceId, value };
   catalogs.set(key, entry);
   if (catalogs.size > 32) catalogs.delete(catalogs.keys().next().value!);
@@ -70,17 +70,10 @@ function addresses(adapter: Adapter, workspaceId: string, versionId: string, sig
   return value;
 }
 
-async function readAddresses(
-  adapter: Adapter,
-  workspaceId: string,
-  versionId: string,
-  signal: AbortSignal,
-) {
-  signal.throwIfAborted();
+async function readAddresses(adapter: Adapter, workspaceId: string, versionId: string) {
   const files = (await adapter.listTextFileMetadata({ workspaceId, versionId })).filter((file) =>
     isDatasetDescriptor(file.path),
   );
-  signal.throwIfAborted();
   const result = new Map<string, Address>();
   const changed = files.filter((file) => {
     if (file.hasYdocMarker) {
@@ -97,6 +90,7 @@ async function readAddresses(
     }
     return true;
   });
+  const signal = new AbortController().signal;
   for (let offset = 0; offset < changed.length; offset += 128) {
     const paths = changed.slice(offset, offset + 128).map((file) => file.path);
     const metadata = await adapter.captureSourceMetadata({
@@ -107,7 +101,6 @@ async function readAddresses(
       signal,
     });
     const captured = await adapter.hydrateCapturedSources(metadata, signal);
-    signal.throwIfAborted();
     if (
       metadata.workspaceId !== workspaceId ||
       metadata.versionId !== versionId ||
@@ -115,10 +108,7 @@ async function readAddresses(
     )
       throw Error("The Collection files changed. Refresh Collections.");
     for (const file of captured) {
-      if (
-        !paths.includes(file.path) ||
-        createHash("sha256").update(file.bytes).digest("hex") !== file.sha256
-      )
+      if (!paths.includes(file.path) || sha256Hex(file.bytes) !== file.sha256)
         throw Error("The Collection files changed. Refresh Collections.");
       let datasetId: string | null = null;
       try {

@@ -24,10 +24,6 @@ export function collectionsWaitingMessage(waiting: Waiting): string {
 // when the person returns.
 const shownWaits = new Map<string, { waiting: Waiting; dismissed: boolean }>();
 
-export function forgetCollectionsWaitingNoticesForTests(): void {
-  shownWaits.clear();
-}
-
 // Collection updates wait for a pull that has not finished. A wait toasts
 // once, and a later report replaces its row. Each change of state toasts
 // again, such as the reopen after a pause failing. The wait ending, when sync

@@ -1,4 +1,4 @@
-import { useMouseBackButton } from "./useMouseBackButton";
+import { useEscapeBack, useMouseBackButton } from "./useMouseBackButton";
 import { isComposingKey } from "./ui/keys";
 import { useRequestSequence } from "./useRequestSequence";
 import { isCloudSyncFolderCancelled } from "../ipc/errorWords";
@@ -7,6 +7,7 @@ import { ipcErrorMessage } from "./ipcError";
 import { ArrowLeft } from "lucide-react";
 import { useEffect, useRef, useState, type KeyboardEvent } from "react";
 import { bridge } from "./bridge";
+import { displayPath } from "./NewWorkspaceCard";
 import { CloudLogin } from "./CloudLogin";
 import { CloudAccountRow } from "./settings/CloudAccountRow";
 import { SyncedHomesList } from "./settings/SyncedHomesList";
@@ -33,14 +34,6 @@ const CODE_ERROR = "Choose a home or enter a workspace code.";
 const PASSPHRASE_ERROR = "Enter the protected-file passphrase.";
 const WRONG_PASSPHRASE_ERROR = "That passphrase did not unlock the protected files.";
 
-function isWindows(): boolean {
-  return bridge().platform === "win32";
-}
-
-function displayPath(path: string): string {
-  return isWindows() ? path.replaceAll("/", "\\") : path;
-}
-
 export function JoinSyncedWorkspace(
   props: {
     onWorkspaceReady: (workspace: Workspace) => void;
@@ -65,7 +58,6 @@ export function JoinSyncedWorkspace(
   const [downloaded, setDownloaded] = useState<number | null>(null);
   const [picking, setPicking] = useState(false);
   const [codeTouched, setCodeTouched] = useState(false);
-  const [passphraseTouched, setPassphraseTouched] = useState(false);
   const [fieldErrors, setFieldErrors] = useState<FieldErrors>({});
   const [error, setError] = useState<string | null>(null);
   useMouseBackButton(joining ? undefined : props.onBack);
@@ -138,10 +130,7 @@ export function JoinSyncedWorkspace(
       if (phase === "ready" && settled) checkSession();
     });
     checkSession();
-    return () => {
-      unsubscribe();
-      sessionRef.next();
-    };
+    return unsubscribe;
   }, []);
 
   useEffect(() => {
@@ -166,19 +155,7 @@ export function JoinSyncedWorkspace(
     if (needsPassphrase) passphraseField.current?.focus();
   }, [needsPassphrase]);
 
-  const onBackRef = useRef(props.onBack);
-  onBackRef.current = props.onBack;
-  useEffect(() => {
-    if (joining) return;
-    const onKeyDown = (event: globalThis.KeyboardEvent) => {
-      if (event.key !== "Escape" || event.defaultPrevented || isComposingKey(event)) return;
-      if (document.documentElement.dataset.menuOpen !== undefined) return;
-      event.preventDefault();
-      onBackRef.current();
-    };
-    window.addEventListener("keydown", onKeyDown);
-    return () => window.removeEventListener("keydown", onKeyDown);
-  }, [joining]);
+  useEscapeBack(props.onBack, joining);
 
   function setFieldError(field: keyof FieldErrors, message: string | undefined) {
     setFieldErrors((errors) => ({ ...errors, [field]: message }));
@@ -191,7 +168,6 @@ export function JoinSyncedWorkspace(
     setNeedsPassphrase(false);
     setRecoveryNote(null);
     setPassphrase("");
-    setPassphraseTouched(false);
     setFieldErrors({});
     setError(null);
   }
@@ -215,7 +191,6 @@ export function JoinSyncedWorkspace(
   async function join() {
     if (joining || picking || gate.kind !== "signed-in") return;
     setCodeTouched(true);
-    if (needsPassphrase) setPassphraseTouched(true);
     const found: FieldErrors = {
       code: code.trim() ? undefined : CODE_ERROR,
       passphrase: !needsPassphrase || passphrase ? undefined : PASSPHRASE_ERROR,
@@ -419,13 +394,11 @@ export function JoinSyncedWorkspace(
                 spellCheck={false}
                 readOnly={joining}
                 onChange={(event) => {
-                  setPassphraseTouched(true);
                   setPassphrase(event.currentTarget.value);
                   setFieldError("passphrase", undefined);
                 }}
                 // Adds only the empty error: one that failed to unlock stays until edited.
                 onBlur={() => {
-                  if (!passphraseTouched && !passphrase) return;
                   if (!passphrase) setFieldError("passphrase", PASSPHRASE_ERROR);
                 }}
                 aria-invalid={fieldErrors.passphrase ? true : undefined}

@@ -9,10 +9,10 @@ import type {
 import { useWorkspaceQuery } from "../workspace/useWorkspaceQuery";
 import { useWorkspaceSession } from "../workspace/workspaceSession";
 
-const keyOf = (target: StopAndRestoreTarget): string =>
+export const keyOf = (target: StopAndRestoreTarget): string =>
   target.kind === "person" ? `person:${target.userId}` : `link:${target.grantId}`;
 
-type Restored = Extract<StopAndRestoreResult, { status: "restored" }>;
+export type Restored = Extract<StopAndRestoreResult, { status: "restored" }>;
 type Receipt = Restored["restored"][number];
 
 interface RunTotals {
@@ -21,12 +21,13 @@ interface RunTotals {
   otherKept: number;
 }
 
+const NO_RUNS: RunTotals = { runsUndone: 0, fieldsMissing: 0, otherKept: 0 };
 interface Shown {
   result: Restored;
   undone: boolean;
 }
 
-const otherKept = (result: Restored): number =>
+export const otherKept = (result: Restored): number =>
   result.runChangesKept - result.keptFields.length - result.fieldsMissing;
 
 export function useStopAndRestore(
@@ -66,18 +67,10 @@ export function useStopAndRestore(
         receipts.current.set(id(forWorkspace, target), list);
       },
       runs: (forWorkspace: string, target: StopAndRestoreTarget): RunTotals =>
-        runs.current.get(id(forWorkspace, target)) ?? {
-          runsUndone: 0,
-          fieldsMissing: 0,
-          otherKept: 0,
-        },
+        runs.current.get(id(forWorkspace, target)) ?? NO_RUNS,
       addRuns: (forWorkspace: string, target: StopAndRestoreTarget, more: RunTotals): RunTotals => {
         initialized.current.add(id(forWorkspace, target));
-        const before = runs.current.get(id(forWorkspace, target)) ?? {
-          runsUndone: 0,
-          fieldsMissing: 0,
-          otherKept: 0,
-        };
+        const before = runs.current.get(id(forWorkspace, target)) ?? NO_RUNS;
         const after = {
           runsUndone: before.runsUndone + more.runsUndone,
           fieldsMissing: before.fieldsMissing + more.fieldsMissing,

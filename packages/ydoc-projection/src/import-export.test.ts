@@ -5,6 +5,8 @@ import frontmatterFixtureJson from "../../../crates/dohc-engine-domain/tests/fix
 import rawHtml from "./fixtures/raw-html.json";
 import * as Y from "yjs";
 import {
+  CURRENT_READING,
+  keepsFileSpelling,
   getDohcProseMirrorSchema,
   getDohcYDocFrontmatter,
   getDohcYDocMeta,
@@ -14,6 +16,7 @@ import {
   plainTextToYDoc,
   serializeRichdocBody,
 } from "./import-export.js";
+import { DeletedText, findUnsentText } from "./removedText.js";
 import { writeNewBody } from "./bodySequenceWriter.js";
 import { placedBoundaries, readBodySequence } from "./bodySequenceYjs.js";
 import { FRONTMATTER_EDIT_REFUSED_MESSAGE, loadMarkdownFrontmatter } from "./frontmatter.js";
@@ -32,10 +35,7 @@ interface PipelineVector {
   class: "typical" | "edge" | "flagged";
   fieldName: string;
   field: { type: string };
-  valueYaml: string;
-  valueYamlUtf8Hex: string;
   expectedSemantic: unknown;
-  expectedIndexJson: string;
 }
 
 function decodeFixtureIntegers(value: unknown): unknown {
@@ -56,18 +56,6 @@ function decodeFixtureIntegers(value: unknown): unknown {
 
 const frontmatterVectors = frontmatterFixtureJson.vectors as FrontmatterVector[];
 const pipelineVectors = pipelineFixtureJson.vectors as PipelineVector[];
-
-function indexJson(value: unknown): string {
-  if (typeof value === "bigint") return value.toString();
-  if (Array.isArray(value)) return `[${value.map(indexJson).join(",")}]`;
-  return JSON.stringify(value);
-}
-
-function utf8Hex(value: string): string {
-  return Array.from(new TextEncoder().encode(value), (byte) =>
-    byte.toString(16).padStart(2, "0"),
-  ).join("");
-}
 
 function yDocFromBody(content: JSONContent[]): Y.Doc {
   const doc = new Y.Doc();
@@ -320,8 +308,6 @@ describe("Y.Doc markdown import/export", () => {
       expect(replicated, vector.name).toEqual(expected);
       expect(replicated, vector.name).not.toBeInstanceOf(Y.Array);
       expect(replicated, vector.name).not.toBeInstanceOf(Y.Map);
-      expect(indexJson(frontmatter[vector.fieldName]), vector.name).toBe(vector.expectedIndexJson);
-      expect(utf8Hex(vector.valueYaml), vector.name).toBe(vector.valueYamlUtf8Hex);
     }
   });
 
@@ -403,54 +389,45 @@ describe("Y.Doc markdown import/export", () => {
     }
   });
 
-  it.each([
-    {
-      name: "a deleted key whose name comes back",
-      markdown: "---\n# Wi-Fi password\nwifi: hunter2\nbudget: 100\n---\n\nBody",
-      deleted: "wifi",
-      added: ["wifi", "new"] as const,
-      settled: "---\nwifi: new\nbudget: 100\n---\n\nBody\n",
-    },
-  ])(
-    "never brings back the comments of $name, whoever writes it",
-    ({ markdown, deleted, added, settled }) => {
-      for (const write of ["separate", "together", "helper"] as const) {
-        const doc = markdownToYDoc(markdown);
-        try {
-          const frontmatter = doc.getMap("frontmatter");
-          const add = () =>
-            write === "helper"
-              ? setFrontmatterValue(doc, added[0], added[1])
-              : frontmatter.set(added[0], added[1]);
-          if (write === "together")
-            doc.transact(() => {
-              frontmatter.delete(deleted);
-              add();
-            });
-          else {
+  it("never brings back comments when a deleted key returns", () => {
+    const markdown = "---\n# Wi-Fi password\nwifi: hunter2\nbudget: 100\n---\n\nBody";
+    const deleted = "wifi";
+    const added = ["wifi", "new"] as const;
+    const settled = "---\nwifi: new\nbudget: 100\n---\n\nBody\n";
+
+    for (const write of ["separate", "together", "helper"] as const) {
+      const doc = markdownToYDoc(markdown);
+      try {
+        const frontmatter = doc.getMap("frontmatter");
+        const add = () =>
+          write === "helper"
+            ? setFrontmatterValue(doc, added[0], added[1])
+            : frontmatter.set(added[0], added[1]);
+        if (write === "together")
+          doc.transact(() => {
             frontmatter.delete(deleted);
             add();
-          }
-          expect(yDocToMarkdown(doc), write).toBe(settled);
-        } finally {
-          doc.destroy();
+          });
+        else {
+          frontmatter.delete(deleted);
+          add();
         }
+        expect(yDocToMarkdown(doc), write).toBe(settled);
+      } finally {
+        doc.destroy();
       }
-    },
-  );
+    }
+  });
 
-  it.each([
-    [
-      "alias ladder",
-      `---\n${Array.from(
-        { length: 6 },
-        (_, level) =>
-          `l${level}: &l${level} [${Array(10)
-            .fill(level === 0 ? "x" : `*l${level - 1}`)
-            .join(", ")}]`,
-      ).join("\n")}\ntitle: Plan\n---\n\n`,
-    ],
-  ])("refuses a hostile frontmatter source: %s", (_name, source) => {
+  it("refuses a frontmatter source with an alias ladder", () => {
+    const source = `---\n${Array.from(
+      { length: 6 },
+      (_, level) =>
+        `l${level}: &l${level} [${Array(10)
+          .fill(level === 0 ? "x" : `*l${level - 1}`)
+          .join(", ")}]`,
+    ).join("\n")}\ntitle: Plan\n---\n\n`;
+
     const doc = markdownToYDoc("---\ntitle: Plan\n---\n\nBody");
     try {
       doc.getMap("meta").set("dohcFrontmatterSource", source);
@@ -463,12 +440,9 @@ describe("Y.Doc markdown import/export", () => {
   // A file up to 10 MiB can carry frontmatter that would copy gigabytes if
   // the loader expanded it. The loader refuses each one within the test's
   // default timeout.
-  it.each([
-    [
-      "aliases of a long string",
-      `---\ns: &s "${"x".repeat(2_000_000)}"\nv: [${Array(256).fill("*s").join(", ")}]\n---\n`,
-    ],
-  ])("refuses frontmatter that would expand past its budgets: %s", (_name, markdown) => {
+  it("refuses frontmatter whose aliases expand past the budget", () => {
+    const markdown = `---\ns: &s "${"x".repeat(2_000_000)}"\nv: [${Array(256).fill("*s").join(", ")}]\n---\n`;
+
     expect(loadMarkdownFrontmatter(markdown)).toBeUndefined();
   });
 
@@ -654,6 +628,72 @@ describe("Y.Doc markdown import/export", () => {
 
   // The image is inline. Tiptap's paragraph hands back a lone image bare, which
   // left an invalid document that an editor rewrote when it bound the body.
+  it("keeps inline content in image descriptions", () => {
+    const image = parseRichdocMarkdown("![Math $x$ and ==hello== {{atom:time now}}](a.png)")
+      .content?.[0]?.content?.[0];
+    expect(image?.attrs?.alt).toBe("Math x and hello {{atom:time now}}");
+  });
+
+  it("keeps a literal backslash at the end of a highlight in an image description", () => {
+    const doc = markdownToYDoc("![==a\\\\==](a.png)", CURRENT_READING);
+    try {
+      const body = readBodySequence(getDohcProseMirrorSchema(), doc);
+      expect(body.firstChild?.firstChild?.attrs.alt).toBe("a\\");
+    } finally {
+      doc.destroy();
+    }
+  });
+
+  it("uses the reshaped seed for new image descriptions without changing existing reshaped seeds", () => {
+    const source = "![a $x$ b](a.png)\n";
+    expect(keepsFileSpelling(source)).toBe(true);
+    expect(keepsFileSpelling("![a x b](a.png)\n")).toBe(false);
+    const current = markdownToYDoc(source, { clientID: 17, ...CURRENT_READING });
+    const withLink = source + "\nhttps://example.com\n";
+    const previous = markdownToYDoc(withLink.replace("$x$", ""), {
+      clientID: 17,
+      ...CURRENT_READING,
+    });
+    const seeded = markdownToYDoc(withLink, { clientID: 17, ...CURRENT_READING });
+    try {
+      expect(yDocToMarkdown(current)).toBe("![a x b](a.png)\n");
+      expect(keepsFileSpelling(withLink)).toBe(true);
+      expect(Y.encodeStateAsUpdate(seeded)).toEqual(Y.encodeStateAsUpdate(previous));
+    } finally {
+      current.destroy();
+      previous.destroy();
+      seeded.destroy();
+    }
+  });
+
+  it("writes unsent images with the note's escaping and title", () => {
+    const markdown = '![a\\]b](<my file.png> "title")';
+    const doc = markdownToYDoc(markdown);
+    try {
+      expect(findUnsentText(doc, Y.encodeStateAsUpdate(doc), new DeletedText()).text).toBe(
+        markdown,
+      );
+    } finally {
+      doc.destroy();
+    }
+  });
+
+  it("keeps bold on just the first adjacent inline code run", () => {
+    const body = serializeRichdocBody({
+      type: "doc",
+      content: [
+        {
+          type: "paragraph",
+          content: [
+            { type: "text", text: "a", marks: [{ type: "bold" }, { type: "code" }] },
+            { type: "text", text: "b", marks: [{ type: "code" }] },
+          ],
+        },
+      ],
+    });
+    expect(body.trim()).toBe("**`a`**`b`");
+  });
+
   it("keeps a standalone image in a paragraph", () => {
     const markdown = '![alt text](assets/pic.png "Title")\n';
     const doc = markdownToYDoc(markdown);

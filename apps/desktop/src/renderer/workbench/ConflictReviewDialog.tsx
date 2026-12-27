@@ -1,3 +1,4 @@
+import { documentWords } from "@dohc/interface-words/documents";
 import { fileDisplayName } from "@dohc/workspace-contracts/kinds";
 import { ChevronDown, FileArchive, FileText, Hourglass } from "lucide-react";
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
@@ -30,6 +31,8 @@ const CHANGED_BEFORE_CHOICE =
 
 const shownPath = (path: string) =>
   `${path.slice(0, path.lastIndexOf("/") + 1)}${fileDisplayName(path)}`;
+
+type OpenHistory = (path: string) => void;
 
 type ConflictPage = Awaited<ReturnType<ReturnType<typeof bridge>["listWorkspaceVersionConflicts"]>>;
 
@@ -205,8 +208,15 @@ function ConflictResolver(props: {
   onDraft: (conflictId: string, draft: WorkspaceVersionConflict | null) => void;
   onResolved: (remaining: ResolveWorkspaceVersionConflictResult) => void;
   onStale?: () => void;
+  onOpenHistory?: OpenHistory;
 }) {
-  const { closed, conflict, expanded, onDraft, workspaceId } = props;
+  const { closed, conflict, expanded, onDraft, onOpenHistory, workspaceId } = props;
+  const asksAboutNote =
+    conflict.origin === "sync" &&
+    conflict.currentText !== null &&
+    conflict.incomingText !== null &&
+    conflict.incomingPath === null &&
+    conflict.path.endsWith(".md");
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [combined, setCombined] = useState<string | null>(null);
@@ -277,15 +287,15 @@ function ConflictResolver(props: {
   // at its last good content and names the size the user tried. Opening the
   // box is the one place that clears the last refusal; the warning only
   // renders inside the box, so a clear on Cancel would be dead code.
-  const startCombine = useCallback((seed: string, answers: string | undefined) => {
+  function startCombine(seed: string, answers: string | undefined) {
     setRefusedBytes(null);
     setCombined(seed);
     setCombineStart(seed);
     setCombinedReviewId(answers);
     setRefusedConflict(null);
-  }, []);
+  }
 
-  const onCombinedChange = useCallback((next: string) => {
+  function onCombinedChange(next: string) {
     const change = applyCombinedChange(next);
     if (!change.accepted) {
       setRefusedBytes(change.refusedBytes);
@@ -293,87 +303,71 @@ function ConflictResolver(props: {
     }
     setRefusedBytes(null);
     setCombined(change.text);
-  }, []);
+  }
 
-  const resolve = useCallback(
-    async (
-      resolution:
-        | { kind: "keep-current" }
-        | { kind: "keep-incoming" }
-        | { kind: "keep-combined"; text: string },
-    ) => {
-      const answers = resolution.kind === "keep-combined" ? combinedReviewId : reviewId;
-      const token = liveToken.next();
-      setBusy(true);
-      setError(null);
-      let releaseOperation: (() => void) | null = null;
-      // Main closes the open documents before it resolves, so once the
-      // resolve has started, a failure reopens the editors too, as a failed
-      // switch does.
-      let resolveIssued = false;
-      try {
-        releaseOperation = await props.beginLineageOperation();
-        if (!liveToken.isCurrent(token)) return;
-        resolveIssued = true;
-        const result = await bridge().resolveWorkspaceVersionConflict({
-          workspaceId,
-          conflictId: conflict.conflictId,
-          resolution,
-          ...(answers === undefined ? {} : { reviewId: answers }),
-          ...(props.pair ? { pair: props.pair } : {}),
-        });
-        props.onWorkspaceStateChanged();
-        if (!liveToken.isCurrent(token)) return;
-        onDraft(conflict.conflictId, null);
-        props.onResolved(result);
-      } catch (caught) {
-        if (resolveIssued) props.onWorkspaceStateChanged();
-        if (!liveToken.isCurrent(token)) return;
-        const stale = isConflictStaleTarget(caught);
-        if (stale) {
-          if (resolution.kind === "keep-combined") {
-            if (answers === reviewId) setRefusedConflict(conflict);
-            else setCombinedReviewId(reviewId);
-          }
-          props.onStale?.();
+  async function resolve(
+    resolution:
+      | { kind: "keep-current" }
+      | { kind: "keep-incoming" }
+      | { kind: "keep-combined"; text: string },
+  ) {
+    const answers = resolution.kind === "keep-combined" ? combinedReviewId : reviewId;
+    const token = liveToken.next();
+    setBusy(true);
+    setError(null);
+    let releaseOperation: (() => void) | null = null;
+    // Main closes the open documents before it resolves, so once the
+    // resolve has started, a failure reopens the editors too, as a failed
+    // switch does.
+    let resolveIssued = false;
+    try {
+      releaseOperation = await props.beginLineageOperation();
+      if (!liveToken.isCurrent(token)) return;
+      resolveIssued = true;
+      const result = await bridge().resolveWorkspaceVersionConflict({
+        workspaceId,
+        conflictId: conflict.conflictId,
+        resolution,
+        ...(answers === undefined ? {} : { reviewId: answers }),
+        ...(props.pair ? { pair: props.pair } : {}),
+      });
+      props.onWorkspaceStateChanged();
+      if (!liveToken.isCurrent(token)) return;
+      onDraft(conflict.conflictId, null);
+      props.onResolved(result);
+    } catch (caught) {
+      if (resolveIssued) props.onWorkspaceStateChanged();
+      if (!liveToken.isCurrent(token)) return;
+      const stale = isConflictStaleTarget(caught);
+      if (stale) {
+        if (resolution.kind === "keep-combined") {
+          if (answers === reviewId) setRefusedConflict(conflict);
+          else setCombinedReviewId(reviewId);
         }
-        const error =
-          readError(caught).refusal === "synced-deletion"
-            ? new SyncedDeletionRevivalError(conflict.path, { cause: caught })
-            : conflict.origin === "sync" &&
-                conflict.contentKind === "text" &&
-                conflict.currentText !== null &&
-                conflict.incomingText === null &&
-                answers === undefined &&
-                stale
-              ? new SyncedDeletionStaleError(conflict.path, { cause: caught })
-              : caught;
-        setError(
-          stale && answers !== undefined
-            ? CHANGED_BEFORE_CHOICE
-            : (readError(error).title ??
-                ipcErrorMessage(error, "dohc could not apply that choice.")),
-        );
-        props.onError?.("dohc could not apply that choice.", error);
-        setBusy(false);
-      } finally {
-        releaseOperation?.();
+        props.onStale?.();
       }
-    },
-    [
-      conflict,
-      reviewId,
-      combinedReviewId,
-      onDraft,
-      props.beginLineageOperation,
-      props.onError,
-      props.onResolved,
-      props.onStale,
-      props.onWorkspaceStateChanged,
-      props.pair,
-      workspaceId,
-    ],
-  );
+      const error =
+        readError(caught).refusal === "synced-deletion"
+          ? new SyncedDeletionRevivalError(conflict.path, { cause: caught })
+          : conflict.origin === "sync" &&
+              conflict.contentKind === "text" &&
+              conflict.currentText !== null &&
+              conflict.incomingText === null &&
+              answers === undefined &&
+              stale
+            ? new SyncedDeletionStaleError(conflict.path, { cause: caught })
+            : caught;
+      setError(
+        stale && answers !== undefined
+          ? CHANGED_BEFORE_CHOICE
+          : (readError(error).title ?? ipcErrorMessage(error, "dohc could not apply that choice.")),
+      );
+      props.onError?.("dohc could not apply that choice.", error);
+      setBusy(false);
+    } finally {
+      releaseOperation?.();
+    }
+  }
 
   return (
     <section
@@ -428,7 +422,7 @@ function ConflictResolver(props: {
           value={combined ?? ""}
           readOnly
           rows={6}
-          className="mt-2 w-full resize-y rounded-md border border-line bg-bg px-2 py-1.5 font-mono text-[11px] leading-4 text-ink dohc-focus-input"
+          className="mt-2 w-full resize-y rounded-md border border-line bg-bg px-2 py-1.5 font-mono text-[11px] leading-4 text-ink"
         />
       ) : null}
       {expanded && !closed ? (
@@ -442,6 +436,22 @@ function ConflictResolver(props: {
               A newer version from another computer is waiting. It comes in after you resolve this
               conflict.
             </p>
+          ) : null}
+          {asksAboutNote && onOpenHistory ? (
+            <div
+              data-testid="version-conflict-own-text"
+              className="mb-2 flex flex-wrap items-center gap-2 text-[12px] leading-4 text-muted"
+            >
+              {documentWords.ownTextInHistory}
+              <SecondaryButton
+                size="compact"
+                type="button"
+                data-testid="version-conflict-open-history"
+                onClick={() => onOpenHistory(conflict.path)}
+              >
+                {documentWords.openHistory}
+              </SecondaryButton>
+            </div>
           ) : null}
           {isBinary ? (
             <div
@@ -517,7 +527,7 @@ function ConflictResolver(props: {
                 disabled={busy}
                 rows={6}
                 onChange={(event) => onCombinedChange(event.target.value)}
-                className="w-full resize-y rounded-md border border-line bg-bg px-2 py-1.5 font-mono text-[11px] leading-4 text-ink dohc-focus-input"
+                className="w-full resize-y rounded-md border border-line bg-bg px-2 py-1.5 font-mono text-[11px] leading-4 text-ink"
               />
               {refusedBytes !== null ? (
                 <p
@@ -583,10 +593,7 @@ function ConflictResolver(props: {
 }
 
 // The loaded window of open conflicts, one card each, one of them expanded.
-// Both conflict surfaces render through this: the merge dialog and
-// the standalone review dialog. The window is one or more engine pages:
-// "Show more files" fetches the next page, and resolving replaces
-// the window with the first page of what remains.
+// Show more files appends a page. Resolving a conflict reloads the first page.
 export function ConflictList(props: {
   workspaceId: string;
   onError?: (message: string, cause: unknown) => void;
@@ -605,16 +612,17 @@ export function ConflictList(props: {
   onResolved: (remaining: ResolveWorkspaceVersionConflictResult) => void;
   // Reads the window again after a refusal, because a file in it changed.
   onStale?: () => void;
+  onOpenHistory?: OpenHistory;
 }) {
   // `undefined` means the user has not chosen yet. `null` means the user
   // collapsed the open card, which is a state they are allowed to be in — the
   // two must not be the same value, or closing a card reopens the first one.
-  const [chosenId, setChosenId] = useState<string | null | undefined>(undefined);
+  const [chosen, setChosen] = useState<WorkspaceVersionConflict | null | undefined>(undefined);
   const [loadingMore, setLoadingMore] = useState(false);
   const [loadMoreError, setLoadMoreError] = useState<string | null>(null);
   const { conflicts, onLoadMore, unlistedDrafts } = props;
   const cards = [...unlistedDrafts, ...conflicts];
-  const openId = openConflictId(cards, chosenId);
+  const openId = openConflictId(cards, chosen);
   // The pending flag belongs to the loaded window: when the
   // window changes identity (a resolution replaced it, or a page appended),
   // any in-flight Show more belongs to the old window — clear the flag now
@@ -655,9 +663,10 @@ export function ConflictList(props: {
           expanded={conflict.conflictId === openId}
           closed={props.closedIds.includes(conflict.conflictId)}
           onDraft={props.onDraft}
-          onToggle={() => setChosenId(conflict.conflictId === openId ? null : conflict.conflictId)}
+          onToggle={() => setChosen(conflict.conflictId === openId ? null : conflict)}
           onResolved={props.onResolved}
           onStale={props.onStale}
+          onOpenHistory={props.onOpenHistory}
         />
       ))}
       {props.hasMore ? (
@@ -682,10 +691,7 @@ export function ConflictList(props: {
   );
 }
 
-/// The count sentence both conflict surfaces open with. The loaded window may
-/// not be the whole listing: while a continuation is open more
-/// conflicts exist past the window, so the sentence says "more than" — never
-/// a number that could be under the truth.
+// With a continuation the count is only a lower bound, so say "more than".
 export function conflictCountCopy(count: number, hasMore: boolean): string {
   if (hasMore) {
     return count === 1
@@ -695,34 +701,30 @@ export function conflictCountCopy(count: number, hasMore: boolean): string {
   return count === 1 ? "One file has two copies." : `${count} files have two copies.`;
 }
 
-/// Which conflict is expanded. Exported for its own tests: the three states it
-/// distinguishes are not obvious from either call site.
+// Undefined opens the first conflict. Null keeps all cards collapsed.
 export function openConflictId(
-  conflicts: WorkspaceVersionConflict[],
-  chosenId: string | null | undefined,
+  conflicts: Pick<WorkspaceVersionConflict, "conflictId" | "path">[],
+  chosen: Pick<WorkspaceVersionConflict, "conflictId" | "path"> | null | undefined,
 ): string | null {
-  const firstId = conflicts[0]?.conflictId ?? null;
-  if (chosenId === undefined) return firstId;
-  if (chosenId === null) return null;
-  // A resolved conflict leaves the list, so a chosen id that is no longer in
-  // it hands the turn to the next file to decide.
-  return conflicts.some((conflict) => conflict.conflictId === chosenId) ? chosenId : firstId;
+  if (chosen === null) return null;
+  // A conflict whose file changed on either side can come back under a new id.
+  // A resolved one leaves the list, which hands the turn to the next file.
+  const open =
+    conflicts.find(({ conflictId }) => conflictId === chosen?.conflictId) ??
+    conflicts.find(({ path }) => path === chosen?.path) ??
+    conflicts[0];
+  return open?.conflictId ?? null;
 }
 
-// Standalone review of every open conflict. Two machines editing the same file
-// while apart, or a merge closed with "Finish later". Opened from notices or
-// the sync status control; reuses ConflictList so choosing what stays works
-// consistently.
+// Opened from a notice or the sync status control to review remaining conflicts.
 export function ConflictReviewDialog(props: {
   workspaceId: string;
   onError?: (message: string, cause: unknown) => void;
   beginLineageOperation: () => Promise<() => void>;
-  // Pass the version that is active now when this operation set it. The
-  // shell needs the boundary before it can judge answers still in flight,
-  // and a lookup it has to await is a window those answers slip through.
-  // Omit it only when the operation did not change the active version, or
-  // when it failed and nobody knows what stuck.
-  onWorkspaceStateChanged: (activeVersionId?: string) => void;
+  onWorkspaceStateChanged: () => void;
+  onOpenHistory?: OpenHistory;
+  /** Another window is open above this one, and dims for both. */
+  covered?: boolean;
   onClose: () => void;
 }) {
   const { workspaceId } = props;
@@ -984,13 +986,14 @@ export function ConflictReviewDialog(props: {
   // A continuation with an empty window still means open conflicts exist —
   // the empty state and the close discipline must not read it as "all done".
   const anyOpen = conflicts.length > 0 || hasMoreConflicts;
-  // Same close discipline as the merge dialog: while conflicts are open,
-  // closing is explicit only — Escape must not discard a hand-written
-  // combined copy.
+  // Require an explicit close so Escape cannot discard a hand-written combined copy.
   const canCloseByEscape = state.status !== "ready" || (!anyOpen && unlistedDrafts.length === 0);
 
   return (
-    <Overlay onClose={() => (canCloseByEscape ? props.onClose() : undefined)}>
+    <Overlay
+      scrim={!props.covered}
+      onClose={() => (canCloseByEscape ? props.onClose() : undefined)}
+    >
       <div
         data-testid="conflict-review-dialog"
         role="dialog"
@@ -1050,6 +1053,7 @@ export function ConflictReviewDialog(props: {
               ]}
               onResolved={onResolved}
               onStale={() => refreshRef.current?.schedule()}
+              onOpenHistory={props.onOpenHistory}
             />
           ) : null}
         </div>

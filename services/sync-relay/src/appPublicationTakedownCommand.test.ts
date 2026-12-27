@@ -6,10 +6,7 @@ import { dirname, join } from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
 import { promisify } from "node:util";
 import { afterAll, beforeAll, expect, it } from "vitest";
-import {
-  parseAppPublicationCandidate,
-  type AppPublicationCandidate,
-} from "@dohc/security-contract/app-publication";
+import { publicationCandidate } from "./testing/publicationCandidate";
 import { buildRelay } from "../scripts/build.mjs";
 import { initializeRelayDeployment, openRelayDeployment } from "./relayDeployment";
 import { operatorSocketPath } from "./appPublicationOperatorProtocol";
@@ -19,58 +16,20 @@ const limits = { maxFiles: 10, maxMetadataBytes: 16_384, maxBundleBytes: 4 * 102
 const digest = (bytes: Uint8Array | string) => createHash("sha256").update(bytes).digest("hex");
 const script = Buffer.alloc(2 * 1024 * 1024, 65);
 const style = Buffer.from("body { color: red }");
-const candidate = (): AppPublicationCandidate => ({
-  versionId: "main",
-  appRoot: "app",
-  entryPath: "app/index.ts",
-  packageMap: {},
-  sourceRevision: "1".repeat(64),
-  sourceDigest: "2".repeat(64),
-  dependencyLockDigest: "6".repeat(64),
-  bundleDigest: "7".repeat(64),
-  buildDigest: "8".repeat(64),
-  compilerIdentity: { recipe: "closed-esbuild", version: "0.28.1", binarySha256: "3".repeat(64) },
-  inputs: [
-    { path: "app/index.ts", sha256: "4".repeat(64), byteLength: 20 },
-    { path: "shared/util.ts", sha256: "5".repeat(64), byteLength: 10 },
-  ],
-  dependencies: ["app/index.ts", "shared/util.ts"],
-  files: [
-    {
-      path: "bundle.js",
-      sha256: digest(script),
-      byteLength: script.byteLength,
-      contentType: "text/javascript; charset=utf-8",
-    },
-    {
-      path: "bundle.css",
-      sha256: digest(style),
-      byteLength: style.byteLength,
-      contentType: "text/css; charset=utf-8",
-    },
-  ],
-  capabilities: [],
-});
 const owner = { workspaceId: "w", shareId: "s", grantId: "g", generation: 1, ownerUserId: "owner" };
 const request = () => {
-  const value = parseAppPublicationCandidate(candidate(), limits);
-  const recordDigest = (domain: string, value: unknown) => digest(JSON.stringify([domain, value]));
-  value.sourceDigest = recordDigest("dohc-app-source-v2", {
-    entry: value.entryPath,
-    files: value.inputs,
-    packages: Object.entries(value.packageMap),
-  });
-  value.dependencyLockDigest = recordDigest("dohc-app-dependencies-v1", value.inputs);
-  value.bundleDigest = recordDigest("dohc-app-bundle-v1", value.files);
-  value.buildDigest = recordDigest("dohc-app-build-v1", {
-    sourceDigest: value.sourceDigest,
-    dependencyLockDigest: value.dependencyLockDigest,
-    compiler: value.compilerIdentity,
-    bundleDigest: value.bundleDigest,
-  });
   return {
     ...owner,
-    candidate: value,
+    candidate: publicationCandidate({
+      script,
+      style,
+      limits,
+      binarySha256: "3".repeat(64),
+      inputs: [
+        { path: "app/index.ts", sha256: "4".repeat(64), byteLength: 20 },
+        { path: "shared/util.ts", sha256: "5".repeat(64), byteLength: 10 },
+      ],
+    }),
     limits,
     nowMs: 10,
     blobs: [

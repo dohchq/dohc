@@ -22,6 +22,7 @@ use crate::journal::{
 };
 use crate::model::{MAX_PUSH_BATCH_BYTES, push_op_bytes};
 use crate::references::{MomentRefs, VersionCreateRefs, YdocRefs, conflict_open_sides};
+pub(crate) use dohc_engine_domain::received_object_token;
 pub use dohc_engine_domain::work_references::WorkReferenceMapping;
 use dohc_engine_domain::work_references::{
     acknowledge_work_references, defer_work_reference_registrations, learn_work_reference_page,
@@ -55,6 +56,8 @@ const CLAIM_REFUSALS: [(&str, RelayError); 5] = [
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct PushRequest {
+    /// An owner-only probe naming files that will follow their widgets.
+    pub pending_large_files: bool,
     pub work_references: Vec<dohc_engine_domain::work_references::WorkReferenceMapping>,
     pub workspace_id: String,
     pub replication_epoch: String,
@@ -64,11 +67,15 @@ pub struct PushRequest {
     pub ops: Vec<ReplicationEnvelope>,
 }
 
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
+#[serde(rename_all = "camelCase")]
 pub struct PushResponse {
+    #[serde(default)]
     pub registered_references: Vec<String>,
+    #[serde(default)]
     pub settlement_refusals: Vec<SettlementPublicationRefusal>,
     /// Ops the scoped feed refused one at a time. Only a hosted push has any.
+    #[serde(default, rename = "refusals")]
     pub hosted_refusals: Vec<HostedPushRefusal>,
     pub accepted: usize,
     pub inserted: usize,
@@ -144,13 +151,15 @@ pub struct HostedPullResponse {
 }
 
 /// The documents the host may read, under the token that names them.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
+#[serde(rename_all = "camelCase")]
 pub struct HostedScope {
     pub token: String,
     pub documents: Vec<HostedScopeDocument>,
 }
 
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
+#[serde(rename_all = "camelCase")]
 pub struct HostedScopeDocument {
     pub object_id: String,
     pub path: String,
@@ -228,7 +237,8 @@ pub struct EpochRequest {
     pub stream_identity: String,
 }
 
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
+#[serde(rename_all = "camelCase")]
 pub struct EpochResponse {
     pub rotated: bool,
     pub replication_epoch: String,
@@ -243,7 +253,8 @@ pub struct BlobHaveRequest {
     pub sha256s: Vec<String>,
 }
 
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
+#[serde(rename_all = "camelCase")]
 pub struct BlobHaveResponse {
     pub missing: Vec<String>,
 }
@@ -267,6 +278,25 @@ pub struct BlobUploadRequest {
     pub stream_identity: String,
     pub sha256: String,
     pub bytes: Vec<u8>,
+}
+
+/// A file for a relay to put together from its parts.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct FileUploadRequest {
+    pub workspace_id: String,
+    pub replication_epoch: String,
+    pub stream_identity: String,
+    pub version_id: String,
+    pub object_id: String,
+    pub sha256: String,
+    pub parts: FileParts,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct FileUploadResponse {
+    /// The parts to upload before asking again. The relay has the file once
+    /// there are none.
+    pub missing: Vec<String>,
 }
 
 pub const MAX_BLOB_DOWNLOAD_BATCH: usize = 8;
@@ -304,7 +334,8 @@ pub struct BlobDownloadResponse {
 
 /// How a file over the ordinary limit is made of parts. Untrusted until
 /// `put_file_from_parts` has read every one.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
+#[serde(rename_all = "camelCase")]
 pub struct FileParts {
     pub byte_length: u64,
     pub part_sha256s: Vec<String>,
@@ -344,6 +375,8 @@ pub struct KeyEnvelopeDownloadResponse {
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ShareReplicationEnvelope {
+    /// Its place in the owner's log, on an op the relay serves.
+    pub relay_seq: Option<i64>,
     pub origin_id: String,
     pub origin_seq: i64,
     pub op_kind: String,
@@ -480,7 +513,8 @@ pub struct ShareProposalSubmitRequest {
     pub ops: Vec<ShareProposalChange>,
 }
 
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
+#[serde(rename_all = "camelCase")]
 pub struct ShareProposalSubmitResponse {
     pub proposal_id: String,
     pub ops: usize,
@@ -712,6 +746,18 @@ fn bounded_units(value: &str, limit: usize) -> String {
     bounded
 }
 
+impl From<crate::ReplicationRefusal> for ShareViewRefusal {
+    fn from(refusal: crate::ReplicationRefusal) -> Self {
+        Self::new(
+            refusal.origin_id,
+            refusal.origin_seq,
+            &refusal.op_kind,
+            refusal.reason.code(),
+            refusal.reason.message().to_owned(),
+        )
+    }
+}
+
 impl ShareViewRefusal {
     /// Build a refusal whose every field is one the recipient can persist and
     /// read back. Only the op kind can be unusable — the coordinate was
@@ -780,6 +826,9 @@ pub struct ShareViewPullOutcome {
     /// it; one that advanced silently would lose the skip. So it advances,
     /// and the skip is recorded.
     pub pending_cursor: crate::ShareCursor,
+    /// The log ended, and the cursor goes back for comments of files that have
+    /// come since. `has_more` says so too.
+    pub goes_back: bool,
     /// The page's reach signatures, when they differ from the reach the grant
     /// carries. The page then applied nothing and the cursor stays where it
     /// was: the caller reads the reach again before it pulls on.
@@ -848,6 +897,11 @@ pub trait RelayTransport {
         requests
             .into_iter()
             .try_for_each(|request| self.upload_blob(request))
+    }
+    /// Store a file past the ordinary limit from parts that were uploaded as
+    /// blobs.
+    fn upload_file(&self, _req: FileUploadRequest) -> Result<FileUploadResponse, RelayError> {
+        Err(RelayError::LargeFilesUnsupported)
     }
     /// Answers every blob, in order. Files take their time, so for a batch that
     /// is not `likely_small` this may answer only the first ones, at least one:
@@ -1234,6 +1288,11 @@ pub struct PreparedOrdinaryPull {
 }
 
 impl PreparedOrdinaryPull {
+    /// A page can identify a widget without changing any files.
+    pub fn has_work_references(&self) -> bool {
+        !self.reference_page.0.is_empty()
+    }
+
     pub fn pull_token(&self) -> &str {
         &self.pull_token
     }
@@ -1646,11 +1705,13 @@ pub struct PushWorkspaceProgress {
     seed_claims: Option<(Vec<crate::SeedClaim>, bool)>,
     reference_probe: Option<Vec<WorkReferenceMapping>>,
     registered_references: BTreeSet<String>,
+    pub(crate) started: std::time::Instant,
     /// Preparation and uploads leave the rest to the next push from then on.
     prepare_until: std::time::Instant,
     acknowledged: usize,
     confirmed_identity: Option<crate::SyncIdentity>,
-    confirmed_blobs: BTreeSet<String>,
+    pub(crate) relay_content: crate::large_file_upload::RelayContent,
+    pub(crate) large_files: Option<crate::large_file_upload::LargeFilePass>,
     page: Option<PreparedPushPage>,
     batch_size: usize,
     /// Refusals in answers already read, which no later run reads again.
@@ -1659,7 +1720,68 @@ pub struct PushWorkspaceProgress {
     writer_cache_reset_required: bool,
 }
 
+/// The identity that may write to the relay as this workspace.
+pub(crate) fn push_identity(
+    store: &EngineStore,
+    workspace_id: &str,
+) -> Result<crate::SyncIdentity, RelayError> {
+    if store.is_passive() {
+        return Err(local(SyncError::InvalidInput {
+            reason: "passive store cannot write to the relay",
+        }));
+    }
+    let identity = read_sync_identity(store, workspace_id)
+        .map_err(local)?
+        .ok_or(RelayError::IdentityRequired)?;
+    let claim_state: Option<String> = store
+        .read_with(|conn| {
+            conn.query_row(
+                "SELECT claim_state FROM sync_identity WHERE workspace_id=?1",
+                [workspace_id],
+                |row| row.get(0),
+            )
+            .map_err(SyncError::corrupt)
+        })
+        .map_err(local)?;
+    let Some(state) = claim_state else {
+        return Ok(identity);
+    };
+    if state == "pending" {
+        return Err(RelayError::IdentityRequired);
+    }
+    let (_, refusal) = CLAIM_REFUSALS
+        .iter()
+        .find(|(code, _)| *code == state)
+        .ok_or(RelayError::InvalidResponse)?;
+    Err(RelayError::ClaimRefused(Box::new(refusal.clone())))
+}
+
 impl PushWorkspaceProgress {
+    /// Begin a new call in an unfinished scan. Keep refusals and retry
+    /// counts, never proof of upload, a list of files to send or a cursor.
+    /// The first read checks the identity again and forgets an older feed.
+    pub fn take_file_scan(&mut self, previous: &mut Self) {
+        self.confirmed_identity = previous.confirmed_identity.take();
+        self.relay_content.parts_unsupported =
+            std::mem::take(&mut previous.relay_content.parts_unsupported);
+        self.relay_content.refused = std::mem::take(&mut previous.relay_content.refused);
+        self.relay_content.rounds = std::mem::take(&mut previous.relay_content.rounds);
+    }
+
+    /// Forget what another identity's relay has.
+    pub(crate) fn is_for(&mut self, identity: &crate::SyncIdentity) {
+        let is_same = self.confirmed_identity.as_ref().is_some_and(|confirmed| {
+            confirmed.workspace_id == identity.workspace_id
+                && confirmed.replication_epoch == identity.replication_epoch
+                && confirmed.stream_identity == identity.stream_identity
+        });
+        if !is_same {
+            self.relay_content = Default::default();
+            self.large_files = None;
+            self.confirmed_identity = Some(identity.clone());
+        }
+    }
+
     /// Record validated successful responses from this push's transport only.
     pub fn confirm_blob_presence(
         &mut self,
@@ -1675,8 +1797,21 @@ impl PushWorkspaceProgress {
         }) {
             return false;
         }
-        self.confirmed_blobs.extend(sha256s);
+        self.relay_content.blobs.extend(sha256s);
         true
+    }
+
+    /// The same, for content that this push's transport uploaded.
+    pub fn confirm_blob_upload(
+        &mut self,
+        workspace: &str,
+        epoch: &str,
+        stream: &str,
+        sha256: String,
+    ) -> bool {
+        let confirmed = self.confirm_blob_presence(workspace, epoch, stream, [sha256]);
+        self.relay_content.has_sent |= confirmed;
+        confirmed
     }
 
     /// Ends preparation now: the push appends the changes whose files are
@@ -1698,10 +1833,12 @@ impl Default for PushWorkspaceProgress {
             seed_claims: None,
             reference_probe: None,
             registered_references: BTreeSet::new(),
+            started: std::time::Instant::now(),
             prepare_until: std::time::Instant::now() + PUSH_PRE_APPEND_BUDGET,
             acknowledged: 0,
             confirmed_identity: None,
-            confirmed_blobs: BTreeSet::new(),
+            relay_content: Default::default(),
+            large_files: None,
             page: None,
             batch_size: crate::MAX_PUSH_OPS_PER_BATCH,
             refusals: Vec::new(),
@@ -2572,46 +2709,8 @@ impl<T: RelayTransport> RelaySyncClient<T> {
         max_read_bytes: usize,
         progress: &mut PushWorkspaceProgress,
     ) -> Result<SyncPassOutcome, RelayError> {
-        if store.is_passive() {
-            return Err(local(SyncError::InvalidInput {
-                reason: "passive store cannot write to the relay",
-            }));
-        }
-        let identity = read_sync_identity(store, workspace_id)
-            .map_err(local)?
-            .ok_or(RelayError::IdentityRequired)?;
-        let claim_state: Option<String> = store
-            .read_with(|conn| {
-                conn.query_row(
-                    "SELECT claim_state FROM sync_identity WHERE workspace_id=?1",
-                    [workspace_id],
-                    |row| row.get(0),
-                )
-                .map_err(SyncError::corrupt)
-            })
-            .map_err(local)?;
-        if let Some(state) = claim_state {
-            if state == "pending" {
-                return Err(RelayError::IdentityRequired);
-            }
-            let (_, refusal) = CLAIM_REFUSALS
-                .iter()
-                .find(|(code, _)| *code == state)
-                .ok_or(RelayError::InvalidResponse)?;
-            return Err(RelayError::ClaimRefused(Box::new(refusal.clone())));
-        }
-        if !progress
-            .confirmed_identity
-            .as_ref()
-            .is_some_and(|confirmed| {
-                confirmed.workspace_id == identity.workspace_id
-                    && confirmed.replication_epoch == identity.replication_epoch
-                    && confirmed.stream_identity == identity.stream_identity
-            })
-        {
-            progress.confirmed_blobs.clear();
-            progress.confirmed_identity = Some(identity.clone());
-        }
+        let identity = push_identity(store, workspace_id)?;
+        progress.is_for(&identity);
         // A hosted replica holds the owner's documents, not its own: it
         // enrolls nothing and only sends what its live sessions journal.
         let hosted = store
@@ -2676,7 +2775,7 @@ impl<T: RelayTransport> RelaySyncClient<T> {
             )
             .map_err(local)?
             {
-                TxnOutcome::Committed(declined) => sharing_declined.extend(declined),
+                TxnOutcome::Committed((declined, _)) => sharing_declined.extend(declined),
                 TxnOutcome::Crashed { .. } => {
                     return Ok(SyncPassOutcome::CrashedAfterRemoteCommit);
                 }
@@ -2806,7 +2905,7 @@ impl<T: RelayTransport> RelaySyncClient<T> {
                         page.inventory = page
                             .blob_refs
                             .keys()
-                            .filter(|sha| !progress.confirmed_blobs.contains(*sha))
+                            .filter(|sha| !progress.relay_content.blobs.contains(*sha))
                             .cloned()
                             .collect::<Vec<_>>()
                             .chunks(crate::MAX_BLOB_HAVE_BATCH)
@@ -2825,7 +2924,7 @@ impl<T: RelayTransport> RelaySyncClient<T> {
                             &identity,
                             page,
                             progress.prepare_until,
-                            &mut progress.confirmed_blobs,
+                            &mut progress.relay_content,
                         )?
                         .min(progress.batch_size),
                 };
@@ -2838,6 +2937,7 @@ impl<T: RelayTransport> RelaySyncClient<T> {
                 let pending = page.prefix.pending.clone().filter(|_| ends_prefix);
                 if count == 0 {
                     owner_admission_pending.extend(pending);
+                    resume_needed |= page.prefix.allowed_ops > 0;
                     break;
                 }
                 if let Some(chunk) = progress.reference_probe.clone() {
@@ -2889,6 +2989,7 @@ impl<T: RelayTransport> RelaySyncClient<T> {
                 let answer = self.push_log(
                     hosted,
                     PushRequest {
+                        pending_large_files: false,
                         work_references: references.clone(),
                         workspace_id: workspace_id.to_owned(),
                         replication_epoch: identity.replication_epoch.clone(),
@@ -2977,7 +3078,7 @@ impl<T: RelayTransport> RelaySyncClient<T> {
                 )
                 .map_err(local)?
                 {
-                    TxnOutcome::Committed(declined) => sharing_declined.extend(declined),
+                    TxnOutcome::Committed((declined, _)) => sharing_declined.extend(declined),
                     TxnOutcome::Crashed { .. } => {
                         return Ok(SyncPassOutcome::CrashedAfterRemoteCommit);
                     }
@@ -3273,6 +3374,7 @@ impl<T: RelayTransport> RelaySyncClient<T> {
             record_facts,
             settlement_report_id,
             has_more: settled_more,
+            replayed_bases: _,
             stopped: _,
             // Only a hosted pass has documents that are not ready, or holds
             // one for released retained work.
@@ -3293,7 +3395,7 @@ impl<T: RelayTransport> RelaySyncClient<T> {
         }
         for (origin_id, max_seq) in pulled_foreign_max {
             if max_seq > read_pushed_seq(store, workspace_id, &origin_id).map_err(local)? {
-                match crate::cursor::write_pushed_seq_tracking_backfill(
+                match write_pushed_seq(
                     store,
                     workspace_id,
                     &origin_id,
@@ -3788,23 +3890,50 @@ impl<T: RelayTransport> RelaySyncClient<T> {
                 .map_err(local)?;
             let local_head =
                 local_max_origin_seq(store, workspace_id, &identity.origin_id).map_err(local)?;
+            let has_large_files = store
+                .read_with(|conn| {
+                    Ok::<_, SyncError>(
+                        dohc_engine_storage::holds_large_files(conn)?
+                            || crate::moment_apply::large_files::bring_a_large_file(
+                                conn, &held_ops,
+                            )?,
+                    )
+                })
+                .map_err(local)?;
             let page_reads =
                 crate::page_reads::of(store, workspace_id, &identity.origin_id, &held_ops)
                     .map_err(local)?;
-            Ok::<_, RelayError>((unadmitted, complete, local_head, page_reads))
+            let facts = (
+                unadmitted,
+                complete,
+                local_head,
+                has_large_files,
+                page_reads,
+            );
+            Ok::<_, RelayError>(facts)
         })();
-        let (unadmitted, bootstrap_complete, local_head, page_reads) = match prepared_state {
-            Ok(state) => state,
-            Err(error) => {
-                held_ops.truncate(fetched);
-                return Err(error);
-            }
-        };
+        let (unadmitted, bootstrap_complete, local_head, has_large_files, page_reads) =
+            match prepared_state {
+                Ok(state) => state,
+                Err(error) => {
+                    held_ops.truncate(fetched);
+                    return Err(error);
+                }
+            };
         prepared.apply_began.store(true, Ordering::SeqCst);
-        let ops = std::mem::take(&mut *held_ops);
+        let mut ops = std::mem::take(&mut *held_ops);
         drop(held_ops);
         let pull_token = prepared.pull_token().to_owned();
-        let ordered = merge_by_origin(ops);
+        let ordered = if has_large_files {
+            // By their clocks, a delete can come before the write it deletes,
+            // and a large file would come back. The relay got a change after
+            // the ones it follows. Operations held back before come first.
+            ops.rotate_left(fetched);
+            ops.sort_by_key(|op| op.relay_seq);
+            ops
+        } else {
+            merge_by_origin(ops)
+        };
         let mut progress = Self::begin_apply(
             ordered.len(),
             durable_origins,
@@ -4851,9 +4980,14 @@ impl<T: RelayTransport> RelaySyncClient<T> {
         pass.record_facts.extend(settlements.record_facts);
         // What this pass's drains, and any abandoned pass's, removed from the
         // queue reaches the pass here, under the same token.
-        let drained =
-            crate::drain_report::claim(store, workspace_id, &mut settlements.report_id, faults)
-                .map_err(local)?;
+        let drained = crate::drain_report::claim(
+            store,
+            workspace_id,
+            &mut settlements.report_id,
+            &pass.replayed_bases,
+            faults,
+        )
+        .map_err(local)?;
         pass.record_facts.extend(drained.record_facts);
         for change in drained.extras.changes {
             insert_changed_path(&mut pass.changed_paths, change);
@@ -5128,15 +5262,7 @@ impl<T: RelayTransport> RelaySyncClient<T> {
                     op,
                     p.holding.unready(op),
                     outcome,
-                    &mut p.pass.applied,
-                    &mut p.pass.refused,
-                    &mut p.pass.skipped,
-                    &mut p.pass.conflicts_opened,
-                    &mut p.pass.changed_paths,
-                    &mut p.pass.redelivered,
-                    &mut p.pass.refusals,
-                    &mut p.pass.sharing_declined,
-                    &mut p.pass.record_facts,
+                    &mut p.pass,
                     |claims| self.keep_automation_claims(claims),
                 )?;
             }
@@ -5440,6 +5566,9 @@ impl<T: RelayTransport> RelaySyncClient<T> {
                     ],
                 )
                 .map_err(SyncError::persist)?;
+                crate::live_audit::rebase_publications(
+                    tx, workspace_id, &old_origin_id, shared_prefix_length, new_origin_id,
+                )?;
                 let affected_chat_lww_cells = rebase_chat_projection_suffix(
                     tx,
                     workspace_id,
@@ -5911,6 +6040,7 @@ impl<T: RelayTransport> RelaySyncClient<T> {
                         op.payload,
                     )?;
                     let envelope = ShareReplicationEnvelope {
+                        relay_seq: None,
                         origin_id: identity.origin_id.clone(),
                         origin_seq: dense_seq,
                         op_kind: op.op_kind,
@@ -6124,6 +6254,7 @@ impl<T: RelayTransport> RelaySyncClient<T> {
                 batch.push((
                     op.origin_seq,
                     ShareReplicationEnvelope {
+                        relay_seq: None,
                         origin_id: identity.origin_id.clone(),
                         origin_seq: dense_seq,
                         op_kind: op.op_kind,
@@ -6310,50 +6441,33 @@ impl<T: RelayTransport> RelaySyncClient<T> {
                 }
             };
             awaited = false;
-            match held {
-                Some(held) => {
-                    let rest = (index + 1 < batch.len()).then_some(UnansweredBatch {
-                        after: *local_seq,
-                        through: held.unanswered.through,
-                        dense: sent.dense_seq,
-                    });
-                    recorded = rest;
-                    write_shared_push_record(
-                        store,
-                        workspace_id,
-                        share_id,
-                        held.scanned_seq,
-                        if rest.is_some() {
-                            held.dense_seq
-                        } else {
-                            sent.dense_seq
-                        },
-                        rest,
-                        refused.then_some((op.origin_id.as_str(), *local_seq, op.op_kind.as_str())),
-                        faults,
-                    )?;
-                }
-                None => {
-                    if refused {
-                        set_shared_op_aside(
-                            store,
-                            workspace_id,
-                            &op.origin_id,
-                            *local_seq,
-                            &op.op_kind,
-                            faults,
-                        )?;
-                    }
-                    write_shared_push_state(
-                        store,
-                        workspace_id,
-                        share_id,
-                        *local_seq,
-                        sent.dense_seq,
-                        faults,
-                    )?;
-                }
-            }
+            let (scanned, dense) = if let Some(held) = held {
+                recorded = (index + 1 < batch.len()).then_some(UnansweredBatch {
+                    after: *local_seq,
+                    through: held.unanswered.through,
+                    dense: sent.dense_seq,
+                });
+                (
+                    held.scanned_seq,
+                    if recorded.is_some() {
+                        held.dense_seq
+                    } else {
+                        sent.dense_seq
+                    },
+                )
+            } else {
+                (*local_seq, sent.dense_seq)
+            };
+            write_shared_push_record(
+                store,
+                workspace_id,
+                share_id,
+                scanned,
+                dense,
+                recorded,
+                refused.then_some((op.origin_id.as_str(), *local_seq, op.op_kind.as_str())),
+                faults,
+            )?;
             settled = *local_seq;
         }
         Ok(sent)
@@ -6583,6 +6697,12 @@ impl<T: RelayTransport> RelaySyncClient<T> {
         let mut cursor =
             crate::read_share_cursor(store, workspace_id, share_id, crate::CursorKind::ShareView)
                 .map_err(local)?;
+        let log = crate::share_comments::ShareLog {
+            workspace_id,
+            share_id,
+            faults,
+        };
+        let read = log.open(store).map_err(local)?;
         let scope_id = format!("view:{share_id}");
         let reference_after =
             work_reference_page_after(store, workspace_id, &scope_id).map_err(reference_error)?;
@@ -6659,6 +6779,7 @@ impl<T: RelayTransport> RelaySyncClient<T> {
                         share_id: share_id.to_owned(),
                         cursor: starting_cursor,
                     },
+                    goes_back: false,
                     reach_changed: Some(served),
                     stopped_at_move,
                 });
@@ -6712,7 +6833,8 @@ impl<T: RelayTransport> RelaySyncClient<T> {
             share_id,
             &boundary,
             ops.iter()
-                .filter_map(|(_, envelope)| envelope.as_ref().ok()),
+                .filter_map(|(_, envelope)| envelope.as_ref().ok())
+                .filter(|envelope| !read.holds(envelope)),
         );
         for (index, (coordinate, envelope)) in ops.into_iter().enumerate() {
             let envelope = match envelope {
@@ -6740,26 +6862,38 @@ impl<T: RelayTransport> RelaySyncClient<T> {
                 skipped += 1;
                 continue;
             }
-            match crate::apply_shared_envelope(store, &boundary, &envelope, faults) {
+            let takes = log
+                .takes(store, read, &boundary, &envelope)
+                .map_err(local)?;
+            let Some(late) = takes else {
+                skipped += 1;
+                continue;
+            };
+            match crate::share::apply_shared(store, &boundary, &envelope, late, faults) {
                 Ok(outcome) => {
                     let ApplyOutcome {
                         primary,
                         refusals: nested_refusals,
                         sharing_declined,
                     } = outcome;
-                    for refusal in nested_refusals {
-                        refusals.push(ShareViewRefusal::new(
-                            refusal.origin_id,
-                            refusal.origin_seq,
-                            &refusal.op_kind,
-                            refusal.reason.code(),
-                            refusal.reason.message().to_owned(),
-                        ));
-                    }
+                    refusals.extend(nested_refusals.into_iter().map(ShareViewRefusal::from));
                     debug_assert!(sharing_declined.is_empty());
                     match primary {
                         ApplyDisposition::Applied(claims) => self.keep_automation_claims(claims),
-                        ApplyDisposition::Refused(_) | ApplyDisposition::Skipped => {
+                        ApplyDisposition::Refused(refusal) => {
+                            // The shared journal renumbers operations on this copy.
+                            // A primary refusal identifies the source operation.
+                            refusals.push(ShareViewRefusal::new(
+                                envelope.origin_id,
+                                envelope.origin_seq,
+                                &envelope.op_kind,
+                                refusal.reason.code(),
+                                refusal.reason.message().to_owned(),
+                            ));
+                            skipped += 1;
+                            continue;
+                        }
+                        ApplyDisposition::Skipped => {
                             skipped += 1;
                             continue;
                         }
@@ -6812,6 +6946,7 @@ impl<T: RelayTransport> RelaySyncClient<T> {
             // `refuse_replay_unit`. What reaches here is only what must abort.
             replay_share_view_op(&mut replay, &envelope)?;
         }
+        let mut back = None;
         if !page.has_more {
             let mappings = received_work_reference_mappings(
                 store,
@@ -6827,13 +6962,16 @@ impl<T: RelayTransport> RelaySyncClient<T> {
                 page.next_reference_after.as_deref(),
             )
             .map_err(reference_error)?;
+            if !page.reference_has_more {
+                back = log.at_end(store, read, cursor).map_err(local)?;
+            }
         }
         if applied > 0 || !changed.is_empty() {
             make_pull_durable(store, workspace_id, faults)?;
         }
         Ok(ShareViewPullOutcome {
             fetched,
-            has_more: page.has_more || page.reference_has_more,
+            has_more: page.has_more || page.reference_has_more || back.is_some(),
             applied,
             skipped,
             refusals,
@@ -6841,8 +6979,9 @@ impl<T: RelayTransport> RelaySyncClient<T> {
             pending_cursor: crate::ShareCursor {
                 kind: crate::CursorKind::ShareView,
                 share_id: share_id.to_owned(),
-                cursor,
+                cursor: back.unwrap_or(cursor),
             },
+            goes_back: back.is_some(),
             reach_changed: None,
             stopped_at_move: false,
         })
@@ -6858,6 +6997,14 @@ impl<T: RelayTransport> RelaySyncClient<T> {
         if cursor.kind != crate::CursorKind::ShareView {
             return Err(RelayError::InvalidResponse);
         }
+        let log = crate::share_comments::ShareLog {
+            workspace_id,
+            share_id: &cursor.share_id,
+            faults,
+        };
+        if log.goes_back(store, cursor.cursor).map_err(local)? {
+            return Ok(TxnOutcome::Committed(()));
+        }
         crate::commit_share_cursor(store, workspace_id, cursor, faults).map_err(local)
     }
 
@@ -6868,7 +7015,7 @@ impl<T: RelayTransport> RelaySyncClient<T> {
         identity: &crate::SyncIdentity,
         page: &mut PreparedPushPage,
         prepare_until: std::time::Instant,
-        confirmed: &mut BTreeSet<String>,
+        content: &mut crate::large_file_upload::RelayContent,
     ) -> Result<usize, RelayError> {
         let ops = &page.ops[..page.prefix.allowed_ops];
         let missing = &mut page.missing;
@@ -6880,11 +7027,13 @@ impl<T: RelayTransport> RelaySyncClient<T> {
                 sha256s: chunk.clone(),
             })?;
             let returned = response.validated_missing(chunk)?;
-            confirmed.extend(chunk.iter().filter(|sha| !returned.contains(sha)).cloned());
+            content
+                .blobs
+                .extend(chunk.iter().filter(|sha| !returned.contains(sha)).cloned());
             missing.extend(response.missing);
             page.inventory.pop_front();
         }
-        missing.retain(|sha| !confirmed.contains(sha));
+        missing.retain(|sha| !content.blobs.contains(sha));
         while page.uploaded_ops < ops.len() {
             let out_of_time = std::time::Instant::now() >= prepare_until;
             let width = if out_of_time {
@@ -6892,13 +7041,41 @@ impl<T: RelayTransport> RelaySyncClient<T> {
             } else {
                 MAX_BLOB_UPLOAD_BATCH
             };
-            let end = (page.uploaded_ops + width).min(ops.len());
+            let mut end = (page.uploaded_ops + width).min(ops.len());
+            let batch = &ops[page.uploaded_ops..end];
+            let in_parts =
+                crate::large_file_upload::file_in_parts(store, workspace_id, batch, missing)?;
+            // The relay lost a large file since it was published, or it is
+            // another relay. It keeps the parts it gets for the next push.
+            if let Some((0, file, sha256)) = in_parts {
+                // Out of time, what comes before the file goes without it.
+                let is_sent = !(out_of_time && page.uploaded_ops > 0)
+                    && self.upload_file_parts(
+                        store,
+                        identity,
+                        &file,
+                        &sha256,
+                        prepare_until,
+                        content,
+                    )?;
+                if !is_sent {
+                    break;
+                }
+                missing.remove(&sha256);
+                content.blobs.insert(sha256);
+                continue;
+            }
+            // What comes before a large file goes first.
+            if let Some((before, ..)) = in_parts {
+                end = page.uploaded_ops + before;
+            }
+            let batch = &ops[page.uploaded_ops..end];
             let mut uploads = Vec::new();
             let mut upload_bytes = 0;
             // In the order of the changes, so that a large file holds up only the
             // changes from its own on.
             let mut wanted: Vec<String> = Vec::new();
-            for op in &ops[page.uploaded_ops..end] {
+            for op in batch {
                 let refs = collect_blob_refs(std::slice::from_ref(op))?.into_keys();
                 wanted.extend(refs.filter(|sha256| missing.contains(sha256)));
             }
@@ -6953,7 +7130,7 @@ impl<T: RelayTransport> RelaySyncClient<T> {
                 self.transport.upload_blobs(uploads)?;
                 for sha in uploaded {
                     missing.remove(&sha);
-                    confirmed.insert(sha);
+                    content.blobs.insert(sha);
                 }
                 continue;
             }
@@ -8323,6 +8500,7 @@ struct AppliedPass {
     refused: usize,
     skipped: usize,
     conflicts_opened: i64,
+    replayed_bases: BTreeMap<(String, i64), i64>,
     changed_paths: ChangedPaths,
     /// The decisions journaled rows of each hosted document that is not
     /// ready stored, which the pass has yet to check against what holds
@@ -8678,7 +8856,7 @@ pub(crate) fn validate_probe_response(response: &PushResponse) -> Result<(), Rel
     Ok(())
 }
 
-fn reference_error(error: DomainError) -> RelayError {
+pub(crate) fn reference_error(error: DomainError) -> RelayError {
     match error {
         DomainError::Storage(StorageError::FileLocked) => RelayError::StoreBusy,
         error => RelayError::Local(error.code().to_owned()),
@@ -8698,6 +8876,27 @@ fn register_reference_probe(
     validate_probe_response(&response)?;
     confirm_reference_registration(references, registered, &response)?;
     Ok(())
+}
+
+/// Tell an owner's other computers what their widgets are waiting for. Only the
+/// large file sender can make this probe, never a normal push or a share.
+/// An older relay can defer registration until it receives the file.
+pub(crate) fn register_large_file_references(
+    transport: &impl RelayTransport,
+    store: &mut EngineStore,
+    identity: &crate::SyncIdentity,
+    references: &[WorkReferenceMapping],
+) -> Result<(), RelayError> {
+    let workspace_id = &identity.workspace_id;
+    let mut request = push_probe_request(workspace_id, identity, &identity.origin_id, -1);
+    request.pending_large_files = true;
+    request.work_references = references.to_vec();
+    let response = transport.push(request)?;
+    validate_probe_response(&response)?;
+    let mut registered = BTreeSet::new();
+    confirm_reference_registration(references, &mut registered, &response)?;
+    acknowledge_work_references(store, workspace_id, &response.registered_references)
+        .map_err(reference_error)
 }
 
 fn received_work_reference_mappings(
@@ -8892,6 +9091,7 @@ fn push_probe_request(
     after_seq: i64,
 ) -> PushRequest {
     PushRequest {
+        pending_large_files: false,
         work_references: Vec::new(),
         workspace_id: workspace_id.to_owned(),
         replication_epoch: identity.replication_epoch.clone(),
@@ -8978,6 +9178,9 @@ fn validate_share_page(
         || !(0..=crate::MAX_WIRE_INTEGER).contains(&next_cursor)
         || next_cursor < cursor
         || (has_more && next_cursor <= cursor)
+        || !(ops.iter().filter_map(|op| op.relay_seq))
+            .chain([next_cursor])
+            .is_sorted()
     {
         return Err(RelayError::InvalidResponse);
     }
@@ -9058,7 +9261,7 @@ fn share_envelope(
         workspace_id: workspace_id.to_owned(),
         origin_id: op.origin_id,
         origin_seq: op.origin_seq,
-        relay_seq: None,
+        relay_seq: op.relay_seq,
         op_kind: op.op_kind,
         payload: op.payload,
         recorded_at_ms: op.recorded_at_ms,
@@ -9298,6 +9501,7 @@ fn relay_may_hold_push(error: &RelayError) -> bool {
         | RelayError::BadRequest
         | RelayError::Conflict
         | RelayError::WorkspaceUnavailable
+        | RelayError::LargeFilesUnsupported
         | RelayError::BlobMissing
         | RelayError::BlobReferenceMissing
         | RelayError::BlobInvalid
@@ -9610,41 +9814,6 @@ fn shared_post_states(
         .collect())
 }
 
-/// Keeps a chat op the relay refused as a pending refusal on its local
-/// coordinate. Notices shows it, and its chat message reads as refused.
-fn set_shared_op_aside(
-    store: &mut EngineStore,
-    workspace_id: &str,
-    origin_id: &str,
-    origin_seq: i64,
-    op_kind: &str,
-    faults: &dyn FaultInjector,
-) -> Result<(), RelayError> {
-    let outcome = store
-        .write_with(faults, |tx| {
-            tx.execute(
-                "INSERT INTO replication_pending_refusals \
-                 (workspace_id,origin_id,origin_seq,op_kind,reason_code,reason_message) \
-                 VALUES (?1,?2,?3,?4,'invalid-input',?5) \
-                 ON CONFLICT(workspace_id,origin_id,origin_seq) DO NOTHING",
-                params![
-                    workspace_id,
-                    origin_id,
-                    origin_seq,
-                    op_kind,
-                    SHARE_CHAT_REFUSED
-                ],
-            )
-            .map_err(SyncError::persist)?;
-            Ok::<(), SyncError>(())
-        })
-        .map_err(local)?;
-    if matches!(outcome, TxnOutcome::Crashed { .. }) {
-        return Err(RelayError::Local("injected-crash".to_owned()));
-    }
-    Ok(())
-}
-
 fn write_shared_push_state(
     store: &mut EngineStore,
     workspace_id: &str,
@@ -9653,28 +9822,16 @@ fn write_shared_push_state(
     dense_seq: i64,
     faults: &dyn FaultInjector,
 ) -> Result<(), RelayError> {
-    if !(-1..=crate::MAX_WIRE_INTEGER).contains(&scanned_seq)
-        || !(-1..=crate::MAX_WIRE_INTEGER).contains(&dense_seq)
-    {
-        return Err(RelayError::InvalidResponse);
-    }
-    let outcome = store
-        .write_with(faults, |tx| {
-            tx.execute(
-                "INSERT INTO shared_channel_push_state \
-                 (workspace_id,share_id,pushed_seq,dense_seq) VALUES (?1,?2,?3,?4) \
-                 ON CONFLICT(workspace_id,share_id) DO UPDATE SET \
-                 pushed_seq=excluded.pushed_seq,dense_seq=excluded.dense_seq",
-                params![workspace_id, share_id, scanned_seq, dense_seq],
-            )
-            .map_err(SyncError::persist)?;
-            Ok::<(), SyncError>(())
-        })
-        .map_err(local)?;
-    if matches!(outcome, TxnOutcome::Crashed { .. }) {
-        return Err(RelayError::Local("injected-crash".to_owned()));
-    }
-    Ok(())
+    write_shared_push_record(
+        store,
+        workspace_id,
+        share_id,
+        scanned_seq,
+        dense_seq,
+        None,
+        None,
+        faults,
+    )
 }
 
 /// Where the last submit stopped reading this replica's own journal for this
@@ -10310,6 +10467,111 @@ fn share_write_request_id(
     (key, request_id)
 }
 
+/// Whether this row of the owner's log has applied, and then whether a file of
+/// it was refused. Rows apply in the log's order, so all up to the last that
+/// changed a file have. The relay can serve one row as a delete, a rename or a
+/// write, by the reader's level and by where the file has gone since, so the
+/// record of one form can't say.
+fn share_row_applied(
+    store: &EngineStore,
+    workspace_id: &str,
+    share_id: &str,
+    envelope: &ReplicationEnvelope,
+) -> Result<Option<bool>, RelayError> {
+    let sql = "SELECT EXISTS(SELECT 1 FROM share_view_fences \
+                 WHERE workspace_id=?1 AND share_id='refused:'||?2||':'||?3) \
+               FROM share_view_fences \
+               WHERE workspace_id=?1 AND share_id='applied:'||?2 AND log_head>=?3";
+    let values = params![workspace_id, share_id, envelope.relay_seq];
+    let applied = |conn: &rusqlite::Connection| {
+        let applied = conn.query_row(sql, values, |row| row.get(0));
+        applied.optional().map_err(SyncError::corrupt)
+    };
+    store.read_with(applied).map_err(local)
+}
+
+/// Keeps, with the change it makes, that this row has applied. A share id holds
+/// no colon, so the row of `share_view_fences` is no share's own. A version's
+/// create makes a change for each file, so it leaves the number to later rows.
+fn record_share_row(
+    tx: &Transaction<'_>,
+    workspace_id: &str,
+    share_id: &str,
+    envelope: &ReplicationEnvelope,
+) -> Result<(), DomainError> {
+    let row = envelope
+        .relay_seq
+        .filter(|_| envelope.op_kind == "moment.append");
+    tx.execute(
+        "INSERT INTO share_view_fences SELECT ?1,'applied:'||?2,?3 WHERE ?3 IS NOT NULL \
+         ON CONFLICT DO UPDATE SET log_head=max(log_head,excluded.log_head)",
+        params![workspace_id, share_id, row],
+    )
+    .map_err(|err| DomainError::Storage(StorageError::persist_public(err)))?;
+    Ok(())
+}
+
+/// Whether the file at `path` is one that `object`'s row can take away: that
+/// object, or one received before the relay named objects. A row that names
+/// none can take any received file. The person's own files are never one.
+fn share_row_names(
+    store: &EngineStore,
+    workspace_id: &str,
+    version_id: &str,
+    object: Option<&str>,
+    path: &str,
+) -> Result<bool, RelayError> {
+    let sql = "SELECT object_id FROM path_aliases \
+               WHERE workspace_id=?1 AND version_id=?2 AND path=?3";
+    let held = store.read_with(|conn| {
+        conn.query_row(sql, params![workspace_id, version_id, path], |row| {
+            row.get::<_, String>(0)
+        })
+        .optional()
+        .map_err(SyncError::corrupt)
+    });
+    let object = object.filter(|id| received_object_token(id));
+    Ok(held.map_err(local)?.is_some_and(|held| {
+        held.starts_with("object-share-")
+            || object.map_or_else(|| received_object_token(&held), |object| object == held)
+    }))
+}
+
+/// Reports `path` as the copy holds it now, and answers the kind of file there.
+fn report_share_path(
+    store: &EngineStore,
+    workspace_id: &str,
+    version_id: &str,
+    path: &str,
+    changed: &mut BTreeMap<String, ShareViewChangedPath>,
+) -> Result<Option<&'static str>, RelayError> {
+    let kind: Option<String> = store
+        .read_with(|conn| {
+            conn.query_row(
+                "SELECT s.content_kind FROM path_aliases a \
+                 JOIN snapshots s ON s.workspace_id=a.workspace_id \
+                   AND s.version_id=a.version_id AND s.object_id=a.object_id \
+                 WHERE a.workspace_id=?1 AND a.version_id=?2 AND a.path=?3",
+                params![workspace_id, version_id, path],
+                |row| row.get::<_, Option<String>>(0),
+            )
+            .optional()
+            .map_err(SyncError::corrupt)
+        })
+        .map_err(local)?
+        .flatten();
+    let kind = kind.map(|kind| if kind == "binary" { "binary" } else { "text" });
+    changed.insert(
+        path.to_owned(),
+        ShareViewChangedPath {
+            path: path.to_owned(),
+            operation: if kind.is_some() { "write" } else { "delete" },
+            content_kind: kind.unwrap_or("text"),
+        },
+    );
+    Ok(kind)
+}
+
 fn share_write_applied(store: &EngineStore, request_id: &str) -> Result<bool, RelayError> {
     store
         .read_with(|conn| {
@@ -10711,6 +10973,7 @@ fn replay_share_view_op<T: RelayTransport>(
                 &main_version_id,
                 context.share_id,
                 envelope,
+                moment.object_id,
                 path,
                 context.faults,
                 &mut *context.applied,
@@ -10736,6 +10999,20 @@ fn replay_share_view_op<T: RelayTransport>(
             &mut *context.blobs,
         ) {
             refuse_replay_unit(context, &mut refused, write.path, error)?;
+            // Later rows count it as applied. Then this says to look again.
+            let id = envelope
+                .relay_seq
+                .map(|row| format!("refused:{}:{row}", context.share_id));
+            context
+                .store
+                .write_with(context.faults, |tx| {
+                    tx.execute(
+                        "INSERT OR IGNORE INTO share_view_fences SELECT ?1,?2,0 WHERE ?2 IS NOT NULL",
+                        params![context.workspace_id, id],
+                    )
+                    .map_err(SyncError::persist)
+                })
+                .map_err(local)?;
         }
     }
     record_refused_blobs(context, envelope, &refused);
@@ -10800,28 +11077,22 @@ fn replay_share_write<T: RelayTransport>(
             .map_err(SyncError::corrupt)
         })
         .map_err(local)?;
-    if already_applied {
-        // The path the move actually left, which need not be the op's own old
-        // path. The first pull reported it, and a lost page must not lose it.
-        if let Some(before) = moved_from {
-            changed.insert(
-                before.clone(),
-                ShareViewChangedPath {
-                    path: before,
-                    operation: "delete",
-                    content_kind,
-                },
-            );
+    // The path the move actually left, which need not be the op's own old path.
+    // The first pull reported it, and a lost page must not lose it.
+    let mut report = |store: &EngineStore| -> Result<(), RelayError> {
+        for path in moved_from
+            .as_deref()
+            .into_iter()
+            .chain(rename_from)
+            .chain([path])
+        {
+            report_share_path(store, workspace_id, version_id, path, changed)?;
         }
-        changed.insert(
-            path.to_owned(),
-            ShareViewChangedPath {
-                path: path.to_owned(),
-                operation: "write",
-                content_kind,
-            },
-        );
-        return Ok(());
+        Ok(())
+    };
+    let row = share_row_applied(store, workspace_id, share_id, envelope)?;
+    if already_applied || row == Some(false) {
+        return report(store);
     }
     // After the request record, because that one is about this path and this
     // one is about the blob. A row whose write already landed is not refused
@@ -10899,6 +11170,10 @@ fn replay_share_write<T: RelayTransport>(
             )
         })?)
     };
+    // The refused file of this row is another's.
+    if row.is_some() {
+        return report(store);
+    }
     // An op can name an object this copy holds at a path the op does not:
     // a rename made while the path was hidden from this member arrives as a
     // write at the new path, and a later rename then starts from that path.
@@ -10922,7 +11197,13 @@ fn replay_share_write<T: RelayTransport>(
             .map_err(local)?,
         None => None,
     };
-    let rename_from = held_at.as_deref().or(rename_from);
+    // Another file can have the old name by now, and keeps it.
+    let rename_from = match held_at.as_deref().or(rename_from) {
+        Some(before) if share_row_names(store, workspace_id, version_id, object_id, before)? => {
+            Some(before)
+        }
+        _ => None,
+    };
     if let Some(before) = rename_from {
         let input = dohc_engine_domain::RenameTextFile {
             workspace_id: workspace_id.to_owned(),
@@ -10955,6 +11236,7 @@ fn replay_share_write<T: RelayTransport>(
                     });
                 }
                 record_move_source(tx, &moved_from_id, before, envelope.recorded_at_ms)?;
+                record_share_row(tx, workspace_id, share_id, envelope)?;
                 dohc_engine_storage::count_remote_change_in_tx(tx, workspace_id)?;
                 Ok(())
             });
@@ -11045,6 +11327,7 @@ fn replay_share_write<T: RelayTransport>(
                         )?;
                     }
                     let result = dohc_engine_domain::write_binary_in_tx(tx, &input)?;
+                    record_share_row(tx, workspace_id, share_id, envelope)?;
                     if let Some(delete) = &rename_delete {
                         delete_received_rename_source_in_tx(tx, delete)?;
                         record_move_source(
@@ -11101,6 +11384,7 @@ fn replay_share_write<T: RelayTransport>(
                         )?;
                     }
                     let result = dohc_engine_domain::write_text_in_tx(tx, &input)?;
+                    record_share_row(tx, workspace_id, share_id, envelope)?;
                     if let Some(delete) = &rename_delete {
                         delete_received_rename_source_in_tx(tx, delete)?;
                         record_move_source(
@@ -11121,23 +11405,8 @@ fn replay_share_write<T: RelayTransport>(
     if !deduped {
         *applied = applied.checked_add(1).ok_or(RelayError::InvalidResponse)?;
     }
-    changed.insert(
-        path.to_owned(),
-        ShareViewChangedPath {
-            path: path.to_owned(),
-            operation: "write",
-            content_kind,
-        },
-    );
-    if let Some(before) = rename_from {
-        changed.insert(
-            before.to_owned(),
-            ShareViewChangedPath {
-                path: before.to_owned(),
-                operation: "delete",
-                content_kind,
-            },
-        );
+    for path in rename_from.into_iter().chain([path]) {
+        report_share_path(store, workspace_id, version_id, path, changed)?;
     }
     Ok(())
 }
@@ -11170,15 +11439,6 @@ fn record_move_source(
     )
     .map_err(|err| DomainError::Storage(StorageError::persist_public(err)))?;
     Ok(())
-}
-
-pub(crate) fn received_object_token(id: &str) -> bool {
-    id.strip_prefix("share-object:v1:").is_some_and(|hex| {
-        hex.len() == 64
-            && hex
-                .bytes()
-                .all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b))
-    })
 }
 
 // The received head owns this path, including when it displaces an unsubmitted draft.
@@ -11264,44 +11524,38 @@ fn replay_share_delete(
     version_id: &str,
     share_id: &str,
     envelope: &ReplicationEnvelope,
+    object: Option<&str>,
     path: &str,
     faults: &dyn FaultInjector,
     applied: &mut usize,
     changed: &mut BTreeMap<String, ShareViewChangedPath>,
 ) -> Result<(), RelayError> {
-    let existing_kind = store
-        .read_with(|conn| {
-            conn.query_row(
-                "SELECT s.content_kind FROM path_aliases a \
-                 JOIN snapshots s ON s.workspace_id=a.workspace_id \
-                   AND s.version_id=a.version_id AND s.object_id=a.object_id \
-                 WHERE a.workspace_id=?1 AND a.version_id=?2 AND a.path=?3",
-                params![workspace_id, version_id, path],
-                |row| row.get::<_, Option<String>>(0),
-            )
-            .optional()
-            .map_err(SyncError::corrupt)
-        })
-        .map_err(local)?
-        .flatten();
-    let Some(existing_kind) = existing_kind else {
-        changed.insert(
-            path.to_owned(),
-            ShareViewChangedPath {
-                path: path.to_owned(),
-                operation: "delete",
-                content_kind: "text",
-            },
-        );
-        return Ok(());
-    };
+    let content_kind = report_share_path(store, workspace_id, version_id, path, changed)?;
     let key = replay_id(share_id, envelope, "delete", path);
+    let request_id = format!("share-view:{key}");
+    if share_row_applied(store, workspace_id, share_id, envelope)?.is_some()
+        || share_write_applied(store, &request_id)?
+    {
+        return Ok(());
+    }
+    let named = share_row_names(store, workspace_id, version_id, object, path)?;
+    let Some(content_kind) = content_kind.filter(|_| named) else {
+        // It has nothing to take, and takes nothing that comes here later.
+        return replay_share_change(
+            store,
+            workspace_id,
+            faults,
+            |tx| record_share_row(tx, workspace_id, share_id, envelope),
+            |()| true,
+        )
+        .map_err(domain);
+    };
     let input = DeleteTextFile {
         workspace_id: workspace_id.to_owned(),
         version_id: version_id.to_owned(),
         path: path.to_owned(),
         moment_id: format!("moment-share-{key}"),
-        request_id: Some(format!("share-view:{key}")),
+        request_id: Some(request_id),
         metadata_origin: "sync".to_owned(),
         metadata_summary: None,
         metadata_correlation_id: None,
@@ -11312,7 +11566,10 @@ fn replay_share_delete(
         store,
         workspace_id,
         faults,
-        |tx| dohc_engine_domain::delete_text_in_tx(tx, &input),
+        |tx| {
+            record_share_row(tx, workspace_id, share_id, envelope)?;
+            dohc_engine_domain::delete_text_in_tx(tx, &input)
+        },
         |result| result.deduped,
     );
     match result {
@@ -11329,11 +11586,7 @@ fn replay_share_delete(
         ShareViewChangedPath {
             path: path.to_owned(),
             operation: "delete",
-            content_kind: if existing_kind == "binary" {
-                "binary"
-            } else {
-                "text"
-            },
+            content_kind,
         },
     );
     Ok(())
@@ -11383,23 +11636,26 @@ pub(crate) fn replayed_domain(error: DomainError) -> RelayError {
 /// that is not ready; the decisions a row of it the journal already held
 /// stored go to `redelivered`, by document, for its pass to keep what still
 /// stands of them once it has applied ([`crate::hosted::redelivered_unready`]).
-#[allow(clippy::too_many_arguments)]
 fn accumulate_pull_outcome(
     store: &EngineStore,
     op: &ReplicationEnvelope,
     unready: Option<&str>,
     outcome: ApplyOutcome<crate::RoutedApply>,
-    applied: &mut usize,
-    refused: &mut usize,
-    skipped: &mut usize,
-    conflicts_opened: &mut i64,
-    changed_paths: &mut ChangedPaths,
-    redelivered: &mut BTreeMap<String, ChangedPaths>,
-    refusals: &mut Vec<crate::ReplicationRefusal>,
-    sharing_declined: &mut Vec<crate::SharingDeclined>,
-    record_facts: &mut Vec<dohc_engine_domain::CollectionRecordApplyFacts>,
+    pass: &mut AppliedPass,
     keep_automation_claims: impl FnOnce(Vec<dohc_engine_domain::AutomationClaim>),
 ) -> Result<(), RelayError> {
+    let AppliedPass {
+        applied,
+        refused,
+        skipped,
+        conflicts_opened,
+        changed_paths,
+        redelivered,
+        refusals,
+        sharing_declined,
+        record_facts,
+        ..
+    } = pass;
     let ApplyOutcome {
         primary,
         refusals: drain_refusals,
@@ -11433,8 +11689,13 @@ fn accumulate_pull_outcome(
             push_refusal_once(refusals, refusal);
         }
         ApplyDisposition::Skipped => {
+            let opened = crate::router::redelivered_conflicts_opened(store, op).map_err(local)?;
+            if opened > 0 && op.op_kind == "ydoc.update" {
+                pass.replayed_bases
+                    .insert((op.origin_id.clone(), op.origin_seq), opened);
+            }
             *conflicts_opened = conflicts_opened
-                .checked_add(crate::router::redelivered_conflicts_opened(store, op).map_err(local)?)
+                .checked_add(opened)
                 .ok_or(RelayError::InvalidResponse)?;
             if let Some(refusal) = crate::apply::read_replayed_refusal(store, op).map_err(local)? {
                 push_refusal_once(refusals, refusal);
@@ -11535,7 +11796,7 @@ fn validate_identity_request(workspace: &str, epoch: &str, stream: &str) -> Resu
 // The busy store keeps its type across this boundary. Both funnels answer it
 // the same way, so a relay operation refused for contention reaches the wire
 // as the retryable class no matter which taxonomy it came through.
-fn local(error: SyncError) -> RelayError {
+pub(crate) fn local(error: SyncError) -> RelayError {
     match error {
         SyncError::Storage(StorageError::FileLocked) => RelayError::StoreBusy,
         SyncError::ValidationPending(pending) => RelayError::ValidationPending(pending),
@@ -11588,17 +11849,12 @@ mod workspace_origins_tests {
     /// `DOHC_MEASURE_LOG_ROWS` rows, 500,000 without it, in a server's copy
     /// and in a desktop's store, for the old statement and the new one.
     #[test]
-    #[ignore = "a measurement; run it with --ignored --nocapture"]
-    fn workspace_origins_cost_on_a_sized_log() {
+    #[ignore = "large replication logs"]
+    fn workspace_origins_returns_only_local_origins_on_large_logs() {
         let rows: i64 = std::env::var("DOHC_MEASURE_LOG_ROWS")
             .ok()
             .and_then(|rows| rows.parse().ok())
             .unwrap_or(500_000);
-        const BEFORE: &str = "SELECT DISTINCT origin_id FROM replication_log \
-            INDEXED BY sqlite_autoindex_replication_log_1 \
-            WHERE workspace_id=?1 AND imported=0 ORDER BY origin_id";
-        const DISTINCT: &str = "SELECT DISTINCT origin_id FROM replication_log \
-            WHERE workspace_id=?1 AND imported=0 ORDER BY origin_id";
         // A server's copy wrote a few rows of its own. A desktop wrote most of its log.
         for (shape, own_of_five) in [("a server's copy", 0), ("a desktop", 4)] {
             let (_scratch, _path, mut store) = dohc_engine_testkit::open_store();
@@ -11622,39 +11878,23 @@ mod workspace_origins_tests {
                     Ok::<_, SyncError>(())
                 })
                 .unwrap();
-            for (label, sql) in [
-                ("as a push asked before", BEFORE),
-                ("the same question on the new index", DISTINCT),
-                ("one seek for each origin", WORKSPACE_ORIGINS),
-            ] {
-                let mut took: Vec<_> = (0..15)
-                    .map(|_| {
-                        let started = std::time::Instant::now();
-                        let found: Vec<String> = store
-                            .read_with(|conn| {
-                                conn.prepare(sql)?
-                                    .query_map(["ws"], |row| row.get(0))?
-                                    .collect::<Result<Vec<_>, _>>()
-                            })
-                            .unwrap();
-                        assert_eq!(found, ["own"]);
-                        started.elapsed()
-                    })
-                    .collect();
-                took.sort();
-                println!(
-                    "{rows} rows, {shape}, {label}: median {:.2} ms",
-                    took[7].as_secs_f64() * 1000.0
-                );
-            }
+            let found: Vec<String> = store
+                .read_with(|conn| {
+                    conn.prepare(WORKSPACE_ORIGINS)?
+                        .query_map(["ws"], |row| row.get(0))?
+                        .collect::<Result<Vec<_>, _>>()
+                })
+                .unwrap();
+            assert_eq!(found, ["own"], "{shape}");
         }
     }
 }
 
 #[cfg(test)]
 mod pull_page_validation_tests {
-    use super::{PullResponse, ReplicationEnvelope, validate_pull_page};
+    use super::{ReplicationEnvelope, validate_pull_page};
     use crate::RelayError;
+    use crate::tests::page;
 
     fn op(relay_seq: Option<i64>) -> ReplicationEnvelope {
         ReplicationEnvelope {
@@ -11672,61 +11912,15 @@ mod pull_page_validation_tests {
 
     #[test]
     fn pull_page_allows_gaps_but_requires_one_global_order_before_apply() {
-        validate_pull_page(
-            &PullResponse {
-                work_references: Vec::new(),
-                next_reference_after: None,
-                reference_has_more: false,
-                ops: vec![op(Some(12)), op(Some(15))],
-                next_cursor: 15,
-                has_more: false,
-            },
-            "ws",
-            10,
-        )
-        .expect("gaps are valid when the page remains strictly ordered");
+        validate_pull_page(&page(vec![op(Some(12)), op(Some(15))], 15, false), "ws", 10)
+            .expect("gaps are valid when the page remains strictly ordered");
 
         for invalid in [
-            PullResponse {
-                work_references: Vec::new(),
-                next_reference_after: None,
-                reference_has_more: false,
-                ops: vec![op(None)],
-                next_cursor: 11,
-                has_more: false,
-            },
-            PullResponse {
-                work_references: Vec::new(),
-                next_reference_after: None,
-                reference_has_more: false,
-                ops: vec![op(Some(10))],
-                next_cursor: 10,
-                has_more: false,
-            },
-            PullResponse {
-                work_references: Vec::new(),
-                next_reference_after: None,
-                reference_has_more: false,
-                ops: vec![op(Some(12)), op(Some(11))],
-                next_cursor: 11,
-                has_more: false,
-            },
-            PullResponse {
-                work_references: Vec::new(),
-                next_reference_after: None,
-                reference_has_more: false,
-                ops: vec![op(Some(12))],
-                next_cursor: 11,
-                has_more: false,
-            },
-            PullResponse {
-                work_references: Vec::new(),
-                next_reference_after: None,
-                reference_has_more: false,
-                ops: vec![op(Some(12))],
-                next_cursor: 13,
-                has_more: false,
-            },
+            page(vec![op(None)], 11, false),
+            page(vec![op(Some(10))], 10, false),
+            page(vec![op(Some(12)), op(Some(11))], 11, false),
+            page(vec![op(Some(12))], 11, false),
+            page(vec![op(Some(12))], 13, false),
         ] {
             assert_eq!(
                 validate_pull_page(&invalid, "ws", 10),
@@ -11750,14 +11944,7 @@ mod pull_page_validation_tests {
             };
             super::validate_hosted_page(&hosted, "ws", 10)
                 .expect("the scoped feed's cursor passes rows it withholds");
-            let ordinary = PullResponse {
-                work_references: Vec::new(),
-                next_reference_after: None,
-                reference_has_more: false,
-                ops,
-                next_cursor,
-                has_more: false,
-            };
+            let ordinary = page(ops, next_cursor, false);
             assert_eq!(
                 validate_pull_page(&ordinary, "ws", 10),
                 Err(RelayError::InvalidResponse)
@@ -11998,40 +12185,13 @@ mod wave2_relay_tests {
         fn request_pending(&self) -> bool {
             self.pending.load(Ordering::SeqCst)
         }
-        fn push(&self, _req: PushRequest) -> Result<PushResponse, RelayError> {
-            Err(RelayError::InvalidResponse)
-        }
         fn pull(&self, _req: PullRequest) -> Result<PullResponse, RelayError> {
             self.pull_calls.fetch_add(1, Ordering::SeqCst);
-            Ok(PullResponse {
-                work_references: Vec::new(),
-                next_reference_after: None,
-                reference_has_more: false,
-                ops: self.ops.clone(),
-                next_cursor: self.ops.len() as i64,
-                has_more: false,
-            })
-        }
-        fn lookup_log_coordinate(
-            &self,
-            _req: LogCoordinateRequest,
-        ) -> Result<LogCoordinateResponse, RelayError> {
-            Err(RelayError::InvalidResponse)
-        }
-        fn probe(&self, _req: ProbeRequest) -> Result<ProbeResponse, RelayError> {
-            Err(RelayError::InvalidResponse)
-        }
-        fn claim_workspace(&self, _req: ClaimRequest) -> Result<ClaimResponse, RelayError> {
-            Err(RelayError::InvalidResponse)
-        }
-        fn rotate_epoch(&self, _req: EpochRequest) -> Result<EpochResponse, RelayError> {
-            Err(RelayError::InvalidResponse)
-        }
-        fn blobs_have(&self, _req: BlobHaveRequest) -> Result<BlobHaveResponse, RelayError> {
-            Err(RelayError::InvalidResponse)
-        }
-        fn upload_blob(&self, _req: BlobUploadRequest) -> Result<(), RelayError> {
-            Err(RelayError::InvalidResponse)
+            Ok(crate::tests::page(
+                self.ops.clone(),
+                self.ops.len() as i64,
+                false,
+            ))
         }
         fn download_blobs(
             &self,
@@ -12086,47 +12246,24 @@ mod wave2_relay_tests {
                 .collect();
             Ok(BlobDownloadBatchResponse { results })
         }
-        fn upload_key_envelope(
-            &self,
-            _req: KeyEnvelopeRequest,
-        ) -> Result<KeyEnvelopeResponse, RelayError> {
-            Err(RelayError::InvalidResponse)
-        }
-        fn download_key_envelope(
-            &self,
-            _req: KeyEnvelopeDownloadRequest,
-        ) -> Result<KeyEnvelopeDownloadResponse, RelayError> {
-            Err(RelayError::InvalidResponse)
-        }
-        fn shared_channel_pull(
-            &self,
-            _req: SharedChannelRequest,
-        ) -> Result<SharedChannelResponse, RelayError> {
-            Err(RelayError::InvalidResponse)
-        }
-        fn share_log_push(&self, _req: ShareLogPushRequest) -> Result<PushResponse, RelayError> {
-            Err(RelayError::InvalidResponse)
-        }
-        fn share_view_pull(&self, _req: ShareViewRequest) -> Result<ShareViewResponse, RelayError> {
-            Err(RelayError::InvalidResponse)
-        }
-        fn share_blob(&self, _req: ShareBlobRequest) -> Result<BlobDownloadResponse, RelayError> {
-            Err(RelayError::InvalidResponse)
-        }
-        fn share_blob_upload(&self, _req: ShareBlobUploadRequest) -> Result<(), RelayError> {
-            Err(RelayError::InvalidResponse)
-        }
-        fn share_proposal_submit(
-            &self,
-            _req: ShareProposalSubmitRequest,
-        ) -> Result<ShareProposalSubmitResponse, RelayError> {
-            Err(RelayError::InvalidResponse)
-        }
-        fn share_collection_write(
-            &self,
-            _req: ShareCollectionWriteRequest,
-        ) -> Result<ShareCollectionWriteResponse, RelayError> {
-            Err(RelayError::InvalidResponse)
+
+        crate::tests::refused! {
+            push(PushRequest) -> PushResponse;
+            lookup_log_coordinate(LogCoordinateRequest) -> LogCoordinateResponse;
+            probe(ProbeRequest) -> ProbeResponse;
+            claim_workspace(ClaimRequest) -> ClaimResponse;
+            rotate_epoch(EpochRequest) -> EpochResponse;
+            blobs_have(BlobHaveRequest) -> BlobHaveResponse;
+            upload_blob(BlobUploadRequest) -> ();
+            upload_key_envelope(KeyEnvelopeRequest) -> KeyEnvelopeResponse;
+            download_key_envelope(KeyEnvelopeDownloadRequest) -> KeyEnvelopeDownloadResponse;
+            shared_channel_pull(SharedChannelRequest) -> SharedChannelResponse;
+            share_log_push(ShareLogPushRequest) -> PushResponse;
+            share_view_pull(ShareViewRequest) -> ShareViewResponse;
+            share_blob(ShareBlobRequest) -> BlobDownloadResponse;
+            share_blob_upload(ShareBlobUploadRequest) -> ();
+            share_proposal_submit(ShareProposalSubmitRequest) -> ShareProposalSubmitResponse;
+            share_collection_write(ShareCollectionWriteRequest) -> ShareCollectionWriteResponse;
         }
     }
 
@@ -12264,8 +12401,9 @@ mod wave2_relay_tests {
         }
     }
     struct TypedPull {
-        _scratch: ScratchDir,
+        // Close SQLite before removing its directory on Windows.
         store: EngineStore,
+        _scratch: ScratchDir,
         ops: Vec<ReplicationEnvelope>,
         blobs: HashMap<String, Vec<u8>>,
         /// The most blobs that the first answer of a fetch has.
@@ -12289,8 +12427,8 @@ mod wave2_relay_tests {
             )
             .unwrap();
             let mut pull = Self {
-                _scratch: scratch,
                 store,
+                _scratch: scratch,
                 ops: Vec::new(),
                 blobs: HashMap::new(),
                 first_answer: MAX_BLOB_DOWNLOAD_BATCH,

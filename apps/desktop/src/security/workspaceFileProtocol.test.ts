@@ -24,14 +24,7 @@ function harness() {
     });
     return response;
   };
-  const handle = (request: Request) => {
-    const admitted = admit({ parent: null, url: TRUSTED });
-    if (!admitted || "cancel" in admitted) throw new Error("trusted frame was refused");
-    const headers = new Headers(request.headers);
-    for (const [name, value] of Object.entries(admitted.requestHeaders)) headers.set(name, value);
-    return protocol.handle(new Request(request.url, { headers }));
-  };
-  return { workspace, findWorkspace, readOwnedWorkspaceAsset, protocol, admit, handle };
+  return { findWorkspace, readOwnedWorkspaceAsset, protocol, admit };
 }
 
 describe("workspace file protocol", () => {

@@ -17,7 +17,7 @@
     }
   },
   "include": [
-    "../../packages/app-kit/src/css.d.ts",
+    "../../packages/app-kit/src/globals.d.ts",
     "*.ts",
     "*.tsx",
     "spectator/*.ts",

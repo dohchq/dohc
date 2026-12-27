@@ -24,13 +24,8 @@ export class LiveDocumentWork {
       });
       signal.throwIfAborted();
     }
-    let release!: () => void;
-    this.#running.set(
-      key,
-      new Promise<void>((resolve) => {
-        release = resolve;
-      }),
-    );
+    const { promise, resolve: release } = Promise.withResolvers<void>();
+    this.#running.set(key, promise);
     try {
       return await work();
     } finally {

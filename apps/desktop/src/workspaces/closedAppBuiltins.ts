@@ -153,6 +153,24 @@ function pureLucideIconsPlugin(): Esbuild.Plugin {
   };
 }
 
+async function bundleKit(
+  esbuild: typeof Esbuild,
+  absWorkingDir: string,
+  options: Esbuild.BuildOptions,
+): Promise<Uint8Array> {
+  const result = await esbuild.build({
+    ...options,
+    absWorkingDir,
+    bundle: true,
+    write: false,
+    platform: "browser",
+    target: "es2022",
+    legalComments: "none",
+    logLevel: "silent",
+  });
+  return result.outputFiles[0]!.contents;
+}
+
 async function bundleVirtualModule(
   esbuild: typeof Esbuild,
   absWorkingDir: string,
@@ -160,21 +178,13 @@ async function bundleVirtualModule(
   contents: string,
   externals: readonly string[],
 ): Promise<Uint8Array> {
-  const result = await esbuild.build({
-    absWorkingDir,
+  return bundleKit(esbuild, absWorkingDir, {
     stdin: { contents, resolveDir, loader: "js" },
-    bundle: true,
     minify: true,
-    write: false,
-    platform: "browser",
     format: "esm",
-    target: "es2022",
     define: { "process.env.NODE_ENV": '"production"' },
-    legalComments: "none",
-    logLevel: "silent",
     plugins: externals.length > 0 ? [esmExternalBridge(externals)] : [],
   });
-  return result.outputFiles[0]!.contents;
 }
 
 async function bundleKitEntry(
@@ -185,25 +195,17 @@ async function bundleKitEntry(
   plugins: Esbuild.Plugin[],
   keepPureAnnotations = false,
 ): Promise<Uint8Array> {
-  const result = await esbuild.build({
-    absWorkingDir,
+  return bundleKit(esbuild, absWorkingDir, {
     entryPoints: [entryPoint],
-    bundle: true,
     minifyIdentifiers: true,
     minifySyntax: true,
     minifyWhitespace: !keepPureAnnotations,
-    write: false,
-    platform: "browser",
     format: "esm",
-    target: "es2022",
     jsx: "automatic",
     define: { "process.env.NODE_ENV": '"production"' },
-    legalComments: "none",
-    logLevel: "silent",
     external: [...externals],
     plugins,
   });
-  return result.outputFiles[0]!.contents;
 }
 
 async function bundleKitCss(
@@ -211,18 +213,10 @@ async function bundleKitCss(
   absWorkingDir: string,
   entryPoint: string,
 ): Promise<Uint8Array> {
-  const result = await esbuild.build({
-    absWorkingDir,
+  return bundleKit(esbuild, absWorkingDir, {
     entryPoints: [entryPoint],
-    bundle: true,
     minify: true,
-    write: false,
-    platform: "browser",
-    target: "es2022",
-    legalComments: "none",
-    logLevel: "silent",
   });
-  return result.outputFiles[0]!.contents;
 }
 
 const IDENTIFIER = /^[A-Za-z_$][A-Za-z0-9_$]*$/;
@@ -243,6 +237,7 @@ function cjsNamedReexportModule(
   return lines.join("\n");
 }
 
+// Playwright applies the desktop tsconfig aliases, so resolving react/package.json can find @types/react.
 function resolveRuntimePackageDir(
   desktopRoot: string,
   repoRoot: string,
@@ -424,10 +419,7 @@ export async function memoizedForFiles<T>(
   return value;
 }
 
-export async function loadClosedAppBuiltins(
-  moduleUrl: string,
-  esbuild?: typeof Esbuild,
-): Promise<ClosedAppBuiltins> {
+export async function loadClosedAppBuiltins(moduleUrl: string): Promise<ClosedAppBuiltins> {
   const selfPath = fileURLToPath(moduleUrl);
   if (typeof __DOHC_STAGED_BUILTINS__ !== "undefined") {
     const expected = __DOHC_STAGED_BUILTINS__;
@@ -452,7 +444,7 @@ export async function loadClosedAppBuiltins(
   if (!cachedDevBuiltins) {
     const desktopRoot = resolve(dirname(selfPath), "../..");
     const tracked = (async () => {
-      const bundler = esbuild ?? (await import("esbuild"));
+      const bundler = await import("esbuild");
       return buildClosedAppBuiltins(bundler, desktopRoot);
     })().catch((error) => {
       if (cachedDevBuiltins === tracked) cachedDevBuiltins = undefined;

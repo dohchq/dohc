@@ -325,16 +325,8 @@ export function useCanvasLayouts(
       // unsaved edits, or waits for review.
       let local = latest.current.get(id)!;
       if (sharing(local.channel) !== sharing(disk.channel)) {
-        const { roomShared: _roomShared, fileLinks: _fileLinks, ...channel } = local.channel;
         const { roomShared, fileLinks } = disk.channel;
-        local = {
-          ...local,
-          channel: {
-            ...channel,
-            ...(roomShared === undefined ? {} : { roomShared }),
-            ...(fileLinks === undefined ? {} : { fileLinks }),
-          },
-        };
+        local = { ...local, channel: { ...local.channel, roomShared, fileLinks } };
         publish(local);
       }
       const review = token.review;

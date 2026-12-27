@@ -34,7 +34,7 @@ export type ChatBlock =
       readonly items: readonly { readonly marker: string; readonly runs: readonly InlineRun[] }[];
     };
 
-const SYNTAX = /[*_~`[>#]|[-+][ \t]|---|\d[.)]\s|https?:\/\/|mailto:/iu;
+const SYNTAX = /[\\*_~`[>#]|[-+][ \t]|---|\d[.)]\s|https?:\/\/|mailto:/iu;
 
 /** Whether any of the text could be Markdown. When not, the message draws as one plain text. */
 export const hasMarkdownSyntax = (segments: readonly Segment[]): boolean =>
@@ -116,9 +116,9 @@ function fenceOf(text: string): { readonly ticks: number; readonly lang: string 
 }
 
 /** Whether `text` closes an open fence of `ticks` backticks, without compiling a dynamic RegExp. */
-function isClosingFence(text: string, ticks: number): boolean {
+function isClosingFence(text: string, ticks: number, indent = 0): boolean {
   let at = 0;
-  while (at < 3 && text[at] === " ") at += 1;
+  while (at < indent + 3 && text[at] === " ") at += 1;
   let count = 0;
   while (text[at] === "`") {
     count += 1;
@@ -236,16 +236,29 @@ class Parser {
       if (ordered || BULLET.test(line.text)) {
         const marker = ordered ? NUMBERED : BULLET;
         const items: { marker: string; start: number; end: number }[] = [];
+        let itemFence: { ticks: number; indent: number } | undefined;
         while (index < lines.length) {
           const { start, end, text } = lines[index]!;
           const item = marker.exec(text);
-          if (item)
+          // Measure the closing fence's three-space allowance from the item's content.
+          const closes = itemFence && isClosingFence(text, itemFence.ticks, itemFence.indent);
+          if (
+            itemFence &&
+            (closes || text.trim() === "" || text.search(/\S/u) >= itemFence.indent)
+          ) {
+            // Keep a fence starting on the marker line in that item, including its closer.
+            items.at(-1)!.end = end;
+            if (closes) itemFence = undefined;
+          } else if (item) {
+            const indent = item[0].length;
+            const opening = fenceOf(text.slice(indent));
+            itemFence = opening ? { ticks: opening.ticks, indent } : undefined;
             items.push({
               marker: ordered ? `${item[1]}${item[2]}` : "•",
-              start: start + item[0].length,
+              start: start + indent,
               end,
             });
-          else if (/^[ \t]{2,}\S/u.test(text) && items.length > 0) items.at(-1)!.end = end;
+          } else if (/^[ \t]{2,}\S/u.test(text) && !fenceOf(text)) items.at(-1)!.end = end;
           else break;
           index += 1;
         }

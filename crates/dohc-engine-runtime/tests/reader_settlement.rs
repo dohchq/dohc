@@ -1,3 +1,4 @@
+use crate::support;
 use base64::{Engine as _, engine::general_purpose::STANDARD};
 use dohc_engine_collab::{ContentKind, DocKey, reader_resolver::ReaderResolver};
 use dohc_engine_domain::{VersionedTextStore, WriteText};
@@ -209,14 +210,7 @@ async fn real_reader_settles_without_edits_and_revalidates_after_restart() {
     for _ in 0..2 {
         let supervisor = WorkspaceSupervisor::new();
         let actor = supervisor.open(&db, 5).unwrap().actor;
-        let config =
-            serde_json::from_str(&std::env::var("DOHC_ENGINE_READER_CONFIG").unwrap()).unwrap();
-        actor
-            .configure_reader_resolver(Arc::new(ReaderResolver::new(Arc::new(Reader::new(Some(
-                config,
-            ))))))
-            .await
-            .unwrap();
+        support::configure_real_reader(&actor, support::real_reader_config()).await;
         for _ in 0..2 {
             let result = settle(&actor, scratch.path(), &key, &source, &claim)
                 .await
@@ -247,6 +241,32 @@ async fn real_reader_settles_without_edits_and_revalidates_after_restart() {
     }
 }
 
+/// Adds `count` paragraphs to `doc` in one transaction. Appending them one at a
+/// time walks the whole note for each, which took most of a minute for 40,000.
+fn append_paragraphs(doc: &dohc_engine_collab::Ydoc, count: usize) {
+    use yrs::types::xml::{XmlElementPrelim, XmlFragment, XmlTextPrelim};
+    let note = yrs::Doc::new();
+    note.transact_mut()
+        .apply_update(yrs::Update::decode_v1(&doc.encode_full_state()).unwrap())
+        .unwrap();
+    let before = note.transact().state_vector();
+    let body = note.get_or_insert_xml_fragment("body");
+    {
+        let mut txn = note.transact_mut();
+        // Each goes in front of the last, where an insert has nothing to walk.
+        for paragraph in (0..count).rev() {
+            let element = body.insert(&mut txn, 0, XmlElementPrelim::empty("paragraph"));
+            element.insert(
+                &mut txn,
+                0,
+                XmlTextPrelim::new(format!("Paragraph {paragraph}")),
+            );
+        }
+    }
+    doc.apply(&note.transact().encode_state_as_update_v1(&before))
+        .unwrap();
+}
+
 /// A note past the reader's capacity would fill its 512 MB heap and crash
 /// it. The reader refuses the note before its heap fills, and the engine
 /// hears capacity once and does not ask again.
@@ -260,10 +280,9 @@ async fn real_reader_refuses_a_note_over_its_capacity_once_without_a_crash() {
         .unwrap()
         .doc;
     // Each paragraph weighs three structs and one block element, so 40,000
-    // weigh 360,000 against the reader's 280,000.
-    for paragraph in 0..40_000 {
-        doc.richdoc_append_paragraph(&format!("Paragraph {paragraph}"));
-    }
+    // weigh 360,000 against the reader's 280,000. That is also past the 316,000
+    // that fill its heap, so a refusal that came too late would crash it.
+    append_paragraphs(&doc, 40_000);
     store
         .write_with(&NoFaults, |tx| {
             dohc_engine_collab::record_update_in_tx(
@@ -279,9 +298,7 @@ async fn real_reader_refuses_a_note_over_its_capacity_once_without_a_crash() {
     drop(store);
     let supervisor = WorkspaceSupervisor::new();
     let actor = supervisor.open(&db, 6).unwrap().actor;
-    let config =
-        serde_json::from_str(&std::env::var("DOHC_ENGINE_READER_CONFIG").unwrap()).unwrap();
-    let reader = Arc::new(Reader::new(Some(config)));
+    let reader = Arc::new(Reader::new(Some(support::real_reader_config())));
     let resolver = Arc::new(ReaderResolver::new(reader.clone()));
     actor
         .configure_reader_resolver(resolver.clone())
@@ -336,14 +353,7 @@ async fn real_reader_expires_body_sources_across_settles_and_restart() {
         drop(store);
         let supervisor = WorkspaceSupervisor::new();
         let actor = supervisor.open(&db, 6).unwrap().actor;
-        let config =
-            serde_json::from_str(&std::env::var("DOHC_ENGINE_READER_CONFIG").unwrap()).unwrap();
-        actor
-            .configure_reader_resolver(Arc::new(ReaderResolver::new(Arc::new(Reader::new(Some(
-                config,
-            ))))))
-            .await
-            .unwrap();
+        support::configure_real_reader(&actor, support::real_reader_config()).await;
         let before = std::fs::read_to_string(scratch.path().join("note.md")).unwrap();
         let result = settle(&actor, scratch.path(), &key, &before, &claim)
             .await
@@ -377,8 +387,7 @@ async fn markdown_hold_commonmark_sources_keep_their_edited_paragraph_after_reop
         "../../../packages/ydoc-projection/src/fixtures/commonmark-edit-meaning.json"
     ))
     .unwrap();
-    let config: dohc_engine_reader::Config =
-        serde_json::from_str(&std::env::var("DOHC_ENGINE_READER_CONFIG").unwrap()).unwrap();
+    let config = support::real_reader_config();
     for number in [270, 572, 575, 619] {
         let example = examples["examples"]
             .as_array()
@@ -507,11 +516,7 @@ async fn markdown_hold_commonmark_sources_keep_their_edited_paragraph_after_reop
         for restart in 0..3 {
             let supervisor = WorkspaceSupervisor::new();
             let actor = supervisor.open(&db, 5 + restart).unwrap().actor;
-            let reader = Arc::new(Reader::new(Some(config.clone())));
-            actor
-                .configure_reader_resolver(Arc::new(ReaderResolver::new(reader)))
-                .await
-                .unwrap();
+            support::configure_real_reader(&actor, config.clone()).await;
             let opened = actor
                 .ydoc_open_state(
                     "w".into(),

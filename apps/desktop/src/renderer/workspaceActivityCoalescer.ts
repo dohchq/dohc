@@ -18,7 +18,11 @@ export const WORKSPACE_ACTIVITY_REFRESH_MAX_WAIT_MS = 1_000;
  * per event and `run` fires once the burst quiets or the cap lapses.
  * `cancel()` drops a pending run on unsubscribe.
  */
-export function createActivityCoalescer(run: () => void): {
+export function createActivityCoalescer(
+  run: () => void,
+  delayMs = WORKSPACE_ACTIVITY_REFRESH_DELAY_MS,
+  maxWaitMs = WORKSPACE_ACTIVITY_REFRESH_MAX_WAIT_MS,
+): {
   schedule: () => void;
   cancel: () => void;
 } {
@@ -27,7 +31,7 @@ export function createActivityCoalescer(run: () => void): {
   return {
     schedule() {
       const now = Date.now();
-      deadline ??= now + WORKSPACE_ACTIVITY_REFRESH_MAX_WAIT_MS;
+      deadline ??= now + maxWaitMs;
       if (timer !== null) clearTimeout(timer);
       timer = setTimeout(
         () => {
@@ -35,7 +39,7 @@ export function createActivityCoalescer(run: () => void): {
           deadline = null;
           run();
         },
-        Math.min(WORKSPACE_ACTIVITY_REFRESH_DELAY_MS, deadline - now),
+        Math.max(0, Math.min(delayMs, deadline - now)),
       );
     },
     cancel() {

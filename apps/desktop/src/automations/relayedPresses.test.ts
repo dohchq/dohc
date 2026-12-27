@@ -5,9 +5,11 @@ import {
   type PressHostSeam,
   type RelayedPressFailure,
   type RelayedPressHost,
+  type RelayedPressHostOptions,
 } from "@dohc/automation-executor/relayed-presses";
-import { relayPressTransport } from "./relayedPresses";
 import { SHARED_BUTTON_UNCHECKED } from "@dohc/automation-executor/button-presser";
+import { createWaiters } from "../testing/createWaiters";
+import { relayPressTransport } from "./relayedPresses";
 
 const WORKSPACE = "ws-1";
 const HASH = "0123456789abcdef";
@@ -30,10 +32,7 @@ function fakeRelay(options: {
 }) {
   const lists = [...(options.lists ?? [])];
   const calls: Array<{ path: string; body: unknown }> = [];
-  const waiters = new Set<() => void>();
-  const changed = () => {
-    for (const waiter of [...waiters]) waiter();
-  };
+  const { wake: changed, until } = createWaiters();
   const fetchImpl = vi.fn(
     async (input: RequestInfo | URL, init?: RequestInit): Promise<Response> => {
       const url = new URL(String(input));
@@ -60,17 +59,6 @@ function fakeRelay(options: {
       return new Response("{}", { status: 404 });
     },
   );
-  const until = (condition: () => boolean) =>
-    new Promise<void>((resolve) => {
-      const check = () => {
-        if (condition()) {
-          waiters.delete(check);
-          resolve();
-        }
-      };
-      waiters.add(check);
-      check();
-    });
   return {
     connection: {
       baseUrl: "https://relay.test",
@@ -121,17 +109,9 @@ afterEach(() => {
   for (const host of hosts.splice(0)) host.stop();
 });
 
-type PressInput = {
-  automationId: string;
-  definitionHash: string;
-  recordId: string;
-  pressId: string;
-  pressedBy: string;
-};
-
 function hostWith(relay: ReturnType<typeof fakeRelay>, host = fakeHost()) {
   const failures: RelayedPressFailure[] = [];
-  const presses: PressInput[] = [];
+  const presses: Parameters<RelayedPressHostOptions["press"]>[0][] = [];
   const loop = createRelayedPressHost({
     workspaceId: WORKSPACE,
     host: host.seam,

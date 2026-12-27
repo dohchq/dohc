@@ -15,7 +15,7 @@ import {
   slowest,
   testRecordReporter,
 } from "./flaky.mjs";
-import { affectedPackages, packageReferences } from "./selection.mjs";
+import { affectedPackages, packageReferences, scriptCommand } from "./selection.mjs";
 
 const databasePackages = new Set([
   "@dohc/workspace-postgres",
@@ -79,6 +79,17 @@ export function testPlan(packages) {
     });
 }
 
+// Keep the next free slot for a ready browser proof instead of continually refilling
+// it with smaller jobs. While one wide job runs, let small jobs use its spare capacity.
+export function nextRunnable(pending, canRun, activeCount, slotsInUse, limit) {
+  for (const [index, task] of pending.entries()) {
+    if (!canRun(task)) continue;
+    if (!activeCount || slotsInUse + (task.slots ?? 1) <= limit) return index;
+    if (activeCount === slotsInUse) break;
+  }
+  return -1;
+}
+
 // Stop admitting work after failure, then let already-running commands close.
 // Once `more` resolves, one more command can run.
 export async function runBounded(tasks, execute, concurrency = 2, more, availability) {
@@ -113,11 +124,14 @@ export async function runBounded(tasks, execute, concurrency = 2, more, availabi
   );
   while (pending.length || active.size) {
     while (!failure && slotsInUse < limit) {
-      const index = pending.findIndex(
+      const index = nextRunnable(
+        pending,
         (task) =>
           (!availability || availability.canRun(task)) &&
-          (!task.resource || !resources.has(task.resource)) &&
-          (!active.size || slotsInUse + (task.slots ?? 1) <= limit),
+          (!task.resource || !resources.has(task.resource)),
+        active.size,
+        slotsInUse,
+        limit,
       );
       if (index < 0) break;
       const [task] = pending.splice(index, 1);
@@ -145,9 +159,15 @@ export async function runBounded(tasks, execute, concurrency = 2, more, availabi
   if (pending.length) throw new Error("Verification tasks never became ready.");
 }
 
+// The packages whose test files can share workers, and the variable that gives each file its own.
+const ISOLATE_ALL = {
+  "@dohc/desktop": "DOHC_DESKTOP_TEST_ISOLATION",
+  "@dohc/sync-relay": "DOHC_RELAY_TEST_ISOLATION",
+};
+
 // `stop` is the caller's cancellation scope: its stop interrupts these commands, and their first confirmed failure stops it.
 // `repositoryTests` is the repository lane's script: every repository test, or "test:repo:tree" for the ones that read the source tree.
-// `full` runs each desktop unit test file in a worker of its own, so a test that passes only after another file in a shared worker fails.
+// `full` runs each desktop unit and relay test file in a worker of its own, so a test that passes only after another file in a shared worker fails.
 // `onlyPackage` runs one package's steps as a full run does, without the repository lane. The desktop release tests the desktop package this way.
 export async function testWorkspace({
   prepared = false,
@@ -249,7 +269,10 @@ export async function testWorkspace({
       // A test that failed in an earlier command of the script stopped the commands after it, which never ran.
       let script;
       try {
-        script = JSON.parse(readLog(join(rerun, "package.json"))).scripts?.[args.at(-1)];
+        script = scriptCommand(
+          JSON.parse(readLog(join(rerun, "package.json"))).scripts,
+          args.at(-1),
+        );
       } catch {
         return [];
       }
@@ -440,8 +463,8 @@ export async function testWorkspace({
           scheduled,
           async (task) => {
             const stepEnv =
-              full && task.name === "@dohc/desktop"
-                ? { DOHC_DESKTOP_TEST_ISOLATION: "all" }
+              full && Object.hasOwn(ISOLATE_ALL, task.name)
+                ? { [ISOLATE_ALL[task.name]]: "all" }
                 : undefined;
             try {
               await command(task.name, task.args, { stepEnv });

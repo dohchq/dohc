@@ -51,17 +51,9 @@ const GLYPHS: Record<FileKindRecord["glyphId"], LucideIcon> = {
   globe: Globe,
 };
 
-export function KindGlyph(props: {
-  kind: FileKindRecord;
-  size: number;
-  className?: string;
-  labelled?: boolean;
-}) {
+export function KindGlyph(props: { kind: FileKindRecord; size: number; className?: string }) {
   const Glyph = GLYPHS[props.kind.glyphId];
-  const label = props.labelled
-    ? { role: "img", "aria-label": props.kind.name }
-    : { "aria-hidden": true };
-  return <Glyph {...label} size={props.size} className={`shrink-0 ${props.className ?? ""}`} />;
+  return <Glyph aria-hidden size={props.size} className={`shrink-0 ${props.className ?? ""}`} />;
 }
 
 // The listing, not the file name, says whether a file is a database: the kind

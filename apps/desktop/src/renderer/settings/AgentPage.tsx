@@ -38,7 +38,6 @@ import {
   type Agent,
   type AgentSettings,
   type AgentThread,
-  type DesktopUserSettings,
 } from "../../settings/userSettings";
 import { bridge } from "../bridge";
 import { ipcErrorMessage } from "../ipcError";
@@ -48,6 +47,7 @@ import { isComposingKey } from "../ui/keys";
 import { Menu } from "../ui/Menu";
 import { SegmentedControl } from "../ui/SegmentedControl";
 import { useRequestSequence } from "../useRequestSequence";
+import { agentPresentation } from "../workbench/actorPresentation";
 import { ChatAvatar } from "../workbench/ChatAvatar";
 import { useWorkspaceQuery } from "../workspace/useWorkspaceQuery";
 import { useWorkspaceSession } from "../workspace/workspaceSession";
@@ -720,7 +720,6 @@ function ThreadAgentBoxes(props: {
  */
 export function AgentPage(props: {
   agent: Agent;
-  agents: DesktopUserSettings["agents"];
   workspaceId: string;
   // What the open workspace goes by.
   workspaceName: string;
@@ -808,7 +807,7 @@ export function AgentPage(props: {
         <ChatAvatar
           name={agent.name}
           kind="agent"
-          presentation={{ group: "", hue: agent.hue === "olive" ? null : agent.hue, self: false }}
+          presentation={agentPresentation(agent.hue)}
           size="post"
           className={(launched || forwarded) && !agent.enabled ? "opacity-50" : undefined}
         />
@@ -971,26 +970,24 @@ export function AgentPage(props: {
             <PageRow icon={<Clock size={14} />} label="Stops after">
               <span className={VALUE}>
                 {editing === "timeout" ? (
-                  <>
-                    <InlineField
-                      label={`Minutes before ${agent.name} stops`}
-                      initial={String(agent.timeoutMinutes)}
-                      numeric
-                      className="w-16 text-right"
-                      after={<span className="text-muted">min</span>}
-                      problem={(value) =>
-                        validMinutes(value)
-                          ? null
-                          : `Enter whole minutes from ${MIN_TIMEOUT} to ${MAX_TIMEOUT}.`
-                      }
-                      onDone={() => setEditing(null)}
-                      onCommit={(value) => {
-                        const minutes = Number(value);
-                        if (minutes !== agent.timeoutMinutes)
-                          onChange((current) => ({ ...current, timeoutMinutes: minutes }));
-                      }}
-                    />
-                  </>
+                  <InlineField
+                    label={`Minutes before ${agent.name} stops`}
+                    initial={String(agent.timeoutMinutes)}
+                    numeric
+                    className="w-16 text-right"
+                    after={<span className="text-muted">min</span>}
+                    problem={(value) =>
+                      validMinutes(value)
+                        ? null
+                        : `Enter whole minutes from ${MIN_TIMEOUT} to ${MAX_TIMEOUT}.`
+                    }
+                    onDone={() => setEditing(null)}
+                    onCommit={(value) => {
+                      const minutes = Number(value);
+                      if (minutes !== agent.timeoutMinutes)
+                        onChange((current) => ({ ...current, timeoutMinutes: minutes }));
+                    }}
+                  />
                 ) : (
                   <>
                     <span className="text-ink">{agent.timeoutMinutes} min</span>

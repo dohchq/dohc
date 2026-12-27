@@ -15,12 +15,14 @@ export function CollectionSearchBar({
   onChangeText,
   onSubmit,
   onClear,
-  accessibilityLabel = collectionWords.searchRecords,
+  placeholder = collectionWords.searchRecords,
+  accessibilityLabel = placeholder,
 }: {
   value: string;
   onChangeText(text: string): void;
   onSubmit(): void;
   onClear(): void;
+  placeholder?: string;
   accessibilityLabel?: string;
 }) {
   const theme = useTheme();
@@ -30,7 +32,7 @@ export function CollectionSearchBar({
       <TextInput
         value={value}
         onChangeText={onChangeText}
-        placeholder={collectionWords.searchRecords}
+        placeholder={placeholder}
         placeholderTextColor={theme.subtle}
         returnKeyType="search"
         onSubmitEditing={onSubmit}
@@ -110,6 +112,6 @@ const styles = StyleSheet.create({
     minHeight: TOUCH,
     borderRadius: 10,
   },
-  input: { flex: 1, fontSize: 16, paddingVertical: 8 },
+  input: { flex: 1, fontSize: 17, paddingVertical: 8 },
   clear: { width: TOUCH, height: TOUCH, alignItems: "center", justifyContent: "center" },
 });

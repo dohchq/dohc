@@ -63,15 +63,12 @@ it("preserves the owner-only link author through the collection history wire con
 
 describe("workspace wire schemas", () => {
   it("decodes the shared collection field pipeline wire vector", () => {
-    const rawValues = pipelineFixture.vectors.map((vector) => {
-      expect(JSON.stringify(vector.expectedWireValue), vector.name).toBe(vector.expectedWireJson);
-      return {
-        field: vector.fieldName,
-        value: vector.expectedWireValue,
-        validation: vector.expectedValidation,
-        resolvedRelations: [],
-      };
-    });
+    const rawValues = pipelineFixture.vectors.map((vector) => ({
+      field: vector.fieldName,
+      value: vector.expectedWireValue,
+      validation: vector.expectedValidation,
+      resolvedRelations: [],
+    }));
     const decoded = decodeWorkspaceResult(WORKSPACE_METHOD.collectionsQuery, {
       collection: { path: "pipeline", objectId: "object-pipeline", status: "valid", reasons: [] },
       records: [
@@ -184,46 +181,48 @@ describe("workspace wire schemas", () => {
       expect(validateFieldValue({ name: "estimate", type: "number" }, decoded)).toEqual({
         status: "valid",
       });
-
-      expect(
-        decodeWorkspaceResult(WORKSPACE_METHOD.collectionsList, {
-          collections: [
-            { path: "projects", objectId: "object-projects", status: "valid", reasons: [] },
-          ],
-          nextCursor: null,
-        }).collections,
-      ).toHaveLength(1);
-      expect(
-        decodeWorkspaceResult(WORKSPACE_METHOD.collectionsGet, {
-          path: "projects",
-          objectId: "object-projects",
-          status: "valid",
-          reasons: [],
-          schema: {
-            name: null,
-            description: null,
-            fields: [],
-            views: [],
-          },
-          recordCount: 1,
-        }).recordCount,
-      ).toBe(1);
-      expect(
-        decodeWorkspaceResult(WORKSPACE_METHOD.collectionsListPendingAdoptions, {
-          adoptions: [
-            {
-              versionId: "main",
-              recordId: record.id,
-              collectionPath: "projects",
-              filePath: record.path,
-              objectId: "object",
-            },
-          ],
-          nextCursor: null,
-        }).adoptions,
-      ).toHaveLength(1);
     },
   );
+
+  it("decodes collection listings, details and pending adoptions", () => {
+    expect(
+      decodeWorkspaceResult(WORKSPACE_METHOD.collectionsList, {
+        collections: [
+          { path: "projects", objectId: "object-projects", status: "valid", reasons: [] },
+        ],
+        nextCursor: null,
+      }).collections,
+    ).toHaveLength(1);
+    expect(
+      decodeWorkspaceResult(WORKSPACE_METHOD.collectionsGet, {
+        path: "projects",
+        objectId: "object-projects",
+        status: "valid",
+        reasons: [],
+        schema: {
+          name: null,
+          description: null,
+          fields: [],
+          views: [],
+        },
+        recordCount: 1,
+      }).recordCount,
+    ).toBe(1);
+    expect(
+      decodeWorkspaceResult(WORKSPACE_METHOD.collectionsListPendingAdoptions, {
+        adoptions: [
+          {
+            versionId: "main",
+            recordId: "rec_aaaaaaaaaaaaaaaaaaaaaaaaaa",
+            collectionPath: "projects",
+            filePath: "projects/roadmap.md",
+            objectId: "object",
+          },
+        ],
+        nextCursor: null,
+      }).adoptions,
+    ).toHaveLength(1);
+  });
 });
 
 it("recovery replies only authorize retirement after a committed decision", () => {

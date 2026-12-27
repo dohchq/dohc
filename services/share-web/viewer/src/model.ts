@@ -3,7 +3,6 @@ import { asRecord } from "@dohc/workspace-core/records";
 export type ShareAccess = "view" | "comment" | "edit";
 
 export interface ViewMeta {
-  receivedSource?: string;
   subjectName?: string | null;
   access: ShareAccess;
   effectiveSelector: {
@@ -166,10 +165,7 @@ function discussionOrder(left: PublicDiscussionMessage, right: PublicDiscussionM
   return left.messageId < right.messageId ? -1 : left.messageId > right.messageId ? 1 : 0;
 }
 
-export function parseDiscussionPage(
-  value: unknown,
-  direction: "oldest-first" | "newest-first" = "oldest-first",
-): PublicDiscussionPage | null {
+export function parseDiscussionPage(value: unknown): PublicDiscussionPage | null {
   const page = asRecord(value);
   if (
     !page ||
@@ -190,11 +186,11 @@ export function parseDiscussionPage(
     if (!message) return null;
     if (messages.length > 0) {
       const order = discussionOrder(messages.at(-1)!, message);
-      if (direction === "newest-first" ? order <= 0 : order >= 0) return null;
+      if (order <= 0) return null;
     }
     messages.push(message);
   }
-  if (direction === "newest-first") messages.reverse();
+  messages.reverse();
   return {
     messages,
     nextCursor: page.nextCursor as string | null,
@@ -304,9 +300,7 @@ function sameDiscussionMessage(
   return (
     left.body === right.body &&
     left.author.kind === right.author.kind &&
-    left.author.displayName === right.author.displayName &&
-    (left.author.kind === "named" ||
-      (right.author.kind === "link" && right.author.unverified === true))
+    left.author.displayName === right.author.displayName
   );
 }
 
@@ -366,20 +360,13 @@ export function mergeDiscussionWindowMessages(
 function storedFile(value: unknown): SharedFile | null {
   const payload = asRecord(value);
   if (!payload) return null;
-  const path = payload.path;
-  const blobSha256 = payload.blobSha256;
-  if (
-    typeof path !== "string" ||
-    path.length === 0 ||
-    typeof blobSha256 !== "string" ||
-    !/^[a-f0-9]{64}$/u.test(blobSha256)
-  ) {
-    return null;
-  }
+  const filePath = path(payload.path);
+  const hash = blobSha256(payload.blobSha256);
+  if (!filePath || !hash) return null;
   return {
-    path,
+    path: filePath,
     ...(isReceivedObject(payload.objectId) ? { objectId: payload.objectId } : {}),
-    blobSha256,
+    blobSha256: hash,
     contentKind: payload.contentKind === "binary" ? "binary" : "text",
   };
 }
@@ -519,7 +506,10 @@ export function resolveSharedFile(
 ): SharedFile | null {
   if (/^(?:[a-z][a-z0-9+.-]*:|\/\/|#)/iu.test(href)) return null;
   try {
-    const base = new URL(currentPath, "https://share.invalid/");
+    const base = new URL(
+      currentPath.split("/").map(encodeURIComponent).join("/"),
+      "https://share.invalid/",
+    );
     const resolved = new URL(href, base);
     if (resolved.origin !== "https://share.invalid" || resolved.search || resolved.hash) {
       return null;

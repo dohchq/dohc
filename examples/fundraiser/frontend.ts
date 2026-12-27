@@ -1,4 +1,5 @@
 import "./frontend.css";
+import { copyText } from "dohc/app";
 import { downloadBlob, readRecoveryFile, recoveryText } from "./recovery.ts";
 import {
   BackendError,
@@ -11,7 +12,6 @@ import {
   RECEIPT_MAX_BYTES,
   RECEIPT_TYPES,
   receiptUploadFromFile,
-  submitRegistration,
   restoreRegistrationAttempt,
   type RegistrationRetry,
   type AppContext,
@@ -257,11 +257,7 @@ function copyControl(text: string, source: HTMLElement): HTMLElement {
         status.textContent =
           "Copy is unavailable here. The text is selected. Press Ctrl+C or Cmd+C.";
       };
-      if (!navigator.clipboard?.writeText) {
-        selectText();
-        return;
-      }
-      navigator.clipboard.writeText(text).then(() => {
+      copyText(text).then(() => {
         status.textContent = "Copied";
       }, selectText);
     },
@@ -706,7 +702,7 @@ function createRegisterView(
     submitButton.disabled = busy || attempt !== null;
     submitButton.textContent = label;
     form.setAttribute("aria-busy", String(busy));
-    recoveryInput.disabled = busy || attempt !== null;
+    recoveryInput.disabled = !ready || busy || attempt !== null;
   }
   async function send(): Promise<void> {
     if (busy || !ready) return;
@@ -763,7 +759,11 @@ function createRegisterView(
           return;
         }
       }
-      const reply = await submitRegistration(client, current);
+      if (!current.fileId) throw new BackendError(503);
+      const reply = await client.register(
+        { ...current.input, receiptFileId: current.fileId },
+        current.registerKey,
+      );
       context.pendingAttemptChanged?.(null);
       setBusy(false);
       showConfirmation(reply.result, reply.replayed);
@@ -970,13 +970,34 @@ function createRegisterView(
     }
   }
   void loadRetained();
+  async function refreshConfirmation(
+    token: string,
+    status: HTMLElement,
+    note: HTMLElement,
+  ): Promise<void> {
+    try {
+      const latest = await client.lookupStatus(token);
+      status.replaceWith(pill(latest.status));
+      note.textContent = STATUS_NOTE[latest.status];
+    } catch {
+      status.textContent = "Unavailable";
+      note.textContent = "Could not refresh your registration. Choose Check status to try again.";
+    }
+  }
   function showConfirmation(result: RegisterResult, replayed: boolean): void {
     const tokenOutput = el("output", { class: "mono token" }, result.statusToken);
     const title = el("h3", { tabindex: "-1" }, "Registration received");
+    const note = el(
+      "p",
+      { "aria-live": "polite" },
+      replayed ? "Checking current status…" : STATUS_NOTE[result.status],
+    );
+    const status = replayed ? el("span", { class: "pill" }, "Checking…") : pill(result.status);
+    if (replayed) void refreshConfirmation(result.statusToken, status, note);
     rerender(
       confirmation,
       title,
-      el("p", {}, STATUS_NOTE[result.status]),
+      note,
       replayed
         ? notice("This registration was already saved. Nothing was sent twice.", "info")
         : null,
@@ -984,7 +1005,7 @@ function createRegisterView(
         "dl",
         { class: "facts" },
         el("div", {}, el("dt", {}, "Reference"), el("dd", { class: "mono" }, result.id)),
-        el("div", {}, el("dt", {}, "Status"), el("dd", {}, pill(result.status))),
+        el("div", {}, el("dt", {}, "Status"), el("dd", {}, status)),
         el("div", {}, el("dt", {}, "Total"), el("dd", {}, money(result.total))),
         el("div", {}, el("dt", {}, "Sessions"), el("dd", {}, sessionCounts(result, sessionName))),
       ),
@@ -1092,6 +1113,14 @@ function createStatusView(client: FundraiserClient, context: AppContext): Status
     el("div", { class: "actions" }, checkButton),
   );
   const element = el("section", { class: "view", hidden: true }, heading, form, messages, result);
+  function clearStatus() {
+    seq++;
+    checkButton.disabled = false;
+    form.setAttribute("aria-busy", "false");
+    messages.replaceChildren();
+    result.replaceChildren();
+  }
+  tokenInput.addEventListener("input", clearStatus);
   async function check(): Promise<void> {
     const token = tokenInput.value.trim();
     if (!TOKEN_PATTERN.test(token)) {
@@ -1179,39 +1208,31 @@ function createStatusView(client: FundraiserClient, context: AppContext): Status
     },
     setToken(token) {
       tokenInput.value = token;
-      messages.replaceChildren();
-      result.replaceChildren();
+      clearStatus();
     },
   };
 }
 
 type Filter = RegistrationStatus | "all";
 const FILTERS: ReadonlyArray<readonly [Filter, string]> = [
-  ["pending_verification", "Pending verification"],
-  ["verified", "Verified"],
-  ["pay_at_venue", "Pay at venue"],
-  ["rejected", "Rejected"],
+  ...(["pending_verification", "verified", "pay_at_venue", "rejected"] as const).map(
+    (status) => [status, STATUS_LABEL[status]] as const,
+  ),
   ["all", "All"],
 ];
 
 function createOrganizerView(client: FundraiserClient): View {
-  let state: "idle" | "checking" | "unavailable" | "ready" = "idle",
-    generation = 0;
+  let started = false;
   const heading = el("h2", { tabindex: "-1" }, "Organizer");
   const body = el("div");
   const element = el("section", { class: "view", hidden: true }, heading, body);
   async function check(): Promise<void> {
-    const current = ++generation;
-    state = "checking";
+    started = true;
     body.replaceChildren(el("p", { class: "hint", role: "status" }, "Checking organizer access…"));
     try {
       const totals = await client.totals();
-      if (current !== generation) return;
-      state = "ready";
       renderDashboard(totals);
     } catch (error) {
-      if (current !== generation) return;
-      state = "unavailable";
       const status = backendStatus(error);
       const text =
         status === 429 || status === 503
@@ -1234,12 +1255,14 @@ function createOrganizerView(client: FundraiserClient): View {
       search = "",
       rows: RegistrationRow[] = [],
       nextOffset: number | null = null,
+      listLoading: number | null = null,
       listSeq = 0;
     let attendeeSession: SessionId | "" = "",
       attendeeStatus: RegistrationStatus | "" = "",
       attendees: AttendeeRow[] = [],
       attendeeNext: number | null = null,
       attendeeSeq = 0,
+      attendeeLoading: number | null = null,
       attendeesLoaded = false;
     const sessionName = (id: SessionId) =>
       sessions?.find((item) => item.id === id)?.name ?? DEFAULT_SESSION_NAME[id];
@@ -1276,19 +1299,14 @@ function createOrganizerView(client: FundraiserClient): View {
         );
     }
     async function refreshTotals(): Promise<void> {
-      const current = generation;
       try {
-        const next = await client.totals();
-        if (current === generation) {
-          totals = next;
-          renderTotals();
-          totalsMessage.replaceChildren();
-        }
+        totals = await client.totals();
+        renderTotals();
+        totalsMessage.replaceChildren();
       } catch (error) {
-        if (current === generation)
-          totalsMessage.replaceChildren(
-            notice(`Totals did not refresh. ${describe(error, ORGANIZER_MESSAGES)}`, "error"),
-          );
+        totalsMessage.replaceChildren(
+          notice(`Totals did not refresh. ${describe(error, ORGANIZER_MESSAGES)}`, "error"),
+        );
       }
     }
     renderTotals();
@@ -1360,8 +1378,8 @@ function createOrganizerView(client: FundraiserClient): View {
       listBody,
     );
     async function loadList(offset: number): Promise<void> {
-      const seq = ++listSeq,
-        current = generation;
+      const seq = ++listSeq;
+      listLoading = offset;
       listMessage.replaceChildren();
       loadMore.disabled = true;
       if (offset === 0) {
@@ -1371,7 +1389,7 @@ function createOrganizerView(client: FundraiserClient): View {
       }
       try {
         const page = await client.listRegistrations({ status: filter, search, offset, limit: 50 });
-        if (seq !== listSeq || current !== generation) return;
+        if (seq !== listSeq) return;
         rows =
           offset === 0
             ? page.records
@@ -1382,12 +1400,15 @@ function createOrganizerView(client: FundraiserClient): View {
         nextOffset = page.nextOffset;
         renderList();
       } catch (error) {
-        if (seq !== listSeq || current !== generation) return;
+        if (seq !== listSeq) return;
         listMessage.replaceChildren(
           notice(
             describe(error, ORGANIZER_MESSAGES),
             "error",
-            button("Try again", { class: "secondary", click: () => void loadList(offset) }),
+            button("Try again", {
+              class: "secondary",
+              click: () => void loadList(offset === 0 ? 0 : (nextOffset ?? 0)),
+            }),
           ),
         );
         if (offset === 0) {
@@ -1396,7 +1417,10 @@ function createOrganizerView(client: FundraiserClient): View {
           renderList();
         }
       } finally {
-        if (seq === listSeq) loadMore.disabled = false;
+        if (seq === listSeq) {
+          listLoading = null;
+          loadMore.disabled = false;
+        }
       }
     }
     function renderList(): void {
@@ -1458,17 +1482,24 @@ function createOrganizerView(client: FundraiserClient): View {
     }
     function replaceRow(updated: RegistrationRow): void {
       const keep = filter === "all" || updated.status === filter;
+      if (!rows.some((row) => row.id === updated.id)) {
+        // The search may have changed while the registration was open.
+        void loadList(0);
+        return;
+      }
       rows = keep
-        ? rows.some((row) => row.id === updated.id)
-          ? rows.map((row) => (row.id === updated.id ? updated : row))
-          : [updated, ...rows]
+        ? rows.map((row) => (row.id === updated.id ? updated : row))
         : rows.filter((row) => row.id !== updated.id);
+      if (nextOffset !== null) nextOffset = rows.length;
       renderList();
+      // Restart a pending read at the new boundary so it cannot undo this change.
+      if (listLoading !== null) void loadList(listLoading === 0 ? 0 : rows.length);
     }
 
     // detail
     const detail = el("dialog", { class: "detail", "aria-label": "Registration details" });
     let active: RegistrationRow | null = null,
+      collectedVia: PaymentMethod = "cash",
       detailBusy = false,
       pendingChange: { key: string; input: SetStatusInput } | null = null;
     let detailNotice: {
@@ -1493,27 +1524,17 @@ function createOrganizerView(client: FundraiserClient): View {
     });
     function openDetail(row: RegistrationRow): void {
       active = row;
+      collectedVia = "cash";
       pendingChange = null;
       detailNotice = null;
       confirmReject = false;
       receiptState = { kind: "idle" };
       receiptSeq++;
       renderDetail();
-      if (detail.open) return;
-      try {
-        detail.showModal();
-      } catch {
-        detail.setAttribute("open", "");
-      }
+      if (!detail.open) detail.showModal();
     }
     function closeDetail(): void {
-      if (detailBusy) return;
-      try {
-        detail.close();
-      } catch {
-        detail.removeAttribute("open");
-        active = null;
-      }
+      if (!detailBusy) detail.close();
     }
     function renderDetail(): void {
       const row = active;
@@ -1647,13 +1668,7 @@ function createOrganizerView(client: FundraiserClient): View {
           return el(
             "div",
             {},
-            el(
-              "p",
-              {},
-              file.contentType === "application/pdf"
-                ? "Download this PDF to view the receipt."
-                : "Download this file to view the receipt.",
-            ),
+            el("p", {}, "Download this PDF to view the receipt."),
             meta,
             button("Save receipt", {
               class: "secondary",
@@ -1742,8 +1757,11 @@ function createOrganizerView(client: FundraiserClient): View {
         case "pay_at_venue": {
           const collected = select(
             ALL_METHODS.map((method) => [method, METHOD_LABEL[method]] as const),
-            "cash",
+            collectedVia,
           );
+          collected.addEventListener("change", () => {
+            collectedVia = collected.value;
+          });
           collected.disabled = disabled;
           collected.setAttribute("data-focus-key", "collected");
           return [
@@ -1776,13 +1794,8 @@ function createOrganizerView(client: FundraiserClient): View {
     ): Promise<void> {
       const row = active;
       if (!row || detailBusy) return;
-      const collected = detail.querySelector<HTMLSelectElement>(
-        "select[data-focus-key='collected']",
-      );
       const method =
-        status === "verified" && row.status === "pay_at_venue"
-          ? ((collected?.value as PaymentMethod | undefined) ?? "cash")
-          : paymentMethod;
+        status === "verified" && row.status === "pay_at_venue" ? collectedVia : paymentMethod;
       pendingChange = {
         key: mutationKey("status"),
         input: {
@@ -1809,13 +1822,12 @@ function createOrganizerView(client: FundraiserClient): View {
         const updated: RegistrationRow = {
           ...row,
           ...summary,
-          paymentMethod: change.input.paymentMethod ?? row.paymentMethod,
+          paymentMethod: summary.paymentMethod ?? change.input.paymentMethod ?? row.paymentMethod,
         };
         active = updated;
         replaceRow(updated);
         attendeesLoaded = false;
         detailNotice = { kind: "success", text: STATUS_DONE[summary.status] };
-        void loadList(0);
         void refreshTotals();
       } catch (error) {
         if (active?.id !== row.id) return;
@@ -1955,20 +1967,16 @@ function createOrganizerView(client: FundraiserClient): View {
       change.busy = true;
       change.error = undefined;
       reclubChanges.set(person.id, change);
-      const current = generation;
       renderAttendees();
       try {
         const result = await client.setPlayerReclub(change.input, change.key);
-        if (current !== generation) return;
         reclubChanges.delete(person.id);
         attendees = attendees.map((row) =>
           row.id === person.id ? { ...row, reclubSynced: result.synced } : row,
         );
         renderAttendees();
-        // Reload with a newer request token so an earlier read cannot restore the old flag.
-        void loadAttendees(0);
+        if (attendeeLoading !== null) void loadAttendees(attendeeLoading);
       } catch (error) {
-        if (current !== generation) return;
         change.busy = false;
         change.retry = uncertain(error);
         change.error = describe(error, ORGANIZER_MESSAGES);
@@ -2002,8 +2010,8 @@ function createOrganizerView(client: FundraiserClient): View {
       );
     }
     async function loadAttendees(offset: number): Promise<void> {
-      const seq = ++attendeeSeq,
-        current = generation;
+      const seq = ++attendeeSeq;
+      attendeeLoading = offset;
       attendeesLoaded = true;
       attendeeMessage.replaceChildren();
       attendeeMore.disabled = true;
@@ -2018,7 +2026,7 @@ function createOrganizerView(client: FundraiserClient): View {
           offset,
           limit: 100,
         });
-        if (seq !== attendeeSeq || current !== generation) return;
+        if (seq !== attendeeSeq) return;
         attendees =
           offset === 0
             ? page.records
@@ -2031,7 +2039,7 @@ function createOrganizerView(client: FundraiserClient): View {
         attendeeNext = page.nextOffset;
         renderAttendees();
       } catch (error) {
-        if (seq !== attendeeSeq || current !== generation) return;
+        if (seq !== attendeeSeq) return;
         attendeeMessage.replaceChildren(
           notice(
             describe(error, ORGANIZER_MESSAGES),
@@ -2045,7 +2053,10 @@ function createOrganizerView(client: FundraiserClient): View {
           renderAttendees();
         }
       } finally {
-        if (seq === attendeeSeq) attendeeMore.disabled = false;
+        if (seq === attendeeSeq) {
+          attendeeLoading = null;
+          attendeeMore.disabled = false;
+        }
       }
     }
     function renderAttendees(): void {
@@ -2374,13 +2385,9 @@ function createOrganizerView(client: FundraiserClient): View {
       if (tab === "entry" && !sessions) void loadSessionsForEntry();
     }
     async function loadSessionsForEntry(): Promise<void> {
-      const current = generation;
       try {
-        const list = await client.listPublicSessions();
-        if (current === generation) {
-          sessions = list;
-          updateEntryTotal();
-        }
+        sessions = await client.listPublicSessions();
+        updateEntryTotal();
       } catch {
         /* The total shows as unavailable until the next attempt; the backend still computes the real amount. */
       }
@@ -2440,7 +2447,7 @@ function createOrganizerView(client: FundraiserClient): View {
     show() {
       element.hidden = false;
       heading.focus();
-      if (state === "idle") void check();
+      if (!started) void check();
     },
   };
 }

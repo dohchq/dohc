@@ -96,14 +96,12 @@ export async function assertServerKeepsWorkspace(
 export async function fetchRelayKeyEnvelope(input: {
   workspaceId: WorkspaceId;
   relay: SyncRelayConnection;
-  signal?: AbortSignal;
 }): Promise<string | null> {
-  const signal = input.signal ?? new AbortController().signal;
+  const signal = new AbortController().signal;
   try {
     const response = await relayRequest({
       relay: input.relay,
       path: `/sync/${encodeURIComponent(input.workspaceId)}/keys`,
-      init: { signal: input.signal ?? null },
       errors: {
         404: async (response) =>
           (await refusalCode(response, signal)) === "key_envelope_not_found"

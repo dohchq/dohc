@@ -5,6 +5,7 @@ import * as Y from "yjs";
 import { createLiveMarkdownRegistrationValidator } from "./liveDocumentValidation.js";
 import { yDocToMarkdown } from "./import-export.js";
 import { cleanupLiveDeliveryFixtures, registered } from "./liveCommittedDeliveryTestSupport.js";
+import { fixturePolicy as policy } from "./liveValidationTestPolicy.js";
 
 afterEach(cleanupLiveDeliveryFixtures);
 
@@ -18,15 +19,7 @@ const seedPath = new URL(
 );
 const seed = JSON.parse(readFileSync(seedPath, "utf8")) as { bytes: number[]; canonical: string };
 const hash = (text: string) => createHash("sha256").update(text).digest("hex");
-const validate = createLiveMarkdownRegistrationValidator({
-  maxStructVisits: 1_000_000,
-  maxValueNodeVisits: 5_000_000,
-  maxDecodedPayloadByteVisits: 100_000_000,
-  maxStructClientGroupVisits: 1_000_000,
-  maxDeleteClientGroupVisits: 1_000_000,
-  maxDeleteIntervalVisits: 1_000_000,
-  maxIndexOperations: 10_000_000,
-});
+const validate = createLiveMarkdownRegistrationValidator(policy);
 
 it("registers the original lexical source moment and refuses a later moment with the same digest", () => {
   const f = registered({ baselineBytes: Uint8Array.from(seed.bytes) });

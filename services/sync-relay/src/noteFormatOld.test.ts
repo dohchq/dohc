@@ -41,37 +41,15 @@ it("refuses a format-1 note registered before a restart", () => {
   }
 });
 
-type Fixture = Awaited<ReturnType<typeof fixture>>;
-type Client = [
-  string,
-  () => Promise<{ f: Fixture; connect: () => ReturnType<Fixture["connect"]> }>,
-];
-
-const clients: Client[] = [
-  [
-    "named share page",
-    async () => {
-      const f = await fixture(limits);
-      const { token } = await f.mint();
-      return { f, connect: () => f.connect(token) };
-    },
-  ],
-];
-
-const holdFormatOne = (f: Fixture) =>
-  vi
+it("closes the named share page's socket on a format-1 note before its room's capture", async () => {
+  const f = await fixture(limits);
+  const { token } = await f.mint();
+  const formatOld = vi
     .spyOn(f.storage, "liveNoteFormatOld")
     .mockImplementation((document) => document.lineageClaimId === f.binding.lineageClaimId);
-
-it.each(clients)(
-  "closes the %s's socket on a format-1 note before its room's capture",
-  async (_client, open) => {
-    const { f, connect } = await open();
-    const formatOld = holdFormatOne(f);
-    const socket = connect();
-    expect(await socket.closed).toEqual([1013, "note_format_old"]);
-    expect(Math.max(0, ...f.captureNative.mock.invocationCallOrder)).toBeLessThan(
-      formatOld.mock.invocationCallOrder[0]!,
-    );
-  },
-);
+  const socket = f.connect(token);
+  expect(await socket.closed).toEqual([1013, "note_format_old"]);
+  expect(Math.max(0, ...f.captureNative.mock.invocationCallOrder)).toBeLessThan(
+    formatOld.mock.invocationCallOrder[0]!,
+  );
+});

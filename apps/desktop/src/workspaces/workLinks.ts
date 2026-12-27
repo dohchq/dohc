@@ -1,4 +1,4 @@
-import type { VersionedLiveAdapter } from "@dohc/workspace-engine-client";
+import type { WorkReferenceResolution } from "@dohc/workspace-engine-client/daemon";
 import {
   buildWorkLinkUrl,
   workLinkServerOrigin,
@@ -6,8 +6,6 @@ import {
 } from "@dohc/workspace-contracts/work-links";
 import type { WorkLinkPlace, WorkspaceSummary } from "../ipc/bridgeContract";
 import { offersWorkLinks } from "../ipc/workLinkOffer";
-
-type WorkReferenceResolution = Awaited<ReturnType<VersionedLiveAdapter["resolveWorkReference"]>>;
 
 const ENGINE_UNAVAILABLE = "The workspace engine is not running.";
 

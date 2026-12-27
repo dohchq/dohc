@@ -42,6 +42,8 @@ mod owner_activation;
 #[cfg(test)]
 #[path = "../../tests/common/mod.rs"]
 mod test_common;
+#[cfg(test)]
+mod tests;
 
 pub(super) mod files;
 pub(super) mod links;

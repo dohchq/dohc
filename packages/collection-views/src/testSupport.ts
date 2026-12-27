@@ -1,4 +1,5 @@
-import { act } from "@testing-library/react";
+import { beforeEach, afterEach } from "vitest";
+import { act, cleanup } from "@testing-library/react";
 import type {
   CollectionIndexedValue,
   CollectionQueryResult,
@@ -7,7 +8,6 @@ import type {
   CollectionSchema,
   CollectionSummary,
   CollectionValue,
-  FieldValueReasonCode,
 } from "@dohc/workspace-contracts";
 import type { TableCellStatus, TableCellStatuses } from "./table/TableView";
 
@@ -42,19 +42,6 @@ export function indexedValue(
   };
 }
 
-export function flaggedValue(
-  field: string,
-  value: CollectionValue,
-  code: FieldValueReasonCode = "unknown-option",
-): CollectionIndexedValue {
-  return {
-    field,
-    value,
-    validation: { status: "flagged", reason: { code, path: field } },
-    resolvedRelations: [],
-  };
-}
-
 export function makeGroup(
   value: CollectionValue,
   records: CollectionRecord[],
@@ -83,16 +70,6 @@ export function makeQueryResult(
   };
 }
 
-export function deferred<T>() {
-  let resolve!: (value: T) => void;
-  let reject!: (error: unknown) => void;
-  const promise = new Promise<T>((nextResolve, nextReject) => {
-    resolve = nextResolve;
-    reject = nextReject;
-  });
-  return { promise, resolve, reject };
-}
-
 /** Cell statuses keyed `recordId:field`; `set` replaces them all and draws the subscribers. */
 export function statusStore(initial: Record<string, TableCellStatus> = {}) {
   let statuses = new Map(Object.entries(initial));
@@ -112,24 +89,21 @@ export function statusStore(initial: Record<string, TableCellStatus> = {}) {
   return { store, set };
 }
 
-let recorded: Element[] = [];
-
-/**
- * Collects what shakes, as jsdom has no animations. A shake runs on until the next call, so an element
- * can shake only once in each.
- */
-export function recordShakes(): Element[] {
-  const shaken: Element[] = [];
-  recorded = shaken;
-  Element.prototype.animate = function (this: Element, frames: Keyframe[]) {
-    if (frames.some((frame) => frame.translate === "-3px")) shaken.push(this);
-    return {
-      get playState() {
-        return recorded === shaken ? "running" : "finished";
-      },
-      cancel() {},
-      finished: Promise.resolve(),
-    } as never;
-  } as never;
-  return shaken;
+// Give the virtualizer a viewport in jsdom and restore it after unmounting.
+export function virtualViewport() {
+  const prototype = HTMLElement.prototype;
+  const descriptors = ["offsetHeight", "offsetWidth"].map(
+    (name) => [name, Object.getOwnPropertyDescriptor(prototype, name)] as const,
+  );
+  beforeEach(() => {
+    Object.defineProperty(prototype, "offsetHeight", { configurable: true, value: 600 });
+    Object.defineProperty(prototype, "offsetWidth", { configurable: true, value: 900 });
+  });
+  afterEach(() => {
+    cleanup();
+    for (const [name, descriptor] of descriptors) {
+      if (descriptor) Object.defineProperty(prototype, name, descriptor);
+      else Reflect.deleteProperty(prototype, name);
+    }
+  });
 }

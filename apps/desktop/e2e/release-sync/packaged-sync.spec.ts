@@ -17,7 +17,6 @@ import {
 } from "@dohc/workspace-contracts/relay-values";
 import { chromium, expect, test, type Browser, type Page } from "@playwright/test";
 import { mailLinks } from "../../../../services/workspace-api/e2e/smtpCapture";
-import type { DohcDesktopBridge } from "../../src/ipc/bridgeContract";
 import { DOCUMENT_END } from "../helpers/keys";
 import { parsePage } from "../../src/renderer/transactionalCollectionModel";
 import { createRecord } from "../helpers/dataCollection";
@@ -52,7 +51,6 @@ const LISTS = 22;
 const say = (text: string) =>
   console.log(`  ${new Date().toISOString().slice(11, 19)} ${redact(text)}`);
 
-type Api = { dohcDesktop: DohcDesktopBridge };
 const read = (path: string) => (existsSync(path) ? readFileSync(path, "utf8") : "");
 const count = (text: string, needle: string) => text.split(needle).length - 1;
 
@@ -85,9 +83,7 @@ const ready = (page: Page) =>
   });
 async function homeOf(page: Page) {
   const workspaces = () =>
-    page.evaluate(
-      async () => (await (window as unknown as Api).dohcDesktop.getWorkspaceRegistry()).workspaces,
-    );
+    page.evaluate(async () => (await window.dohcDesktop!.getWorkspaceRegistry()).workspaces);
   await expect
     .poll(async () => (await workspaces()).length, { timeout: 60_000 })
     .toBeGreaterThan(0);
@@ -96,7 +92,7 @@ async function homeOf(page: Page) {
 /** Every list with the names of its rows, in order. */
 async function listsOf(page: Page, workspaceId: string) {
   const lists = await page.evaluate(async (id) => {
-    const api = (window as unknown as Api).dohcDesktop;
+    const api = window.dohcDesktop!;
     const lists: { name: string; field: string; records: unknown }[] = [];
     let after: string | undefined;
     for (;;) {
@@ -166,7 +162,7 @@ const conflictsOf = (page: Page, workspaceId: string) =>
   page.evaluate(
     async (id) =>
       (
-        await (window as unknown as Api).dohcDesktop.listWorkspaceVersionConflicts({
+        await window.dohcDesktop!.listWorkspaceVersionConflicts({
           workspaceId: id,
         })
       ).conflicts.length,

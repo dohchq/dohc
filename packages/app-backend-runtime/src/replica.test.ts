@@ -1,3 +1,4 @@
+import { transactions } from "./transaction.test-helper";
 import { createHash } from "node:crypto";
 import { privateFolder } from "./private-folder.test-helper";
 import { mkdtemp, readdir, readFile, rm, stat, writeFile } from "node:fs/promises";
@@ -102,35 +103,24 @@ const cleanups: Array<() => Promise<void>> = [];
 afterEach(async () => {
   for (const close of cleanups.splice(0).reverse()) await close();
 });
-async function fixture(schema = schemaSql) {
+async function fixture(schema = schemaSql, operationSource = source) {
   const directory = await mkdtemp(join(tmpdir(), "dohc-replica-test-")),
     db = new DatabaseSync(join(directory, "host.sqlite")),
     seedPath = join(directory, "seed.sqlite"),
     seed = new DatabaseSync(seedPath);
   seed.exec(schema);
-  const tx = <T>(run: () => T) => {
-    db.exec("BEGIN IMMEDIATE");
-    try {
-      const value = run();
-      db.exec("COMMIT");
-      return value;
-    } catch (error) {
-      db.exec("ROLLBACK");
-      throw error;
-    }
-  };
-  const journal = createDatasetJournal({ db, transaction: tx }),
+  const journal = createDatasetJournal({ db, transaction: transactions(db) }),
     approved = describeDatasetRevision({
       definition,
       revision: 1,
       schemaSql: schema,
-      operationSource: source,
+      operationSource,
     });
   let head = journal.initialize({
     scope,
     hostEpoch: "host",
     approvedRevisionHash: approved.revisionSha256,
-    source,
+    source: operationSource,
     schemaSql: schema,
     definitionJson: JSON.stringify(approved),
     checkpoint: await readFile(seedPath),
@@ -211,7 +201,7 @@ async function fixture(schema = schemaSql) {
       expected: head,
       hostEpoch: "new-host",
       approvedRevisionHash: approved.revisionSha256,
-      source,
+      source: operationSource,
       schemaSql: schema,
       definitionJson: JSON.stringify(approved),
       checkpoint: await readFile(seedPath),
@@ -379,92 +369,16 @@ it("rejects duplicate pages, changed bytes, and another local owner without adva
   await expect(replica.read(f.read)).rejects.toThrow("owner changed");
 });
 it("passes ownerUserId into ctx.caller and enforces standard input byte limits on replica reads", async () => {
-  const directory = await mkdtemp(join(tmpdir(), "dohc-replica-caller-"));
-  const db = new DatabaseSync(join(directory, "host.sqlite"));
-  const seedPath = join(directory, "seed.sqlite");
-  const seed = new DatabaseSync(seedPath);
-  seed.exec(schemaSql);
-  seed.close();
-  const tx = <T>(run: () => T) => {
-    db.exec("BEGIN IMMEDIATE");
-    try {
-      const value = run();
-      db.exec("COMMIT");
-      return value;
-    } catch (error) {
-      db.exec("ROLLBACK");
-      throw error;
-    }
-  };
   const callerSource = "globalThis.operations={read(ctx){return {caller:ctx.caller};},add(){}};";
-  const journal = createDatasetJournal({ db, transaction: tx });
-  const approved = describeDatasetRevision({
-    definition,
-    revision: 1,
-    schemaSql,
-    operationSource: callerSource,
+  const f = await fixture(schemaSql, callerSource);
+  const replica = await f.open();
+  await replica.catchUp(f.remote);
+  expect((await replica.read({ ...f.read, ownerUserId: "user-42" })).result).toEqual({
+    caller: { kind: "owner", userId: "user-42" },
   });
-  journal.initialize({
-    scope,
-    hostEpoch: "host",
-    approvedRevisionHash: approved.revisionSha256,
-    source: callerSource,
-    schemaSql,
-    definitionJson: JSON.stringify(approved),
-    checkpoint: await readFile(seedPath),
-    authorize() {},
-  });
-  const host = createDatasetReplicaHost({
-    journal,
-    owner: () => ({ principal: "owner" }),
-  });
-  const replicaDir = await privateFolder(join(directory, "replica"))();
-  const replica = await createDatasetReplica({
-    directory: replicaDir,
-    scope,
-    ownerKey: "owner",
-    origin: "https://relay.example",
-    assertOwner: () => {},
-  });
-  cleanups.push(async () => {
-    await replica.close();
-    db.close();
-    await rm(directory, { recursive: true, force: true });
-  });
-  await replica.catchUp({
-    capture: async () => host.replicaCapture("owner", scope),
-    page: async (input) => host.replicaPage("owner", { ...scope, ...input }),
-    blob: async (input) => host.replicaBlob("owner", { ...scope, ...input }),
-  });
-  expect(
-    (
-      await replica.read({
-        operationId: id(5),
-        revision: 1,
-        revisionSha256: approved.revisionSha256,
-        input: {},
-        ownerUserId: "user-42",
-      })
-    ).result,
-  ).toEqual({ caller: { kind: "owner", userId: "user-42" } });
-  expect(
-    (
-      await replica.read({
-        operationId: id(5),
-        revision: 1,
-        revisionSha256: approved.revisionSha256,
-        input: {},
-      })
-    ).result,
-  ).toEqual({ caller: { kind: "owner" } });
+  expect((await replica.read(f.read)).result).toEqual({ caller: { kind: "owner" } });
   await expect(
-    replica.read({
-      operationId: id(5),
-      revision: 1,
-      revisionSha256: approved.revisionSha256,
-      input: { pad: "x".repeat(80_000) },
-      ownerUserId: "user-42",
-    }),
+    replica.read({ ...f.read, input: { pad: "x".repeat(80_000) }, ownerUserId: "user-42" }),
   ).rejects.toBeInstanceOf(AppBackendLimitError);
 });
 

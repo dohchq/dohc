@@ -67,23 +67,21 @@ export function useReportsNotice(input: {
 
 /**
  * First-run counterpart to `useReportsNotice` for surfaces above
- * `WorkspaceSessionProvider`. Drops any in-flight answer on unmount, disable,
- * or when both switches turn off, and acknowledges only when the toast appears.
+ * `WorkspaceSessionProvider`. Ignores late answers when the switches change
+ * or the view unmounts. Acknowledges only when the toast appears.
  */
 export function useStandaloneReportsNotice(input: {
-  enabled: boolean;
   privacy: PrivacySettings | null;
   notice: { id: string; reports: ReportKinds } | null;
   show(reports: ReportKinds): void;
 }): (toastId: string) => void {
-  const { enabled } = input;
   const usageReports = input.privacy?.usageReports ?? false;
   const errorReports = input.privacy?.errorReports ?? false;
   const show = useRef(input.show);
   show.current = input.show;
 
   useEffect(() => {
-    if (!enabled || (!usageReports && !errorReports)) return;
+    if (!usageReports && !errorReports) return;
     let active = true;
     void bridge()
       .readReportsNotice({})
@@ -94,7 +92,7 @@ export function useStandaloneReportsNotice(input: {
     return () => {
       active = false;
     };
-  }, [enabled, usageReports, errorReports]);
+  }, [usageReports, errorReports]);
 
   return useAcknowledgeReportsNotice(input.notice);
 }

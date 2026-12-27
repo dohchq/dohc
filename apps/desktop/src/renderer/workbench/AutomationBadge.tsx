@@ -8,10 +8,6 @@ type AutomationAuthor = {
   automation?: { automationId: string; collectionPath: string | null };
 };
 
-function automationsFile(collectionPath: string): string {
-  return `${collectionPath}/automations.yaml`;
-}
-
 export function AutomationBadge(props: {
   testIdPrefix: string;
   author: AutomationAuthor;
@@ -28,7 +24,7 @@ export function AutomationBadge(props: {
         : "Ran on another computer";
   const collectionPath = author.automation?.collectionPath ?? null;
   const openPath =
-    collectionPath !== null && props.onOpenPath ? automationsFile(collectionPath) : undefined;
+    collectionPath !== null && props.onOpenPath ? `${collectionPath}/automations.yaml` : undefined;
   return (
     <span className="inline-flex" onClick={(event) => event.stopPropagation()}>
       <PeekCard

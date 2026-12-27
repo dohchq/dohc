@@ -49,50 +49,27 @@ async function run(
     case "read-bytes":
       return readDatabaseSnapshotFromBytesInWorker(request.bytes, request.resultPath);
     case "read-page-path":
-      return readDatabasePageAtPath({
-        absolutePath: request.absolutePath,
-        resultPath: request.resultPath,
-        table: request.table,
-        offset: request.offset,
-      });
+      return readDatabasePageAtPath(request);
     case "read-page-bytes":
-      return readDatabasePageFromBytesInWorker({
-        bytes: request.bytes,
-        resultPath: request.resultPath,
-        table: request.table,
-        offset: request.offset,
-      });
+      return readDatabasePageFromBytesInWorker(request);
     case "edit-path":
-      return editDatabaseAtPath({
-        absolutePath: request.absolutePath,
-        resultPath: request.resultPath,
-        logPath: request.logPath,
-        statePath: request.statePath,
-        storageIdentity: request.storageIdentity,
-        edit: request.edit,
-        operation: request.operation,
-        pageOffset: request.pageOffset,
-      });
+      return editDatabaseAtPath(request);
   }
 }
 
-let sequence = Promise.resolve();
-
-port.on("message", (request: WorkspaceDatabaseWorkerRequest) => {
-  sequence = sequence.then(async () => {
-    port.postMessage({ id: request.id, kind: "started" });
-    try {
-      const result = await run(request);
-      port.postMessage(
-        { id: request.id, kind: "result", result },
-        "bytes" in result ? [result.bytes.buffer as ArrayBuffer] : [],
-      );
-    } catch (error) {
-      port.postMessage({
-        id: request.id,
-        kind: "error",
-        error: serializedError(error),
-      });
-    }
-  });
+// The owner dispatches the next request only after receiving this response.
+port.on("message", async (request: WorkspaceDatabaseWorkerRequest) => {
+  try {
+    const result = await run(request);
+    port.postMessage(
+      { id: request.id, kind: "result", result } satisfies WorkspaceDatabaseWorkerResponse,
+      "bytes" in result ? [result.bytes.buffer as ArrayBuffer] : [],
+    );
+  } catch (error) {
+    port.postMessage({
+      id: request.id,
+      kind: "error",
+      error: serializedError(error),
+    } satisfies WorkspaceDatabaseWorkerResponse);
+  }
 });

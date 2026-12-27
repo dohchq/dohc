@@ -9,11 +9,6 @@ import {
 } from "./windowEventTable";
 
 const table = {
-  listChanged: {
-    channel: "desktop:test-list-changed",
-    payload: z.undefined(),
-    audience: "every-window",
-  },
   recordsChanged: {
     channel: "desktop:test-records-changed",
     payload: z.strictObject({ workspaceId: z.string(), datasetId: z.string() }),
@@ -22,8 +17,7 @@ const table = {
 } as const satisfies WindowEventTable;
 
 // A window as main sees it, wired to its own preload: what main sends is what
-// that window's subscriptions hear. Like Electron's, a destroyed window throws
-// when its webContents is read, and destroyed webContents throw on a send.
+// that window's subscriptions hear.
 function testWindow(workspaceId: string | undefined) {
   const ipc = new EventEmitter();
   const subscribe: Subscribe = (channel, onRaw) => {
@@ -35,24 +29,14 @@ function testWindow(workspaceId: string | undefined) {
   };
   const webContents = {
     workspaceId,
-    destroyed: false,
-    isDestroyed() {
-      return this.destroyed;
-    },
+    isDestroyed: () => false,
     send(channel: string, ...payload: unknown[]) {
-      if (this.destroyed) throw new Error("Object has been destroyed");
       ipc.emit(channel, {}, ...payload);
     },
   };
   return {
-    destroyed: false,
-    isDestroyed() {
-      return this.destroyed;
-    },
-    get webContents() {
-      if (this.destroyed) throw new Error("Object has been destroyed");
-      return webContents;
-    },
+    isDestroyed: () => false,
+    webContents,
     bridge: windowEventBridge(table, subscribe),
   };
 }

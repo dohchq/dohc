@@ -6,6 +6,7 @@ import {
   normalizeLanguage,
   stopEditorMouseEvent,
 } from "./pmHelpers";
+import { caretIntoParagraphAt } from "./blockExit";
 import { CODE_LANGUAGE_OPTIONS, cleanCodeLanguage } from "./codeLanguages";
 import type { Node as ProseMirrorNode } from "@tiptap/pm/model";
 import { Plugin, PluginKey, TextSelection, type EditorState } from "@tiptap/pm/state";
@@ -128,32 +129,6 @@ function focusEmptyListItemParagraph(view: EditorView, event: MouseEvent): boole
   return false;
 }
 
-function insertParagraphAfterBlock(view: EditorView, blockPos: number): boolean {
-  if (view.editable === false) return false;
-
-  const { state } = view;
-  const node = state.doc.nodeAt(blockPos);
-  const paragraphType = state.schema.nodes.paragraph;
-  if (!node || !paragraphType) return false;
-
-  const insertPos = blockPos + node.nodeSize;
-  const $insert = state.doc.resolve(insertPos);
-  let tr = state.tr;
-
-  if (!($insert.nodeAfter?.type === paragraphType && $insert.nodeAfter.content.size === 0)) {
-    if (!$insert.parent.canReplaceWith($insert.index(), $insert.index(), paragraphType)) {
-      return false;
-    }
-    tr = tr.insert(insertPos, paragraphType.create());
-  }
-
-  const selectionPos = Math.min(insertPos + 1, tr.doc.content.size);
-  tr = tr.setSelection(TextSelection.create(tr.doc, selectionPos)).scrollIntoView();
-  view.dispatch(tr);
-  view.focus();
-  return true;
-}
-
 function codeBlockAtSelection(state: EditorState): {
   node: ProseMirrorNode;
   pos: number;
@@ -165,13 +140,6 @@ function codeBlockAtSelection(state: EditorState): {
     return { node, pos: $from.before(depth) };
   }
   return null;
-}
-
-function isSelectionAtEndOfCodeBlock(state: EditorState): boolean {
-  if (!state.selection.empty) return false;
-  const block = codeBlockAtSelection(state);
-  if (!block) return false;
-  return state.selection.$from.parentOffset >= block.node.textContent.length;
 }
 
 const NO_MERMAID: readonly number[] = [];
@@ -371,10 +339,6 @@ function codeBlockToolbar(
         wrapBtn.setAttribute("aria-pressed", String(wrapped));
         wrapBtn.className = `dohc-code-wrap-btn${wrapped ? " is-active" : ""}`;
         toolbar.classList.toggle("is-wrapped", wrapped);
-        const nextSibling = toolbar.nextElementSibling;
-        if (nextSibling instanceof HTMLElement && nextSibling.tagName === "PRE") {
-          nextSibling.classList.toggle("dohc-code-wrapped", wrapped);
-        }
       };
       syncWrap(wrappedOwners.has(ownerKey));
       wrapBtn.addEventListener("mousedown", stopEditorMouseEvent);
@@ -661,12 +625,6 @@ export function makeCodeBlockChromePlugin(report: ErrorReporter = () => null) {
   });
 }
 
-function nodeFollowsBlock(state: EditorState, blockPos: number): boolean {
-  const node = state.doc.nodeAt(blockPos);
-  if (!node) return false;
-  return state.doc.resolve(blockPos + node.nodeSize).nodeAfter != null;
-}
-
 function indentCodeBlock(
   view: EditorView,
   block: { node: ProseMirrorNode; pos: number },
@@ -687,7 +645,7 @@ function indentCodeBlock(
     return true;
   }
 
-  const lineStart = text.lastIndexOf("\n", Math.max(0, startOffset - 1)) + 1;
+  const lineStart = startOffset === 0 ? 0 : text.lastIndexOf("\n", startOffset - 1) + 1;
   const effectiveEnd =
     endOffset > startOffset && text[endOffset - 1] === "\n" ? endOffset - 1 : endOffset;
   const nextNewline = text.indexOf("\n", effectiveEnd);
@@ -752,13 +710,17 @@ export function makeCodeBlockContinuationPlugin() {
         // its parent — otherwise native navigation must move into the
         // following content instead of injecting a blank paragraph (which
         // would dirty the doc on a pure navigation keypress).
+        const after = block.pos + block.node.nodeSize;
+        const { selection } = view.state;
         const arrowExit =
           event.key === "ArrowDown" &&
-          isSelectionAtEndOfCodeBlock(view.state) &&
-          !nodeFollowsBlock(view.state, block.pos);
+          selection.empty &&
+          selection.$from.parentOffset >= block.node.textContent.length &&
+          !view.state.doc.resolve(after).nodeAfter;
         if (!explicitExit && !arrowExit) return false;
 
-        if (!insertParagraphAfterBlock(view, block.pos)) return false;
+        if (!caretIntoParagraphAt(view, after)) return false;
+        view.focus();
         event.preventDefault();
         return true;
       },

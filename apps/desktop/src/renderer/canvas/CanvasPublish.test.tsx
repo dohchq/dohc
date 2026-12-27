@@ -1,9 +1,18 @@
 // @vitest-environment jsdom
 import { afterEach, expect, it, vi } from "vitest";
-import { act, cleanup, fireEvent, render, renderHook, screen } from "@testing-library/react";
+import {
+  act,
+  cleanup,
+  fireEvent,
+  render,
+  renderHook,
+  screen,
+  within,
+} from "@testing-library/react";
 import type { IntakeRequest, IntakeResult, WorkspaceSummary } from "../../ipc/bridgeContract";
 import { WorkspaceSessionProvider } from "../workspace/workspaceSession";
-import { CanvasPublish, useIntakeDelivery } from "./CanvasPublish";
+import { CanvasPublish, CanvasSyncedPublishedApps } from "./CanvasPublish";
+import { useIntakeDelivery } from "./intakeDeliveryMonitor";
 afterEach(() => {
   cleanup();
   vi.useRealTimers();
@@ -84,7 +93,11 @@ it("skips intake completely with sync paused, checks once without polling on syn
   expect(publishIntake).toHaveBeenCalledTimes(4);
   expect(result.current).toBeNull();
 });
-function setup(handler: (input: IntakeRequest) => Promise<IntakeResult>, root?: string) {
+function setup(
+  handler: (input: IntakeRequest) => Promise<IntakeResult>,
+  root?: string,
+  onOpenSync?: () => void,
+) {
   const publishIntake = vi.fn(handler);
   vi.stubGlobal("dohcDesktop", {
     publishIntake,
@@ -95,24 +108,93 @@ function setup(handler: (input: IntakeRequest) => Promise<IntakeResult>, root?: 
   });
   const page = (workspaceId: string) => (
     <WorkspaceSessionProvider workspaceId={workspaceId}>
-      <CanvasPublish workspaceId={workspaceId} appRoot={root} receive={async () => {}} />
+      <CanvasPublish
+        workspaceId={workspaceId}
+        appRoot={root}
+        receive={async () => {}}
+        {...(onOpenSync && { onOpenSync })}
+      />
     </WorkspaceSessionProvider>
   );
   return { ...render(page("home")), page, publishIntake };
 }
+
+it("shows the link audience once per app with a live publication", async () => {
+  const live = { appRoot: "Requests", active: true, linkCurrent: true };
+  vi.stubGlobal("dohcDesktop", {
+    onCloudSessionChanged: () => () => {},
+    publishIntake: async () => ({ account, items: [] }),
+    publishOwnerApp: async () => ({
+      kind: "listed",
+      publications: [
+        { ...live, publicationId: "first" },
+        { ...live, publicationId: "second" },
+        { ...live, publicationId: "disabled", appRoot: "Feedback", operatorTakedown: true },
+      ],
+    }),
+  });
+  render(
+    <WorkspaceSessionProvider workspaceId="home">
+      <CanvasSyncedPublishedApps workspaceId="home" onSelect={vi.fn()} />
+    </WorkspaceSessionProvider>,
+  );
+  const liveApp = within(await screen.findByRole("button", { name: /Requests/ }));
+  expect(liveApp.getByText("Published (2)")).toBeTruthy();
+  expect(liveApp.getByText("Anyone with the link")).toBeTruthy();
+  const disabled = within(screen.getByRole("button", { name: /Feedback/ }));
+  expect(disabled.getByText("Disabled")).toBeTruthy();
+  expect(disabled.queryByText("Anyone with the link")).toBeNull();
+});
+
+it("shows the reason a form check failed without the desktop wrapper", async () => {
+  setup(async () => {
+    throw new Error(
+      "Error invoking remote method 'desktop:publish-intake': Error: Choose a form in your own Library.",
+    );
+  });
+  expect((await screen.findByRole("alert")).textContent).toBe("Choose a form in your own Library.");
+});
+
+it("offers Sync settings for a form review refused by the list rules", async () => {
+  const openSync = vi.fn();
+  const message =
+    "This list runs custom rules. Only a list with dohc's own rules can take entries from a link.";
+  setup(
+    async (input) => {
+      if (input.action === "review")
+        throw new Error("Error invoking remote method 'desktop:publish-intake': Error: " + message);
+      return { account, items: [] };
+    },
+    form.appRoot,
+    openSync,
+  );
+  expect((await screen.findByRole("alert")).textContent).toBe(message);
+  fireEvent.click(screen.getByRole("button", { name: "Sync settings" }));
+  expect(openSync).toHaveBeenCalledOnce();
+});
+
 it("reviews locally and sends only the confirmed digest", async () => {
   const digest = "a".repeat(64);
+  const fields: NonNullable<IntakeResult["review"]>["fields"] = [
+    ...form.fields,
+    { name: "Note", fieldId: "note", required: false, type: "text" },
+    { name: "Team", fieldId: "team", required: true, type: "select" },
+    { name: "Topics", fieldId: "topics", required: false, type: "multi-select" },
+  ];
   const { publishIntake } = setup(
     async (input) => ({
       account,
       items: [],
-      ...(input.action === "review" ? { review: { ...form, digest } } : {}),
+      ...(input.action === "review" ? { review: { ...form, fields, digest } } : {}),
     }),
     form.appRoot,
   );
   const button = await screen.findByRole("button", { name: "Publish app" });
   expect(screen.getByText("Requests")).toBeTruthy();
   expect(screen.getByText("Name")).toBeTruthy();
+  expect(screen.getByText("Select")).toBeTruthy();
+  expect(screen.getByText("Multi-select")).toBeTruthy();
+  expect(screen.queryByText("Text")).toBeNull();
   expect(publishIntake.mock.calls.map(([input]) => input.action)).toEqual(["list", "review"]);
   fireEvent.click(button);
   expect(publishIntake).toHaveBeenCalledWith({ action: "publish", workspaceId: "home", digest });

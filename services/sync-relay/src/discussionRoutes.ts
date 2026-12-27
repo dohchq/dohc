@@ -8,7 +8,7 @@ import {
   badRequest,
   errorResponse,
   notFound,
-  RELAY_ERRORS,
+  RELAY_ERROR_STATUSES,
   isServerBusy,
   relayError,
   RelayError,
@@ -21,10 +21,10 @@ import {
 } from "./linkAuthority";
 import { hashLinkProfileSecret, type ValidatedLinkCapability } from "./linkSecurity";
 import { agentName } from "./storage/agentConnections";
+import { validDiscussionUserId } from "./storage/discussion";
 import { cursorCodec, parseWorkspaceId, readJsonObject } from "./requestInputs";
 import type { AuthorizedShareAction } from "./shareAuthorization";
 import {
-  LINK_DISCUSSION_DELETING_USER_ID_BYTE_LIMIT,
   LINK_DISCUSSION_PAGE_LIMIT,
   type SyncRelayShareDiscussionCursor,
   type SyncRelayShareDiscussionMessageRow,
@@ -204,18 +204,6 @@ export function createDiscussionRoutes(
       : {}),
   });
 
-  const publicDiscussionActivityPage = (
-    page: SyncRelayShareDiscussionActivityPage,
-    access: "view" | "comment" | "edit",
-    composerState: "available" | "blocked" | "paused",
-    profileName: string | null,
-  ): Record<string, unknown> => ({
-    ...discussionActivityPage(page, "public"),
-    access,
-    composerState,
-    profileName,
-  });
-
   const respondToLinkDiscussion = async (request: Request): Promise<Response> => {
     if (!linkKey) return privateRefused();
     if (request.method !== "GET" && request.method !== "POST") {
@@ -299,40 +287,40 @@ export function createDiscussionRoutes(
         },
       });
       if (!result.ok) {
-        if (result.reason === "rate-limit") {
+        if (result.reason === "rate-limit" || result.reason === "principal-limit") {
           requireFresh();
-          return linkRefusal("link_read_rate_limited");
+          return linkRefusal(
+            result.reason === "principal-limit" ? "link_full" : "link_read_rate_limited",
+          );
         }
         if (result.reason === "invalid-input") {
           return privateErrorResponse(badRequest("discussion message is invalid"));
         }
         if (result.reason === "paused") {
+          const code = "link_discussion_paused";
           return privateJsonResponse(
             {
               ok: false,
               error: "link discussion writes are paused",
-              code: RELAY_ERRORS.link_discussion_paused.code,
+              code,
               activityRevision: result.activityRevision,
             },
-            RELAY_ERRORS.link_discussion_paused.status,
+            RELAY_ERROR_STATUSES[code],
           );
         }
         if (result.reason === "blocked") {
+          const code = "link_discussion_blocked";
           return privateJsonResponse(
             {
               ok: false,
               error: "link discussion writes are blocked",
-              code: RELAY_ERRORS.link_discussion_blocked.code,
+              code,
               activityRevision: result.activityRevision,
             },
-            RELAY_ERRORS.link_discussion_blocked.status,
+            RELAY_ERROR_STATUSES[code],
           );
         }
-        if (
-          result.reason === "principal-limit" ||
-          result.reason === "lifetime-limit" ||
-          result.reason === "share-limit"
-        ) {
+        if (result.reason === "lifetime-limit" || result.reason === "share-limit") {
           return privateErrorResponse(
             relayError("discussion_limit_reached", "discussion message limit reached"),
           );
@@ -351,10 +339,7 @@ export function createDiscussionRoutes(
         ),
       );
     } catch (error) {
-      if (
-        error instanceof RelayError &&
-        (error.statusCode === 401 || error.code === RELAY_ERRORS.not_found.code)
-      ) {
+      if (error instanceof RelayError && (error.statusCode === 401 || error.code === "not_found")) {
         return privateRefused();
       }
       return privateErrorResponse(error);
@@ -432,20 +417,17 @@ export function createDiscussionRoutes(
       return privateResponse(
         linkJsonResponse(
           { shareId: capability.shareId, grantId: capability.grantId },
-          publicDiscussionActivityPage(
-            page,
-            fresh.access,
+          {
+            ...discussionActivityPage(page, "public"),
+            access: fresh.access,
             composerState,
-            principal?.displayName ?? null,
-          ),
+            profileName: principal?.displayName ?? null,
+          },
           request.signal,
         ),
       );
     } catch (error) {
-      if (
-        error instanceof RelayError &&
-        (error.statusCode === 401 || error.code === RELAY_ERRORS.not_found.code)
-      ) {
+      if (error instanceof RelayError && (error.statusCode === 401 || error.code === "not_found")) {
         return privateRefused();
       }
       return privateErrorResponse(error);
@@ -459,10 +441,7 @@ export function createDiscussionRoutes(
         request,
         request.method === "GET" ? (url.searchParams.get("workspaceId") ?? "") : "",
       );
-      if (
-        !actor.userId ||
-        Buffer.byteLength(actor.userId, "utf8") > LINK_DISCUSSION_DELETING_USER_ID_BYTE_LIMIT
-      ) {
+      if (!validDiscussionUserId(actor.userId)) {
         throw badRequest("discussion actor id is invalid");
       }
       await claimPendingShares(actor.userId);
@@ -576,10 +555,7 @@ export function createDiscussionRoutes(
     try {
       const url = new URL(request.url);
       const actor = await resolveActor(request, url.searchParams.get("workspaceId") ?? "");
-      if (
-        !actor.userId ||
-        Buffer.byteLength(actor.userId, "utf8") > LINK_DISCUSSION_DELETING_USER_ID_BYTE_LIMIT
-      ) {
+      if (!validDiscussionUserId(actor.userId)) {
         throw badRequest("discussion actor id is invalid");
       }
       await claimPendingShares(actor.userId);
@@ -666,8 +642,7 @@ export function createDiscussionRoutes(
     try {
       const actor = await resolveActor(request, share.workspaceId);
       if (
-        !actor.userId ||
-        Buffer.byteLength(actor.userId, "utf8") > LINK_DISCUSSION_DELETING_USER_ID_BYTE_LIMIT ||
+        !validDiscussionUserId(actor.userId) ||
         !isCurrentDiscussionOwner(shareId, actor.userId)
       ) {
         return privateRefused();
@@ -779,12 +754,8 @@ function parseDiscussionDirection(value: string | null): "oldest-first" | "newes
 }
 
 function parseOptionalDiscussionWorkspaceId(searchParams: URLSearchParams): string | undefined {
-  const values = searchParams.getAll("workspaceId");
-  if (values.length === 0) return undefined;
-  if (values.length !== 1) {
-    throw badRequest("workspaceId is invalid");
-  }
-  return parseWorkspaceId(values[0]);
+  const value = searchParams.get("workspaceId");
+  return value === null ? undefined : parseWorkspaceId(value);
 }
 
 function parseDiscussionListQuery(searchParams: URLSearchParams): {

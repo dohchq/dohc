@@ -9,7 +9,6 @@ import {
   type CommitOperationInput,
   type DatasetCursor,
   type DatasetScope,
-  type JournalOptions,
   type TransitionCheckpointInput,
 } from "./journal.ts";
 
@@ -23,10 +22,7 @@ afterEach(() => {
 });
 const schemaSql =
   "CREATE TABLE stock(id TEXT PRIMARY KEY NOT NULL,remaining INTEGER NOT NULL CHECK(remaining>=0)); INSERT INTO stock VALUES('item',3); CREATE TABLE orders(id TEXT PRIMARY KEY NOT NULL,quantity INTEGER NOT NULL);";
-function fixture(
-  limits: Partial<JournalOptions> = {},
-  approvalAgent?: import("@dohc/security-contract/approval-provenance").ApprovalAgent,
-) {
+function fixture() {
   const directory = mkdtempSync(join(tmpdir(), "dohc-journal-"));
   const opened = new Set<DatabaseSync>();
   const open = (name: string) => {
@@ -76,10 +72,9 @@ function fixture(
   const authorize = () => {
     if (db.prepare("SELECT allowed FROM grants").get()!.allowed !== 1) throw Error("denied");
   };
-  let journal = createDatasetJournal({ db, transaction, nowMs: () => 123, ...limits });
+  let journal = createDatasetJournal({ db, transaction, nowMs: () => 123 });
   const scope: DatasetScope = { workspaceId: "workspace", datasetId: "inventory" };
   const initialization = {
-    ...(approvalAgent ? { approvalAgent } : {}),
     scope,
     hostEpoch: "host-1",
     approvedRevisionHash: digest("approved"),
@@ -122,7 +117,6 @@ function fixture(
     initialization,
     prepare,
     authorize,
-    transaction,
     get db() {
       return db;
     },
@@ -139,7 +133,7 @@ function fixture(
       db.close();
       opened.delete(db);
       db = open("journal.sqlite");
-      journal = createDatasetJournal({ db, transaction, nowMs: () => 123, ...limits });
+      journal = createDatasetJournal({ db, transaction, nowMs: () => 123 });
     },
     materialize() {
       const exported = journal.checkpoint({ scope, authorize });
@@ -153,23 +147,16 @@ function fixture(
   };
 }
 
-function materializationStage(
-  f: ReturnType<typeof fixture>,
-  bytes: Uint8Array = f.initialization.checkpoint,
-  accounted = true,
-) {
+function materializationStage(f: ReturnType<typeof fixture>) {
+  const bytes = f.initialization.checkpoint;
   const stage = f.journal.stageCheckpoint({
     scope: f.scope,
     expectedBytes: bytes.byteLength,
     sha256: digest(bytes),
     authorize: f.authorize,
-    ...(accounted
-      ? {
-          account: ({ bytes }: { bytes: number }) => {
-            f.db.prepare("UPDATE accounting SET bytes=bytes+?").run(bytes);
-          },
-        }
-      : {}),
+    account: ({ bytes }) => {
+      f.db.prepare("UPDATE accounting SET bytes=bytes+?").run(bytes);
+    },
   });
   for (let offset = 0, index = 0; offset < bytes.byteLength; offset += stage.chunkSize, index++)
     f.journal.appendCheckpointChunk({
@@ -235,7 +222,7 @@ it("saves none of a batch unless access holds before its first draft and after i
   });
   expect(keys()).toEqual(new Set(["a", "b"]));
 });
-it.each(["transition"])("invalidates and refunds the cache on a checkpoint %s", (kind) => {
+it("invalidates and refunds the cache on a checkpoint transition", () => {
   const f = fixture(),
     account = cacheAccount(f),
     cache = f.journal.cacheMaterialization({
@@ -247,8 +234,6 @@ it.each(["transition"])("invalidates and refunds the cache on a checkpoint %s", 
   const cacheCost = Number(f.db.prepare("SELECT bytes FROM accounting").get()!.bytes);
   const baseline = fixture();
   let baselineBytes = 0;
-  if (kind === "claim")
-    baseline.journal.fence({ expected: baseline.initial, authorize: baseline.authorize });
   const baselineInput = {
     ...baseline.initialization,
     expected: baseline.initial,
@@ -257,9 +242,7 @@ it.each(["transition"])("invalidates and refunds the cache on a checkpoint %s", 
       baselineBytes = bytes;
     },
   };
-  if (kind === "claim") baseline.journal.claimInactiveCheckpoint(baselineInput);
-  else baseline.journal.transitionCheckpoint(baselineInput);
-  if (kind === "claim") f.journal.fence({ expected: f.initial, authorize: f.authorize });
+  baseline.journal.transitionCheckpoint(baselineInput);
   let allocationBytes = 0;
   const input = {
     ...f.initialization,
@@ -270,10 +253,7 @@ it.each(["transition"])("invalidates and refunds the cache on a checkpoint %s", 
       f.db.prepare("UPDATE accounting SET bytes=bytes+?").run(bytes - stagedCreditBytes);
     },
   };
-  const next =
-    kind === "claim"
-      ? f.journal.claimInactiveCheckpoint(input)
-      : f.journal.transitionCheckpoint(input);
+  const next = f.journal.transitionCheckpoint(input);
   expect(f.journal.materialization({ scope: f.scope, authorize: f.authorize })).toBeNull();
   expect(
     f.db.prepare("SELECT 1 FROM dohc_dataset_checkpoints WHERE stage_id=?").get(cache.checkpointId),
@@ -408,30 +388,31 @@ it("permanently deletes journal history and every checkpoint while preserving ot
   expect(f.db.prepare("SELECT bytes FROM accounting").get()!.bytes).toBe(123);
 });
 it("detects persisted damage", () => {
-  for (const kind of ["changeset", "receipt", "gap", "checkpoint"]) {
+  for (const kind of ["changeset", "receipt", "gap", "checkpoint", "definition"]) {
     const f = fixture();
     let head = f.initial;
     for (let n = 0; n < 3; n++) {
       const result = f.journal.commitOperation(f.prepare(head, `order-${n}`));
       if (result.kind === "committed") head = result.event.cursor;
     }
-    if (kind === "result")
-      f.db.exec("UPDATE dohc_dataset_events SET result_json='null' WHERE revision=1");
+    if (kind === "definition") f.db.exec("UPDATE dohc_dataset_journals SET source='changed'");
     if (kind === "changeset")
       f.db.exec("UPDATE dohc_dataset_events SET changeset=x'00' WHERE revision=1");
     if (kind === "receipt")
       f.db.exec("UPDATE dohc_dataset_receipts SET result_json='null' WHERE revision=1");
     if (kind === "gap") f.db.exec("DELETE FROM dohc_dataset_events WHERE revision=2");
-    if (kind === "tail") f.db.exec("DELETE FROM dohc_dataset_events WHERE revision=3");
     if (kind === "checkpoint") f.db.exec("UPDATE dohc_dataset_checkpoint_chunks SET bytes=x'00'");
-    if (kind === "definition") f.db.exec("UPDATE dohc_dataset_journals SET definition_json='{}'");
     const action =
-      kind === "receipt"
-        ? () => f.journal.receipt({ ...f.prepare(f.initial, "order-0"), scope: f.scope })
-        : ["checkpoint", "definition"].includes(kind)
-          ? () => f.journal.checkpoint({ scope: f.scope, authorize: f.authorize })
-          : () => f.journal.events({ scope: f.scope, after: f.initial, authorize: f.authorize });
-    expect(action).toThrow(/damaged|does not match|missing|gap/);
+      kind === "definition"
+        ? () => f.journal.head(f.scope, f.authorize)
+        : kind === "receipt"
+          ? () => f.journal.receipt({ ...f.prepare(f.initial, "order-0"), scope: f.scope })
+          : kind === "checkpoint"
+            ? () => f.journal.checkpoint({ scope: f.scope, authorize: f.authorize })
+            : () => f.journal.events({ scope: f.scope, after: f.initial, authorize: f.authorize });
+    if (kind === "changeset") expect.soft(action).toThrow(/does not match its checksum/);
+    else if (kind === "definition") expect.soft(action).toThrow(/saved rules are damaged/);
+    else expect(action).toThrow(/damaged|does not match|missing|gap/);
   }
 });
 

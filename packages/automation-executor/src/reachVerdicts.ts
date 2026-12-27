@@ -28,51 +28,36 @@ import type { StepReach } from "./automationReach";
 // prove its own are current: in a workspace that was ever shared, it holds
 // every step it would allow until a current editor confirms it.
 
-export type ReachVerdict = "allowed" | "stopped" | "held";
-
-export interface StoredReachVerdict {
-  automationId: string;
-  definitionHash: string;
+export type StoredReachVerdict = z.infer<typeof StoredReachVerdictSchema>;
+export type ReachVerdict = StoredReachVerdict["verdict"];
+export const StoredReachVerdictSchema = z.object({
+  automationId: z.string().min(1),
+  definitionHash: z.string().min(1),
   /** The step's place among the steps the reach check sees, or, with `recipient`, the step's place in the automation. */
-  step: string;
+  step: z.string().min(1).max(512),
+  verdict: z.enum(["allowed", "stopped", "held"]),
+  /** The editor whose reach stopped the step, kept while it is held. */
+  stoppedFor: z.string().nullable(),
+  /** The step could run before reach narrowed, and nobody has dismissed its notice. */
+  narrowed: z.literal(true).optional(),
+  /** The step was already allowed at this exact definition and code digest before narrowing. */
+  wasAllowed: z.literal(true).optional(),
+  /** SHA-256 of referenced run-file code files when `wasAllowed` was captured ("" when none). */
+  allowedCodeDigest: z.string().max(64).optional(),
+  /** The former links' evidence this step has already waited for, as "grant#generation". */
+  accountedLinks: z.array(z.string().min(1)).readonly().optional(),
+  /** The exact approval digest shown when an outbound HTTP step hold was issued. */
+  httpApprovalDigest: z
+    .string()
+    .regex(/^[0-9a-f]{64}$/u)
+    .optional(),
+  seq: z.number().int().nonnegative(),
   /**
    * A person a formula named, whose message the step sends, or a Collection
    * a code step named, whose records it changes. Each gets a verdict of its
    * own the first time a run names it. `id` is the person's user id or the
    * Collection's path.
    */
-  recipient?: { id: string; name: string; action: "post" | "notify" | "change" | "find" };
-  verdict: ReachVerdict;
-  /** The editor whose reach stopped the step, kept while it is held. */
-  stoppedFor: string | null;
-  /** The step could run before reach narrowed, and nobody has dismissed its notice. */
-  narrowed?: true;
-  /** The step was already allowed at this exact definition and code digest before narrowing. */
-  wasAllowed?: true;
-  /** SHA-256 of referenced run-file code files when `wasAllowed` was captured ("" when none). */
-  allowedCodeDigest?: string;
-  /** The former links' evidence this step has already waited for, as "grant#generation". */
-  accountedLinks?: readonly string[];
-  /** The exact approval digest shown when an outbound HTTP step hold was issued. */
-  httpApprovalDigest?: string;
-  seq: number;
-}
-
-export const StoredReachVerdictSchema = z.object({
-  automationId: z.string().min(1),
-  definitionHash: z.string().min(1),
-  step: z.string().min(1).max(512),
-  verdict: z.enum(["allowed", "stopped", "held"]),
-  stoppedFor: z.string().nullable(),
-  narrowed: z.literal(true).optional(),
-  wasAllowed: z.literal(true).optional(),
-  allowedCodeDigest: z.string().max(64).optional(),
-  accountedLinks: z.array(z.string().min(1)).optional(),
-  httpApprovalDigest: z
-    .string()
-    .regex(/^[0-9a-f]{64}$/u)
-    .optional(),
-  seq: z.number().int().nonnegative(),
   recipient: z
     .object({
       id: z.string(),
@@ -90,15 +75,7 @@ export const StoredReachVerdictSchema = z.object({
  * and the Collections whose automations it could not list, where any
  * definition it had not seen waits as well.
  */
-export interface ReachHandover {
-  version: 2;
-  verdicts: StoredReachVerdict[];
-  unproven: string[];
-  unprovenAll: boolean;
-  unprovenFolders: string[];
-  unprovenPaths: string[];
-}
-
+export type ReachHandover = z.infer<typeof ReachHandoverSchema>;
 const ReachHandoverSchema = z.object({
   version: z.literal(2),
   verdicts: z.array(StoredReachVerdictSchema),

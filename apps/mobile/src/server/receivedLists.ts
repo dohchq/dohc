@@ -55,6 +55,16 @@ export function listWriteProblem(write: ListWrite) {
 }
 
 /** Takes no signal: only its sign-in's end cancels a change on its way. */
+export function writeList(
+  client: ServerClient,
+  shareId: string,
+  write: Extract<ListWrite, { operation: "collectionDelete" }>,
+): Promise<DeleteAnswer>;
+export function writeList(
+  client: ServerClient,
+  shareId: string,
+  write: Exclude<ListWrite, { operation: "collectionDelete" }>,
+): Promise<ChangeAnswer | CreateAnswer>;
 export function writeList(client: ServerClient, shareId: string, write: ListWrite) {
   const { operation, args, writeRevision } = write;
   return listOperation<ChangeAnswer | CreateAnswer | DeleteAnswer>(
@@ -73,6 +83,12 @@ export function writeList(client: ServerClient, shareId: string, write: ListWrit
 }
 
 export type ListCursor = string | RecordCursor | null;
+/** The grant and list the record cursors came from. A new one always starts on page one. */
+export type ListRead = {
+  scope: string | null;
+  describe(scope: string, history?: string): void;
+  changed(): void;
+};
 
 export async function readLists(
   client: ServerClient,
@@ -81,6 +97,7 @@ export async function readLists(
   tableId: string | undefined,
   cursor: ListCursor,
   signal: AbortSignal,
+  read?: ListRead,
 ) {
   if (!datasetId) {
     const page = await listOperation(
@@ -112,6 +129,20 @@ export async function readLists(
     },
     signal,
   );
+  const scope = JSON.stringify([
+    shareId,
+    datasetId,
+    tableId,
+    description.revision,
+    description.revisionSha256,
+    description.history,
+    description.writeRevision,
+    description.supportsDeleteHistory,
+    description.tables.map((t) => [t.tableId, t.canRead, t.canDelete]),
+  ]);
+  if (signal.aborted) throw new ServerError("cancelled");
+  read?.describe(scope, description.history);
+  if (read && read.scope !== scope) cursor = null;
   if (!tableId && description.tables.length !== 1)
     return { kind: "tables" as const, description, next: null };
   const table = tableId
@@ -128,9 +159,41 @@ export async function readLists(
         signal,
       )
     : null;
+  if (signal.aborted) throw new ServerError("cancelled");
+  if (page?.status === "ready" && page.history !== description.history) {
+    read?.changed();
+    throw new ServerError("invalid");
+  }
   const next = page?.status === "ready" ? page.next : null;
   if (next && typeof cursor === "object" && next.id === cursor?.id)
     throw new ServerError("invalid");
-  return { kind: "records" as const, description, table, page, next };
+  return { kind: "records" as const, description, table, page, next, scope };
 }
 export type ListResult = Awaited<ReturnType<typeof readLists>>;
+
+type Records = Extract<ListResult, { kind: "records" }>;
+export function canSendDelete(
+  result: Records | null,
+  write: Extract<ListWrite, { operation: "collectionDelete" }>,
+  retry: boolean,
+) {
+  if (!result || result.page?.status !== "ready") return false;
+  const { description, table, page } = result;
+  const { args } = write;
+  if (
+    !table.canDelete ||
+    !table.canRead ||
+    !description.supportsDeleteHistory ||
+    !description.writeRevision ||
+    description.writeRevision !== write.writeRevision ||
+    description.datasetId !== args.datasetId ||
+    table.tableId !== args.tableId ||
+    description.revision !== args.revision ||
+    description.revisionSha256 !== args.revisionSha256 ||
+    description.history !== args.history ||
+    page.history !== args.history
+  )
+    return false;
+  const row = page.rows.find((item) => item.id === args.recordId);
+  return row ? row.version === args.expectedVersion : retry;
+}

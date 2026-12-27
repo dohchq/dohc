@@ -1,6 +1,6 @@
 import { randomUUID } from "node:crypto";
 import { afterEach, describe, expect, it } from "vitest";
-import { hashAgentCredential, pkceS256Challenge } from "./linkSecurity";
+import { hashAgentCredential, LinkEgressRateLimiter } from "./linkSecurity";
 import { linkRefusal, opaqueLinkRefusal } from "./linkRefusal";
 import type { SyncRelayHandler } from "./server";
 import { filterCollectionWriteForShare, type ProposedChange } from "./shareFilter";
@@ -17,18 +17,23 @@ import {
   jsonBody,
   LINK_KEY,
   linkRequest,
+  linkExchangeRequest,
   linkSecret,
   moment,
   putBlob,
   RELAY_EXCHANGE_KEY,
   request,
   sha256,
+  linkCreate,
+  linkEdit,
   SHARE_WEB_ORIGIN,
   storagePath,
   testHandler,
   testStorage,
   type HandlerOverrides,
+  TEST_BROWSER_SESSION_LIMITS,
 } from "./testing";
+import { connectLinkAgent, ok } from "./testing/agents";
 
 // A connected agent reads and writes its link through the routes share-web's
 // MCP tools call, with `Authorization: DohcAgent <access token>` and the MCP
@@ -37,8 +42,6 @@ import {
 
 const OWNER = "owner";
 const WORKSPACE = "workspace-agent-links";
-const REDIRECT = "http://127.0.0.1:43110/callback";
-const VERIFIER = "agent-pkce-verifier-0123456789-abcdefghijklmnopqrstuvwxyz";
 const PROFILE = "p".repeat(43);
 const SHARED = "# shared\n";
 const HIDDEN = "hidden\n";
@@ -49,14 +52,7 @@ const STAMP =
 const automations = (...items: string[]) => `version: 1\nautomations:\n${items.join("")}`;
 const RELEASED: HandlerOverrides = {
   publicEditRelease: { version: 1 },
-  namedBrowserSessionLimits: {
-    maxSessions: 8,
-    retentionMs: 60_000,
-    maxPendingRequests: 4,
-    maxRequestBytes: 8192,
-    maxResponseBytes: 16384,
-    timeoutMs: 1000,
-  },
+  namedBrowserSessionLimits: TEST_BROWSER_SESSION_LIMITS,
 };
 
 afterEach(closeTestStorages);
@@ -121,11 +117,6 @@ async function fixture(overrides?: HandlerOverrides): Promise<Fixture> {
   return f;
 }
 
-async function ok(response: Response): Promise<Record<string, unknown>> {
-  expect(response.status, await response.clone().text()).toBe(200);
-  return json(response);
-}
-
 async function expectRefused(response: Response): Promise<void> {
   const refusal = opaqueLinkRefusal();
   expect({ status: response.status, body: await response.text() }).toEqual({
@@ -134,28 +125,14 @@ async function expectRefused(response: Response): Promise<void> {
   });
 }
 
-async function createLink(
-  f: Fixture,
-  paths: string[] = ["docs"],
-  access = "view",
-  workspaceId = WORKSPACE,
-): Promise<Link> {
-  const shareId = await createShare(f.h, OWNER, workspaceId, {
+async function createLink(f: Fixture, paths: string[] = ["docs"], access = "view"): Promise<Link> {
+  const shareId = await createShare(f.h, OWNER, WORKSPACE, {
     recipientUserId: `link-seed-${randomUUID()}`,
     paths,
     access: access === "edit" ? "edit" : "view",
   });
-  return mintLink(f, shareId, access, workspaceId);
-}
-
-async function mintLink(
-  f: Fixture,
-  shareId: string,
-  access: string,
-  workspaceId = WORKSPACE,
-): Promise<Link> {
   const link = await ok(
-    await f.h(request(OWNER, `/sync/${workspaceId}/shares/${shareId}/links`, jsonBody({ access }))),
+    await f.h(request(OWNER, `/sync/${WORKSPACE}/shares/${shareId}/links`, jsonBody({ access }))),
   );
   const secret = linkSecret(link.url);
   return {
@@ -166,73 +143,9 @@ async function mintLink(
   };
 }
 
-function internal(
-  f: Pick<Fixture, "h">,
-  path: string,
-  body: unknown,
-  exchangeKey = RELAY_EXCHANGE_KEY,
-): Promise<Response> {
-  return f.h(
-    request(null, `/sync/link/${path}`, {
-      method: "POST",
-      headers: { "content-type": "application/json", "x-dohc-relay-exchange-key": exchangeKey },
-      body: JSON.stringify(body),
-    }),
-  );
-}
-
-async function connect(
-  f: Pick<Fixture, "h">,
-  link: Link,
-  exchangeKey = RELAY_EXCHANGE_KEY,
-): Promise<Agent> {
-  const send = (path: string, body: unknown) => internal(f, path, body, exchangeKey);
-  const clientId = String(
-    (
-      await ok(
-        await send("agent-clients", {
-          registration: "registered",
-          redirectUris: [REDIRECT],
-          clientName: "Test agent",
-        }),
-      )
-    ).clientId,
-  );
-  const requestId = String(
-    (
-      await ok(
-        await send("agent-authorizations", {
-          clientId,
-          resource: link.resource,
-          redirectUri: REDIRECT,
-          codeChallenge: pkceS256Challenge(VERIFIER),
-          codeChallengeMethod: "S256",
-        }),
-      )
-    ).requestId,
-  );
-  const code = String(
-    (await ok(await send("agent-authorizations/decision", { requestId, decision: "allow" }))).code,
-  );
-  const tokens = await ok(
-    await send("agent-token", {
-      grantType: "authorization_code",
-      clientId,
-      code,
-      redirectUri: REDIRECT,
-      codeVerifier: VERIFIER,
-      resource: link.resource,
-    }),
-  );
-  const accessToken = String(tokens.accessToken);
-  const { connectionId } = await ok(await send("agent-introspect", { accessToken }));
-  return {
-    ...link,
-    clientId,
-    accessToken,
-    refreshToken: String(tokens.refreshToken),
-    connectionId: String(connectionId),
-  };
+async function connect(f: Pick<Fixture, "h">, link: Link): Promise<Agent> {
+  const agent = await connectLinkAgent(f, link.resource, "Test agent");
+  return { ...link, ...agent };
 }
 
 function agentRequest(
@@ -255,21 +168,7 @@ function agentRequest(
 }
 
 async function exchange(f: Fixture, link: Link): Promise<string> {
-  return String(
-    (
-      await ok(
-        await f.h(
-          request(null, "/sync/link-exchange", {
-            ...jsonBody({ secret: link.secret }),
-            headers: {
-              "content-type": "application/json",
-              "x-dohc-relay-exchange-key": RELAY_EXCHANGE_KEY,
-            },
-          }),
-        ),
-      )
-    ).capabilityToken,
-  );
+  return String((await ok(await f.h(linkExchangeRequest(link.secret)))).capabilityToken);
 }
 
 function disconnect(f: Fixture, agent: Agent): Promise<Response> {
@@ -338,6 +237,21 @@ describe("an agent reading its link", () => {
     expect(await blob.text()).toBe(SHARED);
     await expectRefused(await f.h(agentRequest(agent, `/sync/link/blobs/${sha256(HIDDEN)}`)));
     expect(connection(f, agent).last_action_at_ms).toBeNull();
+  });
+
+  it("counts what it reads against its link's download allowance", async () => {
+    const f = await fixture({
+      ...RELEASED,
+      linkGrantEgressRateLimiter: new LinkEgressRateLimiter(1, 0.001, 10),
+    });
+    const agent = await connect(f, await createLink(f));
+    for (const path of [
+      "/sync/link/share",
+      "/sync/link/current",
+      "/sync/link/log?current=true&since=0&limit=100",
+      `/sync/link/blobs/${sha256(SHARED)}`,
+    ])
+      expect((await f.h(agentRequest(agent, path))).status, path).toBe(429);
   });
 
   it("refuses every credential that is not exactly the agent's own, with the bytes of a missing link", async () => {
@@ -621,21 +535,6 @@ describe("an agent in its link's discussion", () => {
 });
 
 describe("an agent writing a Collection through an Edit link", () => {
-  const encoded = (text: string) => Buffer.from(text).toString("base64");
-  function linkEdit(path: string, before: string, after: string): Record<string, unknown> {
-    return {
-      basedOnPath: path,
-      basedOnBlobSha256: sha256(before),
-      operation: "write",
-      afterPath: path,
-      afterContentKind: "text",
-      afterContentBase64: encoded(after),
-      recordedAtMs: 1,
-    };
-  }
-  function linkCreate(path: string, text: string): Record<string, unknown> {
-    return { ...linkEdit(path, "", text), basedOnPath: null, basedOnBlobSha256: null };
-  }
   function writeBody(submitId: string, changes: unknown[]): RequestInit {
     return {
       method: "POST",

@@ -16,7 +16,13 @@ import {
   type CollectionQueryResult as CollectionQueryContractResult,
   type CollectionValue,
 } from "@dohc/workspace-contracts/collection";
-import { VersionBlockedSchema, type WriteAuthor } from "../versioned/versionedWireContract";
+import {
+  VersionBlockedSchema,
+  NamedAuthorSchema,
+  LinkAuthorSchema,
+  type AgentAuthor,
+  type WriteAuthor,
+} from "../versioned/versionedWireContract";
 import type { JsonValue } from "../protocol";
 
 export type HeldNoteChangeInput = { path: string } & (
@@ -61,6 +67,7 @@ export const WORKSPACE_METHOD = {
   filesReplace: "files.replace",
   filesMaterializeHeads: "files.materializeHeads",
   filesLarge: "files.large",
+  filesLargeSync: "files.largeSync",
   filesTrackLarge: "files.trackLarge",
   automationsSubscribe: "automations.subscribe",
   automationsUnsubscribe: "automations.unsubscribe",
@@ -103,15 +110,7 @@ type WorkspaceJsonObject = {
 export type WorkspaceOpenParams = WorkspaceJsonObject & {
   rootDir: string;
   workspaceId: string;
-  captureAuthor?:
-    | (WorkspaceJsonObject & {
-        kind: "agent";
-        agentId: string;
-        onBehalfOf: string;
-        agentRunId?: string;
-        depth?: number;
-      })
-    | null;
+  captureAuthor?: AgentAuthor | null;
   captureMode?: "none";
   storeMode?: "passive";
   recoverRunningDispatches?: boolean;
@@ -184,31 +183,15 @@ type CollectionListParams = WorkspaceJsonObject & {
   limit?: number;
   cursor?: string;
 };
-export type CollectionListPage = WorkspaceJsonObject & {
-  collections: CollectionListResult["collections"];
-  nextCursor: string | null;
-};
-type CollectionPendingAdoption = WorkspaceJsonObject & {
-  versionId: string;
-  recordId: string;
-  collectionPath: string;
-  filePath: string;
-  objectId: string;
-};
-export type CollectionPendingAdoptionCursor = WorkspaceJsonObject & {
-  filePath: string;
-  recordId: string;
-};
+export type CollectionListPage = typeof CollectionListPageSchema.Type;
+export type CollectionPendingAdoptionCursor = typeof CollectionPendingAdoptionCursorSchema.Type;
 export type CollectionPendingAdoptionsParams = WorkspaceJsonObject & {
   versionId?: string;
   filePath?: string;
   limit?: number;
   cursor?: CollectionPendingAdoptionCursor;
 };
-export type CollectionPendingAdoptionsPage = WorkspaceJsonObject & {
-  adoptions: CollectionPendingAdoption[];
-  nextCursor: CollectionPendingAdoptionCursor | null;
-};
+export type CollectionPendingAdoptionsPage = typeof CollectionPendingAdoptionsPageSchema.Type;
 export type CollectionGetResult = CollectionGetContractResult;
 export type CollectionQueryResult = CollectionQueryContractResult;
 export type CollectionGetRecordResult = CollectionGetRecordContractResult;
@@ -290,16 +273,7 @@ export type AutomationUnsubscribeParams = WorkspaceJsonObject & {
  * once across a handover. `automations.releaseGroups` answers it and
  * `automations.watchGroups` takes it; the relay carries it between them.
  */
-export type AutomationGroupHandover = WorkspaceJsonObject & {
-  floorMs: number;
-  automations: Array<
-    WorkspaceJsonObject & {
-      automationId: string;
-      sinceMs: number;
-      decided: Array<WorkspaceJsonObject & { messageId: string; createdAtMs: number }>;
-    }
-  >;
-};
+export type AutomationGroupHandover = typeof AutomationGroupHandoverSchema.Type;
 
 /** One Collection automation's interest in one Group's messages, optionally only those that start with some text. */
 type AutomationGroupSubscription = WorkspaceJsonObject & {
@@ -490,15 +464,7 @@ export type AutomationRunNowResult =
   WorkspaceMethodResultMap[typeof WORKSPACE_METHOD.automationsRunNow];
 
 type CaptureSetAuthorParams = WorkspaceJsonObject & {
-  author:
-    | (WorkspaceJsonObject & {
-        kind: "agent";
-        agentId: string;
-        onBehalfOf: string;
-        agentRunId?: string;
-        depth?: number;
-      })
-    | null;
+  author: AgentAuthor | null;
 };
 
 export type WorkspaceMethodParamsMap = {
@@ -557,17 +523,34 @@ export type WorkspaceMethodParamsMap = {
     fromPath: string;
     toPath: string;
   };
-  /** `temporary` is the `.dohc-write-<id>.tmp` name beside `path` that the write goes through. */
+  /**
+   * `temporary` is the `.dohc-write-<id>.tmp` name beside `path` that the write goes through.
+   * `sha256` names content the engine holds, for a file too large for one message.
+   * Either form can keep the original under `keepAs`. Its digest and
+   * `diskIdentity` (decimal device:inode from the move receipt) must match.
+   * On a second move, `moveReceiptId` identifies the pending desktop receipt
+   * where the engine records the staged file's identity before moving it.
+   * Two nulls require an empty name for stored content.
+   */
   [WORKSPACE_METHOD.filesReplace]: WorkspaceJsonObject & {
     path: string;
     temporary: string;
-    bytesBase64: string;
-  };
+  } & (
+      | { bytesBase64: string }
+      | { sha256: string; diskSha256: null; keepAs: null }
+      | (({ bytesBase64: string } | { sha256: string }) & {
+          diskSha256: string;
+          diskIdentity: string;
+          moveReceiptId?: string;
+          keepAs: string;
+        })
+    );
   /** `diskSha256` is the file's digest the caller approved, or null for no file. */
   [WORKSPACE_METHOD.filesMaterializeHeads]: WorkspaceJsonObject & {
     files: { path: string; diskSha256: string | null }[];
   };
   [WORKSPACE_METHOD.filesLarge]: WorkspaceEmptyParams;
+  [WORKSPACE_METHOD.filesLargeSync]: WorkspaceJsonObject & { references: string[] };
   /** `upgrade` says the person agreed that an older dohc can't open this workspace any more. */
   [WORKSPACE_METHOD.filesTrackLarge]: WorkspaceJsonObject & {
     path: string;
@@ -769,12 +752,7 @@ export function encodeCollectionQueryParams(input: CollectionQueryParams): JsonV
   } as unknown as JsonValue;
 }
 
-export type CollectionBlobResult = WorkspaceJsonObject & {
-  collectionJson: null;
-  blobSha256: string;
-  byteLength: number;
-  inbandLimitBytes: number;
-};
+export type CollectionBlobResult = typeof CollectionBlobResultSchema.Type;
 
 export function collectionResultExpectsBlob(value: JsonValue): boolean {
   return (
@@ -1214,20 +1192,7 @@ const automationClaimFields = {
  * accepted a live-shared record's change from. A link is its grant, never a
  * person's account.
  */
-const SharedChangeAuthorSchema = Schema.Union([
-  mutableStruct({
-    kind: Schema.Literal("named"),
-    userId: Schema.String,
-    grantId: Schema.String,
-    grantGeneration: Schema.Int,
-  }),
-  mutableStruct({
-    kind: Schema.Literal("link"),
-    grantId: Schema.String,
-    grantGeneration: Schema.Int,
-    principalId: Schema.String,
-  }),
-]);
+const SharedChangeAuthorSchema = Schema.Union([NamedAuthorSchema, LinkAuthorSchema]);
 export type SharedChangeAuthor = typeof SharedChangeAuthorSchema.Type;
 
 /**
@@ -1446,15 +1411,22 @@ const WorkspaceResultSchemas = {
     deferredWrites: Schema.mutable(Schema.Array(Schema.NonEmptyString)),
     heldFiles: Schema.mutable(Schema.Array(CaptureFileHoldSchema)),
     outsideChanges: Schema.mutable(Schema.Array(OutsideChangeSchema)),
+    // Files over the size History keeps, which still has an older version.
+    outgrownFiles: Schema.mutable(Schema.Array(Schema.NonEmptyString)),
+    // Files History has that this computer's folder can't hold, by reason.
+    setAsideFiles: Schema.mutable(
+      Schema.Array(
+        mutableStruct({
+          reason: Schema.Literals(["name", "rules", "waiting"]),
+          count: NonNegativeIntSchema,
+          paths: Schema.mutable(Schema.Array(Schema.NonEmptyString)),
+        }),
+      ),
+    ),
     running: Schema.Boolean,
     degraded: Schema.Boolean,
     terminal: Schema.Boolean,
-    phase: Schema.Union([
-      Schema.Literal("starting"),
-      Schema.Literal("importing"),
-      Schema.Literal("ready"),
-      Schema.Literal("degraded"),
-    ]),
+    phase: Schema.Literals(["starting", "importing", "ready", "degraded"]),
     // A write in this workspace found a filesystem with no rename that
     // refuses to replace (FAT, exFAT, some SMB and FUSE mounts). Writes still
     // happen, but a file another program changes at that moment can be lost.
@@ -1587,11 +1559,44 @@ const WorkspaceResultSchemas = {
     mutableStruct({ materialized: Schema.Literal(true) }),
     VersionBlockedSchema,
   ]),
-  /** Whether this workspace keeps files too large to sync, and those in the version on disk. */
+  /** Whether this workspace keeps files over 10 MB, and those in the version on disk. */
   [WORKSPACE_METHOD.filesLarge]: mutableStruct({
     enabled: Schema.Boolean,
     limitBytes: Schema.Number,
     paths: Schema.mutable(Schema.Array(Schema.String)),
+  }),
+  /**
+   * Files waiting on a large upload (including a draft's starting copy), and the references
+   * that name a file which never reached this computer.
+   */
+  [WORKSPACE_METHOD.filesLargeSync]: mutableStruct({
+    unsent: Schema.mutable(
+      Schema.Array(
+        mutableStruct({
+          path: Schema.String,
+          objectId: Schema.String,
+          versionId: Schema.String,
+          sha256: Schema.String,
+          byteLength: Schema.Number,
+          requiredCopy: Schema.optionalKey(
+            mutableStruct({
+              versionId: Schema.String,
+              sha256: Schema.String,
+              byteLength: Schema.Number,
+            }),
+          ),
+        }),
+      ),
+    ),
+    missing: Schema.mutable(
+      Schema.Array(
+        mutableStruct({
+          reference: Schema.String,
+          objectId: Schema.String,
+          versionId: Schema.String,
+        }),
+      ),
+    ),
   }),
   [WORKSPACE_METHOD.filesTrackLarge]: mutableStruct({
     objectId: Schema.String,
@@ -1742,11 +1747,7 @@ function decodeWorkspaceSchema<S extends Schema.ConstraintDecoder<unknown>>(
 }
 
 export function decodeCollectionBlobResult(value: JsonValue): CollectionBlobResult {
-  return decodeWorkspaceSchema(
-    CollectionBlobResultSchema,
-    value,
-    "blob-backed collection result",
-  ) as CollectionBlobResult;
+  return decodeWorkspaceSchema(CollectionBlobResultSchema, value, "blob-backed collection result");
 }
 
 function decodeCollectionRecordValues(

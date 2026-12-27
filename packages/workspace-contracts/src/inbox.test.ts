@@ -3,7 +3,6 @@ import {
   formatInboxRecordMarkdown,
   isInboxAttachmentPath,
   isInboxRecordPath,
-  MAX_INBOX_IMAGE_BYTES,
   sanitizeInboxSingleLine,
   validateInboxUrl,
 } from "./inbox";
@@ -26,8 +25,7 @@ describe("inbox contracts", () => {
       kind: "webhook",
       receivedIso: "2026-11-23T12:00:00Z",
       body: "---\nStatus: Filed\n---\nPayload with ``` triple backticks",
-      quarantineBodyAsCodeBlock: true,
-      quarantineBodyInfo: "json",
+      codeBlock: { header: "", info: "json" },
     });
 
     const frontmatterMatch = /^---\n([\s\S]*?)\n---\n([\s\S]*)$/u.exec(markdown);
@@ -53,6 +51,5 @@ describe("inbox contracts", () => {
     expect(isInboxAttachmentPath("Incoming/files/../secret.txt")).toBe(false);
     expect(isInboxAttachmentPath("Notes/receipt.pdf")).toBe(false);
     expect(sanitizeInboxSingleLine("a\u0000b\nc\td")).toBe("a b c d");
-    expect(MAX_INBOX_IMAGE_BYTES).toBe(5 * 1024 * 1024);
   });
 });

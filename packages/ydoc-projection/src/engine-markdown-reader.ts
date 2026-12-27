@@ -3,7 +3,7 @@ import { digest } from "lib0/hash/sha256";
 import { LIVE_MARKDOWN_MAX_BYTES } from "@dohc/live-session-contract/limits";
 import { updateYFragment, yXmlFragmentToProseMirrorRootNode } from "y-prosemirror";
 import * as Y from "yjs";
-import { readMarkdownSourceWitness } from "./artifact-markdown.js";
+import { sha256Hex, readMarkdownSourceWitness } from "./artifact-markdown.js";
 import { readsBodySequence } from "./bodySequenceStore.js";
 import { readBodySequence } from "./bodySequenceYjs.js";
 import { omitsFinalMarkdownNewline } from "./artifact-markdown-guard.js";
@@ -31,19 +31,14 @@ import {
   isProseMirrorSchemaError,
   type LiveMarkdownRegistrationInput,
 } from "./liveDocumentValidation.js";
-import type { OrderedLiveUpdateCutPolicy } from "./orderedLiveUpdateCut.js";
+import { MAX_UPDATE_BYTES, type OrderedLiveUpdateCutPolicy } from "./orderedLiveUpdateCut.js";
 import {
   LIVE_NOTE_CAPACITY,
   LIVE_NOTE_ELEMENT_WEIGHT,
   withinLiveNoteCapacity,
 } from "./liveValidationPolicy.js";
 
-const MAX_SOURCE_BYTES = LIVE_MARKDOWN_MAX_BYTES;
-const MAX_UPDATE_BYTES = 20 * 1024 * 1024;
 const utf8 = new TextEncoder();
-const sha = (bytes: Uint8Array) =>
-  Array.from(digest(bytes), (byte) => byte.toString(16).padStart(2, "0")).join("");
-const textSha = (text: string) => sha(utf8.encode(text));
 const schema = getDohcProseMirrorSchema();
 const root = (doc: Y.Doc) =>
   readsBodySequence(doc)
@@ -96,7 +91,7 @@ function checkInput(input: EngineMarkdownInput): { source: string; input: Engine
   const raw = input.source;
   requireReading(raw instanceof Uint8Array, "invalid-source");
   const bytes = new Uint8Array(raw);
-  requireReading(bytes.length <= MAX_SOURCE_BYTES, "invalid-source");
+  requireReading(bytes.length <= LIVE_MARKDOWN_MAX_BYTES, "invalid-source");
   let source: string;
   try {
     source = new TextDecoder("utf-8", { fatal: true, ignoreBOM: true }).decode(bytes);
@@ -202,10 +197,10 @@ export function createEngineMarkdownReader(policy: OrderedLiveUpdateCutPolicy) {
       throw new Refusal(
         result.reason === "capacity-refused" ? "capacity-refused" : "journal-refused",
       );
-    const sourceSha256 = sha(input.source);
+    const sourceSha256 = sha256Hex(input.source);
     const expected = projectCanonical ? utf8.encode(canonical) : input.source;
     requireReading(
-      result.evidence.projectedMarkdownSha256 === sha(expected) &&
+      result.evidence.projectedMarkdownSha256 === sha256Hex(expected) &&
         result.evidence.projectedMarkdownByteLength === expected.length,
       "witness-mismatch",
     );
@@ -214,7 +209,7 @@ export function createEngineMarkdownReader(policy: OrderedLiveUpdateCutPolicy) {
       canonical,
       sourceSha256,
       sourceByteLength: input.source.length,
-      projectionSha256: textSha(canonical),
+      projectionSha256: sha256Hex(canonical),
       stateSha256: result.evidence.stateUpdateSha256,
       stateVector: Y.encodeStateVector(doc),
     };
@@ -310,8 +305,8 @@ export function createEngineMarkdownReader(policy: OrderedLiveUpdateCutPolicy) {
             meta.delete(key);
         } else {
           setIfChanged(meta, "dohcMarkdownSource", source);
-          setIfChanged(meta, "dohcMarkdownSourceSha256", sha(input.source));
-          setIfChanged(meta, "dohcMarkdownSourceProjectionSha256", textSha(canonical));
+          setIfChanged(meta, "dohcMarkdownSourceSha256", sha256Hex(input.source));
+          setIfChanged(meta, "dohcMarkdownSourceProjectionSha256", sha256Hex(canonical));
           setIfChanged(meta, "dohcMarkdownSourceReader", 1);
         }
       });
@@ -369,7 +364,7 @@ export function createEngineMarkdownReader(policy: OrderedLiveUpdateCutPolicy) {
         ) {
           // Expiry needs a valid old reading and a strict proof of the current state.
           requireReading(
-            utf8.encode(witness.source).length <= MAX_SOURCE_BYTES,
+            utf8.encode(witness.source).length <= LIVE_MARKDOWN_MAX_BYTES,
             "capacity-refused",
           );
           // Release the current reading before building the earlier one, so only one is held.
@@ -379,7 +374,7 @@ export function createEngineMarkdownReader(policy: OrderedLiveUpdateCutPolicy) {
             earlier = importSource(witness.source, policy, doc);
           }
           requireReading(
-            textSha(yDocToMarkdown(earlier ?? imported!)) === witness.projectionSha,
+            sha256Hex(yDocToMarkdown(earlier ?? imported!)) === witness.projectionSha,
             "witness-mismatch",
           );
           return {

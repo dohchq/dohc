@@ -7,11 +7,11 @@ import {
   type LiveAuthorSnapshot,
   type LiveAuthorEntry,
 } from "./liveAuthorship.js";
-import { parseHostEpoch, type HostEpoch } from "./hostControl.js";
+import type { HostEpoch } from "./hostControl.js";
 import { parseLiveObjectBinding, type LiveObjectBinding } from "./liveObjectBinding.js";
 
-export const LIVE_UPDATE_IDENTIFIER_MAX_BYTES = 512;
-export const LIVE_UPDATE_SHA256_HEX_LENGTH = 64;
+import { exactRecord, parseLiveUpdateIdentifier } from "./liveFields.js";
+export { LIVE_UPDATE_IDENTIFIER_MAX_BYTES, parseLiveUpdateIdentifier } from "./liveFields.js";
 export const LIVE_UPDATE_YJS_CLIENT_ID_MAX = 9_007_199_254_740_991;
 export const LIVE_UPDATE_YJS_START_CLOCK_MAX = 4_294_967_294;
 export const LIVE_UPDATE_YJS_END_CLOCK_MAX = 4_294_967_295;
@@ -80,11 +80,6 @@ export interface LiveUpdateSubmissionMetadata {
   readonly updateDigest: string;
   readonly binding: LiveObjectBinding;
   readonly authorContext?: LiveAuthorContext;
-}
-
-export interface LiveUpdateSubmission {
-  readonly metadata: LiveUpdateSubmissionMetadata;
-  readonly updateBytes: Uint8Array;
 }
 
 export interface LiveUpdateReceipt {
@@ -180,7 +175,12 @@ export type LiveUpdateAcceptResult =
   | { readonly kind: "retry"; readonly reason: LiveUpdateRetry };
 
 const DOCUMENT_KEY_FIELDS = ["workspaceId", "mainVersionId", "objectId", "lineageClaimId"] as const;
-const AUTHORITY_FIELDS = ["principalKind", "principalId", "grantId", "grantGeneration"] as const;
+export const AUTHORITY_FIELDS = Object.freeze([
+  "principalKind",
+  "principalId",
+  "grantId",
+  "grantGeneration",
+] as const);
 const SUBMISSION_METADATA_FIELDS = ["deliveryId", "updateDigest", "binding"] as const;
 const RECEIPT_FIELDS = [
   "deliveryId",
@@ -197,36 +197,6 @@ const APPLICATION_ACK_FIELDS = [
   "localYDocSequence",
   "applicationReplayed",
 ] as const;
-
-function exactRecord(
-  value: unknown,
-  name: string,
-  fields: readonly string[],
-): Record<string, unknown> {
-  if (typeof value !== "object" || value === null || Array.isArray(value)) {
-    throw new TypeError(`${name} must be an object.`);
-  }
-  const record = value as Record<string, unknown>;
-  const keys = Object.keys(record);
-  if (keys.length !== fields.length || keys.some((key) => !fields.includes(key))) {
-    throw new TypeError(`${name} must contain exactly its defined fields.`);
-  }
-  return record;
-}
-
-function isWellFormedUtf16(value: string): boolean {
-  for (let index = 0; index < value.length; index += 1) {
-    const codeUnit = value.charCodeAt(index);
-    if (codeUnit >= 0xd800 && codeUnit <= 0xdbff) {
-      const trailing = value.charCodeAt(index + 1);
-      if (!(trailing >= 0xdc00 && trailing <= 0xdfff)) return false;
-      index += 1;
-    } else if (codeUnit >= 0xdc00 && codeUnit <= 0xdfff) {
-      return false;
-    }
-  }
-  return true;
-}
 
 function positiveSafeInteger(value: unknown, name: string): number {
   if (!Number.isSafeInteger(value) || (value as number) < 1) {
@@ -256,28 +226,8 @@ function nonEmptyUpdateBytes(value: unknown, name: string): Uint8Array {
   return value;
 }
 
-export function parseLiveUpdateIdentifier(value: unknown, name = "live-update identifier"): string {
-  if (typeof value !== "string" || value.length === 0) {
-    throw new TypeError(`${name} must be a non-empty string.`);
-  }
-  if (!isWellFormedUtf16(value)) {
-    throw new TypeError(`${name} must contain well-formed UTF-16.`);
-  }
-  if (/[\u0000-\u001f\u007f]/.test(value)) {
-    throw new TypeError(`${name} must not contain ASCII control characters.`);
-  }
-  if (new TextEncoder().encode(value).byteLength > LIVE_UPDATE_IDENTIFIER_MAX_BYTES) {
-    throw new TypeError(`${name} must be at most 512 UTF-8 bytes.`);
-  }
-  return value;
-}
-
 export function parseLiveUpdateDigest(value: unknown): string {
-  if (
-    typeof value !== "string" ||
-    value.length !== LIVE_UPDATE_SHA256_HEX_LENGTH ||
-    !/^[0-9a-f]{64}$/.test(value)
-  ) {
+  if (typeof value !== "string" || !/^[0-9a-f]{64}$/.test(value)) {
     throw new TypeError("update digest must be 64 lowercase hexadecimal characters.");
   }
   return value;
@@ -381,28 +331,15 @@ export function parseLiveUpdateSubmissionMetadata(value: unknown): LiveUpdateSub
   };
 }
 
-export function parseLiveUpdateSubmission(
-  metadata: unknown,
-  updateBytes: unknown,
-): LiveUpdateSubmission {
-  return {
-    metadata: parseLiveUpdateSubmissionMetadata(metadata),
-    updateBytes: nonEmptyUpdateBytes(updateBytes, "updateBytes"),
-  };
-}
-
 function parseReceiptFields(record: Record<string, unknown>): LiveUpdateReceipt {
-  let acceptingHostEpoch: HostEpoch;
-  try {
-    acceptingHostEpoch = parseHostEpoch(record.acceptingHostEpoch);
-  } catch {
-    throw new TypeError("acceptingHostEpoch must be a positive safe integer.");
-  }
   return {
     deliveryId: parseLiveUpdateIdentifier(record.deliveryId, "deliveryId"),
     updateDigest: parseLiveUpdateDigest(record.updateDigest),
     journalCursor: positiveSafeInteger(record.journalCursor, "journalCursor"),
-    acceptingHostEpoch,
+    acceptingHostEpoch: positiveSafeInteger(
+      record.acceptingHostEpoch,
+      "acceptingHostEpoch",
+    ) as HostEpoch,
   };
 }
 

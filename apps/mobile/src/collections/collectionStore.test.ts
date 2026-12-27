@@ -1,4 +1,4 @@
-import { describe, expect, it } from "vitest";
+import { describe, expect, it, vi } from "vitest";
 import { appTeardown } from "../apps/appStore";
 import { createScopedEnds } from "../pages/pageLive";
 import { createAccount } from "../server/account";
@@ -44,37 +44,33 @@ const table = (tableId: string, name: string) => ({
   canCreate: true,
   canDelete: true,
 });
-const describedAs = (revision: number): Answer => ({
+const description: Answer = {
   status: 200,
   body: {
     ok: true,
     result: {
       datasetId: D,
       name: "Registrations",
-      revision,
+      revision: 3,
       revisionSha256: SHA,
       history: HISTORY,
+      supportsDeleteHistory: true,
       tables: [table("t-people", "People"), table("t-notes", "Notes")],
     },
   },
-});
-const description = describedAs(3);
+};
 /** Every read names the list's one history. */
 const ok = (result: object): Answer => ({
   status: 200,
   body: { ok: true, result: { ...result, history: HISTORY } },
 });
-const records = (
-  names: string[],
-  next: string | null,
-  relations: Record<string, Record<string, string>> = {},
-): Answer =>
+const records = (names: string[], next: string | null): Answer =>
   ok({
     status: "ready",
     rows: names.map((name) => ({ id: name, version: 1, values: { "f-name": name } })),
     nextCursor: next === null ? null : { id: next, value: next },
     files: {},
-    relations,
+    relations: {},
   });
 const names = (rows: readonly { id: unknown }[] | undefined) => rows?.map((row) => row.id);
 /** Waits until the server has had `count` requests. */
@@ -82,11 +78,11 @@ async function sent(server: ReturnType<typeof testServer>, count: number) {
   while (server.calls.length < count) await new Promise((done) => setTimeout(done, 0));
 }
 
-function setup(isCurrent = () => true, stores = createScopedEnds()) {
+function setup() {
   const server = testServer();
-  const collections = createWorkspaceCollections(signedIn(server, isCurrent), "ws-1", stores);
+  const collections = createWorkspaceCollections(signedIn(server), "ws-1", createScopedEnds());
   server.on("POST", `${OPS}/collection`, description);
-  return { server, stores, collections };
+  return { server, collections };
 }
 
 /** A signed-in account whose Sign out runs `hook` after the teardown, and its workspace's store, open on `D`. */
@@ -125,6 +121,38 @@ function pages(server: ReturnType<typeof testServer>) {
 }
 
 describe("a Collection's records", () => {
+  it("keeps the new app’s record when the expired app’s Collection read finishes last", async () => {
+    const { server, collections } = setup();
+    const slow = deferred<Answer>();
+    server.on("POST", `${OPS}/collection`, () => slow.promise, description);
+    server.on("POST", `${OPS}/collectionRecords`, ({ body }) => {
+      const { recordId } = body as { recordId?: string };
+      return records(recordId ? [recordId] : ["a0", "a1"], null);
+    });
+    let current = true;
+    const first = collections.openRecordAt(D, "t-people", "a0", () => current);
+    await sent(server, 1);
+    current = false;
+    expect(await collections.openRecordAt(D, "t-people", "a1", () => true)).toBe(true);
+    slow.resolve(description);
+    const opened = await first;
+    expect(collections.view()?.opened?.record.id).toBe("a1");
+    expect(opened).toBe(false);
+  });
+
+  it("drops a record response after its app has closed", async () => {
+    const { server, collections } = setup();
+    const slow = deferred<Answer>();
+    server.on("POST", `${OPS}/collectionRecords`, records(["a0"], null), () => slow.promise);
+    let current = true;
+    const first = collections.openRecordAt(D, "t-people", "a0", () => current);
+    await sent(server, 3);
+    current = false;
+    slow.resolve(records(["a0"], null));
+    expect(await first).toBe(false);
+    expect(collections.view()?.opened).toBeNull();
+  });
+
   it("says when storage is full, and keeps other failures as they were", async () => {
     const { server, collections } = setup();
     const failed = async (code: string) => {
@@ -354,11 +382,8 @@ describe("a record's change", () => {
     const edit = collections.edit(fieldId);
     if (edit) collections.change(edit, value);
   };
-  const page = (
-    rows: unknown[],
-    files: Record<string, string> = {},
-    relations: Record<string, Record<string, string>> = {},
-  ) => ok({ status: "ready", rows, nextCursor: null, files, relations });
+  const page = (rows: unknown[]) =>
+    ok({ status: "ready", rows, nextCursor: null, files: {}, relations: {} });
 
   it("rechecks membership after an edit when the only criterion is a filter", async () => {
     const { server, collections } = setup();
@@ -610,11 +635,14 @@ describe("a record's change", () => {
 describe("a new record and a deletion", () => {
   const CREATE = `${OPS}/collectionCreate`;
   const DELETE = `${OPS}/collectionDelete`;
+  const deleted = { status: 200, body: { ok: true, result: { saved: {} } } };
+  const remove = (collections: WorkspaceCollections) =>
+    collections.deleteIntent(collections.view()!.opened!, () => true)?.();
   const EDIT = `${OPS}/collectionEdit`;
   const RECORDS = `${OPS}/collectionRecords`;
   const A0 = recordKey(D, "t-people", "a0");
   const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/;
-  const row = (id: string, version = 1, name = id) => ({ id, version, values: { "f-name": name } });
+  const row = (id: string) => ({ id, version: 1, values: { "f-name": id } });
   // The server's starting values, which the create's answer doesn't carry.
   const N1 = { id: "n1", version: 1, values: { "f-name": "", "f-paid": true } };
   const created = ok({ saved: { id: "n1", version: 1 } });
@@ -646,16 +674,13 @@ describe("a new record and a deletion", () => {
         relations: {},
       });
     };
-  /** Saves `record` on the server, then answers that it saved. */
-  const adds =
-    (stored: Map<string, unknown>, record: { id: string } = N1, answer: Answer = created) =>
-    () => {
-      stored.set(record.id, record);
-      return answer;
-    };
+  const adds = (stored: Map<string, unknown>) => () => {
+    stored.set(N1.id, N1);
+    return created;
+  };
   const deletes = (stored: Map<string, unknown>) => (call: Call) => {
     stored.delete((call.body as { recordId: string }).recordId);
-    return ok({ saved: {} });
+    return deleted;
   };
   async function onList() {
     const f = setup();
@@ -675,6 +700,279 @@ describe("a new record and a deletion", () => {
   async function read(collections: WorkspaceCollections) {
     while (collections.view()?.reading) await tick();
   }
+
+  const updated = (patch: object) =>
+    ok({
+      datasetId: D,
+      name: "Registrations",
+      revision: 3,
+      revisionSha256: SHA,
+      supportsDeleteHistory: true,
+      tables: [table("t-people", "People")],
+      ...patch,
+    });
+  const same = () => true;
+  it("only discards the delete result that was on screen", async () => {
+    const { collections, server } = await onRecord();
+    server.on("POST", DELETE, { status: 404 }, { status: 404 });
+    await remove(collections);
+    const first = collections.actions().get(A0);
+    if (first?.kind !== "delete") throw Error("Missing attempt");
+    expect(await collections.retryAction(first, same)).toBe(false);
+    const latest = collections.actions().get(A0);
+    if (latest?.kind !== "delete") throw Error("Missing retry");
+    expect(latest).not.toBe(first);
+    collections.discardAction(A0, first);
+    expect(collections.actions().get(A0)).toBe(latest);
+    collections.discardAction(A0, latest);
+    expect(collections.actions().has(A0)).toBe(false);
+    expect(bodies(server, DELETE)).toHaveLength(2);
+  });
+  it("retires a retry on a denied single-record read even if access returns", async () => {
+    const { collections, server, stored } = await onRecord();
+    server.on("POST", DELETE, { status: 404 }, deleted);
+    await remove(collections);
+    server.on("POST", RECORDS, { status: 404 }, people(stored));
+    expect(await collections.reloadRecord()).toBe(false);
+    await collections.reload();
+    const attempt = collections.actions().get(A0);
+    if (attempt?.kind !== "delete") throw Error("Missing attempt");
+    expect(await collections.retryAction(attempt, same)).toBe(false);
+    expect(bodies(server, DELETE)).toHaveLength(1);
+    expect(collections.actions().get(A0)).toMatchObject({ retired: true, uncertain: true });
+  });
+  it("does not treat another record as evidence the delete target is absent", async () => {
+    const { collections, server } = await onRecord();
+    server.on("POST", DELETE, { status: 404 }, deleted);
+    await remove(collections);
+    const attempt = collections.actions().get(A0);
+    if (attempt?.kind !== "delete") throw Error("Missing attempt");
+    server.on("POST", RECORDS, records(["a1"], null));
+    expect(await collections.retryAction(attempt, same)).toBe(false);
+    expect(bodies(server, DELETE)).toHaveLength(1);
+  });
+  it.each(["no-read", "downgrade", "changed row", "compatible"])(
+    "observes %s during a backgrounded retry without sending or navigating",
+    async (result) => {
+      const { collections, server, stored } = await onRecord();
+      server.on("POST", DELETE, { status: 404 }, deleted);
+      await remove(collections);
+      const action = collections.actions().get(A0);
+      if (action?.kind !== "delete") throw Error("Missing attempt");
+      const held = deferred<Answer>();
+      if (result === "downgrade")
+        server.on("POST", `${OPS}/collection`, () => held.promise, updated({}));
+      else server.on("POST", RECORDS, () => held.promise, people(stored));
+      let visible = true;
+      const retry = collections.retryAction(action, () => visible);
+      await sent(server, result === "downgrade" ? 4 : 5);
+      visible = false;
+      held.resolve(
+        result === "downgrade"
+          ? updated({ supportsDeleteHistory: false })
+          : result === "no-read"
+            ? ok({ status: "refused", reason: "no-read" })
+            : ok({
+                status: "ready",
+                rows: [{ ...row("a0"), version: result === "changed row" ? 2 : 1 }],
+                files: {},
+                relations: {},
+                nextCursor: null,
+              }),
+      );
+      expect(await retry).toBe(false);
+      expect(bodies(server, DELETE)).toHaveLength(1);
+      await collections.reload();
+      const latest = collections.actions().get(A0);
+      if (latest?.kind !== "delete") throw Error("Missing attempt");
+      expect(latest.uncertain).toBe(true);
+      if (result !== "compatible")
+        expect(latest.state.kind).toBe(result === "changed row" ? "recordChanged" : "unconfirmed");
+      expect(await collections.retryAction(latest, same)).toBe(result === "compatible");
+    },
+  );
+  it("retires a refused retry even when it answers after backgrounding", async () => {
+    const { collections, server } = await onRecord();
+    const held = deferred<Answer>();
+    server.on("POST", DELETE, { status: 404 }, () => held.promise, deleted);
+    await remove(collections);
+    const action = collections.actions().get(A0);
+    if (action?.kind !== "delete") throw Error("Missing attempt");
+    let visible = true;
+    const retry = collections.retryAction(action, () => visible);
+    await sent(server, 6);
+    visible = false;
+    held.resolve({
+      status: 200,
+      body: { ok: true, result: { refused: { code: "blocked", message: "Did not save" } } },
+    });
+    expect(await retry).toBe(false);
+    expect(collections.actions().get(A0)).toMatchObject({
+      uncertain: true,
+      retired: true,
+      state: { kind: "failed" },
+    });
+    expect(bodies(server, DELETE)).toHaveLength(2);
+  });
+  it("a late record read cannot restore delete access revoked during the read", async () => {
+    const { collections, server, stored } = await onRecord();
+    const hold = deferred<Answer>();
+    server.on("POST", RECORDS, () => hold.promise, people(stored));
+    const loading = collections.reloadRecord();
+    await sent(server, 4);
+    server.on("POST", `${OPS}/collection`, updated({ supportsDeleteHistory: false }));
+    await collections.reload();
+    hold.resolve(records(["a0"], null));
+    await loading;
+    expect(collections.deleteIntent(collections.view()!.opened!, same)).toBeNull();
+    expect(bodies(server, DELETE)).toEqual([]);
+  });
+  it.each(["rules", "permission", "server"])(
+    "disarms the old confirmation as soon as the description changes %s",
+    async (cause) => {
+      const { collections, server, stored } = await onRecord();
+      const original = collections.view()!.opened!;
+      const yes = collections.deleteIntent(original, same)!;
+      const page = deferred<void>();
+      server.on(
+        "POST",
+        `${OPS}/collection`,
+        updated(
+          cause === "server"
+            ? { supportsDeleteHistory: false }
+            : cause === "rules"
+              ? { revision: 4 }
+              : { tables: [{ ...table("t-people", "People"), canDelete: false }] },
+        ),
+      );
+      server.on("POST", RECORDS, async (call) => {
+        await page.promise;
+        return people(stored)(call);
+      });
+      const loading = collections.reload();
+      await sent(server, 4);
+      expect(await yes()).toBe(false);
+      expect(collections.deleteIntent(original, same)).toBeNull();
+      page.resolve();
+      await loading;
+      expect(bodies(server, DELETE)).toEqual([]);
+      expect(collections.deleteIntent(original, same)).toBeNull();
+      if (cause !== "rules")
+        expect(collections.deleteIntent(collections.view()!.opened!, same)).toBeNull();
+    },
+  );
+  it("requires the original screen and current page even when the same record returns", async () => {
+    const { collections, server } = await onRecord();
+    const original = collections.view()!.opened!;
+    const yes = collections.deleteIntent(original, same)!;
+    await collections.reload();
+    expect(collections.openRecord(original.record)).toBe(false);
+    expect(await yes()).toBe(false);
+    const active = vi.fn(() => true);
+    const another = collections.deleteIntent(collections.view()!.opened!, active)!;
+    active.mockReturnValue(false);
+    expect(await another()).toBe(false);
+    expect(bodies(server, DELETE)).toEqual([]);
+  });
+  it("keeps the first result uncertain through restore and ignores a late saved answer", async () => {
+    const { server, collections } = await onRecord();
+    const reply = deferred<Answer>();
+    server.on("POST", DELETE, () => reply.promise);
+    const saving = remove(collections);
+    await sent(server, 3);
+    const history = "2".repeat(64);
+    const response = (result: object) => ({
+      status: 200,
+      body: { ok: true, result: { ...result, history } },
+    });
+    server.on(
+      "POST",
+      `${OPS}/collection`,
+      response({
+        datasetId: D,
+        name: "Replacement",
+        revision: 3,
+        revisionSha256: SHA,
+        supportsDeleteHistory: true,
+        tables: [table("t-people", "People")],
+      }),
+    );
+    server.on(
+      "POST",
+      RECORDS,
+      response({
+        status: "ready",
+        rows: [{ id: "a0", version: 1, values: { "f-name": "New" } }],
+        nextCursor: null,
+        files: {},
+        relations: {},
+      }),
+    );
+    await collections.reload();
+    reply.resolve(deleted);
+    expect(await saving).toBe(false);
+    expect(collections.view()?.opened).toBeNull();
+    expect(names(collections.view()?.rows)).toEqual(["a0"]);
+    expect(collections.actions().get(A0)).toMatchObject({
+      retired: true,
+      uncertain: true,
+      state: { kind: "historyChanged" },
+    });
+  });
+  it.each(["missing", "changed", "access", "no-read", "downgrade", "rules", "later refusal"])(
+    "rechecks the target before an exact retry after a 404 with %s",
+    async (cause) => {
+      const { server, collections, stored } = await onRecord();
+      server.on(
+        "POST",
+        DELETE,
+        { status: 404 },
+        cause === "later refusal"
+          ? {
+              status: 200,
+              body: { ok: true, result: { refused: { code: "blocked", message: "Did not save" } } },
+            }
+          : deleted,
+      );
+      expect(await remove(collections)).toBe(false);
+      const action = collections.actions().get(A0);
+      if (action?.kind !== "delete") throw Error("Missing attempt");
+      expect(action.uncertain).toBe(true);
+      if (cause === "missing") stored.delete("a0");
+      if (cause === "changed") stored.set("a0", { ...row("a0"), version: 2 });
+      if (cause === "access") server.on("POST", RECORDS, { status: 404 });
+      if (cause === "rules") server.on("POST", `${OPS}/collection`, updated({ revision: 4 }));
+      if (cause === "no-read")
+        server.on("POST", RECORDS, ok({ status: "refused", reason: "no-read" }), people(stored));
+      if (cause === "downgrade")
+        server.on(
+          "POST",
+          `${OPS}/collection`,
+          updated({ supportsDeleteHistory: undefined }),
+          updated({}),
+        );
+      expect(await collections.retryAction(action, same)).toBe(cause === "missing");
+      if (cause === "rules") expect(collections.actions().get(A0)?.state.kind).toBe("rulesChanged");
+      if (cause === "changed")
+        expect(collections.actions().get(A0)?.state.kind).toBe("recordChanged");
+      if (cause === "no-read" || cause === "access" || cause === "downgrade")
+        expect(collections.actions().get(A0)?.state.kind).toBe("unconfirmed");
+      if (cause === "downgrade")
+        expect(collections.actions().get(A0)).toMatchObject({ needsServerUpdate: true });
+      if (cause === "no-read" || cause === "downgrade") {
+        await collections.reload();
+        const latest = collections.actions().get(A0);
+        if (latest?.kind !== "delete") throw Error("Missing attempt");
+        expect(await collections.retryAction(latest, same)).toBe(false);
+      }
+      const writes = bodies(server, DELETE);
+      expect(writes).toHaveLength(cause === "missing" || cause === "later refusal" ? 2 : 1);
+      if (writes.length > 1) expect(writes[1]).toEqual(writes[0]);
+      expect(await collections.retryAction(action, same)).toBe(false);
+      if (cause !== "missing")
+        expect(collections.actions().get(A0)).toMatchObject({ retired: true, uncertain: true });
+    },
+  );
 
   it("refreshes a filtered widget instead of inserting a new nonmatching record", async () => {
     const { server, collections, stored } = await onList();
@@ -731,7 +1029,7 @@ describe("a new record and a deletion", () => {
     server.on("POST", DELETE, deletes(stored));
     const reading = collections.reload();
     await sent(server, 4);
-    collections.remove();
+    void remove(collections);
     await settled(collections, A0);
     expect(bodies(server, DELETE)).toEqual([
       {
@@ -739,6 +1037,7 @@ describe("a new record and a deletion", () => {
         tableId: "t-people",
         recordId: "a0",
         expectedVersion: 1,
+        history: HISTORY,
         revision: 3,
         revisionSha256: SHA,
         idempotencyKey: expect.stringMatching(UUID),
@@ -747,7 +1046,7 @@ describe("a new record and a deletion", () => {
     expect(collections.actions().get(A0)?.state).toEqual({ kind: "saved" });
     // Its screen takes no change and no second deletion.
     expect(collections.edit("f-name")).toBeNull();
-    collections.remove();
+    void remove(collections);
     expect(bodies(server, DELETE)).toHaveLength(1);
     late.resolve();
     await reading;
@@ -759,13 +1058,13 @@ describe("a new record and a deletion", () => {
     const { server, collections } = await onRecord();
     const held = deferred<Answer>();
     server.on("POST", EDIT, () => held.promise);
-    server.on("POST", DELETE, ok({ saved: {} }));
+    server.on("POST", DELETE, deleted);
     collections.change(collections.edit("f-name")!, "Maya");
-    collections.remove();
+    void remove(collections);
     expect(bodies(server, DELETE)).toHaveLength(0);
     held.resolve(ok({ saved: { version: 2 } }));
     while (collections.changes().get(A0)?.state.kind === "saving") await tick();
-    collections.remove();
+    void remove(collections);
     expect(collections.edit("f-name")).toBeNull();
     await settled(collections, A0);
     // At the version the saved change left it.

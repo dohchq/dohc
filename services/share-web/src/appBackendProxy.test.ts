@@ -35,10 +35,8 @@ function forward(
   body: unknown,
   fetchRelay: (request: Request) => Promise<Response>,
   contentType = "application/json",
-  signal = new AbortController().signal,
-  link = true,
-  fileRoute = (body as { op?: unknown } | null)?.op === "backend.file",
 ) {
+  const fileRoute = (body as { op?: unknown } | null)?.op === "backend.file";
   const isBinaryUpload =
     contentType === "application/json" &&
     !!body &&
@@ -54,13 +52,11 @@ function forward(
     authorization: "Bearer attacker",
   };
   if (isBinaryUpload) {
-    // Like the broker, the sender names the body's length; a stream's is given.
-    const { bytes, ...meta } = body as Record<string, unknown> & {
-      bytes: Uint8Array | ReadableStream<Uint8Array>;
-    };
-    const byteLength = bytes instanceof Uint8Array ? bytes.byteLength : undefined;
-    headers["x-dohc-app-meta"] = encodeURIComponent(JSON.stringify({ byteLength, ...meta }));
-    requestBody = bytes instanceof Uint8Array ? Buffer.from(bytes) : bytes;
+    const { bytes, ...meta } = body as typeof upload;
+    headers["x-dohc-app-meta"] = encodeURIComponent(
+      JSON.stringify({ byteLength: bytes.byteLength, ...meta }),
+    );
+    requestBody = bytes;
   } else {
     requestBody = JSON.stringify(body);
   }
@@ -74,14 +70,14 @@ function forward(
     relayUrl: "https://relay.example.org",
     publicationId: "a".repeat(64),
     authorityRevision: 7,
-    ...(link ? { capability: "server-cap", profileSecret: "server-profile" } : {}),
+    link: true,
     fileRoute,
-    signal,
+    signal: new AbortController().signal,
     fetchRelay,
   });
 }
 
-it("forwards to fixed backend routes with launch authority and no browser credentials", async () => {
+it("forwards to fixed backend routes without credentials before the launch authorizes them", async () => {
   for (const [body, action, expected, reply] of [
     [
       { id: "one", op: "backend.attempt", operation: "register", request: { action: "get" } },
@@ -120,9 +116,7 @@ it("forwards to fixed backend routes with launch authority and no browser creden
       expect(request.method).toBe("POST");
       expect(request.redirect).toBe("manual");
       expect(Object.fromEntries(request.headers)).toEqual({
-        authorization: "LinkCapability server-cap",
         "content-type": "application/json",
-        "x-dohc-link-profile-secret": "server-profile",
       });
       expect(await request.json()).toEqual(expected);
       return Response.json(reply);
@@ -214,4 +208,12 @@ it("rejects caller identities, authority revisions, paths, and other extra input
     expect((await forward(body, relay)).status).toBe(404);
   expect((await forward(invoke, relay, "text/plain")).status).toBe(404);
   expect(calls).toBe(0);
+});
+
+it("reports a lost write reply as unavailable", async () => {
+  const response = await forward(invoke, async () => {
+    throw new Error("connection lost");
+  });
+  expect(response.status).toBe(503);
+  expect(await response.json()).toMatchObject({ code: "link_unavailable" });
 });

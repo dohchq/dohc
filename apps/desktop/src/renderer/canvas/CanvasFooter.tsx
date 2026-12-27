@@ -18,13 +18,14 @@ import { useEffect, useLayoutEffect, useRef, useState, type ReactNode } from "re
 import { isPathTaken, isUnanswered } from "../../ipc/errorWords";
 import { nextPagePath, pageFileStem } from "../workbench/new-file-name";
 import { bridge } from "../bridge";
+import { openVersionOf } from "../documentVersionKey";
 import { refuse } from "../reducedMotion";
 import { isContextMenuKey } from "../ui/keys";
 import { Menu, type MenuEntry } from "../ui/Menu";
 import { registerMenuCloser } from "../ui/useDismiss";
 import { importCanvasFiles } from "./canvasImport";
 import { useTabDrag } from "./tabDrag";
-import { holdTypeAhead, takeTypeAhead } from "./typeAhead";
+import { holdTypeAhead, refuseTypeAhead, renameTypeAhead } from "./typeAhead";
 import { pageTitle, quoteExcerpt } from "./browserUrl";
 import type { CanvasContext, Point } from "./types";
 import { CanvasPicture } from "./CanvasBackground";
@@ -103,12 +104,18 @@ export async function createMarkdown(
   ctx: CanvasContext,
   options: { title?: string; initialText?: string; at?: Point } = {},
 ) {
-  const hold = holdTypeAhead();
   const used = new Set(
     [...ctx.files.map((f) => f.path), ...ctx.folders].map((path) => path.toLowerCase()),
   );
+  const nextPath = () =>
+    nextPagePath(ctx.folder, options.title ?? "Untitled", used, bridge().platform);
+  let path = nextPath();
+  const { workspaceId } = ctx;
+  const hold = holdTypeAhead(
+    { workspaceId, versionId: openVersionOf(workspaceId), path },
+    !options.initialText,
+  );
   for (;;) {
-    const path = nextPagePath(ctx.folder, options.title ?? "Untitled", used, bridge().platform);
     try {
       const file = await bridge().createWorkspaceFile({
         workspaceId: ctx.workspaceId,
@@ -122,9 +129,11 @@ export async function createMarkdown(
     } catch (cause) {
       if (isPathTaken(cause)) {
         used.add(path.toLowerCase());
+        path = nextPath();
+        renameTypeAhead(hold, path);
         continue;
       }
-      takeTypeAhead(hold);
+      refuseTypeAhead(hold);
       ctx.refresh();
       if (!isUnanswered(cause)) ctx.refuseAdd();
       ctx.report("Couldn’t create a note.", cause, () => void createMarkdown(ctx, options));
@@ -282,8 +291,8 @@ export function CanvasFooter({
       cancelled = true;
     };
   });
-  function renderStrip() {
-    return (
+  return (
+    <footer className="cv-footer">
       <div
         ref={strip}
         className="cv-strip"
@@ -395,11 +404,6 @@ export function CanvasFooter({
           <Plus size={16} />
         </button>
       </div>
-    );
-  }
-  return (
-    <footer className="cv-footer">
-      {renderStrip()}
       {/* Outside the tabs, so it comes and goes without moving one from under the pointer. */}
       <div className="cv-needs-place">{needsYou}</div>
       <div className="cv-actions">

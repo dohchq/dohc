@@ -46,8 +46,6 @@ export type NoticeTarget =
 // A Group invitation or message request is joined on the web or the phone.
 export const CHATS_INVITATION_NOTE =
   "Open this invitation in your browser or on your phone to join.";
-export const CHAT_NOT_FOUND_NOTE = "dohc could not find this chat.";
-export const FILE_NOT_FOUND_NOTE = "dohc could not find this file.";
 export const AUTOMATION_NOT_HERE_NOTE =
   "dohc cannot find this automation's Collection on this computer.";
 // Said through the shell's errors, with Try again, when a lookup fails.
@@ -67,7 +65,6 @@ export function workLinkTarget(
 }
 
 export const CHAT_LOOKUP_FAILED_NOTE = "dohc could not open this chat.";
-export const WORK_LINK_LOOKUP_FAILED_NOTE = "dohc could not open this link.";
 
 // Only a chat or an automation is looked up, so only they can fail this way.
 export function targetLookupFailedNote(target: NoticeTarget): string {

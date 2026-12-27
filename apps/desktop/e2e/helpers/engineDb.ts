@@ -1,9 +1,4 @@
-import {
-  parseLiveAuthorSnapshot,
-  type LiveAuthorSnapshot,
-} from "@dohc/live-session-contract/live-authorship";
-import { createHash } from "node:crypto";
-import { createRequire } from "node:module";
+import { DatabaseSync } from "node:sqlite";
 import { join } from "node:path";
 import {
   parseLiveObjectBinding,
@@ -11,73 +6,41 @@ import {
 } from "@dohc/live-session-contract/live-object-binding";
 import { parseLiveUpdateIdentifier } from "@dohc/live-session-contract/live-update-admission";
 
-// The one source of truth for the e2e SQLite helpers that read the
-// workspace engine.db. These are load-bearing for the "no double-journal"
-// invariant (workspace-engine-editor.spec) and the decoupling proof
-// (workspace-collab-decoupling.spec); keeping a single copy stops the two specs
-// from drifting (e.g. one getting a schema fix the other misses).
-const requireModule = createRequire(import.meta.url);
-
-type DatabaseSyncCtor = new (
-  path: string,
-  options?: { readOnly?: boolean },
-) => {
-  prepare(sql: string): {
-    all(...params: unknown[]): Array<Record<string, unknown>>;
-    get(...params: unknown[]): Record<string, unknown> | undefined;
-  };
-  close(): void;
-};
-
-const { DatabaseSync } = requireModule("node:sqlite") as {
-  DatabaseSync: DatabaseSyncCtor;
-};
-
-export type EngineDb = InstanceType<DatabaseSyncCtor>;
-
-export interface EngineMoment {
-  path: string;
-  operation: string;
-  text: string;
-  summary: string | null;
-}
-
-// Only a database that cannot be opened reads as "not ready, poll again", and
-// only by error code — never by matching message text, which is the rule the
-// relay helper already follows.
-//
 // `node:sqlite` reports every sqlite failure as `code: "ERR_SQLITE_ERROR"` and
 // carries the real result code in `errcode`, so an absent engine.db arrives as
 // SQLITE_CANTOPEN (14), not as ENOENT. ENOENT stays for a filesystem-level
 // failure raised before sqlite sees the path.
 const SQLITE_CANTOPEN = 14;
 
-function isDbNotOpenable(error: unknown, dbOpened: boolean): boolean {
-  if (dbOpened) return false;
-  if ((error as NodeJS.ErrnoException | undefined)?.code === "ENOENT") return true;
-  return (error as { errcode?: unknown } | undefined)?.errcode === SQLITE_CANTOPEN;
+// Poll only on open failures. Query errors and malformed rows must reach the test.
+export function withReadOnlyDb<T>(path: string, fn: (db: DatabaseSync) => T): T | null {
+  let db: DatabaseSync;
+  try {
+    db = new DatabaseSync(path, { readOnly: true });
+  } catch (error) {
+    if ((error as NodeJS.ErrnoException | undefined)?.code === "ENOENT") return null;
+    if ((error as { errcode?: unknown } | undefined)?.errcode === SQLITE_CANTOPEN) return null;
+    throw error;
+  }
+  try {
+    return fn(db);
+  } finally {
+    db.close();
+  }
 }
 
-// Every (table, column) this file reads.
+// Tables and columns read by these helpers and the Versions checks.
 const SCHEMA_READ_HERE: ReadonlyArray<readonly [string, readonly string[]]> = [
-  [
-    "moments",
-    [
-      "path",
-      "operation",
-      "moment_order",
-      "payload_after_blob_sha256",
-      "payload_after_content_kind",
-      "metadata_summary",
-    ],
-  ],
+  ["moments", ["path", "moment_order", "payload_after_blob_sha256", "payload_after_content_kind"]],
   ["blobs", ["sha256", "text"]],
-  ["snapshots", ["workspace_id", "version_id", "object_id", "path"]],
+  [
+    "snapshots",
+    ["workspace_id", "version_id", "object_id", "path", "blob_sha256", "binary_sha256"],
+  ],
   [
     "ydoc_updates",
     ["workspace_id", "version_id", "object_id", "seq", "actor_origin_id", "actor_kind"],
   ],
-  ["replication_log", ["op_kind", "payload_json"]],
   ["ydoc_docs", ["workspace_id", "version_id", "object_id", "lineage_claim_status"]],
   [
     "ydoc_owner_bindings",
@@ -92,20 +55,6 @@ const SCHEMA_READ_HERE: ReadonlyArray<readonly [string, readonly string[]]> = [
       "accepted_cursor",
     ],
   ],
-  [
-    "live_audit_events",
-    [
-      "relay_database_namespace",
-      "event_count",
-      "evidence_digest",
-      "journal_cursor",
-      "delivery_id",
-      "accepting_host_epoch",
-      "record_digest",
-    ],
-  ],
-  ["live_audit_record_manifests", ["record_digest", "manifest_json"]],
-  ["live_audit_record_chunks", ["record_digest", "ordinal", "chunk_sha256"]],
   ["binary_blobs", ["sha256", "bytes"]],
 ];
 
@@ -117,7 +66,7 @@ const SCHEMA_READ_HERE: ReadonlyArray<readonly [string, readonly string[]]> = [
 // short of it may be migrating and polls. An empty ledger settles nothing.
 const BASELINE_MIGRATION_ID = "v2-baseline";
 
-function schemaSettled(db: EngineDb): boolean {
+function schemaSettled(db: DatabaseSync): boolean {
   const ledger = db.prepare("SELECT name FROM pragma_table_info('engine_migrations')").all();
   if (ledger.length === 0) return false;
   const row = db
@@ -130,7 +79,7 @@ function schemaSettled(db: EngineDb): boolean {
 }
 
 // Which of the names above this store does not have.
-function missingSchemaNames(db: EngineDb): string[] {
+function missingSchemaNames(db: DatabaseSync): string[] {
   const missing: string[] = [];
   for (const [table, columns] of SCHEMA_READ_HERE) {
     const present = new Set(
@@ -148,10 +97,8 @@ function missingSchemaNames(db: EngineDb): string[] {
   return missing;
 }
 
-export function withEngineDb<T>(rootPath: string, fn: (db: EngineDb) => T): T | null {
-  let db: EngineDb | null = null;
-  try {
-    db = new DatabaseSync(join(rootPath, ".dohc/engine/engine.db"), { readOnly: true });
+export function withEngineDb<T>(rootPath: string, fn: (db: DatabaseSync) => T): T | null {
+  return withReadOnlyDb(join(rootPath, ".dohc/engine/engine.db"), (db) => {
     if (missingSchemaNames(db).length === 0) return fn(db);
     if (!schemaSettled(db)) return null;
     // Every read above is its own snapshot, so the daemon can commit the rest
@@ -169,12 +116,7 @@ export function withEngineDb<T>(rootPath: string, fn: (db: EngineDb) => T): T | 
       `engine.db has no ${missing.join(", ")}, and its migration ledger has settled ` +
         `${BASELINE_MIGRATION_ID}: these e2e readers query a schema the engine no longer has.`,
     );
-  } catch (error) {
-    if (isDbNotOpenable(error, db !== null)) return null;
-    throw error;
-  } finally {
-    db?.close();
-  }
+  });
 }
 
 export function ydocUpdateCount(rootPath: string): number {
@@ -254,51 +196,34 @@ export function ydocUpdateAuthors(
   );
 }
 
-// Every text-carrying moment with its blob text, ordered by moment_order.
-//
-// A moment's `payload_after_blob_sha256` holds a `blobs` digest for text and a
-// `binary_blobs` digest for binary, so binary moments have no `blobs` row.
-// Filter them out BY KIND rather than letting an inner join drop them: a text
-// moment whose blob is missing is then an impossible state — a wrong join or a
-// corrupt store — and it throws. Returning a shorter list instead would quietly
-// satisfy the "exactly one settle moment" double-journal check in
-// workspace-engine-editor.spec, the assertion this join feeds.
-function readMoments(db: EngineDb, path?: string): EngineMoment[] {
-  const rows = db
-    .prepare(
-      `SELECT m.path AS path, m.operation AS operation,
-              m.payload_after_blob_sha256 AS sha, b.text AS text,
-              m.metadata_summary AS summary
+// A binary moment has no text blob. A missing blob on a text moment must fail
+// the test instead of silently reducing the count of settle moments.
+export function momentTextsForPath(rootPath: string, path: string): string[] {
+  return (
+    withEngineDb(rootPath, (db) => {
+      const rows = db
+        .prepare(
+          `SELECT m.payload_after_blob_sha256 AS sha, b.text AS text
        FROM moments m
        LEFT JOIN blobs b ON b.sha256 = m.payload_after_blob_sha256
        WHERE m.payload_after_blob_sha256 IS NOT NULL
          AND m.payload_after_content_kind IS NOT 'binary'
-         ${path === undefined ? "" : "AND m.path = ?"}
+         AND m.path = ?
        ORDER BY m.moment_order`,
-    )
-    .all(...(path === undefined ? [] : [path]));
-  return rows.map((row) => {
-    if (typeof row.text !== "string") {
-      throw new Error(
-        `engine moment ${String(row.path)} carries text payload ${String(row.sha)}, ` +
-          "but blobs holds no row for that digest: the moments->blobs join is " +
-          "wrong or the store is corrupt.",
-      );
-    }
-    return {
-      path: String(row.path),
-      operation: String(row.operation),
-      text: row.text,
-      summary: typeof row.summary === "string" ? row.summary : null,
-    };
-  });
-}
-
-// The projected settle-moment texts for one path (settle points are engine
-// history) — moment payloads reference text by blob sha, so the moment→blob
-// join is how the content is read.
-export function momentTextsForPath(rootPath: string, path: string): string[] {
-  return withEngineDb(rootPath, (db) => readMoments(db, path).map((moment) => moment.text)) ?? [];
+        )
+        .all(path);
+      return rows.map((row) => {
+        if (typeof row.text !== "string") {
+          throw new Error(
+            `engine moment ${path} carries text payload ${String(row.sha)}, ` +
+              "but blobs holds no row for that digest: the moments->blobs join is " +
+              "wrong or the store is corrupt.",
+          );
+        }
+        return row.text;
+      });
+    }) ?? []
+  );
 }
 
 // Does the engine still hold a HEAD for this path in the active version? A
@@ -331,158 +256,4 @@ export function ydocLineageClaimStatus(rootPath: string, path: string): string |
       .get(path) as { status: string } | undefined;
     return row?.status ?? null;
   });
-}
-
-// Replication ops whose payload carries the given plaintext needle, grouped by
-// op_kind. A ydoc.update payload is opaque Yjs binary (plaintext is not
-// searchable), so the only way typed plaintext lands in a replication op is a
-// moment.append — this list therefore proves whether a double-journal happened.
-export function replicationOpKindsMentioning(rootPath: string, needle: string): string[] {
-  return (
-    withEngineDb(rootPath, (db) => {
-      const rows = db
-        .prepare("SELECT op_kind AS opKind, payload_json AS payload FROM replication_log")
-        .all() as Array<{ opKind: string; payload: string }>;
-      return rows
-        .filter((row) => typeof row.payload === "string" && row.payload.includes(needle))
-        .map((row) => row.opKind);
-    }) ?? []
-  );
-}
-
-// The fixture document is small. A record past this bound is not one this test wrote.
-const MAX_AUDIT_RECORD_BYTES = 1024 * 1024;
-const sha256 = (bytes: Uint8Array) => createHash("sha256").update(bytes).digest("hex");
-
-/** One accepted change's durable audit record, with every stored length and hash verified before it is parsed. */
-export interface LiveAuditRecord {
-  namespace: string;
-  eventCount: number;
-  evidenceDigest: string;
-  journalCursor: number;
-  deliveryId: string;
-  acceptingHostEpoch: number;
-  recordDigest: string;
-  authorSnapshot: LiveAuthorSnapshot;
-  accepted: {
-    receipt: {
-      deliveryId: string;
-      updateDigest: string;
-      journalCursor: number;
-      acceptingHostEpoch: number;
-    };
-    binding: { restoreFenceGeneration: number; currentPath: string };
-    authority: { principalKind: string; principalId: string };
-  };
-}
-
-/** Reads from an owner's imported audit or the service host's own. Read-only; it never repairs a record. */
-export function readLiveAuditRecord(
-  db: Pick<EngineDb, "prepare">,
-  deliveryId: string,
-): LiveAuditRecord | null {
-  const events = db
-    .prepare(`SELECT relay_database_namespace AS namespace, event_count, evidence_digest, journal_cursor,
-      delivery_id, accepting_host_epoch, record_digest FROM live_audit_events WHERE delivery_id = ?`)
-    .all(deliveryId);
-  if (events.length > 1)
-    throw new Error(`Audit holds ${events.length} events for delivery ${deliveryId}.`);
-  const event = events[0];
-  if (!event) return null;
-  const recordDigest = String(event.record_digest);
-  const manifestRow = db
-    .prepare("SELECT manifest_json FROM live_audit_record_manifests WHERE record_digest = ?")
-    .get(recordDigest);
-  if (!manifestRow) throw new Error(`Audit event ${deliveryId} has no record manifest.`);
-  const manifest = JSON.parse(String(manifestRow.manifest_json)) as {
-    formatVersion: number;
-    recordDigest: string;
-    byteLength: number;
-    chunks: { sha256: string; byteLength: number }[];
-  };
-  if (
-    manifest.formatVersion !== 1 ||
-    manifest.recordDigest !== recordDigest ||
-    manifest.byteLength > MAX_AUDIT_RECORD_BYTES
-  ) {
-    throw new Error(`Audit record ${recordDigest} is not a bounded version 1 record.`);
-  }
-  const stored = db
-    .prepare(
-      "SELECT ordinal, chunk_sha256 FROM live_audit_record_chunks WHERE record_digest = ? ORDER BY ordinal",
-    )
-    .all(recordDigest);
-  if (stored.length !== manifest.chunks.length)
-    throw new Error(
-      `Audit record ${recordDigest} has ${stored.length} of ${manifest.chunks.length} chunks.`,
-    );
-  const parts = manifest.chunks.map((chunk, ordinal) => {
-    const row = stored[ordinal]!;
-    if (Number(row.ordinal) !== ordinal || row.chunk_sha256 !== chunk.sha256)
-      throw new Error(`Audit chunk ${ordinal} of ${recordDigest} differs from its manifest.`);
-    const blob = db
-      .prepare("SELECT bytes FROM binary_blobs WHERE sha256 = ?")
-      .get(chunk.sha256)?.bytes;
-    if (
-      !(blob instanceof Uint8Array) ||
-      blob.byteLength !== chunk.byteLength ||
-      sha256(blob) !== chunk.sha256
-    ) {
-      throw new Error(`Audit chunk ${ordinal} of ${recordDigest} is missing or damaged.`);
-    }
-    return blob;
-  });
-  const bytes = Buffer.concat(parts);
-  if (bytes.byteLength !== manifest.byteLength || sha256(bytes) !== recordDigest)
-    throw new Error(`Audit record ${recordDigest} does not match its digest.`);
-  const record = JSON.parse(bytes.toString("utf8")) as {
-    metadata?: { accepted?: LiveAuditRecord["accepted"]; authorSnapshot?: LiveAuthorSnapshot };
-  };
-  const accepted = record.metadata?.accepted;
-  if (!accepted || accepted.receipt.deliveryId !== deliveryId)
-    throw new Error(`Audit record ${recordDigest} names another delivery.`);
-  return {
-    namespace: String(event.namespace),
-    eventCount: Number(event.event_count),
-    evidenceDigest: String(event.evidence_digest),
-    journalCursor: Number(event.journal_cursor),
-    deliveryId,
-    acceptingHostEpoch: Number(event.accepting_host_epoch),
-    recordDigest,
-    accepted,
-    authorSnapshot: parseLiveAuthorSnapshot(record.metadata?.authorSnapshot ?? []),
-  };
-}
-
-// Each update the engine refused for the workspace's Notices, with its own reason.
-// A Notices row shows only one reason for all the refusals it folds together.
-export function noticedRefusals(
-  rootPath: string,
-  workspaceId: string,
-): { originId: string; originSeq: number; reason: string }[] {
-  return (
-    withEngineDb(rootPath, (db) =>
-      db
-        .prepare(
-          "SELECT origin_id, origin_seq, reason_message FROM replication_pending_refusals WHERE workspace_id=? AND COALESCE(report_id,'') != 'direct-rpc'",
-        )
-        .all(workspaceId)
-        .map((row) => ({
-          originId: String(row.origin_id),
-          originSeq: Number(row.origin_seq),
-          reason: String(row.reason_message),
-        })),
-    ) ?? []
-  );
-}
-
-export function replicationOpKindCount(rootPath: string, opKind: string): number {
-  return (
-    withEngineDb(rootPath, (db) => {
-      const row = db
-        .prepare("SELECT COUNT(*) AS n FROM replication_log WHERE op_kind = ?")
-        .get(opKind) as { n: number } | undefined;
-      return Number(row?.n ?? 0);
-    }) ?? 0
-  );
 }

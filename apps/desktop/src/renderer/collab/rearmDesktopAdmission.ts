@@ -25,7 +25,6 @@ export async function rearmDesktopAdmission(options: {
       };
       const timer = setTimeout(finish, delay);
       options.signal.addEventListener("abort", finish, { once: true });
-      if (options.signal.aborted) finish();
     });
     delay = Math.min(delay * 2, 30_000);
   }

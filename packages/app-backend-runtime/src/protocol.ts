@@ -1,5 +1,6 @@
 import {
   APP_BACKEND_BULK_LIMITS,
+  APP_BACKEND_OPERATION_FILES,
   AppBackendLimitError,
   appBackendLimit,
 } from "@dohc/security-contract/app-backend";
@@ -77,6 +78,26 @@ export interface EvaluateAppOperationInput {
   files?: AppOperationFile[];
   limits?: Partial<RuntimeLimits>;
   signal?: AbortSignal;
+}
+
+export function validOperationFiles(files: readonly AppOperationFile[]): boolean {
+  return (
+    Array.isArray(files) &&
+    files.length <= APP_BACKEND_OPERATION_FILES &&
+    files.every(
+      (file) =>
+        file &&
+        /^[A-Za-z0-9._:-]{1,128}$/.test(file.fileId) &&
+        typeof file.name === "string" &&
+        Buffer.byteLength(file.name) <= 512 &&
+        typeof file.contentType === "string" &&
+        Buffer.byteLength(file.contentType) <= 128 &&
+        /^[a-f0-9]{64}$/.test(file.sha256) &&
+        Number.isSafeInteger(file.byteLength) &&
+        file.byteLength >= 0,
+    ) &&
+    new Set(files.map((file) => file.fileId)).size === files.length
+  );
 }
 
 export interface AppOperationFile {

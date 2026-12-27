@@ -1,8 +1,7 @@
-import { generateDatasetOperations } from "@dohc/security-contract/dataset-operations";
-import { generateDatasetSchema } from "../workspaces/datasetGenerator";
 import { createHash } from "node:crypto";
 import { posix } from "node:path";
 import { describe, expect, it, vi } from "vitest";
+import { id, manifest, setupResponsesDataset } from "../testing/publicationDataset";
 import { sourceCaptureAdapter } from "../testing/sourceCaptureAdapter";
 import { waitingApps } from "../testing/waitingApps";
 import {
@@ -17,8 +16,6 @@ import {
   registerOwnerAppPublicationIpc,
 } from "./ownerAppPublicationIpc";
 import { OwnerAppPublicationResult } from "./ownerAppPublicationContract";
-import { describeDatasetRevision } from "@dohc/security-contract/dataset-artifacts";
-import type { DatasetDefinition } from "@dohc/security-contract/dataset";
 
 const hash = (value: Uint8Array | string) => createHash("sha256").update(value).digest("hex");
 const prepareInput = {
@@ -30,10 +27,7 @@ const prepareInput = {
 };
 function harness() {
   const source = new Map<string, Uint8Array>([
-    [
-      "app/app.publish.json",
-      Buffer.from(JSON.stringify({ entryPath: "index.js", inputs: ["index.js"], packageMap: {} })),
-    ],
+    ["app/app.publish.json", manifest()],
     ["app/index.js", Buffer.from("document.body.textContent='trip';")],
   ]);
   const controller = new AbortController();
@@ -215,17 +209,12 @@ function harness() {
 const canvas = { reference: "A".repeat(43), generation: 7, expectedCurrentPublicationId: null };
 
 it("reviews a canvas app that reads a list kept outside its source folder", async () => {
-  const h = withDataset(harness(), true);
+  const h = withDataset(harness());
   h.source.set(
     "app/app.publish.json",
-    Buffer.from(
-      JSON.stringify({
-        entryPath: "index.js",
-        inputs: ["index.js"],
-        packageMap: {},
-        dataset: { kind: "dataset", datasetPath: "private/dataset.json", operationIds: [id(6)] },
-      }),
-    ),
+    manifest({
+      dataset: { kind: "dataset", datasetPath: "private/dataset.json", operationIds: [id(6)] },
+    }),
   );
   await expect(h.invoke({ ...prepareInput, canvas })).resolves.toMatchObject({
     kind: "canvasPrepared",
@@ -237,13 +226,7 @@ it("refuses files outside the app folder before preparing a canvas review", asyn
   const h = harness();
   h.source.set(
     "app/app.publish.json",
-    Buffer.from(
-      JSON.stringify({
-        entryPath: "../other.js",
-        inputs: ["../other.js"],
-        packageMap: {},
-      }),
-    ),
+    manifest({ entryPath: "../other.js", inputs: ["../other.js"] }),
   );
   h.source.set("other.js", Buffer.from("document.title = 'other';"));
   await expect(h.invoke({ ...prepareInput, canvas })).rejects.toThrow("inside its folder");
@@ -304,107 +287,8 @@ const collection = {
 };
 const collectionSchema =
   "fields:\n  name:\n    type: text\n  destination:\n    type: select\n    options: [Tokyo, Manila]\n";
-const id = (n: number) => `00000000-0000-4000-8000-${String(n).padStart(12, "0")}`;
-function withDataset(h: ReturnType<typeof harness>, includeRead = false, customSchemaSql?: string) {
-  const definition: DatasetDefinition = {
-    formatVersion: 1,
-    datasetId: id(1),
-    name: "Responses",
-    schemaPath: "private/schema.sql",
-    operationsPath: "private/actions.js",
-    tables: [
-      {
-        tableId: id(2),
-        name: "Responses",
-        sqlName: "responses",
-        primaryKey: "id",
-        fields: [
-          {
-            fieldId: id(3),
-            name: "ID",
-            sqlColumn: "id",
-            type: "text",
-            required: true,
-            unique: true,
-          },
-          {
-            fieldId: id(4),
-            name: "Name",
-            sqlColumn: "name",
-            type: "text",
-            required: true,
-            unique: false,
-          },
-        ],
-      },
-    ],
-    operations: [
-      {
-        operationId: id(5),
-        name: "submit",
-        label: "Submit",
-        tableId: id(2),
-        kind: "create",
-        access: "link",
-        readOnly: false,
-        fieldIds: [id(4)],
-      },
-    ],
-  };
-  if (includeRead)
-    definition.operations.push({
-      operationId: id(6),
-      name: "list",
-      label: "List",
-      tableId: id(2),
-      kind: "read",
-      access: "helper",
-      readOnly: true,
-      fieldIds: [id(3), id(4)],
-    });
-  const schemaSql =
-    customSchemaSql ?? (includeRead ? generateDatasetSchema(definition) : "PRIVATE_SQL");
-  const operationSource = includeRead ? generateDatasetOperations(definition) : "PRIVATE_SOURCE";
-  const revision = describeDatasetRevision({
-    definition,
-    revision: 1,
-    schemaSql,
-    operationSource,
-  });
-  const approved = {
-    revision,
-    schemaSql,
-    operationSource,
-    active: true,
-    cursor: {
-      workspaceId: "w",
-      datasetId: id(1),
-      hostEpoch: "epoch",
-      approvedRevisionHash: revision.revisionSha256,
-      revision: 0,
-      digest: "0".repeat(64),
-    },
-    checkpointSha256: "2".repeat(64),
-  };
-  h.source.set("private/dataset.json", Buffer.from(JSON.stringify(definition)));
-  h.source.set(
-    "app/app.publish.json",
-    Buffer.from(
-      JSON.stringify({
-        entryPath: "index.js",
-        inputs: ["index.js"],
-        packageMap: {},
-        dataset: {
-          kind: "dataset",
-          datasetPath: "private/dataset.json",
-          revision: 1,
-          revisionSha256: revision.revisionSha256,
-          operationIds: includeRead ? [id(5), id(6)] : [id(5)],
-          createFields: [{ operationId: id(5), fieldIds: [id(4)] }],
-        },
-      }),
-    ),
-  );
+function withDataset(h: ReturnType<typeof harness>) {
+  const approved = setupResponsesDataset(h.source, { fields: "name" });
   const original = h.relay.getMockImplementation()!;
   h.relay.mockImplementation(async (...args) => {
     if (args[1].endsWith("/artifacts")) return approved;
@@ -417,35 +301,23 @@ function withDataset(h: ReturnType<typeof harness>, includeRead = false, customS
 function withCollection(h: ReturnType<typeof harness>, declaration = collection) {
   h.source.set(
     "app/app.publish.json",
-    Buffer.from(
-      JSON.stringify({
-        entryPath: "index.js",
-        inputs: ["index.js"],
-        packageMap: {},
-        collection: {
-          ...declaration,
-          collectionPath: posix.relative("app", declaration.collectionPath),
-        },
-      }),
-    ),
+    manifest({
+      collection: {
+        ...declaration,
+        collectionPath: posix.relative("app", declaration.collectionPath),
+      },
+    }),
   );
   h.source.set(`${declaration.collectionPath}/collection.yaml`, Buffer.from(collectionSchema));
   return h;
 }
 
 it("lets an agent update what a canvas recipient has, and leaves the first inclusion to a person", async () => {
-  const h = withDataset(harness(), true);
+  const h = withDataset(harness());
   const using = (operationIds: string[]) =>
     h.source.set(
       "app/app.publish.json",
-      Buffer.from(
-        JSON.stringify({
-          entryPath: "index.js",
-          inputs: ["index.js"],
-          packageMap: {},
-          dataset: { kind: "dataset", datasetPath: "private/dataset.json", operationIds },
-        }),
-      ),
+      manifest({ dataset: { kind: "dataset", datasetPath: "private/dataset.json", operationIds } }),
     );
   using([id(6)]);
   const include = async (
@@ -578,17 +450,7 @@ describe("owner app publication", () => {
 
   it("refuses to share an app that reads the daily work summary, from any caller", async () => {
     const h = harness();
-    h.source.set(
-      "app/app.publish.json",
-      Buffer.from(
-        JSON.stringify({
-          entryPath: "index.js",
-          inputs: ["index.js"],
-          packageMap: {},
-          workSummary: true,
-        }),
-      ),
-    );
+    h.source.set("app/app.publish.json", manifest({ workSummary: true }));
     const refused =
       'This app reads the daily work summary, so it runs only on its owner\'s computer. Share a version without "workSummary" in its app.publish.json.';
     await expect(h.prepare()).rejects.toThrow(refused);
@@ -597,17 +459,7 @@ describe("owner app publication", () => {
 
   it("refuses to share an app that messages its owner's agent, from any caller", async () => {
     const h = harness();
-    h.source.set(
-      "app/app.publish.json",
-      Buffer.from(
-        JSON.stringify({
-          entryPath: "index.js",
-          inputs: ["index.js"],
-          packageMap: {},
-          agent: true,
-        }),
-      ),
-    );
+    h.source.set("app/app.publish.json", manifest({ agent: true }));
     const refused = "This app sends messages to an agent, so it runs only on its owner's computer.";
     await expect(h.prepare()).rejects.toThrow(refused);
     await expect(h.cli("w", prepareInput)).rejects.toThrow(refused);
@@ -620,17 +472,7 @@ describe("owner app publication", () => {
       url: "https://api.example.com/usage",
       secret: { name: "EXAMPLE_KEY", header: "X-Api-Key" },
     };
-    h.source.set(
-      "app/app.publish.json",
-      Buffer.from(
-        JSON.stringify({
-          entryPath: "index.js",
-          inputs: ["index.js"],
-          packageMap: {},
-          external: { usage },
-        }),
-      ),
-    );
+    h.source.set("app/app.publish.json", manifest({ external: { usage } }));
     await expect(h.invoke({ ...prepareInput, canvas })).rejects.toThrow(
       /without sign-in, outside services/,
     );
@@ -784,7 +626,7 @@ describe("owner app publication", () => {
 });
 
 it("rejects forged link read fields before uploading publication artifacts", async () => {
-  const h = withDataset(harness(), true),
+  const h = withDataset(harness()),
     prepared = await h.prepare();
   await expect(
     h.invoke({

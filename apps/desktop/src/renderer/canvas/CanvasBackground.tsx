@@ -1,4 +1,5 @@
-import { memo, useEffect, useRef, useState, useSyncExternalStore, type RefObject } from "react";
+import { memo, useEffect, useRef, useState, type RefObject } from "react";
+import { useWindowShown } from "../ui/useWindowShown";
 import { bridge } from "../bridge";
 import { assetUrl } from "../editor/imageSrc";
 import { useReducedMotion } from "../useReducedMotion";
@@ -7,12 +8,6 @@ import { useWorkspaceSession } from "../workspace/workspaceSession";
 import type { Report } from "./types";
 
 const REPORT_ID = "canvas-background";
-
-function onVisibility(changed: () => void) {
-  document.addEventListener("visibilitychange", changed);
-  return () => document.removeEventListener("visibilitychange", changed);
-}
-const windowVisible = () => document.visibilityState !== "hidden";
 
 // A deleted file fails to load just before the canvas hears it is gone, so a
 // failure is told only once it has lasted.
@@ -93,7 +88,7 @@ type Props = {
 export const CanvasBackground = memo(function CanvasBackground(props: Props) {
   const { workspaceId, picture, page, pageRevision, play, onScreen, onReplaced } = props;
   const reduced = useReducedMotion();
-  const visible = useSyncExternalStore(onVisibility, windowVisible);
+  const visible = useWindowShown();
   const report = useRef(props.report);
   report.current = props.report;
   const [unshown, setUnshown] = useState<string>();

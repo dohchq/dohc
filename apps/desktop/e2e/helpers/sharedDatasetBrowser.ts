@@ -93,8 +93,6 @@ export async function startSharedDatasetBrowser(input: {
   /** HTTP round trip for the viewer and app host. The internal relay hop stays local. */
   clientRttMs?: number;
   editLinks?: boolean;
-  /** The edit link's browser takes a self-hosted server's limits, not the small test bounds. */
-  selfHostLinkLimits?: boolean;
 }) {
   const viewerAssetsDir = join(desktopRoot, "../../services/share-web/viewer/dist");
   if (!existsSync(join(viewerAssetsDir, "index.html"))) {
@@ -119,24 +117,11 @@ export async function startSharedDatasetBrowser(input: {
       viewerAssetsDir,
       appLaunch: { viewerOrigin: sharedDatasetViewerOrigin, appDomain: "example.net" },
       ...(input.editLinks ? editLinkOptions : {}),
-      ...(input.editLinks && input.selfHostLinkLimits
-        ? {
-            linkLive: {
-              publicOrigin: sharedDatasetViewerOrigin,
-              requests: selfHostLiveProfile().requests,
-              editor: selfHostLiveProfile().editor,
-            },
-          }
-        : {}),
     });
   let application = createApplication();
-  // Set while the share service is away: its address answers nothing.
-  let away = false;
   // HTTP/2, as a self-hosted server's Caddy answers browsers. The live editor's socket still connects over HTTP/1.1.
   const options = { ...tls, allowHTTP1: true };
   const server = http2.createSecureServer(options, async (request, response) => {
-    // Node can hand over a request from a connection that is already closed.
-    if (away) return;
     try {
       const host = request.headers.host ?? request.headers[":authority"]!;
       const chunks: Buffer[] = [];
@@ -169,10 +154,6 @@ export async function startSharedDatasetBrowser(input: {
   });
   const connections = new Set<Duplex>();
   server.on("secureConnection", (socket) => {
-    if (away) {
-      socket.destroy();
-      return;
-    }
     connections.add(socket);
     socket.once("close", () => connections.delete(socket));
   });
@@ -196,7 +177,7 @@ export async function startSharedDatasetBrowser(input: {
     server.on("upgrade", (request: IncomingMessage, socket: Duplex, head: Buffer) => {
       // The gateway closes its own sockets.
       connections.delete(socket);
-      if (!away && request.url?.startsWith("/api/live/link?") && linkGateway)
+      if (request.url?.startsWith("/api/live/link?") && linkGateway)
         void linkGateway.handleUpgrade(request, socket, head);
       else socket.destroy();
     });
@@ -227,17 +208,6 @@ export async function startSharedDatasetBrowser(input: {
         linkGateway?.close();
         application = createApplication();
         linkGateway = createLinkGateway();
-      },
-      // A restart as a server has it: the service is gone for `ms`, and its address answers nothing until the
-      // new process is up.
-      async restartAfter(ms: number) {
-        linkGateway?.close();
-        away = true;
-        closeConnections();
-        await new Promise((resolve) => setTimeout(resolve, ms));
-        application = createApplication();
-        linkGateway = createLinkGateway();
-        away = false;
       },
       async close() {
         try {

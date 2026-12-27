@@ -146,7 +146,7 @@ export function Photo({
         {size === "full" ? (
           <button
             type="button"
-            className="lb-photo-retry"
+            className="lb-button"
             aria-label={`Try loading ${photo.title} again`}
             onClick={(event) => {
               event.stopPropagation();

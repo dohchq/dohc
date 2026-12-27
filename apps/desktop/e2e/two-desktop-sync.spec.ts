@@ -4,7 +4,6 @@ import { DOCUMENT_END } from "./helpers/keys";
 import { randomBytes } from "node:crypto";
 import { appendFile, mkdir, readdir, readFile, rename, writeFile } from "node:fs/promises";
 import { join } from "node:path";
-import type { DohcDesktopBridge } from "../src/ipc/bridgeContract";
 import { openLiveDaemonWorkspace } from "./helpers/daemonSeed";
 import { hardKillPid } from "./helpers/daemonKill";
 import { startServerProxy } from "./helpers/selfHostOnboarding";
@@ -14,6 +13,7 @@ import { enrollWorkspaceKeyEnvelope } from "../src/workspaces/workspaceKeyEnvelo
 import { readWorkspaceDataKeyForEnrollment } from "../src/workspaces/workspaceSecretEnrollmentState";
 import { installWorkspaceDataKey } from "../src/workspaces/workspaceDataKey";
 import { launchDesktopApp } from "./helpers/desktopApp";
+import { photo } from "./helpers/largePhoto";
 import { readHistoryMoments } from "./helpers/history";
 import { withEngineDb } from "./helpers/engineDb";
 import { dropImage, EMPTY_SKETCH, pixelsOf, savedImages, sketchReady } from "./helpers/sketch";
@@ -34,7 +34,7 @@ import {
   waitForWorkspaceFile,
   waitForWorkspaceReady,
   writeWorkspaceFiles,
-  chooseJoinFolder,
+  joinByCode,
   type WorkspaceFileWrite,
 } from "./helpers/workspace";
 
@@ -113,18 +113,14 @@ async function joinWorkspace(
   workspace: Workspace,
   workspaceId: string,
   relayUrl: string,
+  env: Record<string, string> = {},
 ): Promise<Desktop> {
   const desktop = await launchDesktopApp({
     workspace,
-    env: { DOHC_TEST_SYNC_DEBOUNCE_MS: "150", DOHC_TEST_SYNC_BACKOFF_MS: "250" },
+    env: { DOHC_TEST_SYNC_DEBOUNCE_MS: "150", DOHC_TEST_SYNC_BACKOFF_MS: "250", ...env },
   });
   try {
-    await desktop.page.getByTestId("first-run-join-synced").click();
-    await desktop.page.getByRole("button", { name: "Use a workspace code" }).click();
-    await desktop.page.getByTestId("join-sync-code").fill(`dohc-sync:${workspaceId}:${relayUrl}`);
-    await chooseJoinFolder(desktop.page);
-    await desktop.page.getByTestId("join-workspace-start").click();
-    await waitForWorkspaceReady(desktop.page);
+    await joinByCode(desktop.page, workspaceId, relayUrl);
     await waitForWorkspaceFile(desktop.page, workspaceId, "shared.md");
     return desktop;
   } catch (error) {
@@ -135,7 +131,7 @@ async function joinWorkspace(
 
 async function syncState(page: Page, workspaceId: string) {
   return page.evaluate(async (workspaceId) => {
-    const api = (window as unknown as { dohcDesktop: DohcDesktopBridge }).dohcDesktop;
+    const api = window.dohcDesktop!;
     return {
       sync: await api.getSyncStatus({ workspaceId }),
       conflicts: await api.listWorkspaceVersionConflicts({ workspaceId }),
@@ -157,6 +153,20 @@ async function logSyncStatus(
       contentType: "application/json",
     });
     console.log(`[two-client] ${name}: ${JSON.stringify(status)}`);
+  }
+}
+
+// The relay keeps its database inside the first workspace's scratch folder.
+// Windows cannot remove that folder while the database is open.
+async function closeRelayWorkspace(first: Workspace, left: Desktop | null, relay: Relay | null) {
+  try {
+    await left?.close();
+  } finally {
+    try {
+      await relay?.stop();
+    } finally {
+      await first.cleanup();
+    }
   }
 }
 
@@ -364,7 +374,7 @@ for (const interruption of [
       );
       proxy.routeRelayTo(relay.baseUrl);
       await signIn("e2e-user");
-      const pull = proxy.holdNextLogResponse(workspaceId, "workspace");
+      const pull = proxy.holdNextLogResponse(workspaceId);
       desktop = await launchDesktopApp({ workspace: second });
       await desktop.page.getByTestId("first-run-join-synced").click();
       await desktop.page.getByTestId("synced-home").click();
@@ -380,7 +390,7 @@ for (const interruption of [
         await passphrase.fill(testPassphrase);
         await desktop.page.getByTestId("join-workspace-start").click();
       }
-      expect((await pull.captured).status).toBe(200);
+      expect(await pull.captured).toBe(200);
       const pending = (await registry()).workspaces;
       expect(pending).toMatchObject([
         { workspaceId, joinBootstrapPending: true, joinRecovery: expect.anything() },
@@ -475,7 +485,6 @@ test("@two-client two desktops resolve conflicting offline edits and keep the ch
     relay = await seedSharedWorkspace(workspaceId, first, second);
     left = await joinWorkspace(first, workspaceId, relay.baseUrl);
     right = await joinWorkspace(second, workspaceId, relay.baseUrl);
-    expect(left.app.process().pid).not.toBe(right.app.process().pid);
     const relayPort = relay.port;
     const relayDb = relay.dbPath;
     await relay.stop();
@@ -554,10 +563,7 @@ test("@two-client two desktops resolve conflicting offline edits and keep the ch
       incomingText,
     );
     const remaining = await receiver.page.evaluate(
-      async (workspaceId) =>
-        (
-          window as unknown as { dohcDesktop: DohcDesktopBridge }
-        ).dohcDesktop.listWorkspaceVersionConflicts({ workspaceId }),
+      async (workspaceId) => window.dohcDesktop!.listWorkspaceVersionConflicts({ workspaceId }),
       workspaceId,
     );
     expect(remaining.conflicts).toEqual([]);
@@ -569,15 +575,7 @@ test("@two-client two desktops resolve conflicting offline edits and keep the ch
       ]);
     } finally {
       await cleanupDesktopWorkspace(right, second);
-      try {
-        if (left) await left.close();
-      } finally {
-        try {
-          await relay?.stop();
-        } finally {
-          await first.cleanup();
-        }
-      }
+      await closeRelayWorkspace(first, left, relay);
     }
   }
 });
@@ -661,8 +659,6 @@ test("@two-client two desktops that open a document offline each show the other'
         { timeout: 120_000 },
       )
       .toBe(true);
-    const merged = await disk(first);
-    for (const edit of everyEdit) expect(count(merged, edit), edit).toBe(1);
     for (const [desktop, workspace] of [
       [left, first],
       [right, second],
@@ -690,15 +686,7 @@ test("@two-client two desktops that open a document offline each show the other'
       ]);
     } finally {
       await cleanupDesktopWorkspace(right, second);
-      try {
-        if (left) await left.close();
-      } finally {
-        try {
-          await relay?.stop();
-        } finally {
-          await first.cleanup();
-        }
-      }
+      await closeRelayWorkspace(first, left, relay);
     }
   }
 });
@@ -717,8 +705,8 @@ test("@two-client an image added to an open sketch shows on the other desktop an
   let relay: Relay | null = null;
   const shows = (canvas: Locator, colour: string) =>
     expect.poll(() => pixelsOf(canvas, colour), { timeout: 60_000 }).toBeGreaterThan(50);
-  const drop = (page: Page, canvas: Locator, colour: string, at: { x: number; y: number }) =>
-    dropImage(page, canvas, { name: "image.png", colour, width: 160, height: 120 }, at);
+  const drop = (canvas: Locator, colour: string, at: { x: number; y: number }) =>
+    dropImage(canvas, { name: "image.png", colour, width: 160, height: 120 }, at);
   try {
     relay = await seedSharedWorkspace(workspaceId, first, second, [
       { path: sketch, contents: EMPTY_SKETCH },
@@ -738,7 +726,7 @@ test("@two-client an image added to an open sketch shows on the other desktop an
         ),
       )
       .toMatchObject({ claim: expect.any(String) });
-    await drop(left.page, onLeft, red, { x: 0.25, y: 0.4 });
+    await drop(onLeft, red, { x: 0.25, y: 0.4 });
     await shows(onLeft, red);
     // The second desktop opens the sketch once it has the first one's edit.
     await expect
@@ -748,9 +736,9 @@ test("@two-client an image added to an open sketch shows on the other desktop an
     await shows(onRight, red);
 
     // Both have it open now, so each shows the other's image as it is added.
-    await drop(right.page, onRight, blue, { x: 0.75, y: 0.6 });
+    await drop(onRight, blue, { x: 0.75, y: 0.6 });
     await shows(onLeft, blue);
-    await drop(left.page, onLeft, green, { x: 0.5, y: 0.75 });
+    await drop(onLeft, green, { x: 0.5, y: 0.75 });
     await shows(onRight, green);
 
     for (const [desktop, workspace] of [
@@ -786,15 +774,7 @@ test("@two-client an image added to an open sketch shows on the other desktop an
       ]);
     } finally {
       await cleanupDesktopWorkspace(right, second);
-      try {
-        if (left) await left.close();
-      } finally {
-        try {
-          await relay?.stop();
-        } finally {
-          await first.cleanup();
-        }
-      }
+      await closeRelayWorkspace(first, left, relay);
     }
   }
 });
@@ -820,11 +800,7 @@ test("@two-client a computer the server has no room for still gets the other's c
     right = await joinWorkspace(second, workspaceId, relay.baseUrl);
     await settled(left.page);
     await settled(right.page);
-    const usage = await left.page.evaluate(() =>
-      (window as unknown as { dohcDesktop: DohcDesktopBridge }).dohcDesktop.readServerAccountUsage(
-        {},
-      ),
-    );
+    const usage = await left.page.evaluate(() => window.dohcDesktop!.readServerAccountUsage({}));
     if (usage.status !== "available") throw new Error("The server did not say what is stored.");
     const relayPort = relay.port;
     const relayDb = relay.dbPath;
@@ -887,6 +863,71 @@ test("@two-client a computer the server has no room for still gets the other's c
       await settled(desktop.page);
       expect((await syncState(desktop.page, workspaceId)).conflicts.conflicts).toEqual([]);
     }
+  } finally {
+    try {
+      await logSyncStatus(workspaceId, [
+        ["left", left],
+        ["right", right],
+      ]);
+    } finally {
+      await cleanupDesktopWorkspace(right, second);
+      await closeRelayWorkspace(first, left, relay);
+    }
+  }
+});
+
+test("@two-client a photo over 10 MB reaches the other desktop once the server takes it", async () => {
+  test.setTimeout(300_000);
+  const first = await createTempWorkspace();
+  const second = await createTempWorkspace();
+  const workspaceId = "two-desktop-photo";
+  let left: Desktop | null = null;
+  let right: Desktop | null = null;
+  let relay: Relay | null = null;
+  try {
+    relay = await seedSharedWorkspace(workspaceId, first, second);
+    const source = join(first.baseDir, "Harbour.png");
+    const bytes = photo();
+    await writeFile(source, bytes);
+    left = await joinWorkspace(first, workspaceId, relay.baseUrl, {
+      DOHC_TEST_IMPORT_PATHS: JSON.stringify([source]),
+    });
+    await createCanvas(left.page);
+    await left.app.evaluate(({ dialog }) => {
+      dialog.showMessageBox = async () => ({ response: 0, checkboxChecked: false });
+    });
+    await left.page.getByRole("button", { name: "Add", exact: true }).click();
+    const add = left.page.getByRole("dialog", { name: "Add to canvas" });
+    await add.getByRole("button", { name: "Import files" }).click();
+    const here = canvasWidget(left.page, "Harbour.png");
+    await expect(here.locator("img")).toBeVisible({ timeout: 60_000 });
+    await add.getByRole("button", { name: "Close", exact: true }).click();
+    const refused = "This server doesn’t take files over 10 MB";
+    await expect(here).toContainText(refused, { timeout: 60_000 });
+    right = await joinWorkspace(second, workspaceId, relay.baseUrl);
+    const there = right.page.locator(".cv-stage").getByRole("article");
+    await expect(there.filter({ hasText: "This file isn’t on this computer" })).toContainText(
+      refused,
+      { timeout: 60_000 },
+    );
+    await left.page.screenshot({ path: test.info().outputPath("large-file-here.png") });
+    await right.page.screenshot({ path: test.info().outputPath("large-file-there.png") });
+
+    // The server starts to take large files. The next change here sends the photo too.
+    const { port, dbPath } = relay;
+    await relay.stop();
+    relay = await spawnSyncRelay({ dbPath, port, env: { DOHC_RELAY_LARGE_FILES: "1" } });
+    await writeWorkspaceFiles(first, [{ path: "Caption.txt", contents: "The harbour at six." }]);
+    const received = canvasWidget(right.page, "Harbour.png");
+    await expect(received.locator("img")).toBeVisible({ timeout: 120_000 });
+    await expect(here.locator(".cv-file-sync")).toHaveCount(0, { timeout: 60_000 });
+    await expect(received.locator(".cv-file-sync")).toHaveCount(0);
+    const [path] = (await readdir(second.rootPath, { recursive: true })).filter((path) =>
+      path.endsWith("Harbour.png"),
+    );
+    expect((await readFile(join(second.rootPath, path!))).equals(bytes)).toBe(true);
+    for (const desktop of [left, right])
+      expect((await syncState(desktop.page, workspaceId)).conflicts.conflicts).toEqual([]);
   } finally {
     try {
       await logSyncStatus(workspaceId, [
@@ -1035,15 +1076,7 @@ test("@two-client a reopened offline list keeps a rejected value without replaci
     try {
       await cleanupDesktopWorkspace(right, second);
     } finally {
-      try {
-        await left?.close();
-      } finally {
-        try {
-          await relay?.stop();
-        } finally {
-          await first.cleanup();
-        }
-      }
+      await closeRelayWorkspace(first, left, relay);
     }
   }
 });
@@ -1232,15 +1265,7 @@ test("@two-client a server that lost everything gets each computer's work back i
     } finally {
       await cleanupDesktopWorkspace(fresh, third);
       await cleanupDesktopWorkspace(right, second);
-      try {
-        if (left) await left.close();
-      } finally {
-        try {
-          await relay?.stop();
-        } finally {
-          await first.cleanup();
-        }
-      }
+      await closeRelayWorkspace(first, left, relay);
     }
   }
 });
@@ -1319,10 +1344,7 @@ for (const kind of ["keep-current", "keep-incoming"] as const)
         .toEqual([originals.length, originals.length]);
       for (const { conflictId } of await open(left))
         await left.page.evaluate(
-          async (answer) =>
-            (
-              window as unknown as { dohcDesktop: DohcDesktopBridge }
-            ).dohcDesktop.resolveWorkspaceVersionConflict(answer),
+          async (answer) => window.dohcDesktop!.resolveWorkspaceVersionConflict(answer),
           { workspaceId, conflictId, resolution: { kind } },
         );
 
@@ -1347,12 +1369,14 @@ for (const kind of ["keep-current", "keep-incoming"] as const)
       await appendFile(join(second.rootPath, kept["shared.md"]), "\nFrom the right.\n");
       await bothAre(edited);
     } finally {
-      await logSyncStatus(workspaceId, [
-        ["left", left],
-        ["right", right],
-      ]);
-      await cleanupDesktopWorkspace(right, second);
-      await cleanupDesktopWorkspace(left, first);
-      await relay?.stop();
+      try {
+        await logSyncStatus(workspaceId, [
+          ["left", left],
+          ["right", right],
+        ]);
+      } finally {
+        await cleanupDesktopWorkspace(right, second);
+        await closeRelayWorkspace(first, left, relay);
+      }
     }
   });

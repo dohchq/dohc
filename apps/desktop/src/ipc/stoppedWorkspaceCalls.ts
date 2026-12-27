@@ -21,7 +21,6 @@ const READ_CHANNELS: ReadonlySet<string> = new Set([
   CHANNELS.getAgentRunStatus,
   CHANNELS.getCollection,
   CHANNELS.getCollectionAutomationRun,
-  CHANNELS.getCollectionRecordHistory,
   CHANNELS.getSyncStatus,
   CHANNELS.listAutomationButtons,
   CHANNELS.listAutomationGroups,

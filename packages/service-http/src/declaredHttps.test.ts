@@ -92,6 +92,13 @@ describe("sendDeclaredHttps", () => {
     });
   });
 
+  it("does not call an immediate connection failure a timeout", async () => {
+    await expect(send(transport(new Error("ECONNREFUSED")).value)).rejects.toMatchObject({
+      code: "transport_failed",
+      message: "Could not get a response from the service.",
+    });
+  });
+
   it("names the operation's own limit, and scrubs transport errors", async () => {
     await expect(
       send(transport(new SafeOutboundError("response_too_large", "x")).value),

@@ -1,7 +1,5 @@
-import { Client } from "@modelcontextprotocol/sdk/client/index.js";
-import { InMemoryTransport } from "@modelcontextprotocol/sdk/inMemory.js";
-import { describe, expect, it, vi } from "vitest";
-import { createDohcMcpServer } from "./server";
+import { connectInMemory } from "./testTransport";
+import { describe, expect, it, onTestFinished, vi } from "vitest";
 import { dataset, type ToolContext } from "./tools";
 const request = {
   action: "invoke",
@@ -60,19 +58,9 @@ describe("dataset MCP transport", () => {
       replayed: false,
     };
     const send = vi.fn(async () => reply);
-    const connect = async (context: Partial<ToolContext>) => {
-      const server = createDohcMcpServer({
-        root: "/workspace",
-        home: "/home",
-        request: send,
-        ...context,
-      });
-      const client = new Client({ name: "dataset-call-test", version: "1" });
-      const [clientTransport, serverTransport] = InMemoryTransport.createLinkedPair();
-      await Promise.all([server.connect(serverTransport), client.connect(clientTransport)]);
-      return client;
-    };
-    const client = await connect({});
+    const ctx = { root: "/workspace", home: "/home", request: send };
+    const { client, close } = await connectInMemory(ctx, "dataset-call-test");
+    onTestFinished(close);
     const call = {
       workspaceId: "workspace",
       datasetPath: "tasks/dataset.json",
@@ -97,54 +85,52 @@ describe("dataset MCP transport", () => {
         })
       ).isError,
     ).toBe(true);
-    await client.close();
-    const shared = await connect({ shareAccess: "edit" });
+    const { client: shared, close: closeShared } = await connectInMemory(
+      { ...ctx, shareAccess: "edit" },
+      "dataset-call-test",
+    );
+    onTestFinished(closeShared);
     expect((await shared.listTools()).tools.map(({ name }) => name)).not.toContain("dohc_call");
-    await shared.close();
     expect(send).toHaveBeenCalledOnce();
   });
   it("delivers self-remedying validation messages through the MCP server", async () => {
-    const server = createDohcMcpServer({
-      root: "/workspace",
-      home: "/home",
-      request: async () => {
-        throw new Error("should not reach desktop");
+    const { client, close } = await connectInMemory(
+      {
+        root: "/workspace",
+        home: "/home",
+        request: async () => {
+          throw new Error("should not reach desktop");
+        },
+      },
+      "dataset-validation-test",
+    );
+    onTestFinished(close);
+    const badPrepare = await client.callTool({
+      name: "dohc_dataset",
+      arguments: {
+        request: {
+          action: "prepare",
+          workspaceId: "workspace",
+          datasetPath: "equipment/dataset.json",
+        },
       },
     });
-    const client = new Client({ name: "dataset-validation-test", version: "1" });
-    const [clientTransport, serverTransport] = InMemoryTransport.createLinkedPair();
-    await Promise.all([server.connect(serverTransport), client.connect(clientTransport)]);
-    try {
-      const badPrepare = await client.callTool({
-        name: "dohc_dataset",
-        arguments: {
-          request: {
-            action: "prepare",
-            workspaceId: "workspace",
-            datasetPath: "equipment/dataset.json",
-          },
-        },
-      });
-      const prepareText = (badPrepare.content as Array<{ text?: string }>)
-        .map((c) => c.text ?? "")
-        .join("\n");
-      expect(badPrepare.isError).toBe(true);
-      expect(prepareText).toContain("descriptorPath");
+    const prepareText = (badPrepare.content as Array<{ text?: string }>)
+      .map((c) => c.text ?? "")
+      .join("\n");
+    expect(badPrepare.isError).toBe(true);
+    expect(prepareText).toContain("descriptorPath");
 
-      const badApp = await client.callTool({
-        name: "dohc_publish_app",
-        arguments: {
-          request: { action: "launch", workspaceId: "workspace" },
-        },
-      });
-      const appText = (badApp.content as Array<{ text?: string }>)
-        .map((c) => c.text ?? "")
-        .join("\n");
-      expect(badApp.isError).toBe(true);
-      expect(appText).toContain("Valid actions:");
-    } finally {
-      await client.close();
-      await server.close();
-    }
+    const badApp = await client.callTool({
+      name: "dohc_publish_app",
+      arguments: {
+        request: { action: "launch", workspaceId: "workspace" },
+      },
+    });
+    const appText = (badApp.content as Array<{ text?: string }>)
+      .map((c) => c.text ?? "")
+      .join("\n");
+    expect(badApp.isError).toBe(true);
+    expect(appText).toContain("Valid actions:");
   });
 });

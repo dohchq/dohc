@@ -151,28 +151,5 @@
         "reason": "route-fenced"
       }
     }
-  ],
-  "sync": {
-    "hex": "0000000177000000046d61696e000000016f000000016c00000004612e6d640000000100000004612e6d64000000000000000000000000000000010000000000000000020000",
-    "value": {
-      "binding": {
-        "workspaceId": "w",
-        "mainVersionId": "main",
-        "objectId": "o",
-        "lineageClaimId": "l",
-        "currentPath": "a.md",
-        "selectorPaths": [
-          "a.md"
-        ],
-        "restoreFenceGeneration": 0
-      },
-      "hostVector": [
-        0
-      ],
-      "missingStateUpdate": [
-        0,
-        0
-      ]
-    }
-  }
+  ]
 }

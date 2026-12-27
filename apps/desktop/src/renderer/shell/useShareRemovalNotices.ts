@@ -1,6 +1,7 @@
 import { useCallback, useMemo, useReducer, useRef } from "react";
 import type { RelayShareUndoReceipt } from "../../ipc/bridgeContract";
 import { withErrorWords } from "../../ipc/errorWords";
+import type { ReportShellFailure } from "./useShellError";
 import { bridge } from "../bridge";
 
 export const SHARE_UNDO_MS = 10 * 60_000;
@@ -86,12 +87,7 @@ export function useShareRemovalNotices(input: {
     target?: never,
     identity?: string,
   ) => unknown;
-  reportShellFailure: (failure: {
-    message: string;
-    cause?: unknown;
-    retry?: (() => void) | null;
-    identity?: string;
-  }) => void;
+  reportShellFailure: ReportShellFailure;
   clearIdentity: (identity: string) => void;
   // A share ended or came back, whichever surface or retry did it, so a list
   // still open reads again.

@@ -1,8 +1,6 @@
+use super::link_marks::{projected_spans, LinkProjection, SpanKind};
 use super::*;
-use std::ops::Range;
 use yrs::types::text::TextItem;
-
-type WikilinkProjection = (String, Vec<(Range<usize>, usize)>);
 
 impl Ydoc {
     fn wikilink_elements(&self) -> Vec<yrs::XmlElementRef> {
@@ -37,7 +35,7 @@ impl Ydoc {
 
     /// Locate element targets in the projection without searching their literals.
     /// Each span carries its element's ordinal in the XML traversal.
-    pub fn wikilink_spans(&self) -> Result<WikilinkProjection, CollabError> {
+    pub fn wikilink_spans(&self) -> Result<LinkProjection, CollabError> {
         let original = self.project_richdoc()?;
         let staged = Ydoc::wire();
         staged.apply(&self.encode_full_state())?;
@@ -64,36 +62,16 @@ impl Ydoc {
             }
         }
         let marked = staged.project_richdoc()?;
-        let mut occurrences = Vec::new();
-        for (i, target) in targets.iter().enumerate() {
-            let marker = format!("{prefix}{i}End");
-            if let Some(start) = marked.find(&marker) {
-                if marked[start + marker.len()..].contains(&marker) {
-                    return Err(CollabError::Corrupt {
-                        reason: "ambiguous wikilink element".into(),
-                    });
-                }
-                occurrences.push((start..start + marker.len(), i, escape_wikilink_part(target)));
-            }
-        }
-        occurrences.sort_by_key(|(range, _, _)| range.start);
-        let mut rebuilt = String::new();
-        let mut spans = Vec::new();
-        let mut cursor = 0;
-        for (range, ordinal, target) in occurrences {
-            rebuilt.push_str(&marked[cursor..range.start]);
-            let start = rebuilt.len();
-            rebuilt.push_str(&target);
-            spans.push((start..rebuilt.len(), ordinal));
-            cursor = range.end;
-        }
-        rebuilt.push_str(&marked[cursor..]);
-        if rebuilt != original {
-            return Err(CollabError::Corrupt {
-                reason: "wikilink projection changed".into(),
-            });
-        }
-        Ok((original, spans))
+        projected_spans(
+            original,
+            &marked,
+            &prefix,
+            targets
+                .iter()
+                .enumerate()
+                .map(|(i, target)| (i, escape_wikilink_part(target).into())),
+            SpanKind::Wikilink,
+        )
     }
 
     /// Stage wikilink targets and link destinations, by the ordinals
@@ -139,15 +117,10 @@ impl Ydoc {
     /// Build the editor's native inline nodes for single-paragraph fixtures.
     /// The paragraph line may end with the note's final newline.
     pub fn richdoc_wikilinks_for_test(&self, markdown: &str) -> Result<Vec<u8>, CollabError> {
-        self.richdoc_wikilinks_after_markdown_for_test("", markdown)
-    }
-
-    /// Build one paragraph of plain letters, the way the editor holds a
-    /// `[[target]]` or `[label](target)` someone types.
-    pub fn richdoc_plain_text_for_test(&self, text: &str) -> Result<Vec<u8>, CollabError> {
-        assert!(!text.contains(['\n', '\r']));
-        assert!(self.body_sequence_roots().is_none(), "a format-1 note");
-        self.stage_source_preserving_edit(&format!("{text}\n"), |staged| {
+        let markdown = markdown.strip_suffix('\n').unwrap_or(markdown);
+        assert!(!markdown.contains(['\n', '\r']));
+        let source = format!("{markdown}\n");
+        self.stage_source_preserving_edit(&source, |staged| {
             let body = staged.doc.get_or_insert_xml_fragment(ROOT_BODY);
             let meta = staged.doc.get_or_insert_map(ROOT_META);
             let mut txn = staged.doc.transact_mut();
@@ -155,8 +128,27 @@ impl Ydoc {
             let len = body.len(&txn);
             body.remove_range(&mut txn, 0, len);
             let paragraph = body.insert(&mut txn, 0, XmlElementPrelim::empty("paragraph"));
-            let node = paragraph.insert(&mut txn, 0, XmlTextPrelim::new(""));
-            node.push(&mut txn, text);
+            let mut rest = markdown;
+            while let Some(start) = rest.find("[[") {
+                if start > 0 {
+                    linked_text_for_test(&paragraph, &mut txn, &rest[..start]);
+                }
+                let end = rest[start + 2..].find("]]").unwrap() + start + 2;
+                let (target, label) = rest[start + 2..end]
+                    .split_once('|')
+                    .map_or((&rest[start + 2..end], None), |(t, l)| (t, Some(l)));
+                let index = paragraph.len(&txn);
+                let element =
+                    paragraph.insert(&mut txn, index, XmlElementPrelim::empty("wikilink"));
+                element.insert_attribute(&mut txn, "target", target);
+                if let Some(label) = label {
+                    element.insert_attribute(&mut txn, "label", label);
+                }
+                rest = &rest[end + 2..];
+            }
+            if !rest.is_empty() {
+                linked_text_for_test(&paragraph, &mut txn, rest);
+            }
             Ok(())
         })
     }
@@ -196,59 +188,6 @@ impl Ydoc {
                 if let Some(label) = label {
                     link.insert_attribute(&mut txn, "label", label);
                 }
-            }
-            Ok(())
-        })
-    }
-
-    pub fn richdoc_wikilinks_after_markdown_for_test(
-        &self,
-        prefix: &str,
-        markdown: &str,
-    ) -> Result<Vec<u8>, CollabError> {
-        let markdown = markdown.strip_suffix('\n').unwrap_or(markdown);
-        assert!(!markdown.contains(['\n', '\r']));
-        let source = if prefix.is_empty() {
-            format!("{markdown}\n")
-        } else {
-            format!("{prefix}\n\n{markdown}\n")
-        };
-        self.stage_source_preserving_edit(&source, |staged| {
-            if !prefix.is_empty() {
-                staged.rewrite_content_to_markdown(ContentKind::Richdoc, prefix)?;
-            }
-            let body = staged.doc.get_or_insert_xml_fragment(ROOT_BODY);
-            let meta = staged.doc.get_or_insert_map(ROOT_META);
-            let mut txn = staged.doc.transact_mut();
-            meta.insert(&mut txn, "schemaVersion", Any::Number(1.0));
-            let len = body.len(&txn);
-            let index = if prefix.is_empty() {
-                body.remove_range(&mut txn, 0, len);
-                0
-            } else {
-                len
-            };
-            let paragraph = body.insert(&mut txn, index, XmlElementPrelim::empty("paragraph"));
-            let mut rest = markdown;
-            while let Some(start) = rest.find("[[") {
-                if start > 0 {
-                    linked_text_for_test(&paragraph, &mut txn, &rest[..start]);
-                }
-                let end = rest[start + 2..].find("]]").unwrap() + start + 2;
-                let (target, label) = rest[start + 2..end]
-                    .split_once('|')
-                    .map_or((&rest[start + 2..end], None), |(t, l)| (t, Some(l)));
-                let index = paragraph.len(&txn);
-                let element =
-                    paragraph.insert(&mut txn, index, XmlElementPrelim::empty("wikilink"));
-                element.insert_attribute(&mut txn, "target", target);
-                if let Some(label) = label {
-                    element.insert_attribute(&mut txn, "label", label);
-                }
-                rest = &rest[end + 2..];
-            }
-            if !rest.is_empty() {
-                linked_text_for_test(&paragraph, &mut txn, rest);
             }
             Ok(())
         })
@@ -294,6 +233,128 @@ fn linked_text_for_test(paragraph: &yrs::XmlElementRef, txn: &mut yrs::Transacti
 #[cfg(test)]
 mod tests {
     use super::*;
+    fn one_column_table(header: &str, value: &str, wiki_target: Option<&str>) -> Ydoc {
+        let doc = Ydoc::wire();
+        let body = doc.doc.get_or_insert_xml_fragment(ROOT_BODY);
+        let mut txn = doc.doc.transact_mut();
+        let table = body.insert(&mut txn, 0, XmlElementPrelim::empty("table"));
+        for (index, tag) in [(0, "tableHeader"), (1, "tableCell")] {
+            let row = table.insert(&mut txn, index, XmlElementPrelim::empty("tableRow"));
+            let cell = row.insert(&mut txn, 0, XmlElementPrelim::empty(tag));
+            let p = cell.insert(&mut txn, 0, XmlElementPrelim::empty("paragraph"));
+            if index == 0 {
+                linked_text_for_test(&p, &mut txn, header);
+                continue;
+            }
+            linked_text_for_test(&p, &mut txn, value);
+            if let Some(target) = wiki_target {
+                let wiki = p.insert(&mut txn, 1, XmlElementPrelim::empty("wikilink"));
+                wiki.insert_attribute(&mut txn, "target", target);
+            }
+        }
+        drop(txn);
+        doc
+    }
+
+    #[test]
+    fn table_destinations_and_letters_point_into_the_original_cells() {
+        let doc = one_column_table("h", "typed  text [doc](a  b|c) ", Some(" My  Plan "));
+        for (result, expected) in [
+            (doc.link_spans(), r"<a b\|c>"),
+            (doc.wikilink_spans(), " My Plan "),
+            (doc.letter_spans("typed  text"), "typed text"),
+        ] {
+            let (original, spans) = result.unwrap();
+            assert_eq!(spans.len(), 1, "{original}");
+            assert_eq!(&original[spans[0].0.clone()], expected);
+        }
+    }
+
+    #[test]
+    fn table_padding_is_never_part_of_typed_letters() {
+        for header in ["h", "wide header"] {
+            for suffix in ["  ", "\t"] {
+                let value = format!("x{suffix}");
+                let doc = one_column_table(header, &value, None);
+                let (original, spans) = doc.letter_spans("x").unwrap();
+                assert_eq!(&original[spans[0].0.clone()], "x");
+                for query in [value.as_str(), suffix] {
+                    assert!(
+                        doc.letter_spans(query).is_err(),
+                        "{query:?} in {original:?}"
+                    );
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn table_shaped_text_keeps_literal_spaces() {
+        for (tag, text) in [
+            ("codeBlock", "| h   |\n| --- |\n| x   |"),
+            ("paragraph", "| h   |\n| --- |\n| x   |"),
+            ("paragraph", "first | x   |\nnext | --- |"),
+        ] {
+            let doc = Ydoc::wire();
+            let body = doc.doc.get_or_insert_xml_fragment(ROOT_BODY);
+            let mut txn = doc.doc.transact_mut();
+            let block = body.insert(&mut txn, 0, XmlElementPrelim::empty(tag));
+            linked_text_for_test(&block, &mut txn, text);
+            drop(txn);
+            let (original, spans) = doc.letter_spans("x  ").unwrap();
+            assert_eq!(&original[spans[0].0.clone()], "x  ");
+        }
+    }
+
+    #[test]
+    fn a_nested_code_example_does_not_hide_the_next_table() {
+        let doc = one_column_table("h", "typed  text [doc](plan.md)", None);
+        let body = doc.doc.get_or_insert_xml_fragment(ROOT_BODY);
+        let mut txn = doc.doc.transact_mut();
+        let list = body.insert(&mut txn, 0, XmlElementPrelim::empty("bulletList"));
+        let item = list.insert(&mut txn, 0, XmlElementPrelim::empty("listItem"));
+        let quote = item.insert(&mut txn, 0, XmlElementPrelim::empty("blockquote"));
+        let code = quote.insert(&mut txn, 0, XmlElementPrelim::empty("codeBlock"));
+        linked_text_for_test(&code, &mut txn, "| h   |\n| --- |\n| x   |");
+        drop(txn);
+        for (result, expected) in [
+            (doc.link_spans(), "plan.md"),
+            (doc.letter_spans("typed  text"), "typed text"),
+            (doc.letter_spans("x  "), "x  "),
+        ] {
+            let (original, spans) = result.unwrap();
+            assert_eq!(&original[spans[0].0.clone()], expected);
+        }
+    }
+
+    #[test]
+    fn split_and_empty_titled_links_keep_their_mark_ordinals() {
+        let doc = Ydoc::wire();
+        let body = doc.doc.get_or_insert_xml_fragment(ROOT_BODY);
+        let mut txn = doc.doc.transact_mut();
+        let p = body.insert(&mut txn, 0, XmlElementPrelim::empty("paragraph"));
+        linked_text_for_test(&p, &mut txn, "a [b c](plan.md) [d]( \"title\")");
+        let XmlOut::Text(text) = p.get(&txn, 0).unwrap() else {
+            panic!()
+        };
+        text.format(
+            &mut txn,
+            0,
+            3,
+            yrs::types::Attrs::from([(Arc::from("bold"), Any::Map(Arc::new(HashMap::new())))]),
+        );
+        drop(txn);
+        let (original, spans) = doc.link_spans().unwrap();
+        assert_eq!(
+            spans
+                .into_iter()
+                .map(|(range, ordinal)| (&original[range], ordinal))
+                .collect::<Vec<_>>(),
+            [("plan.md", 0), ("plan.md", 0), ("<>", 1)],
+            "{original}"
+        );
+    }
+
     #[test]
     fn target_edit_preserves_the_existing_xml_element_and_concurrent_edits() {
         let doc = Ydoc::wire();

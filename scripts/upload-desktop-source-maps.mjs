@@ -37,8 +37,6 @@ const DIST_PATTERN = /^[\w.-]{1,64}$/;
 // The folders whose scripts error reports name. The CLI writes a chunk ID
 // into each of their scripts, and the installer must ship those files.
 export const REPORTED_CODE = ["apps/desktop/dist/main", "apps/desktop/dist/renderer"];
-// The CLI takes an empty host as a host it cannot use rather than its default.
-const OPTIONAL_POSTHOG_SETTINGS = ["POSTHOG_CLI_HOST"];
 const REQUIRED_POSTHOG_SETTINGS = ["POSTHOG_CLI_API_KEY", "POSTHOG_CLI_PROJECT_ID"];
 
 /**
@@ -51,9 +49,8 @@ const REQUIRED_POSTHOG_SETTINGS = ["POSTHOG_CLI_API_KEY", "POSTHOG_CLI_PROJECT_I
  */
 export function sourceMapUpload(env) {
   const childEnv = { ...env };
-  for (const name of OPTIONAL_POSTHOG_SETTINGS) {
-    if (!env[name]?.trim()) delete childEnv[name];
-  }
+  // An empty host prevents the CLI from using its default.
+  if (!env.POSTHOG_CLI_HOST?.trim()) delete childEnv.POSTHOG_CLI_HOST;
   for (const name of Object.keys(childEnv)) {
     if (SIGNING_SETTING.test(name)) delete childEnv[name];
   }
@@ -92,23 +89,18 @@ export function sourceMapUpload(env) {
   };
 }
 
+function scriptsWithSourceMaps(directory) {
+  return readdirSync(directory, { recursive: true, withFileTypes: true })
+    .filter((entry) => entry.isFile() && /\.[cm]?js$/.test(entry.name))
+    .map((entry) => join(entry.parentPath, entry.name))
+    .filter((path) => existsSync(`${path}.map`));
+}
+
 /** The scripts under `directories` with a source map that carry no chunk ID. */
 export function scriptsWithoutChunkIds(directories) {
-  const missing = [];
-  const visit = (directory) => {
-    for (const entry of readdirSync(directory, { withFileTypes: true })) {
-      const path = join(directory, entry.name);
-      if (entry.isDirectory()) visit(path);
-      else if (
-        /\.[cm]?js$/.test(entry.name) &&
-        existsSync(`${path}.map`) &&
-        !/\n\/\/# chunkId=[0-9a-f-]{36}\s*$/.test(readFileSync(path, "utf8"))
-      )
-        missing.push(path);
-    }
-  };
-  for (const directory of directories) visit(directory);
-  return missing;
+  return directories
+    .flatMap(scriptsWithSourceMaps)
+    .filter((path) => !/\n\/\/# chunkId=[0-9a-f-]{36}\s*$/.test(readFileSync(path, "utf8")));
 }
 
 /** Downloads the CLI archive into `directory`, checks its SHA-256 before anything reads it, and unpacks it. Returns the CLI's path. */
@@ -150,6 +142,16 @@ export async function uploadSourceMaps(
   if (upload.skip) {
     console.log(upload.skip);
     return;
+  }
+  // electron-vite writes source maps only when the build sees the key, so a
+  // build without it must stop here rather than ship frames nobody can read.
+  const unmapped = upload.dryRun
+    ? []
+    : directories.filter((directory) => scriptsWithSourceMaps(directory).length === 0);
+  if (unmapped.length > 0) {
+    throw new Error(
+      `${unmapped.join(" and ")} ${unmapped.length > 1 ? "have" : "has"} no source maps. Set DOHC_POSTHOG_KEY when you run pnpm build:desktop, then upload again.`,
+    );
   }
   const directory = await mkdtemp(join(tmpdir(), "dohc-posthog-cli-"));
   try {

@@ -2,6 +2,7 @@ import { APP_BACKEND_LONG_PAGE_ROWS } from "./appBackend";
 import { authoredOperations } from "./authoredOperations";
 import {
   datasetColumnFields,
+  datasetRuleDefinition,
   parseDatasetDefinition,
   type DatasetColumnField,
   type DatasetDefinition,
@@ -10,15 +11,7 @@ import {
 
 /** Display names, source paths and buttons do not change executable rules. */
 export function generateDatasetOperations(value: DatasetDefinition): string {
-  const definition = parseDatasetDefinition(value);
-  definition.name = definition.datasetId;
-  definition.schemaPath = "schema.sql";
-  definition.operationsPath = "operations.js";
-  for (const table of definition.tables) {
-    table.name = table.tableId;
-    table.fields = datasetColumnFields(table);
-    for (const field of table.fields) field.name = field.fieldId;
-  }
+  const definition = datasetRuleDefinition(value);
   // Vector lines are added only where a vector field is, so other Collections' rules keep their exact source.
   const vector = definition.tables.some((table) =>
     table.fields.some((field) => field.type === "vector"),
@@ -94,6 +87,33 @@ export function brokenDatasetOperations(files: DatasetFiles): {
     return field ? [{ operation, field }] : [];
   });
   return { unwritten, unfilled };
+}
+
+/**
+ * The names of the operations dohc's code answers in an approved source. Someone's own always runs instead, so
+ * there are none when the source may define more than its text shows.
+ */
+export function dohcDatasetOperations(files: DatasetFiles): ReadonlySet<string> {
+  const { definition, operationSource } = files;
+  const own = ownDatasetOperations(operationSource);
+  const generated = generatedDefinition(own);
+  // Someone may have added code below what dohc generated.
+  const added = generated ? own.slice(generateDatasetOperations(generated).length) : own;
+  const authored = authoredOperations(added);
+  if (!authored.exact || authored.unseen) return new Set();
+  const { source, written } = complete(files);
+  const names = new Set(source === operationSource ? written.map(({ name }) => name) : []);
+  if (!generated) return names;
+  const before = generated.operations.filter(({ operationId, name }) =>
+    definition.operations.some((now) => now.operationId === operationId && now.name === name),
+  );
+  const kept = authoredOperations(
+    added,
+    before.map(({ name }) => name),
+  );
+  for (const { name } of before)
+    if (kept.names.has(name) && !authored.names.has(name)) names.add(name);
+  return names;
 }
 
 /** The first field dohc's code for a create needs and the operation leaves out. dohc gives a record its text id. */

@@ -1,4 +1,4 @@
-import { createHash } from "node:crypto";
+import { sha256Hex } from "@dohc/workspace-core/hash";
 import { z } from "zod";
 import {
   sharedCollectionFolders,
@@ -12,7 +12,7 @@ import {
 } from "@dohc/workspace-contracts/access";
 import type { RosterListing } from "@dohc/automation-executor/roster-listing";
 import type { RosterObservation } from "../automations/shareRoster";
-import type { ReceivedObservation } from "../workspaces/receivedShareStore";
+import type { ReceivedObservation, ReceivedInventory } from "../workspaces/receivedShareStore";
 
 const Cursor = z
   .object({
@@ -21,7 +21,6 @@ const Cursor = z
     after: z.string().max(1024),
   })
   .strict();
-const digest = (value: string) => createHash("sha256").update(value).digest("hex");
 const key = (row: AccessShareRow) => `${row.shareId}\0${row.grantId}\0${row.via}`;
 const version = (id: string | null) => id ?? "main";
 
@@ -64,12 +63,11 @@ export function unknownAccess(
   };
 }
 
-export function accessPage<Row>(
-  rows: readonly Row[],
-  rowKey: (row: Row) => string,
+function accessPage(
+  rows: readonly AccessShareRow[],
   query: string,
   cursor?: string,
-): { rows: Row[]; nextCursor: string | null } | null {
+): { rows: AccessShareRow[]; nextCursor: string | null } | null {
   let after = "";
   if (cursor !== undefined) {
     const decoded = decodeAccessCursor(cursor, query);
@@ -80,16 +78,14 @@ export function accessPage<Row>(
     hi = rows.length;
   while (lo < hi) {
     const mid = (lo + hi) >>> 1;
-    if (rowKey(rows[mid]!) <= after) lo = mid + 1;
+    if (key(rows[mid]!) <= after) lo = mid + 1;
     else hi = mid;
   }
   const selected = rows.slice(lo, lo + 100);
   return {
     rows: selected,
     nextCursor:
-      lo + selected.length < rows.length
-        ? encodeAccessCursor(query, rowKey(selected.at(-1)!))
-        : null,
+      lo + selected.length < rows.length ? encodeAccessCursor(query, key(selected.at(-1)!)) : null,
   };
 }
 
@@ -112,7 +108,7 @@ export function createAccessIndex(
 ) {
   const rows = [...input].sort(byKey);
   const memberRows = members.filter((row) => row.status === "active");
-  const fingerprint = digest(JSON.stringify([rows, memberRows]));
+  const fingerprint = sha256Hex(JSON.stringify([rows, memberRows]));
   const paths = new Map<string, AccessShareRow[]>(),
     whole = new Map<string, AccessShareRow[]>(),
     chats = new Map<string, AccessShareRow[]>();
@@ -190,7 +186,7 @@ function grantedRows(listing: RosterListing): {
   rows: AccessShareRow[];
   members: AccessShareRow[];
 } {
-  if (listing.grants === null) return { rows: [], members: [] };
+  if (listing.grants === null) throw new Error("This listing says nothing about who has a share.");
   const linkShares = new Set(listing.links.map((link) => link.grant.shareId));
   const rows = new Map<string, AccessShareRow>();
   const members: AccessShareRow[] = [];
@@ -217,15 +213,13 @@ function grantedRows(listing: RosterListing): {
 
 /** Who the shares in one listing let open each path. A path needs no file there. */
 export function grantedIndex(listing: RosterListing) {
-  if (listing.grants === null) throw new Error("This listing says nothing about who has a share.");
   const { rows, members } = grantedRows(listing);
   return createAccessIndex(rows, members);
 }
 
-function receivedRows(observation: ReceivedObservation, recipientUserId: string): AccessShareRow[] {
-  if (!observation.inventory) return [];
+function receivedRows(inventory: ReceivedInventory, recipientUserId: string): AccessShareRow[] {
   return [
-    ...observation.inventory.received.map((row) =>
+    ...inventory.received.map((row) =>
       AccessShareRow.parse({
         ...row,
         kind: "share",
@@ -238,7 +232,7 @@ function receivedRows(observation: ReceivedObservation, recipientUserId: string)
         sharerName: row.sharerName ?? null,
       }),
     ),
-    ...observation.inventory.removed.map((row) =>
+    ...inventory.removed.map((row) =>
       AccessShareRow.parse({
         ...row,
         kind: "share",
@@ -286,7 +280,7 @@ export function createAccessQuery() {
     }
     let index = accounts.get(recipientUserId);
     if (!index) {
-      index = createAccessIndex(receivedRows(observation, recipientUserId));
+      index = createAccessIndex(receivedRows(observation.inventory, recipientUserId));
       accounts.set(recipientUserId, index);
     }
     return index;
@@ -338,7 +332,7 @@ export function createAccessQuery() {
               (membershipReaches && row.status === "active" && row.selector?.kind === "workspace")),
         );
       }
-      const query = digest(
+      const query = sha256Hex(
         JSON.stringify([
           index.fingerprint,
           input.cursorScope,
@@ -353,7 +347,7 @@ export function createAccessQuery() {
       // folds into the canvas's before paging, so neither page shows it alone.
       if (input.coverage === "received-account" && input.ref === null && !input.shareId)
         rows = withoutCanvasRooms(rows);
-      const page = accessPage(rows, key, query, input.cursor);
+      const page = accessPage(rows, query, input.cursor);
       if (!page) return unknownAccess(input.ref, "changed");
       return {
         ref: input.ref,

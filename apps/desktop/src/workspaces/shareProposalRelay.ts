@@ -1,3 +1,4 @@
+import { z } from "zod";
 import { ProposalFileLiveError, type ProposalLiveFile } from "../ipc/errorWords";
 import { relayRequest } from "./relayRequest";
 import {
@@ -78,189 +79,70 @@ async function proposalSettleRefusal(response: Response): Promise<Error> {
   if (
     typeof body?.error === "string" &&
     body.error.length > 0 &&
-    (body.code === "proposal-file-live" ||
-      body.code === "conflict" ||
-      body.code === "bad_request" ||
-      response.status === 400)
+    (body.code === "conflict" || body.code === "bad_request" || response.status === 400)
   ) {
     return new Error(body.error);
   }
   return new Error(`Proposal request failed (${response.status})`);
 }
 
-function record(value: unknown, at: string): Record<string, unknown> {
-  if (value === null || typeof value !== "object" || Array.isArray(value)) {
-    throw unreadable(`${at} is not an object`);
-  }
-  return value as Record<string, unknown>;
-}
+const text = z.string().min(1);
+const count = z.number().int().nonnegative();
+// An unknown state cannot safely pick a review button.
+const state = z.enum(["open", "accepted", "declined", "withdrawn"]);
+const answer = z.object({ proposalId: text, state });
+const settlement = answer.extend({ remainingOps: count.optional() });
+const operation = z
+  .object({
+    opIndex: count,
+    basedOnPath: text.nullable(),
+    operation: z.enum(["write", "delete"]),
+    afterPath: text.nullable(),
+    afterBlobSha256: text.nullable(),
+    afterContentKind: z.enum(["text", "binary"]).nullable(),
+    afterByteLength: count.nullable(),
+    currentPath: text.nullable(),
+    drifted: z.boolean(),
+  })
+  .refine(
+    (op) => (op.operation === "write") === (op.afterPath !== null),
+    "Only a write must have an after path.",
+  );
+const header = z.object({
+  proposalId: text,
+  shareId: text,
+  proposedByEmail: text.nullable(),
+  createdAtMs: count,
+});
+// The listing sends counts. Opening a proposal sends its actual file rows.
+const listing = z.object({ proposals: z.array(header.extend({ ops: count })) });
+const review = z.object({ proposal: header.extend({ ops: z.array(operation) }) });
+const singleOp = z.object({ op: operation });
+const sent = z.object({
+  proposals: z.array(
+    answer.extend({
+      createdAtMs: count,
+      settledAtMs: count.nullable(),
+      ops: count,
+      openOps: count.optional(),
+      acceptedOps: count.optional(),
+    }),
+  ),
+});
 
-function text(value: Record<string, unknown>, key: string, at: string): string {
-  const field = value[key];
-  if (typeof field !== "string" || field.length === 0) {
-    throw unreadable(`${at}.${key} is not a string`);
-  }
-  return field;
-}
-
-function nullableText(value: Record<string, unknown>, key: string, at: string): string | null {
-  const field = value[key];
-  if (field === null) return null;
-  if (typeof field !== "string" || field.length === 0) {
-    throw unreadable(`${at}.${key} is not a string or null`);
-  }
-  return field;
-}
-
-function count(value: Record<string, unknown>, key: string, at: string): number {
-  const field = value[key];
-  if (typeof field !== "number" || !Number.isSafeInteger(field) || field < 0) {
-    throw unreadable(`${at}.${key} is not a non-negative integer`);
-  }
-  return field;
-}
-
-function nullableCount(value: Record<string, unknown>, key: string, at: string): number | null {
-  if (value[key] === null) return null;
-  return count(value, key, at);
-}
-
-function flag(value: Record<string, unknown>, key: string, at: string): boolean {
-  const field = value[key];
-  if (typeof field !== "boolean") {
-    throw unreadable(`${at}.${key} is not a boolean`);
-  }
-  return field;
-}
-
-const PROPOSAL_STATES: readonly ShareProposalState[] = [
-  "open",
-  "accepted",
-  "declined",
-  "withdrawn",
-];
-
-// Closed set, no fallback. An unknown state is a relay this client is not
-// speaking the same protocol as, and every guess picks a wrong button: read
-// as `open` it offers accept on a settled proposal, read as `accepted` it
-// hides work the granter still has to answer.
-function proposalState(value: Record<string, unknown>, at: string): ShareProposalState {
-  const field = value.state;
-  const known = PROPOSAL_STATES.find((state) => state === field);
-  if (known === undefined) {
-    throw unreadable(`${at}.state is not a proposal state`);
-  }
-  return known;
-}
-
-function operation(value: Record<string, unknown>, at: string): "write" | "delete" {
-  const field = value.operation;
-  if (field !== "write" && field !== "delete") {
-    throw unreadable(`${at}.operation is not an operation`);
-  }
-  return field;
-}
-
-function nullableContentKind(value: Record<string, unknown>, at: string): "text" | "binary" | null {
-  const field = value.afterContentKind;
-  if (field === null) return null;
-  if (field !== "text" && field !== "binary") {
-    throw unreadable(`${at}.afterContentKind is not a content kind`);
-  }
-  return field;
-}
-
-function array(value: unknown, at: string): unknown[] {
-  if (!Array.isArray(value)) {
-    throw unreadable(`${at} is not an array`);
-  }
-  return value;
-}
-
-function parseOp(value: unknown, at: string): ShareProposalOp {
-  const op = record(value, at);
-  const after = nullableText(op, "afterPath", at);
-  const kind = operation(op, at);
-  // A write with nowhere to write is not a change this client can show, and
-  // a delete that names an after side is two changes wearing one label.
-  if ((kind === "write") !== (after !== null)) {
-    throw unreadable(
-      `${at} states ${kind} with an after path of ${after === null ? "null" : "a path"}`,
-    );
-  }
-  return {
-    opIndex: count(op, "opIndex", at),
-    basedOnPath: nullableText(op, "basedOnPath", at),
-    operation: kind,
-    afterPath: after,
-    afterBlobSha256: nullableText(op, "afterBlobSha256", at),
-    afterContentKind: nullableContentKind(op, at),
-    afterByteLength: nullableCount(op, "afterByteLength", at),
-    currentPath: nullableText(op, "currentPath", at),
-    drifted: flag(op, "drifted", at),
-  };
-}
-
-// The proposal a granter opened, with its file rows. Every proposal reachable
-// here is open — the relay refuses a settled one — so it states no state and no
-// settled time, and this parser asks for neither: a validator for a field that
-// is always the same value refuses responses over a constant it never reads.
-//
-// The listing has its own parser (`parseProposalSummary`); it carries counts.
-function parseProposal(value: unknown, at: string): ShareProposal {
-  const proposal = record(value, at);
-  return {
-    proposalId: text(proposal, "proposalId", at),
-    shareId: text(proposal, "shareId", at),
-    proposedByEmail: nullableText(proposal, "proposedByEmail", at),
-    createdAtMs: count(proposal, "createdAtMs", at),
-    ops: array(proposal.ops, `${at}.ops`).map((op, index) => parseOp(op, `${at}.ops[${index}]`)),
-  };
-}
-
-// The listing's row: no ops array, a COUNT. A parser that demanded op rows
-// here would refuse the summary this route now serves.
-function parseProposalSummary(value: unknown, at: string): ShareProposalSummary {
-  const proposal = record(value, at);
-  return {
-    proposalId: text(proposal, "proposalId", at),
-    shareId: text(proposal, "shareId", at),
-    proposedByEmail: nullableText(proposal, "proposedByEmail", at),
-    createdAtMs: count(proposal, "createdAtMs", at),
-    ops: count(proposal, "ops", at),
-  };
-}
-
-function parseSentProposal(value: unknown, at: string): SentShareProposal {
-  const proposal = record(value, at);
-  return {
-    proposalId: text(proposal, "proposalId", at),
-    state: proposalState(proposal, at),
-    createdAtMs: count(proposal, "createdAtMs", at),
-    settledAtMs: nullableCount(proposal, "settledAtMs", at),
-    ops: count(proposal, "ops", at),
-    ...(proposal.openOps !== undefined ? { openOps: count(proposal, "openOps", at) } : {}),
-    ...(proposal.acceptedOps !== undefined
-      ? { acceptedOps: count(proposal, "acceptedOps", at) }
-      : {}),
-  };
+function readResponse<T>(schema: z.ZodType<T>, value: unknown, at: string): T {
+  const result = schema.safeParse(value);
+  if (result.success) return result.data;
+  const issue = result.error.issues[0]!;
+  throw unreadable([at, ...issue.path].join(".") + ": " + issue.message);
 }
 
 function parseSettlement(value: unknown, at: string, proposalId: string): ShareProposalSettlement {
-  const settled = record(value, at);
-  const answered = text(settled, "proposalId", at);
-  // The relay answering about another proposal is not a settlement this
-  // client can report — it would mark the wrong row settled.
-  if (answered !== proposalId) {
-    throw unreadable(`${at}.proposalId answered ${answered} for ${proposalId}`);
-  }
-  return {
-    proposalId: answered,
-    state: proposalState(settled, at),
-    ...(settled.remainingOps !== undefined
-      ? { remainingOps: count(settled, "remainingOps", at) }
-      : {}),
-  };
+  const settled = readResponse(settlement, value, at);
+  // An answer about another proposal would mark the wrong row settled.
+  if (settled.proposalId !== proposalId)
+    throw unreadable(at + ".proposalId answered " + settled.proposalId + " for " + proposalId);
+  return settled;
 }
 
 /**
@@ -277,13 +159,12 @@ export async function listShareProposals(input: {
   relay: SyncRelayConnection;
   workspaceId: string;
 }): Promise<ShareProposalSummary[]> {
-  const body = record(
+  const body = readResponse(
+    listing,
     await relayFetch(input.relay, `/sync/${encodeURIComponent(input.workspaceId)}/proposals`),
     "proposals response",
   );
-  return array(body.proposals, "proposals").map((proposal, index) =>
-    parseProposalSummary(proposal, `proposals[${index}]`),
-  );
+  return body.proposals;
 }
 
 /**
@@ -297,7 +178,8 @@ export async function readShareProposal(input: {
   workspaceId: string;
   proposalId: string;
 }): Promise<ShareProposal> {
-  const body = record(
+  const body = readResponse(
+    review,
     await relayFetch(
       input.relay,
       `/sync/${encodeURIComponent(input.workspaceId)}/proposals/${encodeURIComponent(
@@ -306,7 +188,7 @@ export async function readShareProposal(input: {
     ),
     "proposal response",
   );
-  const proposal = parseProposal(body.proposal, "proposal");
+  const { proposal } = body;
   // The relay answering about another proposal is not a review this client can
   // show — it would put one sender's changes under another's name.
   if (proposal.proposalId !== input.proposalId) {
@@ -328,7 +210,8 @@ export async function readShareProposalOp(input: {
   proposalId: string;
   opIndex: number;
 }): Promise<ShareProposalOp> {
-  const body = record(
+  const body = readResponse(
+    singleOp,
     await relayFetch(
       input.relay,
       `/sync/${encodeURIComponent(input.workspaceId)}/proposals/${encodeURIComponent(
@@ -337,7 +220,7 @@ export async function readShareProposalOp(input: {
     ),
     "proposal op response",
   );
-  const op = parseOp(body.op, "proposal op");
+  const { op } = body;
   // The relay answering about another op is not a file this review can show —
   // it would put one file's content under another file's row.
   if (op.opIndex !== input.opIndex) {
@@ -445,7 +328,8 @@ export async function sendShareProposal(input: {
     );
   }
   input.assertCurrent();
-  const body = record(
+  const body = readResponse(
+    answer,
     await relayFetch(
       input.relay,
       `${share}/proposals`,
@@ -470,10 +354,7 @@ export async function sendShareProposal(input: {
     ),
     "submit response",
   );
-  return {
-    proposalId: text(body, "proposalId", "submit response"),
-    state: proposalState(body, "submit response"),
-  };
+  return body;
 }
 
 /**
@@ -485,13 +366,12 @@ export async function listMyShareProposals(input: {
   relay: SyncRelayConnection;
   shareId: string;
 }): Promise<SentShareProposal[]> {
-  const body = record(
+  const body = readResponse(
+    sent,
     await relayFetch(input.relay, `/sync/shares/${encodeURIComponent(input.shareId)}/proposals`),
     "sent proposals response",
   );
-  return array(body.proposals, "sent proposals").map((proposal, index) =>
-    parseSentProposal(proposal, `sent proposals[${index}]`),
-  );
+  return body.proposals;
 }
 
 /**
@@ -510,6 +390,9 @@ export async function withdrawShareProposal(input: {
       input.proposalId,
     )}/withdraw`,
     { method: "POST" },
+    {
+      409: async () => new Error("Those changes were already answered. Refresh to see the result."),
+    },
   );
   return parseSettlement(body, "withdraw response", input.proposalId);
 }

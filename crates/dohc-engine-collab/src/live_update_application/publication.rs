@@ -71,13 +71,7 @@ fn native_accepted(
     let Some((held, through)) = native_head(conn, key, budget)? else {
         return Ok(None);
     };
-    let history = accepted_history::read_inner(
-        conn,
-        &held,
-        through,
-        budget,
-        accepted_history::CHECKPOINT_EVENTS as usize,
-    )?;
+    let history = accepted_history::read_inner(conn, &held, through, budget)?;
     Ok(Some((held, history.doc)))
 }
 
@@ -91,7 +85,7 @@ fn native_head(
     };
     current_in(conn, &held, budget)?;
     let through =
-        settlement::latest_receipt_in(conn, &held, budget)?.map_or(0, |r| r.journal_cursor);
+        settlement::latest_receipt_with(conn, &held, Some(budget))?.map_or(0, |r| r.journal_cursor);
     Ok(Some((held, through)))
 }
 
@@ -167,13 +161,7 @@ pub(crate) fn adoption_contains_predecessor_in(
             return Ok(false);
         }
         current_in(conn, &held, &mut budget)?;
-        let history = accepted_history::read_inner(
-            conn,
-            &held,
-            cursor,
-            &mut budget,
-            accepted_history::CHECKPOINT_EVENTS as usize,
-        )?;
+        let history = accepted_history::read_inner(conn, &held, cursor, &mut budget)?;
         let projection = history.doc.project(crate::ContentKind::Richdoc)?.content;
         if let Some(source) = history.doc.preserved_markdown_source(&projection) {
             return Ok(hex_sha256(source.as_bytes()) == digest);
@@ -237,7 +225,6 @@ fn registration_in(
                 let selectors: String = row.get(3)?;
                 Ok(Registration {
                     namespace: row.get(0)?,
-                    workspace_id: key.workspace_id.clone(),
                     binding: LiveObjectBinding {
                         workspace_id: key.workspace_id.clone(),
                         main_version_id: key.version_id.clone(),

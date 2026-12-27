@@ -1,15 +1,6 @@
-export interface WorkspaceHeading {
-  text: string;
-  level: number;
-  anchor: string;
-  occurrence: number;
-  line: number;
-  startOffset: number;
-  contentStartOffset: number;
-  endOffset: number;
-}
+import { leadingFrontmatter } from "@dohc/ydoc-projection/frontmatter";
 
-export interface WorkspaceHeadingRecord {
+export interface WorkspaceHeading {
   text: string;
   level: number;
   anchor: string;
@@ -21,11 +12,10 @@ const MAX_HEADING_RECORDS = 2_000;
 const MAX_HEADING_TEXT_LENGTH = 300;
 const MAX_HEADING_ANCHOR_LENGTH = 400;
 
-interface PendingHeading extends Omit<WorkspaceHeading, "anchor" | "occurrence" | "endOffset"> {}
+type PendingHeading = Omit<WorkspaceHeading, "anchor" | "occurrence">;
 
 export interface WorkspaceHeadingAnchor {
   anchor: string;
-  anchorBase: string;
   occurrence: number;
 }
 
@@ -41,8 +31,7 @@ function visibleHeadingText(value: string): string {
     .replace(/!\[([^\]\n]*)\]\([^)]*\)/g, "$1")
     .replace(/\[([^\]\n]+)\]\([^)]*\)/g, "$1")
     .replace(/<[^>]+>/g, "")
-    .replace(/[*_~]/g, "")
-    .replace(/\\([\\`*{}[\]#+\-.!_>~|<])/g, "$1")
+    .replace(/\\([\\`*{}[\]#+\-.!_>~|<])|[*_~]/g, "$1")
     .trim();
 }
 
@@ -87,7 +76,7 @@ export function allocateWorkspaceHeadingAnchors(
       anchor = `${anchorBase}-${suffix}`;
     }
     usedAnchors.add(anchor);
-    return { anchor, anchorBase, occurrence };
+    return { anchor, occurrence };
   });
 }
 
@@ -146,25 +135,6 @@ export function resolveWorkspaceHeadingAnchorTarget<
   );
 }
 
-function lineRecords(
-  markdown: string,
-): Array<{ text: string; line: number; offset: number; end: number }> {
-  const records: Array<{ text: string; line: number; offset: number; end: number }> = [];
-  let offset = 0;
-  const lines = markdown.split(/\r?\n/);
-  for (let index = 0; index < lines.length; index += 1) {
-    const text = lines[index] ?? "";
-    const newlineLength = markdown.startsWith("\r\n", offset + text.length)
-      ? 2
-      : markdown.startsWith("\n", offset + text.length)
-        ? 1
-        : 0;
-    records.push({ text, line: index + 1, offset, end: offset + text.length + newlineLength });
-    offset += text.length + newlineLength;
-  }
-  return records;
-}
-
 function canBeSetextHeadingText(value: string): boolean {
   // A setext underline can only promote paragraph text. Lines that already
   // open another block (a quote or list item) are not paragraph text at this
@@ -174,13 +144,15 @@ function canBeSetextHeadingText(value: string): boolean {
 }
 
 export function extractWorkspaceHeadings(markdown: string): WorkspaceHeading[] {
-  const lines = lineRecords(markdown);
+  const prefix = leadingFrontmatter(markdown)?.text ?? "";
+  const lines = markdown.slice(prefix.length).split(/\r?\n/);
+  const firstLine = prefix.split("\n").length;
   const pending: PendingHeading[] = [];
   let fence: { marker: "`" | "~"; length: number } | null = null;
 
   for (let index = 0; index < lines.length; index += 1) {
     const row = lines[index]!;
-    const fenceMatch = row.text.match(/^[ \t]{0,3}(`{3,}|~{3,})(.*)$/);
+    const fenceMatch = row.match(/^[ \t]{0,3}(`{3,}|~{3,})(.*)$/);
     if (fenceMatch?.[1]) {
       const marker = fenceMatch[1][0] as "`" | "~";
       const remainder = fenceMatch[2] ?? "";
@@ -201,58 +173,41 @@ export function extractWorkspaceHeadings(markdown: string): WorkspaceHeading[] {
         continue;
       }
     }
-    if (fence || /^(?: {4}|\t)/.test(row.text)) continue;
+    if (fence || /^(?: {4}|\t)/.test(row)) continue;
 
-    const atx = row.text.match(/^[ \t]{0,3}(#{1,6})[ \t]+(.+?)(?:[ \t]+#+[ \t]*)?$/);
+    const atx = row.match(/^[ \t]{0,3}(#{1,6})[ \t]+(.+?)(?:[ \t]+#+[ \t]*)?$/);
     if (atx?.[1] && atx[2]) {
       const text = visibleHeadingText(atx[2]);
       if (text) {
         pending.push({
           text,
           level: atx[1].length,
-          line: row.line,
-          startOffset: row.offset,
-          contentStartOffset: row.end,
+          line: firstLine + index,
         });
       }
       continue;
     }
 
     const underline = lines[index + 1];
-    if (!underline || row.text.trim().length === 0 || !canBeSetextHeadingText(row.text)) continue;
-    const setext = underline.text.match(/^[ \t]{0,3}(=+|-+)[ \t]*$/);
+    if (!underline || row.trim().length === 0 || !canBeSetextHeadingText(row)) continue;
+    const setext = underline.match(/^[ \t]{0,3}(=+|-+)[ \t]*$/);
     if (!setext?.[1]) continue;
-    const text = visibleHeadingText(row.text.trim());
+    const text = visibleHeadingText(row.trim());
     if (!text) continue;
     pending.push({
       text,
       level: setext[1][0] === "=" ? 1 : 2,
-      line: row.line,
-      startOffset: row.offset,
-      contentStartOffset: underline.end,
+      line: firstLine + index,
     });
     index += 1;
   }
 
   const anchors = allocateWorkspaceHeadingAnchors(pending);
-  return pending.map((heading, index) => {
-    const identity = anchors[index]!;
-    const nextBoundary = pending
-      .slice(index + 1)
-      .find((candidate) => candidate.level <= heading.level)?.startOffset;
-    return {
-      ...heading,
-      anchor: identity.anchor,
-      occurrence: identity.occurrence,
-      endOffset: nextBoundary ?? markdown.length,
-    };
-  });
+  return pending.map((heading, index) => ({ ...heading, ...anchors[index]! }));
 }
 
-export function workspaceHeadingRecords(
-  headings: readonly WorkspaceHeading[],
-): WorkspaceHeadingRecord[] {
-  const records: WorkspaceHeadingRecord[] = [];
+export function workspaceHeadingRecords(headings: readonly WorkspaceHeading[]): WorkspaceHeading[] {
+  const records: WorkspaceHeading[] = [];
   for (const heading of headings) {
     if (records.length >= MAX_HEADING_RECORDS) break;
     // An altered anchor would no longer navigate to the real Markdown
@@ -261,34 +216,7 @@ export function workspaceHeadingRecords(
     if (heading.anchor.length > MAX_HEADING_ANCHOR_LENGTH) continue;
     const text = heading.text.slice(0, MAX_HEADING_TEXT_LENGTH).trimEnd();
     if (!text) continue;
-    records.push({
-      text,
-      level: heading.level,
-      anchor: heading.anchor,
-      occurrence: heading.occurrence,
-      line: heading.line,
-    });
+    records.push({ ...heading, text });
   }
   return records;
-}
-
-export function findWorkspaceHeading(
-  headings: readonly WorkspaceHeading[],
-  input: { anchor?: string; text?: string; occurrence?: number },
-): WorkspaceHeading | null {
-  if (input.anchor) {
-    const anchorMatch = resolveWorkspaceHeadingAnchorTarget(headings, {
-      anchor: input.anchor,
-      occurrence: input.occurrence,
-    });
-    if (anchorMatch) return anchorMatch;
-  }
-  if (input.text) {
-    const normalized = input.text.trim().toLocaleLowerCase();
-    const matches = headings.filter(
-      (heading) => heading.text.trim().toLocaleLowerCase() === normalized,
-    );
-    return matches[input.occurrence ?? 0] ?? null;
-  }
-  return null;
 }

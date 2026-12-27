@@ -4,6 +4,7 @@ import { useRef, useState } from "react";
 import type { WorkspaceSummary } from "../ipc/bridgeContract";
 import { bridge } from "./bridge";
 import { ipcErrorMessage } from "./ipcError";
+import { basenameOf, dirnameOf } from "./path";
 import { workspaceName } from "./Titlebar";
 import { ConfirmDialog } from "./ui/ConfirmDialog";
 import { useWorkspaceQuery } from "./workspace/useWorkspaceQuery";
@@ -42,12 +43,12 @@ function UnsentFiles({ action, preview }: { action: EndedCopyAction; preview: En
       </p>
       <ul data-testid="ended-copy-unsent" className="m-0 mt-1 list-none p-0 text-ink">
         {listed.map((path) => {
-          const slash = path.lastIndexOf("/");
+          const folder = dirnameOf(path);
           return (
             // The name comes first, so a long folder never hides it.
             <li key={path} title={path} className="truncate">
-              {path.slice(slash + 1)}
-              {slash > 0 ? <span className="text-muted"> in {path.slice(0, slash)}</span> : null}
+              {basenameOf(path)}
+              {folder ? <span className="text-muted"> in {folder}</span> : null}
             </li>
           );
         })}
@@ -80,9 +81,7 @@ function RecoveryCopies({
 }
 
 function Facts({ action, preview }: { action: EndedCopyAction; preview: EndedCopyPreview }) {
-  const folder = preview.folder.slice(
-    Math.max(preview.folder.lastIndexOf("/"), preview.folder.lastIndexOf("\\")) + 1,
-  );
+  const folder = workspaceName({ rootPath: preview.folder });
   const trash = trashName();
   return (
     <>

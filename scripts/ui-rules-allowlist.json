@@ -96,13 +96,13 @@
       "raw-animate": 1
     },
     "packages/collection-views/src/record/RecordProperties.tsx": {
-      "raw-duration": 2
+      "raw-duration": 1
     },
     "packages/collection-views/src/relation/RelationPicker.tsx": {
       "raw-duration": 3
     },
     "packages/collection-views/src/table/TableView.tsx": {
-      "raw-duration": 4
+      "raw-duration": 3
     },
     "packages/collection-views/src/table/cells.tsx": {
       "raw-duration": 3

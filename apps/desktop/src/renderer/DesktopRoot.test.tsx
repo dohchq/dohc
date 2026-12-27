@@ -118,6 +118,28 @@ afterEach(() => {
 });
 
 describe("DesktopRoot routing and links", () => {
+  it.each([
+    ["darwin", "/", "/Personal", "/Personal"],
+    ["win32", "D:\\", "D:\\Personal", "D:/Personal"],
+    ["win32", "D:/", "D:\\Personal", "D:/Personal"],
+  ])("joins the suggested name to a %s root %s only once", async (platform, root, label, path) => {
+    setup().replace([]);
+    const createLocalWorkspace = vi.fn(async ({ rootPath }: { rootPath: string }) =>
+      workspace(rootPath),
+    );
+    Object.assign(window.dohcDesktop!, {
+      platform,
+      getDefaultWorkspaceRoot: async () => root,
+      createLocalWorkspace,
+    });
+    render(<DesktopRoot />);
+    await screen.findByRole("button", { name: /Change/ });
+    await screen.findByTitle(label);
+    fireEvent.click(screen.getByRole("button", { name: "Create folder and canvas" }));
+    expect(createLocalWorkspace).toHaveBeenCalledWith({ rootPath: path, kind: "personal" });
+    expect((await screen.findByTestId("active-workspace")).textContent).toBe(path);
+  });
+
   it("creates the suggested folder directly and ignores a discarded location change", async () => {
     setup().replace([]);
     const suggestion = deferred<string>();
@@ -167,6 +189,16 @@ describe("DesktopRoot routing and links", () => {
     });
     fireEvent.click(screen.getByTestId("handle-activation"));
     expect(await activation()).toBeNull();
+  });
+
+  it("shows a server link over an unfinished home download", async () => {
+    setup().replace([{ ...workspace("a"), joinBootstrapPending: true }]);
+    Object.assign(window.dohcDesktop!, {
+      takeConnectServerRequest: async () => "https://home.example.test",
+    });
+    render(<DesktopRoot />);
+    await screen.findByText(/The download stopped before this home was ready/);
+    expect(await screen.findByRole("dialog", { name: "Sync and sharing" })).toBeTruthy();
   });
 
   it("routes received shares to SharedWorkspaceView and never CanvasShell", async () => {

@@ -156,8 +156,13 @@ export function NewWorkspaceCard(props: {
     return found;
   }
 
+  // A drive root or filesystem root already has a trailing separator.
+  const rootPath = root
+    ? `${root.replace(isWindows() ? /[\\/]$/u : /\/$/u, "")}/${folderName.trim()}`
+    : null;
+
   async function createWorkspace() {
-    if (!root || !canCreate) return;
+    if (!rootPath || !canCreate) return;
     if (checkName()) {
       nameField.current?.focus();
       return;
@@ -165,7 +170,6 @@ export function NewWorkspaceCard(props: {
     setCreating(true);
     setError(null);
     const request = rootRequests.current();
-    const rootPath = `${root}/${folderName.trim()}`;
     try {
       const workspace = await bridge().createLocalWorkspace({ rootPath, kind: "personal" });
       if (!props.canvasHome || rootRequests.isCurrent(request)) props.onWorkspaceReady(workspace);
@@ -175,7 +179,7 @@ export function NewWorkspaceCard(props: {
     }
   }
 
-  const path = root ? `${displayPath(root)}${isWindows() ? "\\" : "/"}${folderName.trim()}` : null;
+  const path = rootPath && displayPath(rootPath);
 
   if (props.canvasHome) {
     function cancelEdit() {
@@ -448,11 +452,7 @@ export function NewWorkspaceCard(props: {
           </div>
 
           {error ? (
-            <p
-              id="new-workspace-error"
-              role="alert"
-              className="-mt-2 text-xs leading-relaxed text-danger"
-            >
+            <p role="alert" className="-mt-2 text-xs leading-relaxed text-danger">
               {error}
             </p>
           ) : null}

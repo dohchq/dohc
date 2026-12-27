@@ -1,5 +1,5 @@
-import { readFileSync, realpathSync, statSync } from "node:fs";
-import { isAbsolute, resolve } from "node:path";
+import { readFileSync, statSync } from "node:fs";
+import { liveHostConfigChecks } from "./liveHostConfigChecks.js";
 import {
   parseHostControlIdentifier,
   parseHostEpoch,
@@ -9,44 +9,8 @@ import { parseLiveUpdateIdentifier } from "@dohc/live-session-contract/live-upda
 import { parseLiveSettlementConfig } from "./liveSettlementConfig.js";
 import { parseNativeLiveSyncConfig } from "./liveSyncConfig.js";
 
-export function configRecord(
-  value: unknown,
-  keys: string[],
-  optional: string[] = [],
-): Record<string, unknown> {
-  if (
-    !value ||
-    typeof value !== "object" ||
-    Array.isArray(value) ||
-    keys.some((key) => !Object.hasOwn(value, key)) ||
-    Object.keys(value).some((key) => !keys.includes(key) && !optional.includes(key))
-  )
-    throw new TypeError("Invalid device delivery configuration.");
-  return value as Record<string, unknown>;
-}
-function integer(value: unknown, minimum = 1, maximum = 2_147_483_647): number {
-  if (
-    typeof value !== "number" ||
-    !Number.isSafeInteger(value) ||
-    value < minimum ||
-    value > maximum
-  )
-    throw new TypeError("Invalid device delivery limit.");
-  return value;
-}
-function path(value: unknown, directory: boolean): string {
-  if (typeof value !== "string" || !isAbsolute(value) || resolve(value) !== value)
-    throw new TypeError("Device delivery paths must be canonical and absolute.");
-  const actual = realpathSync(value);
-  if (
-    (process.platform === "win32"
-      ? actual.toLowerCase() !== value.toLowerCase()
-      : actual !== value) ||
-    (directory ? !statSync(value).isDirectory() : !statSync(value).isFile())
-  )
-    throw new TypeError("Invalid device delivery path.");
-  return value;
-}
+const { record: configRecord, integer, path } = liveHostConfigChecks("device delivery");
+export { configRecord };
 function read(value: string): unknown {
   const file = path(value, false);
   if (statSync(file).size > 1024 * 1024)

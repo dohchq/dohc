@@ -22,7 +22,7 @@ use serde::{Deserialize, Deserializer, Serialize, Serializer};
 use serde_json::Value;
 use std::sync::{Arc, Mutex, PoisonError};
 
-const SAFE: i64 = 9_007_199_254_740_991;
+use crate::live_object_binding::JAVASCRIPT_MAX_SAFE_INTEGER as SAFE;
 
 mod accepted_history;
 mod publication;
@@ -62,9 +62,7 @@ pub use released_protection::{
 };
 #[cfg(any(test, feature = "test-support"))]
 #[doc(hidden)]
-pub use released_protection::{
-    on_released_tail_reader, released_tail_commitments_on_this_thread, released_tail_scans,
-};
+pub use released_protection::{on_released_tail_reader, released_tail_scans};
 mod budget;
 pub(crate) mod restore_fence;
 mod retirement;
@@ -88,8 +86,8 @@ pub use restore_fence::{
     current_generation as restore_generation, require_generation as require_restore_generation,
 };
 pub use settlement::{
-    moment_renames_from_in, with_retirement_settlement, with_settlement, LiveSettlementAudit,
-    LiveSettlementPublicationState, LiveSettlementResult,
+    is_ydoc_settlement_moment_id, moment_renames_from_in, with_retirement_settlement,
+    with_settlement, LiveSettlementAudit, LiveSettlementPublicationState, LiveSettlementResult,
 };
 
 #[derive(Debug, thiserror::Error)]
@@ -1039,7 +1037,6 @@ pub enum ApplicationResult {
 
 #[derive(Debug)]
 struct Registration {
-    workspace_id: String,
     namespace: String,
     coordinate: ApplicationHostCoordinate,
     binding: LiveObjectBinding,
@@ -1057,7 +1054,6 @@ pub fn initialize_adopted_history_for_test(
     let baseline =
         get_binary_blob(tx, &binding.lineage_claim_id)?.ok_or(ApplicationError::Corrupt)?;
     let held = Registration {
-        workspace_id: binding.workspace_id.clone(),
         namespace: namespace.into(),
         coordinate: ApplicationHostCoordinate {
             host_id: "test-host".into(),
@@ -1152,11 +1148,6 @@ impl RetiredActivations {
     pub fn unless_retired(&self, activation_id: &str, action: impl FnOnce() -> bool) -> bool {
         let retired = self.0.lock().unwrap_or_else(PoisonError::into_inner);
         !retired.contains(activation_id) && action()
-    }
-    /// Whether an [`unless_retired`](Self::unless_retired) action holds the set now.
-    #[cfg(feature = "test-support")]
-    pub fn fenced(&self) -> bool {
-        matches!(self.0.try_lock(), Err(std::sync::TryLockError::WouldBlock))
     }
 }
 /// A captured lifetime. Replacement invalidates every clone of the old handle.
@@ -1276,7 +1267,6 @@ impl ApplicationOwner {
             self.current.remove(index);
         }
         let registration = Registration {
-            workspace_id: self.workspace_id.clone(),
             namespace,
             coordinate,
             binding,
@@ -1634,7 +1624,7 @@ fn invalidate_registration(
     let b = &held.binding;
     let outcome = store.write_with(&NoFaults, |tx| {
             tx.execute("UPDATE live_device_application_bindings SET available=0 WHERE relay_database_namespace=?1 AND workspace_id=?2 AND main_version_id=?3 AND object_id=?4 AND host_id=?5 AND host_epoch=?6 AND instance_id=?7 AND connection_id=?8 AND activation_id IS ?9",
-                params![held.namespace, held.workspace_id, b.main_version_id, b.object_id, c.host_id, c.host_epoch, c.instance_id, c.connection_id, held.activation_id]).map_err(write_sql)?;
+                params![held.namespace, b.workspace_id, b.main_version_id, b.object_id, c.host_id, c.host_epoch, c.instance_id, c.connection_id, held.activation_id]).map_err(write_sql)?;
             Ok::<_, ApplicationError>(())
         })?;
     if matches!(outcome, TxnOutcome::Committed(())) {
@@ -1654,7 +1644,7 @@ impl Drop for ApplicationOwner {
 }
 
 fn require_workspace(tx: &Connection, registration: &Registration) -> Result<(), ApplicationError> {
-    require_binding_workspace(tx, &registration.workspace_id, &registration.binding)
+    require_binding_workspace(tx, &registration.binding)
 }
 
 /// A hosted replica refuses a document its current scope holds but not ready,
@@ -1684,7 +1674,12 @@ pub fn validate_application_binding(
     binding: &LiveObjectBinding,
 ) -> Result<(), ApplicationError> {
     binding.validate_canonical().map_err(invalid)?;
-    store.read_with(|conn| require_binding_workspace(conn, workspace_id, binding))
+    store.read_with(|conn| {
+        if workspace_id != binding.workspace_id {
+            return Err(ApplicationError::WorkspaceMismatch);
+        }
+        require_binding_workspace(conn, binding)
+    })
 }
 
 /// Refuse an activation this binding's registration cannot serve, or one
@@ -1708,12 +1703,9 @@ pub fn validate_registration_activation(
 
 fn require_binding_workspace(
     tx: &Connection,
-    workspace_id: &str,
     binding: &LiveObjectBinding,
 ) -> Result<(), ApplicationError> {
-    if workspace_id != binding.workspace_id {
-        return Err(ApplicationError::WorkspaceMismatch);
-    }
+    let workspace_id = &binding.workspace_id;
     let main: Option<String> = tx
         .query_row(
             "SELECT main_version_id FROM versioned_workspaces WHERE workspace_id=?1",
@@ -1755,8 +1747,23 @@ fn install_binding(tx: &Transaction<'_>, r: &Registration) -> Result<(), Applica
     let b = &r.binding;
     let c = &r.coordinate;
     tx.execute("INSERT INTO live_device_application_bindings (relay_database_namespace,workspace_id,main_version_id,object_id,lineage_claim_id,current_path,selector_paths_json,restore_fence_generation,host_id,host_epoch,instance_id,connection_id,available,activation_id) VALUES (?1,?2,?3,?4,?5,?6,?7,?8,?9,?10,?11,?12,1,?13) ON CONFLICT(relay_database_namespace,workspace_id,main_version_id,object_id) DO UPDATE SET lineage_claim_id=excluded.lineage_claim_id,current_path=excluded.current_path,selector_paths_json=excluded.selector_paths_json,restore_fence_generation=excluded.restore_fence_generation,host_id=excluded.host_id,host_epoch=excluded.host_epoch,instance_id=excluded.instance_id,connection_id=excluded.connection_id,available=1,activation_id=excluded.activation_id",
-        params![r.namespace,r.workspace_id,b.main_version_id,b.object_id,b.lineage_claim_id,b.current_path,serde_json::to_string(&b.selector_paths).map_err(|_| invalid("selector JSON"))?,b.restore_fence_generation,c.host_id,c.host_epoch,c.instance_id,c.connection_id,r.activation_id]).map_err(write_sql)?;
+        params![r.namespace,b.workspace_id,b.main_version_id,b.object_id,b.lineage_claim_id,b.current_path,serde_json::to_string(&b.selector_paths).map_err(|_| invalid("selector JSON"))?,b.restore_fence_generation,c.host_id,c.host_epoch,c.instance_id,c.connection_id,r.activation_id]).map_err(write_sql)?;
     Ok(())
+}
+
+fn binding_is_current(conn: &Connection, held: &Registration) -> Result<bool, ApplicationError> {
+    Ok(
+        read_binding(conn, held)?.is_some_and(|(binding, coordinate, available)| {
+            available && binding == held.binding && coordinate == held.coordinate
+        }),
+    )
+}
+
+fn marker_matches_binding(marker: &durable::Marker, b: &LiveObjectBinding) -> bool {
+    marker.regime == Regime::Replicated
+        && marker.lineage_claim_status == durable::LineageClaimStatus::Exact
+        && marker.lineage_claim_id.as_deref() == Some(&b.lineage_claim_id)
+        && marker.path.as_deref() == Some(&b.current_path)
 }
 
 fn read_binding(
@@ -1765,9 +1772,9 @@ fn read_binding(
 ) -> Result<Option<(LiveObjectBinding, ApplicationHostCoordinate, bool)>, ApplicationError> {
     let b = &r.binding;
     conn.query_row("SELECT lineage_claim_id,current_path,selector_paths_json,restore_fence_generation,host_id,host_epoch,instance_id,connection_id,available FROM live_device_application_bindings WHERE relay_database_namespace=?1 AND workspace_id=?2 AND main_version_id=?3 AND object_id=?4",
-        params![r.namespace,r.workspace_id,b.main_version_id,b.object_id], |row| {
+        params![r.namespace,b.workspace_id,b.main_version_id,b.object_id], |row| {
             let selectors: String = row.get(2)?;
-            let binding = LiveObjectBinding { workspace_id:r.workspace_id.clone(),main_version_id:b.main_version_id.clone(),object_id:b.object_id.clone(),lineage_claim_id:row.get(0)?,current_path:row.get(1)?,selector_paths:serde_json::from_str(&selectors).map_err(|e| rusqlite::Error::FromSqlConversionFailure(2,rusqlite::types::Type::Text,Box::new(e)))?,restore_fence_generation:row.get(3)? };
+            let binding = LiveObjectBinding { workspace_id:b.workspace_id.clone(),main_version_id:b.main_version_id.clone(),object_id:b.object_id.clone(),lineage_claim_id:row.get(0)?,current_path:row.get(1)?,selector_paths:serde_json::from_str(&selectors).map_err(|e| rusqlite::Error::FromSqlConversionFailure(2,rusqlite::types::Type::Text,Box::new(e)))?,restore_fence_generation:row.get(3)? };
             let coordinate = ApplicationHostCoordinate { host_id:row.get(4)?,host_epoch:row.get(5)?,instance_id:row.get(6)?,connection_id:row.get(7)? };
             let available: i64 = row.get(8)?;
             Ok((binding,coordinate,available))
@@ -1848,7 +1855,7 @@ pub fn apply_committed_with_settlement_limit(
         .lock()
         .map_err(|_| ApplicationError::Interrupted)?;
     let b = &event.metadata.accepted.binding;
-    if b.workspace_id != held.workspace_id {
+    if b.workspace_id != held.binding.workspace_id {
         return Err(ApplicationError::WorkspaceMismatch);
     }
     if !held.live {
@@ -1868,12 +1875,7 @@ pub fn apply_committed_with_settlement_limit(
                     ApplicationPending::BindingMismatch,
                 ));
             }
-            let Some((binding, coordinate, available)) = read_binding(tx, &held)? else {
-                return Ok(ApplicationResult::Pending(
-                    ApplicationPending::ApplicabilityUnavailable,
-                ));
-            };
-            if !available || coordinate != held.coordinate || binding != held.binding {
+            if !binding_is_current(tx, &held)? {
                 return Ok(ApplicationResult::Pending(
                     ApplicationPending::ApplicabilityUnavailable,
                 ));
@@ -1884,11 +1886,7 @@ pub fn apply_committed_with_settlement_limit(
                     ApplicationPending::BaselineUnavailable,
                 ));
             };
-            if marker.regime != Regime::Replicated
-                || marker.lineage_claim_status != durable::LineageClaimStatus::Exact
-                || marker.lineage_claim_id.as_deref() != Some(&b.lineage_claim_id)
-                || marker.path.as_deref() != Some(&b.current_path)
-            {
+            if !marker_matches_binding(&marker, b) {
                 return Ok(ApplicationResult::Pending(
                     ApplicationPending::BindingMismatch,
                 ));
@@ -2033,8 +2031,7 @@ pub fn apply_committed_with_settlement_limit(
             if let Some(max) = max_applications {
                 let owed_audits = crate::markdown_write_obligations::pending_in(tx, &key.workspace_id)?
                     .into_iter().filter(|owed| owed.key == key && owed.kind == crate::markdown_write_obligations::Kind::AuditedSettle)
-                    .map(|owed| serde_json::from_value::<crate::markdown_write_obligations::AuditedRetry>(owed.retry_inputs)
-                        .map_err(|_| ApplicationError::Corrupt))
+                    .map(|owed| owed.audited_retry().map_err(|_| ApplicationError::Corrupt))
                     .collect::<Result<Vec<_>, _>>()?;
                 if owed_audits.iter().any(|retry| retry.namespace == held.namespace
                     && retry.binding.lineage_claim_id == b.lineage_claim_id
@@ -2111,7 +2108,6 @@ pub fn apply_committed_with_settlement_limit(
                 tx,
                 &key,
                 &event.update_bytes,
-                true,
                 native_actor.and_then(|(actor, _)| actor.as_deref()),
                 native_actor.and_then(|(_, attribution)| attribution.as_ref()),
                 true,
@@ -2163,7 +2159,7 @@ pub fn apply_committed_with_settlement_limit(
             compaction_due = append.seq.max(marker.head_update_seq) - marker.head_snapshot_seq
                 >= i64::from(DEFAULT_COMPACTION_THRESHOLD);
             // Content dedupe bypasses the append's parity gate. Always reconstruct.
-            if durable::load_doc_in(tx, &key)?.has_missing_updates() {
+            if durable::load_doc_in(tx, &key)?.has_pending_dependencies() {
                 return Err(TransactionError::DependenciesUnresolved);
             }
             integer(append.seq, 1, SAFE)?;
@@ -2702,19 +2698,7 @@ mod tests {
     use dohc_engine_storage::put_binary_blob_with_sha;
     use dohc_test_scratch::ScratchDir;
 
-    struct Crash(dohc_engine_storage::FaultPoint);
-    impl FaultInjector for Crash {
-        fn poll(&self, point: dohc_engine_storage::FaultPoint) -> dohc_engine_storage::FaultAction {
-            if point == self.0 {
-                dohc_engine_storage::FaultAction::Crash
-            } else {
-                dohc_engine_storage::FaultAction::Continue
-            }
-        }
-    }
-
-    fn shared_parser(name: &str, mut input: Value) -> Result<Value, ApplicationError> {
-        normalize_json_integers(&mut input);
+    fn shared_parser(name: &str, input: Value) -> Result<Value, ApplicationError> {
         let output = match name {
             "parseAdmittedLiveUpdateMetadata" => {
                 serde_json::to_value(parse_admitted_metadata(input)?)
@@ -2919,15 +2903,21 @@ mod tests {
             tx.execute("INSERT INTO file_objects (workspace_id,object_id,created_at_ms) VALUES ('workspace-1','object-1',0)",[]).unwrap();
             Ok::<_,StorageError>(())
         }).unwrap();
-        durable::ensure_marker(
-            &mut store,
-            &key(),
-            ContentKind::Plaintext,
-            Regime::Replicated,
-            &NoFaults,
-            0,
-        )
-        .unwrap();
+        registered(dir, store, ContentKind::Plaintext)
+    }
+
+    fn registered(
+        dir: ScratchDir,
+        mut store: EngineStore,
+        kind: ContentKind,
+    ) -> (
+        ScratchDir,
+        EngineStore,
+        WriterDocCache,
+        ApplicationOwner,
+        ApplicationHandle,
+    ) {
+        durable::ensure_marker(&mut store, &key(), kind, Regime::Replicated, &NoFaults, 0).unwrap();
         store.write_with(&NoFaults, |tx| {
             put_binary_blob_with_sha(tx,&Ydoc::wire().encode_full_state(),&binding().lineage_claim_id).unwrap();
             tx.execute("UPDATE ydoc_docs SET lineage_claim_id=?1,lineage_claim_status='exact',path='notes/a.md'",[binding().lineage_claim_id]).unwrap();
@@ -3122,7 +3112,7 @@ mod tests {
                     &mut cache,
                     &handle,
                     update.clone(),
-                    &Crash(point),
+                    dohc_engine_testkit::ScriptedFaults::crash_at(point).as_ref(),
                     100_000_000,
                     |_, _, _, _| Ok(())
                 ),
@@ -3209,32 +3199,7 @@ mod tests {
                 )
             })
             .unwrap();
-        durable::ensure_marker(
-            &mut store,
-            &key(),
-            ContentKind::Richdoc,
-            Regime::Replicated,
-            &NoFaults,
-            0,
-        )
-        .unwrap();
-        store.write_with(&NoFaults, |tx| {
-            put_binary_blob_with_sha(tx,&Ydoc::wire().encode_full_state(),&binding().lineage_claim_id).unwrap();
-            tx.execute("UPDATE ydoc_docs SET lineage_claim_id=?1,lineage_claim_status='exact',path='notes/a.md'",[binding().lineage_claim_id]).unwrap();
-            Ok::<_,StorageError>(())
-        }).unwrap();
-        let mut owner = ApplicationOwner::new("workspace-1".into()).unwrap();
-        let handle = owner
-            .register(
-                &mut store,
-                "relay-A".into(),
-                coordinate("connection-1"),
-                binding(),
-            )
-            .unwrap();
-        let cache = WriterDocCache::new();
-
-        (dir, store, cache, owner, handle)
+        registered(dir, store, ContentKind::Richdoc)
     }
 
     fn account_frame(
@@ -3276,34 +3241,13 @@ mod tests {
         )).unwrap()
     }
 
-    fn link_frame(delivery: &str, cursor: i64, bytes: Vec<u8>) -> AdmittedLiveUpdate {
-        let mut update = account_frame(delivery, cursor, bytes, false);
-        update.metadata.accepted.authority = ServerDerivedLiveUpdateAuthority::Link {
-            principal_id: "private-holder-1".into(),
-            grant_id: "link-1".into(),
-            grant_generation: 2,
-        };
-        update.metadata.author_snapshot = Some(vec![LiveAuthorEntry::Link {
-            public_principal_id: "public-holder-1".into(),
-            label: "Self claimed".into(),
-        }]);
-        update
-    }
-
-    fn removals_merging(
-        order: &[&str],
-        line: Vec<u8>,
-        typed: Vec<u8>,
-        own: Vec<u8>,
-        deleted: Vec<u8>,
-    ) -> Vec<(String, Option<String>, bool)> {
+    fn assert_no_merge_removals(order: &[&str], line: Vec<u8>, typed: Vec<u8>, deleted: Vec<u8>) {
         let (_dir, mut store, mut cache, _owner, handle) = field_history_fixture();
         let relay = Ydoc::with_client_id(9);
         let mut frames = vec![("line", line)];
         for name in order {
             let bytes = match *name {
                 "typed" => typed.clone(),
-                "own" => own.clone(),
                 "deleted" => deleted.clone(),
                 other => panic!("no frame {other}"),
             };
@@ -3329,23 +3273,7 @@ mod tests {
         let removals = store
             .read_with(|conn| dohc_engine_domain::merge_removals_in(conn, "workspace-1"))
             .unwrap();
-        removals
-            .into_iter()
-            .map(|removal| {
-                let author: Option<String> = store
-                    .read_with(|conn| {
-                        conn.query_row(
-                            "SELECT author_json FROM moments WHERE moment_id=?1",
-                            [&removal.moment_id],
-                            |row| row.get(0),
-                        )
-                    })
-                    .unwrap();
-                assert_eq!(removal.object_id, "object-1");
-                assert_eq!(removal.author_known, author.is_some());
-                (removal.quote, author, removal.author_known)
-            })
-            .collect()
+        assert!(removals.is_empty());
     }
 
     #[test]
@@ -3380,43 +3308,8 @@ mod tests {
             let read = merged.project(ContentKind::Richdoc).unwrap().content;
             assert!(read.contains("world") && read.contains("Keep"), "{read:?}");
             assert!(!read.contains("Hello"), "{read:?}");
-            let removals = removals_merging(
-                &order,
-                line.clone(),
-                typed.clone(),
-                Vec::new(),
-                deleted.clone(),
-            );
-            assert_eq!(removals, vec![]);
+            assert_no_merge_removals(&order, line.clone(), typed.clone(), deleted.clone());
         }
-    }
-
-    #[test]
-    #[ignore = "manual per-frame timing, 30 accepted link field edits"]
-    fn field_history_link_frame_cost() {
-        let (_dir, mut store, mut cache, _owner, handle) = field_history_fixture();
-        let source = Ydoc::wire();
-        let mut samples = Vec::new();
-        for cursor in 1..=35 {
-            let update = link_frame(
-                &format!("cost-{cursor}"),
-                cursor,
-                source
-                    .frontmatter_set("status", &format!("value-{cursor}"))
-                    .unwrap(),
-            );
-            let start = std::time::Instant::now();
-            ack(apply(&mut store, &mut cache, &handle, update));
-            if cursor > 5 {
-                samples.push(start.elapsed().as_nanos());
-            }
-        }
-        samples.sort_unstable();
-        println!(
-            "field_history_link_frame_cost: n={} median_ns={}",
-            samples.len(),
-            (samples[14] + samples[15]) / 2
-        );
     }
 
     #[test]
@@ -3471,34 +3364,5 @@ mod tests {
             ack(apply(&mut store, &mut cache, &handle, update));
             assert_eq!(newest_field_author(&store), (None, None, None), "{kind}");
         }
-    }
-
-    #[test]
-    #[ignore = "manual per-frame timing, 30 accepted field edits"]
-    fn field_history_frame_cost() {
-        let (_dir, mut store, mut cache, _owner, handle) = field_history_fixture();
-        let source = Ydoc::wire();
-        let mut samples = Vec::new();
-        for cursor in 1..=35 {
-            let update = account_frame(
-                &format!("cost-{cursor}"),
-                cursor,
-                source
-                    .frontmatter_set("status", &format!("value-{cursor}"))
-                    .unwrap(),
-                true,
-            );
-            let start = std::time::Instant::now();
-            ack(apply(&mut store, &mut cache, &handle, update));
-            if cursor > 5 {
-                samples.push(start.elapsed().as_nanos());
-            }
-        }
-        samples.sort_unstable();
-        println!(
-            "field_history_frame_cost: n={} median_ns={}",
-            samples.len(),
-            (samples[14] + samples[15]) / 2
-        );
     }
 }

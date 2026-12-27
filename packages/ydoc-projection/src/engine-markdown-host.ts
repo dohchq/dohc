@@ -5,8 +5,9 @@ import { createEngineMarkdownReader, type EngineMarkdownProof } from "./engine-m
 import type { LiveMarkdownRegistrationInput } from "./liveDocumentValidation.js";
 import { checkMarkdownWitness } from "./lossy-markdown.js";
 
-const CHUNK = 65536,
-  UPDATE = 20 * 1024 * 1024;
+import { MAX_UPDATE_BYTES } from "./orderedLiveUpdateCut.js";
+
+const CHUNK = 65536;
 const sha = (bytes: Uint8Array) => createHash("sha256").update(bytes).digest("hex");
 const reader = createEngineMarkdownReader(WORKER_LIVE_VALIDATION_POLICY);
 function requireWire(ok: unknown): asserts ok {
@@ -190,7 +191,7 @@ export async function runEngineMarkdownHost() {
           typeof r.currentPath === "string",
       );
       const sourceDeclaration = declaration(r.source, LIVE_MARKDOWN_MAX_BYTES),
-        checkpointDeclaration = declaration(r.checkpoint, UPDATE);
+        checkpointDeclaration = declaration(r.checkpoint, MAX_UPDATE_BYTES);
       const source = await readBlob(1, sourceDeclaration),
         checkpoint = await readBlob(2, checkpointDeclaration);
       // An explicit end control catches surplus chunks before running the parser.
@@ -224,7 +225,6 @@ export async function runEngineMarkdownHost() {
       }
       if (r.method !== "prove") {
         const result = reader.construct({ ...input, nativeFold: r.method === "construct-fold" });
-        if (result.kind === "accepted") requireWire(result.delta instanceof Uint8Array);
         await respond(result, result.kind === "accepted" ? result.delta : new Uint8Array());
       } else await respond(reader.prove(input), new Uint8Array());
     }

@@ -39,23 +39,19 @@ fn admission(store: &mut EngineStore, text: &str) -> CaptureLineage {
     outcome
 }
 
-fn no_activation(store: &EngineStore) {
-    let activations: i64 = store
-        .read_with(|conn| {
-            conn.query_row("SELECT COUNT(*) FROM live_owner_activations", [], |row| {
-                row.get(0)
-            })
-        })
-        .unwrap();
-    assert_eq!(activations, 0, "the desktop's shape has no activation");
-}
-
 /// The owner's binding with nothing pending: its own text is not held, and
 /// bytes from outside are.
 #[test]
 fn a_bound_note_holds_an_outside_change_and_not_its_own_text() {
     let mut owner = restore_owner();
-    no_activation(&owner.store);
+    assert_eq!(
+        owner
+            .store
+            .table_row_count("live_owner_activations")
+            .unwrap(),
+        0,
+        "the desktop's shape has no activation"
+    );
     let initial = owner.initial_text.clone();
     assert_ne!(
         admission(&mut owner.store, &initial),

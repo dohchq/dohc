@@ -103,6 +103,23 @@ it("adopts a keyed restore only once its publication is confirmed", async () => 
     }),
   };
   expect(await findRestoreReceipt(engine, original, key)).toBeNull();
+  const undo = { requireSettled: true };
+  const withNewerRow = (syncRecordOnly: boolean) => ({
+    ...engine,
+    listMoments: async ({ beforeMomentOrder }: { beforeMomentOrder?: number }) =>
+      beforeMomentOrder === undefined
+        ? {
+            moments: [{ ...original, id: "newer", momentOrder: 3, syncRecordOnly }],
+            nextBeforeMomentOrder: 3,
+            latestMomentOrder: 3,
+          }
+        : engine.listMoments(),
+  });
+  await expect(findRestoreReceipt(withNewerRow(true), original, key, undo)).rejects.toThrow(
+    original.path,
+  );
+  expect(await findRestoreReceipt(withNewerRow(false), original, key, undo)).toBeNull();
+  expect(await findRestoreReceipt(engine, original, "unwritten", undo)).toBeNull();
   expect(publicationApplied).toHaveBeenCalledWith({
     workspaceId: "workspace",
     requestId: key,

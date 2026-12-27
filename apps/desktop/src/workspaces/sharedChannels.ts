@@ -5,7 +5,6 @@ import {
   SharedChannelReadOnlyError,
   type PullSharedChannelResult,
   type PushSharedChannelResult,
-  type SyncRelayConnection,
 } from "@dohc/workspace-contracts/relay";
 import {
   RELAY_API_VERSION,
@@ -49,7 +48,6 @@ const COLLECTION_POST_ANSWER_MS = 35_000;
 export function relayFetchWithTimeout(
   timeoutMs: number,
   baseFetch: typeof fetch = fetch,
-  answerMs = COLLECTION_POST_ANSWER_MS,
 ): typeof fetch {
   const request = relayApiFetch(baseFetch);
   return async (input, init) => {
@@ -72,7 +70,7 @@ export function relayFetchWithTimeout(
       clearTimeout(timer);
       timer = setTimeout(
         () => deadline.abort(new TypeError("The server did not answer in time.")),
-        read || change ? timeoutMs : answerMs,
+        read || change ? timeoutMs : COLLECTION_POST_ANSWER_MS,
       );
       timer.unref?.();
     };
@@ -189,7 +187,7 @@ export function relayApiFetch(baseFetch: typeof fetch = fetch): typeof fetch {
 // one answer each. Nothing about the size of the array reaches the caller.
 //
 // Tombstones therefore stay. An ended row is the write gate —
-// assertSharedChannelWritable reads it to keep a revoked channel's local copy
+// assertJoinedChannelWritable reads it to keep a revoked channel's local copy
 // read-only, and the sharing surface reads it to keep the invitation on offer
 // so Leave has a reverse path. Reaping one would re-open writes into a channel
 // whose share is gone.
@@ -294,19 +292,20 @@ interface SharedChannelTargetInput {
   target: { channelId: string } | { threadId: string };
 }
 
+export async function channelIdOf(
+  { workspaceId, store }: Pick<SharedChannelTargetInput, "workspaceId" | "store">,
+  target: SharedChannelTargetInput["target"],
+) {
+  return "channelId" in target
+    ? target.channelId
+    : store.findThreadChannelId({ workspaceId, threadId: target.threadId });
+}
+
 export async function joinedSharedChannelForTarget(
   input: SharedChannelTargetInput,
 ): Promise<JoinedSharedChannel | null> {
   if ((input.sharedChannels?.length ?? 0) === 0) return null;
-  let channelId: string | null;
-  if ("channelId" in input.target) {
-    channelId = input.target.channelId;
-  } else {
-    channelId = await input.store.findThreadChannelId({
-      workspaceId: input.workspaceId,
-      threadId: input.target.threadId,
-    });
-  }
+  const channelId = await channelIdOf(input, input.target);
   if (!channelId) return null;
   const wireId = await input.store.getChannelWireId({
     workspaceId: input.workspaceId,
@@ -327,10 +326,6 @@ export function joinedSharedChannelForWireId(
     matching[0] ??
     null
   );
-}
-
-export async function assertSharedChannelWritable(input: SharedChannelTargetInput): Promise<void> {
-  assertJoinedChannelWritable(await joinedSharedChannelForTarget(input));
 }
 
 export function assertJoinedChannelWritable(channel: JoinedSharedChannel | null): void {
@@ -361,9 +356,9 @@ export const SHARED_CHANNEL_SYNC_PASS_ROWS = 16;
 // repeats only when the remainder changes.
 export function createPassCoverageReporter(
   report: (message: string) => void,
-): (input: { workspaceId: string; live: number; uncovered: number; passRows: number }) => void {
+): (input: { workspaceId: string; live: number; uncovered: number }) => void {
   const reported = new Map<string, number>();
-  return ({ workspaceId, live, uncovered, passRows }) => {
+  return ({ workspaceId, live, uncovered }) => {
     if (uncovered <= 0) {
       reported.delete(workspaceId);
       return;
@@ -372,7 +367,7 @@ export function createPassCoverageReporter(
     reported.set(workspaceId, uncovered);
     report(
       `[desktop] shared channel sync covered ${live - uncovered} of ${live} joined channels this pass ` +
-        `(limit SHARED_CHANNEL_SYNC_PASS_ROWS=${passRows} rotation rows/pass, plus 1 row for a channel ` +
+        `(limit SHARED_CHANNEL_SYNC_PASS_ROWS=${SHARED_CHANNEL_SYNC_PASS_ROWS} rotation rows/pass, plus 1 row for a channel ` +
         `a write named); ${uncovered} resume on the next pass.`,
     );
   };
@@ -400,9 +395,6 @@ export interface SyncJoinedSharedChannelsResult {
 }
 
 export async function syncJoinedSharedChannels(input: {
-  rootDir: string;
-  workspaceId: string;
-  relay: SyncRelayConnection;
   // The rows this pass may sync: live, and syncable by the current account.
   channels: readonly JoinedSharedChannel[];
   // Every row the workspace has ever joined, in registry order, tombstones
@@ -417,22 +409,13 @@ export async function syncJoinedSharedChannels(input: {
   // in a queue, and a revoke plus re-grant replaces the share id while it does.
   priorityChannelWireId?: string;
   pull: (input: {
-    rootDir: string;
-    workspaceId: string;
-    relay: SyncRelayConnection;
     shareId: string;
     channelWireId: string;
     // The pull calls this after each page it applied, so a failure on a
     // later page still reports the change.
     onApplied: () => void;
   }) => Promise<PullSharedChannelResult>;
-  push: (input: {
-    rootDir: string;
-    workspaceId: string;
-    relay: SyncRelayConnection;
-    shareId: string;
-    channelWireId: string;
-  }) => Promise<PushSharedChannelResult>;
+  push: (input: { shareId: string; channelWireId: string }) => Promise<PushSharedChannelResult>;
 }): Promise<SyncJoinedSharedChannelsResult> {
   const { pull, push } = input;
   const endedShareIds: string[] = [];
@@ -485,9 +468,6 @@ export async function syncJoinedSharedChannels(input: {
     rotation.at(-1)?.channelWireId ?? input.resumeAfterChannelWireId ?? null;
   for (const channel of covered) {
     const target = {
-      rootDir: input.rootDir,
-      workspaceId: input.workspaceId,
-      relay: input.relay,
       shareId: channel.shareId,
       channelWireId: channel.channelWireId,
     };

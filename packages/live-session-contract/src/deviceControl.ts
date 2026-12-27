@@ -3,50 +3,50 @@ import { parseHostControlIdentifier, parseHostEpoch, type HostEpoch } from "./ho
 export const DEVICE_CONTROL_PATH = "/api/device-control";
 export const DEVICE_CONTROL_PROTOCOL = "dohc-device-control-v1";
 
-export interface DeviceControlLimits {
-  readonly maxConnections: number;
-  readonly maxHeaderBytes: number;
-  readonly maxCredentialBytes: number;
-  readonly maxPayloadBytes: number;
-  readonly maxPendingBytes: number;
-  readonly maxFragments: number;
-  readonly maxBufferedChunks: number;
-  readonly handshakeTimeoutMs: number;
-  readonly heartbeatIntervalMs: number;
-  readonly heartbeatTimeoutMs: number;
-  readonly closeTimeoutMs: number;
+const limitNames = [
+  "maxConnections",
+  "maxHeaderBytes",
+  "maxCredentialBytes",
+  "maxPayloadBytes",
+  "maxPendingBytes",
+  "maxFragments",
+  "maxBufferedChunks",
+  "handshakeTimeoutMs",
+  "heartbeatIntervalMs",
+  "heartbeatTimeoutMs",
+  "closeTimeoutMs",
+] as const;
+
+export type DeviceControlLimits = Readonly<Record<(typeof limitNames)[number], number>>;
+
+function fields(value: unknown, names: readonly string[], message: string) {
+  if (
+    value === null ||
+    typeof value !== "object" ||
+    Array.isArray(value) ||
+    Object.keys(value).length !== names.length ||
+    names.some((name) => !Object.hasOwn(value, name))
+  )
+    throw new TypeError(message);
+  return value as Record<string, unknown>;
+}
+
+function positiveLimit(value: unknown): value is number {
+  return (
+    typeof value === "number" && Number.isSafeInteger(value) && value > 0 && value <= 2_147_483_647
+  );
 }
 
 export function parseDeviceControlLimits(value: unknown): DeviceControlLimits {
-  if (value === null || typeof value !== "object" || Array.isArray(value))
-    throw new TypeError("Invalid device control limits.");
-  const record = value as Record<string, unknown>;
-  const names = [
-    "maxConnections",
-    "maxHeaderBytes",
-    "maxCredentialBytes",
-    "maxPayloadBytes",
-    "maxPendingBytes",
-    "maxFragments",
-    "maxBufferedChunks",
-    "handshakeTimeoutMs",
-    "heartbeatIntervalMs",
-    "heartbeatTimeoutMs",
-    "closeTimeoutMs",
-  ] as const;
-  if (
-    Object.keys(record).length !== names.length ||
-    names.some(
-      (name) =>
-        !Number.isSafeInteger(record[name]) ||
-        (record[name] as number) <= 0 ||
-        (record[name] as number) > 2_147_483_647,
-    )
-  )
-    throw new TypeError("Invalid device control limits.");
+  const message = "Invalid device control limits.";
+  const record = fields(value, limitNames, message);
   const limits = Object.fromEntries(
-    names.map((name) => [name, record[name]]),
-  ) as unknown as DeviceControlLimits;
+    limitNames.map((name) => {
+      const limit = record[name];
+      if (!positiveLimit(limit)) throw new TypeError(message);
+      return [name, limit];
+    }),
+  ) as DeviceControlLimits;
   if (
     limits.maxCredentialBytes > limits.maxHeaderBytes ||
     limits.maxPayloadBytes + 16 > limits.maxPendingBytes ||
@@ -66,14 +66,12 @@ export interface DeviceControlRegistration {
 }
 
 export function parseDeviceControlRegistration(value: unknown): DeviceControlRegistration {
-  if (value === null || typeof value !== "object" || Array.isArray(value))
-    throw new TypeError("Invalid control registration.");
-  const record = value as Record<string, unknown>;
-  if (
-    Object.keys(record).sort().join(",") !== "connectionId,hostEpoch,hostId,instanceId,mode,type" ||
-    record.type !== "registered" ||
-    record.mode !== "device"
-  )
+  const record = fields(
+    value,
+    ["connectionId", "hostEpoch", "hostId", "instanceId", "mode", "type"],
+    "Invalid control registration.",
+  );
+  if (record.type !== "registered" || record.mode !== "device")
     throw new TypeError("Invalid control registration.");
   return Object.freeze({
     type: "registered",
@@ -95,26 +93,28 @@ export interface DeviceLiveHostStart {
 }
 
 export function parseDeviceLiveHostStart(value: unknown): DeviceLiveHostStart {
-  if (!value || typeof value !== "object" || Array.isArray(value))
-    throw new TypeError("Invalid live host start.");
-  const row = value as Record<string, unknown>;
+  const row = fields(
+    value,
+    ["authToken", "host", "receive", "relayNamespace", "type", "version"],
+    "Invalid live host start.",
+  );
   if (
-    Object.keys(row).sort().join() !== "authToken,host,receive,relayNamespace,type,version" ||
     row.type !== "liveHost.start" ||
     row.version !== 1 ||
     typeof row.authToken !== "string" ||
-    !/^[A-Za-z0-9_-]{43}$/.test(row.authToken) ||
-    !row.host ||
-    typeof row.host !== "object" ||
-    Array.isArray(row.host) ||
-    Object.keys(row.host).sort().join() !== "connectionId,hostEpoch,hostId,instanceId"
+    !/^[A-Za-z0-9_-]{43}$/.test(row.authToken)
   )
     throw new TypeError("Invalid live host start.");
+  const hostFields = fields(
+    row.host,
+    ["connectionId", "hostEpoch", "hostId", "instanceId"],
+    "Invalid live host start.",
+  );
   const {
     type: _type,
     mode: _mode,
     ...host
-  } = parseDeviceControlRegistration({ ...row.host, type: "registered", mode: "device" });
+  } = parseDeviceControlRegistration({ ...hostFields, type: "registered", mode: "device" });
   return Object.freeze({
     type: "liveHost.start",
     version: 1,
@@ -130,19 +130,14 @@ export interface DeviceLiveHostReceive {
   readonly maxPendingBytes: number;
 }
 export function parseDeviceLiveHostReceive(value: unknown): DeviceLiveHostReceive {
+  const row = fields(
+    value,
+    ["maxPayloadBytes", "maxPendingBytes"],
+    "Invalid device receive window.",
+  );
   if (
-    !value ||
-    typeof value !== "object" ||
-    Array.isArray(value) ||
-    Object.keys(value).sort().join() !== "maxPayloadBytes,maxPendingBytes"
-  ) {
-    throw new TypeError("Invalid device receive window.");
-  }
-  const row = value as DeviceLiveHostReceive;
-  if (
-    ![row.maxPayloadBytes, row.maxPendingBytes].every(
-      (n) => Number.isSafeInteger(n) && n > 0 && n <= 2_147_483_647,
-    ) ||
+    !positiveLimit(row.maxPayloadBytes) ||
+    !positiveLimit(row.maxPendingBytes) ||
     row.maxPayloadBytes + 16 > row.maxPendingBytes
   )
     throw new TypeError("Invalid device receive window.");
@@ -165,34 +160,21 @@ export function parseDeviceLiveHostTransport(value: unknown): {
   readonly version: 1;
   readonly receive: DeviceLiveHostReceive;
 } {
-  if (
-    !value ||
-    typeof value !== "object" ||
-    Array.isArray(value) ||
-    Object.keys(value).sort().join() !== "receive,type,version" ||
-    (value as Record<string, unknown>).type !== "liveHost.transport" ||
-    (value as Record<string, unknown>).version !== 1
-  ) {
+  const row = fields(value, ["receive", "type", "version"], "Invalid live host transport.");
+  if (row.type !== "liveHost.transport" || row.version !== 1)
     throw new TypeError("Invalid live host transport.");
-  }
   return Object.freeze({
     type: "liveHost.transport",
     version: 1,
-    receive: parseDeviceLiveHostReceive((value as Record<string, unknown>).receive),
+    receive: parseDeviceLiveHostReceive(row.receive),
   });
 }
 
 export function parseDeviceLiveHostCredit(value: unknown): number {
-  if (
-    !value ||
-    typeof value !== "object" ||
-    Array.isArray(value) ||
-    Object.keys(value).sort().join() !== "receivedBytes,type,version" ||
-    (value as Record<string, unknown>).type !== "liveHost.credit" ||
-    (value as Record<string, unknown>).version !== 1
-  )
+  const row = fields(value, ["receivedBytes", "type", "version"], "Invalid device credit.");
+  if (row.type !== "liveHost.credit" || row.version !== 1)
     throw new TypeError("Invalid device credit.");
-  const total = (value as Record<string, unknown>).receivedBytes;
+  const total = row.receivedBytes;
   if (typeof total !== "number" || !Number.isSafeInteger(total) || total <= 0)
     throw new TypeError("Invalid device credit.");
   return total;

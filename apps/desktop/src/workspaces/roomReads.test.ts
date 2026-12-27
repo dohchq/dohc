@@ -217,33 +217,33 @@ describe("a Room run's chat reads", () => {
     expect((await store.listAgentUnreadThreads(W, UNNAMED))[0]!.title).toBe(`Fair · ${HEADING}`);
   });
 
-  it.each(["chat"] as const)(
-    "reads a received canvas's Room that way, a Group of type %s whose copy records no folder",
-    async (type) => {
-      const view = {
-        shareView: {
-          shareId: "share-canvas",
-          grantedSelector: {
-            paths: ["canvas-22222222-2222-4222-8222-222222222222"],
-            versionId: null,
-            access: "comment",
-          },
+  it("reads a received canvas's Room as a Group chat whose copy records no folder", async () => {
+    const view = {
+      shareView: {
+        shareId: "share-canvas",
+        grantedSelector: {
+          paths: ["canvas-22222222-2222-4222-8222-222222222222"],
+          versionId: null,
+          access: "comment",
         },
-        roster: null,
-      } as unknown as RoomWorkspace;
-      const { raw, store, visible } = fixture(view);
-      const listed = await raw.listChannels();
-      raw.listChannels.mockResolvedValue(
-        listed.map(({ folderPath: _, ...channel }) => ({ ...channel, type })) as typeof listed,
-      );
-      expect((await store.listMessages(at("fair"))).map((m) => m.id)).toEqual(["f2"]);
-      expect((await store.getThread(at("fair"))).thread.title).toBe(`Fair · ${HEADING}`);
-      expect(ids(await store.listMentionsForHandle(W, "codex"))).toEqual(["f2"]);
-      expect(await visible("fair", "f1")).toBe(false);
-      // A Group chat there whose wire id dohc can't find reads as the Room too.
-      expect((await store.listMessages(at("other"))).map((m) => m.id)).toEqual([]);
-    },
-  );
+      },
+      roster: null,
+    } as unknown as RoomWorkspace;
+    const { raw, store, visible } = fixture(view);
+    const listed = await raw.listChannels();
+    raw.listChannels.mockResolvedValue(
+      listed.map(({ folderPath: _, ...channel }) => ({
+        ...channel,
+        type: "chat",
+      })) as typeof listed,
+    );
+    expect((await store.listMessages(at("fair"))).map((m) => m.id)).toEqual(["f2"]);
+    expect((await store.getThread(at("fair"))).thread.title).toBe(`Fair · ${HEADING}`);
+    expect(ids(await store.listMentionsForHandle(W, "codex"))).toEqual(["f2"]);
+    expect(await visible("fair", "f1")).toBe(false);
+    // A Group chat there whose wire id dohc can't find reads as the Room too.
+    expect((await store.listMessages(at("other"))).map((m) => m.id)).toEqual([]);
+  });
 
   it("counts a Room thread's late messages alone when the newer ones are read", async () => {
     const { raw, store } = fixture();

@@ -1,11 +1,11 @@
 import { createHash, randomUUID } from "node:crypto";
-import { lstat, open, rename, rm } from "node:fs/promises";
+import { writeRecoveryJson } from "./workspaceDeleteRecovery";
+import { lstat, rm } from "node:fs/promises";
 import { z } from "zod";
 import { HistoryOperationId } from "@dohc/workspace-contracts/history-operation";
 import type { DohcPathGuard } from "@dohc/workspace-core";
 import { readOwnedFile } from "@dohc/workspace-core/owned-file";
 import {
-  deniedWords,
   localStateFolder,
   LocalStateUnavailableError,
   type LocalStateWorkspace,
@@ -41,14 +41,7 @@ async function pendingLocation(workspace: LocalStateWorkspace, source: string) {
     directory = await localStateFolder(workspace, "duplicate-pending", PENDING_GUARD);
   } catch (error) {
     if (!(error instanceof LocalStateUnavailableError)) throw error;
-    throw new LocalStateUnavailableError(
-      error.refusal,
-      error.refusal === "denied"
-        ? deniedWords("duplicate this file")
-        : error.refusal === "not-opened"
-          ? "dohc did not duplicate this file because the workspace has not finished opening. Try again when it opens."
-          : "dohc did not duplicate this file because it can't keep this workspace's .dohc/local out of iCloud Drive. Restart dohc to try again.",
-    );
+    throw error.forAction("duplicate this file");
   }
   return join(directory, createHash("sha256").update(source).digest("hex") + ".json");
 }
@@ -67,21 +60,8 @@ async function readPending(path: string, source: string) {
     `dohc did not duplicate ${source} because it can't use the pending Duplicate at ${PENDING_GUARD.path}/${basename(path)}. Check History for an earlier copy. Then remove that file and try again.`,
   );
 }
-async function savePending(path: string, record: z.infer<typeof PendingDuplicate>) {
-  const temp = path + "." + randomUUID() + ".tmp";
-  try {
-    // 0600 whatever the umask: the reader ignores a receipt others can write.
-    const file = await open(temp, "wx", 0o600);
-    try {
-      await file.writeFile(JSON.stringify(record));
-      await file.sync();
-    } finally {
-      await file.close();
-    }
-    await rename(temp, path);
-  } finally {
-    await rm(temp, { force: true });
-  }
+function savePending(path: string, record: z.infer<typeof PendingDuplicate>) {
+  return writeRecoveryJson(path, record);
 }
 
 export async function duplicateWorkspaceFile(

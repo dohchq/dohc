@@ -17,7 +17,6 @@ final class ServerRoundTests: XCTestCase {
     continueAfterFailure = false
   }
 
-  /// One line for the round's script, sent at once.
   // The iOS 27.2 simulator's keyboard drops a doubled letter typed in one call ("https" became "hps"), so text goes
   // in one character at a time.
   private func typeSlowly(_ element: XCUIElement, _ text: String) {
@@ -32,6 +31,7 @@ final class ServerRoundTests: XCTestCase {
     app.descendants(matching: .any).matching(NSPredicate(format: "label == %@ OR value == %@", "Name, " + text, text)).firstMatch
   }
 
+  /// One line for the round's script, sent at once.
   private func say(_ line: String) {
     print(line)
     fflush(stdout)
@@ -42,11 +42,6 @@ final class ServerRoundTests: XCTestCase {
   }
 
   private func since(_ start: Date) -> Int { Int(Date().timeIntervalSince(start) * 1000) }
-
-  /// A utility from the canvas's Menu: Chats, Notices or All work. Return to the canvas before opening another.
-  private func utility(_ app: XCUIApplication, _ name: String, file: StaticString = #filePath, line: UInt = #line) {
-    app.openFromCanvasMenu(name, file: file, line: line)
-  }
 
   private func containing(_ root: XCUIElement, _ text: String) -> XCUIElement {
     root.descendants(matching: .any).matching(NSPredicate(format: "label CONTAINS %@", text)).firstMatch
@@ -73,7 +68,7 @@ final class ServerRoundTests: XCTestCase {
   }
 
   private func openPlan(_ app: XCUIApplication) {
-    utility(app, "All work")
+    app.openFromCanvasMenu("All work")
     let plan = app.buttons["Plan"]
     XCTAssertTrue(plan.waitForExistence(timeout: 30), "All work should list the page Plan")
     plan.tap()
@@ -81,7 +76,7 @@ final class ServerRoundTests: XCTestCase {
 
   /// Chats, the group Planning, a feed of posts, then the count of replies under its post, which opens the thread Kickoff.
   private func openKickoff(_ app: XCUIApplication) {
-    utility(app, "Chats")
+    app.openFromCanvasMenu("Chats")
     let planning = app.buttons["Planning"]
     XCTAssertTrue(planning.waitForExistence(timeout: 30), "Chats should show the group Planning")
     planning.tap()
@@ -142,7 +137,7 @@ final class ServerRoundTests: XCTestCase {
   func test2b_chatsFoldASectionAndOpenAChat() throws {
     let app = XCUIApplication()
     app.launch()
-    utility(app, "Chats")
+    app.openFromCanvasMenu("Chats")
     let planning = app.buttons["Planning"]
     XCTAssertTrue(planning.waitForExistence(timeout: 30), "Chats should show the group Planning")
     // A folded section with unread chats says so in its label.
@@ -190,7 +185,7 @@ final class ServerRoundTests: XCTestCase {
     XCTAssertTrue(containing(app.webViews.firstMatch, nonce).waitForExistence(timeout: 30), "Plan should show the edit before the save")
     back(app)
     backToCanvas(app, from: "All work")
-    utility(app, "Chats")
+    app.openFromCanvasMenu("Chats")
     XCTAssertTrue(app.buttons["Planning"].waitForExistence(timeout: 30), "Chats should show Planning before the save")
     XCUIDevice.shared.press(.home)
     // Going to the background writes the cache. The test can't see the write, so the round waits for the files.
@@ -210,7 +205,7 @@ final class ServerRoundTests: XCTestCase {
     XCTAssertTrue(containing(page, try need("DOHC_SERVER_NONCE")).exists, "Offline, Plan should show the edit the background save kept")
     back(app)
     backToCanvas(app, from: "All work")
-    utility(app, "Chats")
+    app.openFromCanvasMenu("Chats")
     XCTAssertTrue(app.buttons["Planning"].waitForExistence(timeout: 30), "Offline, Chats should show Planning from the cache")
     // The canvas under Chats can hold a switcher too; only the one on screen can be tapped.
     let switchers = app.buttons.matching(NSPredicate(format: "label BEGINSWITH %@", "Workspace: "))
@@ -228,7 +223,7 @@ final class ServerRoundTests: XCTestCase {
   func test6_signOut() {
     let app = XCUIApplication()
     app.launch()
-    utility(app, "Chats")
+    app.openFromCanvasMenu("Chats")
     let settings = app.buttons.matching(NSPredicate(format: "label == %@", "Settings"))
     XCTAssertTrue(settings.firstMatch.waitForExistence(timeout: 30), "Chats should show Settings")
     let shown = settings.allElementsBoundByIndex.first { $0.isHittable }
@@ -303,18 +298,7 @@ final class ServerRoundTests: XCTestCase {
     let value = try need("DOHC_SERVER_RECORD")
     let app = XCUIApplication()
     app.launch()
-    utility(app, "All work")
-    let collection = app.buttons[name]
-    XCTAssertTrue(collection.waitForExistence(timeout: 30), "All work should list the Collection \(name)")
-    collection.tap()
-    let row = app.buttons.matching(NSPredicate(format: "label CONTAINS %@", value)).firstMatch
-    XCTAssertTrue(row.waitForExistence(timeout: 30), "\(name) should show a record with \(value)")
-    row.tap()
-    // In a field of the record's own screen, not the row it was opened from.
-    XCTAssertTrue(recordFields(app).firstMatch.waitForExistence(timeout: 10), "The record's own screen should open")
-    let field = nameShowing(app, value)
-    if !field.waitForExistence(timeout: 10) { say("SERVER ROUND SCREEN \(app.debugDescription)") }
-    XCTAssertTrue(field.exists, "The record's fields should show \(value)")
+    _ = openRecord(app, name, value)
   }
 
   // Planning can mention the author of the seeded post Kickoff, whose name differs by round, so the test takes the first
@@ -325,7 +309,7 @@ final class ServerRoundTests: XCTestCase {
   func test10_mentionsSomeone() throws {
     let app = XCUIApplication()
     app.launch()
-    utility(app, "Chats")
+    app.openFromCanvasMenu("Chats")
     let planning = app.buttons["Planning"]
     XCTAssertTrue(planning.waitForExistence(timeout: 30), "Chats should show the group Planning")
     planning.tap()
@@ -376,7 +360,7 @@ final class ServerRoundTests: XCTestCase {
   /// The record of DOHC_SERVER_COLLECTION whose row shows `value`, on its own screen, and its field holding `value`.
   @MainActor
   private func openRecord(_ app: XCUIApplication, _ name: String, _ value: String) -> XCUIElement {
-    utility(app, "All work")
+    app.openFromCanvasMenu("All work")
     let collection = app.buttons[name]
     XCTAssertTrue(collection.waitForExistence(timeout: 30), "All work should list the Collection \(name)")
     collection.tap()
@@ -385,7 +369,8 @@ final class ServerRoundTests: XCTestCase {
     row.tap()
     XCTAssertTrue(recordFields(app).firstMatch.waitForExistence(timeout: 10), "The record's own screen should open")
     let field = nameShowing(app, value)
-    XCTAssertTrue(field.waitForExistence(timeout: 10), "The record's fields should show \(value)")
+    if !field.waitForExistence(timeout: 10) { say("SERVER ROUND SCREEN \(app.debugDescription)") }
+    XCTAssertTrue(field.exists, "The record's fields should show \(value)")
     return field
   }
 
@@ -476,7 +461,7 @@ final class ServerRoundTests: XCTestCase {
     let added = "Added on the phone \(UUID().uuidString.prefix(8))"
     let app = XCUIApplication()
     app.launch()
-    utility(app, "All work")
+    app.openFromCanvasMenu("All work")
     let collection = app.buttons[name]
     XCTAssertTrue(collection.waitForExistence(timeout: 30), "All work should list the Collection \(name)")
     collection.tap()
@@ -508,7 +493,7 @@ final class ServerRoundTests: XCTestCase {
     XCTAssertTrue(row.waitForNonExistence(timeout: 10), "The list should drop the deleted record")
     app.terminate()
     app.launch()
-    utility(app, "All work")
+    app.openFromCanvasMenu("All work")
     XCTAssertTrue(collection.waitForExistence(timeout: 30), "All work should list the Collection \(name)")
     collection.tap()
     XCTAssertTrue(app.buttons.matching(seeded).firstMatch.waitForExistence(timeout: 30), "The records read again should show \(value)")

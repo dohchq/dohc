@@ -58,8 +58,6 @@ const publicLiveAuthors = [
   { kind: "human", humanId: "recipient", humanName: "Recipient" },
   { kind: "link", publicPrincipalId: "public-link", label: "Link editor" },
   { kind: "human", humanId: "owner", humanName: "Owner" },
-  { kind: "unattributed" },
-  { kind: "agent", agentId: "agent", agentName: "Agent", onBehalfOf: "owner", depth: 1 },
 ];
 
 describe("client log provenance", () => {
@@ -204,48 +202,19 @@ describe("client log provenance", () => {
       paths: ["poll"],
       access: "edit",
     });
+    function refusedMoment(originId: string, author: unknown, momentId?: string) {
+      const payload = { momentId, authors: [author] };
+      const ops = [{ originSeq: 0, opKind: "moment.append", recordedAtMs: 1, payload }];
+      return [{ originId, ops }, 403, "authorship_mismatch"] as const;
+    }
     const refusals = [
       ...RELAY_ORIGIN_PREFIXES.map(
         (prefix) => [{ originId: `${prefix}grant`, ops: [] }, 400, "bad_request"] as const,
       ),
-      ...RELAY_AUTHORS.map(
-        (author, index) =>
-          [
-            {
-              originId: `device-${index}`,
-              ops: [
-                {
-                  originSeq: 0,
-                  opKind: "moment.append",
-                  recordedAtMs: 1,
-                  payload: { authors: [author] },
-                },
-              ],
-            },
-            403,
-            "authorship_mismatch",
-          ] as const,
+      ...RELAY_AUTHORS.map((author, index) => refusedMoment(`device-${index}`, author)),
+      ...publicLiveAuthors.map((author, index) =>
+        refusedMoment(`native-device-${index}`, author, nativeMomentId),
       ),
-      ...publicLiveAuthors
-        .filter((author) => author.kind !== "agent" && author.kind !== "unattributed")
-        .map(
-          (author, index) =>
-            [
-              {
-                originId: `native-device-${index}`,
-                ops: [
-                  {
-                    originSeq: 0,
-                    opKind: "moment.append",
-                    recordedAtMs: 1,
-                    payload: { momentId: nativeMomentId, authors: [author] },
-                  },
-                ],
-              },
-              403,
-              "authorship_mismatch",
-            ] as const,
-        ),
     ];
     for (const [user, url] of [
       ["owner", "/sync/workspace/log"],
@@ -266,12 +235,7 @@ describe("client log provenance", () => {
       }
     }
     const page = storage.fetchLogPage({ workspaceId: "workspace", sinceRelaySeq: 0, limit: 100 });
-    expect(page.rows).toHaveLength(
-      RELAY_AUTHORS.length +
-        publicLiveAuthors.filter(
-          (author) => author.kind !== "agent" && author.kind !== "unattributed",
-        ).length,
-    );
+    expect(page.rows).toHaveLength(RELAY_AUTHORS.length + publicLiveAuthors.length);
     expect(page.rows.every((row) => row.settlementAdmission?.status === "refused")).toBe(true);
     expect(page.rows.every((row) => !Object.hasOwn(JSON.parse(row.payloadJson), "authors"))).toBe(
       true,
@@ -279,12 +243,7 @@ describe("client log provenance", () => {
     const served = await handler(request("owner", "/sync/workspace/log?since=0&limit=100"));
     expect(served.status).toBe(200);
     const body = (await served.json()) as { ops: { payload: Record<string, unknown> }[] };
-    expect(body.ops).toHaveLength(
-      RELAY_AUTHORS.length +
-        publicLiveAuthors.filter(
-          (author) => author.kind !== "agent" && author.kind !== "unattributed",
-        ).length,
-    );
+    expect(body.ops).toHaveLength(RELAY_AUTHORS.length + publicLiveAuthors.length);
     expect(body.ops.every((op) => !Object.hasOwn(op.payload, "authors"))).toBe(true);
     const retry = await handler(
       request(

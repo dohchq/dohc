@@ -1,16 +1,11 @@
 import { useEffect, useRef } from "react";
 import type { OutsideChange } from "@dohc/workspace-contracts/outside-changes";
 import { withErrorWords } from "../../ipc/errorWords";
-import { fileManagerName } from "../../workspaces/explorerMenu";
 import { bridge } from "../bridge";
+import { showInLabel, useRevealFile } from "./useRevealFile";
 import type { useShellError } from "./useShellError";
 
 const identityOf = (path: string) => `outside-change:${path}`;
-
-function showInLabel(platform: string | undefined): string {
-  const name = fileManagerName(platform);
-  return name === "the file manager" ? "Show in folder" : `Show in ${name}`;
-}
 
 /**
  * One Notices row for each live note whose file changed outside dohc. Neither
@@ -53,19 +48,7 @@ export function useOutsideChangeNotices(
         },
       );
   };
-  const reveal = (asked: string, path: string): void => {
-    void bridge()
-      .revealExplorerPath({ workspaceId: asked, path })
-      .catch((error: unknown) => {
-        if (currentWorkspace.current !== asked) return;
-        const fileManager = fileManagerName(window.dohcDesktop?.platform);
-        latest.current.reportShellFailure({
-          message: withErrorWords(`dohc could not show ${path} in ${fileManager}.`, error),
-          cause: error,
-          retry: () => reveal(asked, path),
-        });
-      });
-  };
+  const reveal = useRevealFile({ workspaceId, reportShellFailure });
   const steps = useRef({ keep, reveal });
   steps.current = { keep, reveal };
 

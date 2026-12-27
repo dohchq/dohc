@@ -2,6 +2,14 @@ import { describe, expect, it } from "vitest";
 import { compileDatasetOperations } from "./dataset-compiler";
 
 describe("shared dataset compiler", () => {
+  it("propagates cancellation while building Collection actions", async () => {
+    const controller = new AbortController();
+    const build = compileDatasetOperations("globalThis.operations = {};", "data/operations.ts", {
+      signal: controller.signal,
+    });
+    controller.abort();
+    await expect(build).rejects.toBe(controller.signal.reason);
+  });
   it("refuses module loading without resolving any filesystem dependency", async () => {
     for (const source of [
       'import value from "./private";globalThis.operations={read(){return value;}};',

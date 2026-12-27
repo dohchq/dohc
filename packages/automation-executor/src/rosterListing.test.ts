@@ -108,6 +108,52 @@ describe("listing from the relay", () => {
     ).toBeNull();
   });
 
+  it("allowlists live and stored facts, including nested links and dependents", async () => {
+    const secrets = {
+      credentials: { token: "secret" },
+      bearerUrl: "https://secret.test/bearer",
+      browserInvitationUrl: "https://secret.test/invite",
+      shareCode: "secret-code",
+      token: "secret-token",
+    };
+    const names = { generation: 2, subjectName: "Trip", sharerName: "Owner" };
+    const named = row({ ...names, ...secrets });
+    const published = link({
+      ...names,
+      ...secrets,
+      dependents: [{ ...link().dependents[0], ...secrets }],
+    });
+    const answer = await listRosterGrants(
+      WORKSPACE,
+      relay({
+        "/sync/shares?workspaceId=ws-trip": {
+          status: 200,
+          body: { granted: [named], granterEmail: "owner@example.test" },
+        },
+        "/sync/ws-trip/shares/links": { status: 200, body: { links: [published] } },
+      }),
+    );
+    if (answer.kind !== "answered" || answer.listing.grants === null)
+      throw new Error("unusable listing");
+    expect(answer.listing.links[0].grant).toMatchObject({
+      ...facts,
+      ...names,
+      granterEmail: "owner@example.test",
+    });
+    expect(answer.listing.grants.find((grant) => grant.grantId === "g-dep")).toMatchObject({
+      shareId: facts.shareId,
+      generation: 1,
+      status: "active",
+    });
+    const stored = readStoredRoster({
+      ...answer.listing,
+      ...secrets,
+      grants: answer.listing.grants.map((row) => ({ ...row, ...secrets })),
+    });
+    expect(stored).toEqual(answer.listing);
+    expect(JSON.stringify(stored)).not.toContain("secret");
+  });
+
   it("pages through share links", async () => {
     const get = relay({
       "/sync/shares?workspaceId=ws-trip": { status: 200, body: { ok: true, granted: [row()] } },

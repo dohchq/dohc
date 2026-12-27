@@ -1,7 +1,8 @@
+import { sha256Hex } from "@dohc/workspace-core/hash";
 import { sameCursor } from "../datasetCursor";
-import { createHash, randomUUID } from "node:crypto";
+import { randomUUID } from "node:crypto";
 import type { VersionedLiveAdapter } from "@dohc/workspace-engine-client";
-import { isSharedWithMePath } from "@dohc/workspace-core";
+import { decodeDatasetSource } from "./datasetSourceCapture";
 import { isShareablePath } from "@dohc/security-contract/share-selector";
 import { parseDatasetDefinition, type DatasetRevision } from "@dohc/security-contract/dataset";
 import {
@@ -34,14 +35,8 @@ interface PrepareLocalDatasetMigration {
   signal?: AbortSignal;
 }
 const maximumBytes = 256 * 1024;
-const digest = (value: string | Uint8Array) => createHash("sha256").update(value).digest("hex");
-const decode = (value: Uint8Array) => new TextDecoder("utf-8", { fatal: true }).decode(value);
 const decodeAsStored = (value: Uint8Array) =>
   new TextDecoder("utf-8", { fatal: true, ignoreBOM: true }).decode(value);
-const allowed = (path: string) =>
-  isShareablePath(path) &&
-  !isSharedWithMePath(path) &&
-  !path.toLowerCase().split("/").includes(".dohc");
 
 interface MigrationAuthority {
   workspaceId: string;
@@ -61,7 +56,6 @@ interface MigrationAuthority {
     candidateId: string;
     checkpointSha256: string;
     changeSha256?: string;
-    approvalAgent?: import("@dohc/security-contract/approval-provenance").ApprovalAgent | null;
     signal?: AbortSignal;
   }): Promise<{ revision: DatasetRevision; cursor: DatasetCursor }>;
 }
@@ -181,7 +175,7 @@ async function propose(
   };
   return {
     ...review,
-    approvalDigest: digest(JSON.stringify(["dohc-dataset-migration-review-v1", review])),
+    approvalDigest: sha256Hex(JSON.stringify(["dohc-dataset-migration-review-v1", review])),
   };
 }
 
@@ -216,7 +210,7 @@ export async function prepareLocalDatasetRestore(
       schemaSql,
       operationSource,
       migrationSql: "SELECT 1;",
-      sourceDigest: digest(
+      sourceDigest: sha256Hex(
         JSON.stringify([
           input.restoreRemovedField ? "dohc-dataset-field-restore-v1" : "dohc-dataset-undo-v1",
           input.saved,
@@ -236,16 +230,14 @@ export async function prepareLocalDatasetMigration(
   input.signal?.throwIfAborted();
   const abort = input.signal ?? new AbortController().signal;
   if (
-    !allowed(input.descriptorPath) ||
-    (input.migrationPath !== null && !allowed(input.migrationPath)) ||
+    !isShareablePath(input.descriptorPath) ||
+    (input.migrationPath !== null && !isShareablePath(input.migrationPath)) ||
     !["dataset.json", "revision.json"].includes(input.descriptorPath.split("/").at(-1)!)
   )
     throw new Error("Choose Collection sources in this workspace.");
-  const current = (expected: DatasetCursor) => assertMigrationCursor(dependencies, expected);
   const previous = await dependencies.approvedArtifacts(input.datasetId);
-  await current(previous.cursor);
   const capture = async (paths: string[]) => {
-    await current(previous.cursor);
+    await assertMigrationCursor(dependencies, previous.cursor);
     input.signal?.throwIfAborted();
     const metadata = await input.adapter.captureSourceMetadata({
       workspaceId: dependencies.sourceWorkspaceId,
@@ -255,7 +247,7 @@ export async function prepareLocalDatasetMigration(
       signal: abort,
     });
     const files = await input.adapter.hydrateCapturedSources(metadata, abort);
-    await current(previous.cursor);
+    await assertMigrationCursor(dependencies, previous.cursor);
     input.signal?.throwIfAborted();
     if (
       metadata.workspaceId !== dependencies.sourceWorkspaceId ||
@@ -265,16 +257,19 @@ export async function prepareLocalDatasetMigration(
         (file) =>
           !paths.includes(file.path) ||
           file.bytes.byteLength > maximumBytes ||
-          digest(file.bytes) !== file.sha256,
+          sha256Hex(file.bytes) !== file.sha256,
       )
     )
       throw new Error("Collection source capture failed. Prepare the change again.");
     return { metadata, files };
   };
   const first = await capture([input.descriptorPath]);
-  const definition = parseDatasetDefinition(JSON.parse(decode(first.files[0]!.bytes)), {
-    descriptorPath: input.descriptorPath,
-  });
+  const definition = parseDatasetDefinition(
+    JSON.parse(decodeDatasetSource(first.files[0]!.bytes)),
+    {
+      descriptorPath: input.descriptorPath,
+    },
+  );
   if (definition.datasetId !== input.datasetId)
     throw new Error("These sources belong to another Collection. Choose the matching sources.");
   const paths =
@@ -286,7 +281,7 @@ export async function prepareLocalDatasetMigration(
           definition.operationsPath,
           input.migrationPath,
         ];
-  if (new Set(paths).size !== paths.length || paths.some((path) => !allowed(path)))
+  if (new Set(paths).size !== paths.length || paths.some((path) => !isShareablePath(path)))
     throw new Error("Choose separate Collection source files in this workspace.");
   const captured = await capture(paths);
   if (
@@ -294,7 +289,8 @@ export async function prepareLocalDatasetMigration(
     first.files[0]!.sha256
   )
     throw new Error("The Collection definition changed. Prepare the change again.");
-  const read = (path: string) => decode(captured.files.find((file) => file.path === path)!.bytes);
+  const read = (path: string) =>
+    decodeDatasetSource(captured.files.find((file) => file.path === path)!.bytes);
   const schemaSql = read(definition.schemaPath),
     operationSource = operationSourceToApprove(
       { definition, schemaSql, operationSource: read(definition.operationsPath) },

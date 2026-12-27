@@ -8,6 +8,7 @@ import type {
   RelayMaterializedPath,
 } from "@dohc/workspace-contracts/relay";
 import { createHash } from "node:crypto";
+import { MAX_ENGINE_CAPTURE_BINARY_BYTES } from "./workspaceEngineCaptureLimits";
 import { type PathLike } from "node:fs";
 import {
   lstat,
@@ -33,23 +34,17 @@ import {
   createWorkspaceEngineCapture,
   type WorkspaceEngineCapture,
   type WorkspaceEngineCaptureOptions,
-  type WorkspaceEngineCaptureFailure,
   type EngineDiskWriter,
 } from "./workspaceEngineCapture";
 import {
-  type EngineYdocProviderSession,
   type EngineYdocProviderSessionOptions,
   VERSIONED_METHOD,
   type Request,
 } from "@dohc/workspace-engine-client";
 import { VersionedLoopbackEngine } from "@dohc/workspace-engine-client/testing";
-import { EngineWorkspaceSessions } from "@dohc/workspace-engine-client/daemon";
-import {
-  createCaptureLiveStores,
-  type CaptureVersionedTextStore,
-} from "./workspaceEngineCaptureLiveStore";
+import { createCaptureLiveStores } from "./workspaceEngineCaptureLiveStore";
 import * as Y from "yjs";
-import { createTestScratch } from "./testTemp";
+import { createTestScratch, writeTestFile as write } from "./testTemp";
 import { openedLocalState } from "../testing/preparedLocalState";
 
 vi.mock("node:timers/promises", { spy: true });
@@ -62,12 +57,6 @@ afterEach(async () => {
   vi.restoreAllMocks();
 });
 
-async function write(root: string, path: string, contents: string | Uint8Array) {
-  const absolute = join(root, path);
-  await mkdir(dirname(absolute), { recursive: true });
-  await writeFile(absolute, contents);
-}
-
 function sha256Utf8(text: string): string {
   return createHash("sha256").update(text, "utf8").digest("hex");
 }
@@ -75,7 +64,7 @@ function sha256Utf8(text: string): string {
 const WORKSPACE_ID = "engine-capture-test";
 const WORKSPACE_ATTACHMENT_ID = Symbol("workspace-engine-capture-test");
 
-it.each(["text"])("replays a keyed %s restore without reversing a later edit", async (kind) => {
+it("replays a keyed text restore without reversing a later edit", async () => {
   const root = await createTestScratch("dohc-keyed-restore-");
   const sessions = mockLiveSessions(new VersionedLoopbackEngine());
   const store = createCaptureLiveStores(
@@ -89,7 +78,7 @@ it.each(["text"])("replays a keyed %s restore without reversing a later edit", a
     metadata: { origin: "api" as const },
   };
   await store.ensureMainVersion({ workspaceId: WORKSPACE_ID });
-  if (kind === "text") await store.writeTextFile({ ...target, text: "old" });
+  await store.writeTextFile({ ...target, text: "old" });
   const changed = await store.writeTextFile({ ...target, text: "new" });
   await write(root, target.path, "new");
   const engine = capture(root, { store, rustEngineSessions: sessions });
@@ -129,32 +118,12 @@ it.each(["text"])("replays a keyed %s restore without reversing a later edit", a
   await engine.stop();
 });
 
-interface CaptureOptions {
-  diskWriter?: EngineDiskWriter;
-  preserveUnsentState?: WorkspaceEngineCaptureOptions["preserveUnsentState"];
-  discardUnsentState?: WorkspaceEngineCaptureOptions["discardUnsentState"];
-  store?: CaptureVersionedTextStore;
-  createId?: () => string;
-  onError?: (context: string, error: unknown) => void;
-  onCaptureOutcome?: (failure: WorkspaceEngineCaptureFailure, detail?: string | null) => void;
-  onAtomicPlacementUnavailable?: () => void;
-  onRecoveryUnavailable?: (unavailable: boolean) => void;
-  onSecretKeyUnavailable?: WorkspaceEngineCaptureOptions["onSecretKeyUnavailable"];
-  onOutsideWriteCopies?: WorkspaceEngineCaptureOptions["onOutsideWriteCopies"];
-  onProtectedCopies?: (
-    copies: readonly (readonly [string, string, number])[] | null,
-    readError: string | null,
-  ) => void;
-  onKeptFiles?: WorkspaceEngineCaptureOptions["onKeptFiles"];
-  onRetainedCopies?: WorkspaceEngineCaptureOptions["onRetainedCopies"];
-  onHeldFiles?: WorkspaceEngineCaptureOptions["onHeldFiles"];
-  onOutsideChanges?: WorkspaceEngineCaptureOptions["onOutsideChanges"];
-  onOutsideChangeTaken?: WorkspaceEngineCaptureOptions["onOutsideChangeTaken"];
-  rustEngineSessions?: EngineWorkspaceSessions;
-  openRustYDocProviderSession?: (
-    options: EngineYdocProviderSessionOptions,
-  ) => Promise<EngineYdocProviderSession>;
-}
+type CaptureOptions = Partial<
+  Pick<
+    WorkspaceEngineCaptureOptions,
+    "diskWriter" | "store" | "onError" | "rustEngineSessions" | "openRustYDocProviderSession"
+  >
+>;
 
 function capture(root: string, options: CaptureOptions = {}) {
   const { rustEngineSessions, ...rest } = options;
@@ -170,8 +139,7 @@ function capture(root: string, options: CaptureOptions = {}) {
 // Daemon-path capture: `rustEngineSessions` selects the Rust engine, and the
 // VersionedLoopbackEngine behind it holds real state and real sha256 — so the
 // history these tests read back is recorded engine state, not a hand-written
-// responder. Passing the same loopback to two captures models two sessions
-// against one workspace, the way two sessions shared one engine.db before.
+// responder.
 function liveCapture(
   root: string,
   loopback: VersionedLoopbackEngine,
@@ -236,7 +204,7 @@ async function liveMomentAuthors(
 }
 
 describe("workspaceEngineCapture batch capture", () => {
-  it.each(["moment"])("admits the %s path inside restore before any mutation", async (side) => {
+  it("admits the moment path inside restore before any mutation", async () => {
     const root = await createTestScratch("dohc-restore-path-admission-");
     const sessions = mockLiveSessions(new VersionedLoopbackEngine());
     const store = createCaptureLiveStores(
@@ -254,18 +222,7 @@ describe("workspaceEngineCapture batch capture", () => {
     const changed = await store.writeTextFile({ ...target, text: "current" });
     await write(root, target.path, "current");
     await write(root, ".dohc/files.toml", '[[rule]]\npath = "private/**"\ntracked = false\n');
-    const original = changed.moment;
-    vi.spyOn(store, "getMoment").mockResolvedValue({
-      ...original,
-      path: side === "moment" ? "private/a.md" : original.path,
-      payload: {
-        before: {
-          ...original.payload.before!,
-          path: side === "before" ? "private/a.md" : target.path,
-        },
-        after: { ...original.payload.after, path: side === "after" ? "private/a.md" : target.path },
-      },
-    });
+    vi.spyOn(store, "getMoment").mockResolvedValue({ ...changed.moment, path: "private/a.md" });
     const engine = capture(root, { store, rustEngineSessions: sessions });
     try {
       await expect(engine.restoreFileToBeforeMoment(changed.moment.id, RESTORER)).rejects.toThrow(
@@ -281,13 +238,7 @@ describe("workspaceEngineCapture batch capture", () => {
     }
   });
 
-  // The engine owns the.md: it materializes a changed projection and
-  // leaves a drifted file alone. The desktop mirrored the settled content
-  // over the file anyway, so an edit made outside dohc while the document was
-  // open vanished from disk. The desktop no longer writes here at all, and
-  // every case below drives the real onSettled against a real file; only the
-  // daemon session is a fake, and it calls onSettled exactly where
-  // ydocProviderSession's runSettle does.
+  // The fake daemon session calls the real onSettled where runSettle does.
   function driftFixture(settled: { sha256: string; content: string | null; path?: string }) {
     return async (options: EngineYdocProviderSessionOptions) => {
       const doc = new Y.Doc();
@@ -296,9 +247,8 @@ describe("workspaceEngineCapture batch capture", () => {
         initialUpdate: Y.encodeStateAsUpdate(doc),
         contentKind: "plaintext",
         path: settled.path ?? "note.md",
-        // Stated by hand: `as never` below stops tsc checking this literal, and
-        // an absent `head` would silently disable the absent-head refusal for
-        // every drift case here.
+        // The cast below hides missing fields from tsc. Omitting head would
+        // silently disable the absent-head check.
         head: "present" as const,
         // A fresh document: an existing lineage would settle once at open.
         lineage: "absent" as const,
@@ -326,18 +276,7 @@ describe("workspaceEngineCapture batch capture", () => {
     const root = await createTestScratch("dohc-engine-capture-");
     const outside = await createTestScratch("dohc-engine-capture-");
     await write(outside, "note.md", EDITOR_TEXT);
-    let linked = true;
-    try {
-      // A junction needs no privilege on Windows; symlink elsewhere.
-      await symlink(
-        join(outside),
-        join(root, "notes"),
-        process.platform === "win32" ? "junction" : "dir",
-      );
-    } catch {
-      linked = false;
-    }
-    if (!linked) return;
+    await symlink(outside, join(root, "notes"), process.platform === "win32" ? "junction" : "dir");
 
     const states: string[] = [];
     const errors: Array<{ context: string; error: unknown }> = [];
@@ -366,6 +305,107 @@ describe("workspaceEngineCapture batch capture", () => {
 });
 
 describe("workspaceEngineCapture relay sync materialization", () => {
+  it.each([false, true])(
+    "cleans a stopped write before replacing its parent folder, blocked first=%s",
+    async (blocked) => {
+      const root = await createTestScratch("relay-delete-staging-");
+      await openedLocalState({ workspaceId: WORKSPACE_ID, rootPath: root });
+      const loopback = new VersionedLoopbackEngine();
+      const incoming = Buffer.from([0xff, 0, 1]);
+      loopback.seedBinaryFile({
+        workspace: WORKSPACE_ID,
+        path: "d",
+        bytes: [...incoming],
+        origin: "sync",
+      });
+      const engine = liveCapture(root, loopback);
+      const commit = vi.fn(async () => {});
+      const pull = () =>
+        engine.runRelaySync((page) =>
+          deliverRelayPage(
+            page,
+            {
+              fastForwardedPaths: [
+                {
+                  versionId: "main",
+                  path: "d/photo.png",
+                  operation: "delete",
+                  contentKind: "binary",
+                },
+                { versionId: "main", path: "d", operation: "write", contentKind: "binary" },
+              ],
+            },
+            commit,
+          ),
+        );
+      const temp = join(root, "d", `.dohc-write-${sha256Utf8("photo.png").slice(0, 16)}.tmp`);
+      try {
+        await mkdir(join(root, "d"));
+        if (blocked) {
+          // A directory at the staging name stops cleanup. No recursive deletion.
+          await mkdir(temp);
+          await expect(pull()).rejects.toThrow("Could not update d/photo.png on disk");
+          expect(commit).not.toHaveBeenCalled();
+          expect((await lstat(temp)).isDirectory()).toBe(true);
+          await rm(temp, { recursive: true });
+        }
+        await writeFile(temp, "interrupted");
+        await pull();
+        expect(commit).toHaveBeenCalledOnce();
+        expect(await readFile(join(root, "d"))).toEqual(incoming);
+      } finally {
+        await engine.stop();
+      }
+    },
+  );
+
+  it("does not create an absent parent to clean up an incoming delete", async () => {
+    const root = await createTestScratch("relay-delete-missing-parent-");
+    await openedLocalState({ workspaceId: WORKSPACE_ID, rootPath: root });
+    const engine = liveCapture(root, new VersionedLoopbackEngine());
+    try {
+      await engine.runRelaySync((page) =>
+        page([
+          {
+            versionId: "main",
+            path: "missing/photo.png",
+            operation: "delete",
+            contentKind: "binary",
+          },
+        ]),
+      );
+      await expect(lstat(join(root, "missing"))).rejects.toMatchObject({ code: "ENOENT" });
+    } finally {
+      await engine.stop();
+    }
+  });
+
+  it("does not mistake a directory or a linked folder for a missing file", async () => {
+    const root = await createTestScratch("relay-delete-entry-");
+    await openedLocalState({ workspaceId: WORKSPACE_ID, rootPath: root });
+    await mkdir(join(root, "real"));
+    await symlink(
+      join(root, "real"),
+      join(root, "link"),
+      process.platform === "win32" ? "junction" : "dir",
+    );
+    const diskWriter = createDefaultDiskWriter(root);
+    const remove = vi.spyOn(diskWriter, "deletePath").mockRejectedValue(new Error("blocked"));
+    const engine = liveCapture(root, new VersionedLoopbackEngine(), { diskWriter });
+    try {
+      for (const path of ["real", "link/missing.bin"]) {
+        await expect(
+          engine.runRelaySync((page) =>
+            page([{ versionId: "main", path, operation: "delete", contentKind: "binary" }]),
+          ),
+        ).rejects.toThrow("blocked");
+        expect(remove).toHaveBeenCalledWith(join(root, path));
+      }
+    } finally {
+      await engine.stop();
+    }
+  });
+
   it.each([false, true])(
     "preserves the outside write before relay commit, copyFails=%s",
     async (copyFails) => {
@@ -422,6 +462,188 @@ describe("workspaceEngineCapture relay sync materialization", () => {
     },
   );
 
+  it("has the engine write a file too large for one message, and keeps what was there", async () => {
+    const root = await createTestScratch("relay-large-file-");
+    await openedLocalState({ workspaceId: WORKSPACE_ID, rootPath: root });
+    const loopback = new VersionedLoopbackEngine();
+    const film = Buffer.alloc(MAX_ENGINE_CAPTURE_BINARY_BYTES + 1, 0xff);
+    const paths = ["film.mov", "new.mov"];
+    for (const path of paths)
+      loopback.seedBinaryFile({ workspace: WORKSPACE_ID, path, bytes: [...film], origin: "sync" });
+    await write(root, "film.mov", "only here");
+    const requests: Request[] = [];
+    let edited = false;
+    const onError = vi.fn();
+    const engine = capture(root, {
+      onError,
+      rustEngineSessions: mockLiveSessions(loopback, requests, async (request) => {
+        if (request.method === "files.replace" && !edited) {
+          edited = true;
+          await write(root, "film.mov", "a second edit");
+        }
+      }),
+    });
+    try {
+      const change = { versionId: "main", operation: "write", contentKind: "binary" } as const;
+      await engine.runRelaySync((page) =>
+        page([{ ...change, path: "film.mov", placement: "setAside" }]),
+      );
+      expect(await readFile(join(root, "film.mov"), "utf8")).toBe("only here");
+      await engine.runRelaySync((page) =>
+        page([
+          { ...change, path: "film.mov", placement: "arriving" },
+          { ...change, path: "new.mov" },
+        ]),
+      );
+      expect(onError).toHaveBeenCalledWith("arrival of film.mov", expect.any(Error));
+      expect(await readFile(join(root, "film.mov"), "utf8")).toBe("a second edit");
+      // Before the move, the original stayed under its own name.
+      await expect(lstat(join(root, "film (kept copy).mov"))).rejects.toMatchObject({
+        code: "ENOENT",
+      });
+      await engine.runRelaySync((page) => page([{ ...change, path: "film.mov" }]));
+      for (const path of paths) expect(film.equals(await readFile(join(root, path)))).toBe(true);
+      expect(await readFile(join(root, "film (kept copy).mov"), "utf8")).toBe("a second edit");
+      const sent = (method: string) =>
+        requests.filter((request) => request.method === method).map((request) => request.params);
+      expect(sent("files.materializeHeads")).toEqual([
+        { files: [{ path: "new.mov", diskSha256: null }] },
+      ]);
+      expect(sent("files.replace")).toEqual(
+        ["only here", "a second edit"].map((text) => ({
+          path: "film.mov",
+          temporary: expect.stringMatching(/^\.dohc-write-/),
+          sha256: createHash("sha256").update(film).digest("hex"),
+          diskSha256: sha256Utf8(text),
+          diskIdentity: expect.stringMatching(/^\d+:\d+$/),
+          keepAs: "film (kept copy).mov",
+        })),
+      );
+      expect(sent(VERSIONED_METHOD.binaryReadBlob)).toEqual([]);
+    } finally {
+      await engine.stop();
+    }
+  });
+
+  it.each([false, true])(
+    "keeps an open original away from another arrival through a folder alias, later page=%s",
+    async (later) => {
+      const root = await createTestScratch("relay-kept-name-");
+      await openedLocalState({ workspaceId: WORKSPACE_ID, rootPath: root });
+      const large = "real/film.mov";
+      const small = "link/film (kept copy).mov";
+      await write(root, large, "local");
+      await symlink(
+        join(root, "real"),
+        join(root, "link"),
+        process.platform === "win32" ? "junction" : "dir",
+      );
+      const loopback = new VersionedLoopbackEngine();
+      const film = Buffer.alloc(MAX_ENGINE_CAPTURE_BINARY_BYTES + 1, 0xff);
+      for (const [path, bytes] of [
+        [large, film],
+        [small, Buffer.from("other")],
+      ] as const)
+        loopback.seedBinaryFile({
+          workspace: WORKSPACE_ID,
+          path,
+          bytes: [...bytes],
+          origin: "sync",
+        });
+      const engine = capture(root, { rustEngineSessions: mockLiveSessions(loopback) });
+      const editor = await open(join(root, large), "a");
+      try {
+        const change = { versionId: "main", operation: "write", contentKind: "binary" } as const;
+        const a = { ...change, path: large };
+        const b = { ...change, path: small, placement: "arriving" } as const;
+        if (later) {
+          await engine.runRelaySync((page) => page([a]));
+          await engine.runRelaySync((page) => page([b]));
+        } else await engine.runRelaySync((page) => page([a, b]));
+        await editor.write(" edit");
+        expect(film.equals(await readFile(join(root, large)))).toBe(true);
+        expect(await readFile(join(root, small), "utf8")).toBe("other");
+        expect(await readFile(join(root, "real/film (kept copy 2).mov"), "utf8")).toBe(
+          "local edit",
+        );
+      } finally {
+        await editor.close();
+        await engine.stop();
+      }
+    },
+  );
+
+  it("leaves competing large arrivals through two aliases pending on replay", async () => {
+    const root = await createTestScratch("relay-competing-aliases-");
+    await openedLocalState({ workspaceId: WORKSPACE_ID, rootPath: root });
+    await mkdir(join(root, "real"));
+    const loopback = new VersionedLoopbackEngine();
+    const updates: RelayMaterializedPath[] = [];
+    for (const [link, byte] of [
+      ["a", 0xfe],
+      ["b", 0xff],
+    ] as const) {
+      await symlink(
+        join(root, "real"),
+        join(root, link),
+        process.platform === "win32" ? "junction" : "dir",
+      );
+      const path = link + "/film.mov";
+      const film = Buffer.alloc(MAX_ENGINE_CAPTURE_BINARY_BYTES + 1, byte);
+      loopback.seedBinaryFile({ workspace: WORKSPACE_ID, path, bytes: [...film], origin: "sync" });
+      updates.push({
+        versionId: "main",
+        operation: "write",
+        contentKind: "binary",
+        placement: "arriving",
+        path,
+      } as const);
+    }
+    const onError = vi.fn();
+    const engine = capture(root, { rustEngineSessions: mockLiveSessions(loopback), onError });
+    try {
+      for (let i = 0; i < 2; i++) {
+        await engine.runRelaySync((page) => page(updates));
+      }
+      expect(await readdir(join(root, "real"))).toEqual([]);
+      expect(onError).toHaveBeenCalledTimes(4);
+    } finally {
+      await engine.stop();
+    }
+  });
+
+  it("does not duplicate a large file already present under a folder alias on replay", async () => {
+    const root = await createTestScratch("relay-replay-alias-");
+    await openedLocalState({ workspaceId: WORKSPACE_ID, rootPath: root });
+    await mkdir(join(root, "real"));
+    await symlink(
+      join(root, "real"),
+      join(root, "link"),
+      process.platform === "win32" ? "junction" : "dir",
+    );
+    const film = Buffer.alloc(MAX_ENGINE_CAPTURE_BINARY_BYTES + 1, 0xff);
+    const path = "link/film.mov";
+    await writeFile(join(root, path), film);
+    const loopback = new VersionedLoopbackEngine();
+    loopback.seedBinaryFile({ workspace: WORKSPACE_ID, path, bytes: [...film], origin: "sync" });
+    const engine = capture(root, { rustEngineSessions: mockLiveSessions(loopback) });
+    try {
+      const update = {
+        versionId: "main",
+        operation: "write",
+        contentKind: "binary",
+        placement: "arriving",
+        path,
+      } as const;
+      await engine.runRelaySync((page) => page([update]));
+      await engine.runRelaySync((page) => page([update]));
+      expect(await readdir(join(root, "real"))).toEqual(["film.mov"]);
+      expect(film.equals(await readFile(join(root, path)))).toBe(true);
+    } finally {
+      await engine.stop();
+    }
+  });
+
   async function protectedCopyFiles(root: string): Promise<string[]> {
     const dir = join(root, ".dohc/local/protected-copies");
     const names = await readdir(dir).catch((error: NodeJS.ErrnoException) => {
@@ -442,11 +664,7 @@ describe("workspaceEngineCapture relay sync materialization", () => {
     await write(root, "real/.env", "TOKEN=inside\n");
     const type = process.platform === "win32" ? "junction" : "dir";
     const link = join(root, "linked");
-    try {
-      await symlink(join(root, "real"), link, type);
-    } catch {
-      return;
-    }
+    await symlink(join(root, "real"), link, type);
     const actual = await vi.importActual<typeof import("node:fs/promises")>("node:fs/promises");
     let swap = true;
     vi.mocked(lstat).mockImplementation((async (path: PathLike) => {
@@ -522,13 +740,51 @@ describe("workspaceEngineCapture relay sync materialization", () => {
     return result;
   }
 
+  it("includes the pinned version when sizing file lookups for a relay page", async () => {
+    const root = await createTestScratch("resolve-page-");
+    await openedLocalState({ workspaceId: WORKSPACE_ID, rootPath: root });
+    const loopback = new VersionedLoopbackEngine();
+    // The targets alone take 49,141 bytes. With the version and keys they exceed 48 KiB.
+    const first = "a".repeat(103) + ".md";
+    const dir = "界".repeat(60);
+    const paths = [
+      first,
+      ...Array.from({ length: 127 }, (_, i) => `${dir}/${dir}/${String(i).padStart(9, "0")}.md`),
+    ];
+    const page: RelayMaterializedPath[] = paths.map((path) => {
+      loopback.seedTextFile({
+        workspace: WORKSPACE_ID,
+        versionId: "main",
+        path,
+        text: "new",
+        origin: "sync",
+      });
+      return { path, versionId: "main", operation: "write", contentKind: "text" };
+    });
+    await write(root, first, "local");
+    const requests: Request[] = [];
+    const engine = liveCapture(root, loopback, { requests });
+    try {
+      await engine.runRelaySync((apply) => apply(page));
+      const batches = requests.filter((r) => r.method === "files.resolve").map((r) => r.params);
+      expect(batches).toEqual([
+        { versionId: "main", targets: paths.slice(0, -1).map((path) => ({ path })) },
+        { versionId: "main", targets: [{ path: paths.at(-1) }] },
+      ]);
+      expect(await readFile(join(root, paths.at(-1)!), "utf8")).toBe("new");
+    } finally {
+      await engine.stop();
+    }
+  });
+
   // Data-safety gate finding: the relay fetch cursor must only commit after
   // the pulled state is safely on disk. A failed materialization leaves the
   // cursor un-advanced so the next pass retries the same ops.
   it("commits the relay fetch cursor only after disk materialization succeeds", async () => {
     const root = await createTestScratch("dohc-engine-capture-");
     const loopback = new VersionedLoopbackEngine();
-    const engine = liveCapture(root, loopback);
+    const requests: Request[] = [];
+    const engine = liveCapture(root, loopback, { requests });
     loopback.seedTextFile({
       workspace: WORKSPACE_ID,
       versionId: "main",
@@ -565,15 +821,55 @@ describe("workspaceEngineCapture relay sync materialization", () => {
       "remote machine wrote this\n",
     );
 
-    // A quiescent pass (chat-only or own-origin ops) still commits: cursor
-    // progress must not depend on file materialization work existing.
-    const quiescentCommit = vi.fn(async () => {});
-    await engine.runRelaySync(
-      async (materializePage) =>
-        await deliverRelayPage(materializePage, { fastForwardedPaths: [] }, quiescentCommit),
-    );
+    await engine.runRelaySync(async (apply) => {
+      const before = requests.length;
+      await apply([]);
+      expect(requests).toHaveLength(before);
+    });
     await engine.stop();
-    expect(quiescentCommit).toHaveBeenCalledTimes(1);
+  });
+
+  it("leaves out a file set aside, and finishes a page whose late file can't be written", async () => {
+    const root = await createTestScratch("dohc-engine-capture-");
+    const loopback = new VersionedLoopbackEngine();
+    const onError = vi.fn();
+    const engine = liveCapture(root, loopback, { onError });
+    const page: RelayMaterializedPath[] = [];
+    for (const [path, placement] of [
+      ["renders/a.md", "setAside"],
+      ["blocked.md", "arriving"],
+      ["late.md", "arriving"],
+      ["names~1.md", "stored"],
+      ["plan.md", undefined],
+    ] as const) {
+      loopback.seedTextFile({
+        workspace: WORKSPACE_ID,
+        versionId: "main",
+        path,
+        text: `${path}\n`,
+        origin: "sync",
+      });
+      page.push({
+        versionId: "main",
+        path,
+        operation: "write",
+        contentKind: "text",
+        ...(placement ? { placement } : {}),
+      });
+    }
+    await write(root, "blocked.md/keep.txt", "mine\n");
+    try {
+      await engine.runRelaySync((materializePage) => materializePage(page));
+    } finally {
+      await engine.stop();
+    }
+    expect((await readdir(root)).filter((name) => !name.startsWith(".")).toSorted()).toEqual([
+      "blocked.md",
+      "late.md",
+      "names~1.md",
+      "plan.md",
+    ]);
+    expect(onError).toHaveBeenCalledExactlyOnceWith("arrival of blocked.md", expect.anything());
   });
 });
 
@@ -690,7 +986,6 @@ describe("workspaceEngineCapture agent attribution", () => {
     const engine = liveCapture(root, new VersionedLoopbackEngine());
     const target = join(root, "automations.yaml");
     await writeFile(target, "version: 1\n");
-    const hash = (text: string) => createHash("sha256").update(text).digest("hex");
     // The loopback engine models agent authors; the daemon takes an automation's the same way.
     const author = {
       kind: "agent",
@@ -701,13 +996,13 @@ describe("workspaceEngineCapture agent attribution", () => {
 
     await expect(
       engine.writeAuthoredFile(target, "changed\n", author, {
-        expectedContentHash: hash("something else\n"),
+        expectedContentHash: sha256Utf8("something else\n"),
       }),
     ).rejects.toBeInstanceOf(AuthoredTextChangedError);
     expect(await readFile(target, "utf8")).toBe("version: 1\n");
 
     await engine.writeAuthoredFile(target, "version: 1\nautomations: []\n", author, {
-      expectedContentHash: hash("version: 1\n"),
+      expectedContentHash: sha256Utf8("version: 1\n"),
     });
     expect(await readFile(target, "utf8")).toBe("version: 1\nautomations: []\n");
     expect(await liveMomentAuthors(engine)).toContainEqual([author]);

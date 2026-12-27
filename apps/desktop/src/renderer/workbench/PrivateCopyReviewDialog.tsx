@@ -9,7 +9,8 @@ import { PendingState } from "../ui/PendingState";
 import { useRequestSequence } from "../useRequestSequence";
 import { useWorkspaceQuery } from "../workspace/useWorkspaceQuery";
 import { useWorkspaceSession } from "../workspace/workspaceSession";
-import { UnifiedDiffLines, buildUnifiedDiffLines, computeTextDiff } from "./unifiedDiff";
+import { buildUnifiedDiffLines, computeTextDiff } from "@dohc/workspace-contracts/text-diff";
+import { UnifiedDiffLines } from "./unifiedDiff";
 
 // A person decides here whether a private copy's files go into the workspace.
 // No command or agent can answer, so this says exactly what a merge writes.

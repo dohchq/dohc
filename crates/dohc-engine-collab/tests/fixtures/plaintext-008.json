@@ -8,8 +8,6 @@
   "AQHJsp+eAwtEybKfngMAA2HMgQA=",
   "AAHJsp+eAwEFAQ=="
  ],
- "mergedUpdateB64": "AQTJsp+eAwAEAQlwbGFpblRleHQJ5pel5pys6KqexMmyn54DAcmyn54DAgQJdGFixMmyn54DBsmyn54DAgVjYWbDqUTJsp+eAwADYcyBAcmyn54DAQUB",
- "stateVectorB64": "Acmyn54DDQ==",
  "expected": {
   "text": "á日本\ttbcafé語"
  }

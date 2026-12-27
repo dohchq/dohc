@@ -2,7 +2,7 @@ import { useEffect, useRef, useState } from "react";
 import { useApp, type useDatasetQuery } from "dohc/app";
 import { Upload } from "dohc/icons";
 import { Button, Callout, formatNumber } from "dohc/ui";
-import { CsvError, importObservations, type ImportProgress } from "./ingest";
+import { CsvError, importObservations, type Commit, type ImportProgress } from "./ingest";
 import { count } from "./report/format";
 import type { Overview } from "./types";
 
@@ -61,13 +61,7 @@ export function Importer({
         importObservations(
           file.name,
           await file.arrayBuffer(),
-          async (chunk) =>
-            (
-              await client.invoke<{ received: number; complete: boolean; inserted: number }>(
-                "importChunk",
-                chunk,
-              )
-            ).result,
+          async (chunk) => (await client.invoke<Commit>("importChunk", chunk)).result,
           setProgress,
         ),
       );
@@ -129,7 +123,7 @@ export function Importer({
                 value={progress.received}
                 max={progress.total}
               />
-              <span className="num">
+              <span>
                 {count(progress.received)} / {count(progress.total)}
               </span>
             </>
@@ -164,7 +158,7 @@ export function Importer({
               ? `Imported ${count(progress.inserted)} rows`
               : "CSV already imported"}
           </span>
-          <span className="num" title={`${progress.commits} requests`}>
+          <span title={`${progress.commits} requests`}>
             {progress.filename} ·{" "}
             {formatNumber(progress.elapsedMs / 1000, { maximumFractionDigits: 1 })} s
           </span>

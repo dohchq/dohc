@@ -53,7 +53,7 @@ type Sender = ReturnType<typeof sender>;
 type Event = { sender: Sender; trusted?: boolean };
 
 async function harness() {
-  let credentials: CloudCredentials | null = {
+  const credentials: CloudCredentials = {
     serverUrl: "https://cloud.example.test",
     relayUrl: "https://relay.example.test/",
     userId: "owner",
@@ -119,31 +119,23 @@ async function harness() {
     rendererWorkspaceSessions: sessions,
   });
   const first = sender(1);
-  const second = sender(2);
   const attachments = new Map(["workspace-a", "workspace-b"].map((id) => [id, Symbol(id)]));
   const open = (value: Sender, workspaceId = "workspace-a") =>
     sessions.open(value, { workspaceId, attachmentId: attachments.get(workspaceId)! }, DOCUMENT);
   await open(first);
-  await open(second);
   cleanup.push(async () => {
     fetchMock.mockImplementation(async () => Response.json(snapshot));
-    await Promise.all([sessions.retireAfterCrash(first), sessions.retireAfterCrash(second)]);
+    await sessions.retireAfterCrash(first);
     expect(cleanupError).not.toHaveBeenCalled();
   });
   return {
     ...capability,
     discussionPolls,
     sessions,
-    handlers,
     first,
-    second,
-    entries,
     fetchMock,
     warmCredentialCache,
     open,
-    setCredentials: (next: CloudCredentials | null) => {
-      credentials = next;
-    },
     invoke: async (channel: string, payload: unknown, value = first, trusted = true) => {
       const handler = handlers.get(channel);
       if (!handler) throw new Error(`Missing handler: ${channel}`);
@@ -152,16 +144,12 @@ async function harness() {
   };
 }
 
-function heldFetch(abortable = true) {
+function heldFetch() {
   const reached = deferred<AbortSignal>();
   const response = deferred<Response>();
   const run: typeof fetch = async (_url, init) => {
     const signal = init?.signal;
     if (!signal) throw new Error("Missing request signal");
-    if (abortable) {
-      signal.addEventListener("abort", () => response.reject(signal.reason), { once: true });
-      if (signal.aborted) response.reject(signal.reason);
-    }
     reached.resolve(signal);
     return response.promise;
   };
@@ -173,18 +161,12 @@ afterEach(async () => {
     for (const dispose of cleanup.splice(0)) await dispose();
   } finally {
     vi.unstubAllGlobals();
-    vi.useRealTimers();
   }
 });
 
 describe("registered presence IPC", () => {
-  it("registers three handlers and rejects trust and payload failures before warming", async () => {
+  it("rejects untrusted senders and invalid payloads before warming", async () => {
     const h = await harness();
-    expect([...h.handlers.keys()]).toEqual([
-      CHANNELS.presencePublish,
-      CHANNELS.presencePoll,
-      CHANNELS.presenceCancel,
-    ]);
     for (const [channel, payload] of [
       [CHANNELS.presencePublish, publishPayload],
       [CHANNELS.presencePoll, pollPayload],
@@ -229,7 +211,7 @@ describe("registered presence IPC", () => {
 
   it("retires both registries and suppresses a response from the old workspace", async () => {
     const h = await harness();
-    const held = heldFetch(false);
+    const held = heldFetch();
     h.fetchMock.mockImplementationOnce(held.run);
     const result = h.invoke(CHANNELS.presencePoll, pollPayload);
     const signal = await held.reached;

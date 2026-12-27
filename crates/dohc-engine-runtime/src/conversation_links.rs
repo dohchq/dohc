@@ -1,4 +1,3 @@
-use crate::{ActorHandle, RuntimeError};
 use dohc_engine_storage::{EngineStore, NoFaults, StorageError};
 use rusqlite::{Connection, OptionalExtension, params};
 
@@ -120,23 +119,17 @@ fn repair(c: &Connection, w: &Work) -> Result<(), StorageError> {
             c.prepare_cached("UPDATE chat_conversation_file_link_work SET phase=1,after_id='' WHERE work_id=?1 AND revision=?2").map_err(sql)?.execute(params![w.id,w.revision]).map_err(sql)?;
         }
     } else {
-        let (query, limit) = if w.kind == "reset" {
-            (
-                "SELECT file_key FROM chat_conversation_file_links WHERE workspace_id=?1 AND channel_id=?2 AND file_key>?3 ORDER BY file_key LIMIT ?4",
-                BATCH,
-            )
+        let query = if w.kind == "reset" {
+            "SELECT file_key FROM chat_conversation_file_links WHERE workspace_id=?1 AND channel_id=?2 AND file_key>?3 ORDER BY file_key LIMIT ?4"
         } else {
-            (
-                "SELECT file_key FROM chat_conversation_file_links WHERE workspace_id=?1 AND channel_id=?2 AND thread_id=?5 AND file_key>?3 ORDER BY file_key LIMIT ?4",
-                BATCH,
-            )
+            "SELECT file_key FROM chat_conversation_file_links WHERE workspace_id=?1 AND channel_id=?2 AND thread_id=?5 AND file_key>?3 ORDER BY file_key LIMIT ?4"
         };
         let mut stmt = c.prepare_cached(query).map_err(sql)?;
         let mut args = vec![
             w.ws.clone().into(),
             w.channel.clone().into(),
             w.after.clone().into(),
-            rusqlite::types::Value::Integer(limit),
+            rusqlite::types::Value::Integer(BATCH),
         ];
         if w.kind != "reset" {
             args.push(w.key.clone().into());
@@ -305,10 +298,4 @@ pub(crate) fn tick_delay(store: &mut EngineStore) -> Result<std::time::Duration,
 #[cfg(test)]
 fn tick(store: &mut EngineStore) -> Result<bool, StorageError> {
     tick_delay(store).map(|delay| delay != std::time::Duration::MAX)
-}
-
-impl ActorHandle {
-    pub(crate) async fn enable_conversation_links(&self) -> Result<(), RuntimeError> {
-        self.request_conversation_links().await
-    }
 }

@@ -127,7 +127,12 @@ export function useTableLayout(visible: FieldDefinition[], key?: string) {
   function move(name: string, position: number) {
     const order = fields.map((field) => field.name).filter((field) => field !== name);
     order.splice(position, 0, name);
-    save({ ...layout, order });
+    // Reorder only the visible slots. A field hidden by the view keeps its saved place.
+    const visibleNames = new Set(order);
+    const savedOrder = [...new Set(layout.order)];
+    let next = 0;
+    const merged = savedOrder.map((field) => (visibleNames.has(field) ? order[next++]! : field));
+    save({ ...layout, order: merged.concat(order.slice(next)) });
   }
 
   function resize(name: string, width?: number) {

@@ -48,7 +48,6 @@
   --color-slider-track: var(--dohc-subtle);
   /* Focus rings, and the selection outline and handles on the canvas. */
   --focus-highlight-color: var(--dohc-accent);
-  --select-highlight-color: var(--dohc-accent);
   --color-selection: var(--dohc-accent);
 }
 

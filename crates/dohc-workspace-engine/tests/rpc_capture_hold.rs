@@ -17,14 +17,7 @@ async fn open(scratch: &ScratchDir) -> (InProcessTransport<EngineService>, Works
     let transport = InProcessTransport::new(Arc::new(EngineService::new()));
     let params =
         json!({ "rootDir": scratch.path().to_string_lossy(), "workspaceId": WORKSPACE_ID });
-    let opened = call_with_busy_retry(
-        &transport,
-        RequestContext::unbounded(),
-        request(1, "workspace.open", None, params),
-    )
-    .await
-    .expect("open");
-    let handle = serde_json::from_value(opened.result["workspace"].clone()).expect("handle");
+    let handle = open_workspace(&transport, 1, params).await;
     let params = json!({ "workspaceId": WORKSPACE_ID });
     call(&transport, &handle, 2, "versions.ensureMain", params).await;
     (transport, handle)
@@ -59,20 +52,19 @@ async fn a_hold_keeps_capture_out_until_release_and_a_write_under_an_ended_hold_
     assert_eq!(refused.message, "capture-hold-ended");
 }
 
-#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn history_operation_minted_group_refuses_forged_and_reused_ids() {
-    let scratch = ScratchDir::new().unwrap();
-    write_root_binding(scratch.path(), TOKEN).unwrap();
-    write_file(scratch.path(), "old.md", b"Before.\n");
-    let (transport, handle) = open(&scratch).await;
+async fn rename_under_hold(
+    scratch: &ScratchDir,
+    operation: &str,
+    key: &str,
+) -> (InProcessTransport<EngineService>, WorkspaceHandle) {
+    let (transport, handle) = open(scratch).await;
     reconcile_until_settled(&transport, &handle, 100).await;
-    let op = "dohc-operation:minted";
     let hold = call(
         &transport,
         &handle,
         101,
         "capture.hold",
-        json!({"operationId":op}),
+        json!({"operationId":operation}),
     )
     .await["holdId"]
         .clone();
@@ -82,7 +74,7 @@ async fn history_operation_minted_group_refuses_forged_and_reused_ids() {
         &handle,
         102,
         "versionedText.rename",
-        "caller-request",
+        key,
         json!({"versionId":"main","origin":"api","fromPath":"old.md","toPath":"new.md","captureHoldId":hold}),
     )
     .await;
@@ -94,6 +86,16 @@ async fn history_operation_minted_group_refuses_forged_and_reused_ids() {
         json!({"holdId":hold}),
     )
     .await;
+    (transport, handle)
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn history_operation_minted_group_refuses_forged_and_reused_ids() {
+    let scratch = ScratchDir::new().unwrap();
+    write_root_binding(scratch.path(), TOKEN).unwrap();
+    write_file(scratch.path(), "old.md", b"Before.\n");
+    let op = "dohc-operation:minted";
+    let (transport, handle) = rename_under_hold(&scratch, op, "caller-request").await;
     let forged = call_error(
         &transport,
         &handle,
@@ -152,36 +154,8 @@ async fn history_operation_rpc_fence_reconciles_typing_and_uses_envelope_key() {
     let scratch = ScratchDir::new().unwrap();
     write_root_binding(scratch.path(), TOKEN).unwrap();
     write_file(scratch.path(), "old.md", b"Before.\n");
-    let (transport, handle) = open(&scratch).await;
-    reconcile_until_settled(&transport, &handle, 100).await;
     let op = "dohc-operation:rename";
-    let hold = call(
-        &transport,
-        &handle,
-        101,
-        "capture.hold",
-        json!({"operationId":op}),
-    )
-    .await["holdId"]
-        .clone();
-    std::fs::rename(scratch.path().join("old.md"), scratch.path().join("new.md")).unwrap();
-    call_keyed(
-        &transport,
-        &handle,
-        102,
-        "versionedText.rename",
-        "rename",
-        json!({"versionId":"main","origin":"api","fromPath":"old.md","toPath":"new.md","captureHoldId":hold}),
-    )
-    .await;
-    call(
-        &transport,
-        &handle,
-        103,
-        "capture.release",
-        json!({"holdId":hold}),
-    )
-    .await;
+    let (transport, handle) = rename_under_hold(&scratch, op, "rename").await;
     write_file(scratch.path(), "new.md", b"Later typing.\n");
     assert!(
         call_error(
@@ -235,39 +209,10 @@ async fn undo_after_outside_write_at_old_path_refuses_without_stalling_capture()
     let scratch = ScratchDir::new().unwrap();
     write_root_binding(scratch.path(), TOKEN).unwrap();
     write_file(scratch.path(), "old.md", b"Moved content.\n");
-    let (transport, handle) = open(&scratch).await;
-    reconcile_until_settled(&transport, &handle, 100).await;
     let operation = "dohc-operation:outside-write";
-    let hold = call(
-        &transport,
-        &handle,
-        101,
-        "capture.hold",
-        json!({"operationId":operation}),
-    )
-    .await["holdId"]
-        .clone();
-    std::fs::rename(scratch.path().join("old.md"), scratch.path().join("new.md")).unwrap();
-    call_keyed(
-        &transport,
-        &handle,
-        102,
-        "versionedText.rename",
-        "rename",
-        json!({"versionId":"main","origin":"api","fromPath":"old.md","toPath":"new.md","captureHoldId":hold}),
-    )
-    .await;
-    call(
-        &transport,
-        &handle,
-        103,
-        "capture.release",
-        json!({"holdId":hold}),
-    )
-    .await;
+    let (transport, handle) = rename_under_hold(&scratch, operation, "rename").await;
     write_file(scratch.path(), "old.md", b"Outside content KEEP.\n");
 
-    let started = std::time::Instant::now();
     let page = call(
         &transport,
         &handle,
@@ -276,9 +221,7 @@ async fn undo_after_outside_write_at_old_path_refuses_without_stalling_capture()
         json!({"workspaceId":WORKSPACE_ID,"operationId":operation}),
     )
     .await;
-    println!("History page after outside write: {:?}", started.elapsed());
     assert_eq!(page["moments"].as_array().unwrap().len(), 1);
-    let started = std::time::Instant::now();
     let refusal = call_with_busy_retry(
         &transport,
         RequestContext::unbounded(),
@@ -292,10 +235,6 @@ async fn undo_after_outside_write_at_old_path_refuses_without_stalling_capture()
     )
     .await
     .expect_err("the outside file occupies the old path");
-    println!(
-        "Undo after outside write: {:?} {refusal:?}",
-        started.elapsed()
-    );
     assert!(refusal.message.contains("old path occupied"), "{refusal:?}");
     assert_eq!(
         std::fs::read_to_string(scratch.path().join("old.md")).unwrap(),

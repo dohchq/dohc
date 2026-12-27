@@ -77,3 +77,48 @@ export function setControlValue(
     control.dispatchEvent(new Event("input", { bubbles: true }));
   });
 }
+
+// jsdom has no layout, so nothing resizes. Some suites switch widths mid-test.
+export function stubLayout(narrow = () => false) {
+  vi.stubGlobal("matchMedia", (query: string) => ({
+    matches: query.includes("max-width") && narrow(),
+    media: query,
+    addEventListener() {},
+    removeEventListener() {},
+  }));
+  vi.stubGlobal(
+    "ResizeObserver",
+    class {
+      observe() {}
+      unobserve() {}
+      disconnect() {}
+    },
+  );
+}
+
+// Register with beforeEach so Vitest restores even a previously installed dialog implementation.
+export function stubDialogs() {
+  const prototype = HTMLDialogElement.prototype;
+  const show = Object.getOwnPropertyDescriptor(prototype, "showModal");
+  const close = Object.getOwnPropertyDescriptor(prototype, "close");
+  Object.defineProperties(prototype, {
+    showModal: {
+      configurable: true,
+      value: function (this: HTMLDialogElement) {
+        this.open = true;
+      },
+    },
+    close: {
+      configurable: true,
+      value: function (this: HTMLDialogElement) {
+        this.open = false;
+      },
+    },
+  });
+  return () => {
+    if (show) Object.defineProperty(prototype, "showModal", show);
+    else Reflect.deleteProperty(prototype, "showModal");
+    if (close) Object.defineProperty(prototype, "close", close);
+    else Reflect.deleteProperty(prototype, "close");
+  };
+}

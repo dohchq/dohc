@@ -1,20 +1,13 @@
+use super::chats::{send_msg, start_thread};
 use dohc_engine_domain::{
-    ChatActorKind, ChatChannelKind, ChatReactionState, ChatThreadLane, LinkedChatStore, NoFaults,
-    ResolveDecision, SendMessage, SetReaction, StartChannelThread,
+    ChatActorKind, ChatChannelKind, ChatReactionState, LinkedChatStore, NoFaults, ResolveDecision,
+    SendMessage, SetReaction, StartChannelThread,
 };
 use dohc_engine_storage::{EngineStore, FaultPoint, StorageError};
-use dohc_engine_testkit::{ScratchDir, ScriptedFaults, engine_db_path};
+use dohc_engine_testkit::{ScriptedFaults, open_store};
 use rusqlite::{OptionalExtension, params};
 
 const WS: &str = "b2-round3";
-const NO_FAULTS: NoFaults = NoFaults;
-
-fn store() -> (ScratchDir, EngineStore) {
-    let scratch = ScratchDir::new().expect("scratch");
-    let path = engine_db_path(&scratch).expect("db path");
-    let store = EngineStore::open(&path, 1).expect("store");
-    (scratch, store)
-}
 
 fn seed_channel(store: &mut EngineStore) {
     LinkedChatStore::new(store)
@@ -24,7 +17,7 @@ fn seed_channel(store: &mut EngineStore) {
             "General",
             ChatChannelKind::Channel,
             10,
-            &NO_FAULTS,
+            &NoFaults,
         )
         .expect("channel");
 }
@@ -39,56 +32,21 @@ fn start(
     LinkedChatStore::new(store)
         .start_channel_thread(
             &StartChannelThread {
-                automation: None,
                 workspace_id: WS.to_owned(),
-                channel_id: "channel".to_owned(),
-                thread_id: thread_id.to_owned(),
-                message_id: message_id.to_owned(),
-                title: None,
-                lane: ChatThreadLane::Posts,
-                own_thread: false,
-                author_kind: ChatActorKind::Human,
-                author_display_name: "Ada".to_owned(),
-                author_owner_display_name: None,
                 author_user_id: Some("ada".to_owned()),
-                origin: None,
-                body: format!("opening {message_id}"),
                 needs_decision,
-                options: Vec::new(),
-                option_details: Vec::new(),
-                attachments: Vec::new(),
-                author_agent_id: None,
-                author_reported: None,
-                work: None,
-                wake_agent_ids: Vec::new(),
-                now_ms: at_ms,
-                request_id: None,
+                ..start_thread(
+                    "channel",
+                    thread_id,
+                    message_id,
+                    &format!("opening {message_id}"),
+                    ChatActorKind::Human,
+                    at_ms,
+                )
             },
-            &NO_FAULTS,
+            &NoFaults,
         )
         .expect("start");
-}
-
-fn resolve(
-    store: &mut EngineStore,
-    request_id: &str,
-    thread_id: &str,
-    message_id: &str,
-    resolver: &str,
-    now_ms: i64,
-) -> Result<dohc_engine_domain::ChatDecision, dohc_engine_domain::DomainError> {
-    LinkedChatStore::new(store).resolve_decision(
-        &ResolveDecision {
-            workspace_id: WS.to_owned(),
-            thread_id: thread_id.to_owned(),
-            message_id: message_id.to_owned(),
-            resolved_by_message_id: resolver.to_owned(),
-            chosen_option: None,
-            now_ms,
-            request_id: request_id.to_owned(),
-        },
-        &NO_FAULTS,
-    )
 }
 
 fn react_as(
@@ -101,26 +59,19 @@ fn react_as(
 ) -> Result<dohc_engine_domain::ChatReaction, dohc_engine_domain::DomainError> {
     LinkedChatStore::new(store).set_reaction(
         &SetReaction {
-            workspace_id: WS.to_owned(),
-            thread_id: "thread".to_owned(),
             message_id: "message".to_owned(),
-            emoji: "👍".to_owned(),
-            author_id: "ada".to_owned(),
-            replication_author_id: Some("ada".to_owned()),
             author_kind,
             author_agent_id: agent_id.map(str::to_owned),
             author_display_name: "Ada".to_owned(),
-            state,
-            now_ms,
-            request_id: request_id.to_owned(),
+            ..keyed_reaction(request_id, "ada", state, now_ms)
         },
-        &NO_FAULTS,
+        &NoFaults,
     )
 }
 
 #[test]
 fn reaction_cells_keep_a_person_and_each_of_their_agents_apart() {
-    let (_scratch, mut store) = store();
+    let (_scratch, _, mut store) = open_store();
     seed_channel(&mut store);
     start(&mut store, "thread", "message", 20, false);
     let reactors = [
@@ -205,25 +156,22 @@ fn reaction_cells_keep_a_person_and_each_of_their_agents_apart() {
 
 #[test]
 fn reaction_rejects_mismatched_relay_author_before_writing() {
-    let (_scratch, mut store) = store();
+    let (_scratch, _, mut store) = open_store();
     seed_channel(&mut store);
     start(&mut store, "thread", "message", 20, false);
     let result = LinkedChatStore::new(&mut store).set_reaction(
         &SetReaction {
-            workspace_id: WS.to_owned(),
-            thread_id: "thread".to_owned(),
             message_id: "message".to_owned(),
-            emoji: "👍".to_owned(),
-            author_id: "local-user".to_owned(),
             replication_author_id: Some("other-user".to_owned()),
-            author_kind: ChatActorKind::Human,
-            author_agent_id: None,
             author_display_name: "Local user".to_owned(),
-            state: ChatReactionState::Added,
-            now_ms: 30,
-            request_id: "mismatched-reaction".to_owned(),
+            ..keyed_reaction(
+                "mismatched-reaction",
+                "local-user",
+                ChatReactionState::Added,
+                30,
+            )
         },
-        &NO_FAULTS,
+        &NoFaults,
     );
     assert!(matches!(
         result,
@@ -263,47 +211,36 @@ fn reaction_rejects_mismatched_relay_author_before_writing() {
 
 #[test]
 fn decision_resolution_omits_a_local_only_resolver_from_relay_payload() {
-    let (_scratch, mut store) = store();
+    let (_scratch, _, mut store) = open_store();
     seed_channel(&mut store);
     start(&mut store, "thread", "decision", 20, true);
     LinkedChatStore::new(&mut store)
         .send_message(
             &SendMessage {
-                automation: None,
                 workspace_id: WS.to_owned(),
-                thread_id: "thread".to_owned(),
-                message_id: "local-resolver".to_owned(),
-                author_kind: ChatActorKind::Human,
                 author_display_name: "Local user".to_owned(),
-                author_owner_display_name: None,
                 author_user_id: None,
-                parent_message_id: None,
-                origin: None,
-                body: "Resolved while signed out".to_owned(),
-                needs_decision: false,
-                options: Vec::new(),
-                option_details: Vec::new(),
-                attachments: Vec::new(),
-                author_agent_id: None,
-                author_reported: None,
-                work: None,
-                wake_agent_ids: Vec::new(),
-                now_ms: 30,
-                request_id: None,
+                ..send_msg(
+                    "thread",
+                    "local-resolver",
+                    None,
+                    "Resolved while signed out",
+                    30,
+                )
             },
-            &NO_FAULTS,
+            &NoFaults,
         )
         .expect("local resolver");
 
-    let decision = resolve(
-        &mut store,
-        "resolve-local",
-        "thread",
-        "decision",
-        "local-resolver",
-        40,
-    )
-    .expect("resolve");
+    let decision = LinkedChatStore::new(&mut store)
+        .resolve_decision(
+            &ResolveDecision {
+                message_id: "decision".to_owned(),
+                ..keyed_resolve("resolve-local", "local-resolver", 40)
+            },
+            &NoFaults,
+        )
+        .expect("resolve");
     assert_eq!(
         decision.resolved_by_message_id.as_deref(),
         Some("local-resolver")
@@ -376,61 +313,6 @@ fn receipt(store: &EngineStore, stage_key: &str) -> Option<Receipt> {
     })
 }
 
-fn keyed_post(key: &str, thread_id: &str, message_id: &str, at_ms: i64) -> StartChannelThread {
-    StartChannelThread {
-        automation: None,
-        workspace_id: WS.to_owned(),
-        channel_id: "channel".to_owned(),
-        thread_id: thread_id.to_owned(),
-        message_id: message_id.to_owned(),
-        title: None,
-        lane: ChatThreadLane::Posts,
-        own_thread: false,
-        author_kind: ChatActorKind::Human,
-        author_display_name: "Ada".to_owned(),
-        author_owner_display_name: None,
-        author_user_id: Some("ada".to_owned()),
-        origin: None,
-        body: format!("opening {message_id}"),
-        needs_decision: true,
-        options: Vec::new(),
-        option_details: Vec::new(),
-        attachments: Vec::new(),
-        author_agent_id: None,
-        author_reported: None,
-        work: None,
-        wake_agent_ids: Vec::new(),
-        now_ms: at_ms,
-        request_id: Some(key.to_owned()),
-    }
-}
-
-fn keyed_reply(key: &str, message_id: &str, author: &str, at_ms: i64) -> SendMessage {
-    SendMessage {
-        automation: None,
-        workspace_id: WS.to_owned(),
-        thread_id: "thread".to_owned(),
-        message_id: message_id.to_owned(),
-        author_kind: ChatActorKind::Human,
-        author_display_name: author.to_owned(),
-        author_owner_display_name: None,
-        author_user_id: Some(author.to_owned()),
-        parent_message_id: Some("opening".to_owned()),
-        origin: None,
-        body: format!("reply {message_id}"),
-        needs_decision: false,
-        options: Vec::new(),
-        option_details: Vec::new(),
-        attachments: Vec::new(),
-        author_agent_id: None,
-        author_reported: None,
-        work: None,
-        wake_agent_ids: Vec::new(),
-        now_ms: at_ms,
-        request_id: Some(key.to_owned()),
-    }
-}
-
 fn keyed_resolve(key: &str, resolver: &str, at_ms: i64) -> ResolveDecision {
     ResolveDecision {
         workspace_id: WS.to_owned(),
@@ -462,12 +344,35 @@ fn keyed_reaction(key: &str, author: &str, state: ChatReactionState, at_ms: i64)
 
 #[test]
 fn each_keyed_chat_write_commits_its_receipt_with_the_write() {
-    let scratch = ScratchDir::new().expect("scratch");
-    let path = engine_db_path(&scratch).expect("db path");
-    let mut store = EngineStore::open(&path, 1).expect("store");
+    let (_scratch, path, mut store) = open_store();
     seed_channel(&mut store);
-    let post = keyed_post("post", "thread", "opening", 20);
-    let reply = keyed_reply("reply", "bea-reply", "bea", 30);
+    let post = StartChannelThread {
+        workspace_id: WS.to_owned(),
+        author_user_id: Some("ada".to_owned()),
+        needs_decision: true,
+        request_id: Some("post".to_owned()),
+        ..start_thread(
+            "channel",
+            "thread",
+            "opening",
+            "opening opening",
+            ChatActorKind::Human,
+            20,
+        )
+    };
+    let reply = SendMessage {
+        workspace_id: WS.to_owned(),
+        author_display_name: "bea".to_owned(),
+        author_user_id: Some("bea".to_owned()),
+        request_id: Some("reply".to_owned()),
+        ..send_msg(
+            "thread",
+            "bea-reply",
+            Some("opening"),
+            "reply bea-reply",
+            30,
+        )
+    };
     let answer = keyed_resolve("answer", "bea-reply", 40);
     let reaction = keyed_reaction("react", "cy", ChatReactionState::Added, 50);
     let stages = ["post", "reply", "answer", "react"];
@@ -506,14 +411,14 @@ fn each_keyed_chat_write_commits_its_receipt_with_the_write() {
         stages.iter().map(|stage| receipt(&store, stage)).collect();
     let mut chats = receipted(&mut store);
     chats
-        .start_channel_thread(&post, &NO_FAULTS)
+        .start_channel_thread(&post, &NoFaults)
         .expect("post retry");
-    chats.send_message(&reply, &NO_FAULTS).expect("reply retry");
+    chats.send_message(&reply, &NoFaults).expect("reply retry");
     chats
-        .resolve_decision(&answer, &NO_FAULTS)
+        .resolve_decision(&answer, &NoFaults)
         .expect("answer retry");
     chats
-        .set_reaction(&reaction, &NO_FAULTS)
+        .set_reaction(&reaction, &NoFaults)
         .expect("reaction retry");
     assert_eq!(
         local_journal(&store),

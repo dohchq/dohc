@@ -73,6 +73,43 @@ impl OperationCancellation {
         }
     }
 
+    pub(super) fn runtime_error(&self, what: &str, error: RuntimeError) -> WireError {
+        match error {
+            RuntimeError::Cancelled => self.interruption(what),
+            error => map_runtime(error),
+        }
+    }
+
+    /// If both are ready, honor cancellation before taking the gate.
+    pub(super) async fn lock_gate(
+        &self,
+        gate: &Arc<tokio::sync::Mutex<()>>,
+        operation: &str,
+    ) -> Result<tokio::sync::OwnedMutexGuard<()>, WireError> {
+        tokio::select! {
+            biased;
+            () = self.token.cancelled() => Err(self.interruption(operation)),
+            guard = Arc::clone(gate).lock_owned() => Ok(guard),
+        }
+    }
+
+    /// Check the request directly in case the cancellation bridge hasn't run yet.
+    pub(super) fn check_read(&self, ctx: &RequestContext, what: &str) -> Result<(), WireError> {
+        if ctx.cancel.is_cancelled() {
+            return Err(self.interruption(what));
+        }
+        if ctx
+            .deadline
+            .is_some_and(|end| std::time::Instant::now() >= end)
+        {
+            return Err(WireError::new(
+                ErrorCode::DeadlineExceeded,
+                format!("{what} deadline elapsed"),
+            ));
+        }
+        Ok(())
+    }
+
     pub(super) fn token(&self) -> CancellationToken {
         self.token.clone()
     }
@@ -246,30 +283,14 @@ pub(super) fn validated_author(author: Option<&Value>) -> Result<Option<String>,
         Some("human") => nonempty("humanId") && object.len() == 2,
         _ => false,
     };
-    // Local author ids and names appear in History; reject Unicode controls.
+    // Bound local author ids and names and reject Unicode controls in History.
     if !valid
-        || object
-            .values()
-            .filter_map(Value::as_str)
-            .any(|value| value.chars().any(char::is_control))
+        || object.values().filter_map(Value::as_str).any(|value| {
+            value.len() > dohc_engine_domain::MAX_AUTHOR_FIELD_BYTES
+                || value.chars().any(char::is_control)
+        })
     {
         return Err(WireError::new(ErrorCode::InvalidParams, "invalid-metadata"));
-    }
-    for field in [
-        "agentId",
-        "agentName",
-        "automationId",
-        "humanId",
-        "onBehalfOf",
-        "agentRunId",
-    ] {
-        if object
-            .get(field)
-            .and_then(Value::as_str)
-            .is_some_and(|value| value.len() > dohc_engine_domain::MAX_AUTHOR_FIELD_BYTES)
-        {
-            return Err(WireError::new(ErrorCode::InvalidParams, "invalid-metadata"));
-        }
     }
     let authors = dohc_engine_domain::moment_author_list_json(value);
     Ok(Some(authors))
@@ -278,6 +299,16 @@ pub(super) fn validated_author(author: Option<&Value>) -> Result<Option<String>,
 pub(super) fn parse<T: for<'de> Deserialize<'de>>(value: Value) -> Result<T, WireError> {
     serde_json::from_value(value)
         .map_err(|_| WireError::new(ErrorCode::InvalidParams, "invalid parameters"))
+}
+
+pub(super) fn encode(value: impl serde::Serialize) -> Result<Value, WireError> {
+    serde_json::to_value(value).map_err(|_| WireError::new(ErrorCode::Internal, "encode"))
+}
+
+// Document sessions and held changes have a distinct wire error message.
+pub(super) fn encode_document_response(value: impl serde::Serialize) -> Result<Value, WireError> {
+    serde_json::to_value(value)
+        .map_err(|_| WireError::new(ErrorCode::Internal, "response encode failed"))
 }
 
 pub(crate) fn now_ms() -> Result<i64, WireError> {
@@ -322,10 +353,8 @@ impl EngineService {
         what: &str,
         read: impl std::future::Future<Output = Result<T, RuntimeError>>,
     ) -> Result<T, WireError> {
-        read.await.map_err(|error| match error {
-            RuntimeError::Cancelled => cancellation.interruption(what),
-            error => map_runtime(error),
-        })
+        read.await
+            .map_err(|error| cancellation.runtime_error(what, error))
     }
 }
 

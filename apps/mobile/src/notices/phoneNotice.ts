@@ -11,6 +11,25 @@ import type { NoticeAction } from "./noticeWrites";
 
 // A row in the phone's Notices, and how a Notice from the server becomes one.
 
+export function failureNotice(
+  id: string,
+  title: string,
+  body: string | undefined,
+  retry?: () => void,
+): PhoneNotice {
+  return {
+    id,
+    senderKind: null,
+    title,
+    body,
+    atMs: Date.now(),
+    read: false,
+    ...(retry ? { retry: true, onRetry: retry } : {}),
+    dismissible: true,
+    failed: true,
+  };
+}
+
 export type SenderKind = "person" | "agent" | "automation";
 
 export interface PhoneNotice {
@@ -20,13 +39,9 @@ export interface PhoneNotice {
   readonly relayId?: string;
   /** Null for a failure held on this phone, which has no sender. */
   readonly senderKind: SenderKind | null;
-  readonly senderLabel: string;
   readonly title: string;
   readonly body?: string;
-  /** How long ago it arrived; the row shows "2m ago" and VoiceOver hears "2 minutes ago". */
-  readonly minutesAgo: number;
-  /** When it arrived, when known: its time then counts from here, not from `minutesAgo`. */
-  readonly atMs?: number;
+  readonly atMs: number;
   readonly read: boolean;
   /** Another workspace's name, shown beside the time. */
   readonly folder?: string;
@@ -47,6 +62,8 @@ export interface PhoneNotice {
   /** A wake from the server waits for a computer; dismissing it would cancel it. */
   readonly dismissible: boolean;
   readonly failed?: boolean;
+  /** Local retry actions expire with the workspace store that owns them. */
+  readonly instance?: number;
   /** The agent's question the Notice names, and this phone's answers to it, in the row (NoticeAnswer.tsx). */
   readonly answer?: NoticeAnswerView;
 }
@@ -135,42 +152,34 @@ export function listedWorkspace(
   return index.get(workspaceId);
 }
 
-/** Whether the notice's target kind can open on a phone once its workspace list finishes loading. */
-export function isWorkspacePendingForTarget(record: NoticeRecord, list: WorkspaceList): boolean {
-  const target = record.target;
-  if (!target || target.settings === "agents" || record.workspaceId === null) return false;
-  const pending =
-    list.status === "loading" || (list.status === "ready" && list.pending.has(record.workspaceId));
-  if (!pending) return false;
-  if (target.thread !== undefined) return true;
-  if (target.path === undefined || target.automation !== undefined) return false;
-  switch (fileKindForPath(target.path).displayKind) {
-    case "markdown":
-    case "drawing":
-    case "image":
-    case "pdf":
-    case "csv":
-    case "text":
-    case "audio":
-      return true;
-    default:
-      return false;
-  }
-}
-
 /**
  * Where the phone can open a Notice's target, or null when only a computer can. A thread or file opens only in a
  * workspace the account's list, as the server last confirmed it, shows on this phone and can open. The Notice's
  * placement alone proves nothing. An automation's file and a file the phone has no viewer for open only on a computer.
  */
+export function noticeDestination(
+  record: NoticeRecord,
+  list: WorkspaceList,
+): PhoneTarget | "pending" | null {
+  const destination = destinationOf(record);
+  if (!destination || destination.kind === "agents") return destination;
+  const { workspaceId } = destination;
+  if (list.status !== "ready" || list.pending.has(workspaceId)) return "pending";
+  const entry = listedWorkspace(list.workspaces, workspaceId);
+  return entry?.showOnPhone && entry.canOpen ? destination : null;
+}
+
 export function phoneTarget(record: NoticeRecord, list: WorkspaceList): PhoneTarget | null {
+  const target = noticeDestination(record, list);
+  return target === "pending" ? null : target;
+}
+
+function destinationOf(record: NoticeRecord): PhoneTarget | null {
   const target = record.target;
   if (!target) return null;
   if (target.settings === "agents") return { kind: "agents" };
   const workspaceId = record.workspaceId;
-  if (workspaceId === null || list.status !== "ready" || list.pending.has(workspaceId)) return null;
-  const entry = listedWorkspace(list.workspaces, workspaceId);
-  if (!entry?.showOnPhone || !entry.canOpen) return null;
+  if (workspaceId === null) return null;
   if (target.thread !== undefined)
     return {
       kind: "thread",
@@ -209,38 +218,26 @@ export const noticePages = (
 const openWord = (target: PhoneTarget): NonNullable<PhoneNotice["open"]> =>
   target.kind === "page" ? "openNote" : "open";
 
-/** The row's first action from its target alone: Open where the phone shows it, pending while loading, else computer-only. */
-const openAction = (record: NoticeRecord, list: WorkspaceList): NoticeAction => {
-  const target = phoneTarget(record, list);
-  if (target) return { kind: "open", target, readFailed: false };
-  return isWorkspacePendingForTarget(record, list) ? { kind: "pending" } : { kind: "elsewhere" };
-};
-
 /**
  * The row for a Notice from the server. It shows the title and body the phone's scope sent, as plain text, and
- * nothing else of the Notice's words. `action` is its first action (`noticeAction`); without one, it opens its target.
+ * nothing else of the Notice's words. `action` is its first action (`noticeAction`).
  */
 export function presentNotice(
   record: NoticeRecord,
   context: {
     readonly list: WorkspaceList;
     readonly currentWorkspaceId: string | null;
-    readonly action?: NoticeAction;
+    readonly action: NoticeAction;
     open(record: NoticeRecord, target: PhoneTarget): void;
     /** Reply on a mention whose message a read showed. The handler checks again before it goes. */
-    reply?(record: NoticeRecord): void;
+    reply(record: NoticeRecord): void;
     /** Answer on an agent's question a read verified, which opens the row's answer. It checks again too. */
-    answer?(record: NoticeRecord): void;
+    answer(record: NoticeRecord): void;
     /** Try again on the read that would offer Reply or Answer. */
-    retryTarget?(record: NoticeRecord): void;
+    retryTarget(record: NoticeRecord): void;
   },
 ): PhoneNotice {
-  const { reply, answer, retryTarget } = context;
-  const given = context.action ?? openAction(record, context.list);
-  const action =
-    (given.kind === "reply" && !reply) || (given.kind === "answer" && !answer)
-      ? openAction(record, context.list)
-      : given;
+  const { action, reply, answer, retryTarget } = context;
   const workspace =
     context.list.status === "ready" &&
     record.workspaceId !== null &&
@@ -251,24 +248,20 @@ export function presentNotice(
     id: `relay:${record.noticeId}`,
     relayId: record.noticeId,
     senderKind: record.senderKind,
-    senderLabel: record.senderLabel,
     title: record.title,
     ...(record.body === "" ? {} : { body: record.body }),
-    minutesAgo: 0,
     atMs: record.createdAtMs,
     read: record.readAtMs !== null,
     ...(workspace ? { folder: workspaceName(workspace) } : {}),
-    ...(action.kind === "reply" && reply
+    ...(action.kind === "reply"
       ? { open: "reply" as const, onOpen: () => reply(record) }
-      : action.kind === "answer" && answer
+      : action.kind === "answer"
         ? { open: "answer" as const, onOpen: () => answer(record) }
         : action.kind === "open"
           ? {
               open: openWord(action.target),
               onOpen: () => context.open(record, action.target),
-              ...(action.readFailed && retryTarget
-                ? { retryTarget: () => retryTarget(record) }
-                : {}),
+              ...(action.readFailed ? { retryTarget: () => retryTarget(record) } : {}),
             }
           : action.kind === "pending"
             ? {}

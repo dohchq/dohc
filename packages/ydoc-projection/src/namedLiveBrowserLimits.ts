@@ -13,9 +13,9 @@ export interface NamedLiveBrowserLimits {
   drainPollMs: number;
 }
 
-const record = (value: unknown): value is Record<string, unknown> =>
+export const record = (value: unknown): value is Record<string, unknown> =>
   value !== null && typeof value === "object" && !Array.isArray(value);
-const exact = (value: unknown, keys: string): value is Record<string, unknown> =>
+export const exact = (value: unknown, keys: string): value is Record<string, unknown> =>
   record(value) && Object.keys(value).sort().join(",") === keys;
 
 const shaped = (value: unknown) =>

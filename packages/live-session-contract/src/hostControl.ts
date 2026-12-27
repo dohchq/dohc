@@ -1,5 +1,4 @@
-export const HOST_MODE_VALUES = ["device", "service"] as const;
-export type HostMode = (typeof HOST_MODE_VALUES)[number];
+export type HostMode = "device" | "service";
 
 declare const hostEpochBrand: unique symbol;
 export type HostEpoch = number & { readonly [hostEpochBrand]: "HostEpoch" };
@@ -51,20 +50,13 @@ export function parseHostEpoch(value: unknown): HostEpoch {
 }
 
 export function nextHostEpoch(epoch: HostEpoch): HostEpoch {
-  return nextPositiveSafeInteger(epoch, "host epoch") as HostEpoch;
+  const parsed = parseHostEpoch(epoch);
+  if (parsed === Number.MAX_SAFE_INTEGER) throw new RangeError("host epoch is exhausted");
+  return (parsed + 1) as HostEpoch;
 }
 
 export function parseHostTransitionGeneration(value: unknown): HostTransitionGeneration {
   return parsePositiveSafeInteger(value, "host transition generation") as HostTransitionGeneration;
-}
-
-export function nextHostTransitionGeneration(
-  generation: HostTransitionGeneration,
-): HostTransitionGeneration {
-  return nextPositiveSafeInteger(
-    generation,
-    "host transition generation",
-  ) as HostTransitionGeneration;
 }
 
 export function parseHostControlIdentifier(
@@ -74,23 +66,10 @@ export function parseHostControlIdentifier(
   if (typeof value !== "string" || value.length === 0) {
     throw new TypeError(`${name} must be a non-empty string`);
   }
-  for (let index = 0; index < value.length; index += 1) {
-    const codeUnit = value.charCodeAt(index);
-    if (codeUnit <= 0x1f || codeUnit === 0x7f) {
-      throw new TypeError(`${name} must not contain ASCII control characters`);
-    }
-    if (codeUnit >= 0xd800 && codeUnit <= 0xdbff) {
-      const low = value.charCodeAt(index + 1);
-      if (!(low >= 0xdc00 && low <= 0xdfff)) {
-        throw new TypeError(`${name} must contain well-formed UTF-16`);
-      }
-      index += 1;
-      continue;
-    }
-    if (codeUnit >= 0xdc00 && codeUnit <= 0xdfff) {
-      throw new TypeError(`${name} must contain well-formed UTF-16`);
-    }
-  }
+  if (/[\u0000-\u001f\u007f]/.test(value))
+    throw new TypeError(`${name} must not contain ASCII control characters`);
+  if (/[\ud800-\udfff]/u.test(value))
+    throw new TypeError(`${name} must contain well-formed UTF-16`);
   if (new TextEncoder().encode(value).byteLength > HOST_CONTROL_IDENTIFIER_MAX_BYTES) {
     throw new RangeError(`${name} must be at most 1024 UTF-8 bytes`);
   }
@@ -102,12 +81,4 @@ function parsePositiveSafeInteger(value: unknown, name: string): number {
     throw new RangeError(`${name} must be a positive safe integer`);
   }
   return value as number;
-}
-
-function nextPositiveSafeInteger(value: number, name: string): number {
-  const parsed = parsePositiveSafeInteger(value, name);
-  if (parsed === Number.MAX_SAFE_INTEGER) {
-    throw new RangeError(`${name} is exhausted`);
-  }
-  return parsed + 1;
 }

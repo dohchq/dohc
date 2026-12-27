@@ -1,4 +1,5 @@
 // @vitest-environment jsdom
+import { SYNCED as HEALTHY } from "../../testing/syncStatus";
 import { act, cleanup, renderHook, waitFor } from "@testing-library/react";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import type { SyncStatusResult } from "../../ipc/bridgeContract";
@@ -11,15 +12,6 @@ afterEach(() => {
 });
 
 type Failure = NonNullable<SyncStatusResult["syncFailure"]>;
-
-const HEALTHY: SyncStatusResult = {
-  state: "synced",
-  pendingChangeCount: 0,
-  lastSyncedAtMs: null,
-  historyRecordingUnavailable: false,
-  historyShareView: false,
-  liveSessionsGeneration: 0,
-};
 
 function unreachable(sinceMs: number, attempts: number): Failure {
   return {

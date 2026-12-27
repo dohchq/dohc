@@ -1,8 +1,6 @@
-import { Client } from "@modelcontextprotocol/sdk/client/index.js";
-import { InMemoryTransport } from "@modelcontextprotocol/sdk/inMemory.js";
+import { connectInMemory } from "./testTransport";
 import { expect, it, vi } from "vitest";
 import { advertisedCapabilityTools } from "./capabilityExposure.fixture";
-import { createDohcMcpServer } from "./server";
 import { listVersionConflicts, type ToolContext } from "./tools";
 
 const tools = [
@@ -28,10 +26,11 @@ it("offers the version tools to the owner only and sends them as the agent", asy
     ok: false,
     reason: "Versions belong to the owning workspace. Open it to continue.",
   }));
-  const server = createDohcMcpServer({ root: process.cwd(), home: process.cwd(), request });
-  const [clientTransport, serverTransport] = InMemoryTransport.createLinkedPair();
-  const client = new Client({ name: "test", version: "0.0.0" });
-  await Promise.all([server.connect(serverTransport), client.connect(clientTransport)]);
+  const { client, close } = await connectInMemory(
+    { root: process.cwd(), home: process.cwd(), request },
+    "test",
+    "0.0.0",
+  );
   try {
     await client.callTool({ name: "dohc_list_versions", arguments: {} });
     await client.callTool({ name: "dohc_list_versions", arguments: { includeArchived: true } });
@@ -59,8 +58,7 @@ it("offers the version tools to the owner only and sends them as the agent", asy
       },
     });
   } finally {
-    await client.close();
-    await server.close();
+    await close();
   }
   expect(request.mock.calls.map(([sent]) => sent)).toEqual([
     expect.objectContaining({

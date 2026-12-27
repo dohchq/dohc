@@ -646,19 +646,10 @@ it("shows a placed Document Collection as a Collection and opens it in its works
   const stop = s.start();
   await vi.waitFor(() => expect(s.source("one")).toEqual({ kind: "list", name: "Clients 100%25" }));
   await s.open("one");
-  expect(s.push).toHaveBeenCalledTimes(1);
-  const [route] = s.push.mock.calls[0]!;
-  expect(route).toMatchObject({ pathname: "/document-collection" });
-  const received: Record<string, unknown>[] = [];
-  function Destination() {
-    received.push(useLocalSearchParams());
-    return null;
-  }
-  const value = parseQueryParams(resolveHref(route), { name: route.pathname });
-  renderToStaticMarkup(
-    createElement(LocalRouteParamsContext, { value }, createElement(Destination)),
-  );
-  expect(received).toEqual([{ ...scope, path: folder }]);
+  expect(s.push).toHaveBeenCalledExactlyOnceWith({
+    pathname: "/document-collection",
+    params: { ...scope, path: "work/Clients 100%2525" },
+  });
   expect(s.openList).not.toHaveBeenCalled();
   stop();
 });

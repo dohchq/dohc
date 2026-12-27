@@ -9,8 +9,6 @@ afterEach(async () => {
   await Promise.all(clients.splice(0).map((client) => client.close()));
 });
 
-const TEXT_SHA = "a".repeat(64),
-  BINARY_SHA = "b".repeat(64);
 const REACH = {
   ok: true,
   agent: { agentId: "p-aaaaaaaaaaaaaaaaaaaaaaaaaa", name: "Trip helper", handle: "Triphelper" },
@@ -32,20 +30,6 @@ const REACH = {
     },
   ],
 };
-const GROUPS = [
-  { channelWireId: "wire-planning", name: "Planning", purpose: "Where we go" },
-  { channelWireId: "wire-food", name: "Food", purpose: null },
-];
-const FILES = [
-  { path: "docs/plan.md", blobSha256: TEXT_SHA, contentKind: "text" },
-  { path: "photo.png", blobSha256: BINARY_SHA, contentKind: "binary" },
-];
-const RELAY_CURSOR = {
-  v: 1,
-  agentId: "p-aaaaaaaaaaaaaaaaaaaaaaaaaa",
-  seqs: { trip: 9, fundraiser: 4 },
-  turn: null,
-};
 const message = (relaySeq: number, fields: Record<string, unknown> = {}) => ({
   relaySeq,
   messageId: `message-${String(relaySeq)}`,
@@ -59,14 +43,6 @@ const message = (relaySeq: number, fields: Record<string, unknown> = {}) => ({
   bodyTooLarge: false,
   ...fields,
 });
-const posted = (relaySeq: number) =>
-  message(relaySeq, {
-    authorDisplayName: "Trip helper",
-    authorKind: "agent",
-    authorOwnerDisplayName: "Ada",
-    body: "done",
-  });
-
 type Call = { action: PersonalAgentAction; body: Record<string, unknown> };
 // The Comment threads, by the path each file has or last had. docs/gone.md was deleted.
 const THREAD_FILES: Readonly<Record<string, string>> = {
@@ -75,26 +51,6 @@ const THREAD_FILES: Readonly<Record<string, string>> = {
 };
 
 function relay({ action, body }: Call): Response {
-  if (action === "files") return Response.json({ ok: true, files: FILES, truncated: false });
-  if (action === "groups")
-    return Response.json({ ok: true, workspaceId: body.workspaceId, groups: GROUPS });
-  if (action === "blob") {
-    if (body.sha256 === TEXT_SHA) return new Response("# Plan");
-    if (body.sha256 === BINARY_SHA) return new Response(new Uint8Array([0x89, 0x50, 0x4e, 0x47]));
-    return Response.json({ ok: false, code: "not_found", error: "not found" }, { status: 404 });
-  }
-  if (action === "file") {
-    const kind = (contentKind: string) => ({ headers: { "x-dohc-content-kind": contentKind } });
-    if (body.path === "docs/later.md") return new Response("# Later", kind("text"));
-    if (body.path === "photo.png")
-      return new Response(new Uint8Array([0x89, 0x50]), kind("binary"));
-    if (body.path === "secret/plan.md")
-      return Response.json(
-        { ok: false, code: "personal_agent_out_of_reach", error: "out of reach" },
-        { status: 403 },
-      );
-    return Response.json({ ok: false, code: "not_found", error: "not found" }, { status: 404 });
-  }
   if (action === "chat") return Response.json({ ok: true, messages: [message(3)], olderCursor: 2 });
   if (action === "discussion") {
     return Response.json(
@@ -110,43 +66,10 @@ function relay({ action, body }: Call): Response {
         : { ok: true, messages: [message(5)], olderCursor: null },
     );
   }
-  if (action === "post") {
-    const filePath =
-      typeof body.filePath === "string"
-        ? body.filePath
-        : typeof body.threadId === "string"
-          ? (THREAD_FILES[body.threadId] ?? null)
-          : null;
-    const channelWireId =
-      filePath !== null
-        ? null
-        : typeof body.channelWireId === "string"
-          ? body.channelWireId
-          : "wire-dm";
-    return Response.json({
-      ok: true,
-      message: { ...posted(9), workspaceId: body.workspaceId, channelWireId, filePath },
-    });
-  }
-  return Response.json({
-    ok: true,
-    messages: [
-      {
-        ...message(9, { threadId: "thread-dm" }),
-        workspaceId: "trip",
-        channelWireId: "wire-dm",
-        filePath: null,
-      },
-      { ...message(4), workspaceId: "fundraiser", channelWireId: null, filePath: "docs/plan.md" },
-    ],
-    cursor: RELAY_CURSOR,
-    more: false,
-  });
+  throw new Error(`Unexpected personal relay call: ${action}`);
 }
 
-function fixture(
-  options: { answer?: (call: Call) => Response | Promise<Response>; deadlineMs?: number } = {},
-) {
+function fixture(options: { answer?: (call: Call) => Response | Promise<Response> } = {}) {
   const calls: Call[] = [];
   const client: PersonalAgentClient = {
     call: async (action, body) => {
@@ -160,7 +83,7 @@ function fixture(
       client,
       admitLargeBody: () => () => {},
       signal: new AbortController().signal,
-      deadlineAtMs: Date.now() + (options.deadlineMs ?? 35_000),
+      deadlineAtMs: Date.now() + 35_000,
     });
     return result
       ? new Response(result.body, { status: result.status, headers: result.headers })

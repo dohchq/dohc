@@ -56,7 +56,7 @@ async function readPolicyFile<T>(
         errors: [`${fileName} was too large and was ignored.`],
       };
     }
-    const parsed = parse(await readFile(path, "utf8"));
+    const parsed = parse(new TextDecoder("utf-8", { fatal: true }).decode(await readFile(path)));
     if (!parsed.ok) {
       return {
         rules: null,
@@ -78,6 +78,15 @@ async function readPolicyFile<T>(
 export type EngineSearchPolicyDecision =
   | { kind: "blocked"; message: string }
   | { kind: "search"; fileVisibility: (file: TextFileSnapshot) => SearchVisibility };
+
+// The policy the capture seam read for this change, once it left the queue.
+export function historyAdmission(policy: WorkspaceEnginePolicySnapshot): (path: string) => boolean {
+  if (policy.errors.length)
+    throw new Error(
+      `dohc could not read the workspace file policy: ${policy.errors.join("; ")}. Fix the reported policy errors.`,
+    );
+  return historyPathAdmission(policy);
+}
 
 // History read through the CLI and the MCP shows a path only while the
 // workspace's current policy tracks it: canonical, inside the workspace, not a
@@ -239,10 +248,15 @@ async function ignoresCase(rootPath: string): Promise<boolean> {
 /** Read the same visibility policy as search without applying files.toml admission. */
 export async function readWorkspaceVisibilityPolicy(
   rootPath: string,
-): Promise<PolicyReadResult<VisibilityPolicyRule>> {
+): Promise<PolicyReadResult<VisibilityPolicyRule> & { ignoresCase?: boolean }> {
   try {
     const dir = await resolveWorkspaceMetadataDir(rootPath, { create: false });
-    if (dir !== null) return readPolicyFile(dir, "visibility.toml", parseVisibilityPolicy);
+    if (dir !== null) {
+      const policy = await readPolicyFile(dir, "visibility.toml", parseVisibilityPolicy);
+      return policy.rules?.length
+        ? { ...policy, ignoresCase: await ignoresCase(rootPath) }
+        : policy;
+    }
     // The resolver answers null for a missing root too. Verify absence before widening names.
     await realpath(rootPath);
     try {

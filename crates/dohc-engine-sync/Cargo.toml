@@ -1,4 +1,5 @@
 [package]
+autotests = false
 license.workspace = true
 name = "dohc-engine-sync"
 version.workspace = true
@@ -28,7 +29,7 @@ dohc-macos-files = { path = "../dohc-macos-files" }
 dohc-linux-files = { path = "../dohc-linux-files" }
 
 [dev-dependencies]
-dohc-engine-reader = { path = "../dohc-engine-reader" }
+dohc-engine-reader = { path = "../dohc-engine-reader", features = ["test-support"] }
 tokio = { version = "1", features = ["macros", "rt"] }
 yrs = "=0.27.3"
 quote = "1"
@@ -41,3 +42,7 @@ dohc-engine-storage = { path = "../dohc-engine-storage", features = ["test-suppo
 
 [lints]
 workspace = true
+
+[[test]]
+name = "integration"
+path = "tests/integration.rs"

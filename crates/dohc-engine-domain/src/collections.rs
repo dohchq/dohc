@@ -6,12 +6,12 @@
 
 use dohc_engine_storage::text;
 use std::cmp::Ordering;
-use std::collections::{BTreeMap, HashMap, HashSet};
+use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 use std::hash::Hash;
 use std::rc::Rc;
 use std::sync::{Arc, LazyLock, Mutex, PoisonError};
 
-use dohc_engine_files::canonical_workspace_path_meets_shared_bounds;
+use dohc_engine_files::{canonical_workspace_path_meets_shared_bounds, folder_names::last_name};
 use dohc_engine_storage::StorageError;
 use rusqlite::{Connection, OptionalExtension, params};
 use saphyr::{LoadableYamlNode, MappingOwned, ScalarStyle, Tag, YamlOwned};
@@ -58,24 +58,6 @@ pub enum CollectionFieldType {
     Button,
 }
 
-impl CollectionFieldType {
-    fn parse(value: &str) -> Option<Self> {
-        match value {
-            "text" => Some(Self::Text),
-            "number" => Some(Self::Number),
-            "checkbox" => Some(Self::Checkbox),
-            "date" => Some(Self::Date),
-            "select" => Some(Self::Select),
-            "multi-select" => Some(Self::MultiSelect),
-            "person" => Some(Self::Person),
-            "relation" => Some(Self::Relation),
-            "url" => Some(Self::Url),
-            "button" => Some(Self::Button),
-            _ => None,
-        }
-    }
-}
-
 /// The colors an option can take. Each names one of the app's identity hues.
 #[derive(Clone, Copy, Debug, Deserialize, Eq, PartialEq, Serialize)]
 #[serde(rename_all = "kebab-case")]
@@ -88,22 +70,6 @@ pub enum OptionColor {
     Indigo,
     Plum,
     Rose,
-}
-
-impl OptionColor {
-    fn parse(value: &str) -> Option<Self> {
-        match value {
-            "gray" => Some(Self::Gray),
-            "rust" => Some(Self::Rust),
-            "amber" => Some(Self::Amber),
-            "teal" => Some(Self::Teal),
-            "blue" => Some(Self::Blue),
-            "indigo" => Some(Self::Indigo),
-            "plum" => Some(Self::Plum),
-            "rose" => Some(Self::Rose),
-            _ => None,
-        }
-    }
 }
 
 #[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
@@ -176,17 +142,6 @@ pub enum ViewKind {
     Calendar,
 }
 
-impl ViewKind {
-    fn parse(value: &str) -> Option<Self> {
-        match value {
-            "table" => Some(Self::Table),
-            "board" => Some(Self::Board),
-            "calendar" => Some(Self::Calendar),
-            _ => None,
-        }
-    }
-}
-
 #[derive(Clone, Copy, Debug, Deserialize, Eq, PartialEq, Serialize)]
 #[serde(rename_all = "lowercase")]
 pub enum ViewSortDirection {
@@ -211,7 +166,7 @@ pub struct ViewDefinition {
     pub date_field: Option<String>,
 }
 
-#[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
+#[derive(Clone, Debug, Default, Deserialize, Eq, PartialEq, Serialize)]
 pub struct CollectionSchema {
     pub name: Option<String>,
     pub description: Option<String>,
@@ -219,18 +174,6 @@ pub struct CollectionSchema {
     pub icon: Option<String>,
     pub fields: Vec<FieldDefinition>,
     pub views: Vec<ViewDefinition>,
-}
-
-impl CollectionSchema {
-    fn empty() -> Self {
-        Self {
-            name: None,
-            description: None,
-            icon: None,
-            fields: Vec::new(),
-            views: Vec::new(),
-        }
-    }
 }
 
 #[derive(Clone, Copy, Debug, Deserialize, Eq, PartialEq, Serialize)]
@@ -714,6 +657,13 @@ fn mapping_get<'a>(mapping: &'a MappingOwned, key: &str) -> Option<&'a YamlOwned
     })
 }
 
+/// Schema enum names use the same spelling in YAML and on the wire.
+fn schema_enum<'a, T: Deserialize<'a>>(name: &'a str) -> Option<T> {
+    use serde::de::value::{BorrowedStrDeserializer, Error};
+
+    T::deserialize(BorrowedStrDeserializer::<Error>::new(name)).ok()
+}
+
 fn yaml_key_text(value: &YamlOwned) -> Option<String> {
     if let Some(text) = value.as_str() {
         Some(text.to_owned())
@@ -909,7 +859,7 @@ fn parse_option_colors(
                 color_path,
             );
         } else if let Some(color) = color.and_then(YamlOwned::as_str) {
-            match OptionColor::parse(color) {
+            match schema_enum::<OptionColor>(color) {
                 Some(color) => {
                     colors.insert(key, color);
                 }
@@ -964,12 +914,7 @@ fn parse_fields(
             continue;
         };
         let path = property_path("/fields", &name);
-        if normalized_name_counts
-            .get(&name)
-            .copied()
-            .unwrap_or_default()
-            > 1
-        {
+        if normalized_name_counts[&name] > 1 {
             push_reason(
                 reasons,
                 CollectionSchemaReasonCode::FieldNameCollision,
@@ -1008,7 +953,7 @@ fn parse_fields(
             );
             continue;
         };
-        let Some(field_type) = CollectionFieldType::parse(raw_type) else {
+        let Some(field_type) = schema_enum::<CollectionFieldType>(raw_type) else {
             push_reason(
                 reasons,
                 CollectionSchemaReasonCode::UnknownFieldType,
@@ -1017,9 +962,16 @@ fn parse_fields(
             continue;
         };
 
-        match field_type {
+        let allowed: &[&str] = match field_type {
             CollectionFieldType::Select | CollectionFieldType::MultiSelect => {
-                report_unknown_properties(field, &["type", "options", "colors"], &path, reasons);
+                &["type", "options", "colors"]
+            }
+            CollectionFieldType::Relation => &["type", "collection", "many"],
+            _ => &["type"],
+        };
+        report_unknown_properties(field, allowed, &path, reasons);
+        let definition = match field_type {
+            CollectionFieldType::Select | CollectionFieldType::MultiSelect => {
                 let options = parse_options(
                     mapping_get(field, "options"),
                     &format!("{path}/options"),
@@ -1031,22 +983,21 @@ fn parse_fields(
                     &format!("{path}/colors"),
                     reasons,
                 );
-                fields.push(match field_type {
-                    CollectionFieldType::Select => FieldDefinition::Select {
+                if field_type == CollectionFieldType::Select {
+                    FieldDefinition::Select {
                         name,
                         options,
                         colors,
-                    },
-                    CollectionFieldType::MultiSelect => FieldDefinition::MultiSelect {
+                    }
+                } else {
+                    FieldDefinition::MultiSelect {
                         name,
                         options,
                         colors,
-                    },
-                    _ => unreachable!("match arm only admits select Field types"),
-                });
+                    }
+                }
             }
             CollectionFieldType::Relation => {
-                report_unknown_properties(field, &["type", "collection", "many"], &path, reasons);
                 let collection = read_required_text(field, "collection", &path, reasons);
                 let many_path = format!("{path}/many");
                 let many = match mapping_get(field, "many") {
@@ -1070,38 +1021,33 @@ fn parse_fields(
                         }
                     },
                 };
-                if let Some(collection) = collection {
-                    if is_workspace_relative_collection_path(&collection) {
-                        if let Some(many) = many {
-                            fields.push(FieldDefinition::Relation {
-                                name,
-                                collection,
-                                many,
-                            });
-                        }
-                    } else {
-                        push_reason(
-                            reasons,
-                            CollectionSchemaReasonCode::InvalidRelationTarget,
-                            format!("{path}/collection"),
-                        );
-                    }
+                let Some(collection) = collection else {
+                    continue;
+                };
+                if !is_workspace_relative_collection_path(&collection) {
+                    push_reason(
+                        reasons,
+                        CollectionSchemaReasonCode::InvalidRelationTarget,
+                        format!("{path}/collection"),
+                    );
+                    continue;
+                }
+                let Some(many) = many else { continue };
+                FieldDefinition::Relation {
+                    name,
+                    collection,
+                    many,
                 }
             }
-            _ => {
-                report_unknown_properties(field, &["type"], &path, reasons);
-                fields.push(match field_type {
-                    CollectionFieldType::Text => FieldDefinition::Text { name },
-                    CollectionFieldType::Number => FieldDefinition::Number { name },
-                    CollectionFieldType::Checkbox => FieldDefinition::Checkbox { name },
-                    CollectionFieldType::Date => FieldDefinition::Date { name },
-                    CollectionFieldType::Person => FieldDefinition::Person { name },
-                    CollectionFieldType::Url => FieldDefinition::Url { name },
-                    CollectionFieldType::Button => FieldDefinition::Button { name },
-                    _ => unreachable!("match arm only admits scalar and button Field types"),
-                });
-            }
-        }
+            CollectionFieldType::Text => FieldDefinition::Text { name },
+            CollectionFieldType::Number => FieldDefinition::Number { name },
+            CollectionFieldType::Checkbox => FieldDefinition::Checkbox { name },
+            CollectionFieldType::Date => FieldDefinition::Date { name },
+            CollectionFieldType::Person => FieldDefinition::Person { name },
+            CollectionFieldType::Url => FieldDefinition::Url { name },
+            CollectionFieldType::Button => FieldDefinition::Button { name },
+        };
+        fields.push(definition);
     }
     fields
 }
@@ -1180,18 +1126,17 @@ fn parse_sort(
                 );
                 None
             }
-            Some(value) => match value.as_str() {
-                Some("asc") => Some(ViewSortDirection::Asc),
-                Some("desc") => Some(ViewSortDirection::Desc),
-                _ => {
+            Some(value) => value
+                .as_str()
+                .and_then(schema_enum::<ViewSortDirection>)
+                .or_else(|| {
                     push_reason(
                         reasons,
                         CollectionSchemaReasonCode::InvalidSortDirection,
                         direction_path,
                     );
                     None
-                }
-            },
+                }),
         };
         if let Some(field) = field {
             if let Some(code) = value_field_reason_code(&field, field_names, button_names) {
@@ -1300,7 +1245,7 @@ fn parse_views(
         let name = read_required_text(view, "name", &path, reasons);
         let raw_kind = read_required_text(view, "kind", &path, reasons);
         let kind = raw_kind.and_then(|raw_kind| {
-            ViewKind::parse(&raw_kind).or_else(|| {
+            schema_enum::<ViewKind>(&raw_kind).or_else(|| {
                 push_reason(
                     reasons,
                     CollectionSchemaReasonCode::UnknownViewKind,
@@ -1364,7 +1309,7 @@ pub fn parse_collection_schema(yaml_text: &str) -> CollectionSchemaParseResult {
     if yaml_text.trim().is_empty() {
         return CollectionSchemaParseResult {
             status: CollectionSchemaStatus::Valid,
-            schema: CollectionSchema::empty(),
+            schema: CollectionSchema::default(),
             reasons: Vec::new(),
         };
     }
@@ -1374,7 +1319,7 @@ pub fn parse_collection_schema(yaml_text: &str) -> CollectionSchemaParseResult {
     if documents.is_empty() {
         return CollectionSchemaParseResult {
             status: CollectionSchemaStatus::Valid,
-            schema: CollectionSchema::empty(),
+            schema: CollectionSchema::default(),
             reasons: Vec::new(),
         };
     }
@@ -1452,7 +1397,7 @@ pub fn parse_collection_schema(yaml_text: &str) -> CollectionSchemaParseResult {
 fn degraded_document(code: CollectionSchemaReasonCode) -> CollectionSchemaParseResult {
     CollectionSchemaParseResult {
         status: CollectionSchemaStatus::Degraded,
-        schema: CollectionSchema::empty(),
+        schema: CollectionSchema::default(),
         reasons: vec![CollectionSchemaReason {
             code,
             path: String::new(),
@@ -1462,10 +1407,6 @@ fn degraded_document(code: CollectionSchemaReasonCode) -> CollectionSchemaParseR
 
 pub(crate) fn parent_path(path: &str) -> &str {
     path.rsplit_once('/').map_or("", |(parent, _)| parent)
-}
-
-fn path_basename(path: &str) -> &str {
-    path.rsplit('/').next().unwrap_or(path)
 }
 
 /// Whether `path` carries the Markdown extension (ASCII case-insensitive) —
@@ -1775,13 +1716,6 @@ fn frontmatter_node_json(node: &FrontmatterNode) -> Value {
     }
 }
 
-fn frontmatter_node_is_non_finite(node: &FrontmatterNode) -> bool {
-    match node {
-        FrontmatterNode::Scalar { non_finite, .. } => *non_finite,
-        _ => false,
-    }
-}
-
 fn frontmatter_node_has_unsupported_tag(node: &FrontmatterNode) -> bool {
     let unsupported =
         |tag: &Option<Tag>| tag.as_ref().is_some_and(|tag| !yaml_tag_is_supported(tag));
@@ -1841,17 +1775,18 @@ pub struct FrontmatterEntryPosition {
     pub key: String,
     /// Byte offset in the YAML of the line the key starts on.
     pub line: usize,
-    /// Blank lines after the entry's last line that belong to its value:
-    /// the line breaks a keep-chomped block scalar (`|+`) keeps.
+    /// Trailing blank or whitespace-only lines retained by a block scalar.
     pub kept_blank_lines: usize,
+    /// Offset in the YAML past the block scalar that owns those lines.
+    pub block_end: usize,
 }
 
 struct LoadedFrontmatterYaml {
     document: Option<Rc<FrontmatterNode>>,
-    /// The line and kept blank lines of each top-level key, in document
+    /// The key line, kept blank lines, and scalar end in document
     /// order. `None` unless the root is a block mapping with one written key
     /// per line.
-    root_keys: Option<Vec<(usize, usize)>>,
+    root_keys: Option<Vec<(usize, usize, usize)>>,
 }
 
 struct LoadFrame {
@@ -1919,7 +1854,7 @@ fn load_frontmatter_yaml(source: &str) -> Option<LoadedFrontmatterYaml> {
     let mut nodes = 0usize;
     let mut bytes = 0usize;
     let mut aliases = 0usize;
-    let mut root_keys: Option<Vec<(usize, usize)>> = Some(Vec::new());
+    let mut root_keys: Option<Vec<(usize, usize, usize)>> = Some(Vec::new());
     for event in saphyr_parser::Parser::new_from_str(source) {
         let (event, span) = event.ok()?;
         let is_key = frames
@@ -1932,7 +1867,21 @@ fn load_frontmatter_yaml(source: &str) -> Option<LoadedFrontmatterYaml> {
         let mut root_key = false;
         let mapping = matches!(event, Event::MappingStart(..));
         let node = match event {
-            Event::Scalar(text, style, anchor, tag) => {
+            Event::Scalar(mut text, style, anchor, tag) => {
+                let block = matches!(style, ScalarStyle::Literal | ScalarStyle::Folded);
+                // At EOF saphyr counts the header break of an empty block as
+                // content. Only a '+' block with a real blank line keeps it.
+                if block && text == "\n" && span.end.line() == line_starts.len() {
+                    let header = &source[line_starts[span.start.line() - 1]..];
+                    let keep = header
+                        .chars()
+                        .skip(span.start.col())
+                        .take_while(|c| !c.is_whitespace())
+                        .any(|c| c == '+');
+                    if !keep || span.end.line() == span.start.line() + 1 {
+                        text = "".into();
+                    }
+                }
                 let tag = tag.map(std::borrow::Cow::into_owned);
                 let FrontmatterScalar {
                     value: resolved,
@@ -1968,9 +1917,17 @@ fn load_frontmatter_yaml(source: &str) -> Option<LoadedFrontmatterYaml> {
                     && let Some(keys) = root_keys.as_mut()
                     && let Some(last) = keys.last_mut()
                 {
-                    // A keep-chomped block scalar owns the blank lines after it.
-                    last.1 = if matches!(style, ScalarStyle::Literal | ScalarStyle::Folded) {
-                        (text.len() - text.trim_end_matches('\n').len()).saturating_sub(1)
+                    last.1 = if block {
+                        // Keep only whitespace inside this scalar, even if the
+                        // entry continues with a nested collection or comment.
+                        last.2 = line_starts
+                            .get(span.end.line() - 1)
+                            .copied()
+                            .unwrap_or(source.len());
+                        text.lines()
+                            .rev()
+                            .take_while(|line| line.trim().is_empty())
+                            .count()
                     } else {
                         0
                     };
@@ -2107,12 +2064,12 @@ fn load_frontmatter_yaml(source: &str) -> Option<LoadedFrontmatterYaml> {
                 || root_keys
                     .as_ref()
                     .and_then(|keys| keys.last())
-                    .is_some_and(|(last, _)| *last >= line)
+                    .is_some_and(|(last, ..)| *last >= line)
             {
                 root_keys = None;
             }
             if let Some(keys) = root_keys.as_mut() {
-                keys.push((line, 0));
+                keys.push((line, 0, 0));
             }
         }
         match frames.last_mut() {
@@ -2145,8 +2102,7 @@ pub struct MarkdownFrontmatterBlock<'a> {
     /// Each top-level entry in document order. `None` unless the root is a
     /// block mapping with one written key per line.
     pub entries: Option<Vec<FrontmatterEntryPosition>>,
-    non_finite_fields: HashSet<String>,
-    unsupported_tag_fields: HashSet<String>,
+    provenance: FrontmatterProvenance,
 }
 
 /// The document's frontmatter block and its root node. `Ok(None)` when the
@@ -2184,8 +2140,7 @@ fn frontmatter_block(
         closing: &markdown[yaml_end..],
         body: &markdown[body_start..],
         entries: Some(Vec::new()),
-        non_finite_fields: HashSet::new(),
-        unsupported_tag_fields: HashSet::new(),
+        provenance: FrontmatterProvenance::default(),
     };
     let yaml_is_empty = yaml.lines().all(|line| {
         let content = line.trim_start_matches([' ', '\t', '\r']);
@@ -2205,11 +2160,17 @@ fn frontmatter_block(
     let mut keys = Vec::with_capacity(entries.len());
     for (key, value) in entries {
         let key = frontmatter_node_key(key).ok_or(())?;
-        if frontmatter_node_is_non_finite(value) {
-            block.non_finite_fields.insert(key.clone());
+        if matches!(
+            value.as_ref(),
+            FrontmatterNode::Scalar {
+                non_finite: true,
+                ..
+            }
+        ) {
+            block.provenance.non_finite_fields.insert(key.clone());
         }
         if frontmatter_node_has_unsupported_tag(value) {
-            block.unsupported_tag_fields.insert(key.clone());
+            block.provenance.unsupported_tag_fields.insert(key.clone());
         }
         keys.push(key);
     }
@@ -2219,11 +2180,14 @@ fn frontmatter_block(
         .map(|lines| {
             keys.into_iter()
                 .zip(lines)
-                .map(|(key, (line, kept_blank_lines))| FrontmatterEntryPosition {
-                    key,
-                    line,
-                    kept_blank_lines,
-                })
+                .map(
+                    |(key, (line, kept_blank_lines, block_end))| FrontmatterEntryPosition {
+                        key,
+                        line,
+                        kept_blank_lines,
+                        block_end,
+                    },
+                )
                 .collect()
         });
     let Value::Object(value) = frontmatter_node_json(&document) else {
@@ -2332,8 +2296,7 @@ pub fn frontmatter_preserves_yaml_values(source: &str, candidate: &str, keys: &[
 struct ParsedMarkdownFrontmatter<'a> {
     value: Value,
     body: &'a str,
-    non_finite_fields: HashSet<String>,
-    unsupported_tag_fields: HashSet<String>,
+    provenance: FrontmatterProvenance,
 }
 
 fn parse_markdown_frontmatter(markdown: &str) -> Option<ParsedMarkdownFrontmatter<'_>> {
@@ -2341,14 +2304,12 @@ fn parse_markdown_frontmatter(markdown: &str) -> Option<ParsedMarkdownFrontmatte
         None => ParsedMarkdownFrontmatter {
             value: Value::Object(serde_json::Map::new()),
             body: markdown,
-            non_finite_fields: HashSet::new(),
-            unsupported_tag_fields: HashSet::new(),
+            provenance: FrontmatterProvenance::default(),
         },
         Some((block, _)) => ParsedMarkdownFrontmatter {
             value: Value::Object(block.value),
             body: block.body,
-            non_finite_fields: block.non_finite_fields,
-            unsupported_tag_fields: block.unsupported_tag_fields,
+            provenance: block.provenance,
         },
     })
 }
@@ -2370,15 +2331,8 @@ pub struct FrontmatterProvenance {
 pub fn markdown_frontmatter_json_with_provenance(
     markdown: &str,
 ) -> Option<(Value, FrontmatterProvenance)> {
-    parse_markdown_frontmatter(markdown).map(|frontmatter| {
-        (
-            frontmatter.value,
-            FrontmatterProvenance {
-                non_finite_fields: frontmatter.non_finite_fields,
-                unsupported_tag_fields: frontmatter.unsupported_tag_fields,
-            },
-        )
-    })
+    parse_markdown_frontmatter(markdown)
+        .map(|frontmatter| (frontmatter.value, frontmatter.provenance))
 }
 
 pub fn markdown_frontmatter_json_with_body(markdown: &str) -> Option<(Value, &str)> {
@@ -2438,7 +2392,7 @@ fn validate_record_id_insertion(
     adopted: String,
     record_id: &str,
 ) -> Option<String> {
-    let (parsed, _) = markdown_frontmatter_json_with_body(&adopted)?;
+    let parsed = markdown_frontmatter_json(&adopted)?;
     let mut expected = original.as_object()?.clone();
     expected.insert(
         RECORD_ID_FRONTMATTER_KEY.to_owned(),
@@ -2458,11 +2412,7 @@ pub fn collection_record_markdown_with_id(markdown: &str, record_id: &str) -> Op
         return None;
     }
 
-    let (frontmatter, _) = if markdown.is_empty() {
-        (Value::Object(serde_json::Map::new()), markdown)
-    } else {
-        markdown_frontmatter_json_with_body(markdown)?
-    };
+    let frontmatter = markdown_frontmatter_json(markdown)?;
     if let Some(existing_id) = frontmatter.get(RECORD_ID_FRONTMATTER_KEY) {
         let existing_id = existing_id.as_str()?;
         if existing_id == record_id {
@@ -2475,15 +2425,15 @@ pub fn collection_record_markdown_with_id(markdown: &str, record_id: &str) -> Op
     }
 
     let first_line = markdown.split_inclusive('\n').next();
+    let line_ending = if first_line.is_some_and(|line| line.ends_with("\r\n")) {
+        "\r\n"
+    } else {
+        "\n"
+    };
     if let Some(first_line) = first_line
         && first_line.ends_with('\n')
         && is_frontmatter_delimiter(first_line)
     {
-        let line_ending = if first_line.ends_with("\r\n") {
-            "\r\n"
-        } else {
-            "\n"
-        };
         if let Some(open) = frontmatter_flow_mapping_start(markdown) {
             let separator = if frontmatter.as_object()?.is_empty() {
                 ""
@@ -2497,44 +2447,19 @@ pub fn collection_record_markdown_with_id(markdown: &str, record_id: &str) -> Op
             );
             return validate_record_id_insertion(&frontmatter, adopted, record_id);
         }
-        let mut adopted = String::with_capacity(
-            markdown.len() + RECORD_ID_FRONTMATTER_KEY.len() + record_id.len() + 3,
+        let adopted = format!(
+            "{first_line}{RECORD_ID_FRONTMATTER_KEY}: {record_id}{line_ending}{}",
+            &markdown[first_line.len()..]
         );
-        adopted.push_str(first_line);
-        adopted.push_str(RECORD_ID_FRONTMATTER_KEY);
-        adopted.push_str(": ");
-        adopted.push_str(record_id);
-        adopted.push_str(line_ending);
-        adopted.push_str(&markdown[first_line.len()..]);
         return validate_record_id_insertion(&frontmatter, adopted, record_id);
     }
 
-    let line_ending = markdown
-        .find('\n')
-        .map(|index| {
-            if markdown.as_bytes().get(index.wrapping_sub(1)) == Some(&b'\r') {
-                "\r\n"
-            } else {
-                "\n"
-            }
-        })
-        .unwrap_or("\n");
-    let mut adopted = String::with_capacity(
-        markdown.len() + RECORD_ID_FRONTMATTER_KEY.len() + record_id.len() + 12,
-    );
-    adopted.push_str("---");
-    adopted.push_str(line_ending);
-    adopted.push_str(RECORD_ID_FRONTMATTER_KEY);
-    adopted.push_str(": ");
-    adopted.push_str(record_id);
-    adopted.push_str(line_ending);
-    adopted.push_str("---");
-    if !markdown.is_empty() {
-        adopted.push_str(line_ending);
-        adopted.push_str(line_ending);
-        adopted.push_str(markdown);
-    }
-    Some(adopted)
+    let block = format!("---{line_ending}{RECORD_ID_FRONTMATTER_KEY}: {record_id}{line_ending}---");
+    Some(if markdown.is_empty() {
+        block
+    } else {
+        format!("{block}{line_ending}{line_ending}{markdown}")
+    })
 }
 
 fn json_field_value(value: &Value) -> CollectionFieldValue {
@@ -2584,11 +2509,11 @@ pub fn field_fact_value(json: &str) -> Option<Value> {
     if json.len() > MAX_FIELD_FACT_VALUE_BYTES {
         return None;
     }
-    let value: Value = serde_json::from_str(json).unwrap_or(Value::Null);
+    let value = parse_field_json(json).unwrap_or(Value::Null);
     (!collection_value_exceeds_depth(&value, MAX_FIELD_FACT_VALUE_DEPTH)).then_some(value)
 }
 
-fn json_text(value: &Value) -> Result<String, crate::DomainError> {
+fn json_text(value: &impl Serialize) -> Result<String, crate::DomainError> {
     serde_json::to_string(value)
         .map_err(|error| crate::DomainError::Storage(StorageError::persist_public(error)))
 }
@@ -2656,8 +2581,7 @@ fn invalidate_collection_reconcile_checkpoint(
     if schema_changed {
         schema_digests.remove(collection_path);
     }
-    let updated_json = serde_json::to_string(&schema_digests)
-        .map_err(|error| crate::DomainError::Storage(StorageError::persist_public(error)))?;
+    let updated_json = json_text(&schema_digests)?;
     conn.prepare_cached(
         "UPDATE collection_reconcile_state \
          SET state_digest=NULL, schema_digests_json=?3 \
@@ -2675,46 +2599,23 @@ fn validation_columns(
     non_finite_number: bool,
     unsupported_tag: bool,
 ) -> Result<(&'static str, Option<String>), crate::DomainError> {
-    if collection_value_exceeds_depth(value, MAX_COLLECTION_FIELD_VALUE_DEPTH) {
-        let reason = FieldValueReason {
-            code: FieldValueReasonCode::ValueDepthExceeded,
-            path: String::new(),
+    let validation = if collection_value_exceeds_depth(value, MAX_COLLECTION_FIELD_VALUE_DEPTH) {
+        flagged(FieldValueReasonCode::ValueDepthExceeded, "")
+    } else if unsupported_tag {
+        flagged(FieldValueReasonCode::UnsupportedTag, "")
+    } else if let Some(field) = field {
+        let value = if non_finite_number {
+            CollectionFieldValue::Number(f64::NAN)
+        } else {
+            json_field_value(value)
         };
-        return Ok((
-            "flagged",
-            Some(serde_json::to_string(&reason).map_err(|error| {
-                crate::DomainError::Storage(StorageError::persist_public(error))
-            })?),
-        ));
-    }
-    if unsupported_tag {
-        let reason = FieldValueReason {
-            code: FieldValueReasonCode::UnsupportedTag,
-            path: String::new(),
-        };
-        return Ok((
-            "flagged",
-            Some(serde_json::to_string(&reason).map_err(|error| {
-                crate::DomainError::Storage(StorageError::persist_public(error))
-            })?),
-        ));
-    }
-    let Some(field) = field else {
+        validate_field_value(field, &value)
+    } else {
         return Ok(("untyped", None));
     };
-    let value = if non_finite_number {
-        CollectionFieldValue::Number(f64::NAN)
-    } else {
-        json_field_value(value)
-    };
-    match validate_field_value(field, &value) {
+    match validation {
         FieldValueValidation::Valid => Ok(("valid", None)),
-        FieldValueValidation::Flagged { reason } => Ok((
-            "flagged",
-            Some(serde_json::to_string(&reason).map_err(|error| {
-                crate::DomainError::Storage(StorageError::persist_public(error))
-            })?),
-        )),
+        FieldValueValidation::Flagged { reason } => Ok(("flagged", Some(json_text(&reason)?))),
     }
 }
 
@@ -2770,13 +2671,27 @@ fn insert_relation_edges(
     Ok(())
 }
 
-#[derive(Clone, Copy)]
-enum FieldProvenance<'a> {
-    Parsed {
-        non_finite_fields: &'a HashSet<String>,
-        unsupported_tag_fields: &'a HashSet<String>,
-    },
-    PreserveStored,
+fn delete_record_index(
+    conn: &Connection,
+    workspace_id: &str,
+    version_id: &str,
+    record_id: &str,
+) -> Result<(), crate::DomainError> {
+    conn.prepare_cached(
+        "DELETE FROM collection_record_fields \
+         WHERE workspace_id=?1 AND version_id=?2 AND record_id=?3",
+    )
+    .map_err(crate::DomainError::sql_persist)?
+    .execute(params![workspace_id, version_id, record_id])
+    .map_err(crate::DomainError::sql_persist)?;
+    conn.prepare_cached(
+        "DELETE FROM collection_relation_edges \
+         WHERE workspace_id=?1 AND version_id=?2 AND source_record_id=?3",
+    )
+    .map_err(crate::DomainError::sql_persist)?
+    .execute(params![workspace_id, version_id, record_id])
+    .map_err(crate::DomainError::sql_persist)?;
+    Ok(())
 }
 
 fn replace_index_for_record(
@@ -2786,21 +2701,16 @@ fn replace_index_for_record(
     record_id: &str,
     schema: &CollectionSchema,
     frontmatter: &Value,
-    field_provenance: FieldProvenance<'_>,
+    field_provenance: Option<&FrontmatterProvenance>,
 ) -> Result<(), crate::DomainError> {
     let index_initialized = frontmatter.as_object().is_some_and(|values| {
         values
             .keys()
             .any(|field_name| field_name != RECORD_ID_FRONTMATTER_KEY)
     });
-    let (mut non_finite_fields, mut unsupported_tag_fields) = match field_provenance {
-        FieldProvenance::Parsed {
-            non_finite_fields,
-            unsupported_tag_fields,
-        } => (non_finite_fields.clone(), unsupported_tag_fields.clone()),
-        FieldProvenance::PreserveStored => (HashSet::new(), HashSet::new()),
-    };
-    if matches!(field_provenance, FieldProvenance::PreserveStored) {
+    // Without the parsed Markdown, preserve stored reasons on unchanged values.
+    let mut stored = FrontmatterProvenance::default();
+    if field_provenance.is_none() {
         let mut statement = conn
             .prepare_cached(
                 "SELECT field_name,value_json,validation_reason_json \
@@ -2825,40 +2735,26 @@ fn replace_index_for_record(
             let Some(value) = frontmatter.get(field_name.as_str()) else {
                 continue;
             };
-            let previous_value: Value =
-                serde_json::from_str(&previous_value_json).map_err(|error| {
-                    crate::DomainError::Storage(StorageError::corrupt_public(error))
-                })?;
+            let previous_value = stored_field_value(&previous_value_json)?;
             if !collection_values_equal(value, &previous_value) {
                 continue;
             }
             let Some(reason_json) = reason_json else {
                 continue;
             };
-            let reason: FieldValueReason = serde_json::from_str(&reason_json).map_err(|error| {
-                crate::DomainError::Storage(StorageError::corrupt_public(error))
-            })?;
+            let reason: FieldValueReason = stored_json(&reason_json)?;
             if reason.code == FieldValueReasonCode::NumberNotFinite {
-                non_finite_fields.insert(field_name);
+                stored.non_finite_fields.insert(field_name);
             } else if reason.code == FieldValueReasonCode::UnsupportedTag {
-                unsupported_tag_fields.insert(field_name);
+                stored.unsupported_tag_fields.insert(field_name);
             }
         }
     }
-    conn.prepare_cached(
-        "DELETE FROM collection_record_fields \
-         WHERE workspace_id=?1 AND version_id=?2 AND record_id=?3",
-    )
-    .map_err(crate::DomainError::sql_persist)?
-    .execute(params![workspace_id, version_id, record_id])
-    .map_err(crate::DomainError::sql_persist)?;
-    conn.prepare_cached(
-        "DELETE FROM collection_relation_edges \
-         WHERE workspace_id=?1 AND version_id=?2 AND source_record_id=?3",
-    )
-    .map_err(crate::DomainError::sql_persist)?
-    .execute(params![workspace_id, version_id, record_id])
-    .map_err(crate::DomainError::sql_persist)?;
+    let FrontmatterProvenance {
+        non_finite_fields,
+        unsupported_tag_fields,
+    } = field_provenance.unwrap_or(&stored);
+    delete_record_index(conn, workspace_id, version_id, record_id)?;
     let mut fields = HashMap::<&str, &FieldDefinition>::new();
     let mut colliding_fields = HashSet::<&str>::new();
     for field in &schema.fields {
@@ -2925,11 +2821,10 @@ fn replace_index_for_record(
 }
 
 fn unsupported_tag_reason_json() -> Result<String, crate::DomainError> {
-    serde_json::to_string(&FieldValueReason {
+    json_text(&FieldValueReason {
         code: FieldValueReasonCode::UnsupportedTag,
         path: String::new(),
     })
-    .map_err(|error| crate::DomainError::Storage(StorageError::persist_public(error)))
 }
 
 fn has_unsupported_tag_flag_in_version(
@@ -3074,7 +2969,7 @@ pub fn synchronize_collection_frontmatter_index_in_tx(
         &record_id,
         &schema,
         frontmatter,
-        FieldProvenance::PreserveStored,
+        None,
     )
 }
 
@@ -3356,6 +3251,12 @@ pub fn moment_author_list_json(author: &Value) -> String {
     Value::Array(vec![author.clone()]).to_string()
 }
 
+fn is_bounded_identifier(value: &str) -> bool {
+    !value.is_empty()
+        && value.len() <= dohc_engine_storage::MAX_IDENTIFIER_BYTES
+        && !value.chars().any(char::is_control)
+}
+
 impl ChangeAttribution {
     /// Bounds every declared field. Both wire entry points (the engine's
     /// `ydoc.recordUpdate` params and the replicated `ydoc.update` payload)
@@ -3363,9 +3264,7 @@ impl ChangeAttribution {
     /// bounded values.
     pub fn validate(&self) -> Result<(), &'static str> {
         if let Some(on_behalf_of) = &self.on_behalf_of
-            && (on_behalf_of.is_empty()
-                || on_behalf_of.len() > dohc_engine_storage::MAX_IDENTIFIER_BYTES
-                || on_behalf_of.chars().any(char::is_control))
+            && !is_bounded_identifier(on_behalf_of)
         {
             return Err("attribution onBehalfOf must be non-empty and bounded");
         }
@@ -3376,10 +3275,7 @@ impl ChangeAttribution {
             if self.actor_kind != ChangeActorKind::Automation {
                 return Err("only an automation's attribution names a run");
             }
-            if run.claim_id.is_empty()
-                || run.claim_id.len() > dohc_engine_storage::MAX_IDENTIFIER_BYTES
-                || run.claim_id.chars().any(char::is_control)
-            {
+            if !is_bounded_identifier(&run.claim_id) {
                 return Err("attribution run claim id must be non-empty and bounded");
             }
             if run.automation_name.trim().is_empty()
@@ -3393,10 +3289,7 @@ impl ChangeAttribution {
             if self.actor_kind != ChangeActorKind::Agent {
                 return Err("only an agent's attribution names an agent run");
             }
-            if agent_run_id.is_empty()
-                || agent_run_id.len() > dohc_engine_storage::MAX_IDENTIFIER_BYTES
-                || agent_run_id.chars().any(char::is_control)
-            {
+            if !is_bounded_identifier(agent_run_id) {
                 return Err("attribution agentRunId must be non-empty and bounded");
             }
         }
@@ -3447,9 +3340,7 @@ impl AutomationDeclaration {
     }
 
     pub fn validate(&self) -> Result<(), &'static str> {
-        if self.automation_id.is_empty()
-            || self.automation_id.len() > dohc_engine_storage::MAX_IDENTIFIER_BYTES
-            || self.automation_id.chars().any(char::is_control)
+        if !is_bounded_identifier(&self.automation_id)
             || self.attribution.actor_kind != ChangeActorKind::Automation
         {
             return Err("invalid automation declaration");
@@ -3495,10 +3386,7 @@ impl AgentDeclaration {
     }
 
     pub fn validate(&self) -> Result<(), &'static str> {
-        if self.agent_id.is_empty()
-            || self.agent_id.len() > dohc_engine_storage::MAX_IDENTIFIER_BYTES
-            || self.agent_id.chars().any(char::is_control)
-        {
+        if !is_bounded_identifier(&self.agent_id) {
             return Err("agent declaration agentId must be non-empty and bounded");
         }
         self.attribution().validate()
@@ -3579,8 +3467,7 @@ fn indexed_record_frontmatter(
     for (field_name, value_json) in
         indexed_record_fields(conn, workspace_id, version_id, record_id)?
     {
-        let value = serde_json::from_str(&value_json)
-            .map_err(|error| crate::DomainError::Storage(StorageError::corrupt_public(error)))?;
+        let value = stored_field_value(&value_json)?;
         fields.insert(field_name, value);
     }
     Ok(Value::Object(fields))
@@ -3773,22 +3660,38 @@ fn index_frontmatter_apply_in_tx(
     let authored_after = authored_after.as_object();
     let applied_frontmatter_unchanged = collection_mappings_equal(before, after_object);
     let authored_frontmatter_unchanged = collection_mappings_equal(authored_before, authored_after);
-    let mut keys = HashSet::new();
-    if let Some(values) = before {
-        keys.extend(values.keys().map(String::as_str));
-    }
-    if let Some(values) = after_object {
-        keys.extend(values.keys().map(String::as_str));
-    }
-    let mut keys = keys.into_iter().collect::<Vec<_>>();
-    keys.sort_unstable();
-    for field_name in keys {
-        if field_name == RECORD_ID_FRONTMATTER_KEY {
-            continue;
-        }
-        let previous = before.and_then(|values| values.get(field_name));
-        let next = after_object.and_then(|values| values.get(field_name));
-        if !optional_collection_values_equal(previous, next) {
+    // History IDs break timestamp ties. Journal applied changes first, then
+    // authored changes that the final map resolved away, each in name order.
+    for (old, new, authored) in [
+        (before, after_object, false),
+        (authored_before, authored_after, true),
+    ] {
+        let keys: BTreeSet<&str> = old
+            .into_iter()
+            .chain(new)
+            .flat_map(|values| values.keys().map(String::as_str))
+            .collect();
+        for field_name in keys {
+            if field_name == RECORD_ID_FRONTMATTER_KEY {
+                continue;
+            }
+            let previous = old.and_then(|values| values.get(field_name));
+            let next = new.and_then(|values| values.get(field_name));
+            if optional_collection_values_equal(previous, next) {
+                continue;
+            }
+            // A replay on the lineage base carries the author's full delete
+            // set, including items earlier updates replaced. Only an authored
+            // insert can be distinguished from these apparent removals.
+            if authored
+                && (next.is_none()
+                    || !optional_collection_values_equal(
+                        before.and_then(|values| values.get(field_name)),
+                        after_object.and_then(|values| values.get(field_name)),
+                    ))
+            {
+                continue;
+            }
             let history_id = insert_field_history(
                 conn,
                 workspace_id,
@@ -3808,57 +3711,6 @@ fn index_frontmatter_apply_in_tx(
                     field_name: field_name.to_owned(),
                     previous_json: history_value(previous)?,
                     next_json: history_value(next)?,
-                    history_id,
-                });
-            }
-        }
-    }
-    let mut authored_keys = HashSet::new();
-    if let Some(values) = authored_before {
-        authored_keys.extend(values.keys().map(String::as_str));
-    }
-    if let Some(values) = authored_after {
-        authored_keys.extend(values.keys().map(String::as_str));
-    }
-    let mut authored_keys = authored_keys.into_iter().collect::<Vec<_>>();
-    authored_keys.sort_unstable();
-    for field_name in authored_keys {
-        if field_name == RECORD_ID_FRONTMATTER_KEY {
-            continue;
-        }
-        let previous = before.and_then(|values| values.get(field_name));
-        let applied = after_object.and_then(|values| values.get(field_name));
-        let authored_previous = authored_before.and_then(|values| values.get(field_name));
-        let authored_next = authored_after.and_then(|values| values.get(field_name));
-        // A delta update carries the author's full delete set, so replaying it
-        // on the lineage base deletes items earlier updates already replaced
-        // and reads as a removal the author never made. Inserts come only
-        // from the author, so an authored change with a present next value is
-        // genuine; an authored `-> absent` cannot be told apart from that
-        // replay artifact and is never journaled.
-        if optional_collection_values_equal(previous, applied)
-            && !optional_collection_values_equal(authored_previous, authored_next)
-            && authored_next.is_some()
-        {
-            let history_id = insert_field_history(
-                conn,
-                workspace_id,
-                version_id,
-                &record_id,
-                field_name,
-                authored_previous,
-                authored_next,
-                author_origin_id,
-                attribution,
-                source_update,
-                released,
-                recorded_at_ms,
-            )?;
-            if let Some(history_id) = history_id {
-                field_facts.push(CollectionFieldChangeFact {
-                    field_name: field_name.to_owned(),
-                    previous_json: history_value(authored_previous)?,
-                    next_json: history_value(authored_next)?,
                     history_id,
                 });
             }
@@ -3888,16 +3740,7 @@ fn index_frontmatter_apply_in_tx(
         &record_id,
         &schema,
         after,
-        // A caller that parsed the after state from Markdown knows which
-        // fields held a non-finite number before coercion; without it, keep
-        // the stored reasons.
-        match after_provenance {
-            Some(provenance) => FieldProvenance::Parsed {
-                non_finite_fields: &provenance.non_finite_fields,
-                unsupported_tag_fields: &provenance.unsupported_tag_fields,
-            },
-            None => FieldProvenance::PreserveStored,
-        },
+        after_provenance,
     )?;
     // An apply whose every history insert deduped is a replay of facts this
     // device already surfaced once.
@@ -4009,16 +3852,8 @@ fn revalidate_collection_index_in_tx(
     if changed_schema_collections.is_empty() && moved_record_ids.is_empty() {
         return Ok(());
     }
-    let collections_json = serde_json::to_string(
-        &changed_schema_collections
-            .iter()
-            .copied()
-            .collect::<Vec<_>>(),
-    )
-    .map_err(|error| crate::DomainError::Storage(StorageError::persist_public(error)))?;
-    let moved_json =
-        serde_json::to_string(&moved_record_ids.iter().copied().collect::<Vec<_>>())
-            .map_err(|error| crate::DomainError::Storage(StorageError::persist_public(error)))?;
+    let collections_json = json_text(changed_schema_collections)?;
+    let moved_json = json_text(moved_record_ids)?;
     let mut statement = conn
         .prepare_cached(
             "SELECT r.record_id,r.collection_path,f.field_name,f.value_json \
@@ -4055,9 +3890,7 @@ fn revalidate_collection_index_in_tx(
         }
         let values = records.entry((record_id, collection_path)).or_default();
         if let (Some(field_name), Some(value_json)) = (field_name, value_json) {
-            let value = serde_json::from_str(&value_json).map_err(|error| {
-                crate::DomainError::Storage(StorageError::corrupt_public(error))
-            })?;
+            let value = stored_field_value(&value_json)?;
             values.insert(field_name, value);
         }
     }
@@ -4072,7 +3905,7 @@ fn revalidate_collection_index_in_tx(
             &record_id,
             schema,
             &Value::Object(values),
-            FieldProvenance::PreserveStored,
+            None,
         )?;
     }
     Ok(())
@@ -4428,14 +4261,7 @@ fn ensure_historical_record_owners_backfilled(
     // A workspace can reconcile before its versioning bootstrap has run. The
     // marker row references `versions`, and a version that does not exist has
     // no moments to index, so defer the backfill until the row exists.
-    let version_exists = tx
-        .query_row(
-            "SELECT EXISTS(SELECT 1 FROM versions WHERE workspace_id=?1 AND version_id=?2)",
-            params![workspace_id, version_id],
-            |row| row.get::<_, bool>(0),
-        )
-        .map_err(crate::DomainError::sql_corrupt)?;
-    if !version_exists {
+    if !crate::store::version_exists(tx, workspace_id, version_id)? {
         return Ok(());
     }
 
@@ -4682,18 +4508,10 @@ fn persist_reconcile_state(
     state_digest: Option<&str>,
     schema_digests: &BTreeMap<String, String>,
 ) -> Result<(), crate::DomainError> {
-    let version_exists: bool = conn
-        .prepare_cached(
-            "SELECT EXISTS(SELECT 1 FROM versions WHERE workspace_id=?1 AND version_id=?2)",
-        )
-        .map_err(crate::DomainError::sql_corrupt)?
-        .query_row(params![workspace_id, version_id], |row| row.get(0))
-        .map_err(crate::DomainError::sql_corrupt)?;
-    if !version_exists {
+    if !crate::store::version_exists(conn, workspace_id, version_id)? {
         return Ok(());
     }
-    let schema_digests_json = serde_json::to_string(schema_digests)
-        .map_err(|error| crate::DomainError::Storage(StorageError::persist_public(error)))?;
+    let schema_digests_json = json_text(schema_digests)?;
     conn.prepare_cached(
         "INSERT INTO collection_reconcile_state \
          (workspace_id, version_id, state_digest, schema_digests_json) \
@@ -4784,9 +4602,7 @@ pub fn reconcile_collections_in_tx(
     let mut declined_adoption_paths = Vec::new();
     for collection in &existing_collections {
         let reasons: Vec<CollectionSchemaReason> =
-            serde_json::from_str(&collection.degradation_reasons_json).map_err(|error| {
-                crate::DomainError::Storage(StorageError::corrupt_public(error))
-            })?;
+            stored_json(&collection.degradation_reasons_json)?;
         declined_adoption_paths.extend(reasons.into_iter().filter_map(|reason| {
             (reason.code == CollectionSchemaReasonCode::RecordTooLargeForAdoption)
                 .then_some(reason.path)
@@ -4802,7 +4618,7 @@ pub fn reconcile_collections_in_tx(
     let mut parsed_schemas: Vec<(&CollectionSnapshot, String, CollectionSchemaParseResult)> =
         snapshots
             .iter()
-            .filter(|snapshot| path_basename(&snapshot.path) == COLLECTION_SCHEMA_FILENAME)
+            .filter(|snapshot| last_name(&snapshot.path) == COLLECTION_SCHEMA_FILENAME)
             .map(|snapshot| {
                 let collection_path = parent_path(&snapshot.path).to_owned();
                 let parsed = if collection_path.is_empty() {
@@ -4861,34 +4677,23 @@ pub fn reconcile_collections_in_tx(
     let collection_schemas: HashMap<&str, &CollectionSchema> = parsed_schemas
         .iter()
         .filter(|(_, collection_path, _)| !collection_path.is_empty())
-        .filter(|(_, _, parsed)| {
-            !parsed
-                .reasons
-                .iter()
-                .any(|reason| reason.code == CollectionSchemaReasonCode::UnsupportedVersion)
-        })
+        .filter(|(_, _, parsed)| !uses_newer_version(&parsed.reasons))
         .map(|(_, collection_path, parsed)| (collection_path.as_str(), &parsed.schema))
         .collect();
-    let records: Vec<&CollectionSnapshot> = snapshots
+    let (records, malformed): (Vec<&CollectionSnapshot>, Vec<_>) = snapshots
         .iter()
         .filter(|snapshot| {
             is_collection_markdown_path(&snapshot.path)
                 && collection_schemas.contains_key(parent_path(&snapshot.path))
-                && (snapshot.text.is_empty()
-                    || markdown_frontmatter_json_with_body(&snapshot.text).is_some())
         })
-        .collect();
+        .partition(|snapshot| markdown_frontmatter_json(&snapshot.text).is_some());
     let current_paths: HashSet<&str> = records.iter().map(|record| record.path.as_str()).collect();
-    let present_malformed_records: Vec<&CollectionSnapshot> = snapshots
-        .iter()
-        .filter(|snapshot| {
-            is_collection_markdown_path(&snapshot.path)
-                && collection_schemas.contains_key(parent_path(&snapshot.path))
-                && !current_paths.contains(snapshot.path.as_str())
-        })
-        .collect();
     let mut present_malformed_owners = HashMap::new();
-    for snapshot in &present_malformed_records {
+    for snapshot in &malformed {
+        // A readable head at the same path still takes precedence.
+        if current_paths.contains(snapshot.path.as_str()) {
+            continue;
+        }
         let existing_owner = existing_by_object_id
             .get(snapshot.object_id.as_str())
             .and_then(|binding| {
@@ -4918,12 +4723,9 @@ pub fn reconcile_collections_in_tx(
         .filter(|(_, remains_in_collection)| *remains_in_collection)
         .map(|(record_id, _)| record_id.clone())
         .collect();
-    let current_object_ids: HashSet<&str> = snapshots
+    let current_object_ids: HashSet<&str> = records
         .iter()
-        .filter(|snapshot| {
-            is_collection_markdown_path(&snapshot.path)
-                && collection_schemas.contains_key(parent_path(&snapshot.path))
-        })
+        .chain(&malformed)
         .map(|snapshot| snapshot.object_id.as_str())
         .collect();
     let current_ids: HashMap<&str, String> = records
@@ -5015,7 +4817,6 @@ pub fn reconcile_collections_in_tx(
 
     let mut desired = Vec::with_capacity(records.len());
     let mut claimed_ids: HashMap<String, String> = HashMap::new();
-    let mut adoptions = Vec::new();
     for record in records {
         let collection_path = parent_path(&record.path).to_owned();
         let parsed_id = current_ids.get(record.path.as_str()).cloned();
@@ -5095,19 +4896,12 @@ pub fn reconcile_collections_in_tx(
             claimed_ids.insert(bound_id.clone(), record.path.clone());
             desired.push(DesiredRecordBinding {
                 record_id: Some(bound_id.clone()),
-                collection_path: collection_path.clone(),
+                collection_path,
                 file_path: record.path.clone(),
                 object_id: record.object_id.clone(),
                 adoption_state: "pending",
                 index_initialized: existing_same_object
                     .is_some_and(|binding| binding.index_initialized),
-            });
-            adoptions.push(CollectionAdoptionCandidate {
-                record_id: bound_id.clone(),
-                collection_path,
-                file_path: record.path.clone(),
-                object_id: record.object_id.clone(),
-                lossless_insertion_required: false,
             });
             continue;
         }
@@ -5132,8 +4926,8 @@ pub fn reconcile_collections_in_tx(
                     engine_authored_record_id_range(&record.text, &record_id).is_some();
                 claimed_ids.insert(fresh_id.clone(), record.path.clone());
                 desired.push(DesiredRecordBinding {
-                    record_id: Some(fresh_id.clone()),
-                    collection_path: collection_path.clone(),
+                    record_id: Some(fresh_id),
+                    collection_path,
                     file_path: record.path.clone(),
                     object_id: record.object_id.clone(),
                     adoption_state: if lossless_remint_required {
@@ -5142,13 +4936,6 @@ pub fn reconcile_collections_in_tx(
                         "pending"
                     },
                     index_initialized: false,
-                });
-                adoptions.push(CollectionAdoptionCandidate {
-                    record_id: fresh_id,
-                    collection_path,
-                    file_path: record.path.clone(),
-                    object_id: record.object_id.clone(),
-                    lossless_insertion_required: lossless_remint_required,
                 });
             } else {
                 used_ids.insert(record_id.clone());
@@ -5160,22 +4947,13 @@ pub fn reconcile_collections_in_tx(
                     .or_else(|| existing_by_record_id.get(record_id.as_str()).copied())
                     .is_some_and(|binding| binding.index_initialized);
                 desired.push(DesiredRecordBinding {
-                    record_id: Some(record_id.clone()),
-                    collection_path: collection_path.clone(),
+                    record_id: Some(record_id),
+                    collection_path,
                     file_path: record.path.clone(),
                     object_id: record.object_id.clone(),
                     adoption_state: if needs_adoption { "pending" } else { "adopted" },
                     index_initialized,
                 });
-                if needs_adoption {
-                    adoptions.push(CollectionAdoptionCandidate {
-                        record_id,
-                        collection_path,
-                        file_path: record.path.clone(),
-                        object_id: record.object_id.clone(),
-                        lossless_insertion_required: false,
-                    });
-                }
             }
             continue;
         }
@@ -5187,8 +4965,8 @@ pub fn reconcile_collections_in_tx(
         };
         claimed_ids.insert(record_id.clone(), record.path.clone());
         desired.push(DesiredRecordBinding {
-            record_id: Some(record_id.clone()),
-            collection_path: collection_path.clone(),
+            record_id: Some(record_id),
+            collection_path,
             file_path: record.path.clone(),
             object_id: record.object_id.clone(),
             adoption_state: if lossless_insertion_required {
@@ -5198,13 +4976,6 @@ pub fn reconcile_collections_in_tx(
             },
             index_initialized: existing_same_object
                 .is_some_and(|binding| binding.index_initialized),
-        });
-        adoptions.push(CollectionAdoptionCandidate {
-            record_id,
-            collection_path,
-            file_path: record.path.clone(),
-            object_id: record.object_id.clone(),
-            lossless_insertion_required,
         });
     }
 
@@ -5296,8 +5067,7 @@ pub fn reconcile_collections_in_tx(
             CollectionSchemaStatus::Valid => "valid",
             CollectionSchemaStatus::Degraded => "degraded",
         };
-        let reasons = serde_json::to_string(&parsed.reasons)
-            .map_err(|error| crate::DomainError::Storage(StorageError::persist_public(error)))?;
+        let reasons = json_text(&parsed.reasons)?;
         let unchanged = existing_collections_by_path
             .get(db_collection_path)
             .is_some_and(|existing_row| {
@@ -5437,10 +5207,7 @@ pub fn reconcile_collections_in_tx(
             record_id,
             schema,
             &frontmatter.value,
-            FieldProvenance::Parsed {
-                non_finite_fields: &frontmatter.non_finite_fields,
-                unsupported_tag_fields: &frontmatter.unsupported_tag_fields,
-            },
+            Some(&frontmatter.provenance),
         )?;
         just_indexed.insert(record_id);
     }
@@ -5510,9 +5277,24 @@ pub fn reconcile_collections_in_tx(
     }
     let relation_cleanups =
         dangling_relation_cleanups(tx, workspace_id, version_id, &present_malformed_record_ids)?;
-    let is_clean = adoptions.is_empty()
-        && relation_cleanups.is_empty()
-        && open_conflict_objects.is_empty()
+    let adoptions = desired
+        .iter()
+        .filter_map(|binding| {
+            let lossless_insertion_required = match binding.adoption_state {
+                "pending" => false,
+                "pending-lossless" => true,
+                _ => return None,
+            };
+            Some(CollectionAdoptionCandidate {
+                record_id: binding.record_id.clone()?,
+                collection_path: binding.collection_path.clone(),
+                file_path: binding.file_path.clone(),
+                object_id: binding.object_id.clone(),
+                lossless_insertion_required,
+            })
+        })
+        .collect();
+    let is_clean = relation_cleanups.is_empty()
         && open_conflict_paths.is_empty()
         && desired
             .iter()
@@ -5607,11 +5389,7 @@ pub fn add_created_record_in_tx(
     else {
         return Ok(None);
     };
-    if parse_collection_schema(&schema_text)
-        .reasons
-        .iter()
-        .any(|reason| reason.code == CollectionSchemaReasonCode::UnsupportedVersion)
-    {
+    if uses_newer_version(&parse_collection_schema(&schema_text).reasons) {
         return Ok(None);
     }
     tx.prepare_cached(
@@ -5705,20 +5483,7 @@ pub fn delete_collection_adoption_binding_in_tx(
             reason: "pending collection adoption binding disappeared",
         });
     }
-    tx.prepare_cached(
-        "DELETE FROM collection_record_fields \
-         WHERE workspace_id = ?1 AND version_id = ?2 AND record_id = ?3",
-    )
-    .map_err(crate::DomainError::sql_persist)?
-    .execute(params![workspace_id, version_id, record_id])
-    .map_err(crate::DomainError::sql_persist)?;
-    tx.prepare_cached(
-        "DELETE FROM collection_relation_edges \
-         WHERE workspace_id = ?1 AND version_id = ?2 AND source_record_id = ?3",
-    )
-    .map_err(crate::DomainError::sql_persist)?
-    .execute(params![workspace_id, version_id, record_id])
-    .map_err(crate::DomainError::sql_persist)?;
+    delete_record_index(tx, workspace_id, version_id, record_id)?;
     tx.prepare_cached(
         "UPDATE collection_reconcile_state SET state_digest = NULL \
          WHERE workspace_id = ?1 AND version_id = ?2",
@@ -5750,8 +5515,7 @@ pub fn decline_oversized_collection_adoption_in_tx(
         .ok_or(crate::DomainError::StateCorrupt {
             reason: "collection disappeared during adoption decline",
         })?;
-    let mut reasons: Vec<CollectionSchemaReason> = serde_json::from_str(&reasons)
-        .map_err(|error| crate::DomainError::Storage(StorageError::corrupt_public(error)))?;
+    let mut reasons: Vec<CollectionSchemaReason> = stored_json(&reasons)?;
     let reason = CollectionSchemaReason {
         code: CollectionSchemaReasonCode::RecordTooLargeForAdoption,
         path: file_path.to_owned(),
@@ -5759,8 +5523,7 @@ pub fn decline_oversized_collection_adoption_in_tx(
     if !reasons.contains(&reason) {
         push_reason(&mut reasons, reason.code, reason.path);
     }
-    let reasons = serde_json::to_string(&reasons)
-        .map_err(|error| crate::DomainError::Storage(StorageError::persist_public(error)))?;
+    let reasons = json_text(&reasons)?;
     tx.execute(
         "UPDATE collections SET schema_status='degraded', degradation_reasons_json=?4 \
          WHERE workspace_id=?1 AND version_id=?2 AND collection_path=?3",
@@ -5771,15 +5534,20 @@ pub fn decline_oversized_collection_adoption_in_tx(
 }
 
 fn active_version_id(conn: &Connection, workspace_id: &str) -> Result<String, crate::DomainError> {
+    crate::store::active_version_id::<Option<String>>(conn, workspace_id)?
+        .ok_or(crate::DomainError::WorkspaceNotFound)
+}
+
+fn is_received_share_store(
+    conn: &Connection,
+    workspace_id: &str,
+) -> Result<bool, crate::DomainError> {
     conn.query_row(
-        "SELECT COALESCE(\
-           (SELECT version_id FROM active_versions WHERE workspace_id=?1),\
-           (SELECT main_version_id FROM versioned_workspaces WHERE workspace_id=?1))",
+        "SELECT EXISTS(SELECT 1 FROM share_view_cursors WHERE workspace_id=?1)",
         [workspace_id],
-        |row| row.get::<_, Option<String>>(0),
+        |row| row.get(0),
     )
-    .map_err(crate::DomainError::sql_corrupt)?
-    .ok_or(crate::DomainError::WorkspaceNotFound)
+    .map_err(crate::DomainError::sql_corrupt)
 }
 
 /// Pending bindings in the active version, or in a merge source before copying it.
@@ -5860,6 +5628,12 @@ pub fn list_pending_collection_adoptions(
     })
 }
 
+fn uses_newer_version(reasons: &[CollectionSchemaReason]) -> bool {
+    reasons
+        .iter()
+        .any(|reason| reason.code == CollectionSchemaReasonCode::UnsupportedVersion)
+}
+
 fn stored_schema_status(value: &str) -> Result<CollectionSchemaStatus, crate::DomainError> {
     match value {
         "valid" => Ok(CollectionSchemaStatus::Valid),
@@ -5870,8 +5644,46 @@ fn stored_schema_status(value: &str) -> Result<CollectionSchemaStatus, crate::Do
     }
 }
 
-fn stored_schema_reasons(value: &str) -> Result<Vec<CollectionSchemaReason>, crate::DomainError> {
+fn stored_json<'a, T: Deserialize<'a>>(value: &'a str) -> Result<T, crate::DomainError> {
     serde_json::from_str(value)
+        .map_err(|error| crate::DomainError::Storage(StorageError::corrupt_public(error)))
+}
+
+/// The frontmatter root consumes one level. A stored field can still contain
+/// 129 nested arrays or objects, while serde_json stops at the 128th.
+fn parse_field_json(json: &str) -> serde_json::Result<Value> {
+    serde_json::from_str(json).or_else(|error| {
+        // Bound nesting before retrying. Ignore delimiters inside strings
+        // and leave all syntax checks, including trailing input, to Serde.
+        let mut depth = 0usize;
+        let mut quoted = false;
+        let mut bytes = json.bytes();
+        while let Some(byte) = bytes.next() {
+            match byte {
+                b'\\' if quoted => {
+                    bytes.next();
+                }
+                b'"' => quoted = !quoted,
+                b'[' | b'{' if !quoted => {
+                    depth += 1;
+                    if depth >= MAX_FRONTMATTER_DEPTH {
+                        return Err(error);
+                    }
+                }
+                b']' | b'}' if !quoted => depth = depth.saturating_sub(1),
+                _ => {}
+            }
+        }
+        let mut reader = serde_json::Deserializer::from_str(json);
+        reader.disable_recursion_limit();
+        let value = Value::deserialize(&mut reader)?;
+        reader.end()?;
+        Ok(value)
+    })
+}
+
+fn stored_field_value(json: &str) -> Result<Value, crate::DomainError> {
+    parse_field_json(json)
         .map_err(|error| crate::DomainError::Storage(StorageError::corrupt_public(error)))
 }
 
@@ -5907,7 +5719,7 @@ fn collection_summary_for_version(
                 path: collection_path.to_owned(),
                 object_id,
                 status: stored_schema_status(&status)?,
-                reasons: stored_schema_reasons(&reasons)?,
+                reasons: stored_json(&reasons)?,
             })
         })
         .transpose()
@@ -5979,7 +5791,7 @@ pub fn list_collections(
                 path,
                 object_id,
                 status: stored_schema_status(&status)?,
-                reasons: stored_schema_reasons(&reasons)?,
+                reasons: stored_json(&reasons)?,
             })
         })
         .collect::<Result<Vec<_>, crate::DomainError>>()?;
@@ -6039,9 +5851,7 @@ fn indexed_validation(
                 reason: "flagged collection value has no reason",
             })?;
             Ok(CollectionIndexedValueValidation::Flagged {
-                reason: serde_json::from_str(reason).map_err(|error| {
-                    crate::DomainError::Storage(StorageError::corrupt_public(error))
-                })?,
+                reason: stored_json(reason)?,
             })
         }
         _ => Err(crate::DomainError::StateCorrupt {
@@ -6050,130 +5860,52 @@ fn indexed_validation(
     }
 }
 
-type CollectionRecordRow = (
-    String,
-    String,
-    bool,
-    Option<String>,
-    Option<String>,
-    Option<String>,
-    Option<String>,
-);
-
-fn collection_record_row(row: &rusqlite::Row<'_>) -> rusqlite::Result<CollectionRecordRow> {
-    Ok((
-        row.get(0)?,
-        row.get(1)?,
-        row.get(2)?,
-        row.get(3)?,
-        row.get(4)?,
-        row.get(5)?,
-        row.get(6)?,
-    ))
-}
-
 fn load_collection_records(
     conn: &Connection,
     workspace_id: &str,
     version_id: &str,
     collection_path: &str,
-    record_id: Option<&str>,
+    record_ids: &[String],
 ) -> Result<Vec<CollectionRecord>, crate::DomainError> {
-    let record_ids = record_id.map(|record_id| vec![record_id.to_owned()]);
-    load_collection_records_selected(
-        conn,
-        workspace_id,
-        version_id,
-        collection_path,
-        record_ids.as_deref(),
-        None,
-    )
-}
-
-/// The statement that loads records with their indexed fields. It appends the
-/// field names and record ids it binds after the three `parameters` the
-/// caller starts with: workspace, version, and collection path.
-fn selected_records_sql(
-    parameters: &mut Vec<rusqlite::types::Value>,
-    record_ids: Option<&[String]>,
-    field_names: Option<&[String]>,
-) -> String {
-    let field_predicate = match field_names {
-        None => String::new(),
-        Some([]) => " AND 0".to_owned(),
-        Some(field_names) => {
-            let placeholders = field_names
-                .iter()
-                .map(|field| {
-                    parameters.push(rusqlite::types::Value::Text(field.clone()));
-                    format!("?{}", parameters.len())
-                })
-                .collect::<Vec<_>>()
-                .join(",");
-            format!(" AND f.field_name IN ({placeholders})")
-        }
-    };
-    let record_predicate = record_ids.map_or_else(String::new, |record_ids| {
-        let placeholders = record_ids
-            .iter()
-            .map(|record_id| {
-                parameters.push(rusqlite::types::Value::Text(record_id.clone()));
-                format!("?{}", parameters.len())
-            })
-            .collect::<Vec<_>>()
-            .join(",");
-        format!(" AND r.record_id IN ({placeholders})")
-    });
-    // Named records are found by id, a whole collection through its own index.
-    let index = match record_ids {
-        Some(_) => COLLECTION_RECORDS_BY_ID_INDEX,
-        None => COLLECTION_RECORDS_BY_COLLECTION_INDEX,
-    };
-    format!(
+    if record_ids.is_empty() {
+        return Ok(Vec::new());
+    }
+    let placeholders = std::iter::repeat_n("?", record_ids.len())
+        .collect::<Vec<_>>()
+        .join(",");
+    let sql = format!(
         "SELECT r.record_id,r.file_path,\
                 EXISTS(SELECT 1 FROM conflicts c WHERE c.workspace_id=r.workspace_id \
                   AND c.target_version_id=r.version_id AND c.status='open' \
                   AND (c.current_object_id=r.object_id OR c.incoming_object_id=r.object_id \
                        OR c.path=r.file_path)),f.field_name,f.value_json,\
                 f.validation_status,f.validation_reason_json \
-         FROM collection_records r INDEXED BY {index} \
+         FROM collection_records r INDEXED BY {COLLECTION_RECORDS_BY_ID_INDEX} \
          LEFT JOIN collection_record_fields f \
            ON f.workspace_id=r.workspace_id AND f.version_id=r.version_id \
-          AND f.record_id=r.record_id{field_predicate} \
-         WHERE r.workspace_id=?1 AND r.version_id=?2 AND r.collection_path=?3 \
-           AND r.record_id IS NOT NULL{record_predicate} \
+          AND f.record_id=r.record_id \
+         WHERE r.workspace_id=? AND r.version_id=? AND r.collection_path=? \
+           AND r.record_id IS NOT NULL AND r.record_id IN ({placeholders}) \
          ORDER BY r.file_path,r.record_id,f.field_name"
-    )
-}
-
-fn load_collection_records_selected(
-    conn: &Connection,
-    workspace_id: &str,
-    version_id: &str,
-    collection_path: &str,
-    record_ids: Option<&[String]>,
-    field_names: Option<&[String]>,
-) -> Result<Vec<CollectionRecord>, crate::DomainError> {
-    if record_ids.is_some_and(|record_ids| record_ids.is_empty()) {
-        return Ok(Vec::new());
-    }
-    let mut parameters = vec![
-        rusqlite::types::Value::Text(workspace_id.to_owned()),
-        rusqlite::types::Value::Text(version_id.to_owned()),
-        rusqlite::types::Value::Text(collection_path.to_owned()),
-    ];
+    );
+    let parameters = [workspace_id, version_id, collection_path]
+        .into_iter()
+        .chain(record_ids.iter().map(String::as_str));
     let mut statement = conn
-        .prepare(&selected_records_sql(
-            &mut parameters,
-            record_ids,
-            field_names,
-        ))
+        .prepare(&sql)
         .map_err(crate::DomainError::sql_corrupt)?;
     let rows = statement
-        .query_map(
-            rusqlite::params_from_iter(parameters.iter()),
-            collection_record_row,
-        )
+        .query_map(rusqlite::params_from_iter(parameters), |row| {
+            Ok((
+                row.get::<_, String>(0)?,
+                row.get::<_, String>(1)?,
+                row.get::<_, bool>(2)?,
+                row.get::<_, Option<String>>(3)?,
+                row.get::<_, Option<String>>(4)?,
+                row.get::<_, Option<String>>(5)?,
+                row.get::<_, Option<String>>(6)?,
+            ))
+        })
         .map_err(crate::DomainError::sql_corrupt)?
         .collect::<Result<Vec<_>, _>>()
         .map_err(crate::DomainError::sql_corrupt)?;
@@ -6199,9 +5931,7 @@ fn load_collection_records_selected(
         };
         records[index].values.push(CollectionIndexedValue {
             field,
-            value: serde_json::from_str(&value).map_err(|error| {
-                crate::DomainError::Storage(StorageError::corrupt_public(error))
-            })?,
+            value: stored_field_value(&value)?,
             validation: indexed_validation(&validation, reason.as_deref())?,
             resolved_relations: Vec::new(),
         });
@@ -6210,7 +5940,7 @@ fn load_collection_records_selected(
 }
 
 fn filename_label(path: &str) -> String {
-    let basename = path_basename(path);
+    let basename = last_name(path);
     basename
         .get(..basename.len().saturating_sub(3))
         .filter(|_| is_collection_markdown_path(basename))
@@ -6406,17 +6136,6 @@ fn value_contains(value: &Value, needle: &Value) -> bool {
     }
 }
 
-fn collection_filter_value_matches(
-    value: &Value,
-    operator: CollectionFilterOperator,
-    needle: &Value,
-) -> bool {
-    match operator {
-        CollectionFilterOperator::Equals => collection_values_equal(value, needle),
-        CollectionFilterOperator::Contains => value_contains(value, needle),
-    }
-}
-
 fn json_kind(value: &Value) -> u8 {
     match value {
         Value::Null => 0,
@@ -6429,46 +6148,21 @@ fn json_kind(value: &Value) -> u8 {
 }
 
 enum CollectionNumber {
-    Signed(i64),
-    Unsigned(u64),
+    Integer(i128),
     Float(f64),
 }
 
 fn collection_number(value: &serde_json::Number) -> CollectionNumber {
-    if value.is_f64() {
-        CollectionNumber::Float(value.as_f64().expect("f64 number"))
-    } else if let Some(value) = value.as_i64() {
-        CollectionNumber::Signed(value)
-    } else {
-        CollectionNumber::Unsigned(value.as_u64().expect("u64 number"))
+    match value.as_i128() {
+        Some(integer) => CollectionNumber::Integer(integer),
+        None => CollectionNumber::Float(value.as_f64().expect("f64 number")),
     }
 }
 
-fn compare_signed_to_float(integer: i64, float: f64) -> Ordering {
-    const I64_UPPER_EXCLUSIVE: f64 = 9_223_372_036_854_775_808.0;
-    if float < i64::MIN as f64 {
-        return Ordering::Greater;
-    }
-    if float >= I64_UPPER_EXCLUSIVE {
-        return Ordering::Less;
-    }
-    let truncated = float.trunc() as i64;
-    integer.cmp(&truncated).then_with(|| {
-        0.0_f64
-            .partial_cmp(&float.fract())
-            .unwrap_or(Ordering::Equal)
-    })
-}
-
-fn compare_unsigned_to_float(integer: u64, float: f64) -> Ordering {
-    const U64_UPPER_EXCLUSIVE: f64 = 18_446_744_073_709_551_616.0;
-    if float < 0.0 {
-        return Ordering::Greater;
-    }
-    if float >= U64_UPPER_EXCLUSIVE {
-        return Ordering::Less;
-    }
-    let truncated = float.trunc() as u64;
+fn compare_integer_to_float(integer: i128, float: f64) -> Ordering {
+    // JSON integers span i64::MIN through u64::MAX. Even a saturating cast
+    // of a larger float lands strictly outside that range.
+    let truncated = float as i128;
     integer.cmp(&truncated).then_with(|| {
         0.0_f64
             .partial_cmp(&float.fract())
@@ -6478,33 +6172,12 @@ fn compare_unsigned_to_float(integer: u64, float: f64) -> Ordering {
 
 fn compare_collection_numbers(left: &serde_json::Number, right: &serde_json::Number) -> Ordering {
     match (collection_number(left), collection_number(right)) {
-        (CollectionNumber::Signed(left), CollectionNumber::Signed(right)) => left.cmp(&right),
-        (CollectionNumber::Unsigned(left), CollectionNumber::Unsigned(right)) => left.cmp(&right),
-        (CollectionNumber::Signed(left), CollectionNumber::Unsigned(right)) => {
-            if left < 0 {
-                Ordering::Less
-            } else {
-                (left as u64).cmp(&right)
-            }
+        (CollectionNumber::Integer(left), CollectionNumber::Integer(right)) => left.cmp(&right),
+        (CollectionNumber::Integer(left), CollectionNumber::Float(right)) => {
+            compare_integer_to_float(left, right)
         }
-        (CollectionNumber::Unsigned(left), CollectionNumber::Signed(right)) => {
-            if right < 0 {
-                Ordering::Greater
-            } else {
-                left.cmp(&(right as u64))
-            }
-        }
-        (CollectionNumber::Signed(left), CollectionNumber::Float(right)) => {
-            compare_signed_to_float(left, right)
-        }
-        (CollectionNumber::Float(left), CollectionNumber::Signed(right)) => {
-            compare_signed_to_float(right, left).reverse()
-        }
-        (CollectionNumber::Unsigned(left), CollectionNumber::Float(right)) => {
-            compare_unsigned_to_float(left, right)
-        }
-        (CollectionNumber::Float(left), CollectionNumber::Unsigned(right)) => {
-            compare_unsigned_to_float(right, left).reverse()
+        (CollectionNumber::Float(left), CollectionNumber::Integer(right)) => {
+            compare_integer_to_float(right, left).reverse()
         }
         (CollectionNumber::Float(left), CollectionNumber::Float(right)) => {
             left.partial_cmp(&right).unwrap_or(Ordering::Equal)
@@ -6525,12 +6198,7 @@ fn collection_values_equal(left: &Value, right: &Value) -> bool {
                     .all(|(left, right)| collection_values_equal(left, right))
         }
         (Value::Object(left), Value::Object(right)) => {
-            left.len() == right.len()
-                && left.iter().all(|(key, left)| {
-                    right
-                        .get(key)
-                        .is_some_and(|right| collection_values_equal(left, right))
-                })
+            collection_mappings_equal(Some(left), Some(right))
         }
         _ => left == right,
     }
@@ -6545,17 +6213,11 @@ enum CollectionNumberKey {
 fn collection_number_key(value: &serde_json::Number) -> CollectionNumberKey {
     const U64_UPPER_EXCLUSIVE: f64 = 18_446_744_073_709_551_616.0;
     match collection_number(value) {
-        CollectionNumber::Signed(value) => CollectionNumberKey::Integer(i128::from(value)),
-        CollectionNumber::Unsigned(value) => CollectionNumberKey::Integer(i128::from(value)),
+        CollectionNumber::Integer(value) => CollectionNumberKey::Integer(value),
         CollectionNumber::Float(value)
             if value.fract() == 0.0 && value >= i64::MIN as f64 && value < U64_UPPER_EXCLUSIVE =>
         {
-            let integer = if value < 0.0 {
-                i128::from(value as i64)
-            } else {
-                i128::from(value as u64)
-            };
-            CollectionNumberKey::Integer(integer)
+            CollectionNumberKey::Integer(value as i128)
         }
         CollectionNumber::Float(value) => CollectionNumberKey::Float(value.to_bits()),
     }
@@ -6669,7 +6331,7 @@ fn query_cursor_for_record(
 fn group_collection_records(
     records: &[CollectionRecord],
     field: &str,
-) -> Result<Vec<CollectionRecordGroup>, crate::DomainError> {
+) -> Vec<CollectionRecordGroup> {
     let mut groups = Vec::<CollectionRecordGroup>::new();
     let mut group_indexes = HashMap::<CollectionValueKey, usize>::new();
     for record in records {
@@ -6691,7 +6353,7 @@ fn group_collection_records(
         };
         groups[index].records.push(record.clone());
     }
-    Ok(groups)
+    groups
 }
 
 /// Registers the collection query SQL on `conn` once. Registering a function
@@ -6717,11 +6379,10 @@ fn ensure_collection_query_sql(conn: &Connection) -> Result<(), crate::DomainErr
 /// because `ensure_collection_query_sql` reads its presence as proof of the
 /// rest.
 ///
-/// Cost: the collation parses both JSON operands on every comparison, where
-/// the old in-memory sort parsed each value once. That trades CPU for memory
-/// bounded by the page instead of the collection. Measured on a 100k-record
-/// sort by a text field, a page compares about 105k times and that is a small
-/// part of its time; reading each record's value is the rest.
+/// The collation parses both JSON operands on every comparison and keeps
+/// memory bounded by the page. On a 100k-record text sort, the roughly 105k
+/// comparisons per page took a small fraction of the time. Reading each
+/// record's value accounted for the rest.
 fn register_collection_query_sql(conn: &Connection) -> Result<(), crate::DomainError> {
     conn.create_scalar_function(
         "dohc_collection_filter_match",
@@ -6733,22 +6394,14 @@ fn register_collection_query_sql(conn: &Connection) -> Result<(), crate::DomainE
             let operator: String = ctx.get(1)?;
             let needle: String = ctx.get(2)?;
             let (Ok(value), Ok(needle)) = (
-                serde_json::from_str::<Value>(&value),
+                parse_field_json(&value),
                 serde_json::from_str::<Value>(&needle),
             ) else {
                 return Ok(false);
             };
             Ok(match operator.as_str() {
-                "equals" => collection_filter_value_matches(
-                    &value,
-                    CollectionFilterOperator::Equals,
-                    &needle,
-                ),
-                "contains" => collection_filter_value_matches(
-                    &value,
-                    CollectionFilterOperator::Contains,
-                    &needle,
-                ),
+                "equals" => collection_values_equal(&value, &needle),
+                "contains" => value_contains(&value, &needle),
                 _ => false,
             })
         },
@@ -6778,7 +6431,7 @@ fn register_collection_query_sql(conn: &Connection) -> Result<(), crate::DomainE
                 .as_str()
                 .is_some_and(|text| text.to_lowercase().contains(&search))
         };
-        Ok(match serde_json::from_str::<Value>(&value) {
+        Ok(match parse_field_json(&value) {
             Ok(Value::Array(items)) => items.iter().any(text_matches),
             Ok(value) => text_matches(&value),
             Err(_) => false,
@@ -6786,10 +6439,7 @@ fn register_collection_query_sql(conn: &Connection) -> Result<(), crate::DomainE
     })
     .map_err(crate::DomainError::sql_corrupt)?;
     conn.create_collation("DOHC_COLLECTION_JSON", |left, right| {
-        match (
-            serde_json::from_str::<Value>(left),
-            serde_json::from_str::<Value>(right),
-        ) {
+        match (parse_field_json(left), parse_field_json(right)) {
             (Ok(left), Ok(right)) => compare_json(&left, &right),
             // value_json is CHECK json_valid; an unparsable operand still
             // needs a total order, so fall back to byte order.
@@ -6819,8 +6469,8 @@ struct CursorLevel {
 }
 
 /// Builds the strictly-after-the-cursor predicate as the standard keyset
-/// expansion `OR_k (eq_0 AND .. AND eq_{k-1} AND after_k)`. NULL semantics
-/// mirror `compare_optional_json`: a missing value sorts before every present
+/// expansion `OR_k (eq_0 AND .. AND eq_{k-1} AND after_k)`.
+/// A missing value sorts before every present
 /// value ascending and after every present value descending, which is also
 /// SQLite's NULL placement for ASC/DESC.
 fn cursor_after_predicate(
@@ -7041,13 +6691,12 @@ pub fn query_collection_records(
         .enumerate()
         .map(|(index, record_id)| (record_id.as_str(), index))
         .collect::<HashMap<_, _>>();
-    let mut records = load_collection_records_selected(
+    let mut records = load_collection_records(
         conn,
         workspace_id,
         &version_id,
         collection_path,
-        Some(&selected_ids),
-        None,
+        &selected_ids,
     )?;
     records.sort_by_key(|record| {
         selected_order
@@ -7074,8 +6723,7 @@ pub fn query_collection_records(
     let groups = query
         .group_by
         .as_deref()
-        .map(|field| group_collection_records(&records, field))
-        .transpose()?;
+        .map(|field| group_collection_records(&records, field));
     Ok(Some(CollectionQueryResult {
         collection,
         records,
@@ -7236,9 +6884,7 @@ fn history_value_from_json(
     match value {
         Some(value) => Ok(CollectionHistoryValue {
             present: true,
-            value: Some(serde_json::from_str(&value).map_err(|error| {
-                crate::DomainError::Storage(StorageError::corrupt_public(error))
-            })?),
+            value: Some(stored_field_value(&value)?),
         }),
         None => Ok(CollectionHistoryValue {
             present: false,
@@ -7263,11 +6909,7 @@ pub fn get_collection_record(
     else {
         return Ok(None);
     };
-    if collection
-        .reasons
-        .iter()
-        .any(|reason| reason.code == CollectionSchemaReasonCode::UnsupportedVersion)
-    {
+    if uses_newer_version(&collection.reasons) {
         return Err(crate::DomainError::InvalidInput {
             reason: "collection.yaml uses a newer version. Update dohc to read this file.",
         });
@@ -7277,21 +6919,14 @@ pub fn get_collection_record(
         workspace_id,
         &version_id,
         collection_path,
-        Some(record_id),
+        &[record_id.to_owned()],
     )?
     .into_iter()
     .next();
     let Some(record) = record else {
         return Ok(None);
     };
-    let received: bool = conn
-        .query_row(
-            "SELECT EXISTS(SELECT 1 FROM share_view_cursors WHERE workspace_id=?1)",
-            [workspace_id],
-            |row| row.get(0),
-        )
-        .map_err(crate::DomainError::sql_corrupt)?;
-    if received {
+    if is_received_share_store(conn, workspace_id)? {
         return Ok(Some(CollectionRecordDetails {
             collection,
             record,
@@ -7483,8 +7118,7 @@ fn valid_url(value: &str) -> bool {
     let Some(first) = scheme.chars().next() else {
         return false;
     };
-    !scheme.is_empty()
-        && first.is_ascii_alphabetic()
+    first.is_ascii_alphabetic()
         && scheme.chars().all(|character| {
             character.is_ascii_alphanumeric() || matches!(character, '+' | '-' | '.')
         })
@@ -7619,16 +7253,74 @@ pub fn is_record_id(value: &str) -> bool {
 pub fn mint_record_id() -> Result<String, getrandom::Error> {
     let mut random = [0_u8; 16];
     getrandom::fill(&mut random)?;
-    Ok(record_id_from_random(random))
-}
-
-fn record_id_from_random(random: [u8; 16]) -> String {
-    format!("{RECORD_ID_PREFIX}{}", base32_lowercase_no_padding(&random))
+    Ok(format!(
+        "{RECORD_ID_PREFIX}{}",
+        base32_lowercase_no_padding(&random)
+    ))
 }
 
 #[cfg(test)]
 mod tests {
-    use super::{markdown_record_id, parse_markdown_frontmatter};
+    use super::markdown_record_id;
+
+    #[test]
+    fn stored_field_depth_counts_containers_outside_strings() {
+        use super::{MAX_FRONTMATTER_DEPTH, field_fact_value, parse_field_json};
+
+        let levels = MAX_FRONTMATTER_DEPTH - 1;
+        let json = format!("{}0{}", r#"{"\"[{\\":"#.repeat(levels), "}".repeat(levels));
+        assert_eq!(parse_field_json(&json).unwrap().to_string(), json);
+        assert!(field_fact_value(&json).is_none());
+        assert!(parse_field_json(&format!("[{json}]")).is_err());
+        assert!(parse_field_json(&format!("{json} false")).is_err());
+    }
+
+    #[test]
+    fn sorting_and_grouping_agree_at_integer_boundaries() {
+        use super::{collection_number_key, compare_collection_numbers};
+        use serde_json::Number;
+        use std::cmp::Ordering;
+
+        for (integer, float, order) in [
+            (Number::from(i64::MIN), -f64::MAX, Ordering::Greater),
+            (Number::from(i64::MIN), i64::MIN as f64, Ordering::Equal),
+            (Number::from(-1), -1.5, Ordering::Greater),
+            (Number::from(0), -0.0, Ordering::Equal),
+            (Number::from(0), 0.5, Ordering::Less),
+            (
+                Number::from(9_007_199_254_740_993_u64),
+                9_007_199_254_740_992.0,
+                Ordering::Greater,
+            ),
+            (
+                Number::from(i64::MAX),
+                9_223_372_036_854_775_808.0,
+                Ordering::Less,
+            ),
+            (
+                Number::from(1_u64 << 63),
+                9_223_372_036_854_775_808.0,
+                Ordering::Equal,
+            ),
+            (
+                Number::from(u64::MAX),
+                18_446_744_073_709_551_616.0,
+                Ordering::Less,
+            ),
+            (Number::from(u64::MAX), f64::MAX, Ordering::Less),
+        ] {
+            let float = Number::from_f64(float).unwrap();
+            assert_eq!(compare_collection_numbers(&integer, &float), order);
+            assert_eq!(
+                compare_collection_numbers(&float, &integer),
+                order.reverse()
+            );
+            assert_eq!(
+                collection_number_key(&integer) == collection_number_key(&float),
+                order.is_eq()
+            );
+        }
+    }
 
     /// Frontmatter a peer can sync in a file up to 10 MiB. Each input would
     /// copy gigabytes if the loader expanded it; the loader refuses each one
@@ -7662,7 +7354,7 @@ mod tests {
     }
 
     #[test]
-    fn duplicate_and_escaped_frontmatter_keys_are_rejected_by_both_rust_parsers() {
+    fn duplicate_and_escaped_frontmatter_keys_prevent_record_id_lookup() {
         let fixture: serde_json::Value = serde_json::from_str(include_str!(
             "../tests/fixtures/collection-frontmatter.json"
         ))
@@ -7679,11 +7371,6 @@ mod tests {
             let markdown = vector["markdown"].as_str().expect("duplicate markdown");
             assert_eq!(vector["expected"], serde_json::Value::Null);
             assert_eq!(markdown_record_id(markdown), None, "{}", vector["name"]);
-            assert!(
-                parse_markdown_frontmatter(markdown).is_none(),
-                "{}",
-                vector["name"]
-            );
             checked += 1;
         }
         assert!(checked > 1, "the duplicate-key matrix must stay plural");

@@ -25,23 +25,12 @@ export function canAppendTrailingNode(doc: ProseMirrorNode, nodeType: NodeType):
 export const SafeTrailingNode = Extension.create({
   name: "trailingNode",
 
-  addOptions() {
-    return {
-      node: "paragraph",
-      notAfter: ["paragraph"],
-    };
-  },
-
   addProseMirrorPlugins() {
     const pluginKey = new PluginKey<boolean>(this.name);
-    const defaultNodeName = this.options.node || "paragraph";
-    const defaultNodeType = this.editor.schema.nodes[defaultNodeName];
-    const disabledNodeNames = new Set<string>([defaultNodeName, ...(this.options.notAfter ?? [])]);
+    const paragraph = this.editor.schema.nodes.paragraph;
+    if (!paragraph) return [];
 
-    if (!defaultNodeType) return [];
-
-    const needsTrailingNode = (doc: ProseMirrorNode) =>
-      !doc.lastChild || !disabledNodeNames.has(doc.lastChild.type.name);
+    const needsTrailingNode = (doc: ProseMirrorNode) => doc.lastChild?.type !== paragraph;
 
     return [
       new Plugin<boolean>({
@@ -58,13 +47,13 @@ export const SafeTrailingNode = Extension.create({
           if (
             transactions.some((transaction) => transaction.getMeta(SKIP_TRAILING_NODE_META)) ||
             !pluginKey.getState(state) ||
-            !canAppendTrailingNode(state.doc, defaultNodeType)
+            !canAppendTrailingNode(state.doc, paragraph)
           ) {
             return undefined;
           }
 
           try {
-            const trailingNode = defaultNodeType.createAndFill();
+            const trailingNode = paragraph.createAndFill();
             return trailingNode ? state.tr.insert(state.doc.content.size, trailingNode) : undefined;
           } catch {
             // A concurrent teardown/update can invalidate the state between the

@@ -83,7 +83,6 @@ export function ImportSheet({ onClose, onDone }: { onClose: () => void; onDone: 
     };
   }, []);
   const start = () => {
-    if (!mapped.rows.length || mapped.errors.length) return;
     const importId = importIdFor(`${bankAccountId}
 ${currency}
 ${text}

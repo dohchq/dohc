@@ -133,8 +133,7 @@ export function createDebouncedSaver(
       }, delayMs);
     },
     flush() {
-      if (!timer) return;
-      clearTimeout(timer);
+      if (timer) clearTimeout(timer);
       timer = null;
       save();
     },

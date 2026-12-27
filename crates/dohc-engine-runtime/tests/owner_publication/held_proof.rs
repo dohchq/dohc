@@ -8,24 +8,6 @@ use dohc_engine_runtime::RuntimeError;
 use dohc_engine_sync::{HeldAnswer, HeldBindingStatus};
 use std::time::Duration;
 
-/// A writer connection of its own to the window's store, which waits on the
-/// store's lock as long as the store's own connections do.
-fn writer(w: &RetainedWindow) -> rusqlite::Connection {
-    let raw = rusqlite::Connection::open(engine_db_path(&w.root).unwrap()).unwrap();
-    raw.busy_timeout(Duration::from_millis(u64::from(
-        dohc_engine_storage::ENGINE_SQLITE_BUSY_TIMEOUT_MS,
-    )))
-    .unwrap();
-    raw
-}
-
-fn changed(w: &RetainedWindow, sql: &str) -> usize {
-    let raw = writer(w);
-    raw.execute_batch("PRAGMA foreign_keys=OFF; PRAGMA ignore_check_constraints=ON")
-        .unwrap();
-    raw.execute(sql, []).unwrap()
-}
-
 /// Lets every proof of `0` go on when dropped, so a failing test never
 /// leaves one held.
 struct Resume(dohc_engine_sync::HeldProofs);
@@ -38,11 +20,15 @@ impl Drop for Resume {
 
 type Answer = Result<Option<HeldAnswer>, RuntimeError>;
 
-fn inspection(w: &RetainedWindow, token: &CancellationToken) -> tokio::task::JoinHandle<Answer> {
-    let (actor, token) = (w.actor.clone(), token.clone());
+fn inspection(w: &RetainedWindow) -> tokio::task::JoinHandle<Answer> {
+    let actor = w.actor.clone();
     tokio::spawn(async move {
         actor
-            .held_document("workspace".into(), "object".into(), token)
+            .held_document(
+                "workspace".into(),
+                "object".into(),
+                CancellationToken::new(),
+            )
             .await
     })
 }
@@ -53,27 +39,9 @@ async fn paused_inspection(w: &RetainedWindow) -> (Resume, tokio::task::JoinHand
     let proofs = w.actor.held_proofs();
     proofs.pause_proofs();
     let resume = Resume(proofs.clone());
-    let request = inspection(w, &CancellationToken::new());
+    let request = inspection(w);
     proofs.paused_proof().await;
     (resume, request)
-}
-
-async fn released(resume: Resume, request: tokio::task::JoinHandle<Answer>) -> Option<HeldAnswer> {
-    drop(resume);
-    request.await.unwrap().unwrap()
-}
-
-async fn answered(request: tokio::task::JoinHandle<Answer>) -> Answer {
-    tokio::time::timeout(Duration::from_secs(30), request)
-        .await
-        .expect("the read answers")
-        .unwrap()
-}
-
-async fn reached(what: &str, reached: impl std::future::Future<Output = ()>) {
-    tokio::time::timeout(Duration::from_secs(30), reached)
-        .await
-        .unwrap_or_else(|_| panic!("{what}"));
 }
 
 fn generation(w: &RetainedWindow) -> i64 {
@@ -94,21 +62,22 @@ fn generation(w: &RetainedWindow) -> i64 {
 /// or artifact.
 #[tokio::test]
 async fn change_contribution_bytes() {
-    let (mut w, desktop, _client) = held_for_a_queued_fold_of(Retained::Carried).await;
+    let (mut w, desktop, _client) = held_for_a_queued_fold().await;
     outbox_only(&mut w, "Drafted.");
     rebound(&mut w);
     let before = inspected_window(&w.store);
     assert_eq!(before.status, HeldBindingStatus::Current);
     let (resume, request) = paused_inspection(&w).await;
     let proved = generation(&w);
-    let wrote = changed(
+    let wrote = write_unchecked(
         &w,
         "DELETE FROM binary_blobs WHERE sha256=
            (SELECT update_digest FROM owner_ydoc_outbox_entries WHERE delivery_id='outbox-only')",
     );
     assert!(wrote > 0, "the change wrote nothing");
     assert!(generation(&w) > proved, "the generation moved");
-    let answer = released(resume, request).await.expect("still held");
+    drop(resume);
+    let answer = request.await.unwrap().unwrap().expect("still held");
     assert_eq!(answer.status, HeldBindingStatus::Stale);
     assert_eq!(answer.preservation, None, "no preservation");
     assert_eq!(answer.contributions, None, "no artifact");
@@ -155,8 +124,10 @@ async fn a_proof_gives_way_when_the_wal_presses_and_writes_keep_succeeding() {
     let proofs = w.actor.held_proofs();
     let resume = Resume(proofs.clone());
     proofs.pause_proofs_at(ProofStage::Merge);
-    let request = inspection(&w, &CancellationToken::new());
-    reached("the proof merges", proofs.paused_proof()).await;
+    let request = inspection(&w);
+    tokio::time::timeout(Duration::from_secs(30), proofs.paused_proof())
+        .await
+        .expect("the proof merges");
     let mut writes = 0;
     while !proofs.wal_pressed("workspace") {
         assert!(writes < 1_000, "the WAL never pressed");
@@ -176,7 +147,10 @@ async fn a_proof_gives_way_when_the_wal_presses_and_writes_keep_succeeding() {
         "{refused:?}"
     );
     drop(resume);
-    let gave_way = answered(request).await;
+    let gave_way = tokio::time::timeout(Duration::from_secs(30), request)
+        .await
+        .expect("the read answers")
+        .unwrap();
     assert!(
         matches!(gave_way, Err(RuntimeError::HeldReadBusy)),
         "{gave_way:?}"

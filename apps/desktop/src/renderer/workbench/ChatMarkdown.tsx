@@ -13,13 +13,14 @@ import {
   type ReactNode,
 } from "react";
 import { Fragment, jsx, jsxs } from "react/jsx-runtime";
-import type { Nodes as HastNodes, Root as HastRoot } from "hast";
+import type { Element, Nodes as HastNodes, Root as HastRoot, RootContent } from "hast";
 import { toJsxRuntime, type Components, type ExtraProps } from "hast-util-to-jsx-runtime";
 import { scanChatLinks, type MentionCandidate } from "@dohc/workspace-contracts/chat-mentions";
 import { fileDisplayName, fileKindForPath } from "@dohc/workspace-contracts/kinds";
 import type { ChatAttachmentRecord } from "../../ipc/bridgeContract";
 import { activateLinkHref } from "../linkActivation";
-import { highlightCodeTree, type HighlightHastNode } from "../editor/codeHighlight";
+import { codeSource } from "../markdown/codeSource";
+import { highlightCodeTree, highlightClassName } from "../editor/codeHighlight";
 import { normalizeLanguage } from "../editor/pmHelpers";
 import { stripMarkdown } from "../markdown/stripMarkdown";
 import { assetUrl } from "../editor/imageSrc";
@@ -168,19 +169,6 @@ function ChatLink(props: { href?: string; children?: ReactNode }) {
   );
 }
 
-type HastNode = {
-  type: string;
-  tagName?: string;
-  value?: string;
-  properties?: { className?: unknown };
-  children?: HastNode[];
-};
-function hastText(node: HastNode | undefined): string {
-  if (!node) return "";
-  if (node.type === "text") return node.value ?? "";
-  return (node.children ?? []).map(hastText).join("");
-}
-
 const CODE_HIGHLIGHT_ALIASES: Readonly<Record<string, string>> = {
   ts: "typescript",
   js: "javascript",
@@ -198,9 +186,9 @@ const CODE_HIGHLIGHT_ALIASES: Readonly<Record<string, string>> = {
 
 const MAX_CHAT_HIGHLIGHT_CHARS = 20_000;
 
-function codeBlockLanguage(node: HastNode | undefined): string {
-  const codeNode = node?.children?.find(
-    (child) => child.type === "element" && child.tagName === "code",
+function codeBlockLanguage(node: ExtraProps["node"]): string {
+  const codeNode = node?.children.find(
+    (child): child is Element => child.type === "element" && child.tagName === "code",
   );
   const classNames = codeNode?.properties?.className;
   if (!Array.isArray(classNames)) return "";
@@ -212,18 +200,12 @@ function codeBlockLanguage(node: HastNode | undefined): string {
   return "";
 }
 
-function highlightClassName(node: HighlightHastNode): string | null {
-  const className = node.properties?.className;
-  if (!Array.isArray(className) || className.length === 0) return null;
-  const names = className.filter((name): name is string => typeof name === "string");
-  return names.length > 0 ? names.join(" ") : null;
-}
-
-function renderHighlightNodes(nodes: readonly HighlightHastNode[], prefix: string): ReactNode[] {
+function renderHighlightNodes(nodes: readonly RootContent[], prefix: string): ReactNode[] {
   return nodes.map((node, index) => {
-    if (node.type === "text") return node.value ?? "";
+    if (node.type === "text") return node.value;
+    if (node.type !== "element") return null;
     const key = `${prefix}-${index}`;
-    const children = renderHighlightNodes(node.children ?? [], key);
+    const children = renderHighlightNodes(node.children, key);
     const className = highlightClassName(node);
     return className ? (
       <span key={key} className={className}>
@@ -285,8 +267,8 @@ function ChatVisualRun(props: { source: VisualSource; title: string; testId?: st
 function CodeBlock(props: ExtraProps) {
   const { suppressVisuals, testId } = useContext(ChatTextContext);
   const [view, setView] = useState<VisualView>("preview");
-  const node = props.node as HastNode | undefined;
-  const code = hastText(node).replace(/\n$/u, "");
+  const { node } = props;
+  const code = codeSource(node);
   const language = codeBlockLanguage(node);
   const visual = language === "html-preview" && !suppressVisuals;
   return (
@@ -568,37 +550,34 @@ function htmlFilesOf(chips: readonly Chip[], tree?: HastRoot): string[] {
 // message skips the parse, oldest dropped first past the size limit. The key
 // holds the body and what its chips depend on. An entry weighs its key and
 // its tree.
-export function createDrawnCache<Value>(maxWeight: number) {
-  const entries = new Map<string, { value: Value; weight: number }>();
-  let total = 0;
-  return {
-    remember(key: string, value: Value, treeWeight = 0) {
-      const known = entries.get(key);
-      if (known) {
-        entries.delete(key);
-        total -= known.weight;
-      }
-      const weight = key.length + treeWeight;
-      entries.set(key, { value, weight });
-      total += weight;
-      for (const [oldest, entry] of entries) {
-        if (total <= maxWeight) break;
-        entries.delete(oldest);
-        total -= entry.weight;
-      }
-    },
-    recall(key: string): Value | undefined {
-      const entry = entries.get(key);
-      if (entry !== undefined) {
-        entries.delete(key);
-        entries.set(key, entry);
-      }
-      return entry?.value;
-    },
-  };
+const MAX_DRAWINGS_WEIGHT = 2_000_000;
+const drawings = new Map<string, Drawn>();
+let drawingsWeight = 0;
+
+function remember(key: string, value: Drawn) {
+  const previous = drawings.get(key);
+  if (previous) {
+    drawings.delete(key);
+    drawingsWeight -= key.length + previous.weight;
+  }
+  drawings.set(key, value);
+  drawingsWeight += key.length + value.weight;
+  for (const [oldest, entry] of drawings) {
+    if (drawingsWeight <= MAX_DRAWINGS_WEIGHT) break;
+    drawings.delete(oldest);
+    drawingsWeight -= oldest.length + entry.weight;
+  }
 }
 
-const { remember, recall } = createDrawnCache<Drawn>(2_000_000);
+function recall(key: string) {
+  const value = drawings.get(key);
+  if (value) {
+    drawings.delete(key);
+    drawings.set(key, value);
+  }
+  return value;
+}
+
 // Bodies the parser gave up on this session, by hash, so none is tried again
 // whatever its chips depend on.
 const gaveUp = new Set<number>();
@@ -682,7 +661,7 @@ function drawNow(
     gaveUp.add(textHash(body));
     value = textOnly(body, chips);
   }
-  remember(key, value, value.weight);
+  remember(key, value);
   return value;
 }
 
@@ -715,7 +694,7 @@ function drawLater(
       gaveUp.add(textHash(body));
       value = textOnly(body, answer?.chips ?? []);
     }
-    remember(key, value, value.weight);
+    remember(key, value);
     return value;
   });
   parsing.set(key, pending);

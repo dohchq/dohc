@@ -260,10 +260,7 @@ fn catch_up_row(f: &mut Fixture, index: i64) {
     ));
 }
 
-fn resumed_after_catch_up(
-    carried: bool,
-    catch_up: i64,
-) -> (Fixture, LiveUpdateReceipt, Vec<CarriedDelivery>) {
+fn resumed_after_catch_up(catch_up: i64) -> (Fixture, Vec<CarriedDelivery>) {
     let mut f = Fixture::new();
     f.adopt().unwrap();
     let covered = native_tail_edit(&mut f, "# Covered\n", 11);
@@ -276,16 +273,14 @@ fn resumed_after_catch_up(
     let covered = receipt_of(&covered.delivery_id, &covered.update_digest, 3);
     acknowledge_entry(&mut f, &covered);
     let mut accepted = Vec::new();
-    if carried {
-        for (text, cursor) in [("# Carried\n", 5), ("# Carried again\n", 6)] {
-            let entry = native_tail_edit(&mut f, text, 10 + cursor);
-            let receipt = receipt_of(&entry.delivery_id, &entry.update_digest, cursor);
-            acknowledge_entry(&mut f, &receipt);
-            accepted.push(receipt);
-        }
+    for (text, cursor) in [("# Carried\n", 5), ("# Carried again\n", 6)] {
+        let entry = native_tail_edit(&mut f, text, 10 + cursor);
+        let receipt = receipt_of(&entry.delivery_id, &entry.update_digest, cursor);
+        acknowledge_entry(&mut f, &receipt);
+        accepted.push(receipt);
     }
     host_document(&mut f, true, true);
-    retirement_settle(&mut f, 10, Some(covered.clone())).unwrap();
+    retirement_settle(&mut f, 10, Some(covered)).unwrap();
     release_parked(&mut f);
     let carried: Vec<CarriedDelivery> = accepted
         .iter()
@@ -300,7 +295,7 @@ fn resumed_after_catch_up(
     file_matches_local(&mut f, "returned");
     successor(&mut f);
     f.adopt().unwrap();
-    (f, covered, carried)
+    (f, carried)
 }
 
 fn moment_text(f: &Fixture, moment: &str) -> String {
@@ -319,7 +314,7 @@ fn moment_text(f: &Fixture, moment: &str) -> String {
 fn a_successor_settles_only_what_it_applied() {
     for (receipt_first, catch_up) in [(true, 0), (false, 0), (true, 2)] {
         let case = format!("receipt_first={receipt_first} catch_up={catch_up}");
-        let (mut f, _, carried) = resumed_after_catch_up(true, catch_up);
+        let (mut f, carried) = resumed_after_catch_up(catch_up);
         let (c1, c2) = (&carried[0], &carried[1]);
         let early = receipt_first.then(|| accept_seed(&mut f, 11));
         apply_carried(&mut f, c1);

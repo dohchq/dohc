@@ -65,28 +65,15 @@ mod tests {
     }
     impl Fixture {
         fn new() -> Self {
-            Self::new_before_host(|_, _| {})
-        }
-        /// As [`new`](Self::new), with `before` run on the document before
-        /// its host registers it.
-        fn new_before_host(before: impl FnOnce(&mut EngineStore, &LiveObjectBinding)) -> Self {
             let fixture: Value = serde_json::from_str(include_str!(
                 "../../tests/owner-source/owner-source-seed.json"
             ))
             .unwrap();
             let text = fixture["markdown"].as_str().unwrap().to_owned();
             let bytes: Vec<u8> = serde_json::from_value(fixture["bytes"].clone()).unwrap();
-            Self::with_source_selectors(text, bytes, vec!["owner.md".into()], before)
+            Self::with_source(text, bytes)
         }
         fn with_source(text: String, bytes: Vec<u8>) -> Self {
-            Self::with_source_selectors(text, bytes, vec!["owner.md".into()], |_, _| {})
-        }
-        fn with_source_selectors(
-            text: String,
-            bytes: Vec<u8>,
-            selectors: Vec<String>,
-            before: impl FnOnce(&mut EngineStore, &LiveObjectBinding),
-        ) -> Self {
             let scratch = ScratchDir::new_named("existing-owner-adoption").unwrap();
             let mut store = dohc_engine_testkit::open_empty_store(&scratch.join("engine.db"), 0);
             VersionedTextStore::new(&mut store)
@@ -151,21 +138,15 @@ mod tests {
                 object_id: "object".into(),
                 lineage_claim_id: hex_sha256(&bytes),
                 current_path: "owner.md".into(),
-                selector_paths: selectors,
+                selector_paths: vec!["owner.md".into()],
                 restore_fence_generation: 0,
             };
-            before(&mut store, &binding);
             let mut owner = ApplicationOwner::new("workspace".into()).unwrap();
             let handle = owner
                 .register(
                     &mut store,
                     "namespace".into(),
-                    ApplicationHostCoordinate {
-                        host_id: "host".into(),
-                        host_epoch: 1,
-                        instance_id: "instance".into(),
-                        connection_id: "connection".into(),
-                    },
+                    retirement_host(),
                     binding.clone(),
                 )
                 .unwrap();
@@ -204,13 +185,20 @@ mod tests {
             }
         }
         fn adopt(&mut self) -> Result<OwnerAdoptionAck, ApplicationError> {
+            self.adopt_at(100, 10)
+        }
+        fn adopt_at(
+            &mut self,
+            max_events: usize,
+            now_ms: i64,
+        ) -> Result<OwnerAdoptionAck, ApplicationError> {
             adopt_owner_committed(
                 &mut self.store,
                 &self.handle,
                 self.cut.clone(),
                 1_000_000,
-                100,
-                10,
+                max_events,
+                now_ms,
                 &NoFaults,
                 None,
                 |_, _, _, _| Ok(()),
@@ -252,6 +240,48 @@ mod tests {
             .map(|t| self.store.table_row_count(t).unwrap())
             .collect()
         }
+    }
+
+    #[test]
+    fn local_replay_charges_the_snapshot_and_each_update() {
+        let mut f = Fixture::new();
+        let check = |f: &Fixture, bytes: usize| {
+            f.store
+                .read_with(|conn| require_local_replay_budget(conn, &f.key, bytes))
+                .unwrap();
+            assert!(matches!(
+                f.store
+                    .read_with(|conn| require_local_replay_budget(conn, &f.key, bytes - 1)),
+                Err(ApplicationError::ConfiguredByteBudgetExceeded)
+            ));
+        };
+        let mut bytes = f.cut.baseline_bytes.len();
+        check(&f, bytes);
+        for _ in 0..2 {
+            f.local_edit_before_adoption();
+            bytes += f.doc.encode_full_state().len();
+            check(&f, bytes);
+        }
+    }
+
+    #[test]
+    fn missing_first_update_is_reported_before_replay_capacity() {
+        let mut f = Fixture::new();
+        f.local_edit_before_adoption();
+        let result = f.store.write_with(&NoFaults, |conn| {
+            // Show only the snapshot blob to the replay query.
+            conn.execute_batch(
+                "CREATE TEMP VIEW binary_blobs AS
+                 SELECT * FROM main.binary_blobs
+                 WHERE sha256 IN (SELECT snapshot_blob_sha256 FROM ydoc_snapshots)",
+            )
+            .unwrap();
+            require_local_replay_budget(conn, &f.key, 0)
+        });
+        assert!(matches!(
+            result,
+            Err(ApplicationError::Storage(StorageError::StateCorrupt { .. }))
+        ));
     }
 
     #[test]
@@ -361,17 +391,7 @@ mod tests {
     }
     #[test]
     fn owner_adoption_rolls_back_before_commit_and_replays_lost_ack_after_restart() {
-        use dohc_engine_storage::{FaultAction, FaultPoint};
-        struct Crash(FaultPoint);
-        impl FaultInjector for Crash {
-            fn poll(&self, p: FaultPoint) -> FaultAction {
-                if p == self.0 {
-                    FaultAction::Crash
-                } else {
-                    FaultAction::Continue
-                }
-            }
-        }
+        use dohc_engine_storage::FaultPoint;
         for point in [
             FaultPoint::StorageBeforePersist,
             FaultPoint::StorageAfterCommitBeforeAck,
@@ -386,7 +406,7 @@ mod tests {
                 1_000_000,
                 100,
                 10,
-                &Crash(point),
+                dohc_engine_testkit::ScriptedFaults::crash_at(point).as_ref(),
                 None,
                 |_, _, _, _| Ok(())
             )
@@ -500,13 +520,9 @@ pub(super) fn validate_cut(
                 .saturating_sub(event.update_bytes.len()),
         )?
         .0;
-        size = size
-            .checked_add(event.update_bytes.len())
-            .and_then(|size| size.checked_add(metadata_length))
-            .ok_or(invalid("owner adoption capacity"))?;
-        if size > max_bytes {
-            return Err(invalid("owner adoption capacity"));
-        }
+        // Metadata always writes at least one byte, so success proves
+        // the update and its metadata both fit the remaining budget.
+        size += event.update_bytes.len() + metadata_length;
         cursor = receipt.journal_cursor;
         identities.push(&event.metadata);
     }
@@ -575,22 +591,10 @@ fn bounded_evidence(
         .map_err(|_| ApplicationError::ConfiguredByteBudgetExceeded)?;
     Ok((
         writer.size,
-        writer
-            .digest
-            .finalize()
-            .iter()
-            .map(|byte| format!("{byte:02x}"))
-            .collect(),
+        dohc_engine_storage::hex(&writer.digest.finalize()),
     ))
 }
 
-type VerifiedAdoptionSource = (
-    String,
-    String,
-    i64,
-    String,
-    Option<super::activation::ImportedOwnerSource>,
-);
 type AdoptionSourceMetadata = (
     String,
     String,
@@ -609,7 +613,7 @@ pub(super) fn read_adoption_source(
     binding: &LiveObjectBinding,
     resolver: Option<&crate::reader_resolver::ReaderResolver>,
     max_bytes: usize,
-) -> Result<Option<VerifiedAdoptionSource>, ApplicationError> {
+) -> Result<Option<AdoptionSourceMetadata>, ApplicationError> {
     let Some((moment, digest, length, imported)) =
         read_adoption_source_metadata(conn, namespace, adoption_id, binding)?
     else {
@@ -618,9 +622,7 @@ pub(super) fn read_adoption_source(
     if let Some(source) = &imported {
         let full =
             get_binary_blob(conn, &source.full_state_digest)?.ok_or(ApplicationError::Corrupt)?;
-        if full.len() != source.full_state_byte_length
-            || hex_sha256(&full) != source.full_state_digest
-        {
+        if full.len() != source.full_state_byte_length {
             return Err(ApplicationError::Corrupt);
         }
         if source.reader_source {
@@ -680,7 +682,7 @@ pub(super) fn read_adoption_source(
     if text.len() as i64 != length || hex_sha256(text.as_bytes()) != digest {
         return Err(ApplicationError::Corrupt);
     }
-    Ok(Some((moment, digest, length, text, imported)))
+    Ok(Some((moment, digest, length, imported)))
 }
 
 fn read_adoption_source_metadata(
@@ -814,27 +816,23 @@ pub fn adopt_owner_committed(
     let result = store.write_with(faults, |tx| {
         require_workspace(tx, &held)?;
         retirement::require_not_retiring(tx, &held.namespace, &cut.adoption_id)?;
-        if !read_binding(tx, &held)?.is_some_and(|(binding, coordinate, available)| available && binding == *b && coordinate == held.coordinate) {
+        if !binding_is_current(tx, &held)? {
             return Err(ApplicationError::Interrupted);
         }
         let marker = durable::read_marker_in(tx, &key)?.ok_or(ApplicationError::Conflict)?;
-        if marker.content_kind != ContentKind::Richdoc || marker.regime != Regime::Replicated
-            || marker.lineage_claim_status != durable::LineageClaimStatus::Exact
-            || marker.lineage_claim_id.as_deref() != Some(&b.lineage_claim_id)
-            || marker.path.as_deref() != Some(&b.current_path) {
+        if marker.content_kind != ContentKind::Richdoc || !marker_matches_binding(&marker, b) {
             return Err(ApplicationError::Conflict);
         }
         let present:bool=tx.query_row("SELECT EXISTS(SELECT 1 FROM snapshots s JOIN path_aliases p USING(workspace_id,version_id,object_id,path) WHERE s.workspace_id=?1 AND s.version_id=?2 AND s.object_id=?3 AND s.path=?4 AND s.content_kind='text')",
             params![b.workspace_id,b.main_version_id,b.object_id,b.current_path],|r|r.get(0)).map_err(read_sql)?;
         if !present { return Err(ApplicationError::Conflict); }
-        let (moment,digest,length,text,imported_source) = read_adoption_source(tx,&held.namespace,&cut.adoption_id,b,resolver,max_bytes)?
+        let (moment,digest,length,imported_source) = read_adoption_source(tx,&held.namespace,&cut.adoption_id,b,resolver,max_bytes)?
             .ok_or(invalid("owner adoption source evidence missing"))?;
         let evidence_digest = if let Some(source) = &imported_source {
             if source.native_head_sequence != cut.expected_local_sequence { return Err(ApplicationError::Conflict); }
             bounded_evidence(&("ordinary-replication", &evidence_digest, &source), max_bytes)?.1
         } else { evidence_digest.clone() };
-        if moment != cut.source_moment_id || digest != cut.source_digest || length != cut.source_byte_length
-            || text.len() as i64 != length || hex_sha256(text.as_bytes()) != digest {
+        if moment != cut.source_moment_id || digest != cut.source_digest || length != cut.source_byte_length {
             return Err(ApplicationError::Conflict);
         }
         let original: Option<String> = tx.query_row(
@@ -898,7 +896,7 @@ pub fn adopt_owner_committed(
             }
             None => None,
         };
-        if local.has_missing_updates() {
+        if local.has_pending_dependencies() {
             return Err(invalid("owner adoption journal does not account for durable state"));
         }
         let baseline = crate::IncomingBase::new(&cut.baseline_bytes);
@@ -910,7 +908,7 @@ pub fn adopt_owner_committed(
                 let reader = imported_source.as_ref().is_some_and(|source| source.reader_source);
                 journal.validate_lineage_baseline(&cut.baseline_bytes, reader, marker.lineage_epoch_tag.as_deref())?;
                 for event in &cut.events { journal.apply(&event.update_bytes)?; }
-                if journal.has_missing_updates() {
+                if journal.has_pending_dependencies() {
                     return Err(invalid("owner adoption journal does not account for durable state"));
                 }
                 let (coverage,covered_sequence) = outbox_coverage(tx, &held, &key, &cut.events, max_events,None)?;
@@ -940,7 +938,7 @@ pub fn adopt_owner_committed(
                 let merged = Ydoc::wire();
                 merged.apply(full.as_deref().ok_or(ApplicationError::Corrupt)?)?;
                 merged.apply(&accepted_full)?;
-                if accepted.has_missing_updates() || merged.has_missing_updates()
+                if accepted.has_pending_dependencies() || merged.has_pending_dependencies()
                     || !crate::replay_parity::structurally_equal_v2(&merged, &local)? {
                     return Err(ApplicationError::Conflict);
                 }
@@ -1034,10 +1032,13 @@ pub(super) fn require_local_replay_budget(
     conn: &Connection,
     key: &DocKey,
     max_bytes: usize,
-) -> Result<usize, ApplicationError> {
+) -> Result<(), ApplicationError> {
+    let mut budget = budget::Budget {
+        remaining: max_bytes,
+    };
     let (sequence, digest) =
         durable::latest_snapshot(conn, key)?.ok_or(ApplicationError::Corrupt)?;
-    let mut total: i64 = conn
+    let snapshot: i64 = conn
         .query_row(
             "SELECT length(bytes) FROM binary_blobs WHERE sha256=?1",
             [digest],
@@ -1045,30 +1046,25 @@ pub(super) fn require_local_replay_budget(
         )
         .map_err(read_sql)?;
     let mut statement = conn.prepare("SELECT length(b.bytes) FROM ydoc_updates u LEFT JOIN binary_blobs b ON b.sha256=u.update_blob_sha256 WHERE u.workspace_id=?1 AND u.version_id=?2 AND u.object_id=?3 AND u.seq>?4 ORDER BY u.seq").map_err(read_sql)?;
-    let rows = statement
+    let mut rows = statement
         .query_map(
             params![key.workspace_id, key.version_id, key.object_id, sequence],
             |r| r.get::<_, i64>(0),
         )
         .map_err(read_sql)?;
+    // A missing first update is a storage error even when the snapshot
+    // alone exceeds the budget. Read its length before charging either.
+    let first = rows.next().transpose().map_err(read_sql)?.unwrap_or(0);
+    let initial = snapshot
+        .checked_add(first)
+        .ok_or(ApplicationError::Corrupt)?;
+    budget.charge(usize::try_from(initial).map_err(|_| ApplicationError::Corrupt)?)?;
     for size in rows {
-        total = total
-            .checked_add(size.map_err(read_sql)?)
-            .ok_or(ApplicationError::Corrupt)?;
-        if total < 0 {
-            return Err(ApplicationError::Corrupt);
-        };
-        if total as u64 > max_bytes as u64 {
-            return Err(ApplicationError::ConfiguredByteBudgetExceeded);
-        }
+        budget.charge(
+            usize::try_from(size.map_err(read_sql)?).map_err(|_| ApplicationError::Corrupt)?,
+        )?;
     }
-    if total < 0 {
-        return Err(ApplicationError::Corrupt);
-    };
-    if total as u64 > max_bytes as u64 {
-        return Err(ApplicationError::ConfiguredByteBudgetExceeded);
-    }
-    usize::try_from(total).map_err(|_| ApplicationError::Corrupt)
+    Ok(())
 }
 
 /// A first adoption's coverage of the outbox at its binding: each entry

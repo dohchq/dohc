@@ -1,8 +1,9 @@
+import { digest as hash } from "./persistent-protocol.js";
 import {
   parseApprovalAgent,
   type ApprovalAgent,
 } from "@dohc/security-contract/approval-provenance";
-import { createHash, randomUUID } from "node:crypto";
+import { randomUUID } from "node:crypto";
 import {
   APP_BACKEND_BULK_LIMITS,
   APP_BACKEND_INPUT_BYTES,
@@ -31,7 +32,10 @@ import {
   parseDatasetBinding,
   hasGeneratedDatasetRevision,
 } from "@dohc/security-contract/dataset-authorization";
+import { nameAppDatasetCall } from "@dohc/security-contract/dataset-call";
+import { contractRefusal } from "@dohc/security-contract/dataset-contract";
 import {
+  dohcDatasetOperations,
   generateDatasetOperations,
   longPageDatasetOperations,
 } from "@dohc/security-contract/dataset-operations";
@@ -66,16 +70,14 @@ import {
 import type {
   DatasetBatchResult,
   DatasetInvocation,
-  DatasetInvocationBatch,
   DatasetInvocationResult,
   DatasetRowOutcome,
-  DatasetMigration,
-  DatasetSqlQuery,
   createDatasetSupervisor,
   DatasetMigrationCandidate,
 } from "./supervisor.js";
 import {
   DEFAULT_LIMITS,
+  AppBackendRuntimeError,
   isAppBackendRuntimeError,
   operationLimits,
   type AppOperationRefusal,
@@ -104,7 +106,6 @@ import type { CheckpointStageAllocation } from "./checkpoint-storage.js";
 import { createDatasetReplicaHost } from "./replica-host.js";
 import {
   datasetHistoryLineage,
-  historyStatement,
   readDatasetHistory,
   readDatasetHistoryRevision,
 } from "./dataset-history.js";
@@ -151,6 +152,12 @@ function parseStoredArtifacts(raw: unknown): { schemaSql?: string; operationSour
   }
 }
 
+function rulesChanged(): never {
+  throw new DatasetHostError(
+    "conflict",
+    "The Collection's rules changed. Its owner must approve this access again.",
+  );
+}
 /** Resolve only immutable revisions already approved at this host; callers cannot supply compatibility. */
 export function resolveCompatibleDatasetRevision(
   db: JournalDb,
@@ -198,10 +205,7 @@ export function resolveCompatibleDatasetRevision(
     history.length !== approved.revision - reference.revision ||
     !executable
   )
-    throw new DatasetHostError(
-      "conflict",
-      "The Collection's rules changed. Its owner must approve this access again.",
-    );
+    rulesChanged();
   const checkpointSource = (revisionSha256: string) =>
     db
       .prepare(
@@ -209,11 +213,7 @@ export function resolveCompatibleDatasetRevision(
       )
       .get(key.workspaceId, key.datasetId, revisionSha256);
   const previousCheckpoint = checkpointSource(previous.revision.revisionSha256);
-  if (!previousCheckpoint)
-    throw new DatasetHostError(
-      "conflict",
-      "The Collection's rules changed. Its owner must approve this access again.",
-    );
+  if (!previousCheckpoint) rulesChanged();
   const approvedArtifacts =
     catalogRevision?.revisionSha256 === approved.revisionSha256
       ? parseStoredArtifacts(catalogRow?.artifacts_json)
@@ -242,16 +242,10 @@ export function resolveCompatibleDatasetRevision(
       !checkpoint ||
       (index > 0 && !stepCompatible(entry, checkpoint.source))
     )
-      throw new DatasetHostError(
-        "conflict",
-        "The Collection's rules changed. Its owner must approve this access again.",
-      );
+      rulesChanged();
   }
   if (!stepCompatible({ revision: approved, ...approvedArtifacts }, executable.source))
-    throw new DatasetHostError(
-      "conflict",
-      "The Collection's rules changed. Its owner must approve this access again.",
-    );
+    rulesChanged();
   return previous.revision;
 }
 export interface DatasetAuthority {
@@ -264,6 +258,8 @@ export interface DatasetAuthority {
   principalKey: string;
   /** Required for app access, after checking the current publication credential. */
   appId?: string;
+  /** An app's preview has no binding here, so the host says whether the app names fields. */
+  fieldNames?: true;
   /** Host permission/publication generation; changes invalidate in-flight work. */
   authorityToken?: string;
   /**
@@ -321,24 +317,26 @@ export interface DatasetDataGrant {
   revision: number;
   revisionSha256: string;
 }
+type Supervisor = Awaited<ReturnType<typeof createDatasetSupervisor>>;
 export interface DatasetHostOptions<Context> {
   db: JournalDb;
   transaction: <T>(run: () => T) => T;
   /** Runs a read that writes nothing, such as a deferred BEGIN. Defaults to `transaction`. */
   readTransaction?: <T>(run: () => T) => T;
   journal: DatasetJournal;
-  supervisor: {
-    invoke(input: DatasetInvocation): Promise<DatasetInvocationResult>;
-    invokeMany?(input: DatasetInvocationBatch): Promise<DatasetBatchResult>;
-    querySql?(input: DatasetSqlQuery): Promise<PersistentSqlResult>;
-    migrate(input: DatasetMigration): Promise<DatasetCursor>;
-    retire?(scope: DatasetScope): Promise<void>;
-  } & Partial<
-    Pick<
-      Awaited<ReturnType<typeof createDatasetSupervisor>>,
-      "prepareMigration" | "approveMigration" | "migrationPreviewPage" | "discardMigration"
-    >
-  >;
+  supervisor: Pick<Supervisor, "invoke" | "migrate"> &
+    Partial<
+      Pick<
+        Supervisor,
+        | "invokeMany"
+        | "querySql"
+        | "retire"
+        | "prepareMigration"
+        | "approveMigration"
+        | "migrationPreviewPage"
+        | "discardMigration"
+      >
+    >;
   /** Synchronous. Validate current workspace membership or current app credential here. */
   /** datasetId is absent only for workspace catalog discovery. */
   resolveAuthority(
@@ -441,6 +439,10 @@ export interface InvokeDatasetInput extends DatasetScope {
    * changed since. When only the changes cannot be told, the answer is the ordinary page. The app never sets it.
    */
   changes?: string;
+  /** A read of dohc's own through the app, which takes and gives field IDs whatever the app does. The app never sets it. */
+  byFieldId?: true;
+  /** A person said yes to this call. Only dohc's own window can, so whoever passes this checked that. */
+  approved?: true;
   signal?: AbortSignal;
 }
 /** The same approved write for many rows, by the Owner only. Each row has its own retry key. */
@@ -464,7 +466,6 @@ export interface MigrateDatasetInput extends Omit<ActivateDatasetInput, "capacit
   /** Explicit private History review. The host derives the field from its journal. */
   restoreRemovedField?: true;
 }
-type StoredGrant = DatasetDataGrant;
 type Permission = {
   authority: DatasetAuthority;
   revision: DatasetRevision;
@@ -473,8 +474,8 @@ type Permission = {
   discover: boolean;
   linkReads?: AppDatasetBinding["linkReads"];
   createFields?: AppDatasetBinding["createFields"];
+  fieldNames?: true;
 };
-const hash = (value: string) => createHash("sha256").update(value).digest("hex");
 function text(value: string, maximum = 256): string {
   if (
     typeof value !== "string" ||
@@ -493,15 +494,36 @@ function synchronous<T>(run: () => T): T {
     throw new Error("Dataset host callbacks must be synchronous.");
   return result;
 }
+/** The operation as approved now. An app bound to older rules keeps their access, not their contracts. */
+const approvedOperation = (approved: DatasetRevision, { operationId }: DatasetOperation) =>
+  approved.definition.operations.find((operation) => operation.operationId === operationId)!;
+/**
+ * Why an action's result cannot be saved or answered, or null. A missing yes comes last, so a person is only
+ * asked about a call that would save. The action has run by then, and what it did is rolled back.
+ */
+export function refusedDatasetResult(
+  operation: DatasetOperation,
+  result: JsonValue,
+  caller: Pick<AppBackendCaller, "kind">,
+  approved = false,
+): AppOperationRefusal | null {
+  return (
+    (operation.reversedBy === undefined ? null : missingUndo(operation, result)) ??
+    contractRefusal(operation, "output", result, caller.kind) ??
+    (operation.needsApproval && !approved
+      ? {
+          code: "needs_approval",
+          message: `"${operation.label}" needs a person's yes each time, so nothing was saved. Call it from dohc on the owner's computer, one call at a time.`,
+        }
+      : null)
+  );
+}
 /**
  * Why a reversible action's result cannot commit, or null: it must hold
  * `undo`, the input its reverse action takes, within DATASET_UNDO_BYTES, so
  * every change it makes has a way back.
  */
-export function missingUndo(
-  operation: DatasetOperation,
-  result: JsonValue,
-): AppOperationRefusal | null {
+function missingUndo(operation: DatasetOperation, result: JsonValue): AppOperationRefusal | null {
   const undo =
     result !== null &&
     typeof result === "object" &&
@@ -679,6 +701,12 @@ export function createDatasetHost<Context>(options: DatasetHostOptions<Context>)
       throw new Error("Dataset host callbacks must be synchronous.");
   }
   const { db, journal } = options;
+  function chargeMetadata(
+    context: Context,
+    allocation: DatasetScope & { bytes: number; archiving?: true },
+  ) {
+    if (options.accountMetadata) synchronous(() => options.accountMetadata!(context, allocation));
+  }
   // Only artifact-verified revisions read from this host's catalog reach this cache.
   const generatedVerdicts = new Map<string, boolean>();
   function generatedRevision(approved: DatasetRevision): boolean {
@@ -922,6 +950,7 @@ export function createDatasetHost<Context>(options: DatasetHostOptions<Context>)
       caller,
       principalKey: text(result.principalKey),
       appId: result.appId === undefined ? undefined : text(result.appId),
+      fieldNames: result.fieldNames,
       authorityToken:
         result.authorityToken === undefined ? undefined : text(result.authorityToken, 1024),
       chainDepth: chainDepth(result.chainDepth, caller),
@@ -954,6 +983,24 @@ export function createDatasetHost<Context>(options: DatasetHostOptions<Context>)
     const result = authority(context, key, { kind: "data" });
     if (result.caller.kind !== "owner" || result.agent) denied();
     return result;
+  }
+  function recoveryInstaller() {
+    const install = options.recovery?.install;
+    if (!install) throw new DatasetHostError("invalid", "This host cannot restore Collections.");
+    return createRecoveryInstaller({ ...install, db, transaction, journal });
+  }
+  function captureOwner(
+    context: Context,
+    key: { workspaceId: string; datasetId?: string },
+    signal?: AbortSignal,
+  ) {
+    const principal = owner(context, key);
+    const token = JSON.stringify(principal);
+    const authorize = () => {
+      signal?.throwIfAborted();
+      if (JSON.stringify(owner(context, key)) !== token) denied();
+    };
+    return { principal, authorize };
   }
   function governor(context: Context, key: DatasetScope): DatasetGovernor {
     if (!options.resolveGovernor) {
@@ -1034,6 +1081,29 @@ export function createDatasetHost<Context>(options: DatasetHostOptions<Context>)
       ? remember(approvedSources, cacheKey, frozen({ schemaSql, operationSource }))
       : { schemaSql, operationSource };
   }
+  const dohcOperations = new Map<string, ReadonlySet<string>>();
+  /** Whether dohc's code runs for this operation, so its input and its answer have the shape dohc gives them. */
+  function runsDohcCode(
+    key: DatasetScope,
+    approved: DatasetRevision,
+    { name }: DatasetOperation,
+  ): boolean {
+    let names = dohcOperations.get(approved.revisionSha256);
+    if (!names) {
+      const source = approvedSource(key, approved);
+      if (
+        hash(source.schemaSql) !== approved.schemaSha256 ||
+        hash(source.operationSource) !== approved.operationsSha256
+      )
+        return false;
+      names = remember(
+        dohcOperations,
+        approved.revisionSha256,
+        dohcDatasetOperations({ definition: approved.definition, ...source }),
+      );
+    }
+    return names.has(name);
+  }
   async function compile(source: string, path: string): Promise<string> {
     if (path.endsWith(".ts") && !options.compileOperations)
       throw new Error("This host cannot build TypeScript Collection actions.");
@@ -1049,8 +1119,12 @@ export function createDatasetHost<Context>(options: DatasetHostOptions<Context>)
       throw new Error("The built Collection actions are larger than this host allows.");
     return result;
   }
-  function currentGrant(key: DatasetScope, value: unknown, approved: DatasetRevision): StoredGrant {
-    const grant = value as StoredGrant;
+  function currentGrant(
+    key: DatasetScope,
+    value: unknown,
+    approved: DatasetRevision,
+  ): DatasetDataGrant {
+    const grant = value as DatasetDataGrant;
     resolveCompatibleDatasetRevision(db, key, grant, approved);
     return grant;
   }
@@ -1111,6 +1185,7 @@ export function createDatasetHost<Context>(options: DatasetHostOptions<Context>)
     let operations = approved.definition.operations,
       token = "owner",
       discover = true,
+      fieldNames = verified.fieldNames,
       createFields: AppDatasetBinding["createFields"],
       linkReads: AppDatasetBinding["linkReads"];
     if (through.kind === "app") {
@@ -1127,7 +1202,7 @@ export function createDatasetHost<Context>(options: DatasetHostOptions<Context>)
           "SELECT grant_json,token FROM dohc_dataset_data_grants WHERE workspace_id=? AND dataset_id=? AND principal_key=?",
         ).get(key.workspaceId, key.datasetId, verified.principalKey);
         if (grant) {
-          const parsed = JSON.parse(String(grant.grant_json)) as StoredGrant;
+          const parsed = JSON.parse(String(grant.grant_json)) as DatasetDataGrant;
           try {
             currentGrant(key, parsed, approved);
             for (const operationId of parsed.operationIds) allowedHelperIds.add(operationId);
@@ -1153,6 +1228,7 @@ export function createDatasetHost<Context>(options: DatasetHostOptions<Context>)
       discover = false;
       createFields = binding.createFields;
       linkReads = binding.linkReads;
+      fieldNames = binding.fieldNames;
     } else if (verified.caller.kind === "webhook") {
       operations = operations.filter((operation) => operation.access === "webhook");
       token = "webhook";
@@ -1164,7 +1240,7 @@ export function createDatasetHost<Context>(options: DatasetHostOptions<Context>)
       const defaults = verified.defaultOperationIds ?? [],
         admin = verified.adminReads === true;
       if (!row && !defaults.length && !admin) denied();
-      let grant: StoredGrant | undefined;
+      let grant: DatasetDataGrant | undefined;
       try {
         grant = row ? currentGrant(key, JSON.parse(String(row.grant_json)), approved) : undefined;
       } catch (error) {
@@ -1213,6 +1289,7 @@ export function createDatasetHost<Context>(options: DatasetHostOptions<Context>)
       discover,
       createFields,
       linkReads,
+      fieldNames,
     };
   }
   function describePermission(permission: Permission): DatasetDescription {
@@ -1490,10 +1567,13 @@ export function createDatasetHost<Context>(options: DatasetHostOptions<Context>)
       if (saved.candidate.restoredField && !beforeCommit) denied();
       const approver = governor(context, key),
         authorityKey = governance(context, key);
-      const authorize = () => {
-        raw.signal?.throwIfAborted();
+      const checkAccess = () => {
         live(key);
         if (governance(context, key) !== saved.authorityKey) denied();
+      };
+      const authorize = () => {
+        raw.signal?.throwIfAborted();
+        checkAccess();
         if (!options.isIntakeScope?.(key)) assertDatasetAttemptsCommitted(db, key);
       };
       authorize();
@@ -1508,6 +1588,7 @@ export function createDatasetHost<Context>(options: DatasetHostOptions<Context>)
           raw.approvalAgent === undefined ? undefined : parseApprovalAgent(raw.approvalAgent),
         authorityKey,
         authorize,
+        authorizeAfterCommit: checkAccess,
         signal: raw.signal,
         accountStage(allocation) {
           if (options.accountCheckpointStage)
@@ -1561,7 +1642,8 @@ export function createDatasetHost<Context>(options: DatasetHostOptions<Context>)
           generatedVerdicts.delete(saved.previous.revisionSha256);
         },
       });
-      authorize();
+      // Cancellation and new submissions cannot undo the committed approval.
+      checkAccess();
       migrationCandidates.delete(raw.candidateId);
       return { revision: saved.approved, cursor };
     },
@@ -1640,17 +1722,14 @@ export function createDatasetHost<Context>(options: DatasetHostOptions<Context>)
         if (current.archived)
           return { archived: true, generation: current.generation, reason: current.reason };
         const generation = current.generation + 1;
-        if (options.accountMetadata)
-          synchronous(() =>
-            options.accountMetadata!(context, {
-              ...key,
-              bytes:
-                Buffer.byteLength(reason) -
-                Buffer.byteLength(current.reason) +
-                (current.generation === 0 ? 256 : 0),
-              archiving: true,
-            }),
-          );
+        chargeMetadata(context, {
+          ...key,
+          bytes:
+            Buffer.byteLength(reason) -
+            Buffer.byteLength(current.reason) +
+            (current.generation === 0 ? 256 : 0),
+          archiving: true,
+        });
         db.prepare(
           "INSERT INTO dohc_dataset_lifecycle VALUES(?,?,?,?,?,?) ON CONFLICT(workspace_id,dataset_id) DO UPDATE SET archived=1,generation=excluded.generation,reason=excluded.reason,archived_at_ms=excluded.archived_at_ms",
         ).run(key.workspaceId, key.datasetId, 1, generation, reason, Date.now());
@@ -1676,10 +1755,7 @@ export function createDatasetHost<Context>(options: DatasetHostOptions<Context>)
             "This host stopped accepting changes to this Collection, so dohc cannot restore it here.",
           );
         const generation = state.generation + 1;
-        if (options.accountMetadata)
-          synchronous(() =>
-            options.accountMetadata!(context, { ...key, bytes: -Buffer.byteLength(state.reason) }),
-          );
+        chargeMetadata(context, { ...key, bytes: -Buffer.byteLength(state.reason) });
         db.prepare(
           "UPDATE dohc_dataset_lifecycle SET archived=0,generation=?,reason='',archived_at_ms=NULL WHERE workspace_id=? AND dataset_id=? AND archived=1 AND generation=?",
         ).run(generation, key.workspaceId, key.datasetId, state.generation);
@@ -1726,11 +1802,8 @@ export function createDatasetHost<Context>(options: DatasetHostOptions<Context>)
       return { ...state, apps, nextCursor: rows.length > apps.length ? apps.at(-1)!.appId : null };
     },
     recoveryStatus(context: Context, raw: DatasetScope & { transferId: string }) {
-      const key = scope(raw),
-        recovery = options.recovery;
-      if (!recovery?.install)
-        throw new DatasetHostError("invalid", "This host cannot restore Collections.");
-      const installer = createRecoveryInstaller({ ...recovery.install, db, transaction, journal });
+      const key = scope(raw);
+      const installer = recoveryInstaller();
       return installer.status({
         ...key,
         transferId: raw.transferId,
@@ -1740,11 +1813,8 @@ export function createDatasetHost<Context>(options: DatasetHostOptions<Context>)
       });
     },
     async discardRecovery(context: Context, raw: DatasetScope & { transferId: string }) {
-      const key = scope(raw),
-        recovery = options.recovery;
-      if (!recovery?.install)
-        throw new DatasetHostError("invalid", "This host cannot restore Collections.");
-      const installer = createRecoveryInstaller({ ...recovery.install, db, transaction, journal });
+      const key = scope(raw);
+      const installer = recoveryInstaller();
       await installer.discard(context, {
         ...key,
         transferId: raw.transferId,
@@ -1770,15 +1840,8 @@ export function createDatasetHost<Context>(options: DatasetHostOptions<Context>)
           "invalid",
           "Confirm that you stopped the old host before restoring this Collection.",
         );
-      const ownerToken = JSON.stringify(owner(context, key));
-      const authorize = () => {
-        raw.signal?.throwIfAborted();
-        if (JSON.stringify(owner(context, key)) !== ownerToken) denied();
-      };
-      return createRecoveryInstaller({ ...recovery.install, db, transaction, journal }).claim(
-        context,
-        { ...raw, ...key, authorize },
-      );
+      const { authorize } = captureOwner(context, key, raw.signal);
+      return recoveryInstaller().claim(context, { ...raw, ...key, authorize });
     },
     async prepareRecovery(
       context: Context,
@@ -1796,12 +1859,7 @@ export function createDatasetHost<Context>(options: DatasetHostOptions<Context>)
           "invalid",
           "This host cannot restore Collections from a recovery file.",
         );
-      const ownerToken = JSON.stringify(owner(context, { workspaceId: raw.workspaceId }));
-      const authorize = () => {
-        raw.signal?.throwIfAborted();
-        if (JSON.stringify(owner(context, { workspaceId: raw.workspaceId })) !== ownerToken)
-          denied();
-      };
+      const { authorize } = captureOwner(context, { workspaceId: raw.workspaceId }, raw.signal);
       const staged = await stageDatasetRecovery({
         ...raw,
         stagingParent: await recovery.directory(),
@@ -1820,12 +1878,7 @@ export function createDatasetHost<Context>(options: DatasetHostOptions<Context>)
         const key = scope(validated.manifest.cursor);
         if (key.workspaceId !== raw.workspaceId)
           throw new DatasetHostError("invalid", "This recovery file belongs to another workspace.");
-        const installer = createRecoveryInstaller({
-          ...recovery.install!,
-          db,
-          transaction,
-          journal,
-        });
+        const installer = recoveryInstaller();
         // Installation and authority claim are separate durable steps. Opening
         // the identical archive recovers the saved identity after a restart;
         // the owner still must confirm the old host stopped before claiming.
@@ -1882,12 +1935,6 @@ export function createDatasetHost<Context>(options: DatasetHostOptions<Context>)
           dispose: () => validated.dispose(),
           async install() {
             assertAbsent();
-            const installer = createRecoveryInstaller({
-              ...recovery.install!,
-              db,
-              transaction,
-              journal,
-            });
             return installer.install(context, {
               transferId: raw.transferId,
               manifestSha256: raw.manifestSha256,
@@ -1922,15 +1969,12 @@ export function createDatasetHost<Context>(options: DatasetHostOptions<Context>)
         activate = raw.activate === true;
       if (sourceCursor.workspaceId !== key.workspaceId || sourceCursor.datasetId !== key.datasetId)
         throw new DatasetHostError("invalid", "This recovery file holds a different Collection.");
-      const ownerToken = JSON.stringify(owner(context, key)),
-        owns = () => {
-          if (JSON.stringify(owner(context, key)) !== ownerToken) denied();
-        };
+      const { authorize: owns } = captureOwner(context, key);
       const authorize = () => {
         raw.signal?.throwIfAborted();
         owns();
       };
-      const installer = createRecoveryInstaller({ ...recovery.install, db, transaction, journal });
+      const installer = recoveryInstaller();
       const prior = installer.status({ ...key, transferId, authorize });
       if (prior) {
         if (
@@ -2015,11 +2059,7 @@ export function createDatasetHost<Context>(options: DatasetHostOptions<Context>)
       if (!recovery) throw new DatasetHostError("invalid", "This host cannot export Collections.");
       if (Boolean(recovery.captureAttachments) !== Boolean(recovery.openAttachment))
         throw new Error("Dataset recovery attachments require capture and read callbacks.");
-      const principal = owner(context, key),
-        ownerToken = JSON.stringify(principal),
-        authorize = () => {
-          if (JSON.stringify(owner(context, key)) !== ownerToken) denied();
-        };
+      const { principal, authorize } = captureOwner(context, key);
       return prepareDatasetRecoveryExport({
         db,
         journal,
@@ -2314,10 +2354,7 @@ export function createDatasetHost<Context>(options: DatasetHostOptions<Context>)
             ? Buffer.byteLength(String(existing.binding_json)) + Buffer.byteLength(appId) + 256
             : 0;
           if (rawBinding === null) {
-            if (options.accountMetadata)
-              synchronous(() =>
-                options.accountMetadata!(context, { ...key, bytes: -previousBytes }),
-              );
+            chargeMetadata(context, { ...key, bytes: -previousBytes });
             db.prepare(
               "DELETE FROM dohc_dataset_bindings WHERE workspace_id=? AND dataset_id=? AND app_id=?",
             ).run(key.workspaceId, key.datasetId, appId);
@@ -2332,18 +2369,15 @@ export function createDatasetHost<Context>(options: DatasetHostOptions<Context>)
             }
             const binding = parseDatasetBinding(rawBinding, approved, generatedRevision);
             const json = JSON.stringify(binding);
-            if (options.accountMetadata)
-              synchronous(() =>
-                options.accountMetadata!(context, {
-                  ...key,
-                  bytes:
-                    Buffer.byteLength(json) +
-                    Buffer.byteLength(appId) +
-                    256 -
-                    previousBytes -
-                    freedAttempts,
-                }),
-              );
+            chargeMetadata(context, {
+              ...key,
+              bytes:
+                Buffer.byteLength(json) +
+                Buffer.byteLength(appId) +
+                256 -
+                previousBytes -
+                freedAttempts,
+            });
             db.prepare(
               "INSERT INTO dohc_dataset_bindings VALUES(?,?,?,?,?) ON CONFLICT(workspace_id,dataset_id,app_id) DO UPDATE SET binding_json=excluded.binding_json,token=excluded.token",
             ).run(key.workspaceId, key.datasetId, appId, json, randomUUID());
@@ -2393,8 +2427,7 @@ export function createDatasetHost<Context>(options: DatasetHostOptions<Context>)
           ? Buffer.byteLength(String(existing.grant_json)) + Buffer.byteLength(principalKey) + 256
           : 0;
         if (raw.grant === null) {
-          if (options.accountMetadata)
-            synchronous(() => options.accountMetadata!(context, { ...key, bytes: -previousBytes }));
+          chargeMetadata(context, { ...key, bytes: -previousBytes });
           db.prepare(
             "DELETE FROM dohc_dataset_data_grants WHERE workspace_id=? AND dataset_id=? AND principal_key=?",
           ).run(key.workspaceId, key.datasetId, principalKey);
@@ -2431,21 +2464,20 @@ export function createDatasetHost<Context>(options: DatasetHostOptions<Context>)
                 operation.access === "owner",
             )
           )
-            throw new Error("Owner-only Collection actions cannot be granted to anyone else.");
+            throw new DatasetHostError(
+              "invalid",
+              "Owner-only Collection actions cannot be granted to anyone else.",
+            );
           const json = JSON.stringify({
             operationIds: binding.operationIds,
             discover: raw.grant.discover,
             revision: approved.revision,
             revisionSha256: approved.revisionSha256,
           });
-          if (options.accountMetadata)
-            synchronous(() =>
-              options.accountMetadata!(context, {
-                ...key,
-                bytes:
-                  Buffer.byteLength(json) + Buffer.byteLength(principalKey) + 256 - previousBytes,
-              }),
-            );
+          chargeMetadata(context, {
+            ...key,
+            bytes: Buffer.byteLength(json) + Buffer.byteLength(principalKey) + 256 - previousBytes,
+          });
           db.prepare(
             "INSERT INTO dohc_dataset_data_grants VALUES(?,?,?,?,?) ON CONFLICT(workspace_id,dataset_id,principal_key) DO UPDATE SET grant_json=excluded.grant_json,token=excluded.token",
           ).run(key.workspaceId, key.datasetId, principalKey, json, randomUUID());
@@ -2493,7 +2525,7 @@ export function createDatasetHost<Context>(options: DatasetHostOptions<Context>)
         after = raw.after === undefined ? "" : text(raw.after),
         limit = raw.limit ?? 50;
       if (!Number.isSafeInteger(limit) || limit < 1 || limit > 100)
-        throw new Error("Choose a page size from 1 to 100.");
+        throw new DatasetHostError("invalid", "Choose a page size from 1 to 100.");
       // A named caller reaches a Collection by its own grant or by its level's defaults; permissions decides each.
       const verified = authority(context, { workspaceId }, { kind: "data" });
       const includeArchived = raw.includeArchived === true;
@@ -2636,7 +2668,7 @@ export function createDatasetHost<Context>(options: DatasetHostOptions<Context>)
           raw.tables,
         );
         const name = raw.metadataOnly
-          ? historyStatement(
+          ? preparedStatement(
               db,
               "SELECT json_extract(revision_json,'$.definition.name') AS name FROM dohc_dataset_catalog WHERE workspace_id=? AND dataset_id=?",
             ).get(key.workspaceId, key.datasetId)?.name
@@ -2687,8 +2719,7 @@ export function createDatasetHost<Context>(options: DatasetHostOptions<Context>)
         owner(context, key);
         revision(key);
         const bytes = reconcileDatasetAttempt(db, key, raw.reference);
-        if (bytes && options.accountMetadata)
-          synchronous(() => options.accountMetadata!(context, { ...key, bytes: -bytes }));
+        if (bytes) chargeMetadata(context, { ...key, bytes: -bytes });
         owner(context, key);
         return { cleared: true as const };
       });
@@ -2701,8 +2732,7 @@ export function createDatasetHost<Context>(options: DatasetHostOptions<Context>)
         owner(context, key);
         revision(key);
         const bytes = cancelDatasetAttempt(db, key, raw.reference);
-        if (bytes && options.accountMetadata)
-          synchronous(() => options.accountMetadata!(context, { ...key, bytes }));
+        if (bytes) chargeMetadata(context, { ...key, bytes });
         owner(context, key);
         return { cancelled: true as const };
       });
@@ -2712,7 +2742,7 @@ export function createDatasetHost<Context>(options: DatasetHostOptions<Context>)
         after = raw.after === undefined ? "" : text(raw.after, 1024),
         limit = raw.limit ?? 50;
       if (!Number.isSafeInteger(limit) || limit < 1 || limit > 100)
-        throw new Error("Choose a page size from 1 to 100.");
+        throw new DatasetHostError("invalid", "Choose a page size from 1 to 100.");
       owner(context, key);
       const approved = revision(key);
       const rows = db
@@ -2772,6 +2802,7 @@ export function createDatasetHost<Context>(options: DatasetHostOptions<Context>)
       if (!operation || (operation.profile === "bulk" && operation.access !== "owner")) denied();
       if (operation.readOnly)
         throw new DatasetHostError("invalid", "Choose an operation that changes records.");
+      const contracted = approvedOperation(permitted.revision, operation);
       const refuseSize = (used: number) => {
         if (used > DATASET_BATCH_REQUEST_BYTES)
           throw new AppBackendLimitError(
@@ -2863,9 +2894,9 @@ export function createDatasetHost<Context>(options: DatasetHostOptions<Context>)
               approved: permitted.revision,
               actor: committedBy,
             }),
-          ...(operation.reversedBy === undefined
-            ? {}
-            : { refuseResult: (result: JsonValue) => missingUndo(operation, result) }),
+          refuseInput: (value) =>
+            contractRefusal(contracted, "input", value, authority.caller.kind),
+          refuseResult: (result) => refusedDatasetResult(contracted, result, authority.caller),
         });
       } catch (error) {
         recordTrace(traceFailure(operation.name, authority.caller.kind, started, error));
@@ -2896,6 +2927,7 @@ export function createDatasetHost<Context>(options: DatasetHostOptions<Context>)
         (operation) => operation.operationId === operationId,
       );
       if (!operation) denied();
+      const contracted = approvedOperation(permitted.revision, operation);
       const profile = operation.profile;
       if (
         profile === "bulk" &&
@@ -2919,7 +2951,23 @@ export function createDatasetHost<Context>(options: DatasetHostOptions<Context>)
         if (error instanceof AppBackendLimitError) throw error;
         throw new DatasetHostError("invalid", "Invalid operation input.");
       }
+      // A receipt holds the call as it was sent, which is what a form keeps while it waits for an answer.
+      const sent = input;
       const restricted = permitted.createFields?.find((entry) => entry.operationId === operationId);
+      const named =
+        permitted.fieldNames && !raw.byFieldId && runsDohcCode(key, permitted.revision, operation)
+          ? nameAppDatasetCall(
+              resolvedRevision.definition,
+              permitted,
+              operationId,
+              input,
+              permitted.authority.caller,
+            )
+          : undefined;
+      if (named) {
+        if ("refused" in named) throw new AppBackendRuntimeError(named.refused);
+        input = named.input;
+      }
       if (restricted) {
         if (
           !input ||
@@ -3025,7 +3073,7 @@ export function createDatasetHost<Context>(options: DatasetHostOptions<Context>)
             callerKey,
             input: page,
             idempotencyKey,
-            payloadSha256: hash(JSON.stringify([raw.revisionSha256, operationId, input])),
+            payloadSha256: hash(JSON.stringify([raw.revisionSha256, operationId, sent])),
             readOnly: operation.readOnly,
             files: resources.files,
             accountAndAttach: resources.accountAndAttach,
@@ -3040,9 +3088,15 @@ export function createDatasetHost<Context>(options: DatasetHostOptions<Context>)
                 approved: permitted.revision,
                 actor: committedBy,
               }),
-            ...(operation.reversedBy === undefined
-              ? {}
-              : { refuseResult: (result: JsonValue) => missingUndo(operation, result) }),
+            refuseInput: (value) =>
+              contractRefusal(contracted, "input", value, permitted.authority.caller.kind),
+            refuseResult: (result) =>
+              refusedDatasetResult(
+                contracted,
+                result,
+                permitted.authority.caller,
+                raw.approved === true,
+              ),
           });
         let page = input;
         const list = generatedRead ? listPage(input) : null;
@@ -3131,6 +3185,11 @@ export function createDatasetHost<Context>(options: DatasetHostOptions<Context>)
               changes: { token: state.token, ...(changes ? { ids: changes.ids } : {}) },
             };
         }
+        // A write was checked before it was saved, and one sent again answers what it saved then.
+        const refused =
+          operation.readOnly &&
+          refusedDatasetResult(contracted, response.result, permitted.authority.caller);
+        if (refused) throw new AppBackendRuntimeError(refused);
         if (approvedLinkRead)
           response = {
             ...response,
@@ -3143,6 +3202,8 @@ export function createDatasetHost<Context>(options: DatasetHostOptions<Context>)
           };
       } catch (error) {
         recordTrace(traceFailure(operation.name, permitted.authority.caller.kind, started, error));
+        if (named && isAppBackendRuntimeError(error))
+          throw new AppBackendRuntimeError(named.refusal(error.refusal));
         throw error;
       }
       const { metrics, changesetBytes, ...publicResponse } = response;
@@ -3157,7 +3218,9 @@ export function createDatasetHost<Context>(options: DatasetHostOptions<Context>)
         ),
       );
       if (approvedLinkRead) authorize();
-      return publicResponse;
+      return named
+        ? { ...publicResponse, result: named.result(publicResponse.result) }
+        : publicResponse;
     },
     async querySql(
       context: Context,
@@ -3172,13 +3235,13 @@ export function createDatasetHost<Context>(options: DatasetHostOptions<Context>)
       const key = scope(raw);
       if (!options.supervisor.querySql)
         throw new DatasetHostError("invalid", "Read-only SQL inspection is unavailable.");
-      const ownerToken = JSON.stringify(owner(context, key));
+      const { authorize: owns } = captureOwner(context, key);
       live(key);
       const approved = revision(key);
       const authorize = () => {
         raw.signal?.throwIfAborted();
         live(key);
-        if (JSON.stringify(owner(context, key)) !== ownerToken) denied();
+        owns();
       };
       authorize();
       const result = await options.supervisor.querySql({
@@ -3228,7 +3291,7 @@ export function createDatasetHost<Context>(options: DatasetHostOptions<Context>)
           "invalid",
           "Choose a Collection action that only reads to open this file.",
         );
-      const result = await host.invoke(context, raw);
+      const result = await host.invoke(context, { ...raw, byFieldId: true });
       return transaction(() => {
         const check = () => {
           raw.signal?.throwIfAborted();

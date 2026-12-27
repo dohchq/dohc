@@ -1,5 +1,5 @@
 import { automationReachCopy } from "../automationReachCopy";
-import { AlertTriangle, ArrowDown, ArrowUp, Clock, Info, Plus, Trash2 } from "lucide-react";
+import { AlertTriangle, ArrowDown, ArrowUp, Clock, Info, Trash2 } from "lucide-react";
 import { useEffect, useId, useMemo, useRef, useState, type ReactNode } from "react";
 import { createPortal, flushSync } from "react-dom";
 import type { CollectionFieldType, FieldDefinition } from "@dohc/workspace-contracts";
@@ -16,7 +16,7 @@ import type {
   ListAutomationTargetsResult,
 } from "../../ipc/bridgeContract";
 import { bridge } from "../bridge";
-import { Overlay } from "../Overlay";
+import { dialogPanel, Overlay } from "../Overlay";
 import {
   DangerButton,
   IconButton,
@@ -27,8 +27,20 @@ import {
 import { useRequestSequence } from "../useRequestSequence";
 import { useWorkspaceQuery } from "../workspace/useWorkspaceQuery";
 import { useWorkspaceSession } from "../workspace/workspaceSession";
-import { RUN_TIME, Sentence, StatusLine } from "./AutomationParts";
-import { HttpStepEditor } from "./HttpStepEditor";
+import {
+  RUN_TIME,
+  Sentence,
+  StatusLine,
+  AddButton,
+  Problem,
+  invalid,
+  type Shown,
+  inputClass,
+  formulaClass,
+  selectClass,
+} from "./AutomationParts";
+import { TypedValueInput } from "./TypedValueInput";
+import { HttpStepEditor, jsonBodyOf } from "./HttpStepEditor";
 import { SecretEditorDialog, type SecretDraft } from "../settings/WorkspaceSecretsSettings";
 import {
   automationTableOf,
@@ -39,6 +51,7 @@ import {
   idFor,
   literalFor,
   literalText,
+  LONGEST_TIMEOUT_MS,
   MAX_NAME_LENGTH,
   MAX_CODE_LENGTH,
   MAX_IF_DEPTH,
@@ -58,7 +71,6 @@ import {
   collectionName,
   sentenceText,
   stepParts,
-  triggerParts,
   type Automation,
   type AutomationStep,
   type AutomationTrigger,
@@ -122,12 +134,6 @@ type Person = Extract<ListAutomationPeopleResult, { status: "listed" }>["people"
 type FieldValue = SetStep["values"][number];
 type Reach = ValidAutomationSummary["reach"];
 
-const inputClass =
-  "w-full rounded-md border border-line bg-bg px-2 py-1 text-[13px] text-ink placeholder:text-subtle focus:border-ink";
-const selectClass =
-  "w-full rounded-md border border-line bg-bg px-1.5 py-1 text-[13px] text-ink focus:border-ink";
-const formulaClass = `${inputClass} font-mono text-[12px]`;
-
 const TRIGGER_LABELS = {
   "field-changed": "A field changes",
   "record-changed": "A record changes",
@@ -137,8 +143,8 @@ const TRIGGER_LABELS = {
   button: "Someone clicks a button",
   schedule: "On a schedule",
   "group-message": "Someone posts in a Group",
-} as const;
-type BuilderTrigger = keyof typeof TRIGGER_LABELS;
+} as const satisfies Record<AutomationTrigger["kind"], string>;
+type BuilderTrigger = AutomationTrigger["kind"];
 
 const FREQUENCY_LABELS: Record<AutomationScheduleTrigger["every"], string> = {
   hour: "Every hour",
@@ -161,9 +167,6 @@ const MINUTES = Array.from({ length: 60 }, (_, index) => `:${String(index).padSt
 // Read once: the list does not change while dohc runs. Intl leaves out UTC, which schedules often use.
 let timeZones: readonly string[] | null = null;
 const timeZoneNames = () => (timeZones ??= ["UTC", ...Intl.supportedValuesOf("timeZone")]);
-// The longest delay setTimeout keeps; a longer one fires at once.
-const LONGEST_TIMEOUT_MS = 2 ** 31 - 1;
-
 /**
  * A schedule of `every`, keeping what `current` holds that still fits: its
  * minutes, its time zone, and its days for the same frequency. A new one
@@ -273,27 +276,6 @@ const DIAGNOSTIC_SENTENCES: Partial<Record<AutomationDiagnostic["code"], string>
 /** What a file contract code means for a person building an automation. */
 const unsaved = (code: AutomationDiagnostic["code"]) =>
   DIAGNOSTIC_SENTENCES[code] ?? "dohc cannot save this step. Check its values.";
-
-/** Why a part cannot be saved yet, and the id of the text its control points to. */
-type Shown = { id: string; text: string } | null;
-
-/** What marks a control whose part cannot be saved yet, for assistive technology. */
-const invalid = (shown: Shown) =>
-  shown === null ? {} : { "aria-invalid": true, "aria-describedby": shown.id };
-
-/**
- * Why a part cannot be saved yet, beside the part. Its control points here
- * with aria-describedby; a refused Save announces how many there are, so
- * each one does not interrupt while the person types.
- */
-function Problem({ shown }: { shown: Shown }) {
-  if (shown === null) return null;
-  return (
-    <p id={shown.id} data-problem className="m-0 mt-1 text-[12px] leading-snug text-danger">
-      {shown.text}
-    </p>
-  );
-}
 
 /** A field of a Collection. While the Collection's fields load, `fields` is null. */
 function FieldSelect(props: {
@@ -533,157 +515,6 @@ function ValueInput(props: {
   );
 }
 
-type InputKind = "text" | "number" | "boolean" | "empty" | "list" | "formula";
-const INPUT_KIND_LABELS: Record<InputKind, string> = {
-  text: "Text",
-  number: "Number",
-  boolean: "Yes or no",
-  empty: "Empty",
-  list: "List",
-  formula: "Formula",
-};
-const INPUT_KIND_STARTS: Record<InputKind, AutomationValue> = {
-  text: { kind: "literal", value: "" },
-  number: { kind: "literal", value: "" },
-  boolean: { kind: "literal", value: true },
-  empty: { kind: "literal", value: null },
-  list: { kind: "literal", value: [] },
-  formula: { kind: "formula", expression: "" },
-};
-
-/** The kind a value is: a number being typed is text the row marks as a number. */
-function inputKindOf(value: AutomationValue, number: boolean): InputKind {
-  if (value.kind === "formula") return "formula";
-  if (number || typeof value.value === "number") return "number";
-  if (typeof value.value === "boolean") return "boolean";
-  if (value.value === null) return "empty";
-  return Array.isArray(value.value) ? "list" : "text";
-}
-
-function ActionValueInput(props: {
-  label: string;
-  value: AutomationValue;
-  number: boolean;
-  problem: Shown;
-  onChange: (value: AutomationValue, number: boolean) => void;
-}) {
-  const { value } = props;
-  const kind = inputKindOf(value, props.number);
-  const literal = value.kind === "literal" ? value.value : null;
-  const aria = invalid(props.problem);
-  return (
-    <div className="flex flex-col gap-1">
-      <div className="flex gap-1">
-        <select
-          aria-label={`${props.label}, kind`}
-          value={kind}
-          onChange={(event) => {
-            const next = event.target.value as InputKind;
-            props.onChange(INPUT_KIND_STARTS[next], next === "number");
-          }}
-          className={`${selectClass} w-auto`}
-        >
-          {Object.entries(INPUT_KIND_LABELS).map(([option, label]) => (
-            <option key={option} value={option}>
-              {label}
-            </option>
-          ))}
-        </select>
-        {value.kind === "formula" ? (
-          <input
-            aria-label={`${props.label}, formula`}
-            value={value.expression}
-            spellCheck={false}
-            onChange={(event) =>
-              props.onChange({ kind: "formula", expression: event.target.value }, false)
-            }
-            className={formulaClass}
-            {...aria}
-          />
-        ) : kind === "boolean" ? (
-          <select
-            aria-label={props.label}
-            value={literal === true ? "true" : "false"}
-            onChange={(event) =>
-              props.onChange({ kind: "literal", value: event.target.value === "true" }, false)
-            }
-            className={selectClass}
-            {...aria}
-          >
-            <option value="true">Yes</option>
-            <option value="false">No</option>
-          </select>
-        ) : kind === "list" || kind === "empty" ? null : (
-          <input
-            aria-label={props.label}
-            value={literal === null || Array.isArray(literal) ? "" : String(literal)}
-            inputMode={kind === "number" ? "decimal" : undefined}
-            spellCheck={false}
-            onChange={(event) =>
-              props.onChange({ kind: "literal", value: event.target.value }, kind === "number")
-            }
-            className={inputClass}
-            {...aria}
-          />
-        )}
-      </div>
-      {kind === "list" ? (
-        <ListInput
-          label={props.label}
-          items={Array.isArray(literal) ? literal : []}
-          onChange={(items) => props.onChange({ kind: "literal", value: items }, false)}
-        />
-      ) : null}
-      <Problem shown={props.problem} />
-    </div>
-  );
-}
-
-/**
- * A list input's items, one field each. An item keeps its kind, a number
- * or yes or no too, until someone types in it; a typed item is text, and
- * may hold a comma or nothing at all.
- */
-function ListInput(props: {
-  label: string;
-  items: ReadonlyArray<string | number | boolean | null>;
-  onChange: (items: Array<string | number | boolean | null>) => void;
-}) {
-  const { items } = props;
-  return (
-    <div role="group" aria-label={`${props.label}, list`} className="flex flex-col gap-1">
-      {items.map((item, index) => (
-        <div key={index} className="flex items-center gap-1">
-          <input
-            aria-label={`${props.label}, item ${index + 1}`}
-            value={item === null ? "" : String(item)}
-            spellCheck={false}
-            onChange={(event) =>
-              props.onChange(items.map((old, at) => (at === index ? event.target.value : old)))
-            }
-            className={inputClass}
-          />
-          <IconButton
-            aria-label={`Remove item ${index + 1} from ${props.label}`}
-            title="Remove"
-            onClick={() => props.onChange(items.filter((_, at) => at !== index))}
-          >
-            <Trash2 size={13} aria-hidden />
-          </IconButton>
-        </div>
-      ))}
-      <SecondaryButton
-        size="compact"
-        className="flex items-center gap-1 self-start"
-        onClick={() => props.onChange([...items, ""])}
-      >
-        <Plus size={12} aria-hidden />
-        Add item
-      </SecondaryButton>
-    </div>
-  );
-}
-
 type ConditionMode = "always" | "rows" | "formula";
 interface ConditionEntry {
   key: number;
@@ -705,10 +536,6 @@ interface ConditionDraft {
 const comparedValue = (field: FieldDefinition | undefined): ConditionRow["value"] =>
   field?.type === "checkbox" ? false : "";
 
-/**
- * A condition: rows of field comparisons that must all hold, or a formula.
- * Only if can also be Always; what a record starts to match cannot.
- */
 /**
  * Which condition an editor edits: Only if, what a record starts to match,
  * or the records a Find step reads. `number` and `key` name a Find's step.
@@ -877,9 +704,8 @@ function ConditionEditor(props: {
             );
           })}
           {condition.rows.length < most ? (
-            <SecondaryButton
-              size="compact"
-              className="flex items-center gap-1 self-start"
+            <AddButton
+              className="self-start"
               onClick={() => {
                 const entry = props.newRow();
                 props.focusAfter(`${part}-${entry.key}-first`, () =>
@@ -887,9 +713,8 @@ function ConditionEditor(props: {
                 );
               }}
             >
-              <Plus size={12} aria-hidden />
               Add condition
-            </SecondaryButton>
+            </AddButton>
           ) : null}
         </>
       ) : condition.mode === "formula" ? (
@@ -939,7 +764,7 @@ interface StepEntry {
   key: number;
   step: AutomationStep;
   rows: Row[];
-  verdict: string | null;
+  places: number[];
   /** An If's Do and Otherwise steps, which the draft holds instead of the step's own lists; null for any other step. */
   branches: Record<Branch, StepEntry[]> | null;
   /** A code step's other source while the step uses this one: its code while it runs a file, or its file while it runs code. */
@@ -983,7 +808,7 @@ function findConditionOf(step: FindStep, dataset: boolean): ConditionDraft {
 
 function entryOf(
   step: AutomationStep,
-  verdict: string | null,
+  places: number[],
   findKind: FindKind,
   branches: StepEntry["branches"] = null,
 ): StepEntry {
@@ -1008,39 +833,31 @@ function entryOf(
     key: newKey(),
     step,
     rows: values.map((value) => ({ key: newKey(), value })),
-    verdict,
+    places,
     branches,
     condition,
   };
 }
 
-/**
- * Entries for `steps`, each with its saved verdict. `first` is the place of
- * the list's first verdict among the automation's, which counts an If's
- * steps after the If and before the steps that follow it.
- */
-function entriesOf(
-  steps: readonly AutomationStep[],
-  reach: Reach | null,
-  first: number,
-  findKind: FindKind,
-): StepEntry[] {
-  let next = first;
-  return reachPlaces(steps, first).map((places, index) => {
-    const step = steps[index]!;
-    const start = next;
-    next += places.length;
-    if (step.kind !== "if") return entryOf(step, verdictOf(places, reach), findKind);
-    return entryOf(step, null, findKind, {
-      do: entriesOf(step.do, reach, start, findKind),
-      otherwise: entriesOf(
-        step.otherwise,
-        reach,
-        start + reachPlaces(step.do).flat().length,
-        findKind,
-      ),
+/** Consume the same depth-first ordinals as the executor, including each If itself. */
+function entriesOf(automation: Automation, reach: Reach | null, findKind: FindKind): StepEntry[] {
+  const byStep = reach?.kind === "checked" ? reach.byStep : undefined;
+  let next = 0;
+  let legacyPlace = automation.when.kind === "group-message" ? 1 : 0;
+  const visit = (steps: readonly AutomationStep[]): StepEntry[] =>
+    steps.map((step) => {
+      const ordinal = next++;
+      if (step.kind === "if")
+        return entryOf(step, [], findKind, {
+          do: visit(step.do),
+          otherwise: visit(step.otherwise),
+        });
+      const places =
+        byStep === undefined ? reachPlaces([step], legacyPlace)[0]! : (byStep[ordinal] ?? []);
+      legacyPlace += places.length;
+      return entryOf(step, places, findKind);
     });
-  });
+  return visit(automation.do);
 }
 
 /**
@@ -1314,28 +1131,25 @@ function verdictOf(places: readonly number[], reach: Reach | null): string | nul
  * first of `fields`, or of `buttons`.
  */
 function triggerFor(
-  kind: BuilderTrigger,
+  kind: Exclude<BuilderTrigger, "group-message">,
   current: AutomationTrigger,
   fields: readonly FieldDefinition[],
   buttons: readonly FieldDefinition[],
   own: string | null,
 ): AutomationTrigger {
+  if (kind === current.kind) return current;
   const table = "table" in current && current.table !== null ? current.table : own;
   switch (kind) {
     case "field-changed":
-      return current.kind === "field-changed"
-        ? current
-        : { kind, field: fields[0]?.name ?? "", to: null, table };
+      return { kind, field: fields[0]?.name ?? "", to: null, table };
     case "record-changed":
-      return current.kind === "record-changed" ? current : { kind, fields: null, table };
+      return { kind, fields: null, table };
     case "button":
-      return current.kind === "button" ? current : { kind, field: buttons[0]?.name ?? "", table };
+      return { kind, field: buttons[0]?.name ?? "", table };
     case "starts-matching":
-      return current.kind === "starts-matching" ? current : { kind, condition: "", table };
+      return { kind, condition: "", table };
     case "schedule":
-      return current.kind === "schedule" ? current : scheduleFor("day", current);
-    case "group-message":
-      return current.kind === "group-message" ? current : { kind, group: "", startsWith: null };
+      return scheduleFor("day", current);
     default:
       return { kind, table };
   }
@@ -1344,25 +1158,6 @@ function triggerFor(
 /** The user id a recipient names, or "" for a formula or a person not chosen yet. */
 function userIdOf(person: AutomationValue): string {
   return person.kind === "literal" && typeof person.value === "string" ? person.value : "";
-}
-
-/** The trigger kind the builder edits, or null when only the file can. */
-function builderTriggerOf(trigger: AutomationTrigger): BuilderTrigger | null {
-  return trigger.kind in TRIGGER_LABELS ? (trigger.kind as BuilderTrigger) : null;
-}
-
-/**
- * The dataset table a Find reads or an Add a record adds to: its
- * operation's, or else `trigger`, the table the trigger watches, or another
- * dataset's only table, which saving pins it to. Null when there is none, so
- * the step must choose one; undefined for an operation the dataset does not have.
- */
-function tableOfStep(
-  step: AddStep | FindStep,
-  table: AutomationTable,
-  trigger: string | null,
-): string | null | undefined {
-  return step.operation === null ? trigger : tableOfOperation(step.operation, table);
 }
 
 /** The dataset table that holds an operation, or undefined when the dataset has none of that name. */
@@ -1432,12 +1227,7 @@ function draftOf(automation: Automation, reach: Reach | null, findKind: FindKind
     matching: conditionDraftOf(
       automation.when.kind === "starts-matching" ? automation.when.condition : null,
     ),
-    steps: entriesOf(
-      automation.do,
-      reach,
-      automation.when.kind === "group-message" ? 1 : 0,
-      findKind,
-    ),
+    steps: entriesOf(automation, reach, findKind),
   };
 }
 
@@ -1449,6 +1239,7 @@ export function AutomationBuilder(props: {
   fields: readonly FieldDefinition[];
   /** The draft to start from: the saved automation, a new one with an empty id, or a draft kept from before. */
   automation: Automation;
+  initialWhen: AutomationTrigger;
   /** What counts as unchanged: the saved automation, or a new one's start. */
   baseline: Automation;
   /** Why the saved version does not run, such as a field the Collection lacks. */
@@ -1465,7 +1256,7 @@ export function AutomationBuilder(props: {
   leaveRequested: boolean;
   onLeave: () => void;
   onStay: () => void;
-  onDraftChange: (draft: { automation: Automation; dirty: boolean }) => void;
+  onDraftChange: (draft: { automation: Automation; dirty: boolean; reach: Reach | null }) => void;
   onSave: (automation: Automation) => void;
   onCancel: () => void;
   /** Opens a workspace file: the automations file, or a file a code step runs. */
@@ -1508,6 +1299,7 @@ export function AutomationBuilder(props: {
   );
   // The other Collections whose fields or tables this builder asked for, while it still waits or once they came.
   const requested = useRef(new Set<string>());
+  const [fieldAttempt, setFieldAttempt] = useState(0);
   // The Groups a Group trigger or a Post in a Group step can name: null until main answers, "failed" when it
   // could not, and "unavailable" in a shared view, whose automations run on the owner's computer.
   const [groupList, setGroupList] = useState<readonly Group[] | null | "failed" | "unavailable">(
@@ -1538,20 +1330,10 @@ export function AutomationBuilder(props: {
   /** A Wake agent step for your own agent, which the builder edits; another person's stays theirs. */
   const ownWake = (step: AutomationStep): WakeStep | null =>
     step.kind === "wake-agent" && isYou(step.person) ? step : null;
-  const [schemas, setSchemas] = useState(
-    () =>
-      new Map<string, readonly FieldDefinition[]>([
-        [collectionPath, props.fields.filter(holdsValue)],
-      ]),
-  );
-  const [checked, setChecked] = useState<{
-    key: string;
-    diagnostics: AutomationDiagnostic[];
-    formulaProblems: CheckCollectionAutomationResult["formulaProblems"];
-    findProblems: CheckCollectionAutomationResult["findProblems"];
-    cannotRun: string | null;
-    missingFiles: readonly string[];
-  } | null>(null);
+  const [schemas, setSchemas] = useState(() => new Map<string, readonly FieldDefinition[]>());
+  const [checked, setChecked] = useState<
+    (CheckCollectionAutomationResult & { key: string }) | null
+  >(null);
   // Counts Saves that found a problem, each of which moves focus to the first one shown and says how many there are.
   const [refused, setRefused] = useState(0);
   const [announced, setAnnounced] = useState("");
@@ -1634,11 +1416,8 @@ export function AutomationBuilder(props: {
   const tableIn = (step: AddStep | FindStep): string | null | undefined => {
     const destination = destinationAt(step.collection ?? collectionPath);
     if (destination?.kind !== "dataset" || destination.tables === null) return null;
-    return tableOfStep(
-      step,
-      destination.tables,
-      destination.own ? triggerTable : soleTable(destination.tables),
-    );
+    if (step.operation !== null) return tableOfOperation(step.operation, destination.tables);
+    return destination.own ? triggerTable : soleTable(destination.tables);
   };
   /** Whether the builder edits an Add a record or a Find: dohc knows its Collection, and a dataset has the operation it names. */
   const recordsEditable = (step: AddStep | FindStep) => {
@@ -1699,7 +1478,8 @@ export function AutomationBuilder(props: {
     const destination = destinationAt(path);
     if (destination === null || (destination.kind === "document" && destination.missing))
       return null;
-    if (destination.kind === "document") return schemas.get(path) ?? null;
+    if (destination.kind === "document")
+      return path === collectionPath ? recordFields : (schemas.get(path) ?? null);
     if (destination.tables === null) return null;
     const home = datasetTableOf(entry);
     // Until the step names a table, no field is known to be missing: "Choose a table" says what to do.
@@ -1735,8 +1515,12 @@ export function AutomationBuilder(props: {
           : conditionFormula(
               condition.rows.map(({ row }) => ({ ...row, value: rowValue(row, fields) })),
             );
+  // Reopening a draft changes its start and conflicts can change its baseline.
+  // Neither should convert an untouched text literal to a number.
+  // Retyping the same digits is an edit. KeptWork retains object identity.
+  const triggerEdited = draft.when !== props.initialWhen;
   const when: AutomationTrigger =
-    draft.when.kind === "field-changed" && draft.when.to?.kind === "literal"
+    triggerEdited && draft.when.kind === "field-changed" && draft.when.to?.kind === "literal"
       ? {
           ...draft.when,
           to: {
@@ -1749,15 +1533,24 @@ export function AutomationBuilder(props: {
       : draft.when.kind === "starts-matching"
         ? { ...draft.when, condition: conditionOf(draft.matching) ?? "" }
         : draft.when;
-  const stepOf = (entry: StepEntry): AutomationStep => {
+  const problems = new Map<string, string>();
+  const stepOf = (entry: StepEntry, keepDraft = false): AutomationStep => {
     const { step, rows, branches } = entry;
     if (step.kind === "if" && branches !== null) {
       return {
         ...step,
         if: entry.condition === null ? step.if : (conditionOf(entry.condition) ?? ""),
-        do: branches.do.map(stepOf),
-        otherwise: branches.otherwise.map(stepOf),
+        do: branches.do.map((child) => stepOf(child, keepDraft)),
+        otherwise: branches.otherwise.map((child) => stepOf(child, keepDraft)),
       };
+    }
+    if (step.kind === "http" && step.body?.kind === "json") {
+      if (keepDraft) return step;
+      const body = jsonBodyOf(step.body, (index, item) => {
+        const field = `step-${entry.key}/body/${index}`;
+        problems.set(item === undefined ? field : `${field}/${item}`, "Enter a number.");
+      });
+      return { ...step, body };
     }
     const find = editableFindOf(entry);
     if (find !== null && entry.condition !== null) {
@@ -1819,17 +1612,13 @@ export function AutomationBuilder(props: {
     name: draft.name,
     when,
     if: conditionOf(draft.condition),
-    do: draft.steps.map(stepOf),
+    do: draft.steps.map((entry) => stepOf(entry)),
   };
   const full = ordered.length >= MAX_STEPS;
   const httpStepCount = ordered.filter(({ entry }) => entry.step.kind === "http").length;
   const hasHttpSteps = httpStepCount > 0;
-  const secretsQueryKey = useMemo(
-    () => JSON.stringify(["workspace-secrets", workspaceId, hasHttpSteps]),
-    [workspaceId, hasHttpSteps],
-  );
   const secretsQuery = useWorkspaceQuery(workspaceSession, {
-    key: secretsQueryKey,
+    key: JSON.stringify(["workspace-secrets", workspaceId, hasHttpSteps]),
     manual: httpStepCount === 0,
     load: () => bridge().listWorkspaceSecrets({ workspaceId }),
   });
@@ -1860,7 +1649,13 @@ export function AutomationBuilder(props: {
     editableOf(entry) !== null ||
     editableFindOf(entry) !== null;
   const baselineKey = useMemo(() => JSON.stringify(props.baseline), [props.baseline]);
-  const draftKey = JSON.stringify(automation);
+  // Keep incomplete numbers editable on reopen and distinct from text during a pending Save.
+  // Only the candidate without editing markers goes to main.
+  const keptDraft =
+    problems.size === 0
+      ? automation
+      : { ...automation, do: draft.steps.map((entry) => stepOf(entry, true)) };
+  const draftKey = JSON.stringify(keptDraft);
   const dirty = draftKey !== baselineKey;
   // What Save writes: a draft without a name takes its sentence, and a new
   // one an id from its name. Main checks exactly this.
@@ -1885,8 +1680,14 @@ export function AutomationBuilder(props: {
   const latestCandidate = useRef(candidate);
   latestCandidate.current = candidate;
   useEffect(() => {
-    props.onDraftChange({ automation, dirty });
-  }, [draftKey, dirty]);
+    // A kept draft can move or remove steps. Keep each surviving step's
+    // saved checks with it, just as we do while the builder stays open.
+    const reach =
+      props.reach?.kind === "checked"
+        ? { ...props.reach, byStep: ordered.map(({ entry }) => entry.places) }
+        : props.reach;
+    props.onDraftChange({ automation: keptDraft, dirty, reach });
+  }, [draftKey, dirty, draft.steps, props.reach]);
 
   // A schedule's next run moves on once it comes due, and when the window
   // gets focus, as after the computer sleeps or changes time zone. A wait
@@ -2017,7 +1818,7 @@ export function AutomationBuilder(props: {
   // A new workspace or Collection starts over, so nothing it knew stays.
   useEffect(() => {
     setDatasetTables(new Map());
-    setSchemas(new Map([[collectionPath, props.fields.filter(holdsValue)]]));
+    setSchemas(new Map());
     requested.current = new Set();
   }, [workspaceId, collectionPath]);
   const reportTargets = useRef(onError);
@@ -2095,11 +1896,16 @@ export function AutomationBuilder(props: {
             );
         })
         .catch((error: unknown) => {
-          if (scope.isCurrent(epoch))
-            onError(`dohc could not read the fields of ${collectionName(path)}.`, error);
+          if (!scope.isCurrent(epoch)) return;
+          requested.current.delete(path);
+          onError(`dohc could not read the fields of ${collectionName(path)}.`, error, () => {
+            // Recheck the current draft. The step may have moved to another Collection.
+            if (scope.isCurrent(epoch) && !requested.current.has(path))
+              setFieldAttempt((attempt) => attempt + 1);
+          });
         });
     }
-  }, [targetPaths.join("\n"), targets]);
+  }, [targetPaths.join("\n"), targets, fieldAttempt]);
 
   /** Main's check of this exact automation: what the file contract refuses, each formula's syntax, and each Find its Collection cannot query. */
   const check = async (target: Automation, key: string) => {
@@ -2108,14 +1914,7 @@ export function AutomationBuilder(props: {
       collectionPath,
       automation: target,
     });
-    return {
-      key,
-      diagnostics: result.diagnostics,
-      formulaProblems: result.formulaProblems,
-      findProblems: result.findProblems,
-      cannotRun: result.cannotRun,
-      missingFiles: result.missingFiles,
-    };
+    return { key, ...result };
   };
   // Checked a moment after the person stops typing, so a formula's syntax
   // error shows as it happens.
@@ -2133,7 +1932,6 @@ export function AutomationBuilder(props: {
   }, [automationKey, workspaceId]);
 
   // What keeps the draft from saving, keyed by the part it belongs to.
-  const problems = new Map<string, string>();
   const current = checked?.key === automationKey ? checked : null;
   const formulaProblem = (key: string, expression: string) => {
     if (expression.trim() === "") problems.set(key, "Write a formula.");
@@ -2156,6 +1954,14 @@ export function AutomationBuilder(props: {
       problems.set("when/field", notAField(automation.when.field));
     if (automation.when.to?.kind === "formula")
       formulaProblem("when/to", automation.when.to.expression);
+    else if (
+      triggerEdited &&
+      automation.when.to?.kind === "literal" &&
+      automation.when.to.value !== null &&
+      typeIn(recordFields, automation.when.field) === "number" &&
+      typeof automation.when.to.value !== "number"
+    )
+      problems.set("when/to", "Enter a number.");
   }
   if (automation.when.kind === "record-changed" && automation.when.fields?.length === 0)
     problems.set("when/fields", "Choose at least one field.");
@@ -2223,10 +2029,10 @@ export function AutomationBuilder(props: {
     const { key, step, rows, branches } = entry;
     if (branches !== null && branches.do.length === 0)
       problems.set(listProblem(`${key}/do`), "Add a step.");
-    const bound = bindingOf(step, (named) => tableIn(named) ?? null);
+    const resultName = "as" in step ? step.as : null;
     if (step.kind === "find" && step.as === "")
       problems.set(`step-${key}/as`, "Name the result, so later steps can use it.");
-    else if (bound !== null && !RESULT_NAME.test(bound.name)) {
+    else if (resultName !== null && !RESULT_NAME.test(resultName)) {
       problems.set(
         `step-${key}/as`,
         "A result name starts with a letter or _, then uses only letters, digits, and _.",
@@ -2250,12 +2056,6 @@ export function AutomationBuilder(props: {
       } else if (step.url.kind === "secret" && step.url.secret.trim() === "") {
         problems.set(`step-${key}/http`, "Choose a secret webhook link.");
       }
-      if (step.as !== null && !RESULT_NAME.test(step.as)) {
-        problems.set(
-          `step-${key}/as`,
-          "A result name starts with a letter or _, then uses only letters, digits, and _.",
-        );
-      }
       continue;
     }
     if (step.kind === "run" || step.kind === "run-file") {
@@ -2269,12 +2069,6 @@ export function AutomationBuilder(props: {
       }
       if (step.kind === "run-file" && step.file.trim() === "")
         problems.set(`step-${key}/source`, "Name the file this step runs.");
-      if (step.as !== null && !RESULT_NAME.test(step.as)) {
-        problems.set(
-          `step-${key}/as`,
-          "A result name starts with a letter or _, then uses only letters, digits, and _.",
-        );
-      }
     }
     const find = editableFindOf(entry);
     // A step in a dataset whose trigger watches no table, or in another dataset with several, names its table.
@@ -2447,12 +2241,15 @@ export function AutomationBuilder(props: {
         answer = await check(candidate, automationKey);
       } catch (error) {
         if (scope.isCurrent(epoch))
-          onError("dohc could not check this automation.", error, () => void save());
+          onError("dohc could not check this automation.", error, () => {
+            // Retry through the live form so later edits are checked and saved together.
+            if (scope.isCurrent(epoch)) form.current?.requestSubmit();
+          });
         return false;
       } finally {
         if (scope.isCurrent(epoch)) setChecking(false);
       }
-      if (!scope.isCurrent(epoch)) return false;
+      if (!scope.isCurrent(epoch) || answer.key !== latestKey.current) return false;
       setChecked(answer);
     }
     if (
@@ -2469,7 +2266,7 @@ export function AutomationBuilder(props: {
     setDraft((current) => ({ ...current, steps: changeList(current.steps, id, change) }));
   const setStep = (key: number, change: (entry: StepEntry) => StepEntry) =>
     setSteps(placedByKey.get(key)!.listId, (list) =>
-      list.map((entry) => (entry.key === key ? { ...change(entry), verdict: null } : entry)),
+      list.map((entry) => (entry.key === key ? { ...change(entry), places: [] } : entry)),
     );
   const moveStep = (key: number, by: -1 | 1) => {
     const { list, listId, index } = placedByKey.get(key)!;
@@ -2499,13 +2296,13 @@ export function AutomationBuilder(props: {
     const added: StepEntry =
       step.kind === "if"
         ? {
-            ...entryOf(step, null, findKind, { do: [], otherwise: [] }),
+            ...entryOf(step, [], findKind, { do: [], otherwise: [] }),
             // A trigger with no record has no fields to compare, so its If starts as a formula.
             condition: noRecord
               ? { mode: "formula", formula: "", rows: [], saved: null }
               : { mode: "rows", formula: "", rows: [newCondition()], saved: null },
           }
-        : entryOf(step, null, findKind);
+        : entryOf(step, [], findKind);
     focusAfter(step.kind === "if" ? `if-${added.key}-mode` : `step-${added.key}-first`, () =>
       setSteps(id, (current) => [...current, added]),
     );
@@ -2655,7 +2452,6 @@ export function AutomationBuilder(props: {
    * disabled with why; a saved one stays chosen with why beside it.
    */
   const recipients = (number: number, key: number, step: NotifyStep) => {
-    const stopOf = (person: Person) => person.noticeStopped;
     const setTo = (to: AutomationValue[]) =>
       setStep(key, (current) => ({ ...current, step: { ...step, to } }));
     const focusOf = (index: number) =>
@@ -2678,7 +2474,7 @@ export function AutomationBuilder(props: {
                   ? String(at)
                   : "kept";
           const chosen = listed[at];
-          const stopped = chosen === undefined ? null : stopOf(chosen);
+          const stopped = chosen === undefined ? null : chosen.noticeStopped;
           const label = `Step ${number}, person ${index + 1}`;
           const replace = (next: AutomationValue) =>
             setTo(step.to.map((current, place) => (place === index ? next : current)));
@@ -2723,7 +2519,7 @@ export function AutomationBuilder(props: {
                     </option>
                   ) : null}
                   {listed.map((candidate, place) => {
-                    const stop = stopOf(candidate);
+                    const stop = candidate.noticeStopped;
                     const name = candidate.you ? "You" : candidate.name;
                     return (
                       <option
@@ -2780,9 +2576,8 @@ export function AutomationBuilder(props: {
             </div>
           );
         })}
-        <SecondaryButton
-          size="compact"
-          className="flex items-center gap-1 self-start"
+        <AddButton
+          className="self-start"
           data-focus={`step-${key}-add-person`}
           aria-describedby={problem(`step-${key}/to`)?.id}
           onClick={() =>
@@ -2791,9 +2586,8 @@ export function AutomationBuilder(props: {
             )
           }
         >
-          <Plus size={12} aria-hidden />
           Add person
-        </SecondaryButton>
+        </AddButton>
         <Problem shown={problem(`step-${key}/to`)} />
         {peopleList === "unavailable" ? (
           <p className="m-0 text-[12px] text-muted">People are unavailable in a shared view.</p>
@@ -2832,6 +2626,7 @@ export function AutomationBuilder(props: {
     const destination = destinationAt(targetPath);
     const tables = destination?.kind === "dataset" ? destination.tables : null;
     const target = targetPath === collectionPath ? undefined : targetAt(targetPath);
+    const verdict = verdictOf(entry.places, props.reach);
     // Why main says a step cannot reach its Collection, or the operation it names there, which shows even while the step reads as its sentence.
     const targetStopped =
       targetPath === collectionPath || targets === null
@@ -3110,9 +2905,9 @@ export function AutomationBuilder(props: {
           <StatusLine tone="warning" icon={AlertTriangle} label="Out of reach">
             {targetStopped}
           </StatusLine>
-        ) : entry.verdict !== null ? (
+        ) : verdict !== null ? (
           <StatusLine tone="warning" icon={AlertTriangle} label="Does not run">
-            {entry.verdict}
+            {verdict}
           </StatusLine>
         ) : null}
         {editable?.kind === "add-record" && keepsAdded(targetPath, datasetTableOf(entry)) ? (
@@ -3203,7 +2998,7 @@ export function AutomationBuilder(props: {
                     />
                     <Problem shown={problem(`row-${rowKey}/field`)} />
                     <ToValue>
-                      <ActionValueInput
+                      <TypedValueInput
                         label={`Step ${number}, ${name}`}
                         value={row.value}
                         number={typed}
@@ -3235,18 +3030,16 @@ export function AutomationBuilder(props: {
                 </div>
               );
             })}
-            <SecondaryButton
-              size="compact"
-              className="flex items-center gap-1 self-start"
+            <AddButton
+              className="self-start"
               data-focus={`step-${key}-add-field`}
               onClick={() => {
                 const row = blankRow();
                 focusAfter(`row-${row.key}-first`, () => setRows(key, [...rows, row]));
               }}
             >
-              <Plus size={12} aria-hidden />
               Add input
-            </SecondaryButton>
+            </AddButton>
           </div>
         ) : step.kind === "run" || step.kind === "run-file" ? (
           <div className="flex flex-col gap-2">
@@ -3594,9 +3387,8 @@ export function AutomationBuilder(props: {
                 </div>
               );
             })}
-            <SecondaryButton
-              size="compact"
-              className="flex items-center gap-1 self-start"
+            <AddButton
+              className="self-start"
               data-focus={`step-${key}-add-field`}
               onClick={() => {
                 const row = blankRow();
@@ -3608,9 +3400,8 @@ export function AutomationBuilder(props: {
                 );
               }}
             >
-              <Plus size={12} aria-hidden />
               Add field
-            </SecondaryButton>
+            </AddButton>
             <Problem shown={problem(`step-${key}/values`)} />
             {editable.kind === "add-record" ? (
               <>
@@ -3634,9 +3425,7 @@ export function AutomationBuilder(props: {
         {list.map((entry) => stepItem(placedByKey.get(entry.key)!))}
         <Problem shown={problem(listProblem(listId))} />
         <div className="flex flex-wrap gap-1.5">
-          <SecondaryButton
-            size="compact"
-            className="flex items-center gap-1"
+          <AddButton
             data-focus={`add-${listId}`}
             aria-describedby={problem(listProblem(listId))?.id}
             disabled={full}
@@ -3649,12 +3438,9 @@ export function AutomationBuilder(props: {
               })
             }
           >
-            <Plus size={12} aria-hidden />
             Set fields
-          </SecondaryButton>
-          <SecondaryButton
-            size="compact"
-            className="flex items-center gap-1"
+          </AddButton>
+          <AddButton
             disabled={full}
             onClick={() =>
               addStep(listId, {
@@ -3666,12 +3452,9 @@ export function AutomationBuilder(props: {
               })
             }
           >
-            <Plus size={12} aria-hidden />
             Add a record
-          </SecondaryButton>
-          <SecondaryButton
-            size="compact"
-            className="flex items-center gap-1"
+          </AddButton>
+          <AddButton
             disabled={full}
             onClick={() =>
               addStep(listId, {
@@ -3683,25 +3466,19 @@ export function AutomationBuilder(props: {
               })
             }
           >
-            <Plus size={12} aria-hidden />
             Find records
-          </SecondaryButton>
-          <SecondaryButton
-            size="compact"
-            className="flex items-center gap-1"
+          </AddButton>
+          <AddButton
             disabled={full || deepest}
             aria-describedby={
               deepest ? `${problemIds}deep-${listId.replace(/\W/gu, "_")}` : undefined
             }
             onClick={() => addStep(listId, { kind: "if", if: "", do: [], otherwise: [] })}
           >
-            <Plus size={12} aria-hidden />
             If
-          </SecondaryButton>
+          </AddButton>
           {actionsByTable.length > 0 || actionTargets.length > 0 ? (
-            <SecondaryButton
-              size="compact"
-              className="flex items-center gap-1"
+            <AddButton
               disabled={full}
               onClick={() => {
                 // The trigger's table's first action, as its record is the one a new step names; else another dataset's.
@@ -3729,32 +3506,23 @@ export function AutomationBuilder(props: {
                 });
               }}
             >
-              <Plus size={12} aria-hidden />
               Run an action
-            </SecondaryButton>
+            </AddButton>
           ) : null}
-          <SecondaryButton
-            size="compact"
-            className="flex items-center gap-1"
+          <AddButton
             disabled={full}
             onClick={() => addStep(listId, { kind: "run", code: "", as: null })}
           >
-            <Plus size={12} aria-hidden />
             Run code
-          </SecondaryButton>
-          <SecondaryButton
-            size="compact"
-            className="flex items-center gap-1"
+          </AddButton>
+          <AddButton
             disabled={full}
             onClick={() => addStep(listId, { kind: "post", text: "", group: firstGroup("post") })}
           >
-            <Plus size={12} aria-hidden />
             Post in a Group
-          </SecondaryButton>
+          </AddButton>
           {/* In a workspace never shared, a notice can reach only you. */}
-          <SecondaryButton
-            size="compact"
-            className="flex items-center gap-1"
+          <AddButton
             disabled={full}
             onClick={() =>
               addStep(listId, {
@@ -3764,23 +3532,17 @@ export function AutomationBuilder(props: {
               })
             }
           >
-            <Plus size={12} aria-hidden />
             {props.you !== null ? "Notify you" : "Notify"}
-          </SecondaryButton>
+          </AddButton>
           {props.you !== null ? (
-            <SecondaryButton
-              size="compact"
-              className="flex items-center gap-1"
+            <AddButton
               disabled={full}
               onClick={() => addStep(listId, { kind: "wake-agent", text: "", person: props.you! })}
             >
-              <Plus size={12} aria-hidden />
               Wake your agent
-            </SecondaryButton>
+            </AddButton>
           ) : null}
-          <SecondaryButton
-            size="compact"
-            className="flex items-center gap-1"
+          <AddButton
             disabled={full || httpStepCount >= 3}
             onClick={() =>
               addStep(listId, {
@@ -3794,9 +3556,8 @@ export function AutomationBuilder(props: {
               })
             }
           >
-            <Plus size={12} aria-hidden />
             Send a webhook
-          </SecondaryButton>
+          </AddButton>
         </div>
         {full ? (
           <p className="m-0 text-[12px] text-muted">
@@ -3886,9 +3647,9 @@ export function AutomationBuilder(props: {
   };
   const trigger = draft.when;
   const nextRun = trigger.kind === "schedule" ? nextRunOf(trigger) : null;
-  const builderTrigger = builderTriggerOf(trigger);
   const setWhen = (next: AutomationTrigger) => setDraft((current) => ({ ...current, when: next }));
   const waiting = props.reach?.kind === "waiting";
+  const saveDisabled = props.saving || checking || props.readOnly;
 
   return (
     <form
@@ -3896,7 +3657,7 @@ export function AutomationBuilder(props: {
       className="flex flex-col gap-4 px-3 py-3"
       onSubmit={(event) => {
         event.preventDefault();
-        void save();
+        if (!saveDisabled) void save();
       }}
     >
       {props.readOnly ? (
@@ -3914,10 +3675,7 @@ export function AutomationBuilder(props: {
         </StatusLine>
       ) : null}
       {/* Nothing changes while a save runs, or while the file cannot be saved. */}
-      <fieldset
-        disabled={props.saving || checking || props.readOnly}
-        className="m-0 flex min-w-0 flex-col gap-4 border-0 p-0"
-      >
+      <fieldset disabled={saveDisabled} className="m-0 flex min-w-0 flex-col gap-4 border-0 p-0">
         <input
           aria-label="Name"
           value={draft.name}
@@ -3942,15 +3700,16 @@ export function AutomationBuilder(props: {
           <SectionLabel>When</SectionLabel>
           <select
             aria-label="Trigger"
-            value={builderTrigger ?? ""}
+            value={trigger.kind}
             onChange={(event) => {
               const kind = event.target.value as BuilderTrigger;
               setDraft((current) => ({
                 ...current,
                 when:
-                  kind === "group-message" && current.when.kind !== "group-message"
-                    ? // A new Group trigger starts on the first Group whose messages can start it.
-                      { kind, group: firstGroup("read"), startsWith: null }
+                  kind === "group-message"
+                    ? current.when.kind === kind
+                      ? current.when
+                      : { kind, group: firstGroup("read"), startsWith: null }
                     : triggerFor(
                         kind,
                         current.when,
@@ -3967,11 +3726,6 @@ export function AutomationBuilder(props: {
             }}
             className={selectClass}
           >
-            {builderTrigger === null ? (
-              <option value="" disabled>
-                {sentenceText(triggerParts(trigger))}
-              </option>
-            ) : null}
             {Object.entries(TRIGGER_LABELS).map(([kind, label]) => (
               <option key={kind} value={kind}>
                 {label}
@@ -4304,27 +4058,18 @@ export function AutomationBuilder(props: {
         <SecondaryButton size="compact" onClick={props.onCancel}>
           Cancel
         </SecondaryButton>
-        <PrimaryButton
-          type="submit"
-          size="compact"
-          disabled={props.saving || checking || props.readOnly}
-        >
+        <PrimaryButton type="submit" size="compact" disabled={saveDisabled}>
           Save
         </PrimaryButton>
       </div>
 
       {props.leaveRequested && dirty && !saveChosen ? (
-        <Overlay onClose={props.onStay}>
+        <Overlay onClose={props.onStay} panelProps={dialogPanel("Save your changes?")}>
           <div
             data-testid="automation-unsaved"
-            role="dialog"
-            aria-modal="true"
-            aria-labelledby="automation-unsaved-title"
             className="dohc-elevated w-[min(420px,calc(100vw-32px))] rounded-xl border border-line bg-panel p-4"
           >
-            <h3 id="automation-unsaved-title" className="m-0 text-base font-semibold text-ink">
-              Save your changes?
-            </h3>
+            <h3 className="m-0 text-base font-semibold text-ink">Save your changes?</h3>
             <p className="m-0 mt-2 text-[13px] text-muted">
               {automation.name.trim()
                 ? `The automation ${automation.name.trim()}`

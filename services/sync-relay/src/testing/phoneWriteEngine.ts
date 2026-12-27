@@ -42,8 +42,6 @@ export class PhoneWriteEngine implements EngineTransport {
   readonly chats = new ChatsLoopbackEngine();
   readonly files = new VersionedLoopbackEngine();
   readonly failing = new Map<string, Error>();
-  /** Errors a method answers with after its write committed, as an engine whose answer failed after the commit. */
-  readonly failAfter = new Map<string, Error>();
   /** Each chat write that reached the engine, in order. */
   readonly writes: Request[] = [];
   /** The method of each request asked of the engine, including one it then failed. */
@@ -51,10 +49,6 @@ export class PhoneWriteEngine implements EngineTransport {
   readonly receipts = new Map<string, Receipt>();
   /** Runs as each chat write reaches the engine, before it changes anything. */
   beforeWrite: () => void = () => undefined;
-  /** Journals the account's read mark with a person's message, as a copy that shows the account's read places does. */
-  readMarks = false;
-  /** Each explicit read mark that reached the engine, in order. */
-  readonly marks: Request[] = [];
   /** The rows explicit read marks journaled, which the copy pushes with the receipts' rows. */
   private readonly markRows: PhoneWriteRow[] = [];
   private readonly held = new Map<string, { reached(): void; open: Promise<void> }>();
@@ -131,8 +125,6 @@ export class PhoneWriteEngine implements EngineTransport {
     ) {
       await this.receive(request, request.idempotencyKey);
     }
-    const after = this.failAfter.get(request.method);
-    if (after) throw after;
     return response;
   }
 
@@ -151,7 +143,6 @@ export class PhoneWriteEngine implements EngineTransport {
   // The engine moves the mark to the message and journals it with the owner's context, as a copy that shows the
   // account's read places does. The stand-in keeps no mark, so a repeat journals again.
   private async mark(request: Request): Promise<Response> {
-    this.marks.push(request);
     let response: Response;
     try {
       response = await this.chats.sendRequest(request);
@@ -290,23 +281,6 @@ export class PhoneWriteEngine implements EngineTransport {
           : { parentMessageId: message.parentMessageId }),
       }),
     ];
-    if (
-      this.readMarks &&
-      message.author.kind === "human" &&
-      typeof message.authorUserId === "string"
-    ) {
-      rows.push(
-        row("chat.thread.read.set", {
-          accountUserId: message.authorUserId,
-          threadId: message.threadId,
-          lastReadCreatedAtMs: message.createdAtMs,
-          lastReadMessageId: message.id,
-          atMs: message.createdAtMs,
-          lateMessageIds: [],
-          ownerPrivateAccountId: message.authorUserId,
-        }),
-      );
-    }
     // The open question, with its choices as the engine stores them.
     const options =
       (await read.listThreadDecisions(workspaceId, message.threadId)).find(

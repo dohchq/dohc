@@ -366,10 +366,27 @@ impl ReaderResolver {
         if reference.source_sha256 != snapshot.digest || doc.markdown_source(&reference).is_none() {
             return Err(CollabError::MarkdownReaderUnavailable);
         }
+        self.lookup_snapshot(conn, key, doc, canonical, snapshot, source, reference, None)
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn lookup_snapshot(
+        &self,
+        conn: &Connection,
+        key: &DocKey,
+        doc: &Ydoc,
+        canonical: &str,
+        snapshot: &crate::reader_snapshot::SnapshotIdentity<'_>,
+        source: &str,
+        reference: crate::ydoc::MarkdownSourceReference,
+        current: Option<crate::Marker>,
+    ) -> Result<bool, CollabError> {
         let checkpoint = doc.encode_full_state();
         let content_digest = crate::replay_parity::reader_checkpoint_content_digest(&checkpoint)?;
         let request = Request {
-            method: if reference.projection_sha256 == crate::hex_sha256(canonical.as_bytes()) {
+            method: if reference.source_sha256 == snapshot.digest
+                && reference.projection_sha256 == crate::hex_sha256(canonical.as_bytes())
+            {
                 Method::Construct
             } else {
                 Method::Prove
@@ -388,10 +405,20 @@ impl ReaderResolver {
             return Err(CollabError::RestoreFenced);
         }
         let restore_generation = crate::live_update_application::restore_generation(conn, key)?;
-        let fresh = self.lookup(
+        let marker = if let Some(marker) = current {
+            if reference.source_sha256 != snapshot.digest
+                && crate::durable::last_settled_sha(conn, key)?.as_deref() != Some(snapshot.digest)
+            {
+                return Err(CollabError::MarkdownReaderUnavailable);
+            }
+            Some(marker)
+        } else {
+            crate::read_marker_in(conn, key)?
+        };
+        self.lookup(
             Key {
                 document: key.clone(),
-                marker: crate::read_marker_in(conn, key)?,
+                marker,
                 authority: snapshot.authority.to_owned(),
                 lineage: snapshot.lineage.to_owned(),
                 restore_generation,
@@ -403,8 +430,7 @@ impl ReaderResolver {
                 content_digest,
             },
             request,
-        )?;
-        Ok(fresh)
+        )
     }
 
     fn save_retries(&self, key: Key, retries: u8, backed_off: bool, crashes: u8) {
@@ -567,47 +593,23 @@ pub fn resolve(
         .clone()
         .or_else(|| marker.lineage_epoch_tag.clone())
         .ok_or(CollabError::MarkdownReaderUnavailable)?;
-    let checkpoint = doc.encode_full_state();
-    let content_digest = crate::replay_parity::reader_checkpoint_content_digest(&checkpoint)?;
-    let restore_generation = crate::live_update_application::restore_generation(conn, key)?;
-    if reference.source_sha256 != source_sha
-        && crate::durable::last_settled_sha(conn, key)?.as_deref() != Some(&source_sha)
-    {
-        return Err(CollabError::MarkdownReaderUnavailable);
-    }
-    let request = Request {
-        method: if reference.source_sha256 == source_sha
-            && reference.projection_sha256 == crate::hex_sha256(canonical.as_bytes())
-        {
-            Method::Construct
-        } else {
-            Method::Prove
-        },
-        document: Document {
-            workspace_id: key.workspace_id.clone(),
-            main_version_id: key.version_id.clone(),
-            object_id: key.object_id.clone(),
-            lineage_claim_id: claim,
-        },
-        current_path: path.clone(),
-        source: source.as_bytes().to_vec(),
-        checkpoint,
+    let snapshot = crate::reader_snapshot::SnapshotIdentity {
+        moment: &moment,
+        path: &path,
+        digest: &source_sha,
+        lineage: &claim,
+        restore_fence: None,
+        authority: "current-snapshot",
     };
-    let fresh = resolver.lookup(
-        Key {
-            document: key.clone(),
-            marker: Some(marker),
-            authority: "current-snapshot".into(),
-            lineage: request.document.lineage_claim_id.clone(),
-            restore_generation,
-            moment,
-            path,
-            source_sha,
-            source_length: source.len(),
-            projection_sha: reference.projection_sha256,
-            content_digest,
-        },
-        request,
+    let fresh = resolver.lookup_snapshot(
+        conn,
+        key,
+        doc,
+        canonical,
+        &snapshot,
+        &source,
+        reference,
+        Some(marker),
     )?;
     Ok(fresh.then_some(source))
 }

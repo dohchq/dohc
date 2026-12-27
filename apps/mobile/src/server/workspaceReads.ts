@@ -4,7 +4,7 @@ import { AGENT_CHANNEL_WIRE_ID } from "@dohc/security-contract/chat-wire-ids";
 import { fileKindForPath } from "@dohc/workspace-contracts/kinds";
 import { FileChats, PHONE_READS } from "@dohc/workspace-contracts/phone-reads";
 import { z } from "zod";
-import type { ReportedAgent } from "../chats/agentCard";
+import type { ReportedAgent } from "@dohc/interface-words/notices";
 import { each, isFields, okAnswer, parse, segment, text, type Model } from "./api";
 import { createSharedFlights, REQUEST_TIMEOUT_MS, ServerError, type ServerClient } from "./client";
 
@@ -95,11 +95,8 @@ export async function readFiles(
 
 const ChatGroupKind = z.enum(["group", "dm", "agent"]);
 export type ChatGroupKind = Model<typeof ChatGroupKind>;
-const isGroupKind = (value: unknown): value is ChatGroupKind =>
-  value === "group" || value === "dm" || value === "agent";
 
 const ChatGroupType = z.enum(["posts", "chat", "both"]);
-export type ChatGroupType = Model<typeof ChatGroupType>;
 
 const ByThread = z.record(z.string(), z.number());
 
@@ -246,11 +243,7 @@ const readReported = (value: MessageAnswer["authorReported"]): ReportedAgent | u
   if (!value) return undefined;
   const { product, version, model } = value;
   if (product === undefined && version === undefined && model === undefined) return undefined;
-  return {
-    ...(product === undefined ? {} : { product }),
-    ...(version === undefined ? {} : { version }),
-    ...(model === undefined ? {} : { model }),
-  };
+  return value;
 };
 
 const chatMessage = (message: MessageAnswer): ChatMessage => {
@@ -436,21 +429,9 @@ export function readStreamLanes(
       if (isFields(result) && result.ok === false) throw new ServerError("refused", 200);
       if (!isFields(result) || result.ok !== true || !isFields(result.conversation)) return null;
       const stream = result.conversation;
-      return stream.kind === "stream" &&
-        stream.groupId === groupId &&
-        isGroupKind(stream.groupKind) &&
-        typeof stream.canPost === "boolean" &&
-        typeof stream.canSend === "boolean"
-        ? {
-            value: {
-              kind: "lanes",
-              groupKind: stream.groupKind,
-              canPost: stream.canPost,
-              canSend: stream.canSend,
-            },
-            cursor: answer.cursor,
-          }
-        : null;
+      if (stream.kind !== "stream" || stream.groupId !== groupId) return null;
+      const value = parse(StreamLanes, { ...stream, kind: "lanes" });
+      return value && { value, cursor: answer.cursor };
     },
     signal,
   );

@@ -450,11 +450,7 @@ impl LiveApplicationIngress {
             .reconstruction()
             .reservation_bytes()
             .and_then(|bytes| bytes.checked_add(max_applications.checked_mul(8192)?))
-            .filter(|bytes| {
-                max_applications > 0
-                    && self.config.application_working_reserve_bytes > 0
-                    && *bytes <= self.config.aggregate_bytes
-            })
+            .filter(|bytes| max_applications > 0 && *bytes <= self.config.aggregate_bytes)
             .and_then(|bytes| u32::try_from(bytes).ok())
             .ok_or_else(|| invalid("invalid-live-settlement-budget"))?;
         Ok(SettlementAdmission {
@@ -497,8 +493,27 @@ impl LiveApplicationIngress {
 
     pub fn begin(
         &mut self,
+        request: Request,
+        connection: &ConnectionHandle,
+    ) -> Result<(), WireError> {
+        self.begin_upload(request, connection, false)
+    }
+
+    /// The client pipelines the body behind the header. Drain valid live and
+    /// owner streams before reporting a lost workspace or registration.
+    pub fn begin_framed(
+        &mut self,
+        request: Request,
+        connection: &ConnectionHandle,
+    ) -> Result<(), WireError> {
+        self.begin_upload(request, connection, true)
+    }
+
+    fn begin_upload(
+        &mut self,
         mut request: Request,
         connection: &ConnectionHandle,
+        framed: bool,
     ) -> Result<(), WireError> {
         self.service.guard_replica_request(&mut request)?;
         if !matches!(
@@ -524,12 +539,19 @@ impl LiveApplicationIngress {
         if self.uploads.len() >= self.config.max_uploads {
             return Err(overloaded());
         }
+        let mut owner_access = Ok(());
         let (metadata, registration_id, update, ranges, range_count) = if request
             .method
             .starts_with("ydoc.ownerDelivery.")
         {
-            self.service
-                .owner_delivery_connection(connection, request.workspace.as_ref())?;
+            let access = self
+                .service
+                .owner_delivery_connection(connection, request.workspace.as_ref());
+            if framed {
+                owner_access = access;
+            } else {
+                access?;
+            }
             let params = crate::rpc::owner_delivery::OwnerUpload::parse(
                 &request.method,
                 std::mem::take(&mut request.params),
@@ -560,9 +582,14 @@ impl LiveApplicationIngress {
                 0,
             )
         } else if request.method == "liveApplication.adoptOwner" {
-            let config = self
+            let (config, access) = self
                 .service
-                .owner_adoption_config(connection, request.workspace.as_ref())?;
+                .owner_adoption_upload(connection, request.workspace.as_ref())?;
+            if framed {
+                owner_access = access;
+            } else {
+                access?;
+            }
             let params: AdoptionParams =
                 serde_json::from_value(std::mem::take(&mut request.params))
                     .map_err(|_| invalid("invalid-owner-adoption-upload"))?;
@@ -664,16 +691,24 @@ impl LiveApplicationIngress {
         }) {
             return Err(invalid("invalid-live-application-bounds"));
         }
-        let registration = if matches!(&metadata, Metadata::Owner(_) | Metadata::Replica { .. }) {
-            None
-        } else {
-            Some(self.service.live_application_registration(
-                connection,
-                request.workspace.as_ref(),
-                registration_id,
-            )?)
-        };
-        let reserved = if matches!(&metadata, Metadata::Replica { .. }) {
+        let registration = owner_access.and_then(|()| match &metadata {
+            Metadata::Owner(_) | Metadata::Replica { .. } => Ok(None),
+            _ => self
+                .service
+                .live_application_registration(
+                    connection,
+                    request.workspace.as_ref(),
+                    registration_id,
+                )
+                .map(Some),
+        });
+        if !framed && let Err(error) = registration {
+            return Err(error);
+        }
+        let reserved = if registration.is_err() {
+            // Sizing a body we will discard can overflow and mask the refusal.
+            Some(0)
+        } else if matches!(&metadata, Metadata::Replica { .. }) {
             update
                 .expected
                 .checked_mul(8)
@@ -702,6 +737,7 @@ impl LiveApplicationIngress {
         let mut bytes = Vec::new();
         let mut first_seen = Vec::new();
         let admission = (|| {
+            let registration = registration?;
             let permit = Arc::new(Reservation {
                 slot: Some(
                     self.upload_slots
@@ -870,34 +906,31 @@ impl LiveApplicationIngress {
             Ok(admitted) => admitted,
             Err(error) => return Ok(Some(UploadCompletion::Refused(upload.request.id, error))),
         };
-        if let Metadata::Replica {
-            after,
-            epoch_log_floor,
-        } = admitted.metadata
-        {
-            return Ok(Some(UploadCompletion::Admitted(
-                upload.request,
-                LiveApplicationInput::Replica(Box::new(crate::rpc::replica::ReplicaInput {
-                    after,
-                    epoch_log_floor,
-                    rows: replica::decode(&upload.bytes)?,
-                    reservation: admitted.permit,
-                })),
-            )));
-        }
-        if let Metadata::Owner(params) = admitted.metadata {
-            return Ok(Some(UploadCompletion::Admitted(
-                upload.request,
-                LiveApplicationInput::Owner(Box::new(crate::rpc::owner_delivery::OwnerInput {
-                    params,
-                    bytes: upload.bytes,
-                    reservation: admitted.permit,
-                })),
-            )));
-        }
         let operation = match admitted.metadata {
-            Metadata::Replica { .. } => unreachable!("replica dispatched above"),
-            Metadata::Owner(_) => unreachable!("owner dispatched above"),
+            Metadata::Replica {
+                after,
+                epoch_log_floor,
+            } => {
+                return Ok(Some(UploadCompletion::Admitted(
+                    upload.request,
+                    LiveApplicationInput::Replica(Box::new(crate::rpc::replica::ReplicaInput {
+                        after,
+                        epoch_log_floor,
+                        rows: replica::decode(&upload.bytes)?,
+                        reservation: admitted.permit,
+                    })),
+                )));
+            }
+            Metadata::Owner(params) => {
+                return Ok(Some(UploadCompletion::Admitted(
+                    upload.request,
+                    LiveApplicationInput::Owner(Box::new(crate::rpc::owner_delivery::OwnerInput {
+                        params,
+                        bytes: upload.bytes,
+                        reservation: admitted.permit,
+                    })),
+                )));
+            }
             Metadata::Sync(policy) => LiveApplicationOperation::SyncOpen(upload.bytes, policy),
             Metadata::Apply(accepted) => {
                 let mut value = if upload.metadata_bytes.is_empty() {
@@ -1000,6 +1033,21 @@ impl LiveApplicationIngress {
     }
 }
 
+/// Consume one length-prefixed field only after the entire span is available.
+fn read_field<'a>(
+    bytes: &mut &'a [u8],
+    truncated: &'static str,
+    overflow: &'static str,
+) -> Result<&'a [u8], WireError> {
+    let prefix = bytes.first_chunk().ok_or_else(|| invalid(truncated))?;
+    let end = 4usize
+        .checked_add(u32::from_le_bytes(*prefix) as usize)
+        .ok_or_else(|| invalid(overflow))?;
+    let value = bytes.get(4..end).ok_or_else(|| invalid(truncated))?;
+    *bytes = &bytes[end..];
+    Ok(value)
+}
+
 fn invalid(message: &'static str) -> WireError {
     WireError::new(ErrorCode::InvalidParams, message)
 }
@@ -1008,145 +1056,90 @@ fn overloaded() -> WireError {
 }
 
 #[cfg(test)]
+use crate as engine;
+#[cfg(test)]
+#[path = "../tests/support/live_application.rs"]
+mod live_test_support;
+
+#[cfg(test)]
 pub(crate) mod tests {
+    pub(crate) use super::live_test_support::{config, request};
     use super::*;
-    use crate::LiveApplicationHostConfig;
-    use dohc_engine_collab::live_object_binding::LiveObjectBinding;
-    use dohc_engine_collab::live_update_application::ApplicationHostCoordinate;
-    use dohc_engine_collab::{ContentKind, DocKey, Regime, Ydoc, durable};
-    use dohc_engine_protocol::transport::{ConnectionOwner, EngineService as _, RequestContext};
-    use dohc_engine_storage::{
-        EngineStore, NoFaults, StorageError, hex_sha256, put_binary_blob_with_sha,
-    };
-    use dohc_engine_testkit::ScratchDir;
+    use dohc_engine_collab::Ydoc;
+    use dohc_engine_protocol::transport::{ConnectionOwner, EngineService as _};
+    use dohc_engine_storage::hex_sha256;
     use serde_json::json;
 
-    pub(crate) async fn fixture() -> (
-        ScratchDir,
-        Arc<EngineService>,
-        ConnectionOwner,
-        String,
-        u64,
-        LiveObjectBinding,
-    ) {
-        let scratch = ScratchDir::new().unwrap();
-        let db = scratch.path().join(".dohc/engine/engine.db");
-        std::fs::create_dir_all(db.parent().unwrap()).unwrap();
-        let mut store = EngineStore::open(&db, 0).unwrap();
-        let root_token = crate::root_binding::write_new_root_binding(scratch.path()).unwrap();
-        store.bind_root_token(&root_token, &NoFaults).unwrap();
-        dohc_engine_domain::VersionedTextStore::new(&mut store)
-            .ensure_main_version("workspace", "main", 0, &NoFaults)
-            .unwrap();
-        let baseline = Ydoc::wire().encode_full_state();
-        let binding = LiveObjectBinding {
-            workspace_id: "workspace".into(),
-            main_version_id: "main".into(),
-            object_id: "one".into(),
-            lineage_claim_id: hex_sha256(&baseline),
-            current_path: "one.md".into(),
-            selector_paths: vec!["one.md".into()],
-            restore_fence_generation: 0,
-        };
-        store.write_with(&NoFaults, |tx| {
-            tx.execute("INSERT INTO file_objects(workspace_id,object_id,created_at_ms) VALUES ('workspace','one',0)", []).unwrap();
-            put_binary_blob_with_sha(tx, &baseline, &binding.lineage_claim_id).unwrap();
-            Ok::<_, StorageError>(())
-        }).unwrap();
-        durable::ensure_marker(
-            &mut store,
-            &DocKey::new("workspace", "main", "one").unwrap(),
-            ContentKind::Plaintext,
-            Regime::Replicated,
-            &NoFaults,
-            0,
+    pub(crate) async fn fixture() -> live_test_support::Fixture {
+        live_test_support::fixture(
+            || {
+                let supervisor =
+                    Box::leak(Box::new(dohc_engine_runtime::WorkspaceSupervisor::new()));
+                EngineService::with_supervisor(supervisor)
+            },
+            EngineService::call,
         )
-        .unwrap();
-        store.write_with(&NoFaults, |tx| {
-            tx.execute("UPDATE ydoc_docs SET lineage_claim_status='exact',lineage_claim_id=?1,path='one.md'", [&binding.lineage_claim_id]).unwrap();
-            Ok::<_, StorageError>(())
-        }).unwrap();
-        drop(store);
-        let supervisor = Box::leak(Box::new(dohc_engine_runtime::WorkspaceSupervisor::new()));
-        let service = Arc::new(EngineService::with_supervisor(supervisor));
-        let response = service.call(RequestContext::unbounded(), Request { id: 1, method: "workspace.open".into(), workspace: None, deadline_ms: None, idempotency_key: None, progress: false, params: json!({ "rootDir": scratch.path(), "workspaceId": "workspace", "captureMode": "none" }) }).await.unwrap();
-        let workspace = response.response.result["workspace"]
-            .as_str()
-            .unwrap()
-            .to_owned();
-        let owner = ConnectionOwner::authenticated();
-        service
-            .provision_live_application(
-                owner.handle(),
-                LiveApplicationHostConfig {
-                    workspace: dohc_engine_protocol::wire::WorkspaceHandle(workspace.clone()),
-                    namespace: "relay-history".into(),
-                    coordinate: ApplicationHostCoordinate {
-                        host_id: "host".into(),
-                        host_epoch: 1,
-                        instance_id: "instance".into(),
-                        connection_id: "connection".into(),
-                    },
-                    max_registrations: 4,
-                },
-            )
-            .await
-            .unwrap();
-        let mut ctx = RequestContext::unbounded();
-        ctx.connection = Some(owner.handle());
-        let registration = service
-            .call(
-                ctx,
-                Request {
-                    id: 2,
-                    method: "liveApplication.register".into(),
-                    workspace: Some(dohc_engine_protocol::wire::WorkspaceHandle(
-                        workspace.clone(),
-                    )),
-                    deadline_ms: None,
-                    idempotency_key: None,
-                    progress: false,
-                    params: json!({ "binding": binding }),
-                },
-            )
-            .await
-            .unwrap();
-        let id = registration.response.result["registrationId"]
-            .as_u64()
-            .unwrap();
-        (scratch, service, owner, workspace, id, binding)
+        .await
     }
 
-    pub(crate) fn config() -> LiveApplicationIngressConfig {
-        LiveApplicationIngressConfig {
-            aggregate_bytes: 512 * 1024 * 1024,
-            application_working_reserve_bytes: 32 * 1024 * 1024,
-            max_uploads: 2,
-            upload_deadline: Duration::from_secs(30),
-        }
+    #[tokio::test]
+    async fn stale_registration_skips_sizing_a_discarded_attachment() {
+        let (_scratch, service, owner, workspace, registration, binding) = fixture().await;
+        let bytes = Ydoc::wire().plaintext_insert(0, "queued");
+        let mut header = request(&workspace, registration + 1, &binding, &bytes, &[]);
+        // Only declare the attachment. Its fourfold charge cannot fit in u32.
+        header.params["metadataByteLength"] = json!(1_usize << 30);
+        let mut ingress = LiveApplicationIngress::new(service, config()).unwrap();
+        ingress.begin_framed(header, &owner.handle()).unwrap();
+        let upload = &ingress.uploads[&3];
+        let Err(error) = &upload.admission else {
+            panic!("expected a registration refusal");
+        };
+        assert_eq!(error.code, ErrorCode::WorkspaceUnavailable);
+        assert_eq!(upload.metadata_bytes.capacity(), 0);
+        assert!(ingress.cancel(3));
     }
 
-    pub(crate) fn request(
-        workspace: &str,
-        registration: u64,
-        binding: &LiveObjectBinding,
-        bytes: &[u8],
-        ranges: &[u8],
-    ) -> Request {
-        Request {
-            id: 3,
-            method: "liveApplication.apply".into(),
-            workspace: Some(dohc_engine_protocol::wire::WorkspaceHandle(
-                workspace.into(),
-            )),
-            deadline_ms: Some(30_000),
-            idempotency_key: None,
-            progress: false,
-            params: json!({
-                "accepted": { "receipt": { "deliveryId": "delivery", "updateDigest": hex_sha256(bytes), "journalCursor": 1, "acceptingHostEpoch": 1 }, "binding": binding, "authority": { "principalKind": "owner", "principalId": "owner", "grantId": null, "grantGeneration": null }, "receivedAtMs": 0 },
-                "registrationId": registration, "rangeCount": ranges.len()/16, "rangeStreamId": 2, "rangeDigest": hex_sha256(ranges), "updateStreamId": 1, "updateByteLength": bytes.len(),
-            }),
-        }
+    #[tokio::test]
+    async fn unavailable_owner_drains_framed_input_without_reserving_the_body() {
+        let (_scratch, service, owner, workspace, registration, binding) = fixture().await;
+        let bytes = Ydoc::wire().plaintext_insert(0, "queued owner row");
+        let mut row = request(&workspace, registration, &binding, &bytes, &[]);
+        row.method = "ydoc.ownerDelivery.putCommittedRow".into();
+        row.params = json!({
+            "binding": binding, "cursor": 1, "streamId": 1,
+            "byteLength": bytes.len(), "digest": hex_sha256(&bytes),
+        });
+        // This host has a live registration but no ordinary owner connection.
+        let mut ingress = LiveApplicationIngress::new(service, config()).unwrap();
+        let error = ingress.begin(row.clone(), &owner.handle()).unwrap_err();
+        assert_eq!(error.code, ErrorCode::WorkspaceUnavailable);
+        ingress.begin_framed(row, &owner.handle()).unwrap();
+        assert_eq!(
+            ingress.budget.available_permits(),
+            ingress.config.aggregate_bytes
+        );
+        assert_eq!(
+            ingress.upload_slots.available_permits(),
+            ingress.config.max_uploads
+        );
+        ingress
+            .start(BlobStart {
+                request_id: 3,
+                stream_id: 1,
+                total_bytes: Some(bytes.len() as u64),
+                sha256: Some(hex_sha256(&bytes)),
+            })
+            .unwrap();
+        assert!(ingress.chunk(1, false, &bytes[..1]).unwrap().is_none());
+        assert_eq!(ingress.uploads[&3].bytes.capacity(), 0);
+        let Some(UploadCompletion::Refused(3, refusal)) =
+            ingress.chunk(1, true, &bytes[1..]).unwrap()
+        else {
+            panic!("expected the original owner refusal");
+        };
+        assert_eq!(refusal, error);
+        assert!(ingress.uploads.is_empty());
     }
 
     #[tokio::test]

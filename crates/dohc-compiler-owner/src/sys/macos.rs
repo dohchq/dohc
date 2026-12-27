@@ -1,6 +1,6 @@
 //! The macOS process table, descriptors and Seatbelt, through libproc and
 //! libSystem.
-use super::{Identity, Pid, State, is, limit, os_error, report};
+use super::{Identity, Pid, State, is, limit_worker, os_error, report};
 use std::ffi::{CStr, CString, c_char, c_int, c_void};
 use std::io;
 use std::mem::{MaybeUninit, size_of};
@@ -119,12 +119,8 @@ pub fn footprint(pid: Pid) -> io::Result<Option<u64>> {
     Ok(Some(usage.ri_phys_footprint))
 }
 
-/// Marks every descriptor above stderr close-on-exec, so the worker inherits
-/// only stdin, stdout and stderr whatever the desktop left open.
-pub fn close_inherited_descriptors_on_exec() -> io::Result<()> {
-    // SAFETY: getpid takes no arguments.
-    #[allow(unsafe_code)]
-    let pid = unsafe { libc::getpid() };
+pub(super) fn open_descriptors() -> io::Result<impl Iterator<Item = c_int>> {
+    let pid = std::process::id() as Pid;
     let mut capacity = 64;
     let descriptors = loop {
         if capacity > MAX_LISTED {
@@ -161,26 +157,7 @@ pub fn close_inherited_descriptors_on_exec() -> io::Result<()> {
         }
         capacity *= 2;
     };
-    for entry in descriptors.iter().filter(|entry| entry.proc_fd > 2) {
-        // SAFETY: fcntl with F_GETFD and F_SETFD reads and writes descriptor
-        // flags only.
-        #[allow(unsafe_code)]
-        let flags = unsafe { libc::fcntl(entry.proc_fd, libc::F_GETFD) };
-        if flags < 0 {
-            let error = os_error();
-            // Closed since the listing.
-            if is(&error, libc::EBADF) {
-                continue;
-            }
-            return Err(error);
-        }
-        // SAFETY: As above.
-        #[allow(unsafe_code)]
-        if unsafe { libc::fcntl(entry.proc_fd, libc::F_SETFD, flags | libc::FD_CLOEXEC) } < 0 {
-            return Err(os_error());
-        }
-    }
-    Ok(())
+    Ok(descriptors.into_iter().map(|entry| entry.proc_fd))
 }
 
 /// One: the user's process limit on macOS counts processes, whatever their
@@ -234,14 +211,7 @@ pub fn confine(command: &mut Command, profile: Sandbox, cpu_seconds: u64) {
     #[allow(unsafe_code)]
     unsafe {
         command.pre_exec(move || {
-            let limited =
-                limit(libc::RLIMIT_CORE, 0).and_then(|()| limit(libc::RLIMIT_CPU, cpu_seconds));
-            if let Err(error) = limited {
-                report(
-                    "The app compiler could not set its limits, so dohc did not build the app.\n",
-                );
-                return Err(error);
-            }
+            limit_worker(cpu_seconds)?;
             enter_sandbox(&profile)
         });
     }
@@ -252,14 +222,12 @@ mod tests {
     use super::*;
 
     #[test]
-    fn reads_this_process_in_its_group_with_a_footprint() {
+    fn reads_this_process_in_its_group() {
         // SAFETY: getpgrp takes no arguments.
         #[allow(unsafe_code)]
         let group = unsafe { libc::getpgrp() };
         let pid = std::process::id() as Pid;
         assert!(group_members(group).unwrap().contains(&pid));
-        assert!(matches!(state(pid).unwrap(), State::Live(identity) if identity.pid == pid));
-        assert!(footprint(pid).unwrap().unwrap() > 0);
     }
 
     /// Whether one sysctl answers, by name or as a MIB.

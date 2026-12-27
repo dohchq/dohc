@@ -45,18 +45,6 @@ export type ExcalidrawPresenceBinding = {
   destroy(): Promise<void>;
 };
 
-type PresenceScheduler = {
-  now(): number;
-  schedule(callback: () => void, delayMs: number): unknown;
-  cancel(handle: unknown): void;
-};
-
-const defaultScheduler: PresenceScheduler = {
-  now: () => Date.now(),
-  schedule: (callback, delayMs) => globalThis.setTimeout(callback, delayMs),
-  cancel: (handle) => globalThis.clearTimeout(handle as ReturnType<typeof setTimeout>),
-};
-
 export function excalidrawPresenceTopic(input: {
   workspaceId: string;
   versionId: string;
@@ -164,12 +152,10 @@ export function bindExcalidrawPresence(options: {
   clientId: string;
   displayName: string;
   getApi: () => ExcalidrawImperativeAPI | null;
-  scheduler?: PresenceScheduler;
 }): ExcalidrawPresenceBinding {
-  const scheduler = options.scheduler ?? defaultScheduler;
   let destroyed = false;
   let pendingPointer: ExcalidrawPointerUpdate | null = null;
-  let pointerTimer: unknown | null = null;
+  let pointerTimer: ReturnType<typeof setTimeout> | null = null;
   let lastPointerAt = Number.NEGATIVE_INFINITY;
   let lastSelection: CleanSelection = {};
 
@@ -205,7 +191,7 @@ export function bindExcalidrawPresence(options: {
     if (destroyed || !update) return;
     const pointer = cleanPointer(update.pointer);
     if (!pointer) return;
-    lastPointerAt = scheduler.now();
+    lastPointerAt = Date.now();
     try {
       binding.awareness.setLocalState({
         ...binding.awareness.getLocalState(),
@@ -221,14 +207,14 @@ export function bindExcalidrawPresence(options: {
     updatePointer(update) {
       if (destroyed || !cleanPointer(update.pointer)) return;
       pendingPointer = update;
-      const elapsed = scheduler.now() - lastPointerAt;
+      const elapsed = Date.now() - lastPointerAt;
       if (elapsed >= CURSOR_PUBLISH_MS) {
-        if (pointerTimer !== null) scheduler.cancel(pointerTimer);
+        if (pointerTimer !== null) clearTimeout(pointerTimer);
         publishPointer();
         return;
       }
       if (pointerTimer === null) {
-        pointerTimer = scheduler.schedule(publishPointer, CURSOR_PUBLISH_MS - elapsed);
+        pointerTimer = setTimeout(publishPointer, CURSOR_PUBLISH_MS - elapsed);
       }
     },
     updateSelection(selectedElementIds) {
@@ -246,7 +232,7 @@ export function bindExcalidrawPresence(options: {
     destroy() {
       if (destroyed) return Promise.resolve();
       destroyed = true;
-      if (pointerTimer !== null) scheduler.cancel(pointerTimer);
+      if (pointerTimer !== null) clearTimeout(pointerTimer);
       pointerTimer = null;
       pendingPointer = null;
       binding.awareness.off("change", renderCollaborators);

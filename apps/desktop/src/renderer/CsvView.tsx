@@ -19,6 +19,7 @@ import type { ReportButtonError } from "./collections/useAutomationButtons";
 import { useInWidget, WidgetMenuItems } from "./canvas/WidgetSettings";
 import { ViewActions, ViewModes } from "./fileInspectorUi";
 import { EMPTY_ART } from "./workbench/EmptyArt";
+import { isNormalizedRelativePath } from "@dohc/workspace-contracts/collection-values";
 import { extensionOf } from "./path";
 import type { SharedLocalDocument } from "./sharedLocalDocument";
 import {
@@ -48,7 +49,7 @@ function deriveImportTarget(sourcePath: string): { dbPath: string; tableName: st
   return { dbPath: `${dir}${base}.sqlite`, tableName };
 }
 
-import { MAX_CSV_PREVIEW_ROWS, detectCsvBound } from "./offers/csvBound";
+const MAX_CSV_PREVIEW_ROWS = 500;
 
 // Imports running now, by workspace and file, so a header click and a stored
 // Try again never import one file twice at once, and every view of the file
@@ -576,7 +577,7 @@ export function CsvView({
   localBuffer: SharedLocalDocument;
   // Where the file comes from. Only a workspace's own CSV is offered Import
   // on its preview's bound.
-  csvSource?: "workspace-file" | "received-share" | "dataset";
+  csvSource?: "workspace-file" | "received-share";
   onShare?: () => void;
   // A failed import is a toast and a Notices row, and a finished one a toast
   // with Undo.
@@ -634,8 +635,8 @@ export function CsvView({
   // edits; table mode owns the row model, serializes only for persistence, and
   // recognizes that serialized draft identity instead of parsing its own output.
   const [grid, setGrid] = useState(() => {
-    const initial = delimitedTextCodec.parse(draft.draft, delimiter);
-    return { rows: initial, columns: csvColumns(initial) };
+    const initial = parseDelimitedRows(draft.draft, delimiter);
+    return { ...initial, columns: csvColumns(initial.rows) };
   });
   const rows = grid.rows;
   const rowsRef = useRef(rows);
@@ -646,6 +647,7 @@ export function CsvView({
   const showRows = useCallback((nextRows: string[][], editedColumn?: number) => {
     rowsRef.current = nextRows;
     setGrid((shown) => ({
+      ...shown,
       rows: nextRows,
       columns:
         editedColumn !== undefined && editedColumn < shown.columns.length
@@ -676,8 +678,20 @@ export function CsvView({
   const tableDraftIdentity = useRef<{
     text: string;
     delimiter: "," | "\t";
+    newline: string;
     rowOffsets?: number[];
-  }>({ text: draft.draft, delimiter });
+  }>({ text: draft.draft, delimiter, newline: grid.newline });
+
+  const loadTable = useCallback(
+    (text: string) => {
+      const { rows, newline } = parseDelimitedRows(text, delimiter);
+      tableDraftIdentity.current = { text, delimiter, newline };
+      retirePendingUndos();
+      rowsRef.current = rows;
+      setGrid({ rows, newline, columns: csvColumns(rows) });
+    },
+    [delimiter, retirePendingUndos],
+  );
 
   useEffect(() => {
     if (raw) return;
@@ -689,32 +703,22 @@ export function CsvView({
     const text = draftRef.current.getDraft();
     const identity = tableDraftIdentity.current;
     if (identity.text === text && identity.delimiter === delimiter) return;
-    const nextRows = delimitedTextCodec.parse(text, delimiter);
-    tableDraftIdentity.current = { text, delimiter };
-    retirePendingUndos();
-    showRows(nextRows);
-  }, [delimiter, draft.draft, raw, retirePendingUndos, showRows]);
+    loadTable(text);
+  }, [delimiter, draft.draft, raw, loadTable]);
 
-  // The import reads the file in main, not this preview, so the offer needs
-  // only its count, its source, and a way to open the database.
   const offer =
-    onOpenPath && csvSource
-      ? detectCsvBound({
-          workspaceId,
-          path,
-          totalRows: Math.max(0, rows.length - 1),
-          source: csvSource,
-          complete: !truncated,
-        })
-      : null;
-
-  const columnName = useCallback(function columnName(index: number): string {
-    return index === 0 ? "column" : `column_${index + 1}`;
-  }, []);
+    onOpenPath &&
+    !locked &&
+    csvSource === "workspace-file" &&
+    rows.length > MAX_CSV_PREVIEW_ROWS + 1 &&
+    isNormalizedRelativePath(path) &&
+    path.split("/")[0]?.toLowerCase() !== "shared-with-me" &&
+    /\.csv$/i.test(path);
 
   const setRows = useCallback(
     (nextRows: string[][], changedRowIndex?: number, editedColumn?: number) => {
       const previous = tableDraftIdentity.current;
+      const { newline } = previous;
       let rowOffsets = previous.rowOffsets;
       let nextDraft: string;
       if (
@@ -726,7 +730,8 @@ export function CsvView({
       ) {
         const start = rowOffsets[changedRowIndex]!;
         const end =
-          rowOffsets[changedRowIndex + 1]! - (changedRowIndex < nextRows.length - 1 ? 1 : 0);
+          rowOffsets[changedRowIndex + 1]! -
+          (changedRowIndex < nextRows.length - 1 ? newline.length : 0);
         const row = stringifyDelimitedRow(nextRows[changedRowIndex]!, delimiter);
         nextDraft = [previous.text.slice(0, start), row, previous.text.slice(end)].join("");
         const delta = row.length - (end - start);
@@ -735,9 +740,11 @@ export function CsvView({
         }
       } else {
         rowOffsets = [];
-        nextDraft = delimitedTextCodec.serialize(nextRows, delimiter, rowOffsets);
+        const bom = previous.text.startsWith("\uFEFF") ? "\uFEFF" : "";
+        nextDraft = stringifyDelimitedRows(nextRows, delimiter, newline, rowOffsets, bom);
+        if (nextRows.length && previous.text.endsWith("\n")) nextDraft += newline;
       }
-      tableDraftIdentity.current = { text: nextDraft, delimiter, rowOffsets };
+      tableDraftIdentity.current = { text: nextDraft, delimiter, newline, rowOffsets };
       showRows(nextRows, editedColumn);
       draftRef.current.setDraft(nextDraft);
     },
@@ -780,7 +787,7 @@ export function CsvView({
       return;
     }
     const width = columnCountFor(nextRows);
-    const newHeader = columnName(width);
+    const newHeader = `column_${width + 1}`;
     const next = nextRows.map((row, index) => {
       const cells = [...row];
       while (cells.length < width) cells.push("");
@@ -788,7 +795,7 @@ export function CsvView({
       return cells;
     });
     setRows(next);
-  }, [columnName, retirePendingUndos, setRows]);
+  }, [retirePendingUndos, setRows]);
 
   const deleteRow = useCallback(
     (rowIndex: number) => {
@@ -934,13 +941,10 @@ export function CsvView({
         return;
       }
       const text = draftRef.current.getDraft();
-      const nextRows = delimitedTextCodec.parse(text, delimiter);
-      tableDraftIdentity.current = { text, delimiter };
-      retirePendingUndos();
-      showRows(nextRows);
+      loadTable(text);
       setRaw(false);
     },
-    [delimiter, raw, retirePendingUndos, showRows],
+    [raw, retirePendingUndos, loadTable],
   );
 
   // The tab row's Import and the preview bound's run this one import.
@@ -1164,41 +1168,28 @@ export function CsvTable(props: {
   );
 }
 
-// How many rows the preview shows. With a CSV offer it ends in Import to
-// SQLite, which runs the tab row's import and is busy as that button is;
-// without one it names the way to the rest.
-export function CsvPreviewBound(props: {
-  rowCount: number;
-  importing?: boolean;
-  onImport?: () => void;
-}) {
-  if (!props.onImport) {
-    return (
-      <p data-testid="csv-preview-bound" className="mb-0 mt-2 text-[12px] text-subtle">
-        Showing the first {MAX_CSV_PREVIEW_ROWS} of {props.rowCount} rows. Import to SQLite to work
-        with all of them.
-      </p>
-    );
-  }
+function CsvPreviewBound(props: { rowCount: number; importing?: boolean; onImport?: () => void }) {
   return (
     <p
       data-testid="csv-preview-bound"
       className="mb-0 mt-2 flex items-center gap-2 text-[12px] text-subtle"
     >
       Showing the first {MAX_CSV_PREVIEW_ROWS} of {props.rowCount} rows.
-      <SecondaryButton
-        size="row"
-        data-testid="csv-bound-import"
-        aria-busy={props.importing || undefined}
-        onClick={props.onImport}
-      >
-        {props.importing ? (
-          <LoaderCircle size={12} aria-hidden className="animate-spin" />
-        ) : (
-          <Database size={12} aria-hidden />
-        )}
-        Import to SQLite
-      </SecondaryButton>
+      {props.onImport && (
+        <SecondaryButton
+          size="row"
+          data-testid="csv-bound-import"
+          aria-busy={props.importing || undefined}
+          onClick={props.onImport}
+        >
+          {props.importing ? (
+            <LoaderCircle size={12} aria-hidden className="animate-spin" />
+          ) : (
+            <Database size={12} aria-hidden />
+          )}
+          Import to SQLite
+        </SecondaryButton>
+      )}
     </p>
   );
 }
@@ -1254,14 +1245,16 @@ function delimiterForPath(path: string): "," | "\t" {
   return ext === "tsv" || ext === "tab" ? "\t" : ",";
 }
 
-function parseDelimitedRows(text: string, delimiter: "," | "\t"): string[][] {
+function parseDelimitedRows(text: string, delimiter: "," | "\t") {
+  let newline: string | undefined;
   const rows: string[][] = [];
   let row: string[] = [];
   let cell = "";
   let quoted = false;
   let cellStarted = false;
 
-  for (let index = 0; index < text.length; index += 1) {
+  const start = text.startsWith("\uFEFF") ? 1 : 0;
+  for (let index = start; index < text.length; index += 1) {
     const char = text[index];
     if (quoted) {
       if (char === '"' && text[index + 1] === '"') {
@@ -1277,7 +1270,7 @@ function parseDelimitedRows(text: string, delimiter: "," | "\t"): string[][] {
       continue;
     }
 
-    if (char === '"') {
+    if (char === '"' && !cellStarted) {
       quoted = true;
       cellStarted = true;
     } else if (char === delimiter) {
@@ -1285,6 +1278,7 @@ function parseDelimitedRows(text: string, delimiter: "," | "\t"): string[][] {
       cell = "";
       cellStarted = false;
     } else if (char === "\n") {
+      newline ??= text[index - 1] === "\r" ? "\r\n" : "\n";
       row.push(cell);
       rows.push(row);
       row = [];
@@ -1300,7 +1294,7 @@ function parseDelimitedRows(text: string, delimiter: "," | "\t"): string[][] {
     row.push(cell);
     rows.push(row);
   }
-  return rows;
+  return { rows, newline: newline ?? "\n" };
 }
 
 function stringifyDelimitedRow(row: string[], delimiter: "," | "\t"): string {
@@ -1316,23 +1310,23 @@ function stringifyDelimitedRow(row: string[], delimiter: "," | "\t"): string {
 function stringifyDelimitedRows(
   rows: string[][],
   delimiter: "," | "\t",
-  rowOffsets?: number[],
+  newline: string,
+  rowOffsets: number[],
+  bom: string,
 ): string {
-  let position = 0;
-  return rows
-    .map((row, index) => {
-      const serialized = stringifyDelimitedRow(row, delimiter);
-      if (rowOffsets && index <= MAX_CSV_PREVIEW_ROWS) {
-        rowOffsets[index] = position;
-        position += serialized.length + (index < rows.length - 1 ? 1 : 0);
-        rowOffsets[index + 1] = position;
-      }
-      return serialized;
-    })
-    .join("\n");
+  let position = bom.length;
+  return (
+    bom +
+    rows
+      .map((row, index) => {
+        const serialized = stringifyDelimitedRow(row, delimiter);
+        if (index <= MAX_CSV_PREVIEW_ROWS) {
+          rowOffsets[index] = position;
+          position += serialized.length + (index < rows.length - 1 ? newline.length : 0);
+          rowOffsets[index + 1] = position;
+        }
+        return serialized;
+      })
+      .join(newline)
+  );
 }
-
-export const delimitedTextCodec = {
-  parse: parseDelimitedRows,
-  serialize: stringifyDelimitedRows,
-};

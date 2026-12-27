@@ -2,12 +2,8 @@
 //!
 //! Produces a deterministic, order-stable projection of a workspace's version
 //! graph, active version, moment order, and per-version snapshots (by blob
-//! hash) — the comparison surface a TS-vs-Rust differential asserts on. Ids
-//! that carry identity are
-//! caller-supplied in the operation traces, so the capture is fully
-//! deterministic and can be compared to a golden fixture without ID
-//! substitution. A live TS runner would additionally apply N7 structural ID
-//! substitution — noted in the PR as a follow-up.
+//! hash). The operation trace supplies stable IDs, so the result can be
+//! compared directly with the golden fixture.
 
 use crate::error::DomainError;
 use crate::records::{ListMomentsQuery, VersionKind, VersionRecord};

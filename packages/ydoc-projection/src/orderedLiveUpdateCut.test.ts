@@ -33,7 +33,6 @@ import * as Y from "yjs";
 import {
   validateOrderedLiveUpdateCut,
   type OrderedLiveUpdateCutFailureStage,
-  type OrderedLiveUpdateCutFinalizeResult,
   type OrderedLiveUpdateCutPolicy,
   type OrderedLiveUpdateCutRefusal,
   type OrderedLiveUpdateCutResult,
@@ -66,14 +65,14 @@ function accepted(result: OrderedLiveUpdateCutResult) {
 }
 
 function refused(
-  result: OrderedLiveUpdateCutResult | OrderedLiveUpdateCutFinalizeResult,
-  reason?: OrderedLiveUpdateCutRefusal["reason"],
-  stage?: OrderedLiveUpdateCutFailureStage,
+  result: OrderedLiveUpdateCutResult,
+  reason: OrderedLiveUpdateCutRefusal["reason"],
+  stage: OrderedLiveUpdateCutFailureStage,
 ): OrderedLiveUpdateCutRefusal {
   expect(result.kind).toBe("refused");
   if (result.kind !== "refused") throw new Error("accepted unexpectedly");
-  if (reason !== undefined) expect(result.reason).toBe(reason);
-  if (stage !== undefined) expect(result.stage).toEqual(stage);
+  expect(result.reason).toBe(reason);
+  expect(result.stage).toEqual(stage);
   return result;
 }
 
@@ -248,9 +247,7 @@ function slicedStringResend(
   offset: number,
   overrides: Partial<{
     origin: Y.ID | null;
-    rightOrigin: Y.ID | null;
     parent: ConstructorParameters<typeof Y.Item>[5];
-    parentSub: string | null;
   }> = {},
 ): Uint8Array {
   const clock = original.id.clock + offset;
@@ -260,9 +257,9 @@ function slicedStringResend(
       null,
       overrides.origin === undefined ? Y.createID(original.id.client, clock - 1) : overrides.origin,
       null,
-      overrides.rightOrigin === undefined ? original.rightOrigin : overrides.rightOrigin,
+      original.rightOrigin,
       overrides.parent === undefined ? null : overrides.parent,
-      overrides.parentSub === undefined ? null : overrides.parentSub,
+      null,
       new Y.ContentString(original.content.str.slice(offset)),
     ),
   ]);
@@ -490,28 +487,13 @@ describe("validateOrderedLiveUpdateCut", () => {
 
   it("refuses a replay conflict that ordinary Yjs integration would discard", () => {
     const checkpoint = updateWithText("same");
-    const first = Y.decodeUpdate(checkpoint).structs.find(
-      (struct): struct is Y.Item => struct instanceof Y.Item,
-    );
-    expect(first).toBeDefined();
-    if (first === undefined) return;
-    const conflict = new Y.Item(
-      Y.createID(first.id.client, first.id.clock),
-      null,
-      first.origin,
-      null,
-      first.rightOrigin,
-      first.parent,
-      first.parentSub,
-      new Y.ContentString("different"),
-    );
     refused(
       validateOrderedLiveUpdateCut(
         {
           mode: "journal-candidate",
           checkpoint,
           suffix: [],
-          candidate: makeStructUpdate(first.id.client, first.id.clock, [conflict]),
+          candidate: replacementItemUpdate(checkpoint, new Y.ContentString("different")),
         },
         highPolicy(),
       ),

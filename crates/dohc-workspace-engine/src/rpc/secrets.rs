@@ -1,8 +1,7 @@
 use crate::EngineService;
 use crate::rpc::error::map_runtime;
-use crate::rpc::history::MOMENTS_PAGE_BYTE_BUDGET;
 use crate::rpc::reads::VersionPathParams;
-use crate::rpc::reads::byte_budget_cut_serialized;
+use crate::rpc::reads::listing_cut;
 use crate::rpc::request::OperationCancellation;
 use crate::rpc::request::after_landing;
 use crate::rpc::request::now_ms;
@@ -60,6 +59,14 @@ struct SecretsRecordedParams {
     workspace_id: String,
     path: String,
     text: String,
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+struct SecretsSetAsideParams {
+    workspace_id: String,
+    version_id: String,
+    path: String,
 }
 
 #[derive(Deserialize)]
@@ -166,6 +173,66 @@ pub(super) fn secret_moment_json(moment: &SecretMomentRecord) -> Value {
     })
 }
 
+enum KeyLoadErrors {
+    Detailed,
+    Unavailable,
+}
+
+fn key_unavailable() -> WireError {
+    WireError::new(ErrorCode::Internal, "secret key unavailable")
+}
+
+async fn load_secret_key(
+    cancellation: &OperationCancellation,
+    open: &OpenWorkspace,
+    operation: &str,
+    errors: KeyLoadErrors,
+) -> Result<Option<dohc_engine_crypto::SecretDataKey>, WireError> {
+    let held = open.actor.location();
+    let key_task =
+        tokio::task::spawn_blocking(move || dohc_engine_crypto::load_key_file(held.folder()));
+    let loaded = tokio::select! {
+        biased;
+        () = cancellation.token.cancelled() => return Err(cancellation.interruption(operation)),
+        loaded = key_task => loaded,
+    };
+    match (loaded, errors) {
+        (Ok(Ok(key)), _) => Ok(key),
+        (_, KeyLoadErrors::Unavailable) => Err(key_unavailable()),
+        (Err(_), _) => Err(WireError::new(ErrorCode::Internal, "key-corrupt")),
+        (Ok(Err(error)), _) => Err(map_runtime(RuntimeError::Domain(DomainError::Crypto(
+            error,
+        )))),
+    }
+}
+
+/// Materialize and recorded report the same error for a failed load and for
+/// protected History whose key is missing. An empty workspace needs no key.
+async fn read_history_key(
+    cancellation: &OperationCancellation,
+    open: &OpenWorkspace,
+    operation: &str,
+) -> Result<Option<dohc_engine_crypto::SecretDataKey>, WireError> {
+    let key = load_secret_key(
+        cancellation,
+        open,
+        &format!("{operation} (key load)"),
+        KeyLoadErrors::Unavailable,
+    )
+    .await?;
+    if key.is_none()
+        && EngineService::read_under_ctx(
+            cancellation,
+            operation,
+            open.actor.secret_state_exists(open.workspace_id.clone()),
+        )
+        .await?
+    {
+        return Err(key_unavailable());
+    }
+    Ok(key)
+}
+
 impl EngineService {
     pub(super) async fn secrets_list(
         &self,
@@ -186,7 +253,7 @@ impl EngineService {
             open.actor.list_secret_files_page(
                 open.workspace_id.clone(),
                 params.version_id,
-                params.after_path.clone(),
+                params.after_path,
                 limit + 1,
             ),
         )
@@ -207,13 +274,7 @@ impl EngineService {
                 })
             })
             .collect();
-        let included = byte_budget_cut_serialized(&row_values, MOMENTS_PAGE_BYTE_BUDGET);
-        if included == 0 && !row_values.is_empty() {
-            return Err(WireError::new(
-                ErrorCode::Internal,
-                "a listing row exceeds the response frame budget",
-            ));
-        }
+        let included = listing_cut(&row_values)?;
         let byte_truncated = included < row_values.len();
         let next_after_path = (has_more || byte_truncated)
             .then(|| secrets[..included].last().map(|stat| stat.path.clone()))
@@ -252,18 +313,8 @@ impl EngineService {
         operation: &'static str,
         before_mint: impl std::future::Future<Output = Result<(), WireError>>,
     ) -> Result<(dohc_engine_crypto::SecretDataKey, bool), WireError> {
-        let held = open.actor.location();
-        let key_task =
-            tokio::task::spawn_blocking(move || dohc_engine_crypto::load_key_file(held.folder()));
-        let loaded = tokio::select! {
-            biased;
-            () = cancellation.token.cancelled() => {
-                return Err(cancellation.interruption(operation));
-            }
-            loaded = key_task => loaded
-                .map_err(|_| WireError::new(ErrorCode::Internal, "key-corrupt"))?
-                .map_err(|error| map_runtime(RuntimeError::Domain(DomainError::Crypto(error))))?,
-        };
+        let loaded =
+            load_secret_key(cancellation, open, operation, KeyLoadErrors::Detailed).await?;
         if let Some(key) = loaded {
             return Ok((key, false));
         }
@@ -301,7 +352,7 @@ impl EngineService {
         let params: SecretsWriteParams = parse(params)?;
         let open = self.open(handle.as_ref())?;
         validate_workspace_param(Some(&params.workspace_id), &open.workspace_id)?;
-        let path = params.path.clone();
+        let path = params.path;
         let text = params.text;
         if text.len() > dohc_engine_domain::MAX_SECRET_FILE_BYTES {
             return Err(WireError::new(
@@ -385,7 +436,6 @@ impl EngineService {
         let params: SecretsDeleteParams = parse(params)?;
         let open = self.open(handle.as_ref())?;
         validate_workspace_param(Some(&params.workspace_id), &open.workspace_id)?;
-        let path = params.path.clone();
         let origin = validated_origin(Some(&params.origin))?;
         validate_metadata_fields(params.summary.as_deref(), params.correlation_id.as_deref())?;
         let cancellation = OperationCancellation::new(ctx);
@@ -396,7 +446,7 @@ impl EngineService {
                 SecretDelete {
                     workspace_id: open.workspace_id.clone(),
                     version_id: params.version_id,
-                    path,
+                    path: params.path,
                     moment_id: params.moment_id,
                     metadata_origin: origin,
                     metadata_summary: params.summary,
@@ -444,7 +494,6 @@ impl EngineService {
         let params: SecretsMomentsListParams = parse(params)?;
         let open = self.open(handle.as_ref())?;
         validate_workspace_param(Some(&params.workspace_id), &open.workspace_id)?;
-        let path = params.path.clone();
         let cancellation = OperationCancellation::new(ctx);
         let limit = params.limit.unwrap_or(200).clamp(1, 500);
         let mut page = Self::read_under_ctx(
@@ -453,20 +502,14 @@ impl EngineService {
             open.actor.list_secret_moments(
                 open.workspace_id.clone(),
                 params.version_id,
-                path,
+                params.path,
                 params.before_moment_order,
                 limit,
             ),
         )
         .await?;
         let rows: Vec<Value> = page.moments.iter().map(secret_moment_json).collect();
-        let included = byte_budget_cut_serialized(&rows, MOMENTS_PAGE_BYTE_BUDGET);
-        if included == 0 && !rows.is_empty() {
-            return Err(WireError::new(
-                ErrorCode::Internal,
-                "a listing row exceeds the response frame budget",
-            ));
-        }
+        let included = listing_cut(&rows)?;
         if included < rows.len() {
             page.next_before_moment_order = page.moments[..included]
                 .last()
@@ -539,19 +582,13 @@ impl EngineService {
         )
         .await?;
         let key = if has_state {
-            let held = open.actor.location();
-            let key_task = tokio::task::spawn_blocking(move || {
-                dohc_engine_crypto::load_key_file(held.folder())
-            });
-            let loaded = tokio::select! {
-                biased;
-                () = cancellation.token.cancelled() => {
-                    return Err(cancellation.interruption("secrets.compare (key load)"));
-                }
-                loaded = key_task => loaded
-                    .map_err(|_| WireError::new(ErrorCode::Internal, "key-corrupt"))?
-                    .map_err(|error| map_runtime(RuntimeError::Domain(DomainError::Crypto(error))))?,
-            };
+            let loaded = load_secret_key(
+                &cancellation,
+                &open,
+                "secrets.compare (key load)",
+                KeyLoadErrors::Detailed,
+            )
+            .await?;
             Some(loaded.ok_or_else(|| WireError::new(ErrorCode::Internal, "key-corrupt"))?)
         } else {
             None
@@ -585,13 +622,7 @@ impl EngineService {
                 })
             })
             .collect();
-        let included = byte_budget_cut_serialized(&rows, MOMENTS_PAGE_BYTE_BUDGET);
-        if included == 0 && !rows.is_empty() {
-            return Err(WireError::new(
-                ErrorCode::Internal,
-                "a listing row exceeds the response frame budget",
-            ));
-        }
+        let included = listing_cut(&rows)?;
         let byte_truncated = included < rows.len();
         let next_after_path = if byte_truncated {
             page.entries[..included]
@@ -625,13 +656,12 @@ impl EngineService {
         validate_workspace_param(Some(&params.workspace_id), &open.workspace_id)?;
         let origin = validated_origin(Some(&params.origin))?;
         validate_metadata_fields(params.summary.as_deref(), params.correlation_id.as_deref())?;
-        let path = params.path.clone();
         let cancellation = OperationCancellation::new(ctx);
         for (operation, version_id) in [
             ("secrets.apply (source version)", &params.source_version_id),
             ("secrets.apply (target version)", &params.target_version_id),
         ] {
-            let validation = Self::read_under_ctx(
+            Self::read_under_ctx(
                 &cancellation,
                 operation,
                 open.actor.list_secret_files_page(
@@ -641,27 +671,15 @@ impl EngineService {
                     1,
                 ),
             )
-            .await;
-            match validation {
-                Ok(_) => {}
-                Err(error) if error.message == "invalid-version" => {
-                    return Err(WireError::new(ErrorCode::InvalidParams, "invalid-version"));
-                }
-                Err(error) => return Err(error),
-            }
+            .await?;
         }
-        let held = open.actor.location();
-        let key_task =
-            tokio::task::spawn_blocking(move || dohc_engine_crypto::load_key_file(held.folder()));
-        let key = tokio::select! {
-            biased;
-            () = cancellation.token.cancelled() => {
-                return Err(cancellation.interruption("secrets.apply (key load)"));
-            }
-            loaded = key_task => loaded
-                .map_err(|_| WireError::new(ErrorCode::Internal, "key-corrupt"))?
-                .map_err(|error| map_runtime(RuntimeError::Domain(DomainError::Crypto(error))))?,
-        };
+        let key = load_secret_key(
+            &cancellation,
+            &open,
+            "secrets.apply (key load)",
+            KeyLoadErrors::Detailed,
+        )
+        .await?;
         let Some(key) = key else {
             let has_state = Self::read_under_ctx(
                 &cancellation,
@@ -679,7 +697,7 @@ impl EngineService {
             .apply_secret_file(
                 open.root.clone(),
                 open.workspace_id.clone(),
-                path,
+                params.path,
                 params.source_version_id,
                 params.target_version_id,
                 params.moment_id,
@@ -711,14 +729,13 @@ impl EngineService {
         validate_workspace_param(Some(&params.workspace_id), &open.workspace_id)?;
         let origin = validated_origin(Some(&params.origin))?;
         validate_metadata_fields(params.summary.as_deref(), params.correlation_id.as_deref())?;
-        let path = params.path.clone();
         let cancellation = OperationCancellation::new(ctx);
         let result = open
             .actor
             .restore_secret_file(
                 open.root.clone(),
                 open.workspace_id.clone(),
-                path,
+                params.path,
                 params.before_moment_id,
                 params.moment_id,
                 origin,
@@ -748,12 +765,7 @@ impl EngineService {
         params: Value,
     ) -> Result<Value, WireError> {
         let params: VersionPathParams = parse(params)?;
-        // Normalize once and use the normalized spelling everywhere: the
-        // policy stable-decodes percent disguises (%2eenv classifies as.
-        // Env), and querying with the raw spelling would answer "absent
-        // secret" for a real one. This also runs the fail-closed secret
-        // gate up front, before any state-dependent branch, so the error
-        // surface is identical across key states.
+        // Classify the path before checking workspace or key state.
         if dohc_engine_files::policy::classify_engine_file_path(&params.path)
             != dohc_engine_files::policy::PathClassification::Secret
         {
@@ -762,12 +774,8 @@ impl EngineService {
                 "not a secret path",
             ));
         }
-        // Query verbatim: the domain stores the spelling the write
-        // carried, and a path secrets.list returns must materialize
-        // verbatim — rewriting to the normalized spelling would orphan
-        // stored tips (the classification above still uses it, so the
-        // gate is disguise-proof).
-        let secret_path = params.path.clone();
+        // Look up the exact spelling returned by secrets.list.
+        let secret_path = params.path;
         let open = self.open(handle.as_ref())?;
         let cancellation = OperationCancellation::new(ctx);
         // Precedence stat (keyless): validates the secret path and the
@@ -790,40 +798,10 @@ impl EngineService {
         if stat.is_none() {
             return Ok(Value::Null);
         }
-        let held = open.actor.location();
-        let key_task =
-            tokio::task::spawn_blocking(move || dohc_engine_crypto::load_key_file(held.folder()));
-        let key = tokio::select! {
-            biased;
-            () = cancellation.token.cancelled() => {
-                return Err(cancellation.interruption("secrets.materialize (key load)"));
-            }
-            loaded = key_task => loaded
-                .map_err(|_| WireError::new(ErrorCode::Internal, "secret key unavailable"))?
-                .map_err(|_| WireError::new(ErrorCode::Internal, "secret key unavailable"))?,
-        };
-        let Some(key) = key else {
-            // Path and version already validated above (gate + stat).
-            // The state check: a workspace that never minted a key has no
-            // secrets; one with secret rows and no key is
-            // corrupt/misrestored state and fails closed.
-            let has_state = Self::read_under_ctx(
-                &cancellation,
-                "secrets.materialize",
-                open.actor.secret_state_exists(open.workspace_id.clone()),
-            )
-            .await?;
-            if has_state {
-                return Err(WireError::new(
-                    ErrorCode::Internal,
-                    "secret key unavailable",
-                ));
-            }
+        let Some(key) = read_history_key(&cancellation, &open, "secrets.materialize").await? else {
             return Ok(Value::Null);
         };
-        // Key present and valid: the cap is decided IN the decrypting
-        // actor turn — a secret growing after any earlier read cannot be
-        // decrypted over-cap, and over-cap plaintext never exists.
+        // The actor applies the response cap to the tip it authenticates.
         let secret = Self::read_under_ctx(
             &cancellation,
             "secrets.materialize",
@@ -847,6 +825,40 @@ impl EngineService {
                 }),
             },
         })
+    }
+
+    /// Whether the folder can't hold a version's protected file, so History
+    /// alone has it. Desktop main asks before it reads or writes the file:
+    /// what is at the path then is the person's own.
+    pub(super) async fn secrets_set_aside(
+        &self,
+        ctx: &RequestContext,
+        handle: Option<WorkspaceHandle>,
+        params: Value,
+    ) -> Result<Value, WireError> {
+        let params: SecretsSetAsideParams = parse(params)?;
+        let open = self.open(handle.as_ref())?;
+        validate_workspace_param(Some(&params.workspace_id), &open.workspace_id)?;
+        if dohc_engine_files::policy::classify_engine_file_path(&params.path)
+            != dohc_engine_files::policy::PathClassification::Secret
+        {
+            return Err(WireError::new(
+                ErrorCode::InvalidParams,
+                "not a secret path",
+            ));
+        }
+        let set_aside = Self::read_under_ctx(
+            &OperationCancellation::new(ctx),
+            "secrets.setAside",
+            open.actor.secret_file_set_aside(
+                open.root.clone(),
+                open.workspace_id.clone(),
+                params.version_id,
+                params.path,
+            ),
+        )
+        .await?;
+        Ok(json!({ "setAside": set_aside }))
     }
 
     /// Whether protected History for a path, in any version, holds this exact
@@ -876,32 +888,7 @@ impl EngineService {
             return Ok(json!({ "recorded": false }));
         }
         let cancellation = OperationCancellation::new(ctx);
-        let held = open.actor.location();
-        let key_task =
-            tokio::task::spawn_blocking(move || dohc_engine_crypto::load_key_file(held.folder()));
-        let key = tokio::select! {
-            biased;
-            () = cancellation.token.cancelled() => {
-                return Err(cancellation.interruption("secrets.recorded (key load)"));
-            }
-            loaded = key_task => loaded
-                .map_err(|_| WireError::new(ErrorCode::Internal, "secret key unavailable"))?
-                .map_err(|_| WireError::new(ErrorCode::Internal, "secret key unavailable"))?,
-        };
-        let Some(key) = key else {
-            // No key and no protected state means no History to hold it.
-            let has_state = Self::read_under_ctx(
-                &cancellation,
-                "secrets.recorded",
-                open.actor.secret_state_exists(open.workspace_id.clone()),
-            )
-            .await?;
-            if has_state {
-                return Err(WireError::new(
-                    ErrorCode::Internal,
-                    "secret key unavailable",
-                ));
-            }
+        let Some(key) = read_history_key(&cancellation, &open, "secrets.recorded").await? else {
             return Ok(json!({ "recorded": false }));
         };
         let recorded = Self::read_under_ctx(

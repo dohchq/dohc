@@ -1,4 +1,4 @@
-import { useMemo, type MouseEvent } from "react";
+import { useLayoutEffect, useRef, useMemo, type MouseEvent } from "react";
 import { useImageRetryHandlers } from "./imageRetry";
 import { headingSlug, renderSafeMarkdown } from "./markdown";
 import { PropertiesAsWritten, splitFrontmatter } from "./PropertiesAsWritten";
@@ -26,7 +26,8 @@ export function MarkdownContent(props: {
   markdown: string;
   resolveImage?: (href: string) => string | null;
   resolveLink?: (href: string) => string | null;
-  onNavigate?: (path: string) => void;
+  onNavigate?: (path: string, hash: string) => void;
+  takeHeading?: () => string | undefined;
   collapseProperties?: boolean;
 }) {
   const { block, body } = useMemo(() => splitFrontmatter(props.markdown), [props.markdown]);
@@ -35,6 +36,11 @@ export function MarkdownContent(props: {
     [body, props.resolveImage, props.resolveLink],
   );
   const { retryImage, stopImageRetry } = useImageRetryHandlers(html);
+  const article = useRef<HTMLElement>(null);
+  useLayoutEffect(() => {
+    const hash = props.takeHeading?.();
+    if (hash && article.current) findHeadingTarget(article.current, hash)?.scrollIntoView?.();
+  });
   const navigate = (event: MouseEvent<HTMLElement>) => {
     if (!(event.target instanceof Element)) return;
     const anchor = event.target.closest("a");
@@ -52,15 +58,16 @@ export function MarkdownContent(props: {
       return;
     }
     if (!props.resolveLink || !props.onNavigate) return;
-    const path = props.resolveLink(href);
+    const path = props.resolveLink(href.split("#", 1)[0]!);
     if (!path) return;
     event.preventDefault();
-    props.onNavigate(path);
+    props.onNavigate(path, anchor?.hash ?? "");
   };
   return (
     <>
       <PropertiesAsWritten block={block} collapsed={props.collapseProperties} />
       <article
+        ref={article}
         className="markdown"
         onClick={navigate}
         onErrorCapture={retryImage}

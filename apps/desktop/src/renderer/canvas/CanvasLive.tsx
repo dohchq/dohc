@@ -1,6 +1,12 @@
+import { useFileViewHost } from "../fileViewHost";
+import {
+  FILE_TABLE_GROUP,
+  requestTransactionalRecordFocus,
+} from "../collections/transactionalRecordFocus";
 import {
   memo,
   useCallback,
+  useContext,
   useEffect,
   useLayoutEffect,
   useMemo,
@@ -13,7 +19,8 @@ import type { AppDatasetCapability } from "@dohc/security-contract/dataset";
 import { Clock, RefreshCw } from "lucide-react";
 import { AppViewBody, useAppView } from "../AppView";
 import type { AppViewVisitor } from "../../ipc/bridgeContract";
-import { AppInspectionError, readAppInspectionError } from "../../ipc/errorWords";
+import { AppInspectionError, readAppInspectionError, withErrorWords } from "../../ipc/errorWords";
+import { ShellErrorReporter, ShellNoticeClear } from "../shell/useShellError";
 import { bridge } from "../bridge";
 import { pendingEditorDraftPaths } from "../pendingEditorDrafts";
 import { retainedOrphanedDraftPaths } from "../orphanedDrafts";
@@ -352,6 +359,13 @@ function OpenApp({
   );
 }
 
+const visitors: Array<{ id: AppViewVisitor | undefined; label: string }> = [
+  { id: undefined, label: "You" },
+  { id: "signedOut", label: "Signed-out visitor" },
+  { id: "a", label: "Visitor A" },
+  { id: "b", label: "Visitor B" },
+];
+
 function CanvasApp({
   ctx,
   placement,
@@ -387,6 +401,9 @@ function CanvasApp({
     [workspaceId],
   );
   const roomAgentId = useRoomAgentId(workspaceId, ctx.channel, ctx.settings);
+  const reportFailure = useContext(ShellErrorReporter);
+  const clearNotice = useContext(ShellNoticeClear);
+  const openTable = useFileViewHost(workspaceId)?.openTable;
   const view = useAppView({
     workspaceId,
     appRoot,
@@ -400,16 +417,39 @@ function CanvasApp({
     approvals,
     holdFocus: review,
     onOpenFile: (path) => ctx.open({ kind: "file", path }),
-    onOpenCollection: ({ datasetPath: path, datasetId, tableId }) =>
-      ctx.open({ kind: "table", path, datasetId, tableId }),
+    onOpenCollection: ({ datasetPath, datasetId, tableId, history, recordKey }) => {
+      if (!openTable || (!history && !recordKey)) {
+        ctx.open({ kind: "table", path: datasetPath, datasetId, tableId });
+        return;
+      }
+      if (!openTable(datasetPath, tableId)) return;
+      requestTransactionalRecordFocus({
+        workspaceId,
+        datasetPath,
+        tableId,
+        expectedDatasetId: datasetId,
+        targetGroupId: FILE_TABLE_GROUP,
+        lookup: recordKey ? { kind: "key", recordKey } : { kind: "history" },
+        edit: !!recordKey,
+      });
+    },
     onOpenAccess: showReview,
     onAgentSetup: (agentId) => ctx.openSettings(agentId ? { agentId } : "add"),
     onOpenChat: (channelId) => ctx.openChat?.({ channelId }),
     reportError: report,
     notices: {
-      report: ({ message, cause, retry }) => report(message, cause, retry),
+      report: (failure) => {
+        const { message, cause, retry, identity, details, action } = failure;
+        if (reportFailure) {
+          reportFailure(
+            cause === undefined ? failure : { ...failure, message: withErrorWords(message, cause) },
+          );
+        } else {
+          report(message, cause, retry, identity, details, action);
+        }
+      },
       appNotice: ({ message, detail }) => report(`${title}: ${message}`, detail),
-      clear() {},
+      clear: (identity) => clearNotice?.(identity),
     },
   });
   const lastOpen = useRef<OpenAppRequest | undefined>(undefined);
@@ -486,13 +526,7 @@ function CanvasApp({
     if (canVisitors) {
       if (entries.length > 0) entries.push("separator");
       entries.push({ section: "View as" });
-      const choices: Array<{ id: AppViewVisitor | undefined; label: string }> = [
-        { id: undefined, label: "You" },
-        { id: "signedOut", label: "Signed-out visitor" },
-        { id: "a", label: "Visitor A" },
-        { id: "b", label: "Visitor B" },
-      ];
-      for (const choice of choices) {
+      for (const choice of visitors) {
         entries.push({
           id: `app-view-as-${choice.id ?? "owner"}`,
           label: choice.label,
@@ -512,14 +546,7 @@ function CanvasApp({
     view.visitor,
     view.viewAs,
   ]);
-  const visitorLabel =
-    view.visitor === "signedOut"
-      ? "Signed-out visitor"
-      : view.visitor === "a"
-        ? "Visitor A"
-        : view.visitor === "b"
-          ? "Visitor B"
-          : null;
+  const visitorLabel = view.visitor && visitors.find(({ id }) => id === view.visitor)?.label;
   // A paused reload already shows as the app's own banner below.
   const mark = temporary
     ? { label: "This session only", Icon: Clock }
@@ -628,7 +655,6 @@ const sameLive = (a: LiveProps, b: LiveProps) => {
       a.openingApp === b.openingApp &&
       a.openRequest === b.openRequest &&
       a.cancelAppOpen === b.cancelAppOpen &&
-      a.expanded === b.expanded &&
       a.focused === b.focused &&
       a.visible === b.visible &&
       same([
@@ -636,7 +662,6 @@ const sameLive = (a: LiveProps, b: LiveProps) => {
         "appEdits",
         "channel",
         "settings",
-        "title",
         "notice",
         "report",
         "refresh",

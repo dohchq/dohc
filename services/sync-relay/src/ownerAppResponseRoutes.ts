@@ -1,3 +1,4 @@
+import { jsonResponse } from "@dohc/service-http";
 import { badRequest, notFound, relayError } from "./errors";
 import type { SyncRelayStorage } from "./storage";
 
@@ -30,7 +31,5 @@ export function readOwnerAppResponses(
     afterAcceptanceId: query.get("afterAcceptanceId") ?? undefined,
     limit,
   });
-  return new Response(JSON.stringify(page), {
-    headers: { "content-type": "application/json", "cache-control": "private, no-store" },
-  });
+  return jsonResponse(page, 200, { "cache-control": "private, no-store" });
 }

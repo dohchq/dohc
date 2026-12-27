@@ -5,6 +5,7 @@ import {
   useReducer,
   useRef,
   useState,
+  type ComponentProps,
   type ReactNode,
 } from "react";
 import { createPortal } from "react-dom";
@@ -49,6 +50,8 @@ import { useDocumentSaveNotices } from "./useDocumentSaveNotices";
 import { useKeptCopyNotices } from "./useKeptCopyNotices";
 import { useLiveEditingSteps, type StatusReads } from "./useLiveEditingSteps";
 import { useMergeRemovalNotices } from "./useMergeRemovalNotices";
+import { useOutgrownFileNotices } from "./useOutgrownFileNotices";
+import { useSetAsideFileNotices } from "./useSetAsideFileNotices";
 import { useOutsideChangeNotices } from "./useOutsideChangeNotices";
 import { usePhoneAppNotices } from "./usePhoneAppNotices";
 import { useProtectedCopyNotices } from "./useProtectedCopyNotices";
@@ -80,10 +83,7 @@ import { useWindowNotices } from "./useWindowNotices";
 
 type Shell = ReturnType<typeof useShellError>;
 
-/**
- * What a surface inside an owned home reaches through WorkspaceNotices: the
- * same reporters, clears and steps the workspace shell gives its own views.
- */
+/** Views in an owned home use this handle to report and clear notices and offer recovery actions. */
 export interface WorkspaceNoticesHandle {
   workspaceId: string;
   reportFailure: ReportShellFailure;
@@ -125,10 +125,13 @@ export interface WorkspaceNoticesHandle {
   openShareToEdit: ReturnType<typeof useOpenShareToEdit>;
 }
 
-export interface WorkspaceNoticesProps {
+export interface WorkspaceNoticesProps extends Pick<
+  ComponentProps<typeof NoticeCenter>,
+  "shareChangeNotices" | "onReviewShareChanges"
+> {
   // An owned home: a local workspace or a connected one, never a received share.
   workspace: WorkspaceSummary;
-  workspaces?: readonly WorkspaceSummary[] | undefined;
+  workspaces: readonly WorkspaceSummary[];
   workspaceStopped?: boolean | undefined;
   userSettings: DesktopUserSettingsResult | null;
   // The workspace's newest sync status. Null until the first one arrives.
@@ -142,7 +145,7 @@ export interface WorkspaceNoticesProps {
   // The notices sent to this person, from DesktopRoot's useSentNotices.
   sentNotices?: SentNotices | undefined;
   refreshWorkspaceRegistry: () => Promise<WorkspaceSummary[]>;
-  onSwitchWorkspace?: ((workspace: WorkspaceSummary, target?: NoticeTarget) => void) | undefined;
+  onSwitchWorkspace: (workspace: WorkspaceSummary, target?: NoticeTarget) => void;
   // Reads the file listing again, after a share's content changed.
   refreshFiles?: (() => Promise<unknown>) | undefined;
   onOpenShare?: ((share: NoticeShare) => void) | undefined;
@@ -167,8 +170,8 @@ export interface WorkspaceNoticesProps {
   // sentence for the row.
   onOpenTarget: (target: NoticeTarget, signal: AbortSignal) => RowOpen;
   onOpenAppAccess: Parameters<typeof useAppWaitNotices>[0]["open"];
-  // Merges of private copies that wait for an answer.
-  privateCopyNotices?: readonly StatusNotice[] | undefined;
+  // What an agent or a command asked for, that waits for an answer.
+  waitingNotices?: readonly StatusNotice[] | undefined;
   // Optional toolbar container to portal the Notices bell into (e.g. canvas top
   // toolbar) so it never covers bottom-right canvas controls.
   bellContainer?: HTMLElement | null | undefined;
@@ -183,14 +186,10 @@ interface WorkspaceNotices {
 
 const NO_SHARE_MOUNTS: NonNullable<WorkspaceSummary["shareMounts"]> = [];
 const NO_SUMMARIES: readonly string[] = [];
-// An owned home on the canvas has no explorer to update.
-const NO_EXPLORER = (): void => undefined;
-
 /**
- * Notices for an owned home on the canvas: one owner scoped to the
- * workspace, with the data-safety notices the workspace shell files, and the
- * Notices center docked bottom-right. Set-aside edits for this workspace
- * always show it, so recoverable text never sits where nobody can reach it.
+ * One notice owner per workspace in an owned home. The bell sits in the
+ * toolbar when provided, otherwise at the top right. Set-aside edits always
+ * make it visible so the person can reach their recoverable text.
  * Call it inside the home's WorkspaceSessionProvider.
  */
 export function useWorkspaceNotices(props: WorkspaceNoticesProps): WorkspaceNotices {
@@ -263,15 +262,18 @@ export function useWorkspaceNotices(props: WorkspaceNoticesProps): WorkspaceNoti
       reportShellFailure({
         message: error.message,
         cause: error.cause,
-        retry: () => {
-          if (latest.current.reviewingAccountDeletion?.()) return false;
-          if (error.retry?.()) return;
-          if (error.serverUrl !== null && latest.current.onConnectServer) {
-            latest.current.onConnectServer(error.serverUrl);
-          } else {
-            latest.current.onOpenSyncSettings?.();
-          }
-        },
+        retry:
+          error.retry === undefined
+            ? null
+            : () => {
+                if (latest.current.reviewingAccountDeletion?.()) return false;
+                if (error.retry?.()) return;
+                if (error.serverUrl !== null && latest.current.onConnectServer) {
+                  latest.current.onConnectServer(error.serverUrl);
+                } else {
+                  latest.current.onOpenSyncSettings?.();
+                }
+              },
       }),
     [reportShellFailure],
   );
@@ -409,7 +411,6 @@ export function useWorkspaceNotices(props: WorkspaceNoticesProps): WorkspaceNoti
     workspaceId,
     workspace.shareMounts ?? NO_SHARE_MOUNTS,
     props.refreshWorkspaceRegistry,
-    NO_EXPLORER,
     refreshFiles,
     reportShellError,
     showSuccessNotice,
@@ -759,11 +760,10 @@ export function useWorkspaceNotices(props: WorkspaceNoticesProps): WorkspaceNoti
     refused: syncStatus?.syncFailure?.cause === "limit-reached",
     onOpenSyncSettings: props.onOpenSyncSettings,
   });
-  const { privateCopyNotices } = props;
+  const { waitingNotices } = props;
   const statusNotices = useMemo(
-    () =>
-      privateCopyNotices?.length ? [...ownStatusNotices, ...privateCopyNotices] : ownStatusNotices,
-    [ownStatusNotices, privateCopyNotices],
+    () => (waitingNotices?.length ? [...ownStatusNotices, ...waitingNotices] : ownStatusNotices),
+    [ownStatusNotices, waitingNotices],
   );
 
   // Reading a refusal's row stores its read mark. Closing its toast alone
@@ -995,6 +995,18 @@ export function useWorkspaceNotices(props: WorkspaceNoticesProps): WorkspaceNoti
     reportShellFailure,
     clearIdentity,
   });
+  useOutgrownFileNotices({
+    workspaceId,
+    paths: syncStatus?.outgrownFiles,
+    reportShellFailure,
+    clearIdentity,
+  });
+  useSetAsideFileNotices({
+    workspaceId,
+    files: syncStatus?.setAsideFiles,
+    reportShellFailure,
+    clearIdentity,
+  });
   useEffect(() => {
     const paths = syncStatus?.keptFiles?.filter(([path]) => !path);
     noticeOwner.declare(
@@ -1071,20 +1083,12 @@ export function useWorkspaceNotices(props: WorkspaceNoticesProps): WorkspaceNoti
     [openTarget],
   );
   const switchWorkspace = useCallback((next: WorkspaceSummary, target?: NoticeTarget) => {
-    if (latest.current.onSwitchWorkspace) {
-      latest.current.onSwitchWorkspace(next, target);
-      return;
-    }
-    void bridge().openWorkspaceWindow({ workspaceId: next.workspaceId });
+    latest.current.onSwitchWorkspace(next, target);
   }, []);
-  const allWorkspaces = useMemo(
-    () => props.workspaces ?? [workspace],
-    [props.workspaces, workspace],
-  );
   const { retryDialog: sentNoticeRetryDialog, ...sentNoticeProps } = useSentNoticeProps({
     sentNotices: props.sentNotices,
     workspaceId,
-    workspaces: allWorkspaces,
+    workspaces: props.workspaces,
     openTarget: openTargetPromise,
     onSwitchWorkspace: switchWorkspace,
     onOpenShare: openShare,
@@ -1103,6 +1107,7 @@ export function useWorkspaceNotices(props: WorkspaceNoticesProps): WorkspaceNoti
     openRequest > 0 ||
     workspaceErrors.length > 0 ||
     statusNotices.length > 0 ||
+    (props.shareChangeNotices?.length ?? 0) > 0 ||
     (sentNoticeProps.sentNotices?.length ?? 0) > 0 ||
     sentNoticeProps.sentNoticeToast !== null ||
     recoveryCount > 0 ||
@@ -1134,6 +1139,7 @@ export function useWorkspaceNotices(props: WorkspaceNoticesProps): WorkspaceNoti
         workspaceId,
         privacy,
         onChange: props.onChangePrivacy,
+        onWorkspaceSettingsRead,
         onError: reportUsageRecordStop,
       },
       failedSaves,
@@ -1197,6 +1203,8 @@ export function useWorkspaceNotices(props: WorkspaceNoticesProps): WorkspaceNoti
         activeAgentRun={null}
         onOpenHistory={openHistory}
         statusNotices={statusNotices}
+        shareChangeNotices={props.shareChangeNotices}
+        onReviewShareChanges={props.onReviewShareChanges}
         workspaceErrors={workspaceErrors}
         onRetryWorkspaceError={retryShellError}
         onWorkspaceErrorAction={runShellErrorAction}

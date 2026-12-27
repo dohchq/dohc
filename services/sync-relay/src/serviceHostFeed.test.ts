@@ -1,4 +1,4 @@
-import { DiscussionActivityHub } from "./discussionActivity";
+import { serviceReplication } from "./serviceHostReplication.test-helper";
 import { afterEach, expect, it } from "vitest";
 import { sha256Hex } from "@dohc/workspace-core/hash";
 import {
@@ -10,9 +10,8 @@ import {
 } from "./liveTickets.test-helper";
 import { authorizeServiceHostReplication, deriveServiceHostBearer } from "./serviceHostCredential";
 import { serviceHostSharePaths } from "./serviceHostEnrollmentRoutes";
-import { createServiceHostReplication } from "./serviceHostReplication";
 import { hostedWriteAllowed } from "./serviceHostFeed";
-import { parseLogOp, SERVICE_HOST_ORIGIN_PREFIX, type LogAuthorNameLookup } from "./relayLogInputs";
+import { parseLogOp, SERVICE_HOST_ORIGIN_PREFIX } from "./relayLogInputs";
 import { stableJsonStringify } from "./canonicalJson";
 
 const cleanup: Array<() => Promise<void>> = [];
@@ -102,7 +101,7 @@ function ydoc(objectId: string, path: string, update: { sha256: string }) {
   };
 }
 
-async function fixture(lookupUserDisplayName?: LogAuthorNameLookup, largeFiles = false) {
+async function fixture(largeFiles = false) {
   const f = await ticketFixture({ largeFiles });
   cleanup.push(f.close);
   f.storage.claimWorkspaceIdentity({
@@ -154,14 +153,7 @@ async function fixture(lookupUserDisplayName?: LogAuthorNameLookup, largeFiles =
       guard() {},
     });
   const bearer = deriveServiceHostBearer(enroll("docs/a.md"), { key, namespace });
-  const handle = createServiceHostReplication({
-    activity: new DiscussionActivityHub(),
-    storage: f.storage,
-    prefix: "dohc-service-v1.",
-    hostedFeed: true,
-    lookupUserDisplayName,
-    authorize: (input) => authorizeServiceHostReplication(f.storage, { key, namespace, ...input }),
-  });
+  const handle = serviceReplication(f.storage, { key, namespace });
   const request = (
     method: string,
     suffix: string,
@@ -187,18 +179,14 @@ async function fixture(lookupUserDisplayName?: LogAuthorNameLookup, largeFiles =
     const { scope: current } = await page();
     return page(`&scope=${current.token}${query}`);
   };
-  const push = (
-    ops: Array<[string, Record<string, unknown>]>,
-    firstSeq = 0,
-    originId = HOST_ORIGIN,
-  ) =>
+  const push = (ops: Array<[string, Record<string, unknown>]>, firstSeq = 0) =>
     request(
       "POST",
       "log",
       JSON.stringify({
         replicationEpoch: "epoch",
         streamIdentity: "stream",
-        originId,
+        originId: HOST_ORIGIN,
         ops: ops.map(([opKind, payload], index) => ({
           originSeq: firstSeq + index,
           opKind,
@@ -227,7 +215,6 @@ async function fixture(lookupUserDisplayName?: LogAuthorNameLookup, largeFiles =
       .get(ws)!.count;
   return {
     ...f,
-    handle,
     bearer,
     append,
     share,
@@ -264,6 +251,8 @@ it("serves hosted rows unchanged and refuses private files, their blobs and coor
   expect(feed.nextCursor).toBeGreaterThan(feed.ops.at(-1)!.relaySeq);
   expect(feed.hasMore).toBe(false);
   expect(JSON.stringify(feed)).not.toMatch(/secret|object-private|object-view|object-b/);
+  // Only the owner's own log sends the bytes of typed updates with its rows.
+  expect(await f.read("&updates=true")).toEqual(feed);
 
   for (const sha256 of [A.sha256, Y.sha256]) expect(await f.blobStatus(sha256)).toBe(200);
   for (const sha256 of [P.sha256, YP.sha256, B.sha256, C.sha256])
@@ -374,17 +363,29 @@ it("refuses each write outside the hosted documents at its own coordinate and le
 });
 
 const last = blob("last save"),
-  owner = blob("owner save"),
-  second = blob("second computer save");
-it.each([
-  {
-    name: "the owner after a Stop",
-    retire: true,
-    userId: "owner-1",
-    saves: [[A, owner]],
-    stored: owner,
-  },
-] as const)("lets the owner's save after a Stop replace the stored file: $name", async (input) => {
+  owner = blob("owner save");
+it("lets the host's save after a Resume replace the file stored before it", async () => {
+  const f = await fixture();
+  retainServiceActivation(f.raw, namespace, true);
+  for (const content of [A, last]) await f.upload(content);
+  // The stored file is older than the text the host went on from.
+  await f.push([
+    [
+      "moment.append",
+      write(binding.objectId, "docs/a.md", last, {
+        momentId: "moment-resumed",
+        metadata: {},
+        beforePresent: true,
+        payloadBeforePath: "docs/a.md",
+        payloadBeforeBlobSha256: A.sha256,
+      }),
+    ],
+  ]);
+  expect(
+    f.storage.currentFileBlobSha256({ workspaceId: ws, versionId: "main", path: "docs/a.md" }),
+  ).toBe(last.sha256);
+});
+it("lets the owner's save after a Stop replace the stored file", async () => {
   const f = await fixture();
   retainServiceActivation(f.raw, namespace, true);
   f.raw
@@ -393,55 +394,55 @@ it.each([
     )
     .run(last.sha256, last.content.byteLength);
   for (const content of [A, last]) await f.upload(content);
-  for (const content of [owner, second])
-    f.storage.putBlob({ workspaceId: ws, ...content, createdAtMs: 1 });
+  f.storage.putBlob({ workspaceId: ws, ...owner, createdAtMs: 1 });
   preparedStop(f.storage, {
     workspaceId: ws,
     path: "docs/a.md",
     ownerUserId: "owner-1",
     enabled: false,
-    retire: input.retire,
+    retire: true,
     nowMs: 20,
     guard() {},
   });
-  const from = (before: Blob) => ({
+  f.raw
+    .prepare("UPDATE sync_relay_current_files SET blob_sha256=? WHERE path='docs/a.md'")
+    .run(A.sha256);
+  const before = {
     beforePresent: true,
     payloadBeforePath: "docs/a.md",
-    payloadBeforeBlobSha256: before.sha256,
-  });
+    payloadBeforeBlobSha256: A.sha256,
+  };
   await f.push([
     [
       "moment.append",
       write(binding.objectId, "docs/a.md", last, {
         momentId: "moment-1",
         metadata: {},
-        ...from(A),
+        ...before,
       }),
     ],
   ]);
   f.storage.appendLogBatch({
     workspaceId: ws,
     originId: "owner-laptop",
-    ops: input.saves.map(([before, after], originSeq) =>
+    ops: [
       parseLogOp({
-        originSeq,
+        originSeq: 0,
         opKind: "moment.append",
         recordedAtMs: 4,
-        payload: write(binding.objectId, "docs/a.md", after, {
-          momentId: `moment-owner-${originSeq}`,
-          ...from(before),
+        payload: write(binding.objectId, "docs/a.md", owner, {
+          momentId: "moment-owner-0",
+          ...before,
         }),
       }),
-    ),
-    ...(input.userId === undefined
-      ? {}
-      : { workReferences: { userId: input.userId, references: [] } }),
+    ],
+    workReferences: { userId: "owner-1", references: [] },
   });
   expect(
     f.raw
       .prepare("SELECT blob_sha256 FROM sync_relay_current_files WHERE workspace_id=? AND path=?")
       .get(ws, "docs/a.md")!.blob_sha256,
-  ).toBe(input.stored.sha256);
+  ).toBe(owner.sha256);
 });
 
 it("fails a write naming a blob the host never fetched or uploaded as missing, and keeps it unreadable", async () => {
@@ -726,7 +727,7 @@ it("keeps the hosted credential alive for an undrained Stop and then drops it, n
 });
 
 it("neither serves nor hosts a note whose history holds a file stored in parts", async () => {
-  const f = await fixture(undefined, true);
+  const f = await fixture(true);
   const documents = async () => (await f.read()).scope.documents.map((row) => row.path);
   expect(await documents()).toEqual(["docs/a.md"]);
   // A note that's ordinary text again, whose log once named a large file.

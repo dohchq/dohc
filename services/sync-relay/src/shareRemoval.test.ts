@@ -1,59 +1,36 @@
 import { createNamedLiveBrowserResolver } from "./namedLiveBrowserAuth";
 import { afterEach, expect, it, vi } from "vitest";
 import {
-  LINK_KEY,
   closeTestStorages,
+  seedNamedShare,
   testStorage,
-  seedLinkGrant,
-  seedDependentGrant,
+  seedJoinedLink,
   closeTestStorage,
   storagePath,
   reopenTestStorage,
 } from "./testing";
-import { hashLinkBearer } from "./linkSecurity";
 
 afterEach(closeTestStorages);
 afterEach(() => vi.restoreAllMocks());
 async function fixture() {
   const storage = await testStorage({ blobGraceMs: 0 });
   storage.workspaces.claim({ workspaceId: "w", ownerUserId: "owner", createdAtMs: 1 });
-  storage.createShare({
-    share: {
-      shareId: "s",
-      workspaceId: "w",
-      granterUserId: "owner",
-      selectorJson: JSON.stringify({ paths: ["private"], versionId: null }),
-      createdAtMs: 1,
-    },
-    grant: {
-      grantId: "named",
-      shareId: "s",
-      principalKind: "user",
-      principalUserId: "reader",
-      principalEmail: null,
-      access: "edit",
-      generation: 1,
-      status: "active",
-      createdAtMs: 1,
-      revokedAtMs: null,
-      parentGrantId: null,
-    },
-  });
-  seedLinkGrant(storage, {
+  seedNamedShare(storage, {
     shareId: "s",
-    grantId: "link",
-    secretHash: hashLinkBearer("a".repeat(43), LINK_KEY),
-    access: "comment",
+    workspaceId: "w",
+    granterUserId: "owner",
+    selectorJson: JSON.stringify({ paths: ["private"], versionId: null }),
+    createdAtMs: 1,
+    grantId: "named",
+    principalUserId: "reader",
+    access: "edit",
   });
-  expect(
-    seedDependentGrant(storage, {
-      shareId: "s",
-      parentGrantId: "link",
-      grantId: "dependent",
-      principalUserId: "holder",
-      createdAtMs: 3,
-    }).ok,
-  ).toBe(true);
+  seedJoinedLink(storage, {
+    shareId: "s",
+    access: "comment",
+    grantId: "dependent",
+    principalUserId: "holder",
+  });
   return { storage };
 }
 const removal = { shareId: "s", actorUserId: "owner", nowMs: 3000 };

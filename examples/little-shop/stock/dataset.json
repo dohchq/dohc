@@ -1,0 +1,37 @@
+{
+  "formatVersion": 2,
+  "datasetId": "d8d67978-d0cf-43fc-a394-ddfbdb7d11f1",
+  "name": "Little Shop",
+  "tables": [
+    {
+      "name": "Prints",
+      "sqlName": "items",
+      "primaryKey": "id",
+      "fields": [
+        { "name": "Print", "sqlColumn": "name", "type": "text", "required": true },
+        { "name": "Left", "sqlColumn": "remaining", "type": "number", "required": true },
+        { "name": "Price (¢)", "sqlColumn": "price_cents", "type": "number", "required": true },
+        { "name": "Code", "sqlColumn": "id", "type": "text", "required": true, "unique": true }
+      ]
+    },
+    {
+      "name": "Sales",
+      "sqlName": "sales",
+      "primaryKey": "id",
+      "fields": [
+        { "name": "Print", "sqlColumn": "item_id", "type": "relation", "required": true, "relation": { "table": "items", "field": "id" } },
+        { "name": "Status", "sqlColumn": "status", "type": "select", "required": true, "options": ["Sold", "Cancelled"] },
+        { "name": "Price (¢)", "sqlColumn": "price_cents", "type": "number", "required": true },
+        { "name": "Time (UTC)", "sqlColumn": "sold_at", "type": "text", "required": true },
+        { "name": "ID", "sqlColumn": "id", "type": "text", "required": true, "unique": true, "generated": "record-id" }
+      ]
+    }
+  ],
+  "operations": [
+    { "name": "tableItems", "label": "Read prints", "table": "items", "kind": "read", "access": "owner", "fields": ["name", "remaining", "price_cents", "id"] },
+    { "name": "tableSales", "label": "Read sales", "table": "sales", "kind": "read", "access": "owner", "fields": ["item_id", "status", "price_cents", "sold_at", "id"] },
+    { "name": "listItems", "label": "Show prints, prices and stock", "table": "items", "kind": "action", "access": "link", "readOnly": true },
+    { "name": "sellOne", "label": "Record one sale", "table": "sales", "kind": "action", "access": "owner" },
+    { "name": "cancelSale", "label": "Cancel one sale and return the print", "table": "sales", "kind": "action", "access": "owner" }
+  ]
+}

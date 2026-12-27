@@ -1,5 +1,5 @@
 import { matchesSource, projectLayouts, readSharedLayout, type BlobSource } from "./sharedLayout";
-import { jsonResponse, readBoundedJson, type TokenBucketLimiter } from "@dohc/service-http";
+import { jsonResponse, type TokenBucketLimiter } from "@dohc/service-http";
 import { agentChannelWireId } from "@dohc/security-contract/chat-wire-ids";
 import { MESSAGE_DELETE_ID_MAX_CHARS } from "@dohc/security-contract/message-delete";
 import { chatMentionTokens } from "@dohc/workspace-contracts/chat-mentions";
@@ -14,6 +14,8 @@ import {
 } from "./agentChatRoutes";
 import {
   DiscussionActivityCapacityError,
+  takeWaitSlot,
+  releaseWaitSlot,
   ownerLogWaitGroup,
   type DiscussionActivityHub,
 } from "./discussionActivity";
@@ -28,9 +30,10 @@ import type { LinkAuthorityResolver, PersonalAuthority } from "./linkAuthority";
 import { linkChatMessage, LINK_CHAT_MAX_POST_BYTES, type LinkChatMessage } from "./linkChatRoutes";
 import { guardedStreamResponse } from "./linkResponseStreams";
 import { messageFromOp, type NamedChatMessage } from "./namedRecipientChat";
-import type { PersonalAgents } from "./personalAgents";
+import { personalCredential, readPersonalBody, type PersonalAgents } from "./personalAgents";
 import { parseString, parseWorkspaceId } from "./requestInputs";
-import { MAIN_VERSION_ID, MAX_SHARE_PATH_CHARS, pathLevel, withheldLinkText } from "./shareFilter";
+import { MAX_SHARE_PATH_CHARS } from "@dohc/security-contract/share-selector";
+import { MAIN_VERSION_ID, pathLevel, withheldLinkText } from "./shareFilter";
 import type { SyncRelayStorage } from "./storage";
 import { CHAT_HISTORY_SCAN_BYTES, CHAT_HISTORY_SCAN_WINDOW } from "./storage/log";
 import {
@@ -203,16 +206,6 @@ function fitted<Message extends LinkChatMessage>(
   return { message: trimmed, bytes: Buffer.byteLength(JSON.stringify(trimmed)) + 1 };
 }
 
-function take(counts: Map<string, number>, key: string): void {
-  counts.set(key, (counts.get(key) ?? 0) + 1);
-}
-
-function release(counts: Map<string, number>, key: string): void {
-  const count = (counts.get(key) ?? 1) - 1;
-  if (count === 0) counts.delete(key);
-  else counts.set(key, count);
-}
-
 export function createPersonalAgentToolRoutes(input: {
   storage: SyncRelayStorage;
   linkAuthority: Pick<LinkAuthorityResolver, "personal" | "freshPersonal">;
@@ -240,17 +233,11 @@ export function createPersonalAgentToolRoutes(input: {
   const waitsByConnection = new Map<string, number>();
   const waitsByAccount = new Map<string, number>();
 
-  const credential = (authority: PersonalAuthority): PersonalCredential => ({
-    check: authority.check,
-    connectionId: authority.connectionId,
-    fenceEpoch: authority.fenceEpoch,
-  });
-
   // The workspace is in reach and its account owns or joined it. One the
   // reach names that the account no longer reaches, such as one whose
   // membership ended, is not found; any other is out of reach.
   const reachIn = (authority: PersonalAuthority, workspaceId: string): PersonalReach => {
-    const read = storage.readPersonalReach(credential(authority), workspaceId, nowMs());
+    const read = storage.readPersonalReach(personalCredential(authority), workspaceId, nowMs());
     if (read.ok) return read.reach;
     throw read.refusal === "not-found" ? notFound() : relayError("personal_agent_out_of_reach");
   };
@@ -262,22 +249,10 @@ export function createPersonalAgentToolRoutes(input: {
   };
 
   const scopeOf = (authority: PersonalAuthority): PersonalScope => {
-    const scope = storage.readPersonalScope(credential(authority), nowMs());
+    const scope = storage.readPersonalScope(personalCredential(authority), nowMs());
     if (!scope) throw notFound();
     return scope;
   };
-
-  async function readBody(request: Request): Promise<Record<string, unknown>> {
-    let body: unknown;
-    try {
-      body = await readBoundedJson(request, LINK_CHAT_MAX_POST_BYTES, request.signal);
-    } catch {
-      throw badRequest("invalid request");
-    }
-    if (!body || typeof body !== "object" || Array.isArray(body))
-      throw badRequest("invalid request");
-    return body as Record<string, unknown>;
-  }
 
   // The agent's current name and handle, and the workspaces it reaches, owned
   // first, each with its name, the agent's level where no rule narrows it, the
@@ -286,7 +261,7 @@ export function createPersonalAgentToolRoutes(input: {
   // workspace has none.
   function workspaces(authority: PersonalAuthority, body: Record<string, unknown>): Response {
     fields(body, [], []);
-    const reached = storage.readPersonalWorkspaces(credential(authority), nowMs());
+    const reached = storage.readPersonalWorkspaces(personalCredential(authority), nowMs());
     if (!reached) throw notFound();
     const { agentId, name } = reached;
     const dmChannelWireId = agentChannelWireId(agentId);
@@ -352,7 +327,7 @@ export function createPersonalAgentToolRoutes(input: {
       throw badRequest("chat message is invalid");
     let current = authority;
     if (input.refreshMentionAccountNames && chatMentionTokens(body.body).length > 0) {
-      const read = storage.readPersonalReach(credential(current), workspaceId, nowMs());
+      const read = storage.readPersonalReach(personalCredential(current), workspaceId, nowMs());
       if (read.ok) {
         await input.refreshMentionAccountNames(workspaceId, [body.body]);
         signal.throwIfAborted();
@@ -360,7 +335,7 @@ export function createPersonalAgentToolRoutes(input: {
       }
     }
     const result = storage.appendPersonalChatPost({
-      ...credential(current),
+      ...personalCredential(current),
       now: nowMs,
       workspaceId,
       target,
@@ -390,7 +365,7 @@ export function createPersonalAgentToolRoutes(input: {
       workspaceId,
       threadId: parseString(body.threadId, "threadId", MESSAGE_DELETE_ID_MAX_CHARS),
       messageId: parseString(body.messageId, "messageId", MESSAGE_DELETE_ID_MAX_CHARS),
-      actor: { kind: "personal-agent", credential: credential(authority) },
+      actor: { kind: "personal-agent", credential: personalCredential(authority) },
       nowMs: nowMs(),
     });
     if (!deleted.ok) throw notFound();
@@ -419,7 +394,6 @@ export function createPersonalAgentToolRoutes(input: {
   // The messages of a page whose thread `kept` keeps, as many as fit in an
   // answer that also holds `frame`. One check per thread on the page.
   function fittedPage(
-    reach: PersonalReach,
     page: ReturnType<SyncRelayStorage["fetchChatMessages"]>,
     frame: Record<string, string>,
     kept: (threadId: string) => boolean,
@@ -481,7 +455,6 @@ export function createPersonalAgentToolRoutes(input: {
     // A thread is the channel's only when its first create names the channel
     // and no file, as a share link reads it.
     const { messages, olderCursor } = fittedPage(
-      reach,
       page,
       { workspaceId, channelWireId },
       (threadId) => storage.findThreadCreateChannelWireId(workspaceId, threadId) === channelWireId,
@@ -516,7 +489,6 @@ export function createPersonalAgentToolRoutes(input: {
     });
     // A thread is the file's only when its first create binds this file and no other.
     const { messages, olderCursor } = fittedPage(
-      reach,
       page,
       { workspaceId, filePath },
       (threadId) => commentFileOf(storage, workspaceId, threadId)?.objectId === objectId,
@@ -538,7 +510,6 @@ export function createPersonalAgentToolRoutes(input: {
     const { objectId, filePath } = file;
     const page = storage.fetchThreadMessages({ workspaceId, threadId, ...request });
     const { messages, olderCursor } = fittedPage(
-      reach,
       page,
       { workspaceId, threadId, filePath },
       () => true,
@@ -733,7 +704,7 @@ export function createPersonalAgentToolRoutes(input: {
             fresh = await linkAuthority.freshPersonal(authority);
           },
           guard: () => {
-            const read = storage.readPersonalReach(credential(fresh), workspaceId, nowMs());
+            const read = storage.readPersonalReach(personalCredential(fresh), workspaceId, nowMs());
             if (!read.ok || !reached(read.reach)) throw notFound();
           },
           signal,
@@ -770,8 +741,8 @@ export function createPersonalAgentToolRoutes(input: {
     ) {
       throw relayError("link_read_rate_limited");
     }
-    take(waitsByConnection, connectionId);
-    take(waitsByAccount, ownerUserId);
+    takeWaitSlot(waitsByConnection, connectionId);
+    takeWaitSlot(waitsByAccount, ownerUserId);
     // Running work ending: Sign out, a reach change, a reset, or the fence going quiet.
     const ended = new AbortController();
     const held = AbortSignal.any([signal, ended.signal]);
@@ -910,7 +881,10 @@ export function createPersonalAgentToolRoutes(input: {
                       ? () => true
                       : () => {
                           try {
-                            const now = storage.readPersonalScope(credential(current), nowMs());
+                            const now = storage.readPersonalScope(
+                              personalCredential(current),
+                              nowMs(),
+                            );
                             return caughtUp(now) && sameReach(before, now);
                           } catch {
                             return false;
@@ -971,7 +945,7 @@ export function createPersonalAgentToolRoutes(input: {
           if (storage.messageDeleted(message.workspaceId, message.threadId, message.messageId))
             return [];
           // A Comment names its file where it is now, never where the scan found it.
-          const placed =
+          const read =
             message.channelWireId === null
               ? {
                   ...message,
@@ -979,7 +953,6 @@ export function createPersonalAgentToolRoutes(input: {
                     commentFileOf(storage, message.workspaceId, message.threadId)?.filePath ?? null,
                 }
               : message;
-          const read = placed;
           const grown = size(read) - size(message);
           if (grown <= room) {
             room -= grown;
@@ -993,8 +966,8 @@ export function createPersonalAgentToolRoutes(input: {
       return jsonResponse(answer);
     } finally {
       unregister?.();
-      release(waitsByConnection, connectionId);
-      release(waitsByAccount, ownerUserId);
+      releaseWaitSlot(waitsByConnection, connectionId);
+      releaseWaitSlot(waitsByAccount, ownerUserId);
     }
   }
 
@@ -1075,10 +1048,10 @@ export function createPersonalAgentToolRoutes(input: {
     // A write checks the fence again once its larger body is in, and its commit reads that epoch.
     if (route.action === "collection-writes") {
       return await input.collectionWrites(request, authority, async () =>
-        credential(await linkAuthority.freshPersonal(authority)),
+        personalCredential(await linkAuthority.freshPersonal(authority)),
       );
     }
-    const body = await readBody(request);
+    const body = await readPersonalBody(request, LINK_CHAT_MAX_POST_BYTES);
     switch (route.action) {
       // A post or a read checks the fence again once its body is in, and a
       // post's write reads that epoch. A wait checks before it answers, and a

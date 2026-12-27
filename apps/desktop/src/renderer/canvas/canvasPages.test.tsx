@@ -5,6 +5,7 @@ import { Editor } from "@tiptap/core";
 import { Markdown } from "@tiptap/markdown";
 import { StarterKit } from "@tiptap/starter-kit";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
+import { stubEditorLayout } from "../editor/editorLayout.testSupport";
 import { desktopMarkdownExtensions } from "../editor/extensions";
 import { WikilinkPicker } from "../editor/WikilinkPicker";
 import { canvasPages } from "./canvasPages";
@@ -23,24 +24,7 @@ const files = [
   { path: `${shop}/Stock.md`, kind: "file" as const },
 ];
 
-beforeEach(() => {
-  vi.stubGlobal(
-    "ResizeObserver",
-    class {
-      observe() {}
-      unobserve() {}
-      disconnect() {}
-    },
-  );
-  Object.defineProperty(Range.prototype, "getClientRects", {
-    configurable: true,
-    value: () => [],
-  });
-  Object.defineProperty(Range.prototype, "getBoundingClientRect", {
-    configurable: true,
-    value: () => ({ bottom: 0, height: 0, left: 0, right: 0, top: 0, width: 0, x: 0, y: 0 }),
-  });
-});
+beforeEach(stubEditorLayout);
 
 afterEach(() => {
   cleanup();
@@ -61,7 +45,7 @@ function pick(query: string, name: RegExp) {
   editor.commands.setTextSelection(1 + `[[${query}`.length);
   render(
     createElement(WikilinkPicker, {
-      state: { open: true, from: 1, query },
+      state: { active: true, from: 1, query },
       files: canvasPages(files, [fair, shop], `${fair}/Notes.md`, titles),
       view: editor.view,
       onDismiss: vi.fn(),

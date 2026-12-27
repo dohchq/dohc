@@ -184,14 +184,6 @@ export interface AnswerWithInput {
   idempotencyKey?: string;
 }
 
-export interface ReactInput {
-  threadId: string;
-  messageId: string;
-  emoji: string;
-  state: "added" | "removed";
-  idempotencyKey?: string;
-}
-
 // `threadId` is the thread the engine wrote to. A running conversation takes
 // the message, so it can differ from the thread the caller proposed.
 export interface Started {
@@ -408,11 +400,7 @@ export async function answerDecisions(
   const command = replyCommand(input);
   await checkInThread(host, input.parentMessageId, input.threadId);
   let checked = false;
-  let validated: Array<{
-    messageId: string;
-    chosenOption?: string;
-    idempotencyKey?: string;
-  }> = [];
+  let validated: ResolveTarget[] = [];
   const checkTargets: TargetCheck = async () => {
     const byId = new Map(
       (await host.store.listThreadDecisions(host.workspaceId, input.threadId)).map((decision) => [
@@ -504,7 +492,7 @@ export async function answerWithReply(
 // first, so a retry sets the same state instead of flipping it back.
 export async function reactToMessage(
   host: ChatWriteHost,
-  input: ReactInput,
+  input: ReactionCommand,
 ): Promise<ChatReaction> {
   if (input.state !== "added" && input.state !== "removed")
     throw new Error("A reaction is added or removed.");

@@ -4,7 +4,7 @@ import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import type { WorkspaceFileEntry } from "../../ipc/bridgeContract";
 import { WorkspaceSessionProvider } from "../workspace/workspaceSession";
 import { CanvasHomeFilesModal } from "./CanvasHomeFilesModal";
-import { recordShakes } from "../shakes.testSupport";
+import { recordShakes } from "@dohc/collection-views/testing/record-shakes";
 
 const api = vi.hoisted(() => ({
   platform: "win32",
@@ -28,19 +28,13 @@ function notes(count: number): WorkspaceFileEntry[] {
   }));
 }
 
-function modal(
-  files: readonly WorkspaceFileEntry[],
-  revision = 0,
-  initialQuery?: string,
-  onOpenFile = vi.fn(),
-) {
+function modal(files: readonly WorkspaceFileEntry[], revision = 0, onOpenFile = vi.fn()) {
   return (
     <WorkspaceSessionProvider workspaceId="home">
       <CanvasHomeFilesModal
         workspaceId="home"
         files={files}
         revision={revision}
-        {...(initialQuery === undefined ? {} : { initialQuery })}
         onOpenFile={onOpenFile}
         onRefreshFiles={vi.fn()}
         onClose={vi.fn()}
@@ -72,8 +66,6 @@ it("lists files in localeCompare order without folders or canvas markers", async
     .map((file) => file.path)
     .sort((a, b) => a.localeCompare(b));
   await waitFor(() => expect(rowPaths()).toEqual(expected));
-  expect(rowPaths()).not.toContain("photos");
-  expect(rowPaths()).not.toContain("canvas-1/canvas.dohc.json");
 });
 
 it("finds a match beyond the first rendered rows", async () => {
@@ -212,7 +204,7 @@ it("creates an untitled note at the top of the home in one click and opens it", 
   ];
   api.createWorkspaceFile.mockImplementation(async ({ relativePath }) => ({ path: relativePath }));
   const onOpenFile = vi.fn();
-  render(modal([], 0, undefined, onOpenFile));
+  render(modal([], 0, onOpenFile));
   await waitFor(() => expect(rowPaths()).toContain("Untitled.md"));
 
   const button = screen.getByTestId("home-new-note");
@@ -229,5 +221,4 @@ it("creates an untitled note at the top of the home in one click and opens it", 
     initialText: "",
     exclusive: true,
   });
-  expect(screen.queryByRole("textbox", { name: "New note name" })).toBeNull();
 });

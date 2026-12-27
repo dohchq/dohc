@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { buildStoreZip, crc32 } from "./zipWriter";
+import { buildStoreZip } from "./zipWriter";
 
 // Pure reader for the test: walks the central directory the way unzip does
 // (EOCD → central headers → local headers) so the writer is verified against
@@ -29,28 +29,19 @@ function readZip(zip: Buffer): Array<{ path: string; data: Buffer; crc: number }
   return entries;
 }
 
-describe("crc32", () => {
-  it("matches the IEEE reference vector", () => {
-    // The canonical CRC-32 check value: crc32("123456789") = 0xCBF43926.
-    expect(crc32(Buffer.from("123456789", "ascii"))).toBe(0xcbf43926);
-    expect(crc32(Buffer.alloc(0))).toBe(0);
-  });
-});
-
 describe("buildStoreZip", () => {
   it("round-trips entries through a format-level reader", () => {
     const zip = buildStoreZip([
       { path: "notes/today.md", data: Buffer.from("# Today\n") },
-      { path: "b.md", data: Buffer.from("beta") },
+      { path: "b.md", data: Buffer.from("123456789") },
       { path: "empty.md", data: Buffer.alloc(0) },
     ]);
     const entries = readZip(zip);
     expect(entries.map((entry) => entry.path)).toEqual(["notes/today.md", "b.md", "empty.md"]);
     expect(entries[0]!.data.toString("utf8")).toBe("# Today\n");
     expect(entries[2]!.data.length).toBe(0);
-    for (const entry of entries) {
-      expect(entry.crc).toBe(crc32(entry.data));
-    }
+    // The second entry holds the IEEE CRC-32 reference vector.
+    expect(entries.map((entry) => entry.crc)).toEqual([0xb262c3df, 0xcbf43926, 0]);
   });
 
   it("refuses more entries than the container can address", () => {

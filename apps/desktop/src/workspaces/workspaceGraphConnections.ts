@@ -1,3 +1,4 @@
+import { createBoundedTaskQueue } from "./workspaceFiles";
 import { createHash } from "node:crypto";
 import { posix } from "node:path";
 import {
@@ -57,16 +58,8 @@ const edgeKey = (edge: LinksConnectionEdge) =>
   JSON.stringify([edge.source, edge.target, edge.kind, edge.approval]);
 
 async function eachLimited<T, R>(items: readonly T[], work: (item: T) => Promise<R>) {
-  const results: R[] = new Array(items.length);
-  let next = 0;
-  const worker = async () => {
-    while (next < items.length) {
-      const index = next++;
-      results[index] = await work(items[index]!);
-    }
-  };
-  await Promise.all(Array.from({ length: Math.min(8, items.length) }, worker));
-  return results;
+  const run = createBoundedTaskQueue(8);
+  return Promise.all(items.map((item) => run(() => work(item))));
 }
 
 export function fitConnections(result: LinksConnectionsResult): LinksConnectionsResult {
@@ -215,15 +208,21 @@ export function createWorkspaceGraphConnections<W extends Workspace>(deps: {
     const edge = (value: LinksConnectionEdge) => {
       if (value.source !== value.target) edges.set(edgeKey(value), value);
     };
+    let failedRead = false;
     const readText = async (path: string) => {
       if (!shas.has(path)) return null;
-      const file = await adapter.readTextFile({
-        workspaceId,
-        versionId,
-        path,
-        maxBytes: 256 * 1024,
-      });
-      return file && "text" in file && typeof file.text === "string" ? file.text : null;
+      try {
+        const file = await adapter.readTextFile({
+          workspaceId,
+          versionId,
+          path,
+          maxBytes: 256 * 1024,
+        });
+        return file && "text" in file && typeof file.text === "string" ? file.text : null;
+      } catch {
+        failedRead = true;
+        return null;
+      }
     };
     const graph = await collectionGraph(adapter, () => true);
     if (!graph.complete) complete = false;
@@ -285,7 +284,7 @@ export function createWorkspaceGraphConnections<W extends Workspace>(deps: {
     );
     const automationFiles = await eachLimited(ownerFolders, async (folder) => ({
       folder,
-      text: await readText(join(folder, "automations.yaml")).catch(() => null),
+      text: await readText(join(folder, "automations.yaml")),
     }));
     for (const { folder, text } of automationFiles) {
       const owner = owners.get(folder)!;
@@ -393,10 +392,10 @@ export function createWorkspaceGraphConnections<W extends Workspace>(deps: {
       nodes: [...nodes.values()],
       edges: [...edges.values()],
       records,
-      complete,
+      complete: complete && !failedRead,
       mountsCovered,
     });
-    if (!graph.failed) cache.set(workspaceId, { key, value });
+    if (!graph.failed && !failedRead) cache.set(workspaceId, { key, value });
     return value;
   }
 

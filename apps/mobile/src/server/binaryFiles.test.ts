@@ -130,7 +130,6 @@ import {
   downloadCollectionAttachment,
   downloadWorkspaceFile,
   encodeBase64,
-  isPdfMagic,
   pickAttachment,
   safeUploadContentType,
   sanitizeUploadFileName,
@@ -154,9 +153,7 @@ describe("binary preview classification and safety", () => {
     const validPdf = new TextEncoder().encode("%PDF-1.7\n1 0 obj\n");
     const spoofedHtmlPdf = new TextEncoder().encode("<html><script>alert(1)</script></html>");
     const shortPdf = new TextEncoder().encode("%PDF");
-    expect(isPdfMagic(validPdf)).toBe(true);
-    expect(isPdfMagic(spoofedHtmlPdf)).toBe(false);
-    expect(isPdfMagic(shortPdf)).toBe(false);
+    expect(classifyFilePreview("short.pdf", shortPdf)).toEqual({ kind: "other" });
     expect(classifyFilePreview("invoice.pdf", validPdf)).toEqual({ kind: "pdf" });
     expect(classifyFilePreview("invoice.PDF", spoofedHtmlPdf)).toEqual({ kind: "other" });
   });

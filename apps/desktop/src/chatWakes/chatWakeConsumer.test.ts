@@ -29,15 +29,11 @@ import {
 const SCOPE = "https://dohc.test#https://relay.test#ana";
 const WAKE = `wake-${"a".repeat(32)}`;
 
-const candidate = (
-  installId: string,
-  over: Partial<ChatWakeCandidate> = {},
-): ChatWakeCandidate => ({
+const candidate = (installId: string): ChatWakeCandidate => ({
   installId,
   agentId: "default",
   label: installId === "mac" ? "Mac" : "PC",
   matched: { handle: "claude" },
-  ...over,
 });
 
 const human: ChatWakeMessage = {
@@ -48,10 +44,7 @@ const human: ChatWakeMessage = {
   authorUserId: "ana",
 };
 
-function intentOf(
-  phase: ChatWakeIntent["phase"],
-  over: Partial<ChatWakeIntent> = {},
-): ChatWakeIntent {
+function intentOf(phase: ChatWakeIntent["phase"]): ChatWakeIntent {
   return {
     account: SCOPE,
     userId: "ana",
@@ -64,7 +57,6 @@ function intentOf(
     prerequisiteMessageId: null,
     candidate: candidate("mac"),
     phase,
-    ...over,
   };
 }
 
@@ -138,7 +130,7 @@ function fakeRelay() {
     calls,
     hooks,
     client,
-    add(over: Partial<ChatWakeView> = {}, candidates = [candidate("mac")]) {
+    add(candidates = [candidate("mac")]) {
       const view: ChatWakeView = {
         wakeId: WAKE,
         workspaceId: "ws",
@@ -148,7 +140,6 @@ function fakeRelay() {
         state: "waiting",
         prerequisiteMessageId: null,
         winnerLabel: null,
-        ...over,
       };
       rows.set(view.wakeId, { view, candidates, winner: null });
     },
@@ -165,7 +156,7 @@ function fakeRelay() {
     nextPark: () => untilParks(parks + 1),
     untilParks,
     parks: () => parks,
-    state: (wakeId = WAKE) => rows.get(wakeId)?.view.state,
+    state: () => rows.get(WAKE)?.view.state,
   };
 }
 
@@ -235,7 +226,6 @@ async function setup() {
       ),
       backoffMs: (failures) => 1_000 * failures,
       nowMs: () => 0,
-      holdMs: 25_000,
       onError: vi.fn(),
       onStuck: vi.fn(),
       ...over,
@@ -310,7 +300,7 @@ describe("claiming a wake", () => {
         w.mac.local.visibility = "hidden";
       },
     ],
-    ["another computer's candidate", (w) => w.relay.add({}, [candidate("pc")])],
+    ["another computer's candidate", (w) => w.relay.add([candidate("pc")])],
   ])("never claims for %s, even after a resume", async (_name, change) => {
     const w = await setup();
     w.relay.add();
@@ -337,7 +327,7 @@ describe("claiming a wake", () => {
   it("records on only the computer the frozen candidate names when two computers have the same agent ID", async () => {
     const w = await setup();
     const pc = fakeComputer();
-    w.relay.add({}, [candidate("mac"), candidate("pc", { label: "PC" })]);
+    w.relay.add([candidate("mac"), candidate("pc")]);
     const bothRead = deferred();
     let reads = 0;
     const together = async () => {
@@ -417,6 +407,12 @@ describe("the credential lifetime", () => {
 });
 
 describe("reading wakes", () => {
+  it("reports a saved wake file that cannot be opened as unreadable", async () => {
+    const directory = await createTestScratch("wakes-");
+    await expect(createChatWakeIntents(directory).list()).rejects.toBeInstanceOf(
+      ChatWakeIntentsUnreadableError,
+    );
+  });
   it("claims nothing and keeps the file when the saved intents can't be read", async () => {
     const w = await setup();
     await writeFile(w.file, "{broken");

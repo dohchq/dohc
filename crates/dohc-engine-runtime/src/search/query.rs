@@ -81,7 +81,7 @@ pub struct SearchCandidateAnchor {
 /// should continue from `resume_after`. The resume anchor may advance beyond
 /// the last matching candidate when a bounded short-query scan inspected
 /// non-matching rows.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct SearchCandidateBatch {
     pub candidates: Vec<SearchCandidate>,
     pub has_more: bool,
@@ -99,7 +99,7 @@ pub struct GranularChatMessageSearchResult {
 
 /// A granular result batch whose owned strings were bounded while rows were
 /// stepped, before they crossed the store-actor boundary.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct GranularChatMessageSearchBatch {
     pub results: Vec<GranularChatMessageSearchResult>,
     /// More messages may match: the byte budget ran out, or the index is still
@@ -151,7 +151,7 @@ fn fetch_size(limit: usize, multiplier: usize) -> i64 {
 }
 
 /// Query the FTS index for `query`, returning policy-filtered candidates as a
-/// keyset page capped at `limit`. Ports `querySearchIndex`.
+/// keyset page capped at `limit`.
 ///
 /// Queries under the trigram minimum are served by a bounded linear scan over
 /// the stored FTS content: candidate byte lengths are inspected before text is
@@ -174,26 +174,13 @@ pub fn query_search_index_keyset(
     options: &SearchOptions,
 ) -> Result<SearchCandidateBatch, SearchError> {
     let Some(limit) = clamp_limit(limit, MAX_RESULT_LIMIT) else {
-        return Ok(SearchCandidateBatch {
-            candidates: Vec::new(),
-            has_more: false,
-            resume_after: None,
-        });
+        return Ok(SearchCandidateBatch::default());
     };
     let query_term = classify_query(query);
-    if matches!(query_term, QueryTerm::TooShort) && policy.is_degraded() {
-        return Ok(SearchCandidateBatch {
-            candidates: Vec::new(),
-            has_more: false,
-            resume_after: None,
-        });
-    }
-    if matches!(query_term, QueryTerm::TooLong) {
-        return Ok(SearchCandidateBatch {
-            candidates: Vec::new(),
-            has_more: false,
-            resume_after: None,
-        });
+    if matches!(query_term, QueryTerm::TooLong)
+        || (matches!(query_term, QueryTerm::TooShort) && policy.is_degraded())
+    {
+        return Ok(SearchCandidateBatch::default());
     }
     let normalized = query.trim_matches(is_js_trim_ws).to_lowercase();
     let after_surface = after.map(|value| value.surface);
@@ -225,8 +212,7 @@ pub fn query_search_index_keyset(
             };
         let sql = if is_short {
             format!(
-                "SELECT rowid, workspace_id, version_id, path, object_id, \
-                        length(CAST(text AS BLOB)), text \
+                "SELECT rowid, path, object_id, length(CAST(text AS BLOB)), text \
              FROM engine_search_files_fts \
              WHERE workspace_id = ?1 AND version_id = ?2 AND rowid {comparison} ?3 \
              ORDER BY rowid LIMIT ?4"
@@ -282,30 +268,14 @@ pub fn query_search_index_keyset(
                 rowid,
                 inclusive: false,
             };
-            let (path_column, object_id_column, length_column, text_column): (
-                usize,
-                usize,
-                usize,
-                usize,
-            ) = if is_short {
-                let row_workspace_id: String = row.get(1)?;
-                let row_version_id: String = row.get(2)?;
-                if row_workspace_id != workspace_id || row_version_id != version_id {
-                    resume_after = Some(scanned_anchor);
-                    continue;
-                }
-                (3, 4, 5, 6)
-            } else {
-                (1, 2, 3, 4)
-            };
-            let path: String = row.get(path_column)?;
+            let path: String = row.get(1)?;
             // Live re-check: a policy changed after indexing still applies. A
             // degraded policy makes this false for every path (file half closed).
             if !path_is_search_indexed(policy, &path) || !options.allows_file(&path) {
                 resume_after = Some(scanned_anchor);
                 continue;
             }
-            let object_id: String = row.get(object_id_column)?;
+            let object_id: String = row.get(2)?;
             // Live re-check (reader invariant): a path indexed while it was TEXT
             // but now backed by a binary head must not be served by its stale
             // former text. The file index "freezes, doesn't drop" (rebuild-time
@@ -316,7 +286,7 @@ pub fn query_search_index_keyset(
                 resume_after = Some(scanned_anchor);
                 continue;
             }
-            let text_bytes = usize::try_from(row.get::<_, i64>(length_column)?)
+            let text_bytes = usize::try_from(row.get::<_, i64>(3)?)
                 .map_err(|_| SearchError::Corrupt("negative search candidate length"))?;
             if text_bytes > row_byte_budget {
                 // Like ripgrep's file-size cap: skip one oversized file, don't fail the search.
@@ -332,7 +302,7 @@ pub fn query_search_index_keyset(
                     resume_after,
                 });
             }
-            let text: String = row.get(text_column)?;
+            let text: String = row.get(4)?;
             source_text_bytes = source_text_bytes.saturating_add(text_bytes);
             resume_after = Some(scanned_anchor);
             if (is_short || options.matcher.is_some()) && !options.text_matches(&text, &normalized)
@@ -385,8 +355,7 @@ pub fn query_search_index_keyset(
             };
         let sql = if is_short {
             format!(
-                "SELECT rowid, workspace_id, length(CAST(text AS BLOB)), text, \
-                        thread_id, message_id \
+                "SELECT rowid, thread_id, message_id, length(CAST(text AS BLOB)), text \
              FROM engine_search_chat_messages_fts \
              WHERE workspace_id = ?1 AND rowid {comparison} ?2 \
              ORDER BY rowid LIMIT ?3"
@@ -446,12 +415,7 @@ pub fn query_search_index_keyset(
             };
             if is_short {
                 short_query_rows_examined = short_query_rows_examined.saturating_add(1);
-                let row_workspace_id: String = row.get(1)?;
-                if row_workspace_id != workspace_id {
-                    resume_after = Some(scanned_anchor);
-                    continue;
-                }
-                let text_bytes = usize::try_from(row.get::<_, i64>(2)?)
+                let text_bytes = usize::try_from(row.get::<_, i64>(3)?)
                     .map_err(|_| SearchError::Corrupt("negative search candidate length"))?;
                 if text_bytes > row_byte_budget {
                     resume_after = Some(scanned_anchor);
@@ -466,25 +430,20 @@ pub fn query_search_index_keyset(
                         resume_after,
                     });
                 }
-                let text: String = row.get(3)?;
+                let text: String = row.get(4)?;
                 source_text_bytes = source_text_bytes.saturating_add(text_bytes);
                 resume_after = Some(scanned_anchor);
                 if !options.text_matches(&text, &normalized) {
                     continue;
                 }
-                candidates.push(SearchCandidate::Chat {
-                    rowid,
-                    thread_id: row.get(4)?,
-                    message_id: row.get(5)?,
-                });
             } else {
                 resume_after = Some(scanned_anchor);
-                candidates.push(SearchCandidate::Chat {
-                    rowid,
-                    thread_id: row.get(1)?,
-                    message_id: row.get(2)?,
-                });
             }
+            candidates.push(SearchCandidate::Chat {
+                rowid,
+                thread_id: row.get(1)?,
+                message_id: row.get(2)?,
+            });
             if candidates.len() >= probe_limit {
                 return Ok(SearchCandidateBatch {
                     candidates,
@@ -508,7 +467,7 @@ pub fn query_search_index_keyset(
     })
 }
 
-/// Query chat-message rows granularly (`queryChatMessagesGranular`). Returns
+/// Query chat-message rows granularly. Returns
 /// `[]` for a too-short OR over-long query or a non-positive limit; maps the
 /// sentinel header message id to `None`. Independent of the FILE policy — chat
 /// search survives a broken file policy.
@@ -525,17 +484,11 @@ pub fn query_chat_messages_granular_bounded(
     materialized_byte_budget: usize,
 ) -> Result<GranularChatMessageSearchBatch, SearchError> {
     let Some(limit) = clamp_limit(limit, MAX_GRANULAR_CHAT_RESULT_LIMIT) else {
-        return Ok(GranularChatMessageSearchBatch {
-            results: Vec::new(),
-            incomplete: false,
-        });
+        return Ok(GranularChatMessageSearchBatch::default());
     };
     let QueryTerm::Match(match_expr) = classify_query(query) else {
         // Too short or too long: nothing to serve (no fallback surface here).
-        return Ok(GranularChatMessageSearchBatch {
-            results: Vec::new(),
-            incomplete: false,
-        });
+        return Ok(GranularChatMessageSearchBatch::default());
     };
     let mut stmt = conn.prepare(
         "SELECT length(CAST(thread_id AS BLOB)), \

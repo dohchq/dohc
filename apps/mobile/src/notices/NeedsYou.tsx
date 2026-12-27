@@ -1,4 +1,10 @@
-import { chatWords, noticesWords } from "@dohc/interface-words/notices";
+import { threadRoute } from "../workspace/threadRoute";
+import {
+  chatWords,
+  noticesWords,
+  relativeTime,
+  spokenRelativeTime,
+} from "@dohc/interface-words/notices";
 import { Stack, useIsFocused, useRouter } from "expo-router";
 import {
   useCallback,
@@ -57,7 +63,6 @@ import {
 import { useNotices } from "./NoticesState";
 import { createNoticeTargets, type MessageTarget } from "./noticeWrites";
 import { listedWorkspace } from "./phoneNotice";
-import { shortAgo, spokenAgo } from "./rowAccessibility";
 import { SwipeRow, type SwipeRowMethods } from "./SwipeRow";
 
 // Every open question the account's agents asked, one at a time (decisionStack.ts). Answering lands and brings the next;
@@ -223,10 +228,7 @@ function Card({
   const flying = useRef(false);
   const open = useCallback(() => {
     chooseWorkspace(workspaceId);
-    router.push({
-      pathname: "/chat/[id]",
-      params: { id: threadId, thread: "1", workspace: workspaceId, message: messageId },
-    });
+    router.push(threadRoute(workspaceId, threadId, { message: messageId }));
   }, [chooseWorkspace, router, workspaceId, threadId, messageId]);
   const base = answerView({
     noticeId: id,
@@ -267,12 +269,11 @@ function Card({
     workspaces.status === "ready" && workspaceId !== currentWorkspaceId
       ? listedWorkspace(workspaces.workspaces, workspaceId)
       : undefined;
-  const minutes =
-    askedAtMs === null ? null : Math.max(0, Math.floor((Date.now() - askedAtMs) / 60_000));
-  const meta = (ago: (minutes: number) => string) =>
-    [entry && workspaceName(entry), minutes === null ? null : ago(minutes)]
+  const meta = (ago: (atMs: number) => string) =>
+    [entry && workspaceName(entry), askedAtMs === null ? null : ago(askedAtMs)]
       .filter(Boolean)
       .join(" · ");
+  const caption = meta(relativeTime);
   const surface = { backgroundColor: theme.bg, borderColor: theme.outline };
   return (
     <SwipeRow
@@ -316,12 +317,12 @@ function Card({
               {noticesWords.questionReadFailed}
             </Text>
           ) : null}
-          {meta(shortAgo) ? (
+          {caption ? (
             <Text
               style={[styles.meta, { color: theme.subtle }]}
-              accessibilityLabel={meta(spokenAgo)}
+              accessibilityLabel={meta(spokenRelativeTime)}
             >
-              {meta(shortAgo)}
+              {caption}
             </Text>
           ) : null}
           {landing ? null : (

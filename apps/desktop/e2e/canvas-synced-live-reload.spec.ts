@@ -1,15 +1,15 @@
-import { expect, test, type ElectronApplication, type Page } from "@playwright/test";
-import { parseDatasetDefinition } from "@dohc/security-contract/dataset";
+import { appFrame } from "./helpers/appFrame";
+import { expect, test } from "@playwright/test";
+import { ordersFixture } from "./helpers/orders";
 import { generateDatasetOperations } from "@dohc/security-contract/dataset-operations";
 import { APP_PUBLISH_VERSION } from "@dohc/workspace-contracts/file-version";
 import { randomBytes, randomUUID } from "node:crypto";
 import { readFile, writeFile } from "node:fs/promises";
 import { join } from "node:path";
 import { mintLocalhostCa } from "../../../services/share-web/src/testing/localhostCa";
-import type { DohcDesktopBridge } from "../src/ipc/bridgeContract";
 import { resolveEngineBinary } from "../src/testing/engineBinary";
 import { launchDesktopApp, type LaunchedDesktopApp } from "./helpers/desktopApp";
-import { runDohcCli, waitForCliEndpoint } from "./helpers/dohcCli";
+import { workspaceCli, waitForCliEndpoint } from "./helpers/dohcCli";
 import { startServerProxy } from "./helpers/selfHostOnboarding";
 import { sharedDatasetViewerOrigin } from "./helpers/sharedDatasetBrowser";
 import { spawnSyncRelay, type SyncRelayHandle } from "./helpers/syncRelay";
@@ -18,9 +18,9 @@ import {
   cleanupDesktopWorkspace,
   createCanvas,
   createTempWorkspace,
+  openShareFromFirstRun,
   seedCloudCredentials,
-  seedWorkspaceManifest,
-  seedWorkspaceRegistry,
+  seedSyncedOwner,
   waitForWorkspaceFile,
   writeWorkspaceFiles,
 } from "./helpers/workspace";
@@ -29,58 +29,11 @@ const OWNER = "canvas-synced-live-reload-owner";
 const APP = "orders";
 const DATASET_PATH = `${APP}/data/dataset.json`;
 
-const descriptor = {
-  formatVersion: 2,
-  datasetId: "c0020000-0000-4000-8000-000000000077",
-  name: "Orders",
-  tables: [
-    {
-      name: "Orders",
-      sqlName: "orders",
-      primaryKey: "id",
-      fields: [
-        { name: "ID", sqlColumn: "id", type: "text", required: true, unique: true },
-        { name: "Item", sqlColumn: "item", type: "text", required: true },
-        { name: "Placed by", sqlColumn: "placed_by", type: "text" },
-      ],
-    },
-  ],
-  operations: [
-    {
-      name: "place",
-      label: "Place",
-      table: "orders",
-      kind: "create",
-      access: "link",
-      readOnly: false,
-      fields: ["item"],
-      rowStamp: { field: "placed_by", value: "caller.id" },
-    },
-    {
-      name: "mine",
-      label: "Mine",
-      table: "orders",
-      kind: "read",
-      access: "link",
-      readOnly: true,
-      fields: ["id", "item"],
-      rowFilter: { field: "placed_by", equals: "caller.id" },
-    },
-    {
-      name: "all",
-      label: "All",
-      table: "orders",
-      kind: "read",
-      access: "owner",
-      readOnly: true,
-      fields: ["id", "item", "placed_by"],
-    },
-  ],
-};
-const definition = parseDatasetDefinition(descriptor, { descriptorPath: DATASET_PATH });
-const ITEM = definition.tables[0]!.fields.find(
-  (field) => "sqlColumn" in field && field.sqlColumn === "item",
-)!.fieldId;
+const { descriptor, definition, ITEM } = ordersFixture(
+  DATASET_PATH,
+  "c0020000-0000-4000-8000-000000000077",
+  true,
+);
 
 const renderAppSource = (heading: string) => `
 import { useEffect, useState } from "react";
@@ -122,33 +75,6 @@ function Orders() {
 createRoot(document.getElementById("root")!).render(<AppProvider><Orders /></AppProvider>);
 `;
 
-function appFrame(page: Page, electronApp: ElectronApplication) {
-  const run = async (script: string) => {
-    const view = page.getByTestId("app-view-webview").filter({ visible: true });
-    const guestId = await view.evaluate((element) =>
-      (element as HTMLElement & { getWebContentsId(): number }).getWebContentsId(),
-    );
-    return electronApp.evaluate(
-      async ({ webContents }, input) => {
-        const frame = webContents
-          .fromId(input.guestId)
-          ?.mainFrame.framesInSubtree.find((child) => child.url === "about:srcdoc");
-        return frame ? frame.executeJavaScript(input.script, true) : null;
-      },
-      { guestId, script },
-    ) as Promise<string | null>;
-  };
-  return {
-    text: (selector: string) =>
-      run(`document.querySelector(${JSON.stringify(selector)})?.textContent ?? null`).catch(
-        () => null,
-      ),
-    fill: (selector: string, value: string) =>
-      run(`document.querySelector(${JSON.stringify(selector)}).value = ${JSON.stringify(value)}`),
-    click: (selector: string) => run(`document.querySelector(${JSON.stringify(selector)}).click()`),
-  };
-}
-
 test("@canvas-synced-live-reload keeps rebuilding a private app while someone edits another canvas and isolates visitor preview", async () => {
   test.setTimeout(420_000);
   const workspace = await createTempWorkspace();
@@ -182,27 +108,14 @@ test("@canvas-synced-live-reload keeps rebuilding a private app while someone ed
     });
     proxy.routeRelayTo(relay.baseUrl);
     const token = `test:${OWNER}`;
-    const claim = await fetch(`${relay.baseUrl}/sync/workspaces`, {
-      method: "POST",
-      headers: { authorization: `Bearer ${token}`, "content-type": "application/json" },
-      body: JSON.stringify({ workspaceId }),
-    });
-    expect(claim.ok).toBe(true);
-    await seedWorkspaceManifest(workspace, workspaceId);
-    await seedWorkspaceRegistry(workspace, [
-      {
-        workspaceId,
-        rootPath: workspace.rootPath,
-        remote: { serverUrl: origin, ownerUserId: OWNER },
-      },
-    ]);
-    await seedCloudCredentials(workspace, {
-      serverUrl: origin,
-      relayUrl: origin,
+    await seedSyncedOwner(workspace, {
+      baseUrl: relay.baseUrl,
+      workspaceId,
       userId: OWNER,
+      serverUrl: origin,
       email: `${OWNER}@dohc.test`,
-      token,
     });
+
     await writeWorkspaceFiles(workspace, [
       {
         path: `${APP}/app.publish.json`,
@@ -232,17 +145,7 @@ test("@canvas-synced-live-reload keeps rebuilding a private app while someone ed
     ).toBeVisible();
     await waitForCliEndpoint(workspace.homeDir);
 
-    const cli = async <T = Record<string, unknown>>(command: string, verb: string, input: object) =>
-      JSON.parse(
-        (
-          await runDohcCli(workspace, [
-            command,
-            verb,
-            JSON.stringify({ workspaceId, ...input }),
-            "--json",
-          ])
-        ).stdout,
-      ) as T;
+    const cli = workspaceCli(workspace, workspaceId);
 
     await test.step("Approve the synced Collection and sign-in app", async () => {
       for (const path of [`${APP}/app.publish.json`, `${APP}/app.tsx`, DATASET_PATH]) {
@@ -267,13 +170,12 @@ test("@canvas-synced-live-reload keeps rebuilding a private app while someone ed
     await writeWorkspaceFiles(workspace, [{ path: plan, contents: "# Plan\n\nBring tea.\n" }]);
     await waitForWorkspaceFile(page, workspaceId, plan);
     const recipientEmail = "e2e-recipient@dohc.test";
-    const share = await page.evaluate(
-      (input) =>
-        (window as unknown as { dohcDesktop: DohcDesktopBridge }).dohcDesktop.createRelayShare(
-          input,
-        ),
-      { workspaceId, recipientEmail, paths: [folder], access: "edit" as const },
-    );
+    const share = await page.evaluate((input) => window.dohcDesktop!.createRelayShare(input), {
+      workspaceId,
+      recipientEmail,
+      paths: [folder],
+      access: "edit" as const,
+    });
     // The owner pushes on its own cadence. Open the share once its first pull includes the page.
     await expect
       .poll(
@@ -300,14 +202,7 @@ test("@canvas-synced-live-reload keeps rebuilding a private app while someone ed
     });
     recipient = await launchDesktopApp({ workspace: other, env });
     const editor = recipient.page;
-    await editor.getByTestId("first-run-open-share").click();
-    await editor.getByTestId("open-share-code").fill(share.shareCode);
-    await editor.getByTestId("open-share-start").click();
-    await expect(editor.getByTestId("shared-workspace-view")).toHaveAttribute(
-      "data-ready",
-      "true",
-      { timeout: 90_000 },
-    );
+    await openShareFromFirstRun(editor, share.shareCode, 90_000);
     await editor.getByRole("tab", { name: "Files", exact: true }).click();
     await editor
       .getByRole("navigation", { name: "Shared files" })
@@ -327,7 +222,10 @@ test("@canvas-synced-live-reload keeps rebuilding a private app while someone ed
     });
 
     const widget = page.locator('article[data-cv-kind="app"]').filter({ visible: true });
-    const frame = appFrame(page, electronApp);
+    const frame = appFrame(
+      page.getByTestId("app-view-webview").filter({ visible: true }),
+      electronApp,
+    );
     await expect.poll(() => frame.text("h1"), { timeout: 30_000 }).toBe("Orders v1");
     await expect.poll(() => frame.text("#who"), { timeout: 30_000 }).toBe("No sign-in");
     await expect.poll(() => frame.text("#items"), { timeout: 30_000 }).toBe("none");
@@ -364,9 +262,7 @@ test("@canvas-synced-live-reload keeps rebuilding a private app while someone ed
       // A roster-only refusal would clear on the next save without the shared input.
       const next = await page.evaluateHandle(() => {
         const events: string[] = [];
-        const stop = (
-          window as unknown as { dohcDesktop: DohcDesktopBridge }
-        ).dohcDesktop.onAppViewEvent((event) => events.push(event.kind));
+        const stop = window.dohcDesktop!.onAppViewEvent((event) => events.push(event.kind));
         return { events, stop };
       });
       try {

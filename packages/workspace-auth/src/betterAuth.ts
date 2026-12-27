@@ -48,6 +48,10 @@ interface WorkspaceAuthOptions {
   pool: Pool;
   baseURL: string;
   secret: string;
+  // Reads a session and its user in one query. Better Auth calls this option
+  // experimental and applies it to every joined read, so only the sync relay,
+  // which does nothing but check sessions, turns it on.
+  joinedReads?: boolean;
   // share-web forwards its validated viewer Origin when proxying browser auth.
   trustedOrigins?: string[];
   // Delivers account email. A caller with no
@@ -85,6 +89,15 @@ export function createWorkspaceAuth(options: WorkspaceAuthOptions) {
   const send = options.sendEmail ?? unavailableEmail;
   const admitAccount = options.admitAccount;
   const closed = admitAccount !== undefined;
+  // Overlapping requests can both observe an unverified account. Coalesce
+  // their callbacks locally without recording an account ID in analytics.
+  const recentSignups = new Set<string>();
+  const reportSignup = (userId: string) => {
+    if (!options.onAuthEvent || recentSignups.has(userId)) return;
+    recentSignups.add(userId);
+    setTimeout(() => recentSignups.delete(userId), 60_000).unref();
+    options.onAuthEvent({ kind: "signup_completed" });
+  };
   // A closed server proves the mailbox with a password reset token: opening
   // the link sets the password, verifies the address, and signs out every
   // session, so a password typed by someone else never becomes usable.
@@ -100,7 +113,7 @@ export function createWorkspaceAuth(options: WorkspaceAuthOptions) {
     const { internalAdapter } = await auth.$context;
     await internalAdapter.deleteUserSessions(userId);
     await internalAdapter.updateUser(userId, { name, emailVerified: true });
-    options.onAuthEvent?.({ kind: "signup_completed" });
+    reportSignup(userId);
   };
   // Better Auth drops `name` from the reset body before onPasswordReset runs,
   // so a hook reads it first and hands it over through the request they share.
@@ -301,11 +314,11 @@ export function createWorkspaceAuth(options: WorkspaceAuthOptions) {
               await admitAccount(user.email, headers?.get(SIGN_UP_INVITE_LINK_HEADER) || null),
             );
           },
-          after: async (_user, context: { path?: string } | null) => {
-            // A closed server counts a password sign-up once its owner sets the
-            // password. A provider or a link proves the address at once.
-            if (!closed || isOAuthCallback(context?.path) || context?.path === "/magic-link/verify")
-              options.onAuthEvent?.({ kind: "signup_completed" });
+          after: async (user) => {
+            // Count the first verified mailbox even if sign-up policy changes
+            // between account creation and verification. Providers and new
+            // magic-link users already have one at creation.
+            if (user.emailVerified) reportSignup(user.id);
           },
         },
         update: {
@@ -328,6 +341,7 @@ export function createWorkspaceAuth(options: WorkspaceAuthOptions) {
               updated.id,
               context.context.newSession?.session.id,
             );
+            reportSignup(updated.id);
           },
         },
       },
@@ -404,6 +418,7 @@ export function createWorkspaceAuth(options: WorkspaceAuthOptions) {
     // them. dohc keeps no provider tokens, so the routes that use them are off.
     disabledPaths: ["/list-sessions", "/get-access-token", "/refresh-token", "/account-info"],
     database: options.pool,
+    experimental: { joins: options.joinedReads ?? false },
     ...(options.socialProviders ? { socialProviders: options.socialProviders } : {}),
     // Linking a provider to an existing account needs that account's address
     // verified (Better Auth's default). Provider tokens are dropped before
@@ -471,6 +486,9 @@ export function createWorkspaceAuth(options: WorkspaceAuthOptions) {
     },
     emailVerification: {
       sendOnSignUp: true,
+      afterEmailVerification: async (user) => {
+        reportSignup(user.id);
+      },
       expiresIn: EMAIL_LINK_TTL_SECONDS,
       sendVerificationEmail: async ({ user, token, url: originalUrl }) => {
         const next = emailedLinkNextPage(originalUrl);
@@ -649,10 +667,6 @@ export function createWorkspaceAuth(options: WorkspaceAuthOptions) {
         // Checked when a code is issued and again when it is exchanged, which
         // also requires the same ID the code was issued to.
         validateClient: (clientId) => DEVICE_CLIENT_KINDS.has(clientId),
-        // better-auth 1.6.16 quirk: the options validator marks `schema` as
-        // required (z.custom without .optional()); an empty object means
-        // "no table overrides".
-        schema: {},
       }),
     ],
   });

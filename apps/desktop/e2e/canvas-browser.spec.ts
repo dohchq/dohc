@@ -1,8 +1,7 @@
+import { guestUrls, press } from "./helpers/browserGuest";
+import { listen } from "./helpers/htmlServer";
 import { expect, test, type Locator, type Page } from "@playwright/test";
-import { once } from "node:events";
 import { readdir, readFile } from "node:fs/promises";
-import { createServer } from "node:http";
-import type { AddressInfo } from "node:net";
 import { join } from "node:path";
 import { launchDesktopApp, type LaunchedDesktopApp } from "./helpers/desktopApp";
 import { waitForVisibleAnimations } from "./helpers/animations";
@@ -19,17 +18,11 @@ const pages: Record<string, string> = {
 };
 
 async function serve() {
-  const hits: string[] = [];
-  const server = createServer((request, response) => {
-    hits.push(request.url ?? "");
+  return listen((request, response) => {
     const body = pages[new URL(request.url ?? "", "http://localhost").pathname];
     response.writeHead(body ? 200 : 404, { "content-type": "text/html; charset=utf-8" });
     response.end(body ? "<!doctype html>" + body : "Not found");
   });
-  server.listen(0, "127.0.0.1");
-  await once(server, "listening");
-  const base = `http://127.0.0.1:${(server.address() as AddressInfo).port}`;
-  return { hits, server, base };
 }
 
 const currentRoom = (page: Page) => page.locator("[data-current-canvas] [data-canvas-room]");
@@ -49,23 +42,7 @@ test("@canvas-browser a web page works on the canvas and waits to be opened afte
     desktop = await launchDesktopApp({ workspace });
     const { app, page } = desktop;
     const button = (name: string) => page.getByRole("button", { name, exact: true });
-    const guests = () =>
-      app.evaluate(({ webContents }) =>
-        webContents
-          .getAllWebContents()
-          .filter((contents) => contents.getType() === "webview")
-          .map((contents) => contents.getURL()),
-      );
-    const inGuest = (url: string, script: string) =>
-      app.evaluate(
-        ({ webContents }, { url, script }) =>
-          webContents
-            .getAllWebContents()
-            .find((contents) => contents.getType() === "webview" && contents.getURL() === url)
-            ?.executeJavaScript(script),
-        { url, script },
-      );
-
+    const guests = () => guestUrls(app);
     await button("Open an existing folder").click();
     await button("New canvas").click();
     await button("Add").hover();
@@ -81,22 +58,7 @@ test("@canvas-browser a web page works on the canvas and waits to be opened afte
     await expect(address).toHaveValue(base + "/");
 
     // A press the page sees as a person's, so Chromium keeps the entry it leaves in history.
-    const press = async (url: string, id: string) => {
-      await cameraStill(page);
-      // Chromium drops a press on a page that has not painted yet.
-      await expect
-        .poll(() => inGuest(url, "performance.getEntriesByType('paint').length"))
-        .toBeGreaterThan(0);
-      const view = await first.getByTestId("browser-view-webview").boundingBox();
-      const link = (await inGuest(
-        url,
-        `(() => { const r = document.getElementById(${JSON.stringify(id)}).getBoundingClientRect();
-          return { x: r.x + r.width / 2, y: r.y + r.height / 2, width: innerWidth }; })()`,
-      )) as { x: number; y: number; width: number };
-      const scale = view!.width / link.width;
-      await page.mouse.click(view!.x + link.x * scale, view!.y + link.y * scale);
-    };
-    await press(base + "/", "next");
+    await press(page, app, base + "/", "next");
     await expect(address).toHaveValue(base + "/next");
     await first.getByRole("button", { name: "Back" }).click();
     await expect(address).toHaveValue(base + "/");
@@ -106,7 +68,7 @@ test("@canvas-browser a web page works on the canvas and waits to be opened afte
     await expect(address).toHaveValue(base + "/");
 
     // A link the page opens in a new tab opens on a browser beside it, which loads at once.
-    await press(base + "/", "beside");
+    await press(page, app, base + "/", "beside");
     await expect(cards).toHaveCount(2);
     await expect.poll(async () => (await guests()).sort()).toEqual([base + "/", base + "/beside"]);
     await expect(cards.nth(1).getByLabel("Web address")).toHaveValue(base + "/beside");
@@ -173,13 +135,7 @@ test("@canvas-browser opens sign-in addresses in full but saves them without the
     desktop = await launchDesktopApp({ workspace });
     const { app, page } = desktop;
     const button = (name: string) => page.getByRole("button", { name, exact: true });
-    const guests = () =>
-      app.evaluate(({ webContents }) =>
-        webContents
-          .getAllWebContents()
-          .filter((contents) => contents.getType() === "webview")
-          .map((contents) => contents.getURL()),
-      );
+    const guests = () => guestUrls(app);
     const add = page.locator(".cv-list-form");
     const open = async (url: string) => {
       await button("Add").hover();
@@ -200,30 +156,8 @@ test("@canvas-browser opens sign-in addresses in full but saves them without the
     // Alt with a click opens the link beside the page rather than downloading it.
     await cameraStill(page);
     await waitForVisibleAnimations(page);
-    // Chromium drops a press on a page that has not painted yet.
-    await expect
-      .poll(() =>
-        app.evaluate(({ webContents }) =>
-          webContents
-            .getAllWebContents()
-            .find((contents) => contents.getType() === "webview")
-            ?.executeJavaScript("performance.getEntriesByType('paint').length"),
-        ),
-      )
-      .toBeGreaterThan(0);
-    const view = await cards.first().getByTestId("browser-view-webview").boundingBox();
-    const link = (await app.evaluate(({ webContents }) =>
-      webContents
-        .getAllWebContents()
-        .find((contents) => contents.getType() === "webview")!
-        .executeJavaScript(
-          `(() => { const r = document.getElementById("alt").getBoundingClientRect();
-            return { x: r.x + r.width / 2, y: r.y + r.height / 2, width: innerWidth }; })()`,
-        ),
-    )) as { x: number; y: number; width: number };
-    const scale = view!.width / link.width;
     await page.keyboard.down("Alt");
-    await page.mouse.click(view!.x + link.x * scale, view!.y + link.y * scale);
+    await press(page, app, base + "/untitled?token=secret#frag", "alt");
     await page.keyboard.up("Alt");
     await expect(cards).toHaveCount(2);
     await expect

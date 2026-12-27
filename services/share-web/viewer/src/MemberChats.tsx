@@ -129,7 +129,8 @@ export function useMemberListing(
  * The workspace's Groups beside its files. One follow serves every Group; the
  * open one shows its messages, and the others count what arrives. `shown`
  * says whether the person can see the panel, so a phone's hidden tab counts too.
- * The follow wakes whenever the workspace's log moves, so each move calls `onMoved`: it may have added a Group.
+ * A new Group ends the follow's wait, and file changes alone don't. Each page that moved the follow calls `onMoved`:
+ * it may have passed a new Group.
  */
 export function MemberChats({
   found,

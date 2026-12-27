@@ -3,6 +3,7 @@ import { afterEach, expect, it } from "vitest";
 import {
   claimWorkspace,
   closeTestStorages,
+  seedNamedShare,
   createShare,
   inspectDatabase,
   storagePath,
@@ -69,28 +70,16 @@ it("keeps only the file links a Group's files cover in its label, which its memb
   const W = CHAT_FILE_LINK_WITHHELD;
   const name = "Q3 @[team/plan.md] @[finance/budget.md]";
   const share = (shareId: string, selector: object, subjectName: string) =>
-    storage.createShare({
-      share: {
-        shareId,
-        workspaceId: "workspace",
-        granterUserId: "owner",
-        selectorJson: JSON.stringify(selector),
-        createdAtMs: 1,
-        labels: { subjectName },
-      },
-      grant: {
-        grantId: `${shareId}-grant`,
-        shareId,
-        principalKind: "user",
-        principalUserId: "ana",
-        principalEmail: null,
-        access: "read-only",
-        generation: 1,
-        status: "active",
-        createdAtMs: 1,
-        revokedAtMs: null,
-        parentGrantId: null,
-      },
+    seedNamedShare(storage, {
+      shareId,
+      workspaceId: "workspace",
+      granterUserId: "owner",
+      selectorJson: JSON.stringify(selector),
+      createdAtMs: 1,
+      labels: { subjectName },
+      grantId: `${shareId}-grant`,
+      principalUserId: "ana",
+      access: "read-only",
     });
   share(
     "group",

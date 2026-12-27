@@ -1,0 +1,22 @@
+{
+  "formatVersion": 2,
+  "datasetId": "83d31358-e36b-428e-814a-628701e8635b",
+  "name": "Supper guests",
+  "tables": [
+    {
+      "name": "Guest list",
+      "sqlName": "places",
+      "primaryKey": "seat",
+      "fields": [
+        { "sqlColumn": "seat", "name": "Seat", "type": "number", "required": true, "unique": true },
+        { "sqlColumn": "guest", "name": "Guest", "type": "text" }
+      ]
+    }
+  ],
+  "operations": [
+    { "name": "guestList", "label": "Read place cards", "table": "places", "kind": "read", "access": "helper", "fields": ["seat", "guest"] },
+    { "name": "setGuest", "label": "Change a place card", "table": "places", "kind": "edit", "access": "helper", "fields": ["guest"], "reversible": true },
+    { "name": "openSeats", "label": "See open seat numbers", "table": "places", "kind": "action", "access": "link", "readOnly": true, "fields": [] },
+    { "name": "reserve", "label": "Take an open seat", "table": "places", "kind": "action", "access": "link", "readOnly": false, "fields": [] }
+  ]
+}

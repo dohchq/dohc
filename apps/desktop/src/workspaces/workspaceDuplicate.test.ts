@@ -1,19 +1,14 @@
-import { mkdtemp, writeFile, rm, copyFile, readFile } from "node:fs/promises";
-import { tmpdir } from "node:os";
+import { writeFile, copyFile, readFile } from "node:fs/promises";
 import { join } from "node:path";
-import { afterEach, expect, it, vi } from "vitest";
+import { expect, it, vi } from "vitest";
 import { duplicateWorkspaceFile } from "./workspaceDuplicate";
 import { readWorkspaceEnginePolicy } from "./workspaceEnginePolicyFile";
 import type { WorkspaceEngineCapture, AuthoredPathChanges } from "./workspaceEngineCapture";
 import { openedLocalState } from "../testing/preparedLocalState";
+import { createTestScratch } from "./testTemp";
 
-const roots: string[] = [];
-afterEach(async () => {
-  for (const root of roots.splice(0)) await rm(root, { recursive: true, force: true });
-});
 async function fixture() {
-  const rootPath = await mkdtemp(join(tmpdir(), "dohc-duplicate-"));
-  roots.push(rootPath);
+  const rootPath = await createTestScratch("dohc-duplicate-");
   await writeFile(join(rootPath, "source.md"), "Before settlement");
   const workspace = {
     workspaceId: "workspace",

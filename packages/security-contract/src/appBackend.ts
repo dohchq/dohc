@@ -10,6 +10,11 @@ export const APP_BACKEND_CATCH_UP_BYTES = 1024 * 1024;
  * A header, so a server without this ignores it and the copy catches up as before.
  */
 export const APP_BACKEND_CATCH_UP_HEADER = "x-dohc-copy-after";
+/**
+ * The owner's kept copy sends "1" in this header of a journal page to get the page's changes with it.
+ * A header, so a server without this ignores it and the copy fetches each change as before.
+ */
+export const DATASET_COPY_CHANGES_HEADER = "x-dohc-copy-changes";
 /** The largest Collection file, on every hop that streams its bytes. */
 export const APP_BACKEND_UPLOAD_BYTES = 100 * 1024 * 1024;
 /** Maximum file metadata entries admitted to one operation by local and shared hosts. */
@@ -212,7 +217,7 @@ function exact(value: unknown, keys: string[], optional: string[] = []): Record<
     throw new Error("Unexpected app backend fields.");
   return row;
 }
-function datasetAlias(value: unknown): string {
+export function parseDatasetAlias(value: unknown): string {
   const result = text(value, 64);
   if (!datasetAliasPattern.test(result) || forbiddenKeys.has(result))
     throw new Error("Invalid app backend dataset alias.");
@@ -396,7 +401,7 @@ export function parseAppBackendInvokeRequest(
     operation: name(row.operation),
     idempotencyKey: idempotencyKey(row.idempotencyKey),
     input: parseAppBackendJson(row.input, inputBytes, profile),
-    ...(Object.hasOwn(row, "dataset") ? { dataset: datasetAlias(row.dataset) } : {}),
+    ...(Object.hasOwn(row, "dataset") ? { dataset: parseDatasetAlias(row.dataset) } : {}),
   };
   const used = bytes(JSON.stringify(request));
   if (used > requestBytes)
@@ -404,15 +409,6 @@ export function parseAppBackendInvokeRequest(
       appBackendLimit("Collection action request", requestBytes, used, "bytes"),
     );
   return request;
-}
-
-export function assertAppBackendUploadBytes(byteLength: number): void {
-  if (!Number.isSafeInteger(byteLength) || byteLength < 1)
-    throw new Error("Attachment upload cannot be empty.");
-  if (byteLength > APP_BACKEND_UPLOAD_BYTES)
-    throw new AppBackendLimitError(
-      appBackendLimit("Attachment upload", APP_BACKEND_UPLOAD_BYTES, byteLength, "bytes"),
-    );
 }
 
 export function parseAppBackendUploadMeta(value: unknown): AppBackendBinaryUploadMeta {
@@ -423,14 +419,19 @@ export function parseAppBackendUploadMeta(value: unknown): AppBackendBinaryUploa
   );
   const byteLength = row.byteLength;
   if (typeof byteLength !== "number") throw new Error("Invalid attachment upload length.");
-  assertAppBackendUploadBytes(byteLength);
+  if (!Number.isSafeInteger(byteLength) || byteLength < 1)
+    throw new Error("Attachment upload cannot be empty.");
+  if (byteLength > APP_BACKEND_UPLOAD_BYTES)
+    throw new AppBackendLimitError(
+      appBackendLimit("Attachment upload", APP_BACKEND_UPLOAD_BYTES, byteLength, "bytes"),
+    );
   return {
     authorityRevision: revision(row.authorityRevision),
     idempotencyKey: idempotencyKey(row.idempotencyKey),
     name: filename(row.name),
     contentType: contentType(row.contentType),
     byteLength,
-    ...(Object.hasOwn(row, "dataset") ? { dataset: datasetAlias(row.dataset) } : {}),
+    ...(Object.hasOwn(row, "dataset") ? { dataset: parseDatasetAlias(row.dataset) } : {}),
   };
 }
 

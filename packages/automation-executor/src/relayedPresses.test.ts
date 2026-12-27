@@ -71,6 +71,34 @@ const pendingPress: RelayAutomationPress = {
 };
 
 describe("relay polling lifetime", () => {
+  it("settles the next press while a previous settlement waits for retry", async () => {
+    const delayed = channel<void>();
+    const attempts: string[] = [];
+    let polls = 0;
+    const host = hostWith(
+      {
+        list: async () => [++polls === 1 ? pendingPress : { ...pendingPress, hostPressId: "p2" }],
+        accept: async (_, ids) => ids,
+        settle: async ({ hostPressId }) => {
+          attempts.push(hostPressId);
+          if (hostPressId === "p1") throw new Error("retry later");
+        },
+      },
+      {
+        delay: async (_, signal) => {
+          delayed.send();
+          await new Promise<void>((resolve) =>
+            signal.addEventListener("abort", () => resolve(), { once: true }),
+          );
+        },
+      },
+    );
+    host.start();
+    await delayed.next();
+    host.stop();
+    expect(attempts).toEqual(["p1", "p1", "p2"]);
+  });
+
   it("accepts no press when the host cannot obtain a hold", async () => {
     const polls = channel<(presses: RelayAutomationPress[]) => void>();
     const hold = vi.fn(() => null);

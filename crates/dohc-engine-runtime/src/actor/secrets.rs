@@ -1,7 +1,7 @@
 use super::ActorHandle;
 use super::journal::{
     journal_secret_delete_outbound_in_tx, journal_secret_fork_outbound_in_tx,
-    journal_secret_moment_outbound_in_tx, journal_secret_put_outbound_in_tx,
+    journal_secret_moment_outbound_in_tx,
 };
 use super::versions::projection_preimage;
 use crate::error::RuntimeError;
@@ -47,11 +47,25 @@ fn secret_file_on_disk(root_dir: &Path, path: &str) -> Result<Preimage, DomainEr
     })
 }
 
+/// Whether the folder can't hold the version's protected file at `path`. What
+/// is there, if anything, is then another file.
+fn folder_misses_secret(
+    conn: &Connection,
+    root_dir: &Path,
+    workspace_id: &str,
+    version_id: &str,
+    path: &str,
+) -> Result<bool, DomainError> {
+    Ok(!dohc_engine_files::name_fits(root_dir, path)
+        || dohc_engine_domain::is_set_aside_in(conn, workspace_id, version_id, path)?)
+}
+
 /// What a job queued now for the active version's protected file at `path`
 /// expects when it reaches the file, as [`dohc_engine_domain::SecretDiskCheck`]
-/// asks. A case-only rename queues a delete of one spelling and a write of
-/// another over the same disk entry, in either order. Replay runs the delete
-/// first, so it expects the bytes there now and the write expects no file:
+/// asks. None for a file the folder can't hold. A case-only rename queues a
+/// delete of one spelling and a write of another over the same disk entry, in
+/// either order. Replay runs the delete first, so it expects the bytes there
+/// now and the write expects no file:
 /// a write queued after the delete expects no file, and a delete queued after
 /// the write makes that pending write expect no file.
 fn secret_job_preimage(
@@ -61,10 +75,13 @@ fn secret_job_preimage(
     version_id: &str,
     path: &str,
     operation: MaterializationOperation,
-) -> Result<Preimage, DomainError> {
+) -> Result<Option<Preimage>, DomainError> {
+    if folder_misses_secret(conn, root_dir, workspace_id, version_id, path)? {
+        return Ok(None);
+    }
     let on_disk = secret_file_on_disk(root_dir, path)?;
     let Preimage::Present(on_disk_sha) = &on_disk else {
-        return Ok(on_disk);
+        return Ok(Some(on_disk));
     };
     let other = match operation {
         MaterializationOperation::Write => "delete",
@@ -93,8 +110,8 @@ fn secret_job_preimage(
         path_collision_key(spelling) == entry && may_share_entry(root_dir, spelling, path)
     });
     match operation {
-        MaterializationOperation::Write if aliases.next().is_some() => Ok(Preimage::Absent),
-        MaterializationOperation::Write => Ok(on_disk),
+        MaterializationOperation::Write if aliases.next().is_some() => Ok(Some(Preimage::Absent)),
+        MaterializationOperation::Write => Ok(Some(on_disk)),
         MaterializationOperation::Delete => {
             for (job_id, _) in aliases {
                 conn.execute(
@@ -104,7 +121,7 @@ fn secret_job_preimage(
                 )
                 .map_err(StorageError::persist_public)?;
             }
-            Ok(on_disk)
+            Ok(Some(on_disk))
         }
     }
 }
@@ -113,8 +130,8 @@ fn secret_job_preimage(
 fn secret_disk_check<'a>(
     root_dir: &'a Path,
     workspace_id: &'a str,
-) -> impl Fn(&Connection, &str, &str, MaterializationOperation) -> Result<Preimage, DomainError> + 'a
-{
+) -> impl Fn(&Connection, &str, &str, MaterializationOperation) -> Result<Option<Preimage>, DomainError>
++ 'a {
     move |conn, version_id, path, operation| {
         secret_job_preimage(conn, root_dir, workspace_id, version_id, path, operation)
     }
@@ -141,8 +158,7 @@ impl ActorHandle {
         })
     }
 
-    /// Secret materialize with the cap decided in the same turn — an
-    /// over-cap tip is never decrypted.
+    /// Authenticate the tip and apply the response cap in one actor turn.
     pub async fn materialize_secret_inband(
         &self,
         workspace_id: String,
@@ -191,10 +207,33 @@ impl ActorHandle {
                 .get_active_version(&workspace_id)?
                 .version_id
                 == version_id
+                && !store.read_with(|conn| {
+                    folder_misses_secret(conn, &root_dir, &workspace_id, &version_id, &path)
+                })?
             {
                 secret_file_on_disk(&root_dir, &path)?;
             }
             Ok(())
+        })
+        .await
+    }
+
+    /// Whether the folder can't hold the version's protected file at `path`,
+    /// so History alone has it.
+    pub async fn secret_file_set_aside(
+        &self,
+        root_dir: PathBuf,
+        workspace_id: String,
+        version_id: String,
+        path: String,
+    ) -> Result<bool, RuntimeError> {
+        self.run(move |store, _| {
+            let path = validate_secret_path(&path)?;
+            store
+                .read_with(|conn| {
+                    folder_misses_secret(conn, &root_dir, &workspace_id, &version_id, &path)
+                })
+                .map_err(RuntimeError::from)
         })
         .await
     }
@@ -207,26 +246,22 @@ impl ActorHandle {
         faults: Arc<dyn FaultInjector>,
         token: CancellationToken,
     ) -> Result<SecretWriteResult, RuntimeError> {
-        self.run(move |store, _| {
-            if token.is_cancelled() {
-                Err(RuntimeError::Cancelled)
-            } else {
-                let check = match &disk {
-                    SecretWriteDisk::Queue { root_dir } => {
-                        Some(secret_disk_check(root_dir, &input.workspace_id))
-                    }
-                    SecretWriteDisk::AlreadyOnDisk => None,
-                };
-                let disk_intent = match &check {
-                    Some(check) => SecretDiskIntent::Materialize { check },
-                    None => SecretDiskIntent::AlreadyOnDisk,
-                };
-                SecretFileStore::new(store, &key)
-                    .write_secret_file_with(&input, disk_intent, faults.as_ref(), |tx, result| {
-                        journal_secret_put_outbound_in_tx(tx, result)
-                    })
-                    .map_err(RuntimeError::from)
-            }
+        self.run_unless_cancelled(token, move |store, _| {
+            let check = match &disk {
+                SecretWriteDisk::Queue { root_dir } => {
+                    Some(secret_disk_check(root_dir, &input.workspace_id))
+                }
+                SecretWriteDisk::AlreadyOnDisk => None,
+            };
+            let disk_intent = match &check {
+                Some(check) => SecretDiskIntent::Materialize { check },
+                None => SecretDiskIntent::AlreadyOnDisk,
+            };
+            SecretFileStore::new(store, &key)
+                .write_secret_file_with(&input, disk_intent, faults.as_ref(), |tx, result| {
+                    journal_secret_moment_outbound_in_tx(tx, result.moment.as_ref())
+                })
+                .map_err(RuntimeError::from)
         })
         .await
     }
@@ -238,19 +273,15 @@ impl ActorHandle {
         faults: Arc<dyn FaultInjector>,
         token: CancellationToken,
     ) -> Result<Option<SecretMomentRecord>, RuntimeError> {
-        self.run(move |store, _| {
-            if token.is_cancelled() {
-                Err(RuntimeError::Cancelled)
-            } else {
-                delete_secret_file_keyless_with(
-                    store,
-                    &input,
-                    &secret_disk_check(&root_dir, &input.workspace_id),
-                    faults.as_ref(),
-                    journal_secret_delete_outbound_in_tx,
-                )
-                .map_err(RuntimeError::from)
-            }
+        self.run_unless_cancelled(token, move |store, _| {
+            delete_secret_file_keyless_with(
+                store,
+                &input,
+                &secret_disk_check(&root_dir, &input.workspace_id),
+                faults.as_ref(),
+                journal_secret_delete_outbound_in_tx,
+            )
+            .map_err(RuntimeError::from)
         })
         .await
     }
@@ -264,28 +295,24 @@ impl ActorHandle {
         faults: Arc<dyn FaultInjector>,
         token: CancellationToken,
     ) -> Result<(), RuntimeError> {
-        self.run(move |store, _| {
-            if token.is_cancelled() {
-                Err(RuntimeError::Cancelled)
-            } else {
-                fork_version_keyless_with(
-                    store,
-                    &workspace_id,
-                    &from_version_id,
-                    &to_version_id,
-                    faults.as_ref(),
-                    |tx| {
-                        journal_secret_fork_outbound_in_tx(
-                            tx,
-                            &workspace_id,
-                            &from_version_id,
-                            &to_version_id,
-                            now_ms,
-                        )
-                    },
-                )
-                .map_err(RuntimeError::from)
-            }
+        self.run_unless_cancelled(token, move |store, _| {
+            fork_version_keyless_with(
+                store,
+                &workspace_id,
+                &from_version_id,
+                &to_version_id,
+                faults.as_ref(),
+                |tx| {
+                    journal_secret_fork_outbound_in_tx(
+                        tx,
+                        &workspace_id,
+                        &from_version_id,
+                        &to_version_id,
+                        now_ms,
+                    )
+                },
+            )
+            .map_err(RuntimeError::from)
         })
         .await
     }
@@ -367,30 +394,26 @@ impl ActorHandle {
         faults: Arc<dyn FaultInjector>,
         token: CancellationToken,
     ) -> Result<SecretWriteResult, RuntimeError> {
-        self.run(move |store, _| {
-            if token.is_cancelled() {
-                Err(RuntimeError::Cancelled)
-            } else {
-                apply_secret_file_from_version_with(
-                    store,
-                    &key,
-                    &dohc_engine_domain::ApplySecretFileFromVersion {
-                        workspace_id: workspace_id.clone(),
-                        path,
-                        from_version_id,
-                        to_version_id,
-                        moment_id,
-                        metadata_origin,
-                        metadata_summary,
-                        metadata_correlation_id,
-                        now_ms,
-                    },
-                    &secret_disk_check(&root_dir, &workspace_id),
-                    faults.as_ref(),
-                    |tx, result| journal_secret_moment_outbound_in_tx(tx, result.moment.as_ref()),
-                )
-                .map_err(RuntimeError::from)
-            }
+        self.run_unless_cancelled(token, move |store, _| {
+            apply_secret_file_from_version_with(
+                store,
+                &key,
+                &dohc_engine_domain::ApplySecretFileFromVersion {
+                    workspace_id: workspace_id.clone(),
+                    path,
+                    from_version_id,
+                    to_version_id,
+                    moment_id,
+                    metadata_origin,
+                    metadata_summary,
+                    metadata_correlation_id,
+                    now_ms,
+                },
+                &secret_disk_check(&root_dir, &workspace_id),
+                faults.as_ref(),
+                |tx, result| journal_secret_moment_outbound_in_tx(tx, result.moment.as_ref()),
+            )
+            .map_err(RuntimeError::from)
         })
         .await
     }
@@ -410,26 +433,22 @@ impl ActorHandle {
         faults: Arc<dyn FaultInjector>,
         token: CancellationToken,
     ) -> Result<SecretRestoreResult, RuntimeError> {
-        self.run(move |store, _| {
-            if token.is_cancelled() {
-                Err(RuntimeError::Cancelled)
-            } else {
-                restore_secret_file_verbatim_with_metadata_and_after(
-                    store,
-                    &workspace_id,
-                    &path,
-                    &before_moment_id,
-                    &moment_id,
-                    &metadata_origin,
-                    metadata_summary,
-                    metadata_correlation_id,
-                    now_ms,
-                    &secret_disk_check(&root_dir, &workspace_id),
-                    faults.as_ref(),
-                    |tx, result| journal_secret_moment_outbound_in_tx(tx, result.moment.as_ref()),
-                )
-                .map_err(RuntimeError::from)
-            }
+        self.run_unless_cancelled(token, move |store, _| {
+            restore_secret_file_verbatim_with_metadata_and_after(
+                store,
+                &workspace_id,
+                &path,
+                &before_moment_id,
+                &moment_id,
+                &metadata_origin,
+                metadata_summary,
+                metadata_correlation_id,
+                now_ms,
+                &secret_disk_check(&root_dir, &workspace_id),
+                faults.as_ref(),
+                |tx, result| journal_secret_moment_outbound_in_tx(tx, result.moment.as_ref()),
+            )
+            .map_err(RuntimeError::from)
         })
         .await
     }

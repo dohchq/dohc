@@ -13,12 +13,6 @@ export type ResolveActor = (
   workspaceId: string,
 ) => SignedInActor | Promise<SignedInActor>;
 
-// The caller supplies a validated session. Identity comes from its user,
-// and the downstream authorization check enforces workspace membership.
-export function actorFromSession(session: { user: { id: string } }, workspaceId: string): Actor {
-  return { userId: session.user.id, workspaceId };
-}
-
 // Thrown shape the API layer maps to a 401 — statusForError keys on `code`.
 export class UnauthorizedError extends Error {
   readonly statusCode = 401;
@@ -62,7 +56,8 @@ export function createSessionActorResolver(auth: WorkspaceAuth, turns?: SignInTu
     const clientKind = sessionKindOf(session);
     if (clientKind === "phone") throw new UnauthorizedError();
     return {
-      ...actorFromSession(session, workspaceId),
+      userId: session.user.id,
+      workspaceId,
       signIn: { sessionId: session.session.id, clientKind },
     };
   };
@@ -107,7 +102,10 @@ export function createAccountSessionResolver(
   auth: WorkspaceAuth,
   turns?: SignInTurns,
 ): ResolveAccountSession {
-  const resolve = createPhoneCapableAccountSessionResolver(auth, turns);
+  return refusingPhones(createPhoneCapableAccountSessionResolver(auth, turns));
+}
+
+export function refusingPhones(resolve: ResolveAccountSession): ResolveAccountSession {
   return async (request) => {
     const session = await resolve(request);
     if (session.clientKind === "phone") throw new UnauthorizedError();
@@ -220,15 +218,12 @@ export function createPostgresAccountSessions(pool: Pool, turns?: SignInTurns): 
     },
     async read(sessionIds) {
       if (sessionIds.length === 0) return new Map();
-      const result = await pool.query<{
-        id: string;
-        userId: string;
-        expiresAt: Date;
-        clientKind: string;
-      }>(
-        'select "id", "userId", "expiresAt", "clientKind" from "session" where "id" = any($1::text[])',
-        [sessionIds],
-      );
+      const read = () =>
+        pool.query<{ id: string; userId: string; expiresAt: Date; clientKind: string }>(
+          'select "id", "userId", "expiresAt", "clientKind" from "session" where "id" = any($1::text[])',
+          [sessionIds],
+        );
+      const result = await (turns ? turns.read(read) : read());
       return new Map(
         result.rows.map((row) => [
           row.id,

@@ -345,7 +345,6 @@ test("@ui-audit capture baseline screenshots", async () => {
     await view("Table").click();
     await closeHomeFile(page);
 
-    // Search stands in for the retired command palette and quick open.
     // The canvas's own Search, not a list widget's search box.
     const openSearch = page.locator('button.cv-icon[aria-label="Search"]');
     const search = page.getByRole("dialog", { name: "Search", exact: true });
@@ -412,8 +411,6 @@ test("@ui-audit capture baseline screenshots", async () => {
     await shoot(page, "33-settings-sync");
     await closeCanvasSyncSettings(page);
 
-    // The widget menu stands in for the Explorer's menu. Removing a widget
-    // leaves a notice with Undo.
     const csv = await placeCanvasFile(page, "data/funnel.csv");
     await expect(csv.getByTestId("csv-cell").first()).toBeVisible({ timeout: 10_000 });
     await csv.getByRole("button", { name: "Widget settings", exact: true }).click();
@@ -470,7 +467,6 @@ test("@ui-audit capture baseline screenshots", async () => {
     await failure.getByRole("button", { name: /^(Dismiss|Close)/ }).click();
     await expect(failure).toHaveCount(0);
 
-    // Connections stand in for the retired Graph: a list, and an app that acts on it.
     await createCanvas(page);
     const list = await createCanvasList(page, "Trip budget");
     await widgetMenu(list, "Create form");

@@ -1,5 +1,4 @@
-import { mkdtemp, mkdir, readFile, rename, rm, writeFile } from "node:fs/promises";
-import { tmpdir } from "node:os";
+import { mkdir, readFile, rename, rm, writeFile } from "node:fs/promises";
 import { join } from "node:path";
 import { afterEach, expect, it, vi } from "vitest";
 import { noticeOperations } from "../ipc/bridgeContract";
@@ -7,17 +6,17 @@ import { registerOperations } from "../ipc/operationTable";
 import { createNoticeStore } from "../notices/noticeStore";
 import { fakeLocalStateOpens, openedLocalState } from "../testing/preparedLocalState";
 import { createWorkspaceShareMoves, type ShareMove } from "./workspaceShareMoves";
+import { createTestScratch } from "./testTemp";
 
 const platform = process.platform;
 const runOn = (value: NodeJS.Platform) => Object.defineProperty(process, "platform", { value });
 let rootPath: string | undefined;
-afterEach(async () => {
+afterEach(() => {
   runOn(platform);
-  if (rootPath) await rm(rootPath, { recursive: true, force: true });
 });
 
 it("resumes moves in order, keeps the first failure pending, and skips a changed destination", async () => {
-  rootPath = await mkdtemp(join(tmpdir(), "share-move-"));
+  rootPath = await createTestScratch("share-move-");
   const root = rootPath;
   const workspace = { rootPath: root, workspaceId: "workspace" };
   await openedLocalState(workspace);
@@ -60,7 +59,7 @@ it("resumes moves in order, keeps the first failure pending, and skips a changed
 });
 
 it("refuses a move it can't follow before the folder moves", async () => {
-  rootPath = await mkdtemp(join(tmpdir(), "share-move-"));
+  rootPath = await createTestScratch("share-move-");
   const workspace = { rootPath, workspaceId: "workspace" };
   await openedLocalState(workspace);
   await mkdir(join(rootPath, "big"));
@@ -72,7 +71,7 @@ it("refuses a move it can't follow before the folder moves", async () => {
 
 /** A home whose folder `app` moved to `new` before dohc restarted, unless nothing `moved`, and what its Notices say. */
 async function restarted(moved = true) {
-  rootPath = await mkdtemp(join(tmpdir(), "share-move-"));
+  rootPath = await createTestScratch("share-move-");
   const root = rootPath;
   const registered = { rootPath: root, workspaceId: "workspace" };
   // Each open of the home has its own attachment, which the registry doesn't know.

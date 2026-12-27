@@ -41,17 +41,15 @@ export interface OwnerLivePause {
  */
 type HeldPause = Pick<OwnerLivePause, "objectId" | "lineageClaimId" | "cause">;
 
-export function holdsDeliveries(pauses: readonly HeldPause[], objectId: string): boolean {
-  return pauses.some((pause) => pause.objectId === objectId && pause.cause !== "ended");
-}
-
 export function holdsRoom(
   pauses: readonly HeldPause[],
   binding: { readonly objectId: string; readonly lineageClaimId: string },
 ): boolean {
-  return holdsDeliveries(
-    pauses.filter((pause) => pause.lineageClaimId === binding.lineageClaimId),
-    binding.objectId,
+  return pauses.some(
+    (pause) =>
+      pause.objectId === binding.objectId &&
+      pause.lineageClaimId === binding.lineageClaimId &&
+      pause.cause !== "ended",
   );
 }
 
@@ -126,9 +124,10 @@ export async function settleOwnerLivePauses(input: {
   /** What the last pass told the owner, which names the copies it wrote. */
   previous: readonly OwnerLivePause[];
   documents: readonly ListedOwnerDeliveryDocument[];
+  /** Keep this generation's refused edits before the engine consumes its queue. */
+  pause: EngineClient["ownerYDocPause"];
   client: Pick<
     EngineClient,
-    | "ownerYDocPause"
     | "ownerYDocPausedCopy"
     | "ownerYDocPausedCopyWritten"
     | "ownerYDocStopList"
@@ -218,7 +217,7 @@ export async function settleOwnerLivePauses(input: {
           listed.binding.currentPath,
           (unsent) => {
             if (unsent.length > 0) paused = Y.mergeUpdates([roomCopy, ...unsent]);
-            return input.client.ownerYDocPause(
+            return input.pause(
               request(),
               {
                 binding: listed.binding,
@@ -279,8 +278,17 @@ export async function settleOwnerLivePauses(input: {
   // then clearing it lets the note join its room again.
   const paused = new Set(input.pauses.map((pause) => pause.objectId));
   const holding = input.pauses.map((pause) => ({ ...pause, cause: causeOf(pause) }));
-  try {
-    for (const stop of await input.client.ownerYDocStopList(request(), input.signal)) {
+  const reportFailure = (error: unknown) => {
+    input.signal.throwIfAborted();
+    console.error("[desktop] a resumed note's Stop could not be cleared:", error);
+  };
+  const stops = await input.client.ownerYDocStopList(request(), input.signal).catch((error) => {
+    reportFailure(error);
+    return [];
+  });
+  for (const stop of stops) {
+    input.signal.throwIfAborted();
+    try {
       if (
         !stop.paused ||
         (stop.binding ? holdsRoom(holding, stop.binding) : paused.has(stop.document.objectId))
@@ -291,10 +299,9 @@ export async function settleOwnerLivePauses(input: {
         if (held && !held.stop.paused.copyWritten) await writeHeld(held, stop.document.currentPath);
       }
       await input.client.ownerYDocStopClear(request(), stop.document, input.signal);
+    } catch (error) {
+      reportFailure(error);
     }
-  } catch (error) {
-    input.signal.throwIfAborted();
-    console.error("[desktop] a resumed note's Stop could not be cleared:", error);
   }
   return settled;
 }

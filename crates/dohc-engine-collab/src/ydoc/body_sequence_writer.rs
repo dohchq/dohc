@@ -211,10 +211,6 @@ impl NewBody {
     }
 }
 
-pub(super) fn same_family(kind: &str, other: &str) -> bool {
-    family(kind) == family(other)
-}
-
 /// The first of the kinds a container of this kind can become.
 pub(super) fn family(kind: &str) -> &str {
     KINDS_A_CONTAINER_CAN_BECOME
@@ -330,7 +326,9 @@ fn in_a_shared_type(value: &Any) -> Stored {
         Any::Map(values) => {
             let longest = values
                 .keys()
-                .map(|key| key.len() + usize::from(escaped(key)))
+                .map(|key| {
+                    key.len() + usize::from(super::is_frontmatter_shared_bigint_spelling(key))
+                })
                 .max()
                 .unwrap_or(0);
             let mut stored = Stored {
@@ -344,10 +342,6 @@ fn in_a_shared_type(value: &Any) -> Stored {
         }
         _ => Stored::default(),
     }
-}
-
-fn escaped(key: &str) -> bool {
-    key.starts_with('$') && key.trim_start_matches('$') == "dohcBigInt"
 }
 
 fn sorted_keys(keys: usize, longest: usize) -> usize {
@@ -498,11 +492,7 @@ impl Weight {
     }
 
     pub(super) fn with_room_for_a_kept_source(mut self, markdown: &str) -> Self {
-        let keys = [
-            MARKDOWN_SOURCE_META_KEY,
-            MARKDOWN_SOURCE_SHA_META_KEY,
-            MARKDOWN_SOURCE_PROJECTION_SHA_META_KEY,
-        ];
+        let keys = MARKDOWN_WITNESS_KEYS;
         self.structs += keys.len();
         self.root_entries += keys.len();
         self.values += keys.len();
@@ -573,7 +563,7 @@ impl Weight {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use base64::Engine as _;
+    use crate::ydoc::body_sequence::tests::opened;
 
     const WRITTEN_NOTES: &str = include_str!(
         "../../../../packages/ydoc-projection/src/fixtures/body-sequence-written.json"
@@ -594,15 +584,6 @@ mod tests {
 
     fn written_notes() -> Vec<WrittenNote> {
         serde_json::from_str(WRITTEN_NOTES).expect("the written notes parse")
-    }
-
-    fn opened(update: &str) -> Ydoc {
-        let doc = Ydoc::wire();
-        let update = base64::engine::general_purpose::STANDARD
-            .decode(update)
-            .expect("the note's update is base64");
-        doc.apply(&update).expect("the note's update applies");
-        doc
     }
 
     fn read(doc: &Ydoc) -> Vec<MarkdownNode> {

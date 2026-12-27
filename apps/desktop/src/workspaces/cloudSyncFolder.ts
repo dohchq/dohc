@@ -1,7 +1,8 @@
-import { execFile } from "node:child_process";
-import { access, mkdir, readFile, realpath, rename, unlink, writeFile } from "node:fs/promises";
+import { readCloudRegistry, type CloudRegistry } from "./cloudRegistry";
+import { mkdir, readFile, realpath } from "node:fs/promises";
 import { dirname, win32 } from "node:path";
 import { DatabaseSync } from "node:sqlite";
+import { atomicWriteFile } from "../atomicReplaceFile";
 import { CLOUD_SYNC_CANCELLED_ERROR } from "../ipc/errorWords";
 
 export interface CloudSyncFolderMatch {
@@ -19,8 +20,8 @@ export interface CloudSyncFolderProbe {
   env: Readonly<Record<string, string | undefined>>;
   realpath: (path: string) => Promise<string>;
   readFile: (path: string) => Promise<string>;
-  regQuery: (args: readonly string[]) => Promise<string | null>;
-  readGoogleDriveSqlite?: (dbPath: string) => Promise<GoogleDriveSqliteRoots>;
+  readRegistry: () => Promise<CloudRegistry>;
+  readGoogleDriveSqlite: (dbPath: string) => Promise<GoogleDriveSqliteRoots>;
 }
 
 export function cloudSyncFolderCancelledError(): Error {
@@ -29,40 +30,10 @@ export function cloudSyncFolderCancelledError(): Error {
   return error;
 }
 
-const REG_TIMEOUT_MS = 2_000;
-const REG_MAX_BUFFER = 4 * 1024 * 1024;
-
-function runRegQuery(args: readonly string[]): Promise<string | null> {
-  return new Promise((resolve) => {
-    execFile(
-      "reg.exe",
-      args,
-      {
-        timeout: REG_TIMEOUT_MS,
-        maxBuffer: REG_MAX_BUFFER,
-        encoding: "utf8",
-        windowsHide: true,
-      },
-      (error, stdout) => {
-        if (error) {
-          resolve(null);
-          return;
-        }
-        resolve(stdout);
-      },
-    );
-  });
-}
-
 export async function readGoogleDriveRootsFromSqlite(
   dbPath: string,
 ): Promise<GoogleDriveSqliteRoots> {
   const empty: GoogleDriveSqliteRoots = { mirroredRoots: [], mountPoints: [] };
-  try {
-    await access(dbPath);
-  } catch {
-    return empty;
-  }
   let db: DatabaseSync | null = null;
   try {
     db = new DatabaseSync(dbPath, { readOnly: true, timeout: 500 });
@@ -116,7 +87,7 @@ const systemProbe: CloudSyncFolderProbe = {
   env: process.env,
   realpath: (path) => realpath(path),
   readFile: (path) => readFile(path, "utf8"),
-  regQuery: runRegQuery,
+  readRegistry: readCloudRegistry,
   readGoogleDriveSqlite: readGoogleDriveRootsFromSqlite,
 };
 
@@ -146,13 +117,8 @@ function isDriveRoot(normalized: string): boolean {
 }
 
 function systemDriveRoot(env: Readonly<Record<string, string | undefined>>): string {
-  for (const [key, value] of Object.entries(env)) {
-    if (key.toLowerCase() === "systemdrive" && value) {
-      const normalized = normalizeWindowsPath(value);
-      if (normalized && isDriveRoot(normalized)) return normalized;
-    }
-  }
-  return "c:";
+  const root = normalizeWindowsPath(envValue(env, "SystemDrive") ?? "");
+  return root && isDriveRoot(root) ? root : "c:";
 }
 
 function expandEnvVars(
@@ -160,13 +126,9 @@ function expandEnvVars(
   env: Readonly<Record<string, string | undefined>>,
 ): string | null {
   if (!value.includes("%")) return value;
-  const byLower = new Map<string, string>();
-  for (const [key, entry] of Object.entries(env)) {
-    if (entry !== undefined) byLower.set(key.toLowerCase(), entry);
-  }
   let unresolved = false;
   const expanded = value.replace(/%([^%]+)%/gu, (whole, name: string) => {
-    const found = byLower.get(name.toLowerCase());
+    const found = envValue(env, name);
     if (found === undefined) {
       unresolved = true;
       return whole;
@@ -228,62 +190,43 @@ interface CandidateRoot {
 
 const REG_VALUE_LINE = /^\s+(.+?)\s+(REG_SZ|REG_EXPAND_SZ)\s+(.+)$/u;
 
-function parseRegValue(
-  line: string,
-  env: Readonly<Record<string, string | undefined>>,
-): { name: string; value: string } | null {
-  const match = REG_VALUE_LINE.exec(line);
-  if (!match) return null;
-  const name = match[1]!.trim();
-  const raw = match[3]!.trim();
-  // Expand %VAR% in REG_SZ as well as REG_EXPAND_SZ: providers such as Google
-  // DriveFS store paths like `C:\Users\%USERNAME%\Google Drive` as REG_SZ.
-  const value = expandEnvVars(raw, env);
-  if (!value) return null;
-  return { name, value };
+function* registryValues(output: string | undefined, env: CloudSyncFolderProbe["env"]) {
+  if (!output) return;
+  let key = "";
+  for (const rawLine of output.split(/\r?\n/u)) {
+    const line = rawLine.trimEnd();
+    if (/^HKEY_/iu.test(line)) {
+      key = line;
+      continue;
+    }
+    const match = REG_VALUE_LINE.exec(line);
+    if (!match) continue;
+    // DriveFS stores paths with %USERNAME% even in ordinary REG_SZ values.
+    const value = expandEnvVars(match[3]!.trim(), env);
+    if (value) yield { key, name: match[1]!.trim().toLowerCase(), value };
+  }
 }
 
 function parseSyncRootManager(
-  output: string | null,
-  env: Readonly<Record<string, string | undefined>>,
+  output: string | undefined,
+  env: CloudSyncFolderProbe["env"],
 ): CandidateRoot[] {
-  if (!output) return [];
   const roots: CandidateRoot[] = [];
-  let activeService: string | null | undefined;
-  for (const rawLine of output.split(/\r?\n/u)) {
-    const line = rawLine.trimEnd();
-    if (!line) continue;
-    if (/^HKEY_/iu.test(line)) {
-      const match = /\\SyncRootManager\\([^\\]+)\\UserSyncRoots$/iu.exec(line);
-      activeService = match ? serviceFromSyncRootId(match[1]!) : undefined;
-      continue;
-    }
-    if (activeService === undefined) continue;
-    const entry = parseRegValue(line, env);
-    if (!entry) continue;
-    roots.push({ service: activeService, rawPath: entry.value });
+  for (const { key, value } of registryValues(output, env)) {
+    const match = /\\SyncRootManager\\([^\\]+)\\UserSyncRoots$/iu.exec(key);
+    if (match) roots.push({ service: serviceFromSyncRootId(match[1]!), rawPath: value });
   }
   return roots;
 }
 
 function parseOneDriveAccounts(
-  output: string | null,
-  env: Readonly<Record<string, string | undefined>>,
+  output: string | undefined,
+  env: CloudSyncFolderProbe["env"],
 ): CandidateRoot[] {
-  if (!output) return [];
   const roots: CandidateRoot[] = [];
-  let inScopeCache = false;
-  for (const rawLine of output.split(/\r?\n/u)) {
-    const line = rawLine.trimEnd();
-    if (!line) continue;
-    if (/^HKEY_/iu.test(line)) {
-      inScopeCache = /\\ScopeIdToMountPointPathCache$/iu.test(line);
-      continue;
-    }
-    const entry = parseRegValue(line, env);
-    if (!entry) continue;
-    if (inScopeCache || entry.name.toLowerCase() === "userfolder") {
-      roots.push({ service: "OneDrive", rawPath: entry.value });
+  for (const { key, name, value } of registryValues(output, env)) {
+    if (name === "userfolder" || /\\ScopeIdToMountPointPathCache$/iu.test(key)) {
+      roots.push({ service: "OneDrive", rawPath: value });
     }
   }
   return roots;
@@ -308,19 +251,13 @@ interface ParsedGoogleDriveFs {
 }
 
 function parseGoogleDriveFs(
-  output: string | null,
+  output: string | undefined,
   env: Readonly<Record<string, string | undefined>>,
 ): ParsedGoogleDriveFs {
   const result: ParsedGoogleDriveFs = { activeMounts: [], mirrorFolders: [], defaultMounts: [] };
-  if (!output) return result;
-  for (const rawLine of output.split(/\r?\n/u)) {
-    const line = rawLine.trimEnd();
-    if (!line || /^HKEY_/iu.test(line)) continue;
-    const entry = parseRegValue(line, env);
-    if (!entry) continue;
-    const lowerName = entry.name.toLowerCase();
-    if (lowerName === "mountpointpath" || lowerName === "defaultmountpoint") {
-      const path = driveFsPath(entry.value, env);
+  for (const { name, value } of registryValues(output, env)) {
+    if (name === "mountpointpath" || name === "defaultmountpoint") {
+      const path = driveFsPath(value, env);
       if (path) {
         result.defaultMounts.push({
           service: "Google Drive",
@@ -330,9 +267,9 @@ function parseGoogleDriveFs(
       }
       continue;
     }
-    if (lowerName === "peraccountpreferences") {
+    if (name === "peraccountpreferences") {
       try {
-        const parsed = JSON.parse(entry.value) as {
+        const parsed = JSON.parse(value) as {
           per_account_preferences?: Array<{
             value?: {
               mount_point_path?: unknown;
@@ -371,9 +308,9 @@ function parseGoogleDriveFs(
 }
 
 function resolveGoogleDriveRoots(
-  policyOutput: string | null,
-  hklmOutput: string | null,
-  hkcuOutput: string | null,
+  policyOutput: string | undefined,
+  hklmOutput: string | undefined,
+  hkcuOutput: string | undefined,
   sqlite: GoogleDriveSqliteRoots,
   env: Readonly<Record<string, string | undefined>>,
 ): CandidateRoot[] {
@@ -414,38 +351,32 @@ function resolveGoogleDriveRoots(
 }
 
 function parseBoxPreferences(
-  output: string | null,
+  output: string | undefined,
   env: Readonly<Record<string, string | undefined>>,
 ): CandidateRoot[] {
-  if (!output) return [];
   const roots: CandidateRoot[] = [];
-  for (const rawLine of output.split(/\r?\n/u)) {
-    const line = rawLine.trimEnd();
-    if (!line || /^HKEY_/iu.test(line)) continue;
-    const entry = parseRegValue(line, env);
-    if (!entry) continue;
-    const lowerName = entry.name.toLowerCase();
-    if (lowerName === "sync_directory_path") {
-      roots.push({ service: "Box", rawPath: entry.value });
-    } else if (lowerName === "customboxlocation") {
+  for (const { name, value } of registryValues(output, env)) {
+    if (name === "sync_directory_path") {
+      roots.push({ service: "Box", rawPath: value });
+    } else if (name === "customboxlocation") {
       // Box Drive always creates a `Box` subfolder inside CustomBoxLocation.
-      const trimmed = entry.value.replace(/[\\/]+$/u, "");
+      const trimmed = value.replace(/[\\/]+$/u, "");
       if (trimmed) roots.push({ service: "Box", rawPath: win32.join(trimmed, "Box") });
     }
   }
   return roots;
 }
 
-function envDir(env: Readonly<Record<string, string | undefined>>, name: string): string | null {
+function envValue(env: CloudSyncFolderProbe["env"], name: string) {
   const lower = name.toLowerCase();
   for (const [key, value] of Object.entries(env)) {
-    if (key.toLowerCase() === lower && value) return value;
+    if (key.toLowerCase() === lower && value !== undefined) return value;
   }
-  return null;
+  return undefined;
 }
 
 async function readBoxSyncRootFile(probe: CloudSyncFolderProbe): Promise<CandidateRoot[]> {
-  const localAppData = envDir(probe.env, "LOCALAPPDATA");
+  const localAppData = envValue(probe.env, "LOCALAPPDATA");
   if (!localAppData) return [];
   try {
     const raw = await probe.readFile(
@@ -461,7 +392,7 @@ async function readBoxSyncRootFile(probe: CloudSyncFolderProbe): Promise<Candida
 async function readDropboxInfoRoots(probe: CloudSyncFolderProbe): Promise<CandidateRoot[]> {
   const dirs = new Set<string>();
   for (const name of ["LOCALAPPDATA", "APPDATA"]) {
-    const dir = envDir(probe.env, name);
+    const dir = envValue(probe.env, name);
     if (dir) dirs.add(dir);
   }
   const roots: CandidateRoot[] = [];
@@ -485,12 +416,11 @@ async function readDropboxInfoRoots(probe: CloudSyncFolderProbe): Promise<Candid
 
 async function readGoogleDriveSqlite(probe: CloudSyncFolderProbe): Promise<GoogleDriveSqliteRoots> {
   const empty: GoogleDriveSqliteRoots = { mirroredRoots: [], mountPoints: [] };
-  const reader = probe.readGoogleDriveSqlite;
-  const localAppData = envDir(probe.env, "LOCALAPPDATA");
-  if (!reader || !localAppData) return empty;
+  const localAppData = envValue(probe.env, "LOCALAPPDATA");
+  if (!localAppData) return empty;
   const dbPath = win32.join(localAppData, "Google", "DriveFS", "root_preference_sqlite.db");
   try {
-    return await reader(dbPath);
+    return await probe.readGoogleDriveSqlite(dbPath);
   } catch {
     return empty;
   }
@@ -498,14 +428,9 @@ async function readGoogleDriveSqlite(probe: CloudSyncFolderProbe): Promise<Googl
 
 function envOneDriveRoots(env: Readonly<Record<string, string | undefined>>): CandidateRoot[] {
   const roots: CandidateRoot[] = [];
-  for (const [key, value] of Object.entries(env)) {
-    const lower = key.toLowerCase();
-    if (
-      (lower === "onedrive" || lower === "onedriveconsumer" || lower === "onedrivecommercial") &&
-      value?.trim()
-    ) {
-      roots.push({ service: "OneDrive", rawPath: value.trim() });
-    }
+  for (const name of ["OneDrive", "OneDriveConsumer", "OneDriveCommercial"]) {
+    const rawPath = envValue(env, name)?.trim();
+    if (rawPath) roots.push({ service: "OneDrive", rawPath });
   }
   return roots;
 }
@@ -513,45 +438,8 @@ function envOneDriveRoots(env: Readonly<Record<string, string | undefined>>): Ca
 async function discoverWindowsCloudSyncRoots(
   probe: CloudSyncFolderProbe,
 ): Promise<CandidateRoot[]> {
-  const [
-    hklmSyncRoots,
-    hkcuSyncRoots,
-    oneDriveAccounts,
-    googleDriveHkcu,
-    googleDrivePolicy,
-    googleDriveHklm,
-    boxPrefs,
-    boxCustomLocation,
-    boxSyncRootFile,
-    dropboxRoots,
-    googleDriveSqlite,
-  ] = await Promise.all([
-    probe
-      .regQuery([
-        "query",
-        "HKLM\\SOFTWARE\\Microsoft\\Windows\\CurrentVersion\\Explorer\\SyncRootManager",
-        "/s",
-      ])
-      .catch(() => null),
-    probe
-      .regQuery([
-        "query",
-        "HKCU\\SOFTWARE\\Microsoft\\Windows\\CurrentVersion\\Explorer\\SyncRootManager",
-        "/s",
-      ])
-      .catch(() => null),
-    probe
-      .regQuery(["query", "HKCU\\Software\\Microsoft\\OneDrive\\Accounts", "/s"])
-      .catch(() => null),
-    probe.regQuery(["query", "HKCU\\Software\\Google\\DriveFS", "/s"]).catch(() => null),
-    probe.regQuery(["query", "HKLM\\Software\\Policies\\Google\\DriveFS", "/s"]).catch(() => null),
-    probe.regQuery(["query", "HKLM\\Software\\Google\\DriveFS", "/s"]).catch(() => null),
-    probe
-      .regQuery(["query", "HKCU\\Software\\Box\\Box\\preferences", "/v", "sync_directory_path"])
-      .catch(() => null),
-    probe
-      .regQuery(["query", "HKLM\\SOFTWARE\\Box\\Box", "/v", "CustomBoxLocation"])
-      .catch(() => null),
+  const [registry, boxSyncRootFile, dropboxRoots, googleDriveSqlite] = await Promise.all([
+    probe.readRegistry().catch((): CloudRegistry => ({})),
     readBoxSyncRootFile(probe),
     readDropboxInfoRoots(probe),
     readGoogleDriveSqlite(probe),
@@ -559,18 +447,18 @@ async function discoverWindowsCloudSyncRoots(
 
   return [
     ...envOneDriveRoots(probe.env),
-    ...parseSyncRootManager(hklmSyncRoots, probe.env),
-    ...parseSyncRootManager(hkcuSyncRoots, probe.env),
-    ...parseOneDriveAccounts(oneDriveAccounts, probe.env),
+    ...parseSyncRootManager(registry.hklmSyncRoots, probe.env),
+    ...parseSyncRootManager(registry.hkcuSyncRoots, probe.env),
+    ...parseOneDriveAccounts(registry.oneDriveAccounts, probe.env),
     ...resolveGoogleDriveRoots(
-      googleDrivePolicy,
-      googleDriveHklm,
-      googleDriveHkcu,
+      registry.googleDrivePolicy,
+      registry.googleDriveHklm,
+      registry.googleDriveHkcu,
       googleDriveSqlite,
       probe.env,
     ),
-    ...parseBoxPreferences(boxPrefs, probe.env),
-    ...parseBoxPreferences(boxCustomLocation, probe.env),
+    ...parseBoxPreferences(registry.boxPrefs, probe.env),
+    ...parseBoxPreferences(registry.boxCustomLocation, probe.env),
     ...boxSyncRootFile,
     ...dropboxRoots,
   ];
@@ -683,19 +571,16 @@ export async function confirmCloudSyncFolder(
   return response === USE_CLOUD_FOLDER;
 }
 
-async function pathVariants(
-  folderPath: string,
-  resolveReal: (path: string) => Promise<string>,
-): Promise<string[]> {
+async function pathVariants(folderPath: string): Promise<string[]> {
   const out = new Set<string>();
   const raw = normalizeWindowsPath(folderPath);
   if (raw) out.add(raw);
-  const resolved = await resolveExistingPath(folderPath, resolveReal);
+  const resolved = await resolveExistingPath(folderPath, realpath);
   if (resolved) {
     const norm = normalizeWindowsPath(resolved);
     if (norm) out.add(norm);
   }
-  // Non-Windows test seams can pass POSIX paths.
+  // Registered roots can also be POSIX paths.
   if (out.size === 0 && folderPath.trim()) {
     const posix = folderPath.trim().replace(/\/+$/u, "");
     if (posix) out.add(posix);
@@ -710,13 +595,12 @@ async function pathVariants(
 export async function matchesRegisteredWorkspaceRoot(
   picked: string,
   registeredRoots: readonly string[],
-  resolveReal: (path: string) => Promise<string> = (path) => realpath(path),
 ): Promise<boolean> {
   if (registeredRoots.length === 0) return false;
-  const pickedSet = new Set(await pathVariants(picked, resolveReal));
+  const pickedSet = new Set(await pathVariants(picked));
   if (pickedSet.size === 0) return false;
   for (const root of registeredRoots) {
-    const variants = await pathVariants(root, resolveReal);
+    const variants = await pathVariants(root);
     if (variants.some((variant) => pickedSet.has(variant))) return true;
   }
   return false;
@@ -727,41 +611,19 @@ export async function matchesRegisteredWorkspaceRoot(
  * so opening or creating a workspace inside that root does not fire a
  * duplicate post-open toast even if the app quits before the check finishes.
  */
-export function createCloudSyncConfirmationTracker(options?: {
-  filePath?: () => string;
-  resolveReal?: (path: string) => Promise<string>;
-  readFile?: (path: string) => Promise<string>;
-  writeAtomic?: (file: string, content: string) => Promise<void>;
-}) {
-  const resolveReal = options?.resolveReal ?? ((path: string) => realpath(path));
-  const readText = options?.readFile ?? ((path: string) => readFile(path, "utf8"));
-  const writeAtomic =
-    options?.writeAtomic ??
-    (async (file: string, content: string) => {
-      const temp = `${file}.${process.pid}.${Date.now()}.${Math.random().toString(36).slice(2)}.tmp`;
-      await mkdir(dirname(file), { recursive: true });
-      try {
-        await writeFile(temp, content, "utf8");
-        await rename(temp, file);
-      } catch (error) {
-        await unlink(temp).catch(() => undefined);
-        throw error;
-      }
-    });
-
+export function createCloudSyncConfirmationTracker(options: { filePath: () => string }) {
   const confirmed = new Set<string>();
   let loadedPath: string | null = null;
   let loadPromise: Promise<void> | null = null;
   let writeQueue: Promise<void> = Promise.resolve();
 
   function ensureLoaded(): Promise<void> {
-    const file = options?.filePath?.();
-    if (!file) return Promise.resolve();
+    const file = options.filePath();
     if (loadedPath === file && loadPromise) return loadPromise;
     loadedPath = file;
     loadPromise = (async () => {
       try {
-        const raw = await readText(file);
+        const raw = await readFile(file, "utf8");
         const parsed: unknown = JSON.parse(raw);
         if (Array.isArray(parsed)) {
           for (const entry of parsed) {
@@ -776,11 +638,11 @@ export function createCloudSyncConfirmationTracker(options?: {
   }
 
   function enqueuePersist(): Promise<void> {
-    const file = options?.filePath?.();
-    if (!file) return Promise.resolve();
+    const file = options.filePath();
     const run = async () => {
       try {
-        await writeAtomic(file, `${JSON.stringify([...confirmed].sort())}\n`);
+        await mkdir(dirname(file), { recursive: true });
+        await atomicWriteFile(file, `${JSON.stringify([...confirmed].sort())}\n`);
       } catch {
         // Ignore write failures; in-memory tracking still holds for this session.
       }
@@ -793,7 +655,7 @@ export function createCloudSyncConfirmationTracker(options?: {
     async confirm(folderPath: string): Promise<void> {
       await ensureLoaded();
       let added = false;
-      for (const variant of await pathVariants(folderPath, resolveReal)) {
+      for (const variant of await pathVariants(folderPath)) {
         if (!confirmed.has(variant)) {
           confirmed.add(variant);
           added = true;
@@ -804,11 +666,10 @@ export function createCloudSyncConfirmationTracker(options?: {
     async isConfirmed(folderPath: string): Promise<boolean> {
       await ensureLoaded();
       if (confirmed.size === 0) return false;
-      const targets = await pathVariants(folderPath, resolveReal);
+      const targets = await pathVariants(folderPath);
       for (const target of targets) {
         for (const root of confirmed) {
-          if (withinWindowsFolder(target, root) || target === root || target.startsWith(`${root}/`))
-            return true;
+          if (withinWindowsFolder(target, root) || target.startsWith(`${root}/`)) return true;
         }
       }
       return false;

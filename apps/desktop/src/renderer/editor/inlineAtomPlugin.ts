@@ -49,7 +49,6 @@ function atomDecorations(ranges: AtomRange[]): Decoration[] {
   );
 }
 
-/** Build the plugin. Caller decides whether to register it (flag). */
 export function makeInlineAtomPlugin() {
   return new Plugin({
     key: inlineAtomKey,

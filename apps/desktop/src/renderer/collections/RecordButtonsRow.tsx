@@ -29,11 +29,12 @@ export function RecordButtonsRow(props: {
   path: string;
   onError: ReportButtonError;
   onNotice: (message: string) => void;
-  onOpenHistory: (record: RecordHistoryTarget) => void;
+  onOpenHistory?: (record: RecordHistoryTarget) => void;
+  readOnly?: boolean;
   // Told which record the file is, as main answers, or that it is none.
   onRecord?: (record: { workspaceId: string; path: string; id: string } | null) => void;
 }) {
-  const { workspaceId, path } = props;
+  const { workspaceId, path, onOpenHistory } = props;
   const [found, setFound] = useState<{
     record: CollectionRecord;
     collectionPath: string;
@@ -42,7 +43,9 @@ export function RecordButtonsRow(props: {
   const buttons = useAutomationButtons({
     workspaceId,
     of:
-      found === null || found.fields.length === 0 ? null : { collectionPath: found.collectionPath },
+      props.readOnly || found === null || found.fields.length === 0
+        ? null
+        : { collectionPath: found.collectionPath },
     onError: props.onError,
     onNotice: props.onNotice,
   });
@@ -114,7 +117,7 @@ export function RecordButtonsRow(props: {
     void buttons?.refresh();
   }, [buttons, settings]);
 
-  if (found === null) return null;
+  if (found === null || (!buttons && !onOpenHistory)) return null;
   const label = recordLabel(found.record);
   return (
     // In the page's column, as the title and properties are.
@@ -131,22 +134,24 @@ export function RecordButtonsRow(props: {
                 recordLabel={label}
               />
             ))}
-        <SecondaryButton
-          size="compact"
-          data-testid="record-history-open"
-          aria-haspopup="dialog"
-          className="ml-auto inline-flex items-center gap-1.5"
-          onClick={() =>
-            props.onOpenHistory({
-              collectionPath: found.collectionPath,
-              recordId: found.record.id,
-              recordName: label,
-            })
-          }
-        >
-          <HistoryIcon size={12} strokeWidth={1.9} aria-hidden className="shrink-0" />
-          History
-        </SecondaryButton>
+        {onOpenHistory && (
+          <SecondaryButton
+            size="compact"
+            data-testid="record-history-open"
+            aria-haspopup="dialog"
+            className="ml-auto inline-flex items-center gap-1.5"
+            onClick={() =>
+              onOpenHistory({
+                collectionPath: found.collectionPath,
+                recordId: found.record.id,
+                recordName: label,
+              })
+            }
+          >
+            <HistoryIcon size={12} strokeWidth={1.9} aria-hidden className="shrink-0" />
+            History
+          </SecondaryButton>
+        )}
       </div>
     </div>
   );

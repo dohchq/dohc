@@ -34,6 +34,27 @@ fn nested_contract_marked_start(doc: &Ydoc, case: &Value) {
     }
 }
 
+fn corpus() -> Value {
+    serde_json::from_str(include_str!(
+        "../../../../tools/rust-engine-program/nested-markdown-contract.json"
+    ))
+    .unwrap()
+}
+
+fn seed_of(case: &Value) -> (&str, MarkdownReading) {
+    let refused = case["nativeSourceRefuse"] == true;
+    let fallback = if refused { "canonical" } else { "source" };
+    let source = case["nativeSeedSource"]
+        .as_str()
+        .unwrap_or(case[fallback].as_str().unwrap());
+    let reading = if refused || (case["projected"] == true && case["nativeSeedSource"].is_null()) {
+        MarkdownReading::ProjectedSource
+    } else {
+        MarkdownReading::Source
+    };
+    (source, reading)
+}
+
 fn nested_contract_case(case: &Value) {
     let name = case["name"].as_str().unwrap();
     let doc = Ydoc::wire();
@@ -46,23 +67,8 @@ fn nested_contract_case(case: &Value) {
             )
             .is_err());
     }
-    let result = doc.rewrite_content_to_markdown_as(
-        ContentKind::Richdoc,
-        case["nativeSeedSource"]
-            .as_str()
-            .unwrap_or(if case["nativeSourceRefuse"] == true {
-                case["canonical"].as_str().unwrap()
-            } else {
-                case["source"].as_str().unwrap()
-            }),
-        if case["projected"] == true && case["nativeSeedSource"].is_null()
-            || case["nativeSourceRefuse"] == true
-        {
-            MarkdownReading::ProjectedSource
-        } else {
-            MarkdownReading::Source
-        },
-    );
+    let (source, reading) = seed_of(case);
+    let result = doc.rewrite_content_to_markdown_as(ContentKind::Richdoc, source, reading);
     if case["refuse"].as_bool() == Some(true) {
         assert!(result.is_err(), "{name}: unsupported source was accepted");
     } else {
@@ -112,10 +118,7 @@ fn nested_contract_case(case: &Value) {
 }
 #[test]
 fn nested_contract_corpus() {
-    let corpus: Value = serde_json::from_str(include_str!(
-        "../../../../tools/rust-engine-program/nested-markdown-contract.json"
-    ))
-    .unwrap();
+    let corpus = corpus();
     let failures: Vec<_> = corpus["cases"]
         .as_array()
         .unwrap()
@@ -128,10 +131,7 @@ fn nested_contract_corpus() {
 
 #[test]
 fn nested_contract_file_fold_refuses_before_mutation() {
-    let corpus: Value = serde_json::from_str(include_str!(
-        "../../../../tools/rust-engine-program/nested-markdown-contract.json"
-    ))
-    .unwrap();
+    let corpus = corpus();
     let doc = Ydoc::wire();
     doc.rewrite_content_to_markdown(ContentKind::Richdoc, "Original")
         .unwrap();
@@ -174,24 +174,9 @@ fn regenerate_nested_contract_seeds() {
             )
             .unwrap();
         } else {
-            doc.rewrite_content_to_markdown_as(
-                ContentKind::Richdoc,
-                case["nativeSeedSource"].as_str().unwrap_or(
-                    if case["nativeSourceRefuse"] == true {
-                        case["canonical"].as_str().unwrap()
-                    } else {
-                        case["source"].as_str().unwrap()
-                    },
-                ),
-                if case["projected"] == true && case["nativeSeedSource"].is_null()
-                    || case["nativeSourceRefuse"] == true
-                {
-                    MarkdownReading::ProjectedSource
-                } else {
-                    MarkdownReading::Source
-                },
-            )
-            .unwrap();
+            let (source, reading) = seed_of(case);
+            doc.rewrite_content_to_markdown_as(ContentKind::Richdoc, source, reading)
+                .unwrap();
         }
         nested_contract_marked_start(&doc, case);
         assert_eq!(
@@ -202,17 +187,14 @@ fn regenerate_nested_contract_seeds() {
             doc.preserve_folded_markdown_source(case["source"].as_str().unwrap())
                 .unwrap();
         }
-        case["rustBase64"] = json!(base64_encode(&doc.encode_full_state()));
+        case["rustBase64"] = json!(STANDARD.encode(doc.encode_full_state()));
     }
     std::fs::write(path, serde_json::to_string_pretty(&corpus).unwrap() + "\n").unwrap();
 }
 
 #[test]
 fn nested_contract_r26_boundaries_in_every_reading() {
-    let corpus: Value = serde_json::from_str(include_str!(
-        "../../../../tools/rust-engine-program/nested-markdown-contract.json"
-    ))
-    .unwrap();
+    let corpus = corpus();
     let mut failures = Vec::new();
     for case in corpus["cases"]
         .as_array()

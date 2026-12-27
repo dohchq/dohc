@@ -1,3 +1,4 @@
+import { DohcMark as BrandMark } from "@dohc/brand";
 import type { ReactNode } from "react";
 import { isExcalidraw, isMarkdown, isRasterImage } from "./model";
 
@@ -339,27 +340,8 @@ export function Icon({ name, size = 16 }: { name: IconName; size?: number }) {
   );
 }
 
-/** DohcMark from packages/brand/src/DohcLogo.tsx, inlined as the share server's launch page inlines it. */
 export function DohcMark({ size = 18 }: { size?: number }) {
-  return (
-    <svg
-      className="icon"
-      width={size}
-      height={Math.round((size * 104) / 96)}
-      viewBox="0 0 96 104"
-      role="img"
-      aria-label="dohc"
-    >
-      <path
-        d="M48 10C62.5 10 73 19.5 73 33C73 37.9 71.6 41.3 69.5 45Q68.8 46.3 70.1 47C80.1 52.3 86 61.6 86 73C86 88.6 74 99.5 57.5 99.5C46.4 99.5 37.7 95.6 26 87.4L16 80.4Q12.1 77.7 10.9 73.1C8 62.6 8.2 53.2 10.5 44C15.6 23.6 29.6 10 48 10Z"
-        fill="none"
-        stroke="currentColor"
-        strokeLinejoin="round"
-        strokeWidth="9"
-      />
-      <circle cx="38" cy="57.5" r="10" fill="currentColor" />
-    </svg>
-  );
+  return <BrandMark className="icon" size={size} />;
 }
 
 /** The icon for a shared file, by what the viewer does with it. */

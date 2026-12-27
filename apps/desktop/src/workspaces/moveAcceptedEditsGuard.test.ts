@@ -14,7 +14,7 @@ const pages: LiveDocumentPath[] = [
   { path: "Plans/Trip.md", objectId: "trip" },
 ];
 
-function harness(options: { live?: readonly LiveDocumentPath[]; offline?: boolean } = {}) {
+function harness() {
   vi.useFakeTimers();
   const owner: Array<{
     workspaceId: string;
@@ -23,13 +23,10 @@ function harness(options: { live?: readonly LiveDocumentPath[]; offline?: boolea
     reply: Deferred<boolean>;
   }> = [];
   const relay: Array<{ workspaceId: string; signal: AbortSignal; reply: Deferred<void> }> = [];
-  const live = options.live === undefined ? pages : options.live;
-  const offline = vi.fn(() => options.offline ?? false);
-  let skew = 0;
   const guard = createMoveAcceptedEditsGuard({
-    now: () => Date.now() + skew,
-    liveDocuments: (id) => (id === "workspace" ? live : undefined),
-    offline,
+    now: () => Date.now(),
+    liveDocuments: (id) => (id === "workspace" ? pages : undefined),
+    offline: () => false,
     ownerCatchUp(workspaceId, objectIds, signal) {
       const reply = deferred<boolean>();
       owner.push({ workspaceId, objectIds, signal, reply });
@@ -41,14 +38,10 @@ function harness(options: { live?: readonly LiveDocumentPath[]; offline?: boolea
       return reply.promise;
     },
   });
-  const reads: string[] = [];
   const move = (path: string, workspaceId = "workspace") => {
     const state = { done: false };
     const wait = guard
-      .beforeMove(workspaceId, async () => {
-        reads.push(path);
-        return path;
-      })
+      .beforeMove(workspaceId, async () => path)
       .then(() => {
         state.done = true;
       });
@@ -57,14 +50,9 @@ function harness(options: { live?: readonly LiveDocumentPath[]; offline?: boolea
   return {
     owner,
     relay,
-    offline,
     move,
-    reads,
     settle: () => vi.advanceTimersByTimeAsync(0),
     at: (ms: number) => vi.advanceTimersByTimeAsync(ms),
-    jump: (ms: number) => {
-      skew += ms;
-    },
   };
 }
 
@@ -92,54 +80,60 @@ it("matches the stored spelling at or under the path, never a partial name or an
   await folder.wait;
 });
 
-it.each([{ answer: "an answer", end: (reply: Deferred<boolean>) => reply.resolve(true) }])(
-  "goes ahead at the deadline, aborts the attempt, and starts no pull for $answer that comes late",
-  async ({ end }) => {
-    const h = harness();
-    const moved = h.move("Notes/Page.md");
-    await h.at(MOVE_ACCEPTED_EDITS_WAIT_MS - 1);
-    expect(moved.done).toBe(false);
-    expect(h.owner[0]!.signal.aborted).toBe(false);
-    await h.at(1);
-    expect(moved.done).toBe(true);
-    expect(h.owner[0]!.signal.aborted).toBe(true);
-    end(h.owner[0]!.reply);
-    await h.settle();
-    expect(h.relay).toEqual([]);
-  },
-);
+it("goes ahead at the deadline, aborts the attempt, and starts no pull for a late answer", async () => {
+  const h = harness();
+  const moved = h.move("Notes/Page.md");
+  await h.at(MOVE_ACCEPTED_EDITS_WAIT_MS - 1);
+  expect(moved.done).toBe(false);
+  expect(h.owner[0]!.signal.aborted).toBe(false);
+  await h.at(1);
+  expect(moved.done).toBe(true);
+  expect(h.owner[0]!.signal.aborted).toBe(true);
+  h.owner[0]!.reply.resolve(true);
+  await h.settle();
+  expect(h.relay).toEqual([]);
+});
 
-it.each([
-  {
-    phase: "owner sync",
-    during: async (h: ReturnType<typeof harness>) => {
-      await h.settle();
-    },
-  },
-])(
-  "a move for another page that arrives during the $phase gets its own owner sync and pull",
-  async ({ during }) => {
-    const h = harness();
-    const first = h.move("Notes/Page.md");
-    await h.settle();
-    await during(h);
-    const second = h.move("Plans/Trip.md");
-    await h.settle();
-    expect(h.owner).toHaveLength(1);
-    h.owner[0]!.reply.resolve(true);
-    await h.settle();
-    h.relay[0]!.reply.resolve();
-    await h.settle();
-    expect(first.done).toBe(true);
-    expect(second.done).toBe(false);
-    expect(h.owner).toHaveLength(2);
-    expect(h.owner[1]!.objectIds).toEqual(["trip"]);
-    h.owner[1]!.reply.resolve(true);
-    await h.settle();
-    expect(second.done).toBe(false);
-    h.relay[1]!.reply.resolve();
-    await h.settle();
-    expect(second.done).toBe(true);
-    expect(h.owner).toHaveLength(2);
-  },
-);
+it("keeps a shared sync alive for the later move after the first deadline", async () => {
+  const h = harness();
+  const folder = h.move("Notes");
+  await h.at(1_000);
+  const page = h.move("Notes/Page.md");
+  await h.at(MOVE_ACCEPTED_EDITS_WAIT_MS - 1_000);
+  expect(folder.done).toBe(true);
+  expect(page.done).toBe(false);
+  expect(h.owner).toHaveLength(1);
+  expect(h.owner[0]!.signal.aborted).toBe(false);
+
+  h.owner[0]!.reply.reject(new Error("owner sync failed"));
+  await h.settle();
+  expect(h.relay).toHaveLength(1);
+  expect(page.done).toBe(false);
+  h.relay[0]!.reply.resolve();
+  await page.wait;
+  expect(h.owner).toHaveLength(1);
+});
+
+it("a move for another page that arrives during owner sync gets its own owner sync and pull", async () => {
+  const h = harness();
+  const first = h.move("Notes/Page.md");
+  await h.settle();
+  const second = h.move("Plans/Trip.md");
+  await h.settle();
+  expect(h.owner).toHaveLength(1);
+  h.owner[0]!.reply.resolve(true);
+  await h.settle();
+  h.relay[0]!.reply.resolve();
+  await h.settle();
+  expect(first.done).toBe(true);
+  expect(second.done).toBe(false);
+  expect(h.owner).toHaveLength(2);
+  expect(h.owner[1]!.objectIds).toEqual(["trip"]);
+  h.owner[1]!.reply.resolve(true);
+  await h.settle();
+  expect(second.done).toBe(false);
+  h.relay[1]!.reply.resolve();
+  await h.settle();
+  expect(second.done).toBe(true);
+  expect(h.owner).toHaveLength(2);
+});

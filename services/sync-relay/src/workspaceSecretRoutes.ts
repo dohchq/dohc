@@ -1,10 +1,11 @@
-import { jsonResponse, readBoundedJson, TokenBucketLimiter } from "@dohc/service-http";
+import { jsonResponse, TokenBucketLimiter } from "@dohc/service-http";
 import {
   MAX_WORKSPACE_SECRETS,
   WorkspaceSecretName,
   WorkspaceSecretWriteInput,
 } from "@dohc/workspace-contracts/workspace-secrets";
 import { badRequest, notFound, relayError } from "./errors";
+import { readRequestJson } from "./requestInputs";
 import type { SyncRelayStorage } from "./storage";
 import { SyncRelayQuotaExceededError } from "./storage/errors";
 import {
@@ -34,6 +35,14 @@ function secretErrorResponse(code: string, status: number, error: string): Respo
   return jsonResponse({ ok: false, code, error }, status, { "cache-control": "no-store" });
 }
 
+function unavailable() {
+  return secretErrorResponse(
+    "secrets_unavailable",
+    503,
+    "workspace secrets are not configured on this server",
+  );
+}
+
 export function createWorkspaceSecretRoutes(options: {
   readonly storage: Pick<
     SyncRelayStorage,
@@ -60,13 +69,7 @@ export function createWorkspaceSecretRoutes(options: {
 
     if (route.route === "workspace-secrets") {
       if (request.method !== "GET") throw relayError("method_not_allowed");
-      if (!options.keyring) {
-        return secretErrorResponse(
-          "secrets_unavailable",
-          503,
-          "workspace secrets are not configured on this server",
-        );
-      }
+      if (!options.keyring) return unavailable();
       const secrets = options.storage.listWorkspaceSecrets(route.workspaceId);
       return jsonResponse({ ok: true, secrets, limit: MAX_WORKSPACE_SECRETS }, 200, {
         "cache-control": "no-store",
@@ -80,21 +83,12 @@ export function createWorkspaceSecretRoutes(options: {
     const name = parsedName.data;
 
     if (request.method === "PUT") {
-      if (!options.keyring) {
-        return secretErrorResponse(
-          "secrets_unavailable",
-          503,
-          "workspace secrets are not configured on this server",
-        );
-      }
-      const body = await readBoundedJson(
+      if (!options.keyring) return unavailable();
+      const body = await readRequestJson(
         request,
         WORKSPACE_SECRET_MAX_BODY_BYTES,
-        request.signal,
-      ).catch((error: unknown) => {
-        if (error instanceof RangeError) throw relayError("payload_too_large");
-        throw badRequest("Request body must be valid JSON.");
-      });
+        "Request body must be valid JSON.",
+      );
       if (!body || typeof body !== "object" || Array.isArray(body)) {
         throw badRequest("Request body must be a JSON object.");
       }
@@ -223,13 +217,7 @@ export function createWorkspaceSecretRoutes(options: {
     }
 
     if (request.method === "DELETE") {
-      if (!options.keyring) {
-        return secretErrorResponse(
-          "secrets_unavailable",
-          503,
-          "workspace secrets are not configured on this server",
-        );
-      }
+      if (!options.keyring) return unavailable();
       const result = options.storage.deleteWorkspaceSecret(route.workspaceId, ownerUserId, name);
       if (!result.ok) throw notFound();
       options.secretsChanged(route.workspaceId);

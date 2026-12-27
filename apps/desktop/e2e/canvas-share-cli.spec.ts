@@ -1,12 +1,11 @@
+import { relayJson } from "./helpers/relayPeer";
 import { expect, test } from "@playwright/test";
 import type { CliResultByVerb } from "@dohc/cli/protocol";
 import { createHash } from "node:crypto";
 import { readFile } from "node:fs/promises";
 import { join } from "node:path";
-import type { DohcDesktopBridge } from "../src/ipc/bridgeContract";
 import { launchDesktopApp, type LaunchedDesktopApp } from "./helpers/desktopApp";
 import { runDohcCli, waitForCliEndpoint } from "./helpers/dohcCli";
-import { claimRelayWorkspace } from "./helpers/relayPeer";
 import { spawnSyncRelay, type SyncRelayHandle } from "./helpers/syncRelay";
 import { holdSystemClipboard } from "./helpers/systemClipboard";
 import {
@@ -20,11 +19,11 @@ import {
   seedCloudCredentials,
   seedWorkspaceManifest,
   seedWorkspaceRegistry,
+  seedSyncedOwner,
   showReceivedShares,
   widgetMenu,
 } from "./helpers/workspace";
 
-type ApiWindow = { dohcDesktop: DohcDesktopBridge };
 const OWNER = "e2e-cli-canvas-owner";
 const RECIPIENT = "e2e-cli-canvas-recipient";
 const OWNER_WS = "cli-canvas-share-owner";
@@ -42,26 +41,13 @@ test("@canvas-cutover-shares an owner's agent shares a canvas, changes its level
   let recipient: LaunchedDesktopApp | null = null;
   try {
     relay = await spawnSyncRelay({ dbPath: join(ownerTemp.baseDir, "relay", "relay.sqlite") });
-    await claimRelayWorkspace({
+    await seedSyncedOwner(ownerTemp, {
       baseUrl: relay.baseUrl,
-      token: `test:${OWNER}`,
       workspaceId: OWNER_WS,
-    });
-    await seedWorkspaceManifest(ownerTemp, OWNER_WS);
-    await seedWorkspaceRegistry(ownerTemp, [
-      {
-        workspaceId: OWNER_WS,
-        rootPath: ownerTemp.rootPath,
-        remote: { serverUrl: relay.baseUrl, ownerUserId: OWNER },
-      },
-    ]);
-    await seedCloudCredentials(ownerTemp, {
-      serverUrl: relay.baseUrl,
-      relayUrl: relay.baseUrl,
-      email: `${OWNER}@dohc.test`,
       userId: OWNER,
-      token: `test:${OWNER}`,
+      email: `${OWNER}@dohc.test`,
     });
+
     owner = await launchDesktopApp({ workspace: ownerTemp });
     await openWorkspaceFromFirstRun(owner.page, ownerTemp);
     await waitForCliEndpoint(ownerTemp.homeDir);
@@ -74,8 +60,7 @@ test("@canvas-cutover-shares an owner's agent shares a canvas, changes its level
       );
     const dataset = <T>(input: Record<string, unknown>) =>
       owner!.page.evaluate(
-        async (request) =>
-          (window as unknown as ApiWindow).dohcDesktop.dataset(request as never) as Promise<T>,
+        async (request) => window.dohcDesktop!.dataset(request as never) as Promise<T>,
         { workspaceId: OWNER_WS, ...input },
       );
     const stock = async () =>
@@ -115,24 +100,18 @@ test("@canvas-cutover-shares an owner's agent shares a canvas, changes its level
     expect(shared).toMatchObject({ canvas: { folder, title }, access: "view" });
 
     // The person reads the layout the owner had when they shared.
-    const log = (await (
-      await fetch(
-        `${relay.baseUrl}/sync/shares/${encodeURIComponent(shareId)}/log?since=0&limit=500`,
-        { headers: { authorization: `Bearer test:${RECIPIENT}` } },
-      )
-    ).json()) as {
+    const asRecipient = (path: string) => relayJson(relay!.baseUrl, `test:${RECIPIENT}`, path);
+    const sharedPath = `/sync/shares/${encodeURIComponent(shareId)}`;
+    const log = JSON.parse((await asRecipient(`${sharedPath}/log?since=0&limit=500`)).body) as {
       ops: Array<{ payload: { payloadAfterPath?: string; payloadAfterBlobSha256?: string } }>;
     };
     const layouts = log.ops.filter(
       (op) => op.payload.payloadAfterPath === `${folder}/canvas.dohc.json`,
     );
     const hash = layouts.at(-1)?.payload.payloadAfterBlobSha256;
-    const response = await fetch(
-      `${relay.baseUrl}/sync/shares/${encodeURIComponent(shareId)}/blobs/${hash}`,
-      { headers: { authorization: `Bearer test:${RECIPIENT}` } },
-    );
+    const response = await asRecipient(`${sharedPath}/blobs/${hash}`);
     expect(response.status).toBe(200);
-    const delivered = await response.text();
+    const delivered = response.body;
     expect(createHash("sha256").update(delivered).digest("hex")).toBe(hash);
     expect(delivered).not.toContain("Only for the owner");
     expect(JSON.parse(delivered).cards.map((c: { id: string }) => c.id)).toEqual(
@@ -157,18 +136,12 @@ test("@canvas-cutover-shares an owner's agent shares a canvas, changes its level
       ),
     ).toContain("At View or Comment, a list can only be read.");
 
-    const recipientLog = () =>
-      fetch(`${relay!.baseUrl}/sync/shares/${encodeURIComponent(shareId)}/log?since=0&limit=1`, {
-        headers: { authorization: `Bearer test:${RECIPIENT}` },
-      }).then((response) => response.status);
+    const recipientLog = async () =>
+      (await asRecipient(`${sharedPath}/log?since=0&limit=1`)).status;
     expect(await recipientLog()).toBe(200);
     // What the relay grants the person, as their own account reads it.
     const recipientAccess = async () => {
-      const listing = (await (
-        await fetch(`${relay!.baseUrl}/sync/shares`, {
-          headers: { authorization: `Bearer test:${RECIPIENT}` },
-        })
-      ).json()) as {
+      const listing = JSON.parse((await asRecipient("/sync/shares")).body) as {
         received?: Array<{ shareId: string; access: string }>;
       };
       const grant = listing.received?.find((entry) => entry.shareId === shareId);

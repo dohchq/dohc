@@ -1,32 +1,17 @@
 import { VERSIONED_METHOD, type Request } from "@dohc/workspace-engine-client";
 import { VersionedLoopbackEngine } from "@dohc/workspace-engine-client/testing";
-import { mkdir, readFile, rm, writeFile } from "node:fs/promises";
-import { dirname, join } from "node:path";
-import { afterEach, describe, expect, it } from "vitest";
+import { readFile, writeFile } from "node:fs/promises";
+import { join } from "node:path";
+import { describe, expect, it } from "vitest";
 import { mockLiveSessions } from "../testing/liveEngineSessions";
 import { createFakeDaemonCapture } from "../testing/fakeDaemonCapture";
-import { createTestScratch } from "./testTemp";
-import {
-  createDefaultDiskWriter,
-  createWorkspaceEngineCapture as createAttachedWorkspaceEngineCapture,
-  type WorkspaceEngineCaptureOptions,
-} from "./workspaceEngineCapture";
+import { createTestScratch, writeTestFile as write } from "./testTemp";
+import { createDefaultDiskWriter, createWorkspaceEngineCapture } from "./workspaceEngineCapture";
 import { formatChatBookmarkProjection } from "./chatBookmarkProjection";
 import {
   archiveChatBookmarkProjection,
   writeChatBookmarkProjection,
 } from "./chatBookmarkProjectionWrite";
-
-function createWorkspaceEngineCapture(
-  options: Omit<WorkspaceEngineCaptureOptions, "attachmentId">,
-) {
-  return createAttachedWorkspaceEngineCapture({
-    ...options,
-    attachmentId: Symbol(`test-workspace-attachment:${options.workspaceId}`),
-  });
-}
-
-const roots: string[] = [];
 
 function mockPublishingSessions(input: {
   rootPath: string;
@@ -53,18 +38,6 @@ function mockPublishingSessions(input: {
   return mockLiveSessions(loopback, input.requests);
 }
 
-async function root(): Promise<string> {
-  const value = await createTestScratch("dohc-generated-text-");
-  roots.push(value);
-  return value;
-}
-
-async function write(rootPath: string, path: string, text: string): Promise<void> {
-  const absolute = join(rootPath, path);
-  await mkdir(dirname(absolute), { recursive: true });
-  await writeFile(absolute, text, "utf8");
-}
-
 function bookmarkProjection(bookmarkId: string, title: string): string {
   return formatChatBookmarkProjection({
     bookmarkId,
@@ -76,20 +49,19 @@ function bookmarkProjection(bookmarkId: string, title: string): string {
   });
 }
 
-afterEach(async () => {
-  await Promise.all(roots.splice(0).map((path) => rm(path, { recursive: true, force: true })));
-});
-
 describe("WorkspaceEngineCapture generated Markdown", () => {
   it("recovers an unclaimed archive across a crash and restores with fresh ownership", async () => {
-    const rootPath = await root();
+    const rootPath = await createTestScratch("dohc-generated-text-");
+    const requests: Request[] = [];
     const capture = createWorkspaceEngineCapture({
+      attachmentId: Symbol("generated-text"),
       workspaceId: "generated-bookmark-archive-recovery-test",
       rootPath,
       rustEngineSessions: mockPublishingSessions({
         rootPath,
         workspaceId: "generated-bookmark-archive-recovery-test",
         loopback: new VersionedLoopbackEngine(),
+        requests,
       }),
     });
     const legacyBookmark = {
@@ -117,26 +89,36 @@ describe("WorkspaceEngineCapture generated Markdown", () => {
       destinationPath: "Bookmarks/Chats/recover-archive.md",
     };
     const archivedPath = "Bookmarks/Chats/Archived/recover-archive.md";
-    const created = await writeChatBookmarkProjection({
-      bookmark,
-      text: bookmarkProjection(bookmark.bookmarkId, "Before archive"),
-      capture,
-    });
+    const text = bookmarkProjection(bookmark.bookmarkId, "Before archive");
+    const created = await writeChatBookmarkProjection({ bookmark, text, capture });
 
+    // Preserve the local edit in History before archiving the canonical projection.
+    const edited = bookmarkProjection(bookmark.bookmarkId, "Edited on disk");
+    await write(rootPath, bookmark.destinationPath, edited);
+    requests.length = 0;
     const archived = await archiveChatBookmarkProjection({
       bookmark,
       archivedPath,
       capture,
     });
     expect(archived.objectId).toBe(created.objectId);
+    expect(requests).toContainEqual(
+      expect.objectContaining({
+        method: VERSIONED_METHOD.textWrite,
+        params: expect.objectContaining({ path: bookmark.destinationPath, text: edited }),
+      }),
+    );
+    expect(await readFile(join(rootPath, archivedPath), "utf8")).toBe(text);
     // Simulate a crash after rename but before markBookmarkReady persisted the
     // recovered object id. Recovery must recognize the archived side.
+    requests.length = 0;
     const retried = await archiveChatBookmarkProjection({
       bookmark,
       archivedPath,
       capture,
     });
-    expect(retried).toMatchObject({ objectId: created.objectId, changed: false });
+    expect(retried.objectId).toBe(created.objectId);
+    expect(requests.some((request) => request.method === VERSIONED_METHOD.textRename)).toBe(false);
 
     // Reactivation clears the archived ownership in the store, so the active
     // path is a new projection while the archived object remains untouched.
@@ -152,8 +134,9 @@ describe("WorkspaceEngineCapture generated Markdown", () => {
   });
 
   it("refuses unsafe, non-Markdown, and colliding first-create destinations", async () => {
-    const rootPath = await root();
+    const rootPath = await createTestScratch("dohc-generated-text-");
     const capture = createWorkspaceEngineCapture({
+      attachmentId: Symbol("generated-text"),
       workspaceId: "generated-path-test",
       rootPath,
       rustEngineSessions: mockPublishingSessions({
@@ -181,18 +164,21 @@ describe("WorkspaceEngineCapture generated Markdown", () => {
       "user content\n",
     );
 
-    const existing = await capture.writeGeneratedTextFile({
-      path: "Bookmarks/Chats/existing-identical.md",
-      text: "generated content\n",
-    });
+    const input = { path: "Bookmarks/Chats/tracked.md", text: "generated content\n" };
+    const existing = await capture.writeGeneratedTextFile(input);
+    expect(await capture.writeGeneratedTextFile(input)).toEqual(existing);
+    await expect(
+      capture.writeGeneratedTextFile({ ...input, text: "different content\n" }),
+    ).rejects.toThrow(/destination already exists/u);
     await expect(
       capture.writeGeneratedTextFile({
-        path: existing.path,
-        text: "generated content\n",
-        createOnly: true,
+        ...input,
+        expectedObjectId: existing.objectId,
+        recoverExistingText: () => true,
       }),
-    ).rejects.toThrow(/destination already exists/u);
+    ).rejects.toThrow(/cannot use both/u);
     expect(await capture.fileObjectIdForPath(existing.path)).toBe(existing.objectId);
+    expect(await readFile(join(rootPath, input.path), "utf8")).toBe(input.text);
     await capture.stop();
   });
 
@@ -203,10 +189,11 @@ describe("WorkspaceEngineCapture generated Markdown", () => {
     ];
 
     for (const scenario of scenarios) {
-      const rootPath = await root();
+      const rootPath = await createTestScratch("dohc-generated-text-");
       const disk = createDefaultDiskWriter(rootPath);
       let failDelete = true;
       const capture = createWorkspaceEngineCapture({
+        attachmentId: Symbol("generated-text"),
         workspaceId: `generated-archive-${scenario.name}-source-test`,
         rootPath,
         rustEngineSessions: mockPublishingSessions({
@@ -215,8 +202,7 @@ describe("WorkspaceEngineCapture generated Markdown", () => {
           loopback: new VersionedLoopbackEngine(),
         }),
         diskWriter: {
-          writeTextFile: disk.writeTextFile,
-          writeBinaryFile: disk.writeBinaryFile,
+          ...disk,
           async deletePath(path) {
             if (failDelete) {
               failDelete = false;

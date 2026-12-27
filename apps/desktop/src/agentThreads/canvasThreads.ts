@@ -74,7 +74,7 @@ export function createCanvasThreads(deps: {
       throw error;
     }
   }
-  async function owns(scope: Scope, op: Operation) {
+  async function owns(scope: Pick<Scope, "workspaceId">, op: Operation) {
     op.assertCurrent();
     const owner = await deps.owns(scope.workspaceId);
     op.assertCurrent();
@@ -108,6 +108,18 @@ export function createCanvasThreads(deps: {
     if (!row) throw actionRefusedError("This thread is no longer linked to this canvas.");
     return row;
   }
+  async function isChild(
+    page: Awaited<ReturnType<typeof t3.children>>,
+    parent: string,
+    child: string,
+    op: Operation,
+  ) {
+    // A question can reach the person even when its thread is beyond the first page.
+    return (
+      page.children.some((c) => c.id === child) ||
+      (page.more && (await t3.look(child, op.signal)).subagentOf === parent)
+    );
+  }
   async function resolve(target: Target, op: Operation) {
     const link = find(await load(), target);
     await check(target, op);
@@ -115,11 +127,7 @@ export function createCanvasThreads(deps: {
     // A child id is a selection, never authority to read an unrelated thread.
     const { thread } = await t3.conversation(link.threadId, op.signal);
     const page = await t3.children(thread.projectId, link.threadId, op.signal);
-    // T3 Code's page may be too short for it, though its question reached the person.
-    const mine =
-      page.children.some((c) => c.id === target.childId) ||
-      (page.more && (await t3.look(target.childId, op.signal)).subagentOf === link.threadId);
-    if (!mine)
+    if (!(await isChild(page, link.threadId, target.childId, op)))
       throw actionRefusedError("This child thread is no longer listed. Return to the main thread.");
     await current(target, op);
     return target.childId;
@@ -142,19 +150,13 @@ export function createCanvasThreads(deps: {
       return rows.filter((row) => here(scope, row)).map(placement);
     },
     async readCanvasThreadWork({ workspaceId, fresh }, { operation }) {
-      const owns = async () => {
-        operation.assertCurrent();
-        const owner = await deps.owns(workspaceId);
-        operation.assertCurrent();
-        return owner;
-      };
-      if (!(await owns())) return [];
+      if (!(await owns({ workspaceId }, operation))) return [];
       const rows = await load();
       const mine = rows.filter((row) => row.workspaceId === workspaceId);
       if (!mine.length) return [];
       const threads = (of: LocalLink[]) => [...new Set(of.map((row) => row.threadId))].sort();
       const work = await threadWork.read(threads(mine), threads(rows), fresh);
-      if (!(await owns())) return [];
+      if (!(await owns({ workspaceId }, operation))) return [];
       return mine.map(({ id, canvasId, threadId }) => ({
         linkId: id,
         canvasId,
@@ -233,7 +235,7 @@ export function createCanvasThreads(deps: {
       try {
         const parent = await t3.conversation(link.threadId, operation.signal);
         const page = await t3.children(parent.thread.projectId, link.threadId, operation.signal);
-        if (target.childId && !page.children.some((c) => c.id === target.childId))
+        if (target.childId && !(await isChild(page, link.threadId, target.childId, operation)))
           throw new Error("Return to the main thread to see current children.");
         const child = target.childId
           ? await t3.conversation(target.childId, operation.signal)

@@ -2,13 +2,9 @@ import { afterEach, describe, expect, it, vi } from "vitest";
 import { MAX_INBOX_IMAGE_BYTES } from "@dohc/workspace-contracts/inbox";
 import { PHONE_READS } from "@dohc/workspace-contracts/phone-reads";
 import * as Y from "yjs";
-import {
-  UnauthorizedError,
-  type AccountSession,
-  type ResolveAccountSession,
-} from "@dohc/workspace-auth/session";
 import { markdownToYDoc } from "@dohc/ydoc-projection";
 import { patchFrontmatter } from "@dohc/ydoc-projection/frontmatter-map";
+import { phoneOperation as postOp } from "./testing/phoneOperation";
 import { assertOutsideCollection } from "./accountFileWrites";
 import type { StorageContext } from "./storage/context";
 import {
@@ -18,6 +14,7 @@ import {
   moment,
   putBlob,
   resetOpSeq,
+  resolveTestAccountSession,
   testHandler,
   testStorage,
 } from "./testing";
@@ -27,31 +24,57 @@ afterEach(() => {
   return closeTestStorages();
 });
 
-const resolveAccountSession: ResolveAccountSession = async (req) => {
-  const match = /^Bearer session:([\w-]+):([\w-]+)$/u.exec(req.headers.get("authorization") ?? "");
-  if (!match) throw new UnauthorizedError();
-  return {
-    userId: match[1]!,
-    sessionId: match[2]!,
-    expiresAtMs: Number.MAX_SAFE_INTEGER,
-    clientKind: "phone",
-  } satisfies AccountSession;
-};
-
-const postOp = (
+function captureHandler(
+  storage: StorageContext,
   workspaceId: string,
-  operation: string,
-  userId: string,
-  body: Record<string, unknown>,
-) =>
-  new Request(`http://relay.test/sync/${encodeURIComponent(workspaceId)}/ops/${operation}`, {
-    method: "POST",
-    headers: {
-      authorization: `Bearer session:${userId}:phone`,
-      "content-type": "application/json",
+  answer: (method: string) => unknown,
+) {
+  const respond = (id: number, result: unknown) => ({ type: "response", id, ok: true, result });
+  const replica = {
+    workspace: "/tmp/unused",
+    withRecordWork: async <T>(work: () => Promise<T>) => work(),
+    sync: async () => undefined,
+    client: {
+      sendRequest: async (req: {
+        id: number;
+        method: string;
+        params?: Record<string, unknown>;
+      }) => {
+        if (req.method === "versions.ensureMain")
+          return respond(req.id, {
+            id: "main",
+            workspaceId,
+            kind: "main",
+            name: "main",
+            createdAtMs: 1,
+          });
+        if (req.method === "files.resolve") {
+          const targets = Array.isArray(req.params?.targets) ? req.params.targets : [];
+          return respond(req.id, {
+            versionId: "main",
+            results: targets.map(() => ({ status: "absent" })),
+          });
+        }
+        return respond(req.id, answer(req.method));
+      },
+      close() {},
     },
-    body: JSON.stringify(body),
+  };
+  return testHandler(storage, {
+    resolvePhoneCapableAccountSession: resolveTestAccountSession,
+    serverCopies: () =>
+      ({
+        withServerCopy: async (
+          _owner: string,
+          _ws: string,
+          _visitor: unknown,
+          work: (r: typeof replica) => Promise<unknown>,
+        ) => work(replica),
+        hold() {},
+        endHold() {},
+      }) as never,
   });
+}
 
 async function seedTextFiles(
   h: ReturnType<typeof testHandler>,
@@ -73,7 +96,9 @@ async function seedTextFiles(
 describe("Document Collection relay-table reads (zero ServerCopies)", () => {
   it("lists valid collections, excludes hidden & dataset-nested folders, overlays live frontmatter, resolves relations, and handles >16 KiB body notes", async () => {
     const storage = (await testStorage()) as StorageContext;
-    const h = testHandler(storage, { resolvePhoneCapableAccountSession: resolveAccountSession });
+    const h = testHandler(storage, {
+      resolvePhoneCapableAccountSession: resolveTestAccountSession,
+    });
     await claimWorkspace(h, "ana", "ws");
     const schema = [
       "name: Tasks",
@@ -247,7 +272,7 @@ describe("Document Collection relay-table reads (zero ServerCopies)", () => {
   it("answers 50 records at first, and up to 200 at once when asked", async () => {
     const storage = (await testStorage()) as StorageContext;
     const h = testHandler(storage, {
-      resolvePhoneCapableAccountSession: resolveAccountSession,
+      resolvePhoneCapableAccountSession: resolveTestAccountSession,
       serverCopies: () => ({ endHold() {} }) as never,
     });
     await claimWorkspace(h, "ana", "many");
@@ -282,7 +307,7 @@ describe("Document Collection relay-table reads (zero ServerCopies)", () => {
   it("refuses invalid query arguments and allows deleteFile inside collection.yaml while blocking dataset.json", async () => {
     const storage = (await testStorage()) as StorageContext;
     const h = testHandler(storage, {
-      resolvePhoneCapableAccountSession: resolveAccountSession,
+      resolvePhoneCapableAccountSession: resolveTestAccountSession,
       serverCopies: () => ({ endHold() {} }) as never,
     });
     await claimWorkspace(h, "ana", "v");
@@ -365,60 +390,9 @@ describe("Document Collection relay-table reads (zero ServerCopies)", () => {
     const storage = (await testStorage()) as StorageContext;
     vi.spyOn(storage, "mainLiveLineageExists").mockReturnValue(true);
     let writeCalls = 0;
-    const replica = {
-      workspace: "/tmp/unused",
-      withRecordWork: async <T>(work: () => Promise<T>) => work(),
-      sync: async () => undefined,
-      client: {
-        sendRequest: async (req: {
-          id: number;
-          method: string;
-          params?: Record<string, unknown>;
-        }) => {
-          if (req.method === "versions.ensureMain")
-            return {
-              type: "response",
-              id: req.id,
-              ok: true,
-              result: {
-                id: "main",
-                workspaceId: "cap",
-                kind: "main",
-                name: "main",
-                createdAtMs: 1,
-              },
-            };
-          if (req.method === "files.resolve") {
-            const targets = Array.isArray(req.params?.targets) ? req.params.targets : [];
-            return {
-              type: "response",
-              id: req.id,
-              ok: true,
-              result: {
-                versionId: "main",
-                results: targets.map(() => ({ status: "absent" })),
-              },
-            };
-          }
-          writeCalls += 1;
-          throw new Error(`unexpected write call: ${req.method}`);
-        },
-        close() {},
-      },
-    };
-    const h = testHandler(storage, {
-      resolvePhoneCapableAccountSession: resolveAccountSession,
-      serverCopies: () =>
-        ({
-          withServerCopy: async (
-            _owner: string,
-            _ws: string,
-            _visitor: unknown,
-            work: (r: typeof replica) => Promise<unknown>,
-          ) => work(replica),
-          hold() {},
-          endHold() {},
-        }) as never,
+    const h = captureHandler(storage, "cap", (method) => {
+      writeCalls += 1;
+      throw new Error(`unexpected write call: ${method}`);
     });
     await claimWorkspace(h, "ana", "cap");
     const originalPath = "Incoming/2026-11-28-flight-receipts-abc123.md";
@@ -499,7 +473,7 @@ describe("Document Collection relay-table reads (zero ServerCopies)", () => {
     const waiting = new Promise<void>((resolve) => (finish = resolve));
     let started = 0;
     const h = testHandler(storage, {
-      resolvePhoneCapableAccountSession: resolveAccountSession,
+      resolvePhoneCapableAccountSession: resolveTestAccountSession,
       serverCopies: () =>
         ({
           withServerCopy: async () => {
@@ -551,70 +525,28 @@ describe("Document Collection relay-table reads (zero ServerCopies)", () => {
   it("refuses a phone capture when a person's own folder is named Incoming", async () => {
     const storage = (await testStorage()) as StorageContext;
     const writes: string[] = [];
-    const respond = (id: number, result: unknown) => ({ type: "response", id, ok: true, result });
-    const replica = {
-      workspace: "/tmp/unused",
-      withRecordWork: async <T>(work: () => Promise<T>) => work(),
-      sync: async () => undefined,
-      client: {
-        sendRequest: async (req: {
-          id: number;
-          method: string;
-          params?: Record<string, unknown>;
-        }) => {
-          if (req.method === "versions.ensureMain")
-            return respond(req.id, {
-              id: "main",
-              workspaceId: "own",
-              kind: "main",
-              name: "main",
-              createdAtMs: 1,
-            });
-          if (req.method === "files.resolve") {
-            const targets = Array.isArray(req.params?.targets) ? req.params.targets : [];
-            return respond(req.id, {
-              versionId: "main",
-              results: targets.map(() => ({ status: "absent" })),
-            });
-          }
-          if (req.method === "versionedText.read") return respond(req.id, null);
-          if (req.method === "versionedText.list")
-            return respond(req.id, {
-              files: [
-                {
-                  path: "Incoming/scan.txt",
-                  objectId: "obj-scan",
-                  contentKind: "text",
-                  sha256: "0".repeat(64),
-                  byteLength: 4,
-                  binarySha256: null,
-                  updatedAtMs: 1,
-                  latestMomentId: "mom-scan",
-                  metadataOrigin: "user",
-                  hasYdocMarker: false,
-                },
-              ],
-              nextAfterPath: null,
-            });
-          writes.push(req.method);
-          throw new Error(`unexpected write call: ${req.method}`);
-        },
-        close() {},
-      },
-    };
-    const h = testHandler(storage, {
-      resolvePhoneCapableAccountSession: resolveAccountSession,
-      serverCopies: () =>
-        ({
-          withServerCopy: async (
-            _owner: string,
-            _ws: string,
-            _visitor: unknown,
-            work: (r: typeof replica) => Promise<unknown>,
-          ) => work(replica),
-          hold() {},
-          endHold() {},
-        }) as never,
+    const h = captureHandler(storage, "own", (method) => {
+      if (method === "versionedText.read") return null;
+      if (method === "versionedText.list")
+        return {
+          files: [
+            {
+              path: "Incoming/scan.txt",
+              objectId: "obj-scan",
+              contentKind: "text",
+              sha256: "0".repeat(64),
+              byteLength: 4,
+              binarySha256: null,
+              updatedAtMs: 1,
+              latestMomentId: "mom-scan",
+              metadataOrigin: "user",
+              hasYdocMarker: false,
+            },
+          ],
+          nextAfterPath: null,
+        };
+      writes.push(method);
+      throw new Error(`unexpected write call: ${method}`);
     });
     await claimWorkspace(h, "ana", "own");
     const refused = await h(

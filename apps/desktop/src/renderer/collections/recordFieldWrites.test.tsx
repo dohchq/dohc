@@ -3,6 +3,7 @@
 import { act, cleanup, render, screen, waitFor } from "@testing-library/react";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import * as Y from "yjs";
+import { engineDocState } from "../engineDoc.testHarness";
 import type { UseEngineDoc } from "../collab/useEngineDoc";
 import type { RecordSourceCheck } from "./recordSourceCheck";
 import {
@@ -16,58 +17,24 @@ import {
 } from "./recordFieldWrites";
 
 const docMock = vi.hoisted(() => ({
-  current: null as UseEngineDoc | ((input: unknown) => UseEngineDoc) | null,
+  current: null as UseEngineDoc | null,
 }));
 vi.mock("../collab/useEngineDoc", () => ({
-  useEngineDoc: (input: unknown): unknown => {
+  useEngineDoc: (): UseEngineDoc => {
     const current = docMock.current;
     if (current === null) throw new Error("docMock.current unset");
-    return typeof current === "function" ? current(input) : current;
+    return current;
   },
 }));
-// The record's file check runs in a worker; these tests set its answer.
-const sourceMock = vi.hoisted(() => ({ current: null as RecordSourceCheck | null }));
 vi.mock("./recordSourceCheck", () => ({
-  useRecordSourceCheck: (): RecordSourceCheck =>
-    sourceMock.current ?? { state: "clear", contentHash: "c".repeat(64) },
+  useRecordSourceCheck: (): RecordSourceCheck => ({ state: "clear", contentHash: "c".repeat(64) }),
 }));
-
-function engineDocState(
-  partial: Partial<
-    Pick<
-      UseEngineDoc,
-      | "available"
-      | "opening"
-      | "doc"
-      | "headSha256"
-      | "saveState"
-      | "saveError"
-      | "sharedWaiting"
-      | "readOnlyWhileEditing"
-      | "deletedWhileEditing"
-    >
-  >,
-): UseEngineDoc {
-  return {
-    available: false,
-    opening: false,
-    engineMayEdit: true,
-    readOnlyReason: null,
-    doc: null,
-    saveState: { kind: "saved-here" },
-    saveError: null,
-    readOnlyWhileEditing: false,
-    deletedWhileEditing: false,
-    ...partial,
-  } as UseEngineDoc;
-}
 
 afterEach(() => {
   cleanup();
   vi.useRealTimers();
   vi.unstubAllGlobals();
   docMock.current = null;
-  sourceMock.current = null;
   resetCollectionFieldWritesForTests();
 });
 

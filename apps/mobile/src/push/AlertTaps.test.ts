@@ -63,6 +63,20 @@ const NAMED = { generation: 4, workspaceId: "w1", threadId: "t1", messageId: "q1
 const never = () => new Promise<Answer>(() => {});
 
 /** dohc opens from a tap on an unsent reply's alert, on a phone whose registration is 4, and draws. */
+const listedTrip = {
+  status: 200,
+  body: {
+    ok: true,
+    workspaces: [{ workspaceId: "w1", name: "Trip", canOpen: true, showOnPhone: true }],
+  },
+};
+function offlineServer() {
+  const server = testServer();
+  server.on("GET", "/sync/push/devices", "offline");
+  server.on("GET", "/sync/account/workspaces", "offline");
+  return server;
+}
+
 async function openFrom(
   data: object,
   server = testServer(),
@@ -165,9 +179,7 @@ it.each<[string, object]>([
   ["another account wrote", { owner: ownerOf({ ...OWNER, userId: "u-2" }) }],
   ["another registration's alert holds", { generation: 3 }],
 ])("neither keeps nor shows words %s", async (_, data) => {
-  const server = testServer();
-  server.on("GET", "/sync/push/devices", "offline");
-  server.on("GET", "/sync/account/workspaces", "offline");
+  const server = offlineServer();
   const f = await openFrom(data, server);
   await f.settle();
   expect(f.kept()).toEqual([]);
@@ -175,9 +187,7 @@ it.each<[string, object]>([
 });
 
 it("shows the words while the server can't be reached, and Try again doesn't add them twice", async () => {
-  const server = testServer();
-  server.on("GET", "/sync/push/devices", "offline");
-  server.on("GET", "/sync/account/workspaces", "offline");
+  const server = offlineServer();
   const f = await openFrom({ owner: ownerOf(OWNER) }, server);
   await f.settle();
   expect(world.toasts.at(-1)).toMatchObject({ title: chatWords.replyNotSent, body: "Tuesday" });
@@ -191,9 +201,7 @@ it("shows the words while the server can't be reached, and Try again doesn't add
 const failRegistration = (disk: KeptDisk) => void (disk.failReads = /push_registrations/);
 
 it("asks again whose words an alert shown before dohc ran holds, when the phone's registration can't be read", async () => {
-  const server = testServer();
-  server.on("GET", "/sync/push/devices", "offline");
-  server.on("GET", "/sync/account/workspaces", "offline");
+  const server = offlineServer();
   const f = await openFrom({}, server, failRegistration);
   await f.settle();
   expect(f.kept()).toEqual([]);
@@ -210,9 +218,7 @@ it("asks again whose words an alert shown before dohc ran holds, when the phone'
 });
 
 it("keeps the words by itself once the registration can be read", async () => {
-  const server = testServer();
-  server.on("GET", "/sync/push/devices", "offline");
-  server.on("GET", "/sync/account/workspaces", "offline");
+  const server = offlineServer();
   const f = await openFrom({}, server, failRegistration, 20);
   await f.settle();
   expect(world.toasts.at(-1)).toMatchObject({ title: accountWords.savedUnreadable });
@@ -224,13 +230,7 @@ it("keeps the words by itself once the registration can be read", async () => {
 const opens = () => {
   const server = testServer();
   server.on("GET", "/sync/push/devices", "offline");
-  server.on("GET", "/sync/account/workspaces", {
-    status: 200,
-    body: {
-      ok: true,
-      workspaces: [{ workspaceId: "w1", name: "Trip", canOpen: true, showOnPhone: true }],
-    },
-  });
+  server.on("GET", "/sync/account/workspaces", listedTrip);
   return server;
 };
 
@@ -284,13 +284,7 @@ it("opens nothing by itself after the person closes the word that a reply can't 
 it("opens the last tapped chat alone, whichever is looked up first", async () => {
   const list = opens();
   const slow = deferred<Answer>();
-  const answer = {
-    status: 200,
-    body: {
-      ok: true,
-      workspaces: [{ workspaceId: "w1", name: "Trip", canOpen: true, showOnPhone: true }],
-    },
-  };
+  const answer = listedTrip;
   list.on("GET", "/sync/account/workspaces", () => slow.promise);
   const f = await openFrom({ owner: ownerOf(OWNER) }, list);
   await f.settle();
@@ -358,13 +352,7 @@ it("doesn't open by itself what the person closed the offline word about", async
   await f.settle();
   expect(world.toasts.at(-1)).toMatchObject({ title: chatWords.replyNotSent, body: "Tuesday" });
   await act(async () => world.toasts.at(-1)!.onClose!());
-  server.on("GET", "/sync/account/workspaces", {
-    status: 200,
-    body: {
-      ok: true,
-      workspaces: [{ workspaceId: "w1", name: "Trip", canOpen: true, showOnPhone: true }],
-    },
-  });
+  server.on("GET", "/sync/account/workspaces", listedTrip);
   await act(() => f.alerts.sync());
   await f.settle();
   expect(world.router.push).not.toHaveBeenCalled();

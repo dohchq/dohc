@@ -10,7 +10,6 @@ import {
   ChevronRight,
   Eye,
   Files,
-  Folder,
   FolderPlus,
   Globe,
   HardDrive,
@@ -37,14 +36,15 @@ import { createActivityCoalescer } from "../workspaceActivityCoalescer";
 import {
   HELD_COLLECTIONS_REFUSALS,
   isUnanswered,
+  isWorkspaceUpdatingError,
   KEEPABLE_COLLECTIONS_REFUSALS,
   readCollectionsRefusal,
 } from "../../ipc/errorWords";
-import { KeepTablesHere, useKeepTablesHere } from "./keepTablesHere";
-export { KeepTablesHere, useKeepTablesHere };
+import { KeepTablesHere } from "./keepTablesHere";
 import { useRequestSequence } from "../useRequestSequence";
 import { boardGroup } from "../transactionalCollectionModel";
 import { ipcErrorMessage } from "../ipcError";
+import { watchRecords } from "../lastRows";
 import { refuse } from "../reducedMotion";
 import { dialogPanel, Overlay } from "../Overlay";
 import { basenameOf, dirnameOf } from "../path";
@@ -53,14 +53,17 @@ import { pageFileStem } from "../workbench/new-file-name";
 import { CanvasArtwork, CanvasFileIcon } from "./CanvasArtwork";
 import { createMarkdown } from "./CanvasFooter";
 import { normalizeBrowserUrl } from "./browserUrl";
-import { useWorkspaceQuery } from "../workspace/useWorkspaceQuery";
+import { useRevisionChange } from "../workspace/useRevisionChange";
+import { useWorkspaceQuery, type WorkspaceQuery } from "../workspace/useWorkspaceQuery";
 import { calendarDate } from "../collections/calendarDateChoice";
+import { isComposingKey } from "../ui/keys";
 import { useWorkspaceSession, type WorkspaceSession } from "../workspace/workspaceSession";
 import { importCanvasFiles } from "./canvasImport";
 import {
   containingFolder,
   findContent,
   findRecords,
+  HomeUpdating,
   MOST_RECORD_SEARCH,
   widgetLocations,
   sourceKey,
@@ -70,8 +73,16 @@ import {
   readTables,
   type LibraryItem,
 } from "./canvasLibrary";
+import { canvasFolderLabel } from "./canvasPages";
 import { type Layout, resolveCardsReporting, workReferences, canvasFolder } from "./canvasStore";
-import { createList, planList, type ListKind, type ListPlan } from "./canvasNewList";
+import {
+  createList,
+  planList,
+  reportLeftBehind,
+  type ListKind,
+  type ListPlan,
+  type TableSource,
+} from "./canvasNewList";
 import type { CanvasContext, Source } from "./types";
 import "./add.css";
 
@@ -89,6 +100,35 @@ export function insideFolders(folders: ReadonlySet<string> | undefined, path: st
   for (let end = path.length; end > 0; end = path.lastIndexOf("/", end - 1))
     if (folders.has(end === path.length ? path : path.slice(0, end))) return true;
   return false;
+}
+
+// A search's last answer, while the next words are searched. It goes when a
+// search fails, the box is emptied, or the home changes.
+function useLastAnswer<T>(
+  session: WorkspaceSession,
+  phrase: string,
+  { value, error }: Pick<WorkspaceQuery<T>, "value" | "error">,
+): T | undefined {
+  const [last, keep] = useState<{
+    session: WorkspaceSession;
+    value: T;
+    failed: boolean;
+  }>();
+  if (value !== undefined && value !== last?.value) {
+    keep({ session, value, failed: false });
+  } else if (last && (!phrase || last.session !== session)) {
+    keep(undefined);
+  } else if (last && error !== null && !last.failed) {
+    // A retry clears the error but not the answer from before it.
+    keep({ ...last, failed: true });
+  }
+  return value === undefined && error === null && !last?.failed ? last?.value : undefined;
+}
+
+const recordKey = (item: LibraryItem) => sourceKey(item.source) + item.recordId;
+// Rows stay in place, with their newest match, and new ones come after them.
+function withNew(shown: LibraryItem[], more: LibraryItem[]) {
+  return [...new Map([...shown, ...more].map((item) => [recordKey(item), item])).values()];
 }
 
 function NewBrowser({
@@ -162,7 +202,7 @@ type PickerProps = {
   ctx: CanvasContext;
   close: () => void;
   search?: boolean;
-  initialSection?: Section | "New list" | { address: string };
+  initialSection?: Section | { address: string };
   onOpenCanvas?: (folder: string) => void;
   findCanvases?: readonly Layout[];
   // `match`: where a Search match in the widget's file lands.
@@ -190,13 +230,6 @@ function NewFolder({
   const field = useRef<HTMLInputElement>(null);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState("");
-  const active = useRef(false);
-  useLayoutEffect(() => {
-    active.current = true;
-    return () => {
-      active.current = false;
-    };
-  }, []);
   async function create() {
     const leaf = name.trim();
     if (!leaf || busy) return;
@@ -213,9 +246,9 @@ function NewFolder({
         exclusive: true,
       });
       ctx.refresh();
-      if (active.current) done(result.path);
+      if (field.current) done(result.path);
     } catch (cause) {
-      if (!active.current) {
+      if (!field.current) {
         ctx.report("Could not create the folder.", cause);
         return;
       }
@@ -264,12 +297,15 @@ function NewFolder({
   );
 }
 
+// Names of the lists being made in each visit to a home, which no file holds yet, by dataset.
+const listsBeingMade = new WeakMap<WorkspaceSession, Map<string, string>>();
+
 function NewList({
   ctx,
   kind,
   name,
   busy,
-  setBusy,
+  setMaking,
   onKept,
   done,
 }: {
@@ -277,10 +313,16 @@ function NewList({
   kind: ListKind;
   name: string;
   busy: boolean;
-  setBusy: (busy: boolean) => void;
+  setMaking: (name: string) => void;
   onKept: () => void;
   done: () => void;
 }) {
+  const session = useWorkspaceSession();
+  function making() {
+    const names = listsBeingMade.get(session) ?? new Map<string, string>();
+    listsBeingMade.set(session, names);
+    return names;
+  }
   // Without a search, start from a free name, selected, so Enter creates the list.
   const [draft, setDraft] = useState(() => {
     let free = "Tasks";
@@ -296,7 +338,33 @@ function NewList({
   function taken(folder: string) {
     const key = folder.toLowerCase();
     const matches = (path: string) => path.split("/", 1)[0]!.toLowerCase() === key;
-    return ctx.folders.some(matches) || ctx.files.some((file) => matches(file.path));
+    return (
+      making().has(key) || ctx.folders.some(matches) || ctx.files.some((file) => matches(file.path))
+    );
+  }
+  function make(plan: ListPlan) {
+    const { datasetId, tables } = plan.definition;
+    const key = tables[0]!.name.toLowerCase();
+    const names = making();
+    // Trying a failed list again leaves its name with a newer list that took it.
+    if (!names.has(key)) names.set(key, datasetId);
+    return createList(ctx.workspaceId, plan).finally(() => {
+      if (names.get(key) === datasetId) names.delete(key);
+    });
+  }
+  /** Puts a list on the canvas, or says why not, after its form was closed. */
+  async function finish(plan: ListPlan, made: Promise<TableSource>) {
+    const [list] = await Promise.allSettled([made]);
+    const { name } = plan.definition.tables[0]!;
+    if (ctx.appEdits?.live.current === false) return reportLeftBehind(name, ctx.title);
+    ctx.refresh();
+    if (list.status === "fulfilled") return ctx.placeLater?.(list.value);
+    ctx.report(
+      `Couldn’t create ${name}.`,
+      list.reason,
+      () => void finish(plan, make(plan)),
+      "canvas-new-list:" + plan.definition.datasetId,
+    );
   }
   async function create() {
     if (busy || held) return;
@@ -307,22 +375,25 @@ function NewList({
       return setError(plan.error);
     }
     const token = requests.next();
-    setBusy(true);
+    setMaking(plan.definition.tables[0]!.name);
     setError(null);
+    const made = make(plan);
+    // Leaving the home can end this before React says the form is gone.
+    const left = () => !requests.isCurrent(token) || ctx.appEdits?.live.current === false;
     try {
-      const source = await createList(ctx.workspaceId, plan);
-      if (!requests.isCurrent(token)) return;
+      const source = await made;
+      if (left()) return void finish(plan, made);
       ctx.refresh();
       // Only a table has a first row to type in.
       ctx.open(source, undefined, kind === "table" ? "edit" : undefined);
       done();
     } catch (cause) {
-      if (!requests.isCurrent(token)) return;
+      if (left()) return void finish(plan, made);
       ctx.refresh();
       setRetry(plan);
       setError(cause);
       if (!isUnanswered(cause)) refuse(field.current);
-      setBusy(false);
+      setMaking("");
     }
   }
   return (
@@ -424,11 +495,9 @@ export function CanvasAdd({
   const [section, setSection] = useState<Section>(
     filePath
       ? "Files"
-      : initialSection === "New list"
-        ? "Table"
-        : typeof initialSection === "object"
-          ? "Library"
-          : (initialSection ?? "Library"),
+      : typeof initialSection === "object"
+        ? "Library"
+        : (initialSection ?? "Library"),
   );
   const [folder, setFolder] = useState(filePath ? dirnameOf(filePath) : "");
   const [selection, select] = useState<string | LibraryItem | undefined>(filePath);
@@ -451,13 +520,15 @@ export function CanvasAdd({
   );
   const [creating, setCreating] = useState(false);
   const [drafted, setDraft] = useState<ListKind | "browser" | undefined>(
-    initialSection === "New list"
-      ? "table"
-      : typeof initialSection === "object"
-        ? "browser"
-        : undefined,
+    typeof initialSection === "object" ? "browser" : undefined,
   );
-  const [savingList, setSavingList] = useState(false);
+  // The name of the list being made. A new home's files are recorded first, so it can take a while.
+  const [making, setMaking] = useState("");
+  const savingList = making !== "";
+  const leave = () => {
+    if (savingList) ctx.notice(`${making} goes on ${ctx.title} when it’s ready.`);
+    close();
+  };
   const [limit, setLimit] = useState(60);
   const session = useWorkspaceSession();
   const search = useRef<HTMLInputElement>(null);
@@ -470,11 +541,6 @@ export function CanvasAdd({
     key: "tables",
     load: (signal) => readTables(ctx.workspaceId, signal),
   });
-  // A workspace change reads again but keeps what is shown, so the open
-  // Library does not empty and refill while someone browses it.
-  const readRevision = useRef(ctx.revision);
-  const { retry: retryApps } = apps;
-  const { retry: retryTables } = tables;
   const covers = useMemo(
     () => new Set(ctx.files.filter((f) => f.path.endsWith("/cover.png")).map((f) => f.path)),
     [ctx.files],
@@ -491,15 +557,15 @@ export function CanvasAdd({
     manual: !references.length,
     load: () => resolveCardsReporting(ctx.workspaceId, references),
   });
-  const locating = places.pending && !places.value;
-  const { retry: retryPlaces } = places;
-  useEffect(() => {
-    if (readRevision.current === ctx.revision) return;
-    readRevision.current = ctx.revision;
-    void retryApps();
-    void retryTables();
-    if (references.length) void retryPlaces();
-  }, [ctx.revision, retryApps, retryTables, references.length, retryPlaces]);
+  // True from the first render, before the read starts.
+  const locating = !!references.length && !places.value && places.error === null;
+  // A workspace change reads again but keeps what is shown, so the open
+  // Library does not empty and refill while someone browses it.
+  useRevisionChange(ctx.revision, () => {
+    void apps.retry();
+    void tables.retry();
+    if (references.length) void places.retry();
+  });
   const locations = useMemo(
     () => widgetLocations(findCanvases ?? [], places.value?.sources),
     [findCanvases, places.value],
@@ -510,11 +576,17 @@ export function CanvasAdd({
   const channelWireIds =
     findCanvases?.flatMap(({ roomId }) => (roomId ? [roomId] : [])).sort() ?? [];
   const excludedRoots = [...(deletedFolders ?? [])].sort();
+  const recallScope = JSON.stringify([channelWireIds, excludedRoots]);
+  // Anything that changes in the home, or in which canvases it has, may end a
+  // conversation or record. So an answer is kept for the next words only while
+  // this is what it was when its search began.
+  const [asOf, setAsOf] = useState({ scope: recallScope });
+  if (asOf.scope !== recallScope) setAsOf({ scope: recallScope });
   const recall = useWorkspaceQuery(session, {
-    key: JSON.stringify([phrase, channelWireIds, excludedRoots]),
+    key: JSON.stringify([phrase, recallScope]),
     manual: true,
-    load: () =>
-      bridge().workspaceSearch({
+    load: async () => ({
+      ...(await bridge().workspaceSearch({
         workspaceId: ctx.workspaceId,
         query: phrase,
         surfaces: ["chat", "record"],
@@ -522,33 +594,25 @@ export function CanvasAdd({
         excludedRoots,
         includeNeighbors: false,
         limit: 50,
-      }),
+      })),
+      asOf,
+    }),
   });
+  const keptRecall = useLastAnswer(session, phrase, recall);
+  const lastRecall = keptRecall?.asOf === asOf ? keptRecall : undefined;
   const canRecall = !!onOpenConversation && phrase.length <= 512 && /[\p{L}\p{N}]/u.test(phrase);
   const content = useWorkspaceQuery(session, {
     key: phrase,
     manual: true,
     load: (signal) => findContent(ctx.workspaceId, phrase, signal),
   });
-  const [lastContent, keepContent] = useState<{
-    session: WorkspaceSession;
-    found: NonNullable<typeof content.value>;
-    failed: boolean;
-  }>();
-  if (content.value && content.value !== lastContent?.found) {
-    keepContent({ session, found: content.value, failed: false });
-  } else if (lastContent && (!phrase || lastContent.session !== session)) {
-    keepContent(undefined);
-  } else if (lastContent && content.error && !lastContent.failed) {
-    // A retry clears the error but not the matches from before it.
-    keepContent({ ...lastContent, failed: true });
-  }
+  const lastContent = useLastAnswer(session, phrase, content);
   const searchingText = !!phrase && phrase.length <= 1000 && !content.value && !content.error;
   // Until the new words are searched, the last matches that also hold them stay.
   const matched = useMemo(() => {
-    if (!searchingText || !lastContent || lastContent.failed) return content.value;
+    if (!searchingText || !lastContent) return content.value;
     const text = phrase.toLowerCase();
-    const { files, lines } = lastContent.found;
+    const { files, lines } = lastContent;
     return {
       files: new Map([...files].filter(([, line]) => line.toLowerCase().includes(text))),
       lines,
@@ -557,34 +621,64 @@ export function CanvasAdd({
   // Table records live outside the search index, so each table answers for its own.
   const canFindRecords =
     !!phrase && phrase.length <= MOST_RECORD_SEARCH && !tables.error && !!tables.value?.length;
-  // What the tables that have answered hold, while others still search.
-  const [soFar, setSoFar] = useState<{ phrase: string; items: LibraryItem[] }>();
+  // What the tables that have answered hold, while others still search, and
+  // what tables held for the words typed before these.
+  const [soFar, setSoFar] = useState<{
+    session: WorkspaceSession;
+    phrase: string;
+    asOf: { scope: string };
+    items: LibraryItem[];
+    before: LibraryItem[];
+  }>();
   const records = useWorkspaceQuery(session, {
     key: phrase,
     manual: true,
-    load: (signal) =>
-      findRecords(
+    load: async (signal) => {
+      const answer = await findRecords(
         ctx.workspaceId,
         phrase,
         (path) => insideFolders(deletedFolders, path),
         signal,
         (items) => {
-          if (!signal.aborted) setSoFar({ phrase, items });
+          if (signal.aborted) return;
+          setSoFar((last) => ({
+            session,
+            phrase,
+            asOf,
+            items,
+            before: last?.asOf === asOf ? last.before : [],
+          }));
         },
-      ),
+      );
+      if (!signal.aborted) setSoFar({ session, phrase, asOf, items: answer.items, before: [] });
+      return answer;
+    },
   });
+  if (soFar && (!phrase || soFar.session !== session || records.error !== null)) {
+    setSoFar(undefined);
+  } else if (soFar && soFar.phrase !== phrase) {
+    const before = soFar.asOf === asOf ? withNew(soFar.before, soFar.items) : [];
+    setSoFar(before.length ? { session, phrase, asOf, items: [], before } : undefined);
+  }
   const foundRecords = useMemo(() => {
     if (!canFindRecords) return;
     const last = records.value?.items;
-    if (!records.pending || soFar?.phrase !== phrase) return last;
+    if (!soFar || (last && !records.pending)) return last;
     // A new search keeps the last one's records in place and adds what has answered since.
-    const key = (item: LibraryItem) => sourceKey(item.source) + item.recordId;
-    const shown = new Set(last?.map(key));
-    return [...(last ?? []), ...soFar.items.filter((item) => !shown.has(key(item)))];
-  }, [canFindRecords, records.value, records.pending, soFar, phrase]);
+    if (last) return withNew(last, soFar.items);
+    if (soFar.asOf !== asOf) return soFar.items;
+    // New words keep the records that also hold them, in tables still listed.
+    const listed = new Set(tables.value?.map((table) => sourceKey(table.source)));
+    const older = soFar.before.filter(
+      ({ found, source }) =>
+        found && foldCase(found).includes(needle) && listed.has(sourceKey(source)),
+    );
+    return withNew(older, soFar.items);
+  }, [canFindRecords, records.value, records.pending, soFar, asOf, needle, tables.value]);
   useEffect(() => {
-    if (!phrase || phrase.length > 1000) return;
+    if (!phrase) return;
     const searchWork = () => {
+      if (phrase.length > 1000) return;
       void content.retry();
       if (canRecall) void recall.retry();
       if (canFindRecords) void records.retry();
@@ -592,14 +686,19 @@ export function CanvasAdd({
     const timer = setTimeout(searchWork, 150);
     // A note can settle after the first search has already finished.
     const refresh = createActivityCoalescer(searchWork);
+    const changed = () => setAsOf((now) => ({ ...now }));
+    // Table records change without a word from the workspace.
+    const stopRecords = watchRecords(ctx.workspaceId, changed);
     const stop = bridge().onWorkspaceActivity((event) => {
       if (event.workspaceId && event.workspaceId !== ctx.workspaceId) return;
+      changed();
       if (activityAffectsFiles(event) || (canRecall && event.chatChanged)) refresh.schedule();
     });
     return () => {
       clearTimeout(timer);
       refresh.cancel();
       stop();
+      stopRecords();
     };
   }, [
     phrase,
@@ -610,6 +709,10 @@ export function CanvasAdd({
     canFindRecords,
     records.retry,
   ]);
+  // Refused while a new home is recorded. The activity that ends it searches again.
+  const contentWaits = content.error instanceof HomeUpdating;
+  const recallWaits = isWorkspaceUpdatingError(recall.error);
+  const recording = contentWaits || recallWaits;
   const searching =
     searchingText ||
     (canRecall && !recall.value && !recall.error) ||
@@ -649,9 +752,7 @@ export function CanvasAdd({
         source.datasetId === choosing.source.datasetId &&
         source.tableId === choosing.source.tableId,
     );
-  const folderTitle =
-    ctx.canvasTitles?.get(folder) ??
-    (folder === ctx.folder ? ctx.title : basenameOf(folder) || "All files");
+  const folderTitle = ctx.canvasTitles?.get(folder) ?? (basenameOf(folder) || "All files");
   // Each file's name, folder, searchable text and whether a deleted canvas
   // holds it, worked out once per listing rather than on every keystroke.
   const fileIndex = useMemo(
@@ -661,8 +762,7 @@ export function CanvasAdd({
         const parent = dirnameOf(path);
         if (title === "canvas.dohc.json" && isCanvasFolder(parent)) return [];
         if (isCanvasBackground(path)) return [];
-        const detail =
-          ctx.canvasTitles?.get(parent) ?? (parent === ctx.folder ? ctx.title : parent);
+        const detail = ctx.canvasTitles?.get(parent) ?? parent;
         return [
           {
             path,
@@ -674,7 +774,7 @@ export function CanvasAdd({
           },
         ];
       }),
-    [ctx.files, ctx.canvasTitles, ctx.folder, ctx.title, deletedFolders],
+    [ctx.files, ctx.canvasTitles, deletedFolders],
   );
   const { list, sourceCount } = useMemo(() => {
     const items: (
@@ -691,20 +791,16 @@ export function CanvasAdd({
       !browsing || (needle ? !folder || path.startsWith(`${folder}/`) : dirnameOf(path) === folder);
     const matches = (path: string, label: string) =>
       inScope(path) && (!needle || foldCase(`${label} ${path}`).includes(needle));
-    if (spotlight && onOpenCanvas) {
-      const canvases =
-        findCanvases?.map((layout) => [canvasFolder(layout.id), layout.title] as const) ??
-        ctx.canvasTitles ??
-        [];
-      for (const [path, title] of canvases) {
+    if (spotlight && onOpenCanvas && findCanvases) {
+      for (const { id, title } of findCanvases) {
+        const path = canvasFolder(id);
         if (!hidden(path) && matches(path, title))
           items.push({ folder: path, title, canvas: true });
       }
     }
     if (browsing) {
       for (const path of ctx.folders) {
-        const title =
-          ctx.canvasTitles?.get(path) ?? (path === ctx.folder ? ctx.title : basenameOf(path));
+        const title = ctx.canvasTitles?.get(path) ?? basenameOf(path);
         if (path && path !== "." && matches(path, title)) items.push({ folder: path, title });
       }
       items.sort(
@@ -768,27 +864,37 @@ export function CanvasAdd({
     }
     const ranked: (ConversationItem | LibraryItem)[] = [];
     const recordPaths = new Set<string>();
-    if (canRecall && recall.value) {
+    const recalled = recall.value ?? lastRecall;
+    if (canRecall && recalled) {
+      // Until the new words are searched, the last matches that also hold them stay.
+      const matching = (...texts: string[]) =>
+        !!recall.value || texts.some((text) => foldCase(text).includes(needle));
       const visible = new Set(fileIndex.filter((file) => !file.inDeleted).map((file) => file.path));
       const rooms = new Map(findCanvases?.map((layout) => [layout.roomId, layout.title]));
-      for (const hit of recall.value.results) {
+      for (const hit of recalled.results) {
         if (hit.kind === "record" && hit.path && visible.has(hit.path)) {
-          recordPaths.add(hit.path);
           const name = hit.matchedFields?.find((field) => /^(name|title)$/i.test(field.name));
           const fields = hit.matchedFields
             ?.filter((field) => field !== name)
             .map((field) => field.name + " · " + field.value)
             .join(", ");
+          const title = name?.value || hit.title;
+          const excerpt = foldCase(hit.snippet).includes(needle)
+            ? hit.snippet
+            : fields || hit.snippet;
+          if (!matching(title, excerpt)) continue;
+          recordPaths.add(hit.path);
           ranked.push({
-            title: name?.value || hit.title,
+            title,
             detail:
               hit.collectionPath && hit.collectionPath !== "."
                 ? "Record · " + basenameOf(hit.collectionPath)
                 : "Record",
-            excerpt: foldCase(hit.snippet).includes(needle) ? hit.snippet : fields || hit.snippet,
+            excerpt,
             source: { kind: "file", path: hit.path },
           });
         } else if (hit.kind === "chat" && hit.threadId) {
+          if (!matching(hit.snippet || hit.title)) continue;
           const room = hit.channelWireId && rooms.get(hit.channelWireId);
           const comment =
             hit.linkedFilePath && visible.has(hit.linkedFilePath)
@@ -855,6 +961,7 @@ export function CanvasAdd({
   }, [
     matched,
     recall.value,
+    lastRecall,
     canRecall,
     foundRecords,
     expandedSources,
@@ -878,10 +985,53 @@ export function CanvasAdd({
     suggestion?.name,
     fileIndex,
     ctx.folders,
-    ctx.title,
     ctx.folder,
     folder,
   ]);
+
+  // A row the keys had reached may go, and they go on from the box.
+  const inResults = useRef(false);
+  // The arrow keys were pressed for a row they can't be on yet, so Enter may not mean the top one.
+  const movedOn = useRef(false);
+  useLayoutEffect(() => {
+    if (!inResults.current || document.activeElement !== document.body) return;
+    inResults.current = false;
+    movedOn.current = true;
+    search.current?.focus();
+  }, [list]);
+
+  // Enter can come before a row knows which widget it opens. The row that was on top then opens
+  // once it does, unless the person does something else first.
+  const entered = useRef<string>(undefined);
+  useEffect(() => {
+    const forget = (event: Event) => {
+      if (event instanceof KeyboardEvent && event.key === "Enter" && event.repeat) return;
+      entered.current = undefined;
+    };
+    const acts = ["keydown", "pointerdown", "click", "wheel", "blur"];
+    for (const act of acts) window.addEventListener(act, forget, true);
+    return () => {
+      for (const act of acts) window.removeEventListener(act, forget, true);
+    };
+  }, []);
+  // Another home, version or use of this dialog is something else too.
+  useLayoutEffect(
+    () => () => {
+      entered.current = undefined;
+    },
+    [session, ctx.openVersion?.id, spotlight],
+  );
+  useEffect(() => {
+    if (locating) return;
+    // Opening a widget draws its canvas at once, which React allows only after this effect.
+    queueMicrotask(() => {
+      const wanted = entered.current;
+      entered.current = undefined;
+      if (!wanted) return;
+      const rows = results.current?.querySelectorAll<HTMLButtonElement>(".cv-add-entry") ?? [];
+      [...rows].find((row) => row.dataset.row === wanted)?.click();
+    });
+  }, [locating]);
 
   // Names that need a second line to tell their entries apart.
   const repeated = useMemo(() => {
@@ -896,10 +1046,7 @@ export function CanvasAdd({
   // Where an item is kept, with a canvas folder shown by its canvas's name.
   function place(item: LibraryItem) {
     const path = containingFolder(item);
-    const root = path.split("/", 1)[0]!;
-    const canvas =
-      ctx.canvasTitles?.get(root) ?? (root && root === ctx.folder ? ctx.title : undefined);
-    return canvas ? canvas + path.slice(root.length) : path;
+    return canvasFolderLabel(path, ctx.canvasTitles) ?? path;
   }
 
   function navigate(next: Section, path = "") {
@@ -949,6 +1096,9 @@ export function CanvasAdd({
     ...(section === "Table" || layout ? [] : [apps]),
     ...(section === "Apps" ? [] : [tables]),
   ];
+  // Reads refused until a new home's files are recorded, which then run again.
+  const waits =
+    recording || [...queries, places].some(({ error }) => isWorkspaceUpdatingError(error));
   // A read again after a change keeps its list, so only a first read says Loading.
   const pending = queries.some((query) => query.pending && query.value === undefined);
   const freshKind = listKind ?? suggestion?.kind;
@@ -1054,7 +1204,7 @@ export function CanvasAdd({
         : "Search library";
   return (
     <Overlay
-      onClose={savingList ? undefined : close}
+      onClose={leave}
       panelProps={{
         ...dialogPanel(spotlight ? "Search" : "Add to canvas"),
         className: selected ? "cv-add" : spotlight ? "cv-add cv-search" : "cv-add cv-library",
@@ -1082,7 +1232,7 @@ export function CanvasAdd({
             </button>
           )}
           <h2 title={selected || folder}>{heading}</h2>
-          <button aria-label="Close" disabled={savingList} onClick={close}>
+          <button aria-label="Close" onClick={leave}>
             <X size={17} />
           </button>
         </div>
@@ -1156,7 +1306,7 @@ export function CanvasAdd({
             kind={drafted}
             name={suggestion?.name ?? query}
             busy={savingList}
-            setBusy={setSavingList}
+            setMaking={setMaking}
             onKept={tables.retry}
             done={close}
           />
@@ -1172,20 +1322,24 @@ export function CanvasAdd({
                 aria-label={placeholder}
                 placeholder={placeholder}
                 value={filter}
+                onFocus={() => (inResults.current = false)}
                 onChange={(event) => {
+                  entered.current = undefined;
+                  movedOn.current = false;
                   expandSources(false);
                   setFilter(event.target.value);
                   setLimit(60);
                 }}
                 onKeyDown={(event) => {
-                  if (event.nativeEvent.isComposing) return;
-                  // Better matches may still be on the way, so Enter skips the kept ones.
+                  if (isComposingKey(event)) return;
+                  // A record or conversation may still come first, so Enter skips kept text matches.
                   const first = results.current?.querySelector<HTMLButtonElement>(
                     event.key === "Enter" ? ".cv-add-entry:not([data-kept])" : ".cv-add-entry",
                   );
                   if (event.key === "ArrowDown") {
                     event.preventDefault();
-                    first?.focus();
+                    if (!first || first.disabled) movedOn.current = true;
+                    else first.focus();
                   }
                   // Until a first read finishes, an empty result must not create something new.
                   if (
@@ -1195,7 +1349,9 @@ export function CanvasAdd({
                     (list.length || (!pending && queries.every((query) => !query.error)))
                   ) {
                     event.preventDefault();
-                    first.click();
+                    if (event.repeat) return;
+                    if (!first.disabled) first.click();
+                    else if (!movedOn.current) entered.current = first.dataset.row;
                   }
                 }}
               />
@@ -1246,6 +1402,8 @@ export function CanvasAdd({
               ref={results}
               className="cv-add-results"
               key={JSON.stringify([section, folder])}
+              onFocus={() => (inResults.current = true)}
+              onBlur={() => (inResults.current = false)}
               onKeyDown={(event) => {
                 if (event.key !== "ArrowDown" && event.key !== "ArrowUp") return;
                 const entries = [
@@ -1273,12 +1431,10 @@ export function CanvasAdd({
                         } else navigate("Files", item.folder);
                       }}
                     >
-                      {!spotlight ? (
-                        <span className="cv-art" data-art="folder" aria-hidden />
-                      ) : item.canvas ? (
+                      {item.canvas ? (
                         <PanelsTopLeft size={17} />
                       ) : (
-                        <Folder size={17} />
+                        <span className="cv-art" data-art="folder" aria-hidden />
                       )}
                       <span>{item.title}</span>
                       {item.canvas ? <small>Canvas</small> : <ChevronRight size={14} />}
@@ -1336,6 +1492,7 @@ export function CanvasAdd({
                     <button
                       className="cv-add-entry"
                       disabled={spotlight && locating}
+                      data-row={recordKey(item)}
                       data-kept={(searchingText && !!item.line) || undefined}
                       title={source.path}
                       aria-label={[
@@ -1434,31 +1591,40 @@ export function CanvasAdd({
               )}
               {(pending || locating) && <p role="status">Loading…</p>}
               {searching && !list.length && <p role="status">Searching…</p>}
-              {(places.error !== null || places.value?.missed) && (
+              {((places.error !== null && !isWorkspaceUpdatingError(places.error)) ||
+                places.value?.missed) && (
                 <p role="alert">
                   Some canvas locations couldn’t load.{" "}
                   <button onClick={() => void places.retry()}>Try again</button>
                 </p>
               )}
-              {content.error !== null && (
+              {waits && (
+                <p role="status">
+                  dohc is still reading this home’s files. This {needle ? "search" : "list"}{" "}
+                  finishes by itself.
+                </p>
+              )}
+              {content.error !== null && !contentWaits && (
                 <p role="alert">
                   {ipcErrorMessage(content.error, "Couldn’t search file contents.")}{" "}
                   <button onClick={() => void content.retry()}>Try again</button>
                 </p>
               )}
               {content.value?.notice && <p role="status">{content.value.notice}</p>}
-              {recall.error !== null && (
+              {recall.error !== null && !recallWaits && (
                 <p role="alert">
                   Couldn’t search conversations and records.{" "}
                   <button onClick={() => void recall.retry()}>Try again</button>
                 </p>
               )}
-              {canFindRecords && (records.error !== null || records.value?.missed) && (
-                <p role="status">
-                  Some tables couldn’t be searched.{" "}
-                  <button onClick={() => void records.retry()}>Try again</button>
-                </p>
-              )}
+              {canFindRecords &&
+                !recording &&
+                (records.error !== null || records.value?.missed) && (
+                  <p role="status">
+                    Some tables couldn’t be searched.{" "}
+                    <button onClick={() => void records.retry()}>Try again</button>
+                  </p>
+                )}
               {spotlight && phrase.length > MOST_RECORD_SEARCH && !!tables.value?.length && (
                 <p role="status">
                   Table searches accept {MOST_RECORD_SEARCH} characters. You entered {phrase.length}
@@ -1486,7 +1652,8 @@ export function CanvasAdd({
               )}
               {queries.map(
                 (query, i) =>
-                  query.error !== null && (
+                  query.error !== null &&
+                  !isWorkspaceUpdatingError(query.error) && (
                     <div key={i} role="alert">
                       {query === tables && canKeep ? (
                         <>
@@ -1525,6 +1692,8 @@ export function CanvasAdd({
                 !content.error &&
                 phrase.length <= 1000 &&
                 !pending &&
+                !waits &&
+                !locating &&
                 queries.every((query) => !query.error) && (
                   <p role="status">
                     {needle

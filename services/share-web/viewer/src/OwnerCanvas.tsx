@@ -30,12 +30,13 @@ import { lastCanvas, rememberCanvas } from "./lastCanvas";
 import type { LiveNote } from "./liveNote";
 import { filesFromAccumulator } from "./model";
 import { navigate } from "./navigate";
-import { LaunchFailure } from "./OpenSharedApp";
+import { SwitchAccount } from "./OpenSharedApp";
 import { WORKSPACES_PATH } from "./pages";
 import { RETRY_BUDGET_MS, RETRY_INITIAL_MS, RETRY_MAX_MS } from "./retry";
 import {
   loadCurrentState,
   StatePage,
+  VersionMismatchPage,
   TooManyFilesError,
   useBlobPreviewCache,
   useNarrow,
@@ -116,7 +117,7 @@ export default function OwnerCanvas({
   // Only a canvas this browser remembered gives way to another. One the person chose says why it can't open.
   const remembered = useRef(!asked);
   const { lists, ask, dropQuestion } = useKeptLists()!;
-  const { view, accountKnown, recheck, latest, retry } = useCanvas(
+  const { view, accountKnown, recheck, restored, latest, retry } = useCanvas(
     workspaceId,
     canvasId,
     account.id,
@@ -298,8 +299,13 @@ export default function OwnerCanvas({
   }, [opened, leaving, close]);
 
   const [needFiles, setNeedFiles] = useState(false);
-  const files = useHomeFiles(session, needFiles, answer);
-  const cache = useBlobPreviewCache(session);
+  const previewAnswer =
+    accountKnown && view.status === "ready" && !view.resetting && answer?.canvas ? answer : null;
+  const previewScope = previewAnswer
+    ? JSON.stringify([session, previewAnswer.epochLogFloor])
+    : null;
+  const files = useHomeFiles(session, needFiles, previewAnswer, restored);
+  const cache = useBlobPreviewCache(previewScope);
   const ended = useCallback(
     (reason: Ended) => (reason === "signed-out" ? onSessionEnded() : recheck()),
     [onSessionEnded, recheck],
@@ -355,20 +361,7 @@ export default function OwnerCanvas({
             : `Sign in as ${account.name} to keep working here.`}
         </p>
         {kept}
-        <button
-          className="handoff-button secondary"
-          type="button"
-          disabled={signingOut}
-          onClick={() => onSignOut()}
-        >
-          {signingOut ? "Signing out…" : "Switch account"}
-        </button>
-        {signOutError && (
-          <LaunchFailure
-            role="alert"
-            message="dohc could not sign you out. Choose Switch account to try again."
-          />
-        )}
+        <SwitchAccount pending={signingOut} failed={!!signOutError} signOut={onSignOut} />
       </StatePage>
     );
   }
@@ -392,20 +385,7 @@ export default function OwnerCanvas({
         {kept}
       </StatePage>
     );
-  if (view.status === "version-mismatch")
-    return (
-      <StatePage icon="refresh" title="This page does not match its server.">
-        <p>Reload it to get the version the server expects.</p>
-        <button
-          className="handoff-button secondary"
-          type="button"
-          onClick={() => location.reload()}
-        >
-          Reload
-        </button>
-        {kept}
-      </StatePage>
-    );
+  if (view.status === "version-mismatch") return <VersionMismatchPage>{kept}</VersionMismatchPage>;
 
   const picked = canvasId ?? last.current?.layout.id ?? null;
   return (
@@ -496,6 +476,7 @@ export default function OwnerCanvas({
               workspaceId={workspaceId}
               accountId={account.id}
               since={answer.cursor}
+              previewScope={previewScope}
               shown={shown}
               cache={cache}
               files={files}
@@ -785,16 +766,32 @@ function useWidth(narrow: boolean): number {
   return width;
 }
 
+const NO_FILES: HomeFiles = [];
+
 /** The home's file list, read once a page on the canvas names another file. */
-function useHomeFiles(session: string, needed: boolean, answer: BrowserCanvases | null): HomeFiles {
-  const [files, setFiles] = useState<HomeFiles>([]);
-  const readAt = useRef(-Infinity);
+function useHomeFiles(
+  session: string,
+  needed: boolean,
+  answer: BrowserCanvases | null,
+  onRestore: () => void,
+): HomeFiles {
+  // A restore can reuse paths and object IDs. The old image URLs, links,
+  // and even a refusal to list the files belong to the previous epoch.
+  const [listing, setListing] = useState<{
+    epochLogFloor: number;
+    files: HomeFiles;
+    readAt: number;
+  }>();
+  const current = listing?.epochLogFloor === answer?.epochLogFloor ? listing : undefined;
   useEffect(() => {
-    if (!needed || !answer || files === "too-many") return;
+    if (listing && !current) setListing(undefined);
+    if (!needed || !answer || current?.files === "too-many") return;
+    const { epochLogFloor } = answer;
     const controller = new AbortController(),
       { signal } = controller;
     void (async () => {
-      await waitForRetry(Math.max(0, readAt.current + FILES_EVERY_MS - Date.now()), signal);
+      const readAt = current?.readAt ?? -Infinity;
+      await waitForRetry(Math.max(0, readAt + FILES_EVERY_MS - Date.now()), signal);
       // A longer outage also fails the canvas's own reads, and the next one that works starts this again.
       for (
         let delay = RETRY_INITIAL_MS, waited = 0;
@@ -803,17 +800,22 @@ function useHomeFiles(session: string, needed: boolean, answer: BrowserCanvases 
       ) {
         try {
           const loaded = await loadCurrentState(session, signal);
-          if (signal.aborted) return;
-          readAt.current = Date.now();
-          return setFiles(filesFromAccumulator(loaded.fileAccumulator));
+          if (signal.aborted || loaded.epochLogFloor < epochLogFloor) return;
+          if (loaded.epochLogFloor > epochLogFloor) return onRestore();
+          return setListing({
+            epochLogFloor,
+            files: filesFromAccumulator(loaded.fileAccumulator),
+            readAt: Date.now(),
+          });
         } catch (error) {
           if (signal.aborted || error instanceof VersionMismatchError) return;
-          if (error instanceof TooManyFilesError) return setFiles("too-many");
+          if (error instanceof TooManyFilesError)
+            return setListing({ epochLogFloor, files: "too-many", readAt: Date.now() });
         }
         await waitForRetry(delay, signal);
       }
     })().catch(() => {});
     return () => controller.abort();
-  }, [session, needed, answer]);
-  return files;
+  }, [session, needed, answer, onRestore]);
+  return current?.files ?? NO_FILES;
 }

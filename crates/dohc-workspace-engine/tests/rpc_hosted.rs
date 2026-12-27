@@ -3,6 +3,7 @@
 
 use crate::common;
 
+use common::http::{TestRequest, TestResponse, read_request, write_response};
 use common::*;
 use dohc_engine_protocol::{
     error::{ErrorCode, WireError},
@@ -18,7 +19,6 @@ use dohc_workspace_engine::{
 use rusqlite::Connection;
 use serde_json::{Value, json};
 use std::collections::{BTreeMap, HashMap};
-use std::io::{Read, Write};
 use std::net::{TcpListener, TcpStream};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
@@ -27,46 +27,6 @@ use std::time::Duration;
 
 const BEARER: &str = "relay-test-token";
 const WORKSPACE: &str = "hosted-ws";
-
-struct TestRequest {
-    method: String,
-    target: String,
-    headers: Vec<(String, String)>,
-    body: Vec<u8>,
-}
-
-impl TestRequest {
-    fn path(&self) -> &str {
-        self.target.split('?').next().unwrap_or(&self.target)
-    }
-
-    fn query(&self, key: &str) -> Vec<&str> {
-        self.target
-            .split_once('?')
-            .map_or("", |(_, query)| query)
-            .split('&')
-            .filter_map(|part| part.split_once('='))
-            .filter(|(name, _)| *name == key)
-            .map(|(_, value)| value)
-            .collect()
-    }
-}
-
-struct TestResponse {
-    status: u16,
-    content_type: &'static str,
-    body: Vec<u8>,
-}
-
-impl TestResponse {
-    fn json(status: u16, body: Value) -> Self {
-        Self {
-            status,
-            content_type: "application/json",
-            body: serde_json::to_vec(&body).expect("response JSON"),
-        }
-    }
-}
 
 #[derive(Default)]
 struct HostedRelay {
@@ -84,6 +44,16 @@ struct HostedRelay {
 }
 
 impl HostedRelay {
+    fn new() -> Self {
+        Self {
+            log: vec![json!({
+                "relaySeq": 1, "workspaceId": WORKSPACE, "originId": "owner", "originSeq": 0,
+                "opKind": "workspace.init", "payload": {}, "recordedAtMs": 1_001,
+            })],
+            ..Self::default()
+        }
+    }
+
     fn token(&self) -> String {
         format!("scope-{}", self.revision)
     }
@@ -269,16 +239,13 @@ impl HostedRelay {
                     .filter_map(|op| op["originSeq"].as_i64())
                     .max()
                     .unwrap_or(-1);
-                TestResponse::json(
-                    200,
-                    json!({
-                        "ok": true,
-                        "accepted": ops.len(),
-                        "inserted": ops.len(),
-                        "skipped": 0,
-                        "currentMaxOriginSeq": if self.diverge { last + 5 } else { last },
-                    }),
-                )
+                TestResponse::json(json!({
+                    "ok": true,
+                    "accepted": ops.len(),
+                    "inserted": ops.len(),
+                    "skipped": 0,
+                    "currentMaxOriginSeq": if self.diverge { last + 5 } else { last },
+                }))
             }
             ("POST", "blobs/have") => {
                 let body: Value = serde_json::from_slice(&request.body).expect("have JSON");
@@ -289,29 +256,27 @@ impl HostedRelay {
                     .filter(|sha256| !self.blobs.contains_key(sha256.as_str().unwrap()))
                     .cloned()
                     .collect::<Vec<_>>();
-                TestResponse::json(200, json!({"ok": true, "missing": missing}))
+                TestResponse::json(json!({"ok": true, "missing": missing}))
             }
             ("PUT", blob) => {
                 let sha256 = blob.strip_prefix("blobs/").expect("blob route").to_owned();
                 self.blobs.insert(sha256.clone(), request.body.clone());
-                TestResponse::json(
-                    200,
-                    json!({"ok": true, "workspaceId": WORKSPACE, "sha256": sha256,
-                        "byteLength": request.body.len(), "alreadyHad": false}),
-                )
+                TestResponse::json(json!({
+                    "ok": true, "workspaceId": WORKSPACE, "sha256": sha256,
+                    "byteLength": request.body.len(), "alreadyHad": false
+                }))
             }
             ("GET", blob) if blob.starts_with("blobs/") => {
                 match self.blobs.get(blob.trim_start_matches("blobs/")) {
-                    Some(bytes) => TestResponse {
-                        status: 200,
-                        content_type: "application/octet-stream",
-                        body: bytes.clone(),
-                    },
-                    None => TestResponse::json(404, json!({"ok": false, "code": "blob_not_found"})),
+                    Some(bytes) => TestResponse::bytes(bytes.clone()),
+                    None => TestResponse::json_with_status(
+                        404,
+                        json!({"ok": false, "code": "blob_not_found"}),
+                    ),
                 }
             }
             ("GET", coordinate) if coordinate.starts_with("log/") => {
-                TestResponse::json(200, json!({"ok": true, "status": "absent"}))
+                TestResponse::json(json!({"ok": true, "status": "absent"}))
             }
             other => panic!("unexpected hosted request {other:?}"),
         }
@@ -330,7 +295,6 @@ impl HostedRelay {
         });
         if request.query("scope") != [self.token().as_str()] {
             return TestResponse::json(
-                200,
                 json!({"ok": true, "scope": scope, "ops": [], "nextCursor": requested, "hasMore": false}),
             );
         }
@@ -359,7 +323,6 @@ impl HostedRelay {
             .last()
             .map_or(requested, |row| row["relaySeq"].as_i64().unwrap());
         TestResponse::json(
-            200,
             json!({"ok": true, "scope": scope, "ops": ops, "nextCursor": next, "hasMore": false}),
         )
     }
@@ -391,12 +354,10 @@ impl FakeRelay {
                             continue;
                         }
                         if let Ok(request) = read_request(&mut stream) {
-                            let authorization = request
-                                .headers
-                                .iter()
-                                .find(|(name, _)| name.eq_ignore_ascii_case("authorization"))
-                                .map(|(_, value)| value.clone());
-                            assert_eq!(authorization.as_deref(), Some("Bearer relay-test-token"));
+                            assert_eq!(
+                                request.header("authorization"),
+                                Some("Bearer relay-test-token")
+                            );
                             let mut relay = thread_state.lock().expect("relay state");
                             relay
                                 .requests
@@ -443,80 +404,23 @@ impl Drop for FakeRelay {
     }
 }
 
-fn read_request(stream: &mut TcpStream) -> std::io::Result<TestRequest> {
-    stream.set_read_timeout(Some(Duration::from_secs(5)))?;
-    let mut bytes = Vec::new();
-    let header_end = loop {
-        if let Some(index) = bytes.windows(4).position(|window| window == b"\r\n\r\n") {
-            break index + 4;
-        }
-        let mut chunk = [0_u8; 8192];
-        let count = stream.read(&mut chunk)?;
-        if count == 0 {
-            return Err(std::io::ErrorKind::UnexpectedEof.into());
-        }
-        bytes.extend_from_slice(&chunk[..count]);
-    };
-    let headers_text =
-        std::str::from_utf8(&bytes[..header_end]).map_err(|_| std::io::ErrorKind::InvalidData)?;
-    let mut lines = headers_text.split("\r\n");
-    let mut request_line = lines.next().unwrap_or_default().split_whitespace();
-    let method = request_line.next().unwrap_or_default().to_owned();
-    let target = request_line.next().unwrap_or_default().to_owned();
-    let headers = lines
-        .filter_map(|line| line.split_once(':'))
-        .map(|(name, value)| (name.trim().to_owned(), value.trim().to_owned()))
-        .collect::<Vec<_>>();
-    let content_length = headers
-        .iter()
-        .find(|(name, _)| name.eq_ignore_ascii_case("content-length"))
-        .and_then(|(_, value)| value.parse::<usize>().ok())
-        .unwrap_or(0);
-    while bytes.len() < header_end + content_length {
-        let mut chunk = [0_u8; 8192];
-        let count = stream.read(&mut chunk)?;
-        if count == 0 {
-            return Err(std::io::ErrorKind::UnexpectedEof.into());
-        }
-        bytes.extend_from_slice(&chunk[..count]);
-    }
-    Ok(TestRequest {
-        method,
-        target,
-        headers,
-        body: bytes[header_end..header_end + content_length].to_vec(),
-    })
-}
-
-fn write_response(stream: &mut TcpStream, response: TestResponse) -> std::io::Result<()> {
-    write!(
-        stream,
-        "HTTP/1.1 {} OK\r\ncontent-type: {}\r\ncontent-length: {}\r\nconnection: close\r\n\r\n",
-        response.status,
-        response.content_type,
-        response.body.len()
-    )?;
-    stream.write_all(&response.body)?;
-    stream.flush()
-}
-
 fn hosted_service() -> EngineService {
     EngineService::with_hosted_feed_for_harness("hosted-relay")
 }
 
-async fn open_workspace(
-    transport: &InProcessTransport<EngineService>,
-    scratch: &ScratchDir,
-    relay: &FakeRelay,
-) -> WorkspaceHandle {
-    write_root_binding(scratch.path(), TOKEN).expect("root binding");
-    let opened = call_with_busy_retry(
-        transport,
-        RequestContext::unbounded(),
-        request(
+struct Host {
+    transport: InProcessTransport<EngineService>,
+    handle: WorkspaceHandle,
+    id: u64,
+}
+
+impl Host {
+    async fn open(service: EngineService, scratch: &ScratchDir, relay: &FakeRelay) -> Self {
+        let transport = InProcessTransport::new(Arc::new(service));
+        write_root_binding(scratch.path(), TOKEN).expect("root binding");
+        let handle = open_workspace(
+            &transport,
             1,
-            "workspace.open",
-            None,
             json!({
                 "rootDir": scratch.path().to_string_lossy(),
                 "workspaceId": WORKSPACE,
@@ -527,23 +431,19 @@ async fn open_workspace(
                     "allowInsecureLoopbackForTests": true,
                 },
             }),
-        ),
-    )
-    .await
-    .expect("open workspace");
-    serde_json::from_value(opened.result["workspace"].clone()).expect("workspace handle")
-}
+        )
+        .await;
+        Self {
+            transport,
+            handle,
+            id: 1,
+        }
+    }
 
-struct Host {
-    transport: InProcessTransport<EngineService>,
-    handle: WorkspaceHandle,
-    id: u64,
-}
-
-impl Host {
-    async fn call(&mut self, method: &str, params: Value) -> Value {
-        self.id += 1;
-        call(&self.transport, &self.handle, self.id, method, params).await
+    async fn reopen(mut self, scratch: &ScratchDir, relay: &FakeRelay) -> Self {
+        self.call("workspace.close", json!({})).await;
+        drop(self);
+        Self::open(hosted_service(), scratch, relay).await
     }
 
     async fn error(&mut self, method: &str) -> (ErrorCode, String) {
@@ -558,6 +458,21 @@ impl Host {
         .await;
         (error.code, error.message)
     }
+}
+
+impl HostedReplica for Host {
+    const MAX_PASSES: usize = 64;
+
+    async fn call(&mut self, method: &str, params: Value) -> Value {
+        self.id += 1;
+        call(&self.transport, &self.handle, self.id, method, params).await
+    }
+}
+
+trait HostedReplica {
+    const MAX_PASSES: usize;
+
+    async fn call(&mut self, method: &str, params: Value) -> Value;
 
     async fn create(&mut self) -> Value {
         self.call(
@@ -582,22 +497,16 @@ impl Host {
         self.call("sync.commitCursor", params).await
     }
 
-    async fn commit(&mut self, pending: &Value) -> bool {
-        self.commit_answer(pending).await["committed"]
-            .as_bool()
-            .expect("committed")
-    }
-
     /// Pass, materialize and commit until neither the feed nor a commit has
     /// anything more.
     async fn sync(&mut self) {
         // A pass backfills one document, so a scope of many takes a pass each.
-        for _ in 0..64 {
+        for _ in 0..Self::MAX_PASSES {
             let pass = self.pull().await;
             let mut more = pass["hasMore"] == true;
             if pass["pendingCursor"].is_object() {
                 let commit = self.commit_answer(&pass["pendingCursor"]).await;
-                assert_eq!(commit["committed"], true);
+                assert_eq!(commit["committed"], true, "{commit}");
                 assert_eq!(commit["retirement"], Value::Null, "{commit}");
                 more |= commit["hasMore"] == true;
             }
@@ -657,11 +566,7 @@ fn journal_live_update(scratch: &ScratchDir, object_id: &str, path: &str, update
 /// A relay whose epoch rotated after the workspace began: the feed reads
 /// above its floor and never serves the original `workspace.init`.
 fn rotated_relay() -> FakeRelay {
-    let mut relay = HostedRelay::default();
-    relay.log.push(json!({
-        "relaySeq": 1, "workspaceId": WORKSPACE, "originId": "owner", "originSeq": 0,
-        "opKind": "workspace.init", "payload": {}, "recordedAtMs": 1_001,
-    }));
+    let mut relay = HostedRelay::new();
     relay.epoch_log_floor = 1;
     relay.create("owner", 1, "doc-a", "a.md", "hosted a");
     relay.create("owner", 2, "private", "private.md", "private");
@@ -674,13 +579,7 @@ fn rotated_relay() -> FakeRelay {
 async fn a_hosted_replica_pulls_its_documents_and_pushes_live_writes_to_the_hosted_feed() {
     let relay = rotated_relay();
     let scratch = ScratchDir::new().expect("scratch");
-    let transport = InProcessTransport::new(Arc::new(hosted_service()));
-    let handle = open_workspace(&transport, &scratch, &relay).await;
-    let mut host = Host {
-        transport,
-        handle,
-        id: 1,
-    };
+    let mut host = Host::open(hosted_service(), &scratch, &relay).await;
     assert_eq!(host.create().await, json!({"hosted": true}));
     assert_eq!(
         host.create().await,
@@ -734,7 +633,8 @@ async fn a_hosted_replica_pulls_its_documents_and_pushes_live_writes_to_the_host
         (&adopted["pendingCursor"], &adopted["hasMore"]),
         (&Value::Null, &json!(true))
     );
-    assert!(!host.commit(&stale["pendingCursor"]).await);
+    let commit = host.commit_answer(&stale["pendingCursor"]).await;
+    assert_eq!(commit["committed"], false, "{commit}");
     host.sync().await;
     assert_eq!(document_state(&scratch, "doc-b").as_deref(), Some("ready"));
     assert_eq!(
@@ -796,22 +696,12 @@ const HOSTED_FEED_ONLY: &str = "invalid-input: a hosted replica uses only its ho
 /// parking stops and names it.
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn a_departed_document_parks_and_frees_its_file_for_its_replacement() {
-    let mut relay = HostedRelay::default();
-    relay.log.push(json!({
-        "relaySeq": 1, "workspaceId": WORKSPACE, "originId": "owner", "originSeq": 0,
-        "opKind": "workspace.init", "payload": {}, "recordedAtMs": 1_001,
-    }));
+    let mut relay = HostedRelay::new();
     relay.create("owner", 1, "doc-b", "a.md", "hosted b");
     relay.share("doc-b", "a.md");
     let relay = FakeRelay::start(relay);
     let scratch = ScratchDir::new().expect("scratch");
-    let transport = InProcessTransport::new(Arc::new(hosted_service()));
-    let handle = open_workspace(&transport, &scratch, &relay).await;
-    let mut host = Host {
-        transport,
-        handle,
-        id: 1,
-    };
+    let mut host = Host::open(hosted_service(), &scratch, &relay).await;
     host.create().await;
     host.sync().await;
     let file = scratch.path().join("a.md");
@@ -901,97 +791,46 @@ fn head_path(scratch: &ScratchDir, object_id: &str) -> Option<String> {
     .ok()
 }
 
-fn disk(root: &std::path::Path) -> (BTreeMap<String, String>, Vec<String>) {
-    fn walk(
-        root: &std::path::Path,
-        dir: &std::path::Path,
-        files: &mut BTreeMap<String, String>,
-        empty: &mut Vec<String>,
-    ) {
-        let relative = |path: &std::path::Path| {
-            path.strip_prefix(root)
-                .expect("under the root")
-                .to_string_lossy()
-                .replace('\\', "/")
-        };
-        let mut any = false;
-        for entry in std::fs::read_dir(dir).expect("read folder") {
-            let path = entry.expect("entry").path();
-            any = true;
-            if dir == root && relative(&path).starts_with('.') {
-                continue;
-            }
-            if std::fs::symlink_metadata(&path).expect("metadata").is_dir() {
-                walk(root, &path, files, empty);
-            } else {
-                files.insert(
-                    relative(&path),
-                    std::fs::read_to_string(&path).expect("text"),
-                );
-            }
-        }
-        if !any {
-            empty.push(relative(dir));
-        }
-    }
-    let (mut files, mut empty) = (BTreeMap::new(), Vec::new());
-    walk(root, root, &mut files, &mut empty);
-    empty.sort();
-    (files, empty)
-}
-
-async fn reopen(host: Host, scratch: &ScratchDir, relay: &FakeRelay) -> Host {
-    let mut host = host;
-    host.call("workspace.close", json!({})).await;
-    drop(host);
-    let transport = InProcessTransport::new(Arc::new(hosted_service()));
-    let handle = open_workspace(&transport, scratch, relay).await;
-    Host {
-        transport,
-        handle,
-        id: 1,
-    }
-}
-
 /// The host applies the deletion of `x.md` and closes before materializing
 /// it, then `doc-x` leaves the scope. `doc-x` has no heads for parking to
 /// check, so parking finishes the deletion first. Otherwise `x.md` stays on
 /// disk with no document.
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn a_deletion_applied_before_a_restart_lands_when_its_document_parks() {
-    let mut relay = HostedRelay::default();
-    relay.log.push(json!({
-        "relaySeq": 1, "workspaceId": WORKSPACE, "originId": "owner", "originSeq": 0,
-        "opKind": "workspace.init", "payload": {}, "recordedAtMs": 1_001,
-    }));
+    let mut relay = HostedRelay::new();
     relay.create("owner", 1, "doc-x", "x.md", "hosted x");
     relay.share("doc-x", "x.md");
     let relay = FakeRelay::start(relay);
     let scratch = ScratchDir::new().expect("scratch");
-    let transport = InProcessTransport::new(Arc::new(hosted_service()));
-    let handle = open_workspace(&transport, &scratch, &relay).await;
-    let mut host = Host {
-        transport,
-        handle,
-        id: 1,
-    };
+    let mut host = Host::open(hosted_service(), &scratch, &relay).await;
     host.create().await;
     host.sync().await;
-    let x = BTreeMap::from([("x.md".to_owned(), "hosted x".to_owned())]);
-    assert_eq!(disk(scratch.path()), (x.clone(), vec![]));
+    let visible_entries = || {
+        let mut names = names_in(scratch.path());
+        names.retain(|name| !name.starts_with('.'));
+        names
+    };
+    let file = scratch.path().join("x.md");
+    assert_eq!(visible_entries(), ["x.md"]);
+    assert_eq!(std::fs::read_to_string(&file).expect("x.md"), "hosted x");
 
     relay
         .relay()
         .delete("owner", 2, "doc-x", "x.md", "hosted x", "moment-owner-1");
     assert!(host.pull().await["pendingCursor"].is_object());
     assert_eq!(head_path(&scratch, "doc-x"), None, "the deletion applied");
-    assert_eq!(disk(scratch.path()), (x, vec![]), "and never landed");
-    host = reopen(host, &scratch, &relay).await;
+    assert_eq!(visible_entries(), ["x.md"]);
+    assert_eq!(
+        std::fs::read_to_string(&file).expect("x.md"),
+        "hosted x",
+        "and never landed"
+    );
+    host = host.reopen(&scratch, &relay).await;
 
     relay.relay().unshare("doc-x");
     host.sync().await;
     assert_eq!(document_state(&scratch, "doc-x").as_deref(), Some("parked"));
-    assert_eq!(disk(scratch.path()), (BTreeMap::new(), vec![]));
+    assert_eq!(visible_entries(), Vec::<String>::new());
 }
 
 /// The session host as it runs: a configured live host whose own connection
@@ -1049,7 +888,7 @@ impl SessionHost {
         ctx
     }
 
-    async fn call(&mut self, method: &str, params: Value) -> Result<Value, WireError> {
+    async fn try_call(&mut self, method: &str, params: Value) -> Result<Value, WireError> {
         self.id += 1;
         let call = request(self.id, method, Some(self.workspace.clone()), params);
         service_call_with_busy_retry(&self.service, self.context(), call)
@@ -1057,63 +896,33 @@ impl SessionHost {
             .map(|response| response.response.result)
     }
 
-    async fn sync(&mut self) {
-        let workspace = json!({"workspaceId": WORKSPACE});
-        for _ in 0..16 {
-            let pass = self
-                .call("sync.pullHosted", workspace.clone())
-                .await
-                .expect("pull");
-            let mut more = pass["hasMore"] == true;
-            if pass["pendingCursor"].is_object() {
-                let cursor =
-                    json!({"workspaceId": WORKSPACE, "pendingCursor": pass["pendingCursor"]});
-                self.call("sync.materializePendingCursor", cursor.clone())
-                    .await
-                    .expect("materialize");
-                let commit = self
-                    .call("sync.commitCursor", cursor)
-                    .await
-                    .expect("commit");
-                assert_eq!(
-                    (&commit["committed"], &commit["retirement"]),
-                    (&json!(true), &Value::Null)
-                );
-                more |= commit["hasMore"] == true;
-            }
-            if !more {
-                return;
-            }
-        }
-        panic!("the hosted replica did not catch up");
-    }
-
     async fn register(&mut self, binding: &Value) -> Result<Value, WireError> {
-        self.call("liveApplication.register", json!({"binding": binding}))
+        self.try_call("liveApplication.register", json!({"binding": binding}))
             .await
             .map(|registered| registered["registrationId"].clone())
     }
 
-    /// Capture the document at `path` as the relay does, resuming the
-    /// retained activation once it saved one.
-    async fn capture(
-        &mut self,
-        path: &str,
-        activation_id: Option<&str>,
-    ) -> Result<Value, (ErrorCode, String)> {
-        let mut params = json!({"path": path, "maxBytes": 1_000_000});
-        if let Some(activation_id) = activation_id {
-            params["activationId"] = json!(activation_id);
-        }
-        self.call("liveApplication.captureOwnerActivation", params)
+    async fn capture(&mut self, path: &str) -> Result<Value, (ErrorCode, String)> {
+        let params = json!({"path": path, "maxBytes": 1_000_000});
+        self.try_call("liveApplication.captureOwnerActivation", params)
             .await
             .map_err(|error| (error.code, error.message))
     }
 
     async fn stop(mut self) {
-        self.call("liveApplication.detachWorkspace", json!({}))
+        self.try_call("liveApplication.detachWorkspace", json!({}))
             .await
             .expect("detach");
+    }
+}
+
+impl HostedReplica for SessionHost {
+    const MAX_PASSES: usize = 16;
+
+    async fn call(&mut self, method: &str, params: Value) -> Value {
+        self.try_call(method, params)
+            .await
+            .unwrap_or_else(|error| panic!("{method} request {} failed: {error:?}", self.id))
     }
 }
 
@@ -1129,23 +938,13 @@ async fn an_unadmitted_owner_edit_holds_a_ready_document_across_a_restart() {
     ydoc.richdoc_append_paragraph("hosted b");
     let base = ydoc.encode_full_state();
     let lineage = hex_sha256(&base);
-    let mut relay = HostedRelay::default();
-    relay.log.push(json!({
-        "relaySeq": 1, "workspaceId": WORKSPACE, "originId": "owner", "originSeq": 0,
-        "opKind": "workspace.init", "payload": {}, "recordedAtMs": 1_001,
-    }));
+    let mut relay = HostedRelay::new();
     relay.ydoc("owner", 1, "doc-b", "b.md", &base, &lineage);
     relay.share("doc-b", "b.md");
     let relay = FakeRelay::start(relay);
     let scratch = ScratchDir::new().expect("scratch");
     let mut host = SessionHost::start(&scratch, &relay).await;
-    let workspace = json!({"workspaceId": WORKSPACE});
-    host.call(
-        "sync.createHostedReplica",
-        json!({"workspaceId": WORKSPACE, "replicationEpoch": "epoch-2", "streamIdentity": "stream-2"}),
-    )
-    .await
-    .expect("create");
+    host.create().await;
     host.sync().await;
     assert_eq!(document_state(&scratch, "doc-b").as_deref(), Some("ready"));
     let binding = json!({
@@ -1178,10 +977,7 @@ async fn an_unadmitted_owner_edit_holds_a_ready_document_across_a_restart() {
     relay
         .relay()
         .ydoc("owner", 3, "doc-b", "b.md", &edit, &lineage);
-    let pass = host
-        .call("sync.pullHosted", workspace.clone())
-        .await
-        .expect("pull");
+    let pass = host.pull().await;
     let held = json!([{"objectId": "doc-b", "reason": "hosted-live-edit-unadmitted"}]);
     assert_eq!(pass["held"], held);
     assert_eq!((refused(&scratch), queued(&scratch)), (1, 1));
@@ -1192,13 +988,13 @@ async fn an_unadmitted_owner_edit_holds_a_ready_document_across_a_restart() {
             .map_err(|error| (error.code, error.message)),
         unready()
     );
-    assert_eq!(host.capture("b.md", None).await, unready());
+    assert_eq!(host.capture("b.md").await, unready());
     host.stop().await;
 
     let mut host = SessionHost::start(&scratch, &relay).await;
     assert_eq!(document_state(&scratch, "doc-b").as_deref(), Some("held"));
-    assert_eq!(host.capture("b.md", None).await, unready());
-    let again = host.call("sync.pullHosted", workspace).await.expect("pull");
+    assert_eq!(host.capture("b.md").await, unready());
+    let again = host.pull().await;
     assert_eq!(again["held"], held);
     host.sync().await;
     assert_eq!(document_state(&scratch, "doc-b").as_deref(), Some("held"));
@@ -1228,13 +1024,7 @@ fn hosted_store_state(scratch: &ScratchDir) -> String {
 async fn a_hosted_pull_no_live_host_configures_is_refused_before_it_reads_or_changes_anything() {
     let relay = rotated_relay();
     let scratch = ScratchDir::new().expect("scratch");
-    let transport = InProcessTransport::new(Arc::new(EngineService::new()));
-    let handle = open_workspace(&transport, &scratch, &relay).await;
-    let mut host = Host {
-        transport,
-        handle,
-        id: 1,
-    };
+    let mut host = Host::open(EngineService::new(), &scratch, &relay).await;
     assert_eq!(host.create().await, json!({"hosted": true}));
     let requests = relay.relay().requests.len();
     let before = hosted_store_state(&scratch);
@@ -1256,15 +1046,7 @@ async fn a_hosted_pull_no_live_host_configures_is_refused_before_it_reads_or_cha
         "the refused pull changed nothing"
     );
 
-    host.call("workspace.close", json!({})).await;
-    drop(host);
-    let transport = InProcessTransport::new(Arc::new(hosted_service()));
-    let handle = open_workspace(&transport, &scratch, &relay).await;
-    let mut host = Host {
-        transport,
-        handle,
-        id: 1,
-    };
+    host = host.reopen(&scratch, &relay).await;
     host.sync().await;
     assert_eq!(document_state(&scratch, "doc-a").as_deref(), Some("ready"));
 }

@@ -28,7 +28,6 @@ export interface ActivityWorkspace extends CreatedWorkspace {
 interface WatchedWorkspace {
   workspace: ActivityWorkspace;
   handle: WorkspaceObservationHandle;
-  inFlight: boolean;
   engine: CloudSyncEngine | null;
   // Per-workspace engine-capture singleton; null for a shared view or when
   // the capture build failed. Torn down in stopAll
@@ -75,6 +74,8 @@ interface WatchedWorkspace {
   retainedCopies: NonNullable<SyncStatusResult["retainedCopies"]> | null;
   heldFiles: NonNullable<SyncStatusResult["heldFiles"]>;
   outsideChanges: NonNullable<SyncStatusResult["outsideChanges"]>;
+  outgrownFiles: NonNullable<SyncStatusResult["outgrownFiles"]>;
+  setAsideFiles: NonNullable<SyncStatusResult["setAsideFiles"]>;
   // The engine's latest answer: Collection updates wait for an unfinished
   // pull. Asked at open and after sync passes, and kept as sync engines
   // attach and detach. Reads are numbered so an older answer that resolves
@@ -123,7 +124,7 @@ export interface WorkspaceActivityOptions {
     syncsWithServer?: boolean;
   };
   // Builds a sync engine for a workspace when it is enabled and connected;
-  // null keeps the workspace local-only. Called on open and on enableCloud.
+  // null keeps the workspace local-only. Called on open, sign-in and enableCloud.
   // The options (joinBootstrap) ride through from enableCloud so a freshly
   // joined workspace's engine can be built pull-first.
   engineFor?: (
@@ -192,6 +193,8 @@ export interface WorkspaceCaptureHooks {
   onRetainedCopies: (summary: NonNullable<SyncStatusResult["retainedCopies"]>) => void;
   onHeldFiles: (files: NonNullable<SyncStatusResult["heldFiles"]>) => void;
   onOutsideChanges?: (changes: NonNullable<SyncStatusResult["outsideChanges"]>) => void;
+  onOutgrownFiles?: (paths: NonNullable<SyncStatusResult["outgrownFiles"]>) => void;
+  onSetAsideFiles?: (files: NonNullable<SyncStatusResult["setAsideFiles"]>) => void;
 }
 
 export async function closeWorkspaceActivityAndRelay(options: {
@@ -238,10 +241,8 @@ export async function settleYDocsAfterFileObservation(
 // desktop layer opens a workspace once; subsequent status reads are served
 // from here, and activity pushes notify the UI.
 export function createWorkspaceActivity(
-  // Scoped when the push concerns one workspace (main delivers it only to
-  // windows with that workspace active); scope-free for the two pushes below
-  // that change every synced workspace at once.
-  notify: (scope?: WorkspaceActivityScope) => void,
+  // Main broadcasts once after reconciling all workspaces on sign-in or logout.
+  notify: (scope: WorkspaceActivityScope) => void,
   options: WorkspaceActivityOptions,
 ) {
   // Sync never waits for the name, and a failed send is only logged.
@@ -290,7 +291,7 @@ export function createWorkspaceActivity(
     const conflictCount = snap?.conflictCount ?? 0;
     const status = deriveSyncStatus({
       pendingChangeCount: snap?.pendingChangeCount ?? 0,
-      inFlight: (w?.inFlight ?? false) || (snap?.syncing ?? false),
+      inFlight: snap?.syncing ?? false,
       hasConflict: conflictCount > 0,
       syncFailed: (snap?.syncFailure ?? null) !== null && !(snap?.retrying ?? false),
       // An engine stopped on the relay API version names the side to update.
@@ -354,6 +355,8 @@ export function createWorkspaceActivity(
       ...(w?.retainedCopies ? { retainedCopies: { ...w.retainedCopies } } : {}),
       heldFiles: w?.heldFiles ?? [],
       outsideChanges: w?.outsideChanges ?? [],
+      outgrownFiles: w?.outgrownFiles ?? [],
+      setAsideFiles: w?.setAsideFiles ?? [],
       sharingDeclined: snap?.sharingDeclined ?? [],
       ownerAdmissionPending: snap?.ownerAdmissionPending ?? [],
       ...(collectionsWaitingForSync ? { collectionsWaitingForSync } : {}),
@@ -445,7 +448,6 @@ export function createWorkspaceActivity(
     if (!current) {
       const entry: WatchedWorkspace = {
         workspace,
-        inFlight: false,
         handle: {
           stop: async () => {},
           ready: Promise.resolve(),
@@ -479,6 +481,8 @@ export function createWorkspaceActivity(
         retainedCopies: null,
         heldFiles: [],
         outsideChanges: [],
+        outgrownFiles: [],
+        setAsideFiles: [],
         collectionsWaiting: false,
         collectionsWaitingAsked: 0,
         collectionsWaitingAnswered: 0,
@@ -578,6 +582,24 @@ export function createWorkspaceActivity(
               )
                 return;
               entry.outsideChanges = changes;
+              notify({ workspaceId: workspace.workspaceId });
+            },
+            onOutgrownFiles: (paths) => {
+              if (
+                state.entry !== entry ||
+                JSON.stringify(paths) === JSON.stringify(entry.outgrownFiles)
+              )
+                return;
+              entry.outgrownFiles = paths;
+              notify({ workspaceId: workspace.workspaceId });
+            },
+            onSetAsideFiles: (files) => {
+              if (
+                state.entry !== entry ||
+                JSON.stringify(files) === JSON.stringify(entry.setAsideFiles)
+              )
+                return;
+              entry.setAsideFiles = files;
               notify({ workspaceId: workspace.workspaceId });
             },
           });
@@ -701,7 +723,6 @@ export function createWorkspaceActivity(
         },
         captured(paths) {
           if (state.entry !== entry) return;
-          entry.inFlight = false;
           entry.engine?.queueSync();
           entry.engine?.queueWatchedUpload();
           notify({ workspaceId: workspace.workspaceId, paths, pathSetChanged: false });
@@ -749,14 +770,7 @@ export function createWorkspaceActivity(
       }
       if (state.entry !== entry) return statusFor(workspace, state);
       // A sign-in that finished meanwhile already gave this home its engine.
-      const engine = entry.engine ? null : (options.engineFor?.(workspace, entry.capture) ?? null);
-      if (engine) {
-        entry.engine = engine;
-        sendWorkspaceName(workspace);
-        // Initial pull+push runs in the background; status updates stream in
-        // through onChange/notify rather than blocking the open.
-        void engine.start();
-      }
+      reconcileCloud(state);
       // A shared view pulls through its share and has no ordinary pull.
       if (options.collectionsWaitingFor && !entry.historyShareView) {
         void readCollectionsWaiting(workspace, state).catch((error) =>
@@ -1052,48 +1066,24 @@ export function createWorkspaceActivity(
     return true;
   }
 
-  // After a login completes, attach engines to already-open cloud-enabled
-  // workspaces that don't have one yet (they were opened local-only because no
-  // session existed). engineFor returns null when the workspace is local-only
-  // or signed into a different server.
-  function reconcileCloud(
-    state: WorkspaceActivityState,
-    engineFor: (
-      workspace: CreatedWorkspace,
-      capture: WorkspaceEngineCapture | null,
-    ) => CloudSyncEngine | null,
-    notifyChange = true,
-  ): void {
+  // Open and sign-in can finish in either order. The first to attach an
+  // engine starts its initial sync in the background.
+  function reconcileCloud(state: WorkspaceActivityState): void {
     const entry = state.entry;
-    if (entry && !entry.engine) {
-      const engine = engineFor(entry.workspace, entry.capture);
-      if (engine) {
-        entry.engine = engine;
-        sendWorkspaceName(entry.workspace);
-        void engine.start();
-      }
-    }
-    // Scope-free: the login just re-attached engines across workspaces, so
-    // every window's sync status may have changed.
-    if (notifyChange) notify();
+    if (!entry || entry.engine) return;
+    const engine = options.engineFor?.(entry.workspace, entry.capture);
+    if (!engine) return;
+    entry.engine = engine;
+    sendWorkspaceName(entry.workspace);
+    void engine.start();
   }
 
-  // Logout path: stop and detach every cloud engine so edits after Disconnect
-  // never push with the now-cleared session. The watchers keep running (local
-  // history is unaffected).
-  async function stopEngine(state: WorkspaceActivityState, notifyChange = true): Promise<void> {
+  // Detach before waiting for logout so local edits cannot use the old session.
+  // File observation keeps recording local history.
+  async function stopEngine(state: WorkspaceActivityState): Promise<void> {
     const engine = state.entry?.engine;
     if (state.entry) state.entry.engine = null;
     await engine?.stop().catch(() => undefined);
-    // Scope-free: logout detached every workspace's engine at once.
-    if (notifyChange) notify();
-  }
-
-  function getStatus(
-    workspace: ActivityWorkspace,
-    state: WorkspaceActivityState,
-  ): SyncStatusResult {
-    return statusFor(workspace, state);
   }
 
   function recordHeldFiles(
@@ -1329,21 +1319,6 @@ export function createWorkspaceActivity(
     return run ? { ...run } : null;
   }
 
-  // Registers engine-originated disk writes (restore flows, future engine
-  // API/MCP writes) so the watcher's engine capture does not re-record them.
-  // Returns null when the workspace has no active engine capture — callers
-  // then need no suppression because nothing engine-side is recording.
-  function registerExpectedEngineEvents(
-    workspace: ActivityWorkspace,
-    state: WorkspaceActivityState,
-    events: Parameters<WorkspaceEngineCapture["registerExpectedEngineEvents"]>[0],
-  ): (() => void) | null {
-    const { workspaceId } = workspace;
-    const entry = state.entry;
-    if (!entry) throw new Error(`Workspace is not open: ${workspaceId}`);
-    return entry.capture?.registerExpectedEngineEvents(events) ?? null;
-  }
-
   // The per-workspace engine capture instance (null when the workspace has
   // no capture or is not open). Version-operation IPC handlers gate on this: no
   // capture, no versions surface.
@@ -1394,7 +1369,7 @@ export function createWorkspaceActivity(
     protectedFilesUnlocked,
     reconcileCloud,
     stopEngine,
-    getStatus,
+    getStatus: statusFor,
     recordHeldFiles,
     recordShareViewStoreRefusal,
     recordAtomicPlacementUnavailable,
@@ -1422,7 +1397,6 @@ export function createWorkspaceActivity(
     agentRun,
     engineCaptureFor,
     workspaceRootPath,
-    registerExpectedEngineEvents,
     stop,
   };
 }

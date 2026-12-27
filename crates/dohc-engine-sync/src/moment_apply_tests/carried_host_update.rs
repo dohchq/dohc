@@ -8,19 +8,7 @@ fn key() -> DocKey {
     DocKey::new("ws", "main", "object").unwrap()
 }
 
-fn host_update(owner: &RestoreOwner, seq: i64, bytes: &[u8]) -> ReplicationEnvelope {
-    let lineage = owner.observed.binding.lineage_claim_id.clone();
-    update_from(owner, HOST, seq, bytes, &lineage, false)
-}
-
-fn update_from(
-    owner: &RestoreOwner,
-    origin: &str,
-    seq: i64,
-    bytes: &[u8],
-    lineage: &str,
-    base: bool,
-) -> ReplicationEnvelope {
+fn update_from(owner: &RestoreOwner, origin: &str, seq: i64, bytes: &[u8]) -> ReplicationEnvelope {
     let digest = owner.store.put_binary_blob(bytes).unwrap();
     ReplicationEnvelope {
         op_kind: "ydoc.update".into(),
@@ -30,10 +18,10 @@ fn update_from(
             "owner.md",
             YdocContentKind::Richdoc,
             &digest,
-            lineage,
+            &owner.observed.binding.lineage_claim_id,
             None,
             None,
-            base,
+            false,
         ),
         ..envelope(origin, seq, "ws", json!({}))
     }
@@ -62,21 +50,6 @@ fn assert_carried(disposition: ApplyDisposition<crate::YdocApplyResult>) {
             if !result.deferred && result.reason == Some(LIVE_JOURNAL_CARRIED)),
         "the note's live journal carries the host's update, not {disposition:?}"
     );
-}
-
-fn refused(owner: &RestoreOwner) -> Vec<(i64, String)> {
-    owner
-        .store
-        .read_with(|conn| {
-            let mut statement = conn.prepare(
-                "SELECT origin_seq,reason_message FROM replication_pending_refusals \
-                 ORDER BY origin_seq",
-            )?;
-            statement
-                .query_map([], |row| Ok((row.get(0)?, row.get(1)?)))?
-                .collect::<Result<Vec<_>, _>>()
-        })
-        .unwrap()
 }
 
 fn kept(owner: &RestoreOwner, origin: &str, seq: i64) -> Option<String> {
@@ -144,8 +117,7 @@ fn an_update_from_another_origin_the_checkpoint_lacks_is_still_refused() {
     let mut owner = restore_owner();
     let mut cache = WriterDocCache::new();
     let [edit] = host_edits(&owner, ["never accepted"]);
-    let lineage = owner.observed.binding.lineage_claim_id.clone();
-    let update = update_from(&owner, "peer", 0, &edit, &lineage, false);
+    let update = update_from(&owner, "peer", 0, &edit);
     assert!(matches!(
         arrive(&mut owner, &mut cache, &update),
         ApplyDisposition::Refused(refusal) if refusal.reason.message() == LIVE_UNADMITTED_UPDATE
@@ -161,7 +133,7 @@ fn carried_host_updates_survive_stop_and_the_host_settlement_applies() {
     let paragraphs = ["first carried", "second carried", "third carried"];
     let edits = host_edits(&owner, paragraphs);
     for (seq, edit) in edits.iter().enumerate() {
-        let update = host_update(&owner, seq as i64, edit);
+        let update = update_from(&owner, HOST, seq as i64, edit);
         assert_carried(arrive(&mut owner, &mut cache, &update));
     }
     for (index, edit) in edits.into_iter().enumerate() {
@@ -179,6 +151,7 @@ fn carried_host_updates_survive_stop_and_the_host_settlement_applies() {
         relay_seq: Some(103),
         ..restore_settlement(
             HOST,
+            0,
             &id,
             &owner.initial_text,
             &owner.initial_moment,
@@ -190,5 +163,11 @@ fn carried_host_updates_survive_stop_and_the_host_settlement_applies() {
         ApplyOutcome::new(ApplyDisposition::Applied(0))
     );
     assert!(conflict_ids(&owner.store).is_empty());
-    assert!(refused(&owner).is_empty());
+    assert_eq!(
+        owner
+            .store
+            .table_row_count("replication_pending_refusals")
+            .unwrap(),
+        0
+    );
 }

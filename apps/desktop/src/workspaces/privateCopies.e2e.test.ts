@@ -869,6 +869,13 @@ it.skipIf(engine.missing)(
       expect(await copy.merge()).toMatchObject({ ok: true, outcome: "nothing", notMerged: left });
       expect((await onDisk(w.real.root))["data.csv"]).toBe("a,b\n");
       expect(await copy.finish()).toMatchObject({ ok: false, code: "unmerged", paths: left });
+      // Renaming it doesn't make it deleted.
+      await rename(join(copy.root, "data.csv"), join(copy.root, "data2.csv"));
+      expect(await copy.review()).toMatchObject({
+        changes: [],
+        notMerged: ["data.csv", "data2.csv", "new.bin"],
+      });
+      await rename(join(copy.root, "data2.csv"), join(copy.root, "data.csv"));
 
       // The other way round. The copy keeps the file it took in.
       await put(w.real.root, { "photo.bin": Buffer.alloc(LARGE, 2), "keep.txt": "k2\n" });
@@ -879,6 +886,10 @@ it.skipIf(engine.missing)(
         conflicts: [],
       });
       expect((await onDisk(copy.root))["photo.bin"]).toBe("\0");
+      await rename(join(w.real.root, "photo.bin"), join(w.real.root, "photo2.bin"));
+      expect(await copy.update()).toMatchObject({ ok: true, notUpdated: ["photo.bin"] });
+      expect((await onDisk(copy.root))["photo.bin"]).toBe("\0");
+      await rename(join(w.real.root, "photo2.bin"), join(w.real.root, "photo.bin"));
       await copy.put({ "photo.bin": Buffer.of(0, 1), "data.csv": "a,b\n1,2\n", "new.bin": null });
       expect(await copy.merge()).toMatchObject({
         ok: true,
@@ -916,6 +927,48 @@ it.skipIf(engine.missing)(
     }
   },
 );
+
+it.skipIf(engine.missing)("tells a renamed large file from a deleted one", async () => {
+  const w = await open(
+    { "a.txt": "same\n", "b.txt": "same\n", "one.txt": "1\n", "two.txt": "2\n" },
+    approve,
+  );
+  try {
+    const copy = await w.create("work");
+    // Only one of two files with the same text is deleted.
+    await put(w.real.root, {
+      ...{ "a.txt": Buffer.alloc(LARGE, "a\n"), "b.txt": null, "late.txt": "late\n" },
+    });
+    expect(await copy.update()).toMatchObject({ ok: true, notUpdated: ["a.txt"], conflicts: [] });
+    expect(await onDisk(copy.root)).toMatchObject({ "a.txt": "same\n", "late.txt": "late\n" });
+    expect(await onDisk(copy.root)).not.toHaveProperty(["b.txt"]);
+
+    // The copy took this one in later, then it grew and got a new name.
+    await copy.put({ "late.txt": Buffer.alloc(LARGE, "l\n") });
+    expect(await copy.review()).toMatchObject({ changes: [], notMerged: ["late.txt"] });
+    await rename(join(copy.root, "late.txt"), join(copy.root, "later.txt"));
+    expect(await copy.review()).toMatchObject({ ok: true, changes: [] });
+    expect(await copy.merge()).toMatchObject({ ok: true, outcome: "nothing" });
+    expect((await onDisk(w.real.root))["late.txt"]).toBe("late\n");
+
+    // One that got another's text before it grew doesn't stand in for it.
+    await copy.put({ "one.txt": "2\n" });
+    expect(await copy.changes()).toEqual(["edited one.txt"]);
+    await copy.put({ "one.txt": Buffer.alloc(LARGE, "1\n"), "two.txt": null });
+    expect(await copy.changes()).toEqual(["deleted two.txt"]);
+
+    // Nor does one the copy took in later.
+    await copy.put({ "one.txt": "1\n", "two.txt": "2\n" });
+    await put(w.real.root, { "three.txt": "3\n" });
+    expect(await copy.update()).toMatchObject({ ok: true, conflicts: [] });
+    await copy.put({ "three.txt": "2\n" });
+    expect(await copy.changes()).toEqual(["edited three.txt"]);
+    await copy.put({ "three.txt": Buffer.alloc(LARGE, "3\n"), "two.txt": null });
+    expect(await copy.changes()).toEqual(["deleted two.txt"]);
+  } finally {
+    await w.real.stop();
+  }
+});
 
 it.skipIf(engine.missing)("moves files into new folders and onto a folder's name", async () => {
   const w = await open(

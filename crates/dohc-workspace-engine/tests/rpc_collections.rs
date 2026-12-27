@@ -1,4 +1,4 @@
-use crate::common;
+use crate::common::{self, ydoc::call_ydoc_with_blob};
 
 use base64::Engine as _;
 use common::*;
@@ -56,21 +56,17 @@ async fn received_collection_projection_follows_local_definition_writes_and_anno
     let service = Arc::new(EngineService::new());
     let mut notices = service.events().subscribe();
     let transport = InProcessTransport::new(service);
-    let opened = call_with_busy_retry(
+    let handle = open_workspace(
         &transport,
-        RequestContext::unbounded(),
-        request(
-            1,
-            "workspace.open",
-            None,
-            json!({ "rootDir": scratch.path().to_string_lossy(), "workspaceId": WORKSPACE_ID,
-            "captureMode": "none", "projectCollections": true }),
-        ),
+        1,
+        json!({
+            "rootDir": scratch.path().to_string_lossy(),
+            "workspaceId": WORKSPACE_ID,
+            "captureMode": "none",
+            "projectCollections": true,
+        }),
     )
-    .await
-    .unwrap();
-    let handle: WorkspaceHandle =
-        serde_json::from_value(opened.result["workspace"].clone()).unwrap();
+    .await;
     call(
         &transport,
         &handle,
@@ -204,28 +200,20 @@ async fn received_collection_projection_follows_local_definition_writes_and_anno
         .find(|value| value["field"] == "Title")
         .unwrap();
     assert_eq!(title["value"], json!("Fourth"));
-    let connection = rusqlite::Connection::open(&db).unwrap();
-    for table in ["automation_claims", "collection_field_history"] {
-        assert_eq!(
-            connection
-                .query_row(&format!("SELECT count(*) FROM {table}"), [], |row| row
-                    .get::<_, i64>(0))
-                .unwrap(),
-            0,
-            "recipient writes created {table}"
-        );
-    }
-    drop(connection);
+    let assert_no_recipient_writes = |phase: &str| {
+        let connection = rusqlite::Connection::open(&db).unwrap();
+        for table in ["automation_claims", "collection_field_history"] {
+            let count: i64 = connection
+                .query_row(&format!("SELECT count(*) FROM {table}"), [], |row| {
+                    row.get(0)
+                })
+                .unwrap();
+            assert_eq!(count, 0, "recipient writes created {table} {phase}");
+        }
+    };
+    assert_no_recipient_writes("before close");
     call(&transport, &handle, 16, "workspace.close", json!({})).await;
-    let connection = rusqlite::Connection::open(&db).unwrap();
-    for table in ["automation_claims", "collection_field_history"] {
-        let count: i64 = connection
-            .query_row(&format!("SELECT count(*) FROM {table}"), [], |row| {
-                row.get(0)
-            })
-            .unwrap();
-        assert_eq!(count, 0, "recipient writes created {table}");
-    }
+    assert_no_recipient_writes("after close");
 }
 
 fn seed_text(store: &mut EngineStore, path: &str, text: &str, sequence: i64) {
@@ -249,68 +237,30 @@ fn seed_text(store: &mut EngineStore, path: &str, text: &str, sequence: i64) {
         .expect("seed collection text");
 }
 
-fn seed_collection_state(scratch: &ScratchDir) {
+fn seed_collection(scratch: &ScratchDir, files: &[(&str, &str)]) {
     let db = engine_db_path(scratch).expect("engine db path");
     let mut store = EngineStore::open(&db, 1).expect("open store");
     store.bind_root_token(TOKEN, &NoFaults).expect("bind token");
     VersionedTextStore::new(&mut store)
         .ensure_main_version(WORKSPACE_ID, "main", 1, &NoFaults)
         .expect("main version");
-    let schema = "fields: [";
-    let record = format!("---\nid: {RECORD_ID}\nRaw: survives\n---\n");
-    seed_text(&mut store, "broken/collection.yaml", schema, 2);
-    seed_text(&mut store, "broken/record.md", &record, 3);
+    for (sequence, &(path, text)) in (2..).zip(files) {
+        seed_text(&mut store, path, text, sequence);
+    }
     let reconciled = store
         .write_with(&NoFaults, |tx| {
             reconcile_collections_in_tx(tx, WORKSPACE_ID, "main")
         })
         .expect("reconcile collection state");
     assert!(matches!(reconciled, TxnOutcome::Committed(_)));
-    let collection_dir = scratch.path().join("broken");
-    std::fs::create_dir_all(&collection_dir).expect("collection directory");
-    std::fs::write(collection_dir.join("collection.yaml"), schema).expect("schema file");
-    std::fs::write(collection_dir.join("record.md"), record).expect("record file");
+    for &(path, text) in files {
+        write_file(scratch.path(), path, text.as_bytes());
+    }
 }
 
 fn seed_schema(scratch: &ScratchDir, schema: &str) {
-    let db = engine_db_path(scratch).expect("engine db path");
-    let mut store = EngineStore::open(&db, 1).expect("open store");
-    store.bind_root_token(TOKEN, &NoFaults).expect("bind token");
-    VersionedTextStore::new(&mut store)
-        .ensure_main_version(WORKSPACE_ID, "main", 1, &NoFaults)
-        .expect("main version");
-    seed_text(&mut store, "tasks/collection.yaml", schema, 2);
-    let reconciled = store
-        .write_with(&NoFaults, |tx| {
-            reconcile_collections_in_tx(tx, WORKSPACE_ID, "main")
-        })
-        .expect("reconcile collection state");
-    assert!(matches!(reconciled, TxnOutcome::Committed(_)));
-    let collection_dir = scratch.path().join("tasks");
-    std::fs::create_dir_all(&collection_dir).expect("collection directory");
-    std::fs::write(collection_dir.join("collection.yaml"), schema).expect("schema file");
+    seed_collection(scratch, &[("tasks/collection.yaml", schema)]);
 }
-
-async fn call_ydoc_with_blob(
-    service: &EngineService,
-    handle: &WorkspaceHandle,
-    id: u64,
-    method: &str,
-    params: Value,
-) -> (Value, Vec<u8>) {
-    let output = service_call_with_busy_retry(
-        service,
-        RequestContext::unbounded().with_capability("blobs"),
-        request(id, method, Some(handle.clone()), params),
-    )
-    .await
-    .unwrap_or_else(|error| panic!("{method} failed: {error:?}"));
-    let blob = output
-        .blob_egress
-        .unwrap_or_else(|| panic!("{method} did not return Y.Doc state"));
-    (output.response.result, blob.bytes)
-}
-
 async fn reconcile_capture(
     transport: &InProcessTransport<EngineService>,
     handle: &WorkspaceHandle,
@@ -331,25 +281,16 @@ async fn reconcile_capture(
 async fn every_collection_request_answers_for_a_degraded_schema() {
     let scratch = ScratchDir::new().expect("scratch");
     write_root_binding(scratch.path(), TOKEN).expect("root binding");
-    seed_collection_state(&scratch);
+    let record = format!("---\nid: {RECORD_ID}\nRaw: survives\n---\n");
+    seed_collection(
+        &scratch,
+        &[
+            ("broken/collection.yaml", "fields: ["),
+            ("broken/record.md", &record),
+        ],
+    );
     let transport = InProcessTransport::new(Arc::new(EngineService::new()));
-    let opened = call_with_busy_retry(
-        &transport,
-        RequestContext::unbounded(),
-        request(
-            1,
-            "workspace.open",
-            None,
-            json!({
-                "rootDir": scratch.path().to_string_lossy(),
-                "workspaceId": WORKSPACE_ID,
-            }),
-        ),
-    )
-    .await
-    .expect("open workspace");
-    let handle: WorkspaceHandle =
-        serde_json::from_value(opened.result["workspace"].clone()).expect("workspace handle");
+    let handle = open_watched(&transport, &scratch).await;
 
     let listed = call(&transport, &handle, 100, "collections.list", json!({})).await;
 
@@ -458,10 +399,7 @@ struct ParkedRecordUpdate {
 
 const PARKED_REMOTE_ORIGIN: &str = "remote-parked-editor";
 
-async fn park_remote_status_update(
-    service: Option<Arc<EngineService>>,
-    base_relay_seq: i64,
-) -> ParkedRecordUpdate {
+async fn park_remote_status_update() -> ParkedRecordUpdate {
     let markdown = format!("---\nid: {RECORD_ID}\nstatus: open\n---\n\nAlpha\n");
     let scratch = ScratchDir::new().expect("scratch");
     write_root_binding(scratch.path(), TOKEN).expect("root binding");
@@ -506,25 +444,14 @@ async fn park_remote_status_update(
     drop(connection);
     std::fs::write(scratch.path().join("tasks/alpha.md"), &markdown).expect("record file");
 
-    let service = service.unwrap_or_else(|| Arc::new(EngineService::new()));
+    let service = Arc::new(EngineService::new());
     let transport = InProcessTransport::new(Arc::clone(&service));
-    let opened = call_with_busy_retry(
+    let handle = open_workspace(
         &transport,
-        RequestContext::unbounded(),
-        request(
-            100,
-            "workspace.open",
-            None,
-            json!({
-                "rootDir": scratch.path().to_string_lossy(),
-                "workspaceId": WORKSPACE_ID,
-            }),
-        ),
+        100,
+        json!({ "rootDir": scratch.path().to_string_lossy(), "workspaceId": WORKSPACE_ID }),
     )
-    .await
-    .expect("open workspace");
-    let handle: WorkspaceHandle =
-        serde_json::from_value(opened.result["workspace"].clone()).expect("workspace handle");
+    .await;
 
     let seed_doc = Ydoc::wire();
     seed_doc
@@ -580,8 +507,7 @@ async fn park_remote_status_update(
             &key,
             ContentKind::Richdoc,
             &base,
-            &BaseRelayCoordinate::new(base_origin, base_seq, base_relay_seq)
-                .expect("base coordinate"),
+            &BaseRelayCoordinate::new(base_origin, base_seq, 10).expect("base coordinate"),
             &NoFaults,
             10,
         ),
@@ -595,6 +521,7 @@ async fn park_remote_status_update(
         104,
         "ydoc.open",
         json!({ "versionId": "main", "path": "tasks/alpha.md", "contentKind": "richdoc" }),
+        "open the adopted collection record",
     )
     .await;
     let remote = Ydoc::wire();
@@ -733,7 +660,7 @@ fn deferred_update_rows(scratch: &ScratchDir) -> i64 {
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn resync_drains_a_parked_record_update_once_after_a_claim_mismatch() {
-    let parked = park_remote_status_update(None, 10).await;
+    let parked = park_remote_status_update().await;
     let db = engine_db_path(&parked.scratch).expect("engine db");
     let mut events = parked.service.events().subscribe();
     let connection = rusqlite::Connection::open(&db).expect("fixture connection");
@@ -771,6 +698,7 @@ async fn resync_drains_a_parked_record_update_once_after_a_claim_mismatch() {
         300,
         "ydoc.resync",
         json!({ "sessionId": parked.live_session_id }),
+        "resync after replacing the lineage claim",
     )
     .await;
     assert_eq!(state["lineageClaimId"], json!(replacement));
@@ -791,6 +719,7 @@ async fn resync_drains_a_parked_record_update_once_after_a_claim_mismatch() {
         301,
         "ydoc.resync",
         json!({ "sessionId": parked.live_session_id }),
+        "resync after restoring the lineage claim",
     )
     .await;
     assert_eq!(deferred_update_rows(&parked.scratch), 1);
@@ -804,6 +733,7 @@ async fn resync_drains_a_parked_record_update_once_after_a_claim_mismatch() {
         302,
         "ydoc.resync",
         json!({ "sessionId": parked.live_session_id }),
+        "drain the parked remote update",
     )
     .await;
     let doc = Ydoc::wire();
@@ -921,7 +851,7 @@ async fn a_created_record_is_in_its_collection_when_the_write_answers() {
     call_with_busy_retry(&transport, RequestContext::unbounded(), create(40))
         .await
         .expect("create the record");
-    assert_eq!(bound_records(&scratch), 1, "the write added the record");
+    assert_created_record(&scratch);
     assert_eq!(announced_paths(&mut notices), vec![json!("tasks/a.md")]);
     let claimed = claims();
     assert_eq!(claimed.len(), 1, "one claim for the added record");
@@ -957,7 +887,7 @@ async fn a_created_record_is_in_its_collection_when_the_write_answers() {
         ),
         "a reconcile replaces the mark"
     );
-    assert_eq!(bound_records(&scratch), 1);
+    assert_created_record(&scratch);
     assert_eq!(claims(), claimed, "nothing claims the record again");
     call(&transport, &handle, 9_000, "workspace.close", json!({})).await;
 }
@@ -966,19 +896,12 @@ async fn open_watched(
     transport: &InProcessTransport<EngineService>,
     scratch: &ScratchDir,
 ) -> WorkspaceHandle {
-    let opened = call_with_busy_retry(
+    open_workspace(
         transport,
-        RequestContext::unbounded(),
-        request(
-            1,
-            "workspace.open",
-            None,
-            json!({ "rootDir": scratch.path().to_string_lossy(), "workspaceId": WORKSPACE_ID }),
-        ),
+        1,
+        json!({ "rootDir": scratch.path().to_string_lossy(), "workspaceId": WORKSPACE_ID }),
     )
     .await
-    .expect("open watched workspace");
-    serde_json::from_value(opened.result["workspace"].clone()).unwrap()
 }
 
 /// Bound records as `(path, record id)`, by path.
@@ -993,20 +916,17 @@ fn records(scratch: &ScratchDir) -> Vec<(String, String)> {
         .unwrap()
 }
 
-/// Let ordinary capture passes run until the records are as `wanted`. It asks
-/// for no reconcile, so a pass that owes one has to know that by itself.
-async fn flush_until_records(
+/// Ordinary capture passes must notice the deletion or move without a forced reconcile.
+async fn flush_until_records_empty(
     transport: &InProcessTransport<EngineService>,
     handle: &WorkspaceHandle,
     scratch: &ScratchDir,
-    first_id: u64,
-    wanted: impl Fn(&[(String, String)]) -> bool,
 ) {
     let deadline = std::time::Instant::now() + std::time::Duration::from_secs(20);
-    for id in first_id.. {
+    for id in 50.. {
         call(transport, handle, id, "capture.flush", json!({})).await;
         let records = records(scratch);
-        if wanted(&records) {
+        if records.is_empty() {
             return;
         }
         assert!(
@@ -1047,7 +967,7 @@ async fn a_created_record_that_leaves_before_a_pass_sees_it_leaves_its_collectio
         reconcile_capture(&transport, &handle, 10).await;
         let file = created_file("tasks/a.md", &format!("---\nid: {RECORD_ID}\n---\n"));
         call(&transport, &handle, 40, "versionedText.write", file).await;
-        assert_eq!(bound_records(&scratch), 1, "the write added the record");
+        assert_created_record(&scratch);
         for (id, (from, to)) in (41..).zip(steps) {
             let on_disk = scratch.path().join(from);
             let (method, params) = if let Some(to) = to {
@@ -1071,7 +991,7 @@ async fn a_created_record_that_leaves_before_a_pass_sees_it_leaves_its_collectio
             call(&transport, &handle, id, method, params).await;
         }
         announced_paths(&mut notices);
-        flush_until_records(&transport, &handle, &scratch, 50, <[_]>::is_empty).await;
+        flush_until_records_empty(&transport, &handle, &scratch).await;
         call(&transport, &handle, 9_000, "workspace.close", json!({})).await;
         let announced = announced_paths(&mut notices);
         assert!(
@@ -1088,23 +1008,17 @@ async fn a_workspace_without_capture_adds_a_created_record_with_its_write() {
     write_root_binding(scratch.path(), TOKEN).expect("root binding");
     seed_schema(&scratch, "name: Tasks\nfields:\n  Title:\n    type: text\n");
     let transport = InProcessTransport::new(Arc::new(EngineService::new()));
-    let opened = call_with_busy_retry(
+    let handle = open_workspace(
         &transport,
-        RequestContext::unbounded(),
-        request(
-            1,
-            "workspace.open",
-            None,
-            json!({
-                "rootDir": scratch.path().to_string_lossy(), "workspaceId": WORKSPACE_ID,
-                "captureMode": "none", "reconcileCollections": true,
-            }),
-        ),
+        1,
+        json!({
+            "rootDir": scratch.path().to_string_lossy(),
+            "workspaceId": WORKSPACE_ID,
+            "captureMode": "none",
+            "reconcileCollections": true,
+        }),
     )
-    .await
-    .expect("open without capture");
-    let handle: WorkspaceHandle =
-        serde_json::from_value(opened.result["workspace"].clone()).unwrap();
+    .await;
     let other = format!("rec_{}", "b".repeat(26));
     for (id, path, text) in [
         (10, "tasks/a.md", format!("---\nid: {RECORD_ID}\n---\n")),
@@ -1127,16 +1041,12 @@ async fn a_workspace_without_capture_adds_a_created_record_with_its_write() {
     call(&transport, &handle, 20, "workspace.close", json!({})).await;
 }
 
-/// How many records are bound to `tasks/a.md`.
-fn bound_records(scratch: &ScratchDir) -> i64 {
-    rusqlite::Connection::open(engine_db_path(scratch).unwrap())
-        .unwrap()
-        .query_row(
-            "SELECT COUNT(*) FROM collection_records WHERE file_path='tasks/a.md'",
-            [],
-            |row| row.get(0),
-        )
-        .unwrap()
+fn assert_created_record(scratch: &ScratchDir) {
+    assert_eq!(
+        records(scratch),
+        [("tasks/a.md".to_owned(), RECORD_ID.to_owned())],
+        "the write added the record",
+    );
 }
 
 /// Every path announced since the last call.
@@ -1173,15 +1083,7 @@ async fn capture_leaves_collections_to_an_unfinished_pull_until_it_is_abandoned(
     let transport = InProcessTransport::new(Arc::new(EngineService::new()));
     let params =
         json!({ "rootDir": scratch.path().to_string_lossy(), "workspaceId": WORKSPACE_ID });
-    let opened = call_with_busy_retry(
-        &transport,
-        RequestContext::unbounded(),
-        request(1, "workspace.open", None, params.clone()),
-    )
-    .await
-    .expect("open watched workspace");
-    let handle: WorkspaceHandle =
-        serde_json::from_value(opened.result["workspace"].clone()).unwrap();
+    let handle = open_workspace(&transport, 1, params.clone()).await;
     let count = |query: &str| -> i64 {
         rusqlite::Connection::open(&db)
             .unwrap()
@@ -1204,22 +1106,9 @@ async fn capture_leaves_collections_to_an_unfinished_pull_until_it_is_abandoned(
         "capture saved the file"
     );
     let created = format!("---\nid: rec_{}\n---\n", "b".repeat(26));
-    call(
-        &transport,
-        &handle,
-        39,
-        "versionedText.write",
-        json!({
-            "versionId": "main", "path": "tasks/b.md", "origin": "api",
-            "publish": true, "createOnly": true, "text": created,
-        }),
-    )
-    .await;
-    assert_eq!(
-        count("SELECT COUNT(*) FROM collection_records"),
-        0,
-        "the Collections update waits for the pull"
-    );
+    let file = created_file("tasks/b.md", &created);
+    call(&transport, &handle, 39, "versionedText.write", file).await;
+    assert_eq!(bound(), 0, "the Collections update waits for the pull");
     assert_eq!(
         call(
             &transport,

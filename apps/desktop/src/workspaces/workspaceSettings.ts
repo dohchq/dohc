@@ -47,7 +47,6 @@ export function mergeWorkspaceSettings(
 ): WorkspaceSettings {
   return WorkspaceSettings.parse({
     ...current,
-    ...patch,
     sites: { ...current.sites, ...patch.sites },
     privacy: { ...current.privacy, ...patch.privacy },
     files: { ...current.files, ...patch.files },

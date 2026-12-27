@@ -8,6 +8,7 @@ import { join } from "node:path";
 import { fileURLToPath } from "node:url";
 import test from "node:test";
 import { composeArgs, readSettings, relayDeploymentError } from "../../tools/self-host/config.mjs";
+import { dockerRunner } from "./docker.fixture.mjs";
 import { runMove } from "./move.mjs";
 
 // Not in the root test list: it needs a Linux Docker host and the image named by DOHC_RECOVERY_TEST_IMAGE.
@@ -31,26 +32,8 @@ test(
     const scratch = await mkdtemp(join(tmpdir(), `${owner}-`));
     const disk = join(scratch, "disk", "dohc"),
       drill = join(scratch, "drill");
-    function docker(args, { allowFailure = false, timeout = 300_000 } = {}) {
-      const result = spawnSync("docker", args, {
-        cwd: root,
-        encoding: "utf8",
-        windowsHide: true,
-        timeout,
-        maxBuffer: 16 * 1024 * 1024,
-      });
-      if (!allowFailure)
-        assert.equal(
-          result.status,
-          0,
-          `docker ${args
-            .filter((arg) => !arg.startsWith("-"))
-            .slice(0, 3)
-            .join(" ")}: ${result.stderr}`,
-        );
-      return result;
-    }
-    const asRoot = (script) =>
+    const docker = dockerRunner({ cwd: root, timeout: 300_000, maxBuffer: 16 * 1024 * 1024 });
+    const runInScratch = (entrypoint, ...args) =>
       docker([
         "run",
         "--rm",
@@ -61,11 +44,11 @@ test(
         "--mount",
         `type=bind,source=${scratch},target=/scratch`,
         "--entrypoint",
-        "node",
+        entrypoint,
         image,
-        "-e",
-        script,
-      ]).stdout.trim();
+        ...args,
+      ]);
+    const asRoot = (script) => runInScratch("node", "-e", script).stdout.trim();
     const secret = () => randomBytes(32).toString("base64url");
     const secrets = {
       POSTGRES_PASSWORD: secret(),
@@ -332,24 +315,7 @@ test(
           .filter(Boolean);
         if (volumes.length) docker(["volume", "rm", ...volumes]);
       }
-      if (process.getuid) {
-        docker([
-          "run",
-          "--rm",
-          "--network",
-          "none",
-          "--user",
-          "0:0",
-          "--mount",
-          `type=bind,source=${scratch},target=/scratch`,
-          "--entrypoint",
-          "chown",
-          image,
-          "-R",
-          `${process.getuid()}:${process.getgid()}`,
-          "/scratch",
-        ]);
-      }
+      runInScratch("chown", "-R", `${process.getuid()}:${process.getgid()}`, "/scratch");
       await rm(scratch, { recursive: true, force: true });
     }
   },

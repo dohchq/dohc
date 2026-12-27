@@ -509,15 +509,7 @@ export function createDatasetAutomationClaims(options: {
       )
       .all(workspaceId, fact.datasetId, fact.tableId, JSON.stringify(fact))
       .map(claim)
-      .find(
-        ({ claimId, fact: found }) =>
-          claimId !== other &&
-          found?.kind === "button" &&
-          found.datasetId === fact.datasetId &&
-          found.tableId === fact.tableId &&
-          found.fieldId === fact.fieldId &&
-          found.recordId === fact.recordId,
-      );
+      .find(({ claimId }) => claimId !== other);
   tx(() => {
     initializeDatasetAttribution(db);
     db.exec(`CREATE TABLE IF NOT EXISTS dohc_dataset_automation_subscriptions(

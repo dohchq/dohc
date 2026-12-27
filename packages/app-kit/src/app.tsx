@@ -265,16 +265,15 @@ function parseStatusError(
   const validCode = typeof error.code === "string" && /^[a-z][a-z0-9_]{0,63}$/.test(error.code);
   const validMessage =
     typeof error.message === "string" &&
-    error.message.length > 0 &&
     new TextEncoder().encode(error.message).byteLength <= 1024 &&
-    !/[\u0000-\u001f\u007f]/.test(error.message);
+    (status === 409 || (error.message.length > 0 && !/[\u0000-\u001f\u007f]/.test(error.message)));
   if (!validCode || !validMessage) return {};
   if (status === 409) {
     return keys === "code,message"
       ? { refusal: { code: error.code as string, message: error.message as string } }
       : {};
   }
-  if (status === 413) {
+  if (status === 400 || status === 413) {
     return keys === "code,message" ? { details: { message: error.message as string } } : {};
   }
   if (status === 429) {
@@ -325,19 +324,22 @@ function safeFileName(name: string, contentType: string): string {
 // Apps bundle this module alone, so it repeats the host's Collection file limit, which the broker enforces.
 const MAX_UPLOAD_BYTES = 100 * 1024 * 1024;
 
+function checkUploadSize(bytes: number) {
+  if (bytes < 1) throw new AppBackendError(400, undefined, "Attachment upload cannot be empty.");
+  if (bytes > MAX_UPLOAD_BYTES) {
+    throw new AppBackendError(
+      413,
+      undefined,
+      `Attachment upload exceeded its limit of ${MAX_UPLOAD_BYTES} bytes. It used ${bytes} bytes.`,
+    );
+  }
+}
+
 async function normalizeUpload(
   file: File | FileUploadInput,
 ): Promise<{ name: string; contentType: string; bytes: ArrayBuffer }> {
   if (typeof File !== "undefined" && file instanceof File) {
-    if (file.size < 1)
-      throw new AppBackendError(400, undefined, "Attachment upload cannot be empty.");
-    if (file.size > MAX_UPLOAD_BYTES) {
-      throw new AppBackendError(
-        413,
-        undefined,
-        `Attachment upload exceeded its limit of ${MAX_UPLOAD_BYTES} bytes. It used ${file.size} bytes.`,
-      );
-    }
+    checkUploadSize(file.size);
     const contentType = file.type || "application/octet-stream";
     return {
       name: safeFileName(file.name, contentType),
@@ -349,15 +351,7 @@ async function normalizeUpload(
   const raw = input.bytes;
   if (!(raw instanceof Uint8Array) && !(raw instanceof ArrayBuffer))
     throw new AppBackendError(400, undefined, "Attachment upload cannot be empty.");
-  if (raw.byteLength < 1)
-    throw new AppBackendError(400, undefined, "Attachment upload cannot be empty.");
-  if (raw.byteLength > MAX_UPLOAD_BYTES) {
-    throw new AppBackendError(
-      413,
-      undefined,
-      `Attachment upload exceeded its limit of ${MAX_UPLOAD_BYTES} bytes. It used ${raw.byteLength} bytes.`,
-    );
-  }
+  checkUploadSize(raw.byteLength);
   const copy = raw instanceof Uint8Array ? raw.slice().buffer : raw.slice(0);
   return { name: input.name, contentType: input.contentType, bytes: copy };
 }
@@ -517,10 +511,10 @@ function createManagedClient(options: AppClientOptions, shared: boolean): AppCli
     try {
       if (item.transfer?.length) port!.postMessage(item.message, item.transfer);
       else port!.postMessage(item.message);
-    } catch {
+    } catch (error) {
       sent.delete(id);
       settle(item);
-      fail(item, 503);
+      fail(item, isRecord(error) && error.name === "DataCloneError" ? 400 : 503);
     }
   };
 
@@ -666,8 +660,8 @@ function createManagedClient(options: AppClientOptions, shared: boolean): AppCli
     waiting.length = 0;
     listeners.clear();
   };
-  const pressHost = (op: string): Promise<boolean> =>
-    send({ op }, invokeTimeoutMs, (value) => typeof value === "boolean", { immediate: true }).then(
+  const pressHost = (message: Record<string, unknown>): Promise<boolean> =>
+    send(message, invokeTimeoutMs, (value) => typeof value === "boolean", { immediate: true }).then(
       (value) => value === true,
       () => false,
     );
@@ -833,20 +827,17 @@ function createManagedClient(options: AppClientOptions, shared: boolean): AppCli
         const table = options?.table;
         if (
           typeof table !== "string" ||
-          table.length !== 36 ||
           !/^[0-9a-f]{8}-[0-9a-f]{4}-[1-8][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/.test(table)
         )
           return false;
         const { history, record } = options;
-        return send(
-          { op: "host.openCollection", ...scope, table, history: history === true, record },
-          invokeTimeoutMs,
-          (value) => typeof value === "boolean",
-          { immediate: true },
-        ).then(
-          (value) => value === true,
-          () => false,
-        );
+        return pressHost({
+          op: "host.openCollection",
+          ...scope,
+          table,
+          history: history === true,
+          record,
+        });
       },
       async workSummary({ after }: { after: number }): Promise<WorkSummary> {
         if (!Number.isSafeInteger(after) || after < 0) throw new AppBackendError(400);
@@ -860,17 +851,7 @@ function createManagedClient(options: AppClientOptions, shared: boolean): AppCli
         ) as Promise<WorkSummary>;
       },
       openAccess(): Promise<boolean> {
-        return send(
-          { op: "host.openAccess" },
-          invokeTimeoutMs,
-          (value) => typeof value === "boolean",
-          {
-            immediate: true,
-          },
-        ).then(
-          (value) => value === true,
-          () => false,
-        );
+        return pressHost({ op: "host.openAccess" });
       },
       askAgent(input?: { text?: string }): Promise<AskAgentResult> {
         const text = input?.text;
@@ -893,12 +874,7 @@ function createManagedClient(options: AppClientOptions, shared: boolean): AppCli
       },
       openFile({ path }: { path: string }): Promise<boolean> {
         if (typeof path !== "string" || path === "") return Promise.resolve(false);
-        return send({ op: "host.openFile", path }, invokeTimeoutMs, (v) => typeof v === "boolean", {
-          immediate: true,
-        }).then(
-          (value) => value === true,
-          () => false,
-        );
+        return pressHost({ op: "host.openFile", path });
       },
       appUser(): Promise<{ user: AppUser | null } | null> {
         return send(
@@ -911,8 +887,8 @@ function createManagedClient(options: AppClientOptions, shared: boolean): AppCli
           () => null,
         );
       },
-      signIn: () => pressHost("host.signIn"),
-      signOut: () => pressHost("host.signOut"),
+      signIn: () => pressHost({ op: "host.signIn" }),
+      signOut: () => pressHost({ op: "host.signOut" }),
       dataset(alias: string): AppClient {
         const checked = assertDatasetAlias(alias);
         let scoped = scopedViews.get(checked);
@@ -1057,14 +1033,83 @@ export function useAppUser(): AppUserState {
   );
 }
 
-export interface DatasetQueryOptions {
+/**
+ * What the app's operations take and answer, by Collection alias, or `""` for the only one. dohc-dev fills it in
+ * from the Collections each time it builds the app. While it is empty, the hooks take any operation.
+ */
+export interface DatasetOperations {}
+
+type OperationNames<Alias> = Alias extends keyof DatasetOperations
+  ? keyof DatasetOperations[Alias] & string
+  : [keyof DatasetOperations] extends [never]
+    ? string
+    : "Add { dataset: alias } to choose one of the app's Collections";
+type ReadNames<Alias> = Alias extends keyof DatasetOperations
+  ? {
+      [Name in keyof DatasetOperations[Alias]]: DatasetOperations[Alias][Name] extends {
+        readonly readOnly: true;
+      }
+        ? Name
+        : never;
+    }[keyof DatasetOperations[Alias]] &
+      string
+  : OperationNames<Alias>;
+
+/** What one operation takes. */
+export type DatasetInput<Name extends OperationNames<Alias>, Alias extends string = ""> = Side<
+  Name,
+  Alias,
+  "input"
+>;
+/** What one operation answers, such as `DatasetOutput<"listTasks">["rows"][number]` for a row. */
+export type DatasetOutput<Name extends OperationNames<Alias>, Alias extends string = ""> = Side<
+  Name,
+  Alias,
+  "output"
+>;
+
+type Side<Name, Alias, Key extends string> = Alias extends keyof DatasetOperations
+  ? Name extends keyof DatasetOperations[Alias]
+    ? DatasetOperations[Alias][Name] extends Record<Key, infer Type>
+      ? Type
+      : unknown
+    : unknown
+  : unknown;
+
+// Whether a call takes any operation and gets the types it names itself. One that names them, such as
+// `useDatasetQuery<Row[]>("list")`, leaves `Name` a plain `string`. An operation or alias that is only known
+// when the app runs, such as a `string` or `list${string}`, can't be looked up either.
+type Open<Name extends string, Alias extends string> = [keyof DatasetOperations] extends [never]
+  ? true
+  : {} extends Record<Name, 1>
+    ? true
+    : {} extends Record<Alias, 1>
+      ? true
+      : false;
+type Operation<Name extends string, Alias extends string, Names> =
+  Open<Name, Alias> extends true ? string : Name extends Names ? Name : Names;
+type Known<Name extends string, Alias extends string, Key extends string, Own> =
+  Open<Name, Alias> extends true
+    ? Own
+    : unknown extends Side<Name, Alias, Key>
+      ? Own
+      : Side<Name, Alias, Key>;
+type AliasOf<Name extends string, Alias extends string> =
+  {} extends Record<Name, 1> ? string : Alias;
+
+/** An object with keys, not a list or text: `useDatasetPages` adds its cursor to the input. */
+interface Keyed {
+  readonly [Symbol.iterator]?: never;
+}
+
+export interface DatasetQueryOptions<Alias extends string = string> {
   readonly enabled?: boolean;
-  readonly dataset?: string;
+  readonly dataset?: Alias;
   readonly live?: boolean;
 }
 
-export interface DatasetMutationOptions {
-  readonly dataset?: string;
+export interface DatasetMutationOptions<Alias extends string = string> {
+  readonly dataset?: Alias;
 }
 
 export interface OutsideChanges {
@@ -1190,20 +1235,28 @@ const readAllPages: DatasetRead = async (target, operation, input, signal) => {
   }
 };
 
-export function useDatasetQuery<T = unknown>(
-  operation: string,
-  input?: unknown,
-  options?: DatasetQueryOptions,
-): DatasetQueryState<T> {
-  return useDatasetRead<T>(operation, input, options, readOnce);
+export function useDatasetQuery<
+  T = unknown,
+  Name extends string = string,
+  Alias extends string = "",
+>(
+  operation: Operation<Name, Alias, ReadNames<Alias>>,
+  input?: Known<Name, Alias, "input", unknown>,
+  options?: DatasetQueryOptions<AliasOf<Name, Alias>>,
+): DatasetQueryState<Known<Name, Alias, "output", T>> {
+  return useDatasetRead(operation, input, options, readOnce);
 }
 
-export function useDatasetPages<Page = unknown>(
-  operation: string,
-  input?: Readonly<Record<string, unknown>>,
-  options?: DatasetQueryOptions,
-): DatasetQueryState<readonly Page[]> {
-  return useDatasetRead<readonly Page[]>(operation, input, options, readAllPages);
+export function useDatasetPages<
+  Page = unknown,
+  Name extends string = string,
+  Alias extends string = "",
+>(
+  operation: Operation<Name, Alias, ReadNames<Alias>>,
+  input?: Extract<Known<Name, Alias, "input", Readonly<Record<string, unknown>>>, object> & Keyed,
+  options?: DatasetQueryOptions<AliasOf<Name, Alias>>,
+): DatasetQueryState<readonly Known<Name, Alias, "output", Page>[]> {
+  return useDatasetRead(operation, input, options, readAllPages);
 }
 
 function useDatasetRead<T>(
@@ -1252,7 +1305,6 @@ function useDatasetRead<T>(
     newest: number;
     out: Promise<unknown> | null;
   } | null>(null);
-  const generation = useRef(0);
   const liveRef = useRef(live);
   liveRef.current = live;
   const shownRef = useRef(state);
@@ -1338,7 +1390,6 @@ function useDatasetRead<T>(
       activeController?.abort();
       const controller = new AbortController();
       activeController = controller;
-      const token = ++generation.current;
       inFlight = true;
       if (!background) {
         retryDelay = 250;
@@ -1350,7 +1401,7 @@ function useDatasetRead<T>(
       }
       read(target, operation, parsedInput, controller.signal).then(
         (reply) => {
-          if (!alive || token !== generation.current || controller.signal.aborted) return;
+          if (controller.signal.aborted) return;
           inFlight = false;
           retryDelay = 250;
           currentRev = reply.revision;
@@ -1384,7 +1435,7 @@ function useDatasetRead<T>(
           }
         },
         (caught: unknown) => {
-          if (!alive || token !== generation.current || controller.signal.aborted) return;
+          if (controller.signal.aborted) return;
           inFlight = false;
           const error = caught instanceof AppBackendError ? caught : new AppBackendError(503);
           setState((current) =>
@@ -1482,9 +1533,24 @@ type RetainedSubmission = {
   readonly payloadJson: string;
 };
 
-export function useDatasetMutation<TInput = unknown, TResult = unknown>(
+export function useDatasetMutation<
+  TInput = unknown,
+  TResult = unknown,
+  Name extends string = string,
+  Alias extends string = "",
+>(
+  operation: Operation<Name, Alias, OperationNames<Alias>>,
+  options?: DatasetMutationOptions<AliasOf<Name, Alias>>,
+): DatasetMutationState<
+  Known<Name, Alias, "input", TInput>,
+  Known<Name, Alias, "output", TResult>
+> {
+  return useDatasetWrite(operation, options);
+}
+
+function useDatasetWrite<TInput, TResult>(
   operation: string,
-  options?: DatasetMutationOptions,
+  options: DatasetMutationOptions | undefined,
 ): DatasetMutationState<TInput, TResult> {
   const client = useApp();
   const datasetAlias = options?.dataset;
@@ -1499,15 +1565,6 @@ export function useDatasetMutation<TInput = unknown, TResult = unknown>(
   const nextAttemptId = useRef(1);
   const discardFloorByScope = useRef(new Map<string, number>());
   const inFlightRetries = useRef(new Map<number, Promise<InvokeReply<TResult>>>());
-  const mounted = useRef(true);
-
-  useEffect(() => {
-    mounted.current = true;
-    return () => {
-      mounted.current = false;
-    };
-  }, []);
-
   const updateRetainedForScope = useCallback(
     (
       targetScope: string,
@@ -1517,9 +1574,7 @@ export function useDatasetMutation<TInput = unknown, TResult = unknown>(
       const nextList = updater(existing);
       const nextMap = { ...retainedByScopeRef.current, [targetScope]: nextList };
       retainedByScopeRef.current = nextMap;
-      if (mounted.current) {
-        setRetainedByScope(nextMap);
-      }
+      setRetainedByScope(nextMap);
     },
     [],
   );
@@ -1527,20 +1582,7 @@ export function useDatasetMutation<TInput = unknown, TResult = unknown>(
   const execute = useCallback(
     async (submission: RetainedSubmission): Promise<InvokeReply<TResult>> => {
       const targetScope = submission.scopeKey;
-      let payload: unknown;
-      try {
-        payload = JSON.parse(submission.payloadJson);
-      } catch {
-        const badInput = new AppBackendError(400);
-        const floor = discardFloorByScope.current.get(targetScope) ?? 0;
-        if (mounted.current && submission.id >= floor) {
-          setErrorByScope((current) => ({ ...current, [targetScope]: badInput }));
-        }
-        updateRetainedForScope(targetScope, (current) =>
-          current.filter((item) => item.id !== submission.id),
-        );
-        throw badInput;
-      }
+      const payload: unknown = JSON.parse(submission.payloadJson);
       setInFlightByScope((current) => ({
         ...current,
         [targetScope]: (current[targetScope] ?? 0) + 1,
@@ -1560,7 +1602,7 @@ export function useDatasetMutation<TInput = unknown, TResult = unknown>(
         const backendError = caught instanceof AppBackendError ? caught : new AppBackendError(503);
         const floor = discardFloorByScope.current.get(targetScope) ?? 0;
         const eligible = submission.id >= floor;
-        if (mounted.current && eligible) {
+        if (eligible) {
           setErrorByScope((current) => ({ ...current, [targetScope]: backendError }));
         }
         if (backendError.uncertain && eligible) {
@@ -1574,12 +1616,10 @@ export function useDatasetMutation<TInput = unknown, TResult = unknown>(
         }
         throw backendError;
       } finally {
-        if (mounted.current) {
-          setInFlightByScope((current) => ({
-            ...current,
-            [targetScope]: Math.max(0, (current[targetScope] ?? 0) - 1),
-          }));
-        }
+        setInFlightByScope((current) => ({
+          ...current,
+          [targetScope]: Math.max(0, (current[targetScope] ?? 0) - 1),
+        }));
       }
     },
     [updateRetainedForScope],
@@ -1589,22 +1629,16 @@ export function useDatasetMutation<TInput = unknown, TResult = unknown>(
     async (input: TInput, idempotencyKey?: string) => {
       if (!target) {
         const badAlias = new AppBackendError(400);
-        if (mounted.current) {
-          setErrorByScope((current) => ({ ...current, [scopeKey]: badAlias }));
-        }
+        setErrorByScope((current) => ({ ...current, [scopeKey]: badAlias }));
         throw badAlias;
       }
       let payloadJson: string | undefined;
       try {
         payloadJson = input === undefined ? "{}" : JSON.stringify(input);
-      } catch {
-        payloadJson = undefined;
-      }
+      } catch {}
       if (payloadJson === undefined) {
         const badInput = new AppBackendError(400);
-        if (mounted.current) {
-          setErrorByScope((current) => ({ ...current, [scopeKey]: badInput }));
-        }
+        setErrorByScope((current) => ({ ...current, [scopeKey]: badInput }));
         throw badInput;
       }
       const submission: RetainedSubmission = {
@@ -1623,15 +1657,12 @@ export function useDatasetMutation<TInput = unknown, TResult = unknown>(
   const retainedForScope = retainedByScope[scopeKey] ?? [];
 
   const retry = useCallback(async () => {
-    const floor = discardFloorByScope.current.get(scopeKey) ?? 0;
-    const next = (retainedByScopeRef.current[scopeKey] ?? []).find((item) => item.id >= floor);
+    const next = retainedByScopeRef.current[scopeKey]?.[0];
     if (!next) return null;
     const active = inFlightRetries.current.get(next.id);
     if (active) return active;
     const promise = execute(next).finally(() => {
-      if (inFlightRetries.current.get(next.id) === promise) {
-        inFlightRetries.current.delete(next.id);
-      }
+      inFlightRetries.current.delete(next.id);
     });
     inFlightRetries.current.set(next.id, promise);
     return promise;
@@ -1639,9 +1670,6 @@ export function useDatasetMutation<TInput = unknown, TResult = unknown>(
 
   const discardPending = useCallback(() => {
     discardFloorByScope.current.set(scopeKey, nextAttemptId.current);
-    for (const item of retainedByScopeRef.current[scopeKey] ?? []) {
-      inFlightRetries.current.delete(item.id);
-    }
     updateRetainedForScope(scopeKey, () => []);
     setErrorByScope((current) => ({ ...current, [scopeKey]: null }));
   }, [scopeKey, updateRetainedForScope]);

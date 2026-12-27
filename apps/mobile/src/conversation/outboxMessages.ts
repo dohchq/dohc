@@ -124,7 +124,7 @@ function row(
   };
 }
 
-const here = (record: OutboxRecord, scope: OutboxScope & { readonly workspaceId: string }) =>
+export const here = (record: OutboxRecord, scope: OutboxScope & { readonly workspaceId: string }) =>
   owned(record, scope) && record.workspaceId === scope.workspaceId;
 
 /** Why the account's messages to a workspace, or to one stream or thread in it, wait, or null while none is held. */

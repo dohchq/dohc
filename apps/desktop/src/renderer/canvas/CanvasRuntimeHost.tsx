@@ -3,6 +3,7 @@ import {
   useEffect,
   useEffectEvent,
   useMemo,
+  useReducer,
   useRef,
   useState,
   useSyncExternalStore,
@@ -14,6 +15,7 @@ import {
   engineStoreRefusalSentence,
 } from "../../ipc/bridgeConstants";
 import type {
+  CloudSessionChangedEvent,
   DesktopUserSettingsResult,
   EngineStoreRefusal,
   ListWorkspaceFilesResult,
@@ -79,7 +81,12 @@ import { useActiveVersion, useBackToMain, type ActiveVersion } from "../shell/us
 import { useVersionRounds } from "../shell/useVersionRounds";
 import { useWorkLinkOpener } from "../shell/useWorkLinkOpener";
 import { reportInstallationFailure } from "../shell/installationNotices";
-import { usePrivateCopyReviews } from "../shell/usePrivateCopyReviews";
+import {
+  useWaitingActions,
+  useWaitingMerges,
+  type WaitingAnswer,
+} from "../shell/useWaitingAnswers";
+import type { ActionRequest } from "../../ipc/actionRequestOperations";
 import { useWorkspaceNotices, type WorkspaceNoticesHandle } from "../shell/WorkspaceNotices";
 import { toggleTheme } from "../theme";
 import { PrimaryButton, SecondaryButton } from "../ui/controls";
@@ -89,9 +96,12 @@ import type { AboutNotices } from "../workbench/AccessStatus";
 import type { AccessContext } from "../workbench/accessReason";
 import { isHistoryPaused } from "../workbench/EngineHistory";
 import type { RowOpen } from "../workbench/NoticeCenter";
+import { proposerName } from "../workbench/shareSubject";
 import type { OpenedShare, SharingFocus } from "../workbench/SharingView";
 import { WorkspaceSyncStatus } from "../workbench/WorkspaceSyncStatus";
 import { useWorkspaceQuery } from "../workspace/useWorkspaceQuery";
+import { AgentColorContext, saveAgentColor } from "../workbench/AgentColorPicker";
+import { AgentSettingsProvider } from "../workbench/AgentBadge";
 import { useWorkspaceSession } from "../workspace/workspaceSession";
 import { createActivityCoalescer } from "../workspaceActivityCoalescer";
 import type { CanvasAutomationFocus, TableFocus } from "./CanvasFileModal";
@@ -108,6 +118,7 @@ import {
   LazyCloudLogin,
   LazyConflictReviewDialog,
   LazyOpenSharedView,
+  LazyActionRequestDialog,
   LazyPrivateCopyReviewDialog,
   LazyProposalReviewDialog,
   LazyRelayShareDialog,
@@ -123,27 +134,6 @@ const SYNC_IDLE_POLL_MS = 15_000;
 const NO_PROPOSALS = [] as const;
 const NO_FILES: readonly WorkspaceFileEntry[] = [];
 const NO_FOLDERS: readonly string[] = [];
-
-function sameFiles(
-  a: readonly WorkspaceFileEntry[] | null,
-  b: readonly WorkspaceFileEntry[] | null,
-): boolean {
-  if (a === b) return true;
-  if (!a || !b || a.length !== b.length) return false;
-  for (let i = 0; i < a.length; i += 1) {
-    if (a[i]?.path !== b[i]?.path || a[i]?.kind !== b[i]?.kind) return false;
-  }
-  return true;
-}
-
-function sameStrings(a: readonly string[] | null, b: readonly string[] | null): boolean {
-  if (a === b) return true;
-  if (!a || !b || a.length !== b.length) return false;
-  for (let i = 0; i < a.length; i += 1) {
-    if (a[i] !== b[i]) return false;
-  }
-  return true;
-}
 
 // Main answers status as plain JSON, so equal text is an equal status.
 function sameJson(a: unknown, b: unknown): boolean {
@@ -198,7 +188,6 @@ export interface CanvasRuntimeHandle {
   openHomeFile: (path: string, heading?: HeadingTarget) => void;
   openSharePath: (path: string) => void;
   openShareTarget: (target: RelayShareTarget) => void;
-  openConflicts: () => void;
   openRebuildEngineStore: () => void;
   openNoticeTarget: (target: NoticeTarget) => void;
   openToEditFor: (path: string) => (() => void) | undefined;
@@ -216,7 +205,7 @@ export function CanvasRuntimeHost(props: {
   accountDeletion: AccountDeletion;
   sentNotices?: SentNotices;
   refreshWorkspaceRegistry: () => Promise<Workspace[]>;
-  onSwitchWorkspace?: (workspace: Workspace, target?: NoticeTarget) => void;
+  onSwitchWorkspace: (workspace: Workspace, target?: NoticeTarget) => void;
   ready: boolean;
   // Allows sync/engine-store status checks once workspace admission succeeded,
   // even if canvas chat discovery failed due to a refused engine store.
@@ -237,11 +226,13 @@ export function CanvasRuntimeHost(props: {
   const [folderWentMissing, setFolderWentMissing] = useState(false);
   const [syncSheetTab, setSyncSheetTab] = useState<CanvasSyncTab>("sync");
   const [sharingFocus, setSharingFocus] = useState<SharingFocus | null>(null);
-  const [historyModal, setHistoryModal] = useState<SelectedHistoryMoment | "timeline" | null>(null);
+  const [historyModal, setHistoryModal] = useState<
+    SelectedHistoryMoment | { momentId?: undefined; path: string } | "timeline" | null
+  >(null);
   const [homeFileModal, setHomeFileModal] = useState<string | null>(null);
   // A Notice's automation, for the ⚡ panel of the Collection file it opened.
   const [automationFocus, setAutomationFocus] = useState<CanvasAutomationFocus | null>(null);
-  const automationFocusSeq = useRef(0);
+  const fileFocusSeq = useRef(0);
   const [tableFocus, setTableFocus] = useState<(TableFocus & { path: string }) | null>(null);
   // Where a section link asked the open page to start. Each open replaces it.
   const [homeFileHeading, setHomeFileHeading] = useState<HeadingTarget | null>(null);
@@ -264,15 +255,11 @@ export function CanvasRuntimeHost(props: {
 
   const noticesRef = useRef<WorkspaceNoticesHandle | null>(null);
   const deskRef = useRef<CanvasDeskCallbacks | null>(null);
-  const refreshCloudStatusRef = useRef<(() => Promise<unknown>) | null>(null);
   const registerDesk = useCallback((desk: CanvasDeskCallbacks | null) => {
     deskRef.current = desk;
-    const active = desk?.hasActiveCanvas ?? false;
-    setHasActiveCanvas((prev) => (prev === active ? prev : active));
-    const nextFiles = desk?.files ?? null;
-    setDeskFiles((prev) => (sameFiles(prev, nextFiles) ? prev : nextFiles));
-    const nextFolders = desk?.folders ?? null;
-    setDeskFolders((prev) => (sameStrings(prev, nextFolders) ? prev : nextFolders));
+    setHasActiveCanvas(desk?.hasActiveCanvas ?? false);
+    setDeskFiles(desk?.files ?? null);
+    setDeskFolders(desk?.folders ?? null);
     setDeskCanvasTitles(desk?.canvasTitles);
   }, []);
 
@@ -371,8 +358,42 @@ export function CanvasRuntimeHost(props: {
     if (statusReady) void retrySyncStatus();
   }, [statusReady, retrySyncStatus]);
 
+  // A cleared failure can mean sync stopped. Refresh stale access
+  // only after this workspace completes another pass.
+  const [reconnects, reconnected] = useReducer((n: number) => n + 1, 0);
+  const outage = useRef<{ workspaceId: string; syncedAt: number | null } | null>(null);
+  useEffect(() => {
+    if (!ready || workspaceStopped || !syncStatus) {
+      outage.current = null;
+      return;
+    }
+    if (outage.current?.workspaceId !== workspaceId) outage.current = null;
+    if (stale) return;
+    const syncedAt = syncStatus.lastSyncedAtMs;
+    if (syncStatus.syncFailure) outage.current ??= { workspaceId, syncedAt };
+    else if (outage.current && syncedAt !== null && syncedAt !== outage.current.syncedAt) {
+      outage.current = null;
+      reconnected();
+    }
+  }, [ready, workspaceStopped, workspaceId, syncStatus, stale]);
+
   const [sourcesChanging, setSourcesChanging] = useState(false);
   const [listSession, setListSession] = useState({ ready: true, revision: 0 });
+  // The same account can renew its session without losing an open review.
+  // A different account must start without the previous proposals, even if
+  // the replacement list is slow or fails.
+  const proposalAccount = useRef<string | null | undefined>(undefined);
+  const [proposalRevision, resetProposals] = useReducer((n: number) => n + 1, 0);
+  const onSessionChange = useEffectEvent(({ phase, sessionKey }: CloudSessionChangedEvent) => {
+    const previous =
+      proposalAccount.current === undefined ? cloudStatus?.sessionKey : proposalAccount.current;
+    proposalAccount.current = sessionKey;
+    if (previous !== sessionKey) {
+      resetProposals();
+      closeDialog("proposalReview");
+    }
+    setListSession(({ revision }) => ({ ready: phase === "ready", revision: revision + 1 }));
+  });
   useEffect(() => {
     if (!statusReady) return;
     const coalescer = createActivityCoalescer(() => {
@@ -395,12 +416,14 @@ export function CanvasRuntimeHost(props: {
       }
       coalescer.schedule();
     });
-    const stopCloud = bridge().onCloudSessionChanged(({ phase }) => {
-      setListSession(({ revision }) => ({ ready: phase === "ready", revision: revision + 1 }));
+    const stopCloud = bridge().onCloudSessionChanged((event) => {
+      onSessionChange(event);
       coalescer.schedule();
     });
     return () => {
       coalescer.cancel();
+      // A retry can cancel the only pending callback that releases list reads.
+      setSourcesChanging(false);
       stopActivity();
       stopCloud();
     };
@@ -432,12 +455,26 @@ export function CanvasRuntimeHost(props: {
   ]);
 
   const proposalsQuery = useWorkspaceQuery(session, {
-    key: `share-proposals:${workspaceId}`,
+    key: `share-proposals:${workspaceId}:${proposalRevision}`,
     manual: true,
     load: () => bridge().listShareProposals({ workspaceId }),
   });
   const proposals = proposalsQuery.value?.proposals ?? NO_PROPOSALS;
-  const reloadProposals = proposalsQuery.retry;
+  const reloadProposals = listSession.ready ? proposalsQuery.retry : undefined;
+  const shareChangeNotices = useMemo(
+    () =>
+      ready && !workspaceStopped
+        ? proposals.map((proposal) => ({
+            proposalId: proposal.proposalId,
+            sender: proposerName(proposal),
+          }))
+        : [],
+    [ready, workspaceStopped, proposals],
+  );
+  const reviewChanges = useCallback(
+    (proposalId: string) => setDialog("proposalReview", proposalId),
+    [setDialog],
+  );
 
   // Imperative file listing query for useShareAfterSetup without adding a raw bridge read.
   const filesWaitersRef = useRef<
@@ -483,7 +520,7 @@ export function CanvasRuntimeHost(props: {
   const openSyncSheet = useCallback(
     (tab: CanvasSyncTab = "sync") => {
       setSyncSheetTab(tab);
-      setDialog("settings", (current) => current ?? { section: "cloud" });
+      setDialog("settings", (current) => current ?? {});
     },
     [setDialog],
   );
@@ -508,7 +545,7 @@ export function CanvasRuntimeHost(props: {
   // Lasts only while the Sync tab that asked for it is open, so leaving setup
   // never starts an upload later.
   const [signedInToSync, setSignedInToSync] = useState<number | null>(null);
-  const syncTabOpen = dialog.settings?.section === "cloud" && syncSheetTab === "sync";
+  const syncTabOpen = !!dialog.settings && syncSheetTab === "sync";
   useEffect(() => {
     if (!syncTabOpen) setSignedInToSync(null);
   }, [syncTabOpen]);
@@ -527,19 +564,36 @@ export function CanvasRuntimeHost(props: {
     setHomeFilesModal(null);
     setHomeFileHeading(heading ?? null);
     setTableFocus(null);
+    setAutomationFocus(null);
     setHomeFileModal(path);
   }, []);
+  const openTable = useCallback(
+    (path: string, tableId: string, historyDatasetId?: string) => {
+      if (stoppedRef.current) return false;
+      openHomeFile(path);
+      const seq = ++fileFocusSeq.current;
+      const history = historyDatasetId
+        ? {
+            datasetId: historyDatasetId,
+            onHandled: () => setTableFocus((current) => (current?.seq === seq ? null : current)),
+          }
+        : undefined;
+      setTableFocus({ path, tableId, seq, history });
+      return true;
+    },
+    [openHomeFile],
+  );
   const openAutomation = useCallback(
     (place: NoticeAutomationPlace, automationId: string, run: string | null, controls: boolean) => {
       if (stoppedRef.current) return;
       openHomeFile(place.path);
-      automationFocusSeq.current += 1;
+      fileFocusSeq.current += 1;
       setAutomationFocus({
         ...place,
         automationId,
         run,
         controls,
-        seq: automationFocusSeq.current,
+        seq: fileFocusSeq.current,
       });
     },
     [openHomeFile],
@@ -617,7 +671,7 @@ export function CanvasRuntimeHost(props: {
         });
         return;
       }
-      props.onSwitchWorkspace?.(workspace, workLinkTarget(message));
+      props.onSwitchWorkspace(workspace, workLinkTarget(message));
     },
     [props.onSwitchWorkspace, workspace],
   );
@@ -703,11 +757,9 @@ export function CanvasRuntimeHost(props: {
           "dohc cannot open automation controls from the canvas yet; opened its file instead.",
         );
       }
-      if (target.to === "privacy-settings") {
-        if (noticesRef.current?.openPrivacy) {
-          noticesRef.current.openPrivacy();
-          return Promise.resolve(null);
-        }
+      if (target.to === "privacy-settings" && noticesRef.current) {
+        noticesRef.current.openPrivacy();
+        return Promise.resolve(null);
       }
       if (target.to === "chat") {
         if (deskRef.current?.openChat) {
@@ -794,7 +846,6 @@ export function CanvasRuntimeHost(props: {
       openHomeHistory,
       openConflicts,
       openSyncSheet,
-      openConnectServer,
       openSharingDeclined,
       openAutomation,
       setDialog,
@@ -816,16 +867,24 @@ export function CanvasRuntimeHost(props: {
     readCloudStatusAgainIfBusy,
   } = useCloudPresence(workspaceId, onCloudStatusUnavailable, ready);
 
-  const openPrivateCopyReview = useCallback(
-    (reviewId: string) => setDialog("privateCopyReview", reviewId),
+  const answersHere = { session, workspaceId, ready: ready && !workspaceStopped };
+  const openMerge = useCallback(
+    ({ id }: WaitingAnswer) => setDialog("privateCopyReview", id),
     [setDialog],
   );
-  const privateCopyReviews = usePrivateCopyReviews({
-    session,
-    workspaceId,
-    ready: ready && !workspaceStopped,
-    open: openPrivateCopyReview,
+  const waitingMerges = useWaitingMerges({ ...answersHere, open: openMerge });
+  const openActionRequest = useCallback(
+    ({ request }: { request: ActionRequest }) => setDialog("actionRequest", request),
+    [setDialog],
+  );
+  const waitingActions = useWaitingActions({
+    ...answersHere,
+    open: openActionRequest,
   });
+  const waitingNotices = useMemo(
+    () => [...waitingMerges.notices, ...waitingActions.notices],
+    [waitingMerges.notices, waitingActions.notices],
+  );
 
   const { handle: notices, render: renderNotices } = useWorkspaceNotices({
     workspace,
@@ -836,6 +895,8 @@ export function CanvasRuntimeHost(props: {
     sessionKey: cloudStatus?.connected ? cloudStatus.sessionKey : null,
     ready,
     statusReads: liveStatusReads,
+    shareChangeNotices,
+    onReviewShareChanges: reviewChanges,
     sentNotices: props.sentNotices,
     refreshWorkspaceRegistry: props.refreshWorkspaceRegistry,
     onSwitchWorkspace: props.onSwitchWorkspace,
@@ -852,7 +913,7 @@ export function CanvasRuntimeHost(props: {
     onOpenSyncSettings: () => openSyncSheet("sync"),
     onSyncPaused: () => {
       refreshSyncStatus();
-      void refreshCloudStatusRef.current?.();
+      void refreshCloudStatus();
     },
     reviewingAccountDeletion: props.accountDeletion.reviewing,
     onChangePrivacy: changePrivacy,
@@ -868,20 +929,16 @@ export function CanvasRuntimeHost(props: {
         canvas: { id: shared.canvas, appsFor: shared.grantId },
       });
     },
-    privateCopyNotices: privateCopyReviews.notices,
+    waitingNotices,
     bellContainer: workspaceStopped ? null : bellSlot,
   });
   noticesRef.current = notices;
+  const setAgentColor = useMemo(
+    () => saveAgentColor(bridge(), workspaceId, notices.reportError),
+    [workspaceId, notices.reportError],
+  );
 
   homeServer.current = cloudStatus?.workspaceServerUrl;
-  useEffect(() => {
-    const ref = refreshCloudStatusRef;
-    ref.current = refreshCloudStatus;
-    return () => {
-      if (ref.current === refreshCloudStatus) ref.current = null;
-    };
-  }, [refreshCloudStatusRef, refreshCloudStatus]);
-
   useEffect(() => {
     if (!ready) return;
     return bridge().onWorkspaceActivity((event) => {
@@ -931,7 +988,7 @@ export function CanvasRuntimeHost(props: {
     if (!ready || workspaceStopped) return;
     const pull = () => {
       if (mountCount > 0) void notices.shareMounts.refreshShareMounts();
-      void reloadProposals();
+      void reloadProposals?.();
     };
     pull();
     const timer = setInterval(pull, SHARE_RELAY_POLL_MS);
@@ -1075,12 +1132,7 @@ export function CanvasRuntimeHost(props: {
     [shareAfterSetup.open],
   );
 
-  const openShareTarget = useCallback(
-    (target: RelayShareTarget) => {
-      shareAfterSetup.open(target);
-    },
-    [shareAfterSetup.open],
-  );
+  const openShareTarget = shareAfterSetup.open;
 
   const startShareSetup = useCallback(
     (target: RelayShareTarget) => {
@@ -1109,10 +1161,31 @@ export function CanvasRuntimeHost(props: {
       );
   }, [notices.reportError]);
 
+  const noticeSession = useRef(session);
+  noticeSession.current = session;
+  function reportStopError(
+    message: string,
+    cause: unknown,
+    retry: (() => void) | null,
+    identity: string,
+  ) {
+    const dismiss = () => {
+      void stopAndRestore.dismiss(identity).catch((error: unknown) => {
+        if (!stoppedRef.current && session === noticeSession.current)
+          notices.reportError(
+            "dohc could not dismiss Stop and restore progress.",
+            error,
+            dismiss,
+            undefined,
+            identity,
+          );
+      });
+    };
+    notices.reportError(message, cause, retry, undefined, identity, false, dismiss);
+  }
   const stopAndRestore = useStopAndRestore(workspaceId, {
     ready: ready && !workspaceStopped,
-    onError: (fallback, error, retry, identity) =>
-      notices.reportError(fallback, error, retry, undefined, identity),
+    onError: reportStopError,
   });
 
   // Application menu commands, heard through one subscription.
@@ -1135,18 +1208,13 @@ export function CanvasRuntimeHost(props: {
           notices.reportOpenFolderFailure(cause, folder, openNext),
         ).then((next) => {
           if (!next) return;
-          if (props.onSwitchWorkspace) props.onSwitchWorkspace(next);
-          else void bridge().openWorkspaceWindow({ workspaceId: next.workspaceId });
+          props.onSwitchWorkspace(next);
         });
       };
       openNext();
       return;
     }
     if (command === "close-tab") {
-      if (engineRebuild) {
-        if (engineRebuild.phase !== "moving") setEngineRebuild(null);
-        return;
-      }
       // ⌘W closes an open menu, then the topmost panel, such as a
       // confirmation over a dialog, then an expanded widget, and only then
       // the window.
@@ -1155,24 +1223,12 @@ export function CanvasRuntimeHost(props: {
         stopAndRestore.close();
         return;
       }
-      if (dialog.openShare) {
-        closeDialog("openShare");
-        return;
-      }
       if (dialog.proposalReview) {
         closeDialog("proposalReview");
         return;
       }
       if (dialog.conflictReview) {
         closeDialog("conflictReview");
-        return;
-      }
-      if (dialog.share) {
-        closeDialog("share");
-        return;
-      }
-      if (dialog.cloud) {
-        closeCloudSignIn();
         return;
       }
       if (dialog.settings) {
@@ -1243,11 +1299,7 @@ export function CanvasRuntimeHost(props: {
         }),
       signedInToSync,
       onSignedInToSyncTaken: () => setSignedInToSync(null),
-      signInExpired: syncStatus?.state === "sign-in-expired",
-      notOnServer: syncStatus?.syncFailure?.cause === "workspace-unavailable",
       syncStatus,
-      protectedFiles: syncStatus?.protectedFiles,
-      protectedFilesConfirmed: syncStatus?.protectedFilesConfirmed,
       onSignInAgain: openSignInAgain,
       onError: (error: import("../shell/connectionNotices").ConnectionErrorReport) => {
         notices.reportFailure({
@@ -1305,6 +1357,7 @@ export function CanvasRuntimeHost(props: {
         openSyncSheet("sharing");
       },
       sharing: dialog.share !== undefined,
+      reconnects,
     }),
     [
       cloudStatus,
@@ -1314,19 +1367,14 @@ export function CanvasRuntimeHost(props: {
       openConnectServer,
       openSharePath,
       setSharingFocus,
+      reconnects,
       dialog.share,
     ],
   );
 
   const aboutNotices = useMemo<AboutNotices>(
     () => ({
-      report: (failure) =>
-        notices.reportFailure({
-          identity: failure.identity,
-          message: failure.message,
-          cause: failure.cause,
-          retry: failure.retry,
-        }),
+      report: notices.reportFailure,
       clear: notices.clearIdentity,
     }),
     [notices.reportFailure, notices.clearIdentity],
@@ -1417,8 +1465,8 @@ export function CanvasRuntimeHost(props: {
               if (failed) return openHomeFile(collectionFile(failed.collectionPath));
               if (openSavedChanges) {
                 const { path, tableId } = openSavedChanges;
-                openHomeFile(path);
-                return setTableFocus({ path, tableId, seq: Date.now() });
+                openTable(path, tableId);
+                return;
               }
               tables.showTableChanges(workspaceId);
               notices.openNotices();
@@ -1446,6 +1494,7 @@ export function CanvasRuntimeHost(props: {
       openSavedChanges?.tableId,
       workspaceId,
       openHomeFile,
+      openTable,
       notices.syncFailureNotice.retry,
       syncStatus,
       notices.failedSaves,
@@ -1483,7 +1532,6 @@ export function CanvasRuntimeHost(props: {
       openSyncSettings: () => {
         setSyncSheetTab("sync");
         setDialog("settings", {
-          section: "cloud",
           fromCanvasSettings: true,
         });
       },
@@ -1492,7 +1540,6 @@ export function CanvasRuntimeHost(props: {
       openHomeFile,
       openSharePath,
       openShareTarget,
-      openConflicts,
       openRebuildEngineStore,
       openNoticeTarget: (target) => {
         const controller = new AbortController();
@@ -1535,7 +1582,6 @@ export function CanvasRuntimeHost(props: {
       openHomeFile,
       openSharePath,
       openShareTarget,
-      openConflicts,
       openRebuildEngineStore,
       openNoticeTarget,
       openToEditFor,
@@ -1559,41 +1605,41 @@ export function CanvasRuntimeHost(props: {
     shareAfterSetup.cancel();
     void refreshCloudStatus();
   }
-  const syncSheet =
-    dialog.settings?.section === "cloud" ? (
-      <LazyCanvasSyncSheet
-        workspaceId={workspaceId}
-        tab={syncSheetTab}
-        onTabChange={setSyncSheetTab}
-        sharingFocus={sharingFocus}
-        onSharingFocused={() => setSharingFocus(null)}
-        cloud={cloudSettings}
-        agents={props.settings?.settings.agents}
-        accessContext={accessContext}
-        aboutNotices={aboutNotices}
-        conflictCount={syncStatus?.state === "conflict" ? (syncStatus.conflictCount ?? 0) : null}
-        onReviewConflicts={openConflicts}
-        proposals={proposals}
-        onReviewChanges={(proposalId) => setDialog("proposalReview", proposalId)}
-        mounts={notices.shareMounts.shareMounts}
-        onMountsChanged={() => void notices.shareMounts.reloadShareMounts()}
-        onUnmount={(path) => notices.shareMounts.unmountShare(path)}
-        shareRemovals={notices.shareRemovalNotices}
-        sharesRevision={notices.sharesRevision}
-        reportError={(fallback, error, retry, identity) =>
-          notices.reportError(fallback, error, retry, undefined, identity)
-        }
-        onShare={openShareTarget}
-        onOpenShare={({ shareId, shareCode, share }: OpenedShare) => {
-          setDialog("openShare", {
-            resolvedShare: { shareId, shareCode, share },
-            level: shareLevel(share),
-            path: null,
-          });
-        }}
-        onClose={embedded ? undefined : closeSync}
-      />
-    ) : null;
+  const syncSheet = dialog.settings ? (
+    <LazyCanvasSyncSheet
+      workspaceId={workspaceId}
+      tab={syncSheetTab}
+      onTabChange={setSyncSheetTab}
+      sharingFocus={sharingFocus}
+      onSharingFocused={() => setSharingFocus(null)}
+      cloud={cloudSettings}
+      agents={props.settings?.settings.agents}
+      accessContext={accessContext}
+      aboutNotices={aboutNotices}
+      conflictCount={syncStatus?.state === "conflict" ? (syncStatus.conflictCount ?? 0) : null}
+      onReviewConflicts={openConflicts}
+      proposals={proposals}
+      notSentWhileOpen={syncStatus?.notSentWhileOpen ?? []}
+      onReviewChanges={reviewChanges}
+      mounts={notices.shareMounts.shareMounts}
+      onMountsChanged={() => void notices.shareMounts.reloadShareMounts()}
+      onUnmount={(path) => notices.shareMounts.unmountShare(path)}
+      shareRemovals={notices.shareRemovalNotices}
+      sharesRevision={notices.sharesRevision}
+      reportError={(fallback, error, retry, identity) =>
+        notices.reportError(fallback, error, retry, undefined, identity)
+      }
+      onShare={openShareTarget}
+      onOpenShare={({ shareId, shareCode, share }: OpenedShare) => {
+        setDialog("openShare", {
+          resolvedShare: { shareId, shareCode, share },
+          level: shareLevel(share),
+          path: null,
+        });
+      }}
+      onClose={embedded ? undefined : closeSync}
+    />
+  ) : null;
 
   useEffect(() => {
     let bareModalObserver: MutationObserver | null = null;
@@ -1601,16 +1647,11 @@ export function CanvasRuntimeHost(props: {
       bareModalObserver?.disconnect();
       bareModalObserver = null;
     };
-    const syncModalAttr = () => {
-      const open = hasBlockingModal();
-      document.documentElement.toggleAttribute("data-modal-open", open);
-      if (!open) disconnectBareObserver();
-    };
     const watchBareModals = () => {
-      syncModalAttr();
       const bare = document.querySelector<HTMLElement>(
         `${MODAL_SELECTOR}:not([data-dohc-modal="true"] *)`,
       );
+      document.documentElement.toggleAttribute("data-modal-open", !!bare || hasBlockingModal());
       if (!bare) {
         disconnectBareObserver();
         return;
@@ -1619,15 +1660,7 @@ export function CanvasRuntimeHost(props: {
         // Observe document.body only while a bare non-Overlay modal is mounted
         // so removing an ancestor (e.g. closing a card with IconPicker open)
         // still clears data-modal-open immediately.
-        bareModalObserver = new MutationObserver(() => {
-          const remaining = document.querySelector<HTMLElement>(
-            `${MODAL_SELECTOR}:not([data-dohc-modal="true"] *)`,
-          );
-          if (!remaining) {
-            disconnectBareObserver();
-            syncModalAttr();
-          }
-        });
+        bareModalObserver = new MutationObserver(watchBareModals);
         bareModalObserver.observe(document.body, {
           childList: true,
           subtree: true,
@@ -1692,6 +1725,7 @@ export function CanvasRuntimeHost(props: {
       retryHeldCapture: (path: string) => void retryHeldCapture(path),
       historyEnabled: facts.history,
       openMomentDiff: (momentId: string, path: string) => openHomeHistory({ momentId, path }),
+      openTable,
       markNotices: aboutNotices,
     };
   }, [
@@ -1699,25 +1733,74 @@ export function CanvasRuntimeHost(props: {
     fileViewFacts,
     retryRefusedPage,
     retryHeldCapture,
+    openTable,
     openHomeHistory,
     aboutNotices,
   ]);
 
+  // The file whose History a conflict's question opened. That History is drawn
+  // above the question, so it offers nothing that would open below it.
+  const askedPath =
+    historyModal && historyModal !== "timeline" && historyModal.momentId === undefined
+      ? historyModal.path
+      : null;
+  const historyDialog =
+    !workspaceStopped && historyModal ? (
+      <LazyCanvasHomeHistoryModal
+        workspaceId={workspaceId}
+        filePath={askedPath}
+        initialMoment={historyModal === "timeline" || !historyModal.momentId ? null : historyModal}
+        {...(askedPath === null
+          ? {
+              onShowCanvas: hasActiveCanvas
+                ? () => {
+                    setHistoryModal(null);
+                    deskRef.current?.openCanvasHistory();
+                  }
+                : undefined,
+              onOpenFile: openHomeFile,
+              onOpenCollectionHistory: (path: string, tableId: string, datasetId: string) => {
+                if (openTable(path, tableId, datasetId)) setHistoryModal(null);
+              },
+              onStopAndRestore: stopAndRestore.open,
+              onUndoAgentRun: historyCanUndo ? undoAgentRunFromHistory : undefined,
+              onUndoRestoreBatch: historyCanUndo ? undoRestoreBatch : undefined,
+            }
+          : {})}
+        paused={isHistoryPaused(syncStatus)}
+        beginLineageOperation={beginLineageOperation}
+        onRestored={(momentId) => {
+          notices.onHistoryRestored(momentId);
+          onWorkspaceStateChanged();
+        }}
+        onError={(fallback, error, retry, identity, path) => {
+          if (path && notices.onRestoreRefused(path, error)) return;
+          notices.reportError(fallback, error, retry ?? null, undefined, identity);
+        }}
+        onSettled={notices.clearIdentity}
+        onClose={() => setHistoryModal(null)}
+      />
+    ) : null;
+
   return renderNotices(
     <FileViewHostProvider value={fileViewHost}>
       <div inert={workspaceStopped || undefined} className="relative isolate z-0 h-full w-full">
-        {props.children(
-          embedded
-            ? {
-                ...runtime,
-                syncSettings: {
-                  content: syncSheet,
-                  close: closeSync,
-                  covered: Object.keys(dialog).some((kind) => kind !== "settings"),
-                },
-              }
-            : runtime,
-        )}
+        <AgentSettingsProvider settings={props.settings?.settings ?? null}>
+          <AgentColorContext.Provider value={setAgentColor}>
+            {props.children(
+              embedded
+                ? {
+                    ...runtime,
+                    syncSettings: {
+                      content: syncSheet,
+                      close: closeSync,
+                      covered: Object.keys(dialog).some((kind) => kind !== "settings"),
+                    },
+                  }
+                : runtime,
+            )}
+          </AgentColorContext.Provider>
+        </AgentSettingsProvider>
       </div>
 
       {storeUpdateRefusal ? (
@@ -1726,7 +1809,6 @@ export function CanvasRuntimeHost(props: {
           refusal={storeUpdateRefusal}
           detail={syncStatus?.engineStoreRefusedDetail}
           update={notices.desktopUpdate}
-          onRunUpdate={notices.desktopUpdate.run}
           onManageWorkspaces={manageWorkspaces}
         />
       ) : folderMissing || folderUnreadable ? (
@@ -1800,36 +1882,7 @@ export function CanvasRuntimeHost(props: {
         />
       ) : null}
 
-      {!workspaceStopped && historyModal ? (
-        <LazyCanvasHomeHistoryModal
-          workspaceId={workspaceId}
-          onShowCanvas={
-            hasActiveCanvas
-              ? () => {
-                  setHistoryModal(null);
-                  deskRef.current?.openCanvasHistory();
-                }
-              : undefined
-          }
-          initialMoment={historyModal === "timeline" ? null : historyModal}
-          paused={isHistoryPaused(syncStatus)}
-          beginLineageOperation={beginLineageOperation}
-          onRestored={(momentId) => {
-            notices.onHistoryRestored(momentId);
-            onWorkspaceStateChanged();
-          }}
-          onOpenFile={openHomeFile}
-          onStopAndRestore={stopAndRestore.open}
-          onUndoAgentRun={historyCanUndo ? undoAgentRunFromHistory : undefined}
-          onUndoRestoreBatch={historyCanUndo ? undoRestoreBatch : undefined}
-          onError={(fallback, error, retry, identity, path) => {
-            if (path && notices.onRestoreRefused(path, error)) return;
-            notices.reportError(fallback, error, retry ?? null, undefined, identity);
-          }}
-          onSettled={notices.clearIdentity}
-          onClose={() => setHistoryModal(null)}
-        />
-      ) : null}
+      {askedPath === null ? historyDialog : null}
 
       {!workspaceStopped && agentRunUndo ? (
         <LazyAgentRunUndoDialog
@@ -1907,19 +1960,23 @@ export function CanvasRuntimeHost(props: {
       {dialog.conflictReview ? (
         <LazyConflictReviewDialog
           workspaceId={workspaceId}
+          covered={askedPath !== null}
           onError={(message, cause) => notices.reportError(message, cause)}
           beginLineageOperation={beginLineageOperation}
           onWorkspaceStateChanged={onWorkspaceStateChanged}
+          onOpenHistory={(path) => setHistoryModal({ path })}
           onClose={() => closeDialog("conflictReview")}
         />
       ) : null}
+
+      {askedPath === null ? null : historyDialog}
 
       {dialog.proposalReview ? (
         <LazyProposalReviewDialog
           workspaceId={workspaceId}
           proposalId={dialog.proposalReview}
           onSettled={() => {
-            void reloadProposals();
+            void reloadProposals?.();
             onWorkspaceStateChanged();
           }}
           onClose={() => closeDialog("proposalReview")}
@@ -1931,7 +1988,7 @@ export function CanvasRuntimeHost(props: {
           key={dialog.privateCopyReview}
           workspaceId={workspaceId}
           reviewId={dialog.privateCopyReview}
-          waiting={privateCopyReviews.isWaiting(dialog.privateCopyReview)}
+          waiting={waitingMerges.isWaiting(dialog.privateCopyReview)}
           onMerged={(message) =>
             notices.showSuccess(message, undefined, undefined, {
               label: "Open History",
@@ -1940,6 +1997,18 @@ export function CanvasRuntimeHost(props: {
           }
           onFailed={(message) => notices.reportFailure({ message })}
           onClose={() => closeDialog("privateCopyReview")}
+        />
+      ) : null}
+
+      {dialog.actionRequest ? (
+        <LazyActionRequestDialog
+          key={dialog.actionRequest.requestId}
+          workspaceId={workspaceId}
+          request={dialog.actionRequest}
+          waiting={waitingActions.isWaiting(dialog.actionRequest.requestId)}
+          onRan={(message) => notices.showSuccess(message)}
+          onFailed={(message) => notices.reportFailure({ message })}
+          onClose={() => closeDialog("actionRequest")}
         />
       ) : null}
 
@@ -1964,15 +2033,7 @@ export function CanvasRuntimeHost(props: {
                           ? ({ to: "file", path: openShare.path } as const)
                           : undefined))
                       : undefined;
-                  if (props.onSwitchWorkspace) {
-                    props.onSwitchWorkspace(opened, target);
-                    return;
-                  }
-                  void bridge()
-                    .openWorkspaceWindow({ workspaceId: opened.workspaceId })
-                    .catch((error: unknown) =>
-                      notices.reportError("dohc could not open the shared view.", error),
-                    );
+                  props.onSwitchWorkspace(opened, target);
                 }}
                 mountInto={{
                   workspaceId,
@@ -2010,13 +2071,7 @@ export function CanvasRuntimeHost(props: {
             stopAndRestore.close();
             openHomeFile(path);
           }}
-          onOpenCollection={(path) => {
-            stopAndRestore.close();
-            openHomeFile(path);
-          }}
-          onError={(fallback, error, retry, identity) =>
-            notices.reportError(fallback, error, retry, undefined, identity)
-          }
+          onError={reportStopError}
           onSettled={notices.clearIdentity}
         />
       ) : null}
@@ -2024,7 +2079,7 @@ export function CanvasRuntimeHost(props: {
       {engineRebuild ? (
         <Overlay
           onClose={() => {
-            if (engineRebuild?.phase !== "moving") setEngineRebuild(null);
+            if (engineRebuild.phase !== "moving") setEngineRebuild(null);
           }}
           panelProps={{
             "data-testid": "engine-rebuild-dialog",
@@ -2092,14 +2147,7 @@ export function CanvasRuntimeHost(props: {
                   <PrimaryButton
                     data-testid="engine-rebuild-confirm"
                     disabled={engineRebuild.phase === "moving"}
-                    onClick={() => {
-                      if (
-                        engineRebuild &&
-                        (engineRebuild.phase === "confirm" || engineRebuild.phase === "moving")
-                      ) {
-                        void confirmEngineRebuild(engineRebuild.refusal);
-                      }
-                    }}
+                    onClick={() => void confirmEngineRebuild(engineRebuild.refusal)}
                   >
                     {engineRebuild.phase === "moving" ? "Moving…" : "Move and rebuild"}
                   </PrimaryButton>

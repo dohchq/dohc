@@ -1,8 +1,9 @@
+import { claimRelayWorkspace } from "./relayPeer";
 import { expect, type Locator, type Page } from "@playwright/test";
 import { mkdir, writeFile } from "node:fs/promises";
 import { dirname, isAbsolute, join } from "node:path";
 import { normalizeAbsolutePath } from "@dohc/workspace-core";
-import { DEFAULT_WORKSPACE_SETTINGS } from "../../src/workspaces/workspaceSettings";
+import type { WorkspaceSummary } from "../../src/ipc/bridgeContract";
 import { canonicalWorkspaceRoot } from "../../src/workspaces/createWorkspaceFolder";
 import { createTestScratch, removeTestScratch } from "../../src/workspaces/testTemp";
 import { waitForPaintedFrames } from "./desktopApp";
@@ -21,13 +22,6 @@ export interface CloseableDesktop {
 export interface WorkspaceFileWrite {
   path: string;
   contents: string | Uint8Array;
-}
-
-export interface WorkspaceSummary {
-  workspaceId: string;
-  rootPath: string;
-  kind: "personal" | "shared" | "cloud-only";
-  mode: "local-first" | "cloud-first-local-copy" | "cloud-only";
 }
 
 export async function createTempWorkspace(): Promise<TempWorkspace> {
@@ -89,32 +83,6 @@ function assertSafeRelativePath(path: string): void {
   }
 }
 
-// Seeds .dohc/local/settings.local.json before launch so a spec can set
-// per-workspace settings without driving the settings UI. Built FROM
-// DEFAULT_WORKSPACE_SETTINGS (the strict schema's canonical default) so the
-// seed can never drift from the shape the app parses.
-export async function seedWorkspaceSettings(
-  workspace: Pick<TempWorkspace, "rootPath">,
-  overrides: {
-    files?: Partial<(typeof DEFAULT_WORKSPACE_SETTINGS)["files"]>;
-  } = {},
-): Promise<void> {
-  const settings = {
-    ...DEFAULT_WORKSPACE_SETTINGS,
-    files: {
-      ...DEFAULT_WORKSPACE_SETTINGS.files,
-      ...overrides.files,
-    },
-  };
-  // The engine's first open takes this folder and makes it private.
-  const dir = join(workspace.rootPath, ".dohc", "local");
-  await mkdir(dir, { recursive: true });
-  // dohc reads a settings file only if no other user can write it.
-  await writeFile(join(dir, "settings.local.json"), `${JSON.stringify(settings, null, 2)}\n`, {
-    mode: 0o600,
-  });
-}
-
 // Seeds.dohc/manifest.json with a known workspace id before launch so a
 // spec can pre-populate per-workspace state (engine.db moments, chats) that
 // the app will adopt — createWorkspaceFolder preserves an existing manifest's
@@ -162,8 +130,6 @@ export async function seedWorkspaceRegistry(
       serverUrl: string;
       ownerUserId: string;
     };
-    // Mount records as the registry stores them (`ShareMountRecord`).
-    shareMounts?: ReadonlyArray<Record<string, unknown>>;
   }>,
 ): Promise<void> {
   await mkdir(workspace.homeDir, { recursive: true });
@@ -179,7 +145,6 @@ export async function seedWorkspaceRegistry(
           rootPath: normalizeAbsolutePath(entry.rootPath),
           ...SEEDED_WORKSPACE_SHAPE,
           ...(entry.remote ? { remote: entry.remote } : {}),
-          ...(entry.shareMounts ? { shareMounts: entry.shareMounts } : {}),
         })),
       },
       null,
@@ -220,6 +185,32 @@ export async function seedCloudCredentials(
   );
 }
 
+// Single-workspace owners only. Claim directly, even when the desktop connects through a proxy.
+export async function seedSyncedOwner(
+  workspace: TempWorkspace,
+  {
+    baseUrl,
+    serverUrl = baseUrl,
+    userId,
+    workspaceId,
+    email,
+  }: {
+    baseUrl: string;
+    serverUrl?: string;
+    userId: string;
+    workspaceId: string;
+    email?: string;
+  },
+): Promise<void> {
+  const token = `test:${userId}`;
+  await claimRelayWorkspace({ baseUrl, token, workspaceId });
+  await seedWorkspaceManifest(workspace, workspaceId);
+  await seedWorkspaceRegistry(workspace, [
+    { workspaceId, rootPath: workspace.rootPath, remote: { serverUrl, ownerUserId: userId } },
+  ]);
+  await seedCloudCredentials(workspace, { serverUrl, relayUrl: serverUrl, userId, token, email });
+}
+
 export async function writeWorkspaceFiles(
   workspace: Pick<TempWorkspace, "rootPath">,
   files: WorkspaceFileWrite[],
@@ -240,10 +231,6 @@ function cssString(value: string): string {
     .replace(/\t/g, "\\9 ")
     .replace(/\f/g, "\\c ")
     .replace(/"/g, '\\"')}"`;
-}
-
-export function explorerRow(page: Page, path: string) {
-  return page.locator(`[data-testid="tree-row"][data-path=${cssString(path)}]`);
 }
 
 /**
@@ -268,6 +255,15 @@ export async function chooseJoinFolder(page: Page): Promise<void> {
   const chip = page.getByTestId("join-choose-folder");
   await chip.click();
   await expect(chip).toHaveAttribute("title", /.+/);
+}
+
+export async function joinByCode(page: Page, workspaceId: string, relayUrl: string) {
+  await page.getByTestId("first-run-join-synced").click();
+  await page.getByRole("button", { name: "Use a workspace code" }).click();
+  await page.getByTestId("join-sync-code").fill(`dohc-sync:${workspaceId}:${relayUrl}`);
+  await chooseJoinFolder(page);
+  await page.getByTestId("join-workspace-start").click();
+  await waitForWorkspaceReady(page);
 }
 
 export async function waitForWorkspaceReady(page: Page): Promise<void> {
@@ -317,6 +313,22 @@ export async function openCanvasSettings(page: Page): Promise<Locator> {
   return dialog;
 }
 
+export async function openShareFromFirstRun(
+  page: Page,
+  code: string,
+  timeout = 60_000,
+): Promise<void> {
+  await page.getByTestId("first-run-open-share").click();
+  await expect(page.getByTestId("open-shared-view")).toBeVisible();
+  await page.getByTestId("open-share-code").fill(code);
+  const start = page.getByTestId("open-share-start");
+  await expect(start).toBeEnabled({ timeout: 30_000 });
+  await start.click();
+  const view = page.getByTestId("shared-workspace-view");
+  await expect(view).toBeVisible({ timeout });
+  await expect(view).toHaveAttribute("data-ready", "true", { timeout });
+}
+
 export async function openCanvasSyncSettings(page: Page): Promise<Locator> {
   const sheet = page.getByTestId("canvas-sync-sheet");
   if (!(await sheet.isVisible())) {
@@ -362,14 +374,6 @@ export async function showReceivedShares(page: Page): Promise<Locator> {
   await sheet.getByTestId("canvas-sharing-tab").click();
   await sheet.getByTestId("sharing-lane-received").click();
   return sheet;
-}
-
-// A received share's row in the Sharing tab, by the name it shows.
-export function receivedShareRow(page: Page, name: string): Locator {
-  return page
-    .getByTestId("canvas-sync-sheet")
-    .getByTestId("sharing-received-row")
-    .filter({ hasText: name });
 }
 
 export async function openHomeFilesModal(page: Page): Promise<Locator> {
@@ -459,13 +463,7 @@ export async function activeWorkspace(page: Page, rootPath: string): Promise<Wor
   // form. Scratch roots can lead through links (macOS /tmp, Windows 8.3 names).
   const expected = canonicalWorkspaceRoot(rootPath);
   const workspace = await page.waitForFunction(async (expectedRootPath) => {
-    const api = (
-      window as unknown as {
-        dohcDesktop?: {
-          getWorkspaceRegistry(): Promise<{ workspaces: WorkspaceSummary[] }>;
-        };
-      }
-    ).dohcDesktop;
+    const api = window.dohcDesktop;
     if (!api) return null;
     const registry = await api.getWorkspaceRegistry();
     return registry.workspaces.find((entry) => entry.rootPath === expectedRootPath) ?? null;
@@ -481,111 +479,21 @@ export async function waitForWorkspaceFile(
   path: string,
 ): Promise<void> {
   assertSafeRelativePath(path);
-  await page.waitForFunction(
-    async ({ expectedPath, id }) => {
-      const api = (
-        window as unknown as {
-          dohcDesktop?: {
-            listWorkspaceFiles(payload: { workspaceId: string }): Promise<{
-              files: Array<{ path: string }>;
-              folders?: string[];
-            }>;
-          };
-        }
-      ).dohcDesktop;
-      if (!api) return false;
-      const result = await api.listWorkspaceFiles({ workspaceId: id });
-      return (
-        result.files.some((file) => file.path === expectedPath) ||
-        (result.folders ?? []).includes(expectedPath)
-      );
-    },
-    { expectedPath: path, id: workspaceId },
-  );
-}
-
-function ancestorsOf(path: string): string[] {
-  const segments = path.split("/");
-  return segments.slice(0, -1).map((_, index) => segments.slice(0, index + 1).join("/"));
-}
-
-export async function revealExplorerPath(page: Page, path: string): Promise<void> {
-  assertSafeRelativePath(path);
-  await openExplorerView(page);
-  for (const folder of ancestorsOf(path)) {
-    const row = explorerRow(page, folder);
-    await expect(row).toBeVisible();
-    if ((await row.getAttribute("aria-expanded")) !== "true") {
-      await row.getByTestId("tree-row-chevron").click();
-    }
-  }
-  await expect(explorerRow(page, path)).toBeVisible();
-}
-
-// Opens one of the left sidebar panels from the activity rail (idempotent).
-async function openRailPanel(
-  page: Page,
-  view: "explorer" | "history" | "sharing",
-): Promise<Locator> {
-  const button = page.getByTestId(`activity-${view}`);
-  if ((await button.getAttribute("aria-pressed")) !== "true") {
-    await button.click();
-  }
-  await expect(button).toHaveAttribute("aria-pressed", "true");
-  const panel = page.getByTestId("side-panel");
-  await expect(panel).toBeVisible();
-  return panel;
-}
-
-// Shows the sidebar's workspace tree, Pinned, Apps and Collections.
-export async function openExplorerView(page: Page): Promise<void> {
-  await openRailPanel(page, "explorer");
-  await expect(page.getByTestId("file-tree")).toBeVisible();
-}
-
-// Opens the workspace's History sidebar panel.
-export async function openHistoryView(page: Page): Promise<Locator> {
-  return openRailPanel(page, "history");
-}
-
-// Opens the workspace's Sharing sidebar panel.
-export async function openSharingView(page: Page): Promise<Locator> {
-  await openRailPanel(page, "sharing");
-  const view = page.getByTestId("sharing-view");
-  await expect(view).toBeVisible();
-  return view;
-}
-
-// Opens Settings from the activity rail (idempotent) and returns its dialog.
-export async function openSettings(page: Page): Promise<Locator> {
-  const dialog = page.getByTestId("settings-dialog");
-  if (!(await dialog.isVisible())) {
-    await page.getByTestId("activity-settings").click();
-  }
-  await expect(dialog).toBeVisible();
-  return dialog;
-}
-
-// Opens the right-hand About rail — the active file's chats, history and
-// access (idempotent: the rail's visibility persists in ui-state, so a
-// relaunch may restore it already open).
-export async function openAboutPanel(page: Page): Promise<void> {
-  const rail = page.getByTestId("about-rail");
-  if (!(await rail.isVisible())) {
-    await page.getByTestId("titlebar-about-sidebar").click();
-    await expect(rail).toBeVisible();
-  }
-}
-
-// Opens the full Chats tab from the workspace sidebar and returns its directory:
-// Posts, Groups, direct messages and agents. The Posts feed sits beside it.
-export async function openChatsView(page: Page): Promise<Locator> {
-  const directory = page.getByTestId("chats-view");
-  if (!(await directory.isVisible())) {
-    await page.getByTestId("activity-chats").click();
-  }
-  await expect(directory).toBeVisible();
-  return directory;
+  await expect
+    .poll(
+      () =>
+        page.evaluate(
+          async ({ workspaceId, path }) => {
+            const api = window.dohcDesktop;
+            if (!api) return false;
+            const { files, folders } = await api.listWorkspaceFiles({ workspaceId });
+            return files.some((file) => file.path === path) || (folders ?? []).includes(path);
+          },
+          { workspaceId, path },
+        ),
+      { message: `Waiting for ${path} in workspace ${workspaceId}` },
+    )
+    .toBe(true);
 }
 
 /** Waits for a zoom, fit, reveal or flick to finish. Measure positions after this. */
@@ -604,8 +512,6 @@ export async function createCanvas(page: Page) {
   await expect(current.getByTestId("chats-lane-composer")).toBeVisible();
   return (await current.getAttribute("aria-label"))!;
 }
-
-// --- Canvas lists and apps (e2e port batch 5) ------------------------------
 
 /** A widget on the current canvas, by its title. */
 export function canvasWidget(page: Page, name: string): Locator {
@@ -638,11 +544,15 @@ export async function createCanvasList(
 }
 
 /** Picks an item from a widget's Widget settings menu, or from the rows its More row opens. */
-export async function widgetMenu(widget: Locator, item: string): Promise<void> {
+export async function widgetMenu(
+  widget: Locator,
+  item: string,
+  role: "menuitem" | "menuitemradio" = "menuitem",
+): Promise<void> {
   await widget.getByRole("button", { name: "Widget settings", exact: true }).click();
   const menu = widget.page().getByRole("menu", { name: "Widget settings", exact: true });
   await expect(menu).toBeVisible();
-  const entry = menu.getByRole("menuitem", { name: item, exact: true });
+  const entry = menu.getByRole(role, { name: item, exact: true });
   const more = menu.getByRole("menuitem", { name: "More", exact: true });
   await expect(entry.or(more).first()).toBeVisible();
   if (!(await entry.isVisible())) await more.click();

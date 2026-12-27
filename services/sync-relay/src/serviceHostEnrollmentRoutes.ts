@@ -1,5 +1,6 @@
 import { createHash } from "node:crypto";
 import {
+  CAPACITY_FULL,
   HELD_CHANGED,
   LiveHostingRefusal,
   ServiceHostRetirementConflict,
@@ -11,6 +12,7 @@ import { visibleSharePath } from "@dohc/security-contract/share-selector";
 import { liveDocumentKindForPath } from "@dohc/workspace-contracts/live-documents";
 import type { LiveNoteAction, LiveNoteRecord } from "@dohc/workspace-contracts/live-note";
 import type { SyncRelayStorage } from "./storage";
+import type { StorageContext } from "./storage/context";
 import type { LiveJournalHistoryAuthority } from "./storage/liveJournalHistory";
 import type {
   LiveNoteStartFailure,
@@ -25,7 +27,8 @@ import {
   parseStoredAnyShareSelectorJson,
 } from "./shareFilter";
 import { canonicalLiveSelector } from "./storage/liveDocumentAuthority";
-import { parseShareId, parseWorkspaceId } from "./requestInputs";
+import { workspaceHasLivePause } from "./storage/liveRoomPauses";
+import { decodeServiceHostSegment, parseShareId, parseWorkspaceId } from "./requestInputs";
 import { badRequest, errorResponse, notFound, RelayError, relayError } from "./errors";
 import { conditionalJsonResponse } from "./conditionalJson";
 import type { JsonValue } from "@dohc/workspace-engine-client";
@@ -39,10 +42,15 @@ import {
   sameKeptEditsIdentity,
   type ServiceKeptEdits,
 } from "./storage/serviceKeptEdits";
+import type { ServiceActivationBlock } from "./serviceActivationDriver";
 import { ServiceActivationDamaged } from "./storage/serviceActivation";
 import { LiveRoomUnsavedError, type LiveRooms } from "./liveRoom";
 import { liveEditors } from "./liveEditors";
-import { retireIdleLiveNote, type AccountFileWriteLiveHost } from "./accountFileWrites";
+import {
+  openLivePage,
+  retireIdleLiveNote,
+  type AccountFileWriteLiveHost,
+} from "./accountFileWrites";
 
 /**
  * Stops a live-hosted note through the real Stop sequence: saves live-room edits first, waits for
@@ -173,18 +181,18 @@ export function serviceHostSharePaths(
         storage.largeFiles.wasLarge(input.workspaceId, objectId))
     );
   };
-  const paths = files.files
-    .filter(
-      (file) =>
-        file.contentKind === "text" &&
-        liveDocumentKindForPath(file.path) === "richdoc" &&
-        visibleSharePath(selector, file.path) === file.path &&
-        (!input.missingOnly ||
-          !storage.hasKeptServiceHostEnrollment(input.workspaceId, file.path)) &&
-        !neverLive(file.path),
+  const paths: string[] = [];
+  for (const file of files.files) {
+    if (
+      file.contentKind === "text" &&
+      liveDocumentKindForPath(file.path) === "richdoc" &&
+      (!input.missingOnly || !storage.hasKeptServiceHostEnrollment(input.workspaceId, file.path)) &&
+      !neverLive(file.path)
     )
-    .map((file) => file.path);
-  if (paths.length > 64) throw badRequest("This server supports up to 64 live documents.");
+      paths.push(file.path);
+    // Each page costs a few reads, so a large folder stops at the first one too many.
+    if (paths.length > 64) throw badRequest("This server supports up to 64 live documents.");
+  }
   return paths;
 }
 
@@ -196,8 +204,13 @@ export function discoverServiceHostDocuments(
   const existing = new Set(
     storage.listServiceHostEnrollments().map((row) => JSON.stringify([row.workspaceId, row.path])),
   );
+  // Homes the server had no room for in this search. The next search asks again.
+  const full = new Set<string>();
+  // One time for the whole search, so no page turns idle partway and its place goes to a later home.
+  const nowMs = Date.now();
   const page = storage.scanServiceHostCandidateShares(after);
   for (const share of page.shares) {
+    if (full.has(share.workspaceId)) continue;
     if (liveEditors(storage).isWorkspaceDraining(share.workspaceId)) continue;
     const ownerUserId = share.granterUserId;
     let paths: string[];
@@ -221,12 +234,17 @@ export function discoverServiceHostDocuments(
           ownerUserId,
           shareId: share.shareId,
           path,
-          nowMs: Date.now(),
+          nowMs,
           guard: storage.captureStanding(),
         });
       } catch (error) {
         if (error instanceof RelayError) {
           onRefused?.(error);
+          // A home over its storage quota has the same code, but a shorter path may still fit.
+          if (error.message === CAPACITY_FULL) {
+            full.add(share.workspaceId);
+            break;
+          }
           continue;
         }
         throw error;
@@ -515,15 +533,17 @@ export type ServiceHostDocumentState =
       document: { binding: LiveObjectBinding; relayDatabaseNamespace: string };
       historyHeld?: { since: string; limitBytes: number };
     };
-/**
- * Each enrolled document's readiness, from its row, the host, and the metadata
- * of its current activation and live document. It reads no state bytes, and reads
- * each baseline's bytes once per process to learn its note format.
- */
 const START_FAILED: Readonly<Record<LiveNoteStartFailure, string>> = {
   refused: "session-host-refused",
   "no-lineage": "live-document-without-lineage",
   failing: "session-host-refused",
+};
+const BLOCK_REASON: Readonly<Record<ServiceActivationBlock, string>> = {
+  "without-lineage": "live-document-without-lineage",
+  "seed-fidelity": "live-seed-fidelity-refused",
+  "live-edit-unadmitted": "live-edit-unadmitted",
+  "history-over-budget": "live-history-over-budget",
+  refused: "session-host-refused",
 };
 const RESUMABLE = new Set([
   "session-host-refused",
@@ -533,6 +553,11 @@ const RESUMABLE = new Set([
   "live-history-over-budget",
   "live-start-failing",
 ]);
+/**
+ * Each enrolled document's readiness, from its row, the host, and the metadata
+ * of its current activation and live document. It reads no state bytes, and reads
+ * each baseline's bytes once per process to learn its note format.
+ */
 export function serviceHostReadiness(options: {
   storage: SyncRelayStorage;
   history: LiveJournalHistoryAuthority;
@@ -583,21 +608,7 @@ export function serviceHostReadiness(options: {
     // One with no live-editing history needs its owner to open it first. A Resume of one whose
     // host copy is missing an owner edit retires its held activation.
     const block = host.blocked(row);
-    if (block)
-      return {
-        ...base,
-        status: "unavailable",
-        reason:
-          block === "without-lineage"
-            ? "live-document-without-lineage"
-            : block === "seed-fidelity"
-              ? "live-seed-fidelity-refused"
-              : block === "live-edit-unadmitted"
-                ? "live-edit-unadmitted"
-                : block === "history-over-budget"
-                  ? "live-history-over-budget"
-                  : "session-host-refused",
-      };
+    if (block) return { ...base, status: "unavailable", reason: BLOCK_REASON[block] };
     if (host.holdReason(row) === "hosted-conflict-parent-withheld")
       return { ...base, status: "unavailable", reason: "conflict-parent-withheld" };
     // A damaged activation record stops its own document, not the list. Only the operator can repair it.
@@ -706,25 +717,15 @@ export function createServiceHostEnrollmentRoutes(options: {
     try {
       const url = new URL(request.url),
         parts = url.pathname.split("/");
-      const retiredPage =
+      const listPage = (name: string) =>
         request.method === "GET" &&
-        url.searchParams.get("retired") === "1" &&
-        [...url.searchParams.keys()].every((key) => key === "retired" || key === "after") &&
-        url.searchParams.getAll("retired").length === 1 &&
+        url.searchParams.get(name) === "1" &&
+        [...url.searchParams.keys()].every((key) => key === name || key === "after") &&
+        url.searchParams.getAll(name).length === 1 &&
         url.searchParams.getAll("after").length <= 1;
-      const refusalPage =
-        request.method === "GET" &&
-        url.searchParams.get("refusals") === "1" &&
-        [...url.searchParams.keys()].every((key) => key === "refusals" || key === "after") &&
-        url.searchParams.getAll("refusals").length === 1 &&
-        url.searchParams.getAll("after").length <= 1;
-      const keptPage =
-        request.method === "GET" &&
-        url.searchParams.get("kept") === "1" &&
-        [...url.searchParams.keys()].every((key) => key === "kept" || key === "after") &&
-        url.searchParams.getAll("kept").length === 1 &&
-        url.searchParams.getAll("after").length === 1;
-      if ([retiredPage, refusalPage, keptPage].filter(Boolean).length > 1) throw notFound();
+      const retiredPage = listPage("retired");
+      const refusalPage = listPage("refusals");
+      const keptPage = listPage("kept") && url.searchParams.has("after");
       const keptPath =
         parts.length === 5 && parts[4] === "kept-edits" && request.method === "POST" && !url.search;
       const journalPath =
@@ -743,7 +744,7 @@ export function createServiceHostEnrollmentRoutes(options: {
         !["GET", "POST", "DELETE"].includes(request.method)
       )
         throw notFound();
-      const workspaceId = parseWorkspaceId(decodeURIComponent(parts[2]!));
+      const workspaceId = parseWorkspaceId(decodeServiceHostSegment(parts[2]!));
       const actor = await options.resolveActor(request, workspaceId);
       // Only the workspace's owner, never a recipient of its shares.
       const guard = () => {
@@ -861,7 +862,8 @@ export function createServiceHostEnrollmentRoutes(options: {
       // Whether the workspace's hosted replica diverged, even once its owner stopped every document.
       if (request.method === "GET") {
         const identity = storage.getWorkspaceIdentity(workspaceId),
-          kept = storage.listServiceKeptEdits(workspaceId);
+          kept = storage.listServiceKeptEdits(workspaceId),
+          candidates = storage.scanServiceHostCandidateShares(undefined, workspaceId);
         return conditional(request, {
           ok: true,
           diverged: !!identity && host.diverged({ workspaceId, ...identity }),
@@ -883,6 +885,10 @@ export function createServiceHostEnrollmentRoutes(options: {
             ? { keptEdits: kept.keptEdits.map((row) => keptView(row, identity)) }
             : {}),
           ...(kept.nextCursor === null ? {} : { keptEditsCursor: kept.nextCursor }),
+          // Always sent, so the owner's desktop asks for its pauses and refusals only when there
+          // can be some. `hasPauses` is read after the documents: a note that pauses in between counts.
+          hasPauses: workspaceHasLivePause(storage as StorageContext, workspaceId),
+          hasEditShares: candidates.shares.length > 0 || candidates.nextCursor !== null,
         });
       }
       if (
@@ -1042,7 +1048,7 @@ export function createServiceHostEnrollmentRoutes(options: {
       const note = () => {
         const objectId = storage.objectIdAtPathInVersion({ workspaceId, versionId: "main", path });
         return (
-          retained ??
+          storage.readServiceHostEnrollment(workspaceId, path) ??
           (objectId === undefined
             ? null
             : storage.readServiceHostEnrollmentByObjectId(workspaceId, objectId))
@@ -1063,7 +1069,17 @@ export function createServiceHostEnrollmentRoutes(options: {
       if (input.open === true) {
         // A refusal is an answer, not an error: the desktop stops asking until its owner opens the document again or Resumes.
         try {
-          row = storage.ensureOwnedLiveDocument({ ...common, intent: "owner-open" });
+          const opened = openLivePage(storage, {
+            ...common,
+            intent: "owner-open",
+            diverged,
+          });
+          if (!opened) {
+            host.reconcile();
+            // The desktop asks again after this. "preparing" would tell it the page is hosted.
+            throw relayError("server_busy");
+          }
+          row = opened;
         } catch (error) {
           if (!(error instanceof LiveHostingRefusal)) throw error;
           const found = note();

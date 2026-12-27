@@ -16,7 +16,6 @@ import {
 } from "./incomingWebhookDrain";
 import { initializeAccountDeletion } from "./storage/accountDeletion";
 import type { StorageContext } from "./storage/context";
-import { workspaceUsageBytes } from "./storage/workspaces";
 import { closeTestStorages, jsonBody, request, testHandler, testStorage } from "./testing";
 
 const id = (n: number) => `00000000-0000-4000-8000-${String(n).padStart(12, "0")}`;
@@ -33,11 +32,7 @@ const operationSource = `globalThis.operations={
   read(ctx){return ctx.db.query('SELECT name FROM orders ORDER BY name');},
   edit(ctx,input){ctx.db.execute('UPDATE orders SET name=? WHERE id=?',[input.name,input.id]);return true;}
 };`;
-function definitionFor(
-  hookAccess: "webhook" | "helper",
-  path = "Orders",
-  tableName = "Orders",
-): DatasetDefinition {
+function definitionFor(path = "Orders", tableName = "Orders"): DatasetDefinition {
   return {
     formatVersion: 1,
     datasetId: DATASET,
@@ -77,7 +72,7 @@ function definitionFor(
         label: "Hook",
         tableId: TABLE,
         kind: "action",
-        access: hookAccess,
+        access: "webhook",
         readOnly: false,
         fieldIds: [NAME],
       },
@@ -105,7 +100,7 @@ function definitionFor(
   };
 }
 const revision = describeDatasetRevision({
-  definition: definitionFor("webhook"),
+  definition: definitionFor(),
   revision: 1,
   schemaSql,
   operationSource,
@@ -216,7 +211,6 @@ async function setup() {
     handler(
       request("owner", `/sync/w/webhooks/${webhookId}`, { ...jsonBody(body), method: "PATCH" }),
     );
-  const onWritten = vi.fn();
   const drain = (
     deliver: typeof host.webhooks.deliver = (claimed, lease, signal) =>
       host.webhooks.deliver(claimed, lease, signal),
@@ -229,7 +223,7 @@ async function setup() {
       currentGeneration: generation,
       nowMs: () => clock,
       hold: () => () => undefined,
-      onWritten,
+      onWritten: () => undefined,
       onError: (_context, error) => {
         throw error;
       },
@@ -288,7 +282,6 @@ async function setup() {
     storage,
     host,
     fence,
-    usage: () => workspaceUsageBytes(storage, "w"),
     create,
     created,
     post,
@@ -298,10 +291,6 @@ async function setup() {
     delivery,
     webhookRow,
     notices,
-    onWritten,
-    advance(ms: number) {
-      clock += ms;
-    },
   };
 }
 
@@ -536,34 +525,43 @@ it("keeps a Collection action webhook alive when the owner evolves the schema, a
   read(ctx){return ctx.db.query('SELECT name FROM orders ORDER BY name');},
   edit(ctx,input){ctx.db.execute('UPDATE orders SET name=? WHERE id=?',[input.name,input.id]);return true;}
 };`;
-  const evolvedDef = definitionFor("webhook", "Orders/revision-2");
-  evolvedDef.tables[0]!.fields.push({
-    fieldId: id(9),
-    name: "Note",
-    sqlColumn: "note",
-    type: "text",
-    required: false,
-    unique: false,
-  });
-  const rev2 = describeDatasetRevision({
-    definition: evolvedDef,
-    revision: 2,
-    schemaSql: evolvedSchema,
-    operationSource: evolvedSource,
-  });
-  const preview = await f.host.prepareMigration(owner, {
-    workspaceId: "w",
-    revision: rev2,
-    schemaSql: evolvedSchema,
-    operationSource: evolvedSource,
-    expected: f.host.approvedArtifacts(owner, scope).cursor,
-    migrationSql: "ALTER TABLE orders ADD COLUMN note TEXT;",
-  });
-  await f.host.approveMigration(owner, {
-    ...scope,
-    candidateId: preview.candidateId,
-    checkpointSha256: preview.checkpointSha256,
-  });
+  async function migrate(
+    revision: number,
+    operationSource: string,
+    migrationSql: string,
+    tableName?: string,
+  ) {
+    const definition = definitionFor(`Orders/revision-${revision}`, tableName);
+    definition.tables[0]!.fields.push({
+      fieldId: id(9),
+      name: "Note",
+      sqlColumn: "note",
+      type: "text",
+      required: false,
+      unique: false,
+    });
+    const next = describeDatasetRevision({
+      definition,
+      revision,
+      schemaSql: evolvedSchema,
+      operationSource,
+    });
+    const preview = await f.host.prepareMigration(owner, {
+      workspaceId: "w",
+      revision: next,
+      schemaSql: evolvedSchema,
+      operationSource,
+      expected: f.host.approvedArtifacts(owner, scope).cursor,
+      migrationSql,
+    });
+    await f.host.approveMigration(owner, {
+      ...scope,
+      candidateId: preview.candidateId,
+      checkpointSha256: preview.checkpointSha256,
+    });
+    return next;
+  }
+  await migrate(2, evolvedSource, "ALTER TABLE orders ADD COLUMN note TEXT;");
 
   // Owner-approved evolution keeps the existing webhook URL live and delivering.
   expect(f.webhookRow(webhook.webhookId).paused).toBe(0);
@@ -574,35 +572,8 @@ it("keeps a Collection action webhook alive when the owner evolves the schema, a
   expect(await f.names()).toEqual(["After column"]);
 
   // Simulate an Admin-approved rules change: webhook must pause until the Owner confirms and resumes.
-  const rev3Def = definitionFor("webhook", "Orders/revision-3");
-  rev3Def.tables[0]!.fields.push({
-    fieldId: id(9),
-    name: "Note",
-    sqlColumn: "note",
-    type: "text",
-    required: false,
-    unique: false,
-  });
   const rev3Source = evolvedSource.replace("Send a name.", "Name required.");
-  const rev3 = describeDatasetRevision({
-    definition: rev3Def,
-    revision: 3,
-    schemaSql: evolvedSchema,
-    operationSource: rev3Source,
-  });
-  const preview3 = await f.host.prepareMigration(owner, {
-    workspaceId: "w",
-    revision: rev3,
-    schemaSql: evolvedSchema,
-    operationSource: rev3Source,
-    expected: f.host.approvedArtifacts(owner, scope).cursor,
-    migrationSql: "SELECT 1;",
-  });
-  await f.host.approveMigration(owner, {
-    ...scope,
-    candidateId: preview3.candidateId,
-    checkpointSha256: preview3.checkpointSha256,
-  });
+  const rev3 = await migrate(3, rev3Source, "SELECT 1;");
   recordDatasetApprover(f.storage.db, scope, rev3.revisionSha256, {
     userId: "admin-1",
     role: "admin",
@@ -616,13 +587,10 @@ it("keeps a Collection action webhook alive when the owner evolves the schema, a
   });
   // Owner resuming re-pins dataset_target_json to rev 3 atomically and preserves the exact same webhook URL.
   expect((await f.patch(webhook.webhookId, { paused: false })).status).toBe(200);
-  const pinnedAfterResume = JSON.parse(
-    String(
-      f.storage.db
-        .prepare("SELECT dataset_target_json FROM sync_relay_incoming_webhooks WHERE webhook_id=?")
-        .get(webhook.webhookId)!.dataset_target_json,
-    ),
-  ) as { revision: number; revisionSha256: string };
+  const pinnedAfterResume = JSON.parse(f.webhookRow(webhook.webhookId).dataset_target_json) as {
+    revision: number;
+    revisionSha256: string;
+  };
   expect(pinnedAfterResume).toMatchObject({
     revision: 3,
     revisionSha256: rev3.revisionSha256,
@@ -632,34 +600,7 @@ it("keeps a Collection action webhook alive when the owner evolves the schema, a
   expect(await f.names()).toEqual(["After column", "After resume"]);
 
   // A subsequent harmless Admin display rename (rev 3 -> rev 4, same schema & operations) stays active because target was re-pinned to rev 3.
-  const rev4Def = definitionFor("webhook", "Orders/revision-4", "Renamed by admin");
-  rev4Def.tables[0]!.fields.push({
-    fieldId: id(9),
-    name: "Note",
-    sqlColumn: "note",
-    type: "text",
-    required: false,
-    unique: false,
-  });
-  const rev4 = describeDatasetRevision({
-    definition: rev4Def,
-    revision: 4,
-    schemaSql: evolvedSchema,
-    operationSource: rev3Source,
-  });
-  const preview4 = await f.host.prepareMigration(owner, {
-    workspaceId: "w",
-    revision: rev4,
-    schemaSql: evolvedSchema,
-    operationSource: rev3Source,
-    expected: f.host.approvedArtifacts(owner, scope).cursor,
-    migrationSql: "SELECT 1;",
-  });
-  await f.host.approveMigration(owner, {
-    ...scope,
-    candidateId: preview4.candidateId,
-    checkpointSha256: preview4.checkpointSha256,
-  });
+  const rev4 = await migrate(4, rev3Source, "SELECT 1;", "Renamed by admin");
   recordDatasetApprover(f.storage.db, scope, rev4.revisionSha256, {
     userId: "admin-1",
     role: "admin",

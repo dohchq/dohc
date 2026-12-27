@@ -26,8 +26,6 @@ export type ShareInvitationEmailAnswer =
     };
 
 export type ShareInvitation = {
-  /** A workspace invite names the workspace; anything else is shared work. */
-  kind?: "workspace";
   inviterUserId: string;
   shareId: string;
   grantId: string;
@@ -112,7 +110,6 @@ export function createShareInvitationEmailer(options: {
           throw new Error("not one mailbox");
         const canvas = options.storage.canvasRoomShareId(invitation.shareId) !== null;
         const message = shareInvitationMessage({
-          workspace: invitation.kind === "workspace",
           recipientEmail,
           inviterEmail,
           inviterName,
@@ -145,10 +142,8 @@ export function createShareInvitationEmailer(options: {
       return { invitationEmail: "sent" };
     };
     try {
-      const emailing = email();
-      emailing.catch(() => undefined);
       return await Promise.race([
-        emailing,
+        email(),
         new Promise<never>((_, reject) => {
           deadline = setTimeout(() => {
             answered = true;

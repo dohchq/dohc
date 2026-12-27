@@ -12,8 +12,6 @@
   "AQHqr6CcBh7E6q+gnAYC6q+gnAYDCeaXpeacrOiqngHqr6CcBgEBAQ==",
   "AQHqr6CcBiHE6q+gnAYe6q+gnAYfDPCdlJjwnZSr8J2UpgHqr6CcBgEBAQ=="
  ],
- "mergedUpdateB64": "AQjqr6CcBgAEAQlwbGFpblRleHQECXRhYkTqr6CcBgAM8J2UmPCdlKvwnZSmxOqvoJwGBeqvoJwGBgzwnZSY8J2Uq/CdlKZE6q+gnAYEBmhlbGxvIMTqr6CcBgnqr6CcBgAECXRhYsTqr6CcBgvqr6CcBgwFY2Fmw6nE6q+gnAYC6q+gnAYDCeaXpeacrOiqnsTqr6CcBh7qr6CcBh8M8J2UmPCdlKvwnZSmAeqvoJwGAQEB",
- "stateVectorB64": "AeqvoJwGJw==",
  "expected": {
   "text": "hello 𝔘𝔘café𝔫𝔦𝔫𝔦\ttab\ta日𝔘𝔫𝔦本語b"
  }

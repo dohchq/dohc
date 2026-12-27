@@ -30,3 +30,10 @@ it("rejects foreign workspaces, versions, paths, duplicates and excessive target
     readyOwnerDeliveryDocuments({ ok: true, documents: Array(65).fill(ready) }, "workspace"),
   ).toThrow();
 });
+
+it("reads the same documents from a list with answers it does not know", () => {
+  const list = { ok: true, documents: [ready] };
+  expect(
+    readyOwnerDeliveryDocuments({ ...list, hasPauses: true, hasEditShares: false }, "workspace"),
+  ).toEqual(readyOwnerDeliveryDocuments(list, "workspace"));
+});

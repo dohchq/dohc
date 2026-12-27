@@ -42,11 +42,7 @@ export function animate(
 const GLOW_MS = 900;
 /** One light over `el`, fading once. With reduced motion it holds still, then goes. */
 export function glow(el: Element) {
-  if (typeof el.animate !== "function") return null;
-  const still = prefersReducedMotion();
-  return el.animate([{ opacity: 1 }, { opacity: still ? 1 : 0 }], {
-    duration: still ? ACK_MS : GLOW_MS,
-  });
+  return flash(el, [{ opacity: 1 }, { opacity: 0 }], GLOW_MS, ACK_MS);
 }
 
 /** A light that moves and fades as `frames` say. With reduced motion it is lit evenly, for `stillMs`. */

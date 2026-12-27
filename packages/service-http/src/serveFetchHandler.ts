@@ -425,11 +425,12 @@ function createDecompressStream(
     incoming.off("close", onClose);
     b?.signal.removeEventListener("abort", onAbort);
     if (b) incoming.off("data", onWire);
-    if (dec) {
-      incoming.unpipe(dec);
+    const decoder = dec;
+    dec = null;
+    if (decoder) {
+      incoming.unpipe(decoder);
       incoming.pause();
-      dec.destroy();
-      dec = null;
+      decoder.destroy(refused ?? undefined);
     }
     if (drain && !drained) {
       drained = true;
@@ -438,13 +439,6 @@ function createDecompressStream(
   };
   const fail = (err: Error) => {
     refused ??= err;
-    const d = dec;
-    dec = null;
-    if (d) {
-      incoming.unpipe(d);
-      incoming.pause();
-      d.destroy(refused);
-    }
     stop();
   };
   const onWire = (c: Buffer) => {

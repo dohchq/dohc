@@ -1,5 +1,4 @@
 import { installedReaderConfig } from "./installedReaderConfig";
-import { waitForEnginePublicationGate } from "./testEnginePublicationGate";
 import type { App, Dialog } from "electron";
 import {
   EngineWorkspaceSessions,
@@ -19,7 +18,6 @@ import {
   CAPTURE_MOMENT_RECORDED_EVENT,
   CAPTURE_OPEN_FILE_MOVED_EVENT,
   CAPTURE_WRITE_DEFERRED_EVENT,
-  COLLECTIONS_PROJECTED_EVENT,
   bridgeCaptureEventsToRenderer,
   bridgeHeldFile,
   bridgeNoAtomicPlacement,
@@ -61,6 +59,7 @@ type EngineAuthorityState = {
 interface CollectionAutomationsLifecycle {
   notifyClaimed(): void;
   failuresChanged(): void;
+  workspaceOpened(): Promise<void>;
   pauseForEngineRestart(): void;
   resumeAfterEngineRestart(): void;
 }
@@ -91,7 +90,14 @@ interface DesktopEngineDependencies<State extends EngineAuthorityState> {
   collectionAutomations: {
     current(
       workspaceId: string,
-    ): Pick<CollectionAutomationsLifecycle, "notifyClaimed" | "failuresChanged"> | undefined;
+    ):
+      | Pick<
+          CollectionAutomationsLifecycle,
+          "notifyClaimed" | "failuresChanged" | "workspaceOpened"
+        >
+      | undefined;
+    /** Whether dohc records this workspace's files, without which its automations stay closed. */
+    mayOpen(workspaceId: string): boolean;
   };
   notifyRenderer(scope?: WorkspaceActivityScope): void;
   // The engine announced that a workspace's drive has no rename that refuses
@@ -270,12 +276,7 @@ export function createDesktopEngine<State extends EngineAuthorityState>(
     const workspaceId = typeof workspace === "string" ? workspace : workspace.workspaceId;
     const reconnectOwner = ownerUsesWorkspace(workspaceId);
     await withOwnerHostPaused(reconnectOwner, async () => {
-      if (rustEngineRelayClient) {
-        await rustEngineRelayClient.closeWorkspace(workspace);
-        return;
-      }
-      await rustEngineWorkspaceSessions?.closeWorkspace(workspace);
-      relayTransportRoutes.releaseWorkspace(workspaceId);
+      await rustEngineRelayClient?.closeWorkspace(workspace);
     });
   }
 
@@ -283,29 +284,8 @@ export function createDesktopEngine<State extends EngineAuthorityState>(
     accountChanged?: boolean;
   }): Promise<void> {
     await withOwnerHostPaused(true, async () => {
-      if (rustEngineRelayClient) {
-        await rustEngineRelayClient.closeAll(options);
-        return;
-      }
-      await rustEngineWorkspaceSessions?.closeAll();
-      for (const workspaceId of relayTransportRoutes.workspaceIds()) {
-        relayTransportRoutes.releaseWorkspace(workspaceId);
-      }
+      await rustEngineRelayClient?.closeAll(options);
     });
-  }
-
-  // Test-only daemon restart seam (hermetic E2E: the daemon-kill spec needs the
-  // outage to outlive the transport retry window, which production restarts far
-  // too fast to reach). Ignored outside DOHC_DESKTOP_TEST like every other
-  // DOHC_TEST_* seam.
-  function testEngineRestartOverrides(): {
-    initialBackoffMs?: number;
-    maxBackoffMs?: number;
-  } {
-    if (process.env.DOHC_DESKTOP_TEST !== "1" || app.isPackaged) return {};
-    const backoff = Number(process.env.DOHC_TEST_ENGINE_RESTART_BACKOFF_MS);
-    if (!Number.isFinite(backoff) || backoff <= 0) return {};
-    return { initialBackoffMs: backoff, maxBackoffMs: backoff };
   }
 
   async function startRustEngineDaemon(): Promise<boolean> {
@@ -342,7 +322,6 @@ export function createDesktopEngine<State extends EngineAuthorityState>(
           "Private owner modes require the same native ingress configuration and client budget.",
         );
       const ingress = hostIngress ?? ownedIngress;
-      let publications = 0;
       rustEngineDaemon = createRustEngineDaemon({
         readerConfig: installedReaderConfig(dependencies.resourcesBasePath()),
         ...(ingress ? { privateOwnerHost: ingress } : {}),
@@ -350,7 +329,6 @@ export function createDesktopEngine<State extends EngineAuthorityState>(
         // On Linux, Ctrl+C or a stop sent to dohc's process group reaches dohc
         // only. dohc quits and stops the engine at the end of its quit.
         ownProcessGroup: process.platform === "linux",
-        ...testEngineRestartOverrides(),
         command: defaultEngineBinaryPath({
           isPackaged: app.isPackaged,
           appPath: app.getAppPath(),
@@ -380,15 +358,7 @@ export function createDesktopEngine<State extends EngineAuthorityState>(
             );
           }
         },
-        beforePublish: async (signal) => {
-          const gate = process.env.DOHC_TEST_ENGINE_PUBLICATION_GATE;
-          if (
-            publications++ > 0 &&
-            process.env.DOHC_DESKTOP_TEST === "1" &&
-            !app.isPackaged &&
-            gate
-          )
-            await waitForEnginePublicationGate(gate, signal);
+        beforePublish: async () => {
           void dependencies.backgroundLiveStart?.pause();
           stopOwnerHost();
           await ownerLive.stop();
@@ -420,22 +390,8 @@ export function createDesktopEngine<State extends EngineAuthorityState>(
         },
       });
       await rustEngineDaemon.start();
-      // Collection projection completion is a separate derived-state wake, and
-      // so is the end of a new workspace's first read: reads refused during it
-      // can be answered now. Workspace activity owns capture and file
-      // observation delivery.
-      bridgeCaptureEventsToRenderer(
-        {
-          onEvent: (listener) =>
-            rustEngineDaemon!.onEvent((event) => {
-              if (
-                event.name === COLLECTIONS_PROJECTED_EVENT ||
-                event.name === CAPTURE_INITIAL_SETTLED_EVENT
-              )
-                listener(event);
-            }),
-        },
-        (scope) => notifyRenderer(scope ? { ...scope, pathSetChanged: false } : undefined),
+      bridgeCaptureEventsToRenderer(rustEngineDaemon, (scope) =>
+        notifyRenderer(scope ? { ...scope, pathSetChanged: false } : undefined),
       );
       // The first placement that falls back on a drive without atomic
       // renames announces it at once; the capture health poll is a backstop.
@@ -452,6 +408,13 @@ export function createDesktopEngine<State extends EngineAuthorityState>(
       );
       rustEngineDaemon.onEvent((event) => {
         if (event.name === "sync.refusalsChanged") dependencies.onRefusalsChanged?.();
+        // Automations can't open while a new workspace's files are first read.
+        if (event.name === CAPTURE_INITIAL_SETTLED_EVENT) {
+          const scope = scopeOf(event.payload);
+          const { current, mayOpen } = dependencies.collectionAutomations;
+          const automations = scope && current(scope.workspaceId);
+          if (automations && mayOpen(scope.workspaceId)) void automations.workspaceOpened();
+        }
         if (event.name === CAPTURE_MOMENT_RECORDED_EVENT && dependencies.backgroundLiveStart) {
           const scope = scopeOf(event.payload);
           if (scope?.paths) dependencies.backgroundLiveStart.note(scope.workspaceId, scope.paths);

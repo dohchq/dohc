@@ -1,15 +1,22 @@
 // @vitest-environment jsdom
 import { act, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
+import userEvent from "@testing-library/user-event";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import { deferred } from "../../testing/deferred";
 import { bridgeMock, channel, message, thread } from "./chatBridgeMock.testHarness";
+import { CollectionChangeCard } from "./CollectionChangeCard";
+import { ThreadMessages } from "./ChatPosts";
 import { RoomLane } from "./ChatLane.testHarness";
 import { emptyChatThreadReads } from "./chatThreadView";
 import { ipcErrorMessage } from "../ipcError";
 import { ReactionStoreProvider } from "./reactionStore";
 import { PendingSendsProvider } from "./pendingSends";
 import { WorkspaceSessionProvider } from "../workspace/workspaceSession";
-import type { SendChatMessagePayload, WorkspaceActivityEvent } from "../../ipc/bridgeContract";
+import type {
+  ListWorkspaceHeadingsResult,
+  SendChatMessagePayload,
+  WorkspaceActivityEvent,
+} from "../../ipc/bridgeContract";
 import { COLLECTION_CHANGE_FILE } from "../collections/collectionChangeFlow";
 import {
   ask,
@@ -25,6 +32,7 @@ function lane(
   id = "channel-1",
   workspaceId = "workspace-a",
   reads?: ReturnType<typeof emptyChatThreadReads>,
+  fileCandidates?: { path: string; label: string }[],
 ) {
   return (
     <WorkspaceSessionProvider workspaceId={workspaceId}>
@@ -34,6 +42,7 @@ function lane(
             workspaceId={workspaceId}
             channel={channel({ id, type: "chat" })}
             mentionCandidates={[]}
+            fileCandidates={fileCandidates}
             onError={onError}
             revision={0}
             {...(reads ? { reads } : {})}
@@ -62,7 +71,163 @@ beforeEach(() => {
   bridgeMock.markChatThreadRead.mockResolvedValue(undefined);
 });
 
+it.each([
+  ["Run details", "chats-run-command"],
+  ["Add reaction", "chats-reaction-picker"],
+])("keeps Escape working after a click inside %s", async (name, inside) => {
+  const user = userEvent.setup();
+  const post = message();
+  render(
+    <ThreadMessages
+      workspaceId="workspace-a"
+      nav={{ level: "thread", channel: channel(), thread: thread() }}
+      channelLabel="#general"
+      messages={[post]}
+      messagesLoading={false}
+      threadLocked={false}
+      flashMessageId={null}
+      runRecords={{
+        [post.id]: {
+          runId: "run",
+          threadId: post.threadId,
+          triggerMessageId: post.id,
+          command: "example",
+          startedAtMs: post.createdAtMs,
+        },
+      }}
+      failedRun={null}
+      retryBusy={false}
+      waiting={null}
+      reactionsByMessage={new Map()}
+      decisionsByMessage={new Map()}
+      attachmentsByMessage={new Map()}
+      reactionControls={{ reactions: [], viewerAuthorId: "me", onToggle: vi.fn() }}
+      mentionCandidates={[]}
+      bookmarkFor={() => undefined}
+      bookmarkBusy={new Set()}
+      toggleBookmark={vi.fn()}
+      beginReply={vi.fn()}
+      beginResolve={vi.fn()}
+      scrollToMessage={vi.fn()}
+      setMessageNode={vi.fn()}
+    />,
+  );
+  const trigger = screen.getByRole("button", { name });
+  vi.spyOn(trigger, "getBoundingClientRect").mockReturnValue(new DOMRect(10, 10, 20, 20));
+  await user.click(trigger);
+  await user.click(screen.getByTestId(inside));
+  expect(trigger.getAttribute("aria-expanded")).toBe("true");
+  await user.keyboard("{Escape}");
+  expect(trigger.getAttribute("aria-expanded")).toBe("false");
+  expect(document.activeElement).toBe(trigger);
+});
+
 describe("ChatLane", () => {
+  const withFile = (workspace = "workspace-a", path = "plan.md") =>
+    lane("channel-1", workspace, undefined, [{ path, label: "Plan" }]);
+
+  it("still inserts a whole file directly from the Room @ menu", async () => {
+    render(withFile());
+    const input = screen.getByTestId("chats-lane-composer") as HTMLTextAreaElement;
+    await userEvent.type(input, "@plan");
+    await screen.findByTestId("chats-lane-file-mention-option");
+    fireEvent.keyDown(input, { key: "Enter" });
+    expect(input.value).toContain("@[plan.md]");
+    expect(bridgeMock.listWorkspaceHeadings).not.toHaveBeenCalled();
+  });
+
+  it.each(["plan.md", "plan.markdown"])(
+    "links a heading from %s in the current Room's workspace",
+    async (path) => {
+      bridgeMock.listWorkspaceHeadings.mockResolvedValueOnce({
+        headings: [{ text: "Route", anchor: "route", line: 3, level: 2, occurrence: 0 }],
+      });
+      render(withFile("workspace-a", path));
+      const input = screen.getByTestId("chats-lane-composer") as HTMLTextAreaElement;
+      await userEvent.type(input, "/heading");
+      const file = await screen.findByTestId("chats-lane-catalog-option");
+      expect(file.textContent).toBe("File or heading");
+      await userEvent.click(file);
+      await userEvent.click(await screen.findByTestId("chats-lane-file-mention-option"));
+      expect(bridgeMock.listWorkspaceHeadings).toHaveBeenCalledWith({
+        workspaceId: "workspace-a",
+        path,
+      });
+      await userEvent.click(await screen.findByTestId("chats-lane-file-mention-heading"));
+      expect(input.value).toContain(`@[${path}#route]`);
+    },
+  );
+
+  it("retires a pending heading menu when its mention is deleted", async () => {
+    const user = userEvent.setup();
+    const pending = deferred<ListWorkspaceHeadingsResult>();
+    bridgeMock.listWorkspaceHeadings.mockReturnValueOnce(pending.promise);
+    render(withFile());
+    const input = screen.getByTestId<HTMLTextAreaElement>("chats-lane-composer");
+    await user.type(input, "/heading{Enter}{Enter}");
+    await screen.findByTestId("chats-lane-file-mention-whole");
+    await user.keyboard("{Backspace}");
+    expect(input.value).toBe("");
+    expect(input.getAttribute("aria-expanded")).toBe("false");
+    await user.keyboard("@plan");
+    await act(async () =>
+      pending.resolve({
+        headings: [{ text: "Old heading", anchor: "old", line: 1, level: 1, occurrence: 0 }],
+      }),
+    );
+    expect(screen.queryByText("Old heading")).toBeNull();
+    await screen.findByTestId("chats-lane-file-mention-option");
+    await user.keyboard("{Enter}");
+    expect(input.value).toBe("@[plan.md] ");
+    expect(bridgeMock.listWorkspaceHeadings).toHaveBeenCalledOnce();
+  });
+
+  it("drops the previous workspace's pending heading menu", async () => {
+    const pending = deferred<ListWorkspaceHeadingsResult>();
+    bridgeMock.listWorkspaceHeadings.mockReturnValueOnce(pending.promise);
+    const view = render(withFile());
+    const input = screen.getByTestId("chats-lane-composer");
+    await userEvent.type(input, "/heading{Enter}{Enter}");
+    expect(bridgeMock.listWorkspaceHeadings).toHaveBeenCalledOnce();
+    await screen.findByTestId("chats-lane-file-mention-whole");
+    view.rerender(withFile("workspace-b"));
+    await act(async () =>
+      pending.resolve({
+        headings: [{ text: "Old heading", anchor: "old", line: 1, level: 1, occurrence: 0 }],
+      }),
+    );
+    expect(screen.queryByText("Old heading")).toBeNull();
+    expect(screen.queryByTestId("chats-lane-file-mention-whole")).toBeNull();
+    expect(bridgeMock.listWorkspaceHeadings).toHaveBeenCalledOnce();
+  });
+
+  it.each([{ authorDisplayName: "Agent" }, { authorDisplayName: "Nova", authorAgentId: "p-nova" }])(
+    "shows the same owner for $authorDisplayName in the reply peek and open thread",
+    async (agent) => {
+      bridgeMock.listChatMessages.mockResolvedValue({
+        messages: [
+          message({ id: "parent", body: "Status?" }),
+          message({
+            id: "reply",
+            body: "Done",
+            parentMessageId: "parent",
+            authorKind: "agent",
+            ...agent,
+            authorOwnerDisplayName: "Rei",
+            createdAtMs: Date.now() + 1,
+          }),
+        ],
+      });
+      render(lane());
+      const peek = await screen.findByTestId("chats-lane-thread-peek");
+      if (agent.authorDisplayName === "Nova") expect(within(peek).getByText("Nova")).toBeTruthy();
+      expect(within(peek).getByText("Rei's agent")).toBeTruthy();
+      fireEvent.click(peek);
+      await screen.findByTestId("chats-lane-thread-composer");
+      expect(screen.getAllByText("Rei's agent").some((name) => !peek.contains(name))).toBe(true);
+    },
+  );
+
   it("does not cache a newer revision over an older content snapshot", async () => {
     const snapshot = deferred<{ messages: ReturnType<typeof message>[] }>();
     bridgeMock.listChatMessages.mockReturnValueOnce(snapshot.promise);
@@ -251,6 +416,41 @@ describe("ChatLane", () => {
         sessionKey: null,
       }),
     );
+  });
+
+  it("retries an unreadable Collection source even when the message has a cached change", async () => {
+    const place = world();
+    ask(place);
+    vi.stubGlobal("dohcDesktop", { ...window.dohcDesktop, ...place.api });
+    const card = (
+      <CollectionChangeCard
+        workspaceId="workspace-a"
+        path={proposalPath}
+        message={message({ id: "cached-change", createdAtMs: 3000 })}
+        locked={false}
+        onReply={vi.fn()}
+        onError={onError}
+        chatName="#planning"
+        testIdPrefix="cached"
+      />
+    );
+    const first = render(card);
+    await screen.findByTestId("cached-change-apply");
+    first.unmount();
+
+    const read = vi
+      .spyOn(window.dohcDesktop!, "readWorkspaceText")
+      .mockImplementation(async (input) => {
+        if (input.relativePath === asked.schemaPath) throw new Error("File in use.");
+        return place.api.readWorkspaceText(input);
+      });
+    render(card);
+    const failure = await screen.findByTestId("cached-change-load-failed");
+    expect(screen.queryByTestId("cached-change-apply")).toBeNull();
+    expect(screen.queryByTestId("cached-change-edited")).toBeNull();
+    read.mockRestore();
+    fireEvent.click(within(failure).getByText("Try again"));
+    expect(await screen.findByTestId("cached-change-apply")).toBeTruthy();
   });
 
   it("attaches the change a review applied to its reply, and the asking message shows that change applied", async () => {

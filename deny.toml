@@ -23,11 +23,9 @@ unmaintained = "workspace"
 ignore = []
 
 [licenses]
-# Permissive licenses acceptable for a shipped desktop app. Add licenses here
-# deliberately, with review, as the dependency set grows.
 version = 2
-# Only licenses currently present in the graph. Add new ones deliberately,
-# with review, as dependencies are introduced.
+# List only permissive licenses used by current desktop dependencies.
+# Review each new license before adding it.
 allow = [
     "MIT", # landlock
     "Apache-2.0", # landlock and seccompiler

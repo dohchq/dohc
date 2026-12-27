@@ -2,12 +2,9 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { AppBackendJson } from "@dohc/security-contract/app-backend";
 import type { DatasetOperation } from "@dohc/security-contract/dataset";
 import { deferred, type Deferred } from "../testing/deferred";
+import { computer, name, refused, turnedAway } from "../testing/listWindow";
 import type { TransactionalField } from "./transactionalCollectionModel";
 import type { TransactionalInvoke } from "./TransactionalCollectionPage";
-import type {
-  OfflineCollectionWritesChange,
-  PersistedOfflineWrite,
-} from "../ipc/offlineCollectionWritesContract";
 import { admitCollectionChanges, openCollectionChangeShell } from "./collectionChangeShells";
 import {
   NOT_CONFIRMED,
@@ -19,13 +16,6 @@ import {
 } from "./transactionalWriteQueue";
 
 const scope = "workspace/collection/table";
-const name: TransactionalField = {
-  fieldId: "name",
-  name: "Name",
-  type: "text",
-  required: false,
-  unique: false,
-};
 const amount: TransactionalField = {
   fieldId: "amount",
   name: "Amount",
@@ -65,22 +55,7 @@ const refusal = (words: string) => Object.assign(new Error(words), { code: "oper
 type Answer = Deferred<{ result: AppBackendJson }>;
 
 type Rules = Partial<
-  Pick<
-    WriteQueueHost,
-    | "primaryKeyFieldId"
-    | "revision"
-    | "revisionSha256"
-    | "fields"
-    | "operations"
-    | "offline"
-    | "allowOfflineQueue"
-    | "signedOut"
-    | "updateFailed"
-    | "offlineHost"
-    | "saveChanges"
-    | "checkChanges"
-    | "onServer"
-  >
+  Pick<WriteQueueHost, "offline" | "allowOfflineQueue" | "offlineHost" | "saveChanges">
 >;
 function host(overrides: Rules = {}) {
   const calls: Array<{ request: TransactionalInvoke; answer: Answer }> = [];
@@ -96,7 +71,7 @@ function host(overrides: Rules = {}) {
     revisionSha256: "a".repeat(64),
     tableName: "People",
     fields: [name, amount, member],
-    primaryKeyFieldId: "member" as string | undefined,
+    primaryKeyFieldId: "member",
     operations,
     offline: false,
     invoke,
@@ -116,17 +91,6 @@ function host(overrides: Rules = {}) {
       .map((call) => call.request.input);
   return { ...given, calls, inputs };
 }
-/** This computer's file, which tells `changed` what it holds after each save. */
-function keptBy(changed: (entries: readonly PersistedOfflineWrite[]) => void = () => undefined) {
-  const file = new Map<string, PersistedOfflineWrite>();
-  return async ({ put, remove }: OfflineCollectionWritesChange) => {
-    for (const entry of put) file.set(entry.key, entry);
-    for (const key of remove) file.delete(key);
-    changed([...file.values()]);
-    return { notKept: [], gone: [] };
-  };
-}
-const sameEpoch = async () => ({ serverOnline: true, otherEpoch: [], gone: [] });
 const shellReports = () => ({ onError: vi.fn(), onSettled: vi.fn(), onNotice: vi.fn() });
 function mountShell(workspaceId = "workspace") {
   const reports = shellReports(),
@@ -172,13 +136,7 @@ describe("the order changes go in", () => {
     queue.enqueue(edit(row(2, 4), name, "Beatrice"));
     const words =
       "dohc did not save this change. This Collection is read-only until relay.test is reachable.";
-    rules.calls[0]!.answer.reject(
-      Object.assign(new Error(words), {
-        code: "operation_refused",
-        refusal: { code: "offline", message: words },
-        nothingSent: true,
-      }),
-    );
+    rules.calls[0]!.answer.reject(turnedAway("offline", words));
     await vi.waitFor(() => expect(queue.size).toBe(0));
     for (const record of ["1", "2"])
       expect(page.statuses.get(record, "name")).toMatchObject({
@@ -259,13 +217,7 @@ describe("the order changes go in", () => {
     const words =
       "dohc did not save this change. This Collection is read-only until relay.test is reachable.";
     // The refused connection proves only that this try ran nothing: the first may have saved.
-    rules.calls[1]!.answer.reject(
-      Object.assign(new Error(words), {
-        code: "operation_refused",
-        refusal: { code: "offline", message: words },
-        nothingSent: true,
-      }),
-    );
+    rules.calls[1]!.answer.reject(turnedAway("offline", words));
     await vi.waitFor(() => expect(state(page, 1, name)).toBe("unconfirmed"));
     expect(queue.size).toBe(1);
     expect(rules.dropped).not.toHaveBeenCalled();
@@ -309,6 +261,38 @@ describe("the order changes go in", () => {
       values: { amount: 9 },
     });
   });
+});
+
+it("asks a list that shows an offline copy to read a saved change once, though another placement is online", async () => {
+  const online = host(),
+    offline = host({ offline: true }),
+    { queue } = open(online),
+    second = open(host());
+  queue.enqueue(edit(row(1, 2), name, "Alicia"));
+  second.page.sync(offline);
+  online.calls[0]!.answer.resolve({ result: { id: 1, version: 3 } });
+  await vi.waitFor(() => expect(offline.read).toHaveBeenCalled());
+  // An offline copy can be older than the saved value, so it answers with -1.
+  for (let reads = 0; reads < offline.read.mock.calls.length && reads < 5; reads += 1)
+    second.page.readShown(-1, []);
+  expect(offline.read).toHaveBeenCalledOnce();
+  expect(second.page.statuses.get("1", "name")).toMatchObject({ value: "Alicia" });
+});
+
+it("leaves the read after a reconnect to the list once an offline copy answered the read of a saved change", async () => {
+  const rules = host(),
+    { queue, page } = open(rules);
+  queue.enqueue(edit(row(1, 2), name, "Alicia"));
+  rules.calls[0]!.answer.resolve({ result: { id: 1, version: 3 } });
+  await vi.waitFor(() => expect(rules.read).toHaveBeenCalledOnce());
+  page.readShown(-1, []);
+  page.sync(host({ offline: true }));
+  page.readShown(-1, []);
+  const back = host();
+  page.sync(back);
+  expect(back.read).not.toHaveBeenCalled();
+  page.readShown(page.readStarted(), [row(1, 3)]);
+  expect(page.statuses.get("1", "name")).toBeUndefined();
 });
 
 describe("the version a record's next change goes with", () => {
@@ -465,15 +449,13 @@ describe("what quitting would lose", () => {
 });
 
 describe("owner offline write queue", () => {
-  it("queues consecutive offline edits, chains expectedVersion on reconnect, and persists across restarts", async () => {
-    const saved: unknown[][] = [];
+  it("saves consecutive edits offline and chains expectedVersion on reconnect", async () => {
+    const pc = computer();
     const rules = host({
       offline: true,
       allowOfflineQueue: true,
       offlineHost: "relay.test",
-      saveChanges: keptBy((entries) => {
-        saved.push(entries.map((entry) => ({ key: entry.key, values: entry.values })));
-      }),
+      saveChanges: pc.save,
     });
     const { queue, page } = open(rules);
     queue.hydrateOfflineWrites([]);
@@ -499,7 +481,7 @@ describe("owner offline write queue", () => {
       value: 42,
       reason: "Waiting to sync when relay.test is reachable",
     });
-    await vi.waitFor(() => expect(saved.at(-1)).toHaveLength(2));
+    await vi.waitFor(() => expect(pc.disk.size).toBe(2));
 
     // Reconnect: sends in strict FIFO order and chains version 7 -> 8 -> 9.
     page.sync({ ...rules, offline: false });
@@ -518,7 +500,7 @@ describe("owner offline write queue", () => {
     });
     rules.calls[1]!.answer.resolve({ result: { id: 1, version: 9 } });
     await vi.waitFor(() => expect(queue.size).toBe(0));
-    await vi.waitFor(() => expect(saved.at(-1)).toEqual([]));
+    await vi.waitFor(() => expect(pc.disk.size).toBe(0));
     await vi.waitFor(() => expect(tableDelivery("workspace")).toBeNull());
   });
 
@@ -554,104 +536,10 @@ describe("owner offline write queue", () => {
       stored: true,
     });
   });
-
-  it("preserves sent requests and uncertainty across restarts and marks migrated creates uncertain instead of rebuilding", async () => {
-    const snapshots: Array<readonly PersistedOfflineWrite[]> = [];
-    const rulesV1 = host({
-      offline: true,
-      allowOfflineQueue: true,
-      revision: 1,
-      revisionSha256: "sha-v1",
-      saveChanges: keptBy((entries) => {
-        snapshots.push(entries);
-      }),
-      checkChanges: sameEpoch,
-    });
-    const queue1 = writeQueueFor("uncertain-create-scope");
-    const page1 = queue1.page();
-    page1.sync(rulesV1);
-    const close1 = page1.open();
-    queue1.hydrateOfflineWrites([]);
-
-    queue1.enqueue({
-      kind: "create",
-      record: null,
-      operationId: "create",
-      values: { name: { value: "Ada", under: name } },
-      label: "Created a record",
-    });
-    await vi.waitFor(() => expect(snapshots.at(-1)).toHaveLength(1));
-
-    // Reconnect and lose the reply while the create is in flight.
-    page1.sync({ ...rulesV1, offline: false });
-    await vi.waitFor(() => expect(rulesV1.calls).toHaveLength(1));
-    const originalRequest = rulesV1.calls[0]!.request;
-    rulesV1.calls[0]!.answer.reject(new Error("Connection reset"));
-    await vi.waitFor(() => expect(queue1.attention()[0]?.kind).toBe("unconfirmed"));
-
-    // Closing loses nothing once the disk holds the change with its request and its doubt.
-    await vi.waitFor(() => expect(queue1.atRisk()).toEqual([]));
-    const persisted = snapshots.at(-1)!;
-    expect(persisted).toHaveLength(1);
-    expect(persisted[0]!.uncertain).toBe(true);
-    expect(persisted[0]!.sentRequest).toEqual(originalRequest);
-    close1();
-
-    // Restart on the SAME rules: restores as unconfirmed (no automatic send), and Retry sends the exact original request.
-    resetWriteQueuesForTests();
-    openShell();
-    const rulesSame = host({
-      offline: false,
-      allowOfflineQueue: true,
-      revision: 1,
-      revisionSha256: "sha-v1",
-      saveChanges: keptBy(),
-      checkChanges: sameEpoch,
-    });
-    const queue2 = writeQueueFor("uncertain-create-same");
-    const page2 = queue2.page();
-    page2.sync(rulesSame);
-    page2.open();
-    queue2.hydrateOfflineWrites(persisted);
-    expect(tableDelivery("workspace")).toBe("attention");
-    expect(rulesSame.calls).toHaveLength(0);
-    const unconfirmedItem = queue2.attention()[0];
-    expect(unconfirmedItem?.kind).toBe("unconfirmed");
-    queue2.retry((unconfirmedItem as { kind: "unconfirmed"; write: { id: number } }).write.id);
-    await vi.waitFor(() => expect(rulesSame.calls).toHaveLength(1));
-    expect(rulesSame.calls[0]!.request).toEqual(originalRequest);
-
-    // Restart AFTER a rules migration: never sends a rebuilt request with new revisionSha256 + old idempotencyKey;
-    // instead reports the create as uncertain under RULES_CHANGED.
-    resetWriteQueuesForTests();
-    openShell();
-    const rulesV2 = host({
-      offline: false,
-      allowOfflineQueue: true,
-      revision: 2,
-      revisionSha256: "sha-v2",
-      saveChanges: keptBy(),
-      checkChanges: sameEpoch,
-    });
-    const queue3 = writeQueueFor("uncertain-create-migrated");
-    const page3 = queue3.page();
-    page3.sync(rulesV2);
-    page3.open();
-    queue3.hydrateOfflineWrites(persisted);
-    expect(rulesV2.calls).toHaveLength(0);
-    expect(queue3.size).toBe(0);
-    expect(queue3.attention()).toEqual([
-      expect.objectContaining({
-        kind: "record",
-        uncertain: true,
-      }),
-    ]);
-  });
 });
 
 describe("what a person has seen", () => {
-  const stale = () =>
-    Object.assign(refusal("This record changed."), { refusal: { code: "stale_record" } });
+  const stale = () => refused("stale_record", "This record changed.");
   const at = (version: number, values: Record<string, AppBackendJson>) => ({
     id: 1,
     version,

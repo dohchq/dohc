@@ -11,6 +11,7 @@ import {
   routeEachDataset,
 } from "./remoteDataset";
 import { letGoOf } from "./offlineCollectionWrites";
+import { discardStagedServerMigration } from "./collectionsHome";
 import type { OwnerDatasetData } from "./remoteDataset";
 
 const id = (n: number) => `00000000-0000-4000-8000-${String(n).padStart(12, "0")}`;
@@ -94,8 +95,7 @@ function fixture(shareId?: string) {
     email: "owner@example.test",
   };
   const controller = new AbortController();
-  let generation = 1,
-    current = true;
+  let generation = 1;
   const relay = vi.fn(
     async (_auth: typeof credentials, path: string, _init: RequestInit): Promise<unknown> => {
       if (path.endsWith("/artifacts")) return structuredClone(approved);
@@ -104,32 +104,96 @@ function fixture(shareId?: string) {
       return { datasets: [description], nextCursor: null };
     },
   );
-  const data = createRemoteDatasetData({
+  const session = {
     workspaceId: "workspace",
     ...(shareId === undefined ? {} : { shareId }),
     credentials,
     credentialGeneration: generation,
-    signal: controller.signal,
     currentCredentialGeneration: () => generation,
-    assertCurrent() {
-      if (!current) throw Error("workspace changed");
-    },
     relayJson: relay,
-  });
+  };
+  const server = {
+    credentials,
+    data: (signal: AbortSignal, assertCurrent: () => void) =>
+      createRemoteDatasetData({ ...session, signal, assertCurrent }),
+  };
+  const data = server.data(controller.signal, () => {});
   return {
     data,
+    server,
     relay,
     controller,
     switchCredential() {
       generation++;
     },
-    switchWorkspace() {
-      current = false;
-    },
   };
 }
 
 describe("remote Collection authority", () => {
+  it.each(["caller", "session"])("cancels an in-flight request with its %s", async (source) => {
+    const f = fixture();
+    const caller = new AbortController();
+    const request = f.data.invoke({ ...invocation, signal: caller.signal });
+    const sent = f.relay.mock.calls[0]![2].signal;
+    const reason = new Error("Cancelled");
+    (source === "caller" ? caller : f.controller).abort(reason);
+    expect(sent?.reason).toBe(reason);
+    await expect(request).rejects.toBe(reason);
+  });
+
+  it("sends explicit false and zero page options and keeps the list limit", async () => {
+    const f = fixture();
+    await f.data.list({ includeArchived: false });
+    expect(f.relay.mock.lastCall![1]).toBe("/sync/workspace/datasets?includeArchived=false");
+    f.relay.mockResolvedValueOnce({ datasetId: id(1), entries: [], nextAfter: null });
+    await f.data.pendingAttempts({ datasetId: id(1), after: 0, limit: 20 });
+    expect(f.relay.mock.lastCall![1]).toMatch(/\/pending-attempts\?after=0&limit=20$/);
+    await expect(f.data.list({ limit: 101 })).rejects.toThrow();
+    expect(f.relay).toHaveBeenCalledTimes(2);
+  });
+
+  it("releases a cancelled review's copy only in its original workspace and server session", async () => {
+    const f = fixture();
+    const attachmentId = Symbol();
+    const lifetime = new AbortController();
+    const operation = {
+      workspace: {
+        attachmentId,
+        remote: { serverUrl: f.server.credentials.serverUrl, ownerUserId: "owner" },
+      },
+      signal: lifetime.signal,
+      assertCurrent() {},
+    };
+    const candidate = {
+      workspaceId: "workspace",
+      datasetId: id(1),
+      candidateId: id(9),
+      signal: f.controller.signal,
+    };
+    f.controller.abort(new Error("Review cancelled"));
+    await expect(f.data.discardMigrationCandidate(candidate)).rejects.toThrow("Review cancelled");
+    const discard = () =>
+      discardStagedServerMigration(f.server, attachmentId, operation, candidate);
+    f.relay.mockResolvedValue({ discarded: true });
+    await discard();
+    const [, path, request] = f.relay.mock.calls[0]!;
+    expect(path).toBe(`/sync/workspace/datasets/${id(1)}/discard-migration`);
+    expect(JSON.parse(String(request.body))).toEqual({ candidateId: candidate.candidateId });
+    expect(request.signal?.aborted).toBe(false);
+    operation.workspace.attachmentId = Symbol();
+    await expect(discard()).rejects.toThrow(/workspace changed/);
+    operation.workspace.attachmentId = attachmentId;
+    operation.workspace.remote.ownerUserId = "another owner";
+    await expect(discard()).rejects.toThrow(/workspace changed/);
+    operation.workspace.remote.ownerUserId = "owner";
+    lifetime.abort(new Error("Workspace closed"));
+    await expect(discard()).rejects.toThrow("Workspace closed");
+    operation.signal = new AbortController().signal;
+    f.switchCredential();
+    await expect(discard()).rejects.toThrow(/session changed/);
+    expect(f.relay).toHaveBeenCalledTimes(1);
+  });
+
   it("never asks a server for the tables of its changes, which an older one would refuse", async () => {
     const f = fixture();
     f.relay.mockResolvedValueOnce({
@@ -186,7 +250,7 @@ describe("remote Collection authority", () => {
       { kind: "not_run" },
     ];
     f.relay.mockResolvedValueOnce({ rows });
-    expect(await f.data.invokeMany!({ ...batch, agent: { depth: 1 } as never })).toMatchObject({
+    expect(await f.data.invokeMany({ ...batch, agent: { depth: 1 } as never })).toMatchObject({
       rows,
       place: { kind: "server" },
     });
@@ -200,12 +264,12 @@ describe("remote Collection authority", () => {
       agent: { depth: 1 },
     });
     f.relay.mockRejectedValueOnce(new TypeError("fetch failed"));
-    await expect(f.data.invokeMany!(batch)).rejects.toThrow("fetch failed");
+    await expect(f.data.invokeMany(batch)).rejects.toThrow("fetch failed");
     expect(f.relay).toHaveBeenCalledTimes(2);
   });
   it("saves many records only in a workspace you own", async () => {
     const f = fixture("share");
-    await expect(f.data.invokeMany!(batch)).rejects.toThrow("Open the original workspace");
+    await expect(f.data.invokeMany(batch)).rejects.toThrow("Open the original workspace");
     expect(f.relay).not.toHaveBeenCalled();
   });
   it("saves records one at a time, with the same keys, on a server from before it took many", async () => {
@@ -221,7 +285,7 @@ describe("remote Collection authority", () => {
       if (idempotencyKey === "c") throw new TypeError("fetch failed");
       return { result: { id: "1" }, revision: 1, replayed: false };
     });
-    expect((await f.data.invokeMany!(batch)).rows).toEqual([
+    expect((await f.data.invokeMany(batch)).rows).toEqual([
       { kind: "saved", result: { id: "1" }, revision: 1, replayed: false },
       { kind: "refused", code: "full", message: "Full." },
       { kind: "uncertain", message: "fetch failed" },
@@ -264,7 +328,7 @@ describe("remote Collection authority", () => {
       preview: { tables: [], firstPage: { changes: [], nextCursor: null } },
     };
     f.relay.mockResolvedValue(candidate);
-    expect(await f.data.prepareMigrationCandidate!(value)).toEqual(candidate);
+    expect(await f.data.prepareMigrationCandidate(value)).toEqual(candidate);
     expect(f.relay.mock.calls.at(-1)![1]).toBe(
       `/sync/workspace/datasets/${id(1)}/prepare-migration`,
     );
@@ -282,7 +346,7 @@ describe("remote Collection authority", () => {
       { approvedRevisionHash: next.revisionSha256 },
     ]) {
       f.relay.mockResolvedValue({ ...candidate, expected: { ...candidate.expected, ...patch } });
-      await expect(f.data.prepareMigrationCandidate!(value)).rejects.toThrow(
+      await expect(f.data.prepareMigrationCandidate(value)).rejects.toThrow(
         /different Collection review/,
       );
     }
@@ -293,13 +357,13 @@ describe("remote Collection authority", () => {
       checkpointSha256: candidate.checkpointSha256,
     };
     f.relay.mockResolvedValue(committed);
-    expect(await f.data.approveMigrationCandidate!(approval)).toEqual(committed);
+    expect(await f.data.approveMigrationCandidate(approval)).toEqual(committed);
     expect(f.relay.mock.calls.at(-1)![1]).toBe(
       `/sync/workspace/datasets/${id(1)}/approve-migration`,
     );
     for (const patch of [{ datasetId: id(9) }, { approvedRevisionHash: revision.revisionSha256 }]) {
       f.relay.mockResolvedValue({ ...committed, cursor: { ...committed.cursor, ...patch } });
-      await expect(f.data.approveMigrationCandidate!(approval)).rejects.toThrow(/did not confirm/);
+      await expect(f.data.approveMigrationCandidate(approval)).rejects.toThrow(/did not confirm/);
     }
   });
 
@@ -400,12 +464,12 @@ it("checks the deletion review scope, token, acknowledgment and returned identit
       irreversible: true,
     };
   f.relay.mockResolvedValue(preview);
-  expect(await f.data.deletePreview!({ datasetId: id(1), limit: 1 })).toEqual(preview);
+  expect(await f.data.deletePreview({ datasetId: id(1), limit: 1 })).toEqual(preview);
   expect(f.relay.mock.calls.at(-1)![1]).toBe(
     `/sync/workspace/datasets/${id(1)}/delete-preview?limit=1`,
   );
   f.relay.mockResolvedValue({ ...preview, cursor: { ...approved.cursor, workspaceId: "other" } });
-  await expect(f.data.deletePreview!({ datasetId: id(1) })).rejects.toThrow();
+  await expect(f.data.deletePreview({ datasetId: id(1) })).rejects.toThrow();
   const value = {
     datasetId: id(1),
     expected: approved.cursor,
@@ -413,7 +477,7 @@ it("checks the deletion review scope, token, acknowledgment and returned identit
     acknowledge: true as const,
   };
   f.relay.mockResolvedValue({ deleted: true, datasetId: id(1) });
-  expect(await f.data.deleteDataset!(value)).toEqual({ deleted: true, datasetId: id(1) });
+  expect(await f.data.deleteDataset(value)).toEqual({ deleted: true, datasetId: id(1) });
   expect(JSON.parse(String(f.relay.mock.calls.at(-1)![2].body))).toEqual({
     expected: approved.cursor,
     reviewToken: preview.reviewToken,
@@ -421,12 +485,12 @@ it("checks the deletion review scope, token, acknowledgment and returned identit
   });
   const calls = f.relay.mock.calls.length;
   await expect(
-    f.data.deleteDataset!({ ...value, expected: { ...approved.cursor, datasetId: id(9) } }),
+    f.data.deleteDataset({ ...value, expected: { ...approved.cursor, datasetId: id(9) } }),
   ).rejects.toThrow();
-  await expect(f.data.deleteDataset!({ ...value, acknowledge: false as never })).rejects.toThrow();
+  await expect(f.data.deleteDataset({ ...value, acknowledge: false as never })).rejects.toThrow();
   expect(f.relay).toHaveBeenCalledTimes(calls);
   f.relay.mockResolvedValue({ deleted: true, datasetId: id(9) });
-  await expect(f.data.deleteDataset!(value)).rejects.toThrow(/did not confirm/);
+  await expect(f.data.deleteDataset(value)).rejects.toThrow(/did not confirm/);
 });
 it("does not fall back to a transferred local dataset when deletion is unavailable remotely", async () => {
   const local = { deleteDataset: vi.fn(), deletePreview: vi.fn() } as unknown as OwnerDatasetData;
@@ -444,9 +508,9 @@ it("does not fall back to a transferred local dataset when deletion is unavailab
     marker: () => ({ state: "imported", receipt: {}, targetOrigin: "https://relay" }) as never,
     remote: async () => remote,
   });
-  await expect(data.deletePreview!({ datasetId: id(1) })).rejects.toThrow("offline");
+  await expect(data.deletePreview({ datasetId: id(1) })).rejects.toThrow("offline");
   await expect(
-    data.deleteDataset!({
+    data.deleteDataset({
       datasetId: id(1),
       expected: approved.cursor,
       reviewToken: "c".repeat(64),

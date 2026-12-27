@@ -1,5 +1,10 @@
 import { describe, expect, it } from "vitest";
-import { readShareProposal, settleShareProposal } from "./shareProposalRelay";
+import {
+  readShareProposal,
+  settleShareProposal,
+  withdrawShareProposal,
+  listMyShareProposals,
+} from "./shareProposalRelay";
 
 // These pin the granter's review surface against a relay that
 // answers with something other than what the wire contract states. A review
@@ -60,6 +65,17 @@ describe("readShareProposal", () => {
   const read = (relay: Parameters<typeof readShareProposal>[0]["relay"]) =>
     readShareProposal({ relay, workspaceId: "workspace a", proposalId: "proposal-1" });
 
+  it.each([
+    { afterPath: null },
+    { currentPath: undefined },
+    { drifted: null },
+    { operation: "delete" },
+    { opIndex: 0.5 },
+  ])("refuses incomplete or inconsistent rows %o", async (fields) => {
+    const { relay } = relayAnswering({ proposal: { ...PROPOSAL, ops: [{ ...OP, ...fields }] } });
+    await expect(read(relay)).rejects.toThrow("in a readable way");
+  });
+
   it("refuses a proposal answered for a different id", async () => {
     const { relay } = relayAnswering({
       proposal: { ...PROPOSAL, proposalId: "proposal-9" },
@@ -69,6 +85,22 @@ describe("readShareProposal", () => {
       "trusting the answered id shows one sender's changes under another's name",
     ).rejects.toThrow(/proposal answered proposal-9 for proposal-1/u);
   });
+});
+
+it("reports an answered offer when withdrawal conflicts", async () => {
+  const { relay } = relayAnswering({ code: "conflict" }, { status: 409 });
+  await expect(
+    withdrawShareProposal({ relay, shareId: "share-1", proposalId: "proposal-1" }),
+  ).rejects.toThrow("already answered");
+});
+
+it("refuses an unfamiliar proposal state", async () => {
+  const { relay } = relayAnswering({
+    proposals: [{ ...PROPOSAL, ops: 1, state: "unknown", settledAtMs: null }],
+  });
+  await expect(listMyShareProposals({ relay, shareId: "share-1" })).rejects.toThrow(
+    "in a readable way",
+  );
 });
 
 describe("settleShareProposal", () => {

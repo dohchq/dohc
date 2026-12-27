@@ -54,7 +54,7 @@ const rejectingTrash = async () => {
   throw new Error("g_file_trash: Unable to find or create trash directory");
 };
 
-it("gives a file too large to sync its full size before its bytes arrive", async () => {
+it("gives a file over 10 MB its full size before its bytes arrive", async () => {
   const stage = await createTestScratch("large-copy-");
   const source = join(stage, "film.mp4");
   await writeFile(source, "film");
@@ -154,9 +154,6 @@ describe("deletePath", () => {
     expect(await readFile(join(root, "secret-notes.md"), "utf8")).toBe("private");
     expect(await readdir(outside)).toEqual([]);
   });
-
-  // A local sparse file has a size and no blocks, as a file only in iCloud
-  // Drive does. Its dataless flag is clear, so it moves like any other.
 
   // With Optimize Mac Storage, iCloud Drive can leave a file's bytes only in
   // iCloud. Moved into .dohc/local, which iCloud Drive skips, they could be

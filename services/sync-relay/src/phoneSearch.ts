@@ -6,7 +6,7 @@ import { EngineRequestError } from "@dohc/workspace-engine-client/daemon";
 import { currentAccountFeedCursor, pathShown } from "./accountFeed";
 import { badRequest } from "./errors";
 import { untilAborted } from "./namedLiveFrameHost";
-import { pathCollisionKey } from "./pathCollisionKey";
+import { pathCollisionKey } from "@dohc/workspace-contracts/path-floor";
 import type { CopyVisitor, ServerCopies } from "./serverCopies";
 import type { SyncRelayStorage } from "./storage";
 
@@ -119,7 +119,6 @@ export async function searchWorkspacePages(
     query: string;
     limit: number;
     signal: AbortSignal;
-    nowMs?: () => number;
     /** Filled with the object each result's passage came from. */
     objectIds?: Map<string, string>;
     /** Throws `SearchNeedsTextError` where the phone gets an empty answer. */
@@ -127,19 +126,7 @@ export async function searchWorkspacePages(
   },
 ): Promise<PhoneSearchResult> {
   const { workspaceId, query, limit, signal } = input;
-  const nowMs = input.nowMs ?? Date.now;
-  const startedMs = nowMs();
-  let cachedPaths: readonly string[] | null = null;
-  const loadPaths = async () => {
-    if (cachedPaths !== null) return cachedPaths;
-    const version = await files.getActiveVersion({ workspaceId });
-    cachedPaths = version
-      ? (await files.listTextFileMetadata({ workspaceId, versionId: version.id })).map(
-          (f) => f.path,
-        )
-      : [];
-    return cachedPaths;
-  };
+  const startedMs = Date.now();
   const run = async (pathPrefix?: string): Promise<WorkspaceSearchResult | null> => {
     signal.throwIfAborted();
     try {
@@ -195,7 +182,7 @@ export async function searchWorkspacePages(
     const prefixes = visiblePrefixes(allPaths, visible, query);
     let ran = 0;
     for (const prefix of prefixes) {
-      if (ran >= MAX_PREFIXES || nowMs() - startedMs >= PREFIX_BUDGET_MS) {
+      if (ran >= MAX_PREFIXES || Date.now() - startedMs >= PREFIX_BUDGET_MS) {
         prefixCapped = true;
         break;
       }
@@ -216,7 +203,12 @@ export async function searchWorkspacePages(
     byPath.size < limit &&
     droppedNonMd;
   if (crowded) {
-    const allPaths = await loadPaths();
+    const version = await files.getActiveVersion({ workspaceId });
+    const allPaths = version
+      ? (await files.listTextFileMetadata({ workspaceId, versionId: version.id })).map(
+          (f) => f.path,
+        )
+      : [];
     const visible = allPaths.filter(pageShown);
     if (visible.length > 0) {
       scoped = true;

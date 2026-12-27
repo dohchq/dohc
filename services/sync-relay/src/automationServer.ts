@@ -35,11 +35,8 @@ import { claimPerson } from "@dohc/automation-executor/collection-automation-run
 import {
   AutomationRunWait,
   SHARED_BUTTON_UNCHECKED,
-  SHARED_BUTTON_DENIED,
-  SHARED_BUTTON_MOVED,
-  SHARED_BUTTON_FIELD_CHANGED,
-  SHARED_BUTTON_HELD,
 } from "@dohc/automation-executor/button-presser";
+import { publicInspectionReason } from "./automationPressRoutes";
 import { collectionRecordWrites } from "@dohc/automation-executor/collection-record-edits";
 import { groupMessagesNotice } from "@dohc/automation-executor/group-messages-notice";
 import { parseReachHandover } from "@dohc/automation-executor/reach-verdicts";
@@ -100,8 +97,7 @@ import type {
 } from "@dohc/workspace-contracts/http-step-approvals";
 import { drainIncomingWebhooksForWorkspace } from "./incomingWebhookDrain";
 import { MAIN_VERSION_ID } from "./shareFilter";
-import { badRequest, notFound, relayError, RelayError } from "./errors";
-import { SyncRelayQuotaExceededError } from "./storage/errors";
+import { badRequest, notFound, RelayError } from "./errors";
 import { observeRelayWrites } from "./relayWriteChanges";
 import type { SyncRelayStorage } from "./storage";
 import type {
@@ -262,7 +258,6 @@ interface WorkspaceState {
   pendingStart: { generation: number; releasedThroughMs: number | null } | null;
   handingOver: boolean;
   /** No handover try before this, after one failed. */
-  retryAtMs: number;
   retryMs: number;
   retryTimer: ReturnType<typeof setTimeout> | undefined;
   /** Work admitted as host that a handover waits for. */
@@ -419,11 +414,7 @@ export async function startAutomationServer(options: AutomationServerOptions) {
           // not started yet: it lost that copy's marks, whatever the host
           // record did since. Its schedules resume at the latest progress on
           // record, and the times missed since are reported.
-          const progress = [kept?.throughMs ?? null, released].filter(
-            (ms): ms is number => ms !== null,
-          );
-          if (progress.length > 0) scheduler.resumedHere(workspaceId, Math.max(...progress));
-          else scheduler.startedHere(workspaceId, null, null);
+          scheduler.resumedHere(workspaceId, Math.max(kept.throughMs, released ?? kept.throughMs));
         } else {
           // A release since the server last started says where the last host stopped.
           scheduler.startedHere(
@@ -453,7 +444,7 @@ export async function startAutomationServer(options: AutomationServerOptions) {
       clearTimeout(ws.webhookRetryTimer);
       ws.webhookRetryTimer = undefined;
     }
-    if (host?.handoverFrom === AUTOMATION_SERVER_INSTALL_ID && nowMs() >= ws.retryAtMs)
+    if (host?.handoverFrom === AUTOMATION_SERVER_INSTALL_ID && ws.retryTimer === undefined)
       void handOver(ws, host);
     if (JSON.stringify(before) !== JSON.stringify(host)) {
       ws.executor.hostChanged();
@@ -512,7 +503,6 @@ export async function startAutomationServer(options: AutomationServerOptions) {
       ws.handingOver = false;
       if (finished || !stillHandingOver()) {
         ws.retryMs = RETRY_FIRST_MS;
-        ws.retryAtMs = 0;
       } else {
         retryLater(ws);
       }
@@ -522,9 +512,10 @@ export async function startAutomationServer(options: AutomationServerOptions) {
   }
 
   function retryLater(ws: Hosted): void {
-    ws.retryAtMs = nowMs() + ws.retryMs;
-    clearTimeout(ws.retryTimer);
-    ws.retryTimer = setTimeout(() => follow(ws), ws.retryMs);
+    ws.retryTimer = setTimeout(() => {
+      ws.retryTimer = undefined;
+      follow(ws);
+    }, ws.retryMs);
     ws.retryTimer.unref?.();
     ws.retryMs = Math.min(ws.retryMs * 2, RETRY_MAX_MS);
   }
@@ -759,7 +750,6 @@ export async function startAutomationServer(options: AutomationServerOptions) {
     });
   }
 
-  /** Pushes the replica's own writes soon, once at a time. */
   /**
    * Pushes the copy's writes, and pulls, once at a time. The engine refuses
    * a sync for a while at times, as while it reconciles the copy's
@@ -1131,55 +1121,63 @@ export async function startAutomationServer(options: AutomationServerOptions) {
       serverSends: true,
       onRunsChanged: () => undefined,
       ...unsentRunHooks(ws, self),
-      reportFailure: (report) =>
-        (ws.reporting = reportAutomationFailure(
-          {
-            computer: { installId: AUTOMATION_SERVER_INSTALL_ID, label: server.label },
-            primary: { recipientUserId: ownerUserId },
-            throughShare: false,
-            post: async ({ workspaceId: _workspace, ...notice }) => {
-              if (notice.recipientUserId === undefined)
-                throw new Error("A server Notice needs a recipient.");
-              await posterOf(ws)(
-                {
-                  ...notice,
-                  recipientUserId: notice.recipientUserId,
-                  noticeId: notice.noticeId.replace(
-                    "automation-failed:",
-                    SERVER_RUN_FAILED_NOTICE_PREFIX,
-                  ),
-                },
-                replica.signal,
-              );
+      reportFailure: (report) => {
+        const reported = ws.reporting.then(() =>
+          reportAutomationFailure(
+            {
+              computer: { installId: AUTOMATION_SERVER_INSTALL_ID, label: server.label },
+              primary: { recipientUserId: ownerUserId },
+              throughShare: false,
+              post: async ({ workspaceId: _workspace, ...notice }) => {
+                if (notice.recipientUserId === undefined)
+                  throw new Error("A server Notice needs a recipient.");
+                await posterOf(ws)(
+                  {
+                    ...notice,
+                    recipientUserId: notice.recipientUserId,
+                    noticeId: notice.noticeId.replace(
+                      "automation-failed:",
+                      SERVER_RUN_FAILED_NOTICE_PREFIX,
+                    ),
+                  },
+                  replica.signal,
+                );
+              },
+              withdraw: async () => {
+                if (report.replaces !== null) withdrawFailure(ws, report.replaces);
+              },
+              lastChangedBy: async () => {
+                if (report.collectionPath === null) return null;
+                const id = report.failure.automationId.slice(
+                  report.failure.automationId.lastIndexOf("#") + 1,
+                );
+                return whoChangedLast(automationHistory(ws), {
+                  path: `${report.collectionPath}/automations.yaml`,
+                  id,
+                  ownerUserId,
+                });
+              },
+              // A failure report's context can name its automation or its notice's title.
+              onError: (_context, error) =>
+                options.onError(
+                  `report an automation failure in workspace "${workspaceId}"`,
+                  error,
+                ),
             },
-            withdraw: async () => {
-              if (report.replaces !== null) withdrawFailure(ws, report.replaces);
-            },
-            lastChangedBy: async () => {
-              if (report.collectionPath === null) return null;
-              const id = report.failure.automationId.slice(
-                report.failure.automationId.lastIndexOf("#") + 1,
-              );
-              return whoChangedLast(automationHistory(ws), {
-                path: `${report.collectionPath}/automations.yaml`,
-                id,
-                ownerUserId,
-              });
-            },
-            // A failure report's context can name its automation or its notice's title.
-            onError: (_context, error) =>
-              options.onError(`report an automation failure in workspace "${workspaceId}"`, error),
-          },
-          workspaceId,
-          report,
-        )),
+            workspaceId,
+            report,
+          ),
+        );
+        // The executor sees the failure, but later notices still get their turn.
+        ws.reporting = reported.catch(() => undefined);
+        return reported;
+      },
       withdrawFailure: async (failure) => withdrawFailure(ws, failure),
       // The owner's desktop reads author history and sends switch-off notices.
       onSwitchedOff: () => undefined,
       onHoldsChanged: () => reportHolds(self()),
       onAutomationsChanged: () => undefined,
       onSchedulesChanged: () => scheduler.wake(),
-      hostCanRun: async () => true,
       personName: (userId) => ws.names.get(userId) ?? userId,
       // Only the owner's routes ask for Try again here.
       mayRetryPress: async () => true,
@@ -1456,14 +1454,7 @@ export async function startAutomationServer(options: AutomationServerOptions) {
           );
           result = {
             kind: result.kind,
-            reason:
-              result.kind === "unchecked"
-                ? SHARED_BUTTON_UNCHECKED
-                : [SHARED_BUTTON_MOVED, SHARED_BUTTON_FIELD_CHANGED, SHARED_BUTTON_HELD].includes(
-                      result.reason,
-                    )
-                  ? result.reason
-                  : SHARED_BUTTON_DENIED,
+            reason: publicInspectionReason(result.kind, result.reason),
           };
         }
         storage.answerButtonInspection({ ...scope, generation, inspectionId }, result);
@@ -1529,7 +1520,6 @@ export async function startAutomationServer(options: AutomationServerOptions) {
       host: null,
       pendingStart: null,
       handingOver: false,
-      retryAtMs: 0,
       retryMs: RETRY_FIRST_MS,
       retryTimer: undefined,
       held: new Set(),
@@ -2060,25 +2050,15 @@ export async function startAutomationServer(options: AutomationServerOptions) {
             ? {
                 approveHttpStep: async (approval) => {
                   await allowOptions.recheckDesktopHttpApproval!();
-                  let result;
-                  try {
-                    result = storage.approveWorkspaceHttpStep({
-                      workspaceId: scope.workspaceId,
-                      ownerUserId: scope.ownerUserId,
-                      approvalDigest: approval.approvalDigest,
-                      collectionPath: approval.collectionPath,
-                      automationId: approval.automationId,
-                      stepOrdinal: approval.stepOrdinal,
-                      nowMs: nowMs(),
-                    });
-                  } catch (error) {
-                    if (error instanceof SyncRelayQuotaExceededError) {
-                      throw Object.assign(relayError("quota_exceeded", error.message), {
-                        limit: error.limit,
-                      });
-                    }
-                    throw error;
-                  }
+                  const result = storage.approveWorkspaceHttpStep({
+                    workspaceId: scope.workspaceId,
+                    ownerUserId: scope.ownerUserId,
+                    approvalDigest: approval.approvalDigest,
+                    collectionPath: approval.collectionPath,
+                    automationId: approval.automationId,
+                    stepOrdinal: approval.stepOrdinal,
+                    nowMs: nowMs(),
+                  });
                   if (!result.ok) {
                     if (result.reason === "unauthorized") throw notFound();
                     throw badRequest(

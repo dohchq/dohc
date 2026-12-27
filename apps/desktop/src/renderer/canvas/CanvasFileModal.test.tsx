@@ -6,7 +6,6 @@ import { WorkspaceSessionProvider } from "../workspace/workspaceSession";
 import { CanvasFileModal } from "./CanvasFileModal";
 
 const mocks = vi.hoisted(() => ({
-  mounts: 0,
   lastProps: null as null | {
     collectionPath: string;
     readOnly?: boolean;
@@ -26,8 +25,7 @@ vi.mock("../FileInspector", () => ({
     <div data-testid="mock-file-inspector" data-path={props.path} />
   ),
 }));
-vi.mock("../shell/lazyViews", async () => {
-  const { useEffect } = await import("react");
+vi.mock("../shell/lazyViews", () => {
   return {
     LazyCollectionPage: (props: {
       collectionPath: string;
@@ -46,9 +44,6 @@ vi.mock("../shell/lazyViews", async () => {
         receivedShare: props.receivedShare,
       };
       mocks.onNewRecord = props.onNewRecord;
-      useEffect(() => {
-        mocks.mounts += 1;
-      }, []);
       return (
         <div data-testid="mock-collection-page" data-focus={props.automationFocus?.automationId}>
           {props.collectionPath}
@@ -57,21 +52,16 @@ vi.mock("../shell/lazyViews", async () => {
     },
     LazyTransactionalCollection: (props: {
       datasetPath: string;
-      expectedDatasetId?: string;
       tableId: string;
       placementView?: { value: { kind: string }; change: (view: never) => void };
-      onTitle?: (title: string) => void;
       onOpenFile: (path: string) => void;
+      historyFocus?: { datasetId: string };
       automationFocus?: { automationId: string } | null;
     }) => {
-      useEffect(() => {
-        props.onTitle?.(props.tableId === "table-1" ? "Stock" : "Sales");
-      }, [props.tableId, props.onTitle]);
       return (
         <div
           data-testid="mock-list"
-          data-path={props.datasetPath}
-          data-dataset={props.expectedDatasetId}
+          data-history={props.historyFocus?.datasetId}
           data-table={props.tableId}
           data-view={props.placementView?.value.kind}
           data-focus={props.automationFocus?.automationId}
@@ -85,9 +75,6 @@ vi.mock("../shell/lazyViews", async () => {
           >
             Board view
           </button>
-          <button type="button" onClick={() => props.onOpenFile("Stock/notes.md")}>
-            Open notes
-          </button>
         </div>
       );
     },
@@ -96,7 +83,6 @@ vi.mock("../shell/lazyViews", async () => {
 
 beforeEach(() => {
   vi.clearAllMocks();
-  mocks.mounts = 0;
   mocks.lastProps = null;
   mocks.onNewRecord = null;
 });
@@ -113,94 +99,96 @@ const session =
     <WorkspaceSessionProvider workspaceId={workspaceId}>{children}</WorkspaceSessionProvider>
   );
 
-// A file the window shows reads its comments; these files have none.
-const NO_COMMENTS = {
-  listFileComments: async () => ({ fileObjectId: null, canComment: false, comments: [] }),
-  onWorkspaceActivity: () => () => undefined,
-};
+type FileProps = React.ComponentProps<typeof CanvasFileModal>;
+function FileWindow(props: Pick<FileProps, "workspaceId" | "path" | "files"> & Partial<FileProps>) {
+  return (
+    <CanvasFileModal
+      revision={0}
+      versionEpoch={0}
+      mountContentEpoch={0}
+      report={vi.fn()}
+      notice={vi.fn()}
+      onOpenPath={vi.fn()}
+      onClose={vi.fn()}
+      {...props}
+    />
+  );
+}
 
 describe("CanvasFileModal", () => {
-  it("reports partial creation failures to onFailure and resumes with the same recordId on retry", async () => {
-    const createCollectionRecord = vi
-      .fn()
-      .mockResolvedValueOnce({
-        kind: "partial",
-        created: ["tasks/Untitled.md"],
-        missing: ["index"],
-        retry: { mode: "resume", recordId: "rec_partial_7" },
-      })
-      .mockResolvedValueOnce({
-        path: "tasks/Untitled.md",
-        recordId: "rec_partial_7",
-        delivery: "local",
+  it.each([undefined, "Untitled 2"])(
+    "reports partial creation failures to onFailure and resumes with the same recordId on retry (retry name %s)",
+    async (retryName) => {
+      const name = retryName ?? "Untitled";
+      const createCollectionRecord = vi
+        .fn()
+        .mockResolvedValueOnce({
+          kind: "partial",
+          created: [`tasks/${name}.md`],
+          retryName,
+          missing: ["index"],
+          retry: { mode: "resume", recordId: "rec_partial_7" },
+        })
+        .mockResolvedValueOnce({
+          path: `tasks/${name}.md`,
+          recordId: "rec_partial_7",
+          delivery: "local",
+        });
+      vi.stubGlobal("dohcDesktop", { platform: "win32", createCollectionRecord });
+      const report = vi.fn();
+      render(
+        <FileWindow
+          workspaceId="ws-col-partial"
+          path="tasks/collection.yaml"
+          files={[]}
+          report={report}
+        />,
+        { wrapper: session("ws-col-partial") },
+      );
+      await screen.findByTestId("mock-collection-page");
+
+      let capturedRetry: (() => void) | null = null;
+      const onFailure = vi.fn(
+        (failure: { partial?: boolean; recordId?: string; retry: (() => void) | null }) => {
+          capturedRetry = failure.retry;
+          return true;
+        },
+      );
+      const created = vi.fn();
+      await act(async () => {
+        await mocks.onNewRecord?.("tasks", created, { open: false, onFailure });
       });
-    vi.stubGlobal("dohcDesktop", { ...NO_COMMENTS, platform: "win32", createCollectionRecord });
-    const report = vi.fn();
-    render(
-      <CanvasFileModal
-        workspaceId="ws-col-partial"
-        path="tasks/collection.yaml"
-        files={[]}
-        revision={0}
-        versionEpoch={0}
-        mountContentEpoch={0}
-        report={report}
-        notice={vi.fn()}
-        onOpenPath={vi.fn()}
-        onClose={vi.fn()}
-      />,
-      { wrapper: session("ws-col-partial") },
-    );
-    await screen.findByTestId("mock-collection-page");
 
-    let capturedRetry: (() => void) | null = null;
-    const onFailure = vi.fn(
-      (failure: { partial?: boolean; recordId?: string; retry: (() => void) | null }) => {
-        capturedRetry = failure.retry;
-        return true;
-      },
-    );
-    const created = vi.fn();
-    await act(async () => {
-      await mocks.onNewRecord?.("tasks", created, { open: false, onFailure });
-    });
+      expect(onFailure).toHaveBeenCalledWith(
+        expect.objectContaining({ partial: true, retry: expect.any(Function) }),
+      );
+      expect(capturedRetry).not.toBeNull();
+      expect(report).not.toHaveBeenCalled();
 
-    expect(onFailure).toHaveBeenCalledWith(
-      expect.objectContaining({ partial: true, retry: expect.any(Function) }),
-    );
-    expect(capturedRetry).not.toBeNull();
-    expect(report).not.toHaveBeenCalled();
-
-    await act(async () => {
-      capturedRetry?.();
-    });
-    await waitFor(() =>
-      expect(createCollectionRecord).toHaveBeenLastCalledWith({
-        workspaceId: "ws-col-partial",
-        collectionPath: "tasks",
-        name: "Untitled",
-        recordId: "rec_partial_7",
-      }),
-    );
-    expect(created).toHaveBeenCalledWith(expect.objectContaining({ recordId: "rec_partial_7" }));
-  });
+      await act(async () => {
+        capturedRetry?.();
+      });
+      await waitFor(() =>
+        expect(createCollectionRecord).toHaveBeenLastCalledWith({
+          workspaceId: "ws-col-partial",
+          collectionPath: "tasks",
+          name,
+          recordId: "rec_partial_7",
+        }),
+      );
+      expect(created).toHaveBeenCalledWith(expect.objectContaining({ recordId: "rec_partial_7" }));
+    },
+  );
 
   it("opens mounted share Collections read-only with Open to edit banner", async () => {
-    vi.stubGlobal("dohcDesktop", { ...NO_COMMENTS, platform: "win32" });
+    vi.stubGlobal("dohcDesktop", { platform: "win32" });
     const onOpenToEdit = vi.fn();
     render(
-      <CanvasFileModal
+      <FileWindow
         workspaceId="ws-mounted-col"
         path="shared-with-me/team/tasks/collection.yaml"
         files={[{ path: "shared-with-me/team/tasks/collection.yaml", kind: "file" }]}
-        revision={0}
-        versionEpoch={0}
-        mountContentEpoch={0}
-        report={vi.fn()}
-        notice={vi.fn()}
-        onOpenPath={vi.fn()}
         onOpenToEdit={onOpenToEdit}
-        onClose={vi.fn()}
       />,
       { wrapper: session("ws-mounted-col") },
     );
@@ -229,20 +217,13 @@ describe("CanvasFileModal", () => {
         recordId: "rec_3",
         delivery: "local" as const,
       });
-    vi.stubGlobal("dohcDesktop", { ...NO_COMMENTS, platform: "win32", createCollectionRecord });
+    vi.stubGlobal("dohcDesktop", { platform: "win32", createCollectionRecord });
     const view = render(
-      <CanvasFileModal
+      <FileWindow
         workspaceId="ws-col-folders"
         path="tasks/collection.yaml"
         files={[{ path: "tasks/collection.yaml", kind: "file" }]}
         folders={["tasks/Alpha.md"]}
-        revision={0}
-        versionEpoch={0}
-        mountContentEpoch={0}
-        report={vi.fn()}
-        notice={vi.fn()}
-        onOpenPath={vi.fn()}
-        onClose={vi.fn()}
       />,
       { wrapper: session("ws-col-folders") },
     );
@@ -260,7 +241,7 @@ describe("CanvasFileModal", () => {
 
     // Listing the created file prunes pendingRecordPaths; later removing it frees the name again.
     view.rerender(
-      <CanvasFileModal
+      <FileWindow
         workspaceId="ws-col-folders"
         path="tasks/collection.yaml"
         files={[
@@ -269,27 +250,15 @@ describe("CanvasFileModal", () => {
         ]}
         folders={["tasks/Alpha.md"]}
         revision={1}
-        versionEpoch={0}
-        mountContentEpoch={0}
-        report={vi.fn()}
-        notice={vi.fn()}
-        onOpenPath={vi.fn()}
-        onClose={vi.fn()}
       />,
     );
     view.rerender(
-      <CanvasFileModal
+      <FileWindow
         workspaceId="ws-col-folders"
         path="tasks/collection.yaml"
         files={[{ path: "tasks/collection.yaml", kind: "file" }]}
         folders={["tasks/Alpha.md"]}
         revision={2}
-        versionEpoch={0}
-        mountContentEpoch={0}
-        report={vi.fn()}
-        notice={vi.fn()}
-        onOpenPath={vi.fn()}
-        onClose={vi.fn()}
       />,
     );
     await act(async () => {
@@ -316,20 +285,13 @@ describe("CanvasFileModal", () => {
         kind: "description",
         dataset: { datasetId: "dataset-1", tables: [{ tableId: "table-1", name: "Stock" }] },
       });
-    vi.stubGlobal("dohcDesktop", { ...NO_COMMENTS, platform: "win32", dataset });
+    vi.stubGlobal("dohcDesktop", { platform: "win32", dataset });
     render(
       <WorkspaceSessionProvider workspaceId="ws-offline-list">
-        <CanvasFileModal
+        <FileWindow
           workspaceId="ws-offline-list"
           path="Stock/dataset.json"
           files={[{ path: "Stock/dataset.json", kind: "file" }]}
-          revision={0}
-          versionEpoch={0}
-          mountContentEpoch={0}
-          report={vi.fn()}
-          notice={vi.fn()}
-          onOpenPath={vi.fn()}
-          onClose={vi.fn()}
         />
       </WorkspaceSessionProvider>,
     );
@@ -350,23 +312,17 @@ describe("CanvasFileModal", () => {
         ],
       },
     });
-    vi.stubGlobal("dohcDesktop", { ...NO_COMMENTS, platform: "win32", dataset });
+    vi.stubGlobal("dohcDesktop", { platform: "win32", dataset });
     const focus = { automationId: "restock", run: "run-1", controls: false, seq: 1 };
-    const modal = (path: string, tableId: string | null) => (
+    const modal = (path: string, tableId: string | null, tableFocus?: FileProps["tableFocus"]) => (
       <WorkspaceSessionProvider workspaceId="ws-focus">
-        <CanvasFileModal
+        <FileWindow
           workspaceId="ws-focus"
           path={path}
           files={[{ path, kind: "file" }]}
-          revision={0}
-          versionEpoch={0}
-          mountContentEpoch={0}
-          report={vi.fn()}
-          notice={vi.fn()}
-          onOpenPath={vi.fn()}
-          automationFocus={{ ...focus, path, tableId }}
+          tableFocus={tableFocus ?? null}
+          automationFocus={tableFocus ? null : { ...focus, path, tableId }}
           onAutomationFocused={vi.fn()}
-          onClose={vi.fn()}
         />
       </WorkspaceSessionProvider>
     );
@@ -384,6 +340,18 @@ describe("CanvasFileModal", () => {
     await waitFor(() => expect(screen.getByTestId("mock-list").dataset.table).toBe("table-2"));
     expect(screen.getByTestId("mock-list").dataset.view).toBe("table");
 
+    fireEvent.click(screen.getByRole("button", { name: "Open source" }));
+    await screen.findByRole("button", { name: "Back to list" });
+    view.rerender(
+      modal("Stock/dataset.json", null, {
+        tableId: "table-1",
+        seq: 1,
+        history: { datasetId: "dataset-1", onHandled: vi.fn() },
+      }),
+    );
+    expect(screen.getByTestId("mock-list").dataset.history).toBe("dataset-1");
+    expect(screen.getByTestId("mock-list").dataset.table).toBe("table-1");
+    expect(screen.queryByRole("button", { name: "Back to list" })).toBeNull();
     view.unmount();
     const page = render(modal("tasks/collection.yaml", null));
     expect((await screen.findByTestId("mock-collection-page")).dataset.focus).toBe("restock");
@@ -397,19 +365,12 @@ describe("CanvasFileModal", () => {
   });
 
   it("keeps a received copy's dataset.json in the file view", async () => {
-    vi.stubGlobal("dohcDesktop", { ...NO_COMMENTS, platform: "win32" });
+    vi.stubGlobal("dohcDesktop", { platform: "win32" });
     render(
-      <CanvasFileModal
+      <FileWindow
         workspaceId="ws-mounted-list"
         path="shared-with-me/team/Stock/dataset.json"
         files={[]}
-        revision={0}
-        versionEpoch={0}
-        mountContentEpoch={0}
-        report={vi.fn()}
-        notice={vi.fn()}
-        onOpenPath={vi.fn()}
-        onClose={vi.fn()}
       />,
       { wrapper: session("ws-mounted-list") },
     );

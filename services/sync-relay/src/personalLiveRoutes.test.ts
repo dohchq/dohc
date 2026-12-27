@@ -6,18 +6,19 @@ import { afterEach, expect, it, vi } from "vitest";
 import { serveFetchHandler } from "@dohc/service-http";
 import { parseHostEpoch } from "@dohc/live-session-contract/host-control";
 import {
-  LIVE_FRAME_DECLARED_SUBMIT_MAX_BYTES,
   decodeLiveFrame,
   encodeLiveFrame,
   type LiveFrame,
 } from "@dohc/live-session-contract/live-frame";
 import type { LiveAuthorContext } from "@dohc/live-session-contract/live-authorship";
-import type {
-  CredentialFence,
-  CredentialFenceListener,
-} from "@dohc/workspace-auth/credentialFence";
 import { createLiveMarkdownJournalValidator } from "@dohc/ydoc-projection/live-journal-validation";
-import { agentAccessCheck } from "./linkAuthority.js";
+import { bounds, frames, limits, policy, relayHost } from "./namedLiveRoutes.test-helper.js";
+import {
+  Fence,
+  startPersonalAgentListener,
+  seedPersonalAgent,
+  TOKEN_EXPIRES_AT_MS,
+} from "./personalLiveDocumentRoutes.test-helper.js";
 import { hashLinkBearer, hashLinkProfileSecret } from "./linkSecurity.js";
 import { createLiveTickets } from "./liveTickets.js";
 import { createLiveHostReports } from "./namedLiveHostReports.js";
@@ -26,8 +27,7 @@ import {
   createNamedFrameChanges,
   type NamedFrameNativeHost,
 } from "./namedLiveFrameHost.js";
-import { createPersonalLiveRoutes, type NamedLiveRouteLimits } from "./namedLiveRoutes.js";
-import type { SessionHostBlock } from "./linkRefusal";
+import { createPersonalLiveRoutes } from "./namedLiveRoutes.js";
 import {
   audience,
   binding,
@@ -37,72 +37,12 @@ import {
   scope,
 } from "./liveTickets.test-helper.js";
 import type { CapacityLiveAdmissionValidator } from "./ownerOutboxDelivery.js";
-import type { PersonalRunningEntry } from "./personalAgents.js";
 import type { StorageContext } from "./storage/context.js";
 import { SERVICE_HOST_ENROLLMENTS } from "./storage/serviceHostEnrollment.js";
 import type { LiveUpdateJournalCut } from "./storage/types.js";
-import {
-  LINK_KEY,
-  RELAY_EXCHANGE_KEY,
-  request,
-  resolveTestAccountSession,
-  SHARE_WEB_ORIGIN,
-  testHandler,
-} from "./testing";
+import { RELAY_EXCHANGE_KEY, request, resolveTestAccountSession, testHandler } from "./testing";
 
-const relayHost = "relay.example.test",
-  OWNER = "owner-1";
-const frames = {
-  receive: {
-    maxFrameBytes: LIVE_FRAME_DECLARED_SUBMIT_MAX_BYTES,
-    maxStateVectorBytes: 1024,
-    maxUpdateBytes: 4096,
-    maxSyncBytes: 4096,
-  },
-  maxQueuedBytes: 4096,
-  maxQueuedFrames: 32,
-  maxControlBytes: 4096,
-  maxControlFrames: 8,
-  maxAssemblyBytes: 4096,
-};
-const bounds = {
-  maxClientVectorBytes: 1024,
-  maxSyncOutputBytes: 4096,
-  maxAppliedUpdateBytes: 4096,
-  maxSubmissionBytes: 4096,
-  maxAdmissionBytes: 16384,
-};
-const policy = {
-  maxStructVisits: 10000,
-  maxValueNodeVisits: 10000,
-  maxDecodedPayloadByteVisits: 1000000,
-  maxStructClientGroupVisits: 10000,
-  maxDeleteClientGroupVisits: 10000,
-  maxDeleteIntervalVisits: 10000,
-  maxIndexOperations: 100000,
-};
-const limits: NamedLiveRouteLimits = {
-  maxConnections: 8,
-  maxConnectionsPerWorkspace: 96,
-  reservedOwnerConnections: 0,
-  maxConnectionsPerSession: 2,
-  maxConnectionsPerPrincipal: 3,
-  maxConnectionsPerGrant: 4,
-  maxBufferedBytes: 134217728,
-  maxBufferedBytesPerPrincipal: 100663296,
-  maxBufferedBytesPerShare: 134217728,
-  maxBufferedBytesPerWorkspace: 134217728,
-  maxPendingRequests: 4,
-  maxRequestBytes: 4096,
-  maxResponseBytes: 4096,
-  maxPendingBytes: 4096,
-  maxFragments: 8,
-  maxBufferedChunks: 16,
-  upgradeTimeoutMs: 1000,
-  idleTimeoutMs: 10_000,
-  drainTimeoutMs: 100,
-};
-const RESOURCE = `${SHARE_WEB_ORIGIN}/mcp/agent/w/${scope.workspaceId}`;
+const OWNER = "owner-1";
 const service = {
   mode: "service",
   hostId: "service-1",
@@ -110,9 +50,7 @@ const service = {
   instanceId: "service-instance",
   connectionId: "service-connection",
 } as const;
-const TOKEN_EXPIRES_AT_MS = 4_000_000_000_000;
 const TRY_AGAIN_LATER = 1013;
-const BASE32 = "abcdefghijklmnopqrstuvwxyz234567";
 const sha = (bytes: Uint8Array) => createHash("sha256").update(bytes).digest("hex");
 const cleanups: (() => Promise<void>)[] = [];
 
@@ -121,47 +59,6 @@ afterEach(async () => {
   vi.restoreAllMocks();
   for (const cleanup of owned) await cleanup();
 });
-
-/** The Postgres fence: the owner's epoch, which a test moves without its notification, and the listener. */
-class Fence implements CredentialFence {
-  epoch = 0;
-  down = false;
-  /** While set, a read waits for it, as a read Postgres hasn't answered. */
-  held: Promise<void> | undefined;
-  listener: CredentialFenceListener | undefined;
-  async readEpoch(): Promise<number> {
-    await this.held;
-    if (this.down) throw new Error("The database is unreachable.");
-    return this.epoch;
-  }
-  async readConsentCredentials() {
-    return null;
-  }
-  async changedSince() {
-    if (this.down) throw new Error("The database is unreachable.");
-    return [];
-  }
-  listen(listener: CredentialFenceListener) {
-    this.listener = listener;
-    return {
-      close: async () => {
-        this.listener = undefined;
-      },
-    };
-  }
-}
-
-function probe(): PersonalRunningEntry {
-  return {
-    agentId: "probe",
-    ownerUserId: "probe",
-    connectionId: "probe",
-    fenceEpoch: 0,
-    workspaceIds: [],
-    kind: "wait",
-    terminate() {},
-  };
-}
 
 type Agent = { agentId: string; connectionId: string; headers: Record<string, string> };
 type Socket = ReturnType<Awaited<ReturnType<typeof fixture>>["connect"]>;
@@ -251,8 +148,7 @@ async function fixture() {
 
   // The handler's clock is the one a fresh read checks a token's expiry with.
   let clock = 2000,
-    supported = true,
-    block: SessionHostBlock | undefined;
+    supported = true;
   const fence = new Fence();
   const h = testHandler(storage, {
     credentialFence: fence,
@@ -261,12 +157,7 @@ async function fixture() {
     nowMs: () => clock,
   });
   cleanups.push(() => h.dispose());
-  /** The fence listener comes up and catches up, so running work can register. */
-  async function up() {
-    fence.listener!.onUp();
-    await vi.waitFor(() => h.personalAgents.register(probe())());
-  }
-  await up();
+  await startPersonalAgentListener(fence.listener!, h.personalAgents);
 
   let validations = 0,
     validating: Promise<void> | undefined;
@@ -293,7 +184,6 @@ async function fixture() {
     personalAgents: h.personalAgents,
     limiter: h.personalLimiter,
     supported: () => supported,
-    sessionHostBlocked: () => block,
   });
   const http = serveFetchHandler({
     handler: (incoming) => routes.handle(incoming),
@@ -317,44 +207,7 @@ async function fixture() {
   const port = (http.address() as { port: number }).port;
 
   function agent(name: string, level: "view" | "comment" | "edit" = "edit") {
-    const agentId = `p-${[...createHash("sha256").update(name).digest()]
-      .slice(0, 26)
-      .map((byte) => BASE32[byte % 32])
-      .join("")}`;
-    context.tx(() => {
-      context.db
-        .prepare(
-          "INSERT INTO sync_relay_personal_agents(agent_id,owner_user_id,name,hue,status,epoch,created_at_ms) VALUES (?,?,?,'olive','active',1,0)",
-        )
-        .run(agentId, OWNER, name);
-      context.db
-        .prepare(
-          "INSERT INTO sync_relay_personal_agent_reach(agent_id,workspace_id,level,start_seq) VALUES (?,?,?,0)",
-        )
-        .run(agentId, scope.workspaceId, level);
-    });
-    const connection = (suffix: string): Agent => {
-      const connectionId = `connection-${name}${suffix}`;
-      const token = createHash("sha256").update(`token-${name}${suffix}`).digest("base64url");
-      const check = agentAccessCheck(token, RESOURCE, LINK_KEY)!;
-      context.tx(() => {
-        context.db
-          .prepare(`INSERT INTO sync_relay_personal_agent_connections(connection_id,agent_id,owner_user_id,client_id,resource_hash,agent_epoch,
-          fence_epoch,connected_at_ms) VALUES (?,?,?,'client',?,1,0,0)`)
-          .run(connectionId, agentId, OWNER, check.resourceHash);
-        context.db
-          .prepare(
-            "INSERT INTO sync_relay_personal_agent_tokens(token_hash,connection_id,kind,issued_at_ms,expires_at_ms) VALUES (?,?,'access',0,?)",
-          )
-          .run(check.accessTokenHash, connectionId, TOKEN_EXPIRES_AT_MS);
-      });
-      return {
-        agentId,
-        connectionId,
-        headers: { authorization: `DohcAgent ${token}`, "x-dohc-agent-resource": RESOURCE },
-      };
-    };
-    return { ...connection(""), another: () => connection("-2") };
+    return seedPersonalAgent(context, name, level, OWNER);
   }
 
   function ticketRequest(
@@ -426,26 +279,6 @@ async function fixture() {
     );
     return { ws, status, received, closed };
   }
-  function applied(updateBytes = Buffer.from([1, 2, 3]), held?: Promise<void>) {
-    vi.mocked(native.client.readNextLiveApplied).mockImplementation(async (_request, after) => {
-      if (after.eventCount) return null;
-      await held;
-      return {
-        position: { eventCount: 1, journalCursor: 1, evidenceDigest: "cd".repeat(32) },
-        updateBytes,
-        ack: {
-          deliveryId: "owner-edit",
-          updateDigest: sha(updateBytes),
-          journalCursor: 1,
-          acceptingHostEpoch: service.hostEpoch,
-          localYDocSequence: 1,
-          applicationReplayed: false,
-        },
-      };
-    });
-    changes.notify(binding);
-    return updateBytes;
-  }
   function admitting() {
     vi.spyOn(storage, "readLiveUpdateJournalCut").mockReturnValue({
       kind: "cut",
@@ -487,14 +320,6 @@ async function fixture() {
         )
         .get()!.count,
     );
-  const demandAtMs = () =>
-    Number(
-      state.raw
-        .prepare(
-          `SELECT demand_at_ms FROM ${SERVICE_HOST_ENROLLMENTS} WHERE workspace_id=? AND object_id=?`,
-        )
-        .get(scope.workspaceId, binding.objectId)!.demand_at_ms,
-    );
   return {
     ...state,
     h,
@@ -502,7 +327,6 @@ async function fixture() {
     native,
     tickets,
     validate,
-    up,
     validations: () => validations,
     holdValidation: (held: Promise<void> | undefined) => {
       validating = held;
@@ -511,19 +335,14 @@ async function fixture() {
     ticketRequest,
     mint,
     connect,
-    applied,
     admitting,
     reach,
     unredeemed,
-    demandAtMs,
     setClock: (value: number) => {
       clock = value;
     },
     setSupported: (value: boolean) => {
       supported = value;
-    },
-    setBlock: (value: SessionHostBlock | undefined) => {
-      block = value;
     },
   };
 }
@@ -621,6 +440,23 @@ it("mints a ticket only for an agent at Edit, and only while the self-hosted liv
   ).toBe(404);
 });
 
+it("tells an agent that holds its share of tickets to try again, and answers not found once it can't edit the page", async () => {
+  const f = await fixture(),
+    helper = f.agent("helper");
+  for (let count = 0; count < 8; count++) await f.mint(helper);
+  const limited = await f.ticketRequest(helper);
+  expect(limited.status).toBe(429);
+  expect(await limited.json()).toMatchObject({ code: "link_read_rate_limited" });
+  await f.mint(f.agent("other"));
+  const missing = { workspaceId: scope.workspaceId, objectId: "missing" };
+  expect((await f.ticketRequest(helper, missing)).status).toBe(404);
+  // The limit is read only after access, so an agent at it learns nothing of a page it can't edit.
+  await f.reach(helper.agentId, [{ workspaceId: scope.workspaceId, level: "comment" }]);
+  expect((await f.ticketRequest(helper)).status).toBe(404);
+  await f.reach(helper.agentId, []);
+  expect((await f.ticketRequest(helper)).status).toBe(404);
+});
+
 it("opens a ticket only for the connection it was minted for", async () => {
   const f = await fixture(),
     helper = f.agent("helper"),
@@ -647,60 +483,24 @@ it("opens a ticket only for the connection it was minted for", async () => {
   expect(f.unredeemed()).toBe(0);
 });
 
-// Each fresh read begins after the engine read the update or the route
-// validated the edit, so a change Postgres committed while either ran is seen.
-const accessChanges: [string, (f: Fixture) => void, boolean][] = [
-  [
-    "the agent's token expired",
-    (f) => {
-      f.setClock(TOKEN_EXPIRES_AT_MS);
-    },
-    false,
-  ],
-];
-
-it.each(accessChanges)(
-  "reads the agent's access again before admitting its next edit: %s",
-  async (_change, change, continues) => {
-    const f = await fixture(),
-      helper = f.agent("helper");
-    const socket = await editing(f, helper);
-    const commit = f.admitting();
-    let answer!: () => void;
-    f.holdValidation(
-      new Promise<void>((resolve) => {
-        answer = resolve;
-      }),
-    );
-    submit(socket, "edit", 2);
-    await vi.waitFor(() => expect(f.validations()).toBe(1));
-    change(f);
-    answer();
-    if (continues) {
-      await vi.waitFor(() => expect(resultFor(socket, "edit")).toBeDefined());
-      expect(commit).toHaveBeenCalledOnce();
-      expect(commit.mock.calls[0]![0]).toMatchObject({
-        actor: {
-          kind: "personal",
-          workspaceId: scope.workspaceId,
-          agentId: helper.agentId,
-          connectionId: helper.connectionId,
-          fenceEpoch: 0,
-        },
-        expectedAuthority: {
-          principalKind: "personal",
-          principalId: helper.agentId,
-          grantId: null,
-          grantGeneration: null,
-        },
-      });
-      expect(socket.ws.readyState).toBe(WebSocket.OPEN);
-    } else {
-      await socket.closed;
-      expect(commit).not.toHaveBeenCalled();
-    }
-  },
-);
+it("refuses an edit when the agent's token expires during validation", async () => {
+  const f = await fixture(),
+    helper = f.agent("helper");
+  const socket = await editing(f, helper);
+  const commit = f.admitting();
+  let answer!: () => void;
+  f.holdValidation(
+    new Promise<void>((resolve) => {
+      answer = resolve;
+    }),
+  );
+  submit(socket, "edit", 2);
+  await vi.waitFor(() => expect(f.validations()).toBe(1));
+  f.setClock(TOKEN_EXPIRES_AT_MS);
+  answer();
+  await socket.closed;
+  expect(commit).not.toHaveBeenCalled();
+});
 
 it("refuses a mint, an open, an initial sync and an admission while Postgres can't answer, and serves each once it can", async () => {
   const f = await fixture(),

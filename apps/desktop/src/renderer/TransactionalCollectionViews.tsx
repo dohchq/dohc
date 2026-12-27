@@ -28,7 +28,6 @@ import {
 } from "./transactionalCollectionModel";
 import {
   BOARD_GROUP_PAGE_SIZE,
-  calendarRange,
   parseCalendarPage,
   parseGroups,
   recordTitle,
@@ -87,10 +86,33 @@ interface Props {
 }
 type Answer = { result: AppBackendJson; revision?: number; asked?: number };
 type ViewAnswer = Answer & { input: AppBackendJson };
-type Position = { after: TransactionalCursor | null; history: Array<TransactionalCursor | null> };
+type Position<C = TransactionalCursor> = { after: C | null; history: Array<C | null> };
+type CalendarCursor = TransactionalCursor | { lastDay: TransactionalCursor | null };
+type CalendarPage = { rows: TransactionalRow[]; nextCursor: CalendarCursor | null };
+const firstDay = "0001-01-01",
+  lastDay = "9999-12-31";
+
+function calendarRange(fieldId: string, month: Date) {
+  // Constructing a local Date by year maps 1..99 into the 1900s.
+  const first = new Date(month);
+  first.setDate(1);
+  const end = new Date(first);
+  first.setDate(1 - first.getDay());
+  end.setMonth(end.getMonth() + 1);
+  if (end.getDay()) end.setDate(1 + 7 - end.getDay());
+  const includesLastDay = end.getFullYear() > 9999;
+  return {
+    range: {
+      fieldId,
+      start: first.getFullYear() < 1 ? firstDay : formatIsoDate(first),
+      end: includesLastDay ? lastDay : formatIsoDate(end),
+    },
+    includesLastDay,
+  };
+}
 type Loaded = {
   columns: Column[];
-  calendar: TransactionalPage | null;
+  calendar: CalendarPage | null;
   nearby: string[];
   /** A widget's list holds records with no date, which no month shows. */
   undated: boolean;
@@ -131,7 +153,7 @@ function PagedView(props: Props & { navigation: ReturnType<typeof useCalendarNav
     [groupAfter, setGroupAfter] = useState<GroupCursor | null>(null);
   const [groupHistory, setGroupHistory] = useState<Array<GroupCursor | null>>([]);
   const [positions, setPositions] = useState<Record<string, Position>>({});
-  const [calendarPosition, setCalendarPosition] = useState<Position>(beginning);
+  const [calendarPosition, setCalendarPosition] = useState<Position<CalendarCursor>>(beginning);
   const [loaded, setLoaded] = useState<Loaded | null>(null);
   const [busy, setBusy] = useState(false),
     [attempt, setAttempt] = useState(0);
@@ -190,13 +212,13 @@ function PagedView(props: Props & { navigation: ReturnType<typeof useCalendarNav
     };
     const fieldIds = fields.map((field) => field.fieldId);
     let columns: Column[] = [],
-      calendar: TransactionalPage | null = null,
+      calendar: CalendarPage | null = null,
       nearby: string[] = [],
       undated = false,
       moreGroups = false,
       nextGroup: GroupCursor | null = null;
     if (view.kind === "calendar") {
-      const range = calendarRange(view.dateField!, month);
+      const { range, includesLastDay } = calendarRange(view.dateField!, month);
       const hasUndated = async () =>
         parsePage(
           await readPage(
@@ -213,21 +235,60 @@ function PagedView(props: Props & { navigation: ReturnType<typeof useCalendarNav
         ).rows.length > 0;
       const canBeUndated = !fields.find((field) => field.fieldId === range.fieldId)?.required;
       const undatedRead = widget && canBeUndated ? hasUndated().catch(() => false) : false;
-      const result = await readPage({
-        ...base,
-        limit: 50,
-        range,
-        ...(view.sort ? { sort: view.sort } : {}),
-        ...(calendarPosition.after ? { after: { ...calendarPosition.after } } : {}),
-      });
-      calendar = parseCalendarPage(result, fieldIds, range);
+      const group = { fieldId: range.fieldId, value: lastDay };
+      const parseFinalDay = (result: AppBackendJson, limit: number) => {
+        const reply = object(result).group,
+          ack = reply && object(reply);
+        const page = parsePage(result, fieldIds, limit);
+        if (
+          !ack ||
+          ack.fieldId !== group.fieldId ||
+          ack.value !== lastDay ||
+          page.rows.some((row) => row.values[range.fieldId] !== lastDay)
+        )
+          throw Error("This Collection's read action did not return the requested calendar day.");
+        return page;
+      };
+      const after = calendarPosition.after;
+      const sort: Record<string, AppBackendJson> = view.sort ? { sort: view.sort } : {};
+      if (after && "lastDay" in after) calendar = { rows: [], nextCursor: null };
+      else {
+        const result = await readPage({
+          ...base,
+          limit: 50,
+          range,
+          ...sort,
+          ...(after ? { after: { ...after } } : {}),
+        });
+        calendar = parseCalendarPage(result, fieldIds, range);
+      }
+      // The host needs an exclusive end within four digits. Read Dec 31
+      // separately when the last range page has room, or probe for a next page.
+      if (includesLastDay && !calendar.nextCursor) {
+        const cursor = after && "lastDay" in after ? after.lastDay : null;
+        const room = 50 - calendar.rows.length,
+          limit = Math.max(1, room);
+        const result = await readPage(
+          { ...base, ...sort, limit, group, ...(cursor ? { after: { ...cursor } } : {}) },
+          room ? undefined : (raw) => ({ more: parsePage(raw, fieldIds, 1).rows.length > 0 }),
+        );
+        const page = parseFinalDay(result, limit);
+        const shown = calendar.rows;
+        if (page.rows.some((row) => shown.some((prior) => prior.id === row.id)))
+          throw Error("Records changed while loading this calendar. Refresh to reload.");
+        if (room) {
+          calendar.rows.push(...page.rows);
+          if (page.nextCursor) calendar.nextCursor = { lastDay: page.nextCursor };
+        } else if (page.rows.length) calendar.nextCursor = { lastDay: null };
+      }
       // An empty month reads the nearest record on each side, so the calendar can offer to go there.
       // If either read fails, the offer is left out, because that side might hold the closer record.
       const sides: ViewAnswer[] = [];
       const nearest = async (start: string, end: string, direction: "asc" | "desc") => {
+        if (start >= end) return [];
         const outside = { fieldId: range.fieldId, start, end };
         const dayOf = (result: AppBackendJson) =>
-          parseCalendarPage(result, fieldIds, outside).rows[0]?.values[range.fieldId];
+          parseCalendarPage(result, fieldIds, outside, 1).rows[0]?.values[range.fieldId];
         const value = dayOf(
           await readPage(
             {
@@ -244,12 +305,23 @@ function PagedView(props: Props & { navigation: ReturnType<typeof useCalendarNav
       };
       if (!calendar.rows.length && !calendarPosition.after) {
         try {
-          nearby = (
-            await Promise.all([
-              nearest("0001-01-01", range.start, "desc"),
-              nearest(range.end, "9999-12-31", "asc"),
-            ])
-          ).flat();
+          const [before, after] = await Promise.all([
+            nearest(firstDay, range.start, "desc"),
+            nearest(range.end, lastDay, "asc"),
+          ]);
+          // Only a final day that could win needs a group read. Older hosts
+          // with range reads alone can still offer a closer earlier date.
+          const candidate =
+            includesLastDay || after.length ? null : nearestRecordDay(month, [...before, lastDay]);
+          if (candidate && formatIsoDate(candidate) === lastDay) {
+            const final = await readPage(
+              { ...base, limit: 1, group },
+              (raw) => ({ nearest: parseFinalDay(raw, 1).rows.length ? lastDay : null }),
+              sides,
+            );
+            if (parseFinalDay(final, 1).rows.length) after.push(lastDay);
+          }
+          nearby = [...before, ...after];
           answers.push(...sides);
         } catch {
           signal.throwIfAborted();
@@ -427,10 +499,10 @@ function PagedView(props: Props & { navigation: ReturnType<typeof useCalendarNav
       value: column.value,
       records: column.page.rows.map((row) => visualRecord(row, props.fields)),
     })) ?? [];
-  function pageControls(
-    position: Position,
-    page: TransactionalPage,
-    onChange: (next: Position) => void,
+  function pageControls<C>(
+    position: Position<C>,
+    page: { rows: TransactionalRow[]; nextCursor: C | null },
+    onChange: (next: Position<C>) => void,
     label: string,
     showCount = true,
   ) {

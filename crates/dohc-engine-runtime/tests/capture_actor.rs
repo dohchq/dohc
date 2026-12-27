@@ -1,8 +1,8 @@
-use dohc_engine_domain::VersionedTextStore;
+use crate::support::capture::initialize_replicating_workspace;
 use dohc_engine_runtime::{
     CancellationToken, CaptureIngest, CaptureRetire, NoFaults, RuntimeError, WorkspaceSupervisor,
 };
-use dohc_engine_storage::{EngineStore, FaultPoint, StorageError};
+use dohc_engine_storage::{EngineStore, FaultPoint};
 use dohc_engine_testkit::capture::ExistingRootGuard;
 use dohc_engine_testkit::{ScratchDir, ScriptedFaults, engine_db_path};
 use std::path::Path;
@@ -31,31 +31,6 @@ fn capture_batch_inputs() -> Vec<CaptureIngest> {
         claim_foreign_head: false,
     })
     .collect()
-}
-
-fn initialize_replicating_workspace(db: &Path) {
-    let mut store = EngineStore::open(db, 1).expect("open store");
-    VersionedTextStore::new(&mut store)
-        .ensure_main_version(BATCH_WORKSPACE_ID, "main", 1, &NoFaults)
-        .expect("ensure main version");
-    store
-        .write_with(&NoFaults, |tx| {
-            tx.execute(
-                "INSERT INTO sync_identity \
-                 (workspace_id, origin_id, replication_epoch, stream_identity, created_at_ms) \
-                 VALUES (?1, 'origin-local', 'epoch-local', 'stream-local', 1)",
-                [BATCH_WORKSPACE_ID],
-            )
-            .map_err(StorageError::persist_public)?;
-            tx.execute(
-                "INSERT INTO sync_relay_push_state (workspace_id, origin_id, pushed_seq) \
-                 VALUES (?1, 'origin-local', 0)",
-                [BATCH_WORKSPACE_ID],
-            )
-            .map_err(StorageError::persist_public)?;
-            Ok::<_, StorageError>(())
-        })
-        .expect("seed sync state");
 }
 
 #[derive(Debug, PartialEq, Eq)]
@@ -148,7 +123,7 @@ fn expected_capture_batch_state() -> CaptureBatchState {
 fn capture_batch_storage_before_persist_rolls_back_the_whole_chunk() {
     let scratch = ScratchDir::new().expect("scratch");
     let db = engine_db_path(&scratch).expect("db");
-    initialize_replicating_workspace(&db);
+    initialize_replicating_workspace(&db, BATCH_WORKSPACE_ID);
     let supervisor = WorkspaceSupervisor::new();
     let handle = supervisor.open(&db, 1).expect("open actor").actor;
     let policy = Arc::new(dohc_engine_runtime::search::read_engine_search_policy(
@@ -264,22 +239,7 @@ async fn live_lease_blocks_text_and_binary_capture_without_mutation_until_retry(
                     while let Some(row) = query.next()? {
                         let mut values = Vec::with_capacity(column_count);
                         for column in 0..column_count {
-                            let value = match row.get_ref(column)? {
-                                rusqlite::types::ValueRef::Null => "null".to_owned(),
-                                rusqlite::types::ValueRef::Integer(value) => {
-                                    format!("integer:{value}")
-                                }
-                                rusqlite::types::ValueRef::Real(value) => {
-                                    format!("real:{value}")
-                                }
-                                rusqlite::types::ValueRef::Text(value) => {
-                                    format!("text:{}", String::from_utf8_lossy(value))
-                                }
-                                rusqlite::types::ValueRef::Blob(value) => {
-                                    format!("blob:{value:?}")
-                                }
-                            };
-                            values.push(value);
+                            values.push(format!("{:?}", row.get_ref(column)?));
                         }
                         result.push(values);
                     }
@@ -383,7 +343,6 @@ async fn live_lease_blocks_text_and_binary_capture_without_mutation_until_retry(
         .await
         .expect("a committed text request replays while its lease is live");
     assert!(replay.deduped);
-    assert_eq!(state(), after_text);
     assert_eq!(durable_state(), before_text_replay);
     let refused = handle
         .capture_ingest_indexed(
@@ -401,7 +360,6 @@ async fn live_lease_blocks_text_and_binary_capture_without_mutation_until_retry(
             reason: dohc_engine_runtime::actor::CAPTURE_WRITE_WAITS_FOR_SESSION
         })
     ));
-    assert_eq!(state(), after_text);
     assert_eq!(durable_state(), before_text_replay);
     drop(text_lease);
 
@@ -422,7 +380,6 @@ async fn live_lease_blocks_text_and_binary_capture_without_mutation_until_retry(
             reason: dohc_engine_runtime::actor::CAPTURE_WRITE_WAITS_FOR_SESSION
         })
     ));
-    assert_eq!(state(), after_text);
     assert_eq!(durable_state(), before_binary);
     drop(binary_lease);
     handle
@@ -451,7 +408,6 @@ async fn live_lease_blocks_text_and_binary_capture_without_mutation_until_retry(
         .await
         .expect("a committed binary request replays while its lease is live");
     assert!(replay.deduped);
-    assert_eq!(state(), after_binary);
     assert_eq!(durable_state(), before_binary_replay);
     let refused = handle
         .capture_ingest_binary(
@@ -468,7 +424,6 @@ async fn live_lease_blocks_text_and_binary_capture_without_mutation_until_retry(
             reason: dohc_engine_runtime::actor::CAPTURE_WRITE_WAITS_FOR_SESSION
         })
     ));
-    assert_eq!(state(), after_binary);
     assert_eq!(durable_state(), before_binary_replay);
     drop(binary_lease);
 

@@ -25,11 +25,6 @@
       invalid(ctx, "The page is invalid.");
     return { limit, offset };
   }
-  function search(ctx, input) {
-    const value = input.search === undefined ? "" : input.search;
-    if (typeof value !== "string" || value.length > 100) invalid(ctx, "The search is invalid.");
-    return value;
-  }
   function listItems(ctx) {
     return ctx.db.query(
       "SELECT id,name,price_cents AS priceCents,remaining FROM items ORDER BY id LIMIT 100",

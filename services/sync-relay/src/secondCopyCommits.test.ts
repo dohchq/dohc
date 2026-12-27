@@ -77,8 +77,8 @@ function open(relayPath: string) {
 }
 
 /** A second database file that changes only by applying commits. */
-function copyOf(root: string, path: string) {
-  const copyPath = join(root, "copy.sqlite");
+function copyOf(root: string, path: string, filename = "copy.sqlite") {
+  const copyPath = join(root, filename);
   copyFileSync(path, copyPath);
   return {
     path: copyPath,
@@ -315,21 +315,14 @@ describe("reading SQLite's log", () => {
     const seen = new Set<number>();
     for (const [name, bytes] of damaged) {
       const crashed = join(root, "crashed.sqlite");
-      const rebuilt = join(root, "rebuilt.sqlite");
       copyFileSync(copy.path, crashed);
-      copyFileSync(copy.path, rebuilt);
+      const rebuilt = copyOf(root, copy.path, "rebuilt.sqlite");
       writeFileSync(`${crashed}-wal`, bytes);
       const reader = new RelayCommitReader(crashed);
-      const file = openSync(rebuilt, "r+");
-      let commits = 0;
-      for (let commit = reader.next(); commit; commit = reader.next()) {
-        applyRelayCommit(file, commit);
-        commits += 1;
-      }
-      closeSync(file);
+      const commits = rebuilt.applyAll(reader);
       reader.close();
       const expected = everyRowIn(crashed);
-      expect(everyRowIn(rebuilt), name).toEqual(expected);
+      expect(everyRowIn(rebuilt.path), name).toEqual(expected);
       expect(commits, name).toBe(expected.tables[0]!.rows.length);
       seen.add(commits);
     }
@@ -353,6 +346,35 @@ describe("reading SQLite's log", () => {
     expect(statSync(`${path}-wal`).size).toBe(peak);
     expect(copy.applyAll(reader)).toBe(1);
     expect(everyRowIn(copy.path)).toEqual(everyRow(db));
+  });
+
+  it("reads everything that is left, and drops the pages when they are too many", () => {
+    const { db, reader, copy } = smallDatabase();
+    const write = () => db.exec("INSERT INTO notes (body) VALUES (randomblob(50000))");
+    expect(reader.rest(1e6)).toEqual([]);
+    write();
+    write();
+    const both = reader.rest(1e6)!;
+    expect(both.length).toBe(2);
+    expect(reader.logPages).toBe(both[0]!.pages.size + both[1]!.pages.size);
+    const file = openSync(copy.path, "r+");
+    for (const commit of both) applyRelayCommit(file, commit);
+    closeSync(file);
+    expect(everyRowIn(copy.path)).toEqual(everyRow(db));
+
+    // Too many pages in one commit, or in all of them together. They count as read, so the log can be cleared.
+    for (const limit of [40_000, 80_000]) {
+      const before = reader.logPages;
+      write();
+      write();
+      expect(reader.rest(limit)).toBeNull();
+      expect(reader.logPages).toBeGreaterThan(before + 24);
+      expect(reader.rest(limit)).toEqual([]);
+    }
+    expect(reader.clear()).toBe(true);
+    write();
+    const [next] = reader.rest(1e6)!;
+    expect(reader.logPages).toBe(next!.pages.size);
   });
 
   it("goes on while another connection reads older pages", () => {

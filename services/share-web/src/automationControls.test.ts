@@ -12,31 +12,24 @@ const input = {
   reformat: true,
   submitId: "switch-1",
 };
-function fixture(
-  access: "view" | "comment" | "edit" = "edit",
-  paths = ["Tasks"],
-  versionId: string | null = null,
-  content = source,
-) {
+function fixture(access: "view" | "comment" | "edit" = "edit", content = source) {
   const writes: unknown[] = [];
   const controls = createSharedAutomationControls({
-    metadata: { access, effectiveSelector: { paths, versionId } },
+    metadata: { access, effectiveSelector: { paths: ["Tasks"], versionId: null } },
     signal: new AbortController().signal,
     deadlineAtMs: Date.now() + 60_000,
     request: async (path, init) => {
       if (path === "/api/view/current?collectionPath=Tasks")
         return Response.json({
           ok: true,
-          files: paths.some((path) => path === "Tasks" || path === "Tasks/automations.yaml")
-            ? [
-                {
-                  path: "Tasks/automations.yaml",
-                  blobSha256: hash(content),
-                  contentKind: "text",
-                  automationSwitchable: true,
-                },
-              ]
-            : [{ path: "Tasks/one.md", blobSha256: hash("record"), contentKind: "text" }],
+          files: [
+            {
+              path: "Tasks/automations.yaml",
+              blobSha256: hash(content),
+              contentKind: "text",
+              automationSwitchable: true,
+            },
+          ],
         });
       if (path.startsWith("/api/view/blob/")) return new Response(content);
       if (path === "/api/view/collection-writes") {
@@ -65,7 +58,7 @@ it.each(["view", "edit"] as const)(
 );
 it("exposes personal steps read-only and refuses them before the link write", async () => {
   const personal = `${source}      - wake-agent: Check\n        person: user_ana\n`;
-  const f = fixture("edit", ["Tasks"], null, personal);
+  const f = fixture("edit", personal);
   const listed = await f.controls.list("Tasks");
   expect(listed.file.status === "read" && listed.file.entries[0]?.canSwitch).toBe(false);
   await expect(

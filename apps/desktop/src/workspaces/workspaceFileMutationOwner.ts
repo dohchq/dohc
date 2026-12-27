@@ -47,7 +47,7 @@ import {
   withOrderedWorkspaceTargetPathInLease,
   withStaleSensitiveWorkspaceOperation,
   writeWorkspaceAssetInLease,
-  writeWorkspaceTextInLease,
+  writeWorkspaceText,
   writeWorkspaceTextInTurn,
 } from "./workspaceAssets";
 import {
@@ -116,15 +116,6 @@ export interface WorkspaceFileMutationOwner<
   >;
   writeText: WorkspaceFileMutationIpcHandler<Event, WriteWorkspaceTextResult>;
   writeAsset: WorkspaceFileMutationIpcHandler<Event>;
-  /**
-   * New page in a share view, for a caller that already holds the workspace,
-   * such as an agent's `dohc document create`. Returns the created path.
-   */
-  createShareViewPage(
-    workspace: Readonly<WorkspaceFileMutationWorkspace>,
-    relativePath: string,
-    initialText: string,
-  ): Promise<string>;
 }
 
 export interface WorkspaceFileMutationWorkspace {
@@ -356,13 +347,6 @@ export function createWorkspaceFileMutationOwner<
         }),
     );
 
-  const runMutation = <Payload extends { workspaceId: string }, Result>(
-    event: IpcEvent,
-    payload: unknown,
-    parse: (value: unknown) => Payload,
-    work: MutationWork<Payload, Result>,
-  ): Promise<Result> => runAdmittedMutation(event, admitMutation(event, payload, parse), work);
-
   const createShareViewFile = async (
     lease: Parameters<ShareViewFiles["change"]>[0],
     workspace: Readonly<WorkspaceFileMutationWorkspace>,
@@ -379,20 +363,10 @@ export function createWorkspaceFileMutationOwner<
     );
     if (typeof created !== "string")
       throw new Error("Shared file create returned an invalid result.");
-    dependencies.onPathSetChanged?.(workspace.workspaceId);
     return created;
   };
 
   return {
-    createShareViewPage: async (workspace, relativePath, initialText) => {
-      if (!shareViewIsPresent(workspace.shareView))
-        throw new Error("This workspace is not a shared view.");
-      return await withStaleSensitiveWorkspaceOperation(
-        workspace.rootPath,
-        async (lease) => await createShareViewFile(lease, workspace, relativePath, initialText),
-      );
-    },
-
     createFile: async (event, payload) => {
       const request = admitMutation(event, payload, CreateWorkspaceFilePayload.parse);
       // History credits whoever asked, read before the create waits for its workspace.
@@ -406,9 +380,6 @@ export function createWorkspaceFileMutationOwner<
             const path = receivedShare
               ? await createShareViewFile(lease, workspace, input.relativePath, input.initialText)
               : await createFileAs(lease, workspace.rootPath, input, person, capture, signal);
-            if (typeof path !== "string") {
-              throw new Error("Shared file create returned an invalid result.");
-            }
             dependencies.onPathSetChanged?.(workspace.workspaceId);
             return CreateWorkspaceFileResult.parse({ path });
           });
@@ -417,10 +388,10 @@ export function createWorkspaceFileMutationOwner<
     },
 
     createFolder: async (event, payload) => {
-      return await runMutation(
+      const request = admitMutation(event, payload, CreateWorkspaceFolderPayload.parse);
+      return await runAdmittedMutation(
         event,
-        payload,
-        CreateWorkspaceFolderPayload.parse,
+        request,
         async ({ input, workspace, receivedShare }) => {
           if (receivedShare) throw new Error(SHARE_VIEW_EMPTY_FOLDER_REFUSAL);
           assertWritableWorkspace(workspace);
@@ -493,7 +464,6 @@ export function createWorkspaceFileMutationOwner<
                 recordShareMove: dependencies.recordShareMove,
                 linkRewrites: history.rewriteHistoryLinks
                   ? {
-                      workspaceId: workspace.workspaceId,
                       signal,
                       history: { rewriteHistoryLinks: history.rewriteHistoryLinks.bind(history) },
                     }
@@ -709,12 +679,12 @@ export function createWorkspaceFileMutationOwner<
                 );
                 if (saved) return saved;
                 if (input.localMainOnly) throw historyUnavailable();
-                return writeWorkspaceTextInLease(
+                return writeWorkspaceText(
                   workspace.rootPath,
-                  lease,
                   path,
                   input.text,
                   input.expectedContentHash,
+                  lease,
                 );
               });
             },

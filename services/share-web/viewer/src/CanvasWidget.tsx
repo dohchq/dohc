@@ -89,6 +89,7 @@ export function WidgetBody(props: {
   accountId: string;
   /** Where the home's log was when the canvas was read. */
   since: number;
+  previewScope: string | null;
   shown: boolean;
   cache: BlobPreviewCache;
   files: HomeFiles;
@@ -195,6 +196,7 @@ function FileBody(
     Parameters<typeof WidgetBody>[0],
     | "workspaceId"
     | "accountId"
+    | "previewScope"
     | "editing"
     | "cache"
     | "files"
@@ -215,7 +217,7 @@ function FileBody(
   const readView = (
     <>
       <FileView
-        key={`${file.path}\n${file.blobSha256}`}
+        scope={props.previewScope}
         session={`owner.${props.workspaceId}`}
         file={file}
         files={files === "too-many" ? NO_FILES : (files as SharedFile[])}

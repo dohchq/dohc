@@ -1,6 +1,10 @@
 import { randomUUID } from "node:crypto";
 import { sameCursor } from "../datasetCursor";
-import { datasetBaseFolder, datasetRevisionsPreserveAccess } from "@dohc/security-contract/dataset";
+import {
+  DATASET_METADATA_MAX_BYTES,
+  datasetBaseFolder,
+  datasetRevisionsPreserveAccess,
+} from "@dohc/security-contract/dataset";
 import type { CreationStage, CreationPartial } from "@dohc/cli/creation";
 import { CreatedFileWriteError } from "../workspaces/workspaceFiles";
 import { CollectionsRefusalError } from "../workspaces/collectionsHolder";
@@ -31,6 +35,12 @@ import {
   type LocalDatasetHost,
 } from "../workspaces/localDatasetHost";
 import {
+  assertRulesOpenToCommands,
+  type AskedAction,
+  needsPerson,
+  type SentAction,
+} from "../workspaces/actionApprovals";
+import {
   discoverDatasetBoundApps,
   type LocalFormJudgement,
   type ShareLinkPublication,
@@ -38,8 +48,8 @@ import {
 import { generateDatasetSources } from "../workspaces/datasetGenerator";
 import { writeDatasetTypes } from "../workspaces/datasetTypes";
 import { describeDatasetRevision } from "@dohc/security-contract/dataset-artifacts";
-import { hasGeneratedDatasetRevision } from "@dohc/security-contract/dataset-authorization";
 import { resolveNamedDatasetCall } from "@dohc/security-contract/dataset-call";
+import { dohcDatasetOperations } from "@dohc/security-contract/dataset-operations";
 import { generateDatasetFormSources } from "../workspaces/datasetFormGenerator";
 import { shareViewIsPresent } from "../workspaces/shareViewMarker";
 import {
@@ -47,8 +57,15 @@ import {
   datasetOwnerOnlyError,
   FieldReviewRequiredError,
 } from "./errorWords";
-import { isAppBackendRuntimeError, type AppOperationRefusal } from "@dohc/app-backend-runtime";
-import { datasetRevisionsCompatibleWithSources } from "@dohc/app-backend-runtime/dataset-host";
+import {
+  AppBackendRuntimeError,
+  isAppBackendRuntimeError,
+  type AppOperationRefusal,
+} from "@dohc/app-backend-runtime";
+import {
+  datasetRevisionsCompatibleWithSources,
+  hasGeneratedDatasetSources,
+} from "@dohc/app-backend-runtime/dataset-host";
 import {
   failedBeforeServer,
   type OwnerDatasetData,
@@ -62,11 +79,7 @@ import {
   type LocalDatasetMigrationPreparation,
 } from "../workspaces/localDatasetMigration";
 import { generateDatasetHistoryRestore } from "../workspaces/datasetHistoryRestore";
-import {
-  fieldChangeRefusal,
-  FieldChangeRefusalError,
-  hasGeneratedDatasetSources,
-} from "../workspaces/datasetFieldMigration";
+import { fieldChangeRefusal, FieldChangeRefusalError } from "../workspaces/datasetFieldMigration";
 import { generateDatasetSchemaChange } from "../workspaces/datasetSchemaChanges";
 import {
   onlyNullColumnChange,
@@ -113,8 +126,12 @@ type Operation<W extends Workspace> = {
   assertCurrent(): void;
 };
 
-function tablesWithoutReadWarnings(definition: DatasetDefinition): { warnings?: string[] } {
-  const warnings = definition.tables
+/** What a review of these rules should point out. `previous` holds the rules they replace. */
+function reviewWarnings(
+  definition: DatasetDefinition,
+  previous?: DatasetDefinition,
+): { warnings?: string[] } {
+  const unread = definition.tables
     .filter(
       (table) =>
         !definition.operations.some(
@@ -125,6 +142,22 @@ function tablesWithoutReadWarnings(definition: DatasetDefinition): { warnings?: 
       (table) =>
         `The table "${table.name}" has no read operation, so dohc can't open it as a table. Add a "read" operation for it that takes and returns the generated read shape.`,
     );
+  const stopsAsking = (previous?.operations ?? [])
+    .filter(
+      ({ operationId, needsApproval }) =>
+        needsApproval &&
+        definition.operations.some((now) => now.operationId === operationId && !now.needsApproval),
+    )
+    .map(({ label }) => `"${label}"`);
+  const more = stopsAsking.length > 3 ? ` and ${stopsAsking.length - 3} more` : "";
+  const warnings = [
+    ...(stopsAsking.length > 0
+      ? [
+          `An agent can run these without asking a person first from now on: ${stopsAsking.slice(0, 3).join(", ")}${more}.`,
+        ]
+      : []),
+    ...unread,
+  ];
   return warnings.length > 0 ? { warnings } : {};
 }
 // Why this computer can't list the Collections, or null for any other error.
@@ -152,6 +185,12 @@ const NAMED_ACTIONS: readonly string[] = [
 /** A window's request, and apart from it the account whose change it is, which nothing below may take for authority. */
 function parseRequest(raw: unknown): DesktopDatasetRequest & { account?: string | null } {
   return DesktopDatasetRequest.parse(raw);
+}
+
+/** A call that waits for a person's yes, as `cliDataset` takes it again once they said it. */
+export interface HeldDatasetCall extends Omit<AskedAction, "askedBy" | "run"> {
+  request: Extract<DesktopDatasetRequest, { action: "invoke"; datasetPath: string }>;
+  agent: LocalDatasetAgent | null;
 }
 
 class DatasetScopeError extends Error {
@@ -204,6 +243,8 @@ export function createDatasetHandler<
   /** Rejects when the workspace engine is unavailable, so work returns a value, never null. */
   withAdapter<T extends {}>(workspace: W, work: (adapter: SourceAdapter) => Promise<T>): Promise<T>;
   withMainVersionLock?<T>(workspace: W, work: () => Promise<T>): Promise<T>;
+  /** Settles once a new home's files are recorded, or rejects while they aren't. */
+  recorded?(operation: O): Promise<unknown>;
   /** Creates absent files through the workspace engine and settles their source capture. */
   createSources(
     workspace: W,
@@ -225,6 +266,15 @@ export function createDatasetHandler<
   collectionRulesChanged?(workspaceId: string, datasetId: string): void;
   /** Names Collection History's people and agents for the desktop. The owner CLI keeps raw actors. */
   historyPeople?(caller: Caller, workspace: W): Omit<CollectionHistoryNames, "app">;
+  /**
+   * Where a command's or an agent's call waits for a person, when its action needs their yes.
+   * Absent for dohc's window, where the person who pressed Run is the caller.
+   */
+  approvals?: {
+    declined(call: SentAction): AppOperationRefusal | null;
+    saved(call: SentAction): void;
+    ask(call: HeldDatasetCall): Promise<AppOperationRefusal>;
+  };
   /** What a later request's caller must match, for Cancel and a prepared change: the caller itself by default. */
   callerKey?(caller: Caller): unknown;
 }) {
@@ -252,7 +302,6 @@ export function createDatasetHandler<
       review: LocalDatasetMigrationPreparation;
       unused?: PrivateField;
       recovery?: PrivateField;
-      restore?: Record<string, string>;
       clear(): void;
     }
   >();
@@ -264,9 +313,15 @@ export function createDatasetHandler<
   /**
    * `agent` is set only by the owner CLI, from the actor main derived for the
    * call, never from the request, so the agent's local invocation names it
-   * and carries its run's chain on.
+   * and carries its run's chain on. `approvedUnder` is set only by main, for a
+   * call a person said yes to: the rules they were asked under.
    */
-  return async (caller: Caller, raw: unknown, agent: LocalDatasetAgent | null = null) => {
+  return async (
+    caller: Caller,
+    raw: unknown,
+    agent: LocalDatasetAgent | null = null,
+    approvedUnder: string | null = null,
+  ) => {
     const { account, ...request } = parseRequest(raw);
     const key = dependencies.callerKey ? dependencies.callerKey(caller) : caller;
     if (request.action === "cancelInvoke") {
@@ -556,8 +611,6 @@ export function createDatasetHandler<
             }
             throw new Error("This Collection action is unavailable.");
           }
-          const writeSources = (files: Record<string, string>) =>
-            dependencies.createSources(operation.workspace, files, operation.signal);
           if (
             agent &&
             agent.depth > 0 &&
@@ -571,6 +624,8 @@ export function createDatasetHandler<
                 labelSource: "agent-declared" as const,
               })
             : undefined;
+          const writeSources = (files: Record<string, string>) =>
+            dependencies.createSources(operation.workspace, files, operation.signal);
           // The local store opens only for work that uses it. It refuses on a computer that doesn't keep it.
           let opened: Promise<LocalDatasetHost> | undefined;
           const localHost = async () => {
@@ -632,10 +687,24 @@ export function createDatasetHandler<
                 const definition = approved.revision.definition;
                 const folder = datasetBaseFolder(definition);
                 datasetPath = folder === "." ? "dataset.json" : `${folder}/dataset.json`;
+                const pretty = JSON.stringify(definition, null, 2) + "\n";
+                const descriptor =
+                  Buffer.byteLength(pretty) <= DATASET_METADATA_MAX_BYTES
+                    ? pretty
+                    : JSON.stringify(definition) + "\n";
+                const bytes = Buffer.byteLength(descriptor);
+                if (bytes > DATASET_METADATA_MAX_BYTES)
+                  throw new Error(
+                    "Restored dataset.json is " +
+                      bytes +
+                      " bytes. The limit is " +
+                      DATASET_METADATA_MAX_BYTES +
+                      " bytes.",
+                  );
                 const files = {
                   [definition.schemaPath]: approved.schemaSql,
                   [definition.operationsPath]: approved.operationSource,
-                  [datasetPath]: JSON.stringify(definition, null, 2) + "\n",
+                  [datasetPath]: descriptor,
                 };
                 const paths = Object.keys(files);
                 const existing = await withSourceAdapter((adapter) =>
@@ -659,7 +728,7 @@ export function createDatasetHandler<
                 const missing = Object.fromEntries(
                   Object.entries(files).filter(([path]) => !present.has(path)),
                 );
-                await dependencies.createSources(operation.workspace, missing, operation.signal);
+                await writeSources(missing);
                 current();
               }
             } catch (error) {
@@ -683,43 +752,14 @@ export function createDatasetHandler<
             current();
             return { kind: "recovery-discarded" as const };
           }
-          const readsData = [
-            "list",
-            "describe",
-            "types",
-            "sql",
-            "trace",
-            "createForm",
-            "invoke",
-            "call",
-            "invokeMany",
-            "upload",
-            "file",
-            "history",
-            "historyRevision",
-            "prepareHistoryRestore",
-            "permissions",
-            "setGrant",
-            "removeGrant",
-            "lifecycle",
-            "archive",
-            "restore",
-            "deletePreview",
-            "delete",
-            "pendingAttempts",
-            "reconcileAttempt",
-            "cancelAttempt",
-            "prepareSchemaChange",
-            "prepareRelationChoices",
-            "prepareMigration",
-            "askToApply",
-            "approveMigration",
-            "discardMigration",
-            "migrationPreviewPage",
-            "approval",
-          ].includes(input.action);
+          // Creating and preparing sources and resolving their reviews use the local host.
+          const local =
+            input.action === "prepare" ||
+            input.action === "create" ||
+            input.action === "approve" ||
+            input.action === "discard";
           const openData = async () =>
-            readsData && dependencies.dataForWorkspace
+            !local && dependencies.dataForWorkspace
               ? await dependencies.dataForWorkspace(operation.workspace, operation.signal)
               : await localHost();
           if (input.action === "list") {
@@ -871,10 +911,8 @@ export function createDatasetHandler<
                         limit: 100,
                       })
                   : undefined,
-              historyRevision:
-                "historyRevision" in data && data.historyRevision
-                  ? async (revisionSha256) => data.historyRevision!({ datasetId, revisionSha256 })
-                  : undefined,
+              historyRevision: async (revisionSha256) =>
+                data.historyRevision({ datasetId, revisionSha256 }),
               lookupLocalApps,
               judgeLocalForms: (ids, target, sources) =>
                 judgeLocalForms(datasetId, ids, target, sources),
@@ -923,7 +961,10 @@ export function createDatasetHandler<
                   previousRevision: prepared.previousRevision,
                   previousSources,
                 })),
-                ...tablesWithoutReadWarnings(prepared.revision.definition),
+                ...reviewWarnings(
+                  prepared.revision.definition,
+                  prepared.previousRevision.definition,
+                ),
               }),
             };
           };
@@ -985,11 +1026,9 @@ export function createDatasetHandler<
             },
             approvedArtifacts: (datasetId: string) => data.approvedArtifacts(datasetId),
             prepareMigrationCandidate: async (
-              value: Parameters<NonNullable<OwnerDatasetData["prepareMigrationCandidate"]>>[0],
+              value: Parameters<OwnerDatasetData["prepareMigrationCandidate"]>[0],
             ) => {
               migrationAuthority.assertCurrent();
-              if (!data.prepareMigrationCandidate)
-                throw new Error("Collection rule changes are unavailable on this host.");
               const candidate = await data.prepareMigrationCandidate(value);
               // The host keeps one review per Collection, so this one replaced any
               // earlier one. A refusal above can leave the earlier review alive. Only
@@ -1004,19 +1043,15 @@ export function createDatasetHandler<
               return candidate;
             },
             approveMigrationCandidate: (
-              value: Parameters<NonNullable<OwnerDatasetData["approveMigrationCandidate"]>>[0],
+              value: Parameters<OwnerDatasetData["approveMigrationCandidate"]>[0],
             ) => {
               migrationAuthority.assertCurrent();
-              if (!data.approveMigrationCandidate)
-                throw new Error("Collection rule changes are unavailable on this host.");
               return data.approveMigrationCandidate({ ...value, approvalAgent });
             },
             discardMigrationCandidate: (
-              value: Parameters<NonNullable<OwnerDatasetData["discardMigrationCandidate"]>>[0],
+              value: Parameters<OwnerDatasetData["discardMigrationCandidate"]>[0],
             ) => {
               migrationAuthority.assertCurrent();
-              if (!data.discardMigrationCandidate)
-                throw new Error("Collection rule changes are unavailable on this host.");
               return data.discardMigrationCandidate(value);
             },
           };
@@ -1043,7 +1078,7 @@ export function createDatasetHandler<
               signal: operation.signal,
             };
             if (input.action === "migrationPreviewPage") {
-              if (pending.review.expiresAtMs <= Date.now() || !data.migrationPreviewPage)
+              if (pending.review.expiresAtMs <= Date.now())
                 throw new Error("This Collection review expired. Prepare the change again.");
               const page = await data.migrationPreviewPage({
                 ...candidate,
@@ -1061,12 +1096,13 @@ export function createDatasetHandler<
               pending.clear();
               await migrationAuthority.discardMigrationCandidate(candidate);
               migrationAuthority.assertCurrent();
-              if (pending.restore) await writeSources(pending.restore);
               return { kind: "migration-discarded" as const };
             }
             // The CLI shares one review list between the Owner and agents.
             if (agent && (pending.review.candidate.restore || pending.recovery))
               throw new Error("Only the Owner can undo a Collection change.");
+            if (dependencies.approvals)
+              assertRulesOpenToCommands(pending.review.previousRevision.definition);
             const result = await onMainLocked(async () => {
               if (migrations.get(input.preparationId) !== pending)
                 throw new Error("This Collection review expired. Prepare the change again.");
@@ -1168,9 +1204,8 @@ export function createDatasetHandler<
                   datasetId: string;
                   descriptorPath: string;
                   migrationPath: string | null;
-                  restore?: Record<string, string>;
                 }
-              | { undo: DatasetHistoryRevision; restore?: undefined; recovery?: PrivateField },
+              | { undo: DatasetHistoryRevision; recovery?: PrivateField },
           ) => {
             if (migrations.size + preparingMigrations >= 8)
               throw new Error(
@@ -1202,13 +1237,10 @@ export function createDatasetHandler<
               const preparationId = prepared.preparationId;
               const clear = () => {
                 migrations.delete(preparationId);
-                signal.removeEventListener("abort", expire);
+                signal.removeEventListener("abort", clear);
                 clearTimeout(timer);
               };
-              const expire = () => {
-                clear();
-              };
-              const timer = setTimeout(expire, Math.max(0, prepared.expiresAtMs - Date.now()));
+              const timer = setTimeout(clear, Math.max(0, prepared.expiresAtMs - Date.now()));
               timer.unref();
               migrations.set(prepared.preparationId, {
                 caller: key,
@@ -1217,11 +1249,10 @@ export function createDatasetHandler<
                 scope: operation.scope,
                 credentialGeneration,
                 review: structuredClone(prepared),
-                restore: selection.restore,
                 recovery: "undo" in selection ? selection.recovery : undefined,
                 clear,
               });
-              operation.signal.addEventListener("abort", expire, { once: true });
+              operation.signal.addEventListener("abort", clear, { once: true });
               return prepared;
             } finally {
               preparingMigrations--;
@@ -1238,8 +1269,6 @@ export function createDatasetHandler<
             });
           };
           if (input.action === "deletePreview") {
-            if (!data.deletePreview)
-              throw new Error("Collection deletion is unavailable. Update dohc and try again.");
             const result = DatasetDeletePreview.parse(await data.deletePreview(input));
             current();
             if (
@@ -1255,8 +1284,11 @@ export function createDatasetHandler<
               input.expected.datasetId !== input.datasetId
             )
               throw new Error("This deletion belongs to another Collection.");
-            if (!data.deleteDataset)
-              throw new Error("Collection deletion is unavailable. Update dohc and try again.");
+            // Its records go with it, and so does the wait for a person.
+            if (dependencies.approvals)
+              assertRulesOpenToCommands(
+                (await data.approvedArtifacts(input.datasetId)).revision.definition,
+              );
             const result = DatasetDeleted.parse(await data.deleteDataset(input));
             current();
             if (result.datasetId !== input.datasetId)
@@ -1266,45 +1298,33 @@ export function createDatasetHandler<
             return { kind: "deleted" as const, ...result };
           }
           if (input.action === "lifecycle") {
-            if (!data.lifecycle) throw new Error("Collection archive controls are unavailable.");
             const result = await data.lifecycle(input);
             current();
             return { kind: "lifecycle" as const, ...result };
           }
           if (input.action === "archive" || input.action === "restore") {
-            const action = data[input.action];
-            if (!action) throw new Error("Collection archive controls are unavailable.");
-            const result = await action(input);
+            const result = await data[input.action](input);
             current();
             if (input.action === "restore")
               dependencies.collectionRulesChanged?.(input.workspaceId, input.datasetId);
             return { kind: "lifecycle-updated" as const, ...result };
           }
           if (input.action === "pendingAttempts") {
-            if (!data.pendingAttempts) throw new Error("Pending submission review is unavailable.");
             const result = await data.pendingAttempts(input);
             current();
             return { kind: "pending-attempts" as const, ...result };
           }
           if (input.action === "reconcileAttempt") {
-            if (!data.reconcileAttempt)
-              throw new Error("Pending submission review is unavailable.");
             const result = await data.reconcileAttempt(input);
             current();
             return { kind: "attempt-reconciled" as const, ...result };
           }
           if (input.action === "cancelAttempt") {
-            if (!data.cancelAttempt)
-              throw new Error("Pending submission cancellation is unavailable.");
             const result = await data.cancelAttempt(input);
             current();
             return { kind: "attempt-cancelled" as const, ...result };
           }
           if (input.action === "historyRevision") {
-            if (!data.historyRevision)
-              throw new Error(
-                "Saved Collection rules are unavailable. Update the host and try again.",
-              );
             const result = DatasetHistoryRevision.parse(await data.historyRevision(input));
             current();
             if (
@@ -1345,10 +1365,6 @@ export function createDatasetHandler<
               if ((await privateHost(input.datasetId, operation.signal)) !== receipt.field.host)
                 throw unavailable();
             }
-            if (!data.historyRevision)
-              throw new Error(
-                "Saved Collection rules are unavailable. Update the host and try again.",
-              );
             await requireMain();
             const approved = await data.approvedArtifacts(input.datasetId);
             current();
@@ -1452,9 +1468,7 @@ export function createDatasetHandler<
               schemaSql: generated.schemaSql,
               operationSource: generated.operationSource,
             });
-            await onMainLocked(() =>
-              dependencies.createSources(operation.workspace, generated.files, operation.signal),
-            );
+            await onMainLocked(() => writeSources(generated.files));
             current();
             const prepared = await prepareMigration({
               datasetId: input.datasetId,
@@ -1475,8 +1489,6 @@ export function createDatasetHandler<
             return await preparedWithBoundApps(prepared);
           }
           if (input.action === "history") {
-            if (!("history" in data) || !data.history)
-              throw new Error("Collection history is unavailable. Restart dohc and try again.");
             const result = await data.history(input);
             current();
             // History names each automation as its Collection names it now.
@@ -1666,6 +1678,9 @@ export function createDatasetHandler<
               ...input,
               datasetPath: "datasetPath" in request ? request.datasetPath : "",
               approvedRevision: approved.revision,
+              generatedOperations: input.relationChoices?.length
+                ? dohcDatasetOperations({ ...approved, definition: approved.revision.definition })
+                : new Set<string>(),
             });
             const files = Object.fromEntries(
               Object.entries(generated.files).map(([path, source]) => [
@@ -1738,7 +1753,7 @@ export function createDatasetHandler<
               throw new Error(
                 "Collection rules changed. Refresh the Collection before changing fields.",
               );
-            const changed =
+            const generated =
               input.action === "prepareSchemaChange"
                 ? generateDatasetSchemaChange({
                     ...approved,
@@ -1751,7 +1766,6 @@ export function createDatasetHandler<
                     fieldId: input.fieldId,
                     labelFieldId: input.labelFieldId,
                   });
-            const generated = changed;
             const expected = describeDatasetRevision({
               definition: generated.definition,
               revision: input.revision + 1,
@@ -1773,7 +1787,6 @@ export function createDatasetHandler<
                   input.datasetId,
                   expected,
                   generated.schemaSql,
-                  generated.operationSource,
                 );
                 if (refusal) throw new FieldChangeRefusalError(refusal);
               }
@@ -1895,26 +1908,85 @@ export function createDatasetHandler<
               ? request.datasetPath.slice(0, request.datasetPath.lastIndexOf("/") + 1)
               : "";
             const path = `${folder}changes/${randomUUID()}.json`;
-            await dependencies.createSources(
-              operation.workspace,
-              {
-                [path]: `${JSON.stringify(proposal, null, 2)}
+            await writeSources({
+              [path]: `${JSON.stringify(proposal, null, 2)}
 `,
-              },
-              operation.signal,
-            );
+            });
             current();
             return { kind: "change-asked" as const, path, changeSha256: proposal.changeSha256 };
           }
+          // A call always goes without a yes first. The action refuses one that would not save, so a
+          // person only answers for one that would, and a saved result needs no answer.
+          const invoke = async (call: Parameters<typeof data.invoke>[0]) => {
+            const { datasetId, revision, revisionSha256, operationId, idempotencyKey } = call;
+            const { workspaceId } = request;
+            const { approvals } = dependencies;
+            const sent: SentAction = {
+              ...{ workspaceId, datasetId, operationId, input: call.input, idempotencyKey },
+              agentId: agent && (agent.agentId ?? "unnamed"),
+            };
+            const invocation = { ...call, ...(agent === null ? {} : { agent }) };
+            const rulesNow = async () => {
+              const rules = await data.approvedRules(datasetId, { current: true });
+              current();
+              return rules.revision;
+            };
+            if (approvedUnder !== null) {
+              // Nothing is sent until the rules are still those, so a refusal here is certain.
+              const problem = await rulesNow().then(
+                ({ revisionSha256, definition }) =>
+                  revisionSha256 === approvedUnder
+                    ? null
+                    : `The rules of ${definition.name} changed after dohc asked.`,
+                (error: unknown) =>
+                  error instanceof Error ? error.message : "dohc could not read its rules.",
+              );
+              if (problem)
+                throw new AppBackendRuntimeError({
+                  code: "rules_changed",
+                  message: `${problem.replace(/\.?$/, ".")} dohc asks again when the same call is sent again.`,
+                });
+              return data.invoke({ ...invocation, approved: true });
+            }
+            const declined = approvals?.declined(sent);
+            if (declined) throw new AppBackendRuntimeError(declined);
+            try {
+              const saved = await data.invoke(invocation);
+              approvals?.saved(sent);
+              return saved;
+            } catch (error) {
+              if (!needsPerson(error)) throw error;
+              const rules = await rulesNow();
+              const action = rules.definition.operations.find(
+                (operation) => operation.operationId === operationId,
+              );
+              // An action's own refusal can use the same code.
+              if (!action?.needsApproval) throw error;
+              if (!approvals) return data.invoke({ ...invocation, approved: true });
+              if (!("datasetPath" in request)) throw error;
+              const { datasetPath } = request;
+              throw new AppBackendRuntimeError(
+                await approvals.ask({
+                  ...sent,
+                  collection: rules.definition.name,
+                  action: action.label,
+                  operation: action.name,
+                  datasetPath,
+                  rulesSha256: rules.revisionSha256,
+                  agent,
+                  request: {
+                    ...{ action: "invoke", workspaceId, datasetPath, expectedDatasetId: datasetId },
+                    ...{ revision, revisionSha256, operationId, input: call.input, idempotencyKey },
+                  },
+                }),
+              );
+            }
+          };
           if (input.action === "invoke") {
             try {
               invokeSignal.throwIfAborted();
               assertTheirs();
-              const { place, ...invoked } = await data.invoke({
-                ...input,
-                signal: invokeSignal,
-                ...(agent === null ? {} : { agent }),
-              });
+              const { place, ...invoked } = await invoke({ ...input, signal: invokeSignal });
               current();
               return {
                 kind: "invoked" as const,
@@ -1930,12 +2002,14 @@ export function createDatasetHandler<
           }
           if (input.action === "call") {
             const byName = async (fromServer: boolean) => {
-              const revision = await data.approvedRevision(input.datasetId, {
+              const { revision, ...files } = await data.approvedRules(input.datasetId, {
                 current: fromServer,
+                operation: input.operation,
               });
               current();
-              const call = resolveNamedDatasetCall(revision.definition, input, {
-                generated: hasGeneratedDatasetRevision(revision),
+              const { definition } = revision;
+              const call = resolveNamedDatasetCall(definition, input, {
+                generated: dohcDatasetOperations({ definition, ...files }).has(input.operation),
               });
               return { revision, call };
             };
@@ -1972,7 +2046,7 @@ export function createDatasetHandler<
                 message: `${input.operation} changes records, so send expectedDatasetId "${input.datasetId}" and an idempotencyKey you have never used, such as a short name and random characters. If no answer comes, send the same call with both again and it saves once.`,
               };
             try {
-              const { place, ...answer } = await data.invoke({
+              const { place, ...answer } = await invoke({
                 datasetId: input.datasetId,
                 operationId: call.operationId,
                 revision: revision.revision,
@@ -1980,7 +2054,6 @@ export function createDatasetHandler<
                 input: call.input,
                 idempotencyKey,
                 signal: operation.signal,
-                ...(agent === null ? {} : { agent }),
               });
               current();
               const invoked = DatasetInvocationResult.parse(answer);
@@ -2002,8 +2075,6 @@ export function createDatasetHandler<
             }
           }
           if (input.action === "invokeMany") {
-            if (!data.invokeMany)
-              throw new Error("Changing many records at once is unavailable for this Collection.");
             assertTheirs();
             const batch = await data.invokeMany({
               ...input,
@@ -2026,7 +2097,7 @@ export function createDatasetHandler<
             return {
               kind: "approved" as const,
               revision,
-              ...tablesWithoutReadWarnings(revision.definition),
+              ...reviewWarnings(revision.definition),
             };
           }
           let descriptorPath: string;
@@ -2042,9 +2113,10 @@ export function createDatasetHandler<
             descriptorPath = Object.keys(generated.files).find(
               (path) => path === "dataset.json" || path.endsWith("/dataset.json"),
             )!;
-            await onMainLocked(() =>
-              dependencies.createSources(operation.workspace, generated.files, operation.signal),
-            ).catch((error: unknown) => {
+            // The files can't be captured before then, and would stay behind without a Collection.
+            await dependencies.recorded?.(operation);
+            current();
+            await onMainLocked(() => writeSources(generated.files)).catch((error: unknown) => {
               if (!(error instanceof SourceCreationConflict)) throw error;
               throw new Error(
                 `A Collection or folder named ${datasetBaseFolder(generated.definition)} already exists. Choose another name.`,
@@ -2067,7 +2139,7 @@ export function createDatasetHandler<
               kind: "prepared" as const,
               ...DatasetPreparation.parse({
                 ...prepared,
-                ...tablesWithoutReadWarnings(prepared.revision.definition),
+                ...reviewWarnings(prepared.revision.definition),
               }),
             };
           if (prepared.revision.revisionSha256 !== expectedRevision) {
@@ -2089,7 +2161,7 @@ export function createDatasetHandler<
           return {
             kind: "approved" as const,
             revision,
-            ...tablesWithoutReadWarnings(revision.definition),
+            ...reviewWarnings(revision.definition),
           };
         },
       );

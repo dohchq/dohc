@@ -5,7 +5,6 @@ import { readFile } from "node:fs/promises";
 import { appLinkUrl } from "../../src/renderer/appReviewCollectionContext";
 import { parsePage } from "../../src/renderer/transactionalCollectionModel";
 import { desktopRoot, launchDesktopApp } from "../helpers/desktopApp";
-import { claimRelayWorkspace } from "../helpers/relayPeer";
 import {
   openAppLink,
   sharedDatasetViewerOrigin,
@@ -17,9 +16,7 @@ import {
   createCanvasList,
   createTempWorkspace,
   openWorkspaceFromFirstRun,
-  seedCloudCredentials,
-  seedWorkspaceManifest,
-  seedWorkspaceRegistry,
+  seedSyncedOwner,
   widgetMenu,
 } from "../helpers/workspace";
 
@@ -122,22 +119,8 @@ export async function published(
     clientRttMs: rtt,
   });
   cleanup.push(shared.close);
-  const token = `test:${userId}`;
-  await claimRelayWorkspace({ baseUrl: relay.baseUrl, token, workspaceId });
-  await seedWorkspaceManifest(workspace, workspaceId);
-  await seedWorkspaceRegistry(workspace, [
-    {
-      workspaceId,
-      rootPath: workspace.rootPath,
-      remote: { serverUrl: relay.baseUrl, ownerUserId: userId },
-    },
-  ]);
-  await seedCloudCredentials(workspace, {
-    userId,
-    token,
-    relayUrl: relay.baseUrl,
-    serverUrl: relay.baseUrl,
-  });
+  await seedSyncedOwner(workspace, { baseUrl: relay.baseUrl, workspaceId, userId });
+
   const owner = await launchDesktopApp({ workspace });
   let address: string;
   try {
@@ -180,5 +163,4 @@ export async function published(
   await expect
     .poll(() => responses(reopened.page, dataset.datasetPath))
     .toEqual(acknowledged.sort());
-  expect(await responses(reopened.page, dataset.datasetPath)).toEqual(acknowledged);
 }

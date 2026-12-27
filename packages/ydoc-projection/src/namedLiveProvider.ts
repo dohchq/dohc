@@ -497,7 +497,7 @@ export function createNamedLiveProvider(
                 doc,
                 sync.missingStateUpdate,
                 REMOTE,
-                () => ds,
+                ds,
                 ownText,
               );
               if (removed) tellRemoved(removed);
@@ -524,13 +524,7 @@ export function createNamedLiveProvider(
               const { ds } = Y.decodeUpdate(content);
               held.receivedCursor = begin.journalCursor;
               highestObservedCursor = Math.max(highestObservedCursor, begin.journalCursor);
-              const removed = applyUpdateFindingRemovedText(
-                doc,
-                content,
-                REMOTE,
-                () => ds,
-                ownText,
-              );
+              const removed = applyUpdateFindingRemovedText(doc, content, REMOTE, ds, ownText);
               if (removed) tellRemoved(removed);
               if (!current(held)) return;
             } else quarantine("unexpected-transfer");

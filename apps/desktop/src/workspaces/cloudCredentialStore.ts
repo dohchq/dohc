@@ -1,5 +1,6 @@
-import { chmod, mkdir, readFile, unlink, writeFile } from "node:fs/promises";
-import { atomicReplaceFile } from "../atomicReplaceFile";
+import { chmod, mkdir, readFile, rm } from "node:fs/promises";
+import { isRecord } from "@dohc/workspace-core/records";
+import { writePrivateJson } from "./writePrivateJson";
 import { join } from "node:path";
 import { MAX_CLOUD_ORIGIN_LENGTH } from "./cloudConfiguration";
 
@@ -63,16 +64,6 @@ export interface SystemCredentialStorage {
   decryptString(encrypted: Buffer): string;
 }
 
-/**
- * Whether Electron's credential storage encrypts with a key the system keeps.
- * On Linux it falls back to a key fixed in its own source (basic_text) when
- * no keyring answers, and reports unknown before it has chosen one. Neither
- * keeps a secret, so neither counts.
- */
-function encryptsWithSystemKey(platform: NodeJS.Platform, linuxBackend: string | null): boolean {
-  return platform !== "linux" || (linuxBackend !== "basic_text" && linuxBackend !== "unknown");
-}
-
 /** A cipher that reads as available only when it seals with a key the system keeps. */
 export function systemKeyCipherFor(
   storage: SystemCredentialStorage,
@@ -80,12 +71,13 @@ export function systemKeyCipherFor(
 ): TokenCipher | undefined {
   if (!mayUseKeychain(run)) return undefined;
   return {
-    isAvailable: () =>
-      storage.isEncryptionAvailable() &&
-      encryptsWithSystemKey(
-        run.platform,
-        run.platform === "linux" ? storage.getSelectedStorageBackend() : null,
-      ),
+    isAvailable: () => {
+      if (!storage.isEncryptionAvailable()) return false;
+      if (run.platform !== "linux") return true;
+      // Linux falls back to a fixed key (basic_text) without a keyring and reports unknown before it chooses one.
+      const backend = storage.getSelectedStorageBackend();
+      return backend !== "basic_text" && backend !== "unknown";
+    },
     encrypt: (plain) => storage.encryptString(plain).toString("base64"),
     decrypt: (cipherText) => storage.decryptString(Buffer.from(cipherText, "base64")),
   };
@@ -101,11 +93,16 @@ function nonEmptyString(value: unknown): value is string {
 }
 
 export function isCloudCredentialEmail(value: unknown): value is string {
-  return (
-    typeof value === "string" &&
-    value.length > 0 &&
-    value.length <= MAX_CLOUD_CREDENTIAL_EMAIL_LENGTH
-  );
+  return nonEmptyString(value) && value.length <= MAX_CLOUD_CREDENTIAL_EMAIL_LENGTH;
+}
+
+async function readMarker(path: string): Promise<Record<string, unknown> | null> {
+  try {
+    const marker: unknown = JSON.parse(await readFile(path, "utf8"));
+    return isRecord(marker) && marker.version === 1 ? marker : null;
+  } catch {
+    return null;
+  }
 }
 
 export function createCloudCredentialStore(options: { dir: string; cipher?: TokenCipher }) {
@@ -129,12 +126,8 @@ export function createCloudCredentialStore(options: { dir: string; cipher?: Toke
     } catch (error) {
       return (error as NodeJS.ErrnoException).code === "ENOENT" ? null : "unreadable";
     }
-    if (parsed === null || typeof parsed !== "object" || Array.isArray(parsed)) {
-      return "unreadable";
-    }
-    const obj = parsed as Record<string, unknown>;
-    if (obj.version !== 1) return "unreadable";
-    const { serverUrl, userId } = obj;
+    if (!isRecord(parsed) || parsed.version !== 1) return "unreadable";
+    const { serverUrl, userId } = parsed;
     if (
       !nonEmptyString(serverUrl) ||
       serverUrl.length > MAX_CLOUD_ORIGIN_LENGTH ||
@@ -142,7 +135,7 @@ export function createCloudCredentialStore(options: { dir: string; cipher?: Toke
     ) {
       return "unreadable";
     }
-    return { ...obj, serverUrl, userId } as Record<string, unknown> & DeletedAccount;
+    return { ...parsed, serverUrl, userId } as Record<string, unknown> & DeletedAccount;
   }
 
   return {
@@ -223,21 +216,11 @@ export function createCloudCredentialStore(options: { dir: string; cipher?: Toke
       // Windows, so this stays cross-platform safe.
       await mkdir(dir, { recursive: true, mode: 0o700 });
       await chmod(dir, 0o700);
-      // Atomic: write a temp file then rename over the target so a crash or
-      // concurrent reader never sees a half-written credential file. The 0600
-      // mode is set on the temp file so the rename preserves it.
-      await atomicReplaceFile(file, (tmp) =>
-        writeFile(tmp, `${JSON.stringify(payload, null, 2)}\n`, { mode: 0o600 }),
-      );
+      await writePrivateJson(file, payload);
     },
 
     async clear(): Promise<void> {
-      try {
-        await unlink(file);
-      } catch (error) {
-        // Clearing an already-logged-out store is a no-op, not a failure.
-        if ((error as NodeJS.ErrnoException).code !== "ENOENT") throw error;
-      }
+      await rm(file, { force: true });
     },
 
     // The invalid-session marker: a session the relay proved dead whose
@@ -245,18 +228,9 @@ export function createCloudCredentialStore(options: { dir: string; cipher?: Toke
     // a restart cannot read the dead record back as connected — the marker
     // holds a token hash, never the token, so it needs no sealing.
     async loadInvalidMarker() {
-      let parsed: unknown;
-      try {
-        parsed = JSON.parse(await readFile(invalidFile, "utf8"));
-      } catch {
-        return null;
-      }
-      if (parsed === null || typeof parsed !== "object" || Array.isArray(parsed)) {
-        return null;
-      }
-      const obj = parsed as Record<string, unknown>;
-      if (obj.version !== 1) return null;
+      const obj = await readMarker(invalidFile);
       if (
+        !obj ||
         !nonEmptyString(obj.serverUrl) ||
         !nonEmptyString(obj.userId) ||
         !nonEmptyString(obj.tokenHash)
@@ -273,17 +247,11 @@ export function createCloudCredentialStore(options: { dir: string; cipher?: Toke
     async saveInvalidMarker(marker: { serverUrl: string; userId: string; tokenHash: string }) {
       await mkdir(dir, { recursive: true, mode: 0o700 });
       const payload = { version: 1, ...marker };
-      await atomicReplaceFile(invalidFile, (tmp) =>
-        writeFile(tmp, `${JSON.stringify(payload, null, 2)}\n`, { mode: 0o600 }),
-      );
+      await writePrivateJson(invalidFile, payload);
     },
 
     async clearInvalidMarker() {
-      try {
-        await unlink(invalidFile);
-      } catch (error) {
-        if ((error as NodeJS.ErrnoException).code !== "ENOENT") throw error;
-      }
+      await rm(invalidFile, { force: true });
     },
 
     // Accounts deleted from this computer. A server never reuses a user ID,
@@ -291,21 +259,12 @@ export function createCloudCredentialStore(options: { dir: string; cipher?: Toke
     // missing or unreadable file reads as empty: the server still refuses a
     // deleted account.
     async loadDeletedAccounts(): Promise<DeletedAccount[]> {
-      let parsed: unknown;
-      try {
-        parsed = JSON.parse(await readFile(deletedFile, "utf8"));
-      } catch {
-        return [];
-      }
-      if (parsed === null || typeof parsed !== "object" || Array.isArray(parsed)) {
-        return [];
-      }
-      const obj = parsed as Record<string, unknown>;
-      if (obj.version !== 1 || !Array.isArray(obj.accounts)) return [];
-      return obj.accounts.flatMap((entry: unknown) => {
-        if (entry === null || typeof entry !== "object") return [];
-        const account = entry as Record<string, unknown>;
-        return nonEmptyString(account.serverUrl) && nonEmptyString(account.userId)
+      const obj = await readMarker(deletedFile);
+      if (!Array.isArray(obj?.accounts)) return [];
+      return obj.accounts.flatMap((account: unknown) => {
+        return isRecord(account) &&
+          nonEmptyString(account.serverUrl) &&
+          nonEmptyString(account.userId)
           ? [{ serverUrl: account.serverUrl, userId: account.userId }]
           : [];
       });
@@ -317,9 +276,7 @@ export function createCloudCredentialStore(options: { dir: string; cipher?: Toke
         version: 1,
         accounts: accounts.map(({ serverUrl, userId }) => ({ serverUrl, userId })),
       };
-      await atomicReplaceFile(deletedFile, (tmp) =>
-        writeFile(tmp, `${JSON.stringify(payload, null, 2)}\n`, { mode: 0o600 }),
-      );
+      await writePrivateJson(deletedFile, payload);
     },
   };
 }

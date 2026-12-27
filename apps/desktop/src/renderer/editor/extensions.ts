@@ -46,16 +46,14 @@ const DesktopImage = DohcImage.extend<Record<string, never>, DohcImageStorage>({
 const DesktopMathInline = DohcMathInline.extend({
   addNodeView() {
     const factory = makeMathNodeView(false);
-    return ({ node, view, getPos }) =>
-      factory(node, view, () => (typeof getPos === "function" ? getPos() : undefined));
+    return ({ node, view, getPos }) => factory(node, view, getPos);
   },
 });
 
 const DesktopMathBlock = DohcMathBlock.extend({
   addNodeView() {
     const factory = makeMathNodeView(true);
-    return ({ node, view, getPos }) =>
-      factory(node, view, () => (typeof getPos === "function" ? getPos() : undefined));
+    return ({ node, view, getPos }) => factory(node, view, getPos);
   },
 });
 

@@ -2,32 +2,40 @@
 
 An app is a folder of web files in the workspace. When it needs structured data, it binds to approved operations on one or more Data Collections through `app.publish.json` and calls them over the `dohc-app-channel` `MessagePort`.
 
+## Design around the main action
+
+Reuse the person's records and bind only the operations the app needs. Give the app enough context to use it without the Room, a neighboring table or an agent. Let the layout follow the space inside its frame. For instance, a narrow seating plan can show one table and a seat picker. With room for the whole floor, show tables side by side. Keep a way to swap seats without dragging at either size.
+
+Design the handoff separately. A host can review a printable seating plan with names and seats while payment status stays private. Omit private fields from the output. For a published app, restrict what its operations return too. Hiding fields with CSS leaves the data available.
+
 ## `app.publish.json` format
 
 Place `app.publish.json` inside the app folder. Modern manifests omit `inputs`, `packageMap`, `revision`, and `revisionSha256`, and reference operations by name:
 
 ```json
 {
-  "version": 6,
+  "version": 8,
   "entryPath": "src/App.tsx",
   "dataset": {
     "kind": "dataset",
     "datasetPath": "tracker/dataset.json",
-    "operations": ["listExpenses", "createExpense"]
+    "operations": ["listExpenses", "createExpense"],
+    "fieldNames": true
   }
 }
 ```
 
 Rules:
 
-- Always include `"version": 6` and `"entryPath"` (relative to the app folder, no leading `/`). `version` is the app level: the oldest dohc the app runs on. 6 is the current level. When you write or change an app's code, set `version` to 6 if it is lower, because the code may use what older levels lack. Never lower it. When dohc says an app "needs a newer version of dohc", check with `dohc_check_for_update` (`dohc update check`). If an update is available, start it with `dohc_download_update` (`dohc update download`), then check again until `status` is `"ready"` before telling the person **Restart to update** is ready; if the check or download fails, is refused, or no update is available yet, report the reason or ask the person to update dohc. Do not edit the app.
+- Always include `"version": 8` and `"entryPath"` (relative to the app folder, no leading `/`). `version` is the app level: the oldest dohc the app runs on. 8 is the current level. When you write or change an app's code, set `version` to 8 if it is lower, because the code may use what older levels lack. Never lower it. When dohc says an app "needs a newer version of dohc", check with `dohc_check_for_update` (`dohc update check`). If an update is available, start it with `dohc_download_update` (`dohc update download`), then check again until `status` is `"ready"` before telling the person **Restart to update** is ready; if the check or download fails, is refused, or no update is available yet, report the reason or ask the person to update dohc. Do not edit the app.
 - `inputs` is optional. When omitted, dohc discovers the app folder's source files automatically. When provided, every path is relative to the app folder and must include `entryPath`.
 - `packageMap` is optional and defaults to `{}`.
 - `dataset.datasetPath` is relative to the workspace root and ends in `dataset.json`.
 - Use either `operations: ["opName", ...]` (recommended) or `operationIds: ["<UUID>", ...]`, never both. Omit `revision` and `revisionSha256` so `prepareLocal`, `prepare`, and `stage` pin the latest approved Collection revision automatically.
+- Set `"fieldNames": true` in new apps. For the operations dohc wrote, the app then sends field names and gets them back: `values: { "Amount": 4.5 }`, `field: "Amount"` in place of `fieldId` in `filters`, `sort`, `range` and `group`, and `groupBy: "Amount"`. Operations you wrote get their input unchanged. Write those as `globalThis.operations.name = ...`: if a loop, a spread or `Object.assign` adds any, or a variable is named `operations`, every operation of that Collection uses field IDs. An approved app keeps the names it was approved with after a rename. Leave the key out of a Personal app, which uses field IDs, and out of an app whose code already uses them.
 - An app can bind up to 16 Collections using `datasets` instead of `dataset`: an object map `"datasets": { "<alias>": { "kind": "dataset", "datasetPath": "...", "operations": [...] } }` (call `backend.invoke` with `dataset: "<alias>"`).
 - Only one of `dataset`, `datasets`, or `collection` may appear.
-- For typed rows, run `dohc dataset types '{"workspaceId":"...","datasetPath":"..."}'`. It writes `.dohc/types/<name>-<datasetId>.d.ts` from the approved revision and returns the exact `path`. Import it with `import type { FieldIds, Row, Operations } from "<relative path>/.dohc/types/<name>-<datasetId>"` and run it again after each approved change. Give a custom `action` a `contract` in `dataset.json` to type it with `Input<"name">` and `Output<"name">`. A contract is `{ "input": type, "output": type }`. A type is `"string"`, `"number"`, `"boolean"`, `"unknown"`, `{ "enum": [...] }`, `{ "array": type }`, `{ "nullable": type }`, or `{ "object": { "key": type }, "optional": ["key"] }`. dohc does not check values against it, so the action still checks its input.
+- For typed rows, run `dohc dataset types '{"workspaceId":"...","datasetPath":"..."}'`. It writes `.dohc/types/<name>-<datasetId>.d.ts` from the approved revision and returns the exact `path`. Import it with `import type { FieldIds, Row, Operations } from "<relative path>/.dohc/types/<name>-<datasetId>"` and run it again after each approved change. `Row` and `FieldIds` describe records by field ID, so an app with `fieldNames` declares its own row type. Give a custom `action` a `contract` in `dataset.json` to type it with `Input<"name">` and `Output<"name">`. A contract is `{ "input": type, "output": type, "checked": true }`. A type is `"string"`, `"number"`, `"boolean"`, `"unknown"`, `{ "enum": [...] }`, `{ "array": type }`, `{ "nullable": type }`, or `{ "object": { "key": type }, "optional": ["key"] }`. With `checked`, dohc refuses input and results that don't fit, so the action needs no code for that. Without it, a contract only gives types.
 - For public share-link apps, list only `access: "link"` operations. Never include owner-only reads in a public app manifest.
 - Don't put the app's icon, title, or summary here: `app.publish.json` refuses unknown keys. They go in the app folder's `dohc.json`, as `{ "title": "Signups", "icon": "🎟️", "summary": "Collect event RSVPs and meal choices" }` (`icon` is a single emoji; `summary` is a short single-line tagline up to 140 characters), which stays outside the app's approval unless this file lists it among its inputs.
 
@@ -149,6 +157,7 @@ Every app runs in a sandboxed `srcdoc` iframe with an opaque origin (`window.ori
   - `seed`: up to 50 steps that add rows to the temporary Collection before the app starts, so read-only screens have something to show. `{ kind: "invoke", dataset?, operation, input? }` runs one of the Collection's approved actions that adds or changes rows, even one the app doesn't bind. `{ kind: "record", fields }` adds a Document Collection record using any field in `collection.yaml`. A failing step stops verification with a `seed_error` diagnostic before the app starts.
   - `exampleData: true`: adds 3 made-up rows to each table through the Collection's generated add action, or 3 records to a Document Collection. A Collection with custom actions, or a table with a required file or relation field, gets none and an `example_data_skipped` warning. The owner's Preview offers the same rows under **With example data**.
 - Use `dohc_test_app` for quick folder detection and entry presence checks; use `verifyFrontend` to compile and run the frontend end to end against an ephemeral Collection that starts empty unless you add `seed` or `exampleData`.
+- Exercise the main action and check the visible result. For writes, check the expected backend call too. `verifyFrontend` has no viewport size setting. Report resize checks, live saves and publication separately, only when observed.
 
 ```json
 {

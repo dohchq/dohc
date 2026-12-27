@@ -1,3 +1,4 @@
+import { runInKeyedLane } from "../keyedLane";
 import { randomUUID } from "node:crypto";
 import { lstatSync, readFileSync } from "node:fs";
 import { lstat, readdir, realpath } from "node:fs/promises";
@@ -8,7 +9,6 @@ import {
   DOHC_METADATA_GUARD,
   notAFileRefusal,
   notARealFolderRefusal,
-  type DohcPathGuard,
 } from "@dohc/workspace-core";
 import {
   COLLECTIONS_REFUSAL_CODE,
@@ -17,6 +17,7 @@ import {
   type CollectionsRefusalKind,
 } from "../ipc/errorWords";
 import { atomicWriteFile } from "../atomicReplaceFile";
+import { entryExists } from "./diskSpelling";
 import {
   computerOf,
   guardedFileExists,
@@ -169,8 +170,8 @@ function parseRecord(text: string, workspaceId: string): CollectionsHolder | nul
   return { computer, storeId };
 }
 
-function wordsOf(error: unknown, guard: DohcPathGuard): string {
-  return error instanceof Error && error.message.startsWith(guard.lead)
+function wordsOf(error: unknown): string {
+  return error instanceof Error && error.message.startsWith(DOHC_COLLECTIONS_GUARD.lead)
     ? error.message
     : UNREADABLE;
 }
@@ -192,8 +193,7 @@ async function readRecord(rootPath: string, workspaceId: string): Promise<Record
   if (path === null) return { kind: "absent" };
   const read = await readGuardedFile(path, DOHC_COLLECTIONS_GUARD);
   if (read.kind === "absent") return read;
-  if (read.kind === "failed")
-    throw refused({ kind: "unreadable", words: wordsOf(read.error, DOHC_COLLECTIONS_GUARD) });
+  if (read.kind === "failed") throw refused({ kind: "unreadable", words: wordsOf(read.error) });
   const holder = parseRecord(read.text, workspaceId);
   if (holder === null) throw refused({ kind: "unreadable", words: UNREADABLE });
   return { kind: "holder", holder, text: read.text };
@@ -232,23 +232,14 @@ async function replaceRecord(
   await atomicWriteFile(path, recordText(workspaceId, holder));
 }
 
-const queues = new Map<string, Promise<unknown>>();
+const queues = new Map<string, Promise<void>>();
 
 /**
  * Runs `work` after every claim, adoption or new store in the workspace
  * that this process started before it.
  */
 export function holderWork<T>(workspaceId: string, work: () => Promise<T>): Promise<T> {
-  const run = (queues.get(workspaceId) ?? Promise.resolve()).then(work, work);
-  const settled = run.then(
-    () => undefined,
-    () => undefined,
-  );
-  queues.set(workspaceId, settled);
-  void settled.then(() => {
-    if (queues.get(workspaceId) === settled) queues.delete(workspaceId);
-  });
-  return run;
+  return runInKeyedLane(queues, workspaceId, work);
 }
 
 /** An older home may show a temporary app only if there is no storage decision to bypass.
@@ -282,15 +273,6 @@ export function canOpenWithoutStore(rootPath: string, workspaceId: string): Prom
   }).catch(() => false);
 }
 
-const present = (path: string) =>
-  lstat(path).then(
-    () => true,
-    (error: NodeJS.ErrnoException) => {
-      if (error.code === "ENOENT" || error.code === "ENOTDIR") return false;
-      throw error;
-    },
-  );
-
 /**
  * Whether any file of a Collections store is in the workspace, in
  * .dohc/local or where stores were before it. A copy there may be another
@@ -302,7 +284,7 @@ async function collectionsStorePresent(rootPath: string): Promise<boolean> {
     `${store}-wal`,
     `${store}-shm`,
   ]);
-  return (await Promise.all(files.map((file) => present(join(rootPath, file))))).includes(true);
+  return (await Promise.all(files.map((file) => entryExists(join(rootPath, file))))).includes(true);
 }
 
 /**
@@ -366,8 +348,8 @@ export async function admitCollectionsStore(
   }
   // A store still where stores were before .dohc/local is moved when it opens.
   if (
-    !(await present(join(rootPath, STORE_PATH))) &&
-    !(await present(join(rootPath, OLD_STORE_PATH)))
+    !(await entryExists(join(rootPath, STORE_PATH))) &&
+    !(await entryExists(join(rootPath, OLD_STORE_PATH)))
   )
     throw refused({ kind: "missing" });
   return { kind: "open", storeId };
@@ -488,18 +470,22 @@ export async function keepCollectionsHere(
       ? seen.holder
       : null;
   if (seen.kind === "holder" && elsewhere === null && seen.holder.storeId !== null) return true;
-  const refuseElsewhere = (holder: CollectionsHolder) =>
-    refused(elsewhereOf(holder.computer, here));
-  const missingElsewhereCopy = (holder: CollectionsHolder) =>
-    new Error(`This computer does not have ${holder.computer.label}'s copy of the Collections.`);
+  async function checkEarlierStore(holder: CollectionsHolder, present?: boolean): Promise<void> {
+    if (holder.storeId === null) {
+      if (present ?? (await collectionsStorePresent(rootPath)))
+        throw refused(elsewhereOf(holder.computer, here));
+    } else if ((await steps.storeIdHere()) !== holder.storeId) {
+      throw new Error(
+        `This computer does not have ${holder.computer.label}'s copy of the Collections.`,
+      );
+    }
+  }
+
   let question: KeepQuestion | null = null;
   const joined = seen.kind === "absent" && (await joinedThroughServer(rootPath));
   if (joined && !(await collectionsStorePresent(rootPath))) throw refused({ kind: "joined" });
   if (elsewhere !== null) {
-    if (elsewhere.storeId === null && (await collectionsStorePresent(rootPath)))
-      throw refuseElsewhere(elsewhere);
-    if (elsewhere.storeId !== null && (await steps.storeIdHere()) !== elsewhere.storeId)
-      throw missingElsewhereCopy(elsewhere);
+    await checkEarlierStore(elsewhere);
     question = { kind: "earlier-installation", computer: elsewhere.computer };
   } else {
     const madeBy = await steps.madeBy();
@@ -510,26 +496,15 @@ export async function keepCollectionsHere(
   return holderWork(workspaceId, async () => {
     await assertUnchanged(rootPath, workspaceId, seen);
     const present = await collectionsStorePresent(rootPath);
+    let storeId = elsewhere?.storeId ?? null;
     if (elsewhere !== null) {
-      if (elsewhere.storeId === null) {
-        if (present) throw refuseElsewhere(elsewhere);
-        await replaceRecord(rootPath, workspaceId, seen, { computer: here, storeId: null });
-        return true;
-      }
-      if ((await steps.storeIdHere()) !== elsewhere.storeId) throw missingElsewhereCopy(elsewhere);
-      await replaceRecord(rootPath, workspaceId, seen, {
-        computer: here,
-        storeId: elsewhere.storeId,
-      });
-      return true;
+      await checkEarlierStore(elsewhere, present);
+    } else if (present) {
+      storeId = randomUUID();
+      await steps.adoptStore(storeId);
+    } else if (joined) {
+      throw refused({ kind: "joined" });
     }
-    if (!present) {
-      if (joined) throw refused({ kind: "joined" });
-      await replaceRecord(rootPath, workspaceId, seen, { computer: here, storeId: null });
-      return true;
-    }
-    const storeId = randomUUID();
-    await steps.adoptStore(storeId);
     await replaceRecord(rootPath, workspaceId, seen, { computer: here, storeId });
     return true;
   });

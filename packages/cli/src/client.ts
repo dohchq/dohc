@@ -41,7 +41,6 @@ const responseVersionEnvelopeSchema = z
   .passthrough();
 
 interface CliEndpoint {
-  stateDir: string;
   socketPath: string;
   tokenPath: string;
 }
@@ -140,12 +139,13 @@ async function canRead(path: string): Promise<boolean> {
 async function resolveEndpoint(
   candidate: EndpointCandidate,
   platform: NodeJS.Platform,
+  explicit: boolean,
 ): Promise<CliEndpoint | null> {
   if (!(await canRead(candidate.tokenPath))) return null;
-  const { stateDir, tokenPath } = candidate;
+  const { tokenPath } = candidate;
   if (platform !== "win32") {
-    if (!(await canRead(candidate.descriptorPath))) return null;
-    return { stateDir, socketPath: candidate.descriptorPath, tokenPath };
+    if (!explicit && !(await canRead(candidate.descriptorPath))) return null;
+    return { socketPath: candidate.descriptorPath, tokenPath };
   }
   let described: string;
   try {
@@ -154,27 +154,7 @@ async function resolveEndpoint(
     return null;
   }
   if (!PIPE_NAME_RE.test(described)) return null;
-  return { stateDir, socketPath: described, tokenPath };
-}
-
-async function locateCliEndpoint(options: CliClientOptions = {}): Promise<CliEndpoint> {
-  const platform = options.platform ?? process.platform;
-  const candidates = endpointCandidates(options, platform);
-  for (const candidate of candidates) {
-    const endpoint = await resolveEndpoint(candidate, platform);
-    if (endpoint) return endpoint;
-  }
-  // No live endpoint. A unix path is still nameable, so hand back the preferred
-  // one and let the connection report the failure. A pipe name is not.
-  if (platform === "win32") throw new DohcCliError("desktop app not running");
-  const fallback =
-    candidates[0] ??
-    candidateForStateDir(join(options.homeDir ?? homedir(), ".config", "dohc"), platform);
-  return {
-    stateDir: fallback.stateDir,
-    socketPath: fallback.descriptorPath,
-    tokenPath: fallback.tokenPath,
-  };
+  return { socketPath: described, tokenPath };
 }
 
 // A process dohc started for an agent run proves it with the run's secret. A
@@ -368,17 +348,13 @@ export async function sendCliRequest<Verb extends CliVerb>(
   options: CliClientOptions = {},
 ): Promise<CliResultByVerb[Verb]> {
   const platform = options.platform ?? process.platform;
-  const automaticDiscovery = options.stateDir === undefined;
-  const endpoints = automaticDiscovery
-    ? (
-        await Promise.all(
-          endpointCandidates(options, platform).map((candidate) =>
-            resolveEndpoint(candidate, platform),
-          ),
-        )
-      ).filter((endpoint): endpoint is CliEndpoint => endpoint !== null)
-    : [await locateCliEndpoint(options)];
-  if (endpoints.length === 0) throw new DohcCliError("desktop app not running");
+  const endpoints = (
+    await Promise.all(
+      endpointCandidates(options, platform).map((candidate) =>
+        resolveEndpoint(candidate, platform, options.stateDir !== undefined),
+      ),
+    )
+  ).filter((endpoint): endpoint is CliEndpoint => endpoint !== null);
 
   for (let index = 0; index < endpoints.length; index += 1) {
     const endpoint = endpoints[index]!;
@@ -413,8 +389,13 @@ export async function sendCliRequest<Verb extends CliVerb>(
         throw new DohcCliError(UNREADABLE_CLI_RESULT);
       }
     } catch (error) {
+      if (error instanceof z.ZodError) {
+        const issue = error.issues[0];
+        throw new DohcCliError(
+          `${issue?.path.join(".") || "input"}: ${issue?.message ?? "invalid input"}`,
+        );
+      }
       const canTryNext =
-        automaticDiscovery &&
         index < endpoints.length - 1 &&
         error instanceof DohcCliError &&
         error.message === "desktop app not running";

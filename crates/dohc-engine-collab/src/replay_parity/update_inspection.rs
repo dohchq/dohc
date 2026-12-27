@@ -175,7 +175,7 @@ fn first(held: Option<StructuralHold>, reason: StructuralHold) -> Option<Structu
 }
 
 /// The parts of `[start, end)` that normalized `ranges` leave uncovered.
-fn uncovered(ranges: &[(u32, u32)], start: u32, end: u32) -> Vec<(u32, u32)> {
+pub(super) fn uncovered(ranges: &[(u32, u32)], start: u32, end: u32) -> Vec<(u32, u32)> {
     let mut gaps = Vec::new();
     let mut at = start;
     let first = ranges.partition_point(|&(_, range_end)| range_end <= start);

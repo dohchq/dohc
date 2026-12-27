@@ -15,8 +15,6 @@ import {
 } from "@dohc/excalidraw-scene";
 import * as Y from "yjs";
 
-const LOCAL_EXCALIDRAW_ORIGIN: unique symbol = Symbol("dohc.localExcalidrawChange");
-
 type ElementEcho = {
   version: number;
   versionNonce: number;
@@ -49,7 +47,7 @@ type CanvasSceneChange = {
   // The transaction origin of this canvas. Two panes of one document share
   // one Y.Doc; each pane must recognize only its own transactions as local,
   // so the other pane's edits still render into it.
-  origin?: unknown;
+  origin: unknown;
 };
 
 export class ExcalidrawSceneBinding {
@@ -93,9 +91,8 @@ export class ExcalidrawSceneBinding {
     this.transact(() => putSceneAsset(this.doc, asset), origin);
   }
 
-  apply(input: CanvasSceneChange): { changed: boolean } {
+  apply(input: CanvasSceneChange): void {
     const current = this.fold.current();
-    let changed = false;
     let elementsToInsert: ElementSnapshot[] | null = null;
     let appStateToSet: Array<[string, JsonValue]> | null = null;
 
@@ -184,23 +181,21 @@ export class ExcalidrawSceneBinding {
     }
 
     if (!elementsToInsert && !appStateToSet) {
-      return { changed: false };
+      return;
     }
 
     this.transact(() => {
       if (elementsToInsert) {
         for (const element of elementsToInsert) {
-          if (insertElementRevision(this.doc, element)) changed = true;
+          insertElementRevision(this.doc, element);
         }
       }
       if (appStateToSet) {
         for (const [key, jsonValue] of appStateToSet) {
           setAppStateProperty(this.doc, key, jsonValue);
-          changed = true;
         }
       }
-    }, input.origin ?? LOCAL_EXCALIDRAW_ORIGIN);
-    return { changed };
+    }, input.origin);
   }
 
   /** Change the document and fold the result, since this canvas skips its own transactions. */

@@ -21,36 +21,6 @@ fn replica(store: &mut EngineStore) {
     .unwrap();
 }
 
-fn update(
-    origin_seq: i64,
-    object: &str,
-    bytes: &[u8],
-    claim: &str,
-    base: bool,
-) -> ReplicationEnvelope {
-    envelope(
-        "owner",
-        origin_seq,
-        "ydoc.update",
-        json!({
-            "versionId":"main", "objectId":object, "path":format!("{object}.txt"),
-            "contentKind":"plaintext", "updateBlobSha256":dohc_engine_storage::hex_sha256(bytes),
-            "lineageClaimId":claim, "isBaseState":base
-        }),
-    )
-}
-
-fn page(ops: Vec<ReplicationEnvelope>, cursor: i64, more: bool) -> PullResponse {
-    PullResponse {
-        work_references: Vec::new(),
-        next_reference_after: None,
-        reference_has_more: false,
-        ops,
-        next_cursor: cursor,
-        has_more: more,
-    }
-}
-
 fn pull(client: &RelaySyncClient<PagedRelay>, store: &mut EngineStore, cache: &mut WriterDocCache) {
     let result = client
         .pull_chat_workspace(store, cache, "ws", &NoFaults, &NoLiveLeases, 3000)
@@ -70,44 +40,32 @@ fn pull(client: &RelaySyncClient<PagedRelay>, store: &mut EngineStore, cache: &m
 }
 
 fn head(store: &EngineStore, object: &str) -> String {
-    if store.is_passive() {
-        store
-            .read_with(|conn| -> rusqlite::Result<()> {
-                let local: i64 = conn
-                    .query_row(
-                        "SELECT COUNT(*) FROM replication_log WHERE imported=0",
-                        [],
-                        |row| row.get(0),
-                    )
-                    .unwrap();
-                let jobs: i64 = conn
-                    .query_row("SELECT COUNT(*) FROM materialization_jobs", [], |row| {
-                        row.get(0)
-                    })
-                    .unwrap();
-                assert_eq!((local, jobs), (0, 0));
-                for table in [
-                    "link_pending",
-                    "link_aliases",
-                    "link_index_state",
-                    "link_sources",
-                    "links",
-                ] {
-                    let count: i64 = conn
-                        .query_row(&format!("SELECT count(*) FROM {table}"), [], |row| {
-                            row.get(0)
-                        })
-                        .unwrap();
-                    assert_eq!(count, 0, "passive replication originated {table}");
-                }
-                Ok(())
-            })
-            .unwrap();
+    assert!(store.is_passive());
+    let local: i64 = store
+        .read_with(|conn| {
+            conn.query_row(
+                "SELECT COUNT(*) FROM replication_log WHERE imported=0",
+                [],
+                |row| row.get(0),
+            )
+        })
+        .unwrap();
+    assert_eq!(local, 0);
+    for table in [
+        "materialization_jobs",
+        "link_pending",
+        "link_aliases",
+        "link_index_state",
+        "link_sources",
+        "links",
+    ] {
+        assert_eq!(
+            store.table_row_count(table).unwrap(),
+            0,
+            "passive replication originated {table}"
+        );
     }
-
-    store.read_with(|conn| conn.query_row(
-        "SELECT b.text FROM snapshots s JOIN blobs b ON b.sha256=s.blob_sha256 WHERE s.workspace_id='ws' AND s.version_id='main' AND s.object_id=?1",
-        [object], |row| row.get(0))).unwrap()
+    head_text(store, object).expect("passive head")
 }
 
 #[test]
@@ -120,6 +78,7 @@ fn passive_store_restarts_mid_history_across_a_secret_page() {
     let base = doc.encode_full_state();
     let claim = dohc_engine_storage::hex_sha256(&base);
     let delta = doc.plaintext_insert(0, "after ");
+    let delta_sha = dohc_engine_storage::hex_sha256(&delta);
     let cipher = b"sealed ciphertext without any key".to_vec();
     let secret = envelope(
         "owner",
@@ -137,7 +96,7 @@ fn passive_store_restarts_mid_history_across_a_secret_page() {
         page(
             vec![
                 envelope("owner", 0, "workspace.init", json!({})),
-                update(1, "note", &base, &claim, true),
+                plaintext_update("owner", 1, "note", "note.txt", &claim, None),
             ],
             2,
             true,
@@ -164,7 +123,10 @@ fn passive_store_restarts_mid_history_across_a_secret_page() {
         (
             secret_cursor,
             page(
-                vec![secret, update(3, "note", &delta, &claim, false)],
+                vec![
+                    secret,
+                    plaintext_update("owner", 3, "note", "note.txt", &claim, Some(&delta_sha)),
+                ],
                 secret_cursor + 2,
                 false,
             ),
@@ -191,10 +153,7 @@ fn passive_store_restarts_mid_history_across_a_secret_page() {
         read_relay_cursor(&store, "ws").unwrap().unwrap().cursor,
         secret_cursor + 2
     );
-    let secrets: i64 = store
-        .read_with(|conn| conn.query_row("SELECT COUNT(*) FROM secret_files", [], |row| row.get(0)))
-        .unwrap();
-    assert_eq!(secrets, 1);
+    assert_eq!(store.table_row_count("secret_files").unwrap(), 1);
     pull(&client, &mut store, &mut WriterDocCache::new());
     assert!(client.transport().pushes.lock().unwrap().is_empty());
     assert!(!scratch.path().join("note.txt").exists());

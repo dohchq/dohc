@@ -1,19 +1,19 @@
 import { afterEach, expect, it, vi } from "vitest";
-import { TokenBucketLimiter } from "@dohc/service-http";
-import { UnauthorizedError, type ResolveAccountSession } from "@dohc/workspace-auth/session";
+import type { ResolveAccountSession } from "@dohc/workspace-auth/session";
 import { VersionedLiveAdapter } from "@dohc/workspace-engine-client";
 import { EngineRequestError } from "@dohc/workspace-engine-client/daemon";
-import { createAccountFeedWaits } from "./accountFeed";
-import { createAccountOperationRoute } from "./accountOperationRoutes";
-import { createChatWakeWaits } from "./chatWakeRoutes";
-import { DiscussionActivityHub } from "./discussionActivity";
 import { errorResponse } from "./errors";
-import { hashRelayExchangeKey, verifyRelayExchangeKey } from "./linkSecurity";
 import { scope } from "./liveTickets.test-helper";
 import { personalRouteFixture } from "./personalLiveDocumentRoutes.test-helper";
 import type { ServerCopies } from "./serverCopies";
 import { fenceAccount, initializeAccountDeletion } from "./storage/accountDeletion";
 import type { StorageContext } from "./storage/context";
+import {
+  browserHeaders,
+  sessionFromMatch,
+  testAccountRoute,
+  testBrowser,
+} from "./testing/accountRoute";
 
 const cleanup: Array<() => Promise<void> | void> = [];
 afterEach(async () => {
@@ -21,22 +21,14 @@ afterEach(async () => {
   for (const close of cleanup.splice(0).reverse()) await close();
 });
 
-const SHARE_WEB = "https://share.test",
-  EXCHANGE_KEY = "k".repeat(43),
-  { workspaceId } = scope;
+const { workspaceId } = scope;
 
 // `Bearer session:<user>:<session>:<kind>`, or the cookie `account=<user>:<session>:<kind>`.
 const resolveAccountSession: ResolveAccountSession = async (request) => {
   const match = /^(?:Bearer session:|account=)([\w-]+):([\w-]+):(phone|desktop|browser)$/u.exec(
     request.headers.get("authorization") ?? request.headers.get("cookie") ?? "",
   );
-  if (!match) throw new UnauthorizedError();
-  return {
-    userId: match[1]!,
-    sessionId: match[2]!,
-    expiresAtMs: Number.MAX_SAFE_INTEGER,
-    clientKind: match[3] as "phone" | "desktop" | "browser",
-  };
+  return sessionFromMatch(match);
 };
 
 const hit = (path: string, objectId?: string) => ({
@@ -69,38 +61,19 @@ async function home() {
     hold,
     filling: () => state.filling,
   } as unknown as ServerCopies;
-  const hub = new DiscussionActivityHub();
-  const route = createAccountOperationRoute({
+  const route = testAccountRoute({
     storage: f.storage,
     resolveAccountSession,
     copies: () => copies,
     nowMs: () => 2_000,
-    limiter: new TokenBucketLimiter(1_000, 1_000, 4_096),
-    feedWaits: createAccountFeedWaits(f.storage, hub),
-    wakeWaits: createChatWakeWaits(f.storage, hub),
-    runs: { read: () => ({ digest: "0".repeat(32), active: [] }) },
-    browser: {
-      origin: SHARE_WEB,
-      hasExchangeKey: (request) =>
-        verifyRelayExchangeKey(
-          request.headers.get("x-dohc-relay-exchange-key"),
-          hashRelayExchangeKey(EXCHANGE_KEY),
-        ),
-    },
+    browser: testBrowser,
   });
   /** The owner's browser as share-web forwards it. An empty header is left out. */
   const ask = async (headers: Record<string, string> = {}, query = "plan", suffix = "") => {
-    const sent = {
-      cookie: "account=owner-1:browser-1:browser",
-      origin: SHARE_WEB,
-      "x-dohc-relay-exchange-key": EXCHANGE_KEY,
-      "content-type": "application/json",
-      ...headers,
-    };
     const response = await route(
       new Request(`http://relay.test/sync/${workspaceId}/ops/searchWorkspace${suffix}`, {
         method: "POST",
-        headers: Object.fromEntries(Object.entries(sent).filter(([, value]) => value !== "")),
+        headers: browserHeaders(headers),
         body: JSON.stringify({ query }),
       }),
       { route: "account-operation", workspaceId, operation: "searchWorkspace" },
@@ -233,7 +206,7 @@ it("drops a page that is gone, replaced or hidden by the time it answers, and sa
   expect(await f.ask()).toEqual(found([], false));
 });
 
-it("says the server is still preparing the home, and tells a copy that keeps failing apart", async () => {
+async function homeWaitingForCopy(headers: Record<string, string> = {}) {
   vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
   cleanup.push(() => void vi.useRealTimers());
   const f = await home();
@@ -245,51 +218,36 @@ it("says the server is still preparing the home, and tells a copy that keeps fai
         signal.addEventListener("abort", () => reject(signal.reason), { once: true });
       }),
   );
-  const ask = async (ms: number) => {
+  const ask = async (suffix: string, ms: number, during?: () => void) => {
     const visits = f.visit.mock.calls.length;
-    const asked = f.ask();
+    const asked = f.ask(headers, "plan", suffix);
     await vi.waitFor(() => expect(f.visit).toHaveBeenCalledTimes(visits + 1));
+    during?.();
     await vi.advanceTimersByTimeAsync(ms);
     return await asked;
   };
+  return { f, ask };
+}
+
+it("says the server is still preparing the home, and tells a copy that keeps failing apart", async () => {
+  const { f, ask } = await homeWaitingForCopy();
   f.state.filling = true;
-  expect(await ask(5_000)).toEqual(says({ status: "preparing" }));
+  expect(await ask("", 5_000)).toEqual(says({ status: "preparing" }));
   expect(f.hold, "kept until it asks again").toHaveBeenLastCalledWith("owner-1", workspaceId, true);
-  // It waited, and Show on phone went off meanwhile.
-  const visits = f.visit.mock.calls.length;
-  const asked = f.ask();
-  await vi.waitFor(() => expect(f.visit).toHaveBeenCalledTimes(visits + 1));
-  f.showOnPhone(false);
-  await vi.advanceTimersByTimeAsync(5_000);
-  expect(await asked).toEqual(says({ status: "off" }));
+  expect(await ask("", 5_000, () => f.showOnPhone(false))).toEqual(says({ status: "off" }));
   f.showOnPhone(true);
   f.state.filling = false;
-  expect(await ask(12_000)).toEqual({
+  expect(await ask("", 12_000)).toEqual({
     status: 503,
     body: expect.objectContaining({ code: "server_busy" }),
   });
 });
 
 it("tells only a phone that asks for it that the home is still being prepared", async () => {
-  vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
-  cleanup.push(() => void vi.useRealTimers());
-  const f = await home();
-  f.visit.mockImplementation(
-    async (_owner, _workspace, visitor) =>
-      await new Promise((_resolve, reject) => {
-        const { signal } = visitor as { signal: AbortSignal };
-        signal.addEventListener("abort", () => reject(signal.reason), { once: true });
-      }),
-  );
-  const phone = { cookie: "", authorization: "Bearer session:owner-1:phone-1:phone" };
-  const ask = async (suffix: string, ms: number, during = () => {}) => {
-    const visits = f.visit.mock.calls.length;
-    const asked = f.ask(phone, "plan", suffix);
-    await vi.waitFor(() => expect(f.visit).toHaveBeenCalledTimes(visits + 1));
-    during();
-    await vi.advanceTimersByTimeAsync(ms);
-    return await asked;
-  };
+  const { f, ask } = await homeWaitingForCopy({
+    cookie: "",
+    authorization: "Bearer session:owner-1:phone-1:phone",
+  });
   const busy = { status: 503, body: expect.objectContaining({ code: "server_busy" }) };
   f.state.filling = true;
   expect(await ask("?preparing=1", 5_000)).toEqual({

@@ -17,6 +17,7 @@ import {
 } from "./ordinaryActivationSource";
 import { SERVICE_ACTIVATIONS } from "./serviceActivationSchema";
 import { currentIdentity, openServiceActivationRetirement } from "./serviceActivationRetirement";
+import { WHERE_DOCUMENT, documentParams } from "./liveDocumentSql";
 import { LIVE_ROOM_EDITS } from "./liveRoomEdits";
 import { LIVE_ROOM_PAUSES } from "./liveRoomPauses";
 import { beginsLineage, readOrdinaryActivationBasis } from "./ordinaryActivationBasis";
@@ -58,6 +59,7 @@ import {
   type ServerDerivedLiveUpdateAuthority,
   parseServerDerivedLiveUpdateAuthority,
 } from "@dohc/live-session-contract/live-update-admission";
+import { baselineRecord, journalBytes, journalRanges } from "./liveJournalInputs";
 import { types as nodeTypes } from "node:util";
 import type { HostControlSnapshot } from "@dohc/live-session-contract/host-control";
 import {
@@ -84,6 +86,7 @@ import {
 } from "../shareFilter";
 import { validateUserWritePath } from "@dohc/workspace-core";
 import type { StorageContext } from "./context";
+import { notRefusedSql } from "./currentFiles";
 import {
   type LiveTicketClaims,
   parseLiveTicketClaims,
@@ -233,66 +236,6 @@ export function snapshotCurrentBindingRequest(
   };
 }
 
-export function baselineRecord(
-  value: unknown,
-  fields: readonly string[],
-  allowExtra = false,
-): Record<string, unknown> {
-  if (
-    typeof value !== "object" ||
-    value === null ||
-    nodeTypes.isProxy(value) ||
-    Array.isArray(value) ||
-    (Object.getPrototypeOf(value) !== Object.prototype && Object.getPrototypeOf(value) !== null)
-  ) {
-    throw new TypeError("Invalid baseline record.");
-  }
-  if (!allowExtra) {
-    const keys = Reflect.ownKeys(value);
-    if (
-      keys.length !== fields.length ||
-      keys.some((key) => typeof key !== "string" || !fields.includes(key))
-    ) {
-      throw new TypeError("Invalid baseline fields.");
-    }
-  }
-  const result: Record<string, unknown> = {};
-  for (const field of fields) {
-    const descriptor = Object.getOwnPropertyDescriptor(value, field);
-    if (!descriptor?.enumerable || !Object.hasOwn(descriptor, "value"))
-      throw new TypeError("Invalid baseline field.");
-    result[field] = descriptor.value;
-  }
-  return result;
-}
-
-const baselineBytePrototype = Object.getPrototypeOf(Uint8Array.prototype) as object;
-
-export const baselineByteBuffer = Object.getOwnPropertyDescriptor(
-  baselineBytePrototype,
-  "buffer",
-)!.get!;
-
-export const baselineByteOffset = Object.getOwnPropertyDescriptor(
-  baselineBytePrototype,
-  "byteOffset",
-)!.get!;
-
-export const baselineByteLength = Object.getOwnPropertyDescriptor(
-  baselineBytePrototype,
-  "byteLength",
-)!.get!;
-
-export const baselineBufferLength = Object.getOwnPropertyDescriptor(
-  ArrayBuffer.prototype,
-  "byteLength",
-)!.get!;
-
-export const baselineBufferResizable = Object.getOwnPropertyDescriptor(
-  ArrayBuffer.prototype,
-  "resizable",
-)?.get;
-
 function snapshotBaseline(
   outer: Record<string, unknown>,
 ): Omit<LiveDocumentBaselineRegistrationInput, "host"> {
@@ -335,52 +278,10 @@ function snapshotBaseline(
   const updateDigest = parseLiveUpdateDigest(checkpoint.updateDigest);
   if (parseLiveUpdateDigest(document.lineageClaimId) !== updateDigest)
     throw new TypeError("Baseline lineage mismatch.");
-  const bytes = outer.baselineBytes;
-  if (!nodeTypes.isUint8Array(bytes)) throw new TypeError("Invalid baseline bytes.");
-  const buffer = Reflect.apply(baselineByteBuffer, bytes, []) as ArrayBuffer;
-  const offset = Reflect.apply(baselineByteOffset, bytes, []) as number;
-  const length = Reflect.apply(baselineByteLength, bytes, []) as number;
-  const backingLength = Reflect.apply(baselineBufferLength, buffer, []) as number;
-  if (
-    length < 1 ||
-    length > 20_971_520 ||
-    offset > backingLength ||
-    length > backingLength - offset ||
-    (baselineBufferResizable !== undefined && Reflect.apply(baselineBufferResizable, buffer, []))
-  ) {
-    throw new TypeError("Invalid baseline bytes.");
-  }
-  const baselineBytes = new Uint8Array(new Uint8Array(buffer, offset, length));
+  const baselineBytes = journalBytes(outer.baselineBytes);
   if (createHash("sha256").update(baselineBytes).digest("hex") !== updateDigest)
     throw new TypeError("Baseline digest mismatch.");
-  const rawRanges = checkpoint.ranges;
-  if (
-    !Array.isArray(rawRanges) ||
-    nodeTypes.isProxy(rawRanges) ||
-    Object.getPrototypeOf(rawRanges) !== Array.prototype
-  ) {
-    throw new TypeError("Invalid baseline ranges.");
-  }
-  const rangeCount = Object.getOwnPropertyDescriptor(rawRanges, "length")!.value as number;
-  if (Reflect.ownKeys(rawRanges).length !== rangeCount + 1)
-    throw new TypeError("Invalid baseline ranges.");
-  const ranges: LiveUpdateStructRange[] = [];
-  for (let index = 0; index < rangeCount; index++) {
-    const descriptor = Object.getOwnPropertyDescriptor(rawRanges, String(index));
-    if (!descriptor?.enumerable || !Object.hasOwn(descriptor, "value"))
-      throw new TypeError("Invalid baseline range.");
-    const range = parseLiveUpdateStructRange(
-      baselineRecord(descriptor.value, ["clientId", "startClock", "endClock"]),
-    );
-    const previous = ranges.at(-1);
-    if (
-      previous &&
-      (range.clientId < previous.clientId ||
-        (range.clientId === previous.clientId && range.startClock <= previous.endClock))
-    )
-      throw new TypeError("Noncanonical baseline ranges.");
-    ranges.push(range);
-  }
+  const ranges = journalRanges(checkpoint.ranges);
   const projectedMarkdownSha256 = parseLiveUpdateDigest(evidence.projectedMarkdownSha256);
   const projectedMarkdownByteLength = parseHostControlTimestamp(
     evidence.projectedMarkdownByteLength,
@@ -461,6 +362,28 @@ export function assertCurrentAuthorityHost(db: SqliteDb, host: HostControlSnapsh
   }
 }
 
+export function journalHost(
+  db: SqliteDb,
+  candidate: LiveHostConnectionCoordinate,
+):
+  | HostControlSnapshot
+  | { kind: "retry"; reason: "host-unavailable" }
+  | { kind: "refused"; reason: "stale-session" } {
+  const host = readLiveHostControl(db);
+  if (host) assertCurrentAuthorityHost(db, host);
+  if (!host || host.admissionState !== "open" || host.transition)
+    return { kind: "retry", reason: "host-unavailable" };
+  if (
+    candidate.mode !== host.configuredMode ||
+    candidate.hostId !== host.configuredHostId ||
+    candidate.hostEpoch !== host.hostEpoch ||
+    candidate.instanceId !== host.registeredInstanceId ||
+    candidate.connectionId !== host.registeredConnectionId
+  )
+    return { kind: "refused", reason: "stale-session" };
+  return host;
+}
+
 const baselineFormats = new WeakMap<StorageContext, Map<string, boolean>>();
 
 export function liveNoteFormatOld(storage: StorageContext, document: LiveDocumentKey): boolean {
@@ -470,13 +393,8 @@ export function liveNoteFormatOld(storage: StorageContext, document: LiveDocumen
   if (held === undefined) {
     const row = storage.db
       .prepare(`SELECT baseline_bytes FROM sync_relay_live_documents
-      WHERE workspace_id = ? AND main_version_id = ? AND object_id = ? AND lineage_claim_id = ?`)
-      .get(
-        document.workspaceId,
-        document.mainVersionId,
-        document.objectId,
-        document.lineageClaimId,
-      ) as { baseline_bytes: Uint8Array } | undefined;
+      WHERE ${WHERE_DOCUMENT}`)
+      .get(...documentParams(document)) as { baseline_bytes: Uint8Array } | undefined;
     if (!row) return false;
     held = baselineHoldsBodySequence(row.baseline_bytes);
     formats.set(document.lineageClaimId, held);
@@ -493,7 +411,7 @@ function readLiveDocumentAuthority(
     WHERE workspace_id = ? AND main_version_id = ? AND object_id = ?
       AND (lineage_state = 'current' OR lineage_claim_id = ?)
     ORDER BY lineage_state = 'current' DESC LIMIT 1`)
-    .get(document.workspaceId, document.mainVersionId, document.objectId, document.lineageClaimId);
+    .get(...documentParams(document));
   if (!row) return null;
   return decodeLiveDocumentAuthority(db, document, row);
 }
@@ -513,7 +431,7 @@ function readLiveDocumentBinding(
     WHERE workspace_id = ? AND main_version_id = ? AND object_id = ?
       AND (lineage_state = 'current' OR lineage_claim_id = ?)
     ORDER BY lineage_state = 'current' DESC LIMIT 1`)
-    .get(document.workspaceId, document.mainVersionId, document.objectId, document.lineageClaimId);
+    .get(...documentParams(document));
   if (!row) return null;
   const binding = parseLiveObjectBinding({
     workspaceId: row.workspace_id,
@@ -654,7 +572,7 @@ export function decodeLiveDocumentAuthorityStructure(
   }
   const ranges = db
     .prepare(`SELECT * FROM sync_relay_live_document_baseline_ranges
-    WHERE workspace_id = ? AND main_version_id = ? AND object_id = ? AND lineage_claim_id = ?
+    WHERE ${WHERE_DOCUMENT}
     ORDER BY client_id, start_clock`)
     .all(
       document.workspaceId,
@@ -1491,19 +1409,10 @@ function registerValidatedBaseline(
   const { evidence, baselineBytes, registeredAtMs } = owned;
   const { document, currentPath, checkpoint } = evidence;
   return run(() => {
-    const host = readLiveHostControl(storage.db);
-    if (host !== null) assertCurrentAuthorityHost(storage.db, host);
-    if (host === null || host.admissionState !== "open" || host.transition !== null) {
-      return { kind: "refused", reason: "host-unavailable" };
+    const host = journalHost(storage.db, coordinate);
+    if ("kind" in host) {
+      return { kind: "refused", reason: host.kind === "retry" ? "host-unavailable" : "stale-host" };
     }
-    if (
-      host.configuredMode !== coordinate.mode ||
-      host.configuredHostId !== coordinate.hostId ||
-      host.hostEpoch !== coordinate.hostEpoch ||
-      host.registeredInstanceId !== coordinate.instanceId ||
-      host.registeredConnectionId !== coordinate.connectionId
-    )
-      return { kind: "refused", reason: "stale-host" };
     const latest = ordinaryCut
       ? ordinaryActivationBaseline(storage, owned, ordinaryCut)
       : currentLiveDocumentMoment(storage, document, currentPath);
@@ -1539,7 +1448,7 @@ function registerValidatedBaseline(
         throw new ServiceActivationLineageEnding();
       storage.db
         .prepare(`UPDATE sync_relay_live_documents SET lineage_state='retired',admission_state='closed',retired_at_ms=?
-          WHERE workspace_id=? AND main_version_id=? AND object_id=? AND lineage_claim_id=? AND lineage_state='current'`)
+          WHERE ${WHERE_DOCUMENT} AND lineage_state='current'`)
         .run(
           Math.max(registeredAtMs, current!.registeredAtMs),
           document.workspaceId,
@@ -1580,11 +1489,9 @@ function registerValidatedBaseline(
       };
     }
     prepareLiveDeliveryWorkspace(storage, document.workspaceId, coordinate.hostId);
+    const rangePrefix = documentParams(document);
     const metadata = [
-      document.workspaceId,
-      document.mainVersionId,
-      document.objectId,
-      document.lineageClaimId,
+      ...rangePrefix,
       replaces,
       currentPath,
       latest.relay_seq as number,
@@ -1596,12 +1503,6 @@ function registerValidatedBaseline(
       1,
       registeredAtMs,
       null,
-    ];
-    const rangePrefix = [
-      document.workspaceId,
-      document.mainVersionId,
-      document.objectId,
-      document.lineageClaimId,
     ];
     const rangeBytes = checkpoint.ranges.reduce(
       (sum, range) =>
@@ -1740,13 +1641,8 @@ export function closeResolvedLineage(
   predecessor: LiveDocumentKey,
   nowMs: number,
 ): void {
-  const where = `workspace_id=? AND main_version_id=? AND object_id=? AND lineage_claim_id=? AND lineage_state='current'`;
-  const key = [
-    predecessor.workspaceId,
-    predecessor.mainVersionId,
-    predecessor.objectId,
-    predecessor.lineageClaimId,
-  ];
+  const where = `${WHERE_DOCUMENT} AND lineage_state='current'`;
+  const key = documentParams(predecessor);
   if (!storage.db.prepare(`SELECT 1 FROM sync_relay_live_documents WHERE ${where}`).get(...key))
     return;
   openServiceActivationRetirement(storage, predecessor, nowMs);
@@ -1761,8 +1657,8 @@ export function currentLiveDocumentMoment(
   currentPath: string,
 ): Record<string, unknown> | undefined {
   const latest = storage.db
-    .prepare(`SELECT path, content_kind, blob_sha256, byte_length, relay_seq, recorded_at_ms FROM sync_relay_object_moments
-      WHERE workspace_id = ? AND object_id = ? AND version_id = 'main' ORDER BY relay_seq DESC LIMIT 1`)
+    .prepare(`SELECT path, content_kind, blob_sha256, byte_length, relay_seq, recorded_at_ms FROM sync_relay_object_moments m
+      WHERE workspace_id = ? AND object_id = ? AND version_id = 'main' AND ${notRefusedSql("m")} ORDER BY relay_seq DESC LIMIT 1`)
     .get(document.workspaceId, document.objectId);
   if (
     !latest ||
@@ -1819,10 +1715,7 @@ export function authorizeLiveDocument(
   storage: StorageContext,
   { document, actor }: CurrentLiveBindingRequest,
   host: HostControlSnapshot,
-  stored: Pick<
-    StoredLiveDocumentAuthority,
-    "binding" | "current" | "open" | "baselineSequence"
-  > | null,
+  stored: StoredLiveBinding | null,
   activation?: ServiceActivationAccess,
   access: "read" | "edit" = "edit",
 ): CurrentLiveBindingResult {
@@ -1999,16 +1892,10 @@ function adoptedOwnerOrigin(
     host = readLiveHostControl(storage.db);
   if (namespace === undefined || host === null) return undefined;
   const row = storage.db
-    .prepare(`SELECT origin_json FROM ${LIVE_DELIVERY_OWNERS} WHERE relay_database_namespace=? AND workspace_id=? AND main_version_id=?
-    AND object_id=? AND lineage_claim_id=? AND host_id=?`)
-    .get(
-      namespace,
-      document.workspaceId,
-      document.mainVersionId,
-      document.objectId,
-      document.lineageClaimId,
-      host.configuredHostId,
-    );
+    .prepare(
+      `SELECT origin_json FROM ${LIVE_DELIVERY_OWNERS} WHERE relay_database_namespace=? AND ${WHERE_DOCUMENT} AND host_id=?`,
+    )
+    .get(namespace, ...documentParams(document), host.configuredHostId);
   return row === undefined ? undefined : String(row.origin_json);
 }
 

@@ -32,7 +32,7 @@ export async function importCanvasFiles(
     // Screenshots on the clipboard have bytes but no file on disk.
     const saved: string[] = [];
     for (const image of images) {
-      // A larger one stays on this computer, which an import from disk asks about first.
+      // For larger images the import from disk can ask before upgrading the workspace.
       if (image.size > MAX_CANVAS_FILE_BYTES) {
         problems.push(
           `${image.name || "This image"} is over 10 MB. Save it to your device, then drop the file here.`,

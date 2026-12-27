@@ -179,12 +179,87 @@ it("opens once the workspace opens, after an open that came first could not read
   }
 });
 
+it("says a new workspace's files are still being read, then opens once they are", async () => {
+  const store = createAutomationRunStore(
+    testStoreFolder(await createTestScratch("dohc-open-while-reading-")),
+  );
+  const { executor, evaluator } = emptyExecutor(store);
+  const updating = new DaemonRefusalError(
+    {
+      code: "OVERLOADED",
+      message: "Workspace is still updating. Try again.",
+      retry: "afterBackoff",
+    },
+    undefined,
+  );
+  vi.spyOn(store, "readReachVerdicts").mockRejectedValueOnce(updating);
+  try {
+    const opening = executor.open();
+    await expect(executor.automationsIn("Tasks")).rejects.toBe(updating);
+    await opening;
+    await expect(executor.automationsIn("Tasks")).rejects.toBe(updating);
+    await executor.workspaceOpened();
+    expect(await executor.automationsIn("Tasks")).toMatchObject({ status: "missing" });
+  } finally {
+    await executor.dispose();
+    await evaluator.close();
+  }
+});
+
+it("stays closed when the workspace closes while automations are still being read", async () => {
+  const store = createAutomationRunStore(
+    testStoreFolder(await createTestScratch("dohc-close-while-reading-")),
+  );
+  const changed = vi.fn();
+  const { executor, evaluator } = emptyExecutor(store, { onAutomationsChanged: changed });
+  const read = store.readReachVerdicts.bind(store);
+  const reading = Promise.withResolvers<void>();
+  const release = Promise.withResolvers<void>();
+  vi.spyOn(store, "readReachVerdicts").mockImplementationOnce(async () => {
+    reading.resolve();
+    await release.promise;
+    return read();
+  });
+  try {
+    const opening = executor.workspaceOpened();
+    await reading.promise;
+    await executor.close();
+    release.resolve();
+    await opening;
+    expect(executor.schedules()).toBeNull();
+    expect(changed).not.toHaveBeenCalled();
+    await executor.open();
+    expect(executor.schedules()).toEqual([]);
+  } finally {
+    release.resolve();
+    await executor.dispose();
+    await evaluator.close();
+  }
+});
+
+it("stays closed when the workspace closes between an open that failed and its retry", async () => {
+  const store = createAutomationRunStore(
+    testStoreFolder(await createTestScratch("dohc-close-before-retry-")),
+  );
+  const { executor, evaluator } = emptyExecutor(store);
+  vi.spyOn(store, "readReachVerdicts").mockRejectedValueOnce(
+    new AutomationStoreNotOpenedError("The workspace has not finished opening."),
+  );
+  try {
+    const closing = executor.open().then(() => executor.close());
+    await Promise.all([closing, executor.workspaceOpened()]);
+    expect(executor.schedules()).toBeNull();
+  } finally {
+    await executor.dispose();
+    await evaluator.close();
+  }
+});
+
 it("keeps private reach reasons out of a recipient's direct press and retry", async () => {
   const store = createAutomationRunStore(
     testStoreFolder(await createTestScratch("dohc-button-privacy-")),
   );
   const errors = vi.fn();
-  const evaluator = createAutomationFormulaEvaluator();
   const texts = new Map([
     ["Tasks/collection.yaml", "fields: {Status: {type: text}, Press: {type: button}}"],
     ["Budget/collection.yaml", "fields: {Status: {type: text}, Press: {type: button}}"],
@@ -193,10 +268,6 @@ it("keeps private reach reasons out of a recipient's direct press and retry", as
       "version: 1\nautomations:\n  - id: spend\n    name: Spend\n    when: {button: Press}\n    do: [{add-record: {Status: Paid}, collection: Budget}]\n",
     ],
   ]);
-  expect(parseAutomationsFile(texts.get("Tasks/automations.yaml")!)).toMatchObject({
-    status: "read",
-    entries: [{ status: "valid" }],
-  });
   const roster = {
     kind: "owner" as const,
     ownerUserId: "owner",
@@ -210,7 +281,22 @@ it("keeps private reach reasons out of a recipient's direct press and retry", as
       },
     ],
   };
-  const engine = {
+  const { executor, engine, evaluator } = emptyExecutor(store, {
+    readText: async (path) =>
+      texts.has(path)
+        ? {
+            text: texts.get(path)!,
+            truncated: false,
+            contentHash: createHash("sha256").update(texts.get(path)!).digest("hex"),
+          }
+        : null,
+    pathExists: async (path) => texts.has(path),
+    roster: async () => roster,
+    cachedRoster: async () => roster,
+    mayRetryPress: async () => true,
+    onError: errors,
+  });
+  Object.assign(engine, {
     listCollections: async () => ({
       collections: ["Tasks", "Budget"].map((path) => ({
         path,
@@ -220,63 +306,6 @@ it("keeps private reach reasons out of a recipient's direct press and retry", as
       })),
     }),
     subscribeAutomation: async () => undefined,
-    releaseAutomationGroups: async () => ({
-      watchedGeneration: 0,
-      handover: { floorMs: 0, automations: [] },
-    }),
-    claimNextAutomation: async () => null,
-    listAutomationClaims: async () => ({ claims: [], next: null }),
-    listAutomationFailures: async () => ({ failures: [] }),
-    pruneAutomationHistory: async () => ({ pruned: 0, more: false }),
-  } as unknown as CollectionAutomationEngine;
-  const executor = new CollectionAutomations({
-    withEngine: async (work) => work(engine),
-    withRecordWrites: async () => {
-      throw Error("Unexpected record write");
-    },
-    withUndoWrites: async () => {
-      throw Error("Unexpected Undo");
-    },
-    readText: async (path) =>
-      texts.has(path)
-        ? {
-            text: texts.get(path)!,
-            truncated: false,
-            contentHash: createHash("sha256").update(texts.get(path)!).digest("hex"),
-          }
-        : null,
-    writeText: async () => ({ status: "conflict" }),
-    pathExists: async (path) => texts.has(path),
-    roster: async () => roster,
-    cachedRoster: async () => roster,
-    evaluator: evaluator.forWorkspace("workspace"),
-    store,
-    personName: (userId) => userId,
-    withDatasetHost: async () => null,
-    groupHost: async () => null,
-    groupRelayRecord: async () => ({ generation: 0, handover: null }),
-    reachRelayRecord: async () => ({ generation: 0, reach: null, everShared: false }),
-    groupMessagesSkipped: async () => undefined,
-    requestHost: async () => undefined,
-    readMessageBody: async () => "",
-    chat: {
-      hasMessage: async () => false,
-      directory: async () => null,
-      write: async () => {
-        throw Error("Unexpected chat");
-      },
-    },
-    postNotice: async () => undefined,
-    mayRetryPress: async () => true,
-    onPressSettled: () => undefined,
-    onPressWaiting: () => undefined,
-    onRunsChanged: () => undefined,
-    reportFailure: async () => undefined,
-    withdrawFailure: async () => undefined,
-    onSwitchedOff: () => undefined,
-    onHoldsChanged: () => undefined,
-    onAutomationsChanged: () => undefined,
-    onError: errors,
   });
   try {
     await executor.open();

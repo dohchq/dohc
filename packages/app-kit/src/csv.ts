@@ -4,11 +4,10 @@ export interface CsvOptions {
 
 export type CsvCell = string | number | bigint | boolean | null | undefined;
 
-function checkDelimiter(delimiter: string): string {
+function checkDelimiter(delimiter: string): void {
   if (delimiter.length !== 1 || delimiter === '"' || delimiter === "\r" || delimiter === "\n") {
     throw new RangeError("A CSV delimiter is one character other than a quote or a line break.");
   }
-  return delimiter;
 }
 
 export function parseCsv(text: string, { delimiter = "," }: CsvOptions = {}): string[][] {

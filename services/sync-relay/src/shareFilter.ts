@@ -21,12 +21,12 @@ import {
   withholdChatFileLinks,
 } from "@dohc/workspace-contracts/chat-mentions";
 import { createAccountlessPathProjection } from "./accountlessPathProjection";
-import { meetsEnginePathBounds, validateUserWritePath } from "@dohc/workspace-core";
-import { asRecord } from "@dohc/workspace-core";
+import { asRecord, validateUserWritePath } from "@dohc/workspace-core";
+import { engineTrim } from "@dohc/workspace-operations/chat-writes";
 import { SHA256_HEX_PATTERN } from "@dohc/security-contract/wire-patterns";
 import { canvasListFolderOf, inCanvasFolder, isCanvasLayoutPath } from "./canvasPaths";
-import { RELAY_ERRORS } from "./errors";
-import { pathCollisionKey } from "./pathCollisionKey";
+import type { RelayErrorCode } from "./errors";
+import { pathCollisionKey } from "@dohc/workspace-contracts/path-floor";
 import {
   GENERAL_CHANNEL_WIRE_ID,
   agentIdForChannelWireId,
@@ -60,13 +60,8 @@ export type { StoredWorkspaceShareSelector, WorkspaceShareSelector };
 // (`filterProposedChangeForShare`), and direct Collection writes
 // (`filterCollectionWriteForShare`).
 //
-// The relay normally treats op payloads as opaque. Shares deliberately relax
-// that in one direction: the filter may read well-known path/hash/version
-// fields to decide inclusion, and may redact one field (version.create's
-// forkSnapshots). It still never interprets content, and any op kind or
-// payload shape it does not positively recognize is excluded.
-
-export { MAX_SHARE_PATHS, MAX_SHARE_PATH_CHARS };
+// Only recognized payloads cross a share. File operations and chat messages
+// are projected to the fields this recipient can read.
 
 export const MAX_CHANNEL_WIRE_ID_CHARS = 256;
 
@@ -343,6 +338,14 @@ export function fileSideOf(selector: AnyShareSelector): ShareSelector | null {
   return isChatChannelSelector(selector) ? null : selector;
 }
 
+// The file level a share's access answer names. A Group's chat level becomes
+// its file level; the owner's whole workspace names its own level.
+export function fileAccessOf(selector: AnyShareSelector) {
+  if (isWorkspaceSelector(selector)) return selector.reach.level;
+  const files = fileSideOf(selector);
+  return files && "access" in files ? files.access : "view";
+}
+
 // A selector with ONE chat side: a chat grant, or a group's channel. A
 // workspace share reaches many Groups; `chatSideFor` answers for one.
 export function chatSideOf(selector: AnyShareSelector): ChatChannelShareSelector | null {
@@ -444,19 +447,22 @@ export function takesProposedChanges(selector: ShareSelector): boolean {
   return namesFiles(selector) && selector.versionId === null;
 }
 
+type ValidationFailure<Code extends RelayErrorCode> = {
+  ok: false;
+  code: Code;
+  message: string;
+};
+
 export type GroupSelectorValidation =
   | { ok: true; selector: StoredGroupShareSelector }
-  | {
-      ok: false;
-      code:
-        | typeof RELAY_ERRORS.invalid_chat.code
-        | typeof RELAY_ERRORS.invalid_path.code
-        | typeof RELAY_ERRORS.secret_path.code
-        | typeof RELAY_ERRORS.too_many_paths.code
-        | typeof RELAY_ERRORS.invalid_version.code
-        | typeof RELAY_ERRORS.empty_selector.code;
-      message: string;
-    };
+  | ValidationFailure<
+      | "invalid_chat"
+      | "invalid_path"
+      | "secret_path"
+      | "too_many_paths"
+      | "invalid_version"
+      | "empty_selector"
+    >;
 
 // A group grant names its channel and its folder. Both halves pass their
 // own validator; the folder is one path, live, never a version.
@@ -478,14 +484,14 @@ export function validateGroupShareSelector(
     if (kind === undefined) {
       return {
         ok: false,
-        code: RELAY_ERRORS.invalid_chat.code,
+        code: "invalid_chat",
         message: "The relay has not received this group yet. Try again after it syncs.",
       };
     }
     if (kind !== "channel") {
       return {
         ok: false,
-        code: RELAY_ERRORS.invalid_chat.code,
+        code: "invalid_chat",
         message: "A direct message has no folder to share.",
       };
     }
@@ -495,7 +501,7 @@ export function validateGroupShareSelector(
   if (files.selector.paths.length === 0) {
     return {
       ok: false,
-      code: RELAY_ERRORS.empty_selector.code,
+      code: "empty_selector",
       message: "a group share names its folder",
     };
   }
@@ -507,7 +513,7 @@ export function validateGroupShareSelector(
   ) {
     return {
       ok: false,
-      code: RELAY_ERRORS.invalid_path.code,
+      code: "invalid_path",
       message: "a group shares exactly its folder",
     };
   }
@@ -524,19 +530,11 @@ export function validateGroupShareSelector(
 
 export type ChatChannelSelectorValidation =
   | { ok: true; selector: StoredChatChannelShareSelector }
-  | {
-      ok: false;
-      code: typeof RELAY_ERRORS.invalid_chat.code;
-      message: string;
-    };
+  | ValidationFailure<"invalid_chat">;
 
 export type ChatShareAccessValidation =
   | { ok: true; access: ChatShareAccess }
-  | {
-      ok: false;
-      code: typeof RELAY_ERRORS.invalid_access.code;
-      message: string;
-    };
+  | ValidationFailure<"invalid_access">;
 
 export function validateChatShareAccess(value: unknown): ChatShareAccessValidation {
   const access = value ?? "read-write";
@@ -544,7 +542,7 @@ export function validateChatShareAccess(value: unknown): ChatShareAccessValidati
     ? { ok: true, access }
     : {
         ok: false,
-        code: RELAY_ERRORS.invalid_access.code,
+        code: "invalid_access",
         message: 'access must be "read-write" or "read-only"',
       };
 }
@@ -564,7 +562,7 @@ export function validateChatChannelShareSelector(
   ) {
     return {
       ok: false,
-      code: RELAY_ERRORS.invalid_chat.code,
+      code: "invalid_chat",
       message: "channelWireId must be a non-empty trimmed string",
     };
   }
@@ -578,7 +576,7 @@ export function validateChatChannelShareSelector(
   if (wireId === GENERAL_CHANNEL_WIRE_ID) {
     return {
       ok: false,
-      code: RELAY_ERRORS.invalid_chat.code,
+      code: "invalid_chat",
       message: "the general group is personal to each workspace",
     };
   }
@@ -586,14 +584,14 @@ export function validateChatChannelShareSelector(
   if (resolvedKind === "agent") {
     return {
       ok: false,
-      code: RELAY_ERRORS.invalid_chat.code,
+      code: "invalid_chat",
       message: "agent chats cannot be shared",
     };
   }
   if (resolvedKind === null) {
     return {
       ok: false,
-      code: RELAY_ERRORS.invalid_chat.code,
+      code: "invalid_chat",
       message: "chat is not shareable",
     };
   }
@@ -602,31 +600,20 @@ export function validateChatChannelShareSelector(
 
 export type ShareSelectorValidation =
   | { ok: true; selector: StoredShareSelector }
-  | {
-      ok: false;
-      code:
-        | typeof RELAY_ERRORS.empty_selector.code
-        | typeof RELAY_ERRORS.too_many_paths.code
-        | typeof RELAY_ERRORS.invalid_path.code
-        | typeof RELAY_ERRORS.secret_path.code
-        | typeof RELAY_ERRORS.invalid_version.code;
-      message: string;
-    };
+  | ValidationFailure<
+      "empty_selector" | "too_many_paths" | "invalid_path" | "secret_path" | "invalid_version"
+    >;
 
 export type FileShareAccessValidation =
   | { ok: true; access: ShareAccess }
-  | {
-      ok: false;
-      code: typeof RELAY_ERRORS.invalid_access.code;
-      message: string;
-    };
+  | ValidationFailure<"invalid_access">;
 
 export function validateFileShareAccess(value: unknown): FileShareAccessValidation {
   return isShareAccessValue(value)
     ? { ok: true, access: value }
     : {
         ok: false,
-        code: RELAY_ERRORS.invalid_access.code,
+        code: "invalid_access",
         message: 'access must be "view", "comment", or "edit"',
       };
 }
@@ -644,14 +631,14 @@ export function validateShareSelector(input: {
   if (!Array.isArray(rawPaths)) {
     return {
       ok: false,
-      code: RELAY_ERRORS.invalid_path.code,
+      code: "invalid_path",
       message: "paths must be an array",
     };
   }
   if (rawPaths.length > MAX_SHARE_PATHS) {
     return {
       ok: false,
-      code: RELAY_ERRORS.too_many_paths.code,
+      code: "too_many_paths",
       message: `a share can select at most ${MAX_SHARE_PATHS} paths`,
     };
   }
@@ -660,7 +647,7 @@ export function validateShareSelector(input: {
     if (typeof raw !== "string" || raw.length === 0 || raw.length > MAX_SHARE_PATH_CHARS) {
       return {
         ok: false,
-        code: RELAY_ERRORS.invalid_path.code,
+        code: "invalid_path",
         message: "each path must be a non-empty string",
       };
     }
@@ -668,7 +655,7 @@ export function validateShareSelector(input: {
     if (!validated.ok) {
       return {
         ok: false,
-        code: RELAY_ERRORS.invalid_path.code,
+        code: "invalid_path",
         message: "a selected path is not a valid workspace path",
       };
     }
@@ -676,14 +663,14 @@ export function validateShareSelector(input: {
     if (classification.kind === "secret") {
       return {
         ok: false,
-        code: RELAY_ERRORS.secret_path.code,
+        code: "secret_path",
         message: "secret files cannot be shared",
       };
     }
     if (classification.kind !== "tracked") {
       return {
         ok: false,
-        code: RELAY_ERRORS.invalid_path.code,
+        code: "invalid_path",
         message: "a selected path is not shareable",
       };
     }
@@ -696,7 +683,7 @@ export function validateShareSelector(input: {
     if (!isValidShareVersionId(input.versionId)) {
       return {
         ok: false,
-        code: RELAY_ERRORS.invalid_version.code,
+        code: "invalid_version",
         // The unit is UTF-16 code units, because that is what the rule
         // measures (`String.length`). Saying "characters" misreports an
         // astral id by half, and the recipient's twin refusal
@@ -713,7 +700,7 @@ export function validateShareSelector(input: {
   if (paths.length === 0 && versionId === null) {
     return {
       ok: false,
-      code: RELAY_ERRORS.empty_selector.code,
+      code: "empty_selector",
       message: "a share must select at least one path or a version",
     };
   }
@@ -731,68 +718,31 @@ function shareablePathsOf(selectorJson: string, paths: readonly unknown[]): bool
   return true;
 }
 
-export function parseStoredShareSelectorJson(selectorJson: string): StoredShareSelector | null {
-  try {
-    const parsed = JSON.parse(selectorJson) as unknown;
-    if (!parsed || typeof parsed !== "object" || Array.isArray(parsed)) return null;
-    const candidate = parsed as {
-      kind?: unknown;
-      paths?: unknown;
-      versionId?: unknown;
-      access?: unknown;
-    };
-    if (candidate.kind !== undefined) return null;
-    if (candidate.access !== undefined) return null;
-    if (!Array.isArray(candidate.paths)) return null;
-    // The same rule every other selector reader applies. This was the last
-    // reader on its own check, and a laxer reader than the writer accepts
-    // damage the writer would never have issued: a stored row the desktop
-    // refuses must not load here either, or the two ends disagree about what
-    // a share grants.
-    if (!shareablePathsOf(selectorJson, candidate.paths)) return null;
-    // The same version rule as create and as every recipient reader. A
-    // stored `""` is not a version this relay could have issued, and it is
-    // not harmless: `pathVisibleThroughShare` reads any non-null version on a
-    // no-paths selector as "the whole tracked workspace", so a row carrying
-    // one grants everything — including presence topics.
-    if (candidate.versionId !== null && !isValidShareVersionId(candidate.versionId)) {
-      return null;
-    }
-    return {
-      paths: candidate.paths as string[],
-      versionId: candidate.versionId as string | null,
-    };
-  } catch {
-    return null;
-  }
-}
-
 export function parseStoredAnyShareSelectorJson(
   selectorJson: string,
 ): StoredAnyShareSelector | null {
   try {
-    const parsed = JSON.parse(selectorJson) as unknown;
-    if (!parsed || typeof parsed !== "object" || Array.isArray(parsed)) return null;
-    if ((parsed as { kind?: unknown }).kind === "chat") {
-      if ((parsed as { access?: unknown }).access !== undefined) return null;
-      const validation = validateChatChannelShareSelector(parsed as { channelWireId?: unknown });
+    const parsed = asRecord(JSON.parse(selectorJson));
+    if (!parsed || parsed.access !== undefined) return null;
+    const { kind, paths, versionId } = parsed;
+    if (kind === "workspace") return Object.keys(parsed).length === 1 ? { kind } : null;
+    if (kind === "chat") {
+      const validation = validateChatChannelShareSelector(parsed);
       return validation.ok ? validation.selector : null;
     }
-    if ((parsed as { kind?: unknown }).kind === "workspace") {
-      return Object.keys(parsed).length === 1 ? { kind: "workspace" } : null;
-    }
-    if ((parsed as { kind?: unknown }).kind === "group") {
-      if ((parsed as { access?: unknown }).access !== undefined) return null;
-      if ((parsed as { versionId?: unknown }).versionId !== null) return null;
-      const validation = validateGroupShareSelector(
-        parsed as { channelWireId?: unknown; paths?: unknown },
-      );
+    if (kind === "group") {
+      if (versionId !== null) return null;
+      const validation = validateGroupShareSelector(parsed);
       return validation.ok ? validation.selector : null;
     }
+    if (kind !== undefined || !Array.isArray(paths) || !shareablePathsOf(selectorJson, paths))
+      return null;
+    // A version with no selected paths opens that entire version. Refuse damaged version IDs.
+    if (versionId !== null && !isValidShareVersionId(versionId)) return null;
+    return { paths, versionId };
   } catch {
     return null;
   }
-  return parseStoredShareSelectorJson(selectorJson);
 }
 
 // Gate #2 for secrets (and gate #1 for everything else): a path is visible
@@ -965,6 +915,8 @@ export type ShareOpDecision =
       // delete or write they see. Their copy can't tell it from an ordinary
       // one otherwise, and it changes which History they may hold.
       reachMove?: "departure" | "arrival";
+      // The row takes back another file than its own, so it names none.
+      ofAnother?: true;
     };
 
 function collectString(value: unknown): string | null {
@@ -1174,16 +1126,8 @@ function filterChatOpForChannelShare(
   return { allowed: false };
 }
 
-// The exactly seven chat kinds a file share carries. The list is an
-// allowlist and nothing falls through it. `chat.follow.set`,
-// `chat.feed.read.set`, and `chat.thread.read.set` are the reader's own state
-// and are deliberately absent
-// (`crates/dohc-engine-sync/src/share.rs`, the same reason written for the
-// channel branch); `chat.channel.create` is a channel's bootstrap and a file
-// share has no channel.
-// The fields each chat op serves, by kind. Both the channel branch and the
-// file branch read these: a redaction list that exists twice is a list that
-// gets a field added to one copy.
+// Channel messages and file comments use this same allowlist. Thread creation
+// checks its binding separately. A reader's own follow and read marks stay private.
 const SERVED_CHAT_FIELDS = {
   "chat.message.append": [
     "messageId",
@@ -1246,15 +1190,6 @@ const SERVED_CHAT_FIELDS = {
   ],
   "chat.message.delete": ["messageId", "threadId", "deletedAtMs"],
 } as const satisfies Record<string, readonly string[]>;
-
-const FILE_CHAT_THREAD_SCOPED_KINDS = [
-  "chat.message.append",
-  "chat.reaction.set",
-  "chat.decision.set",
-  "chat.attachment.add",
-  "chat.message.tombstone",
-  "chat.message.delete",
-] as const;
 
 function attachmentOfDeleted(
   opKind: string,
@@ -1366,7 +1301,8 @@ function collectionMomentDecision(
   const active = (path: string) => sharedCollectionOf(collections.active, path) !== null;
   const before = collectString(record.payloadBeforePath);
   const after = record.operation === "delete" ? null : collectString(record.payloadAfterPath);
-  if (after !== null && collections.replaced(objectId, after, momentId)) return takenBack(after);
+  if (after !== null && collections.replaced(objectId, after, momentId))
+    return takenBack(after, true);
   const knows =
     before !== null &&
     (inList(before) ? collections.held(objectId, before, momentId) : visible(before));
@@ -1396,7 +1332,7 @@ function collectionMomentDecision(
 }
 
 // A delete that says nothing but the name the recipient knew.
-function takenBack(path: string): ShareOpDecision {
+function takenBack(path: string, ofAnother?: true): ShareOpDecision {
   return {
     allowed: true,
     payload: {
@@ -1408,6 +1344,7 @@ function takenBack(path: string): ShareOpDecision {
       payloadBeforePath: path,
     },
     blobSha256s: [],
+    ...(ofAnother ? { ofAnother } : {}),
   };
 }
 
@@ -1453,7 +1390,7 @@ function filterFileChatOpForPathShare(
     // same file, or this create is a re-bind trying to move a thread into (or
     // out of) the share — the forgery the earliest-wins rule exists to stop.
     if (bound !== undefined && boundPath !== path) return { allowed: false };
-  } else if ((FILE_CHAT_THREAD_SCOPED_KINDS as readonly string[]).includes(opKind)) {
+  } else if (Object.hasOwn(SERVED_CHAT_FIELDS, opKind)) {
     path = boundPath;
   } else {
     return { allowed: false };
@@ -1554,7 +1491,7 @@ function withheldLinks(
   }
   if (Array.isArray(payload.optionDetails)) {
     payload.optionDetails = payload.optionDetails.map((detail: unknown) =>
-      typeof detail === "string" && trimLikeEngine(detail).length > MAX_POLL_OPTION_DETAIL_UNITS
+      typeof detail === "string" && engineTrim(detail).length > MAX_POLL_OPTION_DETAIL_UNITS
         ? null
         : detail,
     );
@@ -1757,22 +1694,18 @@ function shareReadDecision(
         opKind === "chat.thread.create"
           ? threadCreateBinding(asRecord(payload)!)
           : chat?.threadFileBinding(String(asRecord(payload)?.threadId));
+      let resolver = chat;
       if (binding?.kind === "object" && selector.reach) {
         if (!selector.reach.objectVisible(binding.objectId)) return { allowed: false };
         const reach = selector.reach;
-        const resolver = {
+        resolver = {
           ...chat!,
           objectCurrentPath: (id: string) =>
             reach.objectVisible(id) ? reach.objectPath(id) : null,
         };
-        return withheldLinks(
-          filterFileChatOpForPathShare(files, opKind, payload, resolver),
-          opKind,
-          files,
-        );
       }
       return withheldLinks(
-        filterFileChatOpForPathShare(files, opKind, payload, chat),
+        filterFileChatOpForPathShare(files, opKind, payload, resolver),
         opKind,
         files,
       );
@@ -1933,18 +1866,6 @@ function shareReadDecision(
   return { allowed: false };
 }
 
-// The single decision point for what a share recipient may WRITE.
-// `filterOpForShare` above answers the read question — "may this recipient see
-// this op?" — and the two are not the same question. A recipient may read every
-// file moment in the selector; it may write none of them, because a written
-// moment lands in the granter's log and the granter's engine replays it.
-//
-// Only chat crosses in this direction today. A chat grant at
-// `read-write` appends what the channel branch admits. A file share appends
-// only the seven file-chat kinds: the file-chat branch's own terminal
-// deny is the allowlist, so `moment.append`, `workspace.init`, `version.create`,
-// and every unknown kind are refused there. This function never falls through
-// to the read filter.
 // The poll rules the engine applies (`normalize_poll_options` and
 // `validate_chosen_option`): up to 12 distinct non-empty choices of at most
 // 200 UTF-16 units, and a resolved poll either names one of them or omits
@@ -1962,16 +1883,9 @@ function pollDetailsValid(details: unknown, optionCount: number): boolean {
   return details.every((detail) => {
     if (detail === null) return true;
     if (typeof detail !== "string" || !detail.isWellFormed()) return false;
-    const trimmed = trimLikeEngine(detail);
+    const trimmed = engineTrim(detail);
     return trimmed.length <= MAX_POLL_OPTION_DETAIL_UNITS && !/[\r\n]/u.test(trimmed);
   });
-}
-// Rust's `str::trim` strips Unicode White_Space; JavaScript's `trim` also
-// strips U+FEFF, which is not White_Space. The relay trims the way the
-// engine does, or a legitimate resolve could be refused here.
-const EDGE_WHITE_SPACE = /^\p{White_Space}+|\p{White_Space}+$/gu;
-function trimLikeEngine(value: string): string {
-  return value.replace(EDGE_WHITE_SPACE, "");
 }
 function decisionPollFieldsValid(payload: unknown): boolean {
   const record = asRecord(payload);
@@ -1986,7 +1900,7 @@ function decisionPollFieldsValid(payload: unknown): boolean {
     if (!Array.isArray(options) || options.length > MAX_POLL_OPTIONS) return false;
     for (const option of options) {
       if (typeof option !== "string") return false;
-      const trimmed = trimLikeEngine(option);
+      const trimmed = engineTrim(option);
       if (
         trimmed.length === 0 ||
         trimmed.length > MAX_POLL_OPTION_UNITS ||
@@ -2030,6 +1944,8 @@ export function decisionApplies(payload: Record<string, unknown>): payload is {
   );
 }
 
+// Recipients can append channel messages and file comments to the owner's log.
+// Proposals and direct Collection writes have separate permissions.
 export function filterOpForShareAppend(
   selector: AnyShareSelector,
   opKind: string,
@@ -2080,9 +1996,7 @@ export function filterOpForShareAppend(
   if (isChatChannelSelector(selector)) {
     return filterChatOpForChannelShare(selector, opKind, payload, chat);
   }
-  return takesFileComments(selector)
-    ? filterFileChatOpForPathShare(selector, opKind, payload, chat)
-    : { allowed: false };
+  return filterFileChatOpForPathShare(selector, opKind, payload, chat);
 }
 
 // One change a recipient proposes to one file.
@@ -2234,7 +2148,6 @@ export function filterProposedChangeForShare(
 // The Collection files a named recipient with Edit may write directly
 // (ADR 0013). Everything else, deletes and renames included, stays on
 // proposals.
-export const COLLECTION_SCHEMA_FILE = "collection.yaml";
 export const COLLECTION_AUTOMATIONS_FILE = "automations.yaml";
 // Records one new-Collection batch may create.
 export const MAX_NEW_COLLECTION_RECORDS = 500;
@@ -2300,7 +2213,7 @@ export function coversCollectionFolder(selector: ShareSelector, folder: string):
     folder !== "" &&
     (selector.wholeWorkspace === true ||
       selector.paths.some((root) => folder === root || folder.startsWith(`${root}/`))) &&
-    pathLevel(selector, `${folder}/collection.yaml`) === "edit"
+    pathLevel(selector, `${folder}/${SHARED_COLLECTION_DEFINITION}`) === "edit"
   );
 }
 
@@ -2326,7 +2239,6 @@ export function filterCollectionWriteForShare(
   return decideCollectionWrite(
     files,
     raw,
-    chat,
     // An included list takes new records, though its definition stays the owner's.
     (folder) =>
       coversCollectionFolder(files, folder) ||
@@ -2355,7 +2267,6 @@ export function filterPersonalCollectionWrite(raw: unknown): CollectionWriteDeci
   return decideCollectionWrite(
     { paths: [...tops], versionId: null, access: "edit" },
     raw,
-    undefined,
     () => true,
   );
 }
@@ -2363,7 +2274,6 @@ export function filterPersonalCollectionWrite(raw: unknown): CollectionWriteDeci
 function decideCollectionWrite(
   files: ShareSelector,
   raw: unknown,
-  chat: Pick<ChatShareThreadResolver, "channelKind"> | undefined,
   coversFolder: (folder: string) => boolean,
 ): CollectionWriteDecision {
   const refused: CollectionWriteDecision = { allowed: false };
@@ -2394,7 +2304,7 @@ function decideCollectionWrite(
       )
     )
       return refused;
-    const decision = filterProposedChangeForShare(files, entry, chat);
+    const decision = filterProposedChangeForShare(files, entry);
     if (!decision.allowed) return refused;
     const change = decision.change;
     if (
@@ -2419,7 +2329,7 @@ function decideCollectionWrite(
 
   const schemaCreates = changes.filter(
     (change) =>
-      change.basedOnPath === null && baseName(change.afterPath!) === COLLECTION_SCHEMA_FILE,
+      change.basedOnPath === null && baseName(change.afterPath!) === SHARED_COLLECTION_DEFINITION,
   );
   if (schemaCreates.length === 0) {
     if (changes.length !== 1) return refused;
@@ -2427,7 +2337,7 @@ function decideCollectionWrite(
     const collectionPath = parentPath(change.afterPath!);
     const file = baseName(change.afterPath!);
     if (collectionPath === "" || !coversFolder(collectionPath)) return refused;
-    if (file === COLLECTION_SCHEMA_FILE && change.basedOnPath !== null) {
+    if (file === SHARED_COLLECTION_DEFINITION && change.basedOnPath !== null) {
       return { allowed: true, write: { kind: "schema", collectionPath, change } };
     }
     if (file === COLLECTION_AUTOMATIONS_FILE) {
@@ -2453,7 +2363,6 @@ function decideCollectionWrite(
       return refused;
     const file = baseName(change.afterPath!);
     if (file === COLLECTION_AUTOMATIONS_FILE) {
-      if (automations !== null) return refused;
       automations = change;
     } else if (file.toLowerCase().endsWith(".md")) {
       records.push(change);
@@ -2470,18 +2379,4 @@ function decideCollectionWrite(
       changes: [schema, ...(automations ? [automations] : []), ...records],
     },
   };
-}
-
-export function isDatasetRulePath(path: string): boolean {
-  return (
-    /(?:^|\/)dataset\.json$|\.(?:sql|js|ts)$/u.test(path) &&
-    prepareSharePath(path)?.path === path &&
-    meetsEnginePathBounds(path) &&
-    path.split("/").every((part) => {
-      const key = pathCollisionKey(part);
-      return (
-        !part.includes(":") && key !== ".dohc-access" && key !== ".env" && !key.startsWith(".env.")
-      );
-    })
-  );
 }

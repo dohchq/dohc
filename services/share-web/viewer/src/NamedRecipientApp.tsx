@@ -1,3 +1,4 @@
+import { useNarrow } from "./viewFiles";
 import { lazy, Suspense, useEffect, useRef, useState } from "react";
 import { fetchShareWeb } from "./apiVersion";
 import { useLiveNote, type LiveNoteDoor } from "./liveNote";
@@ -21,20 +22,6 @@ type Account = { id: string; name: string };
 type Target = { path: string; objectId: string; opened: number };
 const OPEN_FAILED =
   "dohc could not open this invitation. Retry or sign in with the invited account.";
-const NARROW_MEDIA = "(max-width: 720px), (pointer: coarse) and (max-height: 500px)";
-
-function useNarrow(): boolean {
-  const [narrow, setNarrow] = useState(() => window.matchMedia?.(NARROW_MEDIA).matches ?? false);
-  useEffect(() => {
-    const query = window.matchMedia?.(NARROW_MEDIA);
-    if (!query) return;
-    const update = () => setNarrow(query.matches);
-    query.addEventListener("change", update);
-    return () => query.removeEventListener("change", update);
-  }, []);
-  return narrow;
-}
-
 export default function NamedRecipientApp({ grantId }: { grantId: string | null }) {
   const narrow = useNarrow();
   const [account, setAccount] = useState<Account | null>(null),
@@ -173,15 +160,17 @@ export default function NamedRecipientApp({ grantId }: { grantId: string | null 
     filesToggleRef.current?.focus();
   }, [narrow, chosen, filesOpen]);
   /** Compares this browser's session with the account whose Lists the page shows. */
-  const recheck = async (signal: AbortSignal) => {
-    const user = accountUser(await namedRequest("/api/account/session", signal));
-    if (signal.aborted) return;
+  const checked = (user: Account | null) => {
     if (!user && tableDirty.current) {
       if (!waiting) setError(SESSION_ENDED);
       return setWaiting(true);
     }
     setWaiting(false);
     if (user?.id !== account?.id) leave(refresh);
+  };
+  const recheck = async (signal: AbortSignal) => {
+    const user = accountUser(await namedRequest("/api/account/session", signal));
+    if (!signal.aborted) checked(user);
   };
   const listRefused = () => {
     // A sign-in, sign-out or refresh aborts this signal and answers the question itself.
@@ -352,6 +341,7 @@ export default function NamedRecipientApp({ grantId }: { grantId: string | null 
               <NamedDocumentEditor
                 key={note.session.id}
                 session={note.session}
+                state={note.state}
                 path={selection.path}
                 bodyHidden={!note.shown}
                 onReopen={() => open(selection.objectId, selection.path)}
@@ -362,6 +352,9 @@ export default function NamedRecipientApp({ grantId }: { grantId: string | null 
           ) : collection && files ? (
             <CollectionTable
               key={collection.datasetId}
+              grantAccount={account.id}
+              onGrantSession={checked}
+              signedOut={waiting}
               target={{ grantId: files.grantId }}
               collection={collection}
               onDirty={(dirty) => {

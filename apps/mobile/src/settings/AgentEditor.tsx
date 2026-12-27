@@ -32,7 +32,7 @@ export function AgentEditor(props: {
   readonly apply: (agentId: string, change: AgentChange) => Promise<void>;
   /** Reads the roster again, after the server said it moved on. */
   readonly reload: () => void;
-  readonly onRemove?: () => void;
+  readonly onRemove: () => void;
   readonly onClose: () => void;
 }) {
   const { agent, roster } = props;
@@ -238,22 +238,20 @@ export function AgentEditor(props: {
             </Text>
           </>
         ) : null}
-        {props.onRemove ? (
-          <SettingsGroup>
-            <SettingsRow
-              title={accountWords.removeAgent}
-              trailing={
-                <ActionPill
-                  label={accountWords.removeAgent}
-                  destructive
-                  disabled={saving}
-                  accessibilityLabel={`${accountWords.removeAgent}: ${agent.name}`}
-                  onPress={props.onRemove}
-                />
-              }
-            />
-          </SettingsGroup>
-        ) : null}
+        <SettingsGroup>
+          <SettingsRow
+            title={accountWords.removeAgent}
+            trailing={
+              <ActionPill
+                label={accountWords.removeAgent}
+                destructive
+                disabled={saving}
+                accessibilityLabel={`${accountWords.removeAgent}: ${agent.name}`}
+                onPress={props.onRemove}
+              />
+            }
+          />
+        </SettingsGroup>
       </ScrollView>
     </SheetModal>
   );

@@ -1,7 +1,8 @@
 import { useEffect, useRef, useState } from "react";
 import { Trash2 } from "lucide-react";
 import { createPortal } from "react-dom";
-import { OwnerAppResponsesResult } from "@dohc/cli/app-responses";
+import { useRequestSequence } from "./useRequestSequence";
+import type { OwnerAppResponsesResult } from "@dohc/cli/app-responses";
 import { bridge } from "./bridge";
 import { ipcErrorMessage } from "./ipcError";
 import { ConfirmDialog } from "./ui/ConfirmDialog";
@@ -10,35 +11,21 @@ import { SecondaryButton } from "./ui/controls";
 type Page = Extract<OwnerAppResponsesResult, { action: "list" }>;
 type Undo = Extract<OwnerAppResponsesResult, { action: "undo" }>;
 type Selection = { principalId: string; operationId: string; cursor?: string };
-function resultFrom(value: unknown) {
-  const parsed = OwnerAppResponsesResult.safeParse(value);
-  if (!parsed.success) throw new Error("dohc could not read the response result.");
-  return parsed.data;
-}
 
-export function OwnerAppResponses(props: {
+type ResponsesProps = {
   workspaceId: string;
   grantId: string;
   disabled?: boolean;
   onBusyChange?: (grantId: string, busy: boolean) => void;
-}) {
+};
+
+export function OwnerAppResponses(props: ResponsesProps) {
   return <ResponsePanel key={`${props.workspaceId}\0${props.grantId}`} {...props} />;
 }
 
-function ResponsePanel({
-  workspaceId,
-  grantId,
-  disabled,
-  onBusyChange,
-}: {
-  workspaceId: string;
-  grantId: string;
-  disabled?: boolean;
-  onBusyChange?: (grantId: string, busy: boolean) => void;
-}) {
+function ResponsePanel({ workspaceId, grantId, disabled, onBusyChange }: ResponsesProps) {
   const api = useRef(bridge()).current;
-  const current = useRef(true);
-  const request = useRef(0);
+  const request = useRequestSequence();
   const focusAfterConfirm = useRef<HTMLButtonElement | null>(null);
   const heading = useRef<HTMLHeadingElement>(null);
   const focusAfterUndo = useRef(false);
@@ -48,13 +35,6 @@ function ResponsePanel({
   const [confirmation, setConfirmation] = useState<Selection | null>(null);
   const [continuation, setContinuation] = useState<Selection | null>(null);
   const [result, setResult] = useState<Undo | null>(null);
-  useEffect(() => {
-    current.current = true;
-    return () => {
-      current.current = false;
-      request.current++;
-    };
-  }, []);
   useEffect(() => {
     onBusyChange?.(grantId, busy === "undo");
     return () => onBusyChange?.(grantId, false);
@@ -68,51 +48,47 @@ function ResponsePanel({
 
   async function list(cursor?: string) {
     if (busy || disabled) return;
-    const mine = ++request.current;
+    const mine = request.next();
     setBusy("list");
     setError(null);
     setResult(null);
     try {
-      const next = resultFrom(
-        await api.ownerAppResponses({
-          action: "list",
-          workspaceId,
-          grantId,
-          limit: 100,
-          ...(cursor ? { afterAcceptanceId: cursor } : {}),
-        }),
-      );
-      if (!current.current || request.current !== mine) return;
+      const next = await api.ownerAppResponses({
+        action: "list",
+        workspaceId,
+        grantId,
+        limit: 100,
+        ...(cursor ? { afterAcceptanceId: cursor } : {}),
+      });
+      if (!request.isCurrent(mine)) return;
       if (next.action !== "list") throw new Error("dohc could not load responses.");
       setPage(next);
     } catch (cause) {
-      if (current.current && request.current === mine)
+      if (request.isCurrent(mine))
         setError(ipcErrorMessage(cause, "dohc could not load responses."));
     } finally {
-      if (current.current && request.current === mine) setBusy(null);
+      if (request.isCurrent(mine)) setBusy(null);
     }
   }
 
   async function undo(selection: Selection) {
     if (busy || disabled) return;
-    const mine = ++request.current;
+    const mine = request.next();
     setBusy("undo");
     setError(null);
     setResult(null);
     setConfirmation(null);
     try {
-      const next = resultFrom(
-        await api.ownerAppResponses({
-          action: "undo",
-          workspaceId,
-          grantId,
-          publicPrincipalId: selection.principalId,
-          operationId: selection.operationId,
-          limit: 100,
-          ...(selection.cursor ? { afterAcceptanceId: selection.cursor } : {}),
-        }),
-      );
-      if (!current.current || request.current !== mine) return;
+      const next = await api.ownerAppResponses({
+        action: "undo",
+        workspaceId,
+        grantId,
+        publicPrincipalId: selection.principalId,
+        operationId: selection.operationId,
+        limit: 100,
+        ...(selection.cursor ? { afterAcceptanceId: selection.cursor } : {}),
+      });
+      if (!request.isCurrent(mine)) return;
       if (next.action !== "undo")
         throw new Error("dohc could not confirm which responses were removed.");
       setResult(next);
@@ -124,7 +100,7 @@ function ResponsePanel({
             : null,
       );
     } catch (cause) {
-      if (current.current && request.current === mine) {
+      if (request.isCurrent(mine)) {
         setContinuation(selection);
         setError(
           ipcErrorMessage(
@@ -134,7 +110,7 @@ function ResponsePanel({
         );
       }
     } finally {
-      if (current.current && request.current === mine) {
+      if (request.isCurrent(mine)) {
         focusAfterUndo.current = true;
         setBusy(null);
       }

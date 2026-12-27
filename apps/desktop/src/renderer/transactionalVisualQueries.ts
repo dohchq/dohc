@@ -19,16 +19,6 @@ export type DateRange = { fieldId: string; start: string; end: string };
 const unsupported = () =>
   new Error("This Collection's read action does not support this view. Update its rules.");
 
-export function calendarRange(fieldId: string, month: Date): DateRange {
-  const first = new Date(month.getFullYear(), month.getMonth(), 1);
-  first.setDate(first.getDate() - first.getDay());
-  const end = new Date(month.getFullYear(), month.getMonth() + 1, 1);
-  if (end.getDay()) end.setDate(end.getDate() + 7 - end.getDay());
-  const date = (value: Date) =>
-    `${value.getFullYear()}-${String(value.getMonth() + 1).padStart(2, "0")}-${String(value.getDate()).padStart(2, "0")}`;
-  return { fieldId, start: date(first), end: date(end) };
-}
-
 export function parseGroups(
   raw: AppBackendJson,
   fieldId: string,
@@ -63,7 +53,12 @@ export function parseGroups(
   return { values, next };
 }
 
-export function parseCalendarPage(raw: AppBackendJson, fields: string[], range: DateRange) {
+export function parseCalendarPage(
+  raw: AppBackendJson,
+  fields: string[],
+  range: DateRange,
+  limit = 50,
+) {
   const result = object(raw),
     acknowledged = result.range && object(result.range);
   if (
@@ -73,7 +68,7 @@ export function parseCalendarPage(raw: AppBackendJson, fields: string[], range: 
     acknowledged.end !== range.end
   )
     throw unsupported();
-  const page = parsePage(raw, fields);
+  const page = parsePage(raw, fields, limit);
   if (
     page.rows.some(
       (row) =>

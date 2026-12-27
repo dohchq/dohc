@@ -1,3 +1,4 @@
+import { runInKeyedLane } from "../keyedLane";
 import { isRecord } from "@dohc/workspace-core/records";
 import { join } from "node:path";
 import {
@@ -147,17 +148,7 @@ export function createShareMountCommands<WorkspaceSummary>(
   const locks = new Map<string, Promise<void>>();
 
   function withCommandAdmission<T>(workspaceId: string, run: () => Promise<T>): Promise<T> {
-    const previous = locks.get(workspaceId) ?? Promise.resolve();
-    const result = previous.then(run, run);
-    const tail = result.then(
-      () => undefined,
-      () => undefined,
-    );
-    locks.set(workspaceId, tail);
-    void tail.then(() => {
-      if (locks.get(workspaceId) === tail) locks.delete(workspaceId);
-    });
-    return result;
+    return runInKeyedLane(locks, workspaceId, run);
   }
 
   // ShareViewFiles supplies the active owner capability. This module owns the
@@ -180,6 +171,8 @@ export function createShareMountCommands<WorkspaceSummary>(
           granterEmail: target.granterEmail,
           relayUrl: target.relayUrl,
           recipientEmail: target.recipientEmail ?? null,
+          recipientUserId: target.recipientUserId,
+          receivedIdentity: target.receivedIdentity,
           grantedSelector: target.grantedSelector,
         };
         await dependencies.updateMounts(target.workspaceId, (mounts) => [...mounts, mount]);
@@ -302,7 +295,6 @@ export function createShareMountCommands<WorkspaceSummary>(
         const relay = { baseUrl: relayUrl, token: credentials.token };
         let info: Pick<ShareViewInfo, "granterEmail" | "selector" | "receivedIdentity">;
         try {
-          assertCurrent();
           info = await dependencies.fetchInfo(relay, parsed.shareId);
           assertIdentityCurrent();
         } catch (error) {
@@ -325,7 +317,6 @@ export function createShareMountCommands<WorkspaceSummary>(
           const onDisk = await dependencies.listDirectory(
             join(workspace.rootPath, SHARED_WITH_ME_FOLDER),
           );
-          assertCurrent();
           assertIdentityCurrent();
           const mount = {
             shareId: parsed.shareId,
@@ -353,6 +344,8 @@ export function createShareMountCommands<WorkspaceSummary>(
             granterEmail: mount.granterEmail,
             relayUrl: mount.relayUrl,
             recipientEmail: mount.recipientEmail,
+            recipientUserId: mount.recipientUserId,
+            receivedIdentity: mount.receivedIdentity,
             grantedSelector: mount.grantedSelector,
             ended: false,
           };

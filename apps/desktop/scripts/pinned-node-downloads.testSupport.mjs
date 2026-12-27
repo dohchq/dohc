@@ -7,7 +7,7 @@ import { PINNED_NODE } from "./pinned-node.mjs";
 
 const hash = (bytes) => createHash("sha256").update(bytes).digest("hex");
 // Verification lanes keep node_modules between runs, so a kept download outlives the checkout's clean.
-const defaultCache = fileURLToPath(
+const cache = fileURLToPath(
   new URL("../../../node_modules/.cache/dohc-pinned-node/", import.meta.url),
 );
 
@@ -15,13 +15,9 @@ const defaultCache = fileURLToPath(
  * A fetch that keeps each pinned Node download once it has its pinned hash, and serves it from then on without
  * the network. Any other request goes to `download` unchanged.
  */
-export function cachedNodeFetch({
-  cache = defaultCache,
-  download = globalThis.fetch,
-  pinned = PINNED_NODE,
-} = {}) {
+function cachedNodeFetch(download) {
   return async (url, init) => {
-    const entry = Object.values(pinned).find(
+    const entry = Object.values(PINNED_NODE).find(
       (candidate) => candidate.url && candidate.url === String(url),
     );
     if (!entry) return download(url, init);
@@ -47,7 +43,7 @@ export function cachedNodeFetch({
 export function useCachedNodeDownloads() {
   const original = globalThis.fetch;
   before(() => {
-    globalThis.fetch = cachedNodeFetch({ download: original });
+    globalThis.fetch = cachedNodeFetch(original);
   });
   after(() => {
     globalThis.fetch = original;

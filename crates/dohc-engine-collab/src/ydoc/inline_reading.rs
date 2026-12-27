@@ -6,7 +6,7 @@
 
 use super::*;
 
-const LINK_REL: &str = "noopener noreferrer nofollow";
+use super::body_sequence::REL;
 
 #[derive(Clone, PartialEq)]
 pub(super) enum InlinePiece {
@@ -178,7 +178,7 @@ fn read_and_write(
             },
         })
         .collect();
-    let written = render_inline(&read, false, paragraph, false, false).ok()?;
+    let written = render_inline(&read, paragraph, false, false).ok()?;
     Some((pieces, written))
 }
 
@@ -267,7 +267,7 @@ fn decoded_literals(text: &str) -> String {
 fn with_literal(marks: &[MarkdownMark]) -> Vec<MarkdownMark> {
     let mut marks = marks.to_vec();
     marks.push(plain(MarkKind::LiteralPunctuation));
-    marks.sort_by_key(|mark| mark.kind.rank());
+    marks.sort_by_key(|mark| mark.kind);
     marks
 }
 
@@ -448,7 +448,7 @@ fn add_mark(marks: &[MarkdownMark], mark: MarkdownMark) -> Read<Vec<MarkdownMark
     }
     let mut marks = marks.to_vec();
     marks.push(mark);
-    marks.sort_by_key(|mark| mark.kind.rank());
+    marks.sort_by_key(|mark| mark.kind);
     Ok(marks)
 }
 
@@ -749,11 +749,8 @@ fn hard_break(src: &[u16]) -> Option<usize> {
     } else {
         return None;
     };
-    (src.get(marker) == Some(&0x0a)
-        && src[marker + 1..]
-            .iter()
-            .any(|&unit| char::from_u32(u32::from(unit)).is_none_or(|ch| !is_js_whitespace(ch))))
-    .then_some(marker + 1)
+    (src.get(marker) == Some(&0x0a) && src[marker + 1..].iter().copied().any(nonspace))
+        .then_some(marker + 1)
 }
 
 fn email_unit(unit: u16) -> bool {
@@ -831,7 +828,7 @@ fn short_link(src: &[u16], work: &mut usize, out: &mut Vec<InlinePiece>) -> Read
     let attrs = json!({
         "href": href,
         "target": "_blank",
-        "rel": LINK_REL,
+        "rel": REL,
         "class": null,
         "title": null,
         "spelling": spelling,
@@ -1317,7 +1314,7 @@ fn link(
         let attrs = json!({
             "href": destination,
             "target": "_blank",
-            "rel": LINK_REL,
+            "rel": REL,
             "class": null,
             "title": title,
         });

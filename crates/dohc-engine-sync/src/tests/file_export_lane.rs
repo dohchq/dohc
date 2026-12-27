@@ -97,11 +97,13 @@ fn hydrate(from: &EngineStore, to: &mut EngineStore) {
     })
     .unwrap();
 }
-fn count(store: &EngineStore, table: &str) -> i64 {
-    store
-        .read_with(|c| c.query_row(&format!("SELECT COUNT(*) FROM {table}"), [], |r| r.get(0)))
-        .unwrap()
+fn recipient(origin: &str) -> (ScratchDir, std::path::PathBuf, EngineStore) {
+    let (scratch, path, mut peer) = open_store();
+    seed_replication_version(&mut peer, "main", "main");
+    adopt_join_identity(&mut peer, "ws", origin, "epoch-1", "stream-1", 1, &NoFaults).unwrap();
+    (scratch, path, peer)
 }
+
 fn apply(store: &mut EngineStore, op: &ReplicationEnvelope) {
     let result = apply_moment_envelope(
         store,
@@ -128,18 +130,7 @@ fn lane_conflict_resolution_after_unsynced_settle_uses_the_exported_preimage() {
     lane(&mut source, "doc");
     drain(&mut source);
     write(&mut source, "doc", "v2", "doc.md", "owner-only", "ydoc", 20);
-    let (_peer_scratch, _, mut peer) = open_store();
-    seed_replication_version(&mut peer, "main", "main");
-    adopt_join_identity(
-        &mut peer,
-        "ws",
-        "recipient",
-        "epoch-1",
-        "stream-1",
-        1,
-        &NoFaults,
-    )
-    .unwrap();
+    let (_peer_scratch, _, mut peer) = recipient("recipient");
     hydrate(&source, &mut peer);
     apply(&mut peer, &exports(&source)[0]);
     write(
@@ -222,37 +213,29 @@ fn lane_conflict_resolution_after_unsynced_settle_uses_the_exported_preimage() {
         .unwrap();
     assert_eq!(real_before, "v2", "owner rollback keeps the real preimage");
     hydrate(&source, &mut peer);
-    for op in ops
-        .iter()
-        .filter(|op| op.op_kind == "conflict.resolve" || op.payload["momentId"] == "resolved")
-    {
-        let result = apply_replication_envelope(
-            &mut peer,
-            &mut WriterDocCache::new(),
-            op,
-            &NoFaults,
-            &NoLiveLeases,
-        )
-        .unwrap();
-        assert!(
-            matches!(result.primary, ApplyDisposition::Applied(_)),
-            "{result:?}"
-        );
-    }
-    assert_eq!(count(&peer, "conflicts"), 0);
+    let replay_resolution = |store: &mut EngineStore| {
+        for op in ops
+            .iter()
+            .filter(|op| op.op_kind == "conflict.resolve" || op.payload["momentId"] == "resolved")
+        {
+            let result = apply_replication_envelope(
+                store,
+                &mut WriterDocCache::new(),
+                op,
+                &NoFaults,
+                &NoLiveLeases,
+            )
+            .unwrap();
+            assert!(
+                matches!(result.primary, ApplyDisposition::Applied(_)),
+                "{result:?}"
+            );
+        }
+    };
+    replay_resolution(&mut peer);
+    assert_eq!(peer.table_row_count("conflicts").unwrap(), 0);
     for diverged in [false, true] {
-        let (_recipient_scratch, _, mut recipient) = open_store();
-        seed_replication_version(&mut recipient, "main", "main");
-        adopt_join_identity(
-            &mut recipient,
-            "ws",
-            "another-recipient",
-            "epoch-1",
-            "stream-1",
-            1,
-            &NoFaults,
-        )
-        .unwrap();
+        let (_recipient_scratch, _, mut recipient) = recipient("another-recipient");
         hydrate(&source, &mut recipient);
         apply(&mut recipient, &exports(&source)[0]);
         if diverged {
@@ -266,24 +249,11 @@ fn lane_conflict_resolution_after_unsynced_settle_uses_the_exported_preimage() {
                 35,
             );
         }
-        for op in ops
-            .iter()
-            .filter(|op| op.op_kind == "conflict.resolve" || op.payload["momentId"] == "resolved")
-        {
-            let result = apply_replication_envelope(
-                &mut recipient,
-                &mut WriterDocCache::new(),
-                op,
-                &NoFaults,
-                &NoLiveLeases,
-            )
-            .unwrap();
-            assert!(
-                matches!(result.primary, ApplyDisposition::Applied(_)),
-                "{result:?}"
-            );
-        }
-        assert_eq!(count(&recipient, "conflicts"), i64::from(diverged));
+        replay_resolution(&mut recipient);
+        assert_eq!(
+            recipient.table_row_count("conflicts").unwrap(),
+            i64::from(diverged)
+        );
         let current = VersionedTextStore::new(&mut recipient)
             .read_text("ws", "main", "doc.md")
             .unwrap()
@@ -396,20 +366,10 @@ fn lane_prune_reenrollment_and_epoch_reset_never_leak_intermediate_settles() {
     }
     drain(&mut source);
     let selected = exports(&source);
-    let (_scratch_peer, _, mut peer) = open_store();
-    seed_replication_version(&mut peer, "main", "main");
-    adopt_join_identity(
-        &mut peer,
-        "ws",
-        "recipient",
-        "epoch-1",
-        "stream-1",
-        1,
-        &NoFaults,
-    )
-    .unwrap();
+    let (_scratch_peer, _, mut peer) = recipient("recipient");
     hydrate(&source, &mut peer);
     apply(&mut peer, &selected[0]);
+    assert_eq!(peer.table_row_count("moments").unwrap(), 1);
     for epoch in ["epoch-1", "epoch-reset"] {
         source
             .write_with(&NoFaults, |tx| {
@@ -439,7 +399,6 @@ fn lane_prune_reenrollment_and_epoch_reset_never_leak_intermediate_settles() {
         )
         .unwrap();
         assert_eq!(exports(&source).len(), 1);
-        assert_eq!(count(&peer, "moments"), 1);
     }
 }
 
@@ -500,18 +459,7 @@ fn lane_open_recipient_retains_pending_pull_across_restart_and_local_edits_survi
     write(&mut source, "doc", "a", "doc.md", "A", "ydoc", 10);
     lane(&mut source, "doc");
     drain(&mut source);
-    let (_peer_scratch, path, mut peer) = open_store();
-    seed_replication_version(&mut peer, "main", "main");
-    adopt_join_identity(
-        &mut peer,
-        "ws",
-        "recipient",
-        "epoch-1",
-        "stream-1",
-        1,
-        &NoFaults,
-    )
-    .unwrap();
+    let (_peer_scratch, path, mut peer) = recipient("recipient");
     hydrate(&source, &mut peer);
     apply(&mut peer, &exports(&source)[0]);
     write(
@@ -527,28 +475,8 @@ fn lane_open_recipient_retains_pending_pull_across_restart_and_local_edits_survi
     drain(&mut source);
     hydrate(&source, &mut peer);
     let client = RelaySyncClient::new(PagedRelay::new([
-        (
-            0,
-            PullResponse {
-                work_references: Vec::new(),
-                next_reference_after: None,
-                reference_has_more: false,
-                ops: vec![exports(&source)[1].clone()],
-                next_cursor: 2,
-                has_more: false,
-            },
-        ),
-        (
-            2,
-            PullResponse {
-                work_references: Vec::new(),
-                next_reference_after: None,
-                reference_has_more: false,
-                ops: Vec::new(),
-                next_cursor: 2,
-                has_more: false,
-            },
-        ),
+        (0, page(vec![exports(&source)[1].clone()], 2, false)),
+        (2, page(Vec::new(), 2, false)),
     ]));
     let first = client
         .pull_chat_workspace(
@@ -570,8 +498,8 @@ fn lane_open_recipient_retains_pending_pull_across_restart_and_local_edits_survi
     client
         .commit_pull_cursor(&mut peer, "ws", &cursor, &NoFaults, &AlwaysLive, 41)
         .unwrap();
-    assert_eq!(count(&peer, "relay_deferred_ops"), 1);
-    assert_eq!(count(&peer, "moments"), 2);
+    assert_eq!(peer.table_row_count("relay_deferred_ops").unwrap(), 1);
+    assert_eq!(peer.table_row_count("moments").unwrap(), 2);
     drop(peer);
     let mut peer = EngineStore::open(&path, 50).unwrap();
     client
@@ -584,7 +512,7 @@ fn lane_open_recipient_retains_pending_pull_across_restart_and_local_edits_survi
             51,
         )
         .unwrap();
-    assert_eq!(count(&peer, "relay_deferred_ops"), 1);
+    assert_eq!(peer.table_row_count("relay_deferred_ops").unwrap(), 1);
     let closed = client
         .pull_chat_workspace(
             &mut peer,
@@ -607,10 +535,10 @@ fn lane_open_recipient_retains_pending_pull_across_restart_and_local_edits_survi
     client
         .commit_pull_cursor(&mut peer, "ws", &cursor, &NoFaults, &NoLiveLeases, 61)
         .unwrap();
-    assert_eq!(count(&peer, "relay_deferred_ops"), 0);
+    assert_eq!(peer.table_row_count("relay_deferred_ops").unwrap(), 0);
     drop(peer);
     let peer = EngineStore::open(&path, 70).unwrap();
     let text:String=peer.read_with(|c|c.query_row("SELECT b.text FROM snapshots s JOIN blobs b ON b.sha256=s.blob_sha256 WHERE s.object_id='doc'",[],|r|r.get(0))).unwrap();
     assert_eq!(text, "local edits");
-    assert_eq!(count(&peer, "conflicts"), 1);
+    assert_eq!(peer.table_row_count("conflicts").unwrap(), 1);
 }

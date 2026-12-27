@@ -1,5 +1,5 @@
 import type { Fetch } from "./client";
-import type { EndedSignIn, SignInStore, StoredSignIn } from "./account";
+import type { AccountState, EndedSignIn, SignInStore, StoredSignIn } from "./account";
 
 // Tests only: a server whose answers each test scripts, and a token store in memory.
 
@@ -84,10 +84,25 @@ export function deferred<T>() {
   return { promise, resolve };
 }
 
+export function stubAccount(initial: AccountState) {
+  let state = initial;
+  const listeners = new Set<() => void>();
+  return {
+    state: () => state,
+    subscribe(listener: () => void) {
+      listeners.add(listener);
+      return () => void listeners.delete(listener);
+    },
+    move(next: AccountState) {
+      state = next;
+      for (const listener of listeners) listener();
+    },
+  };
+}
+
 export function memoryStore(initial: StoredSignIn | null = null) {
   const log: string[] = [];
   let value: StoredSignIn | EndedSignIn | null = initial;
-  let saving: Promise<void> | null = null;
   let loading: Promise<void> | null = null;
   let failingClears = 0;
   let failingLoads = 0;
@@ -105,7 +120,6 @@ export function memoryStore(initial: StoredSignIn | null = null) {
         log.push("end");
         if (failingClears > 0) throw new Error("keychain refused the write");
       } else log.push("save");
-      if (saving) await saving;
       value = next;
     },
     async clear() {
@@ -126,12 +140,6 @@ export function memoryStore(initial: StoredSignIn | null = null) {
     log,
     /** The sign-in with its token, or null once the token is gone. */
     current: () => (value && "token" in value ? value : null),
-    /** Holds every save until the returned function runs. */
-    holdSaves() {
-      const held = hold();
-      saving = held.promise;
-      return held.release;
-    },
     /** Holds every load until the returned function runs. */
     holdLoads() {
       const held = hold();

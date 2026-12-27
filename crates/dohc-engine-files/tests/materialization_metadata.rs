@@ -3,69 +3,27 @@
 //! When it cannot keep the group or the ACL, it keeps only the owner's bits.
 //! A new file follows the umask, and a secret stays owner-only.
 #![cfg(unix)]
-use crate::common;
-
-use common::Scratch;
+use crate::common::{
+    Scratch,
+    materialize::{options, queue},
+};
 use dohc_engine_files::{
-    DurabilityPolicy, JobOutcome, MaterializeOptions, NoBackoff, StdReplacer, materialize_one,
-    materialize_secret_one, materialize_write_conflict,
+    JobOutcome, materialize_one, materialize_secret_one, materialize_write_conflict,
 };
-use dohc_engine_storage::{
-    EngineStore, MaterializationJob, MaterializationJobSpec, NoFaults, Preimage, enqueue_job,
-    hex_sha256,
-};
+use dohc_engine_storage::{EngineStore, Preimage, hex_sha256};
 use std::os::unix::fs::PermissionsExt;
 use std::path::{Path, PathBuf};
 
-fn options() -> MaterializeOptions<'static> {
-    MaterializeOptions {
-        holds: None,
-        policy: DurabilityPolicy::none(),
-        replacer: &StdReplacer,
-        backoff: &NoBackoff,
-        now_ms: 0,
-        faults: &NoFaults,
-    }
-}
-
-fn queue(
-    store: &mut EngineStore,
-    path: &str,
-    content: &[u8],
-    preimage: Preimage,
-) -> MaterializationJob {
-    let content_sha256 = store.put_binary_blob(content).unwrap();
-    store
-        .write_with(&NoFaults, |tx| {
-            enqueue_job(
-                tx,
-                &MaterializationJobSpec {
-                    job_id: path.into(),
-                    workspace_id: "ws".into(),
-                    target_path: path.into(),
-                    content_sha256,
-                    preimage,
-                    target_generation: 1,
-                    now_ms: 0,
-                },
-            )
-        })
-        .unwrap();
-    store.load_materialization_job(path).unwrap().unwrap()
-}
-
-fn write_job(db: &Path, root: &Path, path: &str, before: Option<&[u8]>) -> JobOutcome {
+fn engine_write(db: &Path, root: &Path, path: &str, before: Option<&[u8]>) {
     let mut store = EngineStore::open(db, 0).unwrap();
     let preimage = match before {
         Some(before) => Preimage::Present(store.put_binary_blob(before).unwrap()),
         None => Preimage::Absent,
     };
-    let job = queue(&mut store, path, b"after", preimage);
-    materialize_one(&store, root, &job, &options()).unwrap()
-}
-
-fn engine_write(db: &Path, root: &Path, path: &str, before: Option<&[u8]>) {
-    assert_eq!(write_job(db, root, path, before), JobOutcome::Completed);
+    let job = queue(&mut store, path, path, b"after", preimage);
+    let outcome = materialize_one(&store, root, &job, &options()).unwrap();
+    drop(store);
+    assert_eq!(outcome, JobOutcome::Completed);
     assert_eq!(std::fs::read(root.join(path)).unwrap(), b"after");
 }
 
@@ -98,6 +56,7 @@ fn a_secret_stays_owner_only_over_a_shared_file() {
     let job = queue(
         &mut store,
         ".env",
+        ".env",
         b"encrypted",
         Preimage::Present(hex_sha256(b"OLD=1\n")),
     );
@@ -119,7 +78,13 @@ fn an_unreadable_target_never_widens_its_conflict_copy() {
     set_mode(&locked, 0o200);
     let mut store = EngineStore::open(&scratch.path().join("engine.db"), 0).unwrap();
     let before = store.put_binary_blob(b"before").unwrap();
-    let job = queue(&mut store, "locked.md", b"after", Preimage::Present(before));
+    let job = queue(
+        &mut store,
+        "locked.md",
+        "locked.md",
+        b"after",
+        Preimage::Present(before),
+    );
 
     assert_eq!(
         materialize_write_conflict(&store, scratch.path(), &job, &options()).unwrap(),
@@ -237,7 +202,7 @@ fn a_folders_inherited_grant_never_reaches_a_secret() {
     add_acl_entry(&root, SHARED_FOLDER);
     add_acl_entry(&root.join("app"), SHARED_FOLDER);
     let mut store = EngineStore::open(&scratch.path().join("engine.db"), 0).unwrap();
-    let job = queue(&mut store, ".env", b"encrypted", Preimage::Absent);
+    let job = queue(&mut store, ".env", ".env", b"encrypted", Preimage::Absent);
     assert_eq!(
         materialize_secret_one(&store, &root, &job, b"SECRET=1\n", &options()).unwrap(),
         JobOutcome::Completed

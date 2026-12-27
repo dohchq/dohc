@@ -6,14 +6,18 @@ import {
   datasetRevisionDigestContent,
   type DatasetDefinition,
   type DatasetRevision,
+  type DatasetOperation,
 } from "@dohc/security-contract/dataset";
 import type { VersionedLiveAdapter } from "@dohc/workspace-engine-client";
+import { sourceCaptureAdapter } from "../testing/sourceCaptureAdapter";
 import { type AppFrontendBrowserVerifyInput } from "../window/appFrontendVerifyBrowser";
 import {
   createDiagnosticScrubber,
   createDryRunAppHost,
   verifyLocalAppFrontend,
 } from "./appFrontendVerifier";
+import { describeDatasetRevision } from "@dohc/security-contract/dataset-artifacts";
+import { generateDatasetSources } from "./datasetGenerator";
 import { prepareLocalAppPublication } from "./ownerAppPublication";
 import { compileClosedApp } from "./closedAppCompiler";
 
@@ -131,67 +135,62 @@ const WORKSHOP_REVISION: DatasetRevision = (() => {
   return draft;
 })();
 
-function makeMemoryAdapter(
-  files: Record<string, string>,
-  versions: string[] = [],
-): VersionedLiveAdapter {
-  const encode = (text: string) => new TextEncoder().encode(text);
-  const workspaceRef = `mem-${Math.random()}`;
+const approved = {
+  revision: WORKSHOP_REVISION,
+  schemaSql: WORKSHOP_SCHEMA,
+  operationSource: WORKSHOP_BACKEND,
+  active: true,
+};
+
+function bookingFiles(operationIds: string[]): Record<string, string> {
   return {
-    workspace: workspaceRef,
-    async listTextFileMetadata(input: { under?: string }) {
-      return Object.entries(files)
-        .filter(
-          ([path]) => !input.under || path === input.under || path.startsWith(`${input.under}/`),
-        )
-        .map(([path, text]) => {
-          const bytes = encode(text);
-          return {
-            path,
-            sha256: sha(bytes),
-            byteLength: bytes.byteLength,
-            hasYdocMarker: false,
-          };
-        });
-    },
-    async captureSourceMetadata(input: {
-      workspaceId: string;
-      versionId: string;
-      paths: string[];
-    }) {
-      versions.push(input.versionId);
-      const captured = input.paths.map((path) => {
-        const text = files[path];
-        if (text === undefined) throw new Error(`${path} does not exist`);
-        const bytes = encode(text);
-        return { path, sha256: sha(bytes), byteLength: bytes.byteLength };
-      });
-      return {
-        workspaceId: input.workspaceId,
-        versionId: input.versionId,
-        sourceDigest: sha(JSON.stringify(captured)),
-        files: captured,
-      };
-    },
-    async hydrateCapturedSources(metadata: {
-      files: Array<{ path: string; sha256: string; byteLength: number }>;
-    }) {
-      return metadata.files.map((item) => ({
-        ...item,
-        bytes: encode(files[item.path]!),
-      }));
-    },
-  } as unknown as VersionedLiveAdapter;
+    "workshop/dataset.json": JSON.stringify(WORKSHOP_DEF),
+    "apps/booking/app.publish.json": JSON.stringify({
+      version: 1,
+      entryPath: "index.html",
+      inputs: ["index.html", "app.js"],
+      packageMap: {},
+      dataset: {
+        kind: "dataset",
+        datasetPath: "workshop/dataset.json",
+        revision: 1,
+        revisionSha256: WORKSHOP_REVISION.revisionSha256,
+        operationIds,
+      },
+    }),
+    "apps/booking/index.html": '<!doctype html><script type="module" src="./app.js"></script>',
+    "apps/booking/app.js": "console.log('ready');",
+  };
 }
 
-async function exchangeLaunchProof(url: string) {
+const verifierDeps = (
+  files: Record<string, string>,
+  signal: AbortSignal,
+  runBrowser = vi.fn(),
+) => ({
+  workspaceId: "ws-1",
+  workspaceRoot: "C:\\workspace",
+  signal,
+  assertCurrent: () => {},
+  flushCapture: async () => ({ deferredWrites: [] }),
+  withAdapter: async <T>(work: (adapter: VersionedLiveAdapter) => Promise<T>) =>
+    work(sourceCaptureAdapter(new Map(Object.entries(files)), { workspaceId: "ws-1" })),
+  compile: (req: Parameters<typeof compileClosedApp>[0]) => compileClosedApp(req),
+  compileDataset: (src: string, path: string) => compileDatasetOperations(src, path),
+  datasetRuntime: {},
+  approvedArtifacts: async () => approved,
+  verificationPublication: vi.fn(),
+  runBrowser,
+});
+
+async function exchangeLaunchProof(url: string, observed = true) {
   const parsed = new URL(url);
   const origin = parsed.origin;
   const handoff = parsed.hash.slice(1);
   const boot = await fetch(`${origin}/bootstrap`);
   expect(boot.status).toBe(200);
   const bootHtml = await boot.text();
-  expect(bootHtml.includes("__dohcVerifyObserve")).toBe(true);
+  expect(bootHtml.includes("__dohcVerifyObserve")).toBe(observed);
   const sessionRes = await fetch(`${origin}/session`, {
     method: "POST",
     headers: { "content-type": "application/json", origin },
@@ -213,11 +212,12 @@ async function exchangeLaunchProof(url: string) {
 }
 
 describe("verifyLocalAppFrontend", () => {
+  it("keeps diagnostics readable when the workspace is a filesystem root", () => {
+    expect(createDiagnosticScrubber("/")("Missing module")).toBe("Missing module");
+  });
+
   it("scrubs host paths, loopback origins, tokens, and control characters from diagnostics", () => {
-    const scrub = createDiagnosticScrubber(
-      "C:\\Users\\alice\\my-workspace",
-      "http://127.0.0.1:54321",
-    );
+    const scrub = createDiagnosticScrubber("C:\\Users\\alice\\my-workspace");
     const cleaned = scrub(
       'Error at C:\\Users\\alice\\my-workspace\\apps\\a.js\nfrom http://127.0.0.1:54321/bootstrap#abc123 Bearer secret-tok token=xyz {"token":"json-secret-val"} /Users/bob/private.txt',
     );
@@ -236,26 +236,8 @@ describe("verifyLocalAppFrontend", () => {
   it("classifies missing manifest, missing input, and JS syntax errors as compile diagnostics", async () => {
     const controller = new AbortController();
     const runBrowser = vi.fn();
-    const baseDeps = (files: Record<string, string>) => ({
-      workspaceId: "ws-1",
-      workspaceRoot: "C:\\workspace",
-      signal: controller.signal,
-      assertCurrent: () => {},
-      flushCapture: async () => ({ deferredWrites: [] }),
-      withAdapter: async <T>(work: (adapter: VersionedLiveAdapter) => Promise<T>) =>
-        work(makeMemoryAdapter(files)),
-      compile: (req: Parameters<typeof compileClosedApp>[0]) => compileClosedApp(req),
-      compileDataset: (src: string, path: string) => compileDatasetOperations(src, path),
-      datasetRuntime: {},
-      approvedArtifacts: async () => ({
-        revision: WORKSHOP_REVISION,
-        schemaSql: WORKSHOP_SCHEMA,
-        operationSource: WORKSHOP_BACKEND,
-        active: true,
-      }),
-      verificationPublication: vi.fn(),
-      runBrowser,
-    });
+    const baseDeps = (files: Record<string, string>) =>
+      verifierDeps(files, controller.signal, runBrowser);
 
     const noManifest = await verifyLocalAppFrontend(
       { action: "verifyFrontend", workspaceId: "ws-1", appRoot: "apps/empty", versionId: "main" },
@@ -360,44 +342,12 @@ describe("verifyLocalAppFrontend", () => {
 
   it("runs ephemeral dataset dry-run against real launch host with capacity refusal and unapproved op rejection", async () => {
     const controller = new AbortController();
-    const files: Record<string, string> = {
-      "workshop/dataset.json": JSON.stringify(WORKSHOP_DEF),
-      "apps/booking/app.publish.json": JSON.stringify({
-        version: 1,
-        entryPath: "index.html",
-        inputs: ["index.html", "app.js"],
-        packageMap: {},
-        dataset: {
-          kind: "dataset",
-          datasetPath: "workshop/dataset.json",
-          revision: 1,
-          revisionSha256: WORKSHOP_REVISION.revisionSha256,
-          operationIds: [BOOK_OP_ID, CANCEL_OP_ID],
-        },
-      }),
-      "apps/booking/index.html": '<!doctype html><script type="module" src="./app.js"></script>',
-      "apps/booking/app.js": "console.log('ready');",
-    };
+    const files = bookingFiles([BOOK_OP_ID, CANCEL_OP_ID]);
 
     const result = await verifyLocalAppFrontend(
       { action: "verifyFrontend", workspaceId: "ws-1", appRoot: "apps/booking", versionId: "main" },
       {
-        workspaceId: "ws-1",
-        workspaceRoot: "C:\\workspace",
-        signal: controller.signal,
-        assertCurrent: () => {},
-        flushCapture: async () => ({ deferredWrites: [] }),
-        withAdapter: async (work) => work(makeMemoryAdapter(files)),
-        compile: (req) => compileClosedApp(req),
-        compileDataset: (src, path) => compileDatasetOperations(src, path),
-        datasetRuntime: {},
-        approvedArtifacts: async () => ({
-          revision: WORKSHOP_REVISION,
-          schemaSql: WORKSHOP_SCHEMA,
-          operationSource: WORKSHOP_BACKEND,
-          active: true,
-        }),
-        verificationPublication: vi.fn(),
+        ...verifierDeps(files, controller.signal),
         runBrowser: async (browserInput: AppFrontendBrowserVerifyInput) => {
           const started = await browserInput.startSession();
           try {
@@ -531,40 +481,17 @@ describe("verifyLocalAppFrontend", () => {
 });
 
 describe("createDryRunAppHost", () => {
-  const files: Record<string, string> = {
-    "workshop/dataset.json": JSON.stringify(WORKSHOP_DEF),
-    "apps/booking/app.publish.json": JSON.stringify({
-      version: 1,
-      entryPath: "index.html",
-      inputs: ["index.html", "app.js"],
-      packageMap: {},
-      dataset: {
-        kind: "dataset",
-        datasetPath: "workshop/dataset.json",
-        revision: 1,
-        revisionSha256: WORKSHOP_REVISION.revisionSha256,
-        operationIds: [BOOK_OP_ID],
-      },
-    }),
-    "apps/booking/index.html": '<!doctype html><script type="module" src="./app.js"></script>',
-    "apps/booking/app.js": "console.log('ready');",
-  };
-  const approved = {
-    revision: WORKSHOP_REVISION,
-    schemaSql: WORKSHOP_SCHEMA,
-    operationSource: WORKSHOP_BACKEND,
-    active: true,
-  };
-  const prepare = (signal: AbortSignal) =>
+  const files = bookingFiles([BOOK_OP_ID]);
+  const prepare = (signal: AbortSignal, sources = files, revision = WORKSHOP_REVISION) =>
     prepareLocalAppPublication(
       { workspaceId: "ws-1", appRoot: "apps/booking", versionId: "main" },
       {
         deferredWrites: [],
-        adapter: makeMemoryAdapter(files),
+        adapter: sourceCaptureAdapter(new Map(Object.entries(sources)), { workspaceId: "ws-1" }),
         signal,
         assertCurrent: () => {},
         compile: (req) => compileClosedApp(req),
-        resolveDatasetRevision: async () => WORKSHOP_REVISION,
+        resolveDatasetRevision: async () => revision,
       },
     );
 
@@ -591,5 +518,152 @@ describe("createDryRunAppHost", () => {
       /changed since this app was built/,
     );
     expect(compileDataset).not.toHaveBeenCalled();
+  });
+
+  it("checks an app that names fields with those names, and says which one is wrong", async () => {
+    const { signal } = new AbortController();
+    const [book, list] = WORKSHOP_DEF.operations;
+    const { definition, files: generated } = generateDatasetSources({
+      ...WORKSHOP_DEF,
+      operations: [
+        { ...book!, name: "addBooking", kind: "create", fieldIds: list!.fieldIds.slice(1) },
+        list!,
+      ],
+    });
+    const schemaSql = generated[definition.schemaPath]!;
+    const operationSource = generated[definition.operationsPath]!;
+    const revision = describeDatasetRevision({
+      definition,
+      revision: 1,
+      schemaSql,
+      operationSource,
+    });
+    const { candidate, files: built } = await prepare(
+      signal,
+      {
+        ...files,
+        "apps/booking/app.publish.json": JSON.stringify({
+          version: 6,
+          entryPath: "index.html",
+          inputs: ["index.html", "app.js"],
+          packageMap: {},
+          datasets: {
+            workshop: {
+              kind: "dataset",
+              datasetPath: "workshop/dataset.json",
+              operations: ["addBooking", "listBookings"],
+              fieldNames: true,
+            },
+          },
+        }),
+      },
+      revision,
+    );
+    const setup = {
+      candidate,
+      files: built,
+      resolvedDatasets: new Map([
+        [definition.datasetId, { revision, schemaSql, operationSource, active: true }],
+      ]),
+      datasetRuntime: {},
+      compileDataset: (source: string, path: string) => compileDatasetOperations(source, path),
+      signal,
+      assertCurrent: () => {},
+      collectHints: true,
+    };
+    const dry = await createDryRunAppHost({
+      ...setup,
+      seed: [
+        { kind: "invoke", operation: "addBooking", input: { values: { Name: "Ada", Seats: 2 } } },
+      ],
+    });
+    try {
+      expect(dry.seedDiagnostics).toEqual([]);
+      const { backend } = await exchangeLaunchProof(
+        await dry.host.launch(dry.publicationId, signal),
+        false,
+      );
+      const invoke = async (operation: string, input: object) =>
+        (
+          await backend({
+            id: operation,
+            op: "backend.invoke",
+            operation,
+            idempotencyKey: operation,
+            input,
+          })
+        ).json();
+      expect(await invoke("listBookings", { groupBy: "Name", limit: 8 })).toMatchObject({
+        result: { groupBy: "Name", groups: ["Ada"] },
+      });
+      expect(await invoke("listBookings", {})).toMatchObject({
+        result: { rows: [{ values: { Name: "Ada", Seats: 2 } }] },
+      });
+      const message = expect.stringMatching(/^addBooking has no field "Seat"\. .*Seats \(number/);
+      expect(await invoke("addBooking", { values: { Name: "Bo", Seat: 1 } })).toEqual({
+        code: "unknown_field",
+        message,
+      });
+      expect(dry.consumeBackendHint("backend.invoke", "addBooking")).toMatchObject({
+        detail: message,
+      });
+    } finally {
+      await dry.close();
+    }
+    // Someone the app is shared with learns only which name was wrong, as they do in the app.
+    await expect(
+      createDryRunAppHost({
+        ...setup,
+        datasetCaller: () => ({ access: "edit", helper: false }),
+        seed: [{ kind: "invoke", operation: "addBooking", input: { values: { Seat: 1 } } }],
+      }),
+    ).rejects.toThrow(/^Seed step 1: addBooking has no field "Seat"\.$/);
+  });
+
+  it("holds an action to its checked contract and a person's yes, and saves nothing it refuses", async () => {
+    const { signal } = new AbortController();
+    const [book, list] = WORKSHOP_DEF.operations;
+    const seeded = async (more: Partial<DatasetOperation>, input: object) => {
+      const revision = describeDatasetRevision({
+        definition: { ...WORKSHOP_DEF, operations: [{ ...book!, ...more }, list!] },
+        revision: 1,
+        schemaSql: WORKSHOP_SCHEMA,
+        operationSource: WORKSHOP_BACKEND,
+      });
+      const manifest = files["apps/booking/app.publish.json"]!;
+      const { candidate, files: built } = await prepare(
+        signal,
+        {
+          ...files,
+          "apps/booking/app.publish.json": manifest.replace(
+            WORKSHOP_REVISION.revisionSha256,
+            revision.revisionSha256,
+          ),
+        },
+        revision,
+      );
+      return createDryRunAppHost({
+        candidate,
+        files: built,
+        resolvedDatasets: new Map([[revision.datasetId, { ...approved, revision }]]),
+        datasetRuntime: {},
+        compileDataset: (source, path) => compileDatasetOperations(source, path),
+        signal,
+        assertCurrent: () => {},
+        seed: [{ kind: "invoke", operation: "bookSeat", input }],
+      });
+    };
+    const contract = {
+      input: { object: { seats: "number" as const } },
+      output: { object: { bookingId: "string" as const } },
+      checked: true as const,
+    };
+    await expect(seeded({ contract }, { seat: 1 })).rejects.toThrow(
+      'Seed step 1: It has no "seat". bookSeat takes { "seats": number; }.',
+    );
+    await expect(seeded({ contract }, { seats: 1 })).rejects.toThrow('"bookingId" is missing.');
+    await expect(
+      seeded({ access: "owner", needsApproval: true }, { name: "Ada", seats: 1 }),
+    ).rejects.toThrow("needs a person's yes each time, so nothing was saved.");
   });
 });

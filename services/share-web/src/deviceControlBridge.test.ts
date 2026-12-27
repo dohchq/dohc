@@ -64,8 +64,7 @@ async function setup(
   await once(share, "listening");
   const address = share.address();
   if (!address || typeof address === "string") throw new Error();
-  let upstream: WebSocket | undefined, headers: IncomingMessage["headers"] | undefined;
-  let rawSocket: Duplex | undefined;
+  let headers: IncomingMessage["headers"] | undefined;
   const rawSockets = new Set<Duplex>();
   let requestCount = 0;
   let accept: (() => void) | undefined;
@@ -76,7 +75,6 @@ async function setup(
   relayHttp.on("upgrade", (request, socket, head) => {
     headers = request.headers;
     requestCount += 1;
-    rawSocket = socket;
     rawSockets.add(socket);
     socket.once("close", () => rawSockets.delete(socket));
     socket.on("error", () => socket.destroy());
@@ -84,7 +82,6 @@ async function setup(
     socket.resume();
     accept = () =>
       relay.handleUpgrade(request, socket, head, (ws) => {
-        upstream = ws;
         ws.on("error", () => {});
         ws.send(JSON.stringify(notice));
       });
@@ -132,8 +129,6 @@ async function setup(
     connect,
     requestCount: () => requestCount,
     headers: () => headers,
-    upstream: () => upstream,
-    rawSocket: () => rawSocket!,
     async register() {
       const message = once(device, "message");
       accept!();

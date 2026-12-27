@@ -4,7 +4,7 @@ import { Bookmark, ChartLine, ChevronLeft, ChevronRight, Globe, Share2 } from "d
 import { Button, Callout, Field, Input, Textarea } from "dohc/ui";
 import { Spark } from "./charts";
 import { useSticky } from "./hooks";
-import { QueryError } from "./query-error";
+import { QueryError } from "./report/query-error";
 import {
   AXIS_COLORS,
   DAY,
@@ -169,18 +169,7 @@ export function Notes({
       link.update({ id: selected, grant: value, version }, saved?.title ?? ""),
     );
   return (
-    <aside
-      className="drawer"
-      role="dialog"
-      aria-modal={modal}
-      aria-labelledby="notes-title"
-      onKeyDown={(event) => {
-        if (event.key === "Escape") {
-          event.stopPropagation();
-          onClose();
-        }
-      }}
-    >
+    <aside className="drawer" role="dialog" aria-modal={modal} aria-labelledby="notes-title">
       <header className="drawer-head">
         <h2 id="notes-title" className="sb-sr">
           {mode === "share" ? "Share a report" : "Research notes"}
@@ -225,8 +214,8 @@ export function Notes({
                 report.
               </li>
               <li>
-                In dohc, open the report app, choose Publish on a share link, pick that link,
-                approve it, and choose Copy app link.
+                On the canvas, open the report widget’s … menu and choose Publish app. Select the
+                same link, review and approve the report, then choose Copy app link.
               </li>
             </ol>
           </section>
@@ -435,18 +424,18 @@ export function Notes({
               ))}
             </div>
             {finding?.kind === "few" && (
-              <p className="note-meta num">
+              <p className="note-meta">
                 Too few paired days ({count(finding.n)}) to estimate r at lag {lagText(finding.lag)}
               </p>
             )}
             {finding?.kind === "constant" && (
-              <p className="note-meta num">
+              <p className="note-meta">
                 No r at lag {lagText(finding.lag)}: one series is constant across {count(finding.n)}{" "}
                 paired days
               </p>
             )}
             {finding?.kind === "fit" && (
-              <p className="note-meta num">
+              <p className="note-meta">
                 r {formatR(finding.r)} at lag {lagText(finding.lag)} · {count(finding.n)} paired
                 days
                 {finding.effective !== null &&

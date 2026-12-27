@@ -1,9 +1,9 @@
+import { connectOwner } from "./helpers/connectOwner";
 import { randomUUID } from "node:crypto";
 import { readFile } from "node:fs/promises";
 import { join } from "node:path";
 import { isDeepStrictEqual } from "node:util";
 import { expect, test, type BrowserContext, type Page } from "@playwright/test";
-import type { DohcDesktopBridge } from "../src/ipc/bridgeContract";
 import {
   assertDesktopEngineHealthy,
   launchDesktopApp,
@@ -12,9 +12,7 @@ import {
 import { waitForCliEndpoint } from "./helpers/dohcCli";
 import { ownerEnrollment } from "./helpers/engineDb";
 import {
-  approveDesktop,
   createVerifiedAccount,
-  openDesktopApproval,
   startSelfHostOnboardingStack,
   trustFixtureCa,
 } from "./helpers/selfHostOnboarding";
@@ -22,7 +20,6 @@ import {
   closeHomeFile,
   createTempWorkspace,
   closeCanvasSyncSettings,
-  openCanvasSyncSettings,
   openHomeFile,
   openWorkspaceFromFirstRun,
   waitForWorkspaceFile,
@@ -88,16 +85,7 @@ test("@live-owner-open when a note's only share ends, the desktop lets it go, th
     const workspace =
       await test.step("the owner connects the workspace to the server", async () => {
         const opened = await openWorkspaceFromFirstRun(page, ownerTemp);
-        await openCanvasSyncSettings(page);
-        await page.getByTestId("settings-cloud-connect").click();
-        const approval = await openDesktopApproval(owner, ownerApproval, stack!.relayUrl);
-        await createVerifiedAccount(ownerApproval, stack!.account, ownerAccount, approval);
-        await approveDesktop(ownerApproval, ownerAccount);
-        await expect(page.getByTestId("settings-row-account")).toContainText(ownerAccount.email);
-        await expect(page.getByRole("switch", { name: "Sync this workspace" })).toHaveAttribute(
-          "aria-checked",
-          "true",
-        );
+        await connectOwner(owner, ownerApproval, stack!, ownerAccount);
         await expect(page.getByTestId("cloud-sync-code")).toBeVisible();
         await closeCanvasSyncSettings(page);
         await waitForWorkspaceFile(page, opened.workspaceId, PATH);
@@ -106,10 +94,7 @@ test("@live-owner-open when a note's only share ends, the desktop lets it go, th
       });
     const hosted = async () => {
       const listed = await page.evaluate(
-        (workspaceId) =>
-          (
-            window as unknown as { dohcDesktop: DohcDesktopBridge }
-          ).dohcDesktop.listOwnerLiveDocuments({ workspaceId }),
+        (workspaceId) => window.dohcDesktop!.listOwnerLiveDocuments({ workspaceId }),
         workspace.workspaceId,
       );
       return listed.documents.some((row) => row.path === PATH && row.status === "ready");
@@ -117,7 +102,7 @@ test("@live-owner-open when a note's only share ends, the desktop lets it go, th
     const shareNote = () =>
       page.evaluate(
         ({ workspaceId, recipientEmail, path }) =>
-          (window as unknown as { dohcDesktop: DohcDesktopBridge }).dohcDesktop.createRelayShare({
+          window.dohcDesktop!.createRelayShare({
             workspaceId,
             recipientEmail,
             paths: [path],
@@ -164,7 +149,7 @@ test("@live-owner-open when a note's only share ends, the desktop lets it go, th
     await test.step("stopping the note's only share retires its enrollment and activation without a Stop, the host lets the note go, and the list stops naming it live", async () => {
       await page.evaluate(
         (shareId) =>
-          (window as unknown as { dohcDesktop: DohcDesktopBridge }).dohcDesktop.revokeRelayShare({
+          window.dohcDesktop!.revokeRelayShare({
             shareId,
           }),
         shared.shareId,

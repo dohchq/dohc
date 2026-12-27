@@ -7,6 +7,7 @@ import {
 } from "./serviceActivationAccess";
 import { readServiceActivationOrigin } from "./serviceActivationOrigin";
 import { randomUUID, createHash } from "node:crypto";
+import { sha256Hex as digest } from "@dohc/workspace-core/hash";
 import {
   canonicalVersionedAcceptedMetadata,
   initialAcceptedHistoryDigest,
@@ -27,6 +28,7 @@ import {
   parseLiveUpdateHostApplicationAck,
   type LiveDocumentKey,
   type LiveUpdateReceipt,
+  type LiveUpdateHostApplicationAck,
   type AdmittedLiveUpdate,
 } from "@dohc/live-session-contract/live-update-admission";
 import {
@@ -36,10 +38,11 @@ import {
 import type { StorageContext } from "./context";
 import type { RetirementKey } from "./serviceActivationRetirement";
 import type { LiveHostConnectionCoordinate, StoredLiveDocumentAuthority } from "./types";
+import { baselineRecord } from "./liveJournalInputs";
 import { snapshotHostCoordinate } from "../liveTicketInputs";
 import {
   authorityInteger,
-  baselineRecord,
+  journalHost,
   decodeLiveDocumentAuthorityStructure,
   currentLiveDocumentBinding,
   authorizeLiveDocument,
@@ -56,11 +59,10 @@ import {
 } from "./liveCommittedDeliverySchema";
 import { LIVE_JOURNAL_TABLE } from "./schema";
 import { liveAuthorCoverageCheckpointDue } from "./liveAuthorWindow";
+import { WHERE_DOCUMENT, documentParams } from "./liveDocumentSql";
 import { liveJournalCheckpointDue } from "./liveJournalCheckpoint";
 import {
   journalDocument,
-  journalHost,
-  documentParams,
   liveJournalCut,
   verifyJournalCut,
   decodeJournalRow,
@@ -71,6 +73,7 @@ import {
   adoptLiveDeliveryPrefix,
   bindLiveDeliveryHostNamespace,
   consumeLiveDeliveryReservation,
+  refundLiveDeliveryUsage,
 } from "./liveDeliveryReservations";
 
 export interface CommittedBootstrap {
@@ -181,10 +184,7 @@ function checkpointPosition(
     hasCheckpoint,
   };
 }
-const WHERE_DOCUMENT =
-  "workspace_id=? AND main_version_id=? AND object_id=? AND lineage_claim_id=?";
-const WHERE_BOOTSTRAP =
-  "relay_database_namespace=? AND workspace_id=? AND main_version_id=? AND object_id=? AND lineage_claim_id=? AND host_id=?";
+const WHERE_BOOTSTRAP = `relay_database_namespace=? AND ${WHERE_DOCUMENT} AND host_id=?`;
 function integrity(condition: unknown): asserts condition {
   if (!condition) throw new Error("Committed delivery evidence is damaged or conflicts.");
 }
@@ -195,6 +195,10 @@ function receipt(row: Record<string, unknown>): LiveUpdateReceipt {
     journalCursor: row.journal_cursor,
     acceptingHostEpoch: row.accepting_host_epoch,
   });
+}
+function acknowledgedReceipt(ack: LiveUpdateHostApplicationAck): LiveUpdateReceipt {
+  const { deliveryId, updateDigest, journalCursor, acceptingHostEpoch } = ack;
+  return { deliveryId, updateDigest, journalCursor, acceptingHostEpoch };
 }
 function sameReceipt(a: LiveUpdateReceipt | null, b: LiveUpdateReceipt | null): boolean {
   return isDeepStrictEqual(a, b);
@@ -232,7 +236,6 @@ function copiedBaseline(value: CommittedBootstrap): CommittedBootstrap {
 
 function ownerCutDigest(capture: OwnerCutCapture): string {
   const { baselineBytes, events, ...header } = capture.cut;
-  const digest = (bytes: Uint8Array) => createHash("sha256").update(bytes).digest("hex");
   return digest(
     Buffer.from(
       JSON.stringify({
@@ -592,12 +595,7 @@ export class LiveCommittedDeliveryStore {
     const adoptionId = parseLiveUpdateIdentifier(input.adoptionId, "adoption ID"),
       binding = parseLiveObjectBinding(input.binding);
     const ack = parseLiveUpdateHostApplicationAck(value);
-    const acknowledged = {
-      deliveryId: ack.deliveryId,
-      updateDigest: ack.updateDigest,
-      journalCursor: ack.journalCursor,
-      acceptingHostEpoch: ack.acceptingHostEpoch,
-    };
+    const acknowledged = acknowledgedReceipt(ack);
     return this.#storage.tx(() => {
       let departed = this.#departed(host, document, adoptionId);
       integrity(departed && isDeepStrictEqual(departed.binding, binding));
@@ -696,53 +694,20 @@ export class LiveCommittedDeliveryStore {
     });
   }
   acknowledgeOwnerDeliveryApplication(capture: OwnerDeliveryCapture, value: unknown): void {
-    this.#acknowledgeOwnerApplication(capture, value);
-  }
-  #acknowledgeOwnerApplication(
-    capture: OwnerDeliveryCapture,
-    value: unknown,
-    predecessor?: LiveUpdateReceipt | null,
-  ): void {
     const ack = parseLiveUpdateHostApplicationAck(value),
       { host, document } = this.#ownerDelivery(capture);
     const checkpoint = this.#storage.tx(() => {
-      const acknowledged = {
-        deliveryId: ack.deliveryId,
-        updateDigest: ack.updateDigest,
-        journalCursor: ack.journalCursor,
-        acceptingHostEpoch: ack.acceptingHostEpoch,
-      };
-      if (predecessor !== undefined) {
-        const progress = this.ownerDeliveryProgress(capture);
-        if (sameReceipt(progress.terminal, acknowledged)) {
-          const row = this.#ownerRow(host, document);
-          integrity(row && row.tip_application_sequence === ack.localYDocSequence);
-          const previous = this.#storage.db
-            .prepare(
-              `SELECT * FROM ${LIVE_JOURNAL_TABLE} WHERE ${WHERE_DOCUMENT} AND journal_cursor<? ORDER BY journal_cursor DESC LIMIT 1`,
-            )
-            .get(...documentParams(document), ack.journalCursor);
-          if (previous) {
-            const decoded = decodeJournalRow(this.#storage.db, previous);
-            assertJournalCheckpointPosition(this.#storage.db, decoded);
-            verifyJournalRow(decoded);
-            integrity(sameReceipt(decoded.admitted.metadata.accepted.receipt, predecessor));
-          } else integrity(predecessor === null);
-          return;
-        }
-        integrity(sameReceipt(progress.terminal, predecessor));
-      }
       const next = this.#readOwnerApplication(capture);
       integrity(next);
       const receipt = next.admitted.metadata.accepted.receipt;
-      integrity(sameReceipt(receipt, acknowledged));
+      integrity(sameReceipt(receipt, acknowledgedReceipt(ack)));
       const row = this.#ownerRow(host, document);
       integrity(row);
       this.#advanceOwnerTip(host, document, row, receipt, ack);
       return { position: next.position, revision: this.#journalRevision() };
     }, document);
     // Only a committed ACK advances the checkpoint.
-    if (checkpoint) this.#ownerDeliveries.get(capture)!.checkpoint = checkpoint;
+    this.#ownerDeliveries.get(capture)!.checkpoint = checkpoint;
   }
   // Moves the owner tip to the next accepted receipt, whose ACK the caller matched.
   #advanceOwnerTip(
@@ -750,7 +715,7 @@ export class LiveCommittedDeliveryStore {
     document: LiveDocumentKey,
     row: Record<string, unknown>,
     receipt: LiveUpdateReceipt,
-    ack: ReturnType<typeof parseLiveUpdateHostApplicationAck>,
+    ack: LiveUpdateHostApplicationAck,
   ): void {
     // Content dedupe reports the original native update sequence. Retain the
     // greatest sequence already proved by an authenticated application ACK.
@@ -778,7 +743,7 @@ export class LiveCommittedDeliveryStore {
       true,
     );
     const refund = previousCharge + delta - charge;
-    if (refund) this.#refundOwner(document.workspaceId, refund);
+    if (refund) integrity(refundLiveDeliveryUsage(this.#storage, document.workspaceId, refund));
     const changed = this.#storage.db
       .prepare(
         `UPDATE ${OWNERS} SET tip_receipt_json=?,tip_cursor=?,tip_sequence=?,tip_application_sequence=?,accounted_bytes=? WHERE relay_database_namespace=? AND ${WHERE_DOCUMENT} AND host_id=?`,
@@ -1104,7 +1069,7 @@ export class LiveCommittedDeliveryStore {
           1,
           true,
         );
-        this.#refundOwner(document.workspaceId, 1);
+        integrity(refundLiveDeliveryUsage(this.#storage, document.workspaceId, 1));
       }
       this.#storage.db
         .prepare(
@@ -1112,15 +1077,6 @@ export class LiveCommittedDeliveryStore {
         )
         .run(...values, charge);
     });
-  }
-  #refundOwner(workspaceId: string, amount: number) {
-    integrity(
-      this.#storage.db
-        .prepare(
-          "UPDATE sync_relay_workspace_usage SET usage_bytes=usage_bytes-? WHERE workspace_id=? AND usage_bytes>=?",
-        )
-        .run(amount, workspaceId, amount).changes === 1,
-    );
   }
   #standing(host: LiveHostConnectionCoordinate): void {
     requireLiveJournalHistory(this.#storage, this.#history);
@@ -1547,15 +1503,7 @@ export class LiveCommittedDeliveryStore {
         .get(capture.baseline.bootstrapId, ack.journalCursor);
       if (repeated) {
         integrity(
-          sameReceipt(
-            receipt(repeated),
-            parseLiveUpdateReceipt({
-              deliveryId: ack.deliveryId,
-              updateDigest: ack.updateDigest,
-              journalCursor: ack.journalCursor,
-              acceptingHostEpoch: ack.acceptingHostEpoch,
-            }),
-          ) &&
+          sameReceipt(receipt(repeated), acknowledgedReceipt(ack)) &&
             repeated.predecessor_cursor === (previous?.journalCursor ?? 0) &&
             repeated.local_ydoc_sequence === ack.localYDocSequence,
         );
@@ -1569,13 +1517,7 @@ export class LiveCommittedDeliveryStore {
       }
       integrity(sameReceipt(progress.predecessor, previous));
       const expected = this.#nextReceipt(capture, previous?.journalCursor ?? 0);
-      integrity(
-        expected &&
-          expected.deliveryId === ack.deliveryId &&
-          expected.updateDigest === ack.updateDigest &&
-          expected.journalCursor === ack.journalCursor &&
-          expected.acceptingHostEpoch === ack.acceptingHostEpoch,
-      );
+      integrity(expected && sameReceipt(expected, acknowledgedReceipt(ack)));
       const h = capture.host,
         values = [
           capture.baseline.bootstrapId,

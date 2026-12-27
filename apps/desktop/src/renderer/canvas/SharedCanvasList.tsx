@@ -46,7 +46,7 @@ type Props = {
 const READ_SOON_MS = 150;
 // Nothing tells this computer that the owner changed a record, so a list someone sees reads its
 // records again this long after its last read. That is one request, and the owner's server gives
-// back 15 for the list in this time.
+// back 60 for the list in this time.
 const FOLLOW_MS = 30_000;
 // Lists on one canvas wait a little more or less, so they don't ask together.
 const FOLLOW_SPREAD_MS = 2_000;

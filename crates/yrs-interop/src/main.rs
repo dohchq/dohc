@@ -454,7 +454,9 @@ fn out_json<T: ReadTxn>(txn: &T, out: Out) -> Value {
             let items: Vec<Value> = a.iter(txn).map(|v| out_json(txn, v)).collect();
             json!({ "type": "array", "value": items })
         }
-        Out::YText(t) => json!({ "type": "text", "delta": text_delta(txn, &t) }),
+        Out::YText(t) => {
+            json!({ "type": "text", "delta": diffs_json(txn, t.diff(txn, YChange::identity)) })
+        }
         Out::YXmlFragment(f) => {
             let children: Vec<Value> = f.children(txn).map(|c| xml_json(txn, c)).collect();
             json!({ "type": "xmlFragment", "children": children })
@@ -481,7 +483,9 @@ fn xml_json<T: ReadTxn>(txn: &T, node: XmlOut) -> Value {
                 "children": children,
             })
         }
-        XmlOut::Text(t) => json!({ "type": "xmlText", "delta": xml_text_delta(txn, &t) }),
+        XmlOut::Text(t) => {
+            json!({ "type": "xmlText", "delta": diffs_json(txn, t.diff(txn, YChange::identity)) })
+        }
         XmlOut::Fragment(f) => {
             let children: Vec<Value> = f.children(txn).map(|c| xml_json(txn, c)).collect();
             json!({ "type": "xmlFragment", "children": children })
@@ -496,14 +500,6 @@ fn out_json_attr<T: ReadTxn>(txn: &T, out: Out) -> Value {
         Out::Any(any) => any_to_json(&any),
         other => out_json(txn, other),
     }
-}
-
-fn text_delta<T: ReadTxn>(txn: &T, t: &yrs::TextRef) -> Value {
-    diffs_json(txn, t.diff(txn, YChange::identity))
-}
-
-fn xml_text_delta<T: ReadTxn>(txn: &T, t: &yrs::XmlTextRef) -> Value {
-    diffs_json(txn, t.diff(txn, YChange::identity))
 }
 
 fn diffs_json<T: ReadTxn>(txn: &T, diffs: Vec<Diff<YChange>>) -> Value {

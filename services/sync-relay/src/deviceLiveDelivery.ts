@@ -1,3 +1,4 @@
+import { parseLiveDocumentFrom } from "./liveDocumentKey.js";
 import { withLiveHostSignal } from "./liveHostSignal.js";
 import { observeRelayWrites, type LiveHostChanges } from "./relayWriteChanges.js";
 import {
@@ -54,13 +55,6 @@ export function createDeviceLiveDelivery(options: {
   let stopObserving = () => {};
   let stopOwnerEvents = () => {};
   const documentWork = new LiveDocumentWork();
-  const documentFor = (binding: LiveObjectBinding) =>
-    parseLiveDocumentKey({
-      workspaceId: binding.workspaceId,
-      mainVersionId: binding.mainVersionId,
-      objectId: binding.objectId,
-      lineageClaimId: binding.lineageClaimId,
-    });
   const consumers = new Map<string, LiveCommittedDelivery | OwnerCommittedDelivery>();
   const authToken = randomBytes(32).toString("base64url");
   let connection: DeviceEngineConnection | undefined, client: EngineClient | undefined;
@@ -295,10 +289,10 @@ export function createDeviceLiveDelivery(options: {
       ready &&
       !closed &&
       active < config.maxActiveDrains &&
-      !documentWork.busy(JSON.stringify(documentFor(registration.binding))),
+      !documentWork.busy(JSON.stringify(parseLiveDocumentFrom(registration.binding))),
     async run(registration, kind) {
       if (kind === "settle") {
-        const document = documentFor(registration.binding),
+        const document = parseLiveDocumentFrom(registration.binding),
           consumer = consumers.get(document.workspaceId);
         if (!(consumer instanceof OwnerCommittedDelivery)) return false;
         await runDocument(document, registration.invalidated, (joined) =>
@@ -306,7 +300,10 @@ export function createDeviceLiveDelivery(options: {
         );
         return false;
       }
-      const outcome = await drain(documentFor(registration.binding), registration.invalidated);
+      const outcome = await drain(
+        parseLiveDocumentFrom(registration.binding),
+        registration.invalidated,
+      );
       return "continueDrain" in outcome && outcome.continueDrain === true;
     },
     onError: (error) => {
@@ -343,12 +340,7 @@ export function createDeviceLiveDelivery(options: {
     async captureNative(value: LiveObjectBinding, signal?: AbortSignal) {
       if (!changes) throw new Error("Named frame sync is not configured on this device host.");
       const binding = parseLiveObjectBinding(value);
-      const document = parseLiveDocumentKey({
-        workspaceId: binding.workspaceId,
-        mainVersionId: binding.mainVersionId,
-        objectId: binding.objectId,
-        lineageClaimId: binding.lineageClaimId,
-      });
+      const document = parseLiveDocumentFrom(binding);
       await drain(document, signal);
       check();
       const consumer = consumers.get(document.workspaceId)!;
@@ -378,7 +370,7 @@ export function createDeviceLiveDelivery(options: {
     async readAwakeState(value: LiveObjectBinding, maxOutputBytes: number, signal: AbortSignal) {
       if (!changes || !client || !ready || closed || invalidated.signal.aborted) return undefined;
       const binding = parseLiveObjectBinding(value);
-      const document = documentFor(binding);
+      const document = parseLiveDocumentFrom(binding);
       const consumer = consumers.get(document.workspaceId);
       let registration;
       try {

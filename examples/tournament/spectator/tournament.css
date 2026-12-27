@@ -453,14 +453,8 @@ kbd {
   flex: 1;
   min-width: 0;
   min-height: 0;
-  overflow: auto;
-  position: relative;
-}
-
-.co-view-body.is-bracket,
-.co-view-body.is-courts,
-.co-view-body.is-standings {
   overflow: hidden;
+  position: relative;
 }
 
 .co-view-body.is-courts {
@@ -500,7 +494,6 @@ kbd {
   border-right: 1px solid rgba(255, 255, 255, 0.1);
   background: transparent;
   color: var(--co-bug-muted);
-  font: inherit;
   white-space: nowrap;
 }
 
@@ -533,7 +526,6 @@ button.co-ticker-item:focus-visible {
   border-radius: 999px;
   background: transparent;
   color: var(--co-ink-2);
-  font: inherit;
   font-size: 11.5px;
   margin-left: 8px;
   cursor: pointer;
@@ -647,7 +639,6 @@ button.co-canvas-round {
   padding: 0;
   border: 0;
   background: transparent;
-  font-family: inherit;
   text-align: left;
   cursor: pointer;
 }
@@ -1002,7 +993,6 @@ button.co-canvas-round:focus-visible {
 }
 
 .co-wire.is-drop {
-  fill: none;
   stroke-dasharray: 5 4;
 }
 
@@ -1159,7 +1149,6 @@ button.co-canvas-round:focus-visible {
   field-sizing: content;
   max-width: 160px;
   padding-right: 6px;
-  font-family: inherit;
   appearance: auto;
 }
 
@@ -1312,7 +1301,6 @@ button.co-canvas-round:focus-visible {
   flex: 1 0 auto;
   display: grid;
   grid-template-columns: repeat(auto-fit, minmax(420px, 1fr));
-  grid-auto-rows: auto;
   align-content: start;
   gap: 14px;
 }
@@ -1322,43 +1310,13 @@ button.co-canvas-round:focus-visible {
 }
 
 
-.co-free-court {
-  display: flex;
-  align-items: center;
-  gap: 12px;
-  min-width: 0;
-  padding: 10px 12px;
-  border: 1px dashed var(--co-line-strong);
-  border-radius: 10px;
-}
-
 .co-free-name {
   flex: none;
   font-size: 14px;
 }
 
-.co-free-next {
-  flex: 1;
-  min-width: 0;
-  display: flex;
-  flex-direction: column;
-  gap: 2px;
-}
-
 .co-free-court .co-btn {
   flex: none;
-}
-
-.co-free-head {
-  display: inline-flex;
-  align-items: center;
-  gap: 10px;
-  flex: none;
-}
-
-.co-free-last {
-  font-size: 12px;
-  color: var(--co-ink-3);
 }
 
 .co-free-idle {
@@ -1367,12 +1325,10 @@ button.co-canvas-round:focus-visible {
 }
 
 .co-boards > .co-free-court {
+  display: flex;
   flex-direction: column;
-  align-items: stretch;
-  gap: 0;
-  padding: 0;
-  border-style: solid;
-  border-color: var(--co-line);
+  min-width: 0;
+  border: 1px solid var(--co-line);
   border-radius: 12px;
   background: var(--co-surface-2);
   overflow: hidden;
@@ -1380,6 +1336,9 @@ button.co-canvas-round:focus-visible {
 
 .co-boards > .co-free-court .co-free-head {
   display: flex;
+  align-items: center;
+  gap: 10px;
+  flex: none;
   height: 36px;
   padding: 0 12px;
   border-bottom: 1px solid var(--co-line);
@@ -1392,6 +1351,9 @@ button.co-canvas-round:focus-visible {
 }
 
 .co-boards > .co-free-court .co-free-next {
+  display: flex;
+  flex-direction: column;
+  min-width: 0;
   flex: 1;
   justify-content: center;
   gap: 10px;
@@ -1436,6 +1398,8 @@ button.co-canvas-round:focus-visible {
 }
 
 .co-free-foot .co-free-last {
+  font-size: 12px;
+  color: var(--co-ink-3);
   margin-left: auto;
   overflow: hidden;
   white-space: nowrap;
@@ -1776,15 +1740,6 @@ button.co-canvas-round:focus-visible {
   font-weight: 600;
 }
 
-.co-confirm-text {
-  flex: 1;
-  min-width: 0;
-  font-size: 12.5px;
-  white-space: nowrap;
-  overflow: hidden;
-  text-overflow: ellipsis;
-}
-
 .co-board-foot.is-confirm {
   position: relative;
 }
@@ -1813,7 +1768,10 @@ button.co-canvas-round:focus-visible {
 
 .co-confirm-pop .co-confirm-text {
   flex: 1 0 100%;
-  white-space: normal;
+  min-width: 0;
+  font-size: 12.5px;
+  overflow: hidden;
+  text-overflow: ellipsis;
   line-height: 1.45;
 }
 
@@ -1841,7 +1799,6 @@ button.co-canvas-round:focus-visible {
   width: 8px;
   height: 8px;
   margin: 0;
-  background: var(--co-gold);
   box-shadow: 0 0 0 2px var(--co-gold-soft);
 }
 
@@ -2237,10 +2194,8 @@ button.co-canvas-round:focus-visible {
 }
 
 .co-insp-trace {
-  flex: none;
   width: 24px;
   height: 24px;
-  color: var(--co-ink-3);
 }
 
 .co-insp-name strong,
@@ -2321,7 +2276,6 @@ button.co-canvas-round:focus-visible {
 
 .co-insp-name .co-serve {
   vertical-align: 2px;
-  background: var(--co-gold);
 }
 
 .co-momentum-label {
@@ -2618,7 +2572,6 @@ button.co-canvas-round:focus-visible {
 .co-name-cell {
   display: flex;
   align-items: center;
-  justify-content: flex-start;
   gap: 12px;
 }
 
@@ -2979,7 +2932,7 @@ button.co-canvas-round:focus-visible {
   display: flex;
   align-items: center;
   gap: 8px;
-  height: 30px;
+  height: 34px;
   border-bottom: 1px solid var(--co-line);
   font-size: 12.5px;
 }
@@ -3016,7 +2969,6 @@ button.co-canvas-round:focus-visible {
 .co-roster input:focus-visible {
   outline: none;
   border-color: var(--co-accent);
-  background: var(--co-surface);
   box-shadow: 0 0 0 3px var(--co-accent-soft);
 }
 
@@ -3050,12 +3002,8 @@ button.co-canvas-round:focus-visible {
   width: 38px;
 }
 
-.co-seeding li:has(.co-roster-name) {
-  height: 34px;
-}
-
 @media (max-width: 760px) {
-  .co-seeding li:has(.co-roster-name) {
+  .co-seeding li {
     flex-wrap: wrap;
     height: auto;
     padding: 6px 0;
@@ -3068,7 +3016,6 @@ button.co-canvas-round:focus-visible {
 
   .co-roster-club {
     flex: 1 1 0;
-    margin-left: 0;
   }
 }
 
@@ -3376,7 +3323,8 @@ body:has(.co-drawer) .co-toasts {
   white-space: nowrap;
 }
 
-.co-tv-hint kbd {
+.co-tv-hint kbd,
+.co-tv-close kbd {
   background: transparent;
   border-color: #353b44;
   color: #8e97a2;
@@ -3444,12 +3392,6 @@ body:has(.co-drawer) .co-toasts {
   background: transparent;
   color: #8e97a2;
   cursor: pointer;
-}
-
-.co-tv-close kbd {
-  background: transparent;
-  border-color: #353b44;
-  color: #8e97a2;
 }
 
 .co-tv-courts {
@@ -4056,10 +3998,6 @@ body:has(.co-drawer) .co-toasts {
     height: 36px;
   }
 
-  .co-free-court .co-btn {
-    justify-content: center;
-  }
-
   .co-round-pick {
     max-width: 128px;
   }
@@ -4200,10 +4138,6 @@ body:has(.co-drawer) .co-toasts {
     row-gap: 6px;
   }
 
-  .co-board-court {
-    white-space: nowrap;
-  }
-
   .co-toast {
     width: 100%;
   }
@@ -4219,8 +4153,7 @@ body:has(.co-drawer) .co-toasts {
     flex-shrink: 0;
   }
 
-  .co-app kbd,
-  .co-tv kbd {
+  .co-app kbd {
     display: none;
   }
 
@@ -4278,8 +4211,7 @@ body:has(.co-drawer) .co-toasts {
   .co-drawer *,
   .co-scrim,
   .co-toast,
-  .co-toast *,
-  .co-tv * {
+  .co-toast * {
     animation: none !important;
     transition: none !important;
   }

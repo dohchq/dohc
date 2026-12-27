@@ -27,8 +27,8 @@ const DAY_MS = 24 * HOUR_MS;
 // Date.UTC would read as 1900 to 1999.
 const FIRST_MS = 0;
 const LAST_MS = Date.UTC(10_000, 0, 1) - 1;
-const DAY_TIME = /^([01]\d|2[0-3]):([0-5]\d)$/u;
-const HOUR_TIME = /^:([0-5]\d)$/u;
+export const DAY_TIME = /^([01]\d|2[0-3]):([0-5]\d)$/u;
+export const HOUR_TIME = /^:([0-5]\d)$/u;
 // UTC offsets stay within 16 hours of zero, including historical local mean
 // times, and no clock change skips more than a day: Samoa skipped
 // 30 December 2011. So a wall-clock time runs within these bounds of the
@@ -57,7 +57,7 @@ export class UnknownTimeZoneError extends Error {
 
 // The zone's UTC offset at an instant. Formatting costs microseconds, so the
 // clock remembers one span of instants that share an offset.
-function zoneOffset(timeZone: string): OffsetAt {
+export function zoneOffset(timeZone: string): OffsetAt {
   const cached = offsetClocks.get(timeZone);
   if (cached !== undefined) return cached;
   let format: Intl.DateTimeFormat;

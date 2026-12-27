@@ -294,7 +294,7 @@ describe("owner Collection migration", () => {
 });
 
 describe("a joined Admin's Collection change", () => {
-  it("sends the captured rule files to the Owner's workspace before the server prepares them, and stops when they don't arrive", async () => {
+  function serverMigration() {
     const f = fixture();
     f.next();
     f.files.set("items/migration.sql", `﻿${f.files.get("items/migration.sql")}`);
@@ -332,6 +332,22 @@ describe("a joined Admin's Collection change", () => {
         migrationPath: "items/migration.sql",
         adapter: f.adapter,
       });
+    return { f, prepare, authority, deliverSources, prepareMigrationCandidate };
+  }
+
+  it("checks the Collection again before reading any source files", async () => {
+    const { f, prepare, authority } = serverMigration();
+    const capture = vi.spyOn(f.adapter, "captureSourceMetadata");
+    const previous = authority.approvedArtifacts();
+    vi.spyOn(authority, "approvedArtifacts")
+      .mockReturnValueOnce(previous)
+      .mockReturnValue({ ...previous, cursor: { ...previous.cursor, revision: 2 } });
+    await expect(prepare()).rejects.toThrow(/changed after review started/);
+    expect(capture).not.toHaveBeenCalled();
+  });
+
+  it("sends the captured rule files to the Owner's workspace before the server prepares them, and stops when they don't arrive", async () => {
+    const { f, prepare, deliverSources, prepareMigrationCandidate } = serverMigration();
     await expect(prepare()).rejects.toThrow("The server prepared it.");
     expect(deliverSources).toHaveBeenCalledWith(
       Object.fromEntries(

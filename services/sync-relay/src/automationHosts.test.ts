@@ -76,6 +76,14 @@ async function checkIn(h: SyncRelayHandler, installId: string, claim = false, la
   return state(await send(h, "check-in", { installId, label, claim }));
 }
 
+function releaseBody(
+  installId: string,
+  generation: number,
+  { releasedThroughMs, groupsWatched }: { releasedThroughMs: number; groupsWatched: number },
+) {
+  return { installId, generation, releasedThroughMs, groups: GROUPS, groupsWatched, reach: REACH };
+}
+
 async function read(h: SyncRelayHandler): Promise<RelayAutomationHostState> {
   return state(await h(request("owner", BASE)));
 }
@@ -124,17 +132,7 @@ describe("automation hosts", () => {
       for (const [action, body] of [
         ["check-in", { installId: "ana-laptop", label: "Ana", claim: true }],
         ["choose", { installId: "desktop", generation: 1 }],
-        [
-          "release",
-          {
-            installId: "desktop",
-            generation: 1,
-            releasedThroughMs: 1,
-            groups: GROUPS,
-            groupsWatched: 9,
-            reach: REACH,
-          },
-        ],
+        ["release", releaseBody("desktop", 1, { releasedThroughMs: 1, groupsWatched: 9 })],
         ["take-over", { generation: 1 }],
       ] as const) {
         expect((await send(h, action, body, userId)).status, `${userId} ${action}`).toBe(404);
@@ -165,40 +163,38 @@ describe("automation hosts", () => {
     );
     expect(
       (
-        await send(h, "release", {
-          installId: "laptop",
-          generation: 2,
-          releasedThroughMs: 5,
-          groups: GROUPS,
-          groupsWatched: 9,
-          reach: REACH,
-        })
+        await send(
+          h,
+          "release",
+          releaseBody("laptop", 2, { releasedThroughMs: 5, groupsWatched: 9 }),
+        )
       ).status,
       "only the computer handing over releases",
     ).toBe(409);
     expect(
       (
-        await send(h, "release", {
-          installId: "desktop",
-          generation: 1,
-          releasedThroughMs: 5,
-          groups: GROUPS,
-          groupsWatched: 9,
-          reach: REACH,
-        })
+        await send(
+          h,
+          "release",
+          releaseBody("desktop", 1, { releasedThroughMs: 5, groupsWatched: 9 }),
+        )
       ).status,
       "a release names the generation it read",
     ).toBe(409);
 
+    const invalid = await send(
+      h,
+      "release",
+      releaseBody("desktop", 2, { releasedThroughMs: 5, groupsWatched: -1 }),
+    );
+    expect(invalid.status).toBe(400);
+    expect(await invalid.text()).toContain("groupsWatched");
     const released = await state(
-      await send(h, "release", {
-        installId: "desktop",
-        generation: 2,
-        releasedThroughMs: 9_000,
-        groups: GROUPS,
-        groupsWatched: 9,
-        reach: REACH,
-      }),
+      await send(
+        h,
+        "release",
+        releaseBody("desktop", 2, { releasedThroughMs: 9_000, groupsWatched: 9 }),
+      ),
     );
     expect(released.host).toEqual({
       installId: "laptop",
@@ -268,16 +264,13 @@ describe("a server that runs automations", () => {
     };
   }
 
-  // Fills the server with other workspaces, as far as its limit: each one
-  // hosted there, or with `handingOver`, being handed to it.
-  function fillServer(storage: SyncRelayStorage, handingOver = false) {
+  // Fill the server to its workspace limit.
+  function fillServer(storage: SyncRelayStorage) {
     // Other workspaces' rows, standing in for a full server, need no workspace rows.
     const db = inspectDatabase(storagePath(storage));
     db.exec("PRAGMA foreign_keys = OFF");
     const insert = db.prepare(
-      handingOver
-        ? "INSERT INTO sync_relay_automation_hosts (workspace_id, install_id, generation, handover_from) VALUES (?, 'x', 1, 'server')"
-        : "INSERT INTO sync_relay_automation_hosts (workspace_id, install_id, generation) VALUES (?, 'server', 1)",
+      "INSERT INTO sync_relay_automation_hosts (workspace_id, install_id, generation) VALUES (?, 'server', 1)",
     );
     for (let index = 0; index < AUTOMATION_SERVER_MAX_WORKSPACES; index++)
       insert.run(`other-${index}`);
@@ -297,14 +290,11 @@ describe("a server that runs automations", () => {
       ).toBe(400);
       expect(
         (
-          await send(h, "release", {
-            installId: "server",
-            generation: 0,
-            releasedThroughMs: 1,
-            groups: GROUPS,
-            groupsWatched: 0,
-            reach: REACH,
-          })
+          await send(
+            h,
+            "release",
+            releaseBody("server", 0, { releasedThroughMs: 1, groupsWatched: 0 }),
+          )
         ).status,
       ).toBe(400);
       const presses = `/sync/${WORKSPACE}/automation-presses`;
@@ -347,14 +337,11 @@ describe("a server that runs automations", () => {
       await checkIn(off, "desktop", true);
       await checkIn(on, "desktop");
       await state(
-        await send(on, "release", {
-          installId: "desktop",
-          generation: 2,
-          releasedThroughMs: 9_000,
-          groups: GROUPS,
-          groupsWatched: 1,
-          reach: REACH,
-        }),
+        await send(
+          on,
+          "release",
+          releaseBody("desktop", 2, { releasedThroughMs: 9_000, groupsWatched: 1 }),
+        ),
       );
       // The server ran on after 9,000, in this process, until at most now.
       clock = 20_000;
@@ -368,14 +355,11 @@ describe("a server that runs automations", () => {
 
       await checkIn(on, "laptop");
       await state(
-        await send(on, "release", {
-          installId: "laptop",
-          generation: 5,
-          releasedThroughMs: 25_000,
-          groups: GROUPS,
-          groupsWatched: 4,
-          reach: REACH,
-        }),
+        await send(
+          on,
+          "release",
+          releaseBody("laptop", 5, { releasedThroughMs: 25_000, groupsWatched: 4 }),
+        ),
       );
       clock = 15_000;
       const again = await checkIn(off, "laptop", true);

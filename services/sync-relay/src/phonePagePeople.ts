@@ -1,9 +1,8 @@
-import { isFolderMarkerPath } from "@dohc/security-contract/access-rules";
 import { parseLiveUpdateIdentifier } from "@dohc/live-session-contract/live-update-admission";
 import { liveDocumentKindForPath } from "@dohc/workspace-contracts/live-documents";
 import { PHONE_PAGE_PEOPLE_MAX, phoneWire } from "@dohc/workspace-contracts/phone-reads";
 import type { LookupUserDisplayName } from "./accountDisplayName";
-import { pathShown } from "./accountFeed";
+import { fileShown } from "./accountFeed";
 import { badRequest, notFound } from "./errors";
 import { presenceName } from "./presenceDisclosure";
 import type { SyncRelayStorage } from "./storage";
@@ -43,13 +42,7 @@ export async function runPhonePagePeople(input: {
   const page = { workspaceId: input.workspaceId, objectId: parsePage(input.args) };
   const others = () => {
     const path = input.storage.currentObjectPath({ ...page, versionId: "main" });
-    if (
-      path === null ||
-      !pathShown(path) ||
-      isFolderMarkerPath(path) ||
-      liveDocumentKindForPath(path) !== "richdoc"
-    )
-      throw notFound();
+    if (!fileShown(path) || liveDocumentKindForPath(path) !== "richdoc") throw notFound();
     return input.peopleOnPage(page).filter((userId) => userId !== input.ownerId);
   };
   const named = new Map<string, string | null>(

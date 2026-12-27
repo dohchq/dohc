@@ -1,4 +1,4 @@
-import { jsonResponse, readBoundedJson, type TokenBucketLimiter } from "@dohc/service-http";
+import { jsonResponse, type TokenBucketLimiter } from "@dohc/service-http";
 import type {
   KeptAutomationField,
   CollectionAutomationApply,
@@ -10,6 +10,7 @@ import type {
 import { isNoticeLine } from "@dohc/workspace-contracts/relay";
 import type { DatasetUndoConfirmed } from "@dohc/automation-executor/dataset-automation-undo";
 import { badRequest, notFound, relayError } from "./errors";
+import { readJsonObject } from "./requestInputs";
 import type { WorkspaceOwnerCheck } from "./storage/workspaces";
 
 // A Stop and restore names the definitions one person wrote.
@@ -135,7 +136,7 @@ export function createAutomationServerRoutes(
     if (request.method !== "POST") throw relayError("method_not_allowed");
     if (!changeRateLimiter.allow(ownerUserId, nowMs()))
       throw relayError("automation_host_rate_limited");
-    const body = await readBody(request);
+    const body = await readJsonObject(request, AUTOMATION_SERVER_MAX_BODY_BYTES);
     switch (route.action) {
       case "retry": {
         if (typeof body.startOver !== "boolean")
@@ -196,19 +197,6 @@ export function createAutomationServerRoutes(
       }
     }
   };
-}
-
-async function readBody(request: Request): Promise<Record<string, unknown>> {
-  let value: unknown;
-  try {
-    value = await readBoundedJson(request, AUTOMATION_SERVER_MAX_BODY_BYTES, request.signal);
-  } catch (error) {
-    if (error instanceof RangeError) throw relayError("payload_too_large");
-    throw badRequest("request body must be valid JSON");
-  }
-  if (!value || typeof value !== "object" || Array.isArray(value))
-    throw badRequest("request body must be a JSON object");
-  return value as Record<string, unknown>;
 }
 
 function claimOf(body: Record<string, unknown>): { automationId: string; claimId: string } {

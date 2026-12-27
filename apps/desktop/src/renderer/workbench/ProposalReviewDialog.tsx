@@ -1,6 +1,6 @@
 import { collectionCreateGroups } from "@dohc/security-contract/share-proposal-bound";
 import { useRequestSequence } from "../useRequestSequence";
-import { useCallback, useEffect, useMemo, useState } from "react";
+import { useMemo, useState } from "react";
 import type {
   ReadShareProposalChangesResult,
   ShareProposalOperation,
@@ -13,13 +13,10 @@ import { PrimaryButton, SecondaryButton } from "../ui/controls";
 import { Overlay } from "../Overlay";
 import { ipcErrorMessage } from "../ipcError";
 import { proposalLiveFiles, type ProposalLiveFile } from "../../ipc/errorWords";
-import { UnifiedDiffLines, buildUnifiedDiffLines, computeTextDiff } from "./unifiedDiff";
-
-// The name the granter reads. A submitter whose email the relay could not
-// state reads the same way the share banner names an unknown account.
-export function proposerName(sent: { proposedByEmail: string | null } | null): string {
-  return sent?.proposedByEmail ?? "another person";
-}
+import { buildUnifiedDiffLines, computeTextDiff } from "@dohc/workspace-contracts/text-diff";
+import { UnifiedDiffLines } from "./unifiedDiff";
+import { proposerName } from "./shareSubject";
+import { namesList } from "../workspaceRemoval";
 
 const EMPTY_OP_SET: ReadonlySet<number> = new Set();
 
@@ -71,11 +68,6 @@ function sizeLabel(bytes: number | null): string | null {
   return `${(bytes / (1024 * 1024)).toFixed(1)} MB`;
 }
 
-type ContentState =
-  | { status: "loading" }
-  | { status: "error"; message: string }
-  | { status: "ready"; currentText: string | null; incomingText: string | null };
-
 function ProposalFileSection(props: {
   workspaceId: string;
   proposalId: string;
@@ -89,39 +81,17 @@ function ProposalFileSection(props: {
   const { workspaceId, proposalId, file, selectable, selected, disabled, groupedCollectionFolder } =
     props;
   const [open, setOpen] = useState(false);
-  const [content, setContent] = useState<ContentState | null>(null);
-  // The renderer async-state invariant, at row scope: an answer may only
-  // repaint the row that asked for it.
-  const liveToken = useRequestSequence();
-
-  const toggle = useCallback(() => {
-    const nowOpen = !open;
-    setOpen(nowOpen);
-    // Fetched once per row. Closing and reopening shows what was already read
-    // rather than asking again.
-    // Read once per row. A row that failed is read again, so a granter can
-    // retry a file the relay could not serve without reopening the review.
-    if (!nowOpen || (content !== null && content.status !== "error")) return;
-    const token = liveToken.next();
-    setContent({ status: "loading" });
-    void (async () => {
-      try {
-        const read = await bridge().readShareProposalFileContent({
-          workspaceId,
-          proposalId,
-          opIndex: file.opIndex,
-        });
-        if (!liveToken.isCurrent(token)) return;
-        setContent({ status: "ready", ...read });
-      } catch (error) {
-        if (!liveToken.isCurrent(token)) return;
-        setContent({
-          status: "error",
-          message: ipcErrorMessage(error, "dohc could not load this file."),
-        });
-      }
-    })();
-  }, [open, content, workspaceId, proposalId, file.opIndex]);
+  const content = useWorkspaceQuery(useWorkspaceSession(), {
+    key: JSON.stringify([workspaceId, proposalId, file.opIndex]),
+    manual: true,
+    load: () =>
+      bridge().readShareProposalFileContent({ workspaceId, proposalId, opIndex: file.opIndex }),
+  });
+  function toggle() {
+    setOpen(!open);
+    // Keep a successful read across toggles. Reopening retries a failed one.
+    if (!open && !content.pending && !content.value) void content.retry();
+  }
 
   const size = sizeLabel(file.afterByteLength);
   return (
@@ -183,20 +153,23 @@ function ProposalFileSection(props: {
           This file changed since they sent it.
         </p>
       ) : null}
-      {open && content?.status === "loading" ? (
+      {open && content.pending ? (
         <PendingState label="Loading this file…" className="px-3 py-2" />
       ) : null}
-      {open && content?.status === "error" ? (
+      {open && content.error !== null ? (
         <p
           data-testid="proposal-review-file-error"
           className="m-0 px-3 py-2 text-xs leading-5 text-danger"
           role="alert"
         >
-          {content.message}
+          {ipcErrorMessage(content.error, "dohc could not load this file.")}
         </p>
       ) : null}
-      {open && content?.status === "ready" ? (
-        <ProposalFileDiff currentText={content.currentText} incomingText={content.incomingText} />
+      {open && content.value ? (
+        <ProposalFileDiff
+          currentText={content.value.currentText}
+          incomingText={content.value.incomingText}
+        />
       ) : null}
     </section>
   );
@@ -206,14 +179,6 @@ type LoadState =
   | { status: "loading" }
   | { status: "error"; message: string }
   | { status: "ready"; changes: ReadShareProposalChangesResult };
-
-// The files named in a sentence: "a.md", "a.md and b.md", "a.md, b.md and 2 more".
-function fileList(paths: readonly string[]): string {
-  const shown = paths.slice(0, 3);
-  const more = paths.length - shown.length;
-  if (more > 0) return `${shown.join(", ")} and ${more} more`;
-  return shown.length < 2 ? shown.join("") : `${shown.slice(0, -1).join(", ")} and ${shown.at(-1)}`;
-}
 
 type ProposedApp = NonNullable<ReadShareProposalChangesResult["apps"]>[number];
 
@@ -255,7 +220,7 @@ function ProposedAppSummary(props: { app: ProposedApp; files: number; selected: 
 }
 
 function liveRefusalWords(paths: readonly string[]): string {
-  const names = fileList(paths);
+  const names = namesList(paths);
   return paths.length === 1
     ? `dohc could not accept these changes because ${names} is being edited live. Stopping live editing ends it for everyone editing ${names}. Stop it, then accept them.`
     : `dohc could not accept these changes because ${names} are being edited live. Stopping live editing ends it for everyone editing them. Stop it, then accept them.`;
@@ -263,19 +228,25 @@ function liveRefusalWords(paths: readonly string[]): string {
 
 function liveStoppedWords(paths: readonly string[], kept: readonly string[]): string {
   const one = paths.length === 1;
-  const stopped = `Live editing stopped for ${fileList(paths)}. Accept the changes again. Others can't edit ${one ? "it" : "them"} live until you resume ${one ? "it" : "them"} with dohc document resume.`;
+  const stopped = `Live editing stopped for ${namesList(paths)}. Accept the changes again. Others can't edit ${one ? "it" : "them"} live until you resume ${one ? "it" : "them"} with dohc document resume.`;
   if (kept.length === 0) return stopped;
-  return `${stopped} Your kept edits for ${fileList(kept)} are not in the ${kept.length === 1 ? "file" : "files"} yet. See Notices.`;
+  return `${stopped} Your kept edits for ${namesList(kept)} are not in the ${kept.length === 1 ? "file" : "files"} yet. See Notices.`;
 }
 
-export function ProposalReviewDialog(props: {
+type ReviewProps = {
   workspaceId: string;
   proposalId: string;
   // The granter's decision landed. The shell re-reads the open changes so the
   // notice that opened this dialog goes with it.
   onSettled: () => void;
   onClose: () => void;
-}) {
+};
+
+export function ProposalReviewDialog(props: ReviewProps) {
+  return <ProposalReview key={JSON.stringify([props.workspaceId, props.proposalId])} {...props} />;
+}
+
+function ProposalReview(props: ReviewProps) {
   const { workspaceId, proposalId } = props;
   const [settling, setSettling] = useState<"accept" | "decline" | null>(null);
   const [settleError, setSettleError] = useState<string | null>(null);
@@ -284,17 +255,11 @@ export function ProposalReviewDialog(props: {
   const [liveRefusal, setLiveRefusal] = useState<readonly ProposalLiveFile[] | null>(null);
   const [stoppingLive, setStoppingLive] = useState(false);
   const [liveStopped, setLiveStopped] = useState<{ paths: string[]; kept: string[] } | null>(null);
-  const liveToken = useRequestSequence([workspaceId, proposalId]);
+  const liveToken = useRequestSequence();
   const read = useWorkspaceQuery(useWorkspaceSession(), {
     key: JSON.stringify([workspaceId, proposalId]),
     load: () => bridge().readShareProposalChanges({ workspaceId, proposalId }),
   });
-  useEffect(() => {
-    setSettleError(null);
-    setLiveRefusal(null);
-    setLiveStopped(null);
-    setStoppingLive(false);
-  }, [workspaceId, proposalId]);
   const load: LoadState =
     read.error !== null
       ? {
@@ -305,100 +270,72 @@ export function ProposalReviewDialog(props: {
         ? { status: "ready", changes: read.value }
         : { status: "loading" };
 
-  const proposalKey = JSON.stringify([workspaceId, proposalId]);
-  const sender = proposerName(load.status === "ready" ? load.changes : null);
   const files = load.status === "ready" ? load.changes.files : [];
-  const [selection, setSelection] = useState<{
-    forKey: string;
-    deselected: ReadonlySet<number>;
-  }>({ forKey: proposalKey, deselected: EMPTY_OP_SET });
-  // Keyed by (workspaceId, proposalId) rather than `read.value`, so a refresh
-  // after a partial accept or failed accept never re-selects files the owner
-  // explicitly unchecked.
-  const deselected = selection.forKey === proposalKey ? selection.deselected : EMPTY_OP_SET;
+  // A retry of the same proposal keeps every file the owner unchecked.
+  const [deselected, setDeselected] = useState(EMPTY_OP_SET);
   const { groupForOp, folderForOp } = useMemo(() => buildCollectionCreateLookup(files), [files]);
-  const toggleOp = useCallback(
-    (opIndex: number) => {
-      const members = groupForOp.get(opIndex) ?? [opIndex];
-      setSelection((current) => {
-        const base = current.forKey === proposalKey ? current.deselected : EMPTY_OP_SET;
-        const next = new Set(base);
-        const unselect = !base.has(opIndex);
-        for (const index of members) {
-          if (unselect) next.add(index);
-          else next.delete(index);
-        }
-        return { forKey: proposalKey, deselected: next };
-      });
-    },
-    [groupForOp, proposalKey],
-  );
-  const selectedIndices = useMemo(
-    () => files.filter((file) => !deselected.has(file.opIndex)).map((file) => file.opIndex),
-    [files, deselected],
-  );
-  const allSelected = files.length > 0 && selectedIndices.length === files.length;
-  const toggleAll = useCallback(() => {
-    setSelection({
-      forKey: proposalKey,
-      deselected: allSelected ? new Set(files.map((file) => file.opIndex)) : EMPTY_OP_SET,
+  function toggleOp(opIndex: number) {
+    const members = groupForOp.get(opIndex) ?? [opIndex];
+    setDeselected((current) => {
+      const next = new Set(current);
+      for (const index of members) {
+        if (current.has(opIndex)) next.delete(index);
+        else next.add(index);
+      }
+      return next;
     });
-  }, [allSelected, files, proposalKey]);
+  }
+  const selectedIndices = files
+    .filter((file) => !deselected.has(file.opIndex))
+    .map((file) => file.opIndex);
+  const allSelected = files.length > 0 && selectedIndices.length === files.length;
+  function toggleAll() {
+    setDeselected(allSelected ? new Set(files.map((file) => file.opIndex)) : EMPTY_OP_SET);
+  }
   const drifted = files.filter((file) => file.drifted).length;
 
-  const settle = useCallback(
-    async (decision: "accept" | "decline") => {
-      if (decision === "accept" && selectedIndices.length === 0) return;
-      const token = liveToken.current();
-      setSettling(decision);
-      setSettleError(null);
-      setLiveRefusal(null);
-      setLiveStopped(null);
-      try {
-        const result = await bridge().settleShareProposal({
-          workspaceId,
-          proposalId,
-          decision,
-          ...(decision === "accept" && !allSelected ? { opIndices: selectedIndices } : {}),
-        });
+  async function settle(decision: "accept" | "decline") {
+    if (decision === "accept" && selectedIndices.length === 0) return;
+    const token = liveToken.current();
+    setSettling(decision);
+    setSettleError(null);
+    setLiveRefusal(null);
+    setLiveStopped(null);
+    try {
+      const result = await bridge().settleShareProposal({
+        workspaceId,
+        proposalId,
+        decision,
+        ...(decision === "accept" && !allSelected ? { opIndices: selectedIndices } : {}),
+      });
+      if (!liveToken.isCurrent(token)) return;
+      props.onSettled();
+      if (result.state === "open") {
+        // Wait for the refreshed open-file list before re-enabling controls
+        // so the dialog cannot submit stale already-accepted opIndices.
+        await read.retry();
         if (!liveToken.isCurrent(token)) return;
-        props.onSettled();
-        if (result.state === "open") {
-          // Wait for the refreshed open-file list before re-enabling controls
-          // so the dialog cannot submit stale already-accepted opIndices.
-          await read.retry();
-          if (!liveToken.isCurrent(token)) return;
-          setSettling(null);
-          return;
-        }
-        props.onClose();
-      } catch (error) {
-        if (!liveToken.isCurrent(token)) return;
-        const live = decision === "accept" ? proposalLiveFiles(error) : [];
-        if (live.length > 0) setLiveRefusal(live);
-        else setSettleError(ipcErrorMessage(error, "dohc could not record your decision."));
         setSettling(null);
-        if (decision === "accept" && !allSelected) {
-          void read.retry();
-        }
+        return;
       }
-    },
-    [
-      props.onClose,
-      props.onSettled,
-      workspaceId,
-      proposalId,
-      allSelected,
-      selectedIndices,
-      read.retry,
-    ],
-  );
+      props.onClose();
+    } catch (error) {
+      if (!liveToken.isCurrent(token)) return;
+      const live = decision === "accept" ? proposalLiveFiles(error) : [];
+      if (live.length > 0) setLiveRefusal(live);
+      else setSettleError(ipcErrorMessage(error, "dohc could not record your decision."));
+      setSettling(null);
+      if (decision === "accept" && !allSelected) {
+        void read.retry();
+      }
+    }
+  }
 
   // Stops live editing for each refused file, as `dohc document stop` does.
   // A file stopped before one fails is said to have stopped, and the refusal
   // names only the rest. Files an earlier Stop stopped stay named, with their
   // kept edits, until the review starts again.
-  const stopLive = useCallback(async () => {
+  async function stopLive() {
     if (!liveRefusal || liveRefusal.length === 0) return;
     const token = liveToken.current();
     setStoppingLive(true);
@@ -429,7 +366,7 @@ export function ProposalReviewDialog(props: {
     setLiveRefusal(null);
     setLiveStopped({ paths: stopped, kept });
     setStoppingLive(false);
-  }, [liveRefusal, liveStopped, liveToken, workspaceId]);
+  }
 
   const busy = settling !== null || read.pending || stoppingLive;
 
@@ -444,7 +381,9 @@ export function ProposalReviewDialog(props: {
       >
         <header className="border-b border-line px-4 py-3">
           <h3 id="proposal-review-title" className="m-0 text-base font-semibold text-ink">
-            {load.status === "ready" ? `Changes from ${sender}` : "Review changes"}
+            {load.status === "ready"
+              ? `Changes from ${proposerName(load.changes)}`
+              : "Review changes"}
           </h3>
         </header>
 
@@ -588,9 +527,7 @@ export function ProposalReviewDialog(props: {
                   ? files.length === 1
                     ? "Accept 1 file"
                     : `Accept ${files.length} files`
-                  : selectedIndices.length === 1
-                    ? `Accept 1 of ${files.length} files`
-                    : `Accept ${selectedIndices.length} of ${files.length} files`}
+                  : `Accept ${selectedIndices.length} of ${files.length} files`}
           </PrimaryButton>
         </footer>
       </div>

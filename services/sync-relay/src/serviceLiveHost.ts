@@ -1,3 +1,4 @@
+import { liveDocumentFrom, parseLiveDocumentFrom } from "./liveDocumentKey.js";
 import { workspaceIsDeleted } from "./storage/accountDeletion";
 import { stopWithoutSessionHost } from "./sessionHostStop";
 import {
@@ -33,7 +34,8 @@ import {
 import { AsyncLocalStorage } from "node:async_hooks";
 import { randomBytes, randomUUID } from "node:crypto";
 import { mkdtemp, rm, writeFile } from "node:fs/promises";
-import { readFileSync, realpathSync, statSync } from "node:fs";
+import { readFileSync } from "node:fs";
+import { liveHostConfigChecks } from "./liveHostConfigChecks.js";
 import { isAbsolute, join, resolve, relative, sep } from "node:path";
 import { tmpdir } from "node:os";
 import { isDeepStrictEqual } from "node:util";
@@ -141,40 +143,7 @@ interface ServiceLiveHostConfig {
   readonly recovery?: { readonly root: string; readonly preparationDeadlineMs: number };
 }
 
-function record(value: unknown, keys: string[], optional: string[] = []): Record<string, unknown> {
-  if (
-    !value ||
-    typeof value !== "object" ||
-    Array.isArray(value) ||
-    keys.some((key) => !Object.hasOwn(value, key)) ||
-    Object.keys(value).some((key) => !keys.includes(key) && !optional.includes(key))
-  )
-    throw new TypeError("Invalid service host configuration.");
-  return value as Record<string, unknown>;
-}
-function integer(value: unknown, minimum = 1, maximum = Number.MAX_SAFE_INTEGER): number {
-  if (
-    typeof value !== "number" ||
-    !Number.isSafeInteger(value) ||
-    value < minimum ||
-    value > maximum
-  )
-    throw new TypeError("Invalid service host limit.");
-  return value;
-}
-function path(value: unknown, directory: boolean): string {
-  if (typeof value !== "string" || !isAbsolute(value) || resolve(value) !== value)
-    throw new TypeError("Service host paths must be absolute and canonical.");
-  const canonical = realpathSync(value);
-  if (
-    (process.platform === "win32"
-      ? canonical.toLowerCase() !== value.toLowerCase()
-      : canonical !== value) ||
-    (directory ? !statSync(value).isDirectory() : !statSync(value).isFile())
-  )
-    throw new TypeError("Invalid service host path.");
-  return value;
-}
+const { record, integer, path } = liveHostConfigChecks("service host");
 
 export type ServiceWorkspace = ReturnType<typeof parseServiceWorkspace>;
 /**
@@ -494,12 +463,9 @@ const OWNER_QUEUE_QUIET_REQUESTS = new Set([
   "liveApplication.hosts",
   "liveApplication.register",
   "liveApplication.ownerState",
-  "liveApplication.ownerOutbox",
-  "liveApplication.readOwnerOutbox",
-  "liveApplication.acknowledgeOwnerOutbox",
+  "ydoc.ownerOutbox.readPending",
+  "ydoc.ownerOutbox.acknowledge",
   "sync.push",
-  "sync.heldDocuments",
-  "sync.heldDocument",
 ]);
 const HOSTED_RECOVERY_REQUESTS = new Set([
   "sync.pullHosted",
@@ -508,7 +474,6 @@ const HOSTED_RECOVERY_REQUESTS = new Set([
 ]);
 const OWNER_QUEUE_QUIET_CALLS = new Set<PropertyKey>([
   ...CONNECTION_READS,
-  "sendLiveApplication",
   "readLiveApplicationAck",
   "onEvent",
 ]);
@@ -626,6 +591,8 @@ export async function startServiceLiveHost(options: {
     string,
     { target: ServiceActivationTarget; objectId: string; ended?: boolean }
   >();
+  const targetKey = (target: ServiceActivationTarget) =>
+    JSON.stringify([target.workspaceId, target.path]);
   const documentKey = (document: { workspaceId: string; objectId: string }) =>
     JSON.stringify([document.workspaceId, document.objectId]);
   // Departing documents away from their enrolled path with an open retirement.
@@ -2281,8 +2248,7 @@ export async function startServiceLiveHost(options: {
                   // sibling keep every dormant document in the workspace from opening. A sibling
                   // waiting out a backoff is not mid-activation, so the open catches up.
                   if (
-                    (activation!.workspaceReady(workspaceId) ||
-                      activation!.workspaceWaiting(workspaceId)) &&
+                    activation!.workspaceWaiting(workspaceId) &&
                     (await pull(attachments.get(workspaceId)!, joined, "open")).hasMore
                   ) {
                     throw new Error("Hosted replication has more pages.");
@@ -2448,15 +2414,8 @@ export async function startServiceLiveHost(options: {
         ) => {
           const { binding } = kept;
           reachable(kept);
-          return runDocument(
-            {
-              workspaceId: binding.workspaceId,
-              mainVersionId: binding.mainVersionId,
-              objectId: binding.objectId,
-              lineageClaimId: binding.lineageClaimId,
-            },
-            callerSignal,
-            (joined) => openKeptOutbox(kept, joined, work),
+          return runDocument(liveDocumentFrom(binding), callerSignal, (joined) =>
+            openKeptOutbox(kept, joined, work),
           );
         };
         // `preparing`: an earlier store is still being prepared; its reader asks again.
@@ -2567,6 +2526,24 @@ export async function startServiceLiveHost(options: {
           }, RECOVERY_IDLE_MS);
           open.idle.unref?.();
         };
+        const readKeptPage = async (
+          workspace: string,
+          outboxId: string,
+          cursor: JsonValue | undefined,
+          joined: AbortSignal,
+        ) => {
+          const response = await client.sendRequest(
+            {
+              id: nextRequestId(),
+              workspace,
+              method: "ydoc.ownerOutbox.readPending",
+              params: { outboxId, ...(cursor === undefined ? {} : { cursor }) },
+              deadlineMs: config.client.requestDeadlineMs,
+            },
+            joined,
+          );
+          return keptPage(response.result);
+        };
         // A page of a queue kept in an earlier store of its workspace, at `root`,
         // read through that store's recovery handle. It admits, settles,
         // publishes and delivers nothing, so it needs no live registration, only
@@ -2614,23 +2591,7 @@ export async function startServiceLiveHost(options: {
                     throw recoveryRefusal(error);
                   }
                   try {
-                    return keptPage(
-                      (
-                        await client.sendRequest(
-                          {
-                            id: nextRequestId(),
-                            workspace: handle,
-                            method: "ydoc.ownerOutbox.readPending",
-                            params: {
-                              outboxId: kept.outboxId,
-                              ...(cursor === undefined ? {} : { cursor }),
-                            },
-                            deadlineMs: config.client.requestDeadlineMs,
-                          },
-                          joined,
-                        )
-                      ).result,
-                    );
+                    return await readKeptPage(handle, kept.outboxId, cursor, joined);
                   } catch (error) {
                     const code = engineCode(error);
                     // The engine reads nothing through a handle whose close began, as
@@ -2670,7 +2631,7 @@ export async function startServiceLiveHost(options: {
                     path: item.path,
                   });
                   return [
-                    JSON.stringify([target.workspaceId, target.path]),
+                    targetKey(target),
                     { target, objectId: parseLiveUpdateIdentifier(item.objectId, "object ID") },
                   ] as const;
                 }),
@@ -2693,7 +2654,10 @@ export async function startServiceLiveHost(options: {
                   if (!desired.has(document.target.workspaceId))
                     throw new Error("Departing document's workspace is not configured.");
                   return [
-                    JSON.stringify([document.target.workspaceId, document.objectId]),
+                    documentKey({
+                      workspaceId: document.target.workspaceId,
+                      objectId: document.objectId,
+                    }),
                     document,
                   ] as const;
                 }),
@@ -2780,6 +2744,8 @@ export async function startServiceLiveHost(options: {
                       heldOf.delete(key);
                       observed.delete(key);
                       activation.addTarget(document.target, document.objectId);
+                      // A departure recovered at startup has never had an idle deadline.
+                      if (!idle.has(key)) touch(key);
                     }
                   } else if (!changed.includes(document.target.workspaceId)) {
                     if (!leaving.has(key)) lifecycle = true;
@@ -2826,7 +2792,7 @@ export async function startServiceLiveHost(options: {
                 const tracked = trackedKeys();
                 for (const document of departing.values()) {
                   const { workspaceId, path } = document.target,
-                    key = JSON.stringify([workspaceId, path]);
+                    key = targetKey(document.target);
                   if (
                     !members.has(workspaceId) ||
                     tracked.has(documentKey({ workspaceId, objectId: document.objectId }))
@@ -3082,7 +3048,7 @@ export async function startServiceLiveHost(options: {
             target: ServiceActivationTarget,
             outcome: { kind: string; reason?: string },
           ) => {
-            const key = JSON.stringify([target.workspaceId, target.path]);
+            const key = targetKey(target);
             if (outcome.kind === "done" || activation!.blocked(target) !== undefined) {
               waiting.delete(key);
               return;
@@ -3194,7 +3160,7 @@ export async function startServiceLiveHost(options: {
               // unload is unanswered may hold an ended registration until the unload is sent again.
               // A departing one whose owner lost live authority only settles what the host applied.
               const targets = activation!.targets.filter((target) => {
-                const key = JSON.stringify([target.workspaceId, target.path]),
+                const key = targetKey(target),
                   row = hosted.get(key);
                 return (
                   checked(target.workspaceId) &&
@@ -3205,8 +3171,6 @@ export async function startServiceLiveHost(options: {
               });
               // Targets with no owner share one catch-up pull of their workspace a pass.
               const catchUp: ServiceCatchUp = new Map();
-              const targetKey = (target: ServiceActivationTarget) =>
-                JSON.stringify([target.workspaceId, target.path]);
               // A mark also ends when its note is hosted no longer, or became ready some other way.
               for (const key of [...wanted]) {
                 const row = hosted.get(key);
@@ -3222,9 +3186,7 @@ export async function startServiceLiveHost(options: {
                 const spentMark = wanted.delete(targetKey(target));
                 const blocked = activation!.blocked(target);
                 const timed: SlowPassTarget = {
-                    object: shortObjectId(
-                      hosted.get(JSON.stringify([target.workspaceId, target.path]))?.objectId,
-                    ),
+                    object: shortObjectId(hosted.get(targetKey(target))?.objectId),
                     ms: 0,
                     outcome: "error",
                     settle: "none",
@@ -3322,8 +3284,7 @@ export async function startServiceLiveHost(options: {
                     /* Reporting must not stop activation. */
                   }
                 };
-                const ready = activation!.workspaceReady(workspaceId);
-                if (ready || activation!.workspaceWaiting(workspaceId)) {
+                if (activation!.workspaceWaiting(workspaceId)) {
                   // A refused push does not cost the pull, so departures are still confirmed while the push keeps failing.
                   await step(push);
                   await step(async () => {
@@ -3429,10 +3390,7 @@ export async function startServiceLiveHost(options: {
               if (
                 !attached.hosted.checked ||
                 attached.hosted.diverged ||
-                !(
-                  activation!.workspaceReady(workspaceId) ||
-                  activation!.workspaceWaiting(workspaceId)
-                ) ||
+                !activation!.workspaceWaiting(workspaceId) ||
                 !attached.hosted.pushedAll
               )
                 return false;
@@ -3751,23 +3709,7 @@ export async function startServiceLiveHost(options: {
             check();
             return withKeptOutbox(kept, callerSignal, async (_outbox, joined) => {
               try {
-                return keptPage(
-                  (
-                    await client.sendRequest(
-                      {
-                        id: nextRequestId(),
-                        workspace: reachable(kept).handle,
-                        method: "ydoc.ownerOutbox.readPending",
-                        params: {
-                          outboxId: kept.outboxId,
-                          ...(cursor === undefined ? {} : { cursor }),
-                        },
-                        deadlineMs: config.client.requestDeadlineMs,
-                      },
-                      joined,
-                    )
-                  ).result,
-                );
+                return await readKeptPage(reachable(kept).handle, kept.outboxId, cursor, joined);
               } catch (error) {
                 // A refused seed whose earlier generation's final accepted state was not kept.
                 if (
@@ -3883,8 +3825,7 @@ export async function startServiceLiveHost(options: {
               driver &&
               !attached.hosted.historyKnown &&
               attached.hosted.checked &&
-              (driver.workspaceReady(document.workspaceId) ||
-                driver.workspaceWaiting(document.workspaceId))
+              driver.workspaceWaiting(document.workspaceId)
             ) {
               const before = heldNotes(attached.hosted);
               await exclusive(
@@ -4059,12 +4000,7 @@ export async function startServiceLiveHost(options: {
             if (!changes || !config.sync)
               throw new Error("Named frame sync is not configured on this service host.");
             const binding = parseLiveObjectBinding(value);
-            const document = parseLiveDocumentKey({
-              workspaceId: binding.workspaceId,
-              mainVersionId: binding.mainVersionId,
-              objectId: binding.objectId,
-              lineageClaimId: binding.lineageClaimId,
-            });
+            const document = parseLiveDocumentFrom(binding);
             // An open whose caller gives up stops waiting at once, even for a started reload step that can't stop
             // at once, so the relay frees what it holds for that open. The reload keeps its turn until it ends.
             const waitFor = <T>(work: Promise<T>) =>
@@ -4113,12 +4049,7 @@ export async function startServiceLiveHost(options: {
           ) {
             if (!changes || !config.sync || signal.aborted) return undefined;
             const binding = parseLiveObjectBinding(value);
-            const document = parseLiveDocumentKey({
-              workspaceId: binding.workspaceId,
-              mainVersionId: binding.mainVersionId,
-              objectId: binding.objectId,
-              lineageClaimId: binding.lineageClaimId,
-            });
+            const document = parseLiveDocumentFrom(binding);
             const key = hostedKey(document);
             if (key !== undefined && (unloading.has(key) || activation!.asleep(document)))
               return undefined;

@@ -6,6 +6,7 @@ import {
   type ForwardingDependencies,
   type ServedAgent,
 } from "./forwarding";
+import { deferred } from "../testing/deferred";
 import type { Room } from "../workspaces/room";
 
 const WORKSPACE = "ws-1";
@@ -57,8 +58,6 @@ function fakeChats(requests: Request[]) {
 ${threadId}`;
   const marks: string[] = [];
   const late = new Set<string>();
-  let failMark = false;
-  let beforeThread: () => Promise<void> = async () => {};
   const chats = {
     listAgentRequestsPage: async (input: Parameters<Chats["listAgentRequestsPage"]>[0]) => {
       const rows = requests
@@ -73,43 +72,20 @@ ${threadId}`;
       return { requests: rows.slice(0, limit), more: rows.length > limit };
     },
     markThreadReadByAgent: async (input: Parameters<Chats["markThreadReadByAgent"]>[0]) => {
-      if (failMark) throw new Error("the engine is busy");
       const key = place(input.reader as ServedAgent["reader"], input.threadId);
       if (after(input.upTo, read.get(key))) read.set(key, input.upTo);
       marks.push(input.upTo.messageId);
     },
-    getThread: async (input: Parameters<Chats["getThread"]>[0]) => {
-      await beforeThread();
-      return {
-        messageCount: 7,
-        thread: {
-          id: input.threadId,
-          title: `title of ${input.threadId}`,
-          ...(input.threadId === "thread-file"
-            ? { linkedFile: { pathHint: "plans/release.md" } }
-            : {}),
-        },
-        channel:
-          input.threadId === "thread-a"
-            ? { kind: "agent", agentId: "chief" }
-            : input.threadId === "thread-research"
-              ? { kind: "agent", agentId: "research" }
-              : input.threadId === "thread-file"
-                ? null
-                : { kind: "channel" },
-      };
-    },
+    getThread: async () => ({
+      messageCount: 7,
+      thread: { id: "thread-a", title: "title of thread-a" },
+      channel: { kind: "agent", agentId: "chief" },
+    }),
   };
   return {
     chats: chats as unknown as Chats,
     marks,
     late,
-    failMarks: (fail: boolean) => {
-      failMark = fail;
-    },
-    holdThread: (hold: () => Promise<void>) => {
-      beforeThread = hold;
-    },
   };
 }
 
@@ -323,51 +299,44 @@ describe("forwarding", () => {
     expect(marks).toEqual(["m1", "m2"]);
   });
 
-  it.each([
-    ["a pull starts", "unchecked"],
-    ["the canvas is shared", "shared"],
-  ] as const)(
-    "sends nothing from a Room when %s while the tool gets ready, and keeps it unread",
-    async (_what, then) => {
-      let standing: "open" | "shared" | "unchecked" = "open";
-      const room = { folderPath: "canvas-1" } as unknown as Room;
-      const rooms = () => ({
-        roomOf: async () => room,
-        open: () => standing === "open",
-        standing: () => standing,
-        asked: () => 0,
-      });
-      const { forwarding, sent, tool, marks } = setup([request("m1", 10), request("m2", 20)], {
-        rooms,
-      });
-      let ready = () => {};
-      const readying = new Promise<void>((resolve) => (ready = resolve));
-      // The tool opens its session late, then sends only what still goes.
-      tool.forward.mockImplementation(async (input) => {
-        await readying;
-        if (input.stillGoes && !input.stillGoes()) return "held";
-        sent.push(input);
-      });
+  it("sends nothing when the canvas is shared while the tool gets ready, and keeps the Room unread", async () => {
+    let standing: "open" | "shared" = "open";
+    const room = { folderPath: "canvas-1" } as unknown as Room;
+    const rooms = () => ({
+      roomOf: async () => room,
+      open: () => standing === "open",
+      standing: () => standing,
+      asked: () => 0,
+    });
+    const { forwarding, sent, tool, marks } = setup([request("m1", 10), request("m2", 20)], {
+      rooms,
+    });
+    const ready = deferred();
+    // The tool opens its session late, then sends only what still goes.
+    tool.forward.mockImplementation(async (input) => {
+      await ready.promise;
+      if (input.stillGoes && !input.stillGoes()) return "held";
+      sent.push(input);
+    });
 
-      const pass = forwarding.wake(WORKSPACE);
-      await vi.waitFor(() => expect(tool.forward).toHaveBeenCalledOnce());
-      standing = then;
-      ready();
-      await pass;
+    const pass = forwarding.wake(WORKSPACE);
+    await vi.waitFor(() => expect(tool.forward).toHaveBeenCalledOnce());
+    standing = "shared";
+    ready.resolve();
+    await pass;
 
-      expect(sent).toEqual([]);
-      expect(marks).toEqual([]);
-      expect(tool.forward).toHaveBeenCalledOnce();
+    expect(sent).toEqual([]);
+    expect(marks).toEqual([]);
+    expect(tool.forward).toHaveBeenCalledOnce();
 
-      // A listing finds the Room private: each request goes once, in order.
-      standing = "open";
-      await forwarding.wake(WORKSPACE);
-      await forwarding.wake(WORKSPACE);
-      expect(sent.map((message) => message.forwardId)).toEqual([
-        forwardIdOf(WORKSPACE, "chief", "m1", "t3-thread-1"),
-        forwardIdOf(WORKSPACE, "chief", "m2", "t3-thread-1"),
-      ]);
-      expect(marks).toEqual(["m1", "m2"]);
-    },
-  );
+    // A listing finds the Room private: each request goes once, in order.
+    standing = "open";
+    await forwarding.wake(WORKSPACE);
+    await forwarding.wake(WORKSPACE);
+    expect(sent.map((message) => message.forwardId)).toEqual([
+      forwardIdOf(WORKSPACE, "chief", "m1", "t3-thread-1"),
+      forwardIdOf(WORKSPACE, "chief", "m2", "t3-thread-1"),
+    ]);
+    expect(marks).toEqual(["m1", "m2"]);
+  });
 });

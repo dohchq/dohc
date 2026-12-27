@@ -44,7 +44,7 @@ const NOTE = [
 
 /** A word one person typed. It is pasted whole, so letters typed by others at the same spot cannot split it. */
 interface Typed {
-  word: string;
+  at: number;
   by: number;
   /** A line made to be deleted that held this word's line when it was typed, if any. */
   doomed: string | null;
@@ -75,7 +75,7 @@ test(`${String(PEOPLE)} people make ordinary edits for ${String(MINUTES)} minute
         serverErrors.push(`${String(response.status())} ${new URL(response.url()).pathname}`);
     });
 
-  const typed: Typed[] = [];
+  const typed = new Map<string, Typed>();
   /** Lines made to be deleted, and the ones deleted so far. */
   const doomed = new Set<string>();
   const deleted = new Set<string>();
@@ -85,7 +85,11 @@ test(`${String(PEOPLE)} people make ordinary edits for ${String(MINUTES)} minute
   /** What each person did and when, to explain a word that goes missing. `by` -1 is the watcher's page. */
   const events: Array<{ at: number; by: number; did: string }> = [];
   const began = Date.now();
-  const log = (by: number, what: string) => events.push({ at: Date.now() - began, by, did: what });
+  const log = (by: number, did: string) => {
+    const at = Date.now() - began;
+    events.push({ at, by, did });
+    return at;
+  };
   const did: Record<string, number> = {};
   const failed: Record<string, number> = {};
   const apart = LEFT_OUT["starting a new line where someone else starts one"] !== undefined;
@@ -112,6 +116,9 @@ test(`${String(PEOPLE)} people make ordinary edits for ${String(MINUTES)} minute
         const block = element?.closest("p, h1, h2, h3");
         return block ? { text: block.textContent ?? "", todo: block.closest("li") !== null } : null;
       });
+    const recordWord = (word: string, action: string, host: string | null = null) => {
+      typed.set(word, { at: log(by, action), by, doomed: host });
+    };
     const missed = () => new Error("The note moved under the click.");
     return {
       async typeWord() {
@@ -120,12 +127,11 @@ test(`${String(PEOPLE)} people make ordinary edits for ${String(MINUTES)} minute
         if (LEFT_OUT["typing on a line that is empty"] && !host.trim()) throw missed();
         const pasted = word();
         await page.keyboard.insertText(` ${pasted}`);
-        typed.push({
-          word: pasted,
-          by,
-          doomed: [...doomed].find((id) => host.includes(id)) ?? null,
-        });
-        log(by, `typed ${pasted} at the end of "${host.slice(-40)}"`);
+        recordWord(
+          pasted,
+          `typed ${pasted} at the end of "${host.slice(-40)}"`,
+          [...doomed].find((id) => host.includes(id)) ?? null,
+        );
       },
       /** A new line with text: after this person's own paragraph while new lines are kept apart, else at the end of the note. */
       async addLine() {
@@ -141,8 +147,7 @@ test(`${String(PEOPLE)} people make ordinary edits for ${String(MINUTES)} minute
         await page.keyboard.insertText(`${id} is here to be deleted`);
         doomed.add(id);
         // The marker is accounted for like any typed word, until someone deletes its line.
-        typed.push({ word: id, by, doomed: null });
-        log(by, `added the line ${id}`);
+        recordWord(id, `added the line ${id}`);
       },
       /** Deletes a line made for it: its text, and then the emptied line, which is a join. */
       async deleteLine() {
@@ -169,11 +174,7 @@ test(`${String(PEOPLE)} people make ordinary edits for ${String(MINUTES)} minute
           await caretSettles(page);
           // Only on an empty line: on a line that still has text, a second Backspace would eat the
           // last letter of the line above.
-          const emptied = await page.evaluate(() => {
-            const node = window.getSelection()?.anchorNode;
-            const element = node instanceof Element ? node : node?.parentElement;
-            return element?.closest("p, h1, h2, h3")?.textContent === "";
-          });
+          const emptied = (await caretLine())?.text === "";
           if (joins && emptied) await page.keyboard.press("Backspace");
           deleted.add(id);
           log(by, `deleted "${text.slice(0, 60)}"${joins && emptied ? " and its line" : ""}`);
@@ -224,8 +225,7 @@ test(`${String(PEOPLE)} people make ordinary edits for ${String(MINUTES)} minute
         if (!landed?.todo || landed.text.trim() !== after.trim()) throw missed();
         await move(person, "Enter");
         await page.keyboard.insertText(pasted);
-        typed.push({ word: pasted, by, doomed: null });
-        log(by, `added ${pasted} as a new line in the to-do "${after.slice(-40)}"`);
+        recordWord(pasted, `added ${pasted} as a new line in the to-do "${after.slice(-40)}"`);
       },
     };
   };
@@ -260,7 +260,7 @@ test(`${String(PEOPLE)} people make ordinary edits for ${String(MINUTES)} minute
         .allInnerTexts()
         .catch(() => earlier);
       const text = now.join("\n");
-      for (const { word } of typed) {
+      for (const word of typed.keys()) {
         if (text.includes(word)) {
           lastSeen.set(word, Date.now() - began);
           continue;
@@ -374,7 +374,7 @@ test(`${String(PEOPLE)} people make ordinary edits for ${String(MINUTES)} minute
     lost: [] as string[],
     doubled: [] as string[],
   };
-  for (const { word, by, doomed: host } of typed) {
+  for (const [word, { by, doomed: host }] of typed) {
     if (stoppedAt.has(by)) continue;
     const count = shown.split(word).length - 1;
     if (count === 1) fate.kept++;
@@ -397,7 +397,7 @@ test(`${String(PEOPLE)} people make ordinary edits for ${String(MINUTES)} minute
     ],
     pagesAgree: same(pages),
     readerAgrees: stored.join("\n") === pageLines.join("\n"),
-    words: { typed: typed.length, ...fate },
+    words: { typed: typed.size, ...fate },
     serverErrors,
   };
   console.log(`ordinary edits: ${JSON.stringify(report)}`);
@@ -409,7 +409,7 @@ test(`${String(PEOPLE)} people make ordinary edits for ${String(MINUTES)} minute
   if (process.env.TOGETHER_EVENTS) writeFileSync(process.env.TOGETHER_EVENTS, everything);
   // For each word that is missing or doubled: what everyone did around the moment it went.
   for (const word of [...fate.lost, ...fate.doubled]) {
-    const typedAt = events.find((event) => event.did.includes(` ${word} `))?.at ?? 0;
+    const typedAt = typed.get(word)!.at;
     const seen = lastSeen.get(word);
     const from = seen ?? typedAt;
     console.log(
@@ -424,7 +424,7 @@ test(`${String(PEOPLE)} people make ordinary edits for ${String(MINUTES)} minute
 
   expect(report.pagesAgree, `the pages still editing differ: ${JSON.stringify(pages)}`).toBe(true);
   expect(stored, "a new reader's page differs from the pages still editing").toEqual(pageLines);
-  for (const { word, by } of typed)
+  for (const [word, { by }] of typed)
     if (!stoppedAt.has(by) && shown.split(word).length - 1 === 1)
       expect(file, `${word} is on the pages and not in the stored file`).toContain(word);
   expect(fileBoxes(file), "the stored file's ticked boxes differ from the pages'").toBe(

@@ -1,11 +1,9 @@
 // @vitest-environment jsdom
 import { afterEach, describe, expect, it } from "vitest";
 import * as Y from "yjs";
-import { type Node as ProseMirrorNode } from "@tiptap/pm/model";
 import { type BodySequenceUnwritten } from "./bodySequenceEditor.js";
 import {
   editorOn,
-  elementsOf,
   exchange,
   note,
   page,
@@ -15,16 +13,16 @@ import {
   type Person,
 } from "./bodySequenceTestSupport.js";
 import { containerRulesBroken } from "./bodySequenceEditorTestSupport.js";
-import { noteIn, type Frame } from "./bodySequenceEditorPlaySupport.js";
+import { noteIn, pathsOf, type Frame } from "./bodySequenceEditorPlaySupport.js";
 
 afterEach(stopEveryone);
 
-const pathsOf = (a: Person) =>
-  elementsOf(a.sequence, "boundary").map(
-    (token) =>
-      (Object.fromEntries(JSON.parse(token.attrs) as [string, unknown][]) as { path: string[] })
-        .path,
-  );
+const refusedWhole = (a: Person, told: BodySequenceUnwritten[], lines: string[]) => {
+  expect(told).toEqual(["unwritable"]);
+  expect(a.sent).toEqual([]);
+  expect(a.lines()).toEqual(lines);
+  a.expectMirror();
+};
 
 const toldOf = (baseline: Uint8Array, clientID = 10) => {
   const told: BodySequenceUnwritten[] = [];
@@ -36,12 +34,6 @@ const toldOf = (baseline: Uint8Array, clientID = 10) => {
 
 const quotes = (count: number) =>
   Array.from({ length: count }, () => ({ type: schema.nodes.blockquote! }));
-
-const posOfChild = (doc: ProseMirrorNode, index: number) => {
-  let pos = 0;
-  for (let at = 0; at < index; at++) pos += doc.child(at).nodeSize;
-  return pos;
-};
 
 describe("containers the editor writes", () => {
   it("changes the title of one of two callouts that share an id, and leaves the other as it was", () => {
@@ -57,7 +49,7 @@ describe("containers the editor writes", () => {
     const b = person(baseline, 20);
     const titles = () => [0, 2].map((at) => a.view.state.doc.child(at).attrs.title as string);
     expect(titles()).toEqual(["Same", "Same"]);
-    const lower = posOfChild(a.view.state.doc, 2);
+    const lower = a.view.state.doc.resolve(0).posAtIndex(2);
     a.view.dispatch(a.view.state.tr.setNodeAttribute(lower, "title", "Mine"));
     expect(a.sent).toHaveLength(1);
     expect(titles()).toEqual(["Same", "Mine"]);
@@ -75,10 +67,7 @@ describe("containers the editor writes", () => {
     const tr = a.view.state.tr.delete(1, 3);
     tr.wrap(tr.doc.resolve(1).blockRange()!, quotes(65));
     a.view.dispatch(tr);
-    expect(told).toEqual(["unwritable"]);
-    expect(a.sent).toEqual([]);
-    expect(a.lines()).toEqual(["> quoted", "after"]);
-    a.expectMirror();
+    refusedWhole(a, told, ["> quoted", "after"]);
   });
 
   it("refuses a change the room would refuse, and writes none of it", () => {
@@ -93,10 +82,7 @@ describe("containers the editor writes", () => {
     );
     const end = a.view.state.doc.content.size - 60;
     a.view.dispatch(a.view.state.tr.insert(end, lines));
-    expect(told).toEqual(["unwritable"]);
-    expect(a.sent).toEqual([]);
-    expect(a.lines()).toEqual(["deep"]);
-    a.expectMirror();
+    refusedWhole(a, told, ["deep"]);
   });
 
   it("ticks a to-do as the editors do, writing only its record, which someone else reads and undo takes back", () => {
@@ -155,13 +141,6 @@ describe("containers the editor writes", () => {
 });
 
 describe("a dispatch the editor writes whole or not at all", () => {
-  const refusedWhole = (a: Person, told: BodySequenceUnwritten[], lines: string[]) => {
-    expect(told).toEqual(["unwritable"]);
-    expect(a.sent).toEqual([]);
-    expect(a.lines()).toEqual(lines);
-    a.expectMirror();
-  };
-
   it("deletes the line between two quotes that share an id, with a list item's added paragraph further in the lower one, all in one write", () => {
     const baseline = noteIn(
       [

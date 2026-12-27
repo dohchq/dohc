@@ -1,6 +1,7 @@
 import { visibleSharePath } from "@dohc/security-contract/share-selector";
 import { parseLiveAuthorSnapshot } from "@dohc/live-session-contract";
-import { createHash, randomUUID } from "node:crypto";
+import { randomUUID } from "node:crypto";
+import { sha256Hex as sha } from "@dohc/workspace-core/hash";
 import {
   parseAppPublicationCandidate,
   parseAppCollectionCapability,
@@ -51,7 +52,6 @@ export type {
   AppCollectionPage,
 } from "@dohc/security-contract/app-publication";
 
-const sha = (value: string | Uint8Array) => createHash("sha256").update(value).digest("hex");
 const bytes = (value: unknown) => Buffer.byteLength(JSON.stringify(value));
 export interface AppCollectionAcceptancePolicy {
   maxCreatesPerGrant: number;

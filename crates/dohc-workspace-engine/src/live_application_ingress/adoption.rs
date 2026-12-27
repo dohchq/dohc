@@ -21,21 +21,6 @@ struct CutHeader {
     event_count: usize,
 }
 
-fn field<'a>(bytes: &mut &'a [u8]) -> Result<&'a [u8], WireError> {
-    let prefix = bytes
-        .get(..4)
-        .ok_or_else(|| invalid("truncated-owner-adoption"))?;
-    let size = u32::from_le_bytes(prefix.try_into().expect("four bytes")) as usize;
-    let end = 4usize
-        .checked_add(size)
-        .ok_or_else(|| invalid("invalid-owner-adoption-length"))?;
-    let value = bytes
-        .get(4..end)
-        .ok_or_else(|| invalid("truncated-owner-adoption"))?;
-    *bytes = &bytes[end..];
-    Ok(value)
-}
-
 /// Length-delimited metadata, original baseline, and ordered metadata/update pairs.
 /// Events are committed relay records, so they must arrive canonical; nothing is repaired.
 pub(super) fn decode(
@@ -44,7 +29,14 @@ pub(super) fn decode(
     outbox_limits: dohc_engine_collab::OwnerOutboxLimits,
     reconstruction: NativeHistoryReconstruction,
 ) -> Result<OwnerAdoptionCut, WireError> {
-    let header = field(&mut bytes)?;
+    let mut field = || {
+        read_field(
+            &mut bytes,
+            "truncated-owner-adoption",
+            "invalid-owner-adoption-length",
+        )
+    };
+    let header = field()?;
     if header.len() > MAX_HEADER_BYTES {
         return Err(invalid("owner-adoption-header-too-large"));
     }
@@ -53,7 +45,7 @@ pub(super) fn decode(
     if header.event_count > max_events {
         return Err(invalid("owner-adoption-event-limit"));
     }
-    let baseline = field(&mut bytes)?;
+    let baseline = field()?;
     if baseline.is_empty() || baseline.len() > MAX_YDOC_UPDATE_BYTES {
         return Err(invalid("owner-adoption-baseline-limit"));
     }
@@ -74,9 +66,9 @@ pub(super) fn decode(
         reconstruction,
     };
     for _ in 0..header.event_count {
-        let metadata: serde_json::Value = serde_json::from_slice(field(&mut bytes)?)
+        let metadata: serde_json::Value = serde_json::from_slice(field()?)
             .map_err(|_| invalid("invalid-owner-adoption-event"))?;
-        let update = field(&mut bytes)?;
+        let update = field()?;
         if update.len() > MAX_YDOC_UPDATE_BYTES {
             return Err(invalid("owner-adoption-update-limit"));
         }

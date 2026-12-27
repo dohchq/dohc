@@ -5,7 +5,6 @@
 import { globSync, readFileSync } from "node:fs";
 import { createRequire } from "node:module";
 import { join, resolve } from "node:path";
-import { pathToFileURL } from "node:url";
 
 const repoRoot = resolve(import.meta.dirname, "..");
 const inventoryPath = "scripts/ipc-sites.json";
@@ -536,7 +535,7 @@ export function checkIpcSites(root, inventory) {
   return { failures, sites };
 }
 
-if (process.argv[1] && import.meta.url === pathToFileURL(resolve(process.argv[1])).href) {
+if (import.meta.main) {
   const root = process.argv[2] ? resolve(process.argv[2]) : repoRoot;
   const inventory = JSON.parse(readFileSync(join(root, inventoryPath), "utf8"));
   const { failures, sites } = checkIpcSites(root, inventory);

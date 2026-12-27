@@ -36,6 +36,22 @@ const group = {
 };
 
 describe("executeCli", () => {
+  it("forwards selected Collections with the canvas share", async () => {
+    const requests: CliRequestWithoutToken[] = [];
+    await executeCli({
+      argv: ["share", "canvas", "Fair", "--to", "sam@dohc.test", "--collection", "notes"],
+      env: {},
+      request: async (request) => {
+        requests.push(request);
+        return { ok: false, reason: "Stopped here." };
+      },
+    });
+    expect(requests).toMatchObject([{ args: { collections: ["notes"] } }]);
+    expect(cliRequestSchema.safeParse({ token: "a".repeat(64), ...requests[0] }).success).toBe(
+      true,
+    );
+  });
+
   // --workspace names the workspace on the request, never in a verb's args,
   // which the socket parses strictly.
   it("keeps --workspace out of the args of a chat retry", async () => {

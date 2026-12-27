@@ -8,7 +8,8 @@ import {
   X,
   Zap,
 } from "lucide-react";
-import { DatasetHistoryPage } from "@dohc/cli/dataset";
+import { useCollectionRequest } from "./useCollectionRequest";
+import type { DatasetHistoryPage } from "@dohc/cli/dataset";
 import type { DatasetOperation } from "@dohc/security-contract/dataset";
 import {
   supportsInput,
@@ -160,22 +161,16 @@ function History(props: CollectionHistoryPanelProps) {
     [failed, setFailed] = useState<{ before?: number } | null>(null),
     // Rules older entries were saved under, by hash, or null once a read failed. Saved rules never change.
     [savedRules, setSavedRules] = useState<ReadonlyMap<string, HistoryRules | null>>(new Map());
-  const alive = useRef(true),
-    request = useRef<AbortController | null>(null),
-    // The page asked for last, so a change while it loads reloads that page.
-    wanted = useRef<number | undefined>(undefined),
+  const { alive, active: request } = useCollectionRequest();
+  // The page asked for last, so a change while it loads reloads that page.
+  const wanted = useRef<number | undefined>(undefined),
     reads = useRef({ stop: new AbortController(), hashes: new Set<string>() }),
     panel = useRef<HTMLElement | null>(null),
     openedShown = useRef<number | null>(null);
   const over = useNarrowPanelOverlay(panel, RECORD_PANEL_DEFAULT_WIDTH);
   useLayoutEffect(() => {
-    alive.current = true;
     const { stop } = (reads.current = { stop: new AbortController(), hashes: new Set() });
-    return () => {
-      alive.current = false;
-      stop.abort();
-      request.current?.abort();
-    };
+    return () => stop.abort();
   }, []);
   const rulesFor = (hash: string) =>
     props.rules?.revisionSha256 === hash ? props.rules : savedRules.get(hash);
@@ -219,33 +214,18 @@ function History(props: CollectionHistoryPanelProps) {
     request.current = controller;
     setBusy(true);
     try {
-      const result = DatasetHistoryPage.parse(
-        await props.onLoad(
-          { workspaceId: props.workspaceId, datasetId: props.datasetId, beforeRevision, limit: 50 },
-          controller.signal,
-        ),
+      const result = await props.onLoad(
+        { workspaceId: props.workspaceId, datasetId: props.datasetId, beforeRevision, limit: 50 },
+        controller.signal,
       );
-      if (
-        result.datasetId !== props.datasetId ||
-        result.entries.some(
-          (row, index) =>
-            row.revision >=
-            (index
-              ? result.entries[index - 1]!.revision
-              : (beforeRevision ?? Number.MAX_SAFE_INTEGER)),
-        ) ||
-        (result.nextBeforeRevision !== null &&
-          result.nextBeforeRevision !== result.entries.at(-1)?.revision)
-      )
-        throw Error("The Collection returned an invalid history page.");
-      if (alive.current && !controller.signal.aborted) {
+      if (!controller.signal.aborted) {
         setPage(result);
         setFailed(null);
       }
     } catch {
-      if (alive.current && !controller.signal.aborted) setFailed({ before: beforeRevision });
+      if (!controller.signal.aborted) setFailed({ before: beforeRevision });
     } finally {
-      if (alive.current && !controller.signal.aborted) setBusy(false);
+      if (!controller.signal.aborted) setBusy(false);
     }
   }
   // An open shows the newest page. A change to the Collection keeps the page asked for.

@@ -189,11 +189,7 @@ fn a_skip_cannot_prove_its_deletion_fresh() {
 #[test]
 fn a_right_origin_in_another_parent_holds() {
     let head = note_and_title();
-    let update = [1, 1, 3, 0, 196, 1, 0, 2, 0, 1, 120, 0];
-    assert_eq!(
-        update.to_vec(),
-        wire(&[section(3, 0, &[string_between((1, 0), Some((2, 0)), "x")])])
-    );
+    let update = wire(&[section(3, 0, &[string_between((1, 0), Some((2, 0)), "x")])]);
     assert_eq!(inspect_update(&head, &update), Hold(Unclassifiable));
     let typed = wire(&[section(3, 0, &[string_between((1, 0), None, "x")])]);
     assert_eq!(inspect_update(&head, &typed), Admissible);

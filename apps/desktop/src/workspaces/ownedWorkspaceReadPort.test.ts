@@ -1,6 +1,6 @@
-import { mkdir, rm, writeFile } from "node:fs/promises";
+import { mkdir, writeFile } from "node:fs/promises";
 import { join } from "node:path";
-import { afterEach, describe, expect, it, vi } from "vitest";
+import { describe, expect, it, vi } from "vitest";
 import type { WorkspacePathListing } from "../ipc/bridgeContract";
 import { overlayCanonicalShareMountFiles } from "./shareMounts";
 import type { ShareViewFilesTarget } from "./shareViewFiles";
@@ -16,12 +16,6 @@ const mounts = [
   { shareId: DAMAGED_SHARE_ID, label: "damaged" },
 ];
 
-const roots: string[] = [];
-
-afterEach(async () => {
-  await Promise.all(roots.splice(0).map((root) => rm(root, { recursive: true, force: true })));
-});
-
 function shareTarget(shareId: string): ShareViewFilesTarget {
   return { kind: "mount", workspaceId: WORKSPACE_ID, shareId };
 }
@@ -34,7 +28,6 @@ function shareId(target: ShareViewFilesTarget): string {
 describe("createOwnedWorkspaceReadPort", () => {
   it("keeps ordinary and healthy search results when another mount is damaged", async () => {
     const root = await createTestScratch("dohc-owned-search-");
-    roots.push(root);
     await mkdir(join(root, "notes"), { recursive: true });
     await mkdir(join(root, "shared-with-me", "healthy"), { recursive: true });
     await mkdir(join(root, "shared-with-me", "damaged"), { recursive: true });

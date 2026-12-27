@@ -4,12 +4,7 @@ import * as Y from "yjs";
 import { markdownToYDoc } from "@dohc/ydoc-projection";
 import { bodySequenceReading } from "@dohc/ydoc-projection/body-sequence-yjs";
 import { parseHostEpoch } from "@dohc/live-session-contract/host-control";
-import {
-  decodeLiveFrame,
-  encodeLiveFrame,
-  encodeLiveFrameSync,
-  type LiveFrame,
-} from "@dohc/live-session-contract/live-frame";
+import { testBrowserLimits } from "../../src/testing/liveLimits";
 import {
   createNamedLiveFrameSession,
   type NamedFrameAppliedUpdate,
@@ -19,19 +14,7 @@ import {
 import { createNamedLiveProvider } from "@dohc/ydoc-projection/named-live-provider";
 
 const hash = (bytes: Uint8Array) => createHash("sha256").update(bytes).digest("hex");
-const frames = {
-  receive: {
-    maxFrameBytes: 1024,
-    maxStateVectorBytes: 4096,
-    maxUpdateBytes: 8192,
-    maxSyncBytes: 16384,
-  },
-  maxQueuedBytes: 16384,
-  maxQueuedFrames: 64,
-  maxControlBytes: 4096,
-  maxControlFrames: 8,
-  maxAssemblyBytes: 16384,
-};
+const { frames } = testBrowserLimits().provider;
 const binding = {
   workspaceId: "workspace",
   mainVersionId: "main",
@@ -44,7 +27,6 @@ const binding = {
 const stops: (() => Promise<void>)[] = [];
 afterEach(async () => {
   for (const stop of stops.splice(0).reverse()) await stop();
-  vi.useRealTimers();
 });
 function deferred<T>() {
   let resolve!: (value: T) => void, reject!: (error: unknown) => void;
@@ -54,17 +36,8 @@ function deferred<T>() {
   });
   return { promise, resolve, reject };
 }
-function fixture(
-  result: "success" | "retry" | "refused" = "success",
-  limitCredit = false,
-  reserveBytes?: (size: number) => () => void,
-) {
-  const provider = createNamedLiveProvider({
-    frames,
-    maxPendingUpdateBytes: 16384,
-    maxPendingUpdates: 8,
-    maxDeliveryAttempts: 4,
-  });
+function fixture(result: "success" | "refused" = "success") {
+  const provider = createNamedLiveProvider(testBrowserLimits().provider);
   const doc = markdownToYDoc("base");
   const content = doc.getText("sequence");
   const invalidated = new AbortController(),
@@ -87,55 +60,12 @@ function fixture(
   provider.subscribe(pulse);
   const serverReady = deferred<ReturnType<typeof createNamedLiveFrameSession>>();
   const clientReady = deferred<ReturnType<typeof provider.connect>>();
-  const sent: LiveFrame[] = [],
-    submitted: { deliveryId: string; updateDigest: string; updateBytes: Uint8Array }[] = [];
-  const initialBytes = encodeLiveFrameSync(
-    {
-      binding,
-      hostVector: Y.encodeStateVector(doc),
-      missingStateUpdate: Y.encodeStateAsUpdate(doc),
-    },
-    frames.receive,
-  );
-  const initialCredit =
-    encodeLiveFrame(
-      {
-        kind: "begin",
-        purpose: "initial-sync",
-        transferId: 1,
-        totalBytes: initialBytes.length,
-        digest: hash(initialBytes),
-        appliedThroughJournalCursor: 0,
-      },
-      1024,
-    ).length +
-    encodeLiveFrame({ kind: "chunk", transferId: 1, offset: 0, bytes: initialBytes }, 1024).length;
-  let latestCredit: Uint8Array | undefined;
+  const submitted: { deliveryId: string; updateDigest: string; updateBytes: Uint8Array }[] = [];
   let pull = deferred<NamedFrameAppliedUpdate>(),
     pulls = 0,
-    leased = 0,
     releases = 0,
     cursor = 0;
-  let stall: ((frame: LiveFrame) => boolean) | undefined,
-    stalled: ReturnType<typeof deferred<void>> | undefined;
-  let blockedOpen: ReturnType<typeof deferred<void>> | undefined,
-    blockedSubmit: ReturnType<typeof deferred<void>> | undefined;
-  const syncClosed = vi.fn(),
-    hostClosed = vi.fn();
-  const wait = async (
-    block: ReturnType<typeof deferred<void>> | undefined,
-    signal: AbortSignal,
-  ) => {
-    if (!block) return;
-    const aborted = () => block.reject(signal.reason);
-    signal.addEventListener("abort", aborted, { once: true });
-    try {
-      signal.throwIfAborted();
-      await block.promise;
-    } finally {
-      signal.removeEventListener("abort", aborted);
-    }
-  };
+  const hostClosed = vi.fn();
   const host: NamedFrameHostSession = {
     hostEpoch: parseHostEpoch(1),
     invalidated: invalidated.signal,
@@ -143,14 +73,13 @@ function fixture(
       invalidated.signal.throwIfAborted();
     },
     close: hostClosed,
-    async openSync(vector, signal) {
-      await wait(blockedOpen, signal);
+    async openSync(vector) {
       return {
         binding,
         hostVector: Y.encodeStateVector(doc),
         missingStateUpdate: Y.encodeStateAsUpdate(doc, vector),
         appliedThroughJournalCursor: cursor,
-        close: syncClosed,
+        close() {},
         async nextApplied(signal) {
           pulls++;
           pulse();
@@ -161,7 +90,6 @@ function fixture(
             signal.throwIfAborted();
             const value = await held.promise;
             pull = deferred();
-            leased++;
             pulse();
             let released = false;
             return {
@@ -169,7 +97,6 @@ function fixture(
               release() {
                 if (!released) {
                   released = true;
-                  leased--;
                   releases++;
                   pulse();
                 }
@@ -181,12 +108,10 @@ function fixture(
         },
       };
     },
-    async submit(input, signal): Promise<NamedFrameSubmissionResult> {
+    async submit(input): Promise<NamedFrameSubmissionResult> {
       submitted.push({ ...input, updateBytes: input.updateBytes.slice() });
       pulse();
-      await wait(blockedSubmit, signal);
       expect(hash(input.updateBytes)).toBe(input.updateDigest);
-      if (result === "retry") return { result, reason: "application-pending" };
       if (result === "refused") return { result, reason: "restore-fenced" };
       Y.applyUpdate(doc, input.updateBytes);
       return {
@@ -205,17 +130,7 @@ function fixture(
   const route = provider.connect({
     async send(bytes) {
       const server = await serverReady.promise;
-      if (limitCredit && decodeLiveFrame(bytes, 1024).kind === "credit") {
-        const first = !latestCredit;
-        latestCredit = bytes.slice();
-        if (first)
-          server.receive(
-            encodeLiveFrame(
-              { kind: "credit", grantedBytes: initialCredit, grantedFrames: 2 },
-              1024,
-            ),
-          );
-      } else server.receive(bytes);
+      server.receive(bytes);
       pulse();
     },
     close() {
@@ -226,22 +141,12 @@ function fixture(
   const server = createNamedLiveFrameSession({
     host,
     frames,
-    reserveBytes,
     transport: {
       async send(bytes) {
-        const frame = decodeLiveFrame(bytes, frames.receive.maxFrameBytes);
-        sent.push(frame);
-        if (stall?.(frame)) {
-          stalled = deferred();
-          pulse();
-          await stalled.promise;
-          stalled = undefined;
-        }
         await (await clientReady.promise).receive(bytes);
         pulse();
       },
       close() {
-        stalled?.resolve();
         route.disconnect();
         pulse();
       },
@@ -259,18 +164,11 @@ function fixture(
   return {
     provider,
     doc,
-    route,
     server,
     submitted,
-    sent,
     until,
-    invalidated,
-    syncClosed,
     hostClosed,
-    metrics: () => ({ pulls, leased, releases, stalled: !!stalled }),
-    accept() {
-      result = "success";
-    },
+    metrics: () => ({ pulls, releases }),
     edit(text: string) {
       const sequence = provider.doc.getText("sequence");
       sequence.insert(sequence.length, text);
@@ -279,23 +177,6 @@ function fixture(
       const vector = Y.encodeStateVector(doc);
       content.insert(content.length, text);
       pull.resolve({ journalCursor: ++cursor, updateBytes: Y.encodeStateAsUpdate(doc, vector) });
-    },
-    stall(predicate: (frame: LiveFrame) => boolean) {
-      stall = predicate;
-    },
-    release() {
-      stall = undefined;
-      stalled?.resolve();
-    },
-    grantCredit() {
-      limitCredit = false;
-      server.receive(latestCredit!);
-    },
-    blockOpen() {
-      blockedOpen = deferred();
-    },
-    blockSubmit() {
-      blockedSubmit = deferred();
     },
   };
 }

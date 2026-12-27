@@ -1,5 +1,7 @@
 import { execFile } from "node:child_process";
 import { realpath, statfs } from "node:fs/promises";
+import { posix } from "node:path";
+import { isInside } from "../security/pathContainment";
 
 // On a network share, the share's server, not dohc, decides who can read the
 // workspace's History. Only the root's path and its volume decide:
@@ -112,11 +114,6 @@ export async function onNetworkShare(
 
 // realpath names each folder with its real capitals, and mount lists them
 // that way, so names compare exactly.
-function within(path: string, folder: string): boolean {
-  const base = folder.replace(/\/$/u, "");
-  return path === base || path.startsWith(`${base}/`);
-}
-
 // mount lists each volume as "<device> on <folder> (<type>, <flags>)", and
 // flags one the kernel keeps on this computer "local", as the engine reads
 // it. The volume is the deepest folder holding the root. autofs only marks
@@ -126,7 +123,7 @@ function macVolumeIsLocal(root: string, listing: string): boolean {
   for (const line of listing.split("\n")) {
     const [, folder = "", flags = ""] = /^.* on (\/.*) \(([^()]*)\)$/u.exec(line) ?? [];
     const [type, ...rest] = flags.split(", ");
-    if (!folder || type === "autofs" || !within(root, folder)) continue;
+    if (!folder || type === "autofs" || !isInside(folder, root, posix)) continue;
     if (volume === null || folder.length >= volume.folder.length)
       volume = { folder, local: rest.includes("local") };
   }

@@ -12,13 +12,6 @@ const table = {
     result: z.object({ renamed: z.string() }),
     guard: "trusted-sender",
   },
-  forget: {
-    capabilityId: "notice.mark",
-    scope: "device",
-    channel: "desktop:test-forget",
-    payload: z.object({ name: z.string() }),
-    guard: "trusted-sender",
-  },
   readNote: {
     capabilityId: "file.read",
     scope: "workspace",
@@ -94,7 +87,6 @@ function spies() {
     rename: vi.fn<OperationHandlers<typeof table, Event>["rename"]>(({ name }) => ({
       renamed: name,
     })),
-    forget: vi.fn<OperationHandlers<typeof table, Event>["forget"]>(),
     readNote: vi.fn<OperationHandlers<typeof table, Event>["readNote"]>(() => ({ text: "note" })),
   };
 }

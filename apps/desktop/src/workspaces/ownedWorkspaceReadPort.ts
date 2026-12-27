@@ -22,7 +22,6 @@ export interface OwnedWorkspaceReadPortInput {
 
 /** What a search over the owned workspace may read and return. */
 export interface OwnedWorkspaceSearchView {
-  includeGlob?: string;
   allowPath(path: string): boolean;
   // null means every path belongs to the local workspace, so callers do not
   // need an owner listing to filter a full-workspace search.
@@ -39,31 +38,13 @@ export interface OwnedWorkspaceLookup {
 export interface OwnedWorkspaceReadPort {
   listFiles(scope?: WorkspaceFileListingScope): Promise<WorkspacePathListing>;
   prepareLookup(): Promise<OwnedWorkspaceLookup>;
-  prepareSearch(path?: string): Promise<OwnedWorkspaceSearchView>;
+  prepareSearch(): Promise<OwnedWorkspaceSearchView>;
 }
 
 function isAtOrBelowPrefix(path: string, prefix: string): boolean {
   const comparedPath = workspacePathKey(path);
   const comparedPrefix = workspacePathKey(prefix);
   return comparedPath === comparedPrefix || comparedPath.startsWith(`${comparedPrefix}/`);
-}
-
-function literalGlob(path: string): string {
-  return path.replace(/([*?[\]{}!\\])/g, "\\$1");
-}
-
-function includeGlobForOwnerListing(
-  listed: Pick<WorkspacePathListing, "files" | "folders">,
-  requestedPath: string | undefined,
-): string | undefined {
-  if (requestedPath === undefined) return undefined;
-  const requestedKey = workspacePathKey(requestedPath);
-  const file = listed.files.find((entry) => workspacePathKey(entry.path) === requestedKey);
-  if (file) return literalGlob(file.path);
-  const folder = (listed.folders ?? []).find(
-    (candidate) => workspacePathKey(candidate) === requestedKey,
-  );
-  return `${literalGlob(folder ?? requestedPath)}/**`;
 }
 
 export function createOwnedWorkspaceReadPort(
@@ -100,16 +81,14 @@ export function createOwnedWorkspaceReadPort(
   return {
     listFiles: input.listFiles,
     prepareLookup,
-    async prepareSearch(requestedPath): Promise<OwnedWorkspaceSearchView> {
-      if (!input.hasShareState && requestedPath === undefined) {
+    async prepareSearch(): Promise<OwnedWorkspaceSearchView> {
+      if (!input.hasShareState) {
         return { listing: null, allowPath: () => true };
       }
       const listed = await (await prepareLookup()).listFiles();
       const allowed = new Set(listed.files.map((file) => workspacePathKey(file.path)));
-      const includeGlob = includeGlobForOwnerListing(listed, requestedPath);
       return {
         listing: listed,
-        ...(includeGlob !== undefined ? { includeGlob } : {}),
         allowPath: (path) => allowed.has(workspacePathKey(path)),
       };
     },

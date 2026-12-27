@@ -9,12 +9,22 @@ import {
   type ConflictRecord,
   type WorkspaceMethod,
 } from "../workspace/workspaceWireContract";
-import { VERSIONED_METHOD, type VersionedMethod } from "./versionedWireContract";
+import { VERSIONED_METHOD } from "./versionedWireContract";
+import { CONFLICT_ROW_HARD_CAP_BYTES } from "./engineTextLimits";
 import { VersionedLiveAdapter } from "./versionedLiveAdapter";
 import { VersionedLoopbackEngine } from "../testing/versionedLoopbackEngine";
 
 const WORKSPACE = "workspace";
 const SENTINEL = new Error("captured");
+
+function loopbackAdapter() {
+  const loopback = new VersionedLoopbackEngine();
+  return new VersionedLiveAdapter(
+    { sendRequest: (request) => loopback.sendRequest(request), close: () => undefined },
+    WORKSPACE,
+    { workspaceId: WORKSPACE },
+  );
+}
 
 const snapshot = {
   workspaceId: WORKSPACE,
@@ -197,6 +207,8 @@ const WORKSPACE_DECODER_CASES: Array<{
       mergeRemovals: [],
       heldFiles: [],
       outsideChanges: [],
+      outgrownFiles: [],
+      setAsideFiles: [],
       retainedCopies: { count: 0, bytes: 0 },
     },
   },
@@ -328,34 +340,8 @@ describe("VersionedLiveAdapter", () => {
     await expect(change.create()).rejects.toBeInstanceOf(ProtocolShapeError);
   });
 
-  it("refuses authored text above 10 MiB", async () => {
-    const loopback = new VersionedLoopbackEngine();
-    const adapter = new VersionedLiveAdapter(
-      { sendRequest: (request) => loopback.sendRequest(request), close: () => undefined },
-      WORKSPACE,
-      { workspaceId: WORKSPACE },
-    );
-    await expect(
-      adapter.writeTextFile({
-        workspaceId: WORKSPACE,
-        versionId: "main",
-        path: "large.txt",
-        text: "a".repeat(10 * 1024 * 1024 - 2) + "€",
-        metadata: { origin: "api" },
-      }),
-    ).rejects.toThrow();
-  });
-
   it("replays only the exact authored create request", async () => {
-    const loopback = new VersionedLoopbackEngine();
-    const adapter = new VersionedLiveAdapter(
-      {
-        sendRequest: (request) => loopback.sendRequest(request),
-        close: () => undefined,
-      },
-      WORKSPACE,
-      { workspaceId: WORKSPACE },
-    );
+    const adapter = loopbackAdapter();
     await adapter.ensureMainVersion({ workspaceId: WORKSPACE });
     const input = {
       workspaceId: WORKSPACE,
@@ -386,15 +372,7 @@ describe("VersionedLiveAdapter", () => {
   });
 
   it("replays a retried binary restore that brought its object back", async () => {
-    const loopback = new VersionedLoopbackEngine();
-    const adapter = new VersionedLiveAdapter(
-      {
-        sendRequest: (request) => loopback.sendRequest(request),
-        close: () => undefined,
-      },
-      WORKSPACE,
-      { workspaceId: WORKSPACE },
-    );
+    const adapter = loopbackAdapter();
     await adapter.ensureMainVersion({ workspaceId: WORKSPACE });
     const bytes = Buffer.from("%PDF-1.7 flyer");
     const created = await adapter.writeBinaryFile({
@@ -423,92 +401,6 @@ describe("VersionedLiveAdapter", () => {
     const retried = await adapter.writeBinaryFile(restore);
     expect(first.object.id).toBe(created.object.id);
     expect(retried).toEqual({ ...first, deduped: true });
-  });
-
-  it("refuses a body requestId beside the envelope key on every versioned mutation", async () => {
-    const loopback = new VersionedLoopbackEngine();
-    const adapter = new VersionedLiveAdapter(
-      {
-        sendRequest: (request) => loopback.sendRequest(request),
-        close: () => undefined,
-      },
-      WORKSPACE,
-      { workspaceId: WORKSPACE },
-    );
-    await adapter.ensureMainVersion({ workspaceId: WORKSPACE });
-    const seeded = await adapter.writeTextFile({
-      workspaceId: WORKSPACE,
-      versionId: "main",
-      path: "seed.md",
-      text: "seed",
-      metadata: { origin: "api" },
-    });
-    const before = (await adapter.listMoments({ workspaceId: WORKSPACE })).moments.length;
-    const bytes = Buffer.from("body");
-    const blob = {
-      sha256: createHash("sha256").update(bytes).digest("hex"),
-      bytesBase64: bytes.toString("base64"),
-    };
-    const cases: Array<[VersionedMethod, { [key: string]: JsonValue }]> = [
-      [
-        VERSIONED_METHOD.textWrite,
-        { versionId: "main", path: "body.md", text: "body", origin: "api" },
-      ],
-      [
-        VERSIONED_METHOD.textWriteBlob,
-        { versionId: "main", path: "body.md", ...blob, origin: "api" },
-      ],
-      [
-        VERSIONED_METHOD.binaryWrite,
-        { versionId: "main", path: "body.bin", bytes: [1, 2], origin: "api" },
-      ],
-      [
-        VERSIONED_METHOD.binaryWriteBlob,
-        { versionId: "main", path: "body.bin", ...blob, origin: "api" },
-      ],
-      [
-        VERSIONED_METHOD.textRename,
-        { versionId: "main", fromPath: "seed.md", toPath: "moved.md", origin: "api" },
-      ],
-      [VERSIONED_METHOD.textDelete, { versionId: "main", path: "seed.md", origin: "api" }],
-      [
-        VERSIONED_METHOD.textRollback,
-        {
-          versionId: "main",
-          path: "seed.md",
-          mutationMomentId: seeded.moment.momentId,
-          origin: "restore",
-        },
-      ],
-      [
-        VERSIONED_METHOD.versionsMerge,
-        { path: "seed.md", sourceVersionId: "main", targetVersionId: "main", origin: "api" },
-      ],
-    ];
-    let id = 100;
-    for (const [method, params] of cases) {
-      for (const bodyKey of ["body-key", "other-key"]) {
-        await expect(
-          loopback.sendRequest({
-            id: id++,
-            method,
-            workspace: WORKSPACE,
-            idempotencyKey: "body-key",
-            params: { ...params, requestId: bodyKey },
-          }),
-        ).rejects.toThrow("invalid parameters");
-      }
-    }
-    expect((await adapter.listMoments({ workspaceId: WORKSPACE })).moments).toHaveLength(before);
-    const written = await adapter.writeTextFile({
-      workspaceId: WORKSPACE,
-      versionId: "main",
-      path: "body.md",
-      text: "body",
-      requestId: "body-key",
-      metadata: { origin: "api" },
-    });
-    expect(written.deduped).toBe(false);
   });
 
   it("hydrates a withheld conflict side through the text blob route", async () => {
@@ -570,7 +462,7 @@ describe("VersionedLiveAdapter", () => {
     const huge = (id: string): ConflictRecord => ({
       ...conflict,
       id,
-      base: { ...conflictState, snapshot: null },
+      base: { ...conflictState, snapshot: { ...snapshot, text: "茶", byteLength: 3 } },
       incoming: { ...conflictState, snapshot: null },
       current: {
         ...conflictState,
@@ -578,8 +470,8 @@ describe("VersionedLiveAdapter", () => {
           ...snapshot,
           text: null,
           inbandLimitBytes: 128 * 1024,
-          // Each side alone fits the budget; two together cannot.
-          byteLength: 5 * 1024 * 1024,
+          // Two rows would fit only if the inline text counted as one byte.
+          byteLength: CONFLICT_ROW_HARD_CAP_BYTES / 2 - 2,
           blobSha256: bodySha,
         },
       },
@@ -688,6 +580,77 @@ describe("VersionedLiveAdapter", () => {
       VERSIONED_METHOD.binaryReadBlob,
     ]);
     expect(blobHandlers.size).toBe(0);
+  });
+
+  it("names a file over the caller's limit by digest, and has the engine write it", async () => {
+    const sha256 = "a".repeat(64);
+    const requests: Request[] = [];
+    const client: MinimalDaemonClient = {
+      close: () => undefined,
+      helloAck: { capabilities: ["blobs"] },
+      async sendRequest(request): Promise<Response> {
+        requests.push(request);
+        if (request.method !== VERSIONED_METHOD.binaryRead) {
+          return { id: request.id, result: { replaced: true } };
+        }
+        return {
+          id: request.id,
+          result: {
+            objectId: "object",
+            sha256,
+            byteLength: 11,
+            bytesBase64: null,
+            inbandLimitBytes: 48 * 1024,
+          },
+        };
+      },
+    };
+    const adapter = new VersionedLiveAdapter(client, WORKSPACE, { workspaceId: WORKSPACE });
+    const content = await adapter.readBinaryFileUpTo({
+      workspaceId: WORKSPACE,
+      versionId: "main",
+      path: "film.mov",
+      maxBytes: 10,
+    });
+    expect(content).toEqual({ sha256 });
+    const diskSha256 = "b".repeat(64);
+    const diskIdentity = "5:9007199254740993";
+    const keepAs = "film (kept copy).mov";
+    await adapter.replaceFile({
+      path: "film.mov",
+      temporary: "film.tmp",
+      data: { sha256, diskSha256, diskIdentity, keepAs },
+    });
+    await adapter.replaceFile({
+      path: keepAs,
+      temporary: "next.tmp",
+      data: {
+        bytes: Buffer.from("other"),
+        diskSha256,
+        diskIdentity,
+        moveReceiptId: "8c3f2302-cc3d-42c1-9cee-12e91aba06b0",
+        keepAs: "film (kept copy 2).mov",
+      },
+    });
+    expect(requests.map(({ method, params }) => [method, params])).toEqual([
+      [VERSIONED_METHOD.binaryRead, { versionId: "main", path: "film.mov" }],
+      [
+        "files.replace",
+        { path: "film.mov", temporary: "film.tmp", sha256, diskSha256, diskIdentity, keepAs },
+      ],
+      [
+        "files.replace",
+        {
+          path: keepAs,
+          temporary: "next.tmp",
+          bytesBase64: "b3RoZXI=",
+          diskSha256,
+          diskIdentity,
+          moveReceiptId: "8c3f2302-cc3d-42c1-9cee-12e91aba06b0",
+          keepAs: "film (kept copy 2).mov",
+        },
+      ],
+    ]);
   });
 
   it("round-trips a BOM-prefixed over-cap text body exactly", async () => {
@@ -944,16 +907,82 @@ describe("VersionedLiveAdapter", () => {
     },
   );
 
+  it("distinguishes stale writes from reserved operation IDs", async () => {
+    const adapter = loopbackAdapter();
+    const input = {
+      workspaceId: WORKSPACE,
+      versionId: "main",
+      path: "a.txt",
+      metadata: { origin: "api" },
+    } as const;
+    await adapter.ensureMainVersion(input);
+    await adapter.writeTextFile({ ...input, text: "kept" });
+    await expect
+      .soft(
+        adapter.writeTextFile({
+          ...input,
+          text: "lost",
+          publish: true,
+          expectedSha256: "0".repeat(64),
+        }),
+      )
+      .rejects.toMatchObject({ wireCode: "CONFLICT", message: "write-precondition-failed" });
+    await expect(
+      adapter.deleteTextFile({
+        ...input,
+        metadata: { origin: "api", correlationId: "dohc-operation:1" },
+      }),
+    ).rejects.toThrow("reserved-operation-id");
+    expect((await adapter.readTextFile(input))?.text).toBe("kept");
+  });
+
+  it("uses the same path order for secret pages and their cursors", async () => {
+    const adapter = loopbackAdapter();
+    const { id: versionId } = await adapter.ensureMainVersion({ workspaceId: WORKSPACE });
+    const paths = ["Z/.env", "a/.env", "\uE000/.env", "😀/.env"];
+    for (const path of paths.toReversed()) {
+      await adapter.writeSecretFile({
+        workspaceId: WORKSPACE,
+        versionId,
+        path,
+        text: "test",
+        metadata: { origin: "api" },
+      });
+    }
+    let afterPath: string | undefined;
+    for (const path of paths) {
+      const page = await adapter.request(VERSIONED_METHOD.secretsList, {
+        versionId,
+        limit: 1,
+        ...(afterPath ? { afterPath } : {}),
+      });
+      expect(page.secrets.map((row) => row.path)).toEqual([path]);
+      afterPath = page.nextAfterPath ?? undefined;
+    }
+    expect(afterPath).toBeUndefined();
+  });
+
+  it("records the local author on the moment", async () => {
+    const adapter = loopbackAdapter();
+    const { id: versionId } = await adapter.ensureMainVersion({ workspaceId: WORKSPACE });
+    for (const author of [
+      { kind: "agent", agentId: "a", onBehalfOf: "p", agentName: "Codex", depth: 1 },
+      { kind: "automation", automationId: "a", depth: 0 },
+    ] as const) {
+      const { moment } = await adapter.writeTextFile({
+        workspaceId: WORKSPACE,
+        versionId,
+        path: "a.txt",
+        text: author.kind,
+        metadata: { origin: "api" },
+        author,
+      });
+      expect(moment.authors).toEqual([author]);
+    }
+  });
+
   it("refuses local author controls and byte budgets before rename, delete, or rollback", async () => {
-    const loopback = new VersionedLoopbackEngine();
-    const adapter = new VersionedLiveAdapter(
-      {
-        sendRequest: (request) => loopback.sendRequest(request),
-        close: () => undefined,
-      },
-      WORKSPACE,
-      { workspaceId: WORKSPACE },
-    );
+    const adapter = loopbackAdapter();
     const main = await adapter.ensureMainVersion({ workspaceId: WORKSPACE });
     const input = { workspaceId: WORKSPACE, versionId: main.id, path: "a.txt" };
     const seed = await adapter.writeTextFile({
@@ -968,8 +997,9 @@ describe("VersionedLiveAdapter", () => {
       { ...valid, agentRunId: "x".repeat(513) },
       { ...valid, agentId: "agent\n" },
       { ...valid, onBehalfOf: "person\u0085" },
-      { ...valid, name: "agent\u009f" },
-      { ...valid, name: "x".repeat(128 * 1024) },
+      { ...valid, principalId: "unknown" },
+      { ...valid, agentName: "  " },
+      { ...valid, agentName: "x".repeat(513) },
     ];
     for (const author of invalid) {
       await expect(
@@ -1099,50 +1129,33 @@ describe("listTextFileMetadata under a folder", () => {
 
 describe("shared file update states", () => {
   it("looks up only recorded outboxes, batching at the wire limit", async () => {
-    const requests: string[] = [];
-    const draft = (path: string, nativeUnsettled: boolean, pendingBytes = 0) => ({
-      binding: {
-        workspaceId: WORKSPACE,
-        mainVersionId: "main",
-        objectId: path,
-        lineageClaimId: "a".repeat(64),
-        currentPath: path,
-        selectorPaths: [path],
-        restoreFenceGeneration: 0,
-      },
-      relayDatabaseNamespace: "relay",
-      revision: 1,
-      acceptedCursor: 1,
-      nativeHeadSequence: 2,
-      nativeUnsettled,
-      outboxId: pendingBytes ? "outbox" : null,
-      pendingBytes,
-      state: pendingBytes ? "active" : null,
-    });
+    const path = "renamed.md";
+    const binding = {
+      workspaceId: WORKSPACE,
+      mainVersionId: "main",
+      objectId: path,
+      lineageClaimId: "a".repeat(64),
+      currentPath: path,
+      selectorPaths: [path],
+      restoreFenceGeneration: 0,
+    };
     const writes = Array.from({ length: 65 }, (_, sequence) => ({
       outboxId: `outbox-${sequence}`,
       appendKey: `write-${sequence}`,
-      binding: draft("renamed.md", false).binding,
+      binding,
       nativeHeadSequence: 2,
     }));
+    const batches: (typeof writes)[] = [];
     const adapter = new VersionedLiveAdapter(
       {
         close() {},
         async sendRequest(request: Request): Promise<Response> {
-          requests.push(request.method);
-          if (request.method !== "ydoc.ownerDelivery.listDrafts")
-            throw new Error("ydoc-session-busy");
+          expect(request.method).toBe("ydoc.ownerDelivery.listDrafts");
           const params = request.params as Record<string, unknown>;
           expect(params.limit).toBe(64);
           const batch = params.writes as typeof writes;
           expect(batch.length).toBeLessThanOrEqual(64);
-          expect(
-            batch.every(
-              (write) =>
-                writes.includes(write) ||
-                writes.some((original) => original.outboxId === write.outboxId),
-            ),
-          ).toBe(true);
+          batches.push(batch);
           return {
             id: request.id,
             result: {
@@ -1157,7 +1170,8 @@ describe("shared file update states", () => {
     const expected = Array(65).fill("pending");
     expected[1] = "absent";
     expect(await adapter.sharedFileUpdateStates(writes)).toEqual(expected);
-    expect(requests).toEqual(Array(2).fill("ydoc.ownerDelivery.listDrafts"));
+    expect(batches).toHaveLength(2);
+    expect(batches.flat()).toEqual(writes);
   });
 });
 

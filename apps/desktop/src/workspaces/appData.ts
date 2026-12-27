@@ -185,7 +185,7 @@ export function watchedRequest(
   const look = (publicationId: string, authorityRevision: number) =>
     (next ??= looking.then(() => {
       next = null;
-      const files = collectionFiles!(publicationId, authorityRevision, undefined);
+      const files = collectionFiles!(publicationId, authorityRevision);
       looking = files.catch(() => {});
       return files;
     }));

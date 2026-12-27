@@ -1,5 +1,5 @@
 import { ISLAND_APP_ROOT } from "../ipc/bridgeConstants";
-import { createHash } from "node:crypto";
+import { sha256Hex } from "@dohc/workspace-core/hash";
 import { readFile } from "node:fs/promises";
 import { join } from "node:path";
 import { isDeepStrictEqual } from "node:util";
@@ -30,8 +30,6 @@ export interface IslandWrite {
   before: Uint8Array | undefined;
 }
 
-/** The island folder's files that are dohc's bookkeeping, not the island. Play and Add leave them out. */
-export const ISLAND_BOOKKEEPING = new Set(["releases.json", "migrations"]);
 const WORLD = "world.json";
 export const UNRECOGNIZED =
   "This island's Collection rules didn't come from this version of dohc, so dohc can't tell what changed. Update dohc, or play a new island.";
@@ -40,17 +38,16 @@ export const CRATE_OPEN =
 const INVALID_WORLD =
   "world.json isn't valid JSON, so dohc can't keep your words. Fix it, or restore it from History, then update.";
 
-const sha256 = (data: string | Uint8Array) => createHash("sha256").update(data).digest("hex");
 /** SHA-256 of a file's text with CRLF read as LF, so a copy saved on Windows still matches. */
 export const islandFileHash = (bytes: Uint8Array) =>
-  sha256(Buffer.from(bytes).toString("utf8").replaceAll("\r\n", "\n"));
+  sha256Hex(Buffer.from(bytes).toString("utf8").replaceAll("\r\n", "\n"));
 /** A Collection's rules, without its revision number, which counts this workspace's approvals. */
 export const collectionKey = (revision: {
   definitionSha256: string;
   schemaSha256: string;
   operationsSha256: string;
 }) =>
-  sha256(
+  sha256Hex(
     JSON.stringify([revision.definitionSha256, revision.schemaSha256, revision.operationsSha256]),
   );
 
@@ -251,7 +248,7 @@ export function createIslandUpdate<Operation extends { workspace: { rootPath: st
     if (plan.migration) {
       const bytes = Buffer.from(plan.migration);
       const before = await readOptional(join(island, migrationPath));
-      if (!before || sha256(before) !== sha256(bytes))
+      if (!before || sha256Hex(before) !== sha256Hex(bytes))
         writes.push({ path: migrationPath, bytes, before });
     }
     if (writes.length) await deps.write(operation, writes);
@@ -264,18 +261,15 @@ export function createIslandUpdate<Operation extends { workspace: { rootPath: st
   };
 }
 
-type IslandWorkspace = { shareView?: unknown; remote?: unknown; pausedRemote?: unknown };
-
 export type IslandUpdateChecks<Operation> = {
   appCompilerRefusal(): Promise<string | undefined>;
   activeVersion(operation: Operation): Promise<string>;
 };
 
 /** Why Workshop Island can't be updated in this workspace now, or undefined when it can. */
-export async function workshopIslandUpdateRefusal<Operation extends { workspace: IslandWorkspace }>(
-  deps: IslandUpdateChecks<Operation>,
-  operation: Operation,
-): Promise<string | undefined> {
+export async function workshopIslandUpdateRefusal<
+  Operation extends { workspace: { shareView?: unknown } },
+>(deps: IslandUpdateChecks<Operation>, operation: Operation): Promise<string | undefined> {
   if ((await deps.appCompilerRefusal()) !== undefined)
     return "Workshop Island needs local apps, which this computer can't run.";
   const { workspace } = operation;

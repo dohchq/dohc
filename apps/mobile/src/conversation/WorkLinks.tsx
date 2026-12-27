@@ -1,3 +1,4 @@
+import { threadRoute } from "../workspace/threadRoute";
 import { chatWords } from "@dohc/interface-words/notices";
 import { workspaceWords } from "@dohc/interface-words/workspace";
 import { useRouter } from "expo-router";
@@ -125,15 +126,13 @@ function Destination({
         params: { id: destination.datasetId, table: destination.tableId },
       });
     else
-      router.push({
-        pathname: "/chat/[id]",
-        params: {
-          id: destination.threadId,
-          thread: "1",
-          ...(data ? { workspace: data.workspaceId } : {}),
-          ...(destination.messageId ? { message: destination.messageId } : {}),
-        },
-      });
+      router.push(
+        threadRoute(
+          data?.workspaceId ?? null,
+          destination.threadId,
+          destination.messageId ? { message: destination.messageId } : {},
+        ),
+      );
   };
   return (
     <Text

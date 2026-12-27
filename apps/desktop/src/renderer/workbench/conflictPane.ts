@@ -23,28 +23,14 @@ import { exceedsUtf8Bytes, utf8ByteLength } from "../../workspaces/workspaceText
 /// broken only by those is one line to the line window, and the character
 /// window holds it. Measure in the renderer before adding another boundary.
 ///
-/// Both windows sit above the 99th-percentile document (4,414 lines and
-/// 174,756 characters) in this repository's tracked text, which
-/// conflictPane.measure.test.ts measures. A body past either bound shows its
-/// first window and a count of what is held back, and `Show more` reaches the
-/// rest.
-///
-/// That corpus holds no line wider than the character window, so it says
-/// nothing about the mid-line cut below. The unit tests carry that shape.
+/// In the repository's tracked text, the measured 99th percentile was
+/// 4,414 lines and 174,756 characters.
+/// Show more reveals the rest of a longer document.
 export const CONFLICT_PREVIEW_MAX_CHARS = 200_000;
 export const CONFLICT_PREVIEW_MAX_LINES = 5_000;
 
+// The largest document in the measured corpus occupied 496,029 UTF-8 bytes.
 export const CONFLICT_COMBINED_EDIT_MAX_BYTES = 1024 * 1024;
-
-/// The largest document in the measured corpus, in UTF-8 bytes: the healthy
-/// maximum the bound above has to clear. Bytes, because that is the unit the
-/// bound is enforced in; a 400,000-character CJK document is about 1.2 MiB and
-/// this surface refuses it, which `engineTextLimits.test.ts` pins.
-///
-/// A snapshot, re-read by conflictPane.measure.test.ts, which prints the
-/// current corpus every run. When it passes the bound, re-measure both rather
-/// than nudging this number.
-export const CONFLICT_HEALTHY_DOCUMENT_MAX_BYTES = 496_029;
 
 type ConflictPreview = {
   text: string;
@@ -109,11 +95,6 @@ function isHighSurrogate(code: number): boolean {
 type CombinedChange = { accepted: true; text: string } | { accepted: false; refusedBytes: number };
 
 /// The decision behind every keystroke in the combine textarea.
-///
-/// Exported as a pure function so the thing that runs per keystroke is one
-/// piece of code with one set of tests — and so the browser benchmark in
-/// conflictPane.measure.test.ts can drive the shipping decision rather than a
-/// copy of it that could quietly disagree.
 export function applyCombinedChange(next: string): CombinedChange {
   if (exceedsUtf8Bytes(next, CONFLICT_COMBINED_EDIT_MAX_BYTES)) {
     // One walk of the refused body, paid on a body that cannot be applied.

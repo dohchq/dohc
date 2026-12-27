@@ -35,14 +35,10 @@ export interface Message {
   readonly holds: (island: Island, open: Thing, brought: (thing: Thing) => boolean) => boolean;
 }
 
-// Where an answer is brought to. Keep in step with ANSWERED in operations.js.
-export const ANSWERED: readonly string[] = ["ledge", "nest", ...FLOORS];
-
 const onRock = (island: Island, test: (thing: Thing) => boolean) =>
   [...island.at("ledge"), ...island.at("nest")].some(test);
 const named = (island: Island, name: string) => (thing: Thing) =>
   kindOf(island.world, thing.word).name === name;
-const fed = (island: Island) => island.at("ledge").some((thing) => island.is(thing, "tasty"));
 
 export const MESSAGES: readonly Message[] = [
   {
@@ -71,7 +67,7 @@ export const MESSAGES: readonly Message[] = [
     rock: true,
     par: 3,
     holds: (island, _open, brought) =>
-      onRock(island, (t) => brought(t) && island.is(t, "hot")) && fed(island),
+      onRock(island, (t) => brought(t) && island.is(t, "hot")) && island.gullFed,
   },
   {
     text: "Send this bottle back to Gull Rock.",

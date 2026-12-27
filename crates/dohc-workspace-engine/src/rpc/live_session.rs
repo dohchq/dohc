@@ -153,7 +153,7 @@ impl LiveSessions {
         Ok(())
     }
 
-    /// Record the sha a settle outside a session operation wrote.
+    /// Record the file digest if the session is still open.
     pub(super) fn record_settled(&self, session_id: &str, sha256: String) {
         if let Some(session) = self.map().get_mut(session_id) {
             session.last_settled_sha = Some(sha256);
@@ -511,29 +511,6 @@ fn scene_seed_materialization_error(materialization: YdocSeedMaterialization) ->
     )
 }
 
-/// Keep scene-open exclusion owned by the detached completion: a queued
-/// actor command still runs after its caller is dropped. The request
-/// waits for it, since materialization ignores cancellation once queued.
-async fn complete_scene_seed_materialization<Held: Send + 'static>(
-    materialization: impl std::future::Future<Output = Result<YdocSeedMaterialization, RuntimeError>>
-    + Send
-    + 'static,
-    held: Held,
-) -> Result<(YdocSeedMaterialization, Held), WireError> {
-    let (materialization, held) = tokio::spawn(async move {
-        let materialization = materialization.await;
-        (materialization, held)
-    })
-    .await
-    .map_err(|_| {
-        WireError::new(
-            ErrorCode::Internal,
-            "ydoc scene asset materialization task failed",
-        )
-    })?;
-    Ok((materialization.map_err(map_runtime)?, held))
-}
-
 impl EngineService {
     /// Wait for the workspace's turn at its live sessions.
     pub(super) async fn session_turn(
@@ -883,8 +860,11 @@ impl EngineService {
         let workspace_id = open.workspace_id.clone();
         let self_writes = Arc::new(self.self_writes.scoped(&open.root));
         let now_ms = now_ms()?;
-        let materialization = async move {
-            actor
+        // A queued actor command ignores cancellation. Let the spawned task
+        // own the turn and any lease until the write finishes, even if the
+        // caller drops the request while waiting for the task.
+        let (materialization, held) = tokio::spawn(async move {
+            let materialization = actor
                 .ydoc_materialize_scene_seed_assets(
                     root,
                     workspace_id,
@@ -892,10 +872,17 @@ impl EngineService {
                     self_writes,
                     now_ms,
                 )
-                .await
-        };
-        let (materialization, held) =
-            complete_scene_seed_materialization(materialization, held).await?;
+                .await;
+            (materialization, held)
+        })
+        .await
+        .map_err(|_| {
+            WireError::new(
+                ErrorCode::Internal,
+                "ydoc scene asset materialization task failed",
+            )
+        })?;
+        let materialization = materialization.map_err(map_runtime)?;
         if !materialization.materialized {
             return Err(scene_seed_materialization_error(materialization));
         }
@@ -1226,48 +1213,24 @@ impl EngineService {
         cancellation: &OperationCancellation,
     ) -> Result<YdocSettlement, WireError> {
         let (open, session) = self.ydoc_session(Some(&turn.handle), session_id)?;
-        let settled = open
-            .actor
-            .ydoc_settle(
-                open.root.clone(),
-                session.key.clone(),
-                session.path.clone(),
-                session.content_kind,
-                session.lineage_claim_id.clone(),
-                session.open_head_sha.clone(),
-                session_id.to_owned(),
-                Arc::new(self.self_writes.scoped(&open.root)),
-                now_ms()?,
-                Arc::new(NoFaults),
-                cancellation.token(),
-                session.restore_generation,
-                session.conversion_consent,
-            )
-            .await
-            .map_err(map_runtime)?;
-        let settled = match settled {
-            YdocSettleOutcome::Settled(settlement) => *settlement,
-            // A distinct wire message the client acts on: remote edits
-            // drained under this session's lease mean the client's doc is
-            // behind — it must resync (which returns the full drained
-            // state) and settle again.
-            YdocSettleOutcome::RemoteUpdatesPending { .. } => {
-                if session.owner_draft.is_none() && session.restore_generation.is_none() {
-                    self.write_owed(&open, session.key, "settle").await;
-                }
-                return Err(WireError::new(
-                    ErrorCode::InvalidParams,
-                    "ydoc-remote-updates-pending",
-                ));
-            }
-        };
-        if settled.collection_reconcile_required {
-            open.request_collection_reconcile();
+        let settled = settle_once(
+            &self.sessions,
+            &self.self_writes,
+            &open,
+            session_id,
+            &session,
+            session.open_head_sha.clone(),
+            cancellation.token(),
+        )
+        .await?;
+        if let Some(settled) = settled {
+            return Ok(*settled);
         }
-        if let Some(session) = self.sessions.map().get_mut(session_id) {
-            session.last_settled_sha = Some(settled.sha256.clone());
+        // The editor must resync to pick up the drained edits before retrying.
+        if session.owner_draft.is_none() && session.restore_generation.is_none() {
+            self.write_owed(&open, session.key, "settle").await;
         }
-        Ok(settled)
+        Err(remote_updates_pending())
     }
 
     /// Bring the session's editor up to the note's stored state: the drained
@@ -1635,10 +1598,30 @@ pub(super) async fn settle_for_fence(
     if session.lineage_absent && session.first_update_pending {
         return Ok(());
     }
-    match settle_fence_once(sessions, self_writes, turn, session_id, &session, token).await {
+    let settle = async |session: &YdocSessionView| {
+        // A fence uses the latest settlement, falling back to the head at open.
+        let preimage = session
+            .last_settled_sha
+            .as_ref()
+            .or(session.open_head_sha.as_ref())
+            .cloned();
+        settle_once(
+            sessions,
+            self_writes,
+            &turn.open,
+            session_id,
+            session,
+            preimage,
+            token.clone(),
+        )
+        .await?
+        .map(|_| ())
+        .ok_or_else(remote_updates_pending)
+    };
+    match settle(&session).await {
         Err(error) if error.message == "ydoc-remote-updates-pending" => {
             let refreshed = session_view(sessions, &turn.handle, session_id)?;
-            settle_fence_once(sessions, self_writes, turn, session_id, &refreshed, token).await
+            settle(&refreshed).await
         }
         settled => settled,
     }
@@ -1753,15 +1736,17 @@ async fn close_taken_session(
     Err(failure)
 }
 
-async fn settle_fence_once(
+/// A missing settlement means remote edits drained under the session's lease.
+/// The caller decides whether to replay owed writes or retry the settle.
+async fn settle_once(
     sessions: &LiveSessions,
     self_writes: &SelfWriteSuppression,
-    turn: &SessionTurn,
+    open: &OpenWorkspace,
     session_id: &str,
     session: &YdocSessionView,
-    token: &CancellationToken,
-) -> Result<(), WireError> {
-    let open = &turn.open;
+    preimage: Option<String>,
+    token: CancellationToken,
+) -> Result<Option<Box<YdocSettlement>>, WireError> {
     let settled = open
         .actor
         .ydoc_settle(
@@ -1770,43 +1755,29 @@ async fn settle_fence_once(
             session.path.clone(),
             session.content_kind,
             session.lineage_claim_id.clone(),
-            settle_preimage(&session.last_settled_sha, &session.open_head_sha),
+            preimage,
             session_id.to_owned(),
             Arc::new(self_writes.scoped(&open.root)),
             now_ms()?,
             Arc::new(NoFaults),
-            token.clone(),
+            token,
             session.restore_generation,
             session.conversion_consent.clone(),
         )
         .await
-        .map_err(map_runtime)?;
-    let settled = match settled {
-        YdocSettleOutcome::Settled(settlement) => *settlement,
-        YdocSettleOutcome::RemoteUpdatesPending { .. } => {
-            // The fence's caller retries the settle.
-            return Err(WireError::new(
-                ErrorCode::InvalidParams,
-                "ydoc-remote-updates-pending",
-            ));
+        .map_err(map_runtime)?
+        .settled();
+    if let Some(settled) = &settled {
+        if settled.collection_reconcile_required {
+            open.request_collection_reconcile();
         }
-    };
-    if settled.collection_reconcile_required {
-        open.request_collection_reconcile();
+        sessions.record_settled(session_id, settled.sha256.clone());
     }
-    if let Some(session) = sessions.map().get_mut(session_id) {
-        session.last_settled_sha = Some(settled.sha256);
-    }
-    Ok(())
+    Ok(settled)
 }
 
-/// The file digest a fence's settle starts from: the session's latest
-/// settlement, or the head it opened on.
-fn settle_preimage(
-    last_settled_sha: &Option<String>,
-    open_head_sha: &Option<String>,
-) -> Option<String> {
-    last_settled_sha.clone().or_else(|| open_head_sha.clone())
+fn remote_updates_pending() -> WireError {
+    WireError::new(ErrorCode::InvalidParams, "ydoc-remote-updates-pending")
 }
 
 /// The author settle a record queued. It waits for the workspace's turn
@@ -1867,9 +1838,7 @@ async fn settle_queued(
             if settled.collection_reconcile_required {
                 open.request_collection_reconcile();
             }
-            if let Some(session) = sessions.map().get_mut(&session_id) {
-                session.last_settled_sha = Some(settled.sha256.clone());
-            }
+            sessions.record_settled(&session_id, settled.sha256);
             false
         }
         Ok(YdocSettleOutcome::RemoteUpdatesPending { .. }) => true,

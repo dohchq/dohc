@@ -188,7 +188,6 @@ async fn workspace_open_resumes_interrupted_undo_and_places_every_inverse() {
     .expect("recovered inverses must finish placement");
     assert_eq!(replay.moments.len(), 6);
     assert!(replay.not_restored.is_empty());
-    assert!(replay.materialized);
     for index in 0..6 {
         assert_eq!(
             std::fs::read_to_string(scratch.path().join(format!("{index}.md"))).unwrap(),

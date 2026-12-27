@@ -1,16 +1,21 @@
+import { fileDisplayName } from "@dohc/workspace-contracts/kinds";
+import { isSharedWithMePath } from "@dohc/workspace-contracts/workspace-paths";
 import { ArrowLeft, X } from "lucide-react";
-import { useCallback, useEffect, useRef, useState } from "react";
+import { type ComponentProps, useCallback, useEffect, useRef, useState } from "react";
 import { EDIT_HISTORY_EVENTS } from "../../ipc/channels";
 import { matchesShortcut } from "../../shortcuts/shortcutRegistry";
 import { bridge } from "../bridge";
 import { dialogPanel, Overlay } from "../Overlay";
 import { useHistoryPage } from "../shell/useHistoryPage";
 import type { StopTarget } from "../StopAndRestoreDialog";
-import { RetryRow } from "../ui/controls";
-import { EngineHistoryView } from "../workbench/EngineHistory";
+import { tableRead } from "../transactionalCollectionModel";
+import { IconButton, RetryRow } from "../ui/controls";
+import { EngineHistoryView, type HistoryCollection } from "../workbench/EngineHistory";
+import { useWorkspaceQuery } from "../workspace/useWorkspaceQuery";
+import { useWorkspaceSession } from "../workspace/workspaceSession";
+import { datasetPages } from "./canvasLibrary";
 import { EngineMomentDiffPage, type ActiveUndoHandler } from "../workbench/EngineMomentDiffPage";
 import { HistoryHiddenState } from "../workbench/HistoryPolicyStates";
-import { momentDiffTabPath } from "../workbench/workbenchState";
 import { createActivityCoalescer } from "../workspaceActivityCoalescer";
 import { topModalPanel } from "../modalFocus";
 
@@ -20,15 +25,78 @@ export type SelectedHistoryMoment = {
   restoreRequested?: boolean;
 };
 
+type OpenCollectionHistory = (path: string, tableId: string, datasetId: string) => void;
+
+function HomeTimeline({
+  workspaceId,
+  openCollection,
+  ...props
+}: ComponentProps<typeof EngineHistoryView> & {
+  workspaceId: string;
+  openCollection: OpenCollectionHistory | undefined;
+}) {
+  // Collection metadata adds labels and links. A failed read leaves the timeline usable.
+  const metadata = useWorkspaceQuery(useWorkspaceSession(), {
+    key: JSON.stringify([workspaceId, !!openCollection]),
+    manual: true,
+    load: async (signal) => {
+      const collections = new Map<string, HistoryCollection>();
+      for await (const datasets of datasetPages(workspaceId, signal, true)) {
+        for (const dataset of datasets) {
+          const { datasetId, datasetPath: path, datasetAddressStatus: status } = dataset;
+          const readable = dataset.tables.filter((table) =>
+            tableRead(dataset.operations, table.tableId),
+          );
+          const fallback = readable[0];
+          const available = !dataset.archived && (!status || status === "available");
+          collections.set(datasetId, {
+            name: dataset.name,
+            operationLabels: new Map(dataset.operations.map((op) => [op.name, op.label])),
+            ...(path && fallback && !isSharedWithMePath(path) && available && openCollection
+              ? {
+                  openHistory: (operation) => {
+                    // Older operations may no longer exist. Schema changes belong to the whole Collection.
+                    const target = dataset.operations.find((op) => op.name === operation)?.tableId;
+                    const table = readable.find((table) => table.tableId === target) ?? fallback;
+                    openCollection(path, table.tableId, datasetId);
+                  },
+                }
+              : {}),
+          });
+        }
+      }
+      return collections;
+    },
+  });
+  const retry = metadata.retry;
+  useEffect(() => {
+    if (
+      props.unavailableSources?.length ||
+      props.entries.some((entry) => entry.kind === "collection")
+    )
+      void retry();
+  }, [props.entries, props.unavailableSources, retry]);
+  return (
+    <EngineHistoryView
+      {...props}
+      {...(metadata.value && !metadata.error && { collections: metadata.value })}
+    />
+  );
+}
+
 export function CanvasHomeHistoryModal(props: {
   workspaceId: string;
   onShowCanvas?: () => void;
   initialMoment?: SelectedHistoryMoment | null;
+  /** Lists only this file's changes. */
+  filePath?: string | null;
   paused?: boolean;
   beginLineageOperation: () => Promise<() => void>;
   onRestored: (momentId?: string) => void;
-  onOpenFile: (path: string) => void;
-  onStopAndRestore: (target: StopTarget) => void;
+  // Absent where the file or dialog would open below this one.
+  onOpenFile?: (path: string) => void;
+  onOpenCollectionHistory?: OpenCollectionHistory;
+  onStopAndRestore?: (target: StopTarget) => void;
   // Opens Undo run for an agent run History shows, and Undo restore for an
   // undo of one. Absent while History can't undo.
   onUndoAgentRun?: (agentRunId: string, agentName: string | null) => void;
@@ -43,7 +111,7 @@ export function CanvasHomeHistoryModal(props: {
   onSettled: (identity: string) => void;
   onClose: () => void;
 }) {
-  const { workspaceId, initialMoment } = props;
+  const { workspaceId, initialMoment, filePath = null } = props;
   const [selected, setSelected] = useState<SelectedHistoryMoment | null>(initialMoment ?? null);
   const issueRef = useRef(0);
   const activeUndoRef = useRef<ActiveUndoHandler | null>(null);
@@ -56,7 +124,7 @@ export function CanvasHomeHistoryModal(props: {
   callbacksRef.current = props;
 
   const onHistoryAnswer = useCallback(() => setHistoryAnswer({}), []);
-  const history = useHistoryPage(issueRef, workspaceId, onHistoryAnswer, false, null);
+  const history = useHistoryPage(issueRef, workspaceId, onHistoryAnswer, false, filePath);
   const historyRefresh = history.refresh;
 
   const refresh = useCallback(() => {
@@ -72,12 +140,10 @@ export function CanvasHomeHistoryModal(props: {
 
   useEffect(() => {
     refresh();
-  }, [workspaceId, refresh]);
+  }, [workspaceId, filePath, refresh]);
 
   useEffect(() => {
-    const coalescer = createActivityCoalescer(() => {
-      refresh();
-    });
+    const coalescer = createActivityCoalescer(refresh);
     const stop = bridge().onWorkspaceActivity((event) => {
       if (event.workspaceId && event.workspaceId !== workspaceId) return;
       coalescer.schedule();
@@ -121,7 +187,7 @@ export function CanvasHomeHistoryModal(props: {
   const beginLineageOperation = useCallback(() => callbacksRef.current.beginLineageOperation(), []);
   const openFileFromDiff = useCallback((path: string) => {
     callbacksRef.current.onClose();
-    callbacksRef.current.onOpenFile(path);
+    callbacksRef.current.onOpenFile?.(path);
   }, []);
   const handlePathResolved = useCallback((momentId: string, path: string | null) => {
     if (!path) return;
@@ -140,9 +206,6 @@ export function CanvasHomeHistoryModal(props: {
     },
     [refresh],
   );
-  const handleStopAndRestore = useCallback((target: StopTarget) => {
-    callbacksRef.current.onStopAndRestore(target);
-  }, []);
   const handleError = useCallback(
     (
       fallback: string,
@@ -186,14 +249,13 @@ export function CanvasHomeHistoryModal(props: {
       <header className="flex shrink-0 items-center justify-between gap-2 border-b border-line px-4 py-3">
         <div className="flex min-w-0 items-center gap-2">
           {selected ? (
-            <button
-              type="button"
+            <IconButton
               aria-label="Back to history"
               onClick={() => setSelected(null)}
-              className="grid size-7 shrink-0 place-items-center rounded-md text-muted transition-colors hover:bg-hover hover:text-ink"
+              className="size-7 shrink-0"
             >
               <ArrowLeft size={16} aria-hidden />
-            </button>
+            </IconButton>
           ) : null}
           <h2 className="m-0 truncate text-base font-semibold text-ink">{title}</h2>
           {!selected && props.onShowCanvas && (
@@ -211,14 +273,9 @@ export function CanvasHomeHistoryModal(props: {
             </>
           )}
         </div>
-        <button
-          type="button"
-          aria-label="Close"
-          onClick={props.onClose}
-          className="grid size-7 shrink-0 place-items-center rounded-md text-subtle transition-colors hover:bg-hover hover:text-ink"
-        >
+        <IconButton aria-label="Close" onClick={props.onClose} className="size-7 shrink-0">
           <X size={16} aria-hidden />
-        </button>
+        </IconButton>
       </header>
 
       <div className="flex min-h-0 flex-1 flex-col overflow-hidden">
@@ -226,14 +283,14 @@ export function CanvasHomeHistoryModal(props: {
           <EngineMomentDiffPage
             key={selected.momentId}
             workspaceId={workspaceId}
-            tabPath={momentDiffTabPath(selected.momentId)}
+            momentId={selected.momentId}
             onBeforeRestore={beginLineageOperation}
-            onOpenFile={openFileFromDiff}
-            onOpenRulesFile={openFileFromDiff}
+            onOpenFile={props.onOpenFile && openFileFromDiff}
+            onOpenRulesFile={props.onOpenFile && openFileFromDiff}
             onPathResolved={handlePathResolved}
             registerActiveUndo={registerActiveUndo}
             onRestored={handleRestored}
-            onStopAndRestore={handleStopAndRestore}
+            onStopAndRestore={props.onStopAndRestore}
             onError={handleError}
             onSettled={handleSettled}
             historyAnswer={historyAnswer}
@@ -249,13 +306,20 @@ export function CanvasHomeHistoryModal(props: {
             <HistoryHiddenState
               result={history.policyError}
               testId="canvas-history-policy-unreadable"
-              onOpenFile={openFileFromDiff}
+              onOpenFile={props.onOpenFile && openFileFromDiff}
               onRetry={refresh}
             />
           </div>
         ) : history.page ? (
-          <EngineHistoryView
+          <HomeTimeline
+            workspaceId={workspaceId}
+            openCollection={props.onOpenCollectionHistory}
             entries={history.page.entries}
+            scope={
+              filePath === null
+                ? null
+                : { pathPrefix: filePath, label: fileDisplayName(filePath), file: true }
+            }
             hasMore={history.page.nextCursor !== null}
             loadingMore={history.loadingMore}
             onLoadMore={() => {

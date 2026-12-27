@@ -1,5 +1,5 @@
 // @vitest-environment jsdom
-import { describe, it, expect } from "vitest";
+import { describe, it, expect, vi } from "vitest";
 import type { Node as ProseMirrorNode } from "@tiptap/pm/model";
 import { DecorationSet, type EditorView, type NodeView } from "@tiptap/pm/view";
 import { makeMathNodeView } from "./mathRender";
@@ -55,6 +55,24 @@ function sourceField(nodeView: NodeView): HTMLInputElement {
 }
 
 describe("makeMathNodeView — concurrent remote edits while the source field is open", () => {
+  it("repaints the latest remote expression when a local edit is cancelled", async () => {
+    const { nodeView, dispatched } = makeNodeView("a");
+    try {
+      nodeView.selectNode?.();
+      const source = sourceField(nodeView);
+      source.value = "local";
+      pushUpdate(nodeView, mathNode("b"));
+      source.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape" }));
+      expect(dispatched).toHaveLength(0);
+      await vi.waitFor(() =>
+        expect(nodeView.dom.querySelector("annotation")?.textContent).toBe("b"),
+      );
+    } finally {
+      nodeView.destroy?.();
+      nodeView.dom.remove();
+    }
+  });
+
   it("does not overwrite a remote tex change when the user made no local edit", () => {
     const { nodeView, dispatched } = makeNodeView("a");
 

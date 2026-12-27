@@ -1,6 +1,6 @@
 import { expect, it, vi } from "vitest";
-import { describeApprovedDataset, type DatasetDefinition } from "@dohc/security-contract/dataset";
-import { describeDatasetRevision } from "@dohc/security-contract/dataset-artifacts";
+import { describeApprovedDataset } from "@dohc/security-contract/dataset";
+import { collectionFiles } from "../testing/collectionFiles";
 import { sourceCaptureAdapter } from "../testing/sourceCaptureAdapter";
 import {
   addressDatasets,
@@ -8,43 +8,27 @@ import {
   invalidateDatasetAddresses,
 } from "./datasetAddress";
 
-const id = (n: number) => `00000000-0000-4000-8000-${String(n).padStart(12, "0")}`;
-const definition: DatasetDefinition = {
-  formatVersion: 1,
-  datasetId: id(1),
-  name: "Equipment",
-  schemaPath: "data/schema.sql",
-  operationsPath: "data/actions.js",
-  tables: [
-    {
-      tableId: id(2),
-      name: "Equipment",
-      sqlName: "equipment",
-      primaryKey: "id",
-      fields: [
-        { fieldId: id(3), name: "ID", type: "text", sqlColumn: "id", required: true, unique: true },
-      ],
-    },
-  ],
-  operations: [
-    {
-      operationId: id(4),
-      tableId: id(2),
-      name: "list",
-      label: "List",
-      kind: "read",
-      readOnly: true,
-      access: "owner",
-      fieldIds: [id(3)],
-    },
-  ],
-};
+const { files, revision } = collectionFiles("data", 1);
+const descriptor = files["data/dataset.json"]!;
 const signal = new AbortController().signal;
+
+it("shares a listing while letting each caller cancel independently", async () => {
+  const { files, revision } = collectionFiles("shared", 2);
+  const adapter = sourceCaptureAdapter(new Map(Object.entries(files)));
+  const list = vi.spyOn(adapter, "listTextFileMetadata");
+  const controller = new AbortController();
+  const first = resolveDatasetAddress(adapter, "w", "shared/dataset.json", controller.signal);
+  const second = resolveDatasetAddress(adapter, "w", "shared/dataset.json", signal);
+  controller.abort(new Error("Workspace changed"));
+  await expect(first).rejects.toBe(controller.signal.reason);
+  await expect(second).resolves.toBe(revision.datasetId);
+  expect(list).toHaveBeenCalledOnce();
+});
 
 it("rejects unknown, invalid, and cross-workspace source captures", async () => {
   const adapter = sourceCaptureAdapter(
     new Map([
-      ["data/dataset.json", JSON.stringify(definition)],
+      ["data/dataset.json", descriptor],
       ["bad/dataset.json", "{}"],
     ]),
   );
@@ -56,7 +40,7 @@ it("rejects unknown, invalid, and cross-workspace source captures", async () => 
     resolveDatasetAddress(adapter, "other", "data/dataset.json", signal),
   ).rejects.toThrow();
   for (const path of [
-    id(1),
+    revision.datasetId,
     "data",
     "/data/dataset.json",
     "../data/dataset.json",
@@ -72,19 +56,11 @@ it("rejects unknown, invalid, and cross-workspace source captures", async () => 
 
 it("leaves out a Collection whose dataset.json is gone, keeps one whose file can't be read, and lists it again once the file is back", async () => {
   const sources = new Map([
-    ["data/dataset.json", JSON.stringify(definition)],
-    ["other/dataset.json", JSON.stringify({ datasetId: id(9) })],
+    ["data/dataset.json", descriptor],
+    ["other/dataset.json", collectionFiles("other", 9).files["other/dataset.json"]!],
   ]);
   const adapter = sourceCaptureAdapter(sources);
-  const description = describeApprovedDataset(
-    describeDatasetRevision({
-      definition,
-      revision: 1,
-      schemaSql: "schema",
-      operationSource: "actions",
-    }),
-    definition.operations,
-  );
+  const description = describeApprovedDataset(revision, revision.definition.operations);
   const approvedFolder = vi.fn(async (_datasetId: string) => "data");
   const list = () => {
     invalidateDatasetAddresses({ workspaceId: "w" });
@@ -109,16 +85,16 @@ it("leaves out a Collection whose dataset.json is gone, keeps one whose file can
       datasetPaths: ["data/dataset.json"],
     },
   ]);
-  expect(approvedFolder).toHaveBeenCalledWith(id(1));
+  expect(approvedFolder).toHaveBeenCalledWith(revision.datasetId);
   sources.delete("data/dataset.json");
   sources.set("elsewhere/dataset.json", '{ "datasetId": ');
   expect(await list()).toEqual([]);
   approvedFolder.mockRejectedValueOnce(new Error("The server didn't answer."));
   sources.set("data/dataset.json", '{ "datasetId": ');
   expect(await list()).toEqual([]);
-  sources.set("data/dataset.json", JSON.stringify(definition));
+  sources.set("data/dataset.json", descriptor);
   expect(await list()).toEqual([available]);
-  sources.set("copy/dataset.json", JSON.stringify(definition));
+  sources.set("copy/dataset.json", descriptor);
   expect(await list()).toEqual([
     {
       ...description,

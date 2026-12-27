@@ -5,6 +5,7 @@ import { archivedChatsFor, hiddenChatsFor } from "../../settings/archivedChats";
 import type { Agent, DesktopUserSettings } from "../../settings/userSettings";
 import { bridge } from "../bridge";
 import { ipcErrorMessage } from "../ipcError";
+import { BOX, SECTION } from "./AgentPage";
 import { SecondaryButton } from "../ui/controls";
 import { agentChatIdentity } from "../workbench/agentChat";
 import { ChatAvatar } from "../workbench/ChatAvatar";
@@ -148,13 +149,10 @@ export function ArchivedAgents(props: {
   };
   return (
     <section data-testid="agents-archived" aria-labelledby="agents-archived-title">
-      <h4
-        id="agents-archived-title"
-        className="m-0 mb-1.5 mt-5 text-[12px] font-medium text-subtle"
-      >
+      <h4 id="agents-archived-title" className={SECTION}>
         Archived
       </h4>
-      <div className="rounded-lg border border-line bg-panel">
+      <div className={BOX}>
         {props.agents.map(({ agent, chat }) => (
           <div
             key={agent.id}

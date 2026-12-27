@@ -5,41 +5,13 @@ use yrs::{Map, ReadTxn, Transact};
 const PATH: &str = "notes/held.md";
 const ORIGIN: &str = "held-peer";
 
-fn unsafe_witness_reader(scratch: &ScratchDir) -> dohc_engine_reader::Config {
-    witness_reader(scratch, "witness-unsafe")
-}
-
 pub(super) fn witness_reader(scratch: &ScratchDir, mode: &str) -> dohc_engine_reader::Config {
-    use dohc_engine_storage::hex_sha256;
-    let node = std::env::var_os("DOHC_READER_TEST_NODE").unwrap_or_else(|| "node".into());
-    let output = std::process::Command::new(node).args(["-p", "JSON.stringify({path:process.execPath,version:process.versions.node,platform:process.platform,arch:process.arch,unicode:process.versions.unicode,icu:process.versions.icu})"]).output().unwrap();
-    assert!(output.status.success());
-    let mut runtime: serde_json::Value = serde_json::from_slice(&output.stdout).unwrap();
-    let node = std::path::PathBuf::from(
-        runtime
-            .as_object_mut()
-            .unwrap()
-            .remove("path")
-            .unwrap()
-            .as_str()
-            .unwrap(),
-    );
-    runtime["sha256"] = hex_sha256(&std::fs::read(&node).unwrap()).into();
-    let mut manifest = json!({"version":1,"runtime":runtime,"buildSha256":"test","parentCwd":std::env::current_dir().unwrap()});
-    let script = include_str!("../../../dohc-engine-reader/src/fake.cjs")
-        .replace("MANIFEST", &manifest.to_string())
-        .replace("MODE", &serde_json::to_string(mode).unwrap());
-    let bundle = scratch.path().join("unsafe-witness-reader.cjs");
-    std::fs::write(&bundle, &script).unwrap();
-    manifest["bundleSha256"] = hex_sha256(script.as_bytes()).into();
-    manifest["sources"] = json!([]);
-    let manifest_path = scratch.path().join("reader-manifest.json");
-    std::fs::write(&manifest_path, manifest.to_string()).unwrap();
-    dohc_engine_reader::Config {
-        node,
-        bundle,
-        manifest: manifest_path,
-    }
+    dohc_engine_reader::test_support::write_fake_reader(
+        scratch.path().join("unsafe-witness-reader.cjs"),
+        scratch.path().join("reader-manifest.json"),
+        mode,
+        None,
+    )
 }
 
 #[tokio::test]
@@ -94,25 +66,7 @@ async fn markdown_hold_winning_lineage_keeps_the_losing_source_and_recovers_loca
             )
             .unwrap();
         let base = local.encode_full_state();
-        dohc_engine_collab::claim_base_at_relay(
-            &mut f.store,
-            &f.key,
-            ContentKind::Richdoc,
-            &base,
-            &dohc_engine_collab::BaseRelayCoordinate::new("local", 0, 20).unwrap(),
-            &NoFaults,
-            1000,
-        )
-        .unwrap();
-        f.store
-            .write_with(&NoFaults, |tx| {
-                tx.execute(
-                    "UPDATE ydoc_docs SET path=?1,last_settled_sha=?2",
-                    params![PATH, source_sha],
-                )
-                .map_err(SyncError::persist)
-            })
-            .unwrap();
+        f.claim_settled(&base, &source_sha);
         let update = local.richdoc_append_paragraph("Losing local edits need their own copy");
         f.store
             .write_with(&NoFaults, |tx| {
@@ -141,11 +95,12 @@ async fn markdown_hold_winning_lineage_keeps_the_losing_source_and_recovers_loca
         incoming.richdoc_append_paragraph("Winning lineage text");
         let bytes = incoming.encode_full_state();
         f.claim = f.store.put_binary_blob(&bytes).unwrap();
-        let resolver = std::sync::Arc::new(
-            dohc_engine_collab::reader_resolver::ReaderResolver::new(std::sync::Arc::new(
-                dohc_engine_reader::Reader::new(checked.then(|| unsafe_witness_reader(&f.scratch))),
-            )),
-        );
+        let resolver =
+            std::sync::Arc::new(dohc_engine_collab::reader_resolver::ReaderResolver::new(
+                std::sync::Arc::new(dohc_engine_reader::Reader::new(
+                    checked.then(|| witness_reader(&f.scratch, "witness-unsafe")),
+                )),
+            ));
         f.cache.reader_resolver = Some(resolver.clone());
         f.cache.pass_check_failed = Some(false.into());
         let mut op = f.op(0, &bytes, true);
@@ -265,6 +220,28 @@ impl Fixture {
                 "lineageClaimId":self.claim, "isBaseState":base,
             }),
         )
+    }
+
+    fn claim_settled(&mut self, base: &[u8], source_sha: &str) {
+        dohc_engine_collab::claim_base_at_relay(
+            &mut self.store,
+            &self.key,
+            ContentKind::Richdoc,
+            base,
+            &dohc_engine_collab::BaseRelayCoordinate::new("local", 0, 20).unwrap(),
+            &NoFaults,
+            1000,
+        )
+        .unwrap();
+        self.store
+            .write_with(&NoFaults, |tx| {
+                tx.execute(
+                    "UPDATE ydoc_docs SET path=?1,last_settled_sha=?2",
+                    params![PATH, source_sha],
+                )
+                .map_err(SyncError::persist)
+            })
+            .unwrap();
     }
 
     fn base(&mut self) {
@@ -486,35 +463,15 @@ fn delete_a_note_with_a_held_edit(has_file: bool, seen: bool, older: bool, too_l
     let case = format!("has_file={has_file} seen={seen} older={older} too_large={too_large}");
     let mut f = Fixture::new();
     let source = "Source text in the file\n";
-    if has_file {
-        seed_text_head(&mut f.store, &f.key.object_id, PATH, source);
-    }
     let doc = dohc_engine_collab::ydoc::empty_format_two_note_for_test();
     doc.rewrite_content_to_markdown_preserving_source(ContentKind::Richdoc, source)
         .unwrap();
+    let claimed = doc.encode_full_state();
     if has_file {
         // The file is this computer's settled text of the note.
-        dohc_engine_collab::claim_base_at_relay(
-            &mut f.store,
-            &f.key,
-            ContentKind::Richdoc,
-            &doc.encode_full_state(),
-            &dohc_engine_collab::BaseRelayCoordinate::new("local", 0, 20).unwrap(),
-            &NoFaults,
-            1000,
-        )
-        .unwrap();
-        f.store
-            .write_with(&NoFaults, |tx| {
-                tx.execute(
-                    "UPDATE ydoc_docs SET path=?1,last_settled_sha=?2",
-                    params![PATH, dohc_engine_storage::hex_sha256(source.as_bytes())],
-                )
-                .map_err(SyncError::persist)
-            })
-            .unwrap();
+        let source_sha = seed_text_head(&mut f.store, &f.key.object_id, PATH, source);
+        f.claim_settled(&claimed, &source_sha);
     }
-    let claimed = doc.encode_full_state();
     let mut text = "Edit held back from the file".to_owned();
     if too_large {
         text.push_str(&"x".repeat(dohc_engine_domain::MAX_TEXT_BYTES));
@@ -547,22 +504,14 @@ fn delete_a_note_with_a_held_edit(has_file: bool, seen: bool, older: bool, too_l
             })
             .unwrap()
     };
-    let sha = |text: &str| dohc_engine_storage::hex_sha256(text.as_bytes());
     let before = match (seen, older) {
         (true, _) => held.as_str(),
         (_, true) => "Older text\n",
         _ => source,
     };
-    for text in [before, "", "Unrelated text"] {
-        f.store
-            .read_with(|conn| {
-                conn.execute(
-                    "INSERT OR IGNORE INTO blobs (sha256,byte_length,text) VALUES (?1,?2,?3)",
-                    params![sha(text), text.len() as i64, text],
-                )
-            })
-            .unwrap();
-    }
+    let before_sha = seed_blob(&mut f.store, before);
+    let empty_sha = seed_blob(&mut f.store, "");
+    let other_sha = seed_blob(&mut f.store, "Unrelated text");
     let before_moment = if older {
         "older".to_owned()
     } else {
@@ -575,11 +524,11 @@ fn delete_a_note_with_a_held_edit(has_file: bool, seen: bool, older: bool, too_l
         json!({
             "momentId":"delete-held", "versionId":"main", "objectId":f.key.object_id,
             "objectCreatedAtMs":1, "path":PATH, "recordedAtMs":2_000, "operation":"delete",
-            "payloadBeforeBlobSha256":sha(before), "payloadBeforePath":PATH,
-            "payloadAfterBlobSha256":sha(""), "payloadAfterPath":PATH,
+            "payloadBeforeBlobSha256":before_sha, "payloadBeforePath":PATH,
+            "payloadAfterBlobSha256":empty_sha, "payloadAfterPath":PATH,
             "metadata":{"origin":"sync","summary":"peer"}, "beforePresent":"present",
             "beforeObjectId":f.key.object_id, "beforeVersionId":"main", "beforePath":PATH,
-            "beforeBlobSha256":sha(before), "beforeUpdatedAtMs":1,
+            "beforeBlobSha256":before_sha, "beforeUpdatedAtMs":1,
             "beforeLatestMomentId":before_moment, "beforeMetadata":{"origin":"api"},
         }),
     );
@@ -590,7 +539,7 @@ fn delete_a_note_with_a_held_edit(has_file: bool, seen: bool, older: bool, too_l
         json!({
             "momentId":"other", "versionId":"main", "objectId":"other",
             "objectCreatedAtMs":1, "path":"other.md", "recordedAtMs":2_000, "operation":"write",
-            "payloadAfterBlobSha256":sha("Unrelated text"), "payloadAfterPath":"other.md",
+            "payloadAfterBlobSha256":other_sha, "payloadAfterPath":"other.md",
             "metadata":{"origin":"sync","summary":"peer"}, "beforePresent":"absent",
         }),
     );
@@ -669,33 +618,14 @@ fn delete_a_note_with_a_held_edit(has_file: bool, seen: bool, older: bool, too_l
 #[tokio::test]
 async fn a_file_with_two_held_edits_is_not_the_version_with_the_first() {
     use dohc_engine_collab::markdown_write_obligations::pending_in;
-    use dohc_engine_storage::hex_sha256;
     let mut f = Fixture::new();
     let source = "Source text in the file\n";
-    seed_text_head(&mut f.store, &f.key.object_id, PATH, source);
+    let source_sha = seed_text_head(&mut f.store, &f.key.object_id, PATH, source);
     let doc = dohc_engine_collab::ydoc::empty_format_two_note_for_test();
     doc.rewrite_content_to_markdown_preserving_source(ContentKind::Richdoc, source)
         .unwrap();
     let base = doc.encode_full_state();
-    dohc_engine_collab::claim_base_at_relay(
-        &mut f.store,
-        &f.key,
-        ContentKind::Richdoc,
-        &base,
-        &dohc_engine_collab::BaseRelayCoordinate::new("local", 0, 20).unwrap(),
-        &NoFaults,
-        1000,
-    )
-    .unwrap();
-    f.store
-        .write_with(&NoFaults, |tx| {
-            tx.execute(
-                "UPDATE ydoc_docs SET path=?1,last_settled_sha=?2",
-                params![PATH, hex_sha256(source.as_bytes())],
-            )
-            .map_err(SyncError::persist)
-        })
-        .unwrap();
+    f.claim_settled(&base, &source_sha);
     f.claim = f.store.put_binary_blob(&base).unwrap();
     let first = doc.richdoc_append_paragraph("First held edit");
     let first_text = doc.project(ContentKind::Richdoc).unwrap().content;
@@ -731,16 +661,8 @@ async fn a_file_with_two_held_edits_is_not_the_version_with_the_first() {
             .unwrap()
             .is_empty()
     );
-    for text in [first_text.as_str(), ""] {
-        f.store
-            .read_with(|conn| {
-                conn.execute(
-                    "INSERT OR IGNORE INTO blobs (sha256,byte_length,text) VALUES (?1,?2,?3)",
-                    params![hex_sha256(text.as_bytes()), text.len() as i64, text],
-                )
-            })
-            .unwrap();
-    }
+    let first_sha = seed_blob(&mut f.store, &first_text);
+    let empty_sha = seed_blob(&mut f.store, "");
     let delete = envelope(
         ORIGIN,
         2,
@@ -748,11 +670,11 @@ async fn a_file_with_two_held_edits_is_not_the_version_with_the_first() {
         json!({
             "momentId":"delete-first", "versionId":"main", "objectId":f.key.object_id,
             "objectCreatedAtMs":1, "path":PATH, "recordedAtMs":3_000, "operation":"delete",
-            "payloadBeforeBlobSha256":hex_sha256(first_text.as_bytes()), "payloadBeforePath":PATH,
-            "payloadAfterBlobSha256":hex_sha256(b""), "payloadAfterPath":PATH,
+            "payloadBeforeBlobSha256":first_sha, "payloadBeforePath":PATH,
+            "payloadAfterBlobSha256":empty_sha, "payloadAfterPath":PATH,
             "metadata":{"origin":"sync","summary":"peer"}, "beforePresent":"present",
             "beforeObjectId":f.key.object_id, "beforeVersionId":"main", "beforePath":PATH,
-            "beforeBlobSha256":hex_sha256(first_text.as_bytes()), "beforeUpdatedAtMs":1,
+            "beforeBlobSha256":first_sha, "beforeUpdatedAtMs":1,
             "beforeLatestMomentId":
                 crate::ydoc_apply::ydoc_apply_moment_id(&f.key, PATH, ORIGIN, 0),
             "beforeMetadata":{"origin":"api"},

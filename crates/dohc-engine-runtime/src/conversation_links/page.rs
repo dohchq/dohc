@@ -30,10 +30,6 @@ fn invalid() -> RuntimeError {
     }
     .into()
 }
-fn encode(ws: &str, pos: &Position) -> Result<String, RuntimeError> {
-    seal_cursor(ws, PURPOSE, pos)
-}
-
 #[allow(clippy::too_many_arguments)]
 pub(super) fn read(
     c: &Connection,
@@ -157,7 +153,7 @@ pub(super) fn read(
         pos.key = key;
     }
     if more {
-        page["nextCursor"] = json!(encode(ws, &pos)?);
+        page["nextCursor"] = json!(seal_cursor(ws, PURPOSE, &pos)?);
     }
     if page.to_string().len() > BYTES {
         return Err(invalid());
@@ -228,7 +224,7 @@ impl ActorHandle {
         {
             return Err(invalid());
         }
-        self.enable_conversation_links().await?;
+        self.request_conversation_links().await?;
         self.run(move |store,_| {
             if token.is_cancelled() { return Err(RuntimeError::Cancelled); }
             if store.is_passive() {return Err(invalid());}

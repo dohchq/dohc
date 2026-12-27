@@ -12,7 +12,7 @@ import { deferred } from "../../testing/deferred";
 import { historyCursor, timelineCursor, timelinePage } from "../../testing/historyPageFixture";
 import { WorkspaceSessionProvider } from "../workspace/workspaceSession";
 import { CanvasHistory } from "./CanvasHistory";
-import type { CanvasContext } from "./types";
+import { canvasContext } from "./canvasContext.testSupport";
 
 const listHistory = vi.hoisted(() =>
   vi.fn<(input: ListHistoryPayload) => Promise<ListHistoryResult>>(),
@@ -62,11 +62,10 @@ const source = folder + "/fair/flyer.pdf";
 function setup(lists?: { id: string; name: string; open(): void }[]) {
   const open = vi.fn();
   function panel(path: string, pending = false, offered = lists) {
-    const ctx: CanvasContext = {
+    const ctx = canvasContext({
       workspaceId: "workspace",
       title: "Print fair",
       folder: path,
-      channel: {} as CanvasContext["channel"],
       files: [
         source,
         folder + "/canvas.dohc.json",
@@ -74,16 +73,8 @@ function setup(lists?: { id: string; name: string; open(): void }[]) {
         folder + "/removed.doc",
         folder + "/private.txt",
       ].map((path) => ({ kind: "file", path })),
-      folders: [],
-      settings: null,
-      revision: 0,
       open,
-      refresh: vi.fn(),
-      report: vi.fn(),
-      refuseAdd: vi.fn(),
-      notice: vi.fn(),
-      openSettings: vi.fn(),
-    };
+    });
     return (
       <WorkspaceSessionProvider workspaceId={ctx.workspaceId}>
         <CanvasHistory

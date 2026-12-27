@@ -1,8 +1,8 @@
 import { existsSync } from "node:fs";
-import { rename, rm, writeFile } from "node:fs/promises";
+import { rename, writeFile } from "node:fs/promises";
 import { join } from "node:path";
 import type { TextFileSnapshot } from "@dohc/workspace-contracts/engine";
-import { afterEach, beforeEach, describe, expect, it } from "vitest";
+import { beforeEach, describe, expect, it } from "vitest";
 import { createTestScratch } from "./testTemp";
 import {
   historyExcludesSubtree,
@@ -118,8 +118,15 @@ describe("readWorkspaceEnginePolicy + resolveEngineSearchPolicy (fail closed end
     root = await createTestScratch("dohc-engine-policy-");
   });
 
-  afterEach(async () => {
-    await rm(root, { recursive: true, force: true });
+  it("reports a non-UTF-8 policy instead of showing an unexplained empty search", async () => {
+    await readWorkspaceEnginePolicy(root);
+    await writeFile(
+      join(root, ".dohc", "files.toml"),
+      Buffer.from('# café\n[[rule]]\npath = "private/**"\ntracked = false\n', "latin1"),
+    );
+    const policy = await readWorkspaceEnginePolicy(root);
+    expect(policy.unreadable).toEqual([".dohc/files.toml"]);
+    expect(resolveEngineSearchPolicy(policy).kind).toBe("blocked");
   });
 
   it("a malformed files.toml on disk blocks search instead of widening it", async () => {

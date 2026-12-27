@@ -6,6 +6,7 @@ import type {
   OwnerAppPublicationRequest,
   OwnerAppPublicationResult,
 } from "../ipc/ownerAppPublicationContract";
+import type { AppViewRequest, AppViewResult, AppViewEvent } from "../ipc/bridgeContract";
 import { deferred } from "../testing/deferred";
 import { APP_CRASHED, APP_OPEN_FAILED, AppViewBody, useAppView } from "./AppView";
 import { WorkspaceSessionProvider } from "./workspace/workspaceSession";
@@ -13,63 +14,9 @@ import { WorkspaceSessionProvider } from "./workspace/workspaceSession";
 configure({ asyncUtilTimeout: 10_000 });
 vi.setConfig({ testTimeout: 20_000 });
 
-type OpenRequest = {
-  action: "open";
-  workspaceId: string;
-  appRoot: string;
-  viewId: string;
-  colorScheme: "light" | "dark";
-  canvasPlacementId: string;
-  sessionDigest?: string;
-};
-type AppViewRequest =
-  | OpenRequest
-  | { action: "close"; workspaceId: string; viewId: string }
-  | { action: "colorScheme"; workspaceId: string; colorScheme: "light" | "dark" };
-type AppViewResult =
-  | {
-      kind: "opened";
-      viewId: string;
-      publicationId: string;
-      url: string;
-      partition: string;
-      liveReload: boolean;
-      visitors: boolean;
-      temporary?: boolean;
-    }
-  | { kind: "temporary"; viewId: string; digest: string }
-  | { kind: "unapproved"; viewId: string }
-  | { kind: "closed"; viewId: string }
-  | { kind: "colorScheme" };
-type AppViewEvent =
-  | { viewId: string; kind: "approval-ended" }
-  | { viewId: string; kind: "download-blocked"; filename: string }
-  | {
-      viewId: string;
-      kind: "shortcut";
-      key: string;
-      code: string;
-      ctrlKey: boolean;
-      shiftKey: boolean;
-      altKey: boolean;
-      metaKey: boolean;
-    };
+type OpenRequest = Extract<AppViewRequest, { action: "open" }>;
 
 const publicationId = "d".repeat(64);
-const prepared: Extract<OwnerAppPublicationResult, { kind: "prepared" }> = {
-  kind: "prepared",
-  approvalId: "af28e679-fb6e-4b69-b852-c6f643e5d7ac",
-  candidateDigest: "a".repeat(64),
-  appRoot: "preorders",
-  versionId: "main",
-  sourceRevision: "b".repeat(64),
-  sourcePaths: ["preorders/frontend.js"],
-  likelySecrets: [],
-  capabilities: [],
-  externalNetwork: true,
-  local: true,
-};
-
 let approved = true;
 let launches = 0;
 const opened = (request: OpenRequest): Extract<AppViewResult, { kind: "opened" }> => ({
@@ -84,6 +31,7 @@ const opened = (request: OpenRequest): Extract<AppViewResult, { kind: "opened" }
 const appView = vi.fn(async (request: AppViewRequest): Promise<AppViewResult> => {
   if (request.action === "open")
     return approved ? opened(request) : { kind: "unapproved", viewId: request.viewId };
+  if (request.action === "agent") return { kind: "agent", viewId: request.viewId };
   if (request.action === "close") return { kind: "closed", viewId: request.viewId };
   return { kind: "colorScheme" };
 });
@@ -96,24 +44,9 @@ function emit(event: AppViewEvent) {
 async function publication(
   request: OwnerAppPublicationRequest,
 ): Promise<OwnerAppPublicationResult> {
-  if (request.action === "checkLocal")
-    return {
-      kind: "localChecked",
-      appRoot: request.appRoot,
-      review: "unapproved",
-      approval: null,
-      ended: [],
-      source: { sourceRevision: prepared.sourceRevision, sourcePaths: prepared.sourcePaths },
-    };
-  if (request.action === "list") return { kind: "listed", publications: [], nextCursor: null };
-  if (request.action === "prepareLocal") return prepared;
-  if (request.action === "approve") {
-    approved = true;
-    return { kind: "published", publicationId, authorityRevision: 1, local: true };
-  }
   if (request.action === "launchLocal")
     return { kind: "localLaunched", publicationId, url: "http://127.0.0.1:43123/" };
-  return { kind: "cancelled" };
+  throw new Error("Unexpected publication action: " + request.action);
 }
 const publishOwnerApp = vi.fn(publication);
 const api = {
@@ -154,7 +87,6 @@ const viewIdOf = () =>
   (appView.mock.calls.filter(([request]) => request.action === "open").at(-1)![0] as OpenRequest)
     .viewId;
 const opens = () => appView.mock.calls.filter(([request]) => request.action === "open").length;
-const toolbar = () => within(screen.getByTestId("app-view-host").querySelector("header")!);
 // Keys typed in the app reach dohc as shortcuts main forwards.
 function press(key: string, modifiers: { ctrlKey?: boolean } = {}) {
   emit({
@@ -179,6 +111,7 @@ async function openInBrowser() {
 
 const notices = { report: vi.fn(), clear: vi.fn(), appNotice: vi.fn() };
 type HarnessProps = {
+  agentId?: string;
   workspaceId?: string;
   reportError?: (fallback: string, error: unknown, retry: (() => void) | null) => void;
 };
@@ -192,19 +125,13 @@ function AppViewHost(props: HarnessProps) {
     visible: true,
     focused: true,
     canvasPlacementId: "orders",
+    ...(props.agentId && { agentId: props.agentId }),
     approvals: 0,
     holdFocus: false,
     notices,
     reportError: props.reportError,
   });
-  return (
-    <div data-testid="app-view-host">
-      <header>
-        <span>Preorders</span>
-      </header>
-      <AppViewBody view={view} onReview={() => undefined} />
-    </div>
-  );
+  return <AppViewBody view={view} onReview={() => undefined} />;
 }
 function Page(props: HarnessProps) {
   return (
@@ -229,6 +156,26 @@ describe("an owner app in its Widget", () => {
     for (const name of Object.keys(guest)) delete prototype[name];
     guest.canGoBack.mockReturnValue(true);
     guest.canGoForward.mockReturnValue(true);
+  });
+
+  it("sends the current agent once when it changes before the app opens", async () => {
+    const answer = deferred<AppViewResult>();
+    appView.mockImplementationOnce(() => answer.promise);
+    const view = render(<Page agentId="first" />);
+    await waitFor(() => expect(opens()).toBe(1));
+    const request = appView.mock.calls[0]![0] as OpenRequest;
+    expect(request.agentId).toBe("first");
+    const updates = () =>
+      appView.mock.calls
+        .map(([request]) => request)
+        .filter((request) => request.action === "agent");
+    view.rerender(<Page agentId="next" />);
+    expect(updates()).toEqual([]);
+    await act(async () => answer.resolve(opened(request)));
+    expect(updates().map((update) => update.agentId)).toEqual(["next"]);
+    view.rerender(<Page />);
+    expect(updates().map((update) => update.agentId)).toEqual(["next", null]);
+    expect(opens()).toBe(1);
   });
 
   it("shows dohc's paper while it checks, then loads the app in a guarded webview", async () => {
@@ -418,6 +365,5 @@ describe("an owner app in its Widget", () => {
       }),
     );
     expect(webview().getAttribute("src")).toBe(fresh);
-    expect(toolbar().getByText("Preorders")).toBeTruthy();
   });
 });

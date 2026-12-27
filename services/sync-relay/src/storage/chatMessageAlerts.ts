@@ -5,7 +5,7 @@ import {
 } from "../chatMessageInterest";
 import type { StorageContext } from "./context";
 import { noticeChatMessage } from "./notices";
-import { recordPushArrival, recordPushDeliveries } from "./pushDeliveries";
+import { firstAppendSeq, recordPushArrival, recordPushDeliveries } from "./pushDeliveries";
 
 /**
  * Alerts the people a new message is for: a push to their devices when the
@@ -20,13 +20,11 @@ export function recordChatMessageAlerts(
 ): void {
   const message = readPushMessage(storage, relaySeq);
   if (!message) return;
-  const first = storage.db
-    .prepare(`SELECT relay_seq FROM sync_relay_log WHERE workspace_id = ?
-    AND op_kind = 'chat.message.append' AND json_valid(payload_json)
-    AND json_extract(payload_json, '$.threadId') = ? AND json_extract(payload_json, '$.messageId') = ?
-    AND relay_admission IS NULL ORDER BY relay_seq LIMIT 1`)
-    .get(message.workspaceId, message.threadId, message.messageId);
-  if (Number(first?.relay_seq) !== relaySeq) return;
+  if (
+    Number(firstAppendSeq(storage, message.workspaceId, message.threadId, message.messageId)) !==
+    relaySeq
+  )
+    return;
   recordPushArrival(storage, message, nowMs);
   const { pushConfigured, apnsConfigured } = storage.options;
   for (const candidate of chatMessageCandidates(storage, message)) {

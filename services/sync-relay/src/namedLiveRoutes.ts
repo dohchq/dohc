@@ -38,7 +38,11 @@ import {
 } from "@dohc/live-session-contract/live-update-admission";
 import type { LiveObjectBinding } from "@dohc/live-session-contract/live-object-binding";
 import type { SyncRelayStorage } from "./storage.js";
-import { createLiveOpenRefusalLog, liveOpenFailureWords } from "./liveOpenRefusalLog";
+import {
+  createLiveOpenRefusalLog,
+  liveOpenFailureWords,
+  LiveTicketFailure,
+} from "./liveOpenRefusalLog";
 import type { createLiveTickets } from "./liveTickets.js";
 import {
   liveBrowserActor,
@@ -177,7 +181,7 @@ type BrowserRouteOptions = LiveRouteOptions & {
   /** Desktop Bearer sign-in and uncached session table, paired so keepalive cannot outlive sign-out. */
   resolveAccountSession?: ResolveAccountSession;
   accountSessions?: Pick<AccountSessions, "read">;
-  sessions?: {
+  sessions: {
     resolve(
       request: Request,
       discriminator: string,
@@ -213,7 +217,7 @@ export interface OwnerLiveSockets {
   stopPhoneWorkspace(userId: string, workspaceId: string): void;
 }
 
-/** How often a phone or desktop sign-in is read again, and how long that read may take before it counts as failed. */
+/** How often a phone or desktop sign-in is read again, and how long that may take, a second try included, before it counts as failed. */
 export const OWNER_SESSION_CHECK_MS = 60_000;
 const OWNER_SESSION_READ_DEADLINE_MS = 30_000;
 const MAX_TIMER_MS = 2_147_483_647;
@@ -284,33 +288,25 @@ const personalLiveContext = (
   fenceEpoch: authority.fenceEpoch,
 });
 function createLiveRoutes(input: BrowserRouteOptions | OwnerRouteOptions | PersonalRouteOptions) {
-  const options =
-    input.kind === "owner" || input.kind === "personal"
-      ? { ...input }
-      : {
-          ...input,
-          sessions: input.sessions
-            ? { resolve: input.sessions.resolve.bind(input.sessions) }
-            : undefined,
-        };
+  const options = { ...input };
   const limits = parseNamedLiveRouteLimits(options.limits),
     hosts = new Set(options.hosts);
   const kind = options.kind;
   const desktop = options.kind === "named" && options.desktopBearer === true;
-  const bearerNamed = desktop;
   if (options.kind !== "owner" && options.kind !== "personal") {
     if (
-      (!bearerNamed && (options.resolveAccountSession || options.accountSessions)) ||
+      (!desktop && (options.resolveAccountSession || options.accountSessions)) ||
       (desktop && Boolean(options.resolveAccountSession) !== Boolean(options.accountSessions)) ||
       !options.sessions
     )
       throw new TypeError("Invalid named live route authentication options.");
+    options.sessions = { resolve: options.sessions.resolve.bind(options.sessions) };
   }
   const routeKind = desktop ? "desktop" : kind;
   // Browsers reach named (not desktop/phone) and link routes through the share page's
   // gateway, which pings them; desktop and phone sockets are pinged from here,
   // while share-web's agent client opens link routes directly and keeps the idle close.
-  const gatewayFronted = !bearerNamed && (kind === "named" || kind === "link");
+  const gatewayFronted = !desktop && (kind === "named" || kind === "link");
   if (kind !== "named" && kind !== "link" && kind !== "owner" && kind !== "personal")
     throw new TypeError("Explicit live route kind required.");
   const origin = parseLiveTicketAudience(options.publicOrigin),
@@ -368,24 +364,30 @@ function createLiveRoutes(input: BrowserRouteOptions | OwnerRouteOptions | Perso
     }
   >();
   const shutdown = new AbortController();
-  const accountSessions =
-    options.kind === "owner" || bearerNamed ? options.accountSessions : undefined;
-  const namedResolveAccountSession = bearerNamed ? options.resolveAccountSession : undefined;
+  const accountSessions = options.kind === "owner" || desktop ? options.accountSessions : undefined;
+  const namedResolveAccountSession = desktop ? options.resolveAccountSession : undefined;
   const ownerTickets = options.kind === "owner" ? options.tickets : undefined;
-  // A phone, browser or desktop sign-in is read again on this schedule however busy its connection is. A read that fails closes them all.
+  // A phone, browser or desktop sign-in is read again on this schedule however busy its connection is. A read that fails is
+  // tried once more, because the first can meet a database connection the network dropped. A second failure closes them all.
   async function checkTrackedSessions() {
     const tracked = [...connectionScopes].flatMap(([stop, scope]) =>
-      scope.session && scope.userId && (bearerNamed || scope.session.clientKind !== "desktop")
+      scope.session && scope.userId && (desktop || scope.session.clientKind !== "desktop")
         ? [{ stop, userId: scope.userId, session: scope.session, recheck: scope.recheck }]
         : [],
     );
     if (!tracked.length) return;
+    const sessionIds = [...new Set(tracked.map(({ session }) => session.sessionId))];
+    const signal = AbortSignal.any([
+      AbortSignal.timeout(OWNER_SESSION_READ_DEADLINE_MS),
+      shutdown.signal,
+    ]);
+    const read = () => untilAborted(accountSessions!.read(sessionIds), signal);
     let stored: Map<string, StoredAccountSession> | undefined;
     try {
-      stored = await untilAborted(
-        accountSessions!.read([...new Set(tracked.map(({ session }) => session.sessionId))]),
-        AbortSignal.timeout(OWNER_SESSION_READ_DEADLINE_MS),
-      );
+      stored = await read().catch(() => {
+        signal.throwIfAborted();
+        return read();
+      });
     } catch {
       stored = undefined;
     }
@@ -408,6 +410,13 @@ function createLiveRoutes(input: BrowserRouteOptions | OwnerRouteOptions | Perso
   sessionChecks?.unref();
   const storage = options.storage,
     editors = liveEditors(storage);
+  function captureCheck(signal: AbortSignal) {
+    const standing = storage.captureStanding();
+    return () => {
+      signal.throwIfAborted();
+      standing();
+    };
+  }
   const captureNative = async (binding: LiveObjectBinding, signal: AbortSignal) => {
       if (storage.liveNoteFormatOld(binding)) throw new NoteFormatOld();
       return options.captureNative(binding, signal);
@@ -454,7 +463,7 @@ function createLiveRoutes(input: BrowserRouteOptions | OwnerRouteOptions | Perso
     );
   const trusted = (headers: Headers) =>
     hosts.has(headers.get("host") ?? "") &&
-    (bearerNamed
+    (desktop
       ? (!headers.has("origin") || headers.get("origin") === origin) &&
         /^Bearer [^\s]+$/.test(headers.get("authorization") ?? "") &&
         !headers.has("cookie")
@@ -462,7 +471,7 @@ function createLiveRoutes(input: BrowserRouteOptions | OwnerRouteOptions | Perso
         verifyRelayExchangeKey(headers.get("x-dohc-relay-exchange-key"), keyHash));
   // A link route forwards only the headers present, so the agent resolver sees exactly what was sent, and refuses a cookie.
   const credentials = (headers: Headers): Record<string, string> =>
-    (kind === "owner" && headers.has("authorization")) || bearerNamed
+    (kind === "owner" && headers.has("authorization")) || desktop
       ? { authorization: headers.get("authorization") ?? "" }
       : kind === "named" || kind === "owner"
         ? { cookie: headers.get("cookie") ?? "" }
@@ -503,7 +512,7 @@ function createLiveRoutes(input: BrowserRouteOptions | OwnerRouteOptions | Perso
     const url = new URL(request.url);
     if (
       options.kind === "owner" ||
-      bearerNamed ||
+      desktop ||
       url.pathname !== `/sync/live/${kind}-tickets` ||
       url.search ||
       request.method !== "POST" ||
@@ -547,7 +556,7 @@ function createLiveRoutes(input: BrowserRouteOptions | OwnerRouteOptions | Perso
     let wellFormed = false;
     const work = (async () => {
       try {
-        const check = storage.captureStanding();
+        const check = captureCheck(signal);
         const input = await readBoundedJson(request, limits.maxRequestBytes, signal);
         if (!input || typeof input !== "object" || Array.isArray(input)) return refusal();
         if (options.kind === "personal") {
@@ -559,7 +568,6 @@ function createLiveRoutes(input: BrowserRouteOptions | OwnerRouteOptions | Perso
           const authority = await options.linkAuthority.personal(
             new Request(request.url, { headers: credentials(request.headers), signal }),
           );
-          signal.throwIfAborted();
           check();
           if (!options.limiter.allow(authority.callerKey, Date.now()))
             throw relayError("link_read_rate_limited");
@@ -576,7 +584,6 @@ function createLiveRoutes(input: BrowserRouteOptions | OwnerRouteOptions | Perso
               ? personalLiveRefusal("live-edit-unadmitted")
               : refusal();
           const minted = await options.tickets.mint({ objectId }, context, signal);
-          signal.throwIfAborted();
           check();
           return minted
             ? answer({ expiresAtMs: minted.expiresAtMs, token: minted.token })
@@ -591,8 +598,7 @@ function createLiveRoutes(input: BrowserRouteOptions | OwnerRouteOptions | Perso
           headers: credentials(request.headers),
           signal,
         });
-        const context = await options.sessions!.resolve(authenticated, discriminator, "read");
-        signal.throwIfAborted();
+        const context = await options.sessions.resolve(authenticated, discriminator, "read");
         check();
         if (!context || context.kind !== kind) return refusal();
         vouched = true;
@@ -656,7 +662,6 @@ function createLiveRoutes(input: BrowserRouteOptions | OwnerRouteOptions | Perso
             ? namedLiveStoppedRefusal()
             : refusal();
         const minted = await options.tickets.mint({ objectId }, context, signal);
-        signal.throwIfAborted();
         check();
         if (minted) return answer(minted);
         // A link that has taken as many browsers as it may can't take this one. Trying again can't help.
@@ -665,12 +670,15 @@ function createLiveRoutes(input: BrowserRouteOptions | OwnerRouteOptions | Perso
           : refusal();
       } catch (error) {
         // A personal agent learns when to try again: its account can't be read now, or it asked too often.
-        if (kind === "personal")
+        if (kind === "personal") {
+          if (!signal.aborted && error instanceof LiveTicketFailure && error.ticketsRetained)
+            return errorResponse(relayError("link_read_rate_limited"));
           return !signal.aborted &&
             error instanceof RelayError &&
             (error.statusCode === 503 || error.statusCode === 429)
             ? errorResponse(error)
             : refusal();
+        }
         if (kind === "named" && !signal.aborted && isServerBusy(error)) return privateBusy();
         const failed =
           vouched && wellFormed && !(error instanceof RelayError && error.statusCode < 500);
@@ -903,11 +911,19 @@ function createLiveRoutes(input: BrowserRouteOptions | OwnerRouteOptions | Perso
     socket.once("close", stop);
     socket.once("error", stop);
     try {
-      const check = storage.captureStanding();
+      const check = captureCheck(signal);
       const authenticated = new Request(new URL(request.url!, `https://${headers.get("host")}`), {
         headers: credentials(headers),
         signal,
       });
+      // Count the editor before capture so the host cannot unload its document while it opens.
+      function acquireEditor(document: { workspaceId: string; objectId: string }) {
+        releaseEditor = editors.acquire(document);
+        return (
+          !isObjectMutationFenced(storage, document.workspaceId, document.objectId) &&
+          !editors.isWorkspaceDraining(document.workspaceId)
+        );
+      }
       function reserve(
         reservations: [string, number, LiveConnectionLimitCode][],
         principal: string,
@@ -962,7 +978,6 @@ function createLiveRoutes(input: BrowserRouteOptions | OwnerRouteOptions | Perso
         const account = ownerBrowser
           ? await options.resolveAccountSession(authenticated)
           : await bearerAccountSession(storage, options.resolveAccountSession, authenticated);
-        signal.throwIfAborted();
         check();
         const actor = { userId: account.userId };
         ownerPhone = account.clientKind === "phone";
@@ -1006,7 +1021,6 @@ function createLiveRoutes(input: BrowserRouteOptions | OwnerRouteOptions | Perso
             },
             signal,
           );
-          signal.throwIfAborted();
           check();
           if (
             !ticket ||
@@ -1067,15 +1081,8 @@ function createLiveRoutes(input: BrowserRouteOptions | OwnerRouteOptions | Perso
           JSON.stringify(["principal", "named", actor.userId]),
           document.workspaceId,
         );
-        // Counted before capture, so the host cannot unload the document while this connection opens.
-        releaseEditor = editors.acquire(document);
-        if (
-          isObjectMutationFenced(storage, document.workspaceId, document.objectId) ||
-          editors.isWorkspaceDraining(document.workspaceId)
-        )
-          throw new Error();
+        if (!acquireEditor(document)) throw new Error();
         const native = await captureNative(current.binding, signal);
-        signal.throwIfAborted();
         check();
         if (
           !isDeepStrictEqual(
@@ -1091,12 +1098,10 @@ function createLiveRoutes(input: BrowserRouteOptions | OwnerRouteOptions | Perso
         if (!isDeepStrictEqual(refreshed, current))
           throw new Error("Owner binding changed during capture.");
         const trustedAccount = await accountSnapshot(actor.userId);
-        signal.throwIfAborted();
         check();
         if (ticketed) {
           // The sign-in, read again from the table now that capture has waited.
           const stored = await untilAborted(accountSessions!.read([account.sessionId]), signal);
-          signal.throwIfAborted();
           check();
           if (
             !sessionStands(stored.get(account.sessionId), account.userId, ownerSession) ||
@@ -1124,7 +1129,6 @@ function createLiveRoutes(input: BrowserRouteOptions | OwnerRouteOptions | Perso
         // The account's fence, read from Postgres for this open.
         const linkAuthority = options.linkAuthority;
         const authority = await untilAborted(linkAuthority.personal(authenticated), signal);
-        signal.throwIfAborted();
         check();
         const context = personalLiveContext(authority, personalWorkspaceId);
         connectionScopes.set(stop, {
@@ -1148,7 +1152,6 @@ function createLiveRoutes(input: BrowserRouteOptions | OwnerRouteOptions | Perso
           terminate: stop,
         });
         const ticket = await options.tickets.redeem(token, context, signal);
-        signal.throwIfAborted();
         check();
         if (
           !ticket ||
@@ -1178,16 +1181,11 @@ function createLiveRoutes(input: BrowserRouteOptions | OwnerRouteOptions | Perso
           principal,
           context.workspaceId,
         );
-        releaseEditor = editors.acquire(ticket.binding);
-        if (
-          isObjectMutationFenced(storage, ticket.binding.workspaceId, ticket.binding.objectId) ||
-          editors.isWorkspaceDraining(ticket.binding.workspaceId)
-        ) {
+        if (!acquireEditor(ticket.binding)) {
           stop();
           return;
         }
         const native = await captureNative(ticket.binding, signal);
-        signal.throwIfAborted();
         check();
         host = captureNamedLiveFrameHost({
           ticket,
@@ -1201,8 +1199,7 @@ function createLiveRoutes(input: BrowserRouteOptions | OwnerRouteOptions | Perso
           fresh: () => linkAuthority.freshPersonal(authority),
         });
       } else {
-        const context = await options.sessions!.resolve(authenticated, discriminator);
-        signal.throwIfAborted();
+        const context = await options.sessions.resolve(authenticated, discriminator);
         check();
         if (!context || context.kind !== kind) {
           stop();
@@ -1214,7 +1211,6 @@ function createLiveRoutes(input: BrowserRouteOptions | OwnerRouteOptions | Perso
             namedResolveAccountSession,
             authenticated,
           );
-          signal.throwIfAborted();
           check();
           if (context.kind !== "named" || account.userId !== context.userId) {
             stop();
@@ -1279,7 +1275,6 @@ function createLiveRoutes(input: BrowserRouteOptions | OwnerRouteOptions | Perso
           ],
         ];
         const ticket = await options.tickets.redeem(token, context, signal);
-        signal.throwIfAborted();
         check();
         if (
           !ticket ||
@@ -1293,27 +1288,20 @@ function createLiveRoutes(input: BrowserRouteOptions | OwnerRouteOptions | Perso
           return;
         }
         reserve(reservations, reservations[1]![0], context.workspaceId, context.shareId);
-        releaseEditor = editors.acquire(ticket.binding);
-        if (
-          isObjectMutationFenced(storage, ticket.binding.workspaceId, ticket.binding.objectId) ||
-          editors.isWorkspaceDraining(ticket.binding.workspaceId)
-        ) {
+        if (!acquireEditor(ticket.binding)) {
           stop();
           return;
         }
         const native = await captureNative(ticket.binding, signal);
-        signal.throwIfAborted();
         check();
         const trustedAccount =
           context.kind === "named" ? await accountSnapshot(context.userId) : undefined;
-        signal.throwIfAborted();
         check();
         if (trackedDesktop) {
           const stored = await untilAborted(
             accountSessions!.read([trackedDesktop.session.sessionId]),
             signal,
           );
-          signal.throwIfAborted();
           check();
           if (
             !sessionStands(
@@ -1417,7 +1405,7 @@ function createLiveRoutes(input: BrowserRouteOptions | OwnerRouteOptions | Perso
             stop();
           }
         });
-        if (bearerNamed || ownerPhone) {
+        if (desktop || ownerPhone) {
           let pendingPing: Buffer | undefined;
           accepted.on("pong", (bytes) => {
             if (done || !pendingPing || !Buffer.isBuffer(bytes) || !bytes.equals(pendingPing))

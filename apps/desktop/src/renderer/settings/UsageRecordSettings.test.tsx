@@ -2,7 +2,7 @@
 import { cleanup, fireEvent, render, screen, waitFor } from "@testing-library/react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { UsageRecordResult, UsageRecordRow } from "../../ipc/bridgeContract";
-import { UsageRecordSettings, usageRecordText } from "./UsageRecordSettings";
+import { UsageRecordSettings } from "./UsageRecordSettings";
 
 type Readable = Extract<UsageRecordResult, { status: "readable" }>;
 const cell = (count: number, counted = true) => ({ count, counted });
@@ -76,7 +76,6 @@ describe("usage record in Privacy", () => {
     fireEvent.click(await screen.findByTestId("usage-record-copy"));
     await waitFor(() => expect(writeText).toHaveBeenCalledTimes(1));
     const text = writeText.mock.calls[0]![0];
-    expect(text).toBe(usageRecordText(RECORD));
     expect(text).toBe(
       [
         "dohc usage record",
@@ -89,7 +88,5 @@ describe("usage record in Privacy", () => {
         "version.merge\t0\tnot counted\tnot counted\tnot counted\t",
       ].join("\n"),
     );
-    expect(text).not.toContain("AppData");
-    expect(text).not.toContain("Create a workspace version");
   });
 });

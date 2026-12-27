@@ -173,17 +173,7 @@ fn relay_large_blob_pull_benchmark() {
             let (_scratch, _path, mut engine) = open_store();
             seed_identity(&mut engine);
             seed_replication_version(&mut engine, "main", "main");
-            let mut relay = PagedRelay::new([(
-                0,
-                PullResponse {
-                    work_references: Vec::new(),
-                    next_reference_after: None,
-                    reference_has_more: false,
-                    ops: vec![op.clone()],
-                    next_cursor: 1,
-                    has_more: false,
-                },
-            )]);
+            let mut relay = PagedRelay::new([(0, page(vec![op.clone()], 1, false))]);
             relay.blobs = blobs.clone();
             let client = RelaySyncClient::new(relay);
             let mut cache = dohc_engine_collab::WriterDocCache::new();

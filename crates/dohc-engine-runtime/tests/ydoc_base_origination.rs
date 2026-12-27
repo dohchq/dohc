@@ -1,17 +1,10 @@
-//! Y.Doc base ORIGINATION.
-//!
-//! Journaling an outbound `ydoc.update` needs a replicated exact claim, and
-//! before this suite the only thing that established one was the inbound apply
-//! of a peer's `isBaseState: true`
-//! envelope. No production Rust emitted one, so two daemon peers could join a
-//! lineage that already existed and could never start one.
-//!
-//! Every scenario here replays the originated ops into a clean peer — one with
-//! no file and no prior CRDT state, reconstructing from the log alone. That is
-//! the only assertion that catches the failure this feature is about: a base
-//! that omits rows the origin already held looks perfect from the origin, which
-//! reconstructs them from its own private tables.
+//! A synced workspace originates a base before its first deltas. The first
+//! test replays the log into a clean peer so local state cannot mask omissions.
+//! Other cases cover private edits, concurrent seeds and export limits.
 
+use crate::support::ydoc_log::{
+    LoggedOp, blob_bytes, enable_sync, local_ydoc_ops, read_blob_bytes, read_local_ydoc_ops,
+};
 use dohc_engine_collab::{ContentKind, DocKey, Regime, Ydoc};
 use dohc_engine_domain::{RenameTextFile, VersionedTextStore, WriteText};
 use dohc_engine_runtime::{
@@ -27,65 +20,6 @@ use std::path::Path;
 use std::sync::{Arc, OnceLock};
 use yrs::types::Attrs;
 use yrs::{Any, Doc, OffsetKind, Options, ReadTxn, Text, Transact};
-
-#[derive(Debug, Clone)]
-struct LoggedOp {
-    origin_id: String,
-    origin_seq: i64,
-    op_kind: String,
-    payload: serde_json::Value,
-    recorded_at_ms: i64,
-}
-
-impl LoggedOp {
-    fn is_base(&self) -> bool {
-        self.payload.get("isBaseState") == Some(&serde_json::Value::Bool(true))
-    }
-
-    fn blob_sha(&self) -> String {
-        self.payload
-            .get("updateBlobSha256")
-            .and_then(serde_json::Value::as_str)
-            .expect("every ydoc.update names its blob")
-            .to_owned()
-    }
-}
-
-fn read_local_ops(store: &EngineStore) -> Vec<LoggedOp> {
-    store
-        .read_with(|conn| {
-            let mut stmt = conn.prepare(
-                "SELECT origin_id, origin_seq, op_kind, payload_json, recorded_at_ms \
-                 FROM replication_log WHERE imported = 0 ORDER BY origin_id, origin_seq",
-            )?;
-            let rows = stmt
-                .query_map([], |row| {
-                    let payload: String = row.get(3)?;
-                    Ok(LoggedOp {
-                        origin_id: row.get(0)?,
-                        origin_seq: row.get(1)?,
-                        op_kind: row.get(2)?,
-                        payload: serde_json::from_str(&payload).expect("payload json"),
-                        recorded_at_ms: row.get(4)?,
-                    })
-                })?
-                .collect::<Result<Vec<_>, _>>()?;
-            Ok::<_, rusqlite::Error>(rows)
-        })
-        .expect("read local ops")
-}
-
-fn local_ydoc_ops(db: &Path) -> Vec<LoggedOp> {
-    let store = EngineStore::open(db, 9_100).expect("open store");
-    read_local_ydoc_ops(&store)
-}
-
-fn read_local_ydoc_ops(store: &EngineStore) -> Vec<LoggedOp> {
-    read_local_ops(store)
-        .into_iter()
-        .filter(|op| op.op_kind == "ydoc.update")
-        .collect()
-}
 
 fn read_base_ops_in_log(store: &EngineStore) -> i64 {
     store
@@ -145,56 +79,6 @@ fn read_marker_state(store: &EngineStore, key: &DocKey) -> (Regime, bool) {
         marker.regime,
         marker.lineage_claim_status.has_claimed_base(),
     )
-}
-
-/// The workspace has an origin identity. This alone is not sync: ordinary
-/// local chat writes mint one (`local_replication_coordinate`), so
-/// [`chat_minted_identity`] is the shape a purely private workspace reaches.
-fn seed_identity(db: &Path, workspace_id: &str) {
-    let mut store = EngineStore::open(db, 9_103).expect("open store");
-    store
-        .write_with(&NoFaults, |tx| {
-            tx.execute(
-                "INSERT OR IGNORE INTO sync_identity \
-                 (workspace_id, origin_id, replication_epoch, stream_identity, created_at_ms) \
-                 VALUES (?1, 'origin-local', 'epoch-local', 'stream-local', 1)",
-                rusqlite::params![workspace_id],
-            )
-            .map_err(StorageError::persist_public)?;
-            Ok::<_, StorageError>(())
-        })
-        .expect("seed identity");
-}
-
-/// Sync is genuinely on: the workspace has an identity and a durable relay
-/// position, which only a committed pull cursor or a successful push writes.
-/// That pair is what makes a lineage eligible to originate.
-fn enable_sync(db: &Path, workspace_id: &str) {
-    seed_identity(db, workspace_id);
-    let mut store = EngineStore::open(db, 9_106).expect("open store");
-    store
-        .write_with(&NoFaults, |tx| {
-            tx.execute(
-                "INSERT OR IGNORE INTO sync_relay_push_state \
-                 (workspace_id, origin_id, pushed_seq) VALUES (?1, 'origin-local', 0)",
-                rusqlite::params![workspace_id],
-            )
-            .map_err(StorageError::persist_public)?;
-            Ok::<_, StorageError>(())
-        })
-        .expect("enable sync");
-}
-
-fn blob_bytes(db: &Path, sha: &str) -> Vec<u8> {
-    let store = EngineStore::open(db, 9_104).expect("open store");
-    read_blob_bytes(&store, sha)
-}
-
-fn read_blob_bytes(store: &EngineStore, sha: &str) -> Vec<u8> {
-    store
-        .get_binary_blob(sha)
-        .expect("read blob")
-        .expect("the journaled blob exists locally")
 }
 
 /// Replay `ops` into a clean peer and return the text it materialized for
@@ -421,7 +305,6 @@ async fn a_first_edit_on_a_synced_workspace_originates_one_base_then_deltas() {
     let ops = local_ydoc_ops(&db);
     assert_eq!(ops.len(), 1, "the first edit originates exactly one op");
     assert!(ops[0].is_base(), "and that op is the base state");
-    assert_eq!(ops[0].op_kind, "ydoc.update");
     assert_eq!(ops[0].payload["seedMomentId"], source.moment_id);
     assert_eq!(ops[0].payload["seedBlobSha256"], source.blob_sha256);
     assert_eq!(
@@ -469,10 +352,12 @@ async fn a_first_edit_on_a_synced_workspace_originates_one_base_then_deltas() {
     );
 }
 
-async fn two_edits_originate_nothing(ws: &str, path: &str, prepare: fn(&Path, &str)) {
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn an_unsynced_workspace_never_originates() {
+    let ws = "ws-originate-private";
+    let path = "notes/private.md";
     let scratch = ScratchDir::new().expect("scratch");
     let db = engine_db_path(&scratch).expect("db");
-    prepare(&db, ws);
 
     let supervisor = WorkspaceSupervisor::new();
     let handle = supervisor.open(&db, 1).expect("open actor").actor;
@@ -519,11 +404,6 @@ async fn two_edits_originate_nothing(ws: &str, path: &str, prepare: fn(&Path, &s
         (Regime::LocalOnly, false),
         "and its lineage stays prunable local-only"
     );
-}
-
-#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
-async fn an_unsynced_workspace_never_originates() {
-    two_edits_originate_nothing("ws-originate-private", "notes/private.md", |_, _| {}).await;
 }
 
 const WS_TWO_DEVICES: &str = "ws-two-devices";

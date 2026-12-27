@@ -49,7 +49,7 @@ import {
   type AppPublicationCandidate,
   type AppPublicationLimits,
 } from "@dohc/security-contract/app-publication";
-import type { AppBackendAuth } from "./appBackendAuthority";
+import { resolveTargetCapability, type AppBackendAuth } from "./appBackendAuthority";
 import type { StorageContext } from "./storage/context";
 import { assertContentQuota, assertReopenCopyQuota } from "./storage/accountPlans";
 import { SyncRelayQuotaExceededError } from "./storage/errors";
@@ -123,10 +123,16 @@ export function datasetReferenceReadContainsRecord(
   primaryKeyFieldId: string,
   recordId: string | number,
 ): boolean {
-  if (!result || typeof result !== "object" || !("rows" in result) || !Array.isArray(result.rows))
+  if (
+    !result ||
+    typeof result !== "object" ||
+    Array.isArray(result) ||
+    !("rows" in result) ||
+    !Array.isArray(result.rows)
+  )
     return false;
   return result.rows.some((row) => {
-    if (!row || typeof row !== "object" || !("values" in row)) return false;
+    if (!row || typeof row !== "object" || Array.isArray(row) || !("values" in row)) return false;
     const values = row.values;
     return (
       !!values &&
@@ -143,9 +149,6 @@ type DatasetUploadMeta = Omit<AppBackendBinaryUploadMeta, "authorityRevision" | 
 const localAppBytes = (appId: string) => Buffer.byteLength(appId) + 256;
 
 /** The existing relay connection owns every authoritative dataset transaction. */
-const outsideAppRoot = (candidate: AppPublicationCandidate) =>
-  candidate.inputs.some((file) => !file.path.startsWith(`${candidate.appRoot}/`));
-
 export async function createRelayDatasetHost(options: RelayDatasetHostOptions) {
   const { storage, limits, publicEditRelease } = options,
     nowMs = options.nowMs ?? Date.now,
@@ -337,6 +340,9 @@ export async function createRelayDatasetHost(options: RelayDatasetHostOptions) {
     standing();
   }
 
+  function liveSignal(signal?: AbortSignal): AbortSignal {
+    return AbortSignal.any(signal ? [storage.unavailable, signal] : [storage.unavailable]);
+  }
   function current(): void {
     standing();
     if (closing) throw new Error("Dataset host is closed.");
@@ -375,9 +381,7 @@ export async function createRelayDatasetHost(options: RelayDatasetHostOptions) {
     create = false,
     assertQuota: typeof assertContentQuota = assertContentQuota,
   ): void {
-    current();
-    if (!Number.isSafeInteger(bytes)) throw new Error("Invalid dataset allocation.");
-    assertQuota(storage, workspaceId, bytes);
+    checkAllocation(workspaceId, bytes, assertQuota);
     if (create)
       storage.db
         .prepare("INSERT INTO sync_relay_dataset_usage VALUES(?,?,?)")
@@ -390,41 +394,28 @@ export async function createRelayDatasetHost(options: RelayDatasetHostOptions) {
         .run(bytes, workspaceId, datasetId);
       if (Number(changed.changes) !== 1) throw new Error("Dataset usage counter is missing.");
     }
-    const changed = storage.db
-      .prepare(
-        "UPDATE sync_relay_workspace_usage SET usage_bytes=usage_bytes+? WHERE workspace_id=?",
-      )
-      .run(bytes, workspaceId);
-    if (Number(changed.changes) !== 1) throw new Error("Workspace usage counter is missing.");
+    updateWorkspaceUsage(workspaceId, bytes);
   }
   function accountWorkspace(workspaceId: string, bytes: number): void {
+    checkAllocation(workspaceId, bytes, assertContentQuota);
+    updateWorkspaceUsage(workspaceId, bytes);
+  }
+  function checkAllocation(
+    workspaceId: string,
+    bytes: number,
+    assertQuota: typeof assertContentQuota,
+  ): void {
     current();
     if (!Number.isSafeInteger(bytes)) throw new Error("Invalid dataset allocation.");
-    assertContentQuota(storage, workspaceId, bytes);
+    assertQuota(storage, workspaceId, bytes);
+  }
+  function updateWorkspaceUsage(workspaceId: string, bytes: number): void {
     const changed = storage.db
       .prepare(
         "UPDATE sync_relay_workspace_usage SET usage_bytes=usage_bytes+? WHERE workspace_id=?",
       )
       .run(bytes, workspaceId);
     if (Number(changed.changes) !== 1) throw new Error("Workspace usage counter is missing.");
-  }
-  function resolveTargetCapability(
-    capabilities: readonly AppDatasetCapability[],
-    dataset?: string,
-  ): AppDatasetCapability {
-    if (capabilities.length === 1) {
-      const only = capabilities[0]!;
-      if (dataset !== undefined && only.alias !== dataset) throw notFound();
-      return only;
-    }
-    if (capabilities.length > 1) {
-      if (dataset === undefined)
-        throw badRequest("Choose which Collection this app action targets.");
-      const matched = capabilities.find((cap) => cap.alias === dataset);
-      if (!matched) throw notFound();
-      return matched;
-    }
-    throw notFound();
   }
   /** The authority with a phone launch's checks, which the host runs at admission, before each commit and inside it. */
   function launched(auth: AppBackendAuth, authority: DatasetAuthority): DatasetAuthority {
@@ -445,24 +436,11 @@ export async function createRelayDatasetHost(options: RelayDatasetHostOptions) {
       !storage.workspaces.isOwnedBy(workspaceId, auth.userId)
     )
       throw notFound();
-    const launch = auth.launch;
-    return {
+    return launched(auth, {
       caller: { kind: "owner", userId: auth.userId },
       principalKey: ownerPrincipalKey(workspaceId),
       person: auth.userId,
-      ...(launch
-        ? {
-            authorizeOperation: () => launch.authorizeOperation(),
-            beforeCommit: () => launch.recheck(),
-          }
-        : {}),
-    };
-  }
-  // Only a Collection's Owner sets its grants.
-  function grantManager(auth: AppBackendAuth, workspaceId: string): AppBackendAuth {
-    current();
-    owner(auth, workspaceId);
-    return auth;
+    });
   }
   function governor(
     auth: AppBackendAuth,
@@ -608,7 +586,6 @@ export async function createRelayDatasetHost(options: RelayDatasetHostOptions) {
   function namedPublication(
     auth: Extract<AppBackendAuth, { kind: "named" }>,
     publicationId: string,
-    reviewing = false,
     activating = false,
   ): {
     candidate: AppPublicationCandidate;
@@ -835,6 +812,17 @@ export async function createRelayDatasetHost(options: RelayDatasetHostOptions) {
     verified.set(key, result);
     return result;
   }
+  function isActiveRevision(
+    scope: { workspaceId: string; datasetId: string },
+    hash: string,
+  ): boolean {
+    const head = storage.db
+      .prepare(
+        "SELECT active,approved_revision_hash FROM dohc_dataset_journals WHERE workspace_id=? AND dataset_id=?",
+      )
+      .get(scope.workspaceId, scope.datasetId);
+    return head?.active === 1 && head.approved_revision_hash === hash;
+  }
   function requireDatasetActiveForApproval(workspaceId: string, datasetId: string): void {
     const head = storage.db
       .prepare("SELECT active FROM dohc_dataset_journals WHERE workspace_id=? AND dataset_id=?")
@@ -882,12 +870,7 @@ export async function createRelayDatasetHost(options: RelayDatasetHostOptions) {
   }
   type VerifiedManifest = { candidate: AppPublicationCandidate; manifestHash: string };
   const verifiedManifests = new WeakMap<AppBackendAuth, Map<string, VerifiedManifest>>();
-  function loadAppPublication(
-    auth: AppBackendAuth,
-    publicationId: string,
-    reviewing = false,
-    activating = false,
-  ) {
+  function loadAppPublication(auth: AppBackendAuth, publicationId: string, activating = false) {
     if (auth.kind === "link") {
       let manifests = verifiedManifests.get(auth);
       if (!manifests) verifiedManifests.set(auth, (manifests = new Map()));
@@ -937,7 +920,7 @@ export async function createRelayDatasetHost(options: RelayDatasetHostOptions) {
     const own = localApp(auth, publicationId);
     const published = own
       ? { ...own, resolveAuthority: (_datasetId?: string) => own.authority }
-      : namedPublication(auth, publicationId, reviewing, activating);
+      : namedPublication(auth, publicationId, activating);
     return {
       workspaceId: auth.workspaceId,
       candidate: published.candidate,
@@ -996,11 +979,11 @@ export async function createRelayDatasetHost(options: RelayDatasetHostOptions) {
   function publication(
     auth: AppBackendAuth,
     publicationId: string,
-    reviewing = false,
+    _reviewing = false,
     activating = false,
   ) {
     current();
-    const loaded = loadAppPublication(auth, publicationId, reviewing, activating);
+    const loaded = loadAppPublication(auth, publicationId, activating);
     const requested = loaded.candidate.capabilities.filter(
       (value): value is AppDatasetCapability => value.kind === "dataset",
     );
@@ -1050,7 +1033,7 @@ export async function createRelayDatasetHost(options: RelayDatasetHostOptions) {
   ) {
     const dataset = publication(auth, publicationId, reviewing, activating);
     if (dataset || auth.kind !== "named") return dataset;
-    const published = namedPublication(auth, publicationId, reviewing, activating);
+    const published = namedPublication(auth, publicationId, activating);
     if (published.candidate.capabilities.length) return null;
     return {
       workspaceId: auth.workspaceId,
@@ -1347,7 +1330,6 @@ export async function createRelayDatasetHost(options: RelayDatasetHostOptions) {
       AFTER DELETE ON sync_relay_dataset_usage BEGIN
         DELETE FROM dohc_dataset_bindings WHERE workspace_id=OLD.workspace_id AND dataset_id=OLD.dataset_id;
         DELETE FROM dohc_dataset_data_grants WHERE workspace_id=OLD.workspace_id AND dataset_id=OLD.dataset_id;
-        DELETE FROM dohc_dataset_lifecycle WHERE workspace_id=OLD.workspace_id AND dataset_id=OLD.dataset_id;
         DELETE FROM dohc_dataset_catalog WHERE workspace_id=OLD.workspace_id AND dataset_id=OLD.dataset_id;
         DELETE FROM dohc_dataset_catalog_history WHERE workspace_id=OLD.workspace_id AND dataset_id=OLD.dataset_id;
         DELETE FROM dohc_dataset_lifecycle WHERE workspace_id=OLD.workspace_id AND dataset_id=OLD.dataset_id;
@@ -1488,7 +1470,6 @@ export async function createRelayDatasetHost(options: RelayDatasetHostOptions) {
               continue;
             }
           }
-          if (!request) return null;
         }
         if (!request) return null;
         const readRequest = request;
@@ -1541,24 +1522,40 @@ export async function createRelayDatasetHost(options: RelayDatasetHostOptions) {
         return null;
       }
     };
+    function approvalInput(
+      auth: AppBackendAuth,
+      input: { workspaceId: string; candidate: unknown },
+    ) {
+      owner(auth, input.workspaceId);
+      if (auth.kind !== "named" || auth.grantId) throw notFound();
+      try {
+        return {
+          candidate: parseAppPublicationCandidate(input.candidate, limits),
+          userId: auth.userId,
+        };
+      } catch {
+        throw badRequest("Invalid app approval.");
+      }
+    }
     function approveLocalApp(
       auth: AppBackendAuth,
       input: { workspaceId: string; datasetId: string; candidate: unknown },
     ): { publicationId: string; authorityRevision: number } {
-      owner(auth, input.workspaceId);
-      if (auth.kind !== "named" || auth.grantId) throw notFound();
-      let candidate: AppPublicationCandidate;
-      try {
-        candidate = parseAppPublicationCandidate(input.candidate, limits);
-      } catch {
-        throw badRequest("Invalid app approval.");
-      }
+      const { candidate, userId } = approvalInput(auth, input);
       if (
         candidate.capabilities.length !== 1 ||
         candidate.capabilities[0]!.kind !== "dataset" ||
         candidate.capabilities[0]!.datasetId !== input.datasetId
       )
         throw badRequest("Invalid app approval.");
+      return approveSingleApp(auth, input, candidate, userId);
+    }
+    function approveSingleApp(
+      auth: AppBackendAuth,
+      input: { workspaceId: string; datasetId: string },
+      candidate: AppPublicationCandidate,
+      userId: string,
+    ) {
       const {
         operations: _operations,
         name: _name,
@@ -1572,7 +1569,7 @@ export async function createRelayDatasetHost(options: RelayDatasetHostOptions) {
         .prepare(
           "SELECT app.authority_revision FROM sync_relay_local_dataset_apps app JOIN dohc_dataset_bindings binding ON binding.workspace_id=app.workspace_id AND binding.dataset_id=app.dataset_id AND binding.app_id=app.app_id WHERE app.workspace_id=? AND app.dataset_id=? AND app.app_id=? AND app.owner_user_id=?",
         )
-        .get(input.workspaceId, input.datasetId, appId, auth.userId);
+        .get(input.workspaceId, input.datasetId, appId, userId);
       if (approved) {
         requireDatasetActiveForApproval(input.workspaceId, input.datasetId);
         return { publicationId: appId, authorityRevision: Number(approved.authority_revision) };
@@ -1600,10 +1597,32 @@ export async function createRelayDatasetHost(options: RelayDatasetHostOptions) {
             .prepare(
               "INSERT INTO sync_relay_local_dataset_apps VALUES(?,?,?,?,?,?) ON CONFLICT(workspace_id,app_id) DO UPDATE SET candidate=excluded.candidate,authority_revision=excluded.authority_revision",
             )
-            .run(input.workspaceId, appId, input.datasetId, auth.userId, kept, authorityRevision);
+            .run(input.workspaceId, appId, input.datasetId, userId, kept, authorityRevision);
         },
       );
       return { publicationId: appId, authorityRevision };
+    }
+    function unbindSingleApp(
+      auth: AppBackendAuth,
+      input: { workspaceId: string; datasetId: string; publicationId: string },
+    ): void {
+      host.setBinding(auth, { ...input, appId: input.publicationId, binding: null }, () => {
+        const scope = [input.workspaceId, input.datasetId, input.publicationId] as const;
+        const row = storage.db
+          .prepare(
+            "SELECT candidate FROM sync_relay_local_dataset_apps WHERE workspace_id=? AND dataset_id=? AND app_id=?",
+          )
+          .get(...scope);
+        if (!row || row.candidate === "") return;
+        // The app goes, and its row stays with its revision, so approving it again gives the
+        // next one, and a change sent under this approval never runs under that one.
+        storage.db
+          .prepare(
+            "UPDATE sync_relay_local_dataset_apps SET candidate='' WHERE workspace_id=? AND dataset_id=? AND app_id=?",
+          )
+          .run(...scope);
+        account(input.workspaceId, input.datasetId, -Buffer.byteLength(String(row.candidate)));
+      });
     }
     function withdrawLocalAppWorkspace(
       auth: AppBackendAuth,
@@ -1619,34 +1638,7 @@ export async function createRelayDatasetHost(options: RelayDatasetHostOptions) {
       if (!row || row.owner_user_id !== auth.userId) throw notFound();
       if (row.candidate === "") return;
       if (row.dataset_id !== null) {
-        const singleDatasetId = String(row.dataset_id);
-        host.setBinding(
-          auth,
-          {
-            workspaceId: input.workspaceId,
-            datasetId: singleDatasetId,
-            appId: input.publicationId,
-            binding: null,
-          },
-          () => {
-            const currentRow = storage.db
-              .prepare(
-                "SELECT candidate FROM sync_relay_local_dataset_apps WHERE workspace_id=? AND dataset_id=? AND app_id=?",
-              )
-              .get(input.workspaceId, singleDatasetId, input.publicationId);
-            if (!currentRow || currentRow.candidate === "") return;
-            storage.db
-              .prepare(
-                "UPDATE sync_relay_local_dataset_apps SET candidate='' WHERE workspace_id=? AND dataset_id=? AND app_id=?",
-              )
-              .run(input.workspaceId, singleDatasetId, input.publicationId);
-            account(
-              input.workspaceId,
-              singleDatasetId,
-              -Buffer.byteLength(String(currentRow.candidate)),
-            );
-          },
-        );
+        unbindSingleApp(auth, { ...input, datasetId: String(row.dataset_id) });
         return;
       }
       const datasetIds = (
@@ -1730,19 +1722,19 @@ export async function createRelayDatasetHost(options: RelayDatasetHostOptions) {
       activate(auth: AppBackendAuth, input: Parameters<typeof host.activate>[1]) {
         return host.activate(auth, {
           ...input,
-          signal: AbortSignal.any([storage.unavailable, ...(input.signal ? [input.signal] : [])]),
+          signal: liveSignal(input.signal),
         });
       },
       prepareMigration(auth: AppBackendAuth, input: Parameters<typeof host.prepareMigration>[1]) {
         return host.prepareMigration(auth, {
           ...input,
-          signal: AbortSignal.any([storage.unavailable, ...(input.signal ? [input.signal] : [])]),
+          signal: liveSignal(input.signal),
         });
       },
       approveMigration(auth: AppBackendAuth, input: Parameters<typeof host.approveMigration>[1]) {
         return host.approveMigration(auth, {
           ...input,
-          signal: AbortSignal.any([storage.unavailable, ...(input.signal ? [input.signal] : [])]),
+          signal: liveSignal(input.signal),
         });
       },
       migrationPreviewPage(
@@ -1751,13 +1743,13 @@ export async function createRelayDatasetHost(options: RelayDatasetHostOptions) {
       ) {
         return host.migrationPreviewPage(auth, {
           ...input,
-          signal: AbortSignal.any([storage.unavailable, ...(input.signal ? [input.signal] : [])]),
+          signal: liveSignal(input.signal),
         });
       },
       discardMigration(auth: AppBackendAuth, input: Parameters<typeof host.discardMigration>[1]) {
         return host.discardMigration(auth, {
           ...input,
-          signal: AbortSignal.any([storage.unavailable, ...(input.signal ? [input.signal] : [])]),
+          signal: liveSignal(input.signal),
         });
       },
       describe: host.describe,
@@ -1845,13 +1837,13 @@ export async function createRelayDatasetHost(options: RelayDatasetHostOptions) {
       invoke(auth: AppBackendAuth, input: Parameters<typeof host.invoke>[1]) {
         return host.invoke(auth, {
           ...input,
-          signal: AbortSignal.any([storage.unavailable, ...(input.signal ? [input.signal] : [])]),
+          signal: liveSignal(input.signal),
         });
       },
       invokeMany(auth: AppBackendAuth, input: Parameters<typeof host.invokeMany>[1]) {
         return host.invokeMany(auth, {
           ...input,
-          signal: AbortSignal.any([storage.unavailable, ...(input.signal ? [input.signal] : [])]),
+          signal: liveSignal(input.signal),
         });
       },
       attempt(
@@ -1895,16 +1887,7 @@ export async function createRelayDatasetHost(options: RelayDatasetHostOptions) {
                 JSON.stringify(captured.authority)
             )
               throw notFound();
-            const head = storage.db
-              .prepare(
-                "SELECT active,approved_revision_hash FROM dohc_dataset_journals WHERE workspace_id=? AND dataset_id=?",
-              )
-              .get(workspaceId, datasetId);
-            if (
-              !head ||
-              head.active !== 1 ||
-              head.approved_revision_hash !== host.authorize(auth, scope).revision.revisionSha256
-            )
+            if (!isActiveRevision(scope, host.authorize(auth, scope).revision.revisionSha256))
               throw notFound();
           },
           { includePriorCommitted: Boolean(storage.workspaces.intake(workspaceId)) },
@@ -1955,17 +1938,7 @@ export async function createRelayDatasetHost(options: RelayDatasetHostOptions) {
           });
           if (JSON.stringify(checked.authority) !== JSON.stringify(captured.authority))
             throw notFound();
-          const head = storage.db
-            .prepare(
-              "SELECT active,approved_revision_hash FROM dohc_dataset_journals WHERE workspace_id=? AND dataset_id=?",
-            )
-            .get(workspaceId, datasetId);
-          if (
-            !head ||
-            head.active !== 1 ||
-            head.approved_revision_hash !== checked.revision.revisionSha256
-          )
-            throw notFound();
+          if (!isActiveRevision(scope, checked.revision.revisionSha256)) throw notFound();
         };
         return {
           check,
@@ -1992,15 +1965,8 @@ export async function createRelayDatasetHost(options: RelayDatasetHostOptions) {
           signal?.throwIfAborted();
           const authority = owner(auth, input.workspaceId);
           const description = host.describe(auth, scope);
-          const head = storage.db
-            .prepare(
-              "SELECT active,approved_revision_hash FROM dohc_dataset_journals WHERE workspace_id=? AND dataset_id=?",
-            )
-            .get(scope.workspaceId, scope.datasetId);
           if (
-            !head ||
-            head.active !== 1 ||
-            head.approved_revision_hash !== input.revisionSha256 ||
+            !isActiveRevision(scope, input.revisionSha256) ||
             description.revision !== input.revision ||
             description.revisionSha256 !== input.revisionSha256
           )
@@ -2057,16 +2023,7 @@ export async function createRelayDatasetHost(options: RelayDatasetHostOptions) {
             JSON.stringify(admitted.authority)
           )
             throw notFound();
-          const head = storage.db
-            .prepare(
-              "SELECT active,approved_revision_hash FROM dohc_dataset_journals WHERE workspace_id=? AND dataset_id=?",
-            )
-            .get(scope.workspaceId, scope.datasetId);
-          if (
-            !head ||
-            head.active !== 1 ||
-            head.approved_revision_hash !== host.authorize(auth, request).revision.revisionSha256
-          )
+          if (!isActiveRevision(scope, host.authorize(auth, request).revision.revisionSha256))
             throw notFound();
         };
         return {
@@ -2115,27 +2072,10 @@ export async function createRelayDatasetHost(options: RelayDatasetHostOptions) {
           {
             ...input,
             idempotencyKey: randomUUID(),
-            signal: AbortSignal.any([storage.unavailable, ...(signal ? [signal] : [])]),
+            signal: liveSignal(signal),
           },
           (result) => {
-            if (
-              !result ||
-              typeof result !== "object" ||
-              Array.isArray(result) ||
-              !Array.isArray(result.rows) ||
-              !result.rows.some((row) => {
-                if (
-                  !row ||
-                  typeof row !== "object" ||
-                  Array.isArray(row) ||
-                  !row.values ||
-                  typeof row.values !== "object" ||
-                  Array.isArray(row.values)
-                )
-                  return false;
-                return row.values[input.fieldId] === input.fileId;
-              })
-            )
+            if (!datasetReferenceReadContainsRecord(result, input.fieldId, input.fileId))
               throw notFound();
             return (opened = files.openAttached(input, input.fileId, { fileId: input.fileId }));
           },
@@ -2215,15 +2155,10 @@ export async function createRelayDatasetHost(options: RelayDatasetHostOptions) {
         const read = host.readOperation(
           auth,
           {
-            workspaceId,
-            datasetId,
-            revision: capability.revision,
-            revisionSha256: capability.revisionSha256,
-            operationId: operation.operationId,
+            ...scope,
             input: input.input,
             idempotencyKey: randomUUID(),
-            access: { kind: "app", appId: publicationId },
-            signal: AbortSignal.any([storage.unavailable, ...(signal ? [signal] : [])]),
+            signal: liveSignal(signal),
           },
           (result) =>
             (opened = files.openAttached({ workspaceId, datasetId }, input.fileId, result)),
@@ -2248,7 +2183,7 @@ export async function createRelayDatasetHost(options: RelayDatasetHostOptions) {
         },
       ): string[] {
         owner(auth, input.workspaceId);
-        const loaded = loadAppPublication(auth, input.publicationId, false, true);
+        const loaded = loadAppPublication(auth, input.publicationId, true);
         if (loaded.local || loaded.workspaceId !== input.workspaceId) throw notFound();
         const operations = loaded.candidate.capabilities.map((declared) => {
           if (declared.kind !== "dataset") throw notFound();
@@ -2340,7 +2275,7 @@ export async function createRelayDatasetHost(options: RelayDatasetHostOptions) {
         const { workspaceId, ownerUserId, candidate } = input;
         if (
           candidate.versionId !== MAIN_VERSION_ID ||
-          outsideAppRoot(candidate) ||
+          candidate.inputs.some((file) => !file.path.startsWith(`${candidate.appRoot}/`)) ||
           [candidate.appRoot, ...candidate.inputs.map((file) => file.path)].some(
             (path) => visibleSharePath(WHOLE_WORKSPACE, path) !== path,
           ) ||
@@ -2399,37 +2334,14 @@ export async function createRelayDatasetHost(options: RelayDatasetHostOptions) {
           });
           return;
         }
-        host.setBinding(auth, { ...input, appId: input.publicationId, binding: null }, () => {
-          const scope = [input.workspaceId, input.datasetId, input.publicationId] as const;
-          const row = storage.db
-            .prepare(
-              "SELECT candidate FROM sync_relay_local_dataset_apps WHERE workspace_id=? AND dataset_id=? AND app_id=?",
-            )
-            .get(...scope);
-          if (!row || row.candidate === "") return;
-          // The app goes, and its row stays with its revision, so approving it again gives the
-          // next one, and a change sent under this approval never runs under that one.
-          storage.db
-            .prepare(
-              "UPDATE sync_relay_local_dataset_apps SET candidate='' WHERE workspace_id=? AND dataset_id=? AND app_id=?",
-            )
-            .run(...scope);
-          account(input.workspaceId, input.datasetId, -Buffer.byteLength(String(row.candidate)));
-        });
+        unbindSingleApp(auth, input);
       },
       approveLocalApp,
       approveLocalAppWorkspace(
         auth: AppBackendAuth,
         input: { workspaceId: string; candidate: unknown },
       ): { publicationId: string; authorityRevision: number } {
-        owner(auth, input.workspaceId);
-        if (auth.kind !== "named" || auth.grantId) throw notFound();
-        let candidate: AppPublicationCandidate;
-        try {
-          candidate = parseAppPublicationCandidate(input.candidate, limits);
-        } catch {
-          throw badRequest("Invalid app approval.");
-        }
+        const { candidate, userId } = approvalInput(auth, input);
         if (
           (candidate.capabilities.length === 0 && !candidate.external) ||
           candidate.capabilities.some((cap) => cap.kind !== "dataset")
@@ -2437,11 +2349,12 @@ export async function createRelayDatasetHost(options: RelayDatasetHostOptions) {
           throw badRequest("Invalid app approval.");
         const datasetCaps = candidate.capabilities as AppDatasetCapability[];
         if (datasetCaps.length === 1) {
-          return approveLocalApp(auth, {
-            workspaceId: input.workspaceId,
-            datasetId: datasetCaps[0]!.datasetId,
-            candidate: input.candidate,
-          });
+          return approveSingleApp(
+            auth,
+            { workspaceId: input.workspaceId, datasetId: datasetCaps[0]!.datasetId },
+            candidate,
+            userId,
+          );
         }
         const bindings = datasetCaps.map((declared) => {
           const verified = capability(candidate, input.workspaceId, declared.datasetId);
@@ -2462,7 +2375,7 @@ export async function createRelayDatasetHost(options: RelayDatasetHostOptions) {
           .get(input.workspaceId, appId);
         if (
           existingApp &&
-          existingApp.owner_user_id === auth.userId &&
+          existingApp.owner_user_id === userId &&
           existingApp.candidate !== "" &&
           bindings.every((entry) =>
             Boolean(
@@ -2501,7 +2414,7 @@ export async function createRelayDatasetHost(options: RelayDatasetHostOptions) {
             .prepare(
               "INSERT INTO sync_relay_local_dataset_apps VALUES(?,?,NULL,?,?,?) ON CONFLICT(workspace_id,app_id) DO UPDATE SET candidate=excluded.candidate,authority_revision=excluded.authority_revision",
             )
-            .run(input.workspaceId, appId, auth.userId, kept, authorityRevision);
+            .run(input.workspaceId, appId, userId, kept, authorityRevision);
           const recordAppDataset = storage.db.prepare(
             "INSERT OR IGNORE INTO sync_relay_local_dataset_app_datasets VALUES(?,?,?)",
           );
@@ -2534,14 +2447,14 @@ export async function createRelayDatasetHost(options: RelayDatasetHostOptions) {
           grant: DatasetDataGrant | null;
         },
       ): void {
-        const manager = grantManager(auth, input.workspaceId);
+        owner(auth, input.workspaceId);
         const target = storage.getShareGrant(input.grantId);
         if (!target || target.principalKind !== "user" || !target.principalUserId) throw notFound();
         const key =
           input.grant === null
             ? datasetPrincipalKey(input.workspaceId, input.grantId, target.principalUserId)
             : named(input.workspaceId, input.grantId, target.principalUserId).principalKey;
-        host.setDataGrant(manager, { ...input, principalKey: key });
+        host.setDataGrant(auth, { ...input, principalKey: key });
       },
       /**
        * A canvas share's list grants, with the share rows `commit` writes, in
@@ -2594,17 +2507,17 @@ export async function createRelayDatasetHost(options: RelayDatasetHostOptions) {
         auth: AppBackendAuth,
         input: { workspaceId: string; datasetId: string; principalKey: string },
       ): void {
-        const manager = grantManager(auth, input.workspaceId);
-        host.setDataGrant(manager, { ...input, grant: null });
+        owner(auth, input.workspaceId);
+        host.setDataGrant(auth, { ...input, grant: null });
       },
       /** A Collection's grants and the actions its rules offer, for its Owner. */
       permissions(
         auth: AppBackendAuth,
         input: { workspaceId: string; datasetId: string; after?: string; limit?: number },
       ) {
-        const manager = grantManager(auth, input.workspaceId);
-        const page = host.permissions(manager, input);
-        const approved = host.approvedRevision(manager, input);
+        owner(auth, input.workspaceId);
+        const page = host.permissions(auth, input);
+        const approved = host.approvedRevision(auth, input);
         return {
           ...page,
           rules: {

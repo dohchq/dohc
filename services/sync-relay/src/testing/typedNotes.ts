@@ -1,4 +1,5 @@
 // Notes as people type them, seeded into a relay as it stores them, for tests of activation over long histories.
+import { seedCurrentFiles } from "./seedCurrentFiles";
 import { mkdtemp, rm } from "node:fs/promises";
 import { join } from "node:path";
 import { tmpdir } from "node:os";
@@ -8,6 +9,7 @@ import * as Y from "yjs";
 import type { NativeOwnerActivation } from "@dohc/workspace-engine-client/daemon";
 import { openEmptyRelayTestDeployment } from "./emptyRelayDeployment.js";
 import { openRelayDeployment } from "../relayDeployment.js";
+import { createLiveValidationExecutor } from "../liveValidation.js";
 import { selfHostLiveProfile } from "../selfHostLiveProfile.js";
 import { markdownToYDoc } from "../../../../packages/ydoc-projection/src/import-export.js";
 import { createLiveMarkdownRegistrationValidator } from "../../../../packages/ydoc-projection/src/liveDocumentValidation.js";
@@ -102,7 +104,8 @@ export async function typedRelayNote(
     updatedAtMs: 1,
     guard() {},
   });
-  const raw = new DatabaseSync(join(root, "relay", "relay.sqlite"));
+  const relayPath = join(root, "relay", "relay.sqlite");
+  const raw = new DatabaseSync(relayPath);
   cleanup(async () => {
     raw.close();
     deployment.storage.close();
@@ -171,6 +174,19 @@ export async function typedRelayNote(
     return relaySeq(originSeq++);
   };
   type Text = { projectedMarkdownSha256: string; projectedMarkdownByteLength: number };
+  const insertObjectMoment = raw.prepare(
+    `INSERT INTO sync_relay_object_moments(workspace_id,object_id,relay_seq,moment_id,version_id,path,blob_sha256,content_kind,
+      byte_length,recorded_at_ms) VALUES ('workspace',?,?,?,'main',?,?,'text',?,0)`,
+  );
+  const recordMoment = (at: number, momentId: string, text: Text) =>
+    insertObjectMoment.run(
+      document.objectId,
+      at,
+      momentId,
+      path,
+      text.projectedMarkdownSha256,
+      text.projectedMarkdownByteLength,
+    );
   /**
    * Appends a write of the note's file with `text`, with the fields the engine's own writes carry, and returns its relay
    * position. With `objectMoment` the relay also records it as the object's moment, as it does for an accepted write.
@@ -188,46 +204,10 @@ export async function typedRelayNote(
       metadata: {},
       beforePresent: true,
     });
-    if (objectMoment)
-      raw
-        .prepare(`INSERT INTO sync_relay_object_moments(workspace_id,object_id,relay_seq,moment_id,version_id,path,blob_sha256,content_kind,
-      byte_length,recorded_at_ms) VALUES ('workspace',?,?,?,'main',?,?,'text',?,0)`)
-        .run(
-          document.objectId,
-          at,
-          momentId,
-          path,
-          text.projectedMarkdownSha256,
-          text.projectedMarkdownByteLength,
-        );
-    return at;
-  };
-  /** Appends a move of the note from `from` to `to` with its text unchanged, recorded as the object's moment at `to`, and returns its relay position. */
-  const appendRename = (from: string, to: string, text: Text) => {
-    const momentId = `move-${originSeq}`;
-    const at = appendMoment({
-      momentId,
-      path: to,
-      operation: "rename",
-      payloadBeforePath: from,
-      payloadAfterPath: to,
-      payloadBeforeContentKind: "text",
-      payloadAfterContentKind: "text",
-      payloadBeforeBlobSha256: text.projectedMarkdownSha256,
-      payloadAfterBlobSha256: text.projectedMarkdownSha256,
-      payloadAfterByteLength: text.projectedMarkdownByteLength,
-    });
-    raw
-      .prepare(`INSERT INTO sync_relay_object_moments(workspace_id,object_id,relay_seq,moment_id,version_id,path,blob_sha256,content_kind,
-      byte_length,recorded_at_ms) VALUES ('workspace',?,?,?,'main',?,?,'text',?,0)`)
-      .run(
-        document.objectId,
-        at,
-        momentId,
-        to,
-        text.projectedMarkdownSha256,
-        text.projectedMarkdownByteLength,
-      );
+    if (objectMoment) {
+      recordMoment(at, momentId, text);
+      seedCurrentFiles(relayPath);
+    }
     return at;
   };
   const relaySeq = (seq: number) =>
@@ -263,18 +243,9 @@ export async function typedRelayNote(
     );
     insertUpdate(note.baseline, basePayload);
     for (const bytes of note.updates) insertUpdate(bytes, {});
-    raw
-      .prepare(
-        "INSERT INTO sync_relay_object_moments(workspace_id,object_id,relay_seq,moment_id,version_id,path,blob_sha256,content_kind,byte_length,recorded_at_ms) VALUES ('workspace',?,?,'created','main',?,?,'text',?,0)",
-      )
-      .run(
-        document.objectId,
-        relaySeq(0),
-        path,
-        base.evidence.projectedMarkdownSha256,
-        base.evidence.projectedMarkdownByteLength,
-      );
+    recordMoment(relaySeq(0), "created", base.evidence);
     raw.exec("COMMIT");
+    seedCurrentFiles(relayPath);
   } catch (error) {
     raw.exec("ROLLBACK");
     throw error;
@@ -355,8 +326,38 @@ export async function typedRelayNote(
     appendUpdate,
     appendMoment,
     appendWrite,
-    appendRename,
     end: end.evidence,
   };
 }
 export type TypedRelayNote = Awaited<ReturnType<typeof typedRelayNote>>;
+
+export function activationValidator(cleanup: (close: () => Promise<void>) => void) {
+  const pool = createLiveValidationExecutor();
+  cleanup(() => pool.close());
+  return pool.ordinaryActivation(ACTIVATION.validation);
+}
+
+export function prepareTypedNote(
+  note: TypedRelayNote,
+  validate: ReturnType<typeof activationValidator>,
+  capture: NativeOwnerActivation = note.capture,
+) {
+  return note.deployment.storage.createServiceActivationStore(note.deployment.history).prepare({
+    capture,
+    host: note.host,
+    registeredAtMs: 3,
+    guard() {},
+    validate,
+    bounds: {
+      maxCaptureBytes: ACTIVATION.maxCaptureBytes,
+      maxBytesPerDrain: ACTIVATION.maxBytesPerDrain,
+    },
+  });
+}
+
+export const liveDocumentRows = (note: TypedRelayNote) =>
+  note.raw
+    .prepare(
+      "SELECT lineage_claim_id,lineage_state,admission_state,replaces_lineage_claim_id FROM sync_relay_live_documents ORDER BY lineage_state DESC",
+    )
+    .all();

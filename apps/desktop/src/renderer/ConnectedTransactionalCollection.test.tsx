@@ -1,6 +1,8 @@
 // @vitest-environment jsdom
 import { AccountGate } from "./AccountGate";
-import { hearListAccount, resetListAccountForTests } from "./listAccount";
+import { admitCollectionChanges, openCollectionChangeShell } from "./collectionChangeShells";
+import { resetListPages } from "../testing/listPage";
+import { hearListAccount } from "./listAccount";
 import {
   act,
   cleanup,
@@ -15,13 +17,12 @@ import { afterEach, describe, expect, it, vi, onTestFinished } from "vitest";
 import type { DatasetDescription } from "@dohc/security-contract/dataset";
 import { deferred } from "../testing/deferred";
 import { type ReactElement, type ReactNode } from "react";
-import type { AutomationRunSettledEvent, FindDatasetCollectionResult } from "../ipc/bridgeContract";
+import type { FindDatasetCollectionResult } from "../ipc/bridgeContract";
 import { ConnectedTransactionalCollection } from "./ConnectedTransactionalCollection";
 import { useCanvasFieldRemoval } from "./fieldRemoval";
 import { base as savedList } from "./collections/collectionChangeFlow.testHarness";
 import { useWorkspaceSession, WorkspaceSessionProvider } from "./workspace/workspaceSession";
 import { resetAutomationButtonsForTests } from "./collections/useAutomationButtons";
-import { resetKeptAutomationDraftsForTests } from "./collections/AutomationsPanel";
 import type {
   TransactionalButtons,
   TransactionalViewControls,
@@ -84,71 +85,32 @@ const backend = vi.hoisted(() => ({
   onCollectionRecordsChanged: vi.fn(
     (_listener: (event: { workspaceId: string; datasetId: string }) => void) => () => undefined,
   ),
-  settled: [] as Array<(event: AutomationRunSettledEvent) => void>,
-  onAutomationRunSettled: vi.fn(),
+  onAutomationRunSettled: () => () => undefined,
   onAutomationRunWaiting: vi.fn(() => () => undefined),
-  checkCollectionAutomation: vi.fn(async () => ({
-    diagnostics: [],
-    formulaProblems: [],
-    findProblems: [],
-    cannotRun: null,
-    missingFiles: [],
-  })),
-  listAutomationGroups: vi.fn(async () => ({ groups: [] })),
-  listAutomationTargets: vi.fn(async () => ({ collections: [] })),
-  listAutomationPeople: vi.fn(async () => ({ status: "listed", people: [] })),
-  readScheduleHost: vi.fn(async () => ({ kind: "this-computer" })),
-  onScheduleHostChanged: vi.fn(() => () => undefined),
   onCloudSessionChanged: vi.fn(() => () => undefined),
-  writeCollectionAutomations: vi.fn(),
-  listRelayShares: vi.fn(),
-  // A notice's ask opens an automation's runs.
-  listCollectionAutomationRuns: vi.fn(async () => ({ status: "listed", runs: [], next: null })),
-  listServerAutomationRuns: vi.fn(async () => ({ runs: null, next: null })),
   onWorkspaceActivity: vi.fn(() => () => undefined),
 }));
 vi.mock("./bridge", () => ({ bridge: () => backend }));
-const pageInvoke = vi.hoisted(() => ({
-  current: null as TransactionalCollectionPageProps["invoke"] | null,
+const page = vi.hoisted(() => ({
+  props: null as TransactionalCollectionPageProps | null,
+  real: false,
 }));
-const page = vi.hoisted(() => ({ props: null as TransactionalCollectionPageProps | null }));
-const pageResolveRelation = vi.hoisted(() => ({
-  current: null as TransactionalCollectionPageProps["resolveRelation"] | null,
+const formDialog = vi.hoisted(() => ({
+  create: null as
+    | import("./CreateDatasetFormDialog").CreateDatasetFormDialogProps["onCreate"]
+    | null,
 }));
-const formDialog = vi.hoisted(() => ({ outcomes: [] as string[] }));
-const handoff = vi.hoisted(() => ({ opened: 0 }));
 vi.mock("./CreateDatasetFormDialog", () => ({
-  CreateDatasetFormDialog: (props: {
-    onApproveChoices?(
-      input: {
-        workspaceId: string;
-        preparationId: string;
-        revisionSha256: string;
-        approvalDigest: string;
-      },
-      signal: AbortSignal,
-    ): Promise<void>;
-  }) => (
-    <button
-      onClick={() =>
-        void props.onApproveChoices!(
-          {
-            workspaceId: "workspace-a",
-            preparationId: "choices",
-            revisionSha256: "a".repeat(64),
-            approvalDigest: "d".repeat(64),
-          },
-          new AbortController().signal,
-        ).then(
-          () => formDialog.outcomes.push("approved"),
-          (error: Error) => formDialog.outcomes.push(error.message),
-        )
-      }
-    >
-      Approve public choices
-    </button>
-  ),
+  CreateDatasetFormDialog: (
+    props: import("./CreateDatasetFormDialog").CreateDatasetFormDialogProps,
+  ) => {
+    formDialog.create = props.onCreate;
+    return <p>New form dialog</p>;
+  },
 }));
+const { TransactionalCollectionPage: RealPage } = await vi.importActual<
+  typeof import("./TransactionalCollectionPage")
+>("./TransactionalCollectionPage");
 vi.mock("./TransactionalCollectionPage", () => ({
   TransactionalCollectionPage: (props: {
     invoke: TransactionalCollectionPageProps["invoke"];
@@ -177,9 +139,8 @@ vi.mock("./TransactionalCollectionPage", () => ({
     onCustomAction?(operationId: string): void;
     resolveRelation?: TransactionalCollectionPageProps["resolveRelation"];
   }) => {
-    pageInvoke.current = props.invoke;
     page.props = props as TransactionalCollectionPageProps;
-    pageResolveRelation.current = props.resolveRelation ?? null;
+    if (page.real) return <RealPage {...(props as TransactionalCollectionPageProps)} />;
     return (
       <>
         {props.automations && (
@@ -189,18 +150,6 @@ vi.mock("./TransactionalCollectionPage", () => ({
             onClick={props.automations.onToggle}
           >
             Automations{props.automations.count > 0 ? props.automations.count : null}
-          </button>
-        )}
-        {props.automations && (
-          <button
-            onClick={() =>
-              // The page's hand-over: whichever of History and the ⚡ panel is open closes first.
-              (props.history?.open ? props.history : props.automations!).close(() => {
-                handoff.opened += 1;
-              })
-            }
-          >
-            Open a record
           </button>
         )}
         {props.onNewRecordDraftOpenChange && (
@@ -306,19 +255,97 @@ const dataset: DatasetDescription = {
     },
   ],
 };
-// A builder left with changes keeps its draft for the next panel, so each test starts with none.
-afterEach(() => {
+afterEach(async () => {
   cleanup();
-  resetListAccountForTests();
+  await resetListPages();
   resetAutomationButtonsForTests();
-  resetKeptAutomationDraftsForTests();
   vi.clearAllMocks();
-  backend.settled.length = 0;
-  handoff.opened = 0;
+  formDialog.create = null;
+  page.real = false;
 });
 
+it.each([
+  { remounted: false, outcome: "success" },
+  { remounted: true, outcome: "success" },
+  { remounted: true, outcome: "partial" },
+  { remounted: true, outcome: "error" },
+])(
+  "reports a form after refresh (remounted: $remounted, outcome: $outcome)",
+  async ({ remounted, outcome }) => {
+    const response = deferred<unknown>();
+    const onFormCreated = vi.fn(),
+      onNotice = vi.fn(),
+      onError = vi.fn();
+    backend.dataset.mockImplementation(async (input) =>
+      input.action === "createForm"
+        ? response.promise
+        : input.action === "describe"
+          ? { kind: "description", dataset }
+          : {
+              kind: "approval",
+              revisionSha256: dataset.revisionSha256,
+              approvedBy: null,
+              needsOwnerConfirmation: false,
+            },
+    );
+    render(
+      <ConnectedTransactionalCollection
+        workspaceId="workspace-a"
+        datasetPath="data/dataset.json"
+        tableId={id(2)}
+        onError={onError}
+        onFormCreated={onFormCreated}
+        onNotice={onNotice}
+        onOpenFile={vi.fn()}
+        onOpenScheduleSettings={vi.fn()}
+      />,
+    );
+    fireEvent.click(await screen.findByRole("button", { name: "Create form" }));
+    const controller = new AbortController();
+    const creation = formDialog.create!(
+      {
+        datasetId: id(1),
+        revision: 1,
+        revisionSha256: dataset.revisionSha256,
+        tableId: id(2),
+        createOperationId: id(4),
+        title: "Sign up",
+        appRoot: "sign-up",
+        fieldIds: [id(3)],
+      },
+      controller.signal,
+    );
+    await act(async () => page.props!.onRefresh?.());
+    if (remounted) controller.abort();
+    await act(async () => {
+      if (outcome === "error") response.reject(new Error("Could not write the form."));
+      else
+        response.resolve(
+          outcome === "partial"
+            ? {
+                kind: "partial",
+                created: ["sign-up/app.json"],
+                failedStage: "revision",
+                reason: "Rules changed",
+                retry: { mode: "remove-and-retry", instruction: "Review the files." },
+              }
+            : { kind: "form-created", appRoot: "sign-up" },
+        );
+      await creation;
+    });
+    if (outcome === "error") {
+      expect(onError.mock.calls.at(-1)?.[1].message).toContain("Could not write the form.");
+      expect(onError.mock.calls.at(-1)?.[2]).toBeNull();
+    } else if (outcome === "partial") {
+      expect(onError.mock.calls.at(-1)?.[1].message).toContain("sign-up/app.json");
+      expect(onError.mock.calls.at(-1)?.[2]).toBeNull();
+    } else expect(onNotice.mock.calls[0]?.[0]).toContain("sign-up");
+    if (!remounted) expect(screen.queryByText("New form dialog")).toBeNull();
+    expect(onFormCreated).not.toHaveBeenCalled();
+  },
+);
 describe("History recovery", () => {
-  function Canvas() {
+  function Canvas({ historyFocus }: { historyFocus?: { datasetId: string; onHandled(): void } }) {
     useCanvasFieldRemoval(
       useWorkspaceSession(),
       () => true,
@@ -333,9 +360,32 @@ describe("History recovery", () => {
         onFormCreated={vi.fn()}
         onOpenFile={vi.fn()}
         onOpenScheduleSettings={vi.fn()}
+        {...(historyFocus && { historyFocus })}
       />
     );
   }
+  it.each([true, false])(
+    "only opens History for the Collection named by the timeline (match %s)",
+    async (matches) => {
+      backend.dataset.mockImplementation(async (input) =>
+        input.action === "describe"
+          ? { kind: "description", dataset }
+          : {
+              kind: "history",
+              datasetId: id(1),
+              headRevision: 6,
+              nextBeforeRevision: null,
+              entries: [],
+            },
+      );
+      const onHandled = vi.fn();
+      render(<Canvas historyFocus={{ datasetId: id(matches ? 1 : 10), onHandled }} />);
+      await waitFor(() => expect(onHandled).toHaveBeenCalledOnce());
+      const asked = () => backend.dataset.mock.calls.some(([input]) => input.action === "history");
+      if (matches) await waitFor(() => expect(asked()).toBe(true));
+      else expect(asked()).toBe(false);
+    },
+  );
   it.each(["close", "refresh", "draft during preparation", "draft during review", "exact undo"])(
     "handles %s",
     async (mode) => {
@@ -531,12 +581,6 @@ describe("a dataset table's buttons", () => {
 
   it("asks before a button runs an action that can't be undone, and presses naming the actions it agreed to", async () => {
     backend.dataset.mockResolvedValue({ kind: "description", dataset: withButton });
-    backend.onAutomationRunSettled.mockImplementation(
-      (listener: (event: AutomationRunSettledEvent) => void) => {
-        backend.settled.push(listener);
-        return () => undefined;
-      },
-    );
     backend.listAutomationButtons.mockResolvedValue({
       buttons: [
         {
@@ -629,6 +673,41 @@ it("drops a signed-out copy when an account signs in, shows none meanwhile, and 
   await hear("b", true);
   await waitFor(() => expect(onError).toHaveBeenCalled());
   expect(screen.queryByLabelText("Collection view state")).toBeNull();
+});
+
+it("reads a table's automations once they open in a new home, without a failure", async () => {
+  backend.dataset.mockResolvedValue({ kind: "description", dataset });
+  const listeners = new Set<(event: { workspaceId: string }) => void>();
+  backend.onCollectionAutomationsChanged.mockImplementation((listener) => {
+    listeners.add(listener);
+    return () => void listeners.delete(listener);
+  });
+  backend.findDatasetCollection
+    .mockRejectedValueOnce(
+      new Error("DaemonRefusalError [OVERLOADED]: Workspace is still updating. Try again."),
+    )
+    .mockResolvedValue({ status: "found", collectionPath: "data" });
+  backend.listCollectionAutomations.mockResolvedValue({ status: "missing" });
+  const onError = vi.fn();
+  render(
+    <ConnectedTransactionalCollection
+      workspaceId="workspace-a"
+      datasetPath="data/dataset.json"
+      tableId={id(2)}
+      onError={onError}
+      onFormCreated={vi.fn()}
+      onOpenFile={vi.fn()}
+      onOpenScheduleSettings={vi.fn()}
+    />,
+  );
+  await screen.findByLabelText("Collection view state");
+  await waitFor(() => expect(backend.findDatasetCollection).toHaveBeenCalledOnce());
+  expect(backend.listCollectionAutomations).not.toHaveBeenCalled();
+  act(() => {
+    for (const listener of [...listeners]) listener({ workspaceId: "workspace-a" });
+  });
+  await waitFor(() => expect(backend.listCollectionAutomations).toHaveBeenCalledOnce());
+  expect(onError).not.toHaveBeenCalled();
 });
 
 /** A page whose "Draw winner" action was run and may have finished. */
@@ -929,6 +1008,77 @@ describe("keeping the owner's changes on this computer", () => {
     expect(page.props!.copy).toEqual(copy);
     expect(page.props!.onCheckChanges).toBeDefined();
   });
+});
+
+it("shows a joined list's newer value once online after an offline copy answered the read of a saved change", async () => {
+  for (const size of ["offsetHeight", "offsetWidth"] as const)
+    vi.spyOn(HTMLElement.prototype, size, "get").mockReturnValue(800);
+  onTestFinished(() => void vi.restoreAllMocks());
+  onTestFinished(
+    openCollectionChangeShell("workspace-a", {
+      onError: vi.fn(),
+      onSettled: vi.fn(),
+      onNotice: vi.fn(),
+    }),
+  );
+  admitCollectionChanges("workspace-a");
+  page.real = true;
+  const operation = (n: number, kind: "read" | "edit") => ({
+    ...dataset.operations[0]!,
+    operationId: id(n),
+    name: kind,
+    label: kind,
+    kind,
+    readOnly: kind === "read",
+  });
+  const joined = { ...dataset, operations: [operation(5, "read"), operation(6, "edit")] };
+  const server = { name: "Alice", version: 1, offline: false };
+  backend.dataset.mockImplementation(async (input) => {
+    if (input.action === "describe") return { kind: "description", dataset: joined };
+    const answer = { kind: "invoked", revision: 1, replayed: false };
+    if (input.operationId === id(6)) {
+      Object.assign(server, { name: input.input.values[id(3)], offline: true });
+      return { ...answer, result: { id: 1, version: ++server.version } };
+    }
+    const { name, version } = server.offline ? { name: "Alice", version: 1 } : server;
+    return {
+      ...answer,
+      result: { rows: [{ id: 1, version, values: { [id(3)]: name } }], nextCursor: null },
+      ...(server.offline && { copy: { offline: true, savedAtMs: 5 } }),
+    };
+  });
+  render(
+    <ConnectedTransactionalCollection
+      workspaceId="workspace-a"
+      datasetPath="data/dataset.json"
+      tableId={id(2)}
+      role="member"
+      onError={vi.fn()}
+      onFormCreated={vi.fn()}
+      onOpenFile={vi.fn()}
+      onOpenScheduleSettings={vi.fn()}
+    />,
+  );
+  await screen.findByText("Alice");
+  const grid = screen.getByRole("grid");
+  const cell = () => {
+    const heads = within(grid).getAllByRole("columnheader");
+    const at = heads.findIndex((head) => head.textContent === "Name");
+    return grid.querySelectorAll<HTMLElement>('[data-index="0"] [role="gridcell"]')[at]!;
+  };
+  fireEvent.click(cell());
+  fireEvent.keyDown(grid, { key: "F2" });
+  const input = grid.querySelector<HTMLInputElement>("[data-cell-editor] input")!;
+  fireEvent.change(input, { target: { value: "Alicia" } });
+  fireEvent.keyDown(input, { key: "Enter" });
+  await waitFor(() => expect(page.props!.copy?.offline).toBe(true));
+  expect(cell().textContent).toContain("Alicia");
+
+  // Online again, this person's agent changes the name, and main tells the page.
+  Object.assign(server, { name: "Alison", version: 3, offline: false });
+  const heard = { workspaceId: "workspace-a", datasetId: id(1) };
+  act(() => backend.onCollectionRecordsChanged.mock.calls.forEach(([listener]) => listener(heard)));
+  await waitFor(() => expect(cell().textContent).toBe("Alison"));
 });
 
 describe("connected CSV transfers", () => {

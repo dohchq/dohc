@@ -1,4 +1,5 @@
-import { useEffect, useRef, type RefObject } from "react";
+import { useEffect, useEffectEvent, useRef, type RefObject } from "react";
+import { SKETCH_SAVE_DELAY_MS } from "@dohc/workspace-contracts/save-state";
 import type * as Y from "yjs";
 import { MAX_FILE_TOKENS } from "../../ipc/bridgeConstants";
 import { bridge } from "../bridge";
@@ -8,12 +9,12 @@ import { hash, RUN_MS, useSeenWidget } from "./seen";
 const RETRY_MS = 2_000;
 
 /** Compares the file a widget shows with what it showed last. `revision` moves when the file may have changed. */
-export function useSeenFile(workspaceId: string, path: string, revision: unknown): void {
+export function useSeenFile(workspaceId: string, path: string | null, revision: unknown): void {
   const seen = useSeenWidget();
   // Until the first token comes, whether the file on disk was all that could have changed it.
   const opened = useRef<{ seen: unknown; path: string; first: boolean }>(null);
   useEffect(() => {
-    if (!seen) return;
+    if (!seen || path === null) return;
     if (opened.current?.seen !== seen || opened.current.path !== path)
       opened.current = { seen, path, first: !seen.typed() };
     const since = opened.current;
@@ -38,12 +39,6 @@ export function useSeenFile(workspaceId: string, path: string, revision: unknown
       clearTimeout(retry);
     };
   }, [seen, workspaceId, path, revision]);
-}
-
-/** The same, for a widget whose content is drawn by something that is also used off the canvas. */
-export function SeenFile(props: { workspaceId: string; path: string; revision: unknown }): null {
-  useSeenFile(props.workspaceId, props.path, props.revision);
-  return null;
 }
 
 /**
@@ -124,19 +119,30 @@ export async function leaveSeenNotes(workspaceId: string): Promise<void> {
  * Reports the edits a live document takes. One from the engine was made outside this window. Any
  * other was made here, in this widget unless the person is working in another one.
  */
-export function useSeenDoc(doc: Y.Doc | null, workspaceId: string, path: string): void {
+export function useSeenDoc(
+  doc: Y.Doc | null,
+  workspaceId: string,
+  path: string,
+  savingSketch = false,
+): void {
   const seen = useSeenWidget();
+  const stillSaving = useEffectEvent(() => savingSketch);
   useEffect(() => {
     if (!seen || !doc) return;
     const stop = seen.editing();
     const meta = doc.getMap("meta");
     let open = true;
+    let editedHere = seen.typed();
+    const waitingForSketch = () => editedHere && stillSaving();
     const onTransaction = (transaction: Y.Transaction) => {
       // What the engine notes about the file is not part of what it shows.
       const shown = [...transaction.changedParentTypes.keys()].some(
         (type) => type._item === null && type !== (meta as unknown),
       );
-      if (shown) seen.edited(open && transaction.origin !== ENGINE_SOURCED_ORIGIN && seen.here());
+      if (!shown) return;
+      const here = open && transaction.origin !== ENGINE_SOURCED_ORIGIN && seen.here();
+      editedHere ||= here;
+      seen.edited(here);
     };
     doc.on("afterTransaction", onTransaction);
     let ended = false;
@@ -172,7 +178,7 @@ export function useSeenDoc(doc: Y.Doc | null, workspaceId: string, path: string)
         // Its file is written a moment after the last edit, which is too late here. When that is
         // refused, the file can be someone else's, so it is compared the next time it opens.
         left ??=
-          open && !seen.typed()
+          open && !seen.typed() && !waitingForSketch()
             ? Promise.resolve()
             : bridge()
                 .retryEngineYDocSave({ workspaceId, path })
@@ -187,8 +193,10 @@ export function useSeenDoc(doc: Y.Doc | null, workspaceId: string, path: string)
     return () => {
       open = false;
       if (left) return void left.finally(end);
-      if (!seen.typed()) return end();
-      late = setTimeout(saved, RUN_MS);
+      const sketch = waitingForSketch();
+      if (!seen.typed() && !sketch) return end();
+      // Another view can keep this document open past the usual two-second wait.
+      late = setTimeout(saved, RUN_MS + (sketch ? SKETCH_SAVE_DELAY_MS : 0));
       // Until then it still says what others change, so only this widget's own typing goes quietly.
       seen.leaving(end);
       doc.on("destroy", saved);

@@ -11,8 +11,8 @@ type LargeFiles = { enabled: boolean; paths: readonly string[] };
 
 const isText = (path: string) => isTextMediaType(mediaTypeForPath(path), path);
 
-/** Whether a file is too large to sync, but not too large to keep on this computer. */
-export const staysHere = (path: string, bytes: number) =>
+/** Whether a file is over 10 MB, but not too large to keep. */
+export const isLargeFile = (path: string, bytes: number) =>
   bytes > MAX_CANVAS_FILE_BYTES && bytes <= MAX_LARGE_CANVAS_FILE_BYTES && !isText(path);
 
 /** Why a canvas import leaves a file out for its size, or null. */
@@ -50,37 +50,37 @@ function refusal(error: unknown): string {
 }
 
 /**
- * Files too large to sync. The first one changes the workspace for good, so
+ * Files over 10 MB. The first one changes the workspace for good, so
  * the person is asked before it is copied or placed.
  */
 export function createLargeFiles<Workspace extends { rootPath: string }, Window>(deps: {
-  read(workspace: Workspace): Promise<LargeFiles | null>;
+  // With a `signal`, waits for a new home's first recording until it aborts.
+  read(workspace: Workspace, signal?: AbortSignal): Promise<LargeFiles | null>;
   // Checks `signal` before each attempt, since a busy engine is asked again.
   track(
     workspace: Workspace,
     input: { path: string; upgrade: boolean },
     signal: AbortSignal | undefined,
   ): Promise<unknown>;
-  // Brings the engine up to date with the disk.
-  capture(workspace: Workspace): Promise<unknown>;
-  ask(window: Window): Promise<boolean>;
+  ask(window: Window, workspace: Workspace): Promise<boolean>;
 }) {
   // Files copied in after a yes, which then go on a canvas without a second question.
   const agreed = new Set<string>();
   const copy = ({ rootPath }: Workspace, path: string) => `${rootPath}\0${path}`;
   const asking = new Map<string, Promise<boolean>>();
 
-  async function read(workspace: Workspace): Promise<LargeFiles> {
-    const found = await deps.read(workspace);
+  async function read(workspace: Workspace, signal?: AbortSignal): Promise<LargeFiles> {
+    const found = await deps.read(workspace, signal);
     if (!found) throw new Error("The workspace engine is not running.");
     return found;
   }
 
   // A drop places its files at once, so they share one question.
-  function agree({ rootPath }: Workspace, window: Window): Promise<boolean> {
+  function agree(workspace: Workspace, window: Window): Promise<boolean> {
+    const { rootPath } = workspace;
     let answer = asking.get(rootPath);
     if (!answer) {
-      answer = deps.ask(window).finally(() => asking.delete(rootPath));
+      answer = deps.ask(window, workspace).finally(() => asking.delete(rootPath));
       asking.set(rootPath, answer);
     }
     return answer;
@@ -110,26 +110,21 @@ export function createLargeFiles<Workspace extends { rootPath: string }, Window>
       // A yes covers this placement only, so a small file can't keep one for later.
       const copiedAfterYes = agreed.delete(copy(workspace, path));
       if (bytes <= MAX_CANVAS_FILE_BYTES) return;
-      if (!staysHere(path, bytes))
+      if (!isLargeFile(path, bytes))
         throw new WorkFileTooLargeError(basename(path), bytes, isText(path));
-      const { enabled, paths } = await read(workspace);
+      const { enabled, paths } = await read(workspace, signal);
       if (paths.includes(path)) return;
       signal?.throwIfAborted();
       if (!enabled && !copiedAfterYes && !(await agree(workspace, window)))
         throw new LargeFileDeclinedError(basename(path));
-      const track = async () => {
-        signal?.throwIfAborted();
-        await deps.track(workspace, { path, upgrade: !enabled }, signal);
-      };
+      signal?.throwIfAborted();
       try {
-        await track();
+        await deps.track(workspace, { path, upgrade: !enabled }, signal);
       } catch (error) {
         if (refusal(error) === "large-file-excluded")
           throw new LargeFileExcludedError(basename(path));
-        // The engine still holds the smaller file this one grew from.
+        // One that grew too large keeps the version other devices have.
         if (refusal(error) !== "large-file-replaces-synced") throw error;
-        await deps.capture(workspace);
-        await track();
       }
     },
   };

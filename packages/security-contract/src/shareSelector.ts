@@ -187,21 +187,12 @@ export function isShareablePathList(paths: readonly unknown[]): boolean {
  * `services/sync-relay/src/shareFilter.ts`, which expands the same rule into
  * separate branches because it owes distinct error codes at create time).
  *
- * The length cap lives here too, so the minting side and every reading side
- * agree on one number instead of two that can drift.
- *
- * Every surface that reads a selector back applies this, for the same reason
- * the version rule lives here: a reader that accepts more than the writer
- * issues will accept damage, and `""` is the path-shaped version of the empty
- * version id that got through once already.
  */
 export function isShareablePath(value: unknown): value is string {
   if (typeof value !== "string" || value.length === 0 || value.length > MAX_SHARE_PATH_CHARS) {
     return false;
   }
-  const validated = validateUserWritePath(value);
-  if (!validated.ok || validated.normalized !== value) return false;
-  return classifyEngineFilePath(validated.normalized).kind === "tracked";
+  return prepareSharePath(value)?.path === value;
 }
 
 /**

@@ -10,6 +10,8 @@ import { AgentRunUndoDialog, type AgentRunUndoDialogProps } from "./AgentRunUndo
 
 const planUndoAgentRun = vi.fn();
 const undoAgentRun = vi.fn();
+const drafts = vi.fn(() => [] as string[]);
+vi.mock("../orphanedDrafts", () => ({ retainedOrphanedDraftPaths: () => drafts() }));
 
 vi.mock("../bridge", () => ({
   bridge: () => ({
@@ -22,6 +24,7 @@ afterEach(() => {
   cleanup();
   planUndoAgentRun.mockReset();
   undoAgentRun.mockReset();
+  drafts.mockReset();
 });
 
 function renderDialog(overrides: Partial<AgentRunUndoDialogProps> = {}) {
@@ -45,6 +48,65 @@ function renderDialog(overrides: Partial<AgentRunUndoDialogProps> = {}) {
 }
 
 describe("AgentRunUndoDialog", () => {
+  it("shows the planning error without the IPC wrapper", async () => {
+    planUndoAgentRun.mockRejectedValueOnce(
+      new Error(
+        "Error invoking remote method 'desktop:plan-undo-agent-run': Error: History is paused.",
+      ),
+    );
+    renderDialog();
+    const alert = await screen.findByTestId("agent-run-undo-error");
+    expect(alert.textContent).toContain("History is paused.");
+    expect(alert.textContent).not.toContain("remote method");
+  });
+
+  it("skips a retained draft in the preview and checks again once editors settle", async () => {
+    const file = (path: string) => ({
+      objectId: path,
+      path,
+      earliestMomentId: "m1",
+      latestMomentId: "m2",
+      momentCount: 2,
+      action: "restore" as const,
+    });
+    drafts.mockReturnValue(["notes/a.txt"]);
+    planUndoAgentRun.mockResolvedValue({
+      agentRunId: "run-1",
+      agentName: "Rover",
+      planToken: "plan-token-3",
+      truncated: false,
+      scannedChanges: 3,
+      restorable: ["notes/a.txt", "notes/b.txt", "notes/c.txt"].map(file),
+      skipped: [],
+    } satisfies PlanUndoAgentRunResult);
+    undoAgentRun.mockResolvedValueOnce({
+      agentRunId: "run-1",
+      correlationId: "restore-1",
+      truncated: false,
+      restored: [{ path: "notes/c.txt", restored: "text", restoredMomentId: "r-1" }],
+      skipped: [],
+      failed: [],
+    } satisfies UndoAgentRunResult);
+    renderDialog({
+      onBeforeRestore: async () => {
+        drafts.mockReturnValue(["notes/a.txt", "notes/b.txt"]);
+        return () => {};
+      },
+    });
+    const confirm = await screen.findByTestId("agent-run-undo-confirm");
+    expect(confirm.textContent).toBe("Undo 2 files");
+    expect(screen.getByTestId("agent-run-undo-skipped-item").dataset.skipReason).toBe(
+      "local-changes",
+    );
+    fireEvent.click(confirm);
+    await waitFor(() => expect(undoAgentRun).toHaveBeenCalledOnce());
+    const request = undoAgentRun.mock.calls[0]![0];
+    expect(request.reviewPaths).toEqual(["notes/a.txt", "notes/b.txt"]);
+    expect(request.expectedTargets.map((item: { path: string }) => item.path)).toEqual([
+      "notes/b.txt",
+      "notes/c.txt",
+    ]);
+  });
   it("shows honest copy, restorable and skipped files, DangerButton for deletions, and confirms with expectedTargets", async () => {
     const plan: PlanUndoAgentRunResult = {
       agentRunId: "run-1",

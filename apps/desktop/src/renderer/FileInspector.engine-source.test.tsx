@@ -3,17 +3,17 @@ import { setupFileInspectorTests } from "./FileInspector.environment-fixture";
 import { act, cleanup, render, screen, waitFor } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import * as Y from "yjs";
-import { markdownToYDoc } from "@dohc/ydoc-projection";
+import type * as Y from "yjs";
+import { deferred } from "../testing/deferred";
 import { FileInspector } from "./FileInspector";
 import { NO_REFRESH_CAUSES } from "./refreshCauses";
 import { pathAllows } from "./shell/pathAllows";
-import { DEFAULT_WORKSPACE_SETTINGS } from "../workspaces/workspaceSettings";
+import { inspectorBridge } from "./FileInspector.bridge-fixture";
 import { resetOrphanedDrafts } from "./orphanedDrafts";
-import type { DohcDesktopBridge } from "../ipc/bridgeContract";
 import {
   replaceCodeEditorText,
   stubEditorGlobals,
+  codeEditorText,
   findSourceEditor,
   findEnabledMarkdownEditToggle,
   openSourceView,
@@ -36,59 +36,13 @@ describe("engine markdown source view", () => {
   const DOC_MARKDOWN = "---\ntitle: Plan\nstatus: draft\n---\n\n# Plan\n\nBase paragraph.\n";
 
   function makeEngineBridge(markdown: string) {
-    const serverDoc = markdownToYDoc(markdown);
-    const bridgeMock = {
+    return {
       platform: "linux" as const,
-      onWorkspaceActivity: vi.fn(() => () => undefined),
+      ...inspectorBridge(markdown),
       readHeldChange: vi.fn(async () => ({ change: null })),
       onNoticesChanged: vi.fn(() => () => undefined),
-      readWorkspaceText: vi.fn<DohcDesktopBridge["readWorkspaceText"]>(async () => ({
-        text: markdown,
-        truncated: false,
-        contentHash: TEST_CONTENT_HASH,
-      })),
-      writeWorkspaceText: vi.fn<DohcDesktopBridge["writeWorkspaceText"]>(async () => ({
-        status: "written",
-        contentHash: TEST_CONTENT_HASH,
-      })),
-      listWorkspaceFiles: vi.fn(async () => ({
-        files: [{ path: "a.md", kind: "file" }],
-        folders: [],
-      })),
-      readWorkspaceDatabase: vi.fn(async () => ({ tables: [] })),
-      getWorkspaceSettings: vi.fn(async () => ({
-        settings: DEFAULT_WORKSPACE_SETTINGS,
-        source: "default" as const,
-      })),
-      openEngineYDocSession: vi.fn(
-        async (): Promise<{
-          available: boolean;
-          initialUpdate?: Uint8Array;
-          lineageGeneration?: number;
-          headSha256?: string;
-        }> => {
-          return {
-            available: true,
-            initialUpdate: Y.encodeStateAsUpdate(serverDoc),
-            lineageGeneration: 1,
-          };
-        },
-      ),
-      applyEngineYDocUpdate: vi.fn<DohcDesktopBridge["applyEngineYDocUpdate"]>(async () => ({
-        accepted: true,
-      })),
-      closeEngineYDocSession: vi.fn(async () => undefined),
-      onEngineYDocRemoteUpdate: vi.fn(() => () => undefined),
-      onEngineYDocOwnerHandoff: () => () => undefined,
-      prepareEngineYDocOwnerHandoff: async () => undefined,
-      onEngineYDocLineageReplacement: vi.fn(() => () => undefined),
-      // The engine editor subscribes to real settle outcomes on mount (the
-      // save indicator is no longer a timer). Without this the hook throws
-      // "onEngineYDocSaveState is not a function" the moment an enabled
-      // engine document renders.
-      onEngineYDocSaveState: vi.fn(() => () => undefined),
+      openEngineYDocSession: vi.fn(async () => ({ available: false })),
     };
-    return { bridgeMock };
   }
 
   beforeEach(() => {
@@ -108,7 +62,7 @@ describe("engine markdown source view", () => {
 
   it("does not recreate a live file that disappeared after the renderer read it", async () => {
     const user = userEvent.setup();
-    const { bridgeMock } = makeEngineBridge(DOC_MARKDOWN);
+    const bridgeMock = makeEngineBridge(DOC_MARKDOWN);
     const openEngineYDocSession = vi.fn(async () => ({
       available: false,
       documentUnavailable: true,
@@ -131,8 +85,8 @@ describe("engine markdown source view", () => {
   it("keeps a rejected switch reread write-blocked and recovers the unmounted draft", async () => {
     const firstBody = "# Old version\n\nOld paragraph.\n";
     const typedBody = `${firstBody}\nTyped after the reopen settled.`;
-    const { bridgeMock } = makeEngineBridge(firstBody);
-    let rejectSecondRead!: (reason?: unknown) => void;
+    const bridgeMock = makeEngineBridge(firstBody);
+    const secondRead = deferred<never>();
     let reads = 0;
     bridgeMock.readWorkspaceText.mockImplementation(async () => {
       reads += 1;
@@ -143,13 +97,7 @@ describe("engine markdown source view", () => {
           contentHash: TEST_CONTENT_HASH,
         };
       }
-      return await new Promise<never>((_resolve, reject) => {
-        rejectSecondRead = reject;
-      });
-    });
-    bridgeMock.openEngineYDocSession.mockResolvedValue({
-      available: false,
-      initialUpdate: new Uint8Array(),
+      return secondRead.promise;
     });
     vi.stubGlobal("dohcDesktop", bridgeMock);
     const user = userEvent.setup();
@@ -170,10 +118,10 @@ describe("engine markdown source view", () => {
 
     const pendingSource = await findSourceEditor();
     replaceCodeEditorText(pendingSource, typedBody);
-    expect(pendingSource.value).toBe(typedBody);
+    expect(codeEditorText(pendingSource)).toBe(typedBody);
 
     await act(async () => {
-      rejectSecondRead(new Error("read failed"));
+      secondRead.reject(new Error("read failed"));
       await Promise.resolve();
     });
     await screen.findByText("dohc could not read this file.");
@@ -200,11 +148,8 @@ describe("engine markdown source view", () => {
     vi.useFakeTimers({ shouldAdvanceTime: true });
     try {
       const user = userEvent.setup({ advanceTimers: vi.advanceTimersByTime });
-      const { bridgeMock } = makeEngineBridge(DOC_MARKDOWN);
-      vi.stubGlobal("dohcDesktop", {
-        ...bridgeMock,
-        openEngineYDocSession: vi.fn(async () => ({ available: false })),
-      });
+      const bridgeMock = makeEngineBridge(DOC_MARKDOWN);
+      vi.stubGlobal("dohcDesktop", bridgeMock);
 
       const view = render(<FileInspector workspaceId="ws-1" path="a.md" />);
       await user.click(await findEnabledMarkdownEditToggle());

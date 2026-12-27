@@ -7,6 +7,7 @@ import {
   assertRestorableElement,
   canonicalPortableScene,
   foldScene,
+  isExcalidrawAssetMimeType,
   lostElementRevisions,
   repairImportedIndices,
   validateSceneElements,
@@ -38,7 +39,7 @@ import { isCanvasDrawing } from "./canvasPaths";
 import { badRequest, notFound } from "./errors";
 import { untilAborted } from "./namedLiveFrameHost";
 import type { CopyVisitor, ServerCopies } from "./serverCopies";
-import { MAX_SHARE_PATH_CHARS } from "./shareFilter";
+import { MAX_SHARE_PATH_CHARS } from "@dohc/security-contract/share-selector";
 import type { SyncRelayStorage } from "./storage";
 
 export const SAVE_SKETCH_MAX_BODY_BYTES = 4 * 1024 * 1024;
@@ -46,18 +47,6 @@ const MAX_SKETCH_FILE_BYTES = 16 * 1024 * 1024;
 const MAX_HYDRATED_ASSET_BYTES = 24 * 1024 * 1024;
 const MAX_SAVE_ELEMENTS = 10_000;
 const EMPTY_SET: ReadonlySet<string> = new Set();
-const ASSET_MIME_TYPES = new Set([
-  "image/svg+xml",
-  "image/png",
-  "image/jpeg",
-  "image/gif",
-  "image/webp",
-  "image/bmp",
-  "image/x-icon",
-  "image/avif",
-  "image/jfif",
-  "application/octet-stream",
-]);
 export type PhoneSketchOperation = "readSketch" | "createSketch" | "saveSketch";
 const SKETCH_OPS: ReadonlySet<string> = new Set<PhoneSketchOperation>([
   "readSketch",
@@ -213,7 +202,7 @@ async function hydrateSceneAssets(
   let missingAssets = 0;
   let totalBytes = 0;
   for (const d of descriptors) {
-    if (!ASSET_MIME_TYPES.has(d.mimeType)) {
+    if (!isExcalidrawAssetMimeType(d.mimeType)) {
       missingAssets += 1;
       continue;
     }
@@ -388,7 +377,7 @@ function parsePortableSketch(
     }
     rawFiles[id] = valid as unknown as JsonObject;
     if (
-      !ASSET_MIME_TYPES.has(valid.mimeType) ||
+      !isExcalidrawAssetMimeType(valid.mimeType) ||
       totalBytes + valid.dataURL.length > MAX_HYDRATED_ASSET_BYTES
     ) {
       missingAssets += 1;
@@ -414,10 +403,7 @@ export const isFileExistsError = (e: unknown) =>
     (e.wireCode === "CONFLICT" ||
       (e.wireCode === "INVALID_PARAMS" && e.message === "target-path-exists")));
 const isConflictOpenError = (e: unknown) =>
-  (e instanceof DaemonRefusalError &&
-    e.wireCode === "INVALID_PARAMS" &&
-    e.message === "ydoc-conflict-open") ||
-  (e instanceof Error && e.message === "ydoc-conflict-open");
+  e instanceof Error && e.message === "ydoc-conflict-open";
 const isInvalidSceneOpenError = (e: unknown) =>
   (e instanceof DaemonRefusalError &&
     e.wireCode === "INVALID_PARAMS" &&
@@ -518,17 +504,24 @@ async function readPortableFile(
   return parsePortableSketch(path, objectId, file.text, file.sha256);
 }
 
-async function hasOpenTextConflict(
+export async function hasOpenTextConflict(
   files: VersionedLiveAdapter,
   workspaceId: string,
   versionId: string,
   path: string,
 ) {
-  const conflicts = await files
-    .listTextConflicts({ workspaceId, status: "open" })
-    .then((r) => r.conflicts)
-    .catch(() => []);
-  return conflicts.some((c) => c.targetVersionId === versionId && c.path === path);
+  let afterConflictId: string | undefined;
+  do {
+    const page = await files.listTextConflicts({
+      workspaceId,
+      status: "open",
+      bodies: "withheld",
+      afterConflictId,
+    });
+    if (page.conflicts.some((c) => c.targetVersionId === versionId && c.path === path)) return true;
+    afterConflictId = page.nextAfterConflictId ?? undefined;
+  } while (afterConflictId);
+  return false;
 }
 
 async function readSketchInCopy(
@@ -566,17 +559,10 @@ async function readSketchInCopy(
   return conflicted ? { ...fallback, readOnly: true } : fallback;
 }
 
-export const EMPTY_SKETCH_DOCUMENT = JSON.stringify(
-  {
-    type: "excalidraw",
-    version: 2,
-    source: "https://excalidraw.com",
-    elements: [],
-    appState: (JSON.parse(EMPTY_EXCALIDRAW_DOCUMENT) as { appState: JsonObject }).appState,
-    files: {},
-  },
-  null,
-  2,
+export const EMPTY_SKETCH_DOCUMENT = canonicalPortableScene(
+  [],
+  (JSON.parse(EMPTY_EXCALIDRAW_DOCUMENT) as { appState: JsonObject }).appState,
+  {},
 );
 
 async function ensureClaimedSceneLineage(

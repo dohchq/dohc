@@ -1,4 +1,4 @@
-import { test, expect, type Browser, type Page, type TestInfo } from "@playwright/test";
+import { test, expect, type Browser, type TestInfo } from "@playwright/test";
 import {
   canvasFolder,
   inkPath,
@@ -7,7 +7,7 @@ import {
   type Card,
 } from "@dohc/workspace-contracts/canvas";
 import { AMOUNT, DATASET, ITEM, openTripBudget, TABLE } from "./tripBudget";
-import { openWorkspaceFixture } from "./workspaceFixture";
+import { openWorkspaceFixture, screenshots } from "./workspaceFixture";
 
 // Ana opens their home in a browser with no dohc app: the canvas, its page, its list and its Room, at laptop
 // width, while their desktop writes to the same workspace. Real viewer, share-web, relay and list host.
@@ -121,16 +121,7 @@ async function openHome(browser: Browser, testInfo: TestInfo) {
       ].map(([reference, target]) => ({ reference, target, createdAtMs: 1 })),
     }),
   });
-  const shoot = async (page: Page, name: string) => {
-    for (const colorScheme of ["light", "dark"] as const) {
-      await page.emulateMedia({ colorScheme });
-      await page.screenshot({
-        path: testInfo.outputPath(`${name}-${colorScheme}.png`),
-        animations: "disabled",
-      });
-    }
-    await page.emulateMedia({ colorScheme: "light" });
-  };
+  const shoot = screenshots(testInfo);
   return { ...fixture, budget: budget!, layout, cards, shoot };
 }
 
@@ -480,6 +471,29 @@ test("notices sit at the window's corner on a canvas, and beside the side panel 
     expect.soft((await gaps(phone))[0]).toBe(8);
     expect.soft((await gaps(phone))[1]).toBeGreaterThanOrEqual(56);
     expect.soft((await page.getByRole("tablist").last().boundingBox())!.y).toBeGreaterThan(700);
+  } finally {
+    await home.close();
+  }
+});
+
+// Only a built viewer loads the canvas with its stylesheet, so no unit test sees this one fail.
+test("a canvas whose stylesheet didn't download opens after Reload", async ({
+  browser,
+}, testInfo) => {
+  const home = await openHome(browser, testInfo);
+  const { viewer, failures, newPage, signIn, shoot } = home;
+  try {
+    const page = await newPage();
+    const stylesheet = /\/s\/assets\/OwnerCanvas-[^/]+\.css$/;
+    await page.route(stylesheet, (route) => route.abort());
+    await page.goto(`${viewer}/s/workspace/owner/${workspaceId}?canvas=${TRIP}`);
+    await signIn(page, "ana@example.test");
+    await expect(page.getByRole("alert")).toContainText("dohc could not open this canvas.");
+    await shoot(page, "canvas-not-downloaded");
+    await page.unroute(stylesheet);
+    await page.getByRole("button", { name: "Reload" }).click();
+    await expect(page.locator(".cv-bar h1")).toHaveText("Lisbon trip");
+    expect(failures).toEqual([]);
   } finally {
     await home.close();
   }

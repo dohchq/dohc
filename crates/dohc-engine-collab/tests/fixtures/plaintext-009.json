@@ -8,8 +8,6 @@
   "AQG6kb3nCg7EupG95woJupG95woKBAl0YWIBupG95woBDAE=",
   "AAG6kb3nCgEMAg=="
  ],
- "mergedUpdateB64": "AQO6kb3nCgAEAQlwbGFpblRleHQFd29ybGTEupG95woDupG95woECWxpbmUKY29udMS6kb3nCgm6kb3nCgoECXRhYgG6kb3nCgEMAg==",
- "stateVectorB64": "AbqRvecKEg==",
  "expected": {
   "text": "worlline\n\ttabcod"
  }

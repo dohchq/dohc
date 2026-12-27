@@ -1,15 +1,15 @@
 import { FileDiff, X } from "lucide-react";
 import { useLayoutEffect, useMemo, useRef, useState } from "react";
-import { relativeTime } from "../relativeTime";
+import { relativeTime } from "@dohc/interface-words/notices";
 import { IconButton, SecondaryButton } from "../ui/controls";
 import { useDismiss } from "../ui/useDismiss";
 import { MomentAuthor, OriginMark } from "../workbench/EngineHistory";
+import { UnifiedDiffLines } from "../workbench/unifiedDiff";
 import {
-  UnifiedDiffLines,
   buildUnifiedDiffLines,
   computeTextDiff,
   type UnifiedDiffLine,
-} from "../workbench/unifiedDiff";
+} from "@dohc/workspace-contracts/text-diff";
 import type { BlockChangeMark } from "./changeMarksModel";
 import {
   onScrollOutside,

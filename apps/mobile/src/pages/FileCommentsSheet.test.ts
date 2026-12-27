@@ -65,7 +65,7 @@ vi.mock("../home/FileNameSheet", () => ({
 vi.mock("../notices/ActionPill", () => ({ ActionPill: () => null }));
 vi.mock("../notices/NoticesState", () => ({ useNoticesActions: () => ({}) }));
 vi.mock("../notices/Toast", () => ({ useHideToast: () => {}, useShowToast: () => {} }));
-vi.mock("../theme", () => ({ useTheme: () => ({}), workspaceMarkFills: [] }));
+vi.mock("../theme", () => ({ useTheme: () => ({}) }));
 vi.mock("../touch", () => ({ pressFill: () => null, ripple: () => null, TOUCH: 44 }));
 vi.mock("../workspace/ListStates", () => ({ EmptyLine: () => null, HoldRow: () => null }));
 vi.mock("../workspace/serverUnreachable", () => ({

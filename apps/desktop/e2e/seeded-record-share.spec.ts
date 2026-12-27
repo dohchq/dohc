@@ -3,7 +3,6 @@ import { createHash } from "node:crypto";
 import { readFile } from "node:fs/promises";
 import { createRequire } from "node:module";
 import { join } from "node:path";
-import type { DohcDesktopBridge } from "../src/ipc/bridgeContract";
 import { launchDesktopApp } from "./helpers/desktopApp";
 import { withEngineDb } from "./helpers/engineDb";
 import { relayJson } from "./helpers/relayPeer";
@@ -26,7 +25,6 @@ const RECORD_PATH = `${COLLECTION}/first.md`;
 const RECORD_TEXT = `---\nid: ${RECORD_ID}\nTitle: Shared first\nStatus: Open\n---\n`;
 const RECORD_SHA = createHash("sha256").update(RECORD_TEXT).digest("hex");
 const OWNER = "test:e2e-granter";
-type ApiWindow = { dohcDesktop: DohcDesktopBridge };
 type LogOp = {
   opKind: string;
   payload: { path?: string; momentId?: string; isBaseState?: boolean };
@@ -73,11 +71,10 @@ test("@two-client an adopted seeded record reaches an Edit recipient with its or
     await expect
       .poll(
         () =>
-          owner!.page.evaluate(
-            async (input) =>
-              (window as unknown as ApiWindow).dohcDesktop.queryCollectionRecords(input),
-            { workspaceId, collectionPath: COLLECTION },
-          ),
+          owner!.page.evaluate(async (input) => window.dohcDesktop!.queryCollectionRecords(input), {
+            workspaceId,
+            collectionPath: COLLECTION,
+          }),
         { timeout: 120_000 },
       )
       .toMatchObject({ records: [expect.objectContaining({ id: RECORD_ID })] });
@@ -117,8 +114,7 @@ test("@two-client an adopted seeded record reaches an Edit recipient with its or
     ).toEqual({ n: 0 });
 
     await owner.page.evaluate(
-      async (workspaceId) =>
-        (window as unknown as ApiWindow).dohcDesktop.cloudEnableSync({ workspaceId }),
+      async (workspaceId) => window.dohcDesktop!.cloudEnableSync({ workspaceId }),
       workspaceId,
     );
     await expect
@@ -153,7 +149,7 @@ test("@two-client an adopted seeded record reaches an Edit recipient with its or
     }
     const shared = await owner.page.evaluate(
       async (workspaceId) =>
-        (window as unknown as ApiWindow).dohcDesktop.createRelayShare({
+        window.dohcDesktop!.createRelayShare({
           workspaceId,
           paths: ["trip"],
           recipientEmail: "e2e-recipient@dohc.test",
@@ -181,9 +177,7 @@ test("@two-client an adopted seeded record reaches an Edit recipient with its or
     await page.getByTestId("open-share-start").click();
     await expect(page.getByTestId("shared-view-banner")).toBeVisible({ timeout: 120_000 });
     const recipientWorkspaceId = await page.evaluate(
-      async () =>
-        (await (window as unknown as ApiWindow).dohcDesktop.getWorkspaceRegistry()).workspaces[0]!
-          .workspaceId,
+      async () => (await window.dohcDesktop!.getWorkspaceRegistry()).workspaces[0]!.workspaceId,
     );
     await expect
       .poll(
@@ -191,8 +185,7 @@ test("@two-client an adopted seeded record reaches an Edit recipient with its or
           page.evaluate(
             async (input) => {
               try {
-                return (await (window as unknown as ApiWindow).dohcDesktop.readWorkspaceText(input))
-                  .text;
+                return (await window.dohcDesktop!.readWorkspaceText(input)).text;
               } catch (error) {
                 return String(error);
               }
@@ -205,11 +198,10 @@ test("@two-client an adopted seeded record reaches an Edit recipient with its or
     await expect
       .poll(
         () =>
-          page.evaluate(
-            async (input) =>
-              (window as unknown as ApiWindow).dohcDesktop.queryCollectionRecords(input),
-            { workspaceId: recipientWorkspaceId, collectionPath: COLLECTION },
-          ),
+          page.evaluate(async (input) => window.dohcDesktop!.queryCollectionRecords(input), {
+            workspaceId: recipientWorkspaceId,
+            collectionPath: COLLECTION,
+          }),
         { timeout: 120_000 },
       )
       .toMatchObject({ records: [expect.objectContaining({ id: RECORD_ID })] });

@@ -11,8 +11,6 @@
   "AQHJ4cL9AxBEyeHC/QMABAl0YWIByeHC/QMCBgILAQ==",
   "AAHJ4cL9AwIFAwoC"
  ],
- "mergedUpdateB64": "AQXJ4cL9AwAEAQlwbGFpblRleHQDYcyBxMnhwv0DAMnhwv0DAQVjYWbDqcTJ4cL9AwTJ4cL9AwUGaGVsbG8gxMnhwv0DBcnhwv0DAQjwn5iA8J+OiUTJ4cL9AwAECXRhYgHJ4cL9AwIFAwoC",
- "stateVectorB64": "Acnhwv0DFA==",
  "expected": {
   "text": "\ttabacafll😀🎉́"
  }

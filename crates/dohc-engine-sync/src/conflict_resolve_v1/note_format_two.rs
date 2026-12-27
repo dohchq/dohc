@@ -129,6 +129,9 @@ pub fn convert_note_to_format_two_in_tx(
         })?,
         exported_before: None,
     })?;
+    // A projection error leaves the original lineage active. Without the
+    // source we cannot tell whether the saved file contains every edit.
+    let source = settled_source(&doc, &text)?;
     let pre_effect_moment_order = tx
         .query_row(
             "SELECT COALESCE(MAX(moment_order),0) FROM moments WHERE workspace_id=?1",
@@ -155,13 +158,10 @@ pub fn convert_note_to_format_two_in_tx(
         &built,
         pre_effect_moment_order,
     )?;
-    let kept = match settled_source(&doc, &text) {
-        Some(source)
-            if source != text && without_final_markdown_newline(&source) != Some(text.as_str()) =>
-        {
-            crate::keep_rebuilt_note_edits_in_tx(tx, key, &path, &source, now_ms)?
-        }
-        _ => None,
+    let kept = if source != text && without_final_markdown_newline(&source) != Some(text.as_str()) {
+        crate::keep_rebuilt_note_edits_in_tx(tx, key, &path, &source, now_ms)?
+    } else {
+        None
     };
     Ok((Converted, kept))
 }
@@ -263,11 +263,16 @@ fn conversion_id(
     )
 }
 
-fn settled_source(doc: &dohc_engine_collab::Ydoc, file: &str) -> Option<String> {
-    let projection = doc.project(ContentKind::Richdoc).ok()?;
-    doc.settled_markdown(projection, || Ok::<_, ()>(Some(file.to_owned())), None)
-        .ok()
-        .map(|settled| settled.content)
+fn settled_source(doc: &dohc_engine_collab::Ydoc, file: &str) -> Result<String, SyncError> {
+    let projection = doc
+        .project(ContentKind::Richdoc)
+        .map_err(map_successor_collab_error)?;
+    doc.settled_markdown(
+        projection,
+        || Ok::<_, SyncError>(Some(file.to_owned())),
+        None,
+    )
+    .map(|settled| settled.content)
 }
 
 fn in_format_two(update: &[u8]) -> Option<dohc_engine_collab::Ydoc> {
@@ -301,7 +306,7 @@ fn successor_in_format_two(
         return Err(None);
     };
     if in_format_two(&successor.update)
-        .is_some_and(|doc| settled_source(&doc, text).as_deref() == Some(text))
+        .is_some_and(|doc| settled_source(&doc, text).is_ok_and(|source| source == text))
     {
         Ok(successor)
     } else {
@@ -347,14 +352,7 @@ pub(super) fn received(
     if payload.conflict_id != named {
         return Ok(Received::NotAConversion);
     }
-    let update: Option<Vec<u8>> = tx
-        .query_row(
-            "SELECT bytes FROM binary_blobs WHERE sha256=?1",
-            [&successor.update_blob_sha256],
-            |row| row.get(0),
-        )
-        .optional()
-        .map_err(SyncError::corrupt)?;
+    let update = dohc_engine_storage::get_binary_blob(tx, &successor.update_blob_sha256)?;
     if update.and_then(|update| in_format_two(&update)).is_none() {
         return Ok(Received::NotAConversion);
     }

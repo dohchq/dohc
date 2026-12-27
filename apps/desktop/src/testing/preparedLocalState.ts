@@ -15,59 +15,26 @@ const HELD = { current: () => true };
 // root, with what it said about `.dohc/local`.
 export function fakeLocalStateOpens() {
   const opens = new Map<string, { workspace: LocalStateWorkspace; localStateReady: boolean }>();
-  const underWay = new Map<string, Promise<void>>();
-  const key = (workspace: LocalStateWorkspace) => `${workspace.workspaceId}\0${workspace.rootPath}`;
-  let waits = 0;
   readLocalStateFrom({
-    currentBinding: (workspace) => opens.get(key(workspace)) ?? null,
-    openInProgress: (workspace) => {
-      const opening = underWay.get(key(workspace)) ?? null;
-      if (opening) waits++;
-      return opening;
-    },
+    currentBinding: (workspace) => opens.get(openedKey(workspace)) ?? null,
     // An open that could not keep the folder out of iCloud Drive prepared it.
     localStateOpenAt: async (rootPath) => {
-      await Promise.all(
-        [...underWay]
-          .filter(([at]) => at.endsWith(`\0${rootPath}`))
-          .map(([, opening]) => opening.catch(() => undefined)),
-      );
       const open = [...opens.values()].find(
         (candidate) => candidate.workspace.rootPath === rootPath,
       );
-      return open ? { current: () => opens.get(key(open.workspace)) === open } : null;
+      return open ? { current: () => opens.get(openedKey(open.workspace)) === open } : null;
     },
   });
-  const fake = {
+  return {
     /** What an engine open that writes does: make the folder, then answer. */
     async open(workspace: LocalStateWorkspace, localStateReady = true) {
       await mkdir(join(workspace.rootPath, ".dohc", "local"), { recursive: true });
-      opens.set(key(workspace), { workspace, localStateReady });
+      opens.set(openedKey(workspace), { workspace, localStateReady });
     },
-    /** An open that is under way until `finish` answers it. */
-    start(workspace: LocalStateWorkspace) {
-      let finish!: () => void;
-      const answered = new Promise<void>((resolve) => {
-        finish = resolve;
-      });
-      const opening = answered
-        .then(() => fake.open(workspace))
-        .finally(() => underWay.delete(key(workspace)));
-      underWay.set(key(workspace), opening);
-      return {
-        finish: async () => {
-          finish();
-          await opening;
-        },
-      };
-    },
-    /** How many times a writer waited for an open under way. */
-    waits: () => waits,
     close(workspace: LocalStateWorkspace) {
-      opens.delete(key(workspace));
+      opens.delete(openedKey(workspace));
     },
   };
-  return fake;
 }
 
 // One map for every workspace a file opens with openedLocalState, installed

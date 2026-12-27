@@ -1,28 +1,11 @@
-//! Fuzz coverage for Y.Doc update ingestion.
-//!
-//! Surface under test: `dohc_engine_collab::ydoc::Ydoc::apply` /
-//! `Ydoc::validate_update` -- the entry point for an arbitrary byte payload
-//! purporting to be a Yjs v1 CRDT update.
-//!
-//! Malformed Y.Doc updates must be rejected before yrs decodes them. yrs
-//! 0.27.3's `Update::decode_v1` casts length-prefixed bytes to `&str` without
-//! validating them, and the undefined behavior that follows aborts the whole
-//! process where `std::panic::catch_unwind` cannot catch it.
-//! `dohc_engine_collab::replay_parity::scan_v1` runs first at every
-//! `Update::decode_v1` call site and documents the decoder hazard.
-//!
-//! The tests include a byte-exact 41-byte witness of that abort, a
-//! `ContentDeleted` length of `u32::MAX`, valid seed updates, and property
-//! tests over mutated valid updates, structured `Any` content, and deep
-//! `Any` nesting. A property run that
-//! completes is the evidence, because an abort kills the whole test process
-//! instead of failing one case. The gate runs the properties at the default
-//! case count.
+//! `Ydoc::apply` and `Ydoc::validate_update` check Yjs v1 updates before
+//! decoding them with yrs. Both must return normally even on malformed
+//! input. A process abort would end the test run before any assertion.
 
 use dohc_engine_collab::ydoc::Ydoc;
 use proptest::prelude::*;
 
-/// Byte-exact witness for the yrs 0.27.3 `char`-decode abort described above.
+/// Byte-exact regression case for the yrs 0.27.3 `char`-decode abort.
 /// The pre-validator that guards `Ydoc::apply` must reject it with an `Err`.
 #[test]
 fn known_crash_witness_yrs_char_decode_ub() {
@@ -40,8 +23,6 @@ fn known_crash_witness_yrs_char_decode_ub() {
         result.is_err(),
         "the known UB-triggering witness must be rejected fail-closed, not silently accepted"
     );
-    // `Ydoc::validate_update` shares the exact same guard (it is the other of
-    // the crate's two `Update::decode_v1` call sites) -- must agree.
     assert!(Ydoc::validate_update(&bytes).is_err());
 }
 
@@ -188,45 +169,30 @@ fn structured_update(kind: u8, script: &[u8], depth: usize) -> Vec<u8> {
         0x01, // parent_info: named root follows
         0x01, b'r', // root name "r"
     ];
-    let mut pos = 0usize;
     match kind {
         0x08 => {
             // ContentAny: a length-prefixed list of Any values.
             let n = (script.first().copied().unwrap_or(1) % 3 + 1) as u64;
             push_varint(&mut out, n);
-            let mut p = 1usize;
+            let mut pos = 1;
             for _ in 0..n {
-                emit_any(&mut out, script, &mut p, depth);
+                emit_any(&mut out, script, &mut pos, depth);
             }
-            pos = p;
         }
         _ => {
             // ContentDoc: a guid string then an options Any (a map on the wire).
             let guid = b"guid";
             push_varint(&mut out, guid.len() as u64);
             out.extend_from_slice(guid);
-            emit_any(&mut out, script, &mut pos, depth);
+            emit_any(&mut out, script, &mut 0, depth);
         }
     }
-    let _ = pos;
     out.push(0x00); // empty delete set
     out
 }
 
 proptest! {
-    // Default case count (256, like `replication_envelope.rs`) so the required
-    // `cargo test --workspace` gate stays fast. `ProptestConfig::default()`
-    // honors the standard `PROPTEST_CASES` env var for larger runs.
-    #![proptest_config(ProptestConfig::default())]
-
-    /// Structure-aware never-abort: valid-outer-frame updates whose CONTENT is a
-    /// generator-built `Any` reaching every numeric variant, (in)valid-UTF-8
-    /// strings, deep nested arrays/maps, AND sub-document options -- exactly the
-    /// parser-deep fields short random blobs and fixed byte-flips almost never
-    /// reach. Either the pre-validator cleanly rejects it (`Err`) or -- when the
-    /// whole frame happens to be structurally valid -- it applies (`Ok`); the
-    /// only forbidden outcome is a process abort, which a completing run
-    /// disproves.
+    /// Keep the outer frame valid while varying its content and sub-document options.
     #[test]
     fn structured_content_never_aborts(
         kind_any in prop::bool::ANY,
@@ -236,23 +202,13 @@ proptest! {
         let kind = if kind_any { 0x08 } else { 0x09 };
         let bytes = structured_update(kind, &script, depth);
         let doc = Ydoc::wire();
-        // Exercise BOTH decode_v1 call sites. Their results may legitimately
-        // differ -- `validate_update` only pre-validates + decodes, while
-        // `apply` additionally integrates (`txn.apply_update`), which can `Err`
-        // on a structurally-decodable but not-integratable update (e.g. a parent
-        // id that resolves to a non-type item). The property under test is
-        // never-abort, which the mere COMPLETION of both calls proves; the
-        // accept/reject verdicts are deliberately NOT asserted equal.
+        // Integration can still fail after decoding succeeds, so the two
+        // results need not agree.
         let _ = Ydoc::validate_update(&bytes);
         let _ = doc.apply(&bytes);
     }
 
-    /// A denser search near the witness's own shape: near-valid updates built
-    /// by taking a REAL valid update and flipping random bytes -- much more
-    /// likely to reach deep into content decoding (string/JSON/embed/type/doc
-    /// fields) than uniform random bytes, which mostly fail the earliest
-    /// length checks. Never aborts; a mutated-but-still-valid update may
-    /// legitimately still `Ok`.
+    /// Overwriting bytes in a real update can leave it valid.
     #[test]
     fn mutated_valid_updates_never_abort(
         mutations in prop::collection::vec((any::<usize>(), any::<u8>()), 0..12),
@@ -261,10 +217,8 @@ proptest! {
         seed_doc.frontmatter_set("title", "mutation seed \u{1F600}").unwrap();
         seed_doc.richdoc_append_paragraph("mutation seed paragraph \u{10437}");
         let mut bytes = seed_doc.encode_full_state();
+        prop_assert!(!bytes.is_empty(), "the populated seed must encode to bytes");
         for (idx, value) in mutations {
-            if bytes.is_empty() {
-                break;
-            }
             let at = idx % bytes.len();
             bytes[at] = value;
         }
@@ -272,14 +226,8 @@ proptest! {
         let _ = doc.apply(&bytes);
     }
 
-    /// A `ContentAny` block whose payload is an attacker-controlled chain of
-    /// length-1 `Any::Array`s (2 bytes per level) must NEVER abort -- an
-    /// unbounded decode recursion overflows the stack, which is uncatchable
-    /// (not a Rust panic), the same severity class as the char-decode UB. The
-    /// pre-validator's `MAX_ANY_DEPTH` bound rejects these fail-closed; this
-    /// property proves it across a wide depth range including well past the
-    /// bound. Uniform/mutation fuzzing never synthesizes multi-thousand-deep
-    /// nesting, so this dedicated generator is what actually exercises the hole.
+    /// Exercise the public apply path across a wide range of nesting depths.
+    /// Either acceptance or rejection must return control to the caller.
     #[test]
     fn nested_any_never_aborts(depth in 0usize..20_000) {
         // clients_len=1, blocks_len=1, client=9, clock=0,
@@ -292,7 +240,6 @@ proptest! {
         bytes.push(126); // innermost Any::Null
         bytes.push(0x00); // empty delete set
         let doc = Ydoc::wire();
-        // Must return (Err beyond the bound, possibly Ok when shallow) -- never abort.
         let _ = doc.apply(&bytes);
     }
 }

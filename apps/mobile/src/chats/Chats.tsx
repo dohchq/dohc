@@ -1,3 +1,4 @@
+import { personInitials } from "../conversation/serverMessages";
 import { agentStateWords } from "@dohc/interface-words/notices";
 import { agentIdForChannelWireId } from "@dohc/security-contract/chat-wire-ids";
 import { workspaceWords } from "@dohc/interface-words/workspace";
@@ -104,7 +105,7 @@ export function ServerChats() {
   const writtenRef = useRef(false);
   useEffect(() => {
     let settle: ReturnType<typeof setTimeout> | null = null;
-    const stop = cacheRows.onViewWritten?.(views.chats.id, () => {
+    const stop = cacheRows.onViewWritten(views.chats.id, () => {
       writtenRef.current = true;
       if (!focusedRef.current || settle !== null) return;
       settle = setTimeout(() => {
@@ -304,15 +305,6 @@ function chatRow(group: ChatGroup): ChatRowData {
     hue: markColor(group.id),
   };
 }
-
-/** Up to two initials from a person's name, for their mark. */
-const personInitials = (name: string): string =>
-  name
-    .split(/\s+/)
-    .filter(Boolean)
-    .slice(0, 2)
-    .map((word) => [...word][0]?.toUpperCase() ?? "")
-    .join("");
 
 // Built once, so a render never sends the header again.
 const NO_HEADER = { headerShown: false };

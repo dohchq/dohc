@@ -1,18 +1,17 @@
 import { createECDH } from "node:crypto";
 import { GENERAL_CHANNEL_WIRE_ID } from "@dohc/security-contract/chat-wire-ids";
-import type { RelayNotice } from "@dohc/workspace-contracts/relay";
+import type { RelayNoticePage } from "@dohc/workspace-contracts/relay";
 import { afterEach, describe, expect, it } from "vitest";
 import type { SyncRelayHandler } from "./server";
 import type { StorageContext } from "./storage/context";
 import {
-  chatChannelCreate,
+  channelLogOp as channel,
   chatMessageAppend,
-  chatThreadCreate,
+  threadLogOp as thread,
   closeTestStorages,
   json,
   jsonBody,
   logOp,
-  putBlob,
   request,
   resetOpSeq,
   testHandler,
@@ -35,25 +34,6 @@ const NAMES: Record<string, string> = {
 const browserKey = createECDH("prime256v1");
 browserKey.generateKeys();
 
-function channel(wireId: string, name: string, folderPath = name) {
-  return logOp(
-    "chat.channel.create",
-    chatChannelCreate(wireId, {
-      channelId: `chan-${wireId}`,
-      name,
-      slug: name,
-      kind: "channel",
-      type: "both",
-      purpose: "",
-      folderPath,
-    }).payload,
-  );
-}
-
-function thread(threadId: string, wireId: string, slug: string) {
-  return logOp("chat.thread.create", chatThreadCreate(threadId, wireId, { slug }).payload);
-}
-
 function post(h: SyncRelayHandler, as: string, path: string, body: Record<string, unknown> = {}) {
   return h(request(as, path, jsonBody(body)));
 }
@@ -68,19 +48,14 @@ async function seed(names: Record<string, string> = NAMES) {
     lookupUserDisplayName: (userId: string) => names[userId] ?? null,
   });
   expect((await post(h, OWNER, "/sync/workspaces", { workspaceId: WORKSPACE })).status).toBe(200);
-  const ownerSays = async (
-    messageId: string,
-    threadId: string,
-    body: string,
-    extra: Record<string, unknown> = {},
-  ) => {
+  const ownerSays = async (messageId: string, threadId: string, body: string) => {
     const response = await post(h, OWNER, `/sync/${WORKSPACE}/log`, {
       originId: "origin-owner",
       ops: [
         {
           ...logOp(
             "chat.message.append",
-            chatMessageAppend(messageId, threadId, body, { authorUserId: OWNER, ...extra }).payload,
+            chatMessageAppend(messageId, threadId, body, { authorUserId: OWNER }).payload,
           ),
           originSeq: storage.maxOriginSeq(WORKSPACE, "origin-owner") + 1,
         },
@@ -88,48 +63,10 @@ async function seed(names: Record<string, string> = NAMES) {
     });
     expect(response.status, await response.clone().text()).toBe(200);
   };
-  // Appends ops from the owner's computer, one after another.
-  const ownerAppends = async (
-    ...ops: Array<{ opKind: string; payload: Record<string, unknown> }>
-  ) => {
-    for (const op of ops) {
-      const originSeq = storage.maxOriginSeq(WORKSPACE, "origin-owner") + 1;
-      const response = await post(h, OWNER, `/sync/${WORKSPACE}/log`, {
-        originId: "origin-owner",
-        ops: [{ ...op, originSeq, recordedAtMs: 1000 + originSeq }],
-      });
-      expect(response.status, await response.clone().text()).toBe(200);
-    }
-  };
-  // Writes a file, or moves one, keeping its object id.
-  const files = new Map<string, { path: string; sha: string }>();
-  const ownerWrite = async (objectId: string, path: string, text: string) => {
-    const sha = await putBlob(h, OWNER, WORKSPACE, text);
-    const before = files.get(objectId);
-    await ownerAppends({
-      opKind: "moment.append",
-      payload: {
-        momentId: `m-${objectId}-${files.size}-${path}`,
-        versionId: "main",
-        objectId,
-        path,
-        recordedAtMs: 1000,
-        operation: before && before.path !== path ? "rename" : "write",
-        payloadBeforeBlobSha256: before?.sha ?? null,
-        payloadBeforePath: before?.path ?? null,
-        ...(before && before.path !== path ? { beforePath: before.path } : {}),
-        payloadAfterBlobSha256: sha,
-        payloadAfterPath: path,
-        metadata: { origin: "user" },
-        beforePresent: "null",
-      },
-    });
-    files.set(objectId, { path, sha });
-  };
   const ownerOps = await post(h, OWNER, `/sync/${WORKSPACE}/log`, {
     originId: "origin-owner",
     ops: [
-      channel(EVENTS, "events", CANVAS),
+      channel(EVENTS, "events", "channel", CANVAS),
       thread("t-events", EVENTS, "events"),
       thread("t-quiet", EVENTS, "quiet"),
       channel(GENERAL_CHANNEL_WIRE_ID, "general"),
@@ -160,12 +97,7 @@ async function seed(names: Record<string, string> = NAMES) {
     return {
       shareId,
       canvasShareId,
-      async says(
-        messageId: string,
-        threadId: string,
-        body: string,
-        extra: Record<string, unknown> = {},
-      ) {
+      async says(messageId: string, threadId: string, body: string) {
         const seq = seqs.get(userId) ?? 0;
         const response = await post(h, userId, `/sync/shares/${shareId}/log`, {
           originId: `origin-${userId}`,
@@ -173,8 +105,7 @@ async function seed(names: Record<string, string> = NAMES) {
             {
               ...logOp(
                 "chat.message.append",
-                chatMessageAppend(messageId, threadId, body, { authorUserId: userId, ...extra })
-                  .payload,
+                chatMessageAppend(messageId, threadId, body, { authorUserId: userId }).payload,
               ),
               originSeq: seq,
             },
@@ -199,13 +130,6 @@ async function seed(names: Record<string, string> = NAMES) {
       nowMs: Date.now(),
       accountName,
     });
-  const notices = async (userId: string): Promise<RelayNotice[]> => {
-    const response = await h(request(userId, "/sync/notices?limit=200"));
-    expect(response.status, await response.clone().text()).toBe(200);
-    return ((await json(response)).notices as RelayNotice[]).filter(
-      (row) => row.kind === "chat-message",
-    );
-  };
   const pushes = (userId: string) =>
     storage.db
       .prepare(
@@ -213,28 +137,25 @@ async function seed(names: Record<string, string> = NAMES) {
       )
       .all(userId)
       .map((row) => ({ message: String(row.message_id), reason: String(row.reason) }));
-  // One page of chat Notices, and the cursor that follows it.
-  const page = async (userId: string, cursor?: string) => {
-    const response = await h(
-      request(userId, `/sync/notices?limit=200${cursor ? `&cursor=${cursor}` : ""}`),
-    );
+  const noticePage = async (userId: string, cursor?: string) => {
+    const query = cursor === undefined ? "" : `&cursor=${encodeURIComponent(cursor)}`;
+    const response = await h(request(userId, `/sync/notices?limit=200${query}`));
     expect(response.status, await response.clone().text()).toBe(200);
-    const read = await json(response);
-    return {
-      notices: (read.notices as RelayNotice[]).filter((row) => row.kind === "chat-message"),
-      nextCursor: String(read.nextCursor),
-    };
+    return (await response.json()) as RelayNoticePage;
+  };
+  const chatPage = async (userId: string, cursor?: string) => {
+    const { notices, nextCursor } = await noticePage(userId, cursor);
+    return { notices: notices.filter((row) => row.kind === "chat-message"), nextCursor };
   };
   return {
     storage,
     h,
     ownerSays,
-    ownerAppends,
-    ownerWrite,
     recipient,
     bindPush,
-    notices,
-    page,
+    notices: async (userId: string) => (await chatPage(userId)).notices,
+    chatPage,
+    noticePage,
     pushes,
   };
 }
@@ -298,7 +219,7 @@ describe("a Notice its recipient can no longer open", () => {
     const ana = await s.recipient("ana");
     await ana.says("ask", "t-events", "@Kim are we on?");
     await s.ownerSays("plan", "t-events", "@Ana the surprise is on Friday");
-    const held = await s.page("ana");
+    const held = await s.chatPage("ana");
     expect(held.notices).toEqual([
       expect.objectContaining({
         target: { share: ana.shareId, thread: "t-events", message: "plan" },
@@ -316,8 +237,8 @@ describe("a Notice its recipient can no longer open", () => {
 
     // As with any share that ends, what she was told stays, and nothing opens the chat.
     for (const [name, read] of [
-      ["fresh", await s.page("ana")],
-      ["after the held cursor", await s.page("ana", held.nextCursor)],
+      ["fresh", await s.chatPage("ana")],
+      ["after the held cursor", await s.chatPage("ana", held.nextCursor)],
     ] as const) {
       expect(read.notices, name).toEqual([
         expect.objectContaining({
@@ -333,11 +254,6 @@ describe("a Notice its recipient can no longer open", () => {
 });
 
 describe("a deleted message's Notices", () => {
-  const page = async (s: Awaited<ReturnType<typeof seed>>, userId: string, query = "") => {
-    const response = await s.h(request(userId, `/sync/notices?limit=200${query}`));
-    expect(response.status, await response.clone().text()).toBe(200);
-    return (await json(response)) as { notices: RelayNotice[]; nextCursor: string };
-  };
   const remove = (
     s: Awaited<ReturnType<typeof seed>>,
     as: string,
@@ -354,9 +270,9 @@ describe("a deleted message's Notices", () => {
     const s = await seed();
     await s.recipient("ana");
     const bo = await s.recipient("bo");
-    const held = (await page(s, "ana")).nextCursor;
+    const held = (await s.noticePage("ana")).nextCursor;
     await bo.says("ask", "t-quiet", "@Ana @Kim the secret plan");
-    const caughtUp = (await page(s, "ana")).nextCursor;
+    const caughtUp = (await s.noticePage("ana")).nextCursor;
     expect((await s.notices("ana")).map((row) => row.target?.message)).toEqual(["ask"]);
     expect((await s.notices(OWNER)).map((row) => row.target?.message)).toEqual(["ask"]);
 
@@ -365,12 +281,12 @@ describe("a deleted message's Notices", () => {
     expect((await remove(s, "bo", "ask", "t-quiet")).status).toBe(404);
     expect((await remove(s, OWNER, "ask", "t-quiet")).status).toBe(200);
     expect(s.storage.noticeHead("ana")).not.toBe(head);
-    expect((await page(s, "ana", `&cursor=${encodeURIComponent(caughtUp)}`)).notices).toEqual([
+    expect((await s.noticePage("ana", caughtUp)).notices).toEqual([
       expect.objectContaining({ removed: true, body: "" }),
     ]);
     expect(await s.notices("ana")).toEqual([]);
     expect(await s.notices(OWNER)).toEqual([]);
-    expect((await page(s, "ana", `&cursor=${encodeURIComponent(held)}`)).notices).toEqual([
+    expect((await s.noticePage("ana", held)).notices).toEqual([
       expect.objectContaining({ removed: true, body: "" }),
     ]);
     expect(storedBodies(s).some((row) => row.includes("secret plan"))).toBe(false);

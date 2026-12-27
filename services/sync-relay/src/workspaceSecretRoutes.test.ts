@@ -1,4 +1,3 @@
-import { UnauthorizedError, type ResolveAccountSession } from "@dohc/workspace-auth/session";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import {
   fenceAccount,
@@ -17,32 +16,27 @@ import {
   testHandler,
   testStorage,
 } from "./testing";
+import { resolveWebhookTestSession } from "./testing/webhookSession";
+import type { SyncRelayHandler } from "./server";
 import type { StorageContext } from "./storage/context";
 
-afterEach(async () => {
-  await closeTestStorages();
-});
+afterEach(closeTestStorages);
 
-const resolveTestSecretSession: ResolveAccountSession = async (req) => {
-  const match = /^Bearer (user|browser|phone):([^ ]+)$/u.exec(
-    req.headers.get("authorization") ?? "",
-  );
-  if (!match) throw new UnauthorizedError();
-  const kind = match[1] === "browser" ? "browser" : match[1] === "phone" ? "phone" : "desktop";
-  return {
-    userId: match[2]!,
-    sessionId: `${kind}:${match[2]!}`,
-    expiresAtMs: Number.MAX_SAFE_INTEGER,
-    clientKind: kind,
-  };
-};
+function put(
+  handler: SyncRelayHandler,
+  path: string,
+  body: Record<string, unknown>,
+  userId = "owner",
+) {
+  return handler(request(userId, path, { ...jsonBody(body), method: "PUT" }));
+}
 
 async function setup() {
   const storage = (await testStorage()) as StorageContext;
   storage.workspaces.claim({ workspaceId: "ws-1", ownerUserId: "owner", createdAtMs: 1 });
   const secretsChanged = vi.fn<(workspaceId: string) => void>();
   const handler = testHandler(storage, {
-    resolvePhoneCapableAccountSession: resolveTestSecretSession,
+    resolvePhoneCapableAccountSession: resolveWebhookTestSession,
     workspaceSecretsChanged: secretsChanged,
   });
   return { storage, handler, secretsChanged };
@@ -56,32 +50,22 @@ describe("workspace secrets relay routes", () => {
     expect(empty.status).toBe(200);
     expect(await empty.json()).toEqual({ ok: true, secrets: [], limit: 50 });
 
-    const replaceMissing = await handler(
-      request("owner", "/sync/ws-1/secrets/RESEND_API_KEY", {
-        ...jsonBody({
-          mode: "replace",
-          usage: "http-header",
-          value: "re_live_super_secret_123",
-          allowedHosts: ["api.resend.com"],
-        }),
-        method: "PUT",
-      }),
-    );
+    const replaceMissing = await put(handler, "/sync/ws-1/secrets/RESEND_API_KEY", {
+      mode: "replace",
+      usage: "http-header",
+      value: "re_live_super_secret_123",
+      allowedHosts: ["api.resend.com"],
+    });
     expect(replaceMissing.status).toBe(404);
     expect(await replaceMissing.json()).toMatchObject({ code: "workspace_secret_not_found" });
     expect(secretsChanged).not.toHaveBeenCalled();
 
-    const created = await handler(
-      request("owner", "/sync/ws-1/secrets/RESEND_API_KEY", {
-        ...jsonBody({
-          mode: "create",
-          usage: "http-header",
-          value: "re_live_super_secret_123",
-          allowedHosts: ["API.Resend.com", "api.resend.com"],
-        }),
-        method: "PUT",
-      }),
-    );
+    const created = await put(handler, "/sync/ws-1/secrets/RESEND_API_KEY", {
+      mode: "create",
+      usage: "http-header",
+      value: "re_live_super_secret_123",
+      allowedHosts: ["API.Resend.com", "api.resend.com"],
+    });
     expect(created.status).toBe(200);
     const createdBody = (await created.json()) as {
       ok: boolean;
@@ -105,17 +89,12 @@ describe("workspace secrets relay routes", () => {
     });
     expect(JSON.stringify(createdBody)).not.toContain("re_live_super_secret_123");
 
-    const duplicateCreate = await handler(
-      request("owner", "/sync/ws-1/secrets/RESEND_API_KEY", {
-        ...jsonBody({
-          mode: "create",
-          usage: "http-header",
-          value: "re_live_overwrite_attempt",
-          allowedHosts: ["evil.example.com"],
-        }),
-        method: "PUT",
-      }),
-    );
+    const duplicateCreate = await put(handler, "/sync/ws-1/secrets/RESEND_API_KEY", {
+      mode: "create",
+      usage: "http-header",
+      value: "re_live_overwrite_attempt",
+      allowedHosts: ["evil.example.com"],
+    });
     expect(duplicateCreate.status).toBe(409);
     expect(await duplicateCreate.json()).toMatchObject({ code: "workspace_secret_already_exists" });
 
@@ -148,45 +127,20 @@ describe("workspace secrets relay routes", () => {
 
     const stored = storage.readWorkspaceSecretForExecution("ws-1", "RESEND_API_KEY");
     expect(stored).not.toBeNull();
-    expect(
-      unsealWorkspaceSecret({
-        sealed: stored!.sealedValue,
-        keyring: workspaceSecretKeyring({ linkKey: LINK_KEY })!,
-        workspaceId: "ws-1",
-        ownerUserId: "owner",
-        name: "RESEND_API_KEY",
-        usage: "http-header",
-        allowedHosts: ["api.resend.com"],
-        generation: 1,
-        keyId: stored!.keyId,
-      }),
-    ).toBe("re_live_super_secret_123");
-    expect(
-      unsealWorkspaceSecret({
-        sealed: stored!.sealedValue,
-        keyring: workspaceSecretKeyring({ linkKey: LINK_KEY })!,
-        workspaceId: "ws-1",
-        ownerUserId: "owner",
-        name: "RESEND_API_KEY",
-        usage: "http-header",
-        allowedHosts: ["evil.example.com"],
-        generation: 1,
-        keyId: stored!.keyId,
-      }),
-    ).toBeNull();
-    expect(
-      unsealWorkspaceSecret({
-        sealed: stored!.sealedValue,
-        keyring: workspaceSecretKeyring({ linkKey: LINK_KEY })!,
-        workspaceId: "ws-other",
-        ownerUserId: "owner",
-        name: "RESEND_API_KEY",
-        usage: "http-header",
-        allowedHosts: ["api.resend.com"],
-        generation: 1,
-        keyId: stored!.keyId,
-      }),
-    ).toBeNull();
+    const input: Parameters<typeof unsealWorkspaceSecret>[0] = {
+      sealed: stored!.sealedValue,
+      keyring: workspaceSecretKeyring({ linkKey: LINK_KEY })!,
+      workspaceId: "ws-1",
+      ownerUserId: "owner",
+      name: "RESEND_API_KEY",
+      usage: "http-header",
+      allowedHosts: ["api.resend.com"],
+      generation: 1,
+      keyId: stored!.keyId,
+    };
+    expect(unsealWorkspaceSecret(input)).toBe("re_live_super_secret_123");
+    expect(unsealWorkspaceSecret({ ...input, allowedHosts: ["evil.example.com"] })).toBeNull();
+    expect(unsealWorkspaceSecret({ ...input, workspaceId: "ws-other" })).toBeNull();
 
     const readUsage = () =>
       inspect(storagePath(storage), (db) =>
@@ -198,16 +152,11 @@ describe("workspace secrets relay routes", () => {
       );
     expect(readUsage()).toBeGreaterThan(0);
 
-    const rotated = await handler(
-      request("owner", "/sync/ws-1/secrets/RESEND_API_KEY", {
-        ...jsonBody({
-          mode: "replace",
-          usage: "http-url",
-          value: "https://hooks.slack.com/services/T00/B00/XXX",
-        }),
-        method: "PUT",
-      }),
-    );
+    const rotated = await put(handler, "/sync/ws-1/secrets/RESEND_API_KEY", {
+      mode: "replace",
+      usage: "http-url",
+      value: "https://hooks.slack.com/services/T00/B00/XXX",
+    });
     expect(rotated.status).toBe(200);
     expect(await rotated.json()).toMatchObject({
       ok: true,
@@ -267,33 +216,28 @@ describe("workspace secrets relay routes", () => {
     const otherUser = await handler(request("stranger", "/sync/ws-1/secrets"));
     expect(otherUser.status).toBe(404);
 
-    const otherPut = await handler(
-      request("stranger", "/sync/ws-1/secrets/HOOK", {
-        ...jsonBody({
-          mode: "create",
-          usage: "http-url",
-          value: "https://hooks.slack.com/services/A/B/C",
-        }),
-        method: "PUT",
-      }),
+    const otherPut = await put(
+      handler,
+      "/sync/ws-1/secrets/HOOK",
+      {
+        mode: "create",
+        usage: "http-url",
+        value: "https://hooks.slack.com/services/A/B/C",
+      },
+      "stranger",
     );
     expect(otherPut.status).toBe(404);
 
-    const privateUrl = await handler(
-      request("owner", "/sync/ws-1/secrets/HOOK", {
-        ...jsonBody({
-          mode: "create",
-          usage: "http-url",
-          value: "https://127.0.0.1/hook",
-        }),
-        method: "PUT",
-      }),
-    );
+    const privateUrl = await put(handler, "/sync/ws-1/secrets/HOOK", {
+      mode: "create",
+      usage: "http-url",
+      value: "https://127.0.0.1/hook",
+    });
     expect(privateUrl.status).toBe(400);
 
     const noKeyHandler = testHandler(storage, {
       linkKey: undefined,
-      resolvePhoneCapableAccountSession: resolveTestSecretSession,
+      resolvePhoneCapableAccountSession: resolveWebhookTestSession,
     });
     const unavailable = await noKeyHandler(request("owner", "/sync/ws-1/secrets"));
     expect(unavailable.status).toBe(503);
@@ -337,8 +281,7 @@ describe("workspace secrets relay routes", () => {
     const storage = (await testStorage()) as StorageContext;
     storage.workspaces.claim({ workspaceId: "ws-cap", ownerUserId: "owner", createdAtMs: 1 });
     const handler = testHandler(storage, {
-      resolvePhoneCapableAccountSession: resolveTestSecretSession,
-      workspaceSecretRateLimiter: undefined,
+      resolvePhoneCapableAccountSession: resolveWebhookTestSession,
     });
 
     for (let index = 0; index < 50; index++) {
@@ -356,16 +299,11 @@ describe("workspace secrets relay routes", () => {
       expect(result.ok).toBe(true);
     }
 
-    const overflow = await handler(
-      request("owner", "/sync/ws-cap/secrets/SECRET_50", {
-        ...jsonBody({
-          mode: "create",
-          usage: "http-url",
-          value: "https://hooks.slack.com/services/A/B/C",
-        }),
-        method: "PUT",
-      }),
-    );
+    const overflow = await put(handler, "/sync/ws-cap/secrets/SECRET_50", {
+      mode: "create",
+      usage: "http-url",
+      value: "https://hooks.slack.com/services/A/B/C",
+    });
     expect(overflow.status).toBe(409);
     const overflowBody = (await overflow.json()) as { error: string; code: string };
     expect(overflowBody.code).toBe("workspace_secret_limit_reached");
@@ -381,34 +319,24 @@ describe("workspace secrets relay routes", () => {
 
   it("reseals an http-header secret on mode=update-hosts without re-entering its value and rejects http-url", async () => {
     const { storage, handler } = await setup();
-    const created = await handler(
-      request("owner", "/sync/ws-1/secrets/API_KEY", {
-        ...jsonBody({
-          mode: "create",
-          usage: "http-header",
-          value: "sk_live_original",
-          allowedHosts: ["api.example.com"],
-        }),
-        method: "PUT",
-      }),
-    );
+    const created = await put(handler, "/sync/ws-1/secrets/API_KEY", {
+      mode: "create",
+      usage: "http-header",
+      value: "sk_live_original",
+      allowedHosts: ["api.example.com"],
+    });
     expect(created.status).toBe(200);
     const createdBody = (await created.json()) as {
       secret: { createdAtMs: number; generation: number };
     };
 
-    const widened = await handler(
-      request("owner", "/sync/ws-1/secrets/API_KEY", {
-        ...jsonBody({
-          mode: "update-hosts",
-          usage: "http-header",
-          allowedHosts: ["api.example.com", "extra.example.com"],
-          expectedGeneration: createdBody.secret.generation,
-          expectedCreatedAtMs: createdBody.secret.createdAtMs,
-        }),
-        method: "PUT",
-      }),
-    );
+    const widened = await put(handler, "/sync/ws-1/secrets/API_KEY", {
+      mode: "update-hosts",
+      usage: "http-header",
+      allowedHosts: ["api.example.com", "extra.example.com"],
+      expectedGeneration: createdBody.secret.generation,
+      expectedCreatedAtMs: createdBody.secret.createdAtMs,
+    });
     expect(widened.status).toBe(200);
     expect(await widened.json()).toMatchObject({
       ok: true,
@@ -438,62 +366,42 @@ describe("workspace secrets relay routes", () => {
     ).toBe("sk_live_original");
 
     // A replacement key with narrower hosts must reject a stale update-hosts dialog.
-    const replaced = await handler(
-      request("owner", "/sync/ws-1/secrets/API_KEY", {
-        ...jsonBody({
-          mode: "replace",
-          usage: "http-header",
-          value: "sk_live_replacement",
-          allowedHosts: ["new.example.com"],
-        }),
-        method: "PUT",
-      }),
-    );
+    const replaced = await put(handler, "/sync/ws-1/secrets/API_KEY", {
+      mode: "replace",
+      usage: "http-header",
+      value: "sk_live_replacement",
+      allowedHosts: ["new.example.com"],
+    });
     expect(replaced.status).toBe(200);
-    const staleUpdate = await handler(
-      request("owner", "/sync/ws-1/secrets/API_KEY", {
-        ...jsonBody({
-          mode: "update-hosts",
-          usage: "http-header",
-          allowedHosts: ["api.example.com", "extra.example.com"],
-          expectedGeneration: 2,
-          expectedCreatedAtMs: createdBody.secret.createdAtMs,
-        }),
-        method: "PUT",
-      }),
-    );
+    const staleUpdate = await put(handler, "/sync/ws-1/secrets/API_KEY", {
+      mode: "update-hosts",
+      usage: "http-header",
+      allowedHosts: ["api.example.com", "extra.example.com"],
+      expectedGeneration: 2,
+      expectedCreatedAtMs: createdBody.secret.createdAtMs,
+    });
     expect(staleUpdate.status).toBe(409);
     expect(await staleUpdate.json()).toMatchObject({ code: "workspace_secret_stale" });
     expect(
       storage.readWorkspaceSecretForExecution("ws-1", "API_KEY")?.summary.allowedHosts,
     ).toEqual(["new.example.com"]);
 
-    const urlSecret = await handler(
-      request("owner", "/sync/ws-1/secrets/HOOK_LINK", {
-        ...jsonBody({
-          mode: "create",
-          usage: "http-url",
-          value: "https://hooks.slack.com/services/A/B/C",
-        }),
-        method: "PUT",
-      }),
-    );
+    const urlSecret = await put(handler, "/sync/ws-1/secrets/HOOK_LINK", {
+      mode: "create",
+      usage: "http-url",
+      value: "https://hooks.slack.com/services/A/B/C",
+    });
     expect(urlSecret.status).toBe(200);
     const urlSecretBody = (await urlSecret.json()) as {
       secret: { createdAtMs: number; generation: number };
     };
-    const badHostUpdate = await handler(
-      request("owner", "/sync/ws-1/secrets/HOOK_LINK", {
-        ...jsonBody({
-          mode: "update-hosts",
-          usage: "http-header",
-          allowedHosts: ["hooks.slack.com"],
-          expectedGeneration: urlSecretBody.secret.generation,
-          expectedCreatedAtMs: urlSecretBody.secret.createdAtMs,
-        }),
-        method: "PUT",
-      }),
-    );
+    const badHostUpdate = await put(handler, "/sync/ws-1/secrets/HOOK_LINK", {
+      mode: "update-hosts",
+      usage: "http-header",
+      allowedHosts: ["hooks.slack.com"],
+      expectedGeneration: urlSecretBody.secret.generation,
+      expectedCreatedAtMs: urlSecretBody.secret.createdAtMs,
+    });
     expect(badHostUpdate.status).toBe(400);
   });
 });

@@ -1,5 +1,5 @@
 // @vitest-environment jsdom
-import { act, cleanup, render, renderHook, screen, waitFor } from "@testing-library/react";
+import { act, cleanup, render, screen, waitFor } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import type { TypingRecoveryFailure } from "../../workspaces/outageTypingRecovery";
@@ -32,35 +32,11 @@ beforeEach(() => {
   state.read.mockReset().mockResolvedValue({ failures: [] });
   state.listeners.clear();
 });
-const noticeOptions = () => ({
-  showSuccessNotice: vi.fn(),
-  showWarningNotice: vi.fn(),
-  openHistory: vi.fn(),
-  importedRecovery: vi.fn(async () => {}),
-});
-
 it("copies each refused record without clearing its row or discarding it", async () => {
-  const one = {
-    kind: "import" as const,
-    path: "note.md",
-    detail: "invalid-author",
-    reason: "invalid-author" as const,
-    checkpointId: "one",
-  };
-  const two = { ...one, checkpointId: "two" };
-  state.read.mockResolvedValue({ failures: [one, two] });
-  const reportShellFailure = vi.fn();
-  const clearIdentity = vi.fn();
-  renderHook(() =>
-    useTypingRecoveryNotices({
-      ...noticeOptions(),
-      workspaceId: "a",
-      ready: true,
-      reportShellFailure,
-      clearKind: vi.fn(),
-      clearIdentity,
-    }),
-  );
+  const input = options();
+  const { reportShellFailure, clearIdentity } = input;
+  state.read.mockResolvedValue({ failures: [refused, { ...refused, checkpointId: "two" }] });
+  render(<Harness {...input} />);
   await waitFor(() => expect(reportShellFailure).toHaveBeenCalledTimes(2));
   const row = reportShellFailure.mock.calls[0]![0];
   expect(row).toMatchObject({
@@ -92,13 +68,46 @@ function Harness(props: Parameters<typeof useTypingRecoveryNotices>[0]) {
   return useTypingRecoveryNotices(props);
 }
 const options = () => ({
-  ...noticeOptions(),
+  showSuccessNotice: vi.fn(),
+  showWarningNotice: vi.fn(),
+  openHistory: vi.fn(),
+  importedRecovery: vi.fn(async () => {}),
   workspaceId: "a",
   ready: true,
   reportShellFailure: vi.fn(),
   clearKind: vi.fn(),
   clearIdentity: vi.fn(),
 });
+it("clears a resolved import notice without losing an unrelated kept copy", async () => {
+  const input = options();
+  state.read.mockResolvedValueOnce({
+    failures: [{ kind: "import", path: "", detail: "could not read" }, refused],
+  });
+  const view = render(<Harness {...input} />);
+  await waitFor(() => expect(input.reportShellFailure).toHaveBeenCalledTimes(2));
+  const unread = input.reportShellFailure.mock.calls[0]![0];
+  expect(unread.identity).toBe("typing-import");
+  expect(unread.target).toBeUndefined();
+  state.read.mockResolvedValue({ failures: [refused] });
+  view.rerender(<Harness {...input} ready={false} />);
+  view.rerender(<Harness {...input} />);
+  await waitFor(() => expect(input.reportShellFailure).toHaveBeenCalledTimes(3));
+  expect(input.clearIdentity).toHaveBeenCalledExactlyOnceWith(unread.identity);
+  expect(input.clearKind).not.toHaveBeenCalledWith("typing-import");
+  expect(input.reportShellFailure.mock.calls[2]![0].identity).toBe("typing-import:one");
+});
+
+it("keeps discard available without offering a file target when the path is lost", async () => {
+  const input = options();
+  state.read.mockResolvedValue({ failures: [{ ...refused, path: "" }] });
+  render(<Harness {...input} />);
+  await waitFor(() => expect(input.reportShellFailure).toHaveBeenCalledOnce());
+  const row = input.reportShellFailure.mock.calls[0]![0];
+  expect(row.target).toBeUndefined();
+  act(row.action.additional[0].run);
+  expect(screen.getByRole("dialog").textContent).toContain("an unknown file");
+});
+
 it("asks once before Discard, keeps the copy on Cancel, and cancels on a workspace switch", async () => {
   const input = options();
   state.read.mockResolvedValue({ failures: [refused] });

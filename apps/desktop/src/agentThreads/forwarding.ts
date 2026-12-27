@@ -238,7 +238,9 @@ export function createForwarding(dependencies: ForwardingDependencies) {
           channel === null
             ? { kind: "file" }
             : channel.kind === "agent"
-              ? { kind: "own" }
+              ? threadChannel?.agentId === agent.id
+                ? { kind: "own" }
+                : { kind: "agent", name: channel.name }
               : { kind: "group", name: channel.name },
         thread: { id: cliThreadId(request.threadId), title: thread.title },
         author: request.author.displayName,

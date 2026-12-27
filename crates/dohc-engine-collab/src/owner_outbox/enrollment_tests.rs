@@ -55,7 +55,8 @@ fn measure_adopted_owner_apply_per_row() {
     );
 }
 
-fn fixture() -> (ScratchDir, EngineStore, ObservedOwnerBinding, Vec<u8>) {
+pub(in crate::owner_outbox) fn fixture() -> (ScratchDir, EngineStore, ObservedOwnerBinding, Vec<u8>)
+{
     let fixture: serde_json::Value = serde_json::from_str(include_str!(
         "../../tests/owner-source/owner-source-seed.json"
     ))
@@ -154,7 +155,7 @@ fn input(
         binding: observed.binding.clone(),
         relay_database_namespace: "relay".into(),
         captured: store
-            .read_with(|conn| capture_in(conn, &observed.binding))
+            .read_with(|conn| capture(conn, &observed.binding, false))
             .unwrap(),
         journal_cursor: 9,
         checkpoint,
@@ -341,6 +342,186 @@ fn refuse_field_entry(
             Ok::<_, OwnerOutboxError>(())
         })
         .unwrap();
+}
+
+#[test]
+fn accepting_a_retry_restores_the_waiting_draft_fields() {
+    use crate::owner_outbox::draft::{append_draft_cached, OwnerDraftAppendInput};
+
+    let (_dir, mut store, observed, checkpoint, local) = collection_fixture();
+    let enrollment = input(&store, &observed, checkpoint);
+    let enrolled = enroll(&mut store, &enrollment, &observed.limits).unwrap();
+    let other = Ydoc::with_client_id(2);
+    other.apply(&bounded(&local).unwrap()).unwrap();
+    let mut cache = crate::WriterDocCache::new();
+    append_draft_cached(
+        &mut store,
+        &mut cache,
+        "workspace",
+        OwnerDraftAppendInput {
+            person_edit: true,
+            binding: observed.binding.clone(),
+            expected_revision: Some(enrolled.revision),
+            append_key: "waiting".into(),
+            update: other.frontmatter_set("status", "blocked").unwrap(),
+            now_ms: 11,
+            agent_declaration: None,
+            agent_run_id: None,
+            automation_declaration: None,
+        },
+        &NoFaults,
+    )
+    .unwrap();
+    let parent = store
+        .read_with(|conn| find_parent_for_binding(conn, &observed.binding))
+        .unwrap()
+        .unwrap();
+    let pending = read_pending(&store, "workspace", &parent.outbox_id).unwrap();
+    assert_eq!(pending.entries.len(), 2);
+    let head = &pending.entries[0];
+    quarantine(
+        &mut store,
+        "workspace",
+        OwnerOutboxQuarantineInput {
+            outbox_id: parent.outbox_id.clone(),
+            reason: "invalid-update".into(),
+            observed_binding: None,
+        },
+        12,
+    )
+    .unwrap();
+    retry(
+        &mut store,
+        "workspace",
+        OwnerOutboxRetryInput {
+            outbox_id: parent.outbox_id.clone(),
+            binding: observed.binding.clone(),
+        },
+    )
+    .unwrap();
+    let receipt = OwnerDeliveryReceipt {
+        delivery_id: head.delivery_id.clone(),
+        update_digest: head.update_digest.clone(),
+        journal_cursor: enrollment.journal_cursor + 1,
+        accepting_host_epoch: 1,
+    };
+    let result = acknowledge_taken(
+        &mut store,
+        &mut cache,
+        "workspace",
+        &parent.outbox_id,
+        &receipt,
+    )
+    .unwrap();
+    assert!(result.pending_bytes > 0);
+    assert_visible_fields(
+        &store,
+        &observed.binding,
+        serde_json::json!({"title":"Edited title","status":"blocked"}),
+    );
+    // A later title needs the taken title's clocks, but is independent
+    // of the waiting status from another client.
+    let title = local.frontmatter_set("title", "Newest").unwrap();
+    store
+        .write_with(&NoFaults, |tx| {
+            draft::append_draft_in_tx(
+                tx,
+                "workspace",
+                &observed.binding,
+                enrolled.revision,
+                "newest".into(),
+                title.clone(),
+                12,
+            )
+        })
+        .unwrap();
+    assert_visible_fields(
+        &store,
+        &observed.binding,
+        serde_json::json!({"title":"Newest","status":"blocked"}),
+    );
+    let history = field_history(&store);
+    refuse_field_entry(&mut store, &parent.outbox_id, &pending.entries[1]);
+    assert_visible_fields(
+        &store,
+        &observed.binding,
+        serde_json::json!({"title":"Newest","status":"done"}),
+    );
+    assert_eq!(field_history(&store).len(), history.len() + 1);
+}
+
+#[test]
+fn taken_fields_stay_indexed_until_the_host_saves_them() {
+    let (_dir, mut store, observed, checkpoint, _local) = collection_fixture();
+    let host = Ydoc::wire();
+    host.apply(&checkpoint).unwrap();
+    let enrollment = input(&store, &observed, checkpoint);
+    enroll(&mut store, &enrollment, &observed.limits).unwrap();
+    let parent = store
+        .read_with(|conn| find_parent_for_binding(conn, &observed.binding))
+        .unwrap()
+        .unwrap();
+    let pending = read_pending(&store, "workspace", &parent.outbox_id).unwrap();
+    let edit = &pending.entries[0];
+    let receipt = OwnerDeliveryReceipt {
+        delivery_id: edit.delivery_id.clone(),
+        update_digest: edit.update_digest.clone(),
+        journal_cursor: enrollment.journal_cursor + 2,
+        accepting_host_epoch: 1,
+    };
+    let mut cache = crate::WriterDocCache::new();
+    acknowledge_taken(
+        &mut store,
+        &mut cache,
+        "workspace",
+        &parent.outbox_id,
+        &receipt,
+    )
+    .unwrap();
+    let history = field_history(&store);
+    accept_field_frame(
+        &mut store,
+        &observed.binding,
+        host.frontmatter_set("priority", "high").unwrap(),
+    );
+    assert_visible_fields(
+        &store,
+        &observed.binding,
+        serde_json::json!({"title":"Edited title","status":"done","priority":"high"}),
+    );
+    assert_eq!(field_history(&store).len(), history.len() + 1);
+
+    // Pausing puts the unsaved fields in the copy, not the original record.
+    let pause = release::OwnerPauseInput {
+        binding: observed.binding.clone(),
+        applied_cursor: enrollment.journal_cursor + 1,
+        row_cursor: enrollment.journal_cursor + 1,
+        copy_path: "tasks/owner (unsaved edits).md".into(),
+        kept_snapshot: None,
+        room_copy: None,
+        now_ms: 15,
+    };
+    release::pause_cached(&mut store, &mut cache, &pause, &NoFaults).unwrap();
+    let (_, bytes) = store
+        .read_with(|conn| release::paused_copy_in(conn, &key(&observed.binding)?))
+        .unwrap()
+        .unwrap();
+    assert!(String::from_utf8(bytes).unwrap().contains("Edited title"));
+    let fields = store
+        .read_with(|conn| {
+            dohc_engine_domain::collections::indexed_collection_record_frontmatter_in_tx(
+                conn,
+                "workspace",
+                "main",
+                "object",
+            )
+        })
+        .unwrap()
+        .unwrap();
+    assert_eq!(
+        fields,
+        serde_json::json!({"title":"Original","status":"open","priority":"high"})
+    );
 }
 
 #[test]
@@ -656,34 +837,4 @@ fn explicit_recovery_keeps_old_writes_refused_and_installs_only_the_host_checkpo
         .is_err(),
         "an active queue cannot silently reset"
     );
-}
-
-#[test]
-#[ignore = "manual first-enrollment guard timing"]
-fn measure_prepare_stop_guard() {
-    let (_dir, store, observed, _) = fixture();
-    let binding = &observed.binding;
-    store.read_with(|conn| {
-        let baseline = || {
-            validate_identifier("relay", "invalid relay namespace").unwrap();
-            assert!(super::super::draft::descriptor_for_key_in(conn, &key(binding).unwrap()).unwrap().is_none());
-            binding.validate_canonical().unwrap();let key = key(binding).unwrap();
-            let configured:bool = conn.query_row("SELECT EXISTS(SELECT 1 FROM live_device_application_bindings WHERE workspace_id=?1 AND main_version_id=?2 AND object_id=?3)",params![key.workspace_id,key.version_id,key.object_id],|r|r.get(0)).unwrap();
-            assert!(!configured && !super::super::has_adopted_owner_in(conn,&key).unwrap());
-            super::super::draft::require_ordinary_write(conn,&key).unwrap();
-            crate::live_update_application::require_restore_open(conn,&key).unwrap();
-            let marker = crate::read_marker_in(conn,&key).unwrap().unwrap();
-            assert_eq!(marker.content_kind,crate::ContentKind::Richdoc);assert_eq!(marker.regime,crate::Regime::Replicated);
-            assert_eq!(marker.lineage_claim_id.as_ref(),Some(&binding.lineage_claim_id));assert_eq!(marker.path.as_ref(),Some(&binding.current_path));
-            let doc = crate::load_doc_in(conn,&key).unwrap();assert!(!doc.has_pending_dependencies());
-            std::hint::black_box(OwnerEnrollmentCapture {native_head_sequence:marker.head_update_seq,local_state_digest:hex_sha256(&bounded(&doc).unwrap())});
-        };
-        for _ in 0..100 {baseline();std::hint::black_box(prepare_in(conn,binding,"relay",false).unwrap());}
-        for round in 0..5 {
-            let time = |guard: bool| {let start = std::time::Instant::now();for _ in 0..1_000 {if guard {std::hint::black_box(prepare_in(conn,binding,"relay",false).unwrap());} else {baseline();}} start.elapsed().as_secs_f64()*1_000.0};
-            let (before,after) = if round%2==0 {(time(false),time(true))} else {let after=time(true);(time(false),after)};
-            println!("prepare_stop_guard round={round} samples=1000 baseline_ms={before:.3} guarded_ms={after:.3}");
-        }
-        Ok::<_, OwnerOutboxError>(())
-    }).unwrap();
 }

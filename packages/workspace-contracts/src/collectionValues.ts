@@ -1,8 +1,10 @@
+import { fileVersionReason } from "./fileVersion";
 import { CORE_SCHEMA, dump, load, realMapTag } from "js-yaml";
 import {
   chosenOptionColor,
   normalizeCollectionIcon,
   RECORD_ID_FRONTMATTER_KEY,
+  COLLECTION_FIELD_TYPES,
   type CollectionFieldType,
   type CollectionSchema,
   type CollectionSchemaParseResult,
@@ -26,18 +28,7 @@ const MAX_COLLECTION_QUERY_SORTS = 8;
 const COLLECTION_SCHEMA = CORE_SCHEMA.withTags(realMapTag);
 const YAML_MAPPING_KEYS = new WeakMap<Record<string, unknown>, readonly (string | null)[]>();
 
-const FIELD_TYPES = new Set<CollectionFieldType>([
-  "text",
-  "number",
-  "checkbox",
-  "date",
-  "select",
-  "multi-select",
-  "person",
-  "relation",
-  "url",
-  "button",
-]);
+const FIELD_TYPES = new Set<CollectionFieldType>(COLLECTION_FIELD_TYPES);
 const VIEW_KINDS = new Set<ViewKind>(["table", "board", "calendar"]);
 
 function emptyCollectionSchema(): CollectionSchema {
@@ -49,19 +40,19 @@ function emptyCollectionSchema(): CollectionSchema {
   };
 }
 
-function isEmptyYamlDocument(value: string): boolean {
+export function isEmptyYamlDocument(value: string): boolean {
   return value.split(/\r?\n/u).every((line) => {
     const trimmed = line.trim();
     return trimmed.length === 0 || trimmed.startsWith("#");
   });
 }
 
-function pointerSegment(value: string): string {
+export function pointerSegment(value: string): string {
   return value.replaceAll("~", "~0").replaceAll("/", "~1");
 }
 
-function propertyPath(parent: string, property: string): string {
-  return `${parent}/${pointerSegment(property)}`;
+export function propertyPath(parent: string, property: string | number): string {
+  return `${parent}/${pointerSegment(String(property))}`;
 }
 
 function isMapping(value: unknown): value is Record<string, unknown> {
@@ -580,16 +571,14 @@ export function parseCollectionSchema(yamlText: string): CollectionSchemaParseRe
     };
   }
 
-  if (raw.version !== undefined && raw.version !== 1) {
+  const versionReason = fileVersionReason(raw.version);
+  if (versionReason) {
     return {
       status: "degraded",
       schema: emptyCollectionSchema(),
       reasons: [
         {
-          code:
-            typeof raw.version === "number" && Number.isSafeInteger(raw.version) && raw.version > 1
-              ? "unsupported-version"
-              : "invalid-version",
+          code: versionReason,
           path: "/version",
         },
       ],
@@ -774,9 +763,7 @@ export function serializeCollectionSchema(schema: CollectionSchema): string {
   if (schema.description !== null) document.description = schema.description;
   const icon = normalizeCollectionIcon(schema.icon);
   if (icon !== undefined) document.icon = icon;
-  document.fields = Object.fromEntries(
-    schema.fields.map((field) => [field.name, serializeFieldEntry(field)]),
-  );
+  document.fields = new Map(schema.fields.map((field) => [field.name, serializeFieldEntry(field)]));
   if (schema.views.length > 0) document.views = schema.views.map(serializeViewEntry);
-  return dump(document, { lineWidth: -1, sortKeys: false });
+  return dump(document, { schema: COLLECTION_SCHEMA, lineWidth: -1, sortKeys: false });
 }

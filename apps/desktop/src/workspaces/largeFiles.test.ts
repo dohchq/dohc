@@ -18,9 +18,9 @@ function setup(answer = true) {
       state.paths.push(input.path);
     },
   );
-  const capture = vi.fn(async () => {});
-  const large = createLargeFiles({ read: async () => state, track, capture, ask });
-  return { ask, track, large };
+  const read = vi.fn(async (_home: typeof home, _signal?: AbortSignal) => state);
+  const large = createLargeFiles({ read, track, ask });
+  return { ask, read, track, large };
 }
 
 it("asks once for the files of one drop, and not again for placing them", async () => {
@@ -45,6 +45,25 @@ it("changes nothing when the person says no", async () => {
   expect(track).not.toHaveBeenCalled();
 });
 
+it("waits for a first recording only to place a file, and not once the person leaves", async () => {
+  const { ask, read, track, large } = setup();
+  await large.allow(home, "window");
+  expect(read).toHaveBeenLastCalledWith(home, undefined);
+  ask.mockClear();
+  const leaving = new AbortController();
+  read.mockImplementationOnce(
+    (_home, signal) =>
+      new Promise((_resolve, reject) =>
+        signal?.addEventListener("abort", () => reject(signal.reason)),
+      ),
+  );
+  const kept = large.keep(home, film, "window", leaving.signal);
+  leaving.abort(new Error("left"));
+  await expect(kept).rejects.toThrow("left");
+  expect(ask).not.toHaveBeenCalled();
+  expect(track).not.toHaveBeenCalled();
+});
+
 it("refuses a file over the limit without asking", async () => {
   const { ask, large } = setup();
   await expect(large.keep(home, { ...film, bytes: 80 * MB }, "window")).rejects.toThrow(
@@ -54,4 +73,13 @@ it("refuses a file over the limit without asking", async () => {
     "text files up to 10 MB",
   );
   expect(ask).not.toHaveBeenCalled();
+});
+
+it("places a synced file that grew too large as it is, without tracking it", async () => {
+  const { track, large } = setup();
+  track.mockRejectedValue(new Error("large-file-replaces-synced"));
+  await expect(large.keep(home, film, "window")).resolves.toBeUndefined();
+  expect(track).toHaveBeenCalledTimes(1);
+  track.mockRejectedValue(new Error("large-file-unreadable"));
+  await expect(large.keep(home, film, "window")).rejects.toThrow("large-file-unreadable");
 });

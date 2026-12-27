@@ -104,6 +104,32 @@ it("keeps a damaged record without Try again, skips an unreadable one, and sets 
   }
 });
 
+it("reuses a paused recovery package only for the same edits and never retries it as a release", async () => {
+  const file = join(await createTestScratch("dohc-paused-edits-"), "owner-live-releases.json");
+  const kept = { ...release("plan"), retry: false };
+  expect(await createUnwrittenReleases(() => file).put(kept, "original")).toBe(true);
+  const reopened = createUnwrittenReleases(() => file);
+  expect(await reopened.put(kept, "later read")).toBe(false);
+  await expect(
+    reopened.put({ ...kept, snapshot: "e".repeat(64) }, "different edits"),
+  ).rejects.toThrow("Save a recovery copy");
+  await expect(reopened.put(release("plan"), "retry")).rejects.toThrow("Save a recovery copy");
+  await reopened.written("owner", "plan", kept);
+  expect(await reopened.recovery("owner", "plan")).toBe("original");
+  expect(await reopened.list("owner")).toEqual([kept]);
+
+  // Simulate a restart with only the record restored. The engine still has
+  // the identical queue, so its bytes must be kept again before pausing.
+  const restoredFile = join(
+    await createTestScratch("dohc-restored-pause-"),
+    "owner-live-releases.json",
+  );
+  await writeFile(restoredFile, await readFile(file));
+  const restored = createUnwrittenReleases(() => restoredFile);
+  expect(await restored.put(kept, "rebuilt")).toBe(false);
+  expect(await restored.recovery("owner", "plan")).toBe("rebuilt");
+});
+
 it("refuses a package of other edits under the identical binding and head, and keeps the stored one", async () => {
   const file = join(
     await createTestScratch("dohc-unwritten-restored-"),

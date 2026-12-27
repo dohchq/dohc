@@ -1,7 +1,6 @@
 import { test, expect } from "@playwright/test";
 import { writeFile } from "node:fs/promises";
 import { join } from "node:path";
-import type { DohcDesktopBridge } from "../src/ipc/bridgeContract";
 import { DEFAULT_USER_SETTINGS } from "../src/settings/userSettings";
 import { USER_SETTINGS_FILE } from "../src/settings/userSettingsStore";
 import { installFakeAgentTools } from "./helpers/agentTools";
@@ -15,8 +14,6 @@ import {
   seedWorkspaceRegistry,
   waitForWorkspaceReady,
 } from "./helpers/workspace";
-
-type ApiWindow = { dohcDesktop: DohcDesktopBridge };
 
 test("@private-ask-runtime a fresh personal agent can act on the selected canvas without posting", async () => {
   test.setTimeout(150_000);
@@ -71,7 +68,7 @@ test("@private-ask-runtime a fresh personal agent can act on the selected canvas
     const payload = { workspaceId, canvasFolder };
     const moments = () =>
       page.evaluate(async ({ workspaceId, canvasFolder }) => {
-        const api = (window as unknown as ApiWindow).dohcDesktop;
+        const api = window.dohcDesktop!;
         const history = await api.listHistory({ workspaceId, pathPrefix: canvasFolder, limit: 50 });
         return history.status === "ready"
           ? history.entries.flatMap((e) =>
@@ -84,7 +81,7 @@ test("@private-ask-runtime a fresh personal agent can act on the selected canvas
     const ask = (agentId: string, question: string, allowEdits = false) =>
       page.evaluate(
         async ({ source, agentId, question, allowEdits }) => {
-          const api = (window as unknown as ApiWindow).dohcDesktop;
+          const api = window.dohcDesktop!;
           const draft = await api.preparePrivateAsk(source);
           if (!draft.evidence.startsWith("> ")) throw Error("Missing quote");
           if (
@@ -110,7 +107,7 @@ test("@private-ask-runtime a fresh personal agent can act on the selected canvas
     expect(await ask("default", "What changed?")).toBe("Private answer from claude");
     expect(await ask("second", "What changed?")).toBe("Private answer from codex");
     const datasetPath = await page.evaluate(async (workspaceId) => {
-      const api = (window as unknown as ApiWindow).dohcDesktop;
+      const api = window.dohcDesktop!;
       const result = (await api.dataset({ workspaceId, action: "list" })) as {
         datasets: { datasetPath: string }[];
       };

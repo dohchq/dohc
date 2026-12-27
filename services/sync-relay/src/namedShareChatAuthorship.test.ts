@@ -187,83 +187,80 @@ describe("named share chat author names", () => {
     expect(f.coordinate(1)).toBeNull();
   });
 
-  it.each(["automation"] as const)(
-    "reuses the original %s name after a rename, restart, and overlapping batch retry",
-    async (authorKind) => {
-      let name = "Recipient";
-      const f = await fixture(() => name);
-      const ops = sequenced([
-        chatThreadCreate("new-thread", "wire"),
-        message(authorKind, { threadId: "new-thread" }),
-      ]);
-      expect(await json(await f.push(ops))).toMatchObject({ inserted: 2, skipped: 0 });
-      const original = f.coordinate(1)!;
-      name = "Renamed recipient";
-      const dbPath = storagePath(f.storage);
-      closeTestStorage(f.storage);
-      const reopened = reopenTestStorage(dbPath);
-      const h = testHandler(reopened, { lookupUserDisplayName: () => name });
-      const push = (next: ReturnType<typeof sequenced>) =>
-        h(
-          request(
-            "recipient",
-            "/sync/shares/" + f.shareId + "/log",
-            jsonBody({ originId: "device", ops: next }),
-          ),
-        );
-      expect(await json(await push(ops))).toMatchObject({ inserted: 0, skipped: 2 });
-      expect(await json(await push(ops))).toMatchObject({ inserted: 0, skipped: 2 });
-      const next = sequenced(
-        [message(authorKind, { messageId: "new-message", threadId: "new-thread" })],
-        2,
+  it("reuses the original automation name after a rename, restart, and overlapping batch retry", async () => {
+    let name = "Recipient";
+    const f = await fixture(() => name);
+    const ops = sequenced([
+      chatThreadCreate("new-thread", "wire"),
+      message("automation", { threadId: "new-thread" }),
+    ]);
+    expect(await json(await f.push(ops))).toMatchObject({ inserted: 2, skipped: 0 });
+    const original = f.coordinate(1)!;
+    name = "Renamed recipient";
+    const dbPath = storagePath(f.storage);
+    closeTestStorage(f.storage);
+    const reopened = reopenTestStorage(dbPath);
+    const h = testHandler(reopened, { lookupUserDisplayName: () => name });
+    const push = (next: ReturnType<typeof sequenced>) =>
+      h(
+        request(
+          "recipient",
+          "/sync/shares/" + f.shareId + "/log",
+          jsonBody({ originId: "device", ops: next }),
+        ),
       );
-      expect(await json(await push([...ops, ...next]))).toMatchObject({ inserted: 1, skipped: 2 });
-      const row = reopened.fetchLogCoordinate({
+    expect(await json(await push(ops))).toMatchObject({ inserted: 0, skipped: 2 });
+    expect(await json(await push(ops))).toMatchObject({ inserted: 0, skipped: 2 });
+    const next = sequenced(
+      [message("automation", { messageId: "new-message", threadId: "new-thread" })],
+      2,
+    );
+    expect(await json(await push([...ops, ...next]))).toMatchObject({ inserted: 1, skipped: 2 });
+    const row = reopened.fetchLogCoordinate({
+      workspaceId: "workspace",
+      originId: original.originId,
+      originSeq: 1,
+    });
+    expect(row).toEqual(original);
+    const newPayload = JSON.parse(
+      reopened.fetchLogCoordinate({
+        workspaceId: "workspace",
+        originId: original.originId,
+        originSeq: 2,
+      })!.payloadJson,
+    ) as Record<string, unknown>;
+    expect(newPayload.authorOwnerDisplayName).toBe(name);
+    expect(
+      reopened
+        .fetchLogPage({ workspaceId: "workspace", sinceRelaySeq: 0, limit: 20 })
+        .rows.filter((row) => row.originId === original.originId),
+    ).toHaveLength(3);
+    const changed = ops.map((op) =>
+      op.opKind === "chat.message.append"
+        ? { ...op, payload: { ...op.payload, body: "changed" } }
+        : op,
+    );
+    expect((await push(changed)).status).toBe(409);
+    const renamedAgent = ops.map((op) =>
+      op.opKind === "chat.message.append"
+        ? { ...op, payload: { ...op.payload, authorDisplayName: "Another writer" } }
+        : op,
+    );
+    expect((await push(renamedAgent)).status).toBe(409);
+    const forged = ops.map((op) =>
+      op.opKind === "chat.message.append"
+        ? { ...op, payload: { ...op.payload, authorUserId: "owner" } }
+        : op,
+    );
+    expect((await push(forged)).status).toBe(403);
+    expect(
+      reopened.fetchLogCoordinate({
         workspaceId: "workspace",
         originId: original.originId,
         originSeq: 1,
-      });
-      expect(row).toEqual(original);
-      const newPayload = JSON.parse(
-        reopened.fetchLogCoordinate({
-          workspaceId: "workspace",
-          originId: original.originId,
-          originSeq: 2,
-        })!.payloadJson,
-      ) as Record<string, unknown>;
-      expect(newPayload.authorOwnerDisplayName).toBe(name);
-      expect(
-        reopened
-          .fetchLogPage({ workspaceId: "workspace", sinceRelaySeq: 0, limit: 20 })
-          .rows.filter((row) => row.originId === original.originId),
-      ).toHaveLength(3);
-      const changed = ops.map((op) =>
-        op.opKind === "chat.message.append"
-          ? { ...op, payload: { ...op.payload, body: "changed" } }
-          : op,
-      );
-      expect((await push(changed)).status).toBe(409);
-      const renamedAgent = ops.map((op) =>
-        op.opKind === "chat.message.append"
-          ? { ...op, payload: { ...op.payload, authorDisplayName: "Another writer" } }
-          : op,
-      );
-      expect((await push(renamedAgent)).status).toBe(409);
-      const forged = ops.map((op) =>
-        op.opKind === "chat.message.append"
-          ? { ...op, payload: { ...op.payload, authorUserId: "owner" } }
-          : op,
-      );
-      expect((await push(forged)).status).toBe(403);
-      expect(
-        reopened.fetchLogCoordinate({
-          workspaceId: "workspace",
-          originId: original.originId,
-          originSeq: 1,
-        }),
-      ).toEqual(original);
-    },
-  );
+      }),
+    ).toEqual(original);
+  });
 
   it("ignores client snapshots and person names, including malformed owner names", async () => {
     const f = await fixture();

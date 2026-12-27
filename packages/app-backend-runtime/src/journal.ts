@@ -1,3 +1,4 @@
+import { digest as hash } from "./persistent-protocol.js";
 import {
   parseApprovalAgent,
   type ApprovalAgent,
@@ -416,7 +417,6 @@ export interface DatasetJournal {
   fence(input: { expected: DatasetCursor; authorize: Authorize }): DatasetCursor;
 }
 
-const hash = (value: string | Uint8Array) => createHash("sha256").update(value).digest("hex");
 const invalid = (message: string): never => {
   throw new JournalError("invalid", message);
 };
@@ -456,7 +456,7 @@ function cursor(value: DatasetCursor): DatasetCursor {
     digest: digest(value.digest),
   });
 }
-function sameIdentity(a: DatasetCursor, b: DatasetCursor): boolean {
+export function sameIdentity(a: DatasetCursor, b: DatasetCursor): boolean {
   return (
     a.workspaceId === b.workspaceId &&
     a.datasetId === b.datasetId &&
@@ -464,7 +464,7 @@ function sameIdentity(a: DatasetCursor, b: DatasetCursor): boolean {
     a.approvedRevisionHash === b.approvedRevisionHash
   );
 }
-function sameCursor(a: DatasetCursor, b: DatasetCursor): boolean {
+export function sameCursor(a: DatasetCursor, b: DatasetCursor): boolean {
   return sameIdentity(a, b) && a.revision === b.revision && a.digest === b.digest;
 }
 function synchronous(fn: Function): void {
@@ -492,7 +492,7 @@ function fileIds(value: readonly string[]): readonly string[] {
     invalid("Invalid attachment references.");
   return Object.freeze([...value].sort());
 }
-function eventHash(
+export function eventHash(
   event: Omit<JournalEvent, "cursor" | "changeset"> & { cursor: Omit<DatasetCursor, "digest"> },
 ): string {
   const c = event.cursor;
@@ -517,7 +517,7 @@ function eventHash(
     ]),
   );
 }
-function checkpointHash(
+export function checkpointHash(
   c: Omit<DatasetCursor, "digest">,
   checkpointSha256: string,
   source: string,
@@ -589,7 +589,6 @@ function resultText(value: string, limit = 256 * 1024): string {
 }
 type StoredHead = DatasetHead & {
   checkpointId: string;
-  checkpointSha256: string;
   checkpointCursor: DatasetCursor;
   checkpointPrevious: DatasetCursor | null;
 };
@@ -754,7 +753,8 @@ export function createDatasetJournal(options: JournalOptions): DatasetJournal {
       if (verifiedHeads.size >= 16) verifiedHeads.delete(verifiedHeads.keys().next().value!);
       verifiedHeads.set(cacheKey, { head: immutable, checkpointPreviousJson });
       return { ...immutable, cursor: headCursor, active: row.active === 1 };
-    } catch {
+    } catch (error) {
+      if (error instanceof JournalError && error.code === "corrupt") throw error;
       return corrupt("This Collection's saved state is damaged.");
     }
   }
@@ -764,6 +764,89 @@ export function createDatasetJournal(options: JournalOptions): DatasetJournal {
         "inactive",
         "This host stopped accepting changes to this Collection. Its owner can publish its app again to finish moving it, or finish restoring it from its recovery file.",
       );
+  }
+  function eventMetadata(
+    key: DatasetScope,
+    row: Record<string, unknown>,
+  ): Omit<JournalEvent, "changeset"> {
+    return {
+      cursor: cursor({
+        ...key,
+        hostEpoch: String(row.host_epoch),
+        approvedRevisionHash: String(row.approved_revision_hash),
+        revision: Number(row.revision),
+        digest: String(row.digest),
+      }),
+      previousDigest: digest(String(row.previous_digest)),
+      proposalId: text(String(row.proposal_id), 256),
+      operation: text(String(row.operation), 256),
+      callerKey: text(String(row.caller_key), 1024),
+      idempotencyKey: text(String(row.idempotency_key), 128),
+      payloadSha256: digest(String(row.payload_sha256)),
+      resultJson: resultText(String(row.result_json), APP_BACKEND_BULK_LIMITS.resultBytes),
+      changesetSha256: digest(String(row.changeset_sha256)),
+      attachedFileIds: fileIds(JSON.parse(String(row.attached_file_ids))),
+      recordedAtMs: integer(Number(row.recorded_at_ms)),
+    };
+  }
+  function installCheckpoint(
+    h: StoredHead,
+    expected: DatasetCursor,
+    checkpoint: Uint8Array | CheckpointStage,
+    wasActive: boolean,
+    {
+      cursor: next,
+      source,
+      schemaSql,
+      definitionJson,
+      capacityBytes,
+      checkpointSha256,
+    }: Omit<DatasetHead, "active" | "receipt">,
+  ) {
+    removeMaterialization(expected);
+    const checkpointId = checkpoints.activate(expected, checkpoint);
+    db.prepare(`INSERT INTO dohc_dataset_checkpoint_history(workspace_id,dataset_id,revision,cursor_json,previous_json,source,schema_sql,
+          definition_json,capacity_bytes,checkpoint_id,checkpoint_sha256)
+          SELECT workspace_id,dataset_id,checkpoint_revision,?,checkpoint_previous_json,source,schema_sql,definition_json,capacity_bytes,checkpoint_id,checkpoint_sha256
+          FROM dohc_dataset_journals WHERE workspace_id=? AND dataset_id=?`).run(
+      JSON.stringify(h.checkpointCursor),
+      expected.workspaceId,
+      expected.datasetId,
+    );
+    const changed = db
+      .prepare(`UPDATE dohc_dataset_journals SET active=1,host_epoch=?,approved_revision_hash=?,source=?,schema_sql=?,definition_json=?,
+          revision=?,digest=?,capacity_bytes=?,checkpoint_id=?,checkpoint_sha256=?,checkpoint_revision=?,checkpoint_digest=?,checkpoint_previous_json=?
+          WHERE workspace_id=? AND dataset_id=? AND host_epoch=? AND approved_revision_hash=? AND revision=? AND digest=? AND active=?`)
+      .run(
+        next.hostEpoch,
+        next.approvedRevisionHash,
+        source,
+        schemaSql,
+        definitionJson,
+        next.revision,
+        next.digest,
+        capacityBytes,
+        checkpointId,
+        checkpointSha256,
+        next.revision,
+        next.digest,
+        JSON.stringify(expected),
+        expected.workspaceId,
+        expected.datasetId,
+        expected.hostEpoch,
+        expected.approvedRevisionHash,
+        expected.revision,
+        expected.digest,
+        wasActive ? 1 : 0,
+      );
+    if (Number(changed.changes) !== 1)
+      throw new JournalError(
+        "conflict",
+        wasActive
+          ? "The Collection changed while dohc saved its records. Try again."
+          : "The Collection changed while dohc restored it. Try again.",
+      );
+    recordCheckpointTime(next);
   }
   function readEvent(key: DatasetScope, revision: number): JournalEvent {
     const size = db
@@ -785,25 +868,9 @@ export function createDatasetJournal(options: JournalOptions): DatasetJournal {
       .get(key.workspaceId, key.datasetId, revision);
     if (!row) return corrupt("A saved change is missing from this Collection's history.");
     try {
-      const event: JournalEvent = {
-        cursor: cursor({
-          ...key,
-          hostEpoch: String(row.host_epoch),
-          approvedRevisionHash: String(row.approved_revision_hash),
-          revision: Number(row.revision),
-          digest: String(row.digest),
-        }),
-        previousDigest: digest(String(row.previous_digest)),
-        proposalId: text(String(row.proposal_id), 256),
-        operation: text(String(row.operation), 256),
-        callerKey: text(String(row.caller_key), 1024),
-        idempotencyKey: text(String(row.idempotency_key), 128),
-        payloadSha256: digest(String(row.payload_sha256)),
-        resultJson: resultText(String(row.result_json), APP_BACKEND_BULK_LIMITS.resultBytes),
+      const event = {
+        ...eventMetadata(key, row),
         changeset: copyBytes(row.changeset as Uint8Array, maxEvent, "Collection change"),
-        changesetSha256: digest(String(row.changeset_sha256)),
-        attachedFileIds: fileIds(JSON.parse(String(row.attached_file_ids))),
-        recordedAtMs: integer(Number(row.recorded_at_ms)),
       };
       if (
         hash(event.changeset) !== event.changesetSha256 ||
@@ -811,7 +878,8 @@ export function createDatasetJournal(options: JournalOptions): DatasetJournal {
       )
         return corrupt("A saved change in this Collection's history does not match its checksum.");
       return event;
-    } catch {
+    } catch (error) {
+      if (error instanceof JournalError && error.code === "corrupt") throw error;
       return corrupt("A saved change in this Collection's history is damaged.");
     }
   }
@@ -1089,25 +1157,7 @@ export function createDatasetJournal(options: JournalOptions): DatasetJournal {
         FROM dohc_dataset_events WHERE workspace_id=? AND dataset_id=? AND revision=?`)
       .get(key.workspaceId, key.datasetId, revision);
     if (!row) return corrupt("This Collection's history is incomplete, so dohc cannot export it.");
-    const event: Omit<JournalEvent, "changeset"> = {
-      cursor: cursor({
-        ...key,
-        hostEpoch: String(row.host_epoch),
-        approvedRevisionHash: String(row.approved_revision_hash),
-        revision,
-        digest: String(row.digest),
-      }),
-      previousDigest: digest(String(row.previous_digest)),
-      proposalId: text(String(row.proposal_id), 256),
-      operation: text(String(row.operation), 256),
-      callerKey: text(String(row.caller_key), 1024),
-      idempotencyKey: text(String(row.idempotency_key), 128),
-      payloadSha256: digest(String(row.payload_sha256)),
-      resultJson: resultText(String(row.result_json), APP_BACKEND_BULK_LIMITS.resultBytes),
-      changesetSha256: digest(String(row.changeset_sha256)),
-      attachedFileIds: fileIds(JSON.parse(String(row.attached_file_ids))),
-      recordedAtMs: integer(Number(row.recorded_at_ms)),
-    };
+    const event = eventMetadata(key, row);
     if (eventHash(event) !== event.cursor.digest)
       return corrupt(
         "A saved change in this Collection's history is damaged, so dohc cannot export it.",
@@ -1644,47 +1694,14 @@ export function createDatasetJournal(options: JournalOptions): DatasetJournal {
             ),
           );
         callback(authorize);
-        removeMaterialization(expected);
-        const checkpointId = checkpoints.activate(expected, checkpoint);
-        db.prepare(`INSERT INTO dohc_dataset_checkpoint_history(workspace_id,dataset_id,revision,cursor_json,previous_json,source,schema_sql,
-          definition_json,capacity_bytes,checkpoint_id,checkpoint_sha256)
-          SELECT workspace_id,dataset_id,checkpoint_revision,?,checkpoint_previous_json,source,schema_sql,definition_json,capacity_bytes,checkpoint_id,checkpoint_sha256
-          FROM dohc_dataset_journals WHERE workspace_id=? AND dataset_id=?`).run(
-          JSON.stringify(h.checkpointCursor),
-          expected.workspaceId,
-          expected.datasetId,
-        );
-        const changed = db
-          .prepare(`UPDATE dohc_dataset_journals SET host_epoch=?,approved_revision_hash=?,source=?,schema_sql=?,definition_json=?,
-          revision=?,digest=?,capacity_bytes=?,checkpoint_id=?,checkpoint_sha256=?,checkpoint_revision=?,checkpoint_digest=?,checkpoint_previous_json=?
-          WHERE workspace_id=? AND dataset_id=? AND host_epoch=? AND approved_revision_hash=? AND revision=? AND digest=? AND active=1`)
-          .run(
-            hostEpoch,
-            approvedRevisionHash,
-            source,
-            schemaSql,
-            definitionJson,
-            next.revision,
-            next.digest,
-            capacityBytes,
-            checkpointId,
-            checkpointSha256,
-            next.revision,
-            next.digest,
-            JSON.stringify(expected),
-            expected.workspaceId,
-            expected.datasetId,
-            expected.hostEpoch,
-            expected.approvedRevisionHash,
-            expected.revision,
-            expected.digest,
-          );
-        if (Number(changed.changes) !== 1)
-          throw new JournalError(
-            "conflict",
-            "The Collection changed while dohc saved its records. Try again.",
-          );
-        recordCheckpointTime(next);
+        installCheckpoint(h, expected, checkpoint, true, {
+          cursor: next,
+          source,
+          schemaSql,
+          definitionJson,
+          capacityBytes,
+          checkpointSha256: resolved.sha256,
+        });
         recordApproval(next, input.approvalAgent);
         return next;
       });
@@ -1778,46 +1795,14 @@ export function createDatasetJournal(options: JournalOptions): DatasetJournal {
             ),
           );
         callback(authorize);
-        removeMaterialization(expected);
-        const checkpointId = checkpoints.activate(expected, checkpoint);
-        db.prepare(`INSERT INTO dohc_dataset_checkpoint_history(workspace_id,dataset_id,revision,cursor_json,previous_json,source,schema_sql,
-          definition_json,capacity_bytes,checkpoint_id,checkpoint_sha256)
-          SELECT workspace_id,dataset_id,checkpoint_revision,?,checkpoint_previous_json,source,schema_sql,definition_json,capacity_bytes,checkpoint_id,checkpoint_sha256
-          FROM dohc_dataset_journals WHERE workspace_id=? AND dataset_id=?`).run(
-          JSON.stringify(h.checkpointCursor),
-          expected.workspaceId,
-          expected.datasetId,
-        );
-        const changed = db
-          .prepare(`UPDATE dohc_dataset_journals SET active=1,host_epoch=?,approved_revision_hash=?,source=?,schema_sql=?,definition_json=?,
-          revision=?,digest=?,checkpoint_id=?,checkpoint_sha256=?,checkpoint_revision=?,checkpoint_digest=?,checkpoint_previous_json=?
-          WHERE workspace_id=? AND dataset_id=? AND host_epoch=? AND approved_revision_hash=? AND revision=? AND digest=? AND active=0`)
-          .run(
-            hostEpoch,
-            approvedRevisionHash,
-            source,
-            schemaSql,
-            definitionJson,
-            next.revision,
-            next.digest,
-            checkpointId,
-            resolved.sha256,
-            next.revision,
-            next.digest,
-            JSON.stringify(expected),
-            expected.workspaceId,
-            expected.datasetId,
-            expected.hostEpoch,
-            expected.approvedRevisionHash,
-            expected.revision,
-            expected.digest,
-          );
-        if (Number(changed.changes) !== 1)
-          throw new JournalError(
-            "conflict",
-            "The Collection changed while dohc restored it. Try again.",
-          );
-        recordCheckpointTime(next);
+        installCheckpoint(h, expected, checkpoint, false, {
+          cursor: next,
+          source,
+          schemaSql,
+          definitionJson,
+          capacityBytes,
+          checkpointSha256: resolved.sha256,
+        });
         return next;
       });
     },

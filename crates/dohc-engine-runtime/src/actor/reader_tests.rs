@@ -10,10 +10,6 @@ use tokio_util::sync::CancellationToken;
 #[tokio::test]
 #[ignore = "the Rust gate's reader phase runs it with DOHC_ENGINE_READER_CONFIG"]
 async fn first_owner_append_commits_after_proof() {
-    first_owner_append(false, true).await;
-}
-
-async fn first_owner_append(crash: bool, available: bool) {
     let data: serde_json::Value = serde_json::from_str(include_str!(
         "../../../dohc-engine-collab/tests/reader-resolver.json"
     ))
@@ -50,13 +46,9 @@ async fn first_owner_append(crash: bool, available: bool) {
     drop(store);
     let supervisor = crate::WorkspaceSupervisor::new();
     let actor = supervisor.open(&db, 3).unwrap().actor;
-    let reader = Arc::new(Reader::new(if available {
-        Some(serde_json::from_str(&std::env::var("DOHC_ENGINE_READER_CONFIG").unwrap()).unwrap())
-    } else if crash {
-        Some(crashing_reader(&scratch))
-    } else {
-        None
-    }));
+    let reader = Arc::new(Reader::new(Some(
+        serde_json::from_str(&std::env::var("DOHC_ENGINE_READER_CONFIG").unwrap()).unwrap(),
+    )));
     actor
         .configure_reader_resolver(Arc::new(reader_resolver::ReaderResolver::new(
             reader.clone(),
@@ -90,84 +82,25 @@ async fn first_owner_append(crash: bool, available: bool) {
             None,
         )
         .await;
-    if available {
-        assert!(result.is_ok(), "{result:?}");
-    } else if crash {
-        // A crashed reader can start again, so its proof asks for a backoff.
-        assert!(
-            matches!(
-                result,
-                Err(RuntimeError::Collab(
-                    dohc_engine_collab::CollabError::MarkdownReaderRetryable
-                ))
-            ),
-            "{result:?}"
-        );
-    } else {
-        assert!(
-            matches!(
-                result,
-                Err(RuntimeError::Collab(
-                    dohc_engine_collab::CollabError::MarkdownReaderUnavailable
-                ))
-            ),
-            "{result:?}"
-        );
-    }
-    assert_eq!(reader.dispatch_count(), if crash { 2 } else { 1 });
+    assert!(result.is_ok(), "{result:?}");
+    assert_eq!(reader.dispatch_count(), 1);
     assert_eq!(
         actor
             .run(|store, _| Ok(store.table_row_count("ydoc_docs")?))
             .await
             .unwrap(),
-        i64::from(available)
+        1
     );
     assert_eq!(
         actor
             .run(|store, _| Ok(store.table_row_count("ydoc_owner_base_sources")?))
             .await
             .unwrap(),
-        i64::from(available)
+        1
     );
     supervisor.close(&db).unwrap();
 }
 
-fn crashing_reader(scratch: &ScratchDir) -> dohc_engine_reader::Config {
-    fake_reader(scratch, "startup-crash")
-}
-
 pub(super) fn fake_reader(scratch: &ScratchDir, mode: &str) -> dohc_engine_reader::Config {
-    use dohc_engine_storage::hex_sha256;
-    use serde_json::json;
-    let node = std::env::var_os("DOHC_READER_TEST_NODE").unwrap_or_else(|| "node".into());
-    let output = std::process::Command::new(node).args(["-p", "JSON.stringify({path:process.execPath,version:process.versions.node,platform:process.platform,arch:process.arch,unicode:process.versions.unicode,icu:process.versions.icu})"]).output().unwrap();
-    assert!(output.status.success());
-    let mut runtime: serde_json::Value = serde_json::from_slice(&output.stdout).unwrap();
-    let node = std::path::PathBuf::from(
-        runtime
-            .as_object_mut()
-            .unwrap()
-            .remove("path")
-            .unwrap()
-            .as_str()
-            .unwrap(),
-    );
-    runtime["sha256"] = hex_sha256(&std::fs::read(&node).unwrap()).into();
-    let mut manifest = json!({"version":1,"runtime":runtime,"buildSha256":"test","parentCwd":std::env::current_dir().unwrap()});
-    let script = include_str!("../../../dohc-engine-reader/src/fake.cjs")
-        .replace("MANIFEST", &manifest.to_string())
-        .replace("MODE", &serde_json::to_string(mode).unwrap());
-    static NEXT_READER: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
-    let id = NEXT_READER.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
-    let bundle = scratch.path().join(format!("reader-{id}.cjs"));
-    std::fs::write(&bundle, &script).unwrap();
-    manifest["bundleSha256"] = hex_sha256(script.as_bytes()).into();
-    manifest["sources"] = json!([]);
-    let manifest_path = scratch.path().join(format!("reader-{id}-manifest.json"));
-    std::fs::write(&manifest_path, manifest.to_string()).unwrap();
-    dohc_engine_reader::Config {
-        node,
-        bundle,
-        manifest: manifest_path,
-    }
+    dohc_engine_reader::test_support::fake_reader(scratch.path(), mode)
 }

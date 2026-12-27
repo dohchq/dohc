@@ -1,8 +1,9 @@
-import { createHash, randomUUID } from "node:crypto";
+import { sha256Hex } from "@dohc/workspace-core/hash";
+import { randomUUID } from "node:crypto";
 import { mkdir, readdir, readFile, rm, writeFile } from "node:fs/promises";
 import { join } from "node:path";
 import type { VersionedLiveAdapter } from "@dohc/workspace-engine-client";
-import { isSharedWithMePath } from "@dohc/workspace-core";
+import { sameCursor } from "../datasetCursor";
 import { isShareablePath } from "@dohc/security-contract/share-selector";
 import {
   parseAppPublicationCandidate,
@@ -29,14 +30,16 @@ import {
 } from "@dohc/security-contract/dataset-artifacts";
 import { displayAppDatasetCapability } from "@dohc/security-contract/dataset-authorization";
 import type { DatasetCursor } from "@dohc/app-backend-runtime/journal";
-import type { MigrateDatasetInput } from "@dohc/app-backend-runtime/dataset-host";
+import {
+  hasGeneratedDatasetSources,
+  type MigrateDatasetInput,
+} from "@dohc/app-backend-runtime/dataset-host";
 import { DatasetMigrationCandidate } from "@dohc/cli/dataset";
 import { StagedAppSummary, type StagedAppCollectionSummary } from "@dohc/cli/app-publication";
 import { atomicReplaceFile } from "../atomicReplaceFile";
 import type { ClosedAppBuild, ClosedAppBuildRequest } from "./closedAppCompiler";
 import { collectionChangeRows, describeCollectionChangeRow } from "./collectionChange";
-import { hasGeneratedDatasetSources } from "./datasetFieldMigration";
-import { assertSourcePathsNotDeferred } from "./datasetSourceCapture";
+import { assertSourcePathsNotDeferred, decodeDatasetSource } from "./datasetSourceCapture";
 import type { LocalAppPrepared } from "./localAppStore";
 import {
   APP_PUBLICATION_LIMITS,
@@ -46,8 +49,7 @@ import {
 } from "./ownerAppPublication";
 import {
   localStateFolder,
-  localStateOpened,
-  LocalStateUnavailableError,
+  retryAfterLocalStateOpen,
   readOwnedLocalStateFolder,
 } from "./workspaceLocalState";
 import {
@@ -85,21 +87,6 @@ const normalizeStageId = (stageId: string): string => {
   return stageId.toLowerCase();
 };
 
-const sha256 = (value: string | Uint8Array) => createHash("sha256").update(value).digest("hex");
-const decodeUtf8 = (value: Uint8Array) => new TextDecoder("utf-8", { fatal: true }).decode(value);
-const allowedWorkspacePath = (path: string) =>
-  isShareablePath(path) &&
-  !isSharedWithMePath(path) &&
-  !path.toLowerCase().split("/").includes(".dohc");
-
-const sameCursor = (a: DatasetCursor, b: DatasetCursor) =>
-  a.workspaceId === b.workspaceId &&
-  a.datasetId === b.datasetId &&
-  a.hostEpoch === b.hostEpoch &&
-  a.approvedRevisionHash === b.approvedRevisionHash &&
-  a.revision === b.revision &&
-  a.digest === b.digest;
-
 export interface StagedDatasetApproved {
   revision: DatasetRevision;
   schemaSql: string;
@@ -113,6 +100,17 @@ export type StagedRules = ReadonlyMap<
   string,
   { revision: DatasetRevision; schemaSql: string; operationSource: string }
 >;
+
+interface ExclusiveCollections {
+  approve(input: {
+    preparationId: string;
+    revisionSha256: string;
+    approvalAgent?: ApprovalAgent | null;
+    signal: AbortSignal;
+  }): Promise<DatasetRevision>;
+  // On a connected home, migration approval goes through the server instead.
+  approveMigrationCandidate?: LocalStagedAppsDependencies["approveMigrationCandidate"];
+}
 
 export interface LocalStagedAppsDependencies {
   workspaceId: string;
@@ -135,12 +133,6 @@ export interface LocalStagedAppsDependencies {
     adapter: Pick<VersionedLiveAdapter, "captureSourceMetadata" | "hydrateCapturedSources">;
     signal: AbortSignal;
   }): Promise<{ preparationId: string; revision: DatasetRevision }>;
-  approveCreate(input: {
-    preparationId: string;
-    revisionSha256: string;
-    approvalAgent?: ApprovalAgent | null;
-    signal: AbortSignal;
-  }): Promise<DatasetRevision>;
   discardCreate(preparationId: string): void;
   prepareMigrationCandidate(input: MigrateDatasetInput): Promise<DatasetMigrationCandidate>;
   approveMigrationCandidate(input: {
@@ -155,7 +147,6 @@ export interface LocalStagedAppsDependencies {
     workspaceId: string;
     datasetId: string;
     candidateId: string;
-    signal?: AbortSignal;
   }): Promise<unknown>;
   /**
    * Who approves, or a refusal when they may not give the app what it asks for. It runs before any Collection
@@ -172,13 +163,10 @@ export interface LocalStagedAppsDependencies {
     signal: AbortSignal,
     by: AppApprover,
   ): Promise<{ publicationId: string; authorityRevision: number }>;
-  withExclusiveDatasets?<T>(
+  withExclusiveDatasets<T>(
     datasetIds: readonly string[],
     signal: AbortSignal,
-    work: (exclusive?: {
-      approveCreate?: LocalStagedAppsDependencies["approveCreate"];
-      approveMigrationCandidate?: LocalStagedAppsDependencies["approveMigrationCandidate"];
-    }) => Promise<T>,
+    work: (exclusive: ExclusiveCollections) => Promise<T>,
   ): Promise<T>;
 }
 
@@ -216,8 +204,6 @@ interface StoredInProgressStep {
   checkpointSha256?: string;
 }
 
-export type StagedAppProposal = StoredStageProposal;
-
 interface StoredStageProposal {
   version: 1;
   stageId: string;
@@ -253,7 +239,7 @@ function memorySourceAdapter(
           path,
           objectId: "",
           contentKind: "text" as const,
-          sha256: sha256(bytes),
+          sha256: sha256Hex(bytes),
           byteLength: bytes.byteLength,
           latestMomentId: "",
         };
@@ -261,7 +247,7 @@ function memorySourceAdapter(
       return {
         workspaceId,
         versionId: "main",
-        sourceDigest: sha256(
+        sourceDigest: sha256Hex(
           JSON.stringify(captured.map((entry) => [entry.path, entry.sha256, entry.byteLength])),
         ),
         totalBytes,
@@ -282,6 +268,10 @@ async function writeAtomicFile(path: string, content: string | Uint8Array): Prom
   await atomicReplaceFile(path, (temporary) => writeFile(temporary, content, { mode: 0o600 }));
 }
 
+function hasReceipt(proposal: StoredStageProposal, step: StoredCollectionStep) {
+  return proposal.receipts[step.datasetId]?.revisionSha256 === step.targetRevisionSha256;
+}
+
 function summarizeStage(proposal: StoredStageProposal): StagedAppSummary {
   const collections: StagedAppCollectionSummary[] = proposal.collections.map((entry) => ({
     ...(entry.alias === undefined ? {} : { alias: entry.alias }),
@@ -293,9 +283,7 @@ function summarizeStage(proposal: StoredStageProposal): StagedAppSummary {
     targetRevision: entry.targetRevision,
     targetRevisionSha256: entry.targetRevisionSha256,
     ...(entry.migrationPath === undefined ? {} : { migrationPath: entry.migrationPath }),
-    applied:
-      entry.action === "unchanged" ||
-      proposal.receipts[entry.datasetId]?.revisionSha256 === entry.targetRevisionSha256,
+    applied: entry.action === "unchanged" || hasReceipt(proposal, entry),
     ...(entry.tables === undefined ? {} : { tables: entry.tables }),
     ...(entry.changes === undefined ? {} : { changes: entry.changes }),
   }));
@@ -327,7 +315,7 @@ function computeReviewDigest(input: {
   likelySecrets: StagedAppSummary["likelySecrets"];
   displayCapabilities: readonly AppPublicationCandidate["capabilities"][number][];
 }): string {
-  return sha256(
+  return sha256Hex(
     JSON.stringify([
       "dohc-staged-app-review-v3",
       input.workspaceId,
@@ -402,7 +390,7 @@ async function readProposalIn(
     const candidate = parseAppPublicationCandidate(parsed.app.candidate, APP_PUBLICATION_LIMITS);
     if (appGrantRefusal("stage", candidate, false)) return null;
     if (
-      sha256(JSON.stringify(parsed.app.candidate)) !== parsed.app.candidateDigest ||
+      sha256Hex(JSON.stringify(parsed.app.candidate)) !== parsed.app.candidateDigest ||
       computeReviewDigest({
         workspaceId: parsed.workspaceId,
         appRoot: parsed.appRoot,
@@ -450,13 +438,11 @@ async function readVerifiedStage(
 
   const verifiedBundleFiles: ClosedAppBuild["files"] = [];
   for (const fileMeta of proposal.app.candidate.files) {
-    if (!SHA256_RE.test(fileMeta.sha256))
-      throw new Error("Staged bundle metadata is invalid. Stage the app again.");
     const bytes = await readStagedFile(
       join(bundleDir, fileMeta.sha256),
       "Staged app bundle failed integrity check. Stage the app again.",
     );
-    if (bytes.byteLength !== fileMeta.byteLength || sha256(bytes) !== fileMeta.sha256)
+    if (bytes.byteLength !== fileMeta.byteLength || sha256Hex(bytes) !== fileMeta.sha256)
       throw new Error("Staged app bundle failed integrity check. Stage the app again.");
     verifiedBundleFiles.push({ ...fileMeta, bytes: Uint8Array.from(bytes) });
   }
@@ -497,10 +483,10 @@ async function readStagedRules(dir: string, proposal: StoredStageProposal) {
     let definition: DatasetDefinition;
     let checked: DatasetRevision;
     try {
-      storedRevision = parseDatasetRevision(JSON.parse(decodeUtf8(revisionBytes)));
-      schemaSql = decodeUtf8(schemaBytes);
-      operationSource = decodeUtf8(operationsBytes);
-      definition = parseDatasetDefinition(JSON.parse(decodeUtf8(definitionBytes)), {
+      storedRevision = parseDatasetRevision(JSON.parse(decodeDatasetSource(revisionBytes)));
+      schemaSql = decodeDatasetSource(schemaBytes);
+      operationSource = decodeDatasetSource(operationsBytes);
+      definition = parseDatasetDefinition(JSON.parse(decodeDatasetSource(definitionBytes)), {
         descriptorPath: step.datasetPath,
       });
       checked = parseDatasetRevision(
@@ -526,11 +512,11 @@ async function readStagedRules(dir: string, proposal: StoredStageProposal) {
       const migrationMessage = `Staged migration for Collection "${step.name}" failed integrity check. Stage the app again.`;
       const migrationBytes = await readStagedFile(join(colDir, "migration.sql"), migrationMessage);
       try {
-        migrationSql = decodeUtf8(migrationBytes);
+        migrationSql = decodeDatasetSource(migrationBytes);
       } catch {
         throw new Error(migrationMessage);
       }
-      if (sha256(migrationSql) !== step.migrationSha256) throw new Error(migrationMessage);
+      if (sha256Hex(migrationSql) !== step.migrationSha256) throw new Error(migrationMessage);
     }
     verifiedCollections.set(step.datasetId, {
       revision: checked,
@@ -586,22 +572,31 @@ export async function previewStagedApp(input: {
 
 export function createLocalStagedApps(deps: LocalStagedAppsDependencies) {
   const lockKey = `${deps.workspaceId}\0${deps.workspaceRoot}`;
+  // A cancelled review still owns its temporary copy until the host releases it.
+  const discardMigration = async (datasetId: string, candidateId: string) => {
+    try {
+      await deps.discardMigrationCandidate({
+        workspaceId: deps.workspaceId,
+        datasetId,
+        candidateId,
+      });
+    } catch {
+      // If the workspace closed or the host is offline, the candidate will expire.
+    }
+  };
   const discardKeyFor = (stageId: string) => `${lockKey}\0${stageId}`;
   const localState = {
     workspaceId: deps.workspaceId,
     rootPath: deps.workspaceRoot,
     attachmentId: deps.attachmentId,
   };
-  const stagedRootForWrite = async (signal?: AbortSignal): Promise<string> => {
+  const stagedRootForWrite = (signal?: AbortSignal): Promise<string> => {
     const guard = { path: ".dohc/local/staged-apps", lead: "dohc could not stage this app." };
-    try {
-      return await localStateFolder(localState, "staged-apps", guard);
-    } catch (error) {
-      if (!(error instanceof LocalStateUnavailableError) || error.refusal !== "not-opened")
-        throw error;
-      await localStateOpened(localState, signal);
-      return await localStateFolder(localState, "staged-apps", guard);
-    }
+    return retryAfterLocalStateOpen(
+      localState,
+      () => localStateFolder(localState, "staged-apps", guard),
+      signal,
+    );
   };
   const removeStageDir = async (
     root: string,
@@ -700,7 +695,7 @@ export function createLocalStagedApps(deps: LocalStagedAppsDependencies) {
     }): Promise<StagedAppSummary> {
       deps.assertCurrent();
       input.signal.throwIfAborted();
-      if (!allowedWorkspacePath(input.appRoot))
+      if (!isShareablePath(input.appRoot))
         throw new Error("Choose an app folder in this workspace.");
       const activeApproval = activeStageApprovals.get(lockKey);
       if (
@@ -735,7 +730,7 @@ export function createLocalStagedApps(deps: LocalStagedAppsDependencies) {
             (file) =>
               !paths.includes(file.path) ||
               file.bytes.byteLength > MAX_COLLECTION_FILE_BYTES ||
-              sha256(file.bytes) !== file.sha256,
+              sha256Hex(file.bytes) !== file.sha256,
           )
         )
           throw new Error("Collection source capture failed. Stage the app again.");
@@ -781,16 +776,19 @@ export function createLocalStagedApps(deps: LocalStagedAppsDependencies) {
         const descriptorPath = reference.datasetPath;
         if (descriptorPath === undefined) throw new Error(namedByDatasetId(input.appRoot));
         if (
-          !allowedWorkspacePath(descriptorPath) ||
+          !isShareablePath(descriptorPath) ||
           (descriptorPath !== "dataset.json" && !descriptorPath.endsWith("/dataset.json"))
         )
           throw new Error(`Choose a valid dataset.json path (${descriptorPath}).`);
         assertSourcePathsNotDeferred(input.deferredWrites, [descriptorPath]);
 
         const [firstDescriptor] = await captureFiles([descriptorPath]);
-        const definition = parseDatasetDefinition(JSON.parse(decodeUtf8(firstDescriptor!.bytes)), {
-          descriptorPath,
-        });
+        const definition = parseDatasetDefinition(
+          JSON.parse(decodeDatasetSource(firstDescriptor!.bytes)),
+          {
+            descriptorPath,
+          },
+        );
         if (seenDatasetIds.has(definition.datasetId))
           throw new Error(
             `${input.appRoot}/app.publish.json binds the same Collection more than once.`,
@@ -805,7 +803,7 @@ export function createLocalStagedApps(deps: LocalStagedAppsDependencies) {
           migrationPath = suppliedMigrations[descriptorPath]!;
           usedMigrationKeys.add(descriptorPath);
         }
-        if (migrationPath !== null && !allowedWorkspacePath(migrationPath))
+        if (migrationPath !== null && !isShareablePath(migrationPath))
           throw new Error(`Choose a workspace migration file (${migrationPath}).`);
 
         const sourcePaths =
@@ -814,7 +812,7 @@ export function createLocalStagedApps(deps: LocalStagedAppsDependencies) {
             : [descriptorPath, definition.schemaPath, definition.operationsPath, migrationPath];
         if (
           new Set(sourcePaths).size !== sourcePaths.length ||
-          sourcePaths.some((path) => !allowedWorkspacePath(path))
+          sourcePaths.some((path) => !isShareablePath(path))
         )
           throw new Error("Choose separate Collection source files in this workspace.");
         assertSourcePathsNotDeferred(input.deferredWrites, sourcePaths);
@@ -826,9 +824,16 @@ export function createLocalStagedApps(deps: LocalStagedAppsDependencies) {
           throw new Error("A Collection definition changed while staging. Stage again.");
 
         const readCaptured = (path: string) =>
-          decodeUtf8(captured.find((file) => file.path === path)!.bytes);
+          decodeDatasetSource(captured.find((file) => file.path === path)!.bytes);
         const schemaSql = readCaptured(definition.schemaPath);
 
+        const source = {
+          ...(alias === undefined ? {} : { alias }),
+          datasetId: definition.datasetId,
+          datasetPath: descriptorPath,
+          schemaPath: definition.schemaPath,
+          operationsPath: definition.operationsPath,
+        };
         const existing = await deps.tryApprovedArtifacts(definition.datasetId, input.signal);
         deps.assertCurrent();
         input.signal.throwIfAborted();
@@ -865,12 +870,8 @@ export function createLocalStagedApps(deps: LocalStagedAppsDependencies) {
             operationSource,
           });
           steps.push({
-            ...(alias === undefined ? {} : { alias }),
-            datasetId: definition.datasetId,
+            ...source,
             name: definition.name,
-            datasetPath: descriptorPath,
-            schemaPath: definition.schemaPath,
-            operationsPath: definition.operationsPath,
             action: "create",
             targetRevision: 1,
             targetRevisionSha256: targetRevision.revisionSha256,
@@ -902,12 +903,8 @@ export function createLocalStagedApps(deps: LocalStagedAppsDependencies) {
             schemaSql: existing.schemaSql,
           });
           steps.push({
-            ...(alias === undefined ? {} : { alias }),
-            datasetId: definition.datasetId,
+            ...source,
             name: existing.revision.definition.name,
-            datasetPath: descriptorPath,
-            schemaPath: definition.schemaPath,
-            operationsPath: definition.operationsPath,
             action: "unchanged",
             previousRevision: existing.revision.revision,
             previousRevisionSha256: existing.revision.revisionSha256,
@@ -972,12 +969,8 @@ export function createLocalStagedApps(deps: LocalStagedAppsDependencies) {
             migrationSql,
           });
           steps.push({
-            ...(alias === undefined ? {} : { alias }),
-            datasetId: definition.datasetId,
+            ...source,
             name: definition.name,
-            datasetPath: descriptorPath,
-            schemaPath: definition.schemaPath,
-            operationsPath: definition.operationsPath,
             action: "migrate",
             previousRevision: existing.revision.revision,
             previousRevisionSha256: existing.revision.revisionSha256,
@@ -985,18 +978,11 @@ export function createLocalStagedApps(deps: LocalStagedAppsDependencies) {
             targetRevision: targetRevision.revision,
             targetRevisionSha256: targetRevision.revisionSha256,
             migrationPath,
-            migrationSha256: sha256(migrationSql),
+            migrationSha256: sha256Hex(migrationSql),
             changes: rows.map(formatChangeRow),
           });
         } finally {
-          await deps
-            .discardMigrationCandidate({
-              workspaceId: deps.workspaceId,
-              datasetId: definition.datasetId,
-              candidateId: candidate.candidateId,
-              signal: input.signal,
-            })
-            .catch(() => undefined);
+          await discardMigration(definition.datasetId, candidate.candidateId);
         }
       }
 
@@ -1036,7 +1022,7 @@ export function createLocalStagedApps(deps: LocalStagedAppsDependencies) {
       if (!compiledManifest || compiledManifest.sha256 !== manifestFile!.sha256)
         throw new Error(`${manifestPath} changed while staging. Stage the app again.`);
 
-      const candidateDigest = sha256(JSON.stringify(preparedApp.candidate));
+      const candidateDigest = sha256Hex(JSON.stringify(preparedApp.candidate));
       const displayCapabilities = preparedApp.candidate.capabilities.map((capability) => {
         if (capability.kind !== "dataset") return capability;
         const projected = projectedRevisions.get(capability.datasetId);
@@ -1088,10 +1074,7 @@ export function createLocalStagedApps(deps: LocalStagedAppsDependencies) {
 
       const publishKey = `${lockKey}\0${input.appRoot}`;
       const priorPublish = activeStagePublishes.get(publishKey) ?? Promise.resolve();
-      let releasePublish!: () => void;
-      const myTurn = new Promise<void>((resolve) => {
-        releasePublish = resolve;
-      });
+      const { promise: myTurn, resolve: releasePublish } = Promise.withResolvers<void>();
       const publishTail = priorPublish.then(() => myTurn);
       activeStagePublishes.set(publishKey, publishTail);
       try {
@@ -1110,11 +1093,8 @@ export function createLocalStagedApps(deps: LocalStagedAppsDependencies) {
         await mkdir(bundleDir, { recursive: true, mode: 0o700 });
         await mkdir(collectionsDir, { recursive: true, mode: 0o700 });
         try {
-          for (const file of preparedApp.files) {
-            if (!SHA256_RE.test(file.sha256))
-              throw new Error("Invalid compiled app artifact hash.");
+          for (const file of preparedApp.files)
             await writeAtomicFile(join(bundleDir, file.sha256), file.bytes);
-          }
           for (const [datasetId, blob] of capturedBlobs) {
             const colDir = join(collectionsDir, datasetId);
             await mkdir(colDir, { recursive: true, mode: 0o700 });
@@ -1207,13 +1187,9 @@ export function createLocalStagedApps(deps: LocalStagedAppsDependencies) {
         activeStageApprovals.set(lockKey, { stageId, appRoot: proposal.appRoot });
         const dir = stageDirIn(root, stageId);
 
-        const runCommit = async (exclusive?: {
-          approveCreate?: LocalStagedAppsDependencies["approveCreate"];
-          approveMigrationCandidate?: LocalStagedAppsDependencies["approveMigrationCandidate"];
-        }) => {
-          const approveCreate = exclusive?.approveCreate ?? deps.approveCreate;
+        const runCommit = async (exclusive: ExclusiveCollections) => {
           const approveMigrationCandidate =
-            exclusive?.approveMigrationCandidate ?? deps.approveMigrationCandidate;
+            exclusive.approveMigrationCandidate ?? deps.approveMigrationCandidate;
           const matchesInProgress = (
             step: StoredCollectionStep,
             existing?: StagedDatasetApproved | null,
@@ -1246,50 +1222,45 @@ export function createLocalStagedApps(deps: LocalStagedAppsDependencies) {
               existing.checkpointSha256 === proposal.inProgress.checkpointSha256
             );
           };
+          const checkPending = (
+            step: StoredCollectionStep,
+            existing: StagedDatasetApproved | null,
+          ) => {
+            if (step.action === "create" && !existing) return { kind: "create" } as const;
+            if (!existing?.active)
+              throw new Error(
+                `Collection "${step.name}" is unavailable. Restore it and stage the app again.`,
+              );
+            if (matchesInProgress(step, existing))
+              return { kind: "resume", revision: existing.revision } as const;
+            if (step.action === "create")
+              throw new Error(`Collection "${step.name}" already exists. Stage the app again.`);
+            if (
+              existing.revision.revisionSha256 === step.targetRevisionSha256 ||
+              !step.expectedCursor ||
+              !sameCursor(existing.cursor, step.expectedCursor)
+            )
+              throw new Error(
+                `Collection "${step.name}" changed after staging. Stage the app again.`,
+              );
+            return { kind: "migrate", expected: step.expectedCursor } as const;
+          };
+
+          // Check every Collection before changing any. Recheck pending steps just before applying them.
           for (const step of proposal.collections) {
             deps.assertCurrent();
             input.signal.throwIfAborted();
             const existing = await deps.tryApprovedArtifacts(step.datasetId, input.signal);
             deps.assertCurrent();
             input.signal.throwIfAborted();
-            const receiptMatches =
-              step.action !== "unchanged" &&
-              proposal.receipts[step.datasetId]?.revisionSha256 === step.targetRevisionSha256;
-            if (step.action === "unchanged" || receiptMatches) {
-              if (
-                !existing ||
-                !existing.active ||
-                existing.revision.revisionSha256 !== step.targetRevisionSha256
-              )
-                throw new Error(
-                  `Collection "${step.name}" changed or is unavailable. Stage the app again.`,
-                );
-              continue;
-            }
-            if (step.action === "create") {
-              if (existing) {
-                if (!existing.active)
-                  throw new Error(
-                    `Collection "${step.name}" is unavailable. Restore it and stage the app again.`,
-                  );
-                if (!matchesInProgress(step, existing))
-                  throw new Error(`Collection "${step.name}" already exists. Stage the app again.`);
-              }
-              continue;
-            }
-            if (!existing || !existing.active)
+            if (step.action !== "unchanged" && !hasReceipt(proposal, step)) {
+              checkPending(step, existing);
+            } else if (
+              !existing?.active ||
+              existing.revision.revisionSha256 !== step.targetRevisionSha256
+            )
               throw new Error(
-                `Collection "${step.name}" is unavailable. Restore it and stage the app again.`,
-              );
-            if (existing.revision.revisionSha256 === step.targetRevisionSha256) {
-              if (matchesInProgress(step, existing)) continue;
-              throw new Error(
-                `Collection "${step.name}" changed after staging. Stage the app again.`,
-              );
-            }
-            if (!step.expectedCursor || !sameCursor(existing.cursor, step.expectedCursor))
-              throw new Error(
-                `Collection "${step.name}" changed after staging. Stage the app again.`,
+                `Collection "${step.name}" changed or is unavailable. Stage the app again.`,
               );
           }
 
@@ -1323,67 +1294,36 @@ export function createLocalStagedApps(deps: LocalStagedAppsDependencies) {
             delete proposal.inProgress;
             await saveProposal().catch(() => undefined);
           };
-          const persistReceipt = async (datasetId: string, receipt: StoredReceipt) => {
-            proposal.receipts[datasetId] = receipt;
+          const persistReceipt = async (
+            datasetId: string,
+            action: StoredReceipt["action"],
+            { revision, revisionSha256 }: DatasetRevision,
+          ) => {
+            proposal.receipts[datasetId] = {
+              action,
+              revision,
+              revisionSha256,
+              completedAtMs: Date.now(),
+            };
             if (proposal.inProgress?.datasetId === datasetId) delete proposal.inProgress;
             await saveProposal();
           };
 
-          const collectionsApplied: Array<{
-            datasetId: string;
-            action: "create" | "migrate";
-            revision: number;
-            revisionSha256: string;
-          }> = [];
-
           for (const step of proposal.collections) {
             deps.assertCurrent();
             input.signal.throwIfAborted();
-            if (step.action === "unchanged") continue;
-
-            const existingReceipt = proposal.receipts[step.datasetId];
-            if (existingReceipt?.revisionSha256 === step.targetRevisionSha256) {
-              collectionsApplied.push({
-                datasetId: step.datasetId,
-                action: step.action,
-                revision: existingReceipt.revision,
-                revisionSha256: existingReceipt.revisionSha256,
-              });
+            if (step.action === "unchanged" || hasReceipt(proposal, step)) continue;
+            const existing = await deps.tryApprovedArtifacts(step.datasetId, input.signal);
+            deps.assertCurrent();
+            input.signal.throwIfAborted();
+            const pending = checkPending(step, existing);
+            if (pending.kind === "resume") {
+              await persistReceipt(step.datasetId, step.action, pending.revision);
               continue;
             }
 
             const blobs = verifiedCollections.get(step.datasetId)!;
-            const existing = await deps.tryApprovedArtifacts(step.datasetId, input.signal);
-            deps.assertCurrent();
-            input.signal.throwIfAborted();
-
-            if (step.action === "create") {
-              if (existing) {
-                if (!existing.active)
-                  throw new Error(
-                    `Collection "${step.name}" is unavailable. Restore it and stage the app again.`,
-                  );
-                if (
-                  matchesInProgress(step, existing) &&
-                  existing.revision.revisionSha256 === step.targetRevisionSha256
-                ) {
-                  await persistReceipt(step.datasetId, {
-                    action: "create",
-                    revision: existing.revision.revision,
-                    revisionSha256: existing.revision.revisionSha256,
-                    completedAtMs: Date.now(),
-                  });
-                  collectionsApplied.push({
-                    datasetId: step.datasetId,
-                    action: "create",
-                    revision: existing.revision.revision,
-                    revisionSha256: existing.revision.revisionSha256,
-                  });
-                  continue;
-                }
-                throw new Error(`Collection "${step.name}" already exists. Stage the app again.`);
-              }
-
+            if (pending.kind === "create") {
               const memFiles = new Map<string, Uint8Array>([
                 [step.datasetPath, blobs.definitionBytes],
                 [step.schemaPath, blobs.schemaBytes],
@@ -1403,7 +1343,7 @@ export function createLocalStagedApps(deps: LocalStagedAppsDependencies) {
               let approved: DatasetRevision;
               try {
                 await markInProgress(step);
-                approved = await approveCreate({
+                approved = await exclusive.approve({
                   preparationId: prepared.preparationId,
                   revisionSha256: prepared.revision.revisionSha256,
                   approvalAgent: agent,
@@ -1417,54 +1357,15 @@ export function createLocalStagedApps(deps: LocalStagedAppsDependencies) {
               deps.assertCurrent();
               if (approved.revisionSha256 !== step.targetRevisionSha256)
                 throw new Error(`Collection "${step.name}" did not confirm the reviewed revision.`);
-              await persistReceipt(step.datasetId, {
-                action: "create",
-                revision: approved.revision,
-                revisionSha256: approved.revisionSha256,
-                completedAtMs: Date.now(),
-              });
-              collectionsApplied.push({
-                datasetId: step.datasetId,
-                action: "create",
-                revision: approved.revision,
-                revisionSha256: approved.revisionSha256,
-              });
+              await persistReceipt(step.datasetId, "create", approved);
               continue;
             }
-
-            if (!existing || !existing.active)
-              throw new Error(
-                `Collection "${step.name}" is unavailable. Restore it and stage the app again.`,
-              );
-            if (existing.revision.revisionSha256 === step.targetRevisionSha256) {
-              if (!matchesInProgress(step, existing))
-                throw new Error(
-                  `Collection "${step.name}" changed after staging. Stage the app again.`,
-                );
-              await persistReceipt(step.datasetId, {
-                action: "migrate",
-                revision: existing.revision.revision,
-                revisionSha256: existing.revision.revisionSha256,
-                completedAtMs: Date.now(),
-              });
-              collectionsApplied.push({
-                datasetId: step.datasetId,
-                action: "migrate",
-                revision: existing.revision.revision,
-                revisionSha256: existing.revision.revisionSha256,
-              });
-              continue;
-            }
-            if (!step.expectedCursor || !sameCursor(existing.cursor, step.expectedCursor))
-              throw new Error(
-                `Collection "${step.name}" changed after staging. Stage the app again.`,
-              );
 
             const candidate = DatasetMigrationCandidate.parse(
               await deps.prepareMigrationCandidate({
                 workspaceId: deps.workspaceId,
                 revision: blobs.revision,
-                expected: step.expectedCursor,
+                expected: pending.expected,
                 schemaSql: blobs.schemaSql,
                 operationSource: blobs.operationSource,
                 migrationSql: blobs.migrationSql!,
@@ -1476,16 +1377,18 @@ export function createLocalStagedApps(deps: LocalStagedAppsDependencies) {
               deps.assertCurrent();
               input.signal.throwIfAborted();
               if (
-                !sameCursor(candidate.expected, step.expectedCursor) ||
+                !sameCursor(candidate.expected, pending.expected) ||
                 candidate.approvedRevisionHash !== step.targetRevisionSha256
               )
                 throw new Error(
                   `Collection "${step.name}" changed while applying. Stage the app again.`,
                 );
               await markInProgress(step, candidate.checkpointSha256);
-              approving = true;
               let migrated: { revision: DatasetRevision; cursor: DatasetCursor };
               try {
+                deps.assertCurrent();
+                input.signal.throwIfAborted();
+                approving = true;
                 migrated = await approveMigrationCandidate({
                   workspaceId: deps.workspaceId,
                   datasetId: step.datasetId,
@@ -1501,32 +1404,16 @@ export function createLocalStagedApps(deps: LocalStagedAppsDependencies) {
               deps.assertCurrent();
               if (migrated.revision.revisionSha256 !== step.targetRevisionSha256)
                 throw new Error(`Collection "${step.name}" did not confirm the reviewed update.`);
-              await persistReceipt(step.datasetId, {
-                action: "migrate",
-                revision: migrated.revision.revision,
-                revisionSha256: migrated.revision.revisionSha256,
-                completedAtMs: Date.now(),
-              });
-              collectionsApplied.push({
-                datasetId: step.datasetId,
-                action: "migrate",
-                revision: migrated.revision.revision,
-                revisionSha256: migrated.revision.revisionSha256,
-              });
+              await persistReceipt(step.datasetId, "migrate", migrated.revision);
             } finally {
-              if (!approving) {
-                await deps
-                  .discardMigrationCandidate({
-                    workspaceId: deps.workspaceId,
-                    datasetId: step.datasetId,
-                    candidateId: candidate.candidateId,
-                    signal: input.signal,
-                  })
-                  .catch(() => undefined);
-              }
+              if (!approving) await discardMigration(step.datasetId, candidate.candidateId);
             }
           }
 
+          return activate();
+        };
+
+        const activate = async () => {
           const activated = await deps.activateApp(
             {
               candidate: proposal.app.candidate,
@@ -1536,14 +1423,19 @@ export function createLocalStagedApps(deps: LocalStagedAppsDependencies) {
             by,
           );
           deps.assertCurrent();
+          const collectionsApplied = proposal.collections.flatMap(({ datasetId, action }) => {
+            if (action === "unchanged") return [];
+            const { revision, revisionSha256 } = proposal.receipts[datasetId]!;
+            return [{ datasetId, action, revision, revisionSha256 }];
+          });
           return { activated, collectionsApplied };
         };
 
         const datasetIds = proposal.collections.map((step) => step.datasetId);
         const { activated, collectionsApplied } =
-          deps.withExclusiveDatasets && datasetIds.length > 0
+          datasetIds.length > 0
             ? await deps.withExclusiveDatasets(datasetIds, input.signal, runCommit)
-            : await runCommit();
+            : await activate();
         await rm(dir, { recursive: true, force: true }).catch(() => undefined);
         return {
           stageId,

@@ -329,7 +329,9 @@ pub(crate) fn apply_envelope_with_mutation_outcome<T>(
         let mut mutation_committed = true;
         // Refused audits a held audit waits on, held with it.
         let mut recovered = Vec::new();
-        let server_refusal = crate::settlement_publication::refresh_in_tx(tx,envelope)?;
+        let server_refusal = crate::settlement_publication::refresh_in_tx(tx,envelope);
+        let invalid_mark = envelope.settlement_admission.is_none()
+            && matches!(server_refusal, Err(SyncError::InvalidInput { .. }));
         let before = if matches!(envelope.op_kind.as_str(), "moment.append" | "ydoc.update") {
             let order = tx.query_row(
                 "SELECT COALESCE(MAX(moment_order), -1) FROM moments WHERE workspace_id=?1",
@@ -340,8 +342,10 @@ pub(crate) fn apply_envelope_with_mutation_outcome<T>(
             None
         };
         let mutation_result = match server_refusal {
-            Some(refusal) => Ok(MutationOutcome::RefusedRetainingMutation { reason: refusal.reason.message().to_owned() }),
-            None => crate::large_file_names::free_claimed_name_in_tx(tx, envelope, &mut moves)
+            Err(error) if invalid_mark => Err(error),
+            Err(error) => return Err(error),
+            Ok(Some(refusal)) => Ok(MutationOutcome::RefusedRetainingMutation { reason: refusal.reason.message().to_owned() }),
+            Ok(None) => crate::large_file_names::free_claimed_name_in_tx(tx, envelope, &mut moves)
                 .and_then(|()| mutation(tx, envelope))
                 .map_err(|error| match error {
                     SyncError::CoordinateDiverged if kept => SyncError::InvalidInput { reason: crate::kept_replay::CANNOT_SETTLE },
@@ -498,7 +502,9 @@ pub(crate) fn apply_envelope_with_mutation_outcome<T>(
             _ if kept => crate::kept_replay::mark_replayed_in_tx(tx, envelope)?,
             _ => {}
         }
-        crate::settlement_publication::refresh_in_tx(tx,envelope)?;
+        if !invalid_mark {
+            crate::settlement_publication::refresh_in_tx(tx,envelope)?;
+        }
         if hosted {
             crate::hosted::record_unmaterialized_in_tx(tx, envelope)?;
         } else {
@@ -721,12 +727,18 @@ fn redelivered<T>(
         }
         // The relay's tombstone of the message this journal appended there.
         if row.0 != envelope.op_kind {
-            record_tombstone_in_tx(tx, envelope, decode(&envelope.payload)?)?;
+            record_tombstone_in_tx(tx, envelope, decode(&envelope.payload)?, true)?;
         }
         keep_relay_place(tx, envelope)?;
     }
-    if let Some(refusal) = crate::settlement_publication::refresh_in_tx(tx, envelope)? {
-        return Ok(Admission::Refused(refusal));
+    match crate::settlement_publication::refresh_in_tx(tx, envelope) {
+        Ok(Some(refusal)) => return Ok(Admission::Refused(refusal)),
+        // An invalid mark was already refused with the matching payload.
+        Err(SyncError::InvalidInput { .. }) if envelope.settlement_admission.is_none() => {
+            return Ok(Admission::Skipped);
+        }
+        Err(error) => return Err(error),
+        Ok(None) => {}
     }
     crate::live_audit::refresh_confirmed_application_in_tx(tx, envelope)?;
     Ok(Admission::Skipped)
@@ -1115,7 +1127,9 @@ fn apply_chat_mutation(
         "chat.channel.create" => none(apply_channel(tx, op, decode(&op.payload)?)),
         "chat.thread.create" => none(apply_thread(tx, op, decode(&op.payload)?)),
         "chat.message.append" => apply_message(tx, op, decode(&op.payload)?, page),
-        "chat.message.tombstone" => none(record_tombstone_in_tx(tx, op, decode(&op.payload)?)),
+        "chat.message.tombstone" => {
+            none(record_tombstone_in_tx(tx, op, decode(&op.payload)?, false))
+        }
         "chat.message.delete" => none(apply_message_delete(tx, op, decode(&op.payload)?)),
         "chat.decision.set" | "chat.reaction.set" | "chat.follow.set" | "chat.feed.read.set" => {
             none(apply_chat_lww_projection_tx(tx, op))
@@ -1200,16 +1214,9 @@ fn apply_channel(
             reason: "chat channel name has no usable slug",
         });
     }
-    if !matches!(payload.kind.as_str(), "channel" | "dm" | "agent") {
-        return Err(SyncError::InvalidInput {
-            reason: "chat channel kind is invalid",
-        });
-    }
-    let kind = match payload.kind.as_str() {
-        "channel" => ChatChannelKind::Channel,
-        "dm" => ChatChannelKind::Dm,
-        _ => ChatChannelKind::Agent,
-    };
+    let kind = ChatChannelKind::parse(&payload.kind).ok_or(SyncError::InvalidInput {
+        reason: "chat channel kind is invalid",
+    })?;
     let channel_type = match payload.channel_type.as_deref() {
         None => ChatChannelType::default(),
         Some(raw) => ChatChannelType::parse(raw).ok_or(SyncError::InvalidInput {
@@ -1847,7 +1854,7 @@ struct CheckedMessage {
 
 /// Check what a message record says, apart from what this copy holds.
 fn check_message(origin_id: &str, payload: &MessageAppend) -> Result<CheckedMessage, SyncError> {
-    if payload.message_id.is_empty()
+    if dohc_engine_domain::chats::validate_message_id(&payload.message_id).is_err()
         || payload.message_id == CHAT_THREAD_HEADER_MESSAGE_ID
         || payload.thread_id.is_empty()
         // Another computer's automation posts as an automation, without its local provenance.
@@ -1948,8 +1955,10 @@ pub(crate) fn carries_a_message(op: &ReplicationEnvelope) -> bool {
     match op.op_kind.as_str() {
         "chat.message.append" => decode::<MessageAppend>(&op.payload)
             .is_ok_and(|payload| check_message(&op.origin_id, &payload).is_ok()),
-        "chat.message.tombstone" => decode::<MessageTombstone>(&op.payload)
-            .is_ok_and(|payload| check_tombstone(&payload).is_ok()),
+        "chat.message.tombstone" => decode::<MessageTombstone>(&op.payload).is_ok_and(|payload| {
+            dohc_engine_domain::chats::validate_message_id(&payload.message_id).is_ok()
+                && check_tombstone(&payload).is_ok()
+        }),
         _ => false,
     }
 }
@@ -2238,12 +2247,33 @@ fn record_tombstone_in_tx(
     tx: &Transaction<'_>,
     op: &ReplicationEnvelope,
     payload: MessageTombstone,
+    redelivered_append: bool,
 ) -> Result<(), SyncError> {
     let CheckedTombstone {
         owner_name,
         author_display_name,
         author_user_id,
     } = check_tombstone(&payload)?;
+    let fits_cursor = dohc_engine_domain::chats::validate_message_id(&payload.message_id).is_ok();
+    // A rewind can deliver the deletion of a stored legacy message at
+    // a new local coordinate. It may erase only in the matching thread.
+    if !fits_cursor
+        && !redelivered_append
+        && !matches!(
+            resolve_thread_message(
+                tx,
+                &op.workspace_id,
+                &payload.thread_id,
+                &payload.message_id
+            )
+            .map_err(|error| map_chat_rule(error, "chat message tombstone is invalid"))?,
+            ThreadMessageResolution::Present
+        )
+    {
+        return Err(SyncError::InvalidInput {
+            reason: "chat message tombstone is invalid",
+        });
+    }
     if !record_message_delete(
         tx,
         &op.workspace_id,
@@ -2256,6 +2286,16 @@ fn record_tombstone_in_tx(
         return Err(SyncError::InvalidInput {
             reason: "a message delete names another thread",
         });
+    }
+    // Never insert a new line that cannot be a feed cursor.
+    if !fits_cursor {
+        return erase_stored(
+            tx,
+            &op.workspace_id,
+            &payload.thread_id,
+            &payload.message_id,
+            payload.deleted_at_ms,
+        );
     }
     let thread_exists: bool = tx
         .query_row(
@@ -2541,17 +2581,9 @@ fn apply_follow(
     op: &ReplicationEnvelope,
     p: FollowSet,
 ) -> Result<(), SyncError> {
-    let target_kind = match p.target_kind.as_str() {
-        "person" => FollowTargetKind::Person,
-        "agent" => FollowTargetKind::Agent,
-        "channel" => FollowTargetKind::Channel,
-        "thread" => FollowTargetKind::Thread,
-        _ => {
-            return Err(SyncError::InvalidInput {
-                reason: "chat follow payload is invalid",
-            });
-        }
-    };
+    let target_kind = FollowTargetKind::parse(&p.target_kind).ok_or(SyncError::InvalidInput {
+        reason: "chat follow payload is invalid",
+    })?;
     if !matches!(p.state.as_str(), "following" | "unfollowed")
         || !is_persisted_safe_integer(p.at_ms)
     {

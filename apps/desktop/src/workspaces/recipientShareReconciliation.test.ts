@@ -129,22 +129,9 @@ describe("a mount's pinned level", () => {
 });
 
 describe("reconcileRecipientShares", () => {
-  it.each(["mount"])("does not resume an ended %s from an inventory alone", (kind) => {
+  it("does not resume an ended mount from an inventory alone", () => {
     const before = entry({
-      ...(kind === "mount" ? { shareMounts: [mount("share", { ended: true })] } : {}),
-      ...(kind === "view"
-        ? {
-            shareView: {
-              shareId: "share",
-              granterEmail: null,
-              genericChatWritable: false,
-              grantedSelector: selector,
-              relayUrl: credentials.relayUrl!,
-              ended: true,
-            },
-          }
-        : {}),
-      ...(kind === "channel" ? { sharedChannels: [channel("share", { ended: true })] } : {}),
+      shareMounts: [mount("share", { ended: true })],
       confirmedRemovedShares: [{ shareId: "share", removedAtMs: 10 }],
     });
     expect(reconcileRecipientShares(before, listing(["share"]), credentials, new Set())).toBeNull();

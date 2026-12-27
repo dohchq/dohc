@@ -1,6 +1,6 @@
 import { relayShareOperations } from "./shareOperations";
 import { liveNoteOperations } from "./writeOperations";
-import { registerOperations } from "./operationTable";
+import { registeredOperations } from "../testing/registeredOperations";
 import { describe, expect, it, vi } from "vitest";
 import { createRelaySharesIpcHandlers } from "./relaySharesIpc";
 import { createPresencePollRegistry } from "../collab/presencePollRegistry";
@@ -82,24 +82,8 @@ function harness() {
       options?: unknown,
     ) => Promise<unknown>
   >(async () => linkResult);
-  const accountRequest = vi.fn<(path: string, init?: RequestInit) => Promise<unknown>>(
-    async () => ({ granted: [], received: [] }),
-  );
   const polls = createPresencePollRegistry();
-  const handlers = new Map<string, (event: Event, payload: unknown) => unknown>();
-  const warm = vi.fn(async () => undefined);
-  const sendRendererActivity = vi.fn();
-  const sharesChanged = vi.fn<(workspaceId: string | null) => void>();
-  const reconcileReceivedShares = vi.fn<(listing: unknown) => Promise<void>>(async () => undefined);
-  const localStops = vi.fn<Dependencies["listOwnerLiveStops"]>(async () => []);
   const noteBytes = vi.fn<Dependencies["noteBytes"]>(async () => null);
-  const ownerLiveQuarantines = vi.fn<Dependencies["ownerLiveQuarantines"]>(() => []);
-  const unwrittenOwnerLiveReleases = vi.fn<Dependencies["unwrittenOwnerLiveReleases"]>(
-    async () => [],
-  );
-  const retryOwnerLiveQuarantine = vi.fn<Dependencies["retryOwnerLiveQuarantine"]>(
-    async () => undefined,
-  );
   const saveOwnerLiveRecoveryCopy = vi.fn<Dependencies["saveOwnerLiveRecoveryCopy"]>(async () => ({
     copyPath: "notes/a (recovered).md",
     packagePath: ".dohc/local/live-recovery/notes/a (recovered).dohc-recovery.json",
@@ -107,93 +91,48 @@ function harness() {
     storedOn: "this-computer",
     keptEdits: "kept",
   }));
-  const listOwnerLiveRecoveryPackages = vi.fn<Dependencies["listOwnerLiveRecoveryPackages"]>(
-    async () => ({ packages: [] }),
-  );
-  const retryOwnerLiveRelease = vi.fn<Dependencies["retryOwnerLiveRelease"]>(async () => undefined);
   const resumeOwnerLivePause = vi.fn<NonNullable<Dependencies["resumeOwnerLivePause"]>>(
     async () => null,
   );
-  const ownerLivePauses = vi.fn<NonNullable<Dependencies["ownerLivePauses"]>>(() => []);
-  const ownerLiveStop = vi.fn<Dependencies["ownerLiveStop"]>(async (_workspace, action, path) =>
-    action === "clear" || action === "retired"
-      ? undefined
-      : {
-          state: action === "release" ? "released" : "requested",
-          relayDatabaseNamespace: "relay",
-          retirementOwed: action !== "release",
-          document: { mainVersionId: "main", objectId: "object", currentPath: path },
-          binding: {
-            workspaceId,
-            mainVersionId: "main",
-            objectId: "object",
-            lineageClaimId: "a".repeat(64),
-            currentPath: path,
-            selectorPaths: [path],
-            restoreFenceGeneration: 0,
-          },
-          ...(action === "release" ? { materialized: true } : {}),
-        },
-  );
-  const liveDocument = vi.fn<Dependencies["liveDocument"]>(async (_workspace, target) => ({
-    mainVersionId: "main",
-    objectId: "objectId" in target ? target.objectId : "object",
-    currentPath: "path" in target ? target.path : "live.md",
-  }));
   const pushRecorded = vi.fn<Dependencies["pushRecorded"]>(async () => undefined);
-  const keepOutsideChange = vi.fn<Dependencies["keepOutsideChange"]>(async () => false);
-  const withoutEditors: Dependencies["withoutEditors"] = async (_workspace, _path, change) =>
-    change();
   const ownerHandlersDependencies: Dependencies = {
     remoteForWorkspace: remote,
     currentCredentialGeneration: () => 1,
     currentCredentials: () => credentials,
-    warmCredentialCache: warm,
-    relayShareJson: accountRequest as Dependencies["relayShareJson"],
+    warmCredentialCache: async () => undefined,
+    relayShareJson: vi.fn(),
     relayShareJsonWithCredentials: request as Dependencies["relayShareJsonWithCredentials"],
     relayShareErrorCopy: (status) => `sharing failed (${status})`,
     relayShareDiscussionActivityPolls: polls,
-    ownerLiveStop,
+    ownerLiveStop: vi.fn(),
     pushRecorded,
-    liveDocument,
-    keepOutsideChange,
-    withoutEditors,
-    listOwnerLiveStops: localStops,
+    liveDocument: vi.fn(),
+    keepOutsideChange: vi.fn(),
+    withoutEditors: vi.fn(),
+    listOwnerLiveStops: vi.fn(),
     noteBytes,
-    ownerLiveQuarantines,
-    unwrittenOwnerLiveReleases,
-    retryOwnerLiveQuarantine,
-    retryOwnerLiveRelease,
+    ownerLiveQuarantines: vi.fn(),
+    unwrittenOwnerLiveReleases: vi.fn(),
+    retryOwnerLiveQuarantine: vi.fn(),
+    retryOwnerLiveRelease: vi.fn(),
     resumeOwnerLivePause,
-    ownerLivePauses,
+    ownerLivePauses: vi.fn(),
     saveOwnerLiveRecoveryCopy,
-    listOwnerLiveRecoveryPackages,
-    sharesChanged,
+    listOwnerLiveRecoveryPackages: vi.fn(),
+    sharesChanged: vi.fn(),
     receivedSharesChanged: vi.fn(),
-    sendRendererActivity,
-    reconcileReceivedShares,
+    sendRendererActivity: vi.fn(),
+    reconcileReceivedShares: vi.fn(),
   };
   const ownerHandlers = createRelaySharesIpcHandlers<Sender, Event, Workspace, Operation>(
     ownerHandlersDependencies,
   );
-  registerOperations<typeof ownerOperations, Event, Operation>(
-    {
-      handle: (channel, handler) => {
-        expect(handlers.has(channel)).toBe(false);
-        handlers.set(channel, handler);
-      },
-      assertTrustedSender: () => undefined,
-      withActiveWorkspace: (event, requestedWorkspaceId, message, work) =>
-        withRendererWorkspaceOperation(event.sender, requestedWorkspaceId, message, work),
-    },
+  const invoke = registeredOperations<typeof ownerOperations, Event, Operation>(
     ownerOperations,
     ownerHandlers,
+    { sender: { id: 1 } },
+    withRendererWorkspaceOperation,
   );
-  const invoke = async (channel: string, payload?: unknown) => {
-    const handler = handlers.get(channel);
-    if (!handler) throw new Error(`missing handler: ${channel}`);
-    return handler({ sender: { id: 1 } }, payload);
-  };
   return {
     workspace,
     credentials,

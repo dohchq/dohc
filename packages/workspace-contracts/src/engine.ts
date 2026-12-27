@@ -803,8 +803,6 @@ export type ChatThreadId = string;
 type ChatMessageId = string;
 type ChatChannelId = string;
 
-// A DM is a private channel subtype. Single-user alpha ships the
-// kind enum only — no participant sets, presence, or DM UI yet.
 export type ChatChannelKind = "channel" | "dm" | "agent";
 /// What a group holds: posts, one running chat, or both.
 export type ChatChannelType = "posts" | "chat" | "both";
@@ -1826,19 +1824,7 @@ export interface VersionFileChange {
 // encryption's job is keeping secrets out of dohc's durable, derived, and
 // replicated surfaces (history, search, export, sync, chats, logs).
 
-export type SecretFileStoreErrorCode =
-  | "decrypt-failed"
-  | "invalid-input"
-  | "invalid-metadata"
-  | "invalid-path"
-  | "invalid-text"
-  | "invalid-version"
-  | "invalid-workspace"
-  | "key-corrupt"
-  | "key-install-unsupported"
-  | "moment-not-found"
-  | "not-secret-path"
-  | "state-corrupt";
+export type SecretFileStoreErrorCode = "key-corrupt" | "key-install-unsupported";
 
 // Metadata-only description of one secret file's tip: no content, no digest
 // of the plaintext, nothing derived from the secret bytes except length.
@@ -1982,6 +1968,14 @@ export interface SecretFileStore {
     workspaceId: WorkspaceId;
     path: string;
     text: string;
+  }): Promise<boolean>;
+  // Whether this computer's folder can't hold the version's protected file at
+  // the path, so History alone has it. What is there then is another file, so
+  // nothing may read or write it as this one.
+  secretFileSetAside(input: {
+    workspaceId: WorkspaceId;
+    versionId: VersionId;
+    path: string;
   }): Promise<boolean>;
   // Releases the underlying database handle after in-flight writes drain.
   close(): Promise<void>;

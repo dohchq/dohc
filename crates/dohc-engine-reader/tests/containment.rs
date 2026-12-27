@@ -45,15 +45,20 @@ fn publish(value: Value) {
     println!("RECEIPT {value}");
     std::io::stdout().flush().unwrap();
 }
-fn wait_dead(pid: u32) {
+fn wait_for_exit(pid: u32) -> bool {
     let deadline = Instant::now() + Duration::from_secs(10);
-    while crate::platform::alive(pid) {
-        assert!(
-            Instant::now() < deadline,
-            "process {pid} survived containment"
-        );
+    while crate::platform::alive(pid) && Instant::now() < deadline {
         thread::yield_now();
     }
+    !crate::platform::alive(pid)
+}
+fn survived_containment(pid: u32) -> bool {
+    if wait_for_exit(pid) {
+        return false;
+    }
+    crate::platform::kill_test_child(pid);
+    assert!(wait_for_exit(pid), "process {pid} survived cleanup");
+    true
 }
 struct OwnedProcess(crate::platform::Process);
 impl Drop for OwnedProcess {
@@ -67,14 +72,6 @@ impl Drop for OwnedProcess {
 fn helper() {
     match std::env::var("DOHC_CONTAINMENT_ROLE").unwrap().as_str() {
         "park" => {
-            publish(json!({"pid":std::process::id()}));
-            loop {
-                thread::park();
-            }
-        }
-        #[cfg(unix)]
-        "leave-group" => {
-            crate::platform::leave_test_group();
             publish(json!({"pid":std::process::id()}));
             loop {
                 thread::park();
@@ -141,11 +138,8 @@ fn helper() {
     std::process::exit(0);
 }
 
-#[cfg(windows)]
-#[test]
-fn job_prevents_a_grandchild_even_without_node_permissions() {
-    let (process, mut out, input, mut err) =
-        crate::platform::spawn(&mut helper_command("grandchild")).unwrap();
+fn assert_helper_succeeds(command: &mut Command) {
+    let (process, mut out, input, mut err) = crate::platform::spawn(command).unwrap();
     let mut owned = OwnedProcess(process);
     drop(input);
     let mut stdout = String::new();
@@ -157,7 +151,12 @@ fn job_prevents_a_grandchild_even_without_node_permissions() {
         Some(0),
         "{stdout}\n{stderr}"
     );
-    owned.0.terminate();
+}
+
+#[cfg(windows)]
+#[test]
+fn job_prevents_a_grandchild_even_without_node_permissions() {
+    assert_helper_succeeds(&mut helper_command("grandchild"));
 }
 
 #[test]
@@ -165,18 +164,7 @@ fn unrelated_inheritable_handle_or_descriptor_is_not_inherited() {
     let extra = crate::platform::extra_handle();
     let mut command = helper_command("descriptor");
     command.env("DOHC_EXTRA_HANDLE", extra.1.to_string());
-    let (process, mut out, input, mut err) = crate::platform::spawn(&mut command).unwrap();
-    let mut owned = OwnedProcess(process);
-    drop(input);
-    let mut stdout = String::new();
-    out.read_to_string(&mut stdout).unwrap();
-    let mut stderr = String::new();
-    err.read_to_string(&mut stderr).unwrap();
-    assert_eq!(
-        crate::platform::exit_code(&mut owned.0),
-        Some(0),
-        "{stdout}\n{stderr}"
-    );
+    assert_helper_succeeds(&mut command);
     drop(extra);
 }
 
@@ -187,15 +175,7 @@ fn termination_kills_the_whole_process_group() {
     let mut owned = OwnedProcess(process);
     let pid = receipt(&mut BufReader::new(out))["pid"].as_u64().unwrap() as u32;
     owned.0.terminate();
-    let deadline = Instant::now() + Duration::from_secs(10);
-    while crate::platform::alive(pid) && Instant::now() < deadline {
-        thread::yield_now();
-    }
-    let survived = crate::platform::alive(pid);
-    if survived {
-        crate::platform::kill_test_child(pid);
-    }
-    wait_dead(pid);
+    let survived = survived_containment(pid);
     drop(input);
     assert!(!survived, "grandchild {pid} survived group termination");
 }
@@ -211,15 +191,7 @@ fn killing_the_supervisor_also_kills_its_reader() {
     let pid = receipt["pid"].as_u64().unwrap() as u32;
     helper.kill().unwrap();
     helper.wait().unwrap();
-    let deadline = Instant::now() + Duration::from_secs(10);
-    while crate::platform::alive(pid) && Instant::now() < deadline {
-        thread::yield_now();
-    }
-    let survived = crate::platform::alive(pid);
-    if survived {
-        crate::platform::kill_test_child(pid);
-    }
-    wait_dead(pid);
+    let survived = survived_containment(pid);
     for name in ["cwd", "fixture"] {
         let path = PathBuf::from(receipt[name].as_str().unwrap());
         assert!(path.starts_with(std::env::temp_dir()));

@@ -1,5 +1,4 @@
 use super::*;
-use dohc_engine_testkit::{ScratchDir, engine_db_path};
 
 const ORIGIN: &str = "service-host:host";
 
@@ -15,6 +14,7 @@ fn create(new_origin_id: &str) -> RelayOperation {
 
 fn probe() -> RelayIoRequest {
     RelayIoRequest::PushHosted(PushRequest {
+        pending_large_files: false,
         work_references: Vec::new(),
         workspace_id: "ws".to_owned(),
         replication_epoch: "epoch".to_owned(),
@@ -50,14 +50,11 @@ fn create_answering(
     let transport = DeferredRelayTransport::default();
     let mut sent = Vec::new();
     for _ in 0..4 {
-        let outcome = execute_relay_operation(
+        let outcome = run_operation(
             store,
             &mut WriterDocCache::new(),
             transport.clone(),
             create(new_origin_id),
-            &LeaseRegistry::default(),
-            &ClaimAnnouncer::default(),
-            &mut crate::actor::live_application::Registry::default(),
         );
         match outcome {
             Err(RuntimeError::Relay(RelayError::Local(reason))) if reason == RELAY_IO_PENDING => {
@@ -79,15 +76,9 @@ fn create_answering(
     panic!("the create did not finish: {sent:?}");
 }
 
-fn store() -> (ScratchDir, EngineStore) {
-    let scratch = ScratchDir::new().unwrap();
-    let store = EngineStore::open(&engine_db_path(&scratch).unwrap(), 1_000).unwrap();
-    (scratch, store)
-}
-
 #[test]
 fn a_relay_past_the_replicas_origin_fails_the_create() {
-    let (_scratch, mut store) = store();
+    let (_scratch, _, mut store) = dohc_engine_testkit::open_store();
     let (created, _) = create_answering(&mut store, ORIGIN, relay_max(-1));
     assert!(created.is_ok(), "{created:?}");
 
