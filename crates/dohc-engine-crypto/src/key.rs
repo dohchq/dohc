@@ -3,8 +3,8 @@
 //!
 //! Custody mirrors the TS store: the key lives in
 //! a `0600` file as `dohc-secret-key-v1:<base64(32 bytes)>` plus a trailing
-//! newline. The base64 parse is forgiving (Node parity, matrix §4.7); the real
-//! guard is the exact 32-byte length. The key handle zeroizes on drop and
+//! newline. The base64 parse accepts both Node alphabets and requires
+//! exactly 32 decoded bytes. The key handle zeroizes on drop and
 //! redacts under `Debug`, so it can never spill into a log or a serialized
 //! payload.
 
@@ -60,21 +60,31 @@ impl SecretDataKey {
         // Raw key material must only ever live in a zeroizing buffer — the
         // decoded bytes are scrubbed on drop whether or not the length check
         // passes.
-        let bytes = Zeroizing::new(base64::forgiving_decode(encoded));
-        if bytes.len() != SECRET_KEY_BYTES {
-            return Err(CryptoError::KeyFileMalformed);
+        let mut bytes = Zeroizing::new(base64::forgiving_decode(encoded));
+        // Older readers skipped '-' and '_' as punctuation. Preserve a
+        // previously readable file if the desktop interpretation is too long.
+        if bytes.len() > SECRET_KEY_BYTES && encoded.contains(['-', '_']) {
+            bytes = Zeroizing::new(base64::decode_symbols(
+                encoded.bytes().filter(|&b| !matches!(b, b'-' | b'_')),
+            ));
         }
-        Self::from_bytes(&bytes)
+        Self::from_bytes(&bytes).map_err(|_| CryptoError::KeyFileMalformed)
     }
 
     /// Serialize to the versioned key-file content (with trailing newline),
     /// byte-identical to what the TS store writes.
     #[must_use]
-    fn to_key_file(&self) -> String {
-        format!(
-            "{SECRET_KEY_FILE_PREFIX}{}\n",
-            base64::encode_standard(&self.0)
-        )
+    fn to_key_file(&self) -> Zeroizing<Vec<u8>> {
+        use ::base64::{Engine as _, engine::general_purpose::STANDARD};
+        const START: usize = SECRET_KEY_FILE_PREFIX.len();
+        const END: usize = START + SECRET_KEY_BYTES.div_ceil(3) * 4;
+        let mut payload = Zeroizing::new(vec![0; END + 1]);
+        payload[..START].copy_from_slice(SECRET_KEY_FILE_PREFIX.as_bytes());
+        STANDARD
+            .encode_slice(self.as_bytes(), &mut payload[START..END])
+            .expect("exact encoded key length");
+        payload[END] = b'\n';
+        payload
     }
 }
 
@@ -93,11 +103,18 @@ pub const SECRET_KEY_FILE_RELATIVE: &str = ".dohc/engine/secret.key";
 /// not balloon memory just to fail the parse).
 const MAX_KEY_FILE_BYTES: u64 = 4096;
 
-/// Read up to the bound from an already-opened, already-validated descriptor.
-fn read_bounded(file: &mut std::fs::File) -> std::io::Result<String> {
+/// Validate and read the same descriptor. Reserve the whole bound and an
+/// extra byte for the oversize check before reading any content.
+fn read_bounded(file: &mut std::fs::File) -> std::io::Result<Zeroizing<String>> {
     use std::io::Read;
-    let mut content = String::new();
-    file.take(MAX_KEY_FILE_BYTES.saturating_add(1))
+    if !file.metadata()?.is_file() {
+        return Err(std::io::Error::new(
+            std::io::ErrorKind::InvalidData,
+            "secret key file must be a regular file",
+        ));
+    }
+    let mut content = Zeroizing::new(String::with_capacity(MAX_KEY_FILE_BYTES as usize + 1));
+    file.take(MAX_KEY_FILE_BYTES + 1)
         .read_to_string(&mut content)?;
     if content.len() as u64 > MAX_KEY_FILE_BYTES {
         return Err(std::io::Error::new(
@@ -111,16 +128,8 @@ fn read_bounded(file: &mut std::fs::File) -> std::io::Result<String> {
 /// Read the key file without following a symlink at the leaf, bound to the
 /// opened descriptor. Serves the publish read-backs; `load_key_file` opens
 /// its own descriptor so the 0600 re-tighten can be descriptor-bound too.
-fn read_key_file_no_follow(path: &std::path::Path) -> std::io::Result<String> {
-    let mut file = open_no_follow(path)?;
-    let metadata = file.metadata()?;
-    if !metadata.file_type().is_file() {
-        return Err(std::io::Error::new(
-            std::io::ErrorKind::InvalidData,
-            "secret key file must be a regular file",
-        ));
-    }
-    read_bounded(&mut file)
+fn read_key_file_no_follow(path: &std::path::Path) -> std::io::Result<Zeroizing<String>> {
+    read_bounded(&mut open_no_follow(path)?)
 }
 
 #[cfg(unix)]
@@ -184,20 +193,7 @@ pub fn load_key_file(engine_dir: &std::path::Path) -> Result<Option<SecretDataKe
     // `.dohc` or the folder would mean this key belongs to some other tree).
     // Same rule as the mint path.
     verify_key_dir(engine_dir)?;
-    let read = (|| -> std::io::Result<String> {
-        let metadata = file.metadata()?;
-        if !metadata.file_type().is_file() {
-            return Err(std::io::Error::new(
-                std::io::ErrorKind::InvalidData,
-                "secret key file must be a regular file",
-            ));
-        }
-        read_bounded(&mut file)
-    })();
-    let content = match read {
-        Ok(content) => Zeroizing::new(content),
-        Err(_) => return Err(CryptoError::KeyFileMalformed),
-    };
+    let content = read_bounded(&mut file).map_err(|_| CryptoError::KeyFileMalformed)?;
     // Tighten permissions before parsing (a malformed-but-readable file must
     // not stay world-readable just because the parse fails closed), and
     // DESCRIPTOR-BOUND (fchmod-equivalent). If the mode cannot be verified
@@ -294,11 +290,11 @@ fn create_key_file_with(
     let temp = path.with_extension(format!("tmp-{}-{seq}", std::process::id()));
     // The serialized payload carries the key; it must zeroize on drop
     // like every other buffer holding key material.
-    let payload = Zeroizing::new(key.to_key_file());
+    let payload = key.to_key_file();
     let mut file = create_new_key_file(&temp).map_err(|err| key_create_error(&err))?;
     let written = (|| -> std::io::Result<()> {
         use std::io::Write;
-        file.write_all(payload.as_bytes())?;
+        file.write_all(&payload)?;
         file.sync_all()
     })();
     drop(file);
@@ -311,7 +307,7 @@ fn create_key_file_with(
         Err(err) if hard_links_unsupported(&err) => publish_by_rename(&temp, &path),
         published => published,
     };
-    finish_key_publication(&path, &temp, publication, sync_key)
+    finish_key_publication(&path, &temp, publication)
 }
 
 /// Flush the key file, then its folder's entries. On Linux FAT32, a rename
@@ -408,7 +404,6 @@ fn finish_key_publication(
     path: &std::path::Path,
     temp: &std::path::Path,
     publication: std::io::Result<()>,
-    sync_key: impl FnOnce(&std::path::Path) -> std::io::Result<()>,
 ) -> Result<SecretDataKey, CryptoError> {
     // Neither publication replaces a concurrent winner, which would orphan
     // data already encrypted with its key.
@@ -422,8 +417,7 @@ fn finish_key_publication(
     // after its own attempt, and only a later flush makes that key durable.
     // A failed flush must fail the mint: ciphertext must not commit under a
     // key that may not survive a crash.
-    let content =
-        Zeroizing::new(read_key_file_no_follow(path).map_err(|_| CryptoError::KeyFileMalformed)?);
+    let content = read_key_file_no_follow(path).map_err(|_| CryptoError::KeyFileMalformed)?;
     let key = SecretDataKey::parse_key_file(&content)?;
     sync_key(path).map_err(|_| CryptoError::KeyFileMalformed)?;
     Ok(key)
@@ -507,6 +501,22 @@ mod tests {
     }
 
     #[test]
+    fn desktop_and_legacy_spellings_round_trip_to_the_standard_key_file() {
+        let key = SecretDataKey::from_bytes(&[0xfb; SECRET_KEY_BYTES]).unwrap();
+        let encoded = base64::encode_standard(key.as_bytes());
+        let canonical = format!("{SECRET_KEY_FILE_PREFIX}{encoded}\n");
+        let url = encoded.replace('+', "-").replace('/', "_");
+        assert_ne!(url, encoded);
+        for spelling in [url, format!("-_{encoded}")] {
+            let parsed =
+                SecretDataKey::parse_key_file(&format!("{SECRET_KEY_FILE_PREFIX}{spelling}"))
+                    .unwrap();
+            assert_eq!(parsed, key);
+            assert_eq!(parsed.to_key_file().as_slice(), canonical.as_bytes());
+        }
+    }
+
+    #[test]
     fn malformed_prefix_or_length_fails_closed() {
         assert_eq!(
             SecretDataKey::parse_key_file("nope:AAAA").unwrap_err(),
@@ -524,9 +534,9 @@ mod tests {
     }
 
     #[test]
-    fn explicit_zeroize_scrubs_key_bytes() {
-        // Best-effort zeroization proof without unsafe: the same `Zeroize` impl
-        // that runs on drop (via `ZeroizeOnDrop`) zeros the buffer here.
+    fn key_supports_both_explicit_and_on_drop_zeroization() {
+        fn requires_on_drop<T: ZeroizeOnDrop>() {}
+        requires_on_drop::<SecretDataKey>();
         let mut key = SecretDataKey::from_bytes(&[0xFFu8; SECRET_KEY_BYTES]).unwrap();
         key.zeroize();
         assert_eq!(key.as_bytes(), &[0u8; SECRET_KEY_BYTES]);
@@ -617,13 +627,12 @@ mod tests {
                 let temp = dir.join("pending-key");
                 let candidate = SecretDataKey::from_bytes(&[1; SECRET_KEY_BYTES]).unwrap();
                 let winner = SecretDataKey::from_bytes(&[2; SECRET_KEY_BYTES]).unwrap();
-                std::fs::write(&temp, candidate.to_key_file()).unwrap();
+                std::fs::write(&temp, candidate.to_key_file().as_slice()).unwrap();
                 if has_winner {
-                    std::fs::write(&path, winner.to_key_file()).unwrap();
+                    std::fs::write(&path, winner.to_key_file().as_slice()).unwrap();
                 }
 
-                let result =
-                    finish_key_publication(&path, &temp, Err(std::io::Error::from(kind)), sync_key);
+                let result = finish_key_publication(&path, &temp, Err(std::io::Error::from(kind)));
 
                 assert_eq!(result.unwrap_err(), CryptoError::KeyFileMalformed);
                 assert!(
@@ -632,8 +641,8 @@ mod tests {
                 );
                 if has_winner {
                     assert_eq!(
-                        std::fs::read_to_string(&path).unwrap(),
-                        winner.to_key_file()
+                        std::fs::read(&path).unwrap(),
+                        winner.to_key_file().as_slice()
                     );
                 } else {
                     assert!(
