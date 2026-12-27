@@ -1,0 +1,17 @@
+{
+  "version": 8,
+  "entryPath": "index.tsx",
+  "inputs": [
+    "index.tsx",
+    "Rain.tsx",
+    "ballot.css"
+  ],
+  "dataset": {
+    "kind": "dataset",
+    "datasetPath": "shortlist/list/dataset.json",
+    "operations": [
+      "ballot",
+      "respond"
+    ]
+  }
+}
