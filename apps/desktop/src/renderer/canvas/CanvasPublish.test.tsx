@@ -1,6 +1,14 @@
 // @vitest-environment jsdom
 import { afterEach, expect, it, vi } from "vitest";
-import { act, cleanup, fireEvent, render, renderHook, screen } from "@testing-library/react";
+import {
+  act,
+  cleanup,
+  fireEvent,
+  render,
+  renderHook,
+  screen,
+  within,
+} from "@testing-library/react";
 import type { IntakeRequest, IntakeResult, WorkspaceSummary } from "../../ipc/bridgeContract";
 import { WorkspaceSessionProvider } from "../workspace/workspaceSession";
 import { CanvasPublish, CanvasSyncedPublishedApps } from "./CanvasPublish";
@@ -85,7 +93,11 @@ it("skips intake completely with sync paused, checks once without polling on syn
   expect(publishIntake).toHaveBeenCalledTimes(4);
   expect(result.current).toBeNull();
 });
-function setup(handler: (input: IntakeRequest) => Promise<IntakeResult>, root?: string) {
+function setup(
+  handler: (input: IntakeRequest) => Promise<IntakeResult>,
+  root?: string,
+  onOpenSync?: () => void,
+) {
   const publishIntake = vi.fn(handler);
   vi.stubGlobal("dohcDesktop", {
     publishIntake,
@@ -96,7 +108,12 @@ function setup(handler: (input: IntakeRequest) => Promise<IntakeResult>, root?: 
   });
   const page = (workspaceId: string) => (
     <WorkspaceSessionProvider workspaceId={workspaceId}>
-      <CanvasPublish workspaceId={workspaceId} appRoot={root} receive={async () => {}} />
+      <CanvasPublish
+        workspaceId={workspaceId}
+        appRoot={root}
+        receive={async () => {}}
+        {...(onOpenSync && { onOpenSync })}
+      />
     </WorkspaceSessionProvider>
   );
   return { ...render(page("home")), page, publishIntake };
@@ -121,10 +138,12 @@ it("shows the link audience once per app with a live publication", async () => {
       <CanvasSyncedPublishedApps workspaceId="home" onSelect={vi.fn()} />
     </WorkspaceSessionProvider>,
   );
-  expect(
-    await screen.findByRole("button", { name: "Requests Anyone with the link Published (2)" }),
-  ).toBeTruthy();
-  expect(screen.getByRole("button", { name: "Feedback Disabled" })).toBeTruthy();
+  const liveApp = within(await screen.findByRole("button", { name: /Requests/ }));
+  expect(liveApp.getByText("Published (2)")).toBeTruthy();
+  expect(liveApp.getByText("Anyone with the link")).toBeTruthy();
+  const disabled = within(screen.getByRole("button", { name: /Feedback/ }));
+  expect(disabled.getByText("Disabled")).toBeTruthy();
+  expect(disabled.queryByText("Anyone with the link")).toBeNull();
 });
 
 it("shows the reason a form check failed without the desktop wrapper", async () => {
@@ -134,6 +153,24 @@ it("shows the reason a form check failed without the desktop wrapper", async () 
     );
   });
   expect((await screen.findByRole("alert")).textContent).toBe("Choose a form in your own Library.");
+});
+
+it("offers Sync settings for a form review refused by the list rules", async () => {
+  const openSync = vi.fn();
+  const message =
+    "This list runs custom rules. Only a list with dohc's own rules can take entries from a link.";
+  setup(
+    async (input) => {
+      if (input.action === "review")
+        throw new Error("Error invoking remote method 'desktop:publish-intake': Error: " + message);
+      return { account, items: [] };
+    },
+    form.appRoot,
+    openSync,
+  );
+  expect((await screen.findByRole("alert")).textContent).toBe(message);
+  fireEvent.click(screen.getByRole("button", { name: "Sync settings" }));
+  expect(openSync).toHaveBeenCalledOnce();
 });
 
 it("reviews locally and sends only the confirmed digest", async () => {
