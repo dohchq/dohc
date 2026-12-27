@@ -5845,14 +5845,13 @@ fn read_blocks<const WIRE_DEFAULTS: bool>(
     for block in blocks.iter().rev() {
         insert_md_block::<_, WIRE_DEFAULTS>(&mut scratch_txn, &body, 0, block, Some(reading));
     }
-    let mut read = Vec::new();
-    for child in body.children(&scratch_txn) {
-        let child = markdown_node(&scratch_txn, child, 0, remaining_nodes, source_text_bytes)?;
-        if !empty_list_or_item(&child) {
-            read.push(child);
-        }
-    }
-    Ok(read)
+    body_reading(
+        &scratch_txn,
+        &body,
+        None,
+        remaining_nodes,
+        source_text_bytes,
+    )
 }
 
 fn read_block_inline(
@@ -6123,7 +6122,8 @@ fn content_json(doc: &Doc) -> Value {
         }
         roots.insert(name.to_string(), out_json(&txn, Out::YMap(m)));
     }
-    for name in [ROOT_PLAINTEXT, ROOT_SEQUENCE] {
+    let text_roots = [ROOT_PLAINTEXT, ROOT_SEQUENCE];
+    for name in text_roots {
         let t = doc.get_or_insert_text(name);
         let txn = doc.transact();
         if t.len(&txn) > 0 {
@@ -6140,19 +6140,8 @@ fn content_json(doc: &Doc) -> Value {
     // Surface any replicated root the schema did not declare so a mismatch in
     // root enumeration cannot pass silently.
     let txn = doc.transact();
-    let declared = [
-        ROOT_FRONTMATTER,
-        ROOT_META,
-        ROOT_BODY,
-        ROOT_PLAINTEXT,
-        ROOT_SEQUENCE,
-        ROOT_CONTAINERS,
-        ROOT_SCENE_REVISIONS,
-        ROOT_SCENE_APP_STATE,
-        ROOT_SCENE_ASSETS,
-    ];
     for (name, _) in txn.root_refs() {
-        if !declared.contains(&name) {
+        if name != ROOT_BODY && !map_roots.contains(&name) && !text_roots.contains(&name) {
             roots.insert(name.to_string(), json!({ "type": "undeclaredRoot" }));
         }
     }
@@ -6772,16 +6761,9 @@ fn projection_any_to_json(
 ) -> ProjectionResult<Value> {
     consume_projection_value_node(depth, remaining_nodes)?;
     match any {
-        Any::Null | Any::Undefined => Ok(Value::Null),
-        Any::Bool(value) => Ok(json!(value)),
-        Any::Number(value) => {
-            if value.fract() == 0.0 && value.is_finite() && value.abs() < 9.007_199_254_740_992e15 {
-                Ok(json!(*value as i64))
-            } else {
-                Ok(json!(value))
-            }
+        Any::Null | Any::Undefined | Any::Bool(_) | Any::Number(_) | Any::BigInt(_) => {
+            Ok(any_to_json(any))
         }
-        Any::BigInt(value) => Ok(json!(value)),
         Any::String(value) => {
             *source_bytes = checked_projection_len(*source_bytes, value.len())?;
             Ok(json!(value.as_ref()))
