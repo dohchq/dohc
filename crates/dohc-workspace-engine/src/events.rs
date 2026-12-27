@@ -211,6 +211,13 @@ impl EngineEvents {
         rx
     }
 
+    pub(crate) fn emit_ydoc_resync(&self, session_id: &str) {
+        self.emit(
+            "ydoc.remoteUpdate",
+            json!({ "sessionId": session_id, "resyncRequired": true }),
+        );
+    }
+
     pub(crate) fn emit(&self, name: &str, payload: Value) {
         let mut subscriber = lock(&self.subscriber);
         let Some(tx) = subscriber.as_ref() else {

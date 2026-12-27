@@ -716,10 +716,7 @@ impl EngineService {
                 for id in sessions
                     .scan(|id, session| session.bound_to(workspace, binding).then(|| id.to_owned()))
                 {
-                    events.emit(
-                        "ydoc.remoteUpdate",
-                        json!({"sessionId":id,"resyncRequired":true}),
-                    );
+                    events.emit_ydoc_resync(&id);
                 }
             }
             result

@@ -72,10 +72,7 @@ impl EngineService {
             for id in self.sessions.scan(|id, session| {
                 (session.key == key && session.path == params.path).then(|| id.to_owned())
             }) {
-                self.events.emit(
-                    "ydoc.remoteUpdate",
-                    json!({"sessionId": id, "resyncRequired": true}),
-                );
+                self.events.emit_ydoc_resync(&id);
             }
         }
         Ok(json!({ "status": status, "fileSha256": sha }))
