@@ -1,8 +1,8 @@
 import { DatabaseSync } from "node:sqlite";
 import type { HistoryDayPage } from "@dohc/workspace-engine-client";
-import { describe, expect, it } from "vitest";
+import { describe, expect, it, onTestFinished } from "vitest";
 import { finalizeWorkSummary, workBy, type ThisPerson } from "./workSummary";
-import { createWorkSummaryStore, dayKey, ensureWorkSummarySchema } from "./workSummaryStore";
+import { createWorkSummaryStore, ensureWorkSummarySchema } from "./workSummaryStore";
 
 const me: ThisPerson = { ids: new Set(["ana", "ana-relay"]), unattributedCounts: true };
 const ana = [{ kind: "human" as const, humanId: "ana" }];
@@ -13,6 +13,7 @@ const at = (days: number, hour = 12) => new Date(2026, 11, 1 + days, hour).getTi
 
 function harness() {
   const db = new DatabaseSync(":memory:");
+  onTestFinished(() => db.close());
   const transaction = <T>(work: () => T): T => {
     if (db.isTransaction) return work();
     db.exec("BEGIN");
@@ -31,8 +32,6 @@ function harness() {
   db.exec("INSERT INTO local_app_roots VALUES('island',1,'unconnected','p1')");
   ensureWorkSummarySchema(db);
   const store = createWorkSummaryStore(db, transaction);
-  const days = new Map<string, HistoryDayPage[]>();
-  const reads: string[] = [];
   const page = (path: string, before: number, after: number, authors: unknown[][]) =>
     ({
       objectId: path,
@@ -43,23 +42,40 @@ function harness() {
     }) as HistoryDayPage;
   const finalize = (
     now: number,
-    readDay?: (start: number, end: number) => Promise<HistoryDayPage[]>,
+    readDay: (start: number, end: number) => Promise<HistoryDayPage[]>,
   ) =>
     finalizeWorkSummary({
       store,
       me,
       now,
       collectionFolders: async () => ["Inbox"],
-      readDay:
-        readDay ??
-        (async (start) => {
-          reads.push(dayKey(start));
-          return days.get(dayKey(start)) ?? [];
-        }),
+      readDay,
     });
   const turnOn = () => store.setSwitch("island", true, 1, DAY0);
-  return { db, store, days, reads, page, finalize, turnOn };
+  return { db, store, page, finalize, turnOn };
 }
+
+it("keeps waiting arrivals until switched off and never reuses their IDs", () => {
+  const { store, turnOn } = harness();
+  const pick = { kind: "page", by: "person", first: true } as const;
+  const record = () => {
+    const root = store.pending()[0]!;
+    expect(store.record(root, root.day, root.day, [pick])).toBe(true);
+  };
+  turnOn();
+  record();
+  store.setSwitch("island", true, 1, at(1));
+  expect(store.pending()[0]?.enabledAt).toBe(DAY0);
+  expect(store.read("island", 0)).toEqual([{ id: 1, ...pick }]);
+
+  store.setSwitch("island", false, 1, at(1));
+  expect(store.read("island", 0)).toBeNull();
+  store.setSwitch("island", true, 1, at(2));
+  expect(store.pending()[0]?.enabledAt).toBe(at(2));
+  expect(store.read("island", 0)).toEqual([]);
+  record();
+  expect(store.read("island", 0)).toEqual([{ id: 2, ...pick }]);
+});
 
 describe("workBy", () => {
   it("names this person, their agent, or nobody", () => {
