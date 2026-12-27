@@ -36,6 +36,7 @@ export interface BlockChangeMark {
 export interface ResolvedBlockChangeMark {
   mark: BlockChangeMark;
   pos: number;
+  node: ProseMirrorNode;
 }
 
 const BLOCK_LCS_CELL_LIMIT = 250_000;
@@ -311,12 +312,12 @@ export function resolveLiveBlockPositions(
   marks: readonly BlockChangeMark[],
 ): ResolvedBlockChangeMark[] {
   if (marks.length === 0 || doc.childCount === 0) return [];
-  const live: Array<{ pos: number; type: string; anchor: string }> = [];
+  const live: Array<{ pos: number; node: ProseMirrorNode; anchor: string }> = [];
   for (let i = 0, offset = 0; i < doc.childCount; i += 1) {
     const child = doc.child(i);
     live.push({
       pos: offset,
-      type: child.type.name,
+      node: child,
       anchor: normalizeBlockAnchor(child.textContent),
     });
     offset += child.nodeSize;
@@ -329,12 +330,12 @@ export function resolveLiveBlockPositions(
       const candidate = live[mark.afterIndex]!;
       if (
         !claimed.has(mark.afterIndex) &&
-        candidate.type === mark.nodeType &&
+        candidate.node.type.name === mark.nodeType &&
         candidate.anchor === mark.textAnchor
       ) {
         claimed.add(mark.afterIndex);
-        unclaimedByAnchor?.get(`${candidate.type}\0${candidate.anchor}`)?.delete(mark.afterIndex);
-        resolved.push({ mark, pos: candidate.pos });
+        unclaimedByAnchor?.get(`${mark.nodeType}\0${mark.textAnchor}`)?.delete(mark.afterIndex);
+        resolved.push({ mark, pos: candidate.pos, node: candidate.node });
         continue;
       }
     }
@@ -343,9 +344,9 @@ export function resolveLiveBlockPositions(
     if (!unclaimedByAnchor) {
       unclaimedByAnchor = new Map();
       for (let i = 0; i < live.length; i += 1) {
-        const { type, anchor } = live[i]!;
+        const { node, anchor } = live[i]!;
         if (!anchor || claimed.has(i)) continue;
-        const key = `${type}\0${anchor}`;
+        const key = `${node.type.name}\0${anchor}`;
         const matches = unclaimedByAnchor.get(key);
         if (matches) matches.add(i);
         else unclaimedByAnchor.set(key, new Set([i]));
@@ -356,7 +357,8 @@ export function resolveLiveBlockPositions(
     const [match] = matches;
     matches.delete(match);
     claimed.add(match);
-    resolved.push({ mark, pos: live[match]!.pos });
+    const { pos, node } = live[match]!;
+    resolved.push({ mark, pos, node });
   }
   return resolved;
 }

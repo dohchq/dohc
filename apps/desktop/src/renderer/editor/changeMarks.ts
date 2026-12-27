@@ -35,13 +35,18 @@ function buildDecorations(
   if (resolved.length === 0) return DecorationSet.empty;
 
   const decorations: Decoration[] = [];
-  for (const { mark, pos } of resolved) {
-    const node = doc.nodeAt(pos);
-    if (!node) continue;
+  const now = Date.now();
+  const timeLabels = new Map<number, string>();
+  for (const { mark, pos, node } of resolved) {
     const hang = gutterHang(node);
     const digits = hang === "number" ? String(node.attrs.start ?? 1).length : 0;
     const verb = mark.kind === "added" ? "Added" : "Edited";
-    const when = relativeTime(mark.moment.recordedAtMs);
+    const { recordedAtMs } = mark.moment;
+    let when = timeLabels.get(recordedAtMs);
+    if (when === undefined) {
+      when = relativeTime(recordedAtMs, now);
+      timeLabels.set(recordedAtMs, when);
+    }
     const label = `${verb} by ${mark.authorName}, ${when}. Inspect change`;
 
     decorations.push(

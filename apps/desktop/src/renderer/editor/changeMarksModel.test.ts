@@ -22,9 +22,9 @@ it("resolves duplicates only when earlier direct claims leave one unclaimed matc
   // marks[1] is ambiguous. marks[2] claims its own block, leaving just the last A for marks[3].
   // Neither a direct match nor a fallback can claim that block again.
   expect(resolveLiveBlockPositions(live, marks)).toEqual([
-    { mark: marks[0], pos: 0 },
-    { mark: marks[2], pos: 6 },
-    { mark: marks[3], pos: 12 },
+    { mark: marks[0], pos: 0, node: live.child(0) },
+    { mark: marks[2], pos: 6, node: live.child(2) },
+    { mark: marks[3], pos: 12, node: live.child(4) },
   ]);
 });
 
@@ -32,11 +32,11 @@ it("matches shifted blocks by type and normalized text, with empty anchors only 
   const marks = addedMarks("A B\n\n***");
   const aligned = noteEditorDoc("A B\n\n***");
   expect(resolveLiveBlockPositions(aligned, marks)).toEqual([
-    { mark: marks[0], pos: 0 },
-    { mark: marks[1], pos: aligned.firstChild!.nodeSize },
+    { mark: marks[0], pos: 0, node: aligned.child(0) },
+    { mark: marks[1], pos: aligned.firstChild!.nodeSize, node: aligned.child(1) },
   ]);
   const shifted = noteEditorDoc("# AB\n\nAB\n\n***");
   expect(resolveLiveBlockPositions(shifted, marks)).toEqual([
-    { mark: marks[0], pos: shifted.firstChild!.nodeSize },
+    { mark: marks[0], pos: shifted.firstChild!.nodeSize, node: shifted.child(1) },
   ]);
 });
