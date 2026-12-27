@@ -2805,10 +2805,9 @@ impl dohc_engine_sync::RelayTransport for HostedFeed {
     }
 }
 
-/// One hosted pass of the host over `client`'s feed, in the relay namespace
-/// its owner activations ran in, run to its end as the actor's relay
-/// coordinator runs it: each released-tail validation it waits for completes
-/// on the worker, and the pass goes on from where it stopped.
+/// Run a hosted pass in the caller's relay namespace. As in the actor's relay
+/// coordinator, wait for each released-tail validation on the worker and
+/// resume the pass where it stopped.
 fn hosted_pass(
     store: &mut EngineStore,
     client: &dohc_engine_sync::RelaySyncClient<HostedFeed>,
