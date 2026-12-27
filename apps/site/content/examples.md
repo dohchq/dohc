@@ -1,6 +1,6 @@
 # Canvas examples
 
-Start with a book, a sale or a dinner plan. Each guide shows how to put the pieces together on your canvas. Rearrange them, edit the lists and notes, or change the code yourself. The downloads include the source under the [MIT license](https://github.com/dohchq/dohc/blob/main/examples/LICENSE).
+Rework a day in Kyoto, pick a plan with friends or run a print stall. Start with a local copy and change it as you go. The downloads include the source under the [MIT license](https://github.com/dohchq/dohc/blob/main/examples/LICENSE).
 
 ## Featured examples
 

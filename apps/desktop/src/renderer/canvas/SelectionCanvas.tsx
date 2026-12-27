@@ -29,9 +29,10 @@ export function SelectionCanvas({
       const { x, y, zoom } = camera.get();
       const middle = x + (box.x + box.width / 2) * zoom;
       const above = y + box.y * zoom - 14 - size.height;
-      const below = y + (box.y + box.height) * zoom + 14;
+      // Leave the next card's grip free when the selection is against the top edge.
+      const inside = y + (box.y + box.height) * zoom - size.height - 14;
       const floor = area.height - footerRoom(area.width) - size.height - 6;
-      const top = above >= 72 ? above : below;
+      const top = above >= 72 ? above : inside;
       const left = Math.max(12, Math.min(middle - size.width / 2, area.width - size.width - 12));
       panel.style.translate = `${Math.round(left)}px ${Math.round(Math.max(72, Math.min(top, floor)))}px`;
     };

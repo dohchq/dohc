@@ -59,6 +59,12 @@ Check the result in **History** under **Guests**. Expand the edit to see what ch
 
 If you keep dated inventory in **Shop**, ask in the **Fair** Room, “Bring today's inventory to the fair.” Look for a table filtered to today's date. Change a count in **Fair** and check the same record in **Shop**. The two canvases can show different views of one list.
 
+For a single item, right-click its row and choose **Add to canvas**, or ask your agent to place that record beside a photo. **Open list** returns to the source. On a phone connected to a compatible server, open the record and choose **Add to canvas** to pick a canvas you own. Placing a record gives nobody else access. A canvas invitation leaves out these widgets. Check separately which lists and files you include.
+
+On desktop, Shift-click the titles of the record and the photo and choose **New private canvas**. Change a field there and check it in **Shop**. The new canvas has its own Room. Private threads, drawings and earlier messages stay behind.
+
+When a Room question in **Needs you** contains a record link, select it to check the details before answering. On a phone, unfinished answers stay on that device. Reopening a draft never sends it.
+
 ## Let an agent work on a copy
 
 For a change that touches many files, give your agent a private copy. It's a folder of its own with your workspace's files and records. Your workspace stays as it is until you approve a merge. Several agents can work at the same time, each in its own copy.

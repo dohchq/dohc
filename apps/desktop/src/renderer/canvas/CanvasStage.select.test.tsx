@@ -92,6 +92,24 @@ it("takes Ctrl+Enter only on the selection or paper and exposes a native Tab sto
   expect(onNewCanvas).toHaveBeenCalledTimes(2);
 });
 
+it("leaves the title below a selected card free for the next Shift-click", () => {
+  vi.spyOn(HTMLElement.prototype, "getBoundingClientRect").mockImplementation(function (
+    this: HTMLElement,
+  ) {
+    return this.matches(".cv-selection")
+      ? new DOMRect(0, 0, 204, 54)
+      : new DOMRect(0, 0, 1280, 800);
+  });
+  const { grip } = renderStage(
+    [card("top", 900, 72, 320, 280), card("below", 900, 368, 320, 280)],
+    { onNewCanvas: vi.fn() },
+  );
+  fireEvent.keyDown(grip("top"), { key: "Enter", shiftKey: true });
+  const y = parseFloat(newCanvas()!.parentElement!.style.translate.split(" ")[1]!);
+  expect(y).toBeGreaterThan(110);
+  expect(y + 54).toBeLessThanOrEqual(368);
+});
+
 it("keeps the action on screen above both tab rows while zooming a narrow canvas", () => {
   vi.spyOn(HTMLElement.prototype, "getBoundingClientRect").mockImplementation(function (
     this: HTMLElement,

@@ -32,7 +32,7 @@ After worktree setup, run from the repository root with Playwright Chromium inst
 
 ```powershell
 pnpm --filter @dohc/app-backend-runtime build
-pnpm --filter @dohc/app-kit exec tsc -p ../../examples/shortlist/tsconfig.json
+pnpm --filter @dohc/desktop exec tsc --noEmit -p tsconfig.canvas-examples.json
 $env:SHORTLIST_RENDER = "1"
 pnpm exec vitest run examples/shortlist --maxWorkers=1
 ```

@@ -389,7 +389,10 @@ function Results({ plan, act }: Props) {
           <div className="dashed">
             <h3>Private follow-up</h3>
             <p>{plan.followUp}</p>
-            <p>Pin the Decisions table from Shortlist plans to edit this on your canvas.</p>
+            <p>
+              In the Decisions table, right-click this plan and choose Add to canvas to edit it
+              there.
+            </p>
           </div>
         </aside>
       </div>

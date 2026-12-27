@@ -97,10 +97,23 @@ test("a pinned decision stays linked across restart, settlement and removal", as
     await expect(reopened.locator(".cv-saving")).toBeEmpty();
     await reopened.screenshot({ path: info.outputPath("live-record.png"), animations: "disabled" });
 
-    // Settle the decision with its evidence. The list remains available in the Library.
+    // Take only the decision and its evidence into a private canvas.
     const canvas = await reopened.locator('[data-cv-tab][aria-current="page"]').innerText();
-    await reopened.getByRole("button", { name: "New canvas", exact: true }).click();
-    await expect(reopened.locator("[data-current-canvas] .cv-welcome")).toBeVisible();
+    for (const widget of [recordWidget(reopened), screenshot]) {
+      await widget.locator(".cv-grip").click({ modifiers: ["Shift"] });
+    }
+    const gather = reopened.getByRole("button", { name: "New private canvas" });
+    await expect(gather).toContainText("2 linked widgets");
+    await gather.click();
+    await expect(source).toHaveCount(0);
+    await expect(recordName(reopened)).toContainText(revised);
+    await expect(screenshot.locator("img")).toBeVisible();
+    await expect(reopened.locator("[data-current-canvas] article[data-cv-id]")).toHaveCount(2);
+    await fit(reopened);
+    await widgetMenu(recordWidget(reopened), "Remove from canvas");
+    await expect(recordWidget(reopened)).toHaveCount(0);
+
+    // Settling the original doesn't take the record out of the Library.
     const firstTab = reopened
       .getByRole("navigation", { name: "Open canvases" })
       .getByRole("button", { name: canvas, exact: true });

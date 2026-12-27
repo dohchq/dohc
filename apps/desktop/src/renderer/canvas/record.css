@@ -67,7 +67,12 @@
   & [data-property] {
     grid-template-columns: clamp(82px, 31%, 136px) minmax(0, 1fr) !important;
     gap: 4px;
-    & > :first-child { gap: 6px; }
+    & > :first-child {
+      gap: 6px;
+      min-height: 32px;
+      height: auto;
+      & > span.truncate { white-space: normal; overflow-wrap: anywhere; }
+    }
     & [data-property-value] { overflow-wrap: anywhere; }
     & [data-cell-editor] { max-width: calc(100% + clamp(82px, 31cqi, 136px)) !important; }
   }

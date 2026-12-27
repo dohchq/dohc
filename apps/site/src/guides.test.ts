@@ -33,6 +33,8 @@ it("finds exact commands before pages mentioning them, including in long referen
 it("starts each canvas with the widget that creates its list", () => {
   for (const [slug, widget] of [
     ["my-corner", "Nightstand"],
+    ["wayfarer", "Wayfarer"],
+    ["shortlist", "Shortlist"],
     ["little-shop", "Print shelf"],
     ["family-supper", "Seating plan"],
   ]) {
