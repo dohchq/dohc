@@ -35,6 +35,41 @@ const source = {
   storedOn: "this-computer" as const,
 };
 
+function queuedEdit(sequence: number, update: Uint8Array): OwnerYDocOutboxEntry {
+  return {
+    sequence,
+    appendKey: `append-${sequence}`,
+    deliveryId: `delivery-${sequence}`,
+    updateDigest: sha256(update),
+    update,
+    byteLength: update.byteLength,
+    createdAtMs: 1_000 + sequence,
+  };
+}
+
+function recoveryFor(
+  baseUpdate: Uint8Array,
+  checkpoint: Uint8Array | null,
+  entries: OwnerYDocOutboxEntry[],
+  quarantineReason: string,
+): OwnerYDocOutboxRecovery {
+  return {
+    outboxId: "outbox",
+    binding,
+    baseUpdateDigest: sha256(baseUpdate),
+    baseUpdate,
+    checkpoint,
+    checkpointDigest: checkpoint === null ? null : sha256(checkpoint),
+    state: "quarantined",
+    pendingBytes: entries.reduce((sum, entry) => sum + entry.byteLength, 0),
+    oldestEntryAtMs: 1_001,
+    entries,
+    quarantineReason,
+    observedBinding: null,
+    retryDeliveryId: null,
+  };
+}
+
 function queue(
   count: number,
   accepted = 0,
@@ -52,37 +87,11 @@ function queue(
       checkpoint = Y.encodeStateAsUpdate(doc);
       continue;
     }
-    entries.push({
-      sequence,
-      appendKey: `append-${sequence}`,
-      deliveryId: `delivery-${sequence}`,
-      updateDigest: sha256(update),
-      update,
-      byteLength: update.byteLength,
-      createdAtMs: 1_000 + sequence,
-      ...attribution(sequence),
-    });
+    entries.push({ ...queuedEdit(sequence, update), ...attribution(sequence) });
   }
   const markdown = yDocToMarkdown(doc);
   doc.destroy();
-  return {
-    markdown,
-    recovery: {
-      outboxId: "outbox",
-      binding,
-      baseUpdateDigest: sha256(baseUpdate),
-      baseUpdate,
-      checkpoint,
-      checkpointDigest: checkpoint === null ? null : sha256(checkpoint),
-      state: "quarantined",
-      pendingBytes: entries.reduce((sum, entry) => sum + entry.byteLength, 0),
-      oldestEntryAtMs: 1_001,
-      entries,
-      quarantineReason: "capacity-refused",
-      observedBinding: null,
-      retryDeliveryId: null,
-    },
-  };
+  return { markdown, recovery: recoveryFor(baseUpdate, checkpoint, entries, "capacity-refused") };
 }
 
 async function workspace() {
@@ -313,65 +322,6 @@ it("keeps who wrote each edit: a declaration, a person, and the author a native 
   ]);
 });
 
-/**
- * A kept edit that conflicts with a change the server already accepted from
- * someone else. The person (client 1) and the other editor (client 2) both
- * start from the same note; the other editor's change is in the checkpoint.
- * Each of `mine` is one kept update. With `seen`, the other editor has the
- * kept updates before making its change, and keeps what it deletes, as an
- * editor with undo history does, or lets Yjs collect it.
- */
-function conflict(
-  mine: ((doc: Y.Doc) => void) | readonly ((doc: Y.Doc) => void)[],
-  theirs: (doc: Y.Doc) => void,
-  seen?: "kept" | "collected",
-): OwnerYDocOutboxRecovery {
-  const start = markdownToYDoc("# Plan\n\nStart here.\n\nKeep this.\n\n- [ ] tick me");
-  const baseUpdate = Y.encodeStateAsUpdate(start);
-  start.destroy();
-  const editor = (clientID: number, gc = false) => {
-    const doc = new Y.Doc({ gc });
-    doc.clientID = clientID;
-    Y.applyUpdate(doc, baseUpdate);
-    return doc;
-  };
-  const person = editor(1),
-    other = editor(2, seen === "collected");
-  const updates = (typeof mine === "function" ? [mine] : mine).map((edit) => {
-    const before = Y.encodeStateVector(person);
-    edit(person);
-    return Y.encodeStateAsUpdate(person, before);
-  });
-  if (seen !== undefined) for (const update of updates) Y.applyUpdate(other, update);
-  theirs(other);
-  const checkpoint = Y.encodeStateAsUpdate(other);
-  person.destroy();
-  other.destroy();
-  return {
-    outboxId: "outbox",
-    binding,
-    baseUpdateDigest: sha256(baseUpdate),
-    baseUpdate,
-    checkpoint,
-    checkpointDigest: sha256(checkpoint),
-    state: "quarantined",
-    pendingBytes: updates.reduce((total, update) => total + update.byteLength, 0),
-    oldestEntryAtMs: 1_001,
-    entries: updates.map((update, index) => ({
-      sequence: index + 1,
-      appendKey: `append-${index + 1}`,
-      deliveryId: `delivery-${index + 1}`,
-      updateDigest: sha256(update),
-      update,
-      byteLength: update.byteLength,
-      createdAtMs: 1_001 + index,
-    })),
-    quarantineReason: "invalid-update",
-    observedBinding: null,
-    retryDeliveryId: null,
-  };
-}
-
 it("keeps only the package for an old-format note, whose kept edits a copy can't list", async () => {
   const { writes } = await workspace();
   const start = oldFormatNote("Start here.");
@@ -385,31 +335,10 @@ it("keeps only the package for an old-format note, whose kept edits a copy can't
   text.insert(0, "Mine. ");
   const update = Y.encodeStateAsUpdate(person, before);
   other.getXmlFragment("body").delete(0, 1);
-  const recovery = conflict(
-    () => {},
-    () => {},
-  );
   const checkpoint = Y.encodeStateAsUpdate(other);
+  const recovery = recoveryFor(baseUpdate, checkpoint, [queuedEdit(1, update)], "invalid-update");
   const saved = await saveLiveRecoveryCopy(
-    liveRecoveryPackage(
-      {
-        ...recovery,
-        baseUpdate,
-        baseUpdateDigest: sha256(baseUpdate),
-        checkpoint,
-        checkpointDigest: sha256(checkpoint),
-        pendingBytes: update.byteLength,
-        entries: [
-          {
-            ...recovery.entries[0]!,
-            update,
-            updateDigest: sha256(update),
-            byteLength: update.byteLength,
-          },
-        ],
-      },
-      source,
-    ),
+    liveRecoveryPackage(recovery, source),
     writes,
     directDocumentProjection,
   );
