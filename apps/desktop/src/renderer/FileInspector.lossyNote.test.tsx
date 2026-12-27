@@ -9,7 +9,7 @@ import * as Y from "yjs";
 import { markdownToYDoc, yDocToMarkdown } from "@dohc/ydoc-projection";
 import { FileInspector } from "./FileInspector";
 import { pathAllows } from "./shell/pathAllows";
-import { DEFAULT_WORKSPACE_SETTINGS } from "../workspaces/workspaceSettings";
+import { inspectorBridge } from "./FileInspector.bridge-fixture";
 import type { DohcDesktopBridge } from "../ipc/bridgeContract";
 import { settleAfterUnmount } from "./FileInspector.draft-fixture";
 import { WorkspaceSessionProvider } from "./workspace/workspaceSession";
@@ -58,19 +58,10 @@ const WRITTEN = `${yDocToMarkdown(markdownToYDoc("# Plan\n\n- [ ] Book flights\n
 
 const sha = (text: string) => createHash("sha256").update(text).digest("hex");
 
-function bridgeFor(reads: Array<{ text: string; contentHash: string }>) {
-  let read = 0;
+function bridgeForLossyNote() {
   const bridgeMock = {
     platform: "linux" as const,
-    onWorkspaceActivity: vi.fn(() => () => undefined),
-    readWorkspaceText: vi.fn<DohcDesktopBridge["readWorkspaceText"]>(async () => ({
-      ...reads[Math.min(read++, reads.length - 1)]!,
-      truncated: false,
-    })),
-    writeWorkspaceText: vi.fn<DohcDesktopBridge["writeWorkspaceText"]>(async () => ({
-      status: "written",
-      contentHash: "f".repeat(64),
-    })),
+    ...inspectorBridge(LOSSY, { contentHash: sha(LOSSY), writtenHash: "f".repeat(64) }),
     openFileExternally: vi.fn(async () => undefined),
     listFileChats: vi.fn<DohcDesktopBridge["listFileChats"]>(async () => ({
       fileObjectId: "object-1",
@@ -78,15 +69,6 @@ function bridgeFor(reads: Array<{ text: string; contentHash: string }>) {
     })),
     listEngineMoments: vi.fn(async (): Promise<unknown> => ({ moments: [{ id: "moment-1" }] })),
     readEngineMoment: vi.fn(async (): Promise<unknown> => ({ moment: { afterText: LOSSY } })),
-    listWorkspaceFiles: vi.fn(async () => ({
-      files: [{ path: "a.md", kind: "file" }],
-      folders: [],
-    })),
-    readWorkspaceDatabase: vi.fn(async () => ({ tables: [] })),
-    getWorkspaceSettings: vi.fn(async () => ({
-      settings: DEFAULT_WORKSPACE_SETTINGS,
-      source: "default" as const,
-    })),
     openEngineYDocSession: vi.fn(
       async (_payload: {
         sessionId: string;
@@ -102,17 +84,10 @@ function bridgeFor(reads: Array<{ text: string; contentHash: string }>) {
         lineageGeneration: 1,
       }),
     ),
-    applyEngineYDocUpdate: vi.fn(async () => ({ accepted: true as const })),
-    closeEngineYDocSession: vi.fn(async () => undefined),
-    onEngineYDocRemoteUpdate: vi.fn(() => () => undefined),
-    onEngineYDocOwnerHandoff: () => () => undefined,
-    prepareEngineYDocOwnerHandoff: async () => undefined,
-    onEngineYDocLineageReplacement: vi.fn(() => () => undefined),
     acknowledgeEngineYDocLineageReplacement: vi.fn(async () => ({
       accepted: true as const,
       updates: [],
     })),
-    onEngineYDocSaveState: vi.fn(() => () => undefined),
     readHeldChange: vi.fn<DohcDesktopBridge["readHeldChange"]>(async () => ({ change: null })),
     onNoticesChanged: vi.fn(() => () => undefined),
   };
@@ -122,7 +97,7 @@ function bridgeFor(reads: Array<{ text: string; contentHash: string }>) {
 
 describe("a lossy note", () => {
   it("offers no Edit anyway in a received share, whose session drops the consent", async () => {
-    const bridge = bridgeFor([{ text: LOSSY, contentHash: sha(LOSSY) }]);
+    const bridge = bridgeForLossyNote();
     const user = userEvent.setup();
     render(
       <FileInspector
@@ -144,7 +119,7 @@ describe("a lossy note", () => {
   });
 
   it("warns before Edit anyway when History can't confirm the original, and opens the editor once the person confirms", async () => {
-    const bridge = bridgeFor([{ text: LOSSY, contentHash: sha(LOSSY) }]);
+    const bridge = bridgeForLossyNote();
     // History's latest moment holds older text than the person read.
     bridge.readEngineMoment.mockResolvedValue({ moment: { afterText: "# Older\n" } });
     // The session opens on the bytes the person read, so consent covers it.

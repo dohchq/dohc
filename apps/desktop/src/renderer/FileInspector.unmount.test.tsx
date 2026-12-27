@@ -68,11 +68,6 @@ async function settleUserEventAction<T>(pending: Promise<T>): Promise<T> {
   return pending;
 }
 
-// data-testid="markdown-editor" names the editing surface, and both editing
-// surfaces carry it: the source CodeMirror host in FileInspector and the
-// WYSIWYG ProseMirror div in MarkdownEditor. Wait for the CodeMirror host when
-// a test needs source mode. The test ids are pinned by e2e and must not change.
-
 // Typing arms an 800ms autosave, and unmounting (tab close, tab switch: the
 // inspector is keyed by the active tab) must not clear the timer without
 // flushing, which would silently drop the draft. The unmount cleanup must
@@ -101,7 +96,6 @@ describe("markdown editor unmount flush", () => {
       settings: DEFAULT_WORKSPACE_SETTINGS,
       source: "default" as const,
     })),
-    writeWorkspaceAsset: vi.fn<DohcDesktopBridge["writeWorkspaceAsset"]>(async () => undefined),
   };
 
   beforeEach(() => {
@@ -117,7 +111,6 @@ describe("markdown editor unmount flush", () => {
       status: "written",
       contentHash: TEST_CONTENT_HASH,
     });
-    bridgeMock.writeWorkspaceAsset.mockReset().mockResolvedValue(undefined);
     vi.stubGlobal("dohcDesktop", bridgeMock);
   });
 

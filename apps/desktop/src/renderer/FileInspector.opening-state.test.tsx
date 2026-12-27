@@ -3,24 +3,18 @@ import { setupFileInspectorTests } from "./FileInspector.environment-fixture";
 import { act, cleanup, fireEvent, render, screen, waitFor } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import * as Y from "yjs";
-import { markdownToYDoc } from "@dohc/ydoc-projection";
+import { deferred } from "../testing/deferred";
 import { FileInspector } from "./FileInspector";
 import { NO_REFRESH_CAUSES } from "./refreshCauses";
-import { DEFAULT_WORKSPACE_SETTINGS } from "../workspaces/workspaceSettings";
+import { heldOpenBridge } from "./FileInspector.bridge-fixture";
 import { resetOrphanedDrafts } from "./orphanedDrafts";
-import type { DohcDesktopBridge } from "../ipc/bridgeContract";
 import {
   ONE_FRAME_MS,
   advanceAutosaveDebounce,
   useAutoAdvancingFakeTimers,
   stubEditorGlobals,
 } from "./FileInspector.editor-fixture";
-import {
-  settleAfterUnmount,
-  resetOrphanedDraftsAndSettle,
-  TEST_CONTENT_HASH,
-} from "./FileInspector.draft-fixture";
+import { settleAfterUnmount, resetOrphanedDraftsAndSettle } from "./FileInspector.draft-fixture";
 import { hasPendingEditorDrafts, settlePendingEditorDrafts } from "./pendingEditorDrafts";
 
 setupFileInspectorTests();
@@ -28,67 +22,8 @@ setupFileInspectorTests();
 describe("markdown document opening state", () => {
   const DOC_MARKDOWN = "# Plan\n\nBase paragraph.\n";
 
-  function makeHeldOpenBridge() {
-    const serverDoc = markdownToYDoc(DOC_MARKDOWN);
-    let settle: ((available: boolean) => void) | null = null;
-    const bridgeMock = {
-      platform: "linux" as const,
-      onWorkspaceActivity: vi.fn(() => () => undefined),
-      readWorkspaceText: vi.fn<DohcDesktopBridge["readWorkspaceText"]>(async () => ({
-        text: DOC_MARKDOWN,
-        truncated: false,
-        contentHash: TEST_CONTENT_HASH,
-      })),
-      writeWorkspaceText: vi.fn<DohcDesktopBridge["writeWorkspaceText"]>(async () => ({
-        status: "written",
-        contentHash: TEST_CONTENT_HASH,
-      })),
-      listWorkspaceFiles: vi.fn(async () => ({
-        files: [{ path: "a.md", kind: "file" }],
-        folders: [],
-      })),
-      readWorkspaceDatabase: vi.fn(async () => ({ tables: [] })),
-      getWorkspaceSettings: vi.fn(async () => ({
-        settings: DEFAULT_WORKSPACE_SETTINGS,
-        source: "default" as const,
-      })),
-      openEngineYDocSession: vi.fn(
-        (_payload: { sessionId: string }) =>
-          new Promise<{
-            available: boolean;
-            initialUpdate?: Uint8Array;
-            lineageGeneration?: number;
-            documentUnavailable?: boolean;
-          }>((resolve) => {
-            settle = (available) =>
-              resolve(
-                available
-                  ? {
-                      available: true,
-                      initialUpdate: Y.encodeStateAsUpdate(serverDoc),
-                      lineageGeneration: 1,
-                    }
-                  : { available: false },
-              );
-          }),
-      ),
-      applyEngineYDocUpdate: vi.fn(async () => ({ accepted: true as const })),
-      closeEngineYDocSession: vi.fn(async () => undefined),
-      onEngineYDocRemoteUpdate: vi.fn(() => () => undefined),
-      onEngineYDocOwnerHandoff: () => () => undefined,
-      prepareEngineYDocOwnerHandoff: async () => undefined,
-      onEngineYDocLineageReplacement: vi.fn(() => () => undefined),
-      onEngineYDocSaveState: vi.fn(() => () => undefined),
-    };
-    return {
-      bridgeMock,
-      bind: () => act(() => settle?.(true)),
-      answerNotEngineBacked: () => act(() => settle?.(false)),
-    };
-  }
-
-  async function renderLegacyMarkdown(bridge: ReturnType<typeof makeHeldOpenBridge>) {
-    vi.stubGlobal("dohcDesktop", bridge.bridgeMock);
+  async function renderLegacyMarkdown(held: ReturnType<typeof heldOpenBridge>) {
+    vi.stubGlobal("dohcDesktop", held.bridge);
     const view = render(
       <FileInspector
         workspaceId="ws-1"
@@ -96,8 +31,8 @@ describe("markdown document opening state", () => {
         refreshCauses={{ ...NO_REFRESH_CAUSES, version: 1 }}
       />,
     );
-    await waitFor(() => expect(bridge.bridgeMock.openEngineYDocSession).toHaveBeenCalledTimes(1));
-    bridge.answerNotEngineBacked();
+    await waitFor(() => expect(held.bridge.openEngineYDocSession).toHaveBeenCalledTimes(1));
+    held.answerNotEngineBacked();
     await waitFor(() => expect(screen.queryByTestId("markdown-open-state")).toBeNull());
     return view;
   }
@@ -122,8 +57,6 @@ describe("markdown document opening state", () => {
 
   async function attemptToType(user: ReturnType<typeof userEvent.setup>) {
     await user.click(screen.getByTestId("markdown-edit-toggle"));
-    // Whichever surface the click produced — the mutation below produces the
-    // editable ones, which is the point.
     const textarea = screen.queryByTestId("markdown-editor");
     if (textarea) await user.type(textarea, "Draft!");
     const title = screen.queryByTestId("page-title");
@@ -135,16 +68,13 @@ describe("markdown document opening state", () => {
   it("refuses every disk write while the open is held, then takes the keystroke into the bound session", async () => {
     useAutoAdvancingFakeTimers();
     const user = userEvent.setup();
-    const { bridgeMock, bind } = makeHeldOpenBridge();
+    const { bridge: bridgeMock, bind } = heldOpenBridge(DOC_MARKDOWN);
     vi.stubGlobal("dohcDesktop", bridgeMock);
     render(<FileInspector workspaceId="ws-1" path="a.md" />);
     await screen.findByTestId("view-markdown");
 
     await attemptToType(user);
-    expect(
-      bridgeMock.writeWorkspaceText.mock.calls,
-      "`const opening = false` in MarkdownView. The plain editor renders during the held open, the edit toggle is live, and this typing lands `writeWorkspaceText({ text: '…Base paragraph.\\nDraft!' })` — the write the binding session never sees. Asserted first so the mutation fails here, on the phantom write, not on the missing chip.",
-    ).toEqual([]);
+    expect(bridgeMock.writeWorkspaceText.mock.calls).toEqual([]);
 
     expect(screen.getByTestId("markdown-open-state").textContent).toBe("Opening…");
     await waitFor(() =>
@@ -153,16 +83,7 @@ describe("markdown document opening state", () => {
     expect(screen.getByTestId("markdown-edit-toggle").getAttribute("aria-disabled")).toBe("true");
     expect((screen.getByTestId("page-title") as HTMLTextAreaElement).readOnly).toBe(true);
 
-    // The open answers: the session is live, and the same keystroke now goes
-    // through it (the title is frontmatter in the canonical Y.Doc) instead of
-    // to disk.
-    // `settle` is created inside the openEngineYDocSession executor, but
-    // `opening` is derived during render (in the `useEngineDoc` hook), so
-    // markdown-open-state is in the DOM one commit before the bridge is ever
-    // called. Resolving on that element and then calling settle?.(…) can
-    // silently no-op, and the test burns its whole window waiting for a state
-    // nobody moved, the same trap as the source toggle below.
-    // Wait for the call that creates settle; never optional-chain it away.
+    // The opening indicator renders before the bridge creates the pending request.
     await waitFor(() => expect(bridgeMock.openEngineYDocSession).toHaveBeenCalledTimes(1));
     bind();
     await screen.findByTestId("markdown-source-toggle");
@@ -175,65 +96,55 @@ describe("markdown document opening state", () => {
     // ONE_FRAME_MS below stays far under the debounce, so firing it cannot
     // itself issue a save.
     useAutoAdvancingFakeTimers();
-    try {
-      const user = userEvent.setup({ advanceTimers: vi.advanceTimersByTime });
-      const bridge = makeHeldOpenBridge();
-      const initialHash = "4".repeat(64);
-      const externalHash = "5".repeat(64);
-      const externalBody = "# External\n\nChanged elsewhere.\n";
-      bridge.bridgeMock.readWorkspaceText
-        .mockResolvedValueOnce({
-          text: DOC_MARKDOWN,
-          truncated: false,
-          contentHash: initialHash,
-        })
-        .mockResolvedValue({
-          text: externalBody,
-          truncated: false,
-          contentHash: externalHash,
-        });
-      let resolveConflict!: () => void;
-      const heldConflict = new Promise<{
-        status: "conflict";
-        currentContentHash: string;
-      }>((resolve) => {
-        resolveConflict = () => resolve({ status: "conflict", currentContentHash: externalHash });
+    const user = userEvent.setup({ advanceTimers: vi.advanceTimersByTime });
+    const held = heldOpenBridge(DOC_MARKDOWN);
+    const initialHash = "4".repeat(64);
+    const externalHash = "5".repeat(64);
+    const externalBody = "# External\n\nChanged elsewhere.\n";
+    held.bridge.readWorkspaceText
+      .mockResolvedValueOnce({
+        text: DOC_MARKDOWN,
+        truncated: false,
+        contentHash: initialHash,
+      })
+      .mockResolvedValue({
+        text: externalBody,
+        truncated: false,
+        contentHash: externalHash,
       });
-      bridge.bridgeMock.writeWorkspaceText.mockImplementationOnce(() => heldConflict);
-      await renderLegacyMarkdown(bridge);
-      const editor = await screen.findByTestId("markdown-editor");
-      expect(editor.classList.contains("dohc-code-editor")).toBe(false);
+    const conflict = deferred<{ status: "conflict"; currentContentHash: string }>();
+    held.bridge.writeWorkspaceText.mockImplementationOnce(() => conflict.promise);
+    await renderLegacyMarkdown(held);
+    const editor = await screen.findByTestId("markdown-editor");
+    expect(editor.classList.contains("dohc-code-editor")).toBe(false);
 
-      await user.type(editor, "L1");
-      await act(async () => {
-        await vi.advanceTimersByTimeAsync(ONE_FRAME_MS);
-      });
-      await waitFor(() =>
-        expect(screen.getByTestId("markdown-save-state").dataset.state).toBe("saving"),
-      );
-      await waitFor(() => expect(hasPendingEditorDrafts()).toBe(true));
-      const firstFlush = settlePendingEditorDrafts();
-      await waitFor(() => expect(bridge.bridgeMock.writeWorkspaceText).toHaveBeenCalledTimes(1));
-      const firstIssuedBody = bridge.bridgeMock.writeWorkspaceText.mock.calls[0]?.[0].text;
-      expect(firstIssuedBody).toContain("L1");
+    await user.type(editor, "L1");
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(ONE_FRAME_MS);
+    });
+    await waitFor(() =>
+      expect(screen.getByTestId("markdown-save-state").dataset.state).toBe("saving"),
+    );
+    await waitFor(() => expect(hasPendingEditorDrafts()).toBe(true));
+    const firstFlush = settlePendingEditorDrafts();
+    await waitFor(() => expect(held.bridge.writeWorkspaceText).toHaveBeenCalledTimes(1));
+    const firstIssuedBody = held.bridge.writeWorkspaceText.mock.calls[0]?.[0].text;
+    expect(firstIssuedBody).toContain("L1");
 
-      await user.type(editor, "L2");
-      expect(editor.textContent).toBe("L1PlanBase paragraph.L2");
-      const newestLocalBody = firstIssuedBody.replace("Base paragraph.", "Base paragraph.L2");
-      await act(async () => {
-        resolveConflict();
-        await heldConflict;
-        await firstFlush.catch(() => undefined);
-      });
+    await user.type(editor, "L2");
+    expect(editor.textContent).toBe("L1PlanBase paragraph.L2");
+    const newestLocalBody = firstIssuedBody.replace("Base paragraph.", "Base paragraph.L2");
+    await act(async () => {
+      conflict.resolve({ status: "conflict", currentContentHash: externalHash });
+      await conflict.promise;
+      await firstFlush.catch(() => undefined);
+    });
 
-      await screen.findByText("Changed elsewhere.");
-      await screen.findByTestId("orphaned-draft-notice");
-      fireEvent.click(screen.getByTestId("orphaned-draft-copy"));
-      await waitFor(async () => expect(await navigator.clipboard.readText()).toBe(newestLocalBody));
-      expect((await screen.findByTestId("markdown-editor")).textContent).not.toContain("L2");
-      expect(bridge.bridgeMock.writeWorkspaceText).toHaveBeenCalledTimes(1);
-    } finally {
-      vi.useRealTimers();
-    }
+    await screen.findByText("Changed elsewhere.");
+    await screen.findByTestId("orphaned-draft-notice");
+    fireEvent.click(screen.getByTestId("orphaned-draft-copy"));
+    await waitFor(async () => expect(await navigator.clipboard.readText()).toBe(newestLocalBody));
+    expect((await screen.findByTestId("markdown-editor")).textContent).not.toContain("L2");
+    expect(held.bridge.writeWorkspaceText).toHaveBeenCalledTimes(1);
   });
 });

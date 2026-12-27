@@ -1,78 +1,24 @@
 // @vitest-environment jsdom
 import { setupFileInspectorTests } from "./FileInspector.environment-fixture";
-import { act, cleanup, fireEvent, render, screen, waitFor } from "@testing-library/react";
+import { cleanup, fireEvent, render, screen, waitFor } from "@testing-library/react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import * as Y from "yjs";
-import { markdownToYDoc } from "@dohc/ydoc-projection";
 import { FileInspector } from "./FileInspector";
 import { NO_REFRESH_CAUSES } from "./refreshCauses";
-import { DEFAULT_WORKSPACE_SETTINGS } from "../workspaces/workspaceSettings";
+import { heldOpenBridge } from "./FileInspector.bridge-fixture";
 import { resetOrphanedDrafts } from "./orphanedDrafts";
-import type { DohcDesktopBridge } from "../ipc/bridgeContract";
 import { stubEditorGlobals } from "./FileInspector.editor-fixture";
-import {
-  resetOrphanedDraftsAndSettle,
-  settleAfterUnmount,
-  TEST_CONTENT_HASH,
-} from "./FileInspector.draft-fixture";
+import { resetOrphanedDraftsAndSettle, settleAfterUnmount } from "./FileInspector.draft-fixture";
 
 setupFileInspectorTests();
 
 const NOTE = "# Plan\n\nBase paragraph.\n";
-
-function heldOpenBridge() {
-  let bind = () => {};
-  const bridge = {
-    platform: "linux" as const,
-    onWorkspaceActivity: vi.fn(() => () => undefined),
-    readWorkspaceText: vi.fn<DohcDesktopBridge["readWorkspaceText"]>(async () => ({
-      text: NOTE,
-      truncated: false,
-      contentHash: TEST_CONTENT_HASH,
-    })),
-    writeWorkspaceText: vi.fn<DohcDesktopBridge["writeWorkspaceText"]>(async () => ({
-      status: "written",
-      contentHash: TEST_CONTENT_HASH,
-    })),
-    listWorkspaceFiles: vi.fn(async () => ({
-      files: [{ path: "a.md", kind: "file" }],
-      folders: [],
-    })),
-    readWorkspaceDatabase: vi.fn(async () => ({ tables: [] })),
-    getWorkspaceSettings: vi.fn(async () => ({
-      settings: DEFAULT_WORKSPACE_SETTINGS,
-      source: "default" as const,
-    })),
-    openEngineYDocSession: vi.fn(
-      () =>
-        new Promise<{ available: boolean; initialUpdate?: Uint8Array; lineageGeneration?: number }>(
-          (resolve) => {
-            bind = () =>
-              resolve({
-                available: true,
-                initialUpdate: Y.encodeStateAsUpdate(markdownToYDoc(NOTE)),
-                lineageGeneration: 1,
-              });
-          },
-        ),
-    ),
-    applyEngineYDocUpdate: vi.fn(async () => ({ accepted: true as const })),
-    closeEngineYDocSession: vi.fn(async () => undefined),
-    onEngineYDocRemoteUpdate: vi.fn(() => () => undefined),
-    onEngineYDocOwnerHandoff: () => () => undefined,
-    prepareEngineYDocOwnerHandoff: async () => undefined,
-    onEngineYDocLineageReplacement: vi.fn(() => () => undefined),
-    onEngineYDocSaveState: vi.fn(() => () => undefined),
-  };
-  return { bridge, bind: () => act(() => bind()) };
-}
 
 function typeOnPage(keys: string[]) {
   for (const key of keys) fireEvent.keyDown(document.body, { key });
 }
 
 async function openHeld(engineVersionKey = 1) {
-  const held = heldOpenBridge();
+  const held = heldOpenBridge(NOTE);
   vi.stubGlobal("dohcDesktop", held.bridge);
   const view = render(
     <FileInspector

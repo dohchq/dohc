@@ -6,8 +6,7 @@ import * as Y from "yjs";
 import { markdownToYDoc } from "@dohc/ydoc-projection";
 import { markdownVerdict } from "@dohc/ydoc-projection/lossy-markdown";
 import { FileInspector } from "./FileInspector";
-import { DEFAULT_WORKSPACE_SETTINGS } from "../workspaces/workspaceSettings";
-import type { DohcDesktopBridge } from "../ipc/bridgeContract";
+import { inspectorBridge } from "./FileInspector.bridge-fixture";
 import { settleAfterUnmount } from "./FileInspector.draft-fixture";
 
 // These tests need a note past the WYSIWYG limit, not the limit itself. A
@@ -68,28 +67,10 @@ const LARGE_LOSSY = `# Notes\n\n1. Run this:\n\n   ![step](/docs/step.png)\n\n2.
 function bridgeFor(text: string, engine: "record" | "no-record") {
   const bridgeMock = {
     platform: "linux" as const,
-    onWorkspaceActivity: vi.fn(() => () => undefined),
+    ...inspectorBridge(text, { writtenHash: "f".repeat(64) }),
     readHeldChange: vi.fn(async () => ({ change: null })),
     onNoticesChanged: vi.fn(() => () => undefined),
-    readWorkspaceText: vi.fn<DohcDesktopBridge["readWorkspaceText"]>(async () => ({
-      text,
-      truncated: false,
-      contentHash: "a".repeat(64),
-    })),
-    writeWorkspaceText: vi.fn<DohcDesktopBridge["writeWorkspaceText"]>(async () => ({
-      status: "written",
-      contentHash: "f".repeat(64),
-    })),
     openFileExternally: vi.fn(async () => undefined),
-    listWorkspaceFiles: vi.fn(async () => ({
-      files: [{ path: "a.md", kind: "file" }],
-      folders: [],
-    })),
-    readWorkspaceDatabase: vi.fn(async () => ({ tables: [] })),
-    getWorkspaceSettings: vi.fn(async () => ({
-      settings: DEFAULT_WORKSPACE_SETTINGS,
-      source: "default" as const,
-    })),
     // With no record, the engine refuses the seed and the note has no session.
     openEngineYDocSession: vi.fn(async () =>
       engine === "no-record"
@@ -100,13 +81,6 @@ function bridgeFor(text: string, engine: "record" | "no-record") {
             lineageGeneration: 1,
           },
     ),
-    applyEngineYDocUpdate: vi.fn(async () => ({ accepted: true as const })),
-    closeEngineYDocSession: vi.fn(async () => undefined),
-    onEngineYDocRemoteUpdate: vi.fn(() => () => undefined),
-    onEngineYDocOwnerHandoff: () => () => undefined,
-    prepareEngineYDocOwnerHandoff: async () => undefined,
-    onEngineYDocLineageReplacement: vi.fn(() => () => undefined),
-    onEngineYDocSaveState: vi.fn(() => () => undefined),
   };
   vi.stubGlobal("dohcDesktop", bridgeMock);
   return bridgeMock;
