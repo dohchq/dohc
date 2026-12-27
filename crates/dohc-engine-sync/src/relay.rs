@@ -12401,8 +12401,9 @@ mod wave2_relay_tests {
         }
     }
     struct TypedPull {
-        _scratch: ScratchDir,
+        // Close SQLite before removing its directory on Windows.
         store: EngineStore,
+        _scratch: ScratchDir,
         ops: Vec<ReplicationEnvelope>,
         blobs: HashMap<String, Vec<u8>>,
         /// The most blobs that the first answer of a fetch has.
@@ -12426,8 +12427,8 @@ mod wave2_relay_tests {
             )
             .unwrap();
             let mut pull = Self {
-                _scratch: scratch,
                 store,
+                _scratch: scratch,
                 ops: Vec::new(),
                 blobs: HashMap::new(),
                 first_answer: MAX_BLOB_DOWNLOAD_BATCH,
