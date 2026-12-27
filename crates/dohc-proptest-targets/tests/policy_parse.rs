@@ -18,20 +18,12 @@ fn arbitrary_text() -> impl Strategy<Value = String> {
 }
 
 proptest! {
-    // `ProptestConfig::default()` is 256 cases and honors the standard
-    // `PROPTEST_CASES` env var. `with_cases(256)` would pin the count and
-    // ignore the env var.
-    #![proptest_config(ProptestConfig::default())]
-
     /// Validation, matching, and path-floor classification are total for
     /// arbitrary strings. Matching is exercised even for rejected globs.
     #[test]
     fn arbitrary_globs_and_paths_are_total(pattern in arbitrary_text(), path in arbitrary_text()) {
-        let validation = validate_policy_glob(&pattern);
+        let _ = validate_policy_glob(&pattern);
         let _ = policy_glob_matches(&pattern, &path);
-        if validation.is_ok() {
-            let _ = policy_glob_matches(&pattern, &path);
-        }
         let _ = classify_engine_file_path(&path);
     }
 }

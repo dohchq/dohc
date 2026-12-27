@@ -6,35 +6,9 @@ use dohc_engine_sync::{
     ApplyDisposition, ApplyOutcome, MAX_PAYLOAD_JSON_BYTES, MAX_WIRE_INTEGER, ReplicationEnvelope,
     SyncError, apply_envelope_with, apply_secret_envelope,
 };
-use dohc_engine_testkit::{ScratchDir, engine_db_path};
+use dohc_engine_testkit::{ScratchDir, open_store};
 use proptest::prelude::*;
-use std::sync::OnceLock;
 use std::sync::atomic::{AtomicUsize, Ordering};
-
-fn store() -> (ScratchDir, EngineStore) {
-    let scratch = ScratchDir::new().expect("scratch");
-    let path = engine_db_path(&scratch).expect("db path");
-    let store = EngineStore::open(&path, 1_000).expect("open");
-    (scratch, store)
-}
-
-fn copied_empty_store() -> (ScratchDir, EngineStore) {
-    // Generated envelopes vary the input, not schema creation. Each case still
-    // opens its own real database; only the closed, empty schema is shared.
-    static IMAGE: OnceLock<Vec<u8>> = OnceLock::new();
-    let bytes = IMAGE.get_or_init(|| {
-        let (_scratch, engine) = store();
-        let path = engine.database_path().to_path_buf();
-        drop(engine);
-        assert!(!path.with_file_name("engine.db-wal").exists());
-        std::fs::read(path).expect("read closed empty database")
-    });
-    let scratch = ScratchDir::new().expect("scratch");
-    let path = engine_db_path(&scratch).expect("db path");
-    std::fs::write(&path, bytes).expect("copy empty database");
-    let engine = EngineStore::open(&path, 1_000).expect("open copied database");
-    (scratch, engine)
-}
 
 /// Whether `envelope`'s scalar fields satisfy `ReplicationEnvelope::validate`
 /// -- reimplemented ONLY for the parts of `validate` that are public
@@ -121,7 +95,7 @@ fn secret_fixture(
     iv: &[u8; SECRET_IV_BYTES],
     tag: &[u8; SECRET_TAG_BYTES],
 ) -> (ScratchDir, EngineStore, ReplicationEnvelope) {
-    let (scratch, mut engine) = copied_empty_store();
+    let (scratch, _, mut engine) = open_store();
     let seeded = engine
         .write_with(&NoFaults, |tx| -> Result<(), StorageError> {
             tx.execute(
@@ -337,7 +311,7 @@ fn serialized_payload_boundary_is_enforced_before_mutation() {
             );
             let envelope = valid_envelope(serde_json::json!(text));
             assert_eq!(serde_json::to_vec(&envelope.payload).unwrap().len(), bytes);
-            let (_scratch, mut engine) = copied_empty_store();
+            let (_scratch, _, mut engine) = open_store();
             let calls = AtomicUsize::new(0);
             let result = apply_envelope_with(&mut engine, &envelope, &NoFaults, |_, _| {
                 calls.fetch_add(1, Ordering::SeqCst);
@@ -360,20 +334,13 @@ fn serialized_payload_boundary_is_enforced_before_mutation() {
 }
 
 proptest! {
-    // 32 cases keeps the gate fast; set `PROPTEST_CASES` for a larger run.
-    #![proptest_config(ProptestConfig {
-        cases: std::env::var("PROPTEST_CASES")
-            .ok()
-            .and_then(|cases| cases.parse().ok())
-            .unwrap_or(32),
-        ..ProptestConfig::default()
-    })]
+    #![proptest_config(crate::store_config())]
 
     #[test]
     fn structurally_random_envelopes_fail_closed_before_any_mutation(
         envelope in arbitrary_envelope(),
     ) {
-        let (_scratch, mut engine) = copied_empty_store();
+        let (_scratch, _, mut engine) = open_store();
         let mutation_ran = AtomicUsize::new(0);
         let result = apply_envelope_with(&mut engine, &envelope, &NoFaults, |_tx, _envelope| {
             mutation_ran.fetch_add(1, Ordering::SeqCst);

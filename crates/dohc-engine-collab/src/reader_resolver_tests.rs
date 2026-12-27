@@ -1,6 +1,7 @@
 use super::*;
 use crate::ContentKind;
 use base64::{engine::general_purpose::STANDARD, Engine as _};
+pub(crate) use dohc_engine_testkit::block_on as run;
 use serde_json::Value;
 
 fn fixture() -> (Connection, DocKey, Ydoc, String, ReaderResolver) {
@@ -153,21 +154,6 @@ fn pending(result: Result<Option<String>, CollabError>) -> Arc<PendingProof> {
     match result {
         Err(CollabError::MarkdownReaderPending(p)) => p,
         other => panic!("{other:?}"),
-    }
-}
-
-pub(crate) fn run(future: impl std::future::Future<Output = ()>) {
-    struct Wake(std::thread::Thread);
-    impl std::task::Wake for Wake {
-        fn wake(self: Arc<Self>) {
-            self.0.unpark();
-        }
-    }
-    let waker = std::task::Waker::from(Arc::new(Wake(std::thread::current())));
-    let mut context = std::task::Context::from_waker(&waker);
-    let mut future = std::pin::pin!(future);
-    while future.as_mut().poll(&mut context).is_pending() {
-        std::thread::park();
     }
 }
 

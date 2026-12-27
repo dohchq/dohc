@@ -10,3 +10,12 @@ mod protocol_framing;
 mod replication_envelope;
 #[path = "ydoc_update.rs"]
 mod ydoc_update;
+
+/// Keep database-backed properties small unless the caller requests a larger run.
+fn store_config() -> proptest::test_runner::Config {
+    let cases = std::env::var("PROPTEST_CASES")
+        .ok()
+        .and_then(|cases| cases.parse().ok())
+        .unwrap_or(32);
+    proptest::test_runner::Config::with_cases(cases)
+}

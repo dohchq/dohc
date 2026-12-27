@@ -214,11 +214,6 @@ fn structured_update(kind: u8, script: &[u8], depth: usize) -> Vec<u8> {
 }
 
 proptest! {
-    // Default case count (256, like `replication_envelope.rs`) so the required
-    // `cargo test --workspace` gate stays fast. `ProptestConfig::default()`
-    // honors the standard `PROPTEST_CASES` env var for larger runs.
-    #![proptest_config(ProptestConfig::default())]
-
     /// Structure-aware never-abort: valid-outer-frame updates whose CONTENT is a
     /// generator-built `Any` reaching every numeric variant, (in)valid-UTF-8
     /// strings, deep nested arrays/maps, AND sub-document options -- exactly the

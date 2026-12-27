@@ -8,6 +8,20 @@ use std::path::{Path, PathBuf};
 
 pub use dohc_test_scratch::ScratchDir;
 
+/// Copy a closed workspace into an empty scratch directory.
+pub fn copy_tree(from: &Path, to: &Path) {
+    for entry in std::fs::read_dir(from).unwrap() {
+        let entry = entry.unwrap();
+        let target = to.join(entry.file_name());
+        if entry.file_type().unwrap().is_dir() {
+            std::fs::create_dir(&target).unwrap();
+            copy_tree(&entry.path(), &target);
+        } else {
+            std::fs::copy(entry.path(), target).unwrap();
+        }
+    }
+}
+
 /// The canonical engine-db location under a workspace root
 /// (`.dohc/engine/engine.db`). The parent directories are created so the
 /// path is ready for [`dohc_engine_storage::EngineStore::open`] and for
