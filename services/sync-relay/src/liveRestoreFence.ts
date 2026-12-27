@@ -1,3 +1,4 @@
+import { SHA256_HEX_PATTERN } from "@dohc/security-contract/wire-patterns";
 import { isDeepStrictEqual } from "node:util";
 import {
   parseLiveObjectBinding,
@@ -118,7 +119,7 @@ export function parseNativeRestoreCancellationReceipt(
     operation = fence.operation;
   if (
     typeof endpoint.historyEvidenceDigest !== "string" ||
-    !/^[0-9a-f]{64}$/.test(endpoint.historyEvidenceDigest) ||
+    !SHA256_HEX_PATTERN.test(endpoint.historyEvidenceDigest) ||
     !isDeepStrictEqual(binding, {
       ...operation.oldBinding,
       restoreFenceGeneration: operation.newFence,

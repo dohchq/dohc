@@ -1,3 +1,4 @@
+import { untilAborted } from "./untilAborted.js";
 import { liveDocumentFrom, liveDocumentId } from "./liveDocumentKey.js";
 import { LiveConnectionLimitError } from "@dohc/live-session-contract/live-connection";
 import type { StorageContext } from "./storage/context.js";
@@ -234,18 +235,7 @@ function reportLiveSubmit(
  */
 export type PersonalFreshRead = () => Promise<unknown>;
 
-/**
- * Waits for a read until `signal` aborts. Other callers may share the read,
- * so a closing session stops waiting for it rather than cancelling it.
- */
-export function untilAborted<T>(read: Promise<T>, signal: AbortSignal): Promise<T> {
-  return new Promise<T>((resolve, reject) => {
-    const abort = () => reject(signal.reason);
-    signal.addEventListener("abort", abort, { once: true });
-    void read.then(resolve, reject).finally(() => signal.removeEventListener("abort", abort));
-    if (signal.aborted) abort();
-  });
-}
+export { untilAborted };
 
 /**
  * One check per note at a time. A save checked beside another save of the same
