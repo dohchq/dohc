@@ -21,12 +21,7 @@ import {
 } from "@dohc/ydoc-projection/table-row-heights";
 import { assertSupportedListMarkdown } from "@dohc/ydoc-projection/list-markdown";
 import { activateLinkHref, type WorkspaceLinkTarget } from "../linkActivation";
-import {
-  BLOCKED_IMAGE_SRC,
-  isWorkspaceRelativeSrc,
-  resolveWorkspaceImageSrc,
-  type ImageSrcContext,
-} from "../editor/imageSrc";
+import { resolveWorkspaceImageSrc, type ImageSrcContext } from "../editor/imageSrc";
 import { numberColumns, OBJECT } from "../editor/tableNumbers";
 import { MARKDOWN_COMPONENTS } from "./markdownComponents";
 import { MarkdownVisualContext } from "./VisualBlock";
@@ -221,22 +216,10 @@ const ForceExternalLinkConfirm = createContext(false);
 
 const ReadOnlyImageContext = createContext<ImageSrcContext | null>(null);
 
-function resolveReadOnlyImageSrc(imageContext: ImageSrcContext, raw: string): string {
-  if (!isWorkspaceRelativeSrc(raw)) return resolveWorkspaceImageSrc(imageContext, raw);
-  let decoded = raw;
-  try {
-    decoded = decodeURIComponent(raw);
-  } catch {
-    decoded = raw;
-  }
-  if (!isWorkspaceRelativeSrc(decoded)) return BLOCKED_IMAGE_SRC;
-  return resolveWorkspaceImageSrc(imageContext, decoded);
-}
-
 function ReadOnlyImage({ src, alt, title, ...rest }: React.ImgHTMLAttributes<HTMLImageElement>) {
   const imageContext = useContext(ReadOnlyImageContext);
   const raw = typeof src === "string" ? src : "";
-  const resolved = imageContext ? resolveReadOnlyImageSrc(imageContext, raw) : raw;
+  const resolved = imageContext ? resolveWorkspaceImageSrc(imageContext, raw) : raw;
   return (
     <img {...rest} src={resolved.length > 0 ? resolved : undefined} alt={alt ?? ""} title={title} />
   );
