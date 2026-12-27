@@ -52,11 +52,7 @@ pub(crate) fn backfill_enrolment_window_in_tx(
     backfill_versions(tx, workspace_id)?;
     crate::live_audit::enrollment::queue_history_in_tx(tx, workspace_id)?;
     let sharing_declined = if !crate::live_audit::enrollment::pending_in_tx(tx, workspace_id)? {
-        backfill_scene_assets(tx, workspace_id)?;
-        let declined = originate_unclaimed_ydoc_bases_in_tx(tx, workspace_id, leases, now_ms)?;
-        export_covered_heads_in_tx(tx, workspace_id)?;
-        backfill_moments_and_conflict_bundles(tx, workspace_id)?;
-        declined
+        finish_live_history_enrolment_in_tx(tx, workspace_id, leases, now_ms)?
     } else {
         Vec::new()
     };
@@ -77,6 +73,19 @@ pub(crate) fn finish_live_history_enrolment_in_tx(
     Ok(declined)
 }
 
+// A refused import does not cover a local moment. Preserve each query's
+// use of unary + to remove column affinity when matching the JSON index.
+macro_rules! unjournaled_moment {
+    ($workspace:literal, $moment:literal) => {
+        concat!(
+            " AND NOT EXISTS (SELECT 1 FROM replication_log r WHERE r.workspace_id=", $workspace,
+            " AND r.op_kind='moment.append' AND json_extract(r.payload_json,'$.momentId')=", $moment,
+            " AND (r.imported=0 OR NOT EXISTS (SELECT 1 FROM replication_pending_refusals p \
+               WHERE p.workspace_id=r.workspace_id AND p.origin_id=r.origin_id AND p.origin_seq=r.origin_seq))) "
+        )
+    };
+}
+
 /// A Sketch's images are written with the Sketch's own origin, but no Y.Doc
 /// carries their bytes. They go before the Sketches that show them, so a
 /// receiver never reads a Sketch whose image it was not sent.
@@ -92,15 +101,9 @@ fn backfill_scene_assets(tx: &Transaction<'_>, workspace_id: &str) -> Result<(),
                  WHERE d.workspace_id=m.workspace_id AND d.version_id=m.version_id \
                    AND d.object_id=m.object_id) \
                AND NOT EXISTS (SELECT 1 FROM replication_pending_conflict_moments p \
-                 WHERE p.workspace_id=m.workspace_id AND p.moment_id=m.moment_id) \
-               AND NOT EXISTS (SELECT 1 FROM replication_log r \
-                 WHERE r.workspace_id=?1 AND r.op_kind='moment.append' \
-                   AND json_extract(r.payload_json,'$.momentId')=m.moment_id \
-                   AND (r.imported=0 OR NOT EXISTS ( \
-                     SELECT 1 FROM replication_pending_refusals p \
-                     WHERE p.workspace_id=r.workspace_id AND p.origin_id=r.origin_id \
-                       AND p.origin_seq=r.origin_seq))) \
-             ORDER BY m.moment_order"
+                 WHERE p.workspace_id=m.workspace_id AND p.moment_id=m.moment_id)",
+            unjournaled_moment!("?1", "m.moment_id"),
+            "ORDER BY m.moment_order"
         ),
         workspace_id,
         |row| row.get::<_, String>(0),
@@ -293,7 +296,7 @@ macro_rules! head_export_exclusions_sql {
 // use all columns of the JSON expression indexes.
 const COVERED_HEADS_SQL: &str = concat!(
     "SELECT s.latest_moment_id,s.version_id,s.object_id,s.blob_sha256,d.content_kind, \
-                     d.head_update_seq,d.head_snapshot_seq,d.lineage_claim_id,s.path FROM snapshots s JOIN ydoc_docs d \
+                     d.head_update_seq,d.head_snapshot_seq,d.lineage_claim_id FROM snapshots s JOIN ydoc_docs d \
                      ON d.workspace_id=s.workspace_id AND d.version_id=s.version_id \
                        AND d.object_id=s.object_id \
                    JOIN moments h ON h.workspace_id=s.workspace_id \
@@ -346,30 +349,14 @@ const COVERED_HEADS_SQL: &str = concat!(
     "                     AND NOT EXISTS (SELECT 1 FROM replication_log r \
                        WHERE r.workspace_id=?1 AND r.op_kind='moment.append' \
                          AND json_extract(r.payload_json,'$.versionId')=+s.version_id \
-                         AND json_extract(r.payload_json,'$.objectId')=+s.object_id) \
-                     AND NOT EXISTS (SELECT 1 FROM replication_log r \
-                       WHERE r.workspace_id=?1 AND r.op_kind='moment.append' \
-                         AND json_extract(r.payload_json,'$.momentId')=+s.latest_moment_id \
-                         AND (r.imported=0 OR NOT EXISTS ( \
-                           SELECT 1 FROM replication_pending_refusals p \
-                           WHERE p.workspace_id=r.workspace_id AND p.origin_id=r.origin_id \
-                             AND p.origin_seq=r.origin_seq))) \
-                     ORDER BY h.moment_order"
+                         AND json_extract(r.payload_json,'$.objectId')=+s.object_id)",
+    unjournaled_moment!("?1", "+s.latest_moment_id"),
+    "ORDER BY h.moment_order"
 );
 
-type CoveredHead = (
-    String,
-    String,
-    String,
-    String,
-    String,
-    i64,
-    i64,
-    String,
-    String,
-);
+type CoveredHead = (String, String, String, String, String, i64, i64, String);
 
-/// The heads the second sweep would export, each with its path last.
+/// The heads the second sweep would export.
 fn covered_heads_in_tx(
     tx: &Transaction<'_>,
     workspace_id: &str,
@@ -388,7 +375,6 @@ fn covered_heads_in_tx(
                 row.get(5)?,
                 row.get(6)?,
                 row.get(7)?,
-                row.get(8)?,
             ))
         })
         .map_err(SyncError::corrupt)?
@@ -405,21 +391,6 @@ pub fn first_exports_held_open_in(
     leases: &dyn LeaseProbe,
 ) -> Result<Vec<String>, SyncError> {
     let tx = conn.unchecked_transaction().map_err(SyncError::corrupt)?;
-    first_exports_held_open_in_tx(&tx, workspace_id, leases)
-}
-
-fn first_exports_held_open_in_tx(
-    tx: &Transaction<'_>,
-    workspace_id: &str,
-    leases: &dyn LeaseProbe,
-) -> Result<Vec<String>, SyncError> {
-    let held = |version_id: String, object_id: String| {
-        leases.is_live(&DocKey {
-            workspace_id: workspace_id.to_owned(),
-            version_id,
-            object_id,
-        })
-    };
     let mut journaled = tx
         .prepare_cached(
             "SELECT EXISTS (SELECT 1 FROM replication_log r \
@@ -429,7 +400,7 @@ fn first_exports_held_open_in_tx(
         )
         .map_err(SyncError::corrupt)?;
     let mut paths = Vec::new();
-    for (version_id, object_id, path) in unclaimed_bases_in_tx(tx, workspace_id)? {
+    for (version_id, object_id, path) in unclaimed_bases_in_tx(&tx, workspace_id)? {
         let Some(path) = path else { continue };
         // An unclaimed lineage can already have a file record, such as one
         // that arrived from the server.
@@ -438,7 +409,13 @@ fn first_exports_held_open_in_tx(
                 row.get(0)
             })
             .map_err(SyncError::corrupt)?;
-        if !recorded && held(version_id, object_id) {
+        if !recorded
+            && leases.is_live(&DocKey {
+                workspace_id: workspace_id.to_owned(),
+                version_id,
+                object_id,
+            })
+        {
             paths.push(path);
         }
     }
@@ -454,17 +431,8 @@ pub(crate) fn export_covered_heads_in_tx(
     tx: &Transaction<'_>,
     workspace_id: &str,
 ) -> Result<(), SyncError> {
-    for (
-        moment_id,
-        version_id,
-        object_id,
-        sha,
-        kind,
-        update_seq,
-        snapshot_seq,
-        lineage_claim_id,
-        _,
-    ) in covered_heads_in_tx(tx, workspace_id)?
+    for (moment_id, version_id, object_id, sha, kind, update_seq, snapshot_seq, lineage_claim_id) in
+        covered_heads_in_tx(tx, workspace_id)?
     {
         let key = DocKey {
             workspace_id: workspace_id.to_owned(),
@@ -578,15 +546,9 @@ fn backfill_moments_between(
                    AND m.moment_order > ?2 \
                    AND (?3 IS NULL OR m.moment_order <= ?3) \
                    AND NOT EXISTS (SELECT 1 FROM replication_pending_conflict_moments p \
-                     WHERE p.workspace_id=m.workspace_id AND p.moment_id=m.moment_id) \
-                   AND NOT EXISTS (SELECT 1 FROM replication_log r \
-                     WHERE r.workspace_id=?1 AND r.op_kind='moment.append' \
-                       AND json_extract(r.payload_json,'$.momentId')=m.moment_id \
-                       AND (r.imported=0 OR NOT EXISTS ( \
-                         SELECT 1 FROM replication_pending_refusals p \
-                         WHERE p.workspace_id=r.workspace_id AND p.origin_id=r.origin_id \
-                           AND p.origin_seq=r.origin_seq))) \
-                   AND NOT EXISTS (SELECT 1 FROM ydoc_deferred_updates d \
+                     WHERE p.workspace_id=m.workspace_id AND p.moment_id=m.moment_id)",
+            unjournaled_moment!("?1", "m.moment_id"),
+            "AND NOT EXISTS (SELECT 1 FROM ydoc_deferred_updates d \
                      WHERE d.workspace_id=m.workspace_id AND d.version_id=m.version_id \
                        AND d.object_id=m.object_id) \
                  ORDER BY m.moment_order"
@@ -663,9 +625,9 @@ pub(crate) fn backfill_file_versions_in_tx(
              WHERE m.workspace_id=?1 AND d.file_export_lane IN (1,2) AND d.lineage_claim_status='unclaimed'
                AND s.latest_moment_id=m.moment_id AND s.content_kind='text'
                AND m.payload_after_blob_sha256=s.blob_sha256 AND m.payload_after_path=s.path
-               AND m.moment_order<=?2
-               AND NOT EXISTS(SELECT 1 FROM replication_log r WHERE r.workspace_id=m.workspace_id AND r.op_kind='moment.append' AND json_extract(r.payload_json,'$.momentId')=+m.moment_id AND (r.imported=0 OR NOT EXISTS(SELECT 1 FROM replication_pending_refusals p WHERE p.workspace_id=r.workspace_id AND p.origin_id=r.origin_id AND p.origin_seq=r.origin_seq)))
-             AND ", dohc_engine_domain::exclude_capture_recovery_sql!("m"), " ORDER BY m.moment_order"
+               AND m.moment_order<=?2",
+            unjournaled_moment!("m.workspace_id", "+m.moment_id"),
+            "AND ", dohc_engine_domain::exclude_capture_recovery_sql!("m"), " ORDER BY m.moment_order"
         )).map_err(SyncError::corrupt)?;
         statement
             .query_map(params![workspace_id, cut], |r| {
@@ -1005,24 +967,18 @@ fn backfill_secret_moments(tx: &Transaction<'_>, workspace_id: &str) -> Result<(
                 tx,
                 &record,
                 row.10.as_deref().ok_or_else(|| {
-                    SyncError::corrupt(std::io::Error::other(
-                        "secret write moment has no retained iv",
-                    ))
+                    crate::error::local_corruption("secret write moment has no retained iv")
                 })?,
                 row.11.as_deref().ok_or_else(|| {
-                    SyncError::corrupt(std::io::Error::other(
-                        "secret write moment has no retained auth tag",
-                    ))
+                    crate::error::local_corruption("secret write moment has no retained auth tag")
                 })?,
                 row.12.as_deref().ok_or_else(|| {
-                    SyncError::corrupt(std::io::Error::other(
-                        "secret write moment has no retained ciphertext",
-                    ))
+                    crate::error::local_corruption("secret write moment has no retained ciphertext")
                 })?,
                 row.13.ok_or_else(|| {
-                    SyncError::corrupt(std::io::Error::other(
+                    crate::error::local_corruption(
                         "secret write moment has no retained byte length",
-                    ))
+                    )
                 })?,
             )?,
             SecretOp::Delete => journal_secret_delete_in_tx(tx, &record)?,
@@ -1078,15 +1034,8 @@ mod tests {
             .expect("identity");
     }
 
-    fn write_text(
-        store: &mut EngineStore,
-        version_id: &str,
-        object_id: &str,
-        moment_id: &str,
-        text: &str,
-        origin: &str,
-        now_ms: i64,
-    ) {
+    fn write_captured_text(store: &mut EngineStore, object_id: &str, moment_id: &str, text: &str) {
+        let version_id = "main";
         VersionedTextStore::new(store)
             .write_text(
                 &WriteText {
@@ -1096,39 +1045,33 @@ mod tests {
                     path: format!("{object_id}.md"),
                     text: text.to_owned(),
                     moment_id: moment_id.to_owned(),
-                    metadata_origin: if origin == "capture" {
-                        "api".to_owned()
-                    } else {
-                        origin.to_owned()
-                    },
+                    metadata_origin: "api".to_owned(),
                     metadata_summary: None,
                     metadata_correlation_id: None,
                     author_json: None,
-                    now_ms,
+                    now_ms: 10,
                     request_id: None,
                 },
                 &NoFaults,
             )
             .expect("write text");
-        if origin == "capture" {
-            store
-                .write_with(&NoFaults, |tx| {
-                    tx.execute(
-                        "UPDATE moments SET metadata_origin='capture' \
+        store
+            .write_with(&NoFaults, |tx| {
+                tx.execute(
+                    "UPDATE moments SET metadata_origin='capture' \
                          WHERE workspace_id='ws' AND moment_id=?1",
-                        [moment_id],
-                    )
-                    .map_err(SyncError::persist)?;
-                    tx.execute(
-                        "UPDATE snapshots SET metadata_origin='capture' \
+                    [moment_id],
+                )
+                .map_err(SyncError::persist)?;
+                tx.execute(
+                    "UPDATE snapshots SET metadata_origin='capture' \
                          WHERE workspace_id='ws' AND version_id=?1 AND object_id=?2",
-                        params![version_id, object_id],
-                    )
-                    .map_err(SyncError::persist)?;
-                    Ok::<_, SyncError>(())
-                })
-                .expect("stamp autonomous capture origin");
-        }
+                    params![version_id, object_id],
+                )
+                .map_err(SyncError::persist)?;
+                Ok::<_, SyncError>(())
+            })
+            .expect("stamp autonomous capture origin");
     }
 
     fn enroll(store: &mut EngineStore) -> Result<(), SyncError> {
@@ -1166,13 +1109,7 @@ mod tests {
             .expect("local ops")
     }
 
-    fn record_unsettled_ydoc(
-        store: &mut EngineStore,
-        key: &DocKey,
-        update: &[u8],
-        path: Option<&str>,
-        request_id: Option<&str>,
-    ) -> dohc_engine_collab::AppendOutcome {
+    fn record_unsettled_ydoc(store: &mut EngineStore, key: &DocKey, update: &[u8], path: &str) {
         store
             .write_with(&NoFaults, |tx| {
                 tx.execute(
@@ -1191,12 +1128,11 @@ mod tests {
             update,
             dohc_engine_collab::LocalAppend {
                 marker: Some(dohc_engine_collab::MarkerCreation {
-                    path,
+                    path: Some(path),
                     content_kind: ContentKind::Plaintext,
                     regime: Regime::LocalOnly,
                 }),
                 require_empty_lineage: true,
-                request_id,
                 ..Default::default()
             },
             &NoFaults,
@@ -1205,7 +1141,7 @@ mod tests {
         )
         .expect("record unsettled Y.Doc")
         {
-            dohc_engine_storage::TxnOutcome::Committed(outcome) => outcome,
+            dohc_engine_storage::TxnOutcome::Committed(_) => (),
             dohc_engine_storage::TxnOutcome::Crashed { .. } => panic!("no injected crash"),
         }
     }
@@ -1217,13 +1153,7 @@ mod tests {
         let key = DocKey::new("ws", "main", "same-coordinate").expect("key");
         let source_doc = Ydoc::wire();
         let source_update = source_doc.plaintext_insert(0, "remote edit");
-        record_unsettled_ydoc(
-            &mut source,
-            &key,
-            &source_update,
-            Some("same-coordinate.md"),
-            None,
-        );
+        record_unsettled_ydoc(&mut source, &key, &source_update, "same-coordinate.md");
         enroll(&mut source).expect("source enrolls");
         let source_ops = local_ops(&source);
         let remote_payload = source_ops
@@ -1243,13 +1173,7 @@ mod tests {
         seed_main(&mut local);
         let local_doc = Ydoc::wire();
         let local_update = local_doc.plaintext_insert(0, "local edit");
-        record_unsettled_ydoc(
-            &mut local,
-            &key,
-            &local_update,
-            Some("same-coordinate.md"),
-            None,
-        );
+        record_unsettled_ydoc(&mut local, &key, &local_update, "same-coordinate.md");
         assert_eq!(
             local
                 .put_binary_blob(&remote_bytes)
@@ -1372,7 +1296,7 @@ mod tests {
         let key = DocKey::new("ws", "main", "open-plan").expect("key");
         let doc = Ydoc::wire();
         let update = doc.plaintext_insert(0, "typed while open");
-        record_unsettled_ydoc(&mut store, &key, &update, Some("open-plan.md"), None);
+        record_unsettled_ydoc(&mut store, &key, &update, "open-plan.md");
         let leases = dohc_engine_collab::LeaseRegistry::new();
         let lease = leases.acquire(&key).expect("open session lease");
 
@@ -1457,23 +1381,11 @@ mod tests {
     }
 
     fn seed_retained_artifact(store: &mut EngineStore) {
-        seed_retained_artifact_named(
-            store,
-            "seed-object",
-            "seed-moment",
-            "original seed bytes\n",
-            ContentKind::Plaintext,
-        );
-    }
-
-    fn seed_retained_artifact_named(
-        store: &mut EngineStore,
-        object_id: &str,
-        moment_id: &str,
-        text: &str,
-        kind: ContentKind,
-    ) {
-        write_text(store, "main", object_id, moment_id, text, "capture", 10);
+        let text = "original seed bytes\n";
+        let kind = ContentKind::Plaintext;
+        let object_id = "seed-object";
+        let moment_id = "seed-moment";
+        write_captured_text(store, object_id, moment_id, text);
         let key = DocKey::new("ws", "main", object_id).expect("key");
         let path = format!("{object_id}.md");
         let sha = dohc_engine_storage::hex_sha256(text.as_bytes());

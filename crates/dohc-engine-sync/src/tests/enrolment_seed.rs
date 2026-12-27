@@ -8,12 +8,8 @@ use dohc_engine_storage::hex_sha256;
 
 const TEXT: &str = "From a file.\n";
 
-/// A note seeded under `client` and edited before its workspace synced, with
-/// its log folded, and then the workspace's sync enrolment.
-fn enrolled(
-    client: impl Fn(&DocKey, &str) -> u32,
-    schema_version: u8,
-) -> (dohc_engine_testkit::ScratchDir, EngineStore) {
+/// Seed and edit a local note, fold its log, then enrol the workspace.
+fn enrolled(schema_version: u8) -> (dohc_engine_testkit::ScratchDir, EngineStore) {
     let (scratch, _path, mut store) = open_store();
     {
         VersionedTextStore::new(&mut store)
@@ -40,6 +36,13 @@ fn enrolled(
             .unwrap();
         let key = DocKey::new("ws", "main", "doc").unwrap();
         let sha = hex_sha256(TEXT.as_bytes());
+        let client = seed_client_id(
+            &key,
+            ContentKind::Richdoc,
+            schema_version,
+            "seed-moment",
+            &sha,
+        );
         let append = |store: &mut EngineStore, update: &[u8], append: LocalAppend<'_>| {
             dohc_engine_collab::record_local_update(
                 store,
@@ -55,7 +58,7 @@ fn enrolled(
         };
         append(
             &mut store,
-            &seed_for_test(client(&key, &sha), schema_version, TEXT),
+            &seed_for_test(client, schema_version, TEXT),
             LocalAppend {
                 marker: Some(MarkerCreation {
                     path: Some("doc.md"),
@@ -119,18 +122,6 @@ fn base_payload(store: &EngineStore) -> serde_json::Value {
         .unwrap()
 }
 
-fn engine_seed(schema_version: u8) -> impl Fn(&DocKey, &str) -> u32 {
-    move |key, sha| {
-        seed_client_id(
-            key,
-            ContentKind::Richdoc,
-            schema_version,
-            "seed-moment",
-            sha,
-        )
-    }
-}
-
 /// As an engine before bases named their seed journaled it, and once the
 /// relay has the base.
 fn landed_without_seed_name(store: &mut EngineStore) {
@@ -155,7 +146,7 @@ fn push(client: &RelaySyncClient<FakeRelay>, store: &mut EngineStore, now_ms: i6
 #[test]
 fn a_push_claims_the_seed_of_a_base_that_landed_naming_none_once_in_both_formats() {
     for schema_version in [1, 2] {
-        let (_scratch, mut store) = enrolled(engine_seed(schema_version), schema_version);
+        let (_scratch, mut store) = enrolled(schema_version);
         landed_without_seed_name(&mut store);
         assert!(base_payload(&store).get("seedMomentId").is_none());
         let lineage = base_payload(&store)["lineageClaimId"]
