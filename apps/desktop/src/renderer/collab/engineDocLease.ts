@@ -535,7 +535,6 @@ function createEngineDocSession(input: EngineDocInput, requestKey: string): Engi
     objectId: string | null = binding?.objectId ?? null,
   ) => (objectId ? { objectId, updateBase64: bytesToBase64(bytes) } : undefined);
   let retiredBinding: EngineYDocBinding | null = null;
-  let bindingDestroyed = false;
   let detachSaveObserver: (() => void) | null = null;
   let unsubscribeSaveState: (() => void) | null = null;
   let deletionPending = false;
@@ -602,7 +601,6 @@ function createEngineDocSession(input: EngineDocInput, requestKey: string): Engi
   // are async now).
   let recoveryQueue: Promise<void> = Promise.resolve();
   let recoveryStatusRevision = 0;
-  let releaseStarted = false;
   const recoveryAssetReads = new Map<string, Promise<ArtifactAssetRead | null>>();
 
   const publish = (update: (current: EngineDocLeaseSnapshot) => EngineDocLeaseSnapshot): void => {
@@ -991,6 +989,9 @@ function createEngineDocSession(input: EngineDocInput, requestKey: string): Engi
     if (recoverEdits) {
       enqueueRecoverySnapshot(bytes, true, recovery.transition, sceneRecovery);
     }
+    // Drain the rejected update and close the session. The live binding
+    // returns this same promise when disposal needs to wait for the close.
+    void settleEngineDocCleanup(binding?.destroy());
   };
 
   const refreshRecoveryDraft = (doc: Y.Doc): void => {
@@ -1015,6 +1016,7 @@ function createEngineDocSession(input: EngineDocInput, requestKey: string): Engi
         workspaceId,
         path,
         sceneRecovery?.immediateText ?? crudeRecoveryText(documentKind, doc, bytes),
+        recoveryIdentity(bytes),
       );
       recovery.draftId = draftId;
       // An edit after a read-only status that set nothing aside. Name its
@@ -1060,15 +1062,6 @@ function createEngineDocSession(input: EngineDocInput, requestKey: string): Engi
     enqueueRecoverySnapshot(bytes, true, recovery.transition, sceneRecovery);
   };
 
-  const releaseBinding = (): void => {
-    if (!binding || releaseStarted) return;
-    releaseStarted = true;
-    // The rejected apply is an acknowledged no-op. destroy() drains that
-    // acknowledgement, refuses queued follow-ups through writesRefused, and
-    // then closes the main session instead of leaving it alive to retry.
-    void destroyBinding();
-  };
-
   // The provider's one failure hook: an oversized update, or a refusal main
   // returned as data. Routed to the capture that owns the user-facing state.
   const captureDeliveryFailure = (error: unknown, source: Y.Doc): void => {
@@ -1083,7 +1076,6 @@ function createEngineDocSession(input: EngineDocInput, requestKey: string): Engi
     }
     if (error instanceof EngineYDocDeliveryRefusedError && error.reason === "read-only") {
       captureReadOnlyTransition(source);
-      releaseBinding();
       return;
     }
     if (
@@ -1176,7 +1168,6 @@ function createEngineDocSession(input: EngineDocInput, requestKey: string): Engi
         event.seq > 0 || deliveryPending || localSeq.current > confirmedLocalSeq,
         event.readOnlyCause ?? "access-ended",
       );
-      releaseBinding();
       return;
     }
     if (event.state.kind === "saved-here" || event.state.kind === "saved-to-host") {
@@ -1439,12 +1430,6 @@ function createEngineDocSession(input: EngineDocInput, requestKey: string): Engi
     if (replacedDraftUnstored()) throw new Error("Storage refused the earlier edits.");
   };
 
-  const destroyBinding = async (): Promise<void> => {
-    if (!binding || bindingDestroyed) return;
-    bindingDestroyed = true;
-    await binding.destroy();
-  };
-
   const session: EngineDocSession = {
     subscribe(listener) {
       listeners.add(listener);
@@ -1485,7 +1470,7 @@ function createEngineDocSession(input: EngineDocInput, requestKey: string): Engi
           });
           binding = bound;
           if (disposed) {
-            await destroyBinding();
+            await bound.destroy();
             return;
           }
 
@@ -1619,13 +1604,13 @@ function createEngineDocSession(input: EngineDocInput, requestKey: string): Engi
       detachSaveObserver = null;
       for (const retired of retiredDrafts.values()) retired.detach();
       retiredDrafts.clear();
-      const immediateDestroy = binding ? destroyBinding() : null;
-      closeBarrierPromise = immediateDestroy
-        ? immediateDestroy
-        : lifecycle.then(
-            () => undefined,
-            () => undefined,
-          );
+      const immediateDestroy = binding?.destroy();
+      closeBarrierPromise =
+        immediateDestroy ??
+        lifecycle.then(
+          () => undefined,
+          () => undefined,
+        );
       disposePromise = (async () => {
         if (immediateDestroy) {
           await closeBarrierPromise;

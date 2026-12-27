@@ -3,6 +3,8 @@ import { act, cleanup, renderHook, waitFor } from "@testing-library/react";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import * as Y from "yjs";
 import { insertElementRevision } from "@dohc/excalidraw-scene";
+import { deferred } from "../../testing/deferred";
+import { bytesToBase64 } from "../base64";
 import { resetOrphanedDrafts, useOrphanedDrafts } from "../orphanedDrafts";
 import { loadStoredDrafts } from "../orphanedDraftStorage";
 import {
@@ -251,7 +253,31 @@ it("does not report Saved while an earlier delivery is still unanswered", async 
   }
 });
 
+it("waits for the read-only close before releasing the document for another open", async () => {
+  const closing = deferred<undefined>();
+  const close = vi.spyOn(harness.api, "closeEngineYDocSession").mockReturnValue(closing.promise);
+  await retainBound();
+  harness.emit("read-only", 0);
+  const closed = vi.fn();
+  void retained.lease.dispose();
+  const barrier = retained.lease.whenClosed().then(closed);
+  try {
+    await vi.advanceTimersByTimeAsync(0);
+    expect(close).toHaveBeenCalledOnce();
+    expect(closed).not.toHaveBeenCalled();
+  } finally {
+    closing.resolve(undefined);
+    await barrier;
+  }
+  expect(closed).toHaveBeenCalledOnce();
+});
+
 it("keeps edits made before the clean read-only render commits", async () => {
+  const open = harness.api.openEngineYDocSession;
+  harness.api.openEngineYDocSession = async (input) => ({
+    ...(await open(input)),
+    objectId: "doc-1",
+  });
   await retainBound();
   harness.emit("saved-to-host", 0);
   harness.emit("read-only", 0);
@@ -261,7 +287,12 @@ it("keeps edits made before the clean read-only render commits", async () => {
   });
   try {
     act(() => editDocument());
-    expect(loadStoredDrafts(Date.now()).at(-1)?.text).toBe("seed!");
+    const stored = loadStoredDrafts(Date.now()).at(-1);
+    expect(stored?.text).toBe("seed!");
+    expect(stored?.recovery).toEqual({
+      objectId: "doc-1",
+      updateBase64: bytesToBase64(Y.encodeStateAsUpdate(retained.boundDoc())),
+    });
     expect(projectionGate.completed).toBe(0);
   } finally {
     releaseProjection();
