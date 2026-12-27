@@ -60,12 +60,14 @@ it("preserves the grace boundary and returns sorted actual deletions across chun
   });
 });
 
-it("keeps every locked retention predicate after initial discovery", async () => {
+it.each(["direct", "bulk"])("rechecks late references on %s deletion", async (mode) => {
   const f = await fixture();
-  addRetainedInventory(f);
+  if (mode === "bulk") addRetainedInventory(f);
   const proposalHash = "a".repeat(64);
   const publicationHash = "b".repeat(64);
-  for (const sha of [hash, proposalHash, publicationHash, orphan]) f.put(sha);
+  const noncanonical = "opaque-blob-id";
+  const retained = [hash, noncanonical, proposalHash, publicationHash];
+  for (const sha of [...retained, orphan]) f.put(sha);
   seedNamedShare(f.storage, {
     shareId: "s",
     workspaceId: "w",
@@ -81,7 +83,7 @@ it("keeps every locked retention predicate after initial discovery", async () =>
   const originalTx = context.tx.bind(context);
   vi.spyOn(context, "tx").mockImplementationOnce((run) => {
     external.exec("BEGIN IMMEDIATE");
-    logInsert(external).run(0, JSON.stringify({ opaque: hash }));
+    logInsert(external).run(0, JSON.stringify({ opaque: hash, noncanonical }));
     external.exec(`INSERT INTO sync_relay_share_proposals
       (proposal_id, share_id, workspace_id, proposed_by_user_id, version_id, submit_id, state, created_at_ms)
       VALUES ('p', 's', 'w', 'reader', 'main', 'submit', 'open', 1)`);
@@ -105,8 +107,7 @@ it("keeps every locked retention predicate after initial discovery", async () =>
     removed: 1,
     removedSha256s: [orphan],
   });
-  for (const sha of [hash, proposalHash, publicationHash])
-    expect(f.storage.getBlob("w", sha)).not.toBeNull();
+  for (const sha of retained) expect(f.storage.getBlob("w", sha)).not.toBeNull();
 });
 
 it("does not delete after a partial locked log scan fails", async () => {
