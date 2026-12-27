@@ -7,7 +7,9 @@ import { renderToStaticMarkup } from "react-dom/server";
 import { expect, it, vi } from "vitest";
 import { createAppRunner, createWorkspaceApps } from "../../apps/appStore";
 import { createWorkspaceCollections } from "../../collections/collectionStore";
+import { readRecordPreviews } from "../../collections/recordPreview";
 import { createScopedEnds } from "../../pages/pageLive";
+import { collectionOperations } from "../../server/phoneCollections";
 import { A, answerLaunch, signedIn, version } from "../../server/testApps";
 import { deferred, testServer, type Answer } from "../../server/testServer";
 import { createReadCache, type View, type ViewState } from "../../server/workspaceData";
@@ -100,7 +102,7 @@ function setup(cards: Canvas["cards"] = [{ id: "one", reference: ref(1) }], andr
 }
 
 const decision = {
-  kind: "record",
+  kind: "record" as const,
   name: "Decisions",
   datasetId: "design",
   tableId: "decisions",
@@ -122,6 +124,9 @@ const decisions = (canRead = true) => {
       { fieldId: "votes", name: "Votes", type: "number" },
       { fieldId: "title", name: "Decision", type: "text" },
       { fieldId: "status", name: "Status", type: "select", options: ["Proposed", "Approved"] },
+      { fieldId: "cancelled", name: "Cancelled", type: "checkbox" },
+      { fieldId: "reference", name: "Reference", type: "text" },
+      { fieldId: "note", name: "Note", type: "text" },
     ].map((f) => ({ ...f, editable: true, reversible: true })),
     createFields: [],
     canRead,
@@ -139,10 +144,41 @@ const decisions = (canRead = true) => {
 const row = (id: string | number, status = "Proposed", version = 1) => ({
   id,
   version,
-  values: { title: "Keep the caption", votes: 0, status },
+  values: {
+    title: "Keep the caption",
+    votes: 0,
+    status,
+    cancelled: false,
+    reference: "D-411",
+    note: "",
+  },
 });
 const records = (...rows: ReturnType<typeof row>[]) =>
   result({ status: "ready", rows, nextCursor: null, files: {}, relations: {} });
+
+it("can expand the same decision to every populated detail in table order without taking over the editor", async () => {
+  const s = setup();
+  s.server.on("POST", describePath, decisions());
+  s.server.on("POST", rowsPath, records(row(0)));
+  const show = vi.fn();
+  await readRecordPreviews(
+    collectionOperations(s.signIn.client, "ws-1", s.session.signal),
+    [[ref(1), decision]],
+    () => true,
+    show,
+    "all",
+  );
+  expect(show.mock.calls[0]?.[1]).toMatchObject({
+    name: "Keep the caption",
+    details: [
+      { label: "Votes", value: "0" },
+      { label: "Status", value: "Proposed" },
+      { label: "Cancelled", value: "Not checked" },
+      { label: "Reference", value: "D-411" },
+    ],
+  });
+  expect(s.collections.view()).toBeNull();
+});
 
 it("opens a decision beside a screenshot, saves with its real version, and catches a save that finishes after Back", async () => {
   const s = setup([

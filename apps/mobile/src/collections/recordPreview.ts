@@ -23,19 +23,22 @@ export const sameRecord = (a: RecordTarget, b: WorkDestination | undefined) =>
 
 type Operations = ReturnType<typeof collectionOperations>;
 type Answer = Awaited<ReturnType<Operations["record"]>>;
+type DetailLevel = "summary" | "all";
 
 function preview(
   table: CollectionTable,
   { record, files, relations }: Answer,
+  level: DetailLevel,
 ): RecordPreview | null {
   if (!record) return null;
   const lead = leadField(table);
   const details: Detail[] = [];
-  // Give a choice or check (often a status) the first line. Keep the next populated field in table order.
+  // The summary gives a choice or check (often a status) the first line. Expanded evidence keeps table order.
+  const summary = level === "summary";
   for (const field of table.fields) {
-    if (field === lead || field.type === "vector") continue;
+    if (field === lead || (summary && field.type === "vector")) continue;
     const highlighted = field.type === "select" || field.type === "checkbox";
-    if (details.length === 2 && !highlighted) continue;
+    if (summary && details.length === 2 && !highlighted) continue;
     const raw = record.values[field.fieldId];
     if (raw == null) continue;
     const shown = shownValue(field, raw, files, relations[field.fieldId]);
@@ -43,15 +46,15 @@ function preview(
     const value = fieldText(shown, field.name).trim();
     if (!value) continue;
     const detail = { fieldId: field.fieldId, label: field.name, value, highlighted };
-    if (highlighted && !details[0]?.highlighted) details.unshift(detail);
+    if (summary && highlighted && !details[0]?.highlighted) details.unshift(detail);
     else details.push(detail);
-    if (details.length >= 2 && details[0]?.highlighted) break;
+    if (summary && details.length >= 2 && details[0]?.highlighted) break;
   }
   return {
     kind: "record",
     table: table.name,
     name: recordName(lead, record.values, files, relations),
-    details: details.slice(0, 2),
+    details: summary ? details.slice(0, 2) : details,
   };
 }
 
@@ -61,6 +64,7 @@ export async function readRecordPreviews(
   records: readonly (readonly [string, RecordTarget])[],
   current: (ref: string, to: RecordTarget) => boolean,
   show: (ref: string, source: RecordPreview | null) => void,
+  detail: DetailLevel = "summary",
 ) {
   const descriptions = new Map<string, Promise<CollectionDescription>>();
   const pending = records.values();
@@ -77,7 +81,7 @@ export async function readRecordPreviews(
         const table = description.tables.find((t) => t.tableId === tableId);
         if (table?.canRead) {
           const answer = await operations.record(datasetId, table, recordId);
-          if (answer.history === description.history) source = preview(table, answer);
+          if (answer.history === description.history) source = preview(table, answer, detail);
         }
       } catch {
         // Never fall back to a previous value or the list. A tap checks again.
