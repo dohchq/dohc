@@ -131,16 +131,61 @@ impl Fixture {
                 max_pending_age_ms: 100_000,
             },
         };
-        let handle = owner
+        let handle = self.register(owner).await;
+        adopt(&handle, cut).await;
+        handle
+    }
+
+    async fn register(
+        &self,
+        owner: &dohc_engine_runtime::actor::ActorLiveApplicationOwner,
+    ) -> dohc_engine_runtime::actor::ActorLiveApplicationHandle {
+        owner
             .register(
                 "relay".into(),
                 window_host_coordinate(),
                 self.binding.clone(),
             )
             .await
-            .unwrap();
-        adopt(&handle, cut).await;
-        handle
+            .unwrap()
+    }
+
+    async fn append_draft(
+        &self,
+        actor: &ActorHandle,
+        append_key: String,
+        update: Vec<u8>,
+    ) -> dohc_engine_collab::OwnerOutboxAppendResult {
+        actor
+            .owner_ydoc_append_draft(
+                "workspace".into(),
+                dohc_engine_collab::owner_outbox::draft::OwnerDraftAppendInput {
+                    person_edit: true,
+                    binding: self.binding.clone(),
+                    expected_revision: Some(1),
+                    append_key,
+                    update,
+                    now_ms: 10,
+                    agent_declaration: None,
+                    agent_run_id: None,
+                    automation_declaration: None,
+                },
+                CancellationToken::new(),
+                Arc::new(()),
+            )
+            .await
+            .unwrap()
+            .unwrap()
+    }
+
+    fn pending_refusal(&self) -> dohc_engine_collab::owner_outbox::OwnerOutboxRefuseInput {
+        let (outbox_id, delivery_id, update_digest) = latest_pending(&self.store);
+        dohc_engine_collab::owner_outbox::OwnerOutboxRefuseInput {
+            outbox_id,
+            delivery_id,
+            update_digest,
+            reason: "terminal-source-refused".into(),
+        }
     }
 
     async fn record(&self, actor: &ActorHandle, update: Vec<u8>, request: &str, now_ms: i64) {
@@ -171,33 +216,28 @@ impl Fixture {
         handle: &dohc_engine_runtime::actor::ActorLiveApplicationHandle,
         terminal: Option<LiveUpdateReceipt>,
     ) -> LiveSettlementResult {
-        self.settle_with_limit(handle, terminal, 100).await
+        self.try_settle(handle, terminal).await.unwrap()
     }
 
-    async fn settle_with_limit(
+    async fn try_settle(
         &self,
         handle: &dohc_engine_runtime::actor::ActorLiveApplicationHandle,
         terminal: Option<LiveUpdateReceipt>,
-        max_applications: usize,
-    ) -> LiveSettlementResult {
+    ) -> Result<LiveSettlementResult, dohc_engine_runtime::RuntimeError> {
         handle
             .settle(
                 terminal,
-                max_applications,
+                100,
                 self.root.path().to_owned(),
                 30,
                 Arc::new(NoFaults),
                 CancellationToken::new(),
-                dohc_engine_collab::live_update_application::AdmittedNativeHistoryReconstruction {
-                    policy:
-                        dohc_engine_collab::live_update_application::NativeHistoryReconstruction {
-                            working_reserve_bytes: 8 * 1024 * 1024,
-                        },
+                AdmittedNativeHistoryReconstruction {
+                    policy: adoption_reconstruction(),
                     reservation: Arc::new(()),
                 },
             )
             .await
-            .unwrap()
     }
 
     fn file(&self) -> String {
@@ -381,101 +421,24 @@ async fn configured_pending_edits_do_not_escape_through_ordinary_index_journal_o
     let refused = f.ordinary_settle(&actor).await.err().unwrap();
     assert_eq!(refused.code(), "owner-outbox-frozen");
     assert_eq!(f.counts(), before);
-    assert_eq!(
-        std::fs::read_to_string(f.root.path().join(&f.binding.current_path)).unwrap(),
-        f.text
-    );
-    let prefix = handle
-        .settle(
-            None,
-            100,
-            f.root.path().to_owned(),
-            30,
-            Arc::new(NoFaults),
-            CancellationToken::new(),
-            dohc_engine_collab::live_update_application::AdmittedNativeHistoryReconstruction {
-                policy: dohc_engine_collab::live_update_application::NativeHistoryReconstruction {
-                    working_reserve_bytes: 8 * 1024 * 1024,
-                },
-                reservation: Arc::new(()),
-            },
-        )
-        .await
-        .unwrap();
+    assert_eq!(f.file(), f.text);
+    let prefix = f.settle(&handle, None).await;
     assert_eq!(prefix.application_count, 0);
-    assert!(
-        !std::fs::read_to_string(f.root.path().join(&f.binding.current_path))
-            .unwrap()
-            .contains("pending-only")
-    );
-    let (outbox,delivery,digest):(String,String,String)=f.store.read_with(|conn|conn.query_row("SELECT outbox_id,delivery_id,update_digest FROM owner_ydoc_outbox_entries WHERE pending=1",[],|r|Ok((r.get(0)?,r.get(1)?,r.get(2)?)))).unwrap();
+    assert!(!f.file().contains("pending-only"));
+    let (_, delivery_id, update_digest) = latest_pending(&f.store);
     let receipt = LiveUpdateReceipt {
-        delivery_id: delivery.clone(),
-        update_digest: digest.clone(),
+        delivery_id,
+        update_digest,
         journal_cursor: 7,
         accepting_host_epoch: 1,
     };
-    let applied = handle
-        .apply(
-            AdmittedLiveUpdate {
-                metadata: AdmittedLiveUpdateMetadata {
-                    accepted: RelayAcceptedLiveUpdate {
-                        receipt: receipt.clone(),
-                        binding: f.binding.clone(),
-                        authority: ServerDerivedLiveUpdateAuthority::Owner {
-                            principal_id: "owner".into(),
-                        },
-                        received_at_ms: 21,
-                    },
-                    first_seen: vec![],
-                    canonical_version: Some(2),
-                    author_snapshot: Some(vec![]),
-                    first_seen_deletes: Some(vec![]),
-                    checkpoint_coverage: None,
-                },
-                update_bytes: update,
-            },
-            Arc::new(NoFaults),
-            100_000_000,
-        )
-        .await
-        .unwrap();
+    let applied = deliver_owned(&handle, &f.binding, &receipt, update, 21).await;
     assert!(matches!(applied, ApplicationResult::Applied(..)));
-    actor
-        .owner_ydoc_outbox_acknowledge(
-            "workspace".into(),
-            outbox,
-            vec![dohc_engine_collab::OwnerDeliveryReceipt {
-                delivery_id: delivery,
-                update_digest: digest,
-                journal_cursor: 7,
-                accepting_host_epoch: 1,
-            }],
-            CancellationToken::new(),
-        )
-        .await
-        .unwrap()
-        .unwrap();
-    let settled = handle
-        .settle(
-            Some(receipt),
-            100,
-            f.root.path().to_owned(),
-            30,
-            Arc::new(NoFaults),
-            CancellationToken::new(),
-            dohc_engine_collab::live_update_application::AdmittedNativeHistoryReconstruction {
-                policy: dohc_engine_collab::live_update_application::NativeHistoryReconstruction {
-                    working_reserve_bytes: 8 * 1024 * 1024,
-                },
-                reservation: Arc::new(()),
-            },
-        )
-        .await
-        .unwrap();
+    assert_eq!(accept_latest(&actor, &f.store, 7).await, receipt);
+    let settled = f.settle(&handle, Some(receipt)).await;
     assert!(settled.materialized);
     assert_eq!(
-        std::fs::read_to_string(f.root.path().join(&f.binding.current_path)).unwrap(),
+        f.file(),
         f.doc.project(ContentKind::Richdoc).unwrap().content
     );
     owner.close().await.unwrap();
@@ -506,26 +469,8 @@ async fn terminal_native_seed_publishes_only_accepted_content_and_unblocks_ordin
         .await
         .unwrap();
     let handle = f.adopt_at(&owner, head).await;
-    let settle = |terminal| {
-        handle.settle(
-            terminal,
-            100,
-            f.root.path().to_owned(),
-            30,
-            Arc::new(NoFaults),
-            CancellationToken::new(),
-            AdmittedNativeHistoryReconstruction {
-                policy: NativeHistoryReconstruction {
-                    working_reserve_bytes: 8 * 1024 * 1024,
-                },
-                reservation: Arc::new(()),
-            },
-        )
-    };
-    assert!(settle(None).await.is_err());
-    let input = f.store.read_with(|conn| conn.query_row("SELECT outbox_id,delivery_id,update_digest FROM owner_ydoc_outbox_entries WHERE pending=1", [], |r| Ok(dohc_engine_collab::owner_outbox::OwnerOutboxRefuseInput {
-        outbox_id:r.get(0)?, delivery_id:r.get(1)?, update_digest:r.get(2)?, reason:"terminal-source-refused".into()
-    }))).unwrap();
+    assert!(f.try_settle(&handle, None).await.is_err());
+    let input = f.pending_refusal();
     let refused_digest = input.update_digest.clone();
     actor
         .owner_ydoc_refuse_entry(
@@ -554,7 +499,7 @@ async fn terminal_native_seed_publishes_only_accepted_content_and_unblocks_ordin
         },
     )
     .await;
-    let result = settle(Some(receipt.clone())).await.unwrap();
+    let result = f.settle(&handle, Some(receipt.clone())).await;
     assert!(!f.file().contains("Private refused seed"));
     assert!(f.file().contains("Accepted collaborator work"));
     let op = f.store.read_with(|conn| conn.query_row("SELECT origin_id,origin_seq,payload_json,recorded_at_ms FROM replication_log WHERE imported=0 AND op_kind='moment.append' AND json_extract(payload_json,'$.momentId')=?1", [&result.moment_id], |r| Ok(ReplicationEnvelope {
@@ -601,7 +546,7 @@ async fn terminal_native_seed_publishes_only_accepted_content_and_unblocks_ordin
     assert!(f.store.get_binary_blob(&refused_digest).unwrap().is_some());
     let counts = f.counts();
     assert_eq!(
-        settle(Some(receipt)).await.unwrap().settlement_id,
+        f.settle(&handle, Some(receipt)).await.settlement_id,
         result.settlement_id
     );
     assert_eq!(f.counts(), counts);
@@ -625,7 +570,7 @@ async fn terminal_native_seed_publishes_only_accepted_content_and_unblocks_ordin
         },
     )
     .await;
-    let next_result = settle(Some(next_receipt)).await.unwrap();
+    let next_result = f.settle(&handle, Some(next_receipt)).await;
     assert_eq!(next_result.previous_cursor, 0);
     assert_eq!(next_result.terminal_cursor, 2);
     let next_payload: serde_json::Value = f.store.read_with(|conn|conn.query_row("SELECT payload_json FROM replication_log WHERE op_kind='moment.append' AND json_extract(payload_json,'$.momentId')=?1",[&next_result.moment_id],|r|r.get::<_,String>(0))).map(|s|serde_json::from_str(&s).unwrap()).unwrap();
@@ -701,7 +646,7 @@ async fn native_refusal_rejects_wrong_digest_stale_binding_and_accepted_delivery
         10,
     )
     .await;
-    let input=f.store.read_with(|conn|conn.query_row("SELECT outbox_id,delivery_id,update_digest FROM owner_ydoc_outbox_entries WHERE pending=1",[],|r|Ok(dohc_engine_collab::owner_outbox::OwnerOutboxRefuseInput {outbox_id:r.get(0)?,delivery_id:r.get(1)?,update_digest:r.get(2)?,reason:"terminal-source-refused".into()}))).unwrap();
+    let input = f.pending_refusal();
     let mut wrong = input.clone();
     wrong.update_digest = "ab".repeat(32);
     assert!(
@@ -736,10 +681,7 @@ async fn native_refusal_rejects_wrong_digest_stale_binding_and_accepted_delivery
             .unwrap()
             .is_err()
     );
-    let handle = owner
-        .register("relay".into(), window_host_coordinate(), f.binding.clone())
-        .await
-        .unwrap();
+    let handle = f.register(&owner).await;
     let receipt = LiveUpdateReceipt {
         delivery_id: input.delivery_id.clone(),
         update_digest: input.update_digest.clone(),
@@ -747,35 +689,17 @@ async fn native_refusal_rejects_wrong_digest_stale_binding_and_accepted_delivery
         accepting_host_epoch: 1,
     };
     assert!(matches!(
-        handle
-            .apply(
-                AdmittedLiveUpdate {
-                    metadata: AdmittedLiveUpdateMetadata {
-                        accepted: RelayAcceptedLiveUpdate {
-                            receipt: receipt.clone(),
-                            binding: f.binding.clone(),
-                            authority: ServerDerivedLiveUpdateAuthority::Owner {
-                                principal_id: "owner".into()
-                            },
-                            received_at_ms: 20
-                        },
-                        first_seen: vec![],
-                        canonical_version: Some(2),
-                        author_snapshot: Some(vec![]),
-                        first_seen_deletes: Some(vec![]),
-                        checkpoint_coverage: None
-                    },
-                    update_bytes: f
-                        .store
-                        .get_binary_blob(&input.update_digest)
-                        .unwrap()
-                        .unwrap()
-                },
-                Arc::new(NoFaults),
-                100_000_000
-            )
-            .await
-            .unwrap(),
+        deliver_owned(
+            &handle,
+            &f.binding,
+            &receipt,
+            f.store
+                .get_binary_blob(&input.update_digest)
+                .unwrap()
+                .unwrap(),
+            20
+        )
+        .await,
         ApplicationResult::Applied(..)
     ));
     // Delivery acceptance is authoritative even before its owner ACK arrives.
@@ -908,26 +832,7 @@ async fn stop_releases_current_owner_edits_with_credit_and_preserves_remote_edit
             .doc
             .frontmatter_set("pending", "Owner pending edit")
             .unwrap();
-        let entry = actor
-            .owner_ydoc_append_draft(
-                "workspace".into(),
-                dohc_engine_collab::owner_outbox::draft::OwnerDraftAppendInput {
-                    person_edit: true,
-                    binding: f.binding.clone(),
-                    expected_revision: Some(1),
-                    append_key: "pending".into(),
-                    update: pending,
-                    now_ms: 10,
-                    agent_declaration: None,
-                    agent_run_id: None,
-                    automation_declaration: None,
-                },
-                CancellationToken::new(),
-                Arc::new(()),
-            )
-            .await
-            .unwrap()
-            .unwrap();
+        let entry = f.append_draft(&actor, "pending".into(), pending).await;
         let remote = Ydoc::wire();
         remote.apply(&f.bytes).unwrap();
         let update = remote
@@ -1001,7 +906,7 @@ async fn stop_releases_current_owner_edits_with_credit_and_preserves_remote_edit
                 .unwrap()
                 .materialized
         );
-        let text = std::fs::read_to_string(f.root.path().join(&f.binding.current_path)).unwrap();
+        let text = f.file();
         assert!(
             text.contains("Owner pending edit")
                 && text.contains("Accepted remote edit")
@@ -1029,26 +934,7 @@ async fn stop_waits_for_current_restore_and_refuses_a_desktop_host() {
         .doc
         .frontmatter_set("pending", "Frozen restore work")
         .unwrap();
-    let entry = actor
-        .owner_ydoc_append_draft(
-            "workspace".into(),
-            dohc_engine_collab::owner_outbox::draft::OwnerDraftAppendInput {
-                person_edit: true,
-                binding: f.binding.clone(),
-                expected_revision: Some(1),
-                append_key: "pending".into(),
-                update,
-                now_ms: 10,
-                agent_declaration: None,
-                agent_run_id: None,
-                automation_declaration: None,
-            },
-            CancellationToken::new(),
-            Arc::new(()),
-        )
-        .await
-        .unwrap()
-        .unwrap();
+    let entry = f.append_draft(&actor, "pending".into(), update).await;
     actor
         .owner_ydoc_outbox_quarantine(
             "workspace".into(),
@@ -1124,26 +1010,8 @@ async fn stop_release_is_atomic_at_both_commit_faults_and_survives_restart() {
                 let update = f
                     .doc
                     .richdoc_append_paragraph(&format!("Atomic pending edit {index}"));
-                actor
-                    .owner_ydoc_append_draft(
-                        "workspace".into(),
-                        dohc_engine_collab::owner_outbox::draft::OwnerDraftAppendInput {
-                            person_edit: true,
-                            binding: f.binding.clone(),
-                            expected_revision: Some(1),
-                            append_key: format!("atomic-{index}"),
-                            update,
-                            now_ms: 10,
-                            agent_declaration: None,
-                            agent_run_id: None,
-                            automation_declaration: None,
-                        },
-                        CancellationToken::new(),
-                        Arc::new(()),
-                    )
-                    .await
-                    .unwrap()
-                    .unwrap();
+                f.append_draft(&actor, format!("atomic-{index}"), update)
+                    .await;
             }
             stop_action(&actor, &f, "request").await.unwrap();
             let before = release_snapshot(&f);
@@ -1259,26 +1127,9 @@ async fn pending_release_fixture_updates(
     support::configure_witness_reader(&actor, &f.root).await;
     let count = updates.len();
     if let Some(first) = updates.first() {
-        let entry = actor
-            .owner_ydoc_append_draft(
-                "workspace".into(),
-                dohc_engine_collab::owner_outbox::draft::OwnerDraftAppendInput {
-                    person_edit: true,
-                    binding: f.binding.clone(),
-                    expected_revision: Some(1),
-                    append_key: "pending-0".into(),
-                    update: first.clone(),
-                    now_ms: 10,
-                    agent_declaration: None,
-                    agent_run_id: None,
-                    automation_declaration: None,
-                },
-                CancellationToken::new(),
-                Arc::new(()),
-            )
-            .await
-            .unwrap()
-            .unwrap();
+        let entry = f
+            .append_draft(&actor, "pending-0".into(), first.clone())
+            .await;
         f.store.write_with(&NoFaults, |tx| {
             let mut total = first.len();
             for (index, update) in updates.iter().enumerate().skip(1) {
@@ -1708,6 +1559,7 @@ async fn deliver_owned(
     binding: &dohc_engine_collab::LiveObjectBinding,
     receipt: &LiveUpdateReceipt,
     bytes: Vec<u8>,
+    received_at_ms: i64,
 ) -> ApplicationResult {
     handle
         .apply(
@@ -1719,7 +1571,7 @@ async fn deliver_owned(
                         authority: ServerDerivedLiveUpdateAuthority::Owner {
                             principal_id: "owner".into(),
                         },
-                        received_at_ms: 20 + receipt.journal_cursor,
+                        received_at_ms,
                     },
                     first_seen: vec![],
                     canonical_version: Some(2),
@@ -1884,7 +1736,14 @@ async fn adopt_window(host: WindowHost, carried: bool) -> HostWindow {
     record_owned(&actor, &lineage, covered_bytes.clone(), "covered").await;
     let covered = accept_latest(&actor, &store, 2).await;
     assert!(matches!(
-        deliver_owned(&handle, &binding, &covered, covered_bytes.clone()).await,
+        deliver_owned(
+            &handle,
+            &binding,
+            &covered,
+            covered_bytes.clone(),
+            20 + covered.journal_cursor
+        )
+        .await,
         ApplicationResult::Applied(..)
     ));
     if carried {
