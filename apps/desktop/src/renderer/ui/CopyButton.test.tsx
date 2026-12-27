@@ -2,7 +2,6 @@
 import { act, cleanup, fireEvent, render, screen } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import type { ReactNode } from "react";
-import { setFlagsFromString } from "node:v8";
 import { afterEach, beforeEach, describe, expect, it, vi, type Mock } from "vitest";
 import { ShellErrorReporter, type ReportShellFailure } from "../shell/useShellError";
 import { CopyField, type CopySecret } from "./CopyButton";
@@ -13,8 +12,6 @@ const LINK: CopySecret = {
   what: "the share link",
   again: "Reset the link in Share to get a new one.",
 };
-
-setFlagsFromString("--expose-gc");
 
 function retryOf(report: Mock<ReportShellFailure>, call = -1): () => void {
   const retry = report.mock.calls.at(call)?.[0].retry;
