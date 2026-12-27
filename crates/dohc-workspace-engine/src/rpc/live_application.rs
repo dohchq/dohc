@@ -721,12 +721,7 @@ impl EngineService {
         // answer when its guard is no longer current.
         let result = outcome
             .map_err(|_| WireError::new(ErrorCode::Internal, "live-application-interrupted"))?
-            .map_err(|error| match error {
-                dohc_engine_runtime::RuntimeError::Cancelled => {
-                    cancellation.interruption("live settlement")
-                }
-                error => map_runtime(error),
-            })?;
+            .map_err(|error| cancellation.runtime_error("live settlement", error))?;
         Ok(ServiceResponse {
             response: Response {
                 id: request.id,
@@ -1280,12 +1275,7 @@ impl EngineService {
                 },
             )
             .await?
-            .map_err(|error| match error {
-                dohc_engine_runtime::RuntimeError::Cancelled => {
-                    cancellation.interruption("live settlement")
-                }
-                error => map_runtime(error),
-            })?;
+            .map_err(|error| cancellation.runtime_error("live settlement", error))?;
         Ok(ServiceResponse::response(Response {
             id: request.id,
             result: json!({"status":"settled", "settlement":settled}),
@@ -1421,10 +1411,7 @@ impl EngineService {
         });
         task.await
             .map_err(|_| WireError::new(ErrorCode::Internal, "hosted-sync-interrupted"))?
-            .map_err(|error| match error {
-                dohc_engine_runtime::RuntimeError::Cancelled => cancellation.interruption(label),
-                error => map_runtime(error),
-            })
+            .map_err(|error| cancellation.runtime_error(label, error))
     }
 
     /// Hold the workspace's session lock, as an editor or registration step
