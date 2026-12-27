@@ -190,33 +190,35 @@ async function sweep(
   // proposals still eligible for Undo retain their content outside the log.
   // Immutable publications retain their manifest and bundle pins after withdrawal.
   const cutoff = options.nowMs - storage.options.blobGraceMs;
-  const retainedProposal = `(p.state = 'open' OR EXISTS (
-      SELECT 1 FROM sync_relay_share_removals r, json_each(r.proposals_json) proposal
-      WHERE r.share_id = p.share_id AND r.undone = 0 AND r.voided = 0
-        AND r.expires_at_ms > ? AND proposal.value = p.proposal_id
-    ))`;
-  const noProposalOrPublicationPin = (alias: string) => `AND NOT EXISTS (
-       SELECT 1
+  const retainedProposalOps = (workspace: string) => `
        FROM sync_relay_share_proposal_ops o
        JOIN sync_relay_share_proposals p ON p.proposal_id = o.proposal_id
-       WHERE p.workspace_id = ${alias}.workspace_id
-         AND ${retainedProposal}
-         AND o.after_blob_sha256 = ${alias}.sha256
-     )
-     AND NOT EXISTS (
+       WHERE p.workspace_id = ${workspace}
+         AND (p.state = 'open' OR EXISTS (
+           SELECT 1 FROM sync_relay_share_removals r, json_each(r.proposals_json) proposal
+           WHERE r.share_id = p.share_id AND r.undone = 0 AND r.voided = 0
+             AND r.expires_at_ms > ? AND proposal.value = p.proposal_id
+         ))`;
+  const noPublicationPin = (alias: string) => `AND NOT EXISTS (
        SELECT 1 FROM sync_relay_app_publication_blobs p
        WHERE p.workspace_id = ${alias}.workspace_id AND p.sha256 = ${alias}.sha256
      )`;
   // Read aged candidates without a write lock, then scan log roots once.
+  // Bind the workspace so SQLite builds one proposal pin set per sweep.
+  // A NULL from a proposal delete would make NOT IN reject every candidate.
   const agedCandidates = new Set<string>();
   const agedRows = storage.db
     .prepare(
       `SELECT b.sha256
          FROM ${table} b
-         WHERE b.workspace_id = ?
+         WHERE b.workspace_id = ?1
            AND b.created_at_ms <= ?
            ${unpinned("b")}
-           ${noProposalOrPublicationPin("b")}
+           AND b.sha256 NOT IN (
+             SELECT o.after_blob_sha256 ${retainedProposalOps("?1")}
+               AND o.after_blob_sha256 IS NOT NULL
+           )
+           ${noPublicationPin("b")}
          ORDER BY b.sha256`,
     )
     .iterate(workspaceId, cutoff, options.nowMs);
@@ -226,6 +228,11 @@ async function sweep(
   if (candidates.length === 0) return { removed: 0, removedSha256s: [] };
   // Discovery never grants deletion authority. Each transaction reads current
   // log roots before deletion and keeps proposal, publication, and age checks.
+  const noProposalOrPublicationPin = (alias: string) => `AND NOT EXISTS (
+       SELECT 1 ${retainedProposalOps(`${alias}.workspace_id`)}
+         AND o.after_blob_sha256 = ${alias}.sha256
+     )
+     ${noPublicationPin(alias)}`;
   const removedSha256s: string[] = [];
   const deleteCandidate = `DELETE FROM ${table}
        WHERE workspace_id = ? AND sha256 = ? AND created_at_ms <= ?
