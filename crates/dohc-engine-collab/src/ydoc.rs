@@ -3401,7 +3401,7 @@ fn html_tag_end(text: &str, require_attributes: bool) -> Option<usize> {
 /// paragraph line starts a numbered list only at `1`. The projector escapes
 /// each of these where the document holds text.
 fn block_start(line: &str, starts_block: bool, starts_paragraph: bool) -> Option<&'static str> {
-    let indent = line.bytes().take_while(|byte| *byte == b' ').count();
+    let indent = leading_spaces(line);
     if indent >= 4 {
         return starts_block.then_some("code");
     }
@@ -3427,19 +3427,10 @@ fn block_start(line: &str, starts_block: bool, starts_paragraph: bool) -> Option
     if thematic_break(rest) {
         return Some("rule");
     }
-    let bullet = rest.starts_with(['-', '*', '+']);
-    if bullet && rest[1..].chars().next().is_none_or(char::is_whitespace) {
-        return Some("list");
-    }
-    let digits = rest.bytes().take_while(u8::is_ascii_digit).count();
-    if (1..=9).contains(&digits)
-        && (starts_block || &rest[..digits] == "1")
-        && matches!(rest.as_bytes().get(digits), Some(b'.' | b')'))
-        && rest[digits + 1..]
-            .chars()
-            .next()
-            .is_none_or(char::is_whitespace)
-    {
+    if list_marker_width(rest).is_some_and(|width| {
+        (width == 1 || starts_block || &rest[..width - 1] == "1")
+            && rest[width..].chars().next().is_none_or(char::is_whitespace)
+    }) {
         return Some("list");
     }
     if !starts_block
@@ -3468,7 +3459,7 @@ fn thematic_break(line: &str) -> bool {
         && bytes
             .get(2)
             .is_none_or(|byte| matches!(byte, b' ' | b'\t' | b'-' | b'*' | b'_'))
-        && thematic_break_body(line)
+        && thematic_break_body(bytes)
 }
 
 /// The heading level of a setext underline as marked reads one: up to three
@@ -3533,17 +3524,17 @@ fn setext_heading_text(line: &str) -> &str {
 }
 
 #[inline(never)]
-fn thematic_break_body(line: &str) -> bool {
-    let indent = line.bytes().take_while(|byte| *byte == b' ').count();
+fn thematic_break_body(bytes: &[u8]) -> bool {
+    let indent = bytes.iter().take(4).take_while(|b| **b == b' ').count();
     if indent > 3 {
         return false;
     }
-    let line = &line[indent..];
-    let Some(marker @ (b'-' | b'*' | b'_')) = line.as_bytes().first().copied() else {
+    let line = &bytes[indent..];
+    let Some(marker @ (b'-' | b'*' | b'_')) = line.first().copied() else {
         return false;
     };
     let mut count = 0;
-    for byte in line.bytes() {
+    for &byte in line {
         if byte == marker {
             count += 1;
         } else if !matches!(byte, b' ' | b'\t') {
@@ -3722,14 +3713,7 @@ fn normalize_list_tabs(body: &str, reading: MarkdownReading) -> std::borrow::Cow
                 column + 1
             }
         });
-        let digits = rest.bytes().take_while(u8::is_ascii_digit).count();
-        let marker_width = if rest.starts_with(['-', '+', '*']) {
-            1
-        } else if (1..=9).contains(&digits) && rest[digits..].starts_with(['.', ')']) {
-            digits + 1
-        } else {
-            0
-        };
+        let marker_width = list_marker_width(rest).unwrap_or(0);
         let marker = marker_width > 0
             && rest
                 .as_bytes()
@@ -3812,14 +3796,10 @@ fn normalize_list_tabs(body: &str, reading: MarkdownReading) -> std::borrow::Cow
                         .count();
                 }
                 let rest = &quoted[prefix..];
-                let digits = rest.bytes().take_while(u8::is_ascii_digit).count();
-                width = if rest.starts_with(['-', '+', '*']) {
-                    1
-                } else if (1..=9).contains(&digits) && rest[digits..].starts_with(['.', ')']) {
-                    digits + 1
-                } else {
+                let Some(next) = list_marker_width(rest) else {
                     break;
                 };
+                width = next;
                 if !rest
                     .as_bytes()
                     .get(width)
@@ -3854,13 +3834,7 @@ fn unsupported_markdown_line(line: &str) -> bool {
     if rest.starts_with(['*', '_']) && thematic_break(rest) {
         return true;
     }
-    let after_marker = rest.strip_prefix(['-', '*', '+']).or_else(|| {
-        let digits = rest.bytes().take_while(u8::is_ascii_digit).count();
-        (1..=9)
-            .contains(&digits)
-            .then(|| rest[digits..].strip_prefix(['.', ')']))
-            .flatten()
-    });
+    let after_marker = list_marker_width(rest).map(|width| &rest[width..]);
     if after_marker.is_some_and(|after| {
         after
             .bytes()
@@ -4028,7 +4002,7 @@ fn outside_markdown_allowlist(markdown: &str) -> Option<bool> {
         let mut fence: Option<usize> = None;
         let mut after_blank = false;
         for line in lines {
-            let indent = line.bytes().take_while(|b| *b == b' ').count();
+            let indent = leading_spaces(line);
             if line[indent..].starts_with('\t') {
                 return false;
             }
@@ -4218,7 +4192,7 @@ fn markdown_fence(line: &str, source: bool) -> Option<(u8, usize, &str)> {
     if source {
         return line.strip_prefix("```").map(|language| (b'`', 3, language));
     }
-    let indent = line.bytes().take_while(|byte| *byte == b' ').count();
+    let indent = leading_spaces(line);
     let line = if indent <= 3 { &line[indent..] } else { line };
     let delimiter = *line.as_bytes().first()?;
     if !matches!(delimiter, b'`' | b'~') {
@@ -4380,17 +4354,11 @@ fn parse_markdown_blocks_at<'src>(
                         let indent = if source_fences {
                             0
                         } else {
-                            line.bytes().take_while(|byte| *byte == b' ').count().min(3)
+                            leading_spaces(line).min(3)
                         };
                         lines[index + 1..closer]
                             .iter()
-                            .map(|line| {
-                                &line[line
-                                    .bytes()
-                                    .take_while(|byte| *byte == b' ')
-                                    .count()
-                                    .min(indent)..]
-                            })
+                            .map(|line| &line[leading_spaces(line).min(indent)..])
                             .collect::<Vec<_>>()
                             .join("\n")
                     },
@@ -4438,7 +4406,7 @@ fn parse_markdown_blocks_at<'src>(
             let mut content = lines[start..index]
                 .iter()
                 .map(|line| {
-                    let spaces = line.bytes().take_while(|byte| *byte == b' ').count();
+                    let spaces = leading_spaces(line);
                     match spaces {
                         0 => line.strip_prefix('\t').unwrap_or(line),
                         _ => &line[spaces.min(4)..],
@@ -5232,7 +5200,7 @@ const TABLE_ENDING_HTML: &str =
 /// heading, a quote, a fence, a thematic break, a bullet or a `1.` or `1)`
 /// item, or block HTML at the start of the line, in lowercase.
 fn ends_table(line: &str) -> bool {
-    let indent = line.bytes().take_while(|byte| *byte == b' ').count();
+    let indent = leading_spaces(line);
     let rest = &line[indent..];
     if indent >= 4 || rest.starts_with('\t') {
         return true;
@@ -5278,7 +5246,7 @@ fn paragraph_ending_html(line: &str) -> bool {
 }
 
 fn parse_heading(line: &str) -> Option<(i64, String)> {
-    let indent = line.bytes().take_while(|byte| *byte == b' ').count();
+    let indent = leading_spaces(line);
     if indent > 3 {
         return None;
     }
@@ -5301,6 +5269,18 @@ fn parse_bullet_item(line: &str) -> Option<(char, &str)> {
         .next()
         .filter(|c| matches!(c, '-' | '*' | '+'))?;
     Some((marker, line[1..].strip_prefix(' ')?))
+}
+
+fn leading_spaces(text: &str) -> usize {
+    text.bytes().take_while(|byte| *byte == b' ').count()
+}
+
+fn list_marker_width(text: &str) -> Option<usize> {
+    if text.starts_with(['-', '+', '*']) {
+        return Some(1);
+    }
+    let digits = text.bytes().take_while(u8::is_ascii_digit).count();
+    ((1..=9).contains(&digits) && text[digits..].starts_with(['.', ')'])).then_some(digits + 1)
 }
 
 /// A numbered item: one to nine digits, then `.` or `)` and one space.
@@ -5343,7 +5323,7 @@ fn list_marker(line: &str, reading: MarkdownReading) -> Option<ListMarker<'_>> {
     ) {
         return None;
     }
-    let indent = line.bytes().take_while(|byte| *byte == b' ').count();
+    let indent = leading_spaces(line);
     if indent > 3 {
         return None;
     }
@@ -5356,7 +5336,7 @@ fn list_marker(line: &str, reading: MarkdownReading) -> Option<ListMarker<'_>> {
             .then(|| (rest.chars().next().unwrap(), &rest[rest.len()..]))
     });
     if let Some((bullet, text)) = bullet {
-        let padding = text.bytes().take_while(|byte| *byte == b' ').count();
+        let padding = leading_spaces(text);
         let padding = if padding < 4 && padding < text.len() {
             padding
         } else {
@@ -5398,7 +5378,7 @@ fn list_marker(line: &str, reading: MarkdownReading) -> Option<ListMarker<'_>> {
     }
     let (start, text) = parse_ordered_item(rest, reading != MarkdownReading::Source)?;
     let width = rest.bytes().take_while(u8::is_ascii_digit).count() + 2;
-    let padding = text.bytes().take_while(|byte| *byte == b' ').count();
+    let padding = leading_spaces(text);
     let padding = if padding < 4 && padding < text.len() {
         padding
     } else {
@@ -5449,16 +5429,11 @@ fn plain_bullet_prefix<'src>(
     if marker.indent != 0 {
         return (Vec::new(), start);
     }
-    let prefix = match bullet {
-        '*' => "* ",
-        '+' => "+ ",
-        _ => "- ",
-    };
     let mut items = Vec::new();
     let mut end = start;
     while let Some(text) = lines
         .get(end)
-        .and_then(|line| line.strip_prefix(prefix))
+        .and_then(|line| line.strip_prefix(bullet)?.strip_prefix(' '))
         .filter(|text| !structural_item_start(text))
     {
         items.push(text);
@@ -5509,7 +5484,7 @@ fn trim_list_item_end(text: &str) -> &str {
 
 // Marked's list scan uses a narrower boundary than its block tokenizer.
 fn list_lazy_end(line: &str, max_indent: usize, html: bool) -> bool {
-    let indent = line.bytes().take_while(|byte| *byte == b' ').count();
+    let indent = leading_spaces(line);
     if indent > max_indent {
         return false;
     }
@@ -5584,12 +5559,8 @@ fn parse_list<'src>(
         let lazy_limit = 3.min(content_indent - 1);
         let after_marker = &lines[at][marker.indent..]
             .trim_start_matches(|character: char| character.is_ascii_digit())[1..];
-        let mut previous_ends_lazy = after_marker
-            .bytes()
-            .take_while(|byte| *byte == b' ')
-            .count()
-            >= 4
-            || list_lazy_end(after_marker, lazy_limit, false);
+        let mut previous_ends_lazy =
+            leading_spaces(after_marker) >= 4 || list_lazy_end(after_marker, lazy_limit, false);
         at += 1;
         let mut continued = Vec::new();
         while let Some(line) = lines.get(at) {
@@ -5603,15 +5574,14 @@ fn parse_list<'src>(
             if continued.is_empty()
                 && marker.text.trim().is_empty()
                 && !matches!(marker.kind, ListKind::Task(_))
-                && (blank_line(line)
-                    || line.bytes().take_while(|byte| *byte == b' ').count() < content_indent)
+                && (blank_line(line) || leading_spaces(line) < content_indent)
             {
                 *refused |= if blank_line(line) {
                     lines[at..]
                         .iter()
                         .find(|line| !blank_line(line))
                         .is_some_and(|line| {
-                            let indent = line.bytes().take_while(|byte| *byte == b' ').count();
+                            let indent = leading_spaces(line);
                             (indent > marker.indent && indent < content_indent)
                                 || (matches!(
                                     reading,
@@ -5632,20 +5602,16 @@ fn parse_list<'src>(
             }
             if blank_line(line) {
                 let next = (at..lines.len()).find(|&index| !blank_line(lines[index]));
-                if let Some(next) = next.filter(|&index| {
-                    lines[index]
-                        .bytes()
-                        .take_while(|byte| *byte == b' ')
-                        .count()
-                        >= content_indent
-                }) {
+                if let Some(next) =
+                    next.filter(|&index| leading_spaces(lines[index]) >= content_indent)
+                {
                     continued.resize(continued.len() + next - at, "");
                     at = next;
                     previous_ends_lazy = false;
                     continue;
                 }
                 if let Some(next) = next {
-                    let indent = lines[next].bytes().take_while(|byte| *byte == b' ').count();
+                    let indent = leading_spaces(lines[next]);
                     *refused |= indent > marker.indent
                         && indent < content_indent
                         && (list_marker(lines[next], reading).is_some()
@@ -5673,7 +5639,7 @@ fn parse_list<'src>(
                 }
                 break;
             }
-            let indent = line.bytes().take_while(|byte| *byte == b' ').count();
+            let indent = leading_spaces(line);
             if indent >= content_indent {
                 continued.push(&line[content_indent..]);
             } else if !previous_ends_lazy
@@ -7418,7 +7384,9 @@ fn escape_markdown_block_syntax(
             if let Some(entity) = indented_code_leading_entity(body) {
                 output.push_str(entity)?;
                 output.push_str(&body[1..])?;
-            } else if let Some((index, escape_next)) = leading_markdown_block_escape_index(body) {
+            } else if let Some((index, escape_next)) =
+                leading_markdown_block_escape_index(body.as_bytes())
+            {
                 output.push_str(&body[..index])?;
                 if definition && index == 0 && body.starts_with('[') {
                     output.push_str("&#91;")?;
@@ -7460,7 +7428,7 @@ fn encode_paragraph_whitespace(text: &str) -> String {
 /// Whether marked reads this line as indented code: four spaces, or a tab
 /// after fewer, then text. It strips up to four spaces or that one tab.
 fn indented_code_line(line: &str) -> bool {
-    let spaces = line.bytes().take_while(|byte| *byte == b' ').count();
+    let spaces = leading_spaces(line);
     let rest = &line[spaces.min(4)..];
     match spaces {
         4.. => !rest.is_empty(),
@@ -7487,8 +7455,7 @@ fn indented_code_leading_entity(markdown: &str) -> Option<&'static str> {
     None
 }
 
-fn leading_markdown_block_escape_index(markdown: &str) -> Option<(usize, bool)> {
-    let bytes = markdown.as_bytes();
+fn leading_markdown_block_escape_index(bytes: &[u8]) -> Option<(usize, bool)> {
     let indent = bytes
         .iter()
         .take(4)
@@ -7520,15 +7487,8 @@ fn leading_markdown_block_escape_index(markdown: &str) -> Option<(usize, bool)> 
     if rest.starts_with(b"```") || rest.starts_with(b"~~~") {
         return Some((indent, false));
     }
-    if let Some(marker @ (b'-' | b'*' | b'_')) = rest.first().copied() {
-        let marker_count = rest.iter().filter(|byte| **byte == marker).count();
-        if marker_count >= 3
-            && rest
-                .iter()
-                .all(|byte| matches!(*byte, b' ' | b'\t') || *byte == marker)
-        {
-            return Some((indent, false));
-        }
+    if thematic_break_body(rest) {
+        return Some((indent, false));
     }
     let setext_end = rest
         .iter()
@@ -9676,11 +9636,7 @@ fn render_inline(
         line_break: Option<(usize, usize)>,
         replacements: &mut InlineReplacements,
     ) {
-        let Ok(line_text) = std::str::from_utf8(line) else {
-            return;
-        };
-        let Some((escape_index, escape_next)) = leading_markdown_block_escape_index(line_text)
-        else {
+        let Some((escape_index, escape_next)) = leading_markdown_block_escape_index(line) else {
             return;
         };
         let count = if escape_next { 2 } else { 1 };
