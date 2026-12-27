@@ -2370,7 +2370,6 @@ fn drain_deferred_ydoc(
         return Ok(idle());
     }
     let search_policy = search_policy_for_store(store);
-    let mut applied = 0usize;
     let mut refusals = Vec::new();
     let mut sharing_declined = Vec::new();
     let mut last_payload: Option<YdocUpdatePayload> = None;
@@ -2674,12 +2673,9 @@ fn drain_deferred_ydoc(
             }
             continue;
         }
-        let established_kind = dohc_engine_collab::read_marker(store, key)
-            .map_err(map_collab_hard_error)?
-            .map(|marker| marker.content_kind);
         let content_kind_refusal =
             match dohc_engine_collab::ContentKind::parse(&payload.content_kind) {
-                Ok(payload_kind) if established_kind.is_some_and(|kind| kind != payload_kind) => {
+                Ok(payload_kind) if marker.content_kind != payload_kind => {
                     Some(RetainedUpdateRefusal::ContentKindMismatch.message_prefix())
                 }
                 Ok(_) => None,
@@ -2695,10 +2691,7 @@ fn drain_deferred_ydoc(
                 Err(SyncError::InvalidInput { reason }) => Some(reason),
                 Err(hard) => return Err(hard),
             };
-        let mut candidate_authors = dohc_engine_collab::author_coverage::Authors::default();
-        candidate_authors
-            .union_json(&projection_authors.json())
-            .map_err(map_collab_hard_error)?;
+        let mut candidate_authors = projection_authors.clone();
         candidate_authors
             .union_json(
                 &store
@@ -2830,7 +2823,6 @@ fn drain_deferred_ydoc(
         };
         let replayed = match outcome {
             TxnOutcome::Committed(ReplicationApplyOutcome::Applied { .. }) => {
-                applied += 1;
                 requeue_held(&mut queue, &mut held_rows, &mut released_hold);
                 false
             }
@@ -3004,7 +2996,6 @@ fn drain_deferred_ydoc(
     // surviving an earlier failed drain redelivers its row as a dedupe, and
     // callers (the settle's remote-updates-pending refusal) must still see
     // that remote content landed which the live client has not resynced.
-    let _ = applied;
     Ok((
         YdocDrainResult {
             drained: drained_coordinates.len(),
@@ -3142,48 +3133,32 @@ fn project_final_drained_doc(
     faults: &dyn FaultInjector,
     recovery_leases: Option<&dyn crate::LeaseProbe>,
 ) -> Result<Option<(FinalDrainProjection, ContentKind)>, SyncError> {
-    if let Some(doc) = store
+    let persisted;
+    let (doc, kind) = if let Some(doc) = store
         .read_with(|conn| cache.doc_for_consumer(conn, key))
         .map_err(map_collab_hard_error)?
     {
         let marker = dohc_engine_collab::read_marker(store, key)
             .map_err(map_collab_hard_error)?
             .ok_or_else(|| local_corruption("drained Y.Doc marker disappeared"))?;
-        if doc.has_pending_dependencies() {
+        (doc, marker.content_kind)
+    } else {
+        let Some(loaded) =
+            dohc_engine_collab::load_persisted(store, key).map_err(map_collab_hard_error)?
+        else {
             return Ok(None);
-        }
-        let projected = write_final_drained_projection(
-            store,
-            key,
-            payload,
-            doc,
-            marker.content_kind,
-            drain_origin,
-            drain_seq,
-            projection_coordinates,
-            payload_recorded_at,
-            search_policy,
-            faults,
-            recovery_leases,
-            NoteCheck::for_drain(cache, recovery_leases.is_some()),
-        );
-        return Ok(Some((projected, marker.content_kind)));
-    }
-
-    let Some(persisted) =
-        dohc_engine_collab::load_persisted(store, key).map_err(map_collab_hard_error)?
-    else {
-        return Ok(None);
+        };
+        persisted = loaded;
+        (&persisted.doc, persisted.marker.content_kind)
     };
-    if persisted.doc.has_pending_dependencies() {
+    if doc.has_pending_dependencies() {
         return Ok(None);
     }
-    let kind = persisted.marker.content_kind;
     let projected = write_final_drained_projection(
         store,
         key,
         payload,
-        &persisted.doc,
+        doc,
         kind,
         drain_origin,
         drain_seq,
