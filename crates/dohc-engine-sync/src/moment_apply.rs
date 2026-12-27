@@ -506,14 +506,11 @@ pub(crate) fn apply_moment_envelope_in_batch(
                 &payload.payload_after_path,
             )?;
         }
-        let key = DocKey::new(
-            &envelope.workspace_id,
-            &payload.version_id,
-            &payload.object_id,
-        )
-        .map_err(|_| SyncError::InvalidInput {
-            reason: "moment.append Y.Doc coordinates are invalid",
-        })?;
+        let key = payload
+            .doc_key(envelope)
+            .map_err(|_| SyncError::InvalidInput {
+                reason: "moment.append Y.Doc coordinates are invalid",
+            })?;
         let content_held = leases.is_live(&key)
             && !(payload.operation == "write"
                 && is_ydoc_settlement_moment_id(&payload.moment_id)
@@ -753,11 +750,7 @@ fn apply_moment_append(
             payload.before_blob_sha256.as_deref(),
         )? || large_files::is_own_change_in_tx(tx, &envelope.workspace_id, payload)?
         {
-            return Ok(MomentApplyResult {
-                conflicts_opened: 0,
-                materialization_changes: Vec::new(),
-                record_facts: None,
-            });
+            return Ok(MomentApplyResult::default());
         }
         return Err(SyncError::InvalidInput {
             reason: "replicated plaintext moment id collides with existing history",
@@ -889,11 +882,7 @@ fn apply_moment_append(
         if history_only {
             ensure_file_object(tx, &envelope.workspace_id, payload)?;
             insert_moment(tx, &envelope.workspace_id, payload, &remote_before, true)?;
-            return Ok(MomentApplyResult {
-                conflicts_opened: 0,
-                materialization_changes: Vec::new(),
-                record_facts: None,
-            });
+            return Ok(MomentApplyResult::default());
         }
         tx.execute_batch("SAVEPOINT moment_resulting_head")
             .map_err(SyncError::persist)?;
@@ -905,12 +894,9 @@ fn apply_moment_append(
         && conflicting_occupant.is_none()
         && !is_bound_owner(
             tx,
-            &DocKey::new(
-                &envelope.workspace_id,
-                &payload.version_id,
-                &payload.object_id,
-            )
-            .map_err(|_| SyncError::CoordinateDiverged)?,
+            &payload
+                .doc_key(envelope)
+                .map_err(|_| SyncError::CoordinateDiverged)?,
         )
         && local.as_ref().is_some_and(|snapshot| {
             snapshot.path == payload.payload_after_path && snapshot.kind == after_kind
@@ -953,11 +939,7 @@ fn apply_moment_append(
         {
             close_questions_about_an_earlier_save(tx, envelope, payload)?;
         }
-        return Ok(MomentApplyResult {
-            conflicts_opened: 0,
-            materialization_changes: Vec::new(),
-            record_facts: None,
-        });
+        return Ok(MomentApplyResult::default());
     }
     if content_held {
         return Err(SyncError::RetryableState {
@@ -969,14 +951,11 @@ fn apply_moment_append(
     // one decision, made before it writes anything.
     let protected = match mode {
         MomentApplyMode::Ordinary(tails, _) => {
-            let key = DocKey::new(
-                &envelope.workspace_id,
-                &payload.version_id,
-                &payload.object_id,
-            )
-            .map_err(|_| SyncError::InvalidInput {
-                reason: "moment.append Y.Doc coordinates are invalid",
-            })?;
+            let key = payload
+                .doc_key(envelope)
+                .map_err(|_| SyncError::InvalidInput {
+                    reason: "moment.append Y.Doc coordinates are invalid",
+                })?;
             let incoming = if payload.operation == "write" && after_kind == ContentKind::Text {
                 crate::ydoc_apply::Incoming::Write {
                     path: &payload.payload_after_path,
@@ -998,14 +977,11 @@ fn apply_moment_append(
 
     let mut owner_settlement = None;
     if mode.ordinary() {
-        let key = DocKey::new(
-            &envelope.workspace_id,
-            &payload.version_id,
-            &payload.object_id,
-        )
-        .map_err(|_| SyncError::InvalidInput {
-            reason: "moment.append Y.Doc coordinates are invalid",
-        })?;
+        let key = payload
+            .doc_key(envelope)
+            .map_err(|_| SyncError::InvalidInput {
+                reason: "moment.append Y.Doc coordinates are invalid",
+            })?;
         if let Some((owner, accepted)) = crate::ydoc_apply::observed_owner_projection_in_tx(
             tx,
             &key,
@@ -1039,11 +1015,7 @@ fn apply_moment_append(
                     &owner.binding,
                     cursor,
                 )?;
-                return Ok(MomentApplyResult {
-                    conflicts_opened: 0,
-                    materialization_changes: Vec::new(),
-                    record_facts: None,
-                });
+                return Ok(MomentApplyResult::default());
             }
             if after_text.as_deref() != Some(accepted.as_str()) {
                 if cursor == owner.accepted_cursor {
@@ -1054,11 +1026,7 @@ fn apply_moment_append(
                 // to an intermediate projection or wait for that past state.
                 ensure_file_object(tx, &envelope.workspace_id, payload)?;
                 insert_moment(tx, &envelope.workspace_id, payload, &remote_before, true)?;
-                return Ok(MomentApplyResult {
-                    conflicts_opened: 0,
-                    materialization_changes: Vec::new(),
-                    record_facts: None,
-                });
+                return Ok(MomentApplyResult::default());
             }
             // Equality with native accepted state permits publication even
             // when the authored predecessor was retained as history only.
@@ -1071,14 +1039,11 @@ fn apply_moment_append(
     }
 
     if mode.ordinary() && payload.operation == "delete" {
-        let key = DocKey::new(
-            &envelope.workspace_id,
-            &payload.version_id,
-            &payload.object_id,
-        )
-        .map_err(|_| SyncError::InvalidInput {
-            reason: "moment.append Y.Doc coordinates are invalid",
-        })?;
+        let key = payload
+            .doc_key(envelope)
+            .map_err(|_| SyncError::InvalidInput {
+                reason: "moment.append Y.Doc coordinates are invalid",
+            })?;
         // An edit held back from the file is text the file never showed, so
         // the delete can come from a computer that never saw it. Keep it as a
         // recovery copy and let the delete go on. A delete that ends in a
@@ -1122,14 +1087,11 @@ fn apply_moment_append(
         && let (Some(snapshot), Some(text)) = (local.as_ref(), after_text.as_deref())
         && snapshot.kind == ContentKind::Text
     {
-        let key = DocKey::new(
-            &envelope.workspace_id,
-            &payload.version_id,
-            &payload.object_id,
-        )
-        .map_err(|_| SyncError::InvalidInput {
-            reason: "moment.append Y.Doc coordinates are invalid",
-        })?;
+        let key = payload
+            .doc_key(envelope)
+            .map_err(|_| SyncError::InvalidInput {
+                reason: "moment.append Y.Doc coordinates are invalid",
+            })?;
         let complete = crate::ydoc_apply::ensure_ydoc_lineage_complete_in_tx(tx, &key)?;
         let continues_head = payload.operation == "write"
             && snapshot.path == payload.payload_after_path
@@ -1248,11 +1210,7 @@ fn apply_moment_append(
             )?;
         }
         close_questions_about_an_earlier_save(tx, envelope, payload)?;
-        return Ok(MomentApplyResult {
-            conflicts_opened: 0,
-            materialization_changes: Vec::new(),
-            record_facts: None,
-        });
+        return Ok(MomentApplyResult::default());
     }
 
     if head_fast_forward || content_fast_forward {
@@ -1518,12 +1476,7 @@ fn apply_moment_append(
                                 other => SyncError::corrupt(other),
                             })?)
                     {
-                        let key = DocKey::new(
-                            &envelope.workspace_id,
-                            &payload.version_id,
-                            &payload.object_id,
-                        )
-                        .map_err(SyncError::corrupt)?;
+                        let key = payload.doc_key(envelope).map_err(SyncError::corrupt)?;
                         let visible = dohc_engine_collab::load_doc_in(tx, &key)
                             .map_err(SyncError::corrupt)?;
                         let replayed = match dohc_engine_collab::owner_outbox::draft::apply_pending_to_checkpoint_in(
@@ -1990,12 +1943,9 @@ fn live_text_is(
     if !crate::owner_private::owner_device_origin(&envelope.origin_id) {
         return Ok(false);
     }
-    let key = DocKey::new(
-        &envelope.workspace_id,
-        &payload.version_id,
-        &payload.object_id,
-    )
-    .map_err(|_| SyncError::CoordinateDiverged)?;
+    let key = payload
+        .doc_key(envelope)
+        .map_err(|_| SyncError::CoordinateDiverged)?;
     match crate::ydoc_apply::observed_owner_projection_in_tx(tx, &key, &payload.payload_after_path)
     {
         Ok(Some((_, accepted))) => Ok(accepted == text),
@@ -2112,12 +2062,9 @@ fn holds_earlier_lineage_artifact(
     if held {
         return Ok(true);
     }
-    let key = DocKey::new(
-        &envelope.workspace_id,
-        &payload.version_id,
-        &payload.object_id,
-    )
-    .map_err(|_| SyncError::CoordinateDiverged)?;
+    let key = payload
+        .doc_key(envelope)
+        .map_err(|_| SyncError::CoordinateDiverged)?;
     let content_kind =
         ContentKind::from_wire(payload.payload_after_content_kind.as_deref()).as_str();
     let candidate_moments: std::collections::HashSet<String> = {
@@ -2209,12 +2156,9 @@ fn record_replaced_save(
         let authors = crate::settlement_publication::admitted_moment_authors(envelope)?
             .or_else(|| authors.and_then(|json| serde_json::from_str(&json).ok()))
             .and_then(|authors| unflagged_authors(&authors));
-        let key = DocKey::new(
-            &envelope.workspace_id,
-            &payload.version_id,
-            &payload.object_id,
-        )
-        .map_err(|_| SyncError::CoordinateDiverged)?;
+        let key = payload
+            .doc_key(envelope)
+            .map_err(|_| SyncError::CoordinateDiverged)?;
         crate::ydoc_recovery::recover_inactive_projection_in_tx(
             tx,
             &key,
@@ -2228,11 +2172,7 @@ fn record_replaced_save(
             search_policy,
         )?;
     }
-    Ok(MomentApplyResult {
-        conflicts_opened: 0,
-        materialization_changes: Vec::new(),
-        record_facts: None,
-    })
+    Ok(MomentApplyResult::default())
 }
 
 fn unflagged_authors(authors: &serde_json::Value) -> Option<String> {
@@ -2304,12 +2244,9 @@ fn saved_on_replaced_claim(
         return replaced(claim);
     }
     if payload.moment_id.starts_with("moment-ydoc-apply-") {
-        let key = DocKey::new(
-            &envelope.workspace_id,
-            &payload.version_id,
-            &payload.object_id,
-        )
-        .map_err(|_| SyncError::CoordinateDiverged)?;
+        let key = payload
+            .doc_key(envelope)
+            .map_err(|_| SyncError::CoordinateDiverged)?;
         let mut stmt = tx
             .prepare(
                 "SELECT origin_id,origin_seq,json_extract(payload_json,'$.path'), \
@@ -2409,14 +2346,11 @@ fn freeze_incoming_scene_delete_authority(
     if ContentKind::from_wire(payload.before_content_kind.as_deref()) != ContentKind::Text {
         return Ok(());
     }
-    let key = dohc_engine_collab::DocKey::new(
-        &envelope.workspace_id,
-        &payload.version_id,
-        &payload.object_id,
-    )
-    .map_err(|_| SyncError::InvalidInput {
-        reason: "moment.append scene delete identity is invalid",
-    })?;
+    let key = payload
+        .doc_key(envelope)
+        .map_err(|_| SyncError::InvalidInput {
+            reason: "moment.append scene delete identity is invalid",
+        })?;
     dohc_engine_collab::freeze_scene_asset_delete_authority_in_tx(tx, &key, &payload.moment_id)
         .map(|_| ())
         .map_err(|error| match error {
@@ -2688,6 +2622,15 @@ pub(crate) fn is_active_version(
         .optional()
         .map_err(SyncError::corrupt)?;
     Ok(active.as_deref() == Some(version_id))
+}
+
+impl MomentAppendPayload {
+    fn doc_key(
+        &self,
+        envelope: &ReplicationEnvelope,
+    ) -> Result<DocKey, dohc_engine_collab::CollabError> {
+        DocKey::new(&envelope.workspace_id, &self.version_id, &self.object_id)
+    }
 }
 
 fn validate_payload(payload: &MomentAppendPayload) -> Result<(), SyncError> {
@@ -3970,12 +3913,9 @@ fn close_questions_about_an_earlier_save(
     envelope: &ReplicationEnvelope,
     payload: &MomentAppendPayload,
 ) -> Result<(), SyncError> {
-    let key = DocKey::new(
-        &envelope.workspace_id,
-        &payload.version_id,
-        &payload.object_id,
-    )
-    .map_err(|_| SyncError::CoordinateDiverged)?;
+    let key = payload
+        .doc_key(envelope)
+        .map_err(|_| SyncError::CoordinateDiverged)?;
     // The saved text of an open note can be behind the note itself, so only an
     // answer closes a question about one.
     let is_open_note = dohc_engine_collab::read_marker_in(tx, &key)
