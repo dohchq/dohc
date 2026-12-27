@@ -95,8 +95,7 @@ function fixture(shareId?: string) {
     email: "owner@example.test",
   };
   const controller = new AbortController();
-  let generation = 1,
-    current = true;
+  let generation = 1;
   const relay = vi.fn(
     async (_auth: typeof credentials, path: string, _init: RequestInit): Promise<unknown> => {
       if (path.endsWith("/artifacts")) return structuredClone(approved);
@@ -118,9 +117,7 @@ function fixture(shareId?: string) {
     data: (signal: AbortSignal, assertCurrent: () => void) =>
       createRemoteDatasetData({ ...session, signal, assertCurrent }),
   };
-  const data = server.data(controller.signal, () => {
-    if (!current) throw Error("workspace changed");
-  });
+  const data = server.data(controller.signal, () => {});
   return {
     data,
     server,
@@ -128,9 +125,6 @@ function fixture(shareId?: string) {
     controller,
     switchCredential() {
       generation++;
-    },
-    switchWorkspace() {
-      current = false;
     },
   };
 }
@@ -148,7 +142,12 @@ describe("remote Collection authority", () => {
       signal: lifetime.signal,
       assertCurrent() {},
     };
-    const candidate = { workspaceId: "workspace", datasetId: id(1), candidateId: id(9) };
+    const candidate = {
+      workspaceId: "workspace",
+      datasetId: id(1),
+      candidateId: id(9),
+      signal: f.controller.signal,
+    };
     f.controller.abort(new Error("Review cancelled"));
     await expect(f.data.discardMigrationCandidate!(candidate)).rejects.toThrow("Review cancelled");
     const discard = () =>
@@ -165,10 +164,11 @@ describe("remote Collection authority", () => {
     operation.workspace.remote.ownerUserId = "another owner";
     await expect(discard()).rejects.toThrow(/workspace changed/);
     operation.workspace.remote.ownerUserId = "owner";
-    f.switchCredential();
-    await expect(discard()).rejects.toThrow(/session changed/);
     lifetime.abort(new Error("Workspace closed"));
     await expect(discard()).rejects.toThrow("Workspace closed");
+    operation.signal = new AbortController().signal;
+    f.switchCredential();
+    await expect(discard()).rejects.toThrow(/session changed/);
     expect(f.relay).toHaveBeenCalledTimes(1);
   });
 

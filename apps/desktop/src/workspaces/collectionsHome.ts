@@ -34,7 +34,11 @@ export async function discardStagedServerMigration(
     signal: AbortSignal;
     assertCurrent(): void;
   },
-  candidate: Parameters<NonNullable<OwnerDatasetData["discardMigrationCandidate"]>>[0],
+  {
+    workspaceId,
+    datasetId,
+    candidateId,
+  }: { workspaceId: string; datasetId: string; candidateId: string },
 ) {
   const assertCurrent = () => {
     operation.assertCurrent();
@@ -51,7 +55,7 @@ export async function discardStagedServerMigration(
   const data = server.data(signal, assertCurrent);
   if (!data.discardMigrationCandidate)
     throw new Error("Collection rule changes are unavailable on this host.");
-  await data.discardMigrationCandidate(candidate);
+  await data.discardMigrationCandidate({ workspaceId, datasetId, candidateId });
 }
 
 /** The last Collections list this computer read from the server, for reading offline. */

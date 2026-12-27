@@ -12,6 +12,7 @@ import {
   previewStagedApp,
 } from "./localStagedApps";
 import { createDryRunAppHost } from "./appFrontendVerifier";
+import * as atomicFiles from "../atomicReplaceFile";
 import { openedLocalState } from "../testing/preparedLocalState";
 import { sourceCaptureAdapter } from "../testing/sourceCaptureAdapter";
 import { createDatasetFixtureCompiler } from "../testing/datasetFixtureCompiler";
@@ -24,6 +25,7 @@ const roots: string[] = [];
 const hosts: LocalDatasetHost[] = [];
 
 afterEach(async () => {
+  vi.restoreAllMocks();
   for (const host of hosts.splice(0)) await host.close();
   for (const root of roots.splice(0)) await rm(root, { recursive: true, force: true });
 });
@@ -118,8 +120,8 @@ async function openFixture(overrides?: {
 }
 
 describe("localStagedApps", () => {
-  it.each(["stage", "approve"])(
-    "discards a pending migration when cancelling %s",
+  it.each(["staging", "approval", "the approval marker write"])(
+    "discards a pending migration when cancelled during %s",
     async (phase) => {
       const { host, staged } = await openFixture();
       const files = await loadControlTowerFiles();
@@ -136,13 +138,22 @@ describe("localStagedApps", () => {
       await approve(await stage());
       const path = "personal-control-tower/expenses/operations.js";
       files.set(path, files.get(path)! + "\n// expense v2\n");
-      const reviewed = phase === "approve" ? await stage() : null;
-      const prepare = host.prepareMigrationCandidate;
-      vi.spyOn(host, "prepareMigrationCandidate").mockImplementationOnce(async (input) => {
-        const candidate = await prepare(input);
-        controller.abort(new Error("Cancelled app update"));
-        return candidate;
-      });
+      const reviewed = phase === "staging" ? null : await stage();
+      const cancel = () => controller.abort(new Error("Cancelled app update"));
+      if (phase === "the approval marker write") {
+        const replace = atomicFiles.atomicReplaceFile;
+        vi.spyOn(atomicFiles, "atomicReplaceFile").mockImplementation(async (...args) => {
+          await replace(...args);
+          if (args[0].endsWith(join(reviewed!.stageId, "proposal.json"))) cancel();
+        });
+      } else {
+        const prepare = host.prepareMigrationCandidate;
+        vi.spyOn(host, "prepareMigrationCandidate").mockImplementationOnce(async (input) => {
+          const candidate = await prepare(input);
+          cancel();
+          return candidate;
+        });
+      }
       const discard = vi.spyOn(host, "discardMigrationCandidate");
       await expect(reviewed ? approve(reviewed) : stage()).rejects.toThrow("Cancelled app update");
       expect(discard).toHaveBeenCalledTimes(1);

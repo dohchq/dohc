@@ -1475,9 +1475,11 @@ export function createLocalStagedApps(deps: LocalStagedAppsDependencies) {
                   `Collection "${step.name}" changed while applying. Stage the app again.`,
                 );
               await markInProgress(step, candidate.checkpointSha256);
-              approving = true;
               let migrated: { revision: DatasetRevision; cursor: DatasetCursor };
               try {
+                deps.assertCurrent();
+                input.signal.throwIfAborted();
+                approving = true;
                 migrated = await approveMigrationCandidate({
                   workspaceId: deps.workspaceId,
                   datasetId: step.datasetId,
