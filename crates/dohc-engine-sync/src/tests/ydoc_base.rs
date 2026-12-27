@@ -59,19 +59,13 @@ fn capture_over_recovery(rename: bool) {
     winner.plaintext_insert(0, "winning remote lineage");
     let winner_bytes = winner.encode_full_state();
     let winner_claim = engine.put_binary_blob(&winner_bytes).expect("winner blob");
-    let mut winner_base = envelope(
+    let mut winner_base = plaintext_update(
         "disk-occupant-winner",
         0,
-        "ydoc.update",
-        json!({
-            "versionId": "main",
-            "objectId": "object-disk-occupant-recovery",
-            "path": "notes/disk-occupant.md",
-            "contentKind": "plaintext",
-            "updateBlobSha256": winner_claim,
-            "lineageClaimId": winner_claim,
-            "isBaseState": true
-        }),
+        "object-disk-occupant-recovery",
+        "notes/disk-occupant.md",
+        &winner_claim,
+        None,
     );
     winner_base.relay_seq = Some(10);
     let applied = apply_ydoc_envelope(
@@ -307,20 +301,7 @@ fn first_inbound_base_over_divergent_plain_head_opens_conflict_not_overwrite() {
     base_doc.plaintext_insert(0, "remote truth");
     let base_bytes = base_doc.encode_full_state();
     let base_sha = engine.put_binary_blob(&base_bytes).expect("base blob");
-    let base_op = envelope(
-        "peer",
-        0,
-        "ydoc.update",
-        json!({
-            "versionId": "main",
-            "objectId": "object-div",
-            "path": "notes/plan.md",
-            "contentKind": "plaintext",
-            "updateBlobSha256": base_sha.clone(),
-            "lineageClaimId": base_sha.clone(),
-            "isBaseState": true
-        }),
-    );
+    let base_op = plaintext_update("peer", 0, "object-div", "notes/plan.md", &base_sha, None);
     let outcome = apply_ydoc_envelope(
         &mut engine,
         &mut dohc_engine_collab::WriterDocCache::new(),
@@ -345,19 +326,9 @@ fn first_inbound_base_over_divergent_plain_head_opens_conflict_not_overwrite() {
         "the divergent base still acks — the lineage must keep advancing"
     );
 
-    let head_text: String = engine
-        .read_with(|conn| {
-            conn.query_row(
-                "SELECT b.text FROM snapshots s JOIN blobs b ON b.sha256 = s.blob_sha256 \
-                 WHERE s.workspace_id='ws' AND s.version_id='main' AND s.object_id='object-div'",
-                [],
-                |r| r.get(0),
-            )
-            .map_err(SyncError::corrupt)
-        })
-        .expect("head");
     assert_eq!(
-        head_text, "local truth",
+        head_text(&engine, "object-div").unwrap(),
+        "local truth",
         "the base must not clobber the head"
     );
 
@@ -405,19 +376,13 @@ fn first_inbound_base_over_divergent_plain_head_opens_conflict_not_overwrite() {
     // `project_and_write_in_tx` — the head assertion below fails.
     let delta = base_doc.plaintext_insert(0, "more ");
     let delta_sha = engine.put_binary_blob(&delta).expect("delta blob");
-    let delta_op = envelope(
+    let delta_op = plaintext_update(
         "peer",
         1,
-        "ydoc.update",
-        json!({
-            "versionId": "main",
-            "objectId": "object-div",
-            "path": "notes/plan.md",
-            "contentKind": "plaintext",
-            "updateBlobSha256": delta_sha,
-            "lineageClaimId": base_sha,
-            "isBaseState": false
-        }),
+        "object-div",
+        "notes/plan.md",
+        &base_sha,
+        Some(&delta_sha),
     );
     apply_ydoc_envelope(
         &mut engine,
@@ -427,18 +392,7 @@ fn first_inbound_base_over_divergent_plain_head_opens_conflict_not_overwrite() {
         &NoLiveLeases,
     )
     .expect("delta applies");
-    let head_after_delta: String = engine
-        .read_with(|conn| {
-            conn.query_row(
-                "SELECT b.text FROM snapshots s JOIN blobs b ON b.sha256 = s.blob_sha256 \
-                 WHERE s.workspace_id='ws' AND s.version_id='main' AND s.object_id='object-div'",
-                [],
-                |r| r.get(0),
-            )
-            .map_err(SyncError::corrupt)
-        })
-        .expect("head after delta");
-    assert_eq!(head_after_delta, "local truth");
+    assert_eq!(head_text(&engine, "object-div").unwrap(), "local truth");
     let merged_sha = dohc_engine_storage::hex_sha256("more remote truth".as_bytes());
     let (conflict_count, incoming_after): (i64, String) = engine
         .read_with(|conn| {
@@ -485,36 +439,18 @@ fn ydoc_storage_failure_is_hard_unacked_and_retryable() {
     VersionedTextStore::new(&mut engine)
         .ensure_main_version("ws", "main", 1_300, &NoFaults)
         .expect("main version");
-    engine
-        .write_with(&NoFaults, |tx| {
-            tx.execute(
-                "INSERT INTO file_objects (workspace_id, object_id, created_at_ms) \
-                 VALUES ('ws', 'object-storage-fault', 1_400)",
-                [],
-            )
-            .map_err(SyncError::persist)?;
-            Ok::<_, SyncError>(())
-        })
-        .expect("file object");
-
     let doc = dohc_engine_collab::Ydoc::wire();
     doc.plaintext_insert(0, "base");
     let base_sha = engine
         .put_binary_blob(&doc.encode_full_state())
         .expect("base blob");
-    let base = envelope(
+    let base = plaintext_update(
         "storage-base-peer",
         0,
-        "ydoc.update",
-        json!({
-            "versionId": "main",
-            "objectId": "object-storage-fault",
-            "path": "notes/storage-fault.md",
-            "contentKind": "plaintext",
-            "updateBlobSha256": base_sha.clone(),
-            "lineageClaimId": base_sha.clone(),
-            "isBaseState": true
-        }),
+        "object-storage-fault",
+        "notes/storage-fault.md",
+        &base_sha,
+        None,
     );
     install_abort_trigger(
         &mut engine,
@@ -549,19 +485,13 @@ fn ydoc_storage_failure_is_hard_unacked_and_retryable() {
     let update_sha = engine
         .put_binary_blob(&doc.plaintext_insert(0, "updated "))
         .expect("update blob");
-    let update = envelope(
+    let update = plaintext_update(
         "storage-update-peer",
         0,
-        "ydoc.update",
-        json!({
-            "versionId": "main",
-            "objectId": "object-storage-fault",
-            "path": "notes/storage-fault.md",
-            "contentKind": "plaintext",
-            "updateBlobSha256": update_sha,
-            "lineageClaimId": base_sha,
-            "isBaseState": false
-        }),
+        "object-storage-fault",
+        "notes/storage-fault.md",
+        &base_sha,
+        Some(&update_sha),
     );
     for (trigger_name, table_name) in [
         ("inject_ydoc_update_storage_failure", "ydoc_updates"),
@@ -700,23 +630,13 @@ fn scene_base_permanently_refuses_forged_asset_authority() {
                 "updateBlobSha256": update_sha, "isBaseState": true
             }),
         );
-        assert!(
-            matches!(
-                apply_replication_envelope(
-                    &mut engine,
-                    &mut dohc_engine_collab::WriterDocCache::new(),
-                    &operation,
-                    &NoFaults,
-                    &NoLiveLeases
-                ),
-                Ok(ApplyOutcome {
-                    primary: ApplyDisposition::Refused(ReplicationRefusal {
-                        reason: RefusalReason::InvalidInput { .. },
-                        ..
-                    }),
-                    refusals: ref outcome_refusals,
-                    sharing_declined: ref outcome_sharing_declined,
-                }) if outcome_refusals.is_empty() && outcome_sharing_declined.is_empty()
+        assert_invalid_refusal!(
+            apply_replication_envelope(
+                &mut engine,
+                &mut dohc_engine_collab::WriterDocCache::new(),
+                &operation,
+                &NoFaults,
+                &NoLiveLeases
             ),
             "{case}"
         );
@@ -738,14 +658,10 @@ fn scene_base_permanently_refuses_forged_asset_authority() {
     }
 }
 
-fn resolve_seed_conflict_with_faults(
+fn resolve_seed_conflict_losing_ack(
     engine: &mut EngineStore,
     key: &dohc_engine_collab::DocKey,
     keep_current: bool,
-    faults: &dyn dohc_engine_storage::FaultInjector,
-    crash_after_commit: bool,
-    write_moment_id: &str,
-    now_ms: i64,
 ) {
     use dohc_engine_domain::{ResolveConflictKind, ResolveTextConflict};
     let conflict_id = engine
@@ -766,13 +682,13 @@ fn resolve_seed_conflict_with_faults(
             ResolveConflictKind::ApplyIncoming
         },
         object_id: key.object_id.clone(),
-        write_moment_id: write_moment_id.into(),
+        write_moment_id: "resolved-seed".into(),
         delete_moment_id: "resolved-seed-delete".into(),
         metadata_origin: "sync".into(),
         metadata_summary: None,
         metadata_correlation_id: None,
         author_json: None,
-        now_ms,
+        now_ms: 10_000,
         request_id: None,
         conflict_answer_budget_bytes: usize::MAX,
     };
@@ -781,9 +697,10 @@ fn resolve_seed_conflict_with_faults(
             error,
         ))
     };
+    let faults = ScriptedFaults::crash_at(FaultPoint::StorageAfterCommitBeforeAck);
     let result = VersionedTextStore::new(engine).resolve_text_conflict_with(
         &input,
-        faults,
+        faults.as_ref(),
         |tx, conflict, _| {
             crate::prepare_local_conflict_resolve_v1_in_tx(tx, &input, conflict, false)
                 .map_err(map_error)
@@ -794,17 +711,10 @@ fn resolve_seed_conflict_with_faults(
                 .map_err(map_error)
         },
     );
-    if crash_after_commit {
-        assert!(
-            result.is_err(),
-            "the committed resolution must lose its acknowledgement"
-        );
-        return;
-    }
-    let result = result.expect("either version-conflict choice must resolve");
-    assert_eq!(
-        result.conflict.status,
-        dohc_engine_domain::ConflictStatus::Resolved
+    assert!(faults.fired());
+    assert!(
+        result.is_err(),
+        "the committed resolution must lose its acknowledgement"
     );
 }
 
@@ -920,15 +830,7 @@ fn seed_resolution_converges_on_both_peers_in_both_delivery_orders_after_restart
                 )
                 .unwrap();
                 let sha = store.put_binary_blob(doc).unwrap();
-                let mut op = envelope(
-                    origin,
-                    0,
-                    "ydoc.update",
-                    json!({
-                        "versionId":"main","objectId":key.object_id,"path":path,"contentKind":"plaintext",
-                        "updateBlobSha256":sha,"lineageClaimId":sha,"isBaseState":true
-                    }),
-                );
+                let mut op = plaintext_update(origin, 0, &key.object_id, path, &sha, None);
                 op.relay_seq = Some(relay);
                 bases.push(op);
             }
@@ -952,15 +854,7 @@ fn seed_resolution_converges_on_both_peers_in_both_delivery_orders_after_restart
                 )
                 .unwrap();
             }
-            resolve_seed_conflict_with_faults(
-                &mut a,
-                &key,
-                keep_current,
-                ScriptedFaults::crash_at(FaultPoint::StorageAfterCommitBeforeAck).as_ref(),
-                true,
-                "resolved-seed",
-                10_000,
-            );
+            resolve_seed_conflict_losing_ack(&mut a, &key, keep_current);
             drop(a);
             let mut a = EngineStore::open(&a_path, 11000).unwrap();
             let ops = seed_resolution_ops(&a, "resolver");

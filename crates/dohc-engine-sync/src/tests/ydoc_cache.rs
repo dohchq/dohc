@@ -6,7 +6,6 @@ fn seed_warm_and_cold_remote_lineage(
     cold_store: &mut EngineStore,
     object_id: &str,
     path: &str,
-    content_kind: &str,
 ) -> (dohc_engine_collab::DocKey, String) {
     seed_replication_version(warm_store, "main", "main");
     seed_replication_version(cold_store, "main", "main");
@@ -19,20 +18,7 @@ fn seed_warm_and_cold_remote_lineage(
         .put_binary_blob(&empty_base)
         .expect("cold empty base");
     assert_eq!(warm_claim, cold_claim);
-    let base = envelope(
-        "cache-pair-base",
-        0,
-        "ydoc.update",
-        json!({
-            "versionId": "main",
-            "objectId": object_id,
-            "path": path,
-            "contentKind": content_kind,
-            "updateBlobSha256": warm_claim.clone(),
-            "lineageClaimId": warm_claim.clone(),
-            "isBaseState": true
-        }),
-    );
+    let base = plaintext_update("cache-pair-base", 0, object_id, path, &warm_claim, None);
     let warm_base = apply_ydoc_envelope(warm_store, warm_cache, &base, &NoFaults, &NoLiveLeases)
         .expect("warm base");
     let cold_base = apply_ydoc_envelope(
@@ -79,32 +65,7 @@ fn seed_warm_and_cold_remote_lineage(
 struct RemoteDeltaTarget<'a> {
     object_id: &'a str,
     path: &'a str,
-    content_kind: &'a str,
     claim: &'a str,
-}
-
-fn remote_delta_operation(
-    store: &mut EngineStore,
-    target: RemoteDeltaTarget<'_>,
-    origin: &str,
-    origin_seq: i64,
-    bytes: &[u8],
-) -> ReplicationEnvelope {
-    let update_sha = store.put_binary_blob(bytes).expect("remote update blob");
-    envelope(
-        origin,
-        origin_seq,
-        "ydoc.update",
-        json!({
-            "versionId": "main",
-            "objectId": target.object_id,
-            "path": target.path,
-            "contentKind": target.content_kind,
-            "updateBlobSha256": update_sha,
-            "lineageClaimId": target.claim,
-            "isBaseState": false
-        }),
-    )
 }
 
 fn apply_remote_cache_pair(
@@ -112,11 +73,21 @@ fn apply_remote_cache_pair(
     warm_cache: &mut dohc_engine_collab::WriterDocCache,
     cold_store: &mut EngineStore,
     target: RemoteDeltaTarget<'_>,
-    origin: &str,
-    origin_seq: i64,
+    (origin, origin_seq): (&str, i64),
+    leases: &dyn LeaseProbe,
     bytes: &[u8],
 ) -> ApplyOutcome<YdocApplyResult> {
-    let operation = remote_delta_operation(warm_store, target, origin, origin_seq, bytes);
+    let update_sha = warm_store
+        .put_binary_blob(bytes)
+        .expect("remote update blob");
+    let operation = plaintext_update(
+        origin,
+        origin_seq,
+        target.object_id,
+        target.path,
+        target.claim,
+        Some(&update_sha),
+    );
     let cold_sha = cold_store
         .put_binary_blob(bytes)
         .expect("cold remote update blob");
@@ -125,17 +96,21 @@ fn apply_remote_cache_pair(
         json!(cold_sha),
         "paired stores address the same remote bytes"
     );
-    let warm = apply_ydoc_envelope(warm_store, warm_cache, &operation, &NoFaults, &NoLiveLeases)
+    let warm = apply_ydoc_envelope(warm_store, warm_cache, &operation, &NoFaults, leases)
         .expect("warm remote apply");
     let cold = apply_ydoc_envelope(
         cold_store,
         &mut dohc_engine_collab::WriterDocCache::new(),
         &operation,
         &NoFaults,
-        &NoLiveLeases,
+        leases,
     )
     .expect("cold remote apply");
     assert_eq!(warm, cold, "cached and cold remote verdicts");
+    warm
+}
+
+fn assert_cache_applied(warm: ApplyOutcome<YdocApplyResult>) {
     assert!(
         matches!(
             &warm,
@@ -147,7 +122,6 @@ fn apply_remote_cache_pair(
         ),
         "ordinary remote candidate must apply: {warm:?}"
     );
-    warm
 }
 
 fn assert_remote_cache_matches_cold(
@@ -207,50 +181,35 @@ fn a_remote_update_refused_on_the_cached_note_leaves_the_cache_as_the_cold_path(
         &mut cold_store,
         object_id,
         path,
-        "plaintext",
     );
     let target = RemoteDeltaTarget {
         object_id,
         path,
-        content_kind: "plaintext",
         claim: &claim,
     };
-    apply_remote_cache_pair(
+    assert_cache_applied(apply_remote_cache_pair(
         &mut warm_store,
         &mut warm_cache,
         &mut cold_store,
         target,
-        "remote-note-refusal",
-        0,
+        ("remote-note-refusal", 0),
+        &NoLiveLeases,
         &keyed_value_and_letter(),
-    );
+    ));
     assert!(warm_cache.contains_for_test(&key));
 
     // The gate admits this one. The note it would be appended to does not
     // keep its shape, which only shows once the note has taken it.
     let refused = letter_between_the_two();
-    let operation =
-        remote_delta_operation(&mut warm_store, target, "remote-note-refusal", 1, &refused);
-    cold_store
-        .put_binary_blob(&refused)
-        .expect("cold refused blob");
-    let warm = apply_ydoc_envelope(
+    let warm = apply_remote_cache_pair(
         &mut warm_store,
         &mut warm_cache,
-        &operation,
-        &NoFaults,
-        &NoLiveLeases,
-    )
-    .expect("warm refusal");
-    let cold = apply_ydoc_envelope(
         &mut cold_store,
-        &mut dohc_engine_collab::WriterDocCache::new(),
-        &operation,
-        &NoFaults,
+        target,
+        ("remote-note-refusal", 1),
         &NoLiveLeases,
-    )
-    .expect("cold refusal");
-    assert_eq!(warm, cold);
+        &refused,
+    );
     assert!(
         matches!(warm.primary, ApplyDisposition::Refused(_)),
         "the update was answered {warm:?}"
@@ -263,15 +222,15 @@ fn a_remote_update_refused_on_the_cached_note_leaves_the_cache_as_the_cold_path(
     );
 
     let honest = dohc_engine_collab::Ydoc::wire().plaintext_insert(0, "z");
-    apply_remote_cache_pair(
+    assert_cache_applied(apply_remote_cache_pair(
         &mut warm_store,
         &mut warm_cache,
         &mut cold_store,
         target,
-        "remote-note-refusal-honest",
-        0,
+        ("remote-note-refusal-honest", 0),
+        &NoLiveLeases,
         &honest,
-    );
+    ));
     assert_remote_cache_matches_cold(&warm_store, &warm_cache, &cold_store, &key);
 }
 
@@ -288,12 +247,10 @@ fn an_update_the_drain_would_refuse_on_the_note_is_refused_before_it_is_acknowle
         &mut cold_store,
         object_id,
         path,
-        "plaintext",
     );
     let target = RemoteDeltaTarget {
         object_id,
         path,
-        content_kind: "plaintext",
         claim: &claim,
     };
     // A live session defers every remote update. The first is acknowledged
@@ -303,31 +260,15 @@ fn an_update_the_drain_would_refuse_on_the_note_is_refused_before_it_is_acknowle
         .iter()
         .enumerate()
     {
-        let operation = remote_delta_operation(
-            &mut warm_store,
-            target,
-            "defer-note-refusal",
-            origin_seq as i64,
-            bytes,
-        );
-        cold_store.put_binary_blob(bytes).expect("cold blob");
-        let warm = apply_ydoc_envelope(
+        let warm = apply_remote_cache_pair(
             &mut warm_store,
             &mut warm_cache,
-            &operation,
-            &NoFaults,
-            &AlwaysLive,
-        )
-        .expect("warm defer");
-        let cold = apply_ydoc_envelope(
             &mut cold_store,
-            &mut dohc_engine_collab::WriterDocCache::new(),
-            &operation,
-            &NoFaults,
+            target,
+            ("defer-note-refusal", origin_seq as i64),
             &AlwaysLive,
-        )
-        .expect("cold defer");
-        assert_eq!(warm, cold);
+            bytes,
+        );
         answers.push(warm);
     }
     assert!(

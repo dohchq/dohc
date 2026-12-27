@@ -12,37 +12,26 @@ struct Fixture {
     _scratch: ScratchDir,
 }
 
-fn fixture_joined(joined: bool) -> Fixture {
+fn fixture() -> Fixture {
     let (scratch, _path, mut store) = open_store();
     seed_replication_version(&mut store, "main", "main");
-    if joined {
-        adopt_join_identity(
-            &mut store, "ws", "local", "epoch-1", "stream-1", 1, &NoFaults,
-        )
+    adopt_join_identity(
+        &mut store, "ws", "local", "epoch-1", "stream-1", 1, &NoFaults,
+    )
+    .unwrap();
+    store
+        .write_with(&NoFaults, |tx| {
+            tx.execute(
+                "INSERT INTO sync_relay_push_state VALUES ('ws','local',-1)",
+                [],
+            )
+            .map_err(SyncError::persist)
+        })
         .unwrap();
-        store
-            .write_with(&NoFaults, |tx| {
-                tx.execute(
-                    "INSERT INTO sync_relay_push_state VALUES ('ws','local',-1)",
-                    [],
-                )
-                .map_err(SyncError::persist)
-            })
-            .unwrap();
-    }
     let doc = Ydoc::wire();
     let base_sha = store.put_binary_blob(&doc.encode_full_state()).unwrap();
     let key = DocKey::new("ws", "main", "projection-object").unwrap();
-    let base = envelope(
-        "projection-peer",
-        0,
-        "ydoc.update",
-        json!({
-            "versionId":"main", "objectId":key.object_id, "path":PATH,
-            "contentKind":"plaintext", "updateBlobSha256":base_sha,
-            "lineageClaimId":base_sha, "isBaseState":true,
-        }),
-    );
+    let base = plaintext_update("projection-peer", 0, &key.object_id, PATH, &base_sha, None);
     let mut cache = WriterDocCache::new();
     assert!(matches!(
         apply_ydoc_envelope(&mut store, &mut cache, &base, &NoFaults, &NoLiveLeases)
@@ -60,22 +49,16 @@ fn fixture_joined(joined: bool) -> Fixture {
     }
 }
 
-fn remote(f: &mut Fixture, seq: i64, bytes: &[u8], live: bool, named: bool) {
+fn remote(f: &mut Fixture, bytes: &[u8], live: bool) {
     let sha = f.store.put_binary_blob(bytes).unwrap();
-    let mut op = envelope(
+    let op = plaintext_update(
         "projection-peer",
-        seq,
-        "ydoc.update",
-        json!({
-            "versionId":"main", "objectId":f.key.object_id, "path":PATH,
-            "contentKind":"plaintext", "updateBlobSha256":sha,
-            "lineageClaimId":f.base_sha, "isBaseState":false,
-        }),
+        1,
+        &f.key.object_id,
+        PATH,
+        &f.base_sha,
+        Some(&sha),
     );
-    if named {
-        op.payload["actorOriginId"] = json!("typist");
-        op.payload["attribution"] = json!({"actorKind":"human", "depth":0});
-    }
     let leases: &dyn LeaseProbe = if live { &AlwaysLive } else { &NoLiveLeases };
     assert!(matches!(
         apply_ydoc_envelope(&mut f.store, &mut f.cache, &op, &NoFaults, leases)
@@ -95,7 +78,7 @@ fn a_pulled_edit_over_the_owners_unsaved_edit_of_a_stopped_note_sends_the_owners
         (true, false, false),
         (true, true, false),
     ] {
-        let mut f = fixture_joined(true);
+        let mut f = fixture();
         if stopped {
             f.store
                 .write_with(&NoFaults, |tx| {
@@ -125,7 +108,7 @@ fn a_pulled_edit_over_the_owners_unsaved_edit_of_a_stopped_note_sends_the_owners
             .unwrap();
         }
         let update = f.doc.plaintext_insert(0, "link");
-        remote(&mut f, 1, &update, deferred, false);
+        remote(&mut f, &update, deferred);
         if deferred {
             assert_eq!(
                 drain_deferred_ydoc_for_key(&mut f.store, &mut f.cache, &f.key, &NoFaults)

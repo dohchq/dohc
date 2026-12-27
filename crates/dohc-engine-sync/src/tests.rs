@@ -42,6 +42,26 @@ fn head_text(b: &EngineStore, object: &str) -> Option<String> {
     .expect("head text")
 }
 
+/// A base carries its own claim as the update hash. Later updates name both.
+fn plaintext_update(
+    origin: &str,
+    sequence: i64,
+    object: &str,
+    path: &str,
+    claim: &str,
+    delta: Option<&str>,
+) -> ReplicationEnvelope {
+    envelope(
+        origin,
+        sequence,
+        "ydoc.update",
+        json!({
+            "versionId": "main", "objectId": object, "path": path, "contentKind": "plaintext",
+            "updateBlobSha256": delta.unwrap_or(claim), "lineageClaimId": claim, "isBaseState": delta.is_none(),
+        }),
+    )
+}
+
 #[track_caller]
 fn applied<T: std::fmt::Debug>(result: Result<ApplyOutcome<T>, SyncError>) -> T {
     match result {
@@ -55,7 +75,7 @@ fn applied<T: std::fmt::Debug>(result: Result<ApplyOutcome<T>, SyncError>) -> T 
 }
 
 macro_rules! assert_invalid_refusal {
-    ($result:expr) => {
+    ($result:expr $(, $message:literal)?) => {
         assert!(matches!(
             $result,
             Ok(ApplyOutcome {
@@ -66,7 +86,7 @@ macro_rules! assert_invalid_refusal {
                 refusals: ref outcome_refusals,
                 sharing_declined: ref outcome_sharing_declined,
             }) if outcome_refusals.is_empty() && outcome_sharing_declined.is_empty()
-        ))
+        ) $(, $message)?)
     };
 }
 
@@ -1375,7 +1395,6 @@ mod ydoc_drain;
 mod ydoc_projection_authors;
 mod ydoc_restore;
 
-#[cfg(test)]
 mod nested_contract_production_folds {
     use super::*;
     #[test]
