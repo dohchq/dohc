@@ -62,7 +62,10 @@ import {
   isAppBackendRuntimeError,
   type AppOperationRefusal,
 } from "@dohc/app-backend-runtime";
-import { datasetRevisionsCompatibleWithSources } from "@dohc/app-backend-runtime/dataset-host";
+import {
+  datasetRevisionsCompatibleWithSources,
+  hasGeneratedDatasetSources,
+} from "@dohc/app-backend-runtime/dataset-host";
 import {
   failedBeforeServer,
   type OwnerDatasetData,
@@ -76,11 +79,7 @@ import {
   type LocalDatasetMigrationPreparation,
 } from "../workspaces/localDatasetMigration";
 import { generateDatasetHistoryRestore } from "../workspaces/datasetHistoryRestore";
-import {
-  fieldChangeRefusal,
-  FieldChangeRefusalError,
-  hasGeneratedDatasetSources,
-} from "../workspaces/datasetFieldMigration";
+import { fieldChangeRefusal, FieldChangeRefusalError } from "../workspaces/datasetFieldMigration";
 import { generateDatasetSchemaChange } from "../workspaces/datasetSchemaChanges";
 import {
   onlyNullColumnChange,

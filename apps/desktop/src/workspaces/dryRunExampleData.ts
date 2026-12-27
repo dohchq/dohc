@@ -6,7 +6,7 @@ import {
   type DatasetRevision,
 } from "@dohc/security-contract/dataset";
 import type { CollectionSchema } from "@dohc/workspace-contracts/collection";
-import { hasGeneratedDatasetSources } from "./datasetFieldMigration";
+import { hasGeneratedDatasetSources } from "@dohc/app-backend-runtime/dataset-host";
 
 const EXAMPLE_ROWS = [0, 1, 2];
 

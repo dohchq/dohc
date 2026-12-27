@@ -14,6 +14,7 @@ import {
 } from "@dohc/security-contract/app-backend";
 import type { AppDatasetBinding, DatasetRevision } from "@dohc/security-contract/dataset";
 import {
+  hasGeneratedDatasetSources,
   resolveCompatibleDatasetRevision,
   type DatasetAccess,
   type DatasetAuthority,
@@ -29,7 +30,6 @@ import {
 import { DatasetChangedError } from "@dohc/app-backend-runtime/dataset-error";
 import { LocalStateUnavailableError } from "./workspaceLocalState";
 import { APP_PUBLICATION_LIMITS } from "./ownerAppPublication";
-import { hasGeneratedDatasetSources } from "./datasetFieldMigration";
 import type { AppApprover } from "./appApproval";
 import type {
   LocalAppStore,

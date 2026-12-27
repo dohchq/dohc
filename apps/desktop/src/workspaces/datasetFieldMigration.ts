@@ -4,12 +4,8 @@ import {
   type DatasetColumnField,
   type DatasetDefinition,
 } from "@dohc/security-contract/dataset";
-import {
-  hasGeneratedDatasetSchema,
-  hasGeneratedDatasetSources,
-} from "@dohc/app-backend-runtime/dataset-host";
+import { hasGeneratedDatasetSchema } from "@dohc/app-backend-runtime/dataset-host";
 import { generateDatasetSchema } from "./datasetGenerator";
-export { hasGeneratedDatasetSources };
 
 const quote = (name: string) => `"${name}"`;
 const literal = (value: string) => `'${value.replaceAll("'", "''")}'`;
