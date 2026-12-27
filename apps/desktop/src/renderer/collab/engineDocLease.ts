@@ -87,21 +87,6 @@ function portableSceneRecovery(
   };
 }
 
-function recoveryTextFromSnapshot(kind: LiveDocumentKind, snapshot: Uint8Array): Promise<string> {
-  return kind === "scene"
-    ? Promise.resolve(sceneFromSnapshot(snapshot))
-    : markdownFromSnapshot(snapshot);
-}
-
-// The immediate fallback the recovery boundary persists before the
-// projection module is even guaranteed to load. A scene exports losslessly
-// without the module; a rich document embeds its canonical snapshot in an
-// inert comment (durableMarkdownFromSnapshot) so a crash before the faithful
-// projection cannot lose structure.
-function crudeRecoveryText(kind: LiveDocumentKind, doc: Y.Doc, snapshot: Uint8Array): string {
-  return kind === "scene" ? exportPortableScene(doc) : durableMarkdownFromSnapshot(doc, snapshot);
-}
-
 function snapshotsEqual(a: Uint8Array, b: Uint8Array): boolean {
   if (a.length !== b.length) return false;
   for (let i = 0; i < a.length; i += 1) {
@@ -530,10 +515,8 @@ function createEngineDocSession(input: EngineDocInput, requestKey: string): Engi
   let started = false;
   let disposed = false;
   let binding: EngineYDocBinding | null = null;
-  const recoveryIdentity = (
-    bytes: Uint8Array,
-    objectId: string | null = binding?.objectId ?? null,
-  ) => (objectId ? { objectId, updateBase64: bytesToBase64(bytes) } : undefined);
+  const recoveryIdentity = (bytes: Uint8Array, objectId: string | null) =>
+    objectId ? { objectId, updateBase64: bytesToBase64(bytes) } : undefined;
   let retiredBinding: EngineYDocBinding | null = null;
   let detachSaveObserver: (() => void) | null = null;
   let unsubscribeSaveState: (() => void) | null = null;
@@ -788,35 +771,45 @@ function createEngineDocSession(input: EngineDocInput, requestKey: string): Engi
     };
   };
 
-  const setSceneRecoveryAssets = (value: EngineDocLeaseSnapshot["sceneRecoveryAssets"]): void => {
-    publish((current) => ({ ...current, sceneRecoveryAssets: value }));
+  const setSceneRecoveryAssets = (state: "loading" | "missing", count: number): void => {
+    publish((current) => ({
+      ...current,
+      sceneRecoveryAssets: count === 0 ? null : { token, state, count },
+    }));
   };
 
-  // `forceCreate` false means: nothing was unsettled at the moment this
-  // snapshot was taken (the dominant delete path, settled before removal)
-  // — no draft is worth creating for it. A later snapshot always forces
-  // creation: it only runs because the doc changed since the last one.
+  // Persist the newest edit before any async projection or asset read can
+  // outlive this session. Rich text keeps the canonical snapshot in the
+  // fallback Markdown. Drawings get their images in a later refinement.
+  const persistRecoveryDraft = (
+    slot: RecoverySlot | RetiredDraft,
+    doc: Y.Doc,
+    bytes: Uint8Array,
+    authority: EngineYDocBinding | null,
+  ) => {
+    const sceneRecovery = documentKind === "scene" ? prepareSceneRecovery(bytes, authority) : null;
+    const text = sceneRecovery?.immediateText ?? durableMarkdownFromSnapshot(doc, bytes);
+    const identity = recoveryIdentity(bytes, authority?.objectId ?? null);
+    if (slot.draftId === null) {
+      slot.draftId = captureOrphanedDraft(workspaceId, path, text, identity);
+    } else {
+      replaceOrphanedDraft(workspaceId, path, slot.draftId, text, identity);
+    }
+    return { draftId: slot.draftId, sceneRecovery };
+  };
+
   const enqueueRecoverySnapshot = (
     bytes: Uint8Array,
-    forceCreate: boolean,
-    transition: "deletion" | "read-only" | "permanent-failure" | null,
-    sceneRecovery: SceneRecoveryWork | null = null,
+    sceneRecovery: SceneRecoveryWork | null,
   ): void => {
     const slot = recovery;
     const snapshotObjectId = binding?.objectId ?? null;
-    const draftId = slot.draftId;
-    const revision = draftId === null ? 0 : claimDraftRevision(draftId);
+    const { draftId, transition } = slot;
+    if (draftId === null) return;
+    const revision = claimDraftRevision(draftId);
     const statusRevision = transition && sceneRecovery ? ++recoveryStatusRevision : null;
     if (transition && sceneRecovery) {
-      setSceneRecoveryAssets(
-        sceneRecovery.requiredAssetCount === 0
-          ? null
-          : {
-              token,
-              state: "loading",
-              count: sceneRecovery.requiredAssetCount,
-            },
-      );
+      setSceneRecoveryAssets("loading", sceneRecovery.requiredAssetCount);
     }
     recoveryQueue = recoveryQueue
       .then(async () => {
@@ -825,35 +818,21 @@ function createEngineDocSession(input: EngineDocInput, requestKey: string): Engi
         // back to text the user has already moved past — that row is the
         // only copy of the newer edit.
         const newest = slot.snapshotBytes ?? bytes;
-        const text =
-          sceneRecovery?.immediateText ?? (await recoveryTextFromSnapshot(documentKind, newest));
+        const text = sceneRecovery?.immediateText ?? (await markdownFromSnapshot(newest));
         if (slot.snapshotBytes !== null && slot.snapshotBytes !== newest) {
           // A newer snapshot was captured while this one projected. Its own
           // refinement owns the row; applying this result would roll the
           // durable text back past an edit that exists nowhere else.
           return;
         }
-        let written: number;
-        if (draftId === null) {
-          if (!forceCreate || slot.draftId !== null) return;
-          written = slot.draftId = captureOrphanedDraft(
-            workspaceId,
-            path,
-            text,
-            recoveryIdentity(newest, snapshotObjectId),
-          );
-        } else {
-          // A later write to this draft, from either path, holds newer text.
-          if (!isNewestDraftRevision(draftId, revision)) return;
-          written = draftId;
-          replaceOrphanedDraft(
-            workspaceId,
-            path,
-            draftId,
-            text,
-            recoveryIdentity(newest, snapshotObjectId),
-          );
-        }
+        if (!isNewestDraftRevision(draftId, revision)) return;
+        replaceOrphanedDraft(
+          workspaceId,
+          path,
+          draftId,
+          text,
+          recoveryIdentity(newest, snapshotObjectId),
+        );
         // Only the published render state dies with the session — the draft
         // itself is already durable in the module-level store, unmount or not.
         if (transition === "deletion" && slot === recovery) {
@@ -862,47 +841,21 @@ function createEngineDocSession(input: EngineDocInput, requestKey: string): Engi
             deletion: { token, draftId: slot.draftId, cause: deletionCause },
           }));
         }
-        // An edit after a read-only status that set nothing aside.
-        if (
-          transition === "read-only" &&
-          slot === recovery &&
-          snapshot.readOnlyTransition &&
-          snapshot.readOnlyTransition.draftId !== slot.draftId
-        ) {
-          publish((current) => ({
-            ...current,
-            readOnlyTransition: current.readOnlyTransition && {
-              ...current.readOnlyTransition,
-              draftId: slot.draftId,
-            },
-          }));
-        }
         if (!sceneRecovery) return;
         // Asset I/O must not hold the recovery queue. A later scene update
         // must replace the immediate draft now, even if this older image
         // read is slow. Only the newest snapshot may apply its async result.
         void sceneRecovery.completed.then((recovered) => {
-          if (!isNewestDraftRevision(written, revision)) return;
-          replaceOrphanedDraft(workspaceId, path, written, recovered.text);
+          if (!isNewestDraftRevision(draftId, revision)) return;
+          replaceOrphanedDraft(workspaceId, path, draftId, recovered.text);
           if (transition && statusRevision === recoveryStatusRevision) {
-            setSceneRecoveryAssets(
-              recovered.missingAssetCount === 0
-                ? null
-                : {
-                    token,
-                    state: "missing",
-                    count: recovered.missingAssetCount,
-                  },
-            );
+            setSceneRecoveryAssets("missing", recovered.missingAssetCount);
           }
         });
       })
       .catch((error: unknown) => {
-        // This draft is the last copy of the user's text — a load failure
-        // here must not disappear silently. When a crude draft already made
-        // the text durable, only the faithful refinement was lost.
         console.error(
-          transition === "deletion" || slot.draftId === null
+          transition === "deletion"
             ? `[desktop] could not write a recovery draft for ${workspaceId}:${path}:`
             : `[desktop] could not refine the recovery draft for ${workspaceId}:${path}:`,
           error,
@@ -927,33 +880,18 @@ function createEngineDocSession(input: EngineDocInput, requestKey: string): Engi
     // serializer would otherwise get to read it.
     const bytes = Y.encodeStateAsUpdate(doc);
     recovery.snapshotBytes = bytes;
-    const forceCreate =
+    const recoverEdits =
       edited ||
       (saveStateRef.current.kind !== "saved-here" && saveStateRef.current.kind !== "unknown");
-    const sceneRecovery =
-      forceCreate && documentKind === "scene" && binding
-        ? prepareSceneRecovery(bytes, binding)
-        : null;
-    if (forceCreate) {
-      // Persisted now, before the projection module is even guaranteed to
-      // load: a renderer close/reload/crash while that import is still in
-      // flight must not lose text that exists only in this queue's promise
-      // closure, with the file already gone and no draft for the recovery
-      // close guard to find. The queue below upgrades this row to the
-      // faithful markdown a microtask later; it never creates a second one.
-      recovery.draftId = captureOrphanedDraft(
-        workspaceId,
-        path,
-        sceneRecovery?.immediateText ?? crudeRecoveryText(documentKind, doc, bytes),
-        recoveryIdentity(bytes),
-      );
-    }
+    const sceneRecovery = recoverEdits
+      ? persistRecoveryDraft(recovery, doc, bytes, binding).sceneRecovery
+      : null;
     publish((current) => ({
       ...current,
       deletion: { token, draftId: recovery.draftId, cause },
     }));
     reportSaveState(UNKNOWN_SAVE_STATE);
-    enqueueRecoverySnapshot(bytes, forceCreate, recovery.transition, sceneRecovery);
+    if (recoverEdits) enqueueRecoverySnapshot(bytes, sceneRecovery);
   };
 
   // A refused update always leaves work behind. A read-only status can also
@@ -968,26 +906,16 @@ function createEngineDocSession(input: EngineDocInput, requestKey: string): Engi
     recovery.transition = "read-only";
     const bytes = Y.encodeStateAsUpdate(doc);
     recovery.snapshotBytes = bytes;
-    const sceneRecovery =
-      recoverEdits && documentKind === "scene" && binding
-        ? prepareSceneRecovery(bytes, binding)
-        : null;
-    if (recoverEdits) {
-      // Persist the waiting document synchronously before the session closes.
-      recovery.draftId = captureOrphanedDraft(
-        workspaceId,
-        path,
-        sceneRecovery?.immediateText ?? crudeRecoveryText(documentKind, doc, bytes),
-        recoveryIdentity(bytes),
-      );
-    }
+    const sceneRecovery = recoverEdits
+      ? persistRecoveryDraft(recovery, doc, bytes, binding).sceneRecovery
+      : null;
     publish((current) => ({
       ...current,
       readOnlyTransition: { token, cause, draftId: recovery.draftId },
     }));
     reportSaveState(UNKNOWN_SAVE_STATE);
     if (recoverEdits) {
-      enqueueRecoverySnapshot(bytes, true, recovery.transition, sceneRecovery);
+      enqueueRecoverySnapshot(bytes, sceneRecovery);
     }
     // Drain the rejected update and close the session. The live binding
     // returns this same promise when disposal needs to wait for the close.
@@ -999,39 +927,20 @@ function createEngineDocSession(input: EngineDocInput, requestKey: string): Engi
     const bytes = Y.encodeStateAsUpdate(doc);
     if (snapshotsEqual(bytes, recovery.snapshotBytes)) return;
     recovery.snapshotBytes = bytes;
-    const sceneRecovery =
-      documentKind === "scene" && binding ? prepareSceneRecovery(bytes, binding) : null;
-    if (recovery.draftId !== null) {
-      // The newest text is durable immediately — the faithful projection
-      // refines this row later, and a crash before it cannot lose the edit.
-      replaceOrphanedDraft(
-        workspaceId,
-        path,
-        recovery.draftId,
-        sceneRecovery?.immediateText ?? crudeRecoveryText(documentKind, doc, bytes),
-        recoveryIdentity(bytes),
-      );
-    } else {
-      const draftId = captureOrphanedDraft(
-        workspaceId,
-        path,
-        sceneRecovery?.immediateText ?? crudeRecoveryText(documentKind, doc, bytes),
-        recoveryIdentity(bytes),
-      );
-      recovery.draftId = draftId;
-      // An edit after a read-only status that set nothing aside. Name its
-      // draft now: the projection below can fail, and disposal stops publishing.
-      if (recovery.transition === "read-only") {
-        publish((current) => ({
-          ...current,
-          readOnlyTransition: current.readOnlyTransition && {
-            ...current.readOnlyTransition,
-            draftId,
-          },
-        }));
-      }
+    const firstEdit = recovery.draftId === null;
+    const { draftId, sceneRecovery } = persistRecoveryDraft(recovery, doc, bytes, binding);
+    // Name the first late edit before a failed projection or disposal can
+    // prevent the read-only view from finding its draft.
+    if (firstEdit && recovery.transition === "read-only") {
+      publish((current) => ({
+        ...current,
+        readOnlyTransition: current.readOnlyTransition && {
+          ...current.readOnlyTransition,
+          draftId,
+        },
+      }));
     }
-    enqueueRecoverySnapshot(bytes, true, recovery.transition, sceneRecovery);
+    enqueueRecoverySnapshot(bytes, sceneRecovery);
   };
 
   const capturePermanentFailure = (error: Error, doc: Y.Doc): void => {
@@ -1039,14 +948,7 @@ function createEngineDocSession(input: EngineDocInput, requestKey: string): Engi
     recovery.transition = "permanent-failure";
     const bytes = Y.encodeStateAsUpdate(doc);
     recovery.snapshotBytes = bytes;
-    const sceneRecovery =
-      documentKind === "scene" && binding ? prepareSceneRecovery(bytes, binding) : null;
-    recovery.draftId = captureOrphanedDraft(
-      workspaceId,
-      path,
-      sceneRecovery?.immediateText ?? crudeRecoveryText(documentKind, doc, bytes),
-      recoveryIdentity(bytes),
-    );
+    const { sceneRecovery } = persistRecoveryDraft(recovery, doc, bytes, binding);
     if (!disposed) {
       publish((current) => ({
         ...current,
@@ -1059,7 +961,7 @@ function createEngineDocSession(input: EngineDocInput, requestKey: string): Engi
         !(error instanceof EngineYDocUpdateTooLargeError),
       );
     }
-    enqueueRecoverySnapshot(bytes, true, recovery.transition, sceneRecovery);
+    enqueueRecoverySnapshot(bytes, sceneRecovery);
   };
 
   // The provider's one failure hook: an oversized update, or a refusal main
@@ -1293,61 +1195,29 @@ function createEngineDocSession(input: EngineDocInput, requestKey: string): Engi
     }
     const persist = (): void => {
       const bytes = Y.encodeStateAsUpdate(retired);
-      if (documentKind === "scene") {
-        const publishesRecoveryStatus = retiredRecoverySlot === recovery;
-        const statusRevision = ++recoveryStatusRevision;
-        const sceneRecovery = prepareSceneRecovery(bytes, retiredAuthority);
-        if (retiredDraft.draftId === null) {
-          retiredDraft.draftId = captureOrphanedDraft(
-            workspaceId,
-            path,
-            sceneRecovery.immediateText,
-            recoveryIdentity(bytes, retiredAuthority?.objectId ?? null),
-          );
-        } else {
-          replaceOrphanedDraft(
-            workspaceId,
-            path,
-            retiredDraft.draftId,
-            sceneRecovery.immediateText,
-            recoveryIdentity(bytes, retiredAuthority?.objectId ?? null),
-          );
-        }
-        const draftId = retiredDraft.draftId;
-        const revision = claimDraftRevision(draftId);
-        if (replacedDoc === retired) replacedDraftId = draftId;
-        if (publishesRecoveryStatus) {
-          setSceneRecoveryAssets(
-            sceneRecovery.requiredAssetCount === 0
-              ? null
-              : {
-                  token,
-                  state: "loading",
-                  count: sceneRecovery.requiredAssetCount,
-                },
-          );
-        }
-        if (publishesRecoveryStatus) {
-          // The slot must know about this draft and snapshot: a deletion or
-          // read-only push arriving after the preserve refines this row
-          // instead of capturing a sibling from the same mirror.
-          retiredRecoverySlot.snapshotBytes = bytes;
-          retiredRecoverySlot.draftId = draftId;
-        }
+      const publishesRecoveryStatus = retiredRecoverySlot === recovery;
+      const statusRevision = documentKind === "scene" ? ++recoveryStatusRevision : null;
+      const { draftId, sceneRecovery } = persistRecoveryDraft(
+        retiredDraft,
+        retired,
+        bytes,
+        retiredAuthority,
+      );
+      const revision = claimDraftRevision(draftId);
+      if (replacedDoc === retired) replacedDraftId = draftId;
+      if (publishesRecoveryStatus) {
+        if (sceneRecovery) setSceneRecoveryAssets("loading", sceneRecovery.requiredAssetCount);
+        // A later deletion or read-only push should refine this same draft.
+        retiredRecoverySlot.snapshotBytes = bytes;
+        retiredRecoverySlot.draftId = draftId;
+      }
+      if (sceneRecovery) {
         void sceneRecovery.completed
           .then((recovered) => {
             if (!isNewestDraftRevision(draftId, revision)) return;
             replaceOrphanedDraft(workspaceId, path, draftId, recovered.text);
             if (publishesRecoveryStatus && statusRevision === recoveryStatusRevision) {
-              setSceneRecoveryAssets(
-                recovered.missingAssetCount === 0
-                  ? null
-                  : {
-                      token,
-                      state: "missing",
-                      count: recovered.missingAssetCount,
-                    },
-              );
+              setSceneRecoveryAssets("missing", recovered.missingAssetCount);
             }
           })
           .catch((error: unknown) => {
@@ -1357,33 +1227,6 @@ function createEngineDocSession(input: EngineDocInput, requestKey: string): Engi
             );
           });
         return;
-      }
-      const crude = durableMarkdownFromSnapshot(retired, bytes);
-      if (retiredDraft.draftId === null) {
-        retiredDraft.draftId = captureOrphanedDraft(
-          workspaceId,
-          path,
-          crude,
-          recoveryIdentity(bytes, retiredAuthority?.objectId ?? null),
-        );
-      } else {
-        replaceOrphanedDraft(
-          workspaceId,
-          path,
-          retiredDraft.draftId,
-          crude,
-          recoveryIdentity(bytes, retiredAuthority?.objectId ?? null),
-        );
-      }
-      const draftId = retiredDraft.draftId;
-      const revision = claimDraftRevision(draftId);
-      if (replacedDoc === retired) replacedDraftId = draftId;
-      if (retiredRecoverySlot === recovery) {
-        // The slot must know about this draft and snapshot: a deletion or
-        // read-only push arriving after the preserve refines this row
-        // instead of capturing a sibling from the same mirror.
-        retiredRecoverySlot.snapshotBytes = bytes;
-        retiredRecoverySlot.draftId = draftId;
       }
       retiredDraft.projection = retiredDraft.projection
         .then(async () => {
