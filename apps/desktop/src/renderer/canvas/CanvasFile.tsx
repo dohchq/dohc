@@ -6,8 +6,10 @@ import type { LargeFileSync, WorkspaceFileEntry } from "../../ipc/bridgeContract
 import { largeFileNote } from "./largeFileSyncWords";
 import { revealInFileManagerLabel } from "../../workspaces/explorerMenu";
 import { bridge } from "../bridge";
+import { documentVersionKey } from "../documentVersionKey";
 import { assetUrl } from "../editor/imageSrc";
 import type { HeadingTarget, PageEditor, ScrollTarget } from "../MarkdownView";
+import { MediaFile } from "../MediaFile";
 import { ImageView } from "../ImageView";
 import { basenameOf } from "../path";
 import { NO_REFRESH_CAUSES, type RefreshCauses } from "../refreshCauses";
@@ -122,7 +124,10 @@ export const CanvasFile = memo(function CanvasFile({
     [version, revision, mount],
   );
   const causes = refreshCauses ?? own;
-  useSeenFile(workspaceId, path, causes);
+  const media = kind === "audio" || chatFileLook(path) === "video";
+  const sharedMedia = media && !!refreshCauses;
+  // Shared players report the same token they read to decide whether to reload.
+  useSeenFile(workspaceId, sharedMedia ? null : path, causes);
   const onOpenToEdit = useMemo(() => openToEditFor?.(path), [openToEditFor, path]);
   const onOpenPath = useCallback(
     (next: string, heading?: HeadingTarget) =>
@@ -136,9 +141,22 @@ export const CanvasFile = memo(function CanvasFile({
   );
   if (/\.(docx?|xlsx?|pdf)$/i.test(path))
     return <DocumentPreview workspaceId={workspaceId} path={path} revision={revision} />;
-  if (kind === "audio" || chatFileLook(path) === "video") {
-    const url = assetUrl(workspaceId, path) + "?v=" + revision;
-    return <Player key={url} ctx={ctx} path={path} url={url} audio={kind === "audio"} />;
+  if (media) {
+    const player = (url: string) => (
+      <Player key={url} ctx={ctx} path={path} url={url} audio={kind === "audio"} />
+    );
+    if (sharedMedia)
+      return (
+        <MediaFile
+          key={documentVersionKey(workspaceId, path, refreshCauses.version)}
+          workspaceId={workspaceId}
+          path={path}
+          revision={revision}
+        >
+          {player}
+        </MediaFile>
+      );
+    return player(assetUrl(workspaceId, path) + "?v=" + revision);
   }
   if (/\.(avif|bmp)$/i.test(path))
     return <ImageView path={path} url={assetUrl(workspaceId, path) + "?v=" + revision} />;

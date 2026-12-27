@@ -67,6 +67,7 @@ import {
 } from "./sharedLocalDocument";
 import { documentVersionKey } from "./documentVersionKey";
 import { assetUrl } from "./editor/imageSrc";
+import { MediaFile } from "./MediaFile";
 import { contentRevision, NO_REFRESH_CAUSES, type RefreshCauses } from "./refreshCauses";
 import { pathAllows, type PathAllows } from "./shell/pathAllows";
 
@@ -804,8 +805,6 @@ export const FileInspector = memo(function FileInspector(props: FileInspectorPro
   useEffect(() => {
     if (noDocument) onEditorReady?.(null);
   }, [noDocument, onEditorReady]);
-  // Share pulls and history refreshes can change the bytes without remounting the inspector.
-  const url = `${assetUrl(props.workspaceId, props.path)}?v=${refreshKey}`;
   const truncatedNotice = (
     <>
       {props.onOpenToEdit ? <EditCopyNotice onOpenToEdit={props.onOpenToEdit} /> : null}
@@ -1164,7 +1163,10 @@ export const FileInspector = memo(function FileInspector(props: FileInspectorPro
         <div className="flex min-h-0 flex-1 flex-col bg-bg" data-testid="file-inspector">
           <ViewActions onShare={onShareCurrentPath} />
           {recoveryNotices}
-          <ImageView url={url} path={props.path} />
+          <ImageView
+            url={`${assetUrl(props.workspaceId, props.path)}?v=${refreshKey}`}
+            path={props.path}
+          />
         </div>
       );
     case "audio":
@@ -1172,7 +1174,14 @@ export const FileInspector = memo(function FileInspector(props: FileInspectorPro
         <div className="flex min-h-0 flex-1 flex-col bg-bg" data-testid="file-inspector">
           <ViewActions onShare={onShareCurrentPath} />
           {recoveryNotices}
-          <AudioPreview key={url} url={url} name={basenameOf(props.path)} />
+          <MediaFile
+            key={key}
+            workspaceId={props.workspaceId}
+            path={props.path}
+            revision={refreshKey}
+          >
+            {(src) => <AudioPreview key={src} url={src} name={basenameOf(props.path)} />}
+          </MediaFile>
         </div>
       );
     case "database":

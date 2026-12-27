@@ -10,6 +10,8 @@ import { DEFAULT_WORKSPACE_SETTINGS } from "../workspaces/workspaceSettings";
 import type { EngineDocInput } from "./collab/engineDocLease";
 import type { UseEngineDoc } from "./collab/useEngineDoc";
 import { idleEngineDoc } from "./FileInspector.engine-fixture";
+import { WorkspaceSessionProvider } from "./workspace/workspaceSession";
+import { NO_REFRESH_CAUSES } from "./refreshCauses";
 import { FileInspector } from "./FileInspector";
 import { CHANGED_OUTSIDE_NOTICE } from "./MarkdownView";
 import { resetSharedLocalDocumentsForTests } from "./sharedLocalDocument";
@@ -135,6 +137,60 @@ describe("FileInspector page notices", () => {
     fireEvent.click(await screen.findByRole("button", { name: "Switch account" }));
     expect(onSwitchAccount).toHaveBeenCalledOnce();
     expect(retryKeys).toEqual([0]);
+  });
+
+  it.each(["history", "share"] as const)(
+    "keeps audio playing across an unrelated %s refresh",
+    async (cause) => {
+      engine.state = idleEngineDoc();
+      let token = "first";
+      const fileTokens = vi.fn(async () => ({ tokens: [token] }));
+      vi.stubGlobal("dohcDesktop", { ...makeBridge(), fileTokens });
+      const show = (revision: number) => (
+        <WorkspaceSessionProvider workspaceId="ws-1">
+          <FileInspector
+            workspaceId="ws-1"
+            path="song.mp3"
+            refreshCauses={{ ...NO_REFRESH_CAUSES, [cause]: revision }}
+          />
+        </WorkspaceSessionProvider>
+      );
+      const view = render(show(0));
+      const audio = await screen.findByTestId("view-audio");
+      const src = audio.getAttribute("src");
+      await act(async () => view.rerender(show(1)));
+      expect(screen.getByTestId("view-audio")).toBe(audio);
+      expect(audio.getAttribute("src")).toBe(src);
+      token = "second";
+      view.rerender(show(2));
+      await waitFor(() =>
+        expect(screen.getByTestId("view-audio").getAttribute("src")).not.toBe(src),
+      );
+    },
+  );
+
+  it("ignores a late comparison after a newer refresh kept the current audio file", async () => {
+    engine.state = idleEngineDoc();
+    const slow = Promise.withResolvers<{ tokens: string[] }>();
+    const fileTokens = vi.fn().mockResolvedValue({ tokens: ["same"] });
+    vi.stubGlobal("dohcDesktop", { ...makeBridge(), fileTokens });
+    const show = (share: number) => (
+      <WorkspaceSessionProvider workspaceId="ws-1">
+        <FileInspector
+          workspaceId="ws-1"
+          path="song.mp3"
+          refreshCauses={{ ...NO_REFRESH_CAUSES, share }}
+        />
+      </WorkspaceSessionProvider>
+    );
+    const view = render(show(0));
+    const audio = await screen.findByTestId("view-audio");
+    fileTokens.mockReturnValueOnce(slow.promise);
+    await act(async () => view.rerender(show(1)));
+    await act(async () => view.rerender(show(2)));
+    expect(fileTokens).toHaveBeenCalledTimes(3);
+    await act(async () => slow.resolve({ tokens: ["stale"] }));
+    expect(screen.getByTestId("view-audio")).toBe(audio);
   });
 
   async function openNote(): Promise<void> {
