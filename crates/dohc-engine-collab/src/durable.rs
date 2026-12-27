@@ -681,78 +681,76 @@ where
         } else {
             read_marker_in(tx, key)?.ok_or(CollabError::NoMarker)?
         };
-        {
-            // Collection reconciliation already indexed the captured artifact.
-            // Its declared first seed establishes the lineage without inventing
-            // an absent-to-value field edit; later appends use the normal hook.
-            let index_frontmatter = (seed_source_sha256.is_none()
-                || marker.head_update_seq > 0
-                || marker.head_snapshot_seq > 0)
-                && !crate::owner_outbox::has_adopted_owner_in(tx, key)?;
-            let mut outcome = append_local_update_cached(
-                tx,
-                key,
-                &marker,
-                update,
-                &update_sha,
-                index_frontmatter,
-                actor_origin_id,
-                attribution,
-                is_seed,
-                now_ms,
-                !is_seed,
-                cache,
-                &mut probe,
-            )?;
-            if !outcome.deduped {
-                pending_after_append = Some(outcome.seq - marker.head_snapshot_seq);
-                // The seed's provenance commits with the seed append: the
-                // marker now records which captured head this lineage's
-                // first update imported. A dedup replays the original
-                // append whose commit already recorded it. Only the
-                // lineage's first update can be a seed — any other stamp
-                // request is dropped, so a misuse degrades to a redundant
-                // settle write, never a false claim that the file already
-                // holds the doc.
-                if let Some(seed_source) = seed_source_sha256.filter(|_| outcome.seq == 1) {
-                    // The file holds what the seed imported, so the lineage
-                    // is not ahead of it until another update lands.
-                    tx.execute(
-                        "UPDATE ydoc_docs SET seed_source_sha256 = ?4 \
-                         WHERE workspace_id = ?1 AND version_id = ?2 AND object_id = ?3",
-                        rusqlite::params![
-                            key.workspace_id,
-                            key.version_id,
-                            key.object_id,
-                            seed_source,
-                        ],
-                    )
-                    .map_err(map_sql)?;
-                }
-                if is_seed && outcome.seq == 1 {
-                    tx.execute(
-                        "UPDATE ydoc_docs SET file_export_lane=2 WHERE workspace_id=?1 AND version_id=?2 AND object_id=?3 AND file_export_lane=1",
-                        rusqlite::params![key.workspace_id,key.version_id,key.object_id],
-                    ).map_err(map_sql)?;
-                }
-                if is_seed {
-                    tx.execute(
-                        "UPDATE ydoc_updates SET is_seed=1 WHERE workspace_id=?1 AND version_id=?2 AND object_id=?3 AND seq=?4",
-                        rusqlite::params![key.workspace_id,key.version_id,key.object_id,outcome.seq],
-                    ).map_err(map_sql)?;
-                    crate::author_coverage::forget_seed_in(tx, key, &update_sha, outcome.seq)?;
-                }
-                if seed_source_sha256.is_some() && outcome.seq == 1 {
-                    crate::author_coverage::advance(tx, key, false, false)?;
-                }
-                post_append(tx, &mut outcome, &update_sha)?;
+        // Collection reconciliation already indexed the captured artifact.
+        // Its declared first seed establishes the lineage without inventing
+        // an absent-to-value field edit; later appends use the normal hook.
+        let index_frontmatter = (seed_source_sha256.is_none()
+            || marker.head_update_seq > 0
+            || marker.head_snapshot_seq > 0)
+            && !crate::owner_outbox::has_adopted_owner_in(tx, key)?;
+        let mut outcome = append_local_update_cached(
+            tx,
+            key,
+            &marker,
+            update,
+            &update_sha,
+            index_frontmatter,
+            actor_origin_id,
+            attribution,
+            is_seed,
+            now_ms,
+            !is_seed,
+            cache,
+            &mut probe,
+        )?;
+        if !outcome.deduped {
+            pending_after_append = Some(outcome.seq - marker.head_snapshot_seq);
+            // The seed's provenance commits with the seed append: the
+            // marker now records which captured head this lineage's
+            // first update imported. A dedup replays the original
+            // append whose commit already recorded it. Only the
+            // lineage's first update can be a seed — any other stamp
+            // request is dropped, so a misuse degrades to a redundant
+            // settle write, never a false claim that the file already
+            // holds the doc.
+            if let Some(seed_source) = seed_source_sha256.filter(|_| outcome.seq == 1) {
+                // The file holds what the seed imported, so the lineage
+                // is not ahead of it until another update lands.
+                tx.execute(
+                    "UPDATE ydoc_docs SET seed_source_sha256 = ?4 \
+                     WHERE workspace_id = ?1 AND version_id = ?2 AND object_id = ?3",
+                    rusqlite::params![
+                        key.workspace_id,
+                        key.version_id,
+                        key.object_id,
+                        seed_source,
+                    ],
+                )
+                .map_err(map_sql)?;
             }
-            if let (Some(request_id), Some(hash)) = (request_id, request_hash.as_deref()) {
-                record_append_request(tx, request_id, hash, outcome.seq, now_ms)?;
+            if is_seed && outcome.seq == 1 {
+                tx.execute(
+                    "UPDATE ydoc_docs SET file_export_lane=2 WHERE workspace_id=?1 AND version_id=?2 AND object_id=?3 AND file_export_lane=1",
+                    rusqlite::params![key.workspace_id,key.version_id,key.object_id],
+                ).map_err(map_sql)?;
             }
-            probe.capture_commit(tx, key);
-            Ok(outcome)
+            if is_seed {
+                tx.execute(
+                    "UPDATE ydoc_updates SET is_seed=1 WHERE workspace_id=?1 AND version_id=?2 AND object_id=?3 AND seq=?4",
+                    rusqlite::params![key.workspace_id,key.version_id,key.object_id,outcome.seq],
+                ).map_err(map_sql)?;
+                crate::author_coverage::forget_seed_in(tx, key, &update_sha, outcome.seq)?;
+            }
+            if seed_source_sha256.is_some() && outcome.seq == 1 {
+                crate::author_coverage::advance(tx, key, false, false)?;
+            }
+            post_append(tx, &mut outcome, &update_sha)?;
         }
+        if let (Some(request_id), Some(hash)) = (request_id, request_hash.as_deref()) {
+            record_append_request(tx, request_id, hash, outcome.seq, now_ms)?;
+        }
+        probe.capture_commit(tx, key);
+        Ok(outcome)
     });
     let outcome = match outcome {
         Ok(outcome) => outcome,
@@ -761,58 +759,18 @@ where
             return Err(error);
         }
     };
-    finalize_local_append(
+    // First advance the cache to the append commit, then rebase on any fold.
+    cache.finish_local_append(key, &outcome, update, &update_sha, probe);
+    self_bound_log(
         store,
         cache,
         key,
-        outcome,
+        &outcome,
         pending_after_append,
-        update,
-        &update_sha,
-        probe,
         faults,
         now_ms,
-    )
-}
-
-#[allow(clippy::too_many_arguments)]
-pub(crate) fn append_and_index_update(
-    conn: &Connection,
-    key: &DocKey,
-    content_kind: ContentKind,
-    base: &Ydoc,
-    update: &[u8],
-    sha: &str,
-    index_frontmatter: bool,
-    actor_origin_id: Option<&str>,
-    attribution: Option<&ChangeAttribution>,
-    history_source: Option<(&str, i64)>,
-    now_ms: i64,
-) -> Result<
-    (
-        Ydoc,
-        i64,
-        Option<dohc_engine_domain::CollectionRecordApplyFacts>,
-    ),
-    CollabError,
-> {
-    let projection = crate::validate_replay_parity_with_scratch(base, update)?;
-    let (seq, record_facts) = append_validated_and_index_update(
-        conn,
-        key,
-        content_kind,
-        base,
-        Some(&projection),
-        update,
-        sha,
-        index_frontmatter,
-        actor_origin_id,
-        attribution,
-        history_source,
-        history_source.is_none(),
-        now_ms,
     )?;
-    Ok((projection, seq, record_facts))
+    Ok(outcome)
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -868,7 +826,6 @@ pub(crate) fn append_validated_and_index_update(
         record_facts = index_applied_frontmatter(
             conn,
             key,
-            content_kind,
             base,
             projection,
             update,
@@ -932,46 +889,39 @@ fn append_local_update(
     let settlement_requested = !authors_admitted
         && crate::author_coverage::check_admission_in(conn, key, actor_origin_id, attribution)?;
     let (base, replayed_through) = replay_lineage::<CollabError>(conn, key, &mut || Ok(()))?;
-    let (seq, record_facts) = match elsewhere {
-        None => {
-            let (_, seq, record_facts) = append_and_index_update(
-                conn,
-                key,
-                marker.content_kind,
-                &base,
-                update,
-                sha,
-                index_frontmatter,
-                actor_origin_id,
-                attribution,
+    let (seq, record_facts) = {
+        let (projection, removal) = match elsewhere {
+            None => (
+                crate::validate_replay_parity_with_scratch(&base, update)?,
                 None,
-                now_ms,
-            )?;
-            (seq, record_facts)
-        }
-        Some(elsewhere) => {
-            let (projection, deletions) =
-                crate::replay_parity::validate_replay_parity_seeing_deletions(&base, update)?;
-            let appended = append_validated_and_index_update(
-                conn,
-                key,
-                marker.content_kind,
-                &base,
-                Some(&projection),
-                update,
-                sha,
-                index_frontmatter,
-                actor_origin_id,
-                attribution,
-                None,
-                true,
-                now_ms,
-            )?;
-            if let Some(removed) = projection.removed_text(&deletions, &base.state_vector()) {
-                keep_removed_text_in(conn, key, sha, &removed, elsewhere, now_ms)?;
+            ),
+            Some(source) => {
+                let (projection, deletions) =
+                    crate::replay_parity::validate_replay_parity_seeing_deletions(&base, update)?;
+                (projection, Some((source, deletions)))
             }
-            appended
+        };
+        let appended = append_validated_and_index_update(
+            conn,
+            key,
+            marker.content_kind,
+            &base,
+            Some(&projection),
+            update,
+            sha,
+            index_frontmatter,
+            actor_origin_id,
+            attribution,
+            None,
+            true,
+            now_ms,
+        )?;
+        if let Some((source, deletions)) = removal {
+            if let Some(removed) = projection.removed_text(&deletions, &base.state_vector()) {
+                keep_removed_text_in(conn, key, sha, &removed, source, now_ms)?;
+            }
         }
+        appended
     };
     // Every reader of the note as it stood is done.
     let appended = note_after_append(conn, key, base, replayed_through, seq, update)?;
@@ -1195,38 +1145,9 @@ fn append_local_update_cached(
 }
 
 #[allow(clippy::too_many_arguments)]
-fn finalize_local_append(
-    store: &mut EngineStore,
-    cache: &mut WriterDocCache,
-    key: &DocKey,
-    outcome: TxnOutcome<AppendOutcome>,
-    pending_after_append: Option<i64>,
-    update: &[u8],
-    update_sha: &str,
-    probe: GateBaseProbe,
-    faults: &dyn FaultInjector,
-    now_ms: i64,
-) -> Result<TxnOutcome<AppendOutcome>, CollabError> {
-    // This order is part of CACHE-VALID: advance or install against the append
-    // commit first, then let a resulting fold re-base that entry.
-    cache.finish_local_append(key, &outcome, update, update_sha, probe);
-    self_bound_log(
-        store,
-        cache,
-        key,
-        &outcome,
-        pending_after_append,
-        faults,
-        now_ms,
-    )?;
-    Ok(outcome)
-}
-
-#[allow(clippy::too_many_arguments)]
-pub(crate) fn index_applied_frontmatter(
+fn index_applied_frontmatter(
     conn: &Connection,
     key: &DocKey,
-    content_kind: ContentKind,
     before_doc: &Ydoc,
     after_doc: &Ydoc,
     update: &[u8],
@@ -1235,9 +1156,6 @@ pub(crate) fn index_applied_frontmatter(
     history_source: Option<(&str, i64)>,
     recorded_at_ms: i64,
 ) -> Result<Option<dohc_engine_domain::CollectionRecordApplyFacts>, CollabError> {
-    if content_kind != ContentKind::Richdoc {
-        return Ok(None);
-    }
     let before = before_doc.frontmatter_json();
     let after = after_doc.frontmatter_json();
     // A local update was authored against the live head, so nothing in it
@@ -2719,16 +2637,7 @@ pub fn record_update_in_tx(
     now_ms: i64,
 ) -> Result<AppendOutcome, CollabError> {
     require_ordinary_local_write(tx, key)?;
-    record_authorized_update_in_tx(
-        tx,
-        key,
-        update,
-        true,
-        actor_origin_id,
-        attribution,
-        false,
-        now_ms,
-    )
+    record_authorized_update_in_tx(tx, key, update, actor_origin_id, attribution, false, now_ms)
 }
 
 fn require_ordinary_local_write(tx: &Transaction<'_>, key: &DocKey) -> Result<(), CollabError> {
@@ -2758,11 +2667,7 @@ pub(crate) fn record_credited_updates_in_tx(
         &mut AppendOutcome,
     ) -> Result<(), CollabError>,
 ) -> Result<Vec<dohc_engine_domain::CollectionRecordApplyFacts>, CollabError> {
-    crate::owner_outbox::draft::require_ordinary_write(tx, key)?;
-    crate::live_update_application::require_restore_open(tx, key)?;
-    if crate::owner_outbox::has_adopted_owner_in(tx, key)? {
-        return Err(CollabError::OwnerOutboxFrozen);
-    }
+    require_ordinary_local_write(tx, key)?;
     let marker = read_marker_in(tx, key)?.ok_or(CollabError::NoMarker)?;
     let (doc, replayed_through) = replay_lineage::<CollabError>(tx, key, &mut || Ok(()))?;
     // Each row below is written past the head, and it is `doc` they are
@@ -2986,12 +2891,10 @@ fn append_logged_updates_in_tx(
 
 /// The receipt application owner has checked its full binding in this transaction.
 /// `authors_admitted` skips native admission when accepted snapshot coverage owns it.
-#[allow(clippy::too_many_arguments)]
 pub(crate) fn record_authorized_update_in_tx(
     tx: &Transaction<'_>,
     key: &DocKey,
     update: &[u8],
-    index_frontmatter: bool,
     actor_origin_id: Option<&str>,
     attribution: Option<&ChangeAttribution>,
     authors_admitted: bool,
@@ -3001,7 +2904,6 @@ pub(crate) fn record_authorized_update_in_tx(
         tx,
         key,
         update,
-        index_frontmatter,
         actor_origin_id,
         attribution,
         authors_admitted,
@@ -3024,7 +2926,6 @@ pub(crate) fn record_merged_update_in_tx(
     tx: &Transaction<'_>,
     key: &DocKey,
     update: &[u8],
-    index_frontmatter: bool,
     actor_origin_id: Option<&str>,
     attribution: Option<&ChangeAttribution>,
     authors_admitted: bool,
@@ -3035,7 +2936,7 @@ pub(crate) fn record_merged_update_in_tx(
         tx,
         key,
         update,
-        index_frontmatter,
+        true,
         actor_origin_id,
         attribution,
         authors_admitted,
@@ -3206,7 +3107,7 @@ pub fn add_missing_schema_version_in_tx(
     }
     // Nobody wrote the version, so it adds no author coverage: the next
     // settlement names only the people who typed.
-    record_authorized_update_in_tx(tx, key, &update, true, None, None, true, now_ms)?;
+    record_authorized_update_in_tx(tx, key, &update, None, None, true, now_ms)?;
     Ok(true)
 }
 
