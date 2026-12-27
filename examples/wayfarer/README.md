@@ -39,6 +39,9 @@ From a dohc checkout with dependencies installed, run
 ```sh
 pnpm --filter @dohc/app-backend-runtime build
 pnpm exec vitest run examples/wayfarer/wayfarer.test.mts
+WAYFARER_RENDER=1 pnpm exec vitest run examples/wayfarer/browser.test.mts
 ```
+
+The second command that runs Vitest uses Playwright Chromium. It checks the compiled planner with an open form during a failed refresh and when moving a fixed booking between days.
 
 The tests run the planner against the actual SQL sample and exercise the app binding in a temporary Collection host, including stale saves, replay, draft recovery and undo. To try the compiled app with temporary records and a separately installed dohc-dev, run `dohc-dev examples/wayfarer/app --root examples`. Reopening the browser preserves the temporary records while that process is running. Stopping it discards them.

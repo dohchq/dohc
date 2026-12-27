@@ -63,7 +63,7 @@ For a single item, right-click its row and choose **Add to canvas**, or ask your
 
 On desktop, Shift-click the titles of the record and the photo and choose **New private canvas**. Change a field there and check it in **Shop**. The new canvas has its own Room. Private threads, drawings and earlier messages stay behind.
 
-When a Room question in **Needs you** contains a record link, select it to check the details before answering. On a phone, unfinished answers stay on that device. Reopening a draft never sends it.
+When a Room question in **Needs you** contains a record link, select it to check the details before answering. On a phone, unfinished answers stay on that device. Reopening a draft never sends it. If someone else answers first, you can still copy your text or discard the draft.
 
 ## Let an agent work on a copy
 

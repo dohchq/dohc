@@ -14,6 +14,8 @@ A Saturday in Kyoto, rain forecast, three ways to spend the afternoon. Which one
 
 The Kyoto descriptions are planning suggestions. Check opening times, accessibility and travel before meeting.
 
+If someone changes the plan in another window while you’re editing, copy anything you need from **Unsaved edits** before discarding it to see the current plan. The recovery view lasts only while the app stays open.
+
 ## Sharing is separate
 
 A live link needs a synced home, a server with Collections and app publication enabled, and an online Collection. **Share only `shortlist/guest` at View.** This exposes every file in that folder. Separately prepare, review and approve that guest app for the link, then copy its app link. Keep the parent folder, host, Collection source, Decisions and planning canvas private. No publication is part of local setup.
