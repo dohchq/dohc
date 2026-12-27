@@ -23,6 +23,7 @@ import { quotedCommentBody, withoutMarkdownMarks } from "../editor/commentAnchor
 import { refuse } from "../reducedMotion";
 import { relativeTime } from "@dohc/interface-words/notices";
 import { useSessionRefresh } from "./intakeDeliveryMonitor";
+import { GhostButton, IconButton, SecondaryButton } from "../ui/controls";
 import { useWindowShown } from "../ui/useWindowShown";
 import { AgentName, ChatAvatar } from "../workbench/ChatAvatar";
 import {
@@ -435,24 +436,18 @@ export function FileCommentsColumn(props: {
         <h3 className="m-0 text-[13px] font-semibold text-ink">Comments</h3>
         <div className="flex items-center gap-1">
           {canComment ? (
-            <button
-              type="button"
+            <GhostButton
               data-testid="file-comment-new"
               onClick={() => startComment(null)}
-              className="inline-flex h-7 cursor-pointer items-center gap-1 rounded-md px-2 text-[12px] text-muted hover:bg-hover hover:text-ink"
+              className="h-7 cursor-pointer gap-1!"
             >
               <MessageSquarePlus size={13} aria-hidden />
               New comment
-            </button>
+            </GhostButton>
           ) : null}
-          <button
-            type="button"
-            aria-label="Close comments"
-            onClick={props.onClose}
-            className="grid size-7 place-items-center rounded-md text-subtle hover:bg-hover hover:text-ink"
-          >
+          <IconButton aria-label="Close comments" onClick={props.onClose} className="size-7">
             <X size={14} aria-hidden />
-          </button>
+          </IconButton>
         </div>
       </header>
       <div className="flex min-h-0 flex-1 flex-col gap-2 overflow-y-auto px-3 pb-3">
@@ -477,13 +472,9 @@ export function FileCommentsColumn(props: {
               onEscape={() => setDraft(null)}
             />
             <div className="flex justify-end px-2 pb-2">
-              <button
-                type="button"
-                onClick={() => setDraft(null)}
-                className="inline-flex h-7 cursor-pointer items-center rounded-md px-2 text-[12px] text-muted hover:bg-hover hover:text-ink"
-              >
+              <GhostButton onClick={() => setDraft(null)} className="h-7 cursor-pointer">
                 Cancel
-              </button>
+              </GhostButton>
             </div>
           </section>
         ) : null}
@@ -502,13 +493,9 @@ export function FileCommentsColumn(props: {
               <p role="status" className="m-0">
                 Couldn’t load comments.
               </p>
-              <button
-                type="button"
-                onClick={() => void threads.retry()}
-                className="inline-flex h-7 cursor-pointer items-center rounded-md border border-line px-2 text-ink hover:bg-hover"
-              >
+              <SecondaryButton size="compact" onClick={() => void threads.retry()}>
                 Try again
-              </button>
+              </SecondaryButton>
             </div>
           ) : (
             <p role="status" className="m-0 py-2 text-[12px] text-muted">
