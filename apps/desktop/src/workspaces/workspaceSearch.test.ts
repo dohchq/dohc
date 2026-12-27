@@ -50,7 +50,6 @@ describe("startRipgrepSearch (real rg)", () => {
   function runSearch(
     root: string,
     request: Parameters<typeof buildRipgrepArgs>[0],
-    allowPath?: (path: string) => boolean,
   ): Promise<SearchBatch[]> {
     return new Promise((resolve) => {
       const batches: SearchBatch[] = [];
@@ -59,7 +58,6 @@ describe("startRipgrepSearch (real rg)", () => {
         realRoot: root,
         searchId: "test-1",
         request,
-        allowPath,
         onBatch: (batch) => {
           batches.push(batch);
           if (batch.done) resolve(batches);

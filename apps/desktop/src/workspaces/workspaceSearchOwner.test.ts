@@ -3,8 +3,7 @@ import { mkdir, writeFile } from "node:fs/promises";
 import { join } from "node:path";
 import { describe, expect, it, vi } from "vitest";
 import { CHANNELS } from "../ipc/channels";
-import type { SearchBatch, WorkspaceSearchRequest } from "./workspaceSearch";
-import { WorkspaceSearchOwner, type WorkspaceSearchEngineInput } from "./workspaceSearchOwner";
+import { WorkspaceSearchOwner } from "./workspaceSearchOwner";
 import { deferred } from "../testing/deferred";
 import { createTestScratch } from "./testTemp";
 
@@ -14,52 +13,12 @@ async function makeRoot(): Promise<string> {
   return root;
 }
 
-interface FakeStart {
-  ownerId: number;
-  searchId: string;
-  request: WorkspaceSearchRequest;
-  onBatch(batch: SearchBatch): void;
-  signal: AbortSignal;
-  isCurrent(): boolean;
-  allowPath?: (path: string) => boolean;
-  cancel: ReturnType<typeof vi.fn<() => Promise<void>>>;
-}
-
 function createFakeRegistry() {
-  const starts: FakeStart[] = [];
   return {
-    starts,
-    adapter: {
-      async startSearch(
-        ownerId: number,
-        _rootPath: string,
-        searchId: string,
-        request: WorkspaceSearchRequest,
-        onBatch: (batch: SearchBatch) => void,
-        options: {
-          signal: AbortSignal;
-          isCurrent: () => boolean;
-          allowPath?: (path: string) => boolean;
-        },
-      ) {
-        const cancel = vi.fn(async () => undefined);
-        starts.push({
-          ownerId,
-          searchId,
-          request,
-          onBatch,
-          ...options,
-          cancel,
-        });
-        return {
-          settled: new Promise<void>(() => undefined),
-          cancel,
-        };
-      },
-      cancel: vi.fn(async () => undefined),
-      disposeOwner: vi.fn(async () => undefined),
-      killAll: vi.fn(async () => undefined),
-    },
+    startSearch: vi.fn(async () => null),
+    cancel: vi.fn(async () => undefined),
+    disposeOwner: vi.fn(async () => undefined),
+    killAll: vi.fn(async () => undefined),
   };
 }
 
@@ -67,26 +26,15 @@ function createSender(id: number) {
   return { id, isDestroyed: () => false, send: vi.fn() };
 }
 
-function searchPayload(searchId: string, query = searchId) {
-  return {
-    workspaceId: "workspace-1",
-    searchId,
-    query,
-  };
+function searchPayload(searchId: string) {
+  return { workspaceId: "workspace-1", searchId, query: searchId };
 }
 
-function authority<
-  Workspace extends {
-    workspaceId: string;
-    rootPath: string;
-    shareMounts?: unknown;
-  },
->(workspace: Workspace, isCurrent: () => boolean = () => true) {
-  const controller = new AbortController();
+function authority(rootPath: string, isCurrent = () => true) {
   return {
-    workspace,
-    signal: controller.signal,
-    isCurrent: () => !controller.signal.aborted && isCurrent(),
+    workspace: { workspaceId: "workspace-1", rootPath },
+    signal: new AbortController().signal,
+    isCurrent,
   };
 }
 
@@ -104,12 +52,6 @@ function engineResult(path: string): SearchResult {
   };
 }
 
-function expectStopped(search: Promise<unknown>): Promise<void> {
-  return expect(search).rejects.toThrow(
-    "Workspace search stopped because it is no longer current.",
-  );
-}
-
 describe("WorkspaceSearchOwner", () => {
   it.each([50, 51])(
     "reports truncation only if an extra match exists (%i matches)",
@@ -117,18 +59,14 @@ describe("WorkspaceSearchOwner", () => {
       const rootPath = await makeRoot();
       const sender = createSender(1);
       const owner = new WorkspaceSearchOwner({
-        searchRegistry: createFakeRegistry().adapter,
+        searchRegistry: createFakeRegistry(),
         prepareOwnedSearch: async () => ({ allowPath: () => true }),
         engineCaptureFor: () => ({ flush: async () => undefined }),
         queryEngine: async (_, { limit }) =>
           Array.from({ length: Math.min(limit, count) }, (_, index) => engineResult(index + ".md")),
         logError: vi.fn(),
       });
-      await owner.start(
-        sender,
-        authority({ workspaceId: "workspace-1", rootPath }),
-        searchPayload("many"),
-      );
+      await owner.start(sender, authority(rootPath), searchPayload("many"));
       expect(sender.send.mock.calls[0]![1].entries).toHaveLength(50);
       expect(sender.send.mock.calls[0]![1].limitHit).toBe(count > 50);
     },
@@ -141,7 +79,7 @@ describe("WorkspaceSearchOwner", () => {
     const registry = createFakeRegistry();
     let workspaceIsCurrent = true;
     const owner = new WorkspaceSearchOwner({
-      searchRegistry: registry.adapter,
+      searchRegistry: registry,
       prepareOwnedSearch: async () => ({ allowPath: () => true }),
       engineCaptureFor: () => ({ flush: async () => undefined }),
       queryEngine: async () => {
@@ -153,28 +91,28 @@ describe("WorkspaceSearchOwner", () => {
     const sender = createSender(10);
     const pending = owner.start(
       sender,
-      authority({ workspaceId: "workspace-1", rootPath }, () => workspaceIsCurrent),
+      authority(rootPath, () => workspaceIsCurrent),
       searchPayload("workspace-changed"),
     );
     await queryStarted.promise;
 
     workspaceIsCurrent = false;
     result.resolve([engineResult("late.md")]);
-    await expectStopped(pending);
+    await expect(pending).rejects.toThrow(
+      "Workspace search stopped because it is no longer current.",
+    );
 
     expect(sender.send).not.toHaveBeenCalled();
-    expect(registry.starts).toEqual([]);
+    expect(registry.startSearch).not.toHaveBeenCalled();
   });
 
   it("fails closed when a workspace policy file cannot be parsed", async () => {
     const rootPath = await makeRoot();
     await writeFile(join(rootPath, ".dohc", "files.toml"), "[[files]\n");
     const registry = createFakeRegistry();
-    const queryEngine = vi.fn(
-      async (_workspace: unknown, _input: WorkspaceSearchEngineInput) => [],
-    );
+    const queryEngine = vi.fn(async () => []);
     const owner = new WorkspaceSearchOwner({
-      searchRegistry: registry.adapter,
+      searchRegistry: registry,
       prepareOwnedSearch: async () => ({ allowPath: () => true }),
       engineCaptureFor: () => ({ flush: async () => undefined }),
       queryEngine,
@@ -182,14 +120,10 @@ describe("WorkspaceSearchOwner", () => {
     });
     const sender = createSender(5);
 
-    await owner.start(
-      sender,
-      authority({ workspaceId: "workspace-1", rootPath }),
-      searchPayload("blocked"),
-    );
+    await owner.start(sender, authority(rootPath), searchPayload("blocked"));
 
     expect(queryEngine).not.toHaveBeenCalled();
-    expect(registry.starts).toEqual([]);
+    expect(registry.startSearch).not.toHaveBeenCalled();
     expect(sender.send).toHaveBeenCalledWith(
       CHANNELS.searchResults,
       expect.objectContaining({

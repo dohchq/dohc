@@ -2,8 +2,6 @@ import { createHash } from "node:crypto";
 import { mkdir, readFile, rename, symlink, writeFile } from "node:fs/promises";
 import { dirname, join } from "node:path";
 import { describe, expect, it, vi } from "vitest";
-import * as Y from "yjs";
-import { markdownToYDoc, yDocToMarkdown } from "@dohc/ydoc-projection";
 import type { MomentWriteAuthor } from "@dohc/workspace-contracts/engine";
 import {
   INBOX_COLLECTION_PATH,
@@ -19,15 +17,7 @@ import {
   type InboxOperationLike,
   type WorkspaceInboxHost,
 } from "./workspaceInbox";
-import { AuthoredTextChangedError } from "./workspaceEngineCapture";
 import { createTestScratch } from "./testTemp";
-
-vi.mock("electron", () => ({
-  app: { isPackaged: false },
-  dialog: {
-    showOpenDialog: vi.fn(async () => ({ canceled: true, filePaths: [] })),
-  },
-}));
 
 const personAuthor: Extract<MomentWriteAuthor, { kind: "human" }> = {
   kind: "human",
@@ -49,13 +39,7 @@ async function makeWorkspace(overrides?: Partial<InboxOperationLike["workspace"]
   const host: WorkspaceInboxHost = {
     capture: {
       writeAuthoredFile: async (absolutePath, content, _author, options) => {
-        if (options?.expectedContentHash !== undefined) {
-          const existing = await readFile(absolutePath, "utf8");
-          const actualHash = createHash("sha256").update(existing, "utf8").digest("hex");
-          if (actualHash !== options.expectedContentHash) {
-            throw new AuthoredTextChangedError(absolutePath);
-          }
-        }
+        if (options?.expectedContentHash !== undefined) throw new Error("Unexpected Inbox rewrite");
         await mkdir(dirname(absolutePath), { recursive: true });
         await writeFile(absolutePath, content, options?.createOnly ? { flag: "wx" } : undefined);
         return {
@@ -66,25 +50,8 @@ async function makeWorkspace(overrides?: Partial<InboxOperationLike["workspace"]
           deduped: false,
         };
       },
-      openRecordSession: async (relativePath) => {
-        const absolutePath = join(rootPath, relativePath);
-        const markdown = await readFile(absolutePath, "utf8");
-        const doc = markdownToYDoc(markdown);
-        return {
-          applyDecidedLocalUpdate: async (decide, onArmed) => {
-            onArmed();
-            const update = decide(doc);
-            if (!update) return false;
-            Y.applyUpdate(doc, update);
-            return true;
-          },
-          settleNow: async () => {
-            await writeFile(absolutePath, yDocToMarkdown(doc), "utf8");
-          },
-          close: async () => {
-            doc.destroy();
-          },
-        };
+      openRecordSession: async () => {
+        throw new Error("Unexpected Inbox record session");
       },
     },
     withAdapter: async () => null,
@@ -107,7 +74,7 @@ async function makeWorkspace(overrides?: Partial<InboxOperationLike["workspace"]
     registeredRoots: () => [rootPath],
     onChanged: vi.fn(),
   };
-  return { rootPath, operation, host, movedOps };
+  return { rootPath, operation, host };
 }
 
 describe("workspaceInbox", () => {
@@ -268,14 +235,7 @@ describe("workspaceInbox", () => {
       "utf8",
     );
 
-    let symlinkCreated = false;
-    try {
-      await symlink(join(rootPath, "Projects"), join(rootPath, INBOX_FILES_DIR), "junction");
-      symlinkCreated = true;
-    } catch {
-      symlinkCreated = false;
-    }
-    if (!symlinkCreated) return;
+    await symlink(join(rootPath, "Projects"), join(rootPath, INBOX_FILES_DIR), "junction");
 
     const pngBase64 = Buffer.from([0x89, 0x50, 0x4e, 0x47]).toString("base64");
     await expect(
@@ -308,61 +268,22 @@ describe("workspaceInbox", () => {
     );
   });
 
-  it("refuses read-only workspaces and received share views at every entry point", async () => {
-    const readOnly = await makeWorkspace({ readOnly: true });
-    await expect(listInboxItems(readOnly.operation.workspace, {}, readOnly.host)).rejects.toThrow(
+  it.each([
+    { name: "read-only workspaces", overrides: { readOnly: true } },
+    { name: "received share views", overrides: { shareView: { shareId: "s1" } } },
+  ])("refuses $name at every entry point", async ({ overrides }) => {
+    const { operation, host } = await makeWorkspace(overrides);
+    await expect(listInboxItems(operation.workspace, {}, host)).rejects.toThrow(
       /owning writable workspace/,
     );
     await expect(
-      addInboxItem(
-        readOnly.operation,
-        { title: "Blocked" },
-        personAuthor,
-        "capture",
-        readOnly.host,
-      ),
+      addInboxItem(operation, { title: "Blocked" }, personAuthor, "capture", host),
     ).rejects.toThrow(/owning writable workspace/);
     await expect(
-      archiveInboxItem(
-        readOnly.operation,
-        { item: "Incoming/a.md" },
-        personAuthor,
-        personAuthor,
-        readOnly.host,
-      ),
+      archiveInboxItem(operation, { item: "Incoming/a.md" }, personAuthor, personAuthor, host),
     ).rejects.toThrow(/owning writable workspace/);
     await expect(
-      moveInboxItem(
-        readOnly.operation,
-        { item: "Incoming/a.md", targetFolder: "" },
-        personAuthor,
-        readOnly.host,
-      ),
-    ).rejects.toThrow(/owning writable workspace/);
-
-    const shared = await makeWorkspace({ shareView: { shareId: "s1" } });
-    await expect(listInboxItems(shared.operation.workspace, {}, shared.host)).rejects.toThrow(
-      /owning writable workspace/,
-    );
-    await expect(
-      addInboxItem(shared.operation, { title: "Blocked" }, personAuthor, "capture", shared.host),
-    ).rejects.toThrow(/owning writable workspace/);
-    await expect(
-      archiveInboxItem(
-        shared.operation,
-        { item: "Incoming/a.md" },
-        personAuthor,
-        personAuthor,
-        shared.host,
-      ),
-    ).rejects.toThrow(/owning writable workspace/);
-    await expect(
-      moveInboxItem(
-        shared.operation,
-        { item: "Incoming/a.md", targetFolder: "" },
-        personAuthor,
-        shared.host,
-      ),
+      moveInboxItem(operation, { item: "Incoming/a.md", targetFolder: "" }, personAuthor, host),
     ).rejects.toThrow(/owning writable workspace/);
   });
 });

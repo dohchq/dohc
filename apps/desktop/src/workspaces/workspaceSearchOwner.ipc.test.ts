@@ -1,6 +1,6 @@
 import { mkdir } from "node:fs/promises";
 import { join } from "node:path";
-import { describe, expect, it, vi, type Mock } from "vitest";
+import { describe, expect, it, vi } from "vitest";
 import type { WorkspaceSearchPayload } from "../ipc/bridgeContract";
 import { CHANNELS } from "../ipc/channels";
 import { workspaceSearchHandlers } from "../ipc/workspaceSearchIpc";
@@ -14,15 +14,12 @@ async function workspaceRoot(): Promise<string> {
   return root;
 }
 
-interface TestSender {
-  id: number;
-  isDestroyed(): boolean;
-  send: Mock<(channel: string, payload: unknown) => void>;
-  once: Mock<(event: "destroyed", listener: () => void) => void>;
-}
-
-interface TestEvent {
-  sender: TestSender;
+function createSender(id: number) {
+  return {
+    id,
+    isDestroyed: () => false,
+    send: vi.fn<(channel: string, payload: unknown) => void>(),
+  };
 }
 
 function harness(input: { capture: boolean; rootPath: string }) {
@@ -63,7 +60,7 @@ function harness(input: { capture: boolean; rootPath: string }) {
     queryEngine: vi.fn(async () => []),
     logError: vi.fn(),
   });
-  const search = workspaceSearchHandlers<TestEvent, typeof workspace>({
+  const search = workspaceSearchHandlers({
     withWorkspaceOperation: async (_event, workspaceId, work) => {
       if (workspaceId !== workspace.workspaceId)
         throw new Error("This workspace is not open. Open it again.");
@@ -77,12 +74,7 @@ function harness(input: { capture: boolean; rootPath: string }) {
     owner,
     onActivityError: vi.fn(),
   });
-  const sender: TestSender = {
-    id: input.capture ? 1 : 2,
-    isDestroyed: () => false,
-    send: vi.fn<(channel: string, payload: unknown) => void>(),
-    once: vi.fn<(event: "destroyed", listener: () => void) => void>(),
-  };
+  const sender = createSender(input.capture ? 1 : 2);
   return {
     starts,
     invoke: async (payload: WorkspaceSearchPayload) =>
@@ -119,12 +111,7 @@ describe("workspace search IPC handlers", () => {
       queryEngine: vi.fn(async () => []),
       logError: vi.fn(),
     });
-    const sender: TestSender = {
-      id: 81,
-      isDestroyed: () => false,
-      send: vi.fn<(channel: string, payload: unknown) => void>(),
-      once: vi.fn<(event: "destroyed", listener: () => void) => void>(),
-    };
+    const sender = createSender(81);
     await owner.start(
       sender,
       {
