@@ -58,17 +58,13 @@ export async function localDatasetFolder(
 }
 
 /**
- * Whether there is a folder at this place, for a caller that must not make
- * one. A folder dohc can't trust counts, so that localDatasetFolder says why.
+ * Check for an offline copy folder without creating it. An unusable folder
+ * counts as present so localDatasetFolder can explain why it cannot open it.
  */
-export function hasLocalDatasetFolder(
-  rootPath: string,
-  folder: LocalDatasetFolder,
-  child: string,
-): Promise<boolean> {
+export function hasLocalDatasetCopyFolder(rootPath: string, key: string): Promise<boolean> {
   return readOwnedLocalStateFolder(
     rootPath,
-    `${FOLDERS[folder].path}/${child}`,
+    `${FOLDERS.copies.path}/${key}`,
     async (dir) => dir !== null,
   );
 }
