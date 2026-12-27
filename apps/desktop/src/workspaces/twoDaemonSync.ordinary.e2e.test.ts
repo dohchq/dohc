@@ -3,13 +3,8 @@ import { DatabaseSync } from "node:sqlite";
 import { access, readFile, rm } from "node:fs/promises";
 import { join } from "node:path";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
-import { openLiveDaemonWorkspace } from "../../e2e/helpers/daemonSeed";
 import { spawnSyncRelay } from "../../e2e/helpers/syncRelay";
 import { REAL_DAEMON_DEADLINE_MS } from "../testing/realDaemonWorkspaceSessions";
-import {
-  createWorkspaceEngineCapture,
-  type WorkspaceEngineCapture,
-} from "./workspaceEngineCapture";
 import { waitForPathMoments } from "./waitForPathMoments";
 import { createSuiteTestScratchSync, createTestScratch } from "./testTemp";
 import {
@@ -50,19 +45,19 @@ describe.skipIf(engine.missing)("ordinary relay scenarios", () => {
       const root = await createTestScratch("dohc-person-restore-");
       const relayConnection = { baseUrl: relayServer.baseUrl, token: "test:" + workspaceId };
       const person = { kind: "human", humanId: "local-person" } as const;
-      let owner: Awaited<ReturnType<typeof openLiveDaemonWorkspace>> | undefined;
-      let capture: WorkspaceEngineCapture | undefined;
-      const restoreMoment = async (momentId: string) =>
-        (await capture!.listMoments({ limit: 100 })).moments.find(
-          (moment) => moment.id === momentId,
-        );
-      try {
-        owner = await openLiveDaemonWorkspace({ workspaceId, rootPath: root }, { maxRestarts: 0 });
-        capture = createWorkspaceEngineCapture({
-          ...owner.workspace,
-          rustEngineSessions: owner.sessions,
+      const open = () =>
+        openLiveDaemonCapture({ workspaceId, rootPath: root, relay: relayConnection });
+      const expectRestore = async ({ capture }: LiveDaemonCapture, momentId: string) => {
+        const { moments } = await capture.listMoments({ limit: 100 });
+        expect(moments.find((moment) => moment.id === momentId)).toMatchObject({
+          metadata: { origin: "restore" },
+          authors: [person],
         });
-        const relay = owner.relay.bind({ ...owner.workspace, relay: relayConnection });
+      };
+      let restoredMomentId: string;
+      const owner = await open();
+      try {
+        const { capture, relay } = owner;
         await relay.claim();
         await owner.chats.ensureGeneralChannel({ workspaceId });
         await capture.writeAuthoredFile(join(root, "plan.md"), "first\n", person, {
@@ -70,12 +65,10 @@ describe.skipIf(engine.missing)("ordinary relay scenarios", () => {
         });
         await capture.writeAuthoredFile(join(root, "plan.md"), "second\n", person);
         const [edit] = await waitForPathMoments(capture, "plan.md", 2);
-        const { restoredMomentId } = await capture.restoreFileToBeforeMoment(edit!.id, person);
+        restoredMomentId = (await capture.restoreFileToBeforeMoment(edit!.id, person))
+          .restoredMomentId;
         expect(await readFile(join(root, "plan.md"), "utf8")).toBe("first\n");
-        expect(await restoreMoment(restoredMomentId)).toMatchObject({
-          metadata: { origin: "restore" },
-          authors: [person],
-        });
+        await expectRestore(owner, restoredMomentId);
 
         expect((await pushUntilDrained(relay)).pushed).toBeGreaterThan(0);
         const relayDb = new DatabaseSync(relayServer.dbPath, { readOnly: true });
@@ -92,21 +85,16 @@ describe.skipIf(engine.missing)("ordinary relay scenarios", () => {
         } finally {
           relayDb.close();
         }
-
-        await capture.stop();
-        await owner.close();
-        owner = await openLiveDaemonWorkspace({ workspaceId, rootPath: root }, { maxRestarts: 0 });
-        capture = createWorkspaceEngineCapture({
-          ...owner.workspace,
-          rustEngineSessions: owner.sessions,
-        });
-        expect(await restoreMoment(restoredMomentId)).toMatchObject({
-          metadata: { origin: "restore" },
-          authors: [person],
-        });
       } finally {
-        await capture?.stop();
-        await owner?.close();
+        await owner.close();
+      }
+
+      // Read local History before any pull from the relay.
+      const reopened = await open();
+      try {
+        await expectRestore(reopened, restoredMomentId);
+      } finally {
+        await reopened.close();
       }
     },
     3 * REAL_DAEMON_DEADLINE_MS,

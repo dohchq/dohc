@@ -68,12 +68,11 @@ export interface LiveDaemonCapture {
   close(): Promise<void>;
 }
 
-function reconcileDaemonCapture(
-  workspace: LiveDaemonWorkspace,
-  workspaceId: string,
-): Promise<void> {
-  return workspace.sessions.run(workspace.workspace, async ({ client, workspace: handle }) => {
-    const adapter = new VersionedLiveAdapter(client, handle, { workspaceId });
+function reconcileDaemonCapture({ sessions, workspace }: LiveDaemonWorkspace): Promise<void> {
+  return sessions.run(workspace, async ({ client, workspace: handle }) => {
+    const adapter = new VersionedLiveAdapter(client, handle, {
+      workspaceId: workspace.workspaceId,
+    });
     let capture = await adapter.reconcileCapture();
     for (let attempt = 0; !capture.settled && attempt < 20; attempt++) {
       capture = await adapter.flushCapture();
@@ -113,25 +112,7 @@ export async function openLiveDaemonCapture(input: {
     ...workspace.workspace,
     relay: input.relay,
   });
-  return {
-    workspace: workspace.workspace,
-    sessions: workspace.sessions,
-    capture,
-    chats: workspace.chats,
-    relay,
-    reconcileCapture: () => reconcileDaemonCapture(workspace, input.workspaceId),
-    beginShutdown: () => {
-      capture.beginShutdown();
-      workspace.sessions.beginShutdown();
-    },
-    close: async () => {
-      try {
-        await capture.stop();
-      } finally {
-        await workspace.close();
-      }
-    },
-  };
+  return daemonCapture(workspace, capture, relay);
 }
 
 export async function openJoinedDaemonCapture(input: {
@@ -172,13 +153,21 @@ export async function openJoinedDaemonCapture(input: {
       ? { onProtectedFilesLocked: input.onProtectedFilesLocked }
       : {}),
   });
+  return daemonCapture(workspace, capture, relay);
+}
+
+function daemonCapture(
+  workspace: LiveDaemonWorkspace,
+  capture: WorkspaceEngineCapture,
+  relay: EngineRelayWorkspaceClient,
+): LiveDaemonCapture {
   return {
     workspace: workspace.workspace,
     sessions: workspace.sessions,
     capture,
     chats: workspace.chats,
     relay,
-    reconcileCapture: () => reconcileDaemonCapture(workspace, input.workspaceId),
+    reconcileCapture: () => reconcileDaemonCapture(workspace),
     beginShutdown: () => {
       capture.beginShutdown();
       workspace.sessions.beginShutdown();

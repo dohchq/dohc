@@ -13,7 +13,7 @@ import { createTestScratch } from "./testTemp";
 import {
   engine,
   compiledRelayMain,
-  LiveDaemonCapture,
+  type LiveDaemonCapture,
   pushUntilDrained,
   openLiveDaemonCapture,
   openJoinedDaemonCapture,
@@ -40,41 +40,62 @@ const moved = (from: string, id: string, y: number) => {
   });
 };
 
+async function withSharedCanvas(
+  scenario: "layout" | "late",
+  run: (input: {
+    a: LiveDaemonCapture;
+    b: LiveDaemonCapture;
+    rootA: string;
+    rootB: string;
+    path: string;
+    start: string;
+    saved: (root: string) => Promise<string>;
+    ys: (root: string) => Promise<number[]>;
+  }) => Promise<void>,
+) {
+  const workspaceId = `two-daemon-canvas-${scenario}`;
+  const token = `test:${workspaceId}`;
+  const canvas = { ...newCanvas("Shop"), cards: [left, right, third] };
+  const path = marker(canvas.id);
+  const rootA = await createTestScratch(`dohc-canvas-${scenario}-a-`);
+  const rootB = await createTestScratch(`dohc-canvas-${scenario}-b-`);
+  const relayRoot = await createTestScratch(`dohc-canvas-${scenario}-relay-`);
+  const relay = await spawnSyncRelay({
+    dbPath: join(relayRoot, "relay", "relay.sqlite"),
+    compiledMain: compiledRelayMain,
+  });
+  let a: LiveDaemonCapture | null = null;
+  let b: LiveDaemonCapture | null = null;
+  const saved = (root: string) => readFile(join(root, path), "utf8");
+  const ys = async (root: string) =>
+    Layout.parse(JSON.parse(await saved(root))).cards.map((c) => c.bounds.y);
+  try {
+    a = await openLiveDaemonCapture({
+      workspaceId,
+      rootPath: rootA,
+      relay: { baseUrl: relay.baseUrl, token },
+    });
+    await a.relay.claim();
+    const start = print(canvas);
+    await writeAndCapture(a, rootA, path, start);
+    await pushUntilDrained(a.relay);
+    b = await openJoinedDaemonCapture({
+      workspaceId,
+      rootPath: rootB,
+      relay: { baseUrl: relay.baseUrl, token },
+    });
+    await pullCaptured(b.relay, b.capture);
+    await run({ a, b, rootA, rootB, path, start, saved, ys });
+  } finally {
+    await Promise.allSettled([b?.close(), a?.close()]);
+    await relay.stop();
+  }
+}
+
 it.skipIf(engine.missing)(
   "combines a canvas two computers rearranged apart, and leaves one widget moved twice to the person",
   async () => {
-    const workspaceId = "two-daemon-canvas-layout";
-    const token = `test:${workspaceId}`;
-    const canvas = { ...newCanvas("Shop"), cards: [left, right, third] };
-    const path = marker(canvas.id);
-    const rootA = await createTestScratch("dohc-canvas-layout-a-");
-    const rootB = await createTestScratch("dohc-canvas-layout-b-");
-    const relayRoot = await createTestScratch("dohc-canvas-layout-relay-");
-    const relay = await spawnSyncRelay({
-      dbPath: join(relayRoot, "relay", "relay.sqlite"),
-      compiledMain: compiledRelayMain,
-    });
-    let a: LiveDaemonCapture | null = null;
-    let b: LiveDaemonCapture | null = null;
-    const saved = (root: string) => readFile(join(root, path), "utf8");
-    const ys = async (root: string) =>
-      Layout.parse(JSON.parse(await saved(root))).cards.map((c) => c.bounds.y);
-    try {
-      a = await openLiveDaemonCapture({
-        workspaceId,
-        rootPath: rootA,
-        relay: { baseUrl: relay.baseUrl, token },
-      });
-      await a.relay.claim();
-      const start = print(canvas);
-      await writeAndCapture(a, rootA, path, start);
-      await pushUntilDrained(a.relay);
-      b = await openJoinedDaemonCapture({
-        workspaceId,
-        rootPath: rootB,
-        relay: { baseUrl: relay.baseUrl, token },
-      });
-      await pullCaptured(b.relay, b.capture);
+    await withSharedCanvas("layout", async ({ a, b, rootA, rootB, path, start, saved, ys }) => {
       expect(await saved(rootB)).toBe(start);
 
       // Each computer moves another widget before it hears from the other, and
@@ -153,10 +174,7 @@ it.skipIf(engine.missing)(
       expect(await a.capture.combineCanvasLayouts()).toBe(1);
       expect(await a.capture.countOpenConflicts()).toBe(1);
       expect(await savedSecond()).toBe(moved(later, right.id, 20));
-    } finally {
-      await Promise.allSettled([b?.close(), a?.close()]);
-      await relay.stop();
-    }
+    });
   },
   90_000,
 );
@@ -164,39 +182,7 @@ it.skipIf(engine.missing)(
 it.skipIf(engine.missing)(
   "keeps every move when one computer combines a canvas the other has already changed again",
   async () => {
-    const workspaceId = "two-daemon-canvas-late";
-    const token = `test:${workspaceId}`;
-    const canvas = { ...newCanvas("Shop"), cards: [left, right, third] };
-    const path = marker(canvas.id);
-    const rootA = await createTestScratch("dohc-canvas-late-a-");
-    const rootB = await createTestScratch("dohc-canvas-late-b-");
-    const relayRoot = await createTestScratch("dohc-canvas-late-relay-");
-    const relay = await spawnSyncRelay({
-      dbPath: join(relayRoot, "relay", "relay.sqlite"),
-      compiledMain: compiledRelayMain,
-    });
-    let a: LiveDaemonCapture | null = null;
-    let b: LiveDaemonCapture | null = null;
-    const saved = (root: string) => readFile(join(root, path), "utf8");
-    const ys = async (root: string) =>
-      Layout.parse(JSON.parse(await saved(root))).cards.map((c) => c.bounds.y);
-    try {
-      a = await openLiveDaemonCapture({
-        workspaceId,
-        rootPath: rootA,
-        relay: { baseUrl: relay.baseUrl, token },
-      });
-      await a.relay.claim();
-      const start = print(canvas);
-      await writeAndCapture(a, rootA, path, start);
-      await pushUntilDrained(a.relay);
-      b = await openJoinedDaemonCapture({
-        workspaceId,
-        rootPath: rootB,
-        relay: { baseUrl: relay.baseUrl, token },
-      });
-      await pullCaptured(b.relay, b.capture);
-
+    await withSharedCanvas("late", async ({ a, b, rootA, rootB, path, start, saved, ys }) => {
       await writeAndCapture(a, rootA, path, moved(start, left.id, 10));
       await writeAndCapture(b, rootB, path, moved(start, right.id, 20));
       await pushUntilDrained(a.relay);
@@ -235,10 +221,7 @@ it.skipIf(engine.missing)(
 
       expect(await a.capture.countOpenConflicts()).toBe(0);
       expect(await saved(rootA)).toBe(await saved(rootB));
-    } finally {
-      await Promise.allSettled([b?.close(), a?.close()]);
-      await relay.stop();
-    }
+    });
   },
   90_000,
 );
