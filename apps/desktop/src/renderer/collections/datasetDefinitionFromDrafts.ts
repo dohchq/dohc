@@ -74,7 +74,6 @@ export function datasetDefinitionFromDrafts(input: {
   const op = (
     kind: DatasetOperation["kind"],
     access: DatasetOperation["access"],
-    readOnly: boolean,
     label: string,
     operationName: string,
     fieldIds: string[],
@@ -85,7 +84,7 @@ export function datasetDefinitionFromDrafts(input: {
     tableId,
     kind,
     access,
-    readOnly,
+    readOnly: kind === "read",
     fieldIds,
   });
   return {
@@ -99,14 +98,13 @@ export function datasetDefinitionFromDrafts(input: {
       op(
         "read",
         "helper",
-        true,
         "View records",
         "records.list",
         fields.map((field) => field.fieldId),
       ),
-      op("create", "link", false, "Create record", "records.create", userFieldIds),
-      op("edit", "helper", false, "Edit record", "records.edit", userFieldIds),
-      op("delete", "owner", false, "Delete record", "records.delete", []),
+      op("create", "link", "Create record", "records.create", userFieldIds),
+      op("edit", "helper", "Edit record", "records.edit", userFieldIds),
+      op("delete", "owner", "Delete record", "records.delete", []),
     ],
   };
 }
