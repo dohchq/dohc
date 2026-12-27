@@ -4,7 +4,12 @@ import { LINK_SECRET_PATTERN } from "@dohc/security-contract/wire-patterns";
 import type { SyncRelayStorage } from "./storage";
 import type { AgentLiveContext, LinkLiveBrowserContext } from "./liveBrowserContext";
 import { isAgentRequest, type LinkAuthority, type LinkAuthorityResolver } from "./linkAuthority";
-import { hashLinkBearer, hashLinkProfileSecret, validateLinkCapability } from "./linkSecurity";
+import {
+  hashLinkBearer,
+  hashLinkProfileSecret,
+  linkCapabilityToken,
+  validateLinkCapability,
+} from "./linkSecurity";
 
 /** Compose only behind the live route's trusted Host, Origin, and exchange-key check. */
 export function createLinkLiveBrowserResolver(options: {
@@ -26,9 +31,7 @@ export function createLinkLiveBrowserResolver(options: {
     ): Promise<LinkLiveBrowserContext | null> {
       if (request.signal.aborted || !/^[A-Za-z0-9_-]{12}$/.test(discriminator)) return null;
       // The same scheme as every other link route, so a capability is never read as another credential.
-      const bearer = /^LinkCapability ([A-Za-z0-9_-]{43})$/.exec(
-        request.headers.get("authorization") ?? "",
-      )?.[1];
+      const bearer = linkCapabilityToken(request);
       const profile = request.headers.get("x-dohc-link-profile-secret");
       // A holder never names an agent's address.
       if (

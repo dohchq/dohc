@@ -267,8 +267,6 @@ async function awakeFixture(
   };
 }
 
-// Proves: a state read from a host that is no longer the note's current one, of a binding the note no longer has, or
-// larger than the route sends, gives no state.
 it("gives no state read from another host, under another binding, or larger than the route sends", async () => {
   for (const changed of [
     (answer: AwakeLiveState) => ({

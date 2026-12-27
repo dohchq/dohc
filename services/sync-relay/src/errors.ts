@@ -363,7 +363,3 @@ export function clientClosedResponse(): Response {
     headers: { "cache-control": "no-store" },
   });
 }
-
-export function invalidLinkCapability(): RelayError {
-  return notFound();
-}

@@ -3,7 +3,7 @@ import { carriesAppGrant } from "@dohc/security-contract/app-grants";
 import type { AppPublicationCandidate } from "@dohc/security-contract/app-publication";
 import type { DatasetRevision } from "@dohc/security-contract/dataset";
 import { hasGeneratedDatasetRevision } from "@dohc/security-contract/dataset-authorization";
-import { hashLinkBearer } from "./linkSecurity";
+import { hashLinkBearer, linkCapabilityToken } from "./linkSecurity";
 import type { SyncRelayRoute } from "./relayRoute";
 import type { SyncRelayStorage } from "./storage";
 import type { IntakePin } from "./storage/workspaces";
@@ -70,9 +70,7 @@ export function intakeWorkspaceOf(
     return intake(route.workspaceId);
   if ("shareId" in route && typeof route.shareId === "string")
     return intake(shareWorkspace(route.shareId));
-  const token = /^LinkCapability ([A-Za-z0-9_-]{43})$/u.exec(
-    request.headers.get("authorization") ?? "",
-  )?.[1];
+  const token = linkCapabilityToken(request);
   if (!token || !linkKey) return null;
   const session = storage.findLinkSessionByCapabilityHash(hashLinkBearer(token, linkKey));
   return intake(

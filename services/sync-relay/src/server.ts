@@ -19,7 +19,6 @@ import { createAppEventWaits } from "./appEventWaits";
 import { createDatasetReplicaRoutes } from "./datasetReplicaRoutes";
 import { createDatasetRecoveryExport } from "./datasetRecoveryExport";
 import type { RelayDatasetHost } from "./datasetHost";
-import { hashLinkProfileSecret } from "./linkSecurity";
 import { LINK_SECRET_PATTERN } from "@dohc/security-contract/wire-patterns";
 import { createOwnerAppPublicationRoutes } from "./ownerAppPublicationRoutes";
 import { createPhoneApps } from "./phoneApps";
@@ -175,6 +174,7 @@ import { createShareInvitationEmailer } from "./shareInvitationEmail";
 import { canvasInvitationUrlFor } from "./shareInvitationMessage";
 import { createShareInventoryRoutes } from "./shareInventoryRoutes";
 import {
+  hashLinkProfileSecret,
   hashRelayExchangeKey,
   LinkEgressRateLimiter,
   LINK_EXCHANGE_BUCKET_CAPACITY,
@@ -193,6 +193,7 @@ import {
   LINK_LOG_READ_REFILL_PER_SECOND,
   mintLinkBearer,
   mintLinkHandoffCode,
+  linkCapabilityToken,
   validateLinkCapability,
   verifyRelayExchangeKey,
 } from "./linkSecurity";
@@ -216,14 +217,7 @@ import {
   type AuthorizedShareAction,
   type ShareAction,
 } from "./shareAuthorization";
-import {
-  errorResponse,
-  invalidLinkCapability,
-  isServerBusy,
-  notFound,
-  RelayError,
-  relayError,
-} from "./errors";
+import { errorResponse, isServerBusy, notFound, RelayError, relayError } from "./errors";
 import { MAX_LOG_PAGE_SIZE } from "./wireLimits";
 import { serverLogLine } from "./serverLogWords";
 
@@ -1335,12 +1329,9 @@ export function createSyncRelayHandler({
   });
 
   const requireLinkCapability = (request: Request) => {
-    if (!linkKey) throw invalidLinkCapability();
-    const match = /^LinkCapability ([A-Za-z0-9_-]{43})$/u.exec(
-      request.headers.get("authorization") ?? "",
-    );
-    if (!match) throw invalidLinkCapability();
-    const capabilityToken = match[1]!;
+    if (!linkKey) throw notFound();
+    const capabilityToken = linkCapabilityToken(request);
+    if (!capabilityToken) throw notFound();
     const capability = validateLinkCapability({
       storage,
       publicEditRelease,
@@ -1348,7 +1339,7 @@ export function createSyncRelayHandler({
       linkKey,
       nowMs: nowMs(),
     });
-    if (!capability) throw invalidLinkCapability();
+    if (!capability) throw notFound();
     return { capabilityToken, capability };
   };
   const requireLinkRead = (
@@ -1374,7 +1365,7 @@ export function createSyncRelayHandler({
     capabilityToken: string,
     expected: { shareId: string; grantId: string; generation: number },
   ) => {
-    if (!linkKey) throw invalidLinkCapability();
+    if (!linkKey) throw notFound();
     const fresh = validateLinkCapability({
       storage,
       publicEditRelease,
@@ -1388,7 +1379,7 @@ export function createSyncRelayHandler({
       fresh.grantId !== expected.grantId ||
       fresh.generation !== expected.generation
     ) {
-      throw invalidLinkCapability();
+      throw notFound();
     }
     return fresh;
   };

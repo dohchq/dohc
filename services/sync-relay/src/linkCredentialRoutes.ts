@@ -2,14 +2,7 @@ import { jsonResponse, readBoundedJson, TokenBucketLimiter } from "@dohc/service
 import type { LinkExchangeResult, PublicEditRelease } from "@dohc/security-contract";
 import { LINK_SECRET_PATTERN } from "@dohc/security-contract/wire-patterns";
 import { createAccountlessPathProjection } from "./accountlessPathProjection";
-import {
-  errorResponse,
-  invalidLinkCapability,
-  notFound,
-  RELAY_ERRORS,
-  relayError,
-  RelayError,
-} from "./errors";
+import { errorResponse, notFound, RELAY_ERRORS, relayError, RelayError } from "./errors";
 import {
   constantTimeHashEqual,
   hashLinkBearer,
@@ -19,6 +12,7 @@ import {
   LINK_HANDOFF_CODE_TTL_MS,
   LINK_SESSION_RENEWAL_GRACE_MS,
   LINK_SESSION_TTL_MS,
+  linkCapabilityToken,
   validateLinkCapability,
   type ValidatedLinkCapability,
 } from "./linkSecurity";
@@ -69,12 +63,9 @@ export function createLinkCredentialRoutes(
   publicEditRelease?: PublicEditRelease,
 ) {
   const requireRefreshableLinkSession = (request: Request, refreshedAtMs: number) => {
-    if (!linkKey) throw invalidLinkCapability();
-    const match = /^LinkCapability ([A-Za-z0-9_-]{43})$/u.exec(
-      request.headers.get("authorization") ?? "",
-    );
-    if (!match) throw invalidLinkCapability();
-    const capabilityToken = match[1]!;
+    if (!linkKey) throw notFound();
+    const capabilityToken = linkCapabilityToken(request);
+    if (!capabilityToken) throw notFound();
     const capabilityHash = hashLinkBearer(capabilityToken, linkKey);
     const session = storage.findLinkSessionByCapabilityHash(capabilityHash);
     if (
@@ -82,7 +73,7 @@ export function createLinkCredentialRoutes(
       !constantTimeHashEqual(capabilityHash, session.capabilityHash) ||
       session.expiresAtMs + LINK_SESSION_RENEWAL_GRACE_MS < refreshedAtMs
     ) {
-      throw invalidLinkCapability();
+      throw notFound();
     }
     return { capabilityHash, session };
   };
@@ -241,8 +232,7 @@ export function createLinkCredentialRoutes(
     if (!hasValidRelayExchangeKey(request)) {
       return errorResponse(notFound());
     }
-    if (!linkKey) throw invalidLinkCapability();
-    const refreshLinkKey = linkKey;
+    if (!linkKey) throw notFound();
     const refreshedAtMs = nowMs();
     const current = requireRefreshableLinkSession(request, refreshedAtMs);
     const authorized = authorizeLinkShareAction({
@@ -255,7 +245,7 @@ export function createLinkCredentialRoutes(
       authorized.grant.generation !== current.session.generation ||
       !servableFiles(authorized.effectiveSelector, publicEditRelease)
     ) {
-      throw invalidLinkCapability();
+      throw notFound();
     }
 
     if (
@@ -272,7 +262,7 @@ export function createLinkCredentialRoutes(
       currentSession: current.session,
       session: {
         sessionId: current.session.sessionId,
-        capabilityHash: hashLinkBearer(capabilityToken, refreshLinkKey),
+        capabilityHash: hashLinkBearer(capabilityToken, linkKey),
         grantId: authorized.grant.grantId,
         generation: authorized.grant.generation,
         mintedAtMs: refreshedAtMs,
@@ -291,11 +281,11 @@ export function createLinkCredentialRoutes(
           fresh.grant.generation !== authorized.grant.generation ||
           fresh.grant.access !== authorized.grant.access
         ) {
-          throw invalidLinkCapability();
+          throw notFound();
         }
       },
     });
-    if (!replaced) throw invalidLinkCapability();
+    if (!replaced) throw notFound();
 
     const refresh = linkExchangeResult(authorized, capabilityToken, capabilityExpiresAtMs);
     return jsonResponse({ ok: true, ...refresh });
