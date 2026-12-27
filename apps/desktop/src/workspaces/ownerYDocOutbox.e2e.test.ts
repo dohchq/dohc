@@ -1,7 +1,7 @@
 import { mkdir, writeFile } from "node:fs/promises";
 
 import { join } from "node:path";
-import { expect, it } from "vitest";
+import { expect, it, vi } from "vitest";
 import * as Y from "yjs";
 import { parseHostEpoch } from "@dohc/live-session-contract/host-control";
 import type { LiveUpdateReceipt } from "@dohc/live-session-contract/live-update-admission";
@@ -12,6 +12,7 @@ import {
   type Request,
   type Response,
 } from "@dohc/workspace-engine-client";
+import { deferred } from "../testing/deferred";
 import { requireEngineBinaryOrSkip } from "../testing/engineBinary";
 import {
   createRealDaemonLifecycle,
@@ -38,14 +39,10 @@ const LIMITS = {
 } as const;
 
 class AppendGate implements DaemonRequesterClient {
-  private releaseGate: (() => void) | null = null;
-  private readonly gate = new Promise<void>((resolve) => {
-    this.releaseGate = resolve;
-  });
-  private markSeen: (() => void) | null = null;
-  readonly seen = new Promise<void>((resolve) => {
-    this.markSeen = resolve;
-  });
+  private readonly gate = deferred();
+  private readonly started = deferred();
+  readonly seen = this.started.promise;
+  readonly open = this.gate.resolve;
 
   constructor(private readonly inner: DaemonRequesterClient) {}
 
@@ -62,23 +59,17 @@ class AppendGate implements DaemonRequesterClient {
 
   async sendRequest(request: Request): Promise<Response> {
     if (request.method === "ydoc.ownerOutbox.append") {
-      this.markSeen?.();
-      await this.gate;
+      this.started.resolve();
+      await this.gate.promise;
     }
     return this.inner.sendRequest(request);
-  }
-
-  open(): void {
-    this.releaseGate?.();
   }
 }
 
 class FakeOwnerHost implements OwnerYDocDelivery {
   readonly journal: { deliveryId: string; updateDigest: string }[] = [];
-  readonly authorship: { deliveryId: string; startCursor: number; endCursor: number }[] = [];
-  readonly appliedDeliveryIds: string[] = [];
   readonly delivered: OwnerYDocDeliveryEnvelope[] = [];
-  readonly authorityEpochs: number[] = [];
+  readonly deliveryEpochs: number[] = [];
   readonly doc = new Y.Doc();
   authorityCalls = 0;
   readonly receipts = new Map<string, LiveUpdateReceipt>();
@@ -89,7 +80,6 @@ class FakeOwnerHost implements OwnerYDocDelivery {
   }> {
     this.authorityCalls += 1;
     const hostEpoch = parseHostEpoch(this.authorityCalls);
-    this.authorityEpochs.push(hostEpoch);
     return {
       kind: "authority",
       authority: {
@@ -104,19 +94,14 @@ class FakeOwnerHost implements OwnerYDocDelivery {
     envelope: OwnerYDocDeliveryEnvelope,
   ): Promise<OwnerYDocDeliveryResult> {
     this.delivered.push(envelope);
+    this.deliveryEpochs.push(authority.hostEpoch);
     const stored = this.receipts.get(envelope.deliveryId);
     if (stored !== undefined) return { kind: "receipt", receipt: stored };
 
     Y.applyUpdate(this.doc, Y.mergeUpdates([envelope.baseUpdate, envelope.update]));
-    this.appliedDeliveryIds.push(envelope.deliveryId);
     this.journal.push({
       deliveryId: envelope.deliveryId,
       updateDigest: envelope.updateDigest,
-    });
-    this.authorship.push({
-      deliveryId: envelope.deliveryId,
-      startCursor: 1,
-      endCursor: 1,
     });
     const receipt: LiveUpdateReceipt = {
       deliveryId: envelope.deliveryId,
@@ -185,7 +170,6 @@ it.skipIf(engine.missing)(
         restoreFenceGeneration: 0,
       };
 
-      let appendSettled = false;
       const appended = sessions.run(workspace, async (engineBinding) => {
         const gate = new AppendGate(engineBinding.client);
         const outbox = new OwnerYDocOutbox(gate, engineBinding.workspace);
@@ -196,16 +180,10 @@ it.skipIf(engine.missing)(
           update: ownerUpdate,
           limits: LIMITS,
         });
-        void append.then(
-          () => {
-            appendSettled = true;
-          },
-          () => {
-            appendSettled = true;
-          },
-        );
+        const settled = vi.fn();
+        void append.then(settled, settled);
         await gate.seen;
-        expect(appendSettled).toBe(false);
+        expect(settled).not.toHaveBeenCalled();
         gate.open();
         const result = await append;
         outbox.dispose();
@@ -250,14 +228,12 @@ it.skipIf(engine.missing)(
         expect(await secondDrainer.drainOnce()).toBe("acknowledged");
 
         expect(host.authorityCalls).toBe(2);
-        expect(host.authorityEpochs).toEqual([1, 2]);
+        expect(host.deliveryEpochs).toEqual([1, 2]);
         expect(host.delivered).toHaveLength(2);
         expect(host.delivered[1]?.deliveryId).toBe(host.delivered[0]?.deliveryId);
         expect(host.delivered[1]?.updateDigest).toBe(host.delivered[0]?.updateDigest);
         expect(host.receipts.get(host.delivered[0]!.deliveryId)?.acceptingHostEpoch).toBe(1);
         expect(host.journal).toHaveLength(1);
-        expect(host.authorship).toHaveLength(1);
-        expect(host.appliedDeliveryIds).toHaveLength(1);
         expect(yDocToMarkdown(host.doc)).toBe(expectedMarkdown);
         expect((await outbox.readPending(appendResult.outboxId)).entries).toEqual([]);
         secondDrainer.dispose();

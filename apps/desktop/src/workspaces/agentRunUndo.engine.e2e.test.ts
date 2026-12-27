@@ -1,8 +1,8 @@
 import { createHash } from "node:crypto";
 import { existsSync } from "node:fs";
-import { mkdir, writeFile } from "node:fs/promises";
+import { writeFile } from "node:fs/promises";
 import { join } from "node:path";
-import { insertElementRevision, type ElementSnapshot } from "@dohc/excalidraw-scene";
+import { insertElementRevision } from "@dohc/excalidraw-scene";
 import {
   openEngineYdocProviderSession,
   VersionedLiveAdapter,
@@ -10,6 +10,7 @@ import {
 } from "@dohc/workspace-engine-client";
 import { expect, it } from "vitest";
 import * as Y from "yjs";
+import { mark } from "../renderer/canvas/drawingScene.fixture";
 import { requireEngineBinaryOrSkip } from "../testing/engineBinary";
 import {
   createRealDaemonLifecycle,
@@ -23,37 +24,7 @@ const engine = requireEngineBinaryOrSkip();
 const PNG =
   "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNk+M9QDwADhgGAWjR9awAAAABJRU5ErkJggg==";
 
-function element(id: string, extra: Partial<ElementSnapshot>): ElementSnapshot {
-  return {
-    id,
-    type: "rectangle",
-    x: 0,
-    y: 0,
-    width: 10,
-    height: 10,
-    angle: 0,
-    strokeColor: "#1e1e1e",
-    backgroundColor: "transparent",
-    fillStyle: "solid",
-    strokeWidth: 2,
-    strokeStyle: "solid",
-    roughness: 1,
-    opacity: 100,
-    groupIds: [],
-    frameId: null,
-    index: "a0",
-    roundness: null,
-    seed: 1,
-    version: 1,
-    versionNonce: 1,
-    isDeleted: false,
-    boundElements: null,
-    updated: 1_700_000_000_000,
-    link: null,
-    locked: false,
-    ...extra,
-  };
-}
+const sketchElement = { width: 10, height: 10, versionNonce: 1, updated: 1_700_000_000_000 };
 
 // "Plan" sorts before "assets/", so in path order the sketch would bring its picture back first.
 it.skipIf(engine.missing)(
@@ -61,14 +32,20 @@ it.skipIf(engine.missing)(
   async () => {
     const rootPath = await createTestScratch("dohc-agent-run-undo-sketch-");
     const path = "Plan.excalidraw";
-    await mkdir(rootPath, { recursive: true });
     await writeFile(
       join(rootPath, path),
       JSON.stringify({
         type: "excalidraw",
         version: 2,
         elements: [
-          element("image", { type: "image", fileId: "picture", status: "saved", scale: [1, 1] }),
+          mark("image", {
+            ...sketchElement,
+            id: "image",
+            index: "a0",
+            fileId: "picture",
+            status: "saved",
+            scale: [1, 1],
+          }),
         ],
         appState: {},
         files: {
@@ -114,7 +91,10 @@ it.skipIf(engine.missing)(
           onRemoteUpdate: () => undefined,
         });
         const unsaved = Y.encodeStateVector(provider.doc);
-        insertElementRevision(provider.doc, element("beside", { index: "a1" }));
+        insertElementRevision(
+          provider.doc,
+          mark("rectangle", { ...sketchElement, id: "beside", index: "a1" }),
+        );
         await provider.applyLocalUpdate(Y.encodeStateAsUpdate(provider.doc, unsaved), {
           idempotencyKey: "edit",
           attribution: { actorKind: "human" },
