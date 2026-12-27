@@ -291,8 +291,8 @@ export function CanvasFooter({
       cancelled = true;
     };
   });
-  function renderStrip() {
-    return (
+  return (
+    <footer className="cv-footer">
       <div
         ref={strip}
         className="cv-strip"
@@ -404,11 +404,6 @@ export function CanvasFooter({
           <Plus size={16} />
         </button>
       </div>
-    );
-  }
-  return (
-    <footer className="cv-footer">
-      {renderStrip()}
       {/* Outside the tabs, so it comes and goes without moving one from under the pointer. */}
       <div className="cv-needs-place">{needsYou}</div>
       <div className="cv-actions">

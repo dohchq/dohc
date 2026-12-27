@@ -7,6 +7,7 @@ import type { WorkspaceSummary, DohcDesktopBridge } from "../../ipc/bridgeContra
 import { settingsWithAgent } from "../../testing/agentSettings";
 import { deferred } from "../../testing/deferred";
 import { bridgeMock, channel } from "../workbench/chatBridgeMock.testHarness";
+import { canvasContext } from "./canvasContext.testSupport";
 import { CanvasShell } from "./CanvasShell";
 import { CanvasRuntimeHost } from "./CanvasRuntimeHost";
 import { personalAgentName, settingsAgentHue } from "../workbench/chosenColors";
@@ -63,9 +64,7 @@ function room(id: string, shared: boolean | "canvas" = false, paths = ["Notes.md
       <ReactionStoreProvider workspaceId="home">
         <PendingSendsProvider workspaceId="home">
           <DeskRoom
-            ctx={{
-              workspaceId: "home",
-              title: id,
+            ctx={canvasContext({
               canvasTitles: new Map([["shop-folder", "Shop"]]),
               folder: id,
               channel: channel({
@@ -74,17 +73,9 @@ function room(id: string, shared: boolean | "canvas" = false, paths = ["Notes.md
                 ...(shared === true && { fileLinks: { kind: "shared", shares: [[id]] } }),
                 ...(shared === "canvas" && { roomShared: true }),
               }),
-              revision: 0,
               files: paths.map((path) => ({ kind: "file", path })),
-              folders: [],
               settings: nova,
-              report: vi.fn(),
-              refuseAdd: vi.fn(),
-              notice: vi.fn(),
-              openSettings: vi.fn(),
-              open: vi.fn(),
-              refresh: vi.fn(),
-            }}
+            })}
           />
         </PendingSendsProvider>
       </ReactionStoreProvider>

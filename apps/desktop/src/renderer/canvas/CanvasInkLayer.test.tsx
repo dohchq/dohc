@@ -14,6 +14,7 @@ import { ArrowEnds } from "./drawingScene";
 import { arrowMark, mark } from "./drawingScene.fixture";
 import type { DrawingEditorHandle, DrawingEditorProps } from "./DrawingEditor";
 import type { Layout } from "../../canvasLayout";
+import { canvasContext } from "./canvasContext.testSupport";
 import type { Bounds, CameraLink, CanvasContext, Placement } from "./types";
 import { recordShakes } from "../shakes.testSupport";
 
@@ -94,16 +95,12 @@ vi.mock("../collab/useEngineDoc", () => ({
 }));
 
 const folder = "Fair";
-const ctx = {
+const ctx = canvasContext({
   folder,
   workspaceId: "workspace",
   versionEpoch: 0,
-  channel: { id: "channel" },
-  report: vi.fn(),
-  refuseAdd: vi.fn(),
-  notice: vi.fn(),
-  refresh: vi.fn(),
-} as unknown as CanvasContext;
+  channel: { id: "channel" } as CanvasContext["channel"],
+});
 const stock: Placement = {
   id: "stock",
   source: { kind: "app", path: "inventory" },

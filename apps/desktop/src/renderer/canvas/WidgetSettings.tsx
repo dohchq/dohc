@@ -91,21 +91,16 @@ export function WidgetList(props: ListControls) {
   return null;
 }
 
-const ActionContext = createContext<((items: MenuItem[]) => void) | null>(null);
+const ActionContext = createContext<((items: readonly MenuEntry[]) => void) | null>(null);
 
 // A widget's own actions in its frame's one … menu. Ids name actions, so a row always runs the latest props.
 export function WidgetActions({ items }: { items: MenuItem[] }) {
   const publish = useContext(ActionContext);
   const latest = useRef(items);
   latest.current = items;
-  const shown = items.map((item) => item.id + (item.disabled ? "!" : "")).join(",");
+  const shown = shownIn(items);
   useLayoutEffect(() => {
-    publish?.(
-      latest.current.map((item) => ({
-        ...item,
-        onSelect: () => latest.current.find((next) => next.id === item.id)?.onSelect(),
-      })),
-    );
+    publish?.(relay(latest.current, () => latest.current));
   }, [publish, shown]);
   useLayoutEffect(() => () => publish?.([]), [publish]);
   return null;
@@ -159,7 +154,7 @@ export function WidgetFrame({
     [],
   );
   const extraMenu = [...extraMenus].sort((a, b) => a.order - b.order).flatMap((m) => m.entries);
-  const [own, setOwn] = useState<MenuItem[]>([]);
+  const [own, setOwn] = useState<readonly MenuEntry[]>([]);
   const [open, setOpen] = useState(false);
   const items: MenuEntry[] = own.length ? [...own, "separator"] : [];
   if (list) items.push(...list.entries, "separator");

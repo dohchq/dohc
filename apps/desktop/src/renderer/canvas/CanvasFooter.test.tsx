@@ -16,6 +16,7 @@ import {
 } from "../pendingEditorDrafts";
 import { CanvasFooter, clipBrowserToNote, createMarkdown, pasteOnCanvas } from "./CanvasFooter";
 import { holdTypeAhead, isTypingAhead, refuseTypeAhead, takeTypeAhead } from "./typeAhead";
+import { canvasContext } from "./canvasContext.testSupport";
 import type { CanvasContext, TypeAheadHold } from "./types";
 import type { MenuEntry } from "../ui/Menu";
 
@@ -46,15 +47,10 @@ function context(
 ) {
   vi.stubGlobal("dohcDesktop", { ...DESKTOP, createWorkspaceFile });
   return {
-    workspaceId: "ws",
-    folder: "canvas-1",
-    files: [],
-    folders: [],
+    ...canvasContext({ workspaceId: "ws", folder: "canvas-1" }),
     open: vi.fn(),
-    refresh: vi.fn(),
     report: vi.fn(),
-    refuseAdd: vi.fn(),
-  } as unknown as CanvasContext & Record<"open" | "report", ReturnType<typeof vi.fn>>;
+  };
 }
 
 it("pastes filenames, line breaks and formatting as plain text", async () => {

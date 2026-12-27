@@ -26,7 +26,8 @@ import { CanvasAdd, insideFolders } from "./CanvasAdd";
 import { canvasFolder, newCanvas } from "./canvasStore";
 import { importCanvasFiles } from "./canvasImport";
 import { sourceName } from "./canvasReport";
-import type { CanvasContext, Point, Source } from "./types";
+import { canvasContext } from "./canvasContext.testSupport";
+import type { CanvasContext, Source } from "./types";
 import { recordShakes } from "../shakes.testSupport";
 
 type OnTables = (
@@ -160,32 +161,20 @@ const fairId = "f0d85ec8-19ab-4aea-848a-e059e96b6a80";
 const folder = canvasFolder(fairId);
 
 function context() {
-  const open = vi.fn<(source: Source | Source[], at?: Point) => void>();
-  const report = vi.fn();
-  const ctx: CanvasContext = {
-    workspaceId: "home",
+  return canvasContext({
     title: "Print fair",
     canvasTitles: new Map([[folder, "Print fair"]]),
     folder,
     folders: [folder, "orders"],
-    channel: {} as CanvasContext["channel"],
     files: [
       { path: folder + "/canvas.dohc.json", kind: "file" },
       { path: folder + "/canvas.background.svg", kind: "file" },
       { path: folder + "/flyer.pdf", kind: "file" },
       { path: "orders/intro.md", kind: "file" },
     ],
-    settings: null,
     revision: 1,
-    open,
     placeLater: vi.fn(async () => undefined),
-    report,
-    refuseAdd: vi.fn(),
-    refresh: vi.fn(),
-    notice: vi.fn(),
-    openSettings: vi.fn(),
-  };
-  return ctx;
+  });
 }
 
 it("pastes screenshot bytes without a file picker or a path on disk", async () => {

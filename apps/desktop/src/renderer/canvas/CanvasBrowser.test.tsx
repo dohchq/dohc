@@ -7,6 +7,7 @@ import type { MenuEntry, MenuItem } from "../ui/Menu";
 import { AgentLightsContext } from "./AgentLight";
 import { createAgentLights } from "./agentLights";
 import { CanvasBrowser } from "./CanvasBrowser";
+import { canvasContext } from "./canvasContext.testSupport";
 import type { CanvasContext } from "./types";
 import { SeenWidgetProvider } from "./ChangeGlow";
 import { SeenCanvas } from "./seen";
@@ -47,23 +48,11 @@ afterEach(() => {
   vi.unstubAllGlobals();
 });
 
-function context(): CanvasContext {
-  return {
-    workspaceId: "home",
-    channel: { id: "shop", type: "chat" } as CanvasContext["channel"],
+function context() {
+  return canvasContext({
     folder: "Shop",
-    files: [],
-    folders: [],
-    title: "Shop",
-    settings: null,
-    revision: 0,
-    open: vi.fn(),
-    report: vi.fn(),
-    refuseAdd: vi.fn(),
-    notice: vi.fn(),
-    refresh: vi.fn(),
-    openSettings: vi.fn(),
-  };
+    channel: { id: "shop", type: "chat" } as CanvasContext["channel"],
+  });
 }
 const placement = {
   id: "11111111-1111-4111-8111-111111111111",

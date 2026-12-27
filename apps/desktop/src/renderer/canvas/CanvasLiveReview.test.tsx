@@ -1,6 +1,7 @@
 // @vitest-environment jsdom
-import { act, cleanup, render, screen } from "@testing-library/react";
+import { act, cleanup, fireEvent, render, screen } from "@testing-library/react";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
+import type { AppViewVisitor } from "../../ipc/bridgeContract";
 import { WorkspaceSessionProvider } from "../workspace/workspaceSession";
 import { CanvasLive } from "./CanvasLive";
 import type { CanvasContext, Placement } from "./types";
@@ -22,6 +23,8 @@ const view = {
     visitors: false,
     temporary: false,
   },
+  visitor: undefined as AppViewVisitor | undefined,
+  viewAs: vi.fn(),
   viewId: "v-1",
   attach: vi.fn(),
   painted: true,
@@ -61,7 +64,9 @@ const checks = () =>
 beforeEach(() => {
   view.liveReload = false;
   view.framed = true;
-  view.state = { ...view.state, launch: 1 };
+  view.state = { ...view.state, launch: 1, visitors: false };
+  view.visitor = undefined;
+  view.viewAs.mockClear();
   attempts.length = 0;
   view.toggleLiveReload.mockClear();
   publishOwnerApp.mockClear();
@@ -69,6 +74,19 @@ beforeEach(() => {
 afterEach(() => {
   cleanup();
   vi.useRealTimers();
+});
+
+it("names the visitor in preview and hides the preview bar for the owner", async () => {
+  view.state.visitors = true;
+  const { rerender } = render(widget());
+  await act(async () => {});
+  expect(screen.queryByTestId("canvas-app-mode-bar")).toBeNull();
+
+  view.visitor = "b";
+  rerender(widget(false));
+  expect(screen.getByText("Viewing as Visitor B")).toBeTruthy();
+  fireEvent.click(screen.getByRole("button", { name: "Exit preview" }));
+  expect(view.viewAs).toHaveBeenCalledWith(undefined);
 });
 
 it("doesn't check an app's source while live reload starts, then checks once it is off", async () => {
