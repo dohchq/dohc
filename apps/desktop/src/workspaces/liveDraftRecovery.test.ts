@@ -4,6 +4,7 @@ import { basename, join } from "node:path";
 import { afterEach, expect, it, vi } from "vitest";
 import * as Y from "yjs";
 import { markdownToYDoc, yDocToMarkdown } from "@dohc/ydoc-projection";
+import { deferred } from "../testing/deferred";
 import { createWorkspaceAuthorityOwner } from "./workspaceAuthorityOwner";
 import { createPhysicalWorkspaceRemoval } from "./physicalWorkspaceRemoval";
 import {
@@ -395,8 +396,8 @@ it("keeps a draft written again while an older write's removal waits", async () 
     update,
   };
   const older = await preserveLiveDraft(directory, "workspace", draft);
-  const held = deferredVoid();
-  const reached = deferredVoid();
+  const held = deferred();
+  const reached = deferred();
   const actualRm = vi.mocked(rm).getMockImplementation()!;
   vi.mocked(rm).mockImplementation(async (path, options) => {
     if (String(path).endsWith(".tmp")) {
@@ -468,11 +469,3 @@ it("tells typing recovery which checkpoint writes landed or failed, and retires 
   await store.retireTypingCheckpoint(checkpoint("at session end"));
   expect(await texts()).toEqual([]);
 });
-
-function deferredVoid() {
-  let resolve!: () => void;
-  const promise = new Promise<void>((done) => {
-    resolve = done;
-  });
-  return { promise, resolve };
-}

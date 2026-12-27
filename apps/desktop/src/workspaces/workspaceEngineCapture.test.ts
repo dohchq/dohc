@@ -276,18 +276,7 @@ describe("workspaceEngineCapture batch capture", () => {
     const root = await createTestScratch("dohc-engine-capture-");
     const outside = await createTestScratch("dohc-engine-capture-");
     await write(outside, "note.md", EDITOR_TEXT);
-    let linked = true;
-    try {
-      // A junction needs no privilege on Windows; symlink elsewhere.
-      await symlink(
-        join(outside),
-        join(root, "notes"),
-        process.platform === "win32" ? "junction" : "dir",
-      );
-    } catch {
-      linked = false;
-    }
-    if (!linked) return;
+    await symlink(outside, join(root, "notes"), process.platform === "win32" ? "junction" : "dir");
 
     const states: string[] = [];
     const errors: Array<{ context: string; error: unknown }> = [];
@@ -675,11 +664,7 @@ describe("workspaceEngineCapture relay sync materialization", () => {
     await write(root, "real/.env", "TOKEN=inside\n");
     const type = process.platform === "win32" ? "junction" : "dir";
     const link = join(root, "linked");
-    try {
-      await symlink(join(root, "real"), link, type);
-    } catch {
-      return;
-    }
+    await symlink(join(root, "real"), link, type);
     const actual = await vi.importActual<typeof import("node:fs/promises")>("node:fs/promises");
     let swap = true;
     vi.mocked(lstat).mockImplementation((async (path: PathLike) => {

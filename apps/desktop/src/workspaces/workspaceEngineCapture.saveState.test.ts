@@ -164,7 +164,6 @@ async function openBusyNote() {
     renderer.destroy();
   };
   return {
-    rootPath,
     workspaceId,
     capture,
     refused,
