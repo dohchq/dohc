@@ -11,24 +11,17 @@ pub(super) struct Params {
     pub digest: String,
 }
 
-fn field<'a>(bytes: &mut &'a [u8]) -> Result<&'a [u8], WireError> {
-    let prefix = bytes
-        .get(..4)
-        .ok_or_else(|| invalid("truncated replica page"))?;
-    let end = 4usize
-        .checked_add(u32::from_le_bytes(prefix.try_into().expect("four bytes")) as usize)
-        .ok_or_else(|| invalid("replica page length overflow"))?;
-    let value = bytes
-        .get(4..end)
-        .ok_or_else(|| invalid("truncated replica page"))?;
-    *bytes = &bytes[end..];
-    Ok(value)
-}
-
 /// Metadata, then each delivery's update as a binary span.
 pub(super) fn decode(mut bytes: &[u8]) -> Result<Vec<ReplicaJournalRow>, WireError> {
-    let mut rows: Vec<ReplicaJournalRow> = serde_json::from_slice(field(&mut bytes)?)
-        .map_err(|_| invalid("invalid replica page metadata"))?;
+    let mut field = || {
+        read_field(
+            &mut bytes,
+            "truncated replica page",
+            "replica page length overflow",
+        )
+    };
+    let mut rows: Vec<ReplicaJournalRow> =
+        serde_json::from_slice(field()?).map_err(|_| invalid("invalid replica page metadata"))?;
     if rows.len() > 500 {
         return Err(invalid("replica page row limit"));
     }
@@ -36,7 +29,7 @@ pub(super) fn decode(mut bytes: &[u8]) -> Result<Vec<ReplicaJournalRow>, WireErr
         if !row.admitted.update_bytes.is_empty() {
             return Err(invalid("replica bytes must use binary spans"));
         }
-        row.admitted.update_bytes = field(&mut bytes)?.to_vec();
+        row.admitted.update_bytes = field()?.to_vec();
         row.admitted
             .validate()
             .map_err(|_| invalid("invalid replica admitted update"))?;

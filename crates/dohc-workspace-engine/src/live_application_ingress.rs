@@ -450,11 +450,7 @@ impl LiveApplicationIngress {
             .reconstruction()
             .reservation_bytes()
             .and_then(|bytes| bytes.checked_add(max_applications.checked_mul(8192)?))
-            .filter(|bytes| {
-                max_applications > 0
-                    && self.config.application_working_reserve_bytes > 0
-                    && *bytes <= self.config.aggregate_bytes
-            })
+            .filter(|bytes| max_applications > 0 && *bytes <= self.config.aggregate_bytes)
             .and_then(|bytes| u32::try_from(bytes).ok())
             .ok_or_else(|| invalid("invalid-live-settlement-budget"))?;
         Ok(SettlementAdmission {
@@ -910,34 +906,31 @@ impl LiveApplicationIngress {
             Ok(admitted) => admitted,
             Err(error) => return Ok(Some(UploadCompletion::Refused(upload.request.id, error))),
         };
-        if let Metadata::Replica {
-            after,
-            epoch_log_floor,
-        } = admitted.metadata
-        {
-            return Ok(Some(UploadCompletion::Admitted(
-                upload.request,
-                LiveApplicationInput::Replica(Box::new(crate::rpc::replica::ReplicaInput {
-                    after,
-                    epoch_log_floor,
-                    rows: replica::decode(&upload.bytes)?,
-                    reservation: admitted.permit,
-                })),
-            )));
-        }
-        if let Metadata::Owner(params) = admitted.metadata {
-            return Ok(Some(UploadCompletion::Admitted(
-                upload.request,
-                LiveApplicationInput::Owner(Box::new(crate::rpc::owner_delivery::OwnerInput {
-                    params,
-                    bytes: upload.bytes,
-                    reservation: admitted.permit,
-                })),
-            )));
-        }
         let operation = match admitted.metadata {
-            Metadata::Replica { .. } => unreachable!("replica dispatched above"),
-            Metadata::Owner(_) => unreachable!("owner dispatched above"),
+            Metadata::Replica {
+                after,
+                epoch_log_floor,
+            } => {
+                return Ok(Some(UploadCompletion::Admitted(
+                    upload.request,
+                    LiveApplicationInput::Replica(Box::new(crate::rpc::replica::ReplicaInput {
+                        after,
+                        epoch_log_floor,
+                        rows: replica::decode(&upload.bytes)?,
+                        reservation: admitted.permit,
+                    })),
+                )));
+            }
+            Metadata::Owner(params) => {
+                return Ok(Some(UploadCompletion::Admitted(
+                    upload.request,
+                    LiveApplicationInput::Owner(Box::new(crate::rpc::owner_delivery::OwnerInput {
+                        params,
+                        bytes: upload.bytes,
+                        reservation: admitted.permit,
+                    })),
+                )));
+            }
             Metadata::Sync(policy) => LiveApplicationOperation::SyncOpen(upload.bytes, policy),
             Metadata::Apply(accepted) => {
                 let mut value = if upload.metadata_bytes.is_empty() {
@@ -1038,6 +1031,21 @@ impl LiveApplicationIngress {
     pub fn clear(&mut self) {
         self.uploads.clear();
     }
+}
+
+/// Consume one length-prefixed field only after the entire span is available.
+fn read_field<'a>(
+    bytes: &mut &'a [u8],
+    truncated: &'static str,
+    overflow: &'static str,
+) -> Result<&'a [u8], WireError> {
+    let prefix = bytes.first_chunk().ok_or_else(|| invalid(truncated))?;
+    let end = 4usize
+        .checked_add(u32::from_le_bytes(*prefix) as usize)
+        .ok_or_else(|| invalid(overflow))?;
+    let value = bytes.get(4..end).ok_or_else(|| invalid(truncated))?;
+    *bytes = &bytes[end..];
+    Ok(value)
 }
 
 fn invalid(message: &'static str) -> WireError {
