@@ -603,12 +603,13 @@ export async function createLocalDatasetHost(options: LocalDatasetHostOptions) {
   async function closeStore(...before: Array<() => Promise<unknown>>) {
     // Keep closing in order even if a staged recovery file is busy.
     let failure: { error: unknown } | undefined;
-    for (const close of [
+    const steps: Array<() => Promise<unknown> | void> = [
       ...before,
       () => historyReader.close(),
       () => supervisor?.close(),
       () => db.close(),
-    ]) {
+    ];
+    for (const close of steps) {
       try {
         const closing = close();
         if (closing) await closing;
