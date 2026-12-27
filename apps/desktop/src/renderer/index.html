@@ -9,8 +9,7 @@
     <meta http-equiv="Content-Security-Policy" content="default-src 'self'; style-src 'self' 'unsafe-inline'; script-src 'self'; img-src 'self' data: dohc-file:; media-src 'self' dohc-file:; frame-src 'self' http://127.0.0.1:*; connect-src 'self' dohc-file: wss: ws://localhost:* ws://127.0.0.1:*" />
     <title>dohc</title>
     <style>
-      /* Warm paper (bg/ink only), set inline so first paint is never
-         unstyled. Values mirror tokens.ts/styles.css (sync-tested there). */
+      /* Inline the background and text colors for the first paint, before styles.css loads. */
       :root {
         color-scheme: light dark;
       }
