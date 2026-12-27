@@ -1,36 +1,41 @@
-#[path = "../common/mod.rs"]
-mod common;
-
-pub(super) use common::service_call_with_busy_retry;
-
+use super::engine::{
+    EngineService, LiveApplicationHostConfig,
+    live_application_ingress::LiveApplicationIngressConfig, root_binding,
+};
 use dohc_engine_collab::live_object_binding::LiveObjectBinding;
 use dohc_engine_collab::live_update_application::ApplicationHostCoordinate;
 use dohc_engine_collab::{ContentKind, DocKey, Regime, Ydoc, durable};
-use dohc_engine_protocol::transport::{ConnectionOwner, RequestContext};
+use dohc_engine_protocol::error::WireError;
+use dohc_engine_protocol::transport::{ConnectionOwner, RequestContext, ServiceResponse};
 use dohc_engine_protocol::wire::Request;
 use dohc_engine_storage::{
     EngineStore, NoFaults, StorageError, hex_sha256, put_binary_blob_with_sha,
 };
 use dohc_engine_testkit::ScratchDir;
-use dohc_workspace_engine::live_application_ingress::LiveApplicationIngressConfig;
-use dohc_workspace_engine::{EngineService, LiveApplicationHostConfig};
 use serde_json::json;
 use std::sync::Arc;
 use std::time::Duration;
-pub async fn fixture() -> (
+
+pub type Fixture = (
     ScratchDir,
     Arc<EngineService>,
     ConnectionOwner,
     String,
     u64,
     LiveObjectBinding,
-) {
+);
+
+/// The library uses an isolated supervisor and direct calls. The daemon
+/// exercises its normal service with the integration suite's busy retries.
+pub async fn fixture(
+    make_service: fn() -> EngineService,
+    call: impl AsyncFn(&EngineService, RequestContext, Request) -> Result<ServiceResponse, WireError>,
+) -> Fixture {
     let scratch = ScratchDir::new().unwrap();
     let db = scratch.path().join(".dohc/engine/engine.db");
     std::fs::create_dir_all(db.parent().unwrap()).unwrap();
     let mut store = EngineStore::open(&db, 0).unwrap();
-    let root_token =
-        dohc_workspace_engine::root_binding::write_new_root_binding(scratch.path()).unwrap();
+    let root_token = root_binding::write_new_root_binding(scratch.path()).unwrap();
     store.bind_root_token(&root_token, &NoFaults).unwrap();
     dohc_engine_domain::VersionedTextStore::new(&mut store)
         .ensure_main_version("workspace", "main", 0, &NoFaults)
@@ -64,8 +69,20 @@ pub async fn fixture() -> (
             Ok::<_, StorageError>(())
         }).unwrap();
     drop(store);
-    let service = Arc::new(EngineService::new());
-    let response = service_call_with_busy_retry(&service, RequestContext::unbounded(), Request { id: 1, method: "workspace.open".into(), workspace: None, deadline_ms: None, idempotency_key: None, progress: false, params: json!({ "rootDir": scratch.path(), "workspaceId": "workspace", "captureMode": "none" }) }).await.unwrap();
+    let service = Arc::new(make_service());
+    let response = call(
+        &service,
+        RequestContext::unbounded(),
+        Request {
+            id: 1,
+            method: "workspace.open".into(),
+            workspace: None,
+            deadline_ms: None,
+            idempotency_key: None,
+            progress: false,
+            params: json!({ "rootDir": scratch.path(), "workspaceId": "workspace", "captureMode": "none" }),
+        },
+    ).await.unwrap();
     let workspace = response.response.result["workspace"]
         .as_str()
         .unwrap()
@@ -90,7 +107,7 @@ pub async fn fixture() -> (
         .unwrap();
     let mut ctx = RequestContext::unbounded();
     ctx.connection = Some(owner.handle());
-    let registration = service_call_with_busy_retry(
+    let registration = call(
         &service,
         ctx,
         Request {
