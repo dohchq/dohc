@@ -190,12 +190,6 @@ export const sortViewRecords = (
 ): readonly DocumentCollectionRecord[] =>
   sort.length ? [...records].sort((a, b) => compareDocumentRecords(a, b, sort)) : records;
 
-function compareValues(a: RecordValue, b: RecordValue): number {
-  if (typeof a === "number" && typeof b === "number") return a - b;
-  if (typeof a === "boolean" && typeof b === "boolean") return Number(a) - Number(b);
-  return String(a).localeCompare(String(b), undefined, { numeric: true, sensitivity: "base" });
-}
-
 /**
  * The records in `sort`'s order, text in the phone's locale with numbers inside it read as numbers. Empty values
  * come first ascending and last descending, where the desktop's query puts them.
@@ -208,6 +202,16 @@ export function sortRecords(
   const { field, ascending } = sort;
   const valueOf = (record: DocumentCollectionRecord) =>
     field === null ? record.title : record.values[field];
+
+  // Resolve the current locale once per sort, only if there is text to compare.
+  let collator: Intl.Collator | undefined;
+  function compareValues(a: RecordValue, b: RecordValue): number {
+    if (typeof a === "number" && typeof b === "number") return a - b;
+    if (typeof a === "boolean" && typeof b === "boolean") return Number(a) - Number(b);
+    collator ??= new Intl.Collator(undefined, { numeric: true, sensitivity: "base" });
+    return collator.compare(String(a), String(b));
+  }
+
   return [...records].sort((a, b) => {
     const x = valueOf(a);
     const y = valueOf(b);
