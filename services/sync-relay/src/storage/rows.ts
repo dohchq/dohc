@@ -19,7 +19,7 @@ export function nullableText(value: unknown): string | null {
   return value === null || value === undefined ? null : String(value);
 }
 
-function nullableInt(value: unknown): number | null {
+export function nullableInt(value: unknown): number | null {
   return value === null || value === undefined ? null : Number(value);
 }
 

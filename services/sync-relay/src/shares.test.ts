@@ -32,17 +32,6 @@ function handler(
   });
 }
 
-function countActiveRecipientGrantScans(storage: SyncRelayStorage): {
-  storage: SyncRelayStorage;
-  scansForShare: (shareId: string) => number;
-} {
-  const counted = countStorageCalls(storage, "listActiveShareGrantsForRecipient");
-  return {
-    storage: counted.storage,
-    scansForShare: (shareId) => counted.calls.filter(([id]) => id === shareId).length,
-  };
-}
-
 const GRANTER = "granter";
 const RECIPIENT = "recipient";
 const STRANGER = "stranger";
@@ -115,7 +104,7 @@ describe("share grants", () => {
     const storage = await testStorage();
     claimStorageWorkspace(storage);
     storage.createShare(directShareInput("share-post-await"));
-    const counted = countActiveRecipientGrantScans(storage);
+    const counted = countStorageCalls(storage, "listActiveShareGrantsForRecipient");
     let markLookupStarted!: () => void;
     const lookupStarted = new Promise<void>((resolve) => {
       markLookupStarted = resolve;
@@ -145,7 +134,7 @@ describe("share grants", () => {
       code: "share_access_removed",
       error: "The owner removed your access.",
     });
-    expect(counted.scansForShare("share-post-await")).toBe(3);
+    expect(counted.calls.filter(([id]) => id === "share-post-await")).toHaveLength(3);
   });
 
   it("refuses secret paths, traversal, empty selectors, and self-shares at grant time", async () => {

@@ -28,6 +28,7 @@ import { type StorageContext } from "./context";
 import { nextShareDiscussionRevision } from "./discussion";
 import { currentShareGrantSql, readCurrentShareGrant } from "./currentShareGrant";
 import {
+  nullableInt,
   rowToShareGrantRow,
   rowToLinkCredentialRow,
   rowToLinkSessionRow,
@@ -273,14 +274,16 @@ export function createLinkGrant(
   });
 }
 
+const GRANT_COLUMNS = `grant_id, share_id, principal_kind, principal_user_id, principal_email,
+  access, generation, status, created_at_ms, revoked_at_ms, parent_grant_id`;
+
 export function getShareGrant(
   storage: StorageContext,
   grantId: string,
 ): SyncRelayShareGrantRow | null {
   const row = storage.db
     .prepare(
-      `SELECT grant_id, share_id, principal_kind, principal_user_id, principal_email,
-                access, generation, status, created_at_ms, revoked_at_ms, parent_grant_id
+      `SELECT ${GRANT_COLUMNS}
          FROM sync_relay_share_grants WHERE grant_id = ?`,
     )
     .get(grantId);
@@ -980,8 +983,7 @@ export function activeDependentGrants(
 ): SyncRelayShareGrantRow[] {
   return storage.db
     .prepare(
-      `SELECT grant_id, share_id, principal_kind, principal_user_id, principal_email,
-                access, generation, status, created_at_ms, revoked_at_ms, parent_grant_id
+      `SELECT ${GRANT_COLUMNS}
          FROM sync_relay_share_grants
          WHERE parent_grant_id = ? AND status = 'active'
          ORDER BY grant_id`,
@@ -1118,8 +1120,7 @@ export function listActiveShareGrantsForRecipient(
 ): SyncRelayShareGrantRow[] {
   return storage.db
     .prepare(
-      `SELECT grant_id, share_id, principal_kind, principal_user_id, principal_email,
-                access, generation, status, created_at_ms, revoked_at_ms, parent_grant_id
+      `SELECT ${GRANT_COLUMNS}
          FROM sync_relay_share_grants
          WHERE share_id = ? AND principal_kind = 'user' AND principal_user_id = ?
            AND status = 'active'
@@ -1129,17 +1130,19 @@ export function listActiveShareGrantsForRecipient(
     .map(rowToShareGrantRow);
 }
 
+const SHARE_WITH_GRANT_COLUMNS = `s.share_id, s.workspace_id, s.granter_user_id, s.selector_json,
+  s.created_at_ms, g.grant_id, g.share_id AS grant_share_id,
+  g.principal_kind, g.principal_user_id, g.principal_email, g.access,
+  g.generation, g.status, g.created_at_ms AS grant_created_at_ms,
+  g.revoked_at_ms, g.parent_grant_id`;
+
 export function listSharesGrantedBy(
   storage: StorageContext,
   granterUserId: string,
 ): SyncRelayGrantedShareRow[] {
   return storage.db
     .prepare(
-      `SELECT s.share_id, s.workspace_id, s.granter_user_id, s.selector_json,
-                s.created_at_ms, g.grant_id, g.share_id AS grant_share_id,
-                g.principal_kind, g.principal_user_id, g.principal_email, g.access,
-                g.generation, g.status, g.created_at_ms AS grant_created_at_ms,
-                g.revoked_at_ms, g.parent_grant_id,
+      `SELECT ${SHARE_WITH_GRANT_COLUMNS},
                 ${AUTOMATIONS_GENERATION_SQL("g")} AS automations_generation
          FROM sync_relay_shares s
          JOIN sync_relay_share_grants g ON g.share_id = s.share_id
@@ -1149,7 +1152,7 @@ export function listSharesGrantedBy(
     .all(granterUserId)
     .map((row) => ({
       ...rowToShareWithGrantRow(row),
-      automationsGeneration: automationsGenerationOf(row),
+      automationsGeneration: nullableInt(row.automations_generation),
     }));
 }
 
@@ -1161,11 +1164,7 @@ export function listSharesGrantedPage(
 ): SyncRelayGrantedInventoryPage {
   const rows = storage.db
     .prepare(
-      `SELECT s.share_id, s.workspace_id, s.granter_user_id, s.selector_json,
-            s.created_at_ms, g.grant_id, g.share_id AS grant_share_id,
-            g.principal_kind, g.principal_user_id, g.principal_email, g.access,
-            g.generation, g.status, g.created_at_ms AS grant_created_at_ms,
-            g.revoked_at_ms, g.parent_grant_id,
+      `SELECT ${SHARE_WITH_GRANT_COLUMNS},
             ${AUTOMATIONS_GENERATION_SQL("g")} AS automations_generation
      FROM sync_relay_shares s
      JOIN sync_relay_share_grants g ON g.share_id = s.share_id
@@ -1178,7 +1177,7 @@ export function listSharesGrantedPage(
     .all(granterUserId, workspaceId, ...(cursor ? [cursor.grantId] : []));
   const granted = rows.slice(0, GRANTED_INVENTORY_PAGE_SIZE).map((row) => ({
     ...rowToShareWithGrantRow(row),
-    automationsGeneration: automationsGenerationOf(row),
+    automationsGeneration: nullableInt(row.automations_generation),
   }));
   const last = granted.at(-1);
   return {
@@ -1197,12 +1196,6 @@ const AUTOMATIONS_GENERATION_SQL = (grant: string) =>
   `(SELECT MAX(direct.grant_generation) FROM sync_relay_collection_writes direct
      WHERE direct.grant_id = ${grant}.grant_id
        AND direct.paths_json LIKE '%/automations.yaml"%')`;
-
-function automationsGenerationOf(row: Record<string, unknown>): number | null {
-  return row.automations_generation === null || row.automations_generation === undefined
-    ? null
-    : Number(row.automations_generation);
-}
 
 export function listLinkGrantsByWorkspace(
   storage: StorageContext,
@@ -1303,15 +1296,9 @@ export function listLinkGrantsByWorkspace(
           parent_grant_id: row.link_parent_grant_id,
         }),
         dependents: [],
-        lastUsedAtMs:
-          row.last_used_at_ms === null || row.last_used_at_ms === undefined
-            ? null
-            : Number(row.last_used_at_ms),
-        urlIssuedAtMs:
-          row.url_issued_at_ms === null || row.url_issued_at_ms === undefined
-            ? null
-            : Number(row.url_issued_at_ms),
-        automationsGeneration: automationsGenerationOf(row),
+        lastUsedAtMs: nullableInt(row.last_used_at_ms),
+        urlIssuedAtMs: nullableInt(row.url_issued_at_ms),
+        automationsGeneration: nullableInt(row.automations_generation),
       };
       links.set(grantId, link);
     }
@@ -1480,11 +1467,7 @@ export function listSharesReceivedBy(
 ): SyncRelayShareWithGrantRow[] {
   return storage.db
     .prepare(
-      `SELECT s.share_id, s.workspace_id, s.granter_user_id, s.selector_json,
-                s.created_at_ms, g.grant_id, g.share_id AS grant_share_id,
-                g.principal_kind, g.principal_user_id, g.principal_email, g.access,
-                g.generation, g.status, g.created_at_ms AS grant_created_at_ms,
-                g.revoked_at_ms, g.parent_grant_id
+      `SELECT ${SHARE_WITH_GRANT_COLUMNS}
          FROM sync_relay_shares s
          JOIN sync_relay_share_grants g ON g.share_id = s.share_id
          WHERE g.principal_kind = 'user' AND g.principal_user_id = ? AND g.status = 'active'
