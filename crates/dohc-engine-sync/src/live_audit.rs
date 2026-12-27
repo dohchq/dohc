@@ -730,18 +730,12 @@ fn history_line(
         .map_err(SyncError::corrupt)?
         .checkpoint
         .binding;
-    let path: Option<String> = conn
-        .query_row(
-            "SELECT path FROM snapshots WHERE workspace_id=?1 AND version_id=?2 AND object_id=?3",
-            params![
-                binding.workspace_id,
-                binding.main_version_id,
-                binding.object_id
-            ],
-            |row| row.get(0),
-        )
-        .optional()
-        .map_err(SyncError::corrupt)?;
+    let path: Option<String> = crate::snapshot_path(
+        conn,
+        &binding.workspace_id,
+        &binding.main_version_id,
+        &binding.object_id,
+    )?;
     Ok(format!(
         "engine: live document {} history needs attention: {}; {}; workspace {}, document {}, version {}, lineage {}, dohc {}",
         path.unwrap_or_else(|| format!("at recorded path {}", binding.current_path)),

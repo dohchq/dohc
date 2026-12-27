@@ -35,15 +35,13 @@ pub fn review_conflict_in(
     // Two files that want one path are asked about at that path. A question
     // about one file follows it.
     let one_file = incoming.is_none_or(|incoming| incoming == asked);
-    let path: Option<String> = conn
-        .query_row(
-            "SELECT path FROM snapshots WHERE workspace_id=?1 AND version_id=?2 AND object_id=?3",
-            params![conflict.workspace_id, conflict.target_version_id, asked],
-            |row| row.get(0),
-        )
-        .optional()
-        .map_err(SyncError::corrupt)?
-        .filter(|_| one_file);
+    let path: Option<String> = crate::snapshot_path(
+        conn,
+        &conflict.workspace_id,
+        &conflict.target_version_id,
+        &asked,
+    )?
+    .filter(|_| one_file);
     let at = |path: &str| {
         select_snapshot_by_path_in_tx(
             conn,

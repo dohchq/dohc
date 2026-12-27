@@ -192,6 +192,22 @@ pub use ydoc_recovery::{
 pub use dohc_engine_collab::WriterDocCache;
 pub use dohc_engine_storage::{FaultInjector, FaultPoint, NoFaults};
 
+pub(crate) fn snapshot_path(
+    conn: &rusqlite::Connection,
+    workspace_id: &str,
+    version_id: &str,
+    object_id: &str,
+) -> Result<Option<String>, SyncError> {
+    use rusqlite::OptionalExtension;
+    conn.query_row(
+        "SELECT path FROM snapshots WHERE workspace_id=?1 AND version_id=?2 AND object_id=?3",
+        [workspace_id, version_id, object_id],
+        |row| row.get(0),
+    )
+    .optional()
+    .map_err(SyncError::corrupt)
+}
+
 #[cfg(test)]
 mod moment_apply_tests;
 #[cfg(test)]

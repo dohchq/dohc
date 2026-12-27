@@ -675,13 +675,7 @@ pub(crate) fn backfill_path_held(
         return Ok(None);
     };
     let current: Option<String> = if crate::kept_replay::kept_candidate(conn, op, true)? {
-        conn.query_row(
-            "SELECT path FROM snapshots WHERE workspace_id=?1 AND version_id=?2 AND object_id=?3",
-            params![op.workspace_id, version_id, object_id],
-            |row| row.get(0),
-        )
-        .optional()
-        .map_err(SyncError::corrupt)?
+        crate::snapshot_path(conn, &op.workspace_id, version_id, object_id)?
     } else {
         None
     };
@@ -733,14 +727,7 @@ fn spelling_holder(
     if !is_hosted(conn, workspace_id)? {
         return Ok(None);
     }
-    let at: Option<String> = conn
-        .query_row(
-            "SELECT path FROM snapshots WHERE workspace_id=?1 AND version_id=?2 AND object_id=?3",
-            params![workspace_id, version_id, object_id],
-            |row| row.get(0),
-        )
-        .optional()
-        .map_err(SyncError::corrupt)?;
+    let at: Option<String> = crate::snapshot_path(conn, workspace_id, version_id, object_id)?;
     if at.as_deref() == Some(path) {
         return Ok(None);
     }
