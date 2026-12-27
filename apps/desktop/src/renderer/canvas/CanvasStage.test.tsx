@@ -871,15 +871,16 @@ it("applies each handle step only to edges and selected cards", async () => {
       .map((rule) => rule.style.getPropertyValue("--cv-handle"));
   const { stage, app } = setup();
   const plane = stage.querySelector(".cv-plane")!;
-  const edge = app.querySelector("[data-cv-edge=se]")!;
-  const selected = screen.getByRole("article", { name: "room" });
-  selected.setAttribute("data-cv-selected", "");
+  const active = screen.getByRole("article", { name: "room" });
+  const edges = stage.querySelectorAll("[data-cv-edge]");
+  expect(edges).toHaveLength(16);
+  app.setAttribute("data-cv-selected", "");
   for (const step of ["1.25", "1.5", "1.75", "2", "2.25", "2.5"]) {
     plane.setAttribute("data-cv-handle", step);
     expect(handles(plane)).toEqual([]);
-    expect(handles(app)).toEqual([]);
-    expect(handles(edge)).toEqual([step]);
-    expect(handles(selected)).toEqual([step]);
+    expect(handles(active)).toEqual([]);
+    expect(handles(app)).toEqual([step]);
+    for (const edge of edges) expect(handles(edge)).toEqual([step]);
   }
 });
 

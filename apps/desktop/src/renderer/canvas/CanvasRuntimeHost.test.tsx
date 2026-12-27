@@ -832,6 +832,7 @@ describe("CanvasRuntimeHost", () => {
     const { api } = setupBridge({
       getSyncStatus: vi.fn(async (): Promise<SyncStatusResult> => ({
         ...SYNCED,
+        historyCaptureFailed: true,
         engineStoreRefused: "migrated-by-newer-build",
       })),
       checkForUpdates: vi.fn(async () => ({
