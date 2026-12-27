@@ -102,7 +102,7 @@ export async function discoverDatasetBoundApps(input: {
   judgeLocalForms?(
     ids: readonly string[],
     target: DatasetRevision,
-    targetSources: { schemaSql: string; operationSource: string } | undefined,
+    targetSchemaSql: string | undefined,
   ): Promise<ReadonlyMap<string, LocalFormJudgement> | null>;
   signal: AbortSignal;
   timeoutMs?: number;
@@ -161,7 +161,7 @@ export async function discoverDatasetBoundApps(input: {
         input.judgeLocalForms!(
           bindings.filter((e) => e.current).map((e) => e.principal),
           target,
-          input.targetSources,
+          input.targetSources?.schemaSql,
         ),
       null,
     );

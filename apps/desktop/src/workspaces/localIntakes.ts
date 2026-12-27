@@ -244,6 +244,12 @@ export function intakeColumns(
   return { operation, selected, fieldIds: create.fieldIds };
 }
 
+export function intakeChangeHint(record: IntakeRecord): string {
+  return record.phase === "draining"
+    ? `Wait for submissions from ${record.appRoot} to arrive.`
+    : `End the link for ${record.appRoot} in Settings → Published apps and wait for all submissions to arrive.`;
+}
+
 /**
  * Returns an actionable refusal if migrating a local list to `next` would break
  * delivery for an already-published intake `record`, or null when the edit is
@@ -253,13 +259,9 @@ export function intakeLocalCompatibilityRefusal(
   record: IntakeRecord,
   next: DatasetRevision,
   nextSchemaSql: string,
-  nextOperationSource?: string,
 ): string | null {
-  const hint =
-    record.phase === "draining"
-      ? `Wait for submissions from ${record.appRoot} to arrive.`
-      : `End the link for ${record.appRoot} in Settings → Published apps and wait for all submissions to arrive.`;
-  if (!hasGeneratedDatasetSources(next, nextSchemaSql, nextOperationSource))
+  const hint = intakeChangeHint(record);
+  if (!hasGeneratedDatasetSources(next, nextSchemaSql))
     return `Cannot switch to custom rules while ${record.appRoot} is published. ${hint}`;
   const operationId = intakeOperationId(record);
   const operation = next.definition.operations.find((op) => op.operationId === operationId);
@@ -335,7 +337,7 @@ export function advanceIntakeLocalBinding(
 
 const intakeFieldValue = z.union([
   z.string(),
-  z.number().finite(),
+  z.number(),
   z.boolean(),
   z.array(z.string()),
   z.null(),
@@ -352,7 +354,7 @@ function matchesFieldValue(
     case "url":
       return typeof value === "string";
     case "number":
-      return typeof value === "number" && Number.isFinite(value);
+      return typeof value === "number";
     case "checkbox":
       return typeof value === "boolean";
     case "select":
@@ -360,9 +362,7 @@ function matchesFieldValue(
     case "multi-select":
       return (
         Array.isArray(value) &&
-        value.every(
-          (item) => typeof item === "string" && (!field.options || field.options.includes(item)),
-        ) &&
+        value.every((item) => !field.options || field.options.includes(item)) &&
         new Set(value).size === value.length
       );
   }

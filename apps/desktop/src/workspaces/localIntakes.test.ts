@@ -4,6 +4,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, expect, it } from "vitest";
 import type { DatasetDefinition, DatasetRevision } from "@dohc/security-contract/dataset";
+import { describeDatasetRevision } from "@dohc/security-contract/dataset-artifacts";
 import { openedLocalState } from "../testing/preparedLocalState";
 import { collectionReview } from "../testing/collectionReview";
 import { sourceCaptureAdapter } from "../testing/sourceCaptureAdapter";
@@ -17,7 +18,7 @@ import {
 import { generateDatasetSources } from "./datasetGenerator";
 import { generateFieldMigration } from "./datasetFieldMigration";
 import { STORE_PATH } from "./localDatasetFolders";
-import type { IntakeFieldValue, IntakeRecord } from "./localIntakes";
+import { intakeInput, type IntakeFieldValue, type IntakeRecord } from "./localIntakes";
 
 const compile = createDatasetFixtureCompiler();
 const id = (n: number) => `00000000-0000-4000-8000-${String(n).padStart(12, "0")}`;
@@ -162,6 +163,46 @@ const deliver = (
     assertCurrent,
   });
 
+it("accepts only finite numbers and distinct, listed choices in a response", async () => {
+  const f = await fixture();
+  const record = f.record({
+    fields: [
+      { fieldId: id(4), name: "Count", required: true, type: "number" },
+      {
+        fieldId: id(5),
+        name: "Colors",
+        required: true,
+        type: "multi-select",
+        options: ["red", "blue"],
+      },
+    ],
+  });
+  const values = { [id(4)]: 0, [id(5)]: ["red", "blue"] };
+  expect(intakeInput(record, values)).toEqual({ values });
+  for (const count of [NaN, Infinity, -Infinity, "0"])
+    expect(() => intakeInput(record, { ...values, [id(4)]: count })).toThrow("invalid");
+  for (const colors of [["red", "red"], ["green"]])
+    expect(() => intakeInput(record, { ...values, [id(5)]: colors })).toThrow("invalid");
+  // Even without a saved option list, every choice must be a string.
+  delete record.fields[1]!.options;
+  expect(() => intakeInput(record, { ...values, [id(5)]: ["red", 1] as string[] })).toThrow(
+    "invalid",
+  );
+});
+
+it("refuses custom operation code even when the published form's fields stay the same", async () => {
+  const { host, record } = await fixture();
+  host.intakes.save(record({ phase: "live" }));
+  const { schemaSql, operationSource } = host.approvedArtifacts(id(1));
+  const next = describeDatasetRevision({
+    definition,
+    revision: 2,
+    schemaSql,
+    operationSource: operationSource + "\n// custom",
+  });
+  expect(host.intakes.changeRefusal(id(1), next, schemaSql)).toMatch(/custom rules.*End the link/);
+});
+
 it("adds each accepted response once as the link, even after a restart", async () => {
   const f = await fixture();
   f.host.intakes.save(f.record());
@@ -299,34 +340,39 @@ it("ends a link after its list is archived", async () => {
   expect(f.host.intakes.list()).toEqual([]);
 });
 
+async function migrateTo(host: LocalDatasetHost, mutate: (def: DatasetDefinition) => void) {
+  const previous = host.approvedArtifacts(id(1));
+  const next = structuredClone(previous.revision.definition);
+  mutate(next);
+  const files = new Map(Object.entries(generateDatasetSources(next).files));
+  const { migrationSql } = generateFieldMigration({
+    previous: previous.revision.definition,
+    next,
+    schemaSql: previous.schemaSql,
+    tableId: id(2),
+    field: text(5, "Note"),
+    numberMarks: { group: ",", decimal: "." },
+  });
+  files.set("data/migration.sql", migrationSql);
+  const { prepare, approval, approve } = collectionReview(host, {
+    adapter: sourceCaptureAdapter(files),
+    datasetPath: "data/dataset.json",
+    migrationPath: "data/migration.sql",
+  });
+  await approve(approval(await prepare()));
+}
+
 it.each(["rename", "type"])(
   "keeps pending submissions deliverable through a list change (%s)",
   async (change) => {
     const f = await fixture();
     f.host.intakes.save(f.record({ registered: true, phase: "live" }));
     await deliver(f.host, "first", { [id(4)]: "Ana" });
-    const previous = f.host.approvedArtifacts(id(1));
-    const next = structuredClone(previous.revision.definition);
-    if (change === "type") Object.assign(next.tables[0]!.fields[2]!, { type: "number" });
-    else next.tables[0]!.fields[2]!.name = "Details";
-    const files = new Map(Object.entries(generateDatasetSources(next).files));
-    const { migrationSql } = generateFieldMigration({
-      previous: previous.revision.definition,
-      next,
-      schemaSql: previous.schemaSql,
-      tableId: id(2),
-      field: text(5, "Note"),
-      numberMarks: { group: ",", decimal: "." },
-    });
-    files.set("data/migration.sql", migrationSql);
-    const apply = async () => {
-      const { prepare, approval, approve } = collectionReview(f.host, {
-        adapter: sourceCaptureAdapter(files),
-        datasetPath: "data/dataset.json",
-        migrationPath: "data/migration.sql",
+    const apply = () =>
+      migrateTo(f.host, (next) => {
+        if (change === "type") Object.assign(next.tables[0]!.fields[2]!, { type: "number" });
+        else next.tables[0]!.fields[2]!.name = "Details";
       });
-      return approve(approval(await prepare()));
-    };
     const nonBreaking = change === "rename";
     if (nonBreaking) {
       await apply();
@@ -352,30 +398,8 @@ it("replays receipts across default-changing migrations and accounts binding byt
   await deliver(f.host, "row-before-default", { [id(4)]: "Ada", [id(5)]: null });
   expect(await f.rows()).toHaveLength(1);
 
-  const migrateTo = async (mutate: (def: DatasetDefinition) => void) => {
-    const previous = f.host.approvedArtifacts(id(1));
-    const next = structuredClone(previous.revision.definition);
-    mutate(next);
-    const files = new Map(Object.entries(generateDatasetSources(next).files));
-    const { migrationSql } = generateFieldMigration({
-      previous: previous.revision.definition,
-      next,
-      schemaSql: previous.schemaSql,
-      tableId: id(2),
-      field: text(5, "Note"),
-      numberMarks: { group: ",", decimal: "." },
-    });
-    files.set("data/migration.sql", migrationSql);
-    const { prepare, approval, approve } = collectionReview(f.host, {
-      adapter: sourceCaptureAdapter(files),
-      datasetPath: "data/dataset.json",
-      migrationPath: "data/migration.sql",
-    });
-    await approve(approval(await prepare()));
-  };
-
   // 2. Migrate rev 1 -> rev 2 adding a default on Note (hasDefault changes false -> true!).
-  await migrateTo((def) => {
+  await migrateTo(f.host, (def) => {
     Object.assign(def.tables[0]!.fields[2]!, { default: "fallback" });
   });
   expect(f.host.intakes.list()[0]!.local.revision).toBe(2);
@@ -388,7 +412,7 @@ it("replays receipts across default-changing migrations and accounts binding byt
   // 3. Advance through revision 10 (crossing the 9 -> 10 digit boundary where binding_json grows by 1 byte),
   // then drain and remove the intake — binding byte accounting must stay exact without underflow!
   for (let rev = 3; rev <= 10; rev++) {
-    await migrateTo((def) => {
+    await migrateTo(f.host, (def) => {
       def.tables[0]!.fields[1]!.name = `Name ${rev}`;
     });
   }

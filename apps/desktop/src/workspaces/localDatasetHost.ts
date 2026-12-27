@@ -141,6 +141,7 @@ import {
   INTAKE_LIMITS,
   INTAKE_TABLE,
   intakeAppId,
+  intakeChangeHint,
   intakeColumns,
   intakeInput,
   intakeLocalCompatibilityRefusal,
@@ -681,34 +682,24 @@ export async function createLocalDatasetHost(options: LocalDatasetHostOptions) {
       datasetId: string,
       nextRevision?: DatasetRevision,
       nextSchemaSql?: string,
-      nextOperationSource?: string,
     ) {
       const linked = intakesFor(datasetId);
       if (!linked.length) return null;
       if (nextRevision && nextSchemaSql !== undefined) {
         for (const record of linked) {
-          const refusal = intakeLocalCompatibilityRefusal(
-            record,
-            nextRevision,
-            nextSchemaSql,
-            nextOperationSource,
-          );
+          const refusal = intakeLocalCompatibilityRefusal(record, nextRevision, nextSchemaSql);
           if (refusal) return refusal;
         }
         return null;
       }
-      const record = linked[0]!;
-      return record.phase === "draining"
-        ? `Wait for submissions from ${record.appRoot} to arrive.`
-        : `End the link for ${record.appRoot} in Settings → Published apps and wait for all submissions to arrive.`;
+      return intakeChangeHint(linked[0]!);
     }
     function assertCanChange(
       datasetId: string,
       nextRevision?: DatasetRevision,
       nextSchemaSql?: string,
-      nextOperationSource?: string,
     ) {
-      const refusal = changeRefusal(datasetId, nextRevision, nextSchemaSql, nextOperationSource);
+      const refusal = changeRefusal(datasetId, nextRevision, nextSchemaSql);
       if (refusal)
         throw new JournalError(
           "conflict",
