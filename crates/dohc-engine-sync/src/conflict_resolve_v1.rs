@@ -2247,41 +2247,19 @@ fn require_imported_roots(
     validated: &ValidatedConflictResolveV1,
 ) -> Result<(), SyncError> {
     for sha in &validated.text_blob_sha256s {
-        let text: Option<String> = text::read(tx, sha).optional().map_err(SyncError::corrupt)?;
-        let Some(text) = text else {
-            return Err(SyncError::BlobInvalid);
-        };
-        if dohc_engine_storage::hex_sha256(text.as_bytes()) != *sha {
-            return Err(SyncError::BlobInvalid);
-        }
+        crate::moment_apply::require_blob_text(tx, sha)?;
     }
     for sha in validated
         .binary_blob_sha256s
         .iter()
         .chain(&validated.ydoc_blob_sha256s)
     {
-        if dohc_engine_storage::is_stored_in_parts(tx, sha)? {
-            match dohc_engine_storage::copy_binary_blob(tx, sha, &mut std::io::sink()) {
-                Ok(Some(_)) => continue,
-                Ok(None) | Err(StorageError::BlobIntegrity { .. }) => {
-                    return Err(SyncError::BlobInvalid);
-                }
-                Err(error) => return Err(error.into()),
+        match dohc_engine_storage::copy_binary_blob(tx, sha, &mut std::io::sink()) {
+            Ok(Some(_)) => continue,
+            Ok(None) | Err(StorageError::BlobIntegrity { .. }) => {
+                return Err(SyncError::BlobInvalid);
             }
-        }
-        let bytes: Option<Vec<u8>> = tx
-            .query_row(
-                "SELECT bytes FROM binary_blobs WHERE sha256=?1",
-                [sha],
-                |row| row.get(0),
-            )
-            .optional()
-            .map_err(SyncError::corrupt)?;
-        let Some(bytes) = bytes else {
-            return Err(SyncError::BlobInvalid);
-        };
-        if dohc_engine_storage::hex_sha256(&bytes) != *sha {
-            return Err(SyncError::BlobInvalid);
+            Err(error) => return Err(error.into()),
         }
     }
     Ok(())
@@ -3508,11 +3486,7 @@ fn scene_successor_result(
     if successor.content_kind != ContentKind::Scene {
         return Ok(None);
     }
-    let text: String = text::read(tx, &successor.result_sha256).map_err(SyncError::corrupt)?;
-    if dohc_engine_storage::hex_sha256(text.as_bytes()) != successor.result_sha256 {
-        return Err(SyncError::BlobInvalid);
-    }
-    Ok(Some(text))
+    crate::moment_apply::require_blob_text(tx, &successor.result_sha256).map(Some)
 }
 
 fn validate_scene_successor_with_store(
