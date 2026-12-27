@@ -1580,6 +1580,14 @@ impl EngineService {
         Ok(json!({ "closed": closed }))
     }
 
+    pub(super) fn handles_for_open(&self, open: &Arc<OpenWorkspace>) -> Vec<WorkspaceHandle> {
+        lock(&self.handles)
+            .iter()
+            .filter(|(_, candidate)| Arc::ptr_eq(candidate, open))
+            .map(|(handle, _)| handle.clone())
+            .collect()
+    }
+
     pub(super) fn open(
         &self,
         handle: Option<&WorkspaceHandle>,
