@@ -24,7 +24,8 @@ use serde_json::{Map, Value, json};
 
 use crate::{
     ConflictApplyResult, LeaseProbe, MAX_PAYLOAD_JSON_BYTES, MAX_WIRE_INTEGER, MomentApplyResult,
-    ReplicationEnvelope, SyncError, moment_apply::ConflictRole,
+    ReplicationEnvelope, SyncError,
+    moment_apply::{ConflictRole, record_conflict_parent_shadows_in_tx},
 };
 
 pub(crate) mod note_format_two;
@@ -1399,16 +1400,7 @@ pub(crate) fn apply_imported_conflict_resolve_v1_in_tx(
     let key = payload
         .current
         .present()
-        .map(|current| {
-            DocKey::new(
-                &payload.workspace_id,
-                &payload.target_version_id,
-                &current.object_id,
-            )
-            .map_err(|_| SyncError::InvalidInput {
-                reason: "conflict.resolve Y.Doc coordinates are invalid",
-            })
-        })
+        .map(|current| ydoc_key(payload, &current.object_id))
         .transpose()?;
     ensure_no_live_ydoc_session(payload, leases)?;
     let rival = key
@@ -1417,13 +1409,7 @@ pub(crate) fn apply_imported_conflict_resolve_v1_in_tx(
         .transpose()?
         .flatten();
     if let Some(rival) = rival.as_ref().filter(|rival| !rival.import_wins) {
-        for shadow in &validated.shadows {
-            crate::moment_apply::record_conflict_parent_shadow_in_tx(
-                tx,
-                &payload.workspace_id,
-                shadow,
-            )?;
-        }
+        record_conflict_parent_shadows_in_tx(tx, &payload.workspace_id, &validated.shadows)?;
         archive_conflicting_successor(tx, payload, &rival.review_id, envelope.recorded_at_ms)?;
         return Ok(ConflictApplyResult {
             conflict_id: payload.conflict_id.clone(),
@@ -1443,13 +1429,7 @@ pub(crate) fn apply_imported_conflict_resolve_v1_in_tx(
             |row| row.get(0),
         ).optional().map_err(SyncError::corrupt)?;
         if let Some(path) = renamed {
-            for shadow in &validated.shadows {
-                crate::moment_apply::record_conflict_parent_shadow_in_tx(
-                    tx,
-                    &payload.workspace_id,
-                    shadow,
-                )?;
-            }
+            record_conflict_parent_shadows_in_tx(tx, &payload.workspace_id, &validated.shadows)?;
             let mut review_payload = payload.clone();
             let path_ref = intern_path(&mut review_payload.paths, &path);
             let renamed_head = imported_live_head(tx, &review_payload, path_ref)?;
@@ -1501,13 +1481,7 @@ pub(crate) fn apply_imported_conflict_resolve_v1_in_tx(
         disposition = ImportedHeadDisposition::ExactCurrent;
     }
     if !missed_an_edit && same_text.as_ref().is_some_and(|note| !note.import_wins) {
-        for shadow in &validated.shadows {
-            crate::moment_apply::record_conflict_parent_shadow_in_tx(
-                tx,
-                &payload.workspace_id,
-                shadow,
-            )?;
-        }
+        record_conflict_parent_shadows_in_tx(tx, &payload.workspace_id, &validated.shadows)?;
         archive_conflicting_successor(tx, payload, &payload.conflict_id, envelope.recorded_at_ms)?;
         if asks_about_an_unseen_version(tx, envelope, payload)? {
             ask_from_the_reviewed_version(tx, payload)?;
@@ -1653,13 +1627,7 @@ pub(crate) fn apply_imported_conflict_resolve_v1_in_tx(
                 .shadows
                 .split_last()
                 .ok_or_else(|| invalid("reviewed text resolution has no write effect"))?;
-            for shadow in preceding {
-                crate::moment_apply::record_conflict_parent_shadow_in_tx(
-                    tx,
-                    &payload.workspace_id,
-                    shadow,
-                )?;
-            }
+            record_conflict_parent_shadows_in_tx(tx, &payload.workspace_id, preceding)?;
             if reviewed_names_apart(payload)
                 && payload.result.path_ref() != payload.current.path_ref()
                 && let Some(left) = payload.current.present()
@@ -1699,13 +1667,7 @@ pub(crate) fn apply_imported_conflict_resolve_v1_in_tx(
             }
         }
         ImportedHeadDisposition::AlreadyResult => {
-            for shadow in &validated.shadows {
-                crate::moment_apply::record_conflict_parent_shadow_in_tx(
-                    tx,
-                    &payload.workspace_id,
-                    shadow,
-                )?;
-            }
+            record_conflict_parent_shadows_in_tx(tx, &payload.workspace_id, &validated.shadows)?;
             if !conversion
                 && (payload
                     .lineage_transition
@@ -1757,13 +1719,7 @@ pub(crate) fn apply_imported_conflict_resolve_v1_in_tx(
             }
         }
         ImportedHeadDisposition::Diverged => {
-            for shadow in &validated.shadows {
-                crate::moment_apply::record_conflict_parent_shadow_in_tx(
-                    tx,
-                    &payload.workspace_id,
-                    shadow,
-                )?;
-            }
+            record_conflict_parent_shadows_in_tx(tx, &payload.workspace_id, &validated.shadows)?;
             // The text here is a reviewed one, but its live note can't be replaced.
             let other_name = if takes_kept_name {
                 Some(&payload.incoming)
@@ -1950,20 +1906,21 @@ fn preserve_unreviewed_local_text(
     Ok(())
 }
 
+fn ydoc_key(
+    payload: &ConflictResolveV1,
+    object_id: impl Into<String>,
+) -> Result<DocKey, SyncError> {
+    DocKey::new(&payload.workspace_id, &payload.target_version_id, object_id)
+        .map_err(|_| invalid("conflict.resolve Y.Doc coordinates are invalid"))
+}
+
 fn present_head_ydoc_keys(payload: &ConflictResolveV1) -> Result<Vec<DocKey>, SyncError> {
     let mut keys = Vec::with_capacity(2);
     for head in [&payload.current, &payload.result] {
         let Some(head) = head.present() else {
             continue;
         };
-        let key = DocKey::new(
-            &payload.workspace_id,
-            &payload.target_version_id,
-            &head.object_id,
-        )
-        .map_err(|_| SyncError::InvalidInput {
-            reason: "conflict.resolve Y.Doc coordinates are invalid",
-        })?;
+        let key = ydoc_key(payload, &head.object_id)?;
         if !keys.iter().any(|candidate| candidate == &key) {
             keys.push(key);
         }
@@ -1974,18 +1931,14 @@ fn present_head_ydoc_keys(payload: &ConflictResolveV1) -> Result<Vec<DocKey>, Sy
 fn unbound_receiver_ydoc_keys(payload: &ConflictResolveV1) -> Result<Vec<DocKey>, SyncError> {
     let mut keys = present_head_ydoc_keys(payload)?;
     if payload.current.present().is_none() {
-        let current_path_key = DocKey::new(
-            &payload.workspace_id,
-            &payload.target_version_id,
+        let current_path_key = ydoc_key(
+            payload,
             derive_capture_object_id(
                 &payload.workspace_id,
                 &payload.target_version_id,
                 &payload.paths[payload.current.path_ref()],
             ),
-        )
-        .map_err(|_| SyncError::InvalidInput {
-            reason: "conflict.resolve Y.Doc coordinates are invalid",
-        })?;
+        )?;
         if !keys.iter().any(|candidate| candidate == &current_path_key) {
             keys.push(current_path_key);
         }
@@ -1995,18 +1948,14 @@ fn unbound_receiver_ydoc_keys(payload: &ConflictResolveV1) -> Result<Vec<DocKey>
 
 fn conflict_resolve_ydoc_keys(payload: &ConflictResolveV1) -> Result<Vec<DocKey>, SyncError> {
     let mut keys = unbound_receiver_ydoc_keys(payload)?;
-    let result_path_key = DocKey::new(
-        &payload.workspace_id,
-        &payload.target_version_id,
+    let result_path_key = ydoc_key(
+        payload,
         derive_capture_object_id(
             &payload.workspace_id,
             &payload.target_version_id,
             &payload.paths[payload.result.path_ref()],
         ),
-    )
-    .map_err(|_| SyncError::InvalidInput {
-        reason: "conflict.resolve Y.Doc coordinates are invalid",
-    })?;
+    )?;
     if !keys.iter().any(|candidate| candidate == &result_path_key) {
         keys.push(result_path_key);
     }
@@ -2236,9 +2185,7 @@ fn classify_imported_head(
     let result_path_ref = payload.result.path_ref();
     if result_path_ref == current_path_ref {
         return Ok((
-            if current_live == payload.result
-                || same_object_and_projected_content(&current_live, &payload.result)
-            {
+            if same_object_and_projected_content(&current_live, &payload.result) {
                 ImportedHeadDisposition::AlreadyResult
             } else if receiver_holds_reviewed_incoming(tx, envelope, payload, &current_live)?
                 || (payload
@@ -2261,9 +2208,7 @@ fn classify_imported_head(
     }
     let result_live = imported_live_head(tx, payload, result_path_ref)?;
     Ok((
-        if result_live == payload.result
-            || same_object_and_projected_content(&result_live, &payload.result)
-        {
+        if same_object_and_projected_content(&result_live, &payload.result) {
             ImportedHeadDisposition::AlreadyResult
         } else {
             ImportedHeadDisposition::Diverged
@@ -3757,30 +3702,12 @@ fn reconcile_unbound_receiver_lineages(
     let current_key = payload
         .current
         .present()
-        .map(|head| {
-            DocKey::new(
-                &payload.workspace_id,
-                &payload.target_version_id,
-                &head.object_id,
-            )
-            .map_err(|_| SyncError::InvalidInput {
-                reason: "conflict.resolve Y.Doc coordinates are invalid",
-            })
-        })
+        .map(|head| ydoc_key(payload, &head.object_id))
         .transpose()?;
     let result_key = payload
         .result
         .present()
-        .map(|head| {
-            DocKey::new(
-                &payload.workspace_id,
-                &payload.target_version_id,
-                &head.object_id,
-            )
-            .map_err(|_| SyncError::InvalidInput {
-                reason: "conflict.resolve Y.Doc coordinates are invalid",
-            })
-        })
+        .map(|head| ydoc_key(payload, &head.object_id))
         .transpose()?;
 
     if let Some(result_key) = result_key.as_ref() {
@@ -5156,14 +5083,7 @@ fn prepare_local_lineage_in_tx(
     let Some(current) = payload.current.present() else {
         return prepare_retired_incoming_lineage_in_tx(tx, payload, result_text);
     };
-    let key = DocKey::new(
-        &payload.workspace_id,
-        &payload.target_version_id,
-        &current.object_id,
-    )
-    .map_err(|_| SyncError::InvalidInput {
-        reason: "conflict.resolve Y.Doc coordinates are invalid",
-    })?;
+    let key = ydoc_key(payload, &current.object_id)?;
     if live_document_bound(tx, &key)? {
         return Err(SyncError::LiveDocumentBindingActive);
     }
@@ -5335,14 +5255,7 @@ fn prepare_retired_incoming_lineage_in_tx(
     }) else {
         return Ok(LocalLineagePlan::None);
     };
-    let key = DocKey::new(
-        &payload.workspace_id,
-        &payload.target_version_id,
-        &result.object_id,
-    )
-    .map_err(|_| SyncError::InvalidInput {
-        reason: "conflict.resolve Y.Doc coordinates are invalid",
-    })?;
+    let key = ydoc_key(payload, &result.object_id)?;
     if live_document_bound(tx, &key)? {
         return Err(SyncError::LiveDocumentBindingActive);
     }
