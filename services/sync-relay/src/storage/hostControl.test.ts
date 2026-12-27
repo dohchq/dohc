@@ -1,29 +1,9 @@
-import { mkdtemp, rm } from "node:fs/promises";
-import { tmpdir } from "node:os";
-import { join } from "node:path";
 import { parseHostEpoch, type HostControlSnapshot } from "@dohc/live-session-contract/host-control";
 import { afterEach, expect, it } from "vitest";
-import {
-  openSyncRelayStorage,
-  type LiveHostConnectionCoordinate,
-  type SyncRelayStorage,
-} from "../storage";
+import type { LiveHostConnectionCoordinate, SyncRelayStorage } from "../storage";
+import { closeTestStorages, testStorage } from "../testing";
 
-const roots: string[] = [];
-const storages: SyncRelayStorage[] = [];
-
-afterEach(async () => {
-  for (const storage of storages.splice(0)) storage.close();
-  await Promise.all(roots.splice(0).map((root) => rm(root, { recursive: true, force: true })));
-});
-
-async function newStorage(): Promise<SyncRelayStorage> {
-  const root = await mkdtemp(join(tmpdir(), "dohc-host-control-"));
-  roots.push(root);
-  const storage = openSyncRelayStorage(join(root, "relay.sqlite"));
-  storages.push(storage);
-  return storage;
-}
+afterEach(closeTestStorages);
 
 const allow = (): void => undefined;
 
@@ -107,7 +87,7 @@ function completeTransition(
 }
 
 it("fences disconnected, replaced, and stale host connections", async () => {
-  const storage = await newStorage();
+  const storage = await testStorage();
   provisionAndRegister(storage);
 
   expect(disconnect(storage, DEVICE, 50).ok).toBe(true);

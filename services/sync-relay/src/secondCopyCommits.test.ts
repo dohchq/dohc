@@ -77,8 +77,8 @@ function open(relayPath: string) {
 }
 
 /** A second database file that changes only by applying commits. */
-function copyOf(root: string, path: string) {
-  const copyPath = join(root, "copy.sqlite");
+function copyOf(root: string, path: string, filename = "copy.sqlite") {
+  const copyPath = join(root, filename);
   copyFileSync(path, copyPath);
   return {
     path: copyPath,
@@ -315,21 +315,14 @@ describe("reading SQLite's log", () => {
     const seen = new Set<number>();
     for (const [name, bytes] of damaged) {
       const crashed = join(root, "crashed.sqlite");
-      const rebuilt = join(root, "rebuilt.sqlite");
       copyFileSync(copy.path, crashed);
-      copyFileSync(copy.path, rebuilt);
+      const rebuilt = copyOf(root, copy.path, "rebuilt.sqlite");
       writeFileSync(`${crashed}-wal`, bytes);
       const reader = new RelayCommitReader(crashed);
-      const file = openSync(rebuilt, "r+");
-      let commits = 0;
-      for (let commit = reader.next(); commit; commit = reader.next()) {
-        applyRelayCommit(file, commit);
-        commits += 1;
-      }
-      closeSync(file);
+      const commits = rebuilt.applyAll(reader);
       reader.close();
       const expected = everyRowIn(crashed);
-      expect(everyRowIn(rebuilt), name).toEqual(expected);
+      expect(everyRowIn(rebuilt.path), name).toEqual(expected);
       expect(commits, name).toBe(expected.tables[0]!.rows.length);
       seen.add(commits);
     }
