@@ -341,19 +341,11 @@ fn seed_client(domain: &[u8], fields: &[&str], attempt: Option<u32>) -> u32 {
 /// client per document, so a retried claim proposes the same base. The value
 /// fits a Yjs client id: nonzero and at most 32 bits.
 fn schema_version_client_id(key: &crate::DocKey) -> u32 {
-    let mut hash = Sha256::new();
-    hash.update(SCHEMA_VERSION_CLIENT_DOMAIN);
-    for field in [
-        key.workspace_id.as_str(),
-        key.version_id.as_str(),
-        key.object_id.as_str(),
-    ] {
-        let length = u64::try_from(field.len()).unwrap_or(u64::MAX);
-        hash.update(length.to_be_bytes());
-        hash.update(field.as_bytes());
-    }
-    let digest = hash.finalize();
-    u32::from_be_bytes([digest[0], digest[1], digest[2], digest[3]]).max(1)
+    seed_client(
+        SCHEMA_VERSION_CLIENT_DOMAIN,
+        &[&key.workspace_id, &key.version_id, &key.object_id],
+        None,
+    )
 }
 
 const FOLD_PLACEHOLDER_CLIENT: u64 = 4_428_881_043_807_150;
@@ -581,7 +573,7 @@ fn successor_doc(
             }
             // Write with the deterministic client, not a staged edit's random
             // client. Installation makes this artifact the settled body.
-            doc.record_validated_markdown_source_reference(artifact)?;
+            doc.record_markdown_source_reference(artifact, &projection);
             if item_blocks {
                 doc.preserved_markdown_source(&projection)
             } else {
@@ -603,9 +595,6 @@ fn successor_doc(
     Ok(doc)
 }
 
-/// A content projection of a durable Y.Doc with its provenance. Constraint 4:
-/// a projector can mutate its source, so provenance records the state that
-/// produced the content and whether projection changed that state.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum MarkdownWriteSafety {
     NotMarkdown,
@@ -614,6 +603,9 @@ pub enum MarkdownWriteSafety {
     UnsafeWitness,
 }
 
+/// A content projection of a durable Y.Doc with its provenance. Constraint 4:
+/// a projector can mutate its source, so provenance records the state that
+/// produced the content and whether projection changed that state.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Projection {
     /// The projected artifact content (well-formed UTF-8 by `String`).
@@ -2828,14 +2820,6 @@ impl Ydoc {
         let meta = self.doc.get_or_insert_map(ROOT_META);
         let mut txn = self.doc.transact_mut();
         keep_frontmatter_source(&map, &meta, &mut txn, source.as_deref());
-        Ok(())
-    }
-
-    fn record_validated_markdown_source_reference(
-        &self,
-        markdown: &str,
-    ) -> Result<(), CollabError> {
-        self.record_markdown_source_reference(markdown, &self.project_richdoc()?);
         Ok(())
     }
 
