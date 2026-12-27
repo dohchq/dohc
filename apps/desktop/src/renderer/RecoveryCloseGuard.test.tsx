@@ -108,13 +108,9 @@ function roundBridge(overrides: Record<string, unknown> = {}) {
     answers: () => answerExitRound.mock.calls.map(([payload]) => payload),
     ready: () => waitFor(() => expect(listener).not.toBeNull()),
     request: (roundId: number, exit: "quit" | "update") => send({ kind: "request", roundId, exit }),
-    proceed: (roundId: number) => send({ kind: "proceed", roundId }),
-    cancelled: (roundId: number) => send({ kind: "cancelled", roundId }),
   };
 }
 
-// Every test gets the full contract; overrides replace it where asserted on.
-//
 // Main's draft files refuse every write here. A persisted draft comes back
 // on the next launch and the guard rightly ignores it, so a suite about the
 // guard must produce the drafts persistence cannot save — which is exactly
@@ -132,7 +128,6 @@ afterEach(async () => {
   await disposeEngineDocLeasesForTests();
   vi.unstubAllGlobals();
   vi.restoreAllMocks();
-  vi.clearAllMocks();
   resetOrphanedDrafts();
   // The collection write queue is module state on purpose — a pending head
   // left by one test must not hold the next test's unload.
@@ -196,7 +191,6 @@ describe("RecoveryCloseGuard", () => {
     expect(closeSpy).toHaveBeenCalled();
     const third = dispatchUnload();
     expect(third.defaultPrevented).toBe(false);
-    closeSpy.mockRestore();
   });
 
   // An approval is only valid for the store state it
@@ -204,8 +198,7 @@ describe("RecoveryCloseGuard", () => {
   // and quitAndInstall is one-shot — so the boundary re-check reads the live
   // store instead of trusting the confirm, and a draft that appears after it
   // brings the decision back to the user with its text intact.
-  function confirmedRestartHarness(options: { accepted?: boolean; onInstall?: () => void } = {}) {
-    const accepted = options.accepted ?? true;
+  function confirmedRestartHarness() {
     const readyState = {
       status: "ready" as const,
       message: "Update 1.2.4 is ready.",
@@ -215,10 +208,7 @@ describe("RecoveryCloseGuard", () => {
       canInstall: true,
       version: "1.2.4",
     };
-    const installUpdate = vi.fn(async () => {
-      options.onInstall?.();
-      return { accepted, state: readyState };
-    });
+    const installUpdate = vi.fn(async () => ({ accepted: true, state: readyState }));
     const resumeQuit = vi.fn(async () => undefined);
     const main = roundBridge({ installUpdate, resumeQuit });
     return {
@@ -256,10 +246,7 @@ describe("RecoveryCloseGuard", () => {
 
     harness.askBoundaryCheck(1);
     await waitFor(() =>
-      expect(
-        harness.answers(),
-        "stale bypass: answer `!bypassCloseGuard.current && atRiskOrphanedDraftIds().length > 0`. The re-check reports clear and destroys the only copy of a draft that was in no warning.",
-      ).toContainEqual({
+      expect(harness.answers()).toContainEqual({
         roundId: 1,
         decision: "hold",
       }),
@@ -271,10 +258,7 @@ describe("RecoveryCloseGuard", () => {
     // ...and it is still the restart the user asked for.
     // A warning that cannot tell close from restart passes either way, so
     // assert the action, not just its presence.
-    expect(
-      screen.getByTestId("recovery-close-anyway").textContent,
-      "update intent: stop claiming pendingUnload in beginInstall. The warning degrades to 'Close', and confirming calls window.close() instead of resuming the quit quitAndInstall already started — whose one-shot latch is spent, so no later confirm can ever restart.",
-    ).toBe("Restart anyway");
+    expect(screen.getByTestId("recovery-close-anyway").textContent).toBe("Restart anyway");
     const closeSpy = vi.spyOn(window, "close").mockImplementation(() => undefined);
     await user.click(screen.getByTestId("recovery-close-anyway"));
     await waitFor(() =>
@@ -283,7 +267,6 @@ describe("RecoveryCloseGuard", () => {
     expect(closeSpy).not.toHaveBeenCalled();
     expect(harness.resumeQuit).not.toHaveBeenCalled();
     expect(harness.installUpdate).toHaveBeenCalledTimes(1);
-    closeSpy.mockRestore();
   });
 
   it("asks about unsaved work before main ends the session for a reload", async () => {
@@ -564,16 +547,12 @@ describe("RecoveryCloseGuard with pending collection writes", () => {
     expect(closeSpy).not.toHaveBeenCalled();
     settleSave("tasks/two.md");
     await waitFor(() => expect(closeSpy).toHaveBeenCalled());
-    closeSpy.mockRestore();
   });
 
   it("a write that fails while the unload waits keeps the app open", async () => {
-    let resolveOpen: ((result: { available: false }) => void) | null = null;
-    const open = new Promise<{ available: false }>((resolve) => {
-      resolveOpen = resolve;
-    });
+    const open = deferred<{ available: false }>();
     stubWriteBridge({
-      openEngineYDocSession: vi.fn(() => open),
+      openEngineYDocSession: vi.fn(() => open.promise),
     });
     renderGuardWithHost();
     act(() => {
@@ -586,11 +565,9 @@ describe("RecoveryCloseGuard with pending collection writes", () => {
     // The record's open settles without a session: the write FAILS while the
     // close waits. Exiting now would destroy the only surface that can show
     // the failure, so the close stays stopped.
-    // MUTATION (failure gate): resume regardless of `failed`. The renderer
-    // exits over an error the user never saw.
     await act(async () => {
-      resolveOpen!({ available: false });
-      await open;
+      open.resolve({ available: false });
+      await open.promise;
     });
     await screen.findByTestId("collection-write-failure");
     expect(collectionWriteFailures()[0]?.change).toEqual(CHANGE_ONE);
@@ -599,7 +576,6 @@ describe("RecoveryCloseGuard with pending collection writes", () => {
     expect(closeSpy).not.toHaveBeenCalled();
     await userEvent.click(screen.getByRole("button", { name: "Discard unsaved change" }));
     expect(dispatchUnload().defaultPrevented).toBe(false);
-    closeSpy.mockRestore();
   });
 });
 
@@ -650,7 +626,6 @@ describe("RecoveryCloseGuard with another account's unfinished work", () => {
     // One more came back refused after they agreed.
     keep("Porto");
     expect(unload()).toBe(true);
-    closeSpy.mockRestore();
   });
 
   it("says nothing of it once that account is back", async () => {
@@ -776,7 +751,6 @@ describe("RecoveryCloseGuard with Data Collection changes", () => {
     await waitFor(() => expect(screen.queryByTestId("recovery-close-warning")).toBeNull());
     expect(closeSpy).toHaveBeenCalledOnce();
     expect(dispatchUnload().defaultPrevented).toBe(false);
-    closeSpy.mockRestore();
   });
 
   it("closes without a warning when this computer keeps the change dohc could not confirm", async () => {
@@ -794,7 +768,6 @@ describe("RecoveryCloseGuard with Data Collection changes", () => {
     await waitFor(() => expect(closeSpy).toHaveBeenCalledOnce());
     expect(screen.queryByTestId("recovery-close-warning")).toBeNull();
     expect(dispatchUnload().defaultPrevented).toBe(false);
-    closeSpy.mockRestore();
   });
 
   it("warns before closing when this computer could not keep the change", async () => {
@@ -812,7 +785,6 @@ describe("RecoveryCloseGuard with Data Collection changes", () => {
     const dialog = await screen.findByTestId("recovery-close-warning");
     expect(within(dialog).getByText("Name of record 1 in People")).toBeTruthy();
     expect(closeSpy).not.toHaveBeenCalled();
-    closeSpy.mockRestore();
   });
 });
 

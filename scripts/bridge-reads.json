@@ -112,6 +112,7 @@
     "apps/desktop/src/renderer/shell/useSharedViewAccess.ts | checkSharedViewAccess",
     "apps/desktop/src/renderer/useAgentsListening.ts | readAgentsListening",
     "apps/desktop/src/renderer/useChatDispatchPaused.ts | readChatDispatchPaused",
+    "apps/desktop/src/renderer/useDesktopUpdateStateFeed.ts | getUpdateState",
     "apps/desktop/src/renderer/useHeldChange.ts | readHeldChange",
     "apps/desktop/src/renderer/usePersonalAgents.ts | readPersonalAgents",
     "apps/desktop/src/renderer/useRelayShareLinkPane.tsx | listRelayShareDiscussion",

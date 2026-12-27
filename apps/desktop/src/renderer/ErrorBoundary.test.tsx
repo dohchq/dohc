@@ -4,9 +4,8 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { ErrorBoundary } from "./ErrorBoundary";
 import { resetGuardedExits } from "./RecoveryCloseGuard";
 
-function Bomb({ when = true }: { when?: boolean }) {
-  if (when) throw new Error("kaboom in a view");
-  return <div data-testid="bomb-recovered" />;
+function Bomb(): never {
+  throw new Error("kaboom in a view");
 }
 
 beforeEach(() => {
