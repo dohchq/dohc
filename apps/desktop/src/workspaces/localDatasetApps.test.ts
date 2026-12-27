@@ -4,6 +4,7 @@ import { mkdtemp, readdir, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, describe, expect, it, vi } from "vitest";
+import { openAppSession } from "../testing/openAppSession";
 import { sourceCaptureAdapter } from "../testing/sourceCaptureAdapter";
 import {
   checkAttachRules,
@@ -281,15 +282,7 @@ describe("local approved dataset apps", () => {
         beginOpenCollection: () => show,
       });
       try {
-        const url = new URL(session.url);
-        const post = (path: string, body: unknown, extra?: Record<string, string>) =>
-          fetch(url.origin + path, {
-            method: "POST",
-            headers: { origin: url.origin, "content-type": "application/json", ...extra },
-            body: JSON.stringify(body),
-          });
-        const handoff = await post("/session", { handoff: url.hash.slice(1) });
-        const { proof } = await handoff.json();
+        const { post, proof } = await openAppSession(session.url);
         const response = await post(
           "/host",
           { op: "host.openCollection", table, history: true, ...(dataset && { dataset }) },
@@ -719,16 +712,7 @@ describe("an app the owner runs as a share link's visitor", () => {
       keepAlive: true,
       visitor: { user, switchTo },
     });
-    const url = new URL(session.url);
-    const post = (path: string, body: unknown, headers: Record<string, string> = {}) =>
-      fetch(url.origin + path, {
-        method: "POST",
-        headers: { origin: url.origin, "content-type": "application/json", ...headers },
-        body: JSON.stringify(body),
-      });
-    const { proof } = (await (await post("/session", { handoff: url.hash.slice(1) })).json()) as {
-      proof: string;
-    };
+    const { post, proof } = await openAppSession(session.url);
     const host = async (op: string, activated = "1") =>
       (
         await post(
@@ -830,7 +814,7 @@ describe("local app write attribution", () => {
       ...f.host.apps,
       subscribeDatasetChanges(pubId: string, rev: number, onWake: () => void) {
         subscribedCount++;
-        const unsub = f.host.apps.subscribeDatasetChanges!(pubId, rev, onWake);
+        const unsub = f.host.apps.subscribeDatasetChanges(pubId, rev, onWake);
         return () => {
           subscribedCount--;
           unsub();
@@ -845,16 +829,8 @@ describe("local app write attribution", () => {
     const session = await launcher.launchSession(published.publicationId, lifetime.signal, {
       keepAlive: true,
     });
-    const origin = new URL(session.url).origin,
-      handoff = new URL(session.url).hash.slice(1);
-    const post = (path: string, body: unknown, headers: Record<string, string> = {}) =>
-      fetch(origin + path, {
-        method: "POST",
-        headers: { origin, "content-type": "application/json", ...headers },
-        body: JSON.stringify(body),
-      });
-    const opened = (await (await post("/session", { handoff })).json()) as { proof: string };
-    const headers = { "x-dohc-app-proof": opened.proof };
+    const { post, proof } = await openAppSession(session.url);
+    const headers = { "x-dohc-app-proof": proof };
 
     const refusedWrite = await post(
       "/backend",

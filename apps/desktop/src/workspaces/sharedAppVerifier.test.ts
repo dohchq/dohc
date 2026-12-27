@@ -1,6 +1,7 @@
 import { expect, it, vi } from "vitest";
 import { compileDatasetOperations } from "@dohc/app-backend-runtime/dataset-compiler";
 import type { DatasetDefinition } from "@dohc/security-contract/dataset";
+import { openAppSession } from "../testing/openAppSession";
 import { sourceCaptureAdapter } from "../testing/sourceCaptureAdapter";
 import { createOwnerAppPublicationHandler } from "../ipc/ownerAppPublicationIpc";
 import { OwnerAppPublicationResult } from "../ipc/ownerAppPublicationContract";
@@ -125,16 +126,7 @@ function receivedShare(options: {
   const runBrowser = vi.fn(async (input: AppFrontendBrowserVerifyInput) => {
     const started = await input.startSession();
     try {
-      const url = new URL(started.url);
-      const post = (path: string, body: unknown, headers: Record<string, string> = {}) =>
-        fetch(url.origin + path, {
-          method: "POST",
-          headers: { origin: url.origin, "content-type": "application/json", ...headers },
-          body: JSON.stringify(body),
-        });
-      const { proof } = (await (await post("/session", { handoff: url.hash.slice(1) })).json()) as {
-        proof: string;
-      };
+      const { post, proof } = await openAppSession(started.url);
       for (const call of options.invoke ?? []) {
         const body =
           typeof call === "string"

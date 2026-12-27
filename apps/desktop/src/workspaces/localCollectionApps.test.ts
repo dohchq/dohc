@@ -8,6 +8,7 @@ import { afterEach, describe, expect, it, vi } from "vitest";
 import { compareAppCollectionPaths } from "@dohc/security-contract/app-collection-checks";
 import { OwnerAppPublicationResult } from "@dohc/cli/app-publication";
 import type { MomentWriteAuthor } from "@dohc/workspace-contracts/engine";
+import { openAppSession } from "../testing/openAppSession";
 import { sourceCaptureAdapter } from "../testing/sourceCaptureAdapter";
 import { createDatasetFixtureCompiler } from "../testing/datasetFixtureCompiler";
 import { canAutoUpdateApp } from "./liveReloadPolicy";
@@ -286,7 +287,7 @@ describe("local document Collection apps", () => {
       nextPath: null,
     });
     const { publicationId, authorityRevision } = f.published;
-    expect(await f.host.apps.collectionFiles!(publicationId, authorityRevision)).toEqual(
+    expect(await f.host.apps.collectionFiles(publicationId, authorityRevision)).toEqual(
       [first, last].map((path) => ({ path, latestMomentId: path, sha256: text })),
     );
   });
@@ -545,13 +546,13 @@ describe("local document Collection apps", () => {
     const active = () => f.host.apps.list("trip", "main").find((value) => value.active);
     expect(active()?.workSummary).toEqual({ on: true });
     // A read admitted before a count records can't mark the new arrival seen with a cursor past it.
-    const waiting = f.host.apps.workSummary?.(app.publicationId, app.authorityRevision);
+    const waiting = f.host.apps.workSummary(app.publicationId, app.authorityRevision);
     const [root] = f.host.workSummary.pending();
     const arrival = { kind: "page", by: "person", first: true } as const;
     expect(f.host.workSummary.record(root!, root!.day, root!.day, [arrival])).toBe(true);
     expect(waiting?.(100)).toEqual([{ id: 1, ...arrival }]);
-    expect(f.host.apps.workSummary?.(app.publicationId, app.authorityRevision)?.(1)).toEqual([]);
-    expect(f.host.apps.workSummary?.(app.publicationId, app.authorityRevision)?.(0)).toEqual([]);
+    expect(f.host.apps.workSummary(app.publicationId, app.authorityRevision)?.(1)).toEqual([]);
+    expect(f.host.apps.workSummary(app.publicationId, app.authorityRevision)?.(0)).toEqual([]);
     markApp.mockClear();
     expect(await f.host.apps.activate(prepared, signal(), { window: true })).toEqual(app);
     expect(markApp).not.toHaveBeenCalled();
@@ -562,13 +563,13 @@ describe("local document Collection apps", () => {
     expect(next.publicationId).not.toBe(app.publicationId);
     expect(markApp).toHaveBeenCalledWith(expect.any(Number), "person", "trip");
     expect(active()?.workSummary).toEqual({ on: true });
-    expect(() => f.host.apps.workSummary?.(app.publicationId, app.authorityRevision)).toThrow(
+    expect(() => f.host.apps.workSummary(app.publicationId, app.authorityRevision)).toThrow(
       /approval changed/,
     );
     // Explicitly turning work summary off persists across a subsequent update that keeps the key.
     f.host.apps.setWorkSummary("trip", false);
     expect(active()?.workSummary).toEqual({ on: false });
-    expect(f.host.apps.workSummary?.(next.publicationId, next.authorityRevision)).toBeNull();
+    expect(f.host.apps.workSummary(next.publicationId, next.authorityRevision)).toBeNull();
     f.sources.set("trip/main.ts", "document.body.textContent = 'Trip, stayed off';");
     const stayedOff = await f.host.apps.activate(await f.unconnectedApp(true), signal(), {
       window: true,
@@ -673,17 +674,9 @@ describe("local document Collection apps", () => {
       lifetime: lifetime.signal,
     });
     try {
-      const url = new URL(await launcher.launch(app.publicationId, signal())),
-        origin = url.origin;
-      const post = (path: string, body: unknown, headers: Record<string, string> = {}) =>
-        fetch(origin + path, {
-          method: "POST",
-          headers: { origin, "content-type": "application/json", ...headers },
-          body: JSON.stringify(body),
-        });
-      const session = await post("/session", { handoff: url.hash.slice(1) });
-      expect(session.status).toBe(200);
-      const { proof, html } = (await session.json()) as { proof: string; html: string };
+      const { post, proof, html } = await openAppSession(
+        await launcher.launch(app.publicationId, signal()),
+      );
       expect(html).toContain("Trip");
       const proven = (path: string, body: unknown) =>
         post(path, body, { "x-dohc-app-proof": proof });
