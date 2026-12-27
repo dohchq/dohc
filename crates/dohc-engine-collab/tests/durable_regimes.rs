@@ -1222,9 +1222,8 @@ fn rot_stored_blob(store: &mut EngineStore, bytes: &[u8]) -> String {
     sha
 }
 
-#[test]
-fn a_rotted_canonical_blob_fails_the_remote_dedup_as_corrupt() {
-    let mut ts = fresh_store("dedupe-hoist-rot-remote");
+fn claimed_plaintext(tag: &str) -> (TempStore, DocKey, Vec<u8>) {
+    let mut ts = fresh_store(tag);
     let key = test_key();
     seed_parents(&mut ts.store, &key, 1_000);
     let (base, delta) = plaintext_base_and_delta();
@@ -1239,6 +1238,53 @@ fn a_rotted_canonical_blob_fails_the_remote_dedup_as_corrupt() {
         )
         .expect("claim base"),
     );
+    (ts, key, delta)
+}
+
+#[test]
+fn remote_edits_record_the_supplied_actor_or_fall_back_to_the_peer() {
+    use dohc_engine_collab::{apply_remote_update, RemoteUpdate, ReplicationApplyOutcome};
+
+    for (actor, expected) in [(Some("writer"), "writer"), (None, "peer-A")] {
+        let (mut ts, key, bytes) = claimed_plaintext("remote-actor");
+        let remote = RemoteUpdate {
+            origin_id: "peer-A".into(),
+            origin_seq: 1,
+            bytes,
+        };
+        let applied = apply_remote_update(
+            &mut ts.store,
+            &mut ts.cache,
+            &key,
+            &remote,
+            actor,
+            None,
+            &NoFaults,
+            1_100,
+        )
+        .unwrap();
+        let ReplicationApplyOutcome::Applied { seq, emit_outbound } = committed(applied.outcome)
+        else {
+            panic!("expected a new remote edit");
+        };
+        assert!(!emit_outbound);
+        let stored: String = ts
+            .store
+            .read_with(|conn| {
+                conn.query_row(
+                    "SELECT actor_origin_id FROM ydoc_updates WHERE seq=?1",
+                    [seq],
+                    |row| row.get(0),
+                )
+            })
+            .unwrap();
+        assert_eq!(stored, expected);
+    }
+}
+
+#[test]
+fn a_rotted_canonical_blob_fails_the_remote_dedup_as_corrupt() {
+    let (mut ts, key, delta) = claimed_plaintext("dedupe-hoist-rot-remote");
     let apply =
         |store: &mut EngineStore, at| apply_remote(store, &key, "peer-A", 1, delta.clone(), at);
     assert!(matches!(

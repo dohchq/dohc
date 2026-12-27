@@ -58,9 +58,6 @@ impl LiveObjectBinding {
             .collect::<Result<Vec<_>, _>>()?;
         self.selector_paths.sort();
         self.selector_paths.dedup();
-        if self.selector_paths.is_empty() {
-            return Err("selector paths must not be empty");
-        }
         Ok(self)
     }
 }

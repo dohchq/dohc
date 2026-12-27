@@ -1,14 +1,8 @@
 //! Replication of `ydoc.update` ops into the durable lineage: applying a remote
 //! peer's update idempotently, with echo suppression at the boundary.
 //!
-//! The spike proved the two CRDT guarantees this layer relies on: re-applying an
-//! already-integrated update is a strict no-op on both engines, and Yjs
-//! transaction origins are a LOCAL API construct absent from the wire — so echo
-//! suppression is an adapter-layer concern, not a CRDT one. Here it is enforced
-//! by (a) content-addressed dedup — an update blob already in the log is an O(1)
-//! idempotent no-op — and (b) tagging a remote-applied update with its peer
-//! origin and returning `emit_outbound = false`, so a remote update is journaled
-//! into the durable lineage but never re-emitted as our own outbound op.
+//! A remote edit records its attributed actor, falling back to the peer's
+//! origin ID. Only a local append can request outbound publication.
 //!
 //! DEDUP SPAN: the content-addressed fast-path spans the UN-FOLDED update log.
 //! Once an update is folded into a snapshot by compaction its row is pruned, so a
@@ -58,8 +52,7 @@ impl UpdateOrigin {
 /// A remote `ydoc.update` op received from a peer.
 #[derive(Debug, Clone)]
 pub struct RemoteUpdate {
-    /// The peer's stable origin id (journaled as the actor + used for echo
-    /// suppression / provenance).
+    /// The peer's stable origin ID, also used when no actor was supplied.
     pub origin_id: String,
     /// The peer's op sequence for this origin — a monotone cursor the boundary
     /// carries for ordering/telemetry. Durable idempotency keys off the
@@ -94,10 +87,10 @@ pub struct RemoteAdmission {
     pub record_facts: Option<dohc_engine_domain::CollectionRecordApplyFacts>,
 }
 
-fn remote_update_origin(
-    remote: &RemoteUpdate,
-    actor_origin_id: Option<&str>,
-) -> Result<UpdateOrigin, CollabError> {
+fn remote_update_origin<'a>(
+    remote: &'a RemoteUpdate,
+    actor_origin_id: Option<&'a str>,
+) -> Result<&'a str, CollabError> {
     let actor_origin_id = actor_origin_id.unwrap_or(&remote.origin_id);
     if actor_origin_id.is_empty()
         || actor_origin_id.len() > dohc_engine_storage::MAX_IDENTIFIER_BYTES
@@ -106,9 +99,7 @@ fn remote_update_origin(
             reason: "remote actor_origin_id must be non-empty and bounded".to_owned(),
         });
     }
-    Ok(UpdateOrigin::Remote {
-        origin_id: actor_origin_id.to_owned(),
-    })
+    Ok(actor_origin_id)
 }
 
 /// A remote update applied outside the pull envelope, with the record facts
@@ -126,12 +117,7 @@ pub struct RemoteUpdateApplied {
 ///   rejected before any blob put or journal.
 /// - **Idempotent**: a redelivered/echoed update whose bytes are already in the
 ///   log is an O(1) no-op ([`ReplicationApplyOutcome::Deduped`]).
-/// - **Echo-suppressed**: a newly-applied remote update is journaled with the
-///   peer's origin id and returns `emit_outbound = false` — never re-broadcast.
-///
-/// Applying the same update twice therefore converges (dedup + the CRDT no-op
-/// the spike verified), and the durable lineage the next resume reconstructs
-/// includes the remote edit.
+/// - **Echo-suppressed**: remote updates never request outbound publication.
 ///
 /// The gate reads the writer cache's note when it still stands for the rows,
 /// and what it rebuilds otherwise is left there for the next update of a run.
@@ -277,7 +263,7 @@ pub fn admit_remote_update_in(
         });
     }
     let sha = crate::hex_sha256(&remote.bytes);
-    let origin = remote_update_origin(remote, actor_origin_id)?;
+    let actor = Some(remote_update_origin(remote, actor_origin_id)?);
     let marker = read_marker_in(tx, key)?.ok_or(CollabError::NoMarker)?;
     if marker.regime != Regime::Replicated {
         return Err(CollabError::InvalidIdentifier {
@@ -298,7 +284,7 @@ pub fn admit_remote_update_in(
         key,
         &remote.origin_id,
         remote.origin_seq,
-        origin.actor_id(),
+        actor,
         attribution,
     )?;
 
@@ -322,7 +308,7 @@ pub fn admit_remote_update_in(
             &remote.bytes,
             &sha,
             true,
-            origin.actor_id(),
+            actor,
             attribution,
             Some((&remote.origin_id, remote.origin_seq)),
             false,

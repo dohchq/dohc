@@ -1919,14 +1919,11 @@ pub fn record_base_coordinate_in_tx(
         relay_seq,
         now_ms,
     } = record;
-    if origin_id.is_empty()
-        || origin_id.len() > dohc_engine_storage::MAX_IDENTIFIER_BYTES
-        || origin_id.bytes().any(|byte| byte.is_ascii_control())
-        || origin_seq < 0
-        || relay_seq.is_some_and(|value| value < 0)
-    {
+    const REASON: &str = "base relay coordinates must be bounded and nonnegative";
+    crate::check_identifier(origin_id, REASON)?;
+    if origin_seq < 0 || relay_seq.is_some_and(|value| value < 0) {
         return Err(CollabError::InvalidIdentifier {
-            reason: "base relay coordinates must be bounded and nonnegative".to_owned(),
+            reason: REASON.to_owned(),
         });
     }
     let marker = read_marker_in(tx, key)?.ok_or(CollabError::NoMarker)?;
