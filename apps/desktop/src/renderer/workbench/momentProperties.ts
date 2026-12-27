@@ -5,7 +5,7 @@ import {
 } from "@dohc/ydoc-projection/frontmatter";
 import { isRecordId } from "@dohc/workspace-contracts/collection-values";
 import { frontmatterEntries } from "../markdown/frontmatter";
-import { splitDiffLines } from "./unifiedDiff";
+import { splitDiffLines } from "@dohc/workspace-contracts/text-diff";
 
 export type PropertyChange = { key: string; before: string | null; after: string | null };
 

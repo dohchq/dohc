@@ -2,7 +2,7 @@
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import type { Source } from "../../canvasLayout";
 import { HOLD_MS } from "./agentLights";
-import { createAgentWatch, lightOf, type AgentWatch } from "./agentWatch";
+import { createAgentWatch, lightOf } from "./agentWatch";
 
 const at = { canvasId: "c", roomId: "r" };
 const heard = new Map<string, (event: object) => void>();
@@ -20,7 +20,7 @@ const api = new Proxy({ readCanvasThreadWork, listEngineMoments, dataset } as ne
         },
 });
 let sources: Source[];
-let watch: AgentWatch;
+let watch: ReturnType<typeof createAgentWatch>;
 let stop: () => void;
 let hidden = false;
 

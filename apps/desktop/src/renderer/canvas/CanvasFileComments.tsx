@@ -21,7 +21,7 @@ import { bridge } from "../bridge";
 import { nextLinkNavigation, type HeadingTarget } from "../MarkdownView";
 import { quotedCommentBody, withoutMarkdownMarks } from "../editor/commentAnchors";
 import { refuse } from "../reducedMotion";
-import { relativeTime } from "../relativeTime";
+import { relativeTime } from "@dohc/interface-words/notices";
 import { useSessionRefresh } from "./intakeDeliveryMonitor";
 import { useWindowShown } from "../ui/useWindowShown";
 import { AgentName, ChatAvatar } from "../workbench/ChatAvatar";

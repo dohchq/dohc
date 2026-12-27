@@ -40,7 +40,6 @@ export type AppViewNotices = {
 
 export const APP_OPEN_FAILED = "dohc could not open this app.";
 export const APP_CRASHED = "This app stopped working.";
-export const APP_LIMIT = APP_VIEW_LIMIT;
 export const APP_SESSION_ENDED = "This app lost its connection to dohc.";
 export const APP_DOWNLOAD_BLOCKED =
   "Apps in dohc cannot save files. Download it from your browser.";
@@ -274,7 +273,7 @@ export function useAppView(options: {
           return;
         }
         const detail = ipcErrorMessage(error, "");
-        fail(detail.includes(APP_LIMIT) ? detail : APP_OPEN_FAILED, error);
+        fail(detail.includes(APP_VIEW_LIMIT) ? detail : APP_OPEN_FAILED, error);
       }
     },
     [fail, failureId, sessionId, viewId],

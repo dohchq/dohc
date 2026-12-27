@@ -448,7 +448,6 @@ export function DesktopRoot() {
     const request = userSettingsRequests.next();
     const result = DesktopUserSettingsResult.parse(await bridge().getUserSettings());
     if (userSettingsRequests.isCurrent(request)) acceptUserSettings(result);
-    return result;
   }, [acceptUserSettings]);
 
   const dismissShareHandoff = useCallback(() => {

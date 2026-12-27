@@ -13,7 +13,8 @@ import { PrimaryButton, SecondaryButton } from "../ui/controls";
 import { Overlay } from "../Overlay";
 import { ipcErrorMessage } from "../ipcError";
 import { proposalLiveFiles, type ProposalLiveFile } from "../../ipc/errorWords";
-import { UnifiedDiffLines, buildUnifiedDiffLines, computeTextDiff } from "./unifiedDiff";
+import { buildUnifiedDiffLines, computeTextDiff } from "@dohc/workspace-contracts/text-diff";
+import { UnifiedDiffLines } from "./unifiedDiff";
 import { proposerName } from "./shareSubject";
 import { namesList } from "../workspaceRemoval";
 

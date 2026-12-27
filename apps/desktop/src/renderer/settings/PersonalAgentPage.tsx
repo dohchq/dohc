@@ -36,7 +36,7 @@ import { AgentLinkAppMenu } from "../agentLinkApps";
 import { bridge } from "../bridge";
 import { ipcErrorMessage } from "../ipcError";
 import { Overlay } from "../Overlay";
-import { relativeTime } from "../relativeTime";
+import { relativeTime } from "@dohc/interface-words/notices";
 import { formatChatTime } from "../time";
 import { ConfirmDialog, FOCUS_RING } from "../ui/ConfirmDialog";
 import { FieldError, Pill, PrimaryButton, SecondaryButton } from "../ui/controls";

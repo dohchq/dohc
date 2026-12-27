@@ -45,7 +45,7 @@ import type { AgentHue } from "@dohc/workspace-contracts/agent-hues";
 import { bridge } from "../bridge";
 import { SECRET_ON_COPY } from "./AgentMcpConfig";
 import { ipcErrorMessage } from "../ipcError";
-import { relativeTime } from "../relativeTime";
+import { relativeTime } from "@dohc/interface-words/notices";
 import type { ErrorDetailField } from "../shell/copyDetails";
 import { EmptyState, IconButton, RetryRow, SecondaryButton } from "../ui/controls";
 import { AgentGlyph } from "../ui/KindGlyph";

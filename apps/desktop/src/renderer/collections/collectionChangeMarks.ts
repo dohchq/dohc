@@ -8,7 +8,7 @@ import type {
 } from "@dohc/collection-views/table";
 import { bridge } from "../bridge";
 import type { ChangeActorKind } from "../editor/changeMarksModel";
-import { relativeTime } from "../relativeTime";
+import { relativeTime } from "@dohc/interface-words/notices";
 import { display, type TransactionalDatasetDescription } from "../transactionalCollectionModel";
 import { useWorkspaceQuery } from "../workspace/useWorkspaceQuery";
 import { useWorkspaceSession } from "../workspace/workspaceSession";

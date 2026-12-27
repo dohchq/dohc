@@ -6,12 +6,8 @@ import { useWorkspaceSession } from "./workspace/workspaceSession";
 import { Overlay } from "./Overlay";
 import { SecondaryButton } from "./ui/controls";
 import { PendingState } from "./ui/PendingState";
-import {
-  DiffCounts,
-  UnifiedDiffLines,
-  buildUnifiedDiffLines,
-  computeTextDiff,
-} from "./workbench/unifiedDiff";
+import { buildUnifiedDiffLines, computeTextDiff } from "@dohc/workspace-contracts/text-diff";
+import { DiffCounts, UnifiedDiffLines } from "./workbench/unifiedDiff";
 
 const TITLE_ID = "held-change-title";
 
