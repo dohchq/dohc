@@ -294,6 +294,47 @@ export function sanitizeHttpFailureReason(reason: string, secrets: readonly stri
   return redactSecrets(reason, secrets).slice(0, 500);
 }
 
+/** Desktop and relay show the same fixed messages without exposing transport error text. */
+export function outboundWebhookFailure(
+  code: string | undefined,
+  secrets: readonly string[],
+  maxResponseBytes: number,
+  resultDepth: number,
+): { code: string; reason: string } {
+  switch (code) {
+    case "unsafe_url":
+      return {
+        code,
+        reason: sanitizeHttpFailureReason("Webhook destination URL is not allowed.", secrets),
+      };
+    case "unsafe_address":
+      return {
+        code,
+        reason: "Webhook destination resolved to a blocked or non-public network address.",
+      };
+    case "dns_failed":
+      return { code, reason: "Webhook destination hostname could not be resolved." };
+    case "redirect_refused":
+      return { code, reason: "Webhook destination returned a redirect, which is not allowed." };
+    case "response_too_large":
+      return {
+        code,
+        reason: `Webhook destination response exceeded the ${maxResponseBytes / 1024} KiB limit.`,
+      };
+    case "response_interrupted":
+      return { code, reason: "Webhook connection closed before a complete response arrived." };
+    case "unsupported_response":
+      return { code, reason: "Webhook destination did not answer with uncompressed UTF-8 JSON." };
+    case "invalid_json":
+      return {
+        code,
+        reason: `Webhook destination answered with JSON that is invalid or nested more than ${resultDepth} levels deep.`,
+      };
+    default:
+      return { code: "transport_failed", reason: "Webhook request failed or timed out." };
+  }
+}
+
 function secretForms(secrets: readonly string[]): string[] {
   return [...new Set(secrets.flatMap((secret) => [secret, secret.trim()]))].filter(
     (secret) => secret.length > 0,

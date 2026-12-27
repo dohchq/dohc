@@ -21,6 +21,7 @@ import {
 } from "@dohc/workspace-contracts/automations";
 import {
   AUTOMATION_CHAIN_DEPTH_CAP,
+  outboundWebhookFailure,
   sanitizeHttpFailureReason,
   scrubSecretsFromJson,
   secretUrlScrubValues,
@@ -45,29 +46,9 @@ function fixedSafeOutboundReason(
   secrets: readonly string[],
   maxResponseBytes: number,
 ): string {
-  if (error instanceof SafeOutboundError) {
-    switch (error.code) {
-      case "unsafe_url":
-        return sanitizeHttpFailureReason("Webhook destination URL is not allowed.", secrets);
-      case "unsafe_address":
-        return "Webhook destination resolved to a blocked or non-public network address.";
-      case "dns_failed":
-        return "Webhook destination hostname could not be resolved.";
-      case "redirect_refused":
-        return "Webhook destination returned a redirect, which is not allowed.";
-      case "response_too_large":
-        return `Webhook destination response exceeded the ${maxResponseBytes / 1024} KiB limit.`;
-      case "response_interrupted":
-        return "Webhook connection closed before a complete response arrived.";
-      case "unsupported_response":
-        return "Webhook destination did not answer with uncompressed UTF-8 JSON.";
-      case "invalid_json":
-        return `Webhook destination answered with JSON that is invalid or nested more than ${AUTOMATION_LIMITS.resultDepth} levels deep.`;
-      default:
-        return "Webhook request failed or timed out.";
-    }
-  }
-  return "Webhook request failed or timed out.";
+  const code = error instanceof SafeOutboundError ? error.code : undefined;
+  return outboundWebhookFailure(code, secrets, maxResponseBytes, AUTOMATION_LIMITS.resultDepth)
+    .reason;
 }
 
 export function createLocalOutboundWebhookExecutor(options: {
