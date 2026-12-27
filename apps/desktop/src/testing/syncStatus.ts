@@ -1,4 +1,4 @@
-import type { SyncStatusResult } from "../../ipc/bridgeContract";
+import type { SyncStatusResult } from "../ipc/bridgeContract";
 
 export const SYNCED: SyncStatusResult = {
   state: "synced",

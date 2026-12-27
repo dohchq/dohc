@@ -1,3 +1,4 @@
+import { SYNCED as healthy } from "../testing/syncStatus";
 import { createTestScratch } from "../workspaces/testTemp";
 import type { TimelineReads } from "../workspaces/historyTimeline";
 import { historyCursor, historyPageFields } from "../testing/historyPageFixture";
@@ -60,14 +61,6 @@ class Sender implements EngineYDocIpcSender {
 type State = {
   operationLanes: Map<string, Promise<void>>;
   lastEngineStoreRebuildResult: RebuildEngineStoreResult | null;
-};
-const healthy: SyncStatusResult = {
-  state: "synced",
-  pendingChangeCount: 0,
-  lastSyncedAtMs: null,
-  historyRecordingUnavailable: false,
-  historyShareView: false,
-  liveSessionsGeneration: 0,
 };
 const refused: SyncStatusResult = {
   ...healthy,

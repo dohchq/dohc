@@ -1,4 +1,5 @@
 // @vitest-environment jsdom
+import { SYNCED } from "../../testing/syncStatus";
 import { cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
@@ -341,12 +342,7 @@ function liveDeliveryStatus(
   ownerLiveDeliveryReason?: SyncStatusResult["ownerLiveDeliveryReason"],
 ): SyncStatusResult {
   return {
-    state: "synced",
-    pendingChangeCount: 0,
-    lastSyncedAtMs: null,
-    liveSessionsGeneration: 0,
-    historyRecordingUnavailable: false,
-    historyShareView: false,
+    ...SYNCED,
     ownerLiveDelivery,
     ...(ownerLiveDeliveryReason ? { ownerLiveDeliveryReason } : {}),
   };

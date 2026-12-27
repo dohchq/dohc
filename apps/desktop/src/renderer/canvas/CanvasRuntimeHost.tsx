@@ -3,6 +3,7 @@ import {
   useEffect,
   useEffectEvent,
   useMemo,
+  useReducer,
   useRef,
   useState,
   useSyncExternalStore,
@@ -94,6 +95,7 @@ import type { AboutNotices } from "../workbench/AccessStatus";
 import type { AccessContext } from "../workbench/accessReason";
 import { isHistoryPaused } from "../workbench/EngineHistory";
 import type { RowOpen } from "../workbench/NoticeCenter";
+import { proposerName } from "../workbench/shareSubject";
 import type { OpenedShare, SharingFocus } from "../workbench/SharingView";
 import { WorkspaceSyncStatus } from "../workbench/WorkspaceSyncStatus";
 import { useWorkspaceQuery } from "../workspace/useWorkspaceQuery";
@@ -355,6 +357,25 @@ export function CanvasRuntimeHost(props: {
     if (statusReady) void retrySyncStatus();
   }, [statusReady, retrySyncStatus]);
 
+  // A cleared failure can mean sync stopped. Refresh stale access
+  // only after this workspace completes another pass.
+  const [reconnects, reconnected] = useReducer((n: number) => n + 1, 0);
+  const outage = useRef<{ workspaceId: string; syncedAt: number | null } | null>(null);
+  useEffect(() => {
+    if (!ready || workspaceStopped || !syncStatus) {
+      outage.current = null;
+      return;
+    }
+    if (outage.current?.workspaceId !== workspaceId) outage.current = null;
+    if (stale) return;
+    const syncedAt = syncStatus.lastSyncedAtMs;
+    if (syncStatus.syncFailure) outage.current ??= { workspaceId, syncedAt };
+    else if (outage.current && syncedAt !== null && syncedAt !== outage.current.syncedAt) {
+      outage.current = null;
+      reconnected();
+    }
+  }, [ready, workspaceStopped, workspaceId, syncStatus, stale]);
+
   const [sourcesChanging, setSourcesChanging] = useState(false);
   const [listSession, setListSession] = useState({ ready: true, revision: 0 });
   useEffect(() => {
@@ -385,6 +406,8 @@ export function CanvasRuntimeHost(props: {
     });
     return () => {
       coalescer.cancel();
+      // A retry can cancel the only pending callback that releases list reads.
+      setSourcesChanging(false);
       stopActivity();
       stopCloud();
     };
@@ -422,6 +445,20 @@ export function CanvasRuntimeHost(props: {
   });
   const proposals = proposalsQuery.value?.proposals ?? NO_PROPOSALS;
   const reloadProposals = proposalsQuery.retry;
+  const shareChangeNotices = useMemo(
+    () =>
+      ready && !workspaceStopped
+        ? proposals.map((proposal) => ({
+            proposalId: proposal.proposalId,
+            sender: proposerName(proposal),
+          }))
+        : [],
+    [ready, workspaceStopped, proposals],
+  );
+  const reviewChanges = useCallback(
+    (proposalId: string) => setDialog("proposalReview", proposalId),
+    [setDialog],
+  );
 
   // Imperative file listing query for useShareAfterSetup without adding a raw bridge read.
   const filesWaitersRef = useRef<
@@ -842,6 +879,8 @@ export function CanvasRuntimeHost(props: {
     sessionKey: cloudStatus?.connected ? cloudStatus.sessionKey : null,
     ready,
     statusReads: liveStatusReads,
+    shareChangeNotices,
+    onReviewShareChanges: reviewChanges,
     sentNotices: props.sentNotices,
     refreshWorkspaceRegistry: props.refreshWorkspaceRegistry,
     onSwitchWorkspace: props.onSwitchWorkspace,
@@ -1302,6 +1341,7 @@ export function CanvasRuntimeHost(props: {
         openSyncSheet("sharing");
       },
       sharing: dialog.share !== undefined,
+      reconnects,
     }),
     [
       cloudStatus,
@@ -1311,6 +1351,7 @@ export function CanvasRuntimeHost(props: {
       openConnectServer,
       openSharePath,
       setSharingFocus,
+      reconnects,
       dialog.share,
     ],
   );
@@ -1562,7 +1603,8 @@ export function CanvasRuntimeHost(props: {
       conflictCount={syncStatus?.state === "conflict" ? (syncStatus.conflictCount ?? 0) : null}
       onReviewConflicts={openConflicts}
       proposals={proposals}
-      onReviewChanges={(proposalId) => setDialog("proposalReview", proposalId)}
+      notSentWhileOpen={syncStatus?.notSentWhileOpen ?? []}
+      onReviewChanges={reviewChanges}
       mounts={notices.shareMounts.shareMounts}
       onMountsChanged={() => void notices.shareMounts.reloadShareMounts()}
       onUnmount={(path) => notices.shareMounts.unmountShare(path)}

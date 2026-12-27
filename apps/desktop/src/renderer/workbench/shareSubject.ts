@@ -3,6 +3,11 @@ import { shareSubjectFallback } from "@dohc/security-contract/share-labels";
 import { basenameOf } from "../path";
 import { isCanvasFolder } from "../../canvasFolder";
 
+// Keep the sender label consistent between Notices and the proposal review.
+export function proposerName(sent: { proposedByEmail: string | null }): string {
+  return sent.proposedByEmail ?? "another person";
+}
+
 export type ShareSubjectKind = "missing" | "damaged" | "chat" | "workspace" | "version" | "path";
 
 // What a share covers, in words: its name, the folder it sits in, and the

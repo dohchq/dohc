@@ -26,6 +26,7 @@ export function CanvasSyncSheet(props: {
   conflictCount: number | null;
   onReviewConflicts: () => void;
   proposals: readonly ShareProposalRow[];
+  notSentWhileOpen: readonly string[];
   onReviewChanges: (proposalId: string) => void;
   mounts: readonly ShareMount[];
   onMountsChanged: () => void;
@@ -86,6 +87,7 @@ export function CanvasSyncSheet(props: {
             conflictCount={props.conflictCount}
             onReviewConflicts={props.onReviewConflicts}
             proposals={props.proposals}
+            notSentWhileOpen={props.notSentWhileOpen}
             onReviewChanges={props.onReviewChanges}
             mounts={props.mounts}
             onMountsChanged={props.onMountsChanged}

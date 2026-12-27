@@ -1,5 +1,5 @@
 // @vitest-environment jsdom
-import { SYNCED as HEALTHY } from "./syncStatus.testHarness";
+import { SYNCED as HEALTHY } from "../../testing/syncStatus";
 import { act, cleanup, renderHook, waitFor } from "@testing-library/react";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import type { SyncStatusResult } from "../../ipc/bridgeContract";
