@@ -1611,36 +1611,32 @@ impl Ydoc {
             meta.get(&txn, MARKDOWN_CRLF_META_KEY),
             Some(Out::Any(Any::Bool(true)))
         );
-        let mut has_frontmatter = false;
+        let has_frontmatter = frontmatter.len(&txn) > 0;
         let mut remaining_nodes = projection_node_budget;
         let mut source_text_bytes = 0usize;
         let mut frontmatter_yaml = ProjectionBuffer::new();
         let mut entries: BTreeMap<String, Value> = BTreeMap::new();
         let mut rendered: BTreeMap<String, String> = BTreeMap::new();
-        if frontmatter.len(&txn) > 0 {
-            has_frontmatter = true;
-            for (k, v) in frontmatter.iter(&txn) {
-                source_text_bytes = checked_projection_len(source_text_bytes, k.len())?;
-                entries.insert(
-                    k.to_string(),
-                    projection_frontmatter_value(
-                        &txn,
-                        v,
-                        0,
-                        &mut remaining_nodes,
-                        &mut source_text_bytes,
-                    )?,
-                );
-            }
-            for (key, value) in &entries {
-                rendered.insert(key.clone(), project_frontmatter(key, value)?);
-            }
-            let mut ordered: Vec<_> = rendered.iter().collect();
-            ordered
-                .sort_by(|(left, _), (right, _)| frontmatter_yaml::compare_keys(left, right, true));
-            for (_, entry) in ordered {
-                frontmatter_yaml.push_str(entry)?;
-            }
+        for (k, v) in frontmatter.iter(&txn) {
+            source_text_bytes = checked_projection_len(source_text_bytes, k.len())?;
+            entries.insert(
+                k.to_string(),
+                projection_frontmatter_value(
+                    &txn,
+                    v,
+                    0,
+                    &mut remaining_nodes,
+                    &mut source_text_bytes,
+                )?,
+            );
+        }
+        for (key, value) in &entries {
+            rendered.insert(key.clone(), project_frontmatter(key, value)?);
+        }
+        let mut ordered: Vec<_> = rendered.iter().collect();
+        ordered.sort_by(|(left, _), (right, _)| frontmatter_yaml::compare_keys(left, right, true));
+        for (_, entry) in ordered {
+            frontmatter_yaml.push_str(entry)?;
         }
         let children = body_reading(
             &txn,
@@ -1652,24 +1648,22 @@ impl Ydoc {
         let body_markdown = self.body_markdown(children)?;
         if let Some(Out::Any(Any::String(source))) = meta.get(&txn, FRONTMATTER_SOURCE_META_KEY) {
             let written = written_frontmatter_keys(&frontmatter, &meta, &txn);
-            {
-                let kept = frontmatter_yaml::kept(&source, &rendered, &written)
-                    .ok_or(CollabError::FrontmatterEditRefused)?;
-                let mut preserved = ProjectionBuffer::new();
-                preserved.push_str(&kept)?;
-                // A closing delimiter at the end of the file needs a line
-                // break before the body a person adds under it.
-                if !kept.is_empty() && !body_markdown.is_empty() && !kept.ends_with('\n') {
-                    preserved.push_str(if uses_crlf { "\r\n\r\n" } else { "\n\n" })?;
-                }
-                preserved.push_str(&if uses_crlf {
-                    body_markdown.replace('\n', "\r\n")
-                } else {
-                    body_markdown
-                })?;
-                end_with_line_break(&mut preserved, if uses_crlf { "\r\n" } else { "\n" })?;
-                return ensure_projection_string(preserved.into_string());
+            let kept = frontmatter_yaml::kept(&source, &rendered, &written)
+                .ok_or(CollabError::FrontmatterEditRefused)?;
+            let mut preserved = ProjectionBuffer::new();
+            preserved.push_str(&kept)?;
+            // A closing delimiter at the end of the file needs a line
+            // break before the body a person adds under it.
+            if !kept.is_empty() && !body_markdown.is_empty() && !kept.ends_with('\n') {
+                preserved.push_str(if uses_crlf { "\r\n\r\n" } else { "\n\n" })?;
             }
+            preserved.push_str(&if uses_crlf {
+                body_markdown.replace('\n', "\r\n")
+            } else {
+                body_markdown
+            })?;
+            end_with_line_break(&mut preserved, if uses_crlf { "\r\n" } else { "\n" })?;
+            return ensure_projection_string(preserved.into_string());
         }
         let mut out = ProjectionBuffer::new();
         if has_frontmatter {
@@ -1979,10 +1973,7 @@ impl Ydoc {
                     })
                 }
             }
-            let keys: Vec<String> = map.keys(txn).map(str::to_owned).collect();
-            for key in keys {
-                map.remove(txn, &key);
-            }
+            map.clear(txn);
             for (key, value) in &frontmatter {
                 map.insert(txn, key.as_str(), json_to_any(value));
             }
@@ -2152,10 +2143,7 @@ impl Ydoc {
                     } else {
                         meta.remove(txn, MARKDOWN_CRLF_META_KEY);
                     }
-                    let keys: Vec<String> = map.iter(txn).map(|(key, _)| key.to_string()).collect();
-                    for key in keys {
-                        map.remove(txn, &key);
-                    }
+                    map.clear(txn);
                     for (key, value) in &note.frontmatter {
                         map.insert(txn, key.as_str(), json_to_any(value));
                     }
@@ -2541,7 +2529,6 @@ impl Ydoc {
         }
         let current = self.frontmatter_json();
         let value = current.as_object()?.get(key)?;
-        let map = self.doc.get_or_insert_map(ROOT_FRONTMATTER);
         if many {
             let values = value.as_array()?;
             if !values
@@ -2557,20 +2544,16 @@ impl Ydoc {
                     .cloned()
                     .collect(),
             );
-            let meta = self.doc.get_or_insert_map(ROOT_META);
             let mut next = current.clone();
             next.as_object_mut()?
                 .insert(key.to_owned(), retained.clone());
             self.validate_frontmatter_edit(&next, &[key], None).ok()?;
-            Some(self.with_delta(|txn| {
-                let before = map.entry_id(txn, key);
-                map.insert(txn, key, json_to_any(&retained));
-                carry_frontmatter_source_item(&map, &meta, txn, key, before);
-            }))
+            Some(self.write_frontmatter_value(key, &retained))
         } else if value.as_str() == Some(target_record_id) {
             let mut next = current.clone();
             next.as_object_mut()?.remove(key);
             self.validate_frontmatter_edit(&next, &[], None).ok()?;
+            let map = self.doc.get_or_insert_map(ROOT_FRONTMATTER);
             Some(self.with_delta(|txn| {
                 map.remove(txn, key);
             }))
@@ -12001,6 +11984,23 @@ mod projection_tests {
             projection_frontmatter_value(&txn, Out::YText(title), 0, &mut nodes, &mut bytes),
             Err(CollabError::ProjectionTooLarge { actual, max }) if actual == MAX_PROJECTION_BYTES + 1 && max == MAX_PROJECTION_BYTES
         ));
+    }
+
+    #[test]
+    fn removing_a_relation_keeps_the_fields_comment_on_both_peers() {
+        let doc =
+            format_two_note_for_test("---\n# Related notes\nrelated: [a, b, a]\n---\n\nBody\n");
+        let peer = outside_save_fold_tests::elsewhere(&doc);
+        let delta = doc
+            .frontmatter_drop_relation_target("related", "a", true)
+            .unwrap();
+        peer.apply(&delta).unwrap();
+        for note in [doc, peer] {
+            assert_eq!(
+                note.project_richdoc().unwrap(),
+                "---\n# Related notes\nrelated:\n  - b\n---\n\nBody\n"
+            );
+        }
     }
 
     #[test]
