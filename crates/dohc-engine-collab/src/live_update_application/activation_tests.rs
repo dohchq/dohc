@@ -61,31 +61,9 @@ fn imported_activation_retains_original_source_without_minting_native_seed() {
         .unwrap();
     assert_eq!(seed_count, 0);
     f.cut.adoption_id = first.activation_id;
-    let ack = adopt_owner_committed(
-        &mut f.store,
-        &f.handle,
-        f.cut.clone(),
-        1_000_000,
-        10,
-        4,
-        &NoFaults,
-        None,
-        |_, _, _, _| Ok(()),
-    )
-    .unwrap();
+    let ack = f.adopt_at(10, 4).unwrap();
     assert!(!ack.adoption_replayed);
-    let ack = adopt_owner_committed(
-        &mut f.store,
-        &f.handle,
-        f.cut.clone(),
-        1_000_000,
-        10,
-        5,
-        &NoFaults,
-        None,
-        |_, _, _, _| Ok(()),
-    )
-    .unwrap();
+    let ack = f.adopt_at(10, 5).unwrap();
     assert!(ack.adoption_replayed);
 }
 
@@ -119,25 +97,7 @@ fn release_reclaims_only_an_unreferenced_captured_full_state() {
                 durable::record_update_in_tx(tx, &f.key, &delta, None, None, 4)
             })
             .unwrap();
-        VersionedTextStore::new(&mut f.store)
-            .write_text(
-                &WriteText {
-                    workspace_id: "workspace".into(),
-                    version_id: "main".into(),
-                    object_id: "object".into(),
-                    path: "owner.md".into(),
-                    text: "changed before capture\n".into(),
-                    moment_id: "imported-edit".into(),
-                    metadata_origin: "sync".into(),
-                    metadata_summary: None,
-                    metadata_correlation_id: None,
-                    author_json: None,
-                    now_ms: 4,
-                    request_id: None,
-                },
-                &NoFaults,
-            )
-            .unwrap();
+        write_file_at(&mut f, "changed before capture\n", "imported-edit", 4);
         let captured = capture_imported(&mut f, 1_000_000).unwrap();
         let digest = &captured.source.full_state_digest;
         assert_ne!(digest, &f.binding.lineage_claim_id);
@@ -237,8 +197,8 @@ fn prove_activation(
     f: &mut Fixture,
     resolver: &crate::reader_resolver::ReaderResolver,
 ) -> Result<ImportedOwnerActivation, ApplicationError> {
-    for _ in 0..3 {
-        match capture_imported_owner_activation(
+    reader_application_result(|| {
+        capture_imported_owner_activation(
             &mut f.store,
             "namespace",
             &f.key,
@@ -246,14 +206,8 @@ fn prove_activation(
             1_000_000,
             &NoFaults,
             Some(resolver),
-        ) {
-            Err(ApplicationError::Collab(CollabError::MarkdownReaderPending(pending))) => {
-                crate::reader_resolver::tests::run(pending.resolve())
-            }
-            other => return other,
-        }
-    }
-    panic!("activation proof did not settle")
+        )
+    })
 }
 fn reader_fence(f: &mut Fixture) {
     f.store.write_with(&NoFaults, |tx| tx.execute("INSERT INTO live_restore_fences(workspace_id,main_version_id,object_id,relay_database_namespace,operation_id,input_json,receipt_json) VALUES('workspace','main','object','namespace','reader-fence',?1,'{}')",
@@ -348,27 +302,8 @@ fn reader_imported_activation_has_its_own_authority_matrix() {
             i64::from(case == "valid")
         );
         if case == "update-first" {
-            let (bytes, source) = crate::reader_resolver::tests::witness_case("valid");
-            drop(bytes);
-            VersionedTextStore::new(&mut f.store)
-                .write_text(
-                    &WriteText {
-                        workspace_id: "workspace".into(),
-                        version_id: "main".into(),
-                        object_id: "object".into(),
-                        path: "owner.md".into(),
-                        text: source,
-                        moment_id: "received-later".into(),
-                        metadata_origin: "sync".into(),
-                        metadata_summary: None,
-                        metadata_correlation_id: None,
-                        author_json: None,
-                        now_ms: 4,
-                        request_id: None,
-                    },
-                    &NoFaults,
-                )
-                .unwrap();
+            let (_, source) = crate::reader_resolver::tests::witness_case("valid");
+            write_file_at(&mut f, &source, "received-later", 4);
             assert!(prove_activation(&mut f, &resolver).is_ok());
         }
         if case == "valid" {
@@ -393,20 +328,7 @@ fn reader_imported_activation_has_its_own_authority_matrix() {
                     CollabError::MarkdownReaderUnavailable
                 ))
             ));
-            let adopted = reader_application_result(|| {
-                adopt_owner_committed(
-                    &mut f.store,
-                    &f.handle,
-                    f.cut.clone(),
-                    1_000_000,
-                    100,
-                    10,
-                    &NoFaults,
-                    Some(&resolver),
-                    |_, _, _, _| Ok(()),
-                )
-            })
-            .unwrap();
+            let adopted = reader_adopt(&mut f, &resolver);
             assert!(!adopted.adoption_replayed);
             assert_eq!(f.store.table_row_count("live_owner_adoptions").unwrap(), 1);
             assert!(crate::replay_parity::structurally_equal_v2(

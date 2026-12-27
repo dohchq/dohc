@@ -325,8 +325,8 @@ mod tests {
         .unwrap()
     }
 
-    fn reader_vector() -> Vector {
-        let (bytes, markdown) = crate::reader_resolver::tests::original_baseline_case("valid");
+    fn reader_vector(case: &str) -> Vector {
+        let (bytes, markdown) = crate::reader_resolver::tests::original_baseline_case(case);
         Vector {
             name: "reader".into(),
             bytes,
@@ -339,7 +339,7 @@ mod tests {
 
     #[test]
     fn accepted_reader_checkpoint_round_trips() {
-        let vector = reader_vector();
+        let vector = reader_vector("valid");
         let (_dir, mut store, _cache, _owner, handle) = fixture(&vector);
         receive_reader_file(&mut store, &vector);
         let held = handle.registration.lock().unwrap();
@@ -368,18 +368,14 @@ mod tests {
     }
 
     fn receive_reader_file(store: &mut EngineStore, vector: &Vector) {
-        receive_text(store, "object", &vector.markdown);
-    }
-
-    fn receive_text(store: &mut EngineStore, object_id: &str, text: &str) {
         dohc_engine_domain::VersionedTextStore::new(store)
             .write_text(
                 &WriteText {
                     workspace_id: "workspace".into(),
                     version_id: "main".into(),
-                    object_id: object_id.into(),
+                    object_id: "object".into(),
                     path: "notes/example.md".into(),
-                    text: text.into(),
+                    text: vector.markdown.clone(),
                     moment_id: "received-file".into(),
                     metadata_origin: "sync".into(),
                     metadata_summary: None,
@@ -408,16 +404,11 @@ mod tests {
             "self-anchor",
             "foreign-object",
         ] {
-            let mut vector = reader_vector();
-            let (bytes, source) = crate::reader_resolver::tests::original_baseline_case(
-                if ["forged", "partial", "stale"].contains(&case) {
-                    case
-                } else {
-                    "valid"
-                },
-            );
-            vector.bytes = bytes;
-            vector.markdown = source;
+            let vector = reader_vector(if ["forged", "partial", "stale"].contains(&case) {
+                case
+            } else {
+                "valid"
+            });
             let (_dir, mut store, mut cache, mut owner, handle) = fixture(&vector);
             let config =
                 serde_json::from_str(&std::env::var("DOHC_ENGINE_READER_CONFIG").unwrap()).unwrap();
@@ -493,20 +484,7 @@ mod tests {
         ApplicationHandle,
     ) {
         let dir = ScratchDir::new_named("live-bootstrap").unwrap();
-        let store = dohc_engine_testkit::open_empty_store(&dir.join("engine.db"), 0);
-        registered_fixture(vector, dir, store)
-    }
-    fn registered_fixture(
-        vector: &Vector,
-        dir: ScratchDir,
-        mut store: EngineStore,
-    ) -> (
-        ScratchDir,
-        EngineStore,
-        WriterDocCache,
-        ApplicationOwner,
-        ApplicationHandle,
-    ) {
+        let mut store = dohc_engine_testkit::open_empty_store(&dir.join("engine.db"), 0);
         dohc_engine_domain::VersionedTextStore::new(&mut store)
             .ensure_main_version("workspace", "main", 0, &NoFaults)
             .unwrap();
@@ -762,24 +740,21 @@ mod tests {
     }
     #[test]
     fn lost_commit_ack_replays_and_precommit_crash_has_no_partial_rows() {
-        use dohc_engine_storage::{FaultAction, FaultPoint};
-        struct Crash(FaultPoint);
-        impl FaultInjector for Crash {
-            fn poll(&self, point: FaultPoint) -> FaultAction {
-                if point == self.0 {
-                    FaultAction::Crash
-                } else {
-                    FaultAction::Continue
-                }
-            }
-        }
+        use dohc_engine_storage::FaultPoint;
         for point in [
             FaultPoint::StorageBeforePersist,
             FaultPoint::StorageAfterCommitBeforeAck,
         ] {
             let vector = vectors().remove(1);
             let (_dir, mut store, mut cache, _owner, handle) = fixture(&vector);
-            assert!(run(&mut store, &mut cache, &handle, &vector, &Crash(point)).is_err());
+            assert!(run(
+                &mut store,
+                &mut cache,
+                &handle,
+                &vector,
+                dohc_engine_testkit::ScriptedFaults::crash_at(point).as_ref()
+            )
+            .is_err());
             let committed = point == FaultPoint::StorageAfterCommitBeforeAck;
             assert_eq!(
                 counts(&store),

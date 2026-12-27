@@ -65,28 +65,15 @@ mod tests {
     }
     impl Fixture {
         fn new() -> Self {
-            Self::new_before_host(|_, _| {})
-        }
-        /// As [`new`](Self::new), with `before` run on the document before
-        /// its host registers it.
-        fn new_before_host(before: impl FnOnce(&mut EngineStore, &LiveObjectBinding)) -> Self {
             let fixture: Value = serde_json::from_str(include_str!(
                 "../../tests/owner-source/owner-source-seed.json"
             ))
             .unwrap();
             let text = fixture["markdown"].as_str().unwrap().to_owned();
             let bytes: Vec<u8> = serde_json::from_value(fixture["bytes"].clone()).unwrap();
-            Self::with_source_selectors(text, bytes, vec!["owner.md".into()], before)
+            Self::with_source(text, bytes)
         }
         fn with_source(text: String, bytes: Vec<u8>) -> Self {
-            Self::with_source_selectors(text, bytes, vec!["owner.md".into()], |_, _| {})
-        }
-        fn with_source_selectors(
-            text: String,
-            bytes: Vec<u8>,
-            selectors: Vec<String>,
-            before: impl FnOnce(&mut EngineStore, &LiveObjectBinding),
-        ) -> Self {
             let scratch = ScratchDir::new_named("existing-owner-adoption").unwrap();
             let mut store = dohc_engine_testkit::open_empty_store(&scratch.join("engine.db"), 0);
             VersionedTextStore::new(&mut store)
@@ -151,21 +138,15 @@ mod tests {
                 object_id: "object".into(),
                 lineage_claim_id: hex_sha256(&bytes),
                 current_path: "owner.md".into(),
-                selector_paths: selectors,
+                selector_paths: vec!["owner.md".into()],
                 restore_fence_generation: 0,
             };
-            before(&mut store, &binding);
             let mut owner = ApplicationOwner::new("workspace".into()).unwrap();
             let handle = owner
                 .register(
                     &mut store,
                     "namespace".into(),
-                    ApplicationHostCoordinate {
-                        host_id: "host".into(),
-                        host_epoch: 1,
-                        instance_id: "instance".into(),
-                        connection_id: "connection".into(),
-                    },
+                    retirement_host(),
                     binding.clone(),
                 )
                 .unwrap();
@@ -204,13 +185,20 @@ mod tests {
             }
         }
         fn adopt(&mut self) -> Result<OwnerAdoptionAck, ApplicationError> {
+            self.adopt_at(100, 10)
+        }
+        fn adopt_at(
+            &mut self,
+            max_events: usize,
+            now_ms: i64,
+        ) -> Result<OwnerAdoptionAck, ApplicationError> {
             adopt_owner_committed(
                 &mut self.store,
                 &self.handle,
                 self.cut.clone(),
                 1_000_000,
-                100,
-                10,
+                max_events,
+                now_ms,
                 &NoFaults,
                 None,
                 |_, _, _, _| Ok(()),
@@ -403,17 +391,7 @@ mod tests {
     }
     #[test]
     fn owner_adoption_rolls_back_before_commit_and_replays_lost_ack_after_restart() {
-        use dohc_engine_storage::{FaultAction, FaultPoint};
-        struct Crash(FaultPoint);
-        impl FaultInjector for Crash {
-            fn poll(&self, p: FaultPoint) -> FaultAction {
-                if p == self.0 {
-                    FaultAction::Crash
-                } else {
-                    FaultAction::Continue
-                }
-            }
-        }
+        use dohc_engine_storage::FaultPoint;
         for point in [
             FaultPoint::StorageBeforePersist,
             FaultPoint::StorageAfterCommitBeforeAck,
@@ -428,7 +406,7 @@ mod tests {
                 1_000_000,
                 100,
                 10,
-                &Crash(point),
+                dohc_engine_testkit::ScriptedFaults::crash_at(point).as_ref(),
                 None,
                 |_, _, _, _| Ok(())
             )

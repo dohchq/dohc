@@ -53,39 +53,6 @@ fn retired_at(path: &str, observed: LiveObjectBinding) -> OutboxState {
     )
 }
 
-/// P's own update, applied at 3, is covered when it releases, and nothing
-/// is Carried; its outbox at owner.md holds that one entry. The document is
-/// back with its file at the local text, which accepted history at 3 holds
-/// whole, so a successor needs no seed.
-fn released_covered() -> Fixture {
-    let mut f = Fixture::new();
-    f.adopt().unwrap();
-    let covered = native_tail_edit(&mut f, "# Covered\n", 11);
-    native_tail_apply(
-        &mut f,
-        covered.update.clone(),
-        covered.delivery_id.clone(),
-        3,
-    );
-    let covered = receipt_of(&covered.delivery_id, &covered.update_digest, 3);
-    acknowledge_entry(&mut f, &covered);
-    host_document(&mut f, true, true);
-    retirement_settle(&mut f, 10, Some(covered)).unwrap();
-    release_parked(&mut f);
-    importable(&mut f);
-    returned(&mut f);
-    file_matches_local(&mut f, "returned");
-    f
-}
-
-fn released(seeded: bool) -> Fixture {
-    if seeded {
-        released_carrying_twice(6).0
-    } else {
-        released_covered()
-    }
-}
-
 /// A later succession accepts a retired outbox only with
 /// nothing pending in it and an observed binding an adopted activation of the
 /// chain held after the outbox's own. Each damage to P's outbox, which S1
@@ -109,7 +76,7 @@ fn only_a_chained_drained_retirement_is_covered() {
         ),
     ];
     for (case, damage) in damages {
-        let (mut f, _) = carried_across_two_renames();
+        let mut f = carried_across_two_renames();
         write_unchecked(&mut f, damage);
         let before = rows(&f, &SUCCESSION_WRITES);
         let adopted = f.adopt();
@@ -123,19 +90,9 @@ fn only_a_chained_drained_retirement_is_covered() {
 
 #[test]
 fn a_renamed_succession_commits_whole_and_replays_after_restart() {
-    use dohc_engine_storage::{FaultAction, FaultPoint};
-    struct CrashAt(FaultPoint);
-    impl FaultInjector for CrashAt {
-        fn poll(&self, point: FaultPoint) -> FaultAction {
-            if point == self.0 {
-                FaultAction::Crash
-            } else {
-                FaultAction::Continue
-            }
-        }
-    }
+    use dohc_engine_storage::FaultPoint;
     let renamed = || {
-        let mut f = released(true);
+        let mut f = released_carrying_twice(6).0;
         rename(&mut f, "notes/renamed.md", "renamed");
         let id = successor(&mut f);
         (f, id)
@@ -185,7 +142,7 @@ fn a_renamed_succession_commits_whole_and_replays_after_restart() {
             1_000_000,
             100,
             10,
-            &CrashAt(point),
+            dohc_engine_testkit::ScriptedFaults::crash_at(point).as_ref(),
             None,
             |_, _, _, _| Ok(()),
         );

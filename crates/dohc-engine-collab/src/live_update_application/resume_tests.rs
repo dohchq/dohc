@@ -140,7 +140,7 @@ fn a_reader_built_note_resumes_over_the_file_its_predecessor_settled() {
     f.cut.adoption_id = root.clone();
     reader_adopt(&mut f, &resolver);
     let update = f.doc.richdoc_append_paragraph("Covered");
-    let covered = native_tail_record_at_depth(&mut f, update, 11, Some("owner"), 1);
+    let covered = native_tail_record(&mut f, update, 11);
     native_tail_apply(
         &mut f,
         covered.update.clone(),
@@ -150,7 +150,7 @@ fn a_reader_built_note_resumes_over_the_file_its_predecessor_settled() {
     let covered = receipt_of(&covered.delivery_id, &covered.update_digest, 3);
     acknowledge_entry(&mut f, &covered);
     let update = f.doc.richdoc_append_paragraph("Carried");
-    let carried = native_tail_record_at_depth(&mut f, update, 12, Some("owner"), 1);
+    let carried = native_tail_record(&mut f, update, 12);
     let carried = receipt_of(&carried.delivery_id, &carried.update_digest, 5);
     acknowledge_entry(&mut f, &carried);
     host_document(&mut f, true, true);
@@ -234,6 +234,10 @@ fn conflict(error: &ApplicationError) -> bool {
 }
 
 fn write_file(f: &mut Fixture, text: &str, moment: &str) {
+    write_file_at(f, text, moment, 40);
+}
+
+fn write_file_at(f: &mut Fixture, text: &str, moment: &str, now_ms: i64) {
     VersionedTextStore::new(&mut f.store)
         .write_text(
             &WriteText {
@@ -247,7 +251,7 @@ fn write_file(f: &mut Fixture, text: &str, moment: &str) {
                 metadata_summary: None,
                 metadata_correlation_id: None,
                 author_json: None,
-                now_ms: 40,
+                now_ms,
                 request_id: None,
             },
             &NoFaults,

@@ -113,16 +113,7 @@ fn receipt_of(delivery: &str, digest: &str, cursor: i64) -> LiveUpdateReceipt {
 }
 
 fn acknowledge_entry(f: &mut Fixture, receipt: &LiveUpdateReceipt) {
-    let outbox: String = f
-        .store
-        .read_with(|conn| {
-            conn.query_row(
-                "SELECT outbox_id FROM owner_ydoc_outbox_entries WHERE delivery_id=?1",
-                [&receipt.delivery_id],
-                |r| r.get(0),
-            )
-        })
-        .unwrap();
+    let outbox = outbox_of(f, &receipt.delivery_id);
     owner_outbox::acknowledge(
         &mut f.store,
         "workspace",
@@ -153,12 +144,8 @@ fn apply_event(
 }
 
 fn full_state(f: &Fixture) -> Vec<u8> {
-    full_state_of(f, &f.key)
-}
-
-fn full_state_of(f: &Fixture, key: &DocKey) -> Vec<u8> {
     f.store
-        .read_with(|conn| durable::load_doc_in(conn, key))
+        .read_with(|conn| durable::load_doc_in(conn, &f.key))
         .unwrap()
         .encode_full_state()
 }
@@ -531,39 +518,15 @@ fn record_text(
 }
 
 fn rows(f: &Fixture, tables: &[&str]) -> Vec<String> {
-    f.store
-        .read_with(|conn| {
-            let mut rows = Vec::new();
-            for table in tables {
-                let mut statement = conn.prepare(&format!("SELECT * FROM {table} ORDER BY 1"))?;
-                let columns = statement.column_count();
-                let mut query = statement.query([])?;
-                while let Some(row) = query.next()? {
-                    let values = (0..columns)
-                        .map(|column| row.get::<_, rusqlite::types::Value>(column))
-                        .collect::<Result<Vec<_>, _>>()?;
-                    rows.push(format!("{table} {values:?}"));
-                }
-            }
-            Ok::<_, rusqlite::Error>(rows)
-        })
-        .unwrap()
+    let mut rows = Vec::new();
+    for table in tables {
+        let values = query_rows(f, &format!("SELECT * FROM {table} ORDER BY 1"));
+        rows.extend(values.into_iter().map(|row| format!("{table} {row}")));
+    }
+    rows
 }
 
-const RELEASE_KEEPS: [&str; 11] = [
-    "live_owner_adoptions",
-    "ydoc_owner_activation_sources",
-    "live_device_update_applications",
-    "live_accepted_updates",
-    "live_accepted_checkpoints",
-    "live_device_settlements",
-    "live_restore_fences",
-    "ydoc_deferred_updates",
-    "owner_ydoc_outboxes",
-    "owner_ydoc_outbox_entries",
-    "moments",
-];
-
+// Only the activation and binding (the first two tables) may change on release.
 const RELEASE_WRITES: [&str; 13] = [
     "live_owner_activations",
     "live_device_application_bindings",
@@ -652,7 +615,7 @@ fn an_adopted_activation_releases_once_parked_and_reconciled() {
         text.contains("Covered") && !text.contains("Carried"),
         "{text}"
     );
-    let kept = rows(&f, &RELEASE_KEEPS);
+    let kept = rows(&f, &RELEASE_WRITES[2..]);
     let Release::Released {
         replayed: false,
         boundary: Some(boundary),
@@ -692,7 +655,7 @@ fn an_adopted_activation_releases_once_parked_and_reconciled() {
         0
     );
     assert_eq!(
-        rows(&f, &RELEASE_KEEPS),
+        rows(&f, &RELEASE_WRITES[2..]),
         kept,
         "sources, history, settlements and input stay"
     );

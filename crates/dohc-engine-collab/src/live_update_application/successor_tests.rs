@@ -30,10 +30,6 @@ fn importable(f: &mut Fixture) {
     );
 }
 
-fn outboxes_digest(coverage: &[(String, i64, Disposition)]) -> String {
-    hex_sha256(&serde_json::to_vec(coverage).unwrap())
-}
-
 fn outbox_at(f: &Fixture, path: &str) -> String {
     f.store
         .read_with(|conn| {
@@ -52,7 +48,7 @@ fn coverage_digest(f: &Fixture, coverage: &[(i64, Disposition)]) -> String {
         .iter()
         .map(|(sequence, disposition)| (outbox.clone(), *sequence, disposition.clone()))
         .collect();
-    outboxes_digest(&coverage)
+    hex_sha256(&serde_json::to_vec(&coverage).unwrap())
 }
 
 fn query_rows(f: &Fixture, sql: &str) -> Vec<String> {
@@ -385,21 +381,15 @@ fn a_successor_adopts_its_released_prefix_without_touching_the_origin() {
         assert_eq!(rows(&f, &SUCCESSION_WRITES), written);
     }
 }
-type SuccessionDamage = (&'static str, fn(&mut Fixture));
+type SuccessionDamage = (&'static str, fn(&mut Fixture, &str));
 
 #[test]
 fn each_succession_requirement_refuses_without_writes() {
     let cases: [SuccessionDamage; 3] = [
-        ("stale capture", |f| {
+        ("stale capture", |f, root| {
             // A capture released after this one became the tail, keeping the
             // same boundary, and the cut follows it.
-            let root = f
-                .cut
-                .retained_prefix
-                .clone()
-                .unwrap()
-                .predecessor_activation_id;
-            release_unadopted(f, "namespace", "object", "later", Some(&root));
+            release_unadopted(f, "later", root);
             write(f, &format!(
                 "UPDATE live_owner_activations SET released_boundary_json=(SELECT released_boundary_json
                    FROM live_owner_activations WHERE activation_id='{root}') WHERE activation_id='later'"
@@ -410,22 +400,10 @@ fn each_succession_requirement_refuses_without_writes() {
                 .unwrap()
                 .predecessor_activation_id = "later".into();
         }),
-        ("sibling successor", |f| {
-            let root = f
-                .cut
-                .retained_prefix
-                .clone()
-                .unwrap()
-                .predecessor_activation_id;
-            release_unadopted(f, "namespace", "object", "sibling", Some(&root));
+        ("sibling successor", |f, root| {
+            release_unadopted(f, "sibling", root);
         }),
-        ("boundary", |f| {
-            let root = f
-                .cut
-                .retained_prefix
-                .clone()
-                .unwrap()
-                .predecessor_activation_id;
+        ("boundary", |f, root| {
             write(f, &format!(
                 "UPDATE live_owner_activations SET released_boundary_json=json_set(released_boundary_json,
                    '$.historyEvidenceDigest','{}') WHERE activation_id='{root}'",
@@ -435,12 +413,12 @@ fn each_succession_requirement_refuses_without_writes() {
     ];
     for (case, damage) in cases {
         let mut f = imported_fixture();
-        adopt_root(&mut f);
+        let root = adopt_root(&mut f);
         release_parked(&mut f);
         returned(&mut f);
         offline_edit(&mut f, "Edited while stopped", "offline");
         successor(&mut f);
-        damage(&mut f);
+        damage(&mut f, &root);
         let before = rows(&f, &SUCCESSION_WRITES);
         let refused = f.adopt();
         assert!(
