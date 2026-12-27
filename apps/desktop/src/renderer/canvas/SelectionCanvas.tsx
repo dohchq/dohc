@@ -77,7 +77,7 @@ export function SelectionCanvas({
     "Start with a fresh Room. Access stays the same.",
     linked && "Edits to linked work appear on both canvases.",
     addresses && "Only saved web addresses come along. Pages start paused.",
-    included.some((p) => p.source?.kind === "app") && "Apps start paused.",
+    included.some((p) => p.source?.kind === "app") && "Apps start paused for this session.",
   ]
     .filter(Boolean)
     .join(" ");

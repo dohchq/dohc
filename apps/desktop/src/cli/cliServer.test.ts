@@ -1958,6 +1958,16 @@ describe("CLI socket server", () => {
                     readOnly: true,
                     fieldIds: readable,
                   },
+                  {
+                    tableId,
+                    operationId: cardId(9),
+                    name: "readForExport",
+                    label: "Export decisions",
+                    access: "owner",
+                    kind: "read",
+                    readOnly: true,
+                    fieldIds: [key, name],
+                  },
                 ],
               },
             };
@@ -2019,7 +2029,7 @@ describe("CLI socket server", () => {
         ).resolves.toMatchObject({ status: "placed" });
       });
 
-      it("never scans a list that can't read the key or places from a received share", async () => {
+      it("never uses an alternate read when the displayed list lacks the key or comes from a share", async () => {
         readable = [name];
         const place = () => invokeAny("canvasPlace", { ...owner(), reference });
         await expect(place()).rejects.toThrow(/primary key/);

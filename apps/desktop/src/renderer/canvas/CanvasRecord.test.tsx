@@ -12,6 +12,7 @@ import {
   type,
 } from "../../testing/listPage";
 import { WorkspaceSessionProvider } from "../workspace/workspaceSession";
+import { AccountGate } from "../AccountGate";
 import { canvasContext } from "./canvasContext.testSupport";
 import { CanvasLive } from "./CanvasLive";
 import { WidgetFrame } from "./WidgetSettings";
@@ -43,7 +44,7 @@ function widget(recordId?: string | number) {
   );
 }
 
-function designList() {
+function designList(place: "here" | "server" = "here") {
   const rules = listRules();
   const table = rules.tables[0]!;
   table.name = "Design decisions";
@@ -53,7 +54,7 @@ function designList() {
   );
   for (const op of rules.operations)
     op.fieldIds = op.readOnly ? ["Code", "Name", "Status"] : ["Name"];
-  const main = listMain("here", rules);
+  const main = listMain(place, rules);
   main.rows.splice(0, main.rows.length, {
     id: 0,
     version: 3,
@@ -197,6 +198,30 @@ it("holds the desktop draft beside a phone edit and keeps it through closing and
   openListWindow(shell, widget(0));
   await screen.findByText(draft);
   expect(screen.getByText("Use the compact footer")).toBeTruthy();
+  expect(main.asked).toEqual([]);
+});
+
+it("shows a held edit while the signed-in record cannot reload", async () => {
+  const main = designList("server");
+  main.set("A");
+  openListWindow(listShell(), <AccountGate pending={null}>{widget(0)}</AccountGate>);
+  fireEvent.click(await screen.findByText(decision));
+  const draft = "Keep totals separate";
+  type(screen.getByRole("textbox"), draft);
+  main.rows[0]!.values.Name = "New label";
+  main.rows[0]!.version++;
+  await main.say("onCollectionRecordsChanged");
+  await screen.findByText("New label");
+  key(screen.getByRole("textbox"), "Enter");
+  await screen.findByText(/This record changed first/);
+  await main.become("A", { expired: true });
+  main.gate = (ask) =>
+    ask.operationId === "read" ? Promise.reject(new Error("Offline")) : undefined;
+  await main.become("A");
+  await main.say("onCollectionRulesChanged");
+  await screen.findByRole("button", { name: "Try again" });
+  expect(screen.getByDisplayValue(draft)).toBeTruthy();
+  expect(screen.getByRole("button", { name: "Copy value" })).toBeTruthy();
   expect(main.asked).toEqual([]);
 });
 

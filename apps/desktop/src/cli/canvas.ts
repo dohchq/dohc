@@ -488,16 +488,8 @@ async function checkTablePlacement(
   const { recordId, tableId } = source;
   if (recordId === undefined) return;
   const fieldId = dataset.tables.find((table) => table.tableId === tableId)?.primaryKeyFieldId;
-  const read =
-    fieldId &&
-    dataset.operations.find(
-      (op) =>
-        op.tableId === tableId &&
-        op.kind === "read" &&
-        op.readOnly &&
-        op.fieldIds.includes(fieldId),
-    );
-  if (!fieldId || !read)
+  const read = tableRead(dataset.operations, tableId);
+  if (!fieldId || !read?.fieldIds.includes(fieldId))
     throw new CliCommandError(
       "This list needs a read operation that includes its primary key to show one record.",
     );

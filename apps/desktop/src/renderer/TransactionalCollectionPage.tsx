@@ -3266,6 +3266,8 @@ function ScopedCollectionPage(props: TransactionalCollectionPageProps) {
   // What needs the person and has no cell to say so: on a board or calendar, on another page of records, or in a
   // field the table no longer shows or changes.
   const inCell = (recordKey: string, fieldId: string) =>
+    // A failed refresh can retain the last page while the pin shows only its retry panel.
+    (!pinned || failure === null) &&
     fields.some((field) => field.fieldId === fieldId) &&
     ((!visual && page !== null && rows.has(recordKey)) ||
       (recordKey === openKey && details !== null && failure === null && !otherPanelOpen));
