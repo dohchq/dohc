@@ -1,3 +1,4 @@
+use crate::support;
 use base64::{Engine as _, engine::general_purpose::STANDARD};
 use dohc_engine_collab::{ContentKind, DocKey, reader_resolver::ReaderResolver};
 use dohc_engine_domain::{VersionedTextStore, WriteText};
@@ -209,14 +210,7 @@ async fn real_reader_settles_without_edits_and_revalidates_after_restart() {
     for _ in 0..2 {
         let supervisor = WorkspaceSupervisor::new();
         let actor = supervisor.open(&db, 5).unwrap().actor;
-        let config =
-            serde_json::from_str(&std::env::var("DOHC_ENGINE_READER_CONFIG").unwrap()).unwrap();
-        actor
-            .configure_reader_resolver(Arc::new(ReaderResolver::new(Arc::new(Reader::new(Some(
-                config,
-            ))))))
-            .await
-            .unwrap();
+        support::configure_real_reader(&actor, support::real_reader_config()).await;
         for _ in 0..2 {
             let result = settle(&actor, scratch.path(), &key, &source, &claim)
                 .await
@@ -304,9 +298,7 @@ async fn real_reader_refuses_a_note_over_its_capacity_once_without_a_crash() {
     drop(store);
     let supervisor = WorkspaceSupervisor::new();
     let actor = supervisor.open(&db, 6).unwrap().actor;
-    let config =
-        serde_json::from_str(&std::env::var("DOHC_ENGINE_READER_CONFIG").unwrap()).unwrap();
-    let reader = Arc::new(Reader::new(Some(config)));
+    let reader = Arc::new(Reader::new(Some(support::real_reader_config())));
     let resolver = Arc::new(ReaderResolver::new(reader.clone()));
     actor
         .configure_reader_resolver(resolver.clone())
@@ -361,14 +353,7 @@ async fn real_reader_expires_body_sources_across_settles_and_restart() {
         drop(store);
         let supervisor = WorkspaceSupervisor::new();
         let actor = supervisor.open(&db, 6).unwrap().actor;
-        let config =
-            serde_json::from_str(&std::env::var("DOHC_ENGINE_READER_CONFIG").unwrap()).unwrap();
-        actor
-            .configure_reader_resolver(Arc::new(ReaderResolver::new(Arc::new(Reader::new(Some(
-                config,
-            ))))))
-            .await
-            .unwrap();
+        support::configure_real_reader(&actor, support::real_reader_config()).await;
         let before = std::fs::read_to_string(scratch.path().join("note.md")).unwrap();
         let result = settle(&actor, scratch.path(), &key, &before, &claim)
             .await
@@ -402,8 +387,7 @@ async fn markdown_hold_commonmark_sources_keep_their_edited_paragraph_after_reop
         "../../../packages/ydoc-projection/src/fixtures/commonmark-edit-meaning.json"
     ))
     .unwrap();
-    let config: dohc_engine_reader::Config =
-        serde_json::from_str(&std::env::var("DOHC_ENGINE_READER_CONFIG").unwrap()).unwrap();
+    let config = support::real_reader_config();
     for number in [270, 572, 575, 619] {
         let example = examples["examples"]
             .as_array()
@@ -532,11 +516,7 @@ async fn markdown_hold_commonmark_sources_keep_their_edited_paragraph_after_reop
         for restart in 0..3 {
             let supervisor = WorkspaceSupervisor::new();
             let actor = supervisor.open(&db, 5 + restart).unwrap().actor;
-            let reader = Arc::new(Reader::new(Some(config.clone())));
-            actor
-                .configure_reader_resolver(Arc::new(ReaderResolver::new(reader)))
-                .await
-                .unwrap();
+            support::configure_real_reader(&actor, config.clone()).await;
             let opened = actor
                 .ydoc_open_state(
                     "w".into(),

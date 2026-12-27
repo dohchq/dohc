@@ -34,6 +34,23 @@ pub fn observed_witness_reader(
     (resolver, observed)
 }
 
+pub fn real_reader_config() -> dohc_engine_reader::Config {
+    serde_json::from_str(&std::env::var("DOHC_ENGINE_READER_CONFIG").unwrap()).unwrap()
+}
+
+pub async fn configure_real_reader(
+    actor: &dohc_engine_runtime::ActorHandle,
+    config: dohc_engine_reader::Config,
+) {
+    use dohc_engine_collab::reader_resolver::ReaderResolver;
+    use std::sync::Arc;
+    let reader = Arc::new(dohc_engine_reader::Reader::new(Some(config)));
+    actor
+        .configure_reader_resolver(Arc::new(ReaderResolver::new(reader)))
+        .await
+        .unwrap();
+}
+
 pub async fn configure_witness_reader(
     actor: &dohc_engine_runtime::ActorHandle,
     scratch: &dohc_engine_testkit::ScratchDir,
