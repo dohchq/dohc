@@ -1,0 +1,10 @@
+{
+  "version": 8,
+  "entryPath": "index.tsx",
+  "inputs": ["index.tsx", "shelf.css", "../catalogue/prints.tsx", "../catalogue/paper.css", "../catalogue/ferry.jpg", "../catalogue/lemons.jpg", "../catalogue/night.jpg"],
+  "dataset": {
+    "kind": "dataset",
+    "datasetPath": "little-shop/stock/dataset.json",
+    "operations": ["listItems", "sellOne", "cancelSale"]
+  }
+}
