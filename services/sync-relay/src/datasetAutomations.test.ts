@@ -1,6 +1,5 @@
-import { mkdtemp, rm, mkdir } from "node:fs/promises";
+import { mkdir } from "node:fs/promises";
 import { createHash } from "node:crypto";
-import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, expect, it, vi } from "vitest";
 import { describeDatasetRevision } from "@dohc/security-contract/dataset-artifacts";
@@ -13,8 +12,7 @@ import {
 import { createAutomationFormulaEvaluator } from "@dohc/automation-executor/automation-evaluator-host";
 import { createAutomationRunStore } from "@dohc/automation-executor/automation-run-store";
 import { chatDirectoryOf } from "@dohc/automation-executor/automation-chat";
-import { fixture as baseFixture, limits } from "./datasetTestFixture";
-import { createRelayDatasetHost } from "./datasetHost";
+import { datasetHostFixture } from "./testing/datasetHostFixture";
 import type { AppBackendAuth } from "./appBackendAuthority";
 import { createSyncRelayHandler } from "./server";
 import { UnauthorizedError } from "@dohc/workspace-auth/session";
@@ -116,23 +114,11 @@ afterEach(async () => {
 });
 
 async function fixture() {
-  const base = baseFixture(),
-    directory = await mkdtemp(join(tmpdir(), "relay-dataset-automations-"));
-  const host = await createRelayDatasetHost({
-    publicEditRelease: undefined,
-    storage: base.storage,
-    directory,
-    blobDirectory: join(directory, "blobs"),
-    limits,
-    onShutdownError: (error) => {
-      throw error;
-    },
-  });
+  const { base, host, directory, close } = await datasetHostFixture("relay-dataset-automations-");
   const lifetime = new AbortController();
   cleanups.push(async () => {
     lifetime.abort();
-    await host.close();
-    await rm(directory, { recursive: true, force: true });
+    await close();
   });
   await host.activate(owner, {
     ...scope,

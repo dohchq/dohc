@@ -2,9 +2,8 @@ import { canvasReferences } from "./phoneWorkReferences";
 import { createHash } from "node:crypto";
 import { createDatasetJournal } from "@dohc/app-backend-runtime/journal";
 import { encodeRecoveryManifest } from "@dohc/app-backend-runtime/recovery";
-import { mkdtemp, readdir, rm } from "node:fs/promises";
+import { readdir } from "node:fs/promises";
 import { PHONE_READS } from "@dohc/workspace-contracts/phone-reads";
-import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, expect, it } from "vitest";
 import { describeDatasetRevision } from "@dohc/security-contract/dataset-artifacts";
@@ -17,8 +16,9 @@ import {
   type DatasetDescription,
 } from "@dohc/security-contract/dataset";
 import { UnauthorizedError, type ResolveAccountSession } from "@dohc/workspace-auth/session";
-import { createRelayDatasetHost, type RelayDatasetHost } from "./datasetHost";
-import { fixture as baseFixture, limits, owner, pushFile } from "./datasetTestFixture";
+import type { RelayDatasetHost } from "./datasetHost";
+import { owner, pushFile } from "./datasetTestFixture";
+import { datasetHostFixture } from "./testing/datasetHostFixture";
 import { errorResponse } from "./errors";
 import { createPhoneCollections, PHONE_COLLECTION_PAGE } from "./phoneCollections";
 import type { SyncRelayStorage } from "./storage";
@@ -314,22 +314,8 @@ const resolveAccountSession: ResolveAccountSession = async (request) => {
 /** The owner's workspace `w` with Registrations and its records, behind the account route on a server with no copies. */
 async function phone(keys = KEYS.slice(0, 2), { empty = false } = {}) {
   revoked.clear();
-  const base = baseFixture(),
-    directory = await mkdtemp(join(tmpdir(), "phone-collections-"));
-  const host = await createRelayDatasetHost({
-    publicEditRelease: undefined,
-    storage: base.storage,
-    directory,
-    blobDirectory: join(directory, "blobs"),
-    limits,
-    onShutdownError: (error) => {
-      throw error;
-    },
-  });
-  cleanups.push(async () => {
-    await host.close();
-    await rm(directory, { recursive: true, force: true, maxRetries: 8, retryDelay: 25 });
-  });
+  const { base, host, directory, close } = await datasetHostFixture("phone-collections-");
+  cleanups.push(() => close({ maxRetries: 8, retryDelay: 25 }));
   if (!empty)
     await host.activate(owner, {
       ...scope,

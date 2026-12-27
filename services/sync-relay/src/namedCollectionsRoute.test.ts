@@ -1,6 +1,3 @@
-import { mkdtemp, rm } from "node:fs/promises";
-import { tmpdir } from "node:os";
-import { join } from "node:path";
 import { afterEach, expect, it, vi } from "vitest";
 import { TokenBucketLimiter } from "@dohc/service-http";
 import {
@@ -20,8 +17,8 @@ import {
 import { generateDatasetOperations } from "@dohc/security-contract/dataset-operations";
 import type { DatasetDefinition } from "@dohc/security-contract/dataset";
 import { UnauthorizedError, type ResolveAccountSession } from "@dohc/workspace-auth/session";
-import { createRelayDatasetHost } from "./datasetHost";
-import { fixture as baseFixture, limits, owner, pushFile } from "./datasetTestFixture";
+import { owner, pushFile } from "./datasetTestFixture";
+import { datasetHostFixture } from "./testing/datasetHostFixture";
 import { errorResponse } from "./errors";
 import {
   createNamedCollectionAttachmentsRoute,
@@ -191,22 +188,8 @@ async function trip(spec = definition) {
     operationSource,
   });
   revoked.clear();
-  const base = baseFixture(),
-    directory = await mkdtemp(join(tmpdir(), "named-collections-"));
-  const host = await createRelayDatasetHost({
-    publicEditRelease: undefined,
-    storage: base.storage,
-    directory,
-    blobDirectory: join(directory, "blobs"),
-    limits,
-    onShutdownError: (error) => {
-      throw error;
-    },
-  });
-  cleanups.push(async () => {
-    await host.close();
-    await rm(directory, { recursive: true, force: true, maxRetries: 8, retryDelay: 25 });
-  });
+  const { base, host, close } = await datasetHostFixture("named-collections-");
+  cleanups.push(() => close({ maxRetries: 8, retryDelay: 25 }));
   await host.activate(owner, {
     ...scope,
     revision,
