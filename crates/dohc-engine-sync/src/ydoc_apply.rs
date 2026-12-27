@@ -326,6 +326,15 @@ pub(crate) fn stream_identity_in(
     .map_err(SyncError::corrupt)
 }
 
+// Preserve the update lane's refusal for a missing or corrupt blob.
+fn verified_update_bytes(store: &EngineStore, digest: &str) -> Result<Vec<u8>, SyncError> {
+    match store.get_binary_blob(digest) {
+        Ok(Some(bytes)) => Ok(bytes),
+        Ok(None) | Err(StorageError::BlobIntegrity { .. }) => Err(SyncError::BlobInvalid),
+        Err(error) => Err(SyncError::Storage(error)),
+    }
+}
+
 /// Whether any update of `key`'s note waits in its queue.
 pub(crate) fn note_queued_in(conn: &Connection, key: &DocKey) -> Result<bool, SyncError> {
     conn.query_row(
@@ -2490,9 +2499,6 @@ fn drain_deferred_ydoc(
         {
             break;
         }
-        if dohc_engine_storage::hex_sha256(&bytes) != payload.update_blob_sha256 {
-            return Err(SyncError::BlobInvalid);
-        }
         if let Some(echo) = live_classification {
             let parked = parked_refusal(store, key, &origin_id, origin_seq)?;
             // What follows it stays queued too.
@@ -4634,7 +4640,6 @@ fn logged_lineage(
             serde_json::from_str(&payload_json).map_err(SyncError::corrupt)?;
         let bytes = get_binary_blob(tx, &payload.update_blob_sha256)
             .map_err(SyncError::Storage)?
-            .filter(|bytes| hex_sha256(bytes) == payload.update_blob_sha256)
             .ok_or_else(refused)?;
         if !payload.is_base_state {
             let actor = payload.actor_origin_id.or(Some(origin_id));
@@ -4681,7 +4686,6 @@ fn logged_successor_base(
     // A successor's claim is the address of its base.
     let bytes = get_binary_blob(tx, claim)
         .map_err(SyncError::Storage)?
-        .filter(|bytes| hex_sha256(bytes) == claim)
         .ok_or(SyncError::SyncedDeletionRevivalRefused)?;
     let origin = dohc_engine_collab::LoggedBaseOrigin::Successor { parent_claim_id };
     Ok(Some((origin, content_kind, bytes)))
@@ -6909,9 +6913,6 @@ fn apply_archived_rows_in_tx(
         let bytes = get_binary_blob(tx, &payload.update_blob_sha256)
             .map_err(SyncError::Storage)?
             .ok_or(SyncError::BlobInvalid)?;
-        if hex_sha256(&bytes) != payload.update_blob_sha256 {
-            return Err(SyncError::BlobInvalid);
-        }
         // An answer replaced this base, and still takes its place in the
         // relay's order.
         if let Some(relay_seq) = relay_seq
@@ -8665,18 +8666,7 @@ pub(crate) fn apply_ydoc_envelope_in_batch(
         // Live admission checks blob integrity before its transactional skip.
         // Keep that check while avoiding full-document replay of a durable echo.
         if live_lease {
-            let bytes: Option<Vec<u8>> = store.read_with(|conn| {
-                conn.query_row(
-                    "SELECT bytes FROM binary_blobs WHERE sha256=?1",
-                    [&payload.update_blob_sha256],
-                    |row| row.get(0),
-                )
-                .optional()
-                .map_err(SyncError::corrupt)
-            })?;
-            if bytes.is_none_or(|bytes| hex_sha256(&bytes) != payload.update_blob_sha256) {
-                return Err(SyncError::BlobInvalid);
-            }
+            verified_update_bytes(store, &payload.update_blob_sha256)?;
         }
         let probe = crate::apply::apply_envelope_with_mutation_outcome::<()>(
             store,
@@ -8703,19 +8693,7 @@ pub(crate) fn apply_ydoc_envelope_in_batch(
     // cannot enter the cheap exact-envelope path.
     // Missing or corrupt blobs, and all divergent envelopes, remain on the
     // full path so their coordinate stays retryable.
-    let bytes: Vec<u8> = store.read_with(|conn| {
-        conn.query_row(
-            "SELECT bytes FROM binary_blobs WHERE sha256=?1",
-            [&payload.update_blob_sha256],
-            |row| row.get(0),
-        )
-        .optional()
-        .map_err(SyncError::corrupt)?
-        .ok_or(SyncError::BlobInvalid)
-    })?;
-    if dohc_engine_storage::hex_sha256(&bytes) != payload.update_blob_sha256 {
-        return Err(SyncError::BlobInvalid);
-    }
+    let bytes = verified_update_bytes(store, &payload.update_blob_sha256)?;
     if !payload.is_base_state
         && let Err(error) = dohc_engine_collab::Ydoc::validate_update(&bytes)
     {
