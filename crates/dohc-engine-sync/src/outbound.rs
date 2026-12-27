@@ -316,14 +316,7 @@ pub fn journal_moment_append_in_tx(
     }
     let (payload, recorded_at_ms) =
         published_moment_append_payload_in_tx(tx, workspace_id, moment_id)?;
-    let coordinate = crate::journal_local_op_coordinate_in_tx(
-        tx,
-        workspace_id,
-        "moment.append",
-        &payload,
-        recorded_at_ms,
-    )?;
-    mark_export_in_tx(tx, workspace_id, coordinate, payload, recorded_at_ms)?;
+    journal_built_moment_in_tx(tx, workspace_id, payload, recorded_at_ms)?;
     crate::conflict_review::settle_after_local_change_in_tx(tx, workspace_id, moment_id)
 }
 
@@ -364,14 +357,7 @@ pub(crate) fn journal_built_moment_in_tx(
     payload: serde_json::Value,
     recorded_at_ms: i64,
 ) -> Result<(), SyncError> {
-    let coordinate = crate::journal_local_op_coordinate_in_tx(
-        tx,
-        workspace_id,
-        "moment.append",
-        &payload,
-        recorded_at_ms,
-    )?;
-    mark_export_in_tx(tx, workspace_id, coordinate, payload, recorded_at_ms)
+    journal_export_in_tx(tx, workspace_id, payload, recorded_at_ms).map(|_| ())
 }
 
 /// The fork point other devices get for a version. They receive few of a large
@@ -503,14 +489,7 @@ pub(crate) fn journal_moment_append_from_in_tx(
 ) -> Result<(), SyncError> {
     let (payload, recorded_at_ms) =
         moment_payload_in_tx(tx, workspace_id, moment_id, Some(before), unproven)?;
-    let coordinate = crate::journal_local_op_coordinate_in_tx(
-        tx,
-        workspace_id,
-        "moment.append",
-        &payload,
-        recorded_at_ms,
-    )?;
-    mark_export_in_tx(tx, workspace_id, coordinate, payload, recorded_at_ms)
+    journal_built_moment_in_tx(tx, workspace_id, payload, recorded_at_ms)
 }
 
 pub(crate) fn journal_saved_settlement_moment_in_tx(
@@ -519,39 +498,22 @@ pub(crate) fn journal_saved_settlement_moment_in_tx(
     moment: &str,
     before: Option<&PortableBefore>,
 ) -> Result<i64, SyncError> {
-    use rusqlite::OptionalExtension;
-    let prior:Option<i64>=tx.query_row("SELECT origin_seq FROM replication_log WHERE workspace_id=?1 AND op_kind='moment.append' AND imported=0 AND json_extract(payload_json,'$.momentId')=?2 LIMIT 1",params![workspace,moment],|r|r.get(0)).optional().map_err(SyncError::corrupt)?;
+    let prior: Option<i64> = tx
+        .query_row(
+            "SELECT origin_seq FROM replication_log
+             WHERE workspace_id=?1 AND op_kind='moment.append' AND imported=0
+               AND json_extract(payload_json,'$.momentId')=?2 LIMIT 1",
+            params![workspace, moment],
+            |row| row.get(0),
+        )
+        .optional()
+        .map_err(SyncError::corrupt)?;
     if let Some(sequence) = prior {
         return Ok(sequence);
     }
     let (payload, recorded) =
         moment_payload_in_tx(tx, workspace, moment, before, mark_unproven_hosted_authors)?;
-    let coordinate = crate::journal_local_op_coordinate_in_tx(
-        tx,
-        workspace,
-        "moment.append",
-        &payload,
-        recorded,
-    )?;
-    let sequence = coordinate.1;
-    mark_export_in_tx(tx, workspace, coordinate, payload, recorded)?;
-    Ok(sequence)
-}
-
-pub(crate) fn moment_append_payload_from_in_tx(
-    tx: &Transaction<'_>,
-    workspace_id: &str,
-    moment_id: &str,
-    before: &PortableBefore,
-) -> Result<serde_json::Value, SyncError> {
-    moment_payload_in_tx(
-        tx,
-        workspace_id,
-        moment_id,
-        Some(before),
-        mark_unproven_hosted_authors,
-    )
-    .map(|(payload, _)| payload)
+    journal_export_in_tx(tx, workspace, payload, recorded)
 }
 
 pub(crate) fn moment_append_payload_in_tx(
@@ -568,15 +530,21 @@ pub(crate) fn moment_append_payload_in_tx(
     )
 }
 
-fn mark_export_in_tx(
+fn journal_export_in_tx(
     tx: &Transaction<'_>,
     workspace: &str,
-    (origin_id, origin_seq): (String, i64),
     payload: serde_json::Value,
     recorded: i64,
-) -> Result<(), SyncError> {
+) -> Result<i64, SyncError> {
+    let (origin_id, origin_seq) = crate::journal_local_op_coordinate_in_tx(
+        tx,
+        workspace,
+        "moment.append",
+        &payload,
+        recorded,
+    )?;
     if payload.get("attributionUnavailable").is_none() {
-        return Ok(());
+        return Ok(origin_seq);
     }
     let envelope = crate::ReplicationEnvelope {
         workspace_id: workspace.into(),
@@ -590,7 +558,7 @@ fn mark_export_in_tx(
         admitted_author_snapshot: None,
     };
     crate::settlement_publication::refresh_in_tx(tx, &envelope)?;
-    Ok(())
+    Ok(origin_seq)
 }
 
 fn moment_payload_in_tx(
@@ -1062,7 +1030,7 @@ pub fn journal_secret_version_fork_in_tx(
 /// How far below the payload cap payload packing stops.
 ///
 /// The relay re-measures every pushed payload with its own serializer
-/// (`stableJsonStringify`, `services/sync-relay/src/server.ts`), so two
+/// (`stableJsonStringify`, `services/sync-relay/src/relayLogInputs.ts`), so two
 /// implementations decide one byte count. The headroom absorbs any drift
 /// between them — a dependency upgrade or an escaping edge case — which would
 /// otherwise refuse an op the engine had already journaled and wedge the
@@ -1082,12 +1050,6 @@ const PAYLOAD_PACKING_TARGET_BYTES: usize =
 /// splits: `journal_local_op_in_tx` stays the single owner of the payload cap,
 /// and refuses the one row a split cannot help — a row wider than a whole
 /// payload.
-///
-/// `worst_case_fork_snapshot_row_fits` measures that no capped row reaches the
-/// target. A row at every field's ceiling — 512-byte ids and paths
-/// (`MAX_IDENTIFIER_BYTES`) and two 16 KiB metadata fields
-/// (`MAX_METADATA_FIELD_BYTES`), each byte escaped at its worst — makes a
-/// 203,572-byte payload against the 258,048-byte target, 54,476 bytes clear.
 fn pack_fork_rows(
     empty_payload: &serde_json::Value,
     rows: Vec<serde_json::Value>,

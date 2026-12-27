@@ -783,12 +783,10 @@ pub(crate) fn journal_file_version_in_tx(
         LastFileExport::Known(last) => file_version_before_in_tx(tx, key, last.as_ref())?,
         LastFileExport::UnexplainedGap => crate::outbound::PortableBefore::bootstrap(&current),
     };
-    let payload = crate::outbound::moment_append_payload_from_in_tx(
-        tx,
-        &key.workspace_id,
-        moment_id,
-        &before,
-    )?;
+    // Only the blob hashes and kinds matter for this budget. The journal rebuilds
+    // the payload with its author policy and metadata size limit.
+    let mut payload = current;
+    before.apply_to(&mut payload);
     let mut blobs = budget.blobs.clone();
     for (field, kind) in [
         ("payloadBeforeBlobSha256", "payloadBeforeContentKind"),
