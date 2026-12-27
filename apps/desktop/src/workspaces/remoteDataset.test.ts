@@ -130,6 +130,28 @@ function fixture(shareId?: string) {
 }
 
 describe("remote Collection authority", () => {
+  it.each(["caller", "session"])("cancels an in-flight request with its %s", async (source) => {
+    const f = fixture();
+    const caller = new AbortController();
+    const request = f.data.invoke({ ...invocation, signal: caller.signal });
+    const sent = f.relay.mock.calls[0]![2].signal;
+    const reason = new Error("Cancelled");
+    (source === "caller" ? caller : f.controller).abort(reason);
+    expect(sent?.reason).toBe(reason);
+    await expect(request).rejects.toBe(reason);
+  });
+
+  it("sends explicit false and zero page options and keeps the list limit", async () => {
+    const f = fixture();
+    await f.data.list({ includeArchived: false });
+    expect(f.relay.mock.lastCall![1]).toBe("/sync/workspace/datasets?includeArchived=false");
+    f.relay.mockResolvedValueOnce({ datasetId: id(1), entries: [], nextAfter: null });
+    await f.data.pendingAttempts!({ datasetId: id(1), after: 0, limit: 20 });
+    expect(f.relay.mock.lastCall![1]).toMatch(/\/pending-attempts\?after=0&limit=20$/);
+    await expect(f.data.list({ limit: 101 })).rejects.toThrow();
+    expect(f.relay).toHaveBeenCalledTimes(2);
+  });
+
   it("releases a cancelled review's copy only in its original workspace and server session", async () => {
     const f = fixture();
     const attachmentId = Symbol();

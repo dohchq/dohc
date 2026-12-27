@@ -2,10 +2,18 @@ import { mkdtemp, rm } from "node:fs/promises";
 import { join } from "node:path";
 import { tmpdir } from "node:os";
 import { expect, it } from "vitest";
-import { fixture, limits } from "../../../../services/sync-relay/src/datasetTestFixture";
+import {
+  definition,
+  fixture,
+  id,
+  limits,
+  operationSource,
+  owner,
+  revision,
+  schemaSql,
+} from "../../../../services/sync-relay/src/datasetTestFixture";
 import { createSyncRelayHandler } from "../../../../services/sync-relay/src/server";
 import { describeDatasetRevision } from "@dohc/security-contract/dataset-artifacts";
-import type { DatasetDefinition } from "@dohc/security-contract/dataset";
 import { createRemoteDatasetData } from "./remoteDataset";
 import { readDatasetResponse } from "../ipc/readDatasetResponse";
 
@@ -23,83 +31,7 @@ it("manages the authoritative relay Collection through the desktop owner adapter
   });
   const controller = new AbortController();
   try {
-    const id = (n: number) => `00000000-0000-4000-8000-${String(n).padStart(12, "0")}`;
-    const definition: DatasetDefinition = {
-      formatVersion: 1,
-      datasetId: id(1),
-      name: "Registrations",
-      schemaPath: "private/schema.sql",
-      operationsPath: "private/actions.js",
-      tables: [
-        {
-          tableId: id(2),
-          name: "Registrations",
-          sqlName: "registrations",
-          primaryKey: "id",
-          fields: [
-            {
-              fieldId: id(3),
-              name: "ID",
-              sqlColumn: "id",
-              type: "text",
-              required: true,
-              unique: true,
-            },
-            {
-              fieldId: id(4),
-              name: "Name",
-              sqlColumn: "name",
-              type: "text",
-              required: true,
-              unique: false,
-            },
-            {
-              fieldId: id(5),
-              name: "Receipt",
-              sqlColumn: "receipt",
-              type: "attachment",
-              required: false,
-              unique: false,
-            },
-          ],
-        },
-      ],
-      operations: [
-        {
-          operationId: id(6),
-          name: "submit",
-          label: "Submit",
-          tableId: id(2),
-          kind: "create",
-          access: "link",
-          readOnly: false,
-          fieldIds: [id(4), id(5)],
-        },
-        {
-          operationId: id(7),
-          name: "list",
-          label: "List",
-          tableId: id(2),
-          kind: "read",
-          access: "owner",
-          readOnly: true,
-          fieldIds: [id(3), id(4), id(5)],
-        },
-      ],
-    };
-    const schemaSql =
-      "CREATE TABLE registrations(id TEXT PRIMARY KEY NOT NULL,name TEXT NOT NULL,receipt TEXT);";
-    const operationSource = `globalThis.operations={submit(ctx,input){if(!input.name)ctx.refuse('name_required','Enter your name.');ctx.files.attach(input.fileId);ctx.db.execute('INSERT INTO registrations VALUES(?,?,?)',[ctx.requestId,input.name,input.fileId]);return {accepted:true};},list(ctx){return ctx.db.query('SELECT * FROM registrations ORDER BY id');}};`;
-    const revision = describeDatasetRevision({
-      definition,
-      revision: 1,
-      schemaSql,
-      operationSource,
-    });
-    await host.activate(
-      { kind: "named", workspaceId: "w", userId: "owner" },
-      { workspaceId: "w", revision, schemaSql, operationSource },
-    );
+    await host.activate(owner, { workspaceId: "w", revision, schemaSql, operationSource });
     const handler = createSyncRelayHandler({
       storage: f.storage,
       datasetHost: host,
@@ -143,17 +75,12 @@ it("manages the authoritative relay Collection through the desktop owner adapter
         return value;
       },
     });
-    expect((await data.list({})).datasets.map((row) => row.name)).toEqual(["Registrations"]);
+    expect((await data.list({})).datasets.map((row) => row.name)).toEqual(["Requests"]);
     expect((await data.describe(id(1))).datasetId).toBe(id(1));
     const remoteArtifacts = await data.approvedArtifacts(id(1));
     expect(remoteArtifacts.revision).toEqual(revision);
     expect(remoteArtifacts.checkpointSha256).toMatch(/^[a-f0-9]{64}$/);
-    f.storage.tx(() =>
-      f.storage.db
-        .prepare(`INSERT INTO sync_relay_share_grants(grant_id,share_id,principal_kind,principal_user_id,principal_email,access,generation,status,created_at_ms,revoked_at_ms,parent_grant_id)
-      VALUES('helper-grant','s','user','helper',NULL,'view',1,'active',1,NULL,NULL)`)
-        .run(),
-    );
+    f.grantUser("helper-grant", "helper");
     await data.setGrant!({
       action: "setGrant",
       workspaceId: "w",
@@ -162,7 +89,7 @@ it("manages the authoritative relay Collection through the desktop owner adapter
       grant: {
         revision: 1,
         revisionSha256: revision.revisionSha256,
-        operationIds: [id(6)],
+        operationIds: [id(5)],
         discover: true,
       },
     });
@@ -175,7 +102,7 @@ it("manages the authoritative relay Collection through the desktop owner adapter
     expect(access.permissions[0]).toMatchObject({
       kind: "data",
       current: true,
-      metadata: { operationIds: [id(6)] },
+      metadata: { operationIds: [id(5)] },
     });
     await data.setGrant!({
       action: "removeGrant",
@@ -197,7 +124,7 @@ it("manages the authoritative relay Collection through the desktop owner adapter
     const upload = {
       ...pinned,
       action: "upload" as const,
-      fieldId: id(5),
+      fieldId: id(7),
       name: "receipt.png",
       contentType: "image/png",
       bytes,
@@ -207,21 +134,21 @@ it("manages the authoritative relay Collection through the desktop owner adapter
     expect(await data.upload(upload)).toMatchObject({ file, replayed: true });
     const submit = {
       ...pinned,
-      operationId: id(6),
+      operationId: id(5),
       input: { name: "Mom", fileId: file.fileId },
       idempotencyKey: "register",
     };
     expect(await data.invoke(submit)).toMatchObject({ result: { accepted: true }, revision: 1 });
     expect(await data.invoke(submit)).toMatchObject({ replayed: true, revision: 1 });
     expect(
-      await data.invoke({ ...pinned, operationId: id(7), input: {}, idempotencyKey: "read" }),
+      await data.invoke({ ...pinned, operationId: id(6), input: {}, idempotencyKey: "read" }),
     ).toMatchObject({ result: [{ name: "Mom", receipt: file.fileId }] });
     const read = await data.file({ ...pinned, action: "file", fileId: file.fileId });
     expect(read.file).toEqual(file);
     expect(Buffer.from(read.bytes)).toEqual(bytes);
     await expect(
       data.invoke({ ...submit, input: {}, idempotencyKey: "missing" }),
-    ).rejects.toMatchObject({ refusal: { code: "name_required", message: "Enter your name." } });
+    ).rejects.toMatchObject({ refusal: { code: "missing_name", message: "A name is required." } });
     const previous = await data.approvedArtifacts(id(1));
     const renamed = describeDatasetRevision({
       definition: { ...definition, name: "Guests" },
