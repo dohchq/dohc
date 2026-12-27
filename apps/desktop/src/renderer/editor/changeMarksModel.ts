@@ -322,6 +322,7 @@ export function resolveLiveBlockPositions(
     offset += child.nodeSize;
   }
   const claimed = new Set<number>();
+  let unclaimedByAnchor: Map<string, Set<number>> | undefined;
   const resolved: ResolvedBlockChangeMark[] = [];
   for (const mark of marks) {
     if (live.length === mark.afterBlockCount) {
@@ -332,27 +333,30 @@ export function resolveLiveBlockPositions(
         candidate.anchor === mark.textAnchor
       ) {
         claimed.add(mark.afterIndex);
+        unclaimedByAnchor?.get(`${candidate.type}\0${candidate.anchor}`)?.delete(mark.afterIndex);
         resolved.push({ mark, pos: candidate.pos });
         continue;
       }
     }
     if (!mark.textAnchor) continue;
-    let match = -1;
-    let ambiguous = false;
-    for (let i = 0; i < live.length; i += 1) {
-      if (claimed.has(i)) continue;
-      if (live[i]!.type === mark.nodeType && live[i]!.anchor === mark.textAnchor) {
-        if (match >= 0) {
-          ambiguous = true;
-          break;
-        }
-        match = i;
+    // Index only on fallback. A later direct claim can make a duplicate unique.
+    if (!unclaimedByAnchor) {
+      unclaimedByAnchor = new Map();
+      for (let i = 0; i < live.length; i += 1) {
+        const { type, anchor } = live[i]!;
+        if (!anchor || claimed.has(i)) continue;
+        const key = `${type}\0${anchor}`;
+        const matches = unclaimedByAnchor.get(key);
+        if (matches) matches.add(i);
+        else unclaimedByAnchor.set(key, new Set([i]));
       }
     }
-    if (!ambiguous && match >= 0) {
-      claimed.add(match);
-      resolved.push({ mark, pos: live[match]!.pos });
-    }
+    const matches = unclaimedByAnchor.get(`${mark.nodeType}\0${mark.textAnchor}`);
+    if (matches?.size !== 1) continue;
+    const [match] = matches;
+    matches.delete(match);
+    claimed.add(match);
+    resolved.push({ mark, pos: live[match]!.pos });
   }
   return resolved;
 }
