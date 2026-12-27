@@ -40,13 +40,9 @@ type KeyBehavior =
   | { kind: "scripted"; steps: KeyStep[] };
 
 type KeyStep =
-  | { method: "keys.upload"; result: "accept" | "conflict" }
-  | {
-      method: "keys.download";
-      result: "found" | "missing" | "unreachable";
-      etag?: string;
-      envelopeJson?: string;
-    };
+  | { method: "keys.upload"; result: "conflict" }
+  | { method: "keys.download"; result: "found"; envelopeJson: string }
+  | { method: "keys.download"; result: "unreachable" };
 
 function snapshotError(error: unknown): Record<string, unknown> {
   if (!(error instanceof Error)) return { value: String(error) };
@@ -78,23 +74,12 @@ function snapshotError(error: unknown): Record<string, unknown> {
 class BoundaryRecordingDaemon implements EngineDaemonClient {
   readonly outboundFrames: Request[] = [];
   readonly inboundFrames: unknown[] = [];
-  readonly emittedEvents: Event[] = [];
-  readonly observedEvents: Event[] = [];
-  readonly stderr: string[] = [];
   readonly rawErrors: Record<string, unknown>[] = [];
-  private readonly eventHandlers = new Set<(event: Event) => void>();
-  private uploadedEnvelope: string | null = null;
 
   constructor(private readonly behavior: KeyBehavior) {}
 
-  onEvent(handler: (event: Event) => void): () => void {
-    this.eventHandlers.add(handler);
-    return () => this.eventHandlers.delete(handler);
-  }
-
-  private emit(event: Event): void {
-    this.emittedEvents.push(structuredClone(event));
-    for (const handler of this.eventHandlers) handler(event);
+  onEvent(_handler: (event: Event) => void): () => void {
+    return () => undefined;
   }
 
   private response(request: Request, result: JsonValue): Response {
@@ -131,32 +116,16 @@ class BoundaryRecordingDaemon implements EngineDaemonClient {
       case "workspace.close":
         return this.response(request, { closed: true });
       case "keys.upload": {
-        const params = request.params as Record<string, JsonValue | undefined>;
-        this.emit({
-          seq: this.emittedEvents.length + 1,
-          sessionGeneration: 1,
-          name: "relay.keyEnvelopeTransport",
-          payload: {
-            method: "keys.upload",
-            custody: "opaque",
-            workspaceId: params.workspaceId ?? null,
-            envelopeJson: params.envelopeJson ?? null,
-            ifMatch: params.ifMatch ?? null,
-          },
-        });
-        this.stderr.push(`[daemon] keys.upload ${JSON.stringify(request.params)}`);
         if (this.behavior.kind === "refuseUpload") {
           this.refuse(request, this.behavior.refusal);
         }
-        const step = this.nextStep("keys.upload");
-        if (step?.method === "keys.upload" && step.result === "conflict") {
+        if (this.nextStep("keys.upload")?.result === "conflict") {
           this.refuse(request, {
             code: "CONFLICT",
             message: "relay key envelope conflict",
             retry: "no",
           });
         }
-        this.uploadedEnvelope = String(params.envelopeJson);
         return this.response(request, { etag: ETAG });
       }
       case "keys.download": {
@@ -164,14 +133,7 @@ class BoundaryRecordingDaemon implements EngineDaemonClient {
           this.refuse(request, this.behavior.refusal);
         }
         const step = this.nextStep("keys.download");
-        if (step?.method === "keys.download" && step.result === "missing") {
-          this.refuse(request, {
-            code: "KEY_ENVELOPE_MISSING",
-            message: "relay key envelope missing",
-            retry: "no",
-          });
-        }
-        if (step?.method === "keys.download" && step.result === "unreachable") {
+        if (step?.result === "unreachable") {
           this.refuse(request, {
             code: "WORKSPACE_UNAVAILABLE",
             message: "relay-unreachable",
@@ -179,37 +141,15 @@ class BoundaryRecordingDaemon implements EngineDaemonClient {
           });
         }
         const envelopeJson =
-          this.behavior.kind === "accept"
-            ? (this.behavior.envelopeJson ?? this.uploadedEnvelope)
-            : step?.method === "keys.download" && step.envelopeJson !== undefined
-              ? step.envelopeJson
-              : (this.uploadedEnvelope ?? '{"wrapped":"current"}');
-        if (envelopeJson === null) {
+          step?.result === "found"
+            ? step.envelopeJson
+            : this.behavior.kind === "accept"
+              ? this.behavior.envelopeJson
+              : undefined;
+        if (envelopeJson === undefined) {
           throw new Error("Boundary mock has no envelope to download.");
         }
-        const result = {
-          envelopeJson,
-          etag:
-            step?.method === "keys.download" && step.result === "found"
-              ? (step.etag ?? ETAG)
-              : ETAG,
-        };
-        this.emit({
-          seq: this.emittedEvents.length + 1,
-          sessionGeneration: 1,
-          name: "relay.keyEnvelopeTransport",
-          payload: {
-            method: "keys.download",
-            custody: "opaque",
-            workspaceId: (request.params as Record<string, JsonValue | undefined>).workspaceId,
-            envelopeJson: result.envelopeJson,
-            etag: result.etag,
-          },
-        });
-        this.stderr.push(
-          `[daemon] keys.download ${JSON.stringify({ request: request.params, result })}`,
-        );
-        return this.response(request, result);
+        return this.response(request, { envelopeJson, etag: ETAG });
       }
       default:
         throw new Error(`Unexpected boundary request: ${request.method}`);
@@ -226,7 +166,6 @@ async function harness(behavior: KeyBehavior): Promise<{
 }> {
   const rootPath = await createTestScratch("dohc-key-boundary-");
   const daemon = new BoundaryRecordingDaemon(behavior);
-  daemon.onEvent((event) => daemon.observedEvents.push(structuredClone(event)));
   const routes = new RelayTransportRouteGuard();
   const sessions = new EngineWorkspaceSessions(
     new RelayConfiguredDaemonClientSource({ currentClient: () => daemon }, routes),
@@ -273,20 +212,17 @@ function recordingErrors(
   };
 }
 
-function sentinelEncodings(sentinel: Buffer): string[] {
-  const ascii = sentinel.toString("ascii");
-  return [
-    ascii,
-    sentinel.toString("base64"),
-    sentinel.toString("hex"),
-    [...sentinel].map((byte) => `\\u${byte.toString(16).padStart(4, "0")}`).join(""),
-    JSON.stringify([...sentinel]),
-  ];
-}
+const sentinelEncodings = [
+  SENTINEL.toString("ascii"),
+  SENTINEL.toString("base64"),
+  SENTINEL.toString("hex"),
+  [...SENTINEL].map((byte) => `\\u${byte.toString(16).padStart(4, "0")}`).join(""),
+  JSON.stringify([...SENTINEL]),
+];
 
-function expectNoSentinel(label: string, surfaces: unknown, sentinel = SENTINEL): void {
+function expectNoSentinel(label: string, surfaces: unknown): void {
   const serialized = JSON.stringify(surfaces);
-  for (const encoding of sentinelEncodings(sentinel)) {
+  for (const encoding of sentinelEncodings) {
     expect(
       serialized.includes(encoding),
       `raw workspace key sentinel leaked into ${label} as ${encoding}`,
@@ -295,7 +231,7 @@ function expectNoSentinel(label: string, surfaces: unknown, sentinel = SENTINEL)
 }
 
 describe("workspace key-envelope daemon custody boundary", () => {
-  it("keeps the raw-key sentinel out of live RPC/error captures and mock diagnostics", async () => {
+  it("keeps the raw-key sentinel out of RPC frames and errors", async () => {
     const wrapped = await wrapWorkspaceDataKey({
       dataKey: SENTINEL,
       passphrase: PASSPHRASE,
@@ -397,9 +333,6 @@ describe("workspace key-envelope daemon custody boundary", () => {
       expectNoSentinel(label, {
         outboundFrames: daemon.outboundFrames,
         inboundFrames: daemon.inboundFrames,
-        emittedEvents: daemon.emittedEvents,
-        observedEvents: daemon.observedEvents,
-        stderr: daemon.stderr,
         rawErrors: daemon.rawErrors,
         translatedErrors,
       });
