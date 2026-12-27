@@ -49,7 +49,8 @@ const UNLOAD_COPY: Record<
 };
 
 // The next beforeunload consumes the pending reload, quit or update. Remember
-// the exact action so confirmation can resume it. Clear failed attempts.
+// the exact action so confirmation can resume it. A failed reload or install
+// clears its own pending attempt.
 type PendingUnload = {
   kind: "reload" | "update" | "quit";
   // Re-runs the blocked action. Resolves true when the action was accepted
