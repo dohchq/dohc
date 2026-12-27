@@ -1,35 +1,22 @@
 import { describe, expect, it } from "vitest";
-import type {
-  ListedGrant,
-  ListedLink,
-  RosterListing,
-} from "@dohc/automation-executor/roster-listing";
+import type { ListedGrant, RosterListing } from "@dohc/automation-executor/roster-listing";
 import { sharedByListing } from "./notSentWhileOpen";
 
 describe("whether a listing shares a note", () => {
-  const link = (
-    selector: { paths: string[]; versionId: string | null },
-    over: { status?: "active" | "revoked"; ended?: boolean } = {},
-  ): ListedLink => ({
-    grant: {
-      granterUserId: "owner",
-      granterEmail: null,
-      subjectName: null,
-      sharerName: null,
-      shareId: "share",
-      grantId: "grant",
-      generation: 1,
-      status: over.status ?? "active",
-      recipientUserId: null,
-      recipientEmail: null,
-      selector,
-      access: "view",
-    },
-    ended: over.ended ?? false,
-    automationsGeneration: null,
-  });
-  const granted = (...grants: ListedGrant[]): RosterListing => ({
-    grants,
+  const grant = {
+    granterUserId: "owner",
+    granterEmail: null,
+    subjectName: null,
+    sharerName: null,
+    shareId: "share",
+    grantId: "grant",
+    generation: 1,
+    status: "active",
+    recipientUserId: null,
+    recipientEmail: "friend@example.com",
+  } as const;
+  const granted = (entry: ListedGrant): RosterListing => ({
+    grants: [entry],
     links: [],
     formerGrants: [],
     endedGrants: [],
@@ -37,14 +24,11 @@ describe("whether a listing shares a note", () => {
   const named = (
     selector: { paths: string[]; versionId: string | null },
     status: "active" | "revoked" = "active",
-  ): RosterListing =>
-    granted({ ...link(selector, { status }).grant, recipientEmail: "friend@example.com" });
+  ): RosterListing => granted({ ...grant, status, selector, access: "view" });
 
   it("counts a person's canvas share for the lists it still includes", () => {
-    const { grant } = link({ paths: ["canvas-1"], versionId: null });
     const canvas = granted({
       ...grant,
-      recipientEmail: "friend@example.com",
       selector: { paths: ["canvas-1"], versionId: null, collections: ["Tasks", "Contacts"] },
       endedCollections: ["Contacts"],
       access: "view",
@@ -59,10 +43,8 @@ describe("whether a listing shares a note", () => {
       sharedByListing(named({ paths: ["notes"], versionId: null }, "revoked"), "notes/a.md"),
     ).toBe(false);
     expect(sharedByListing(named({ paths: ["notes"], versionId: "v1" }), "notes/a.md")).toBe(false);
-    const { grant } = link({ paths: ["notes"], versionId: null });
     const group = granted({
       ...grant,
-      recipientEmail: "friend@example.com",
       selector: { kind: "group", channelWireId: "channel", paths: ["notes"], versionId: null },
       access: "read-write",
       fileScope: "served",
