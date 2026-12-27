@@ -72,6 +72,8 @@ function stubHome(asked: Asked[], threads: WaitingAgentQuestions["waiting"] = []
     });
   const desktop = {
     platform: "win32",
+    describeWorkReferences: vi.fn<() => Promise<unknown>>(),
+    dataset: vi.fn<(input: { action: string }) => Promise<unknown>>(),
     listOpenQuestions: vi.fn(async (): Promise<ListOpenQuestionsResult> => ({
       truncated: false,
       questions: asked
@@ -221,6 +223,258 @@ it("shows nothing while nothing waits", async () => {
   await waitFor(() => expect(desktop.readWaitingAgentQuestions).toHaveBeenCalled());
   await act(async () => undefined);
   expect(screen.queryByTestId("needs-you-count")).toBeNull();
+});
+
+const TEA = "A".repeat(43);
+const DINNER = "B".repeat(43);
+const booking = { ...NAME, body: `Keep the tea ceremony? @[work:${TEA}]` };
+const cancellation =
+  "Cancel by 12 May at noon for a full refund. Later changes are non-refundable.";
+const tea = {
+  id: "tea",
+  version: 2,
+  values: {
+    id: "tea",
+    title: "Camellia Flower",
+    date: "2027-05-14",
+    time: "12:00–12:45",
+    status: "Confirmed",
+    cancellation,
+    secret: "Private note",
+  },
+};
+const bookingRead = {
+  kind: "description",
+  dataset: {
+    datasetId: "trip",
+    name: "Kyoto",
+    revision: 4,
+    revisionSha256: "f".repeat(64),
+    tables: [
+      {
+        tableId: "bookings",
+        name: "Bookings",
+        primaryKeyFieldId: "id",
+        fields: Object.keys(tea.values).map((fieldId) => ({
+          fieldId,
+          name: fieldId,
+          type: "text",
+          ...(fieldId === "id" ? { generated: "record-id" } : {}),
+        })),
+      },
+    ],
+    operations: [
+      {
+        tableId: "bookings",
+        operationId: "list",
+        kind: "read",
+        readOnly: true,
+        fieldIds: ["id", "title", "date", "time", "status", "cancellation"],
+      },
+    ],
+  },
+};
+function stubBookings(questions = [booking]) {
+  const home = stubHome(questions);
+  home.desktop.describeWorkReferences.mockResolvedValue({
+    links: [
+      {
+        reference: TEA,
+        kind: "data",
+        label: "Bookings",
+        open: {
+          to: "data",
+          datasetId: "trip",
+          datasetPath: "Bookings/dataset.json",
+          tableId: "bookings",
+          recordId: "tea",
+        },
+      },
+    ],
+  });
+  home.desktop.dataset.mockImplementation(async ({ action }) =>
+    action === "describe"
+      ? bookingRead
+      : {
+          kind: "invoked",
+          result: { rows: [tea], nextCursor: null },
+        },
+  );
+  return home;
+}
+
+it("checks only the chosen Room link in place, keeping the source out of the draft and reply", async () => {
+  const { desktop } = stubBookings([
+    { ...booking, body: `${booking.body} Or dinner @[work:${DINNER}]?` },
+  ]);
+  show();
+  const list = await openList();
+  const answer = await list.findByTestId<HTMLTextAreaElement>("needs-you-answer");
+  expect(document.activeElement).toBe(answer);
+  fireEvent.change(answer, { target: { value: "Keep tea" } });
+  const details = list.getByRole("button", { name: "Details 1" });
+  expect(desktop.describeWorkReferences).not.toHaveBeenCalled();
+  fireEvent.click(details);
+  await list.findByText("Camellia Flower");
+  expect(desktop.describeWorkReferences).toHaveBeenCalledExactlyOnceWith({
+    workspaceId: "home",
+    references: [TEA],
+  });
+  expect(desktop.dataset).toHaveBeenCalledTimes(2);
+  expect(desktop.dataset).toHaveBeenLastCalledWith(
+    expect.objectContaining({
+      workspaceId: "home",
+      action: "invoke",
+      operationId: "list",
+      expectedDatasetId: "trip",
+      input: { limit: 1, filters: [{ fieldId: "id", value: "tea" }] },
+    }),
+  );
+  for (const text of ["12:00–12:45", "Confirmed", cancellation])
+    expect(list.getByText(text)).toBeTruthy();
+  expect(list.queryByText("Private note")).toBeNull();
+  expect(JSON.stringify(Object.values(localStorage))).not.toContain("Camellia");
+  fireEvent.click(list.getByRole("button", { name: "Details 2" }));
+  await list.findByText("Unavailable");
+  expect(list.queryByText("Camellia Flower")).toBeNull();
+  expect(details.getAttribute("aria-expanded")).toBe("false");
+  expect(desktop.dataset).toHaveBeenCalledTimes(2);
+  expect(answer.value).toBe("Keep tea");
+  fireEvent.click(list.getByTestId("needs-you-send"));
+  await list.findByText("All clear");
+  expect(desktop.sendChatMessage).toHaveBeenCalledExactlyOnceWith({
+    workspaceId: "home",
+    threadId: "t",
+    parentMessageId: "name",
+    body: "Keep tea",
+    resolves: [{ messageId: "name" }],
+  });
+  for (const move of Object.values(went)) expect(move).not.toHaveBeenCalled();
+});
+
+it("retires the linked record on refresh, including when access is refused or the record is gone", async () => {
+  const { desktop, changed } = stubBookings();
+  show();
+  const list = await openList();
+  const answer = await list.findByTestId<HTMLTextAreaElement>("needs-you-answer");
+  fireEvent.change(answer, { target: { value: "Checking" } });
+  const details = list.getByRole("button", { name: "Details" });
+  fireEvent.click(details);
+  await list.findByText("Confirmed");
+  const refresh = deferred<unknown>();
+  desktop.dataset.mockReturnValueOnce(refresh.promise);
+  await changed({ paths: ["Bookings/dataset.json"] });
+  await waitFor(() => expect(list.queryByText("Confirmed")).toBeNull());
+  refresh.reject(new Error("Permission denied: private detail"));
+  await list.findByText("Unavailable");
+  expect(list.queryByText(/private detail/u)).toBeNull();
+  fireEvent.click(details);
+  expect(list.queryByRole("region", { name: "Linked work" })).toBeNull();
+  desktop.dataset.mockResolvedValueOnce(bookingRead).mockResolvedValueOnce({
+    kind: "invoked",
+    result: { rows: [], nextCursor: null },
+  });
+  fireEvent.click(details);
+  await list.findByText("Unavailable");
+  expect(list.queryByText("Camellia Flower")).toBeNull();
+  expect(answer.value).toBe("Checking");
+  expect(answer.isConnected).toBe(true);
+});
+
+it("drops an old result after Skip, even when the next question mentions the same source", async () => {
+  const { desktop } = stubBookings([{ ...STOCK, body: booking.body }, booking]);
+  const pending = deferred<unknown>();
+  desktop.dataset.mockResolvedValueOnce(bookingRead).mockReturnValueOnce(pending.promise);
+  show();
+  const list = await openList();
+  fireEvent.click(await list.findByRole("button", { name: "Details" }));
+  await waitFor(() => expect(desktop.dataset).toHaveBeenCalledTimes(2));
+  fireEvent.click(list.getByTestId("needs-you-skip"));
+  await list.findByTestId("needs-you-answer");
+  await act(async () =>
+    pending.resolve({ kind: "invoked", result: { rows: [tea], nextCursor: null } }),
+  );
+  expect(list.queryByText("Camellia Flower")).toBeNull();
+  expect(list.getByRole("button", { name: "Details" }).getAttribute("aria-expanded")).toBe("false");
+  expect(desktop.describeWorkReferences).toHaveBeenCalledTimes(1);
+});
+
+it("retires evidence when the shown workspace changes and never reads the old link there", async () => {
+  const { desktop } = stubBookings();
+  const view = show();
+  const list = await openList();
+  fireEvent.click(await list.findByRole("button", { name: "Details" }));
+  await list.findByText("Confirmed");
+  view.rerender(
+    <WorkspaceSessionProvider workspaceId="away">
+      <List />
+    </WorkspaceSessionProvider>,
+  );
+  await list.findByTestId("needs-you-answer");
+  expect(list.queryByText("Confirmed")).toBeNull();
+  expect(list.queryByRole("button", { name: "Details" })).toBeNull();
+  expect(desktop.describeWorkReferences).toHaveBeenCalledTimes(1);
+});
+
+it("withdraws the details if the question list no longer verifies this home", async () => {
+  const { desktop, changed } = stubBookings();
+  show();
+  const list = await openList();
+  fireEvent.click(await list.findByRole("button", { name: "Details" }));
+  await list.findByText("Confirmed");
+  desktop.listOpenQuestions.mockResolvedValue({
+    truncated: false,
+    questions: [
+      {
+        workspaceId: "away",
+        threadId: "t",
+        messageId: booking.id,
+        askedAtMs: 2,
+        channelId: "room",
+        lane: "chat",
+      },
+    ],
+  });
+  await changed({ chatChanged: true });
+  await list.findByTestId("needs-you-sources-failed");
+  expect(list.queryByText("Confirmed")).toBeNull();
+  expect(list.queryByRole("button", { name: "Details" })).toBeNull();
+  expect(desktop.describeWorkReferences).toHaveBeenCalledTimes(1);
+});
+
+it.each([
+  { datasetId: "other" },
+  { operations: [{ ...bookingRead.dataset.operations[0], readOnly: false }] },
+  { operations: [{ ...bookingRead.dataset.operations[0], fieldIds: ["title"] }] },
+])(
+  "never invokes a different list or an operation that cannot read this record (%#)",
+  async (change) => {
+    const { desktop } = stubBookings();
+    desktop.dataset.mockResolvedValue({
+      ...bookingRead,
+      dataset: { ...bookingRead.dataset, ...change },
+    });
+    show();
+    const list = await openList();
+    fireEvent.click(await list.findByRole("button", { name: "Details" }));
+    await list.findByText("Unavailable");
+    expect(desktop.dataset).toHaveBeenCalledTimes(1);
+  },
+);
+
+it("leaves code examples and T3 Code text alone, even when they contain a work token", async () => {
+  const { desktop } = stubHome([{ ...NAME, body: `Example: \`@[work:${TEA}]\`` }], [branch]);
+  desktop.readCanvasThread.mockResolvedValue({
+    messages: [{ id: "last", author: "agent", text: booking.body, truncated: false }],
+  });
+  show();
+  const list = await openList();
+  await list.findByTestId("needs-you-answer");
+  expect(list.queryByRole("button", { name: "Details" })).toBeNull();
+  fireEvent.click(list.getByTestId("needs-you-skip"));
+  expect((await list.findByTestId("needs-you-before")).textContent).toBe(booking.body);
+  expect(list.queryByRole("button", { name: "Details" })).toBeNull();
+  expect(desktop.describeWorkReferences).not.toHaveBeenCalled();
 });
 
 it("takes one answer after another from chats and T3 Code, and never moves the canvas itself", async () => {

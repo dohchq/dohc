@@ -1,7 +1,10 @@
 import { chatWords, noticesWords, relativeTime } from "@dohc/interface-words/notices";
-import { extractChatFileReferences } from "@dohc/workspace-contracts/chat-mentions";
+import {
+  extractChatFileReferences,
+  extractChatWorkReferenceTokens,
+} from "@dohc/workspace-contracts/chat-mentions";
 import { answerPlace } from "@dohc/workspace-contracts/conversation";
-import { ExternalLink } from "lucide-react";
+import { ChevronDown, ExternalLink, Link2 } from "lucide-react";
 import {
   createContext,
   useCallback,
@@ -9,6 +12,7 @@ import {
   useEffect,
   useId,
   useLayoutEffect,
+  useMemo,
   useRef,
   useState,
   useSyncExternalStore,
@@ -30,8 +34,9 @@ import { chatAuthorLabel } from "../../workbench/chatMessages";
 import { showMessage } from "../../workbench/chatsOnScreen";
 import { changeFileOf, DecisionStatus } from "../../workbench/ChatPosts";
 import { WorkStatus } from "../../workbench/WorkCard";
+import { WorkRefDisclosure, WorkRefPeekBody } from "../../workbench/workReferences";
 import { useWorkspaceQuery } from "../../workspace/useWorkspaceQuery";
-import { useWorkspaceSession } from "../../workspace/workspaceSession";
+import { useShownWorkspaceId, useWorkspaceSession } from "../../workspace/workspaceSession";
 import type { NeedsYouHome, NeedsYouStore } from "./NeedsYou";
 import type { ChatDraft } from "./needsYouDrafts";
 import type { ChatQuestion, ThreadQuestion } from "./needsYouStack";
@@ -53,11 +58,12 @@ type Answer = { chosenOption?: string; files?: ReturnType<typeof extractChatFile
 /** A message that asked for a decision, answered where the Room would answer it. */
 export function ChatQuestionCard({
   question,
+  chatRevision,
   ended,
   home,
   store,
   holdsFocus,
-}: CardProps<ChatQuestion>) {
+}: CardProps<ChatQuestion> & { chatRevision: number | null }) {
   const { workspaceId } = home;
   const { id, threadId, messageId } = question;
   const { drafts, sends, stack } = store;
@@ -69,9 +75,12 @@ export function ChatQuestionCard({
         bridge().listChatMessages({ workspaceId, threadId }),
         bridge().listChatThreadDecisions({ workspaceId, threadId }),
       ]);
-      const message = messages.find((each) => each.id === messageId);
-      const decision = decisions.find((each) => each.messageId === messageId);
-      if (!message || !decision) throw new Error("The question is no longer in its chat.");
+      const message = messages.find((each) => each.id === messageId && each.threadId === threadId);
+      const decision = decisions.find(
+        (each) => each.messageId === messageId && each.threadId === threadId,
+      );
+      if (!message || message.deletedAtMs !== undefined || !decision)
+        throw new Error("The question is no longer in its chat.");
       const parents = new Map(messages.map((each) => [each.id, each.parentMessageId ?? null]));
       return { message, decision, parents };
     },
@@ -159,6 +168,14 @@ export function ChatQuestionCard({
   const answerWritten = (body: string) => answer(body, { files: extractChatFileReferences(body) });
 
   const canvas = home.canvasOf({ channelId: question.channelId });
+  const openInRoom =
+    canvas &&
+    question.channelId &&
+    !ended &&
+    !draft.posted &&
+    asked?.decision.state === "open" &&
+    read.error === null &&
+    !read.pending;
   const options = asked?.decision.options?.length ?? 0;
   // A Room applies the change and answers with it. Words alone would mark it answered and change nothing.
   const change = !answered && asked !== undefined && changeFileOf(asked.message) !== undefined;
@@ -188,12 +205,10 @@ export function ChatQuestionCard({
     >
       {asked ? (
         <>
-          <ChatMarkdown
-            body={asked.message.body}
-            candidates={NOBODY}
-            attachments={asked.message.attachments}
-            testId="needs-you-question"
-            onOpenPath={home.openPath}
+          <QuestionText
+            message={asked.message}
+            home={home}
+            revision={openInRoom ? chatRevision : null}
           />
           {asked.message.work && <WorkStatus testIdPrefix="needs-you" work={asked.message.work} />}
           {answered ? (
@@ -269,6 +284,94 @@ export function ChatQuestionCard({
         <Loading />
       )}
     </Card>
+  );
+}
+
+/** The question's own work chips disclose one source here. Only the open chip reads anything. */
+function QuestionText({
+  message,
+  home,
+  revision,
+}: {
+  message: ChatMessageRecord;
+  home: NeedsYouHome;
+  revision: number | null;
+}) {
+  const workspaceId = useShownWorkspaceId();
+  const behind = useContext(CardBehind);
+  const text = (
+    <ChatMarkdown
+      body={message.body}
+      candidates={NOBODY}
+      attachments={message.attachments}
+      testId="needs-you-question"
+      onOpenPath={home.openPath}
+    />
+  );
+  if (
+    behind ||
+    revision === null ||
+    workspaceId !== home.workspaceId ||
+    !message.body.includes("@[work:")
+  )
+    return text;
+  return (
+    <QuestionLinks workspaceId={workspaceId} body={message.body} revision={revision}>
+      {text}
+    </QuestionLinks>
+  );
+}
+
+function QuestionLinks({
+  workspaceId,
+  body,
+  revision,
+  children,
+}: {
+  workspaceId: string;
+  body: string;
+  revision: number;
+  children: ReactNode;
+}) {
+  const id = useId();
+  const [selected, select] = useState<string | null>(null);
+  const references = useMemo(
+    () => [...new Set(extractChatWorkReferenceTokens(body).map((token) => token.reference))],
+    [body],
+  );
+  function disclose(reference: string) {
+    const expanded = reference === selected;
+    const number = references.indexOf(reference) + 1;
+    return (
+      <button
+        type="button"
+        className="cv-needs-link"
+        aria-expanded={expanded}
+        aria-controls={expanded ? id : undefined}
+        onClick={() => select(expanded ? null : reference)}
+      >
+        <Link2 size={13} aria-hidden />
+        {references.length > 1 ? `Details ${number}` : "Details"}
+        <ChevronDown size={12} aria-hidden />
+      </button>
+    );
+  }
+  return (
+    <>
+      <WorkRefDisclosure.Provider value={disclose}>{children}</WorkRefDisclosure.Provider>
+      {selected && references.includes(selected) && (
+        <div
+          key={selected}
+          id={id}
+          className="cv-needs-details"
+          role="region"
+          aria-label="Linked work"
+          aria-live="polite"
+        >
+          <WorkRefPeekBody key={revision} inline workspaceId={workspaceId} reference={selected} />
+        </div>
+      )}
+    </>
   );
 }
 

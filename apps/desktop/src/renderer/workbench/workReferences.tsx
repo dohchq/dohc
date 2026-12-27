@@ -7,6 +7,7 @@ import {
   useMemo,
   useRef,
   useSyncExternalStore,
+  type ReactNode,
 } from "react";
 import { extractChatWorkReferenceTokens } from "@dohc/workspace-contracts/chat-mentions";
 import { fileDisplayName, fileKindForPath } from "@dohc/workspace-contracts/kinds";
@@ -17,10 +18,15 @@ import { isTransientPeekReadError } from "../../ipc/errorWords";
 import { bridge } from "../bridge";
 import { basenameOf, dirnameOf } from "../path";
 import {
+  display,
   isGeneratedRecordIdField,
   parsePage,
+  supportsInput,
   transactionalDescription,
+  type TransactionalField,
+  type TransactionalRow,
 } from "../transactionalCollectionModel";
+import { recordTitle } from "../transactionalVisualQueries";
 import { KindGlyph, ObjectGlyph, type ObjectKind } from "../ui/KindGlyph";
 import { PeekCard } from "../ui/PeekCard";
 import { Ref } from "../ui/Ref";
@@ -63,6 +69,8 @@ export interface WorkReferenceLinks {
 }
 
 export const WorkReferences = createContext<WorkReferenceLinks | null>(null);
+// A question can show a link where it was mentioned, without opening a widget or warming the Room's cache.
+export const WorkRefDisclosure = createContext<((reference: string) => ReactNode) | null>(null);
 
 // A chat or file can be renamed or deleted after its link was read, so a link
 // shown again after this long is read again.
@@ -253,6 +261,7 @@ const PEEKABLE_KINDS = new Set<NonNullable<WorkReferenceView["kind"]>>([
 
 type WorkRefPeekData =
   | { status: "unavailable" }
+  | { status: "label"; title: string }
   | { status: "file"; title: string; subtitle: string; excerpt: string; path: string }
   | {
       status: "record";
@@ -265,24 +274,46 @@ type WorkRefPeekData =
   | { status: "dataCollection"; name: string; folder: string; fieldNames: string[] }
   | { status: "app"; title: string; origin: string; folder: string; collections: string[] };
 
-function WorkRefPeekBody(props: {
-  workspaceId: string;
-  reference: string;
-  links: WorkReferenceLinks;
-}) {
+// The expanded record can show long conditions and fields beyond the three in a hover summary.
+function expandedRecord(visibleFields: TransactionalField[], row: TransactionalRow) {
+  const title = recordTitle(row, visibleFields);
+  const titleField = visibleFields.find(
+    (field) => field.type === "text" && row.values[field.fieldId] === title,
+  );
+  const fields: PeekFieldRow[] = [];
+  for (const field of visibleFields) {
+    if (field === titleField || !supportsInput(field)) continue;
+    const raw = row.values[field.fieldId];
+    const value = typeof raw === "boolean" ? (raw ? "Yes" : "No") : display(raw);
+    if (value.trim()) fields.push({ label: field.name, value });
+  }
+  return { name: title ?? "Record", fields };
+}
+
+export function WorkRefPeekBody(
+  props: {
+    workspaceId: string;
+    reference: string;
+  } & ({ links: WorkReferenceLinks; inline?: false } | { inline: true; links?: never }),
+) {
   const { workspaceId, reference, links } = props;
   const session = useWorkspaceSession();
   const reopenKey = useReopenKey(workspaceId);
-  const queryKey = JSON.stringify([workspaceId, links.scope, reopenKey, reference]);
+  const queryKey = JSON.stringify([workspaceId, links?.scope, reopenKey, reference]);
   const query = useWorkspaceQuery<WorkRefPeekData>(session, {
     key: queryKey,
     load: async (signal) => {
-      const fresh = await links.describeOne(reference);
+      const fresh = links
+        ? await links.describeOne(reference)
+        : (
+            await bridge().describeWorkReferences({ workspaceId, references: [reference] })
+          ).links.find((view) => view.reference === reference);
       if (signal.aborted || !fresh || fresh.kind === null || !fresh.open) {
         return { status: "unavailable" };
       }
       if (fresh.kind === "file" || fresh.kind === "record") {
-        const path = fresh.label;
+        if (fresh.open.to !== "file") return { status: "unavailable" };
+        const path = fresh.open.path;
         const folder = dirnameOf(path);
         const fileKind = fileKindForPath(path);
         const fallback = fileDisplayName(path);
@@ -291,7 +322,7 @@ function WorkRefPeekBody(props: {
           return { status: "file", title: fallback, subtitle, excerpt: "", path };
         }
         const isRecord =
-          fresh.kind === "record" || (folder !== "" && links.isCollectionFolder(folder));
+          fresh.kind === "record" || (folder !== "" && links?.isCollectionFolder(folder));
         const [read, collection] = await Promise.all([
           bridge().readWorkspaceText({
             workspaceId,
@@ -302,7 +333,7 @@ function WorkRefPeekBody(props: {
             ? bridge()
                 .getCollection({ workspaceId, collectionPath: folder })
                 .catch((error: unknown) => {
-                  if (isTransientPeekReadError(error)) throw error;
+                  if (props.inline || isTransientPeekReadError(error)) throw error;
                   return null;
                 })
             : Promise.resolve(null),
@@ -321,7 +352,8 @@ function WorkRefPeekBody(props: {
         return { status: "record", name: title, collectionName, fields, excerpt };
       }
       if (fresh.kind === "app") {
-        const folder = fresh.open.to === "app" ? fresh.open.path : fresh.label;
+        if (fresh.open.to !== "app") return { status: "unavailable" };
+        const folder = fresh.open.path;
         const site = await bridge().getSitePackage({
           workspaceId,
           path: folder,
@@ -345,7 +377,12 @@ function WorkRefPeekBody(props: {
           expectedDatasetId: datasetId,
           action: "describe",
         });
-        if (signal.aborted || described.kind !== "description" || described.dataset.archived)
+        if (
+          signal.aborted ||
+          described.kind !== "description" ||
+          described.dataset.archived ||
+          described.dataset.datasetId !== datasetId
+        )
           return { status: "unavailable" };
         const model = transactionalDescription(described.dataset);
         const table = model.tables.find((candidate) => candidate.tableId === tableId);
@@ -369,6 +406,7 @@ function WorkRefPeekBody(props: {
           };
         }
         if (!pk || !readOp.fieldIds.includes(pk)) {
+          if (props.inline) return { status: "unavailable" };
           return {
             status: "record",
             name: table.name,
@@ -396,10 +434,15 @@ function WorkRefPeekBody(props: {
         if (!row) return { status: "unavailable" };
         return {
           status: "record",
-          ...summarizeTransactionalRecord(visibleFields, row),
+          ...(props.inline
+            ? expandedRecord(visibleFields, row)
+            : summarizeTransactionalRecord(visibleFields, row)),
           collectionName: table.name,
           excerpt: "",
         };
+      }
+      if (!PEEKABLE_KINDS.has(fresh.kind) && fresh.label.trim()) {
+        return { status: "label", title: fresh.label };
       }
       return { status: "unavailable" };
     },
@@ -414,6 +457,7 @@ function WorkRefPeekBody(props: {
   if (!data || query.error || data.status === "unavailable") {
     return <PeekUnavailable message="This work is not available in this workspace." />;
   }
+  if (data.status === "label") return <span>{data.title}</span>;
   if (data.status === "file") {
     return (
       <>
@@ -489,6 +533,12 @@ function WorkRefPeekBody(props: {
 // already a button. A link this workspace cannot show reads as unavailable;
 // one still being read opens once it is read.
 export function WorkRef(props: { reference: string; interactive: boolean; testId?: string }) {
+  const disclose = useContext(WorkRefDisclosure);
+  if (props.interactive && disclose) return disclose(props.reference);
+  return <WorkRefChip {...props} />;
+}
+
+function WorkRefChip(props: { reference: string; interactive: boolean; testId?: string }) {
   const links = useContext(WorkReferences);
   const workspaceId = useShownWorkspaceId();
   const view = useSyncExternalStore(links?.subscribe ?? noLinks, () =>
