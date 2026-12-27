@@ -625,6 +625,8 @@ export function createDatasetHandler<
                 labelSource: "agent-declared" as const,
               })
             : undefined;
+          const writeSources = (files: Record<string, string>) =>
+            dependencies.createSources(operation.workspace, files, operation.signal);
           // The local store opens only for work that uses it. It refuses on a computer that doesn't keep it.
           let opened: Promise<LocalDatasetHost> | undefined;
           const localHost = async () => {
@@ -727,7 +729,7 @@ export function createDatasetHandler<
                 const missing = Object.fromEntries(
                   Object.entries(files).filter(([path]) => !present.has(path)),
                 );
-                await dependencies.createSources(operation.workspace, missing, operation.signal);
+                await writeSources(missing);
                 current();
               }
             } catch (error) {
@@ -1495,9 +1497,7 @@ export function createDatasetHandler<
               schemaSql: generated.schemaSql,
               operationSource: generated.operationSource,
             });
-            await onMainLocked(() =>
-              dependencies.createSources(operation.workspace, generated.files, operation.signal),
-            );
+            await onMainLocked(() => writeSources(generated.files));
             current();
             const prepared = await prepareMigration({
               datasetId: input.datasetId,
@@ -1821,9 +1821,7 @@ export function createDatasetHandler<
               }
             }
             const prepared = await (async () => {
-              await onMainLocked(() =>
-                dependencies.createSources(operation.workspace, generated.files, operation.signal),
-              );
+              await onMainLocked(() => writeSources(generated.files));
               current();
               return prepareMigration({
                 datasetId: input.datasetId,
@@ -1939,14 +1937,10 @@ export function createDatasetHandler<
               ? request.datasetPath.slice(0, request.datasetPath.lastIndexOf("/") + 1)
               : "";
             const path = `${folder}changes/${randomUUID()}.json`;
-            await dependencies.createSources(
-              operation.workspace,
-              {
-                [path]: `${JSON.stringify(proposal, null, 2)}
+            await writeSources({
+              [path]: `${JSON.stringify(proposal, null, 2)}
 `,
-              },
-              operation.signal,
-            );
+            });
             current();
             return { kind: "change-asked" as const, path, changeSha256: proposal.changeSha256 };
           }
@@ -2153,9 +2147,7 @@ export function createDatasetHandler<
             // The files can't be captured before then, and would stay behind without a Collection.
             await dependencies.recorded?.(operation);
             current();
-            await onMainLocked(() =>
-              dependencies.createSources(operation.workspace, generated.files, operation.signal),
-            ).catch((error: unknown) => {
+            await onMainLocked(() => writeSources(generated.files)).catch((error: unknown) => {
               if (!(error instanceof SourceCreationConflict)) throw error;
               throw new Error(
                 `A Collection or folder named ${datasetBaseFolder(generated.definition)} already exists. Choose another name.`,

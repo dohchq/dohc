@@ -791,7 +791,6 @@ export function createAppLaunchHandler(options: {
             Array.isArray(body) ||
             !("publicationId" in body) ||
             typeof body.publicationId !== "string" ||
-            body.publicationId.length !== 64 ||
             !PUBLICATION.test(body.publicationId)
           )
             return refusal();
