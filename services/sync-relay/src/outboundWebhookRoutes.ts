@@ -35,6 +35,7 @@ import {
   computeLegacyHttpStepApprovalDigest,
   httpStepSecretNames,
   legacyWorkspaceSecretApprovalBinding,
+  outboundWebhookFailure,
   sanitizeHttpFailureReason,
   scrubSecretsFromJson,
   secretUrlScrubValues,
@@ -222,59 +223,8 @@ function fixedSafeOutboundReason(
   code: string;
   reason: string;
 } {
-  if (error instanceof SafeOutboundError) {
-    switch (error.code) {
-      case "unsafe_url":
-        return {
-          code: "unsafe_url",
-          reason: sanitizeHttpFailureReason("Webhook destination URL is not allowed.", secrets),
-        };
-      case "unsafe_address":
-        return {
-          code: "unsafe_address",
-          reason: "Webhook destination resolved to a blocked or non-public network address.",
-        };
-      case "dns_failed":
-        return {
-          code: "dns_failed",
-          reason: "Webhook destination hostname could not be resolved.",
-        };
-      case "redirect_refused":
-        return {
-          code: "redirect_refused",
-          reason: "Webhook destination returned a redirect, which is not allowed.",
-        };
-      case "response_too_large":
-        return {
-          code: "response_too_large",
-          reason: `Webhook destination response exceeded the ${maxResponseBytes / 1024} KiB limit.`,
-        };
-      case "response_interrupted":
-        return {
-          code: "response_interrupted",
-          reason: "Webhook connection closed before a complete response arrived.",
-        };
-      case "unsupported_response":
-        return {
-          code: "unsupported_response",
-          reason: "Webhook destination did not answer with uncompressed UTF-8 JSON.",
-        };
-      case "invalid_json":
-        return {
-          code: "invalid_json",
-          reason: `Webhook destination answered with JSON that is invalid or nested more than ${AUTOMATION_LIMITS.resultDepth} levels deep.`,
-        };
-      default:
-        return {
-          code: "transport_failed",
-          reason: "Webhook request failed or timed out.",
-        };
-    }
-  }
-  return {
-    code: "transport_failed",
-    reason: "Webhook request failed or timed out.",
-  };
+  const code = error instanceof SafeOutboundError ? error.code : undefined;
+  return outboundWebhookFailure(code, secrets, maxResponseBytes, AUTOMATION_LIMITS.resultDepth);
 }
 
 export async function executeRelayOutboundWebhook(
