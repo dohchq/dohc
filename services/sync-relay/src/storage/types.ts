@@ -2259,7 +2259,12 @@ export interface SyncRelayStorage {
     /** Also a change the server refused, which put the file nowhere. */
     orRefused?: true;
   }): ObjectMomentRow | null;
-  hasObjectMoment(input: { workspaceId: string; objectId: string; momentId: string }): boolean;
+  mainWriteStatus(input: {
+    workspaceId: string;
+    objectId: string;
+    momentId: string;
+    path: string;
+  }): "taken" | "refused" | null;
   // Store one submit. `submitId` is idempotent per share: a retried POST
   // returns `created: false` and the proposal it already made, so a lost
   // response can never become two proposals for one intent.

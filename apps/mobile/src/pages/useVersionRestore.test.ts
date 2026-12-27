@@ -6,6 +6,7 @@ import { createRoot } from "react-dom/client";
 import { beforeEach, expect, it, vi } from "vitest";
 import type { WorkspaceData } from "../server/workspaceData";
 import { addOpenPage } from "./openPages";
+import { holdsForMutation, type PageLiveState } from "./pageLive";
 import { useVersionRestore } from "./useVersionRestore";
 
 interface Toast {
@@ -184,6 +185,52 @@ it("closes every screen on the page first, and reopens them after it is read aga
     for (const one of leave) one();
   }
 });
+
+it.each([true, false])(
+  "keeps Undo while waiting for the editor's final report (unsent edits: %s)",
+  async (dirty) => {
+    world.answers = [restoredAnswer, refused("stale-object")];
+    await restore(data, version);
+    let state: PageLiveState = {
+      phase: "lost",
+      confirming: true,
+      unsent: false,
+      facts: null,
+      shown: true,
+      reason: "connection",
+    };
+    const leave = addOpenPage({
+      workspaceId: "trip",
+      path,
+      guardUnsent: () => holdsForMutation(state),
+      close: async () => void world.log.push("close"),
+      reopen: () => world.log.push("reopen"),
+    });
+    try {
+      world.log = [];
+      await pressToast();
+      expect(world.sent).toHaveLength(1);
+      expect(world.log).toEqual([]);
+      expect(lastToast()).toMatchObject({ holdsUndo: true, action: { label: confirmWords.undo } });
+      state = { ...state, confirming: false, unsent: dirty };
+      await pressToast();
+      if (dirty) {
+        expect(world.log).toEqual([]);
+        expect(world.sent).toHaveLength(1);
+        expect(lastToast()).toMatchObject({
+          holdsUndo: true,
+          action: { label: confirmWords.undo },
+        });
+      } else {
+        expect(world.log).toEqual(["close", "change", "reopen"]);
+        expect(world.sent).toHaveLength(2);
+        expect(lastToast()).toMatchObject({ body: documentWords.undoRestoreChanged });
+      }
+    } finally {
+      leave();
+    }
+  },
+);
 
 it("changes nothing while the page holds edits the server hasn't confirmed, and offers Undo again", async () => {
   world.answers = [restoredAnswer];

@@ -412,6 +412,42 @@ describe("a change the server refused", () => {
     },
   );
 
+  it("confirms only the exact accepted change even after later writes at the same path", async () => {
+    const { storage, send } = await shared("view");
+    const at = { workspaceId: WORKSPACE, path: A, objectId: "object-a" };
+    await send(
+      moment(A, "new", {
+        objectId: at.objectId,
+        beforePath: A,
+        beforeContent: "old",
+        momentId: "taken",
+      }),
+      moment(A, "newer", {
+        objectId: at.objectId,
+        beforePath: A,
+        beforeContent: "new",
+        momentId: "later",
+      }),
+      moment(A, "new", {
+        objectId: at.objectId,
+        beforePath: A,
+        beforeContent: "old",
+        momentId: "refused",
+      }),
+      moment(A, "other", { objectId: "duplicate", momentId: "collision" }),
+    );
+    expect(
+      storage.objectIdAtPathInVersion({ workspaceId: WORKSPACE, versionId: "main", path: A }),
+    ).toBe(at.objectId);
+    expect(storage.mainWriteStatus({ ...at, momentId: "taken" })).toBe("taken");
+    expect(storage.mainWriteStatus({ ...at, momentId: "refused" })).toBe("refused");
+    expect(storage.mainWriteStatus({ ...at, objectId: "duplicate", momentId: "collision" })).toBe(
+      "refused",
+    );
+    expect(storage.mainWriteStatus({ ...at, path: B, momentId: "taken" })).toBeNull();
+    expect(storage.mainWriteStatus({ ...at, momentId: "unknown" })).toBeNull();
+  });
+
   it("opens the file that is there for live editing, and no private one", async () => {
     const { storage, send } = await shared("edit");
     const sized = { payloadAfterContentKind: "text", payloadAfterByteLength: 3 };

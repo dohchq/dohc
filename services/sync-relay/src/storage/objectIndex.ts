@@ -710,18 +710,20 @@ export function mainFileChanges(
   };
 }
 
-/** Whether the relay's log has this change to the object. */
-export function hasObjectMoment(
+/** A refused write also enters the log. Its decision survives later edits to the same file. */
+export function mainWriteStatus(
   storage: StorageContext,
-  input: { workspaceId: string; objectId: string; momentId: string },
-): boolean {
-  return (
-    storage.db
-      .prepare(
-        "SELECT 1 FROM sync_relay_object_moments WHERE workspace_id = ? AND object_id = ? AND moment_id = ? LIMIT 1",
-      )
-      .get(input.workspaceId, input.objectId, input.momentId) !== undefined
-  );
+  input: { workspaceId: string; objectId: string; momentId: string; path: string },
+): "taken" | "refused" | null {
+  const row = storage.db
+    .prepare(
+      `SELECT ${notRefusedSql("m")} AS taken
+     FROM sync_relay_object_moments m
+     WHERE m.workspace_id = ? AND m.object_id = ? AND m.moment_id = ? AND m.version_id = 'main' AND m.path = ?
+     ORDER BY m.relay_seq LIMIT 1`,
+    )
+    .get(input.workspaceId, input.objectId, input.momentId, input.path);
+  return row ? (row.taken === 1 ? "taken" : "refused") : null;
 }
 /**
  * Whether the file took every one of these saves, newest first, since the one that left it at `held`. True only when

@@ -121,9 +121,9 @@ function VersionScreen({
   const [requestId] = useState(newFileRequestId);
   const [restoring, setRestoring] = useState(false);
   const [copied, markCopied] = useCopiedMark();
-  const [refused, setRefused] = useState<string | null>(null);
+  const [refused, setRefused] = useState<{ text: string; retry: boolean } | null>(null);
   const restore = async () => {
-    if (restoring) return;
+    if (restoring || refused?.retry === false) return;
     setRestoring(true);
     setRefused(null);
     const outcome = await restoreVersion(data, { ...version, requestId });
@@ -141,7 +141,7 @@ function VersionScreen({
           changed: requestId,
         },
       });
-    else if (outcome.kind === "failed") setRefused(outcome.text);
+    else if (outcome.kind === "failed") setRefused(outcome);
   };
 
   return (
@@ -159,7 +159,7 @@ function VersionScreen({
         <PageLoading theme={theme} />
       ) : (
         <>
-          {refused ? <Strip theme={theme} icon="failed" text={refused} /> : null}
+          {refused ? <Strip theme={theme} icon="failed" text={refused.text} /> : null}
           <View style={[styles.bar, { borderColor: theme.line }]}>
             <ActionPill
               label={copied ? documentWords.copied : documentWords.copyAsMarkdown}
@@ -170,6 +170,7 @@ function VersionScreen({
             />
             <ActionPill
               label={confirmWords.restore}
+              disabled={refused?.retry === false}
               busy={restoring}
               accessibilityLabel={`${confirmWords.restore}: ${versionTime(savedAtMs)}`}
               onPress={() => void restore()}

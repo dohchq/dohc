@@ -392,6 +392,10 @@ export function liveMark(state: PageLiveState): MarkKey {
 /** Whether leaving the page would lose text the server hasn't applied. */
 export const holdsUnsent = (state: PageLiveState) => state.phase !== "ended" && state.unsent;
 
+/** A disconnected editor can still be about to report unsent typing. */
+export const holdsForMutation = (state: PageLiveState) =>
+  holdsUnsent(state) || (state.phase !== "ended" && Boolean(state.confirming));
+
 /**
  * Whether a live page must stay mounted across a same-workspace store reopen: while edits are unsent, while the
  * socket is open, or after a close until the web view confirms whether any edits remain unsent.

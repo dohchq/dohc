@@ -29,6 +29,7 @@ import { drawingRevisions, EMPTY_EXCALIDRAW_DOCUMENT } from "@dohc/excalidraw-sc
 import { insertElementRevision } from "@dohc/excalidraw-scene";
 import {
   ChatsLiveAdapter,
+  DaemonRefusalError,
   VersionedLiveAdapter,
   openEngineYdocProviderSession,
 } from "@dohc/workspace-engine-client";
@@ -1997,6 +1998,24 @@ describe.skipIf(engine.missing)(
 
         const newest = await list();
         const latest = (await current())!;
+        // A collision detected in the engine transaction must not turn into a server error.
+        const collision = vi
+          .spyOn(VersionedLiveAdapter.prototype, "writeTextFile")
+          .mockRejectedValueOnce(
+            new DaemonRefusalError(
+              { code: "INVALID_PARAMS", message: "restore-path-collision", retry: "no" },
+              null,
+            ),
+          );
+        try {
+          expect(await restore(first.momentId, newest.headMomentId, "collided")).toMatchObject({
+            ok: false,
+            refusal: "stale-object",
+          });
+          expect(await current()).toBe(latest);
+        } finally {
+          collision.mockRestore();
+        }
         const restored = await restore(first.momentId, newest.headMomentId, "versions-restore");
         expect(restored).toEqual({
           ok: true,
@@ -2057,6 +2076,17 @@ describe.skipIf(engine.missing)(
 
         // Shared for editing: it stays live for them, and says so.
         await stack.openPhoneLive(path).then((live) => live.disconnect());
+        const beforeSelection = await list();
+        expect(await restore(first.momentId, listed.headMomentId, "old-selection")).toMatchObject({
+          ok: false,
+          refusal: "stale-object",
+        });
+        expect(
+          await restore("missing-version", beforeSelection.headMomentId, "unknown-selection"),
+        ).toMatchObject({ ok: false, refusal: "restore-unavailable" });
+        expect(
+          stack.storage.readServiceHostEnrollmentByObjectId(WORKSPACE, objectId),
+        ).toMatchObject({ retired: false });
         const grantId = "versions-grant";
         stack.storage.createShare({
           share: {
@@ -2107,6 +2137,90 @@ describe.skipIf(engine.missing)(
         expect(
           await stack.phoneOp<Versions>("pageVersions", { path: "notes/renamed.md", objectId }),
         ).toMatchObject({ ok: true, versions: [] });
+      },
+      4 * REAL_DAEMON_DEADLINE_MS,
+    );
+
+    it.each(["restore", "undo"] as const)(
+      "does not confirm a refused %s or its retry when the computer saved first",
+      async (action) => {
+        const stack = await startRealStack();
+        const { desktop, relay, desktopCapture } = await openDesktop(stack);
+        const push = async () => {
+          for (let more = true; more;) more = (await relay.push()).hasMore;
+        };
+        const path = "notes/concurrent.md";
+        const file = { workspaceId: WORKSPACE, versionId: "main", path };
+        const write = (text: string) =>
+          desktop.sessions.run(desktop.workspace, async ({ client, workspace: handle }) =>
+            new VersionedLiveAdapter(client, handle, { workspaceId: WORKSPACE }).writeTextFile({
+              ...file,
+              text,
+              publish: true,
+              metadata: { origin: "api" },
+            }),
+          );
+        const { object } = await write("Original\n");
+        await write("Revised\n");
+        await push();
+        const page = { path, objectId: object.id };
+        const { headMomentId, versions } = await stack.phoneOp<{
+          headMomentId: string;
+          versions: { momentId: string }[];
+        }>("pageVersions", page);
+        const original = {
+          ...page,
+          momentId: versions[0]!.momentId,
+          expectedHeadMomentId: headMomentId,
+          requestId: "initial-restore",
+        };
+        const restore = (args: typeof original) =>
+          stack.phoneOp<{ ok: boolean; restoredMomentId?: string }>("restorePageVersion", args);
+        const accepted = action === "undo" ? await restore(original) : undefined;
+        if (accepted) {
+          expect(accepted).toMatchObject({ ok: true, restoredMomentId: expect.any(String) });
+          await relay.pull((apply) => desktopCapture.runRelaySync(apply));
+        }
+        const request = accepted
+          ? {
+              ...page,
+              momentId: accepted.restoredMomentId!,
+              expectedHeadMomentId: accepted.restoredMomentId!,
+              requestId: "racing-undo",
+            }
+          : original;
+        const replica = stack.copies().replica(WORKSPACE)!;
+        const paused = replica.withSyncPaused!;
+        const held = vi.spyOn(replica, "withSyncPaused").mockImplementationOnce((work, signal) =>
+          paused(async () => {
+            const result = await work();
+            // Save on the computer after the local restore, but publish before it.
+            const restoredBy = Date.now();
+            await vi.waitFor(() => expect(Date.now()).toBeGreaterThan(restoredBy), { interval: 1 });
+            await write("Concurrent edit\n");
+            await push();
+            return result;
+          }, signal),
+        );
+        const reply = await restore(request);
+        expect(held).toHaveBeenCalledOnce();
+        const rows = () =>
+          stack.storage.db
+            .prepare(`SELECT m.moment_id, r.relay_seq IS NOT NULL AS refused, l.recorded_at_ms
+        FROM sync_relay_object_moments m JOIN sync_relay_log l USING(relay_seq)
+        LEFT JOIN sync_relay_refused_changes r USING(relay_seq)
+        WHERE m.workspace_id=? AND m.object_id=? ORDER BY m.relay_seq DESC`)
+            .all(WORKSPACE, object.id);
+        const published = rows();
+        expect(published.slice(0, 2)).toMatchObject([{ refused: 1 }, { refused: 0 }]);
+        expect(Number(published[1]!.recorded_at_ms)).toBeGreaterThan(
+          Number(published[0]!.recorded_at_ms),
+        );
+        expect(reply).toMatchObject({ ok: false, refusal: "stale-object" });
+        expect(reply).not.toHaveProperty("restoredMomentId");
+        expect(await restore(request)).toEqual(reply);
+        if (accepted) expect(await restore(original)).toEqual(accepted);
+        expect(rows()).toEqual(published);
       },
       4 * REAL_DAEMON_DEADLINE_MS,
     );
@@ -2551,6 +2665,44 @@ describe.skipIf(engine.missing)(
         expect(rows).toEqual([
           expect.objectContaining({ path, objectId, deleteMomentId: removed.deleteMomentId }),
         ]);
+        if (rows[0]?.blocked && late === "rename") {
+          const replica = stack.copies().replica(WORKSPACE)!;
+          const server = new VersionedLiveAdapter(replica.client, replica.workspace, {
+            workspaceId: WORKSPACE,
+          });
+          const details = async (files: VersionedLiveAdapter) => ({
+            names: await files.listTextFileMetadata({ workspaceId: WORKSPACE, versionId: "main" }),
+            moments: (
+              await files.listMoments({
+                workspaceId: WORKSPACE,
+                versionId: "main",
+                metadataOnly: true,
+              })
+            ).moments.map((m) => [
+              m.momentOrder,
+              m.operation,
+              m.objectId,
+              m.path,
+              m.beforePath,
+              m.syncRecordOnly,
+              m.metadataOrigin,
+            ]),
+          });
+          const log = stack.storage.db
+            .prepare(`SELECT m.relay_seq,m.object_id,m.path,json_extract(l.payload_json,'$.operation') AS operation,r.relay_seq IS NOT NULL AS refused
+          FROM sync_relay_object_moments m JOIN sync_relay_log l USING(relay_seq)
+          LEFT JOIN sync_relay_refused_changes r USING(relay_seq) WHERE m.workspace_id=? ORDER BY m.relay_seq`)
+            .all(WORKSPACE);
+          console.error(
+            "Late rename diagnostics",
+            JSON.stringify({
+              objectId,
+              desktop: await onDesktop(details),
+              server: await details(server),
+              log,
+            }),
+          );
+        }
         expect(rows[0]).not.toHaveProperty("blocked");
         expect(
           await stack.phoneOp("restoreDeletedFile", {

@@ -8,6 +8,7 @@ import { createPageHost, pageMountKey } from "./pageHost";
 import {
   createPageLive,
   createScopedEnds,
+  holdsForMutation,
   holdsMount,
   type ScopedEnds,
   type WorkspaceScope,
@@ -145,6 +146,7 @@ describe("pageMountKey + holdsMount", () => {
     t.latest().open();
     const live = t.host.state().live!;
     const fromPage = pageSide(live)(1);
+    expect(holdsForMutation(live.state())).toBe(false);
     expect(holdsMount(live.state())).toBe(true);
 
     // Feed replace reopens the store (instance 1 -> 2) and socket closes BEFORE even the first `live` report arrives.
@@ -155,6 +157,7 @@ describe("pageMountKey + holdsMount", () => {
       unsent: false,
       confirming: true,
     });
+    expect(holdsForMutation(live.state())).toBe(true);
     expect(holdsMount(live.state())).toBe(true);
     const duringRace = pageMountKey(
       initial.held,
@@ -177,6 +180,7 @@ describe("pageMountKey + holdsMount", () => {
         unsent: true,
       },
     });
+    expect(holdsForMutation(live.state())).toBe(true);
     expect(holdsMount(live.state())).toBe(true);
     expect(
       pageMountKey(
@@ -196,6 +200,7 @@ describe("pageMountKey + holdsMount", () => {
         unsent: false,
       },
     });
+    expect(holdsForMutation(live.state())).toBe(false);
     expect(holdsMount(live.state())).toBe(false);
     expect(
       pageMountKey(

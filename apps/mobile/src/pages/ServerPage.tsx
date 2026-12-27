@@ -75,6 +75,7 @@ import { createPageHost, pageMountKey, type HeldPageMount } from "./pageHost";
 import { createPageImages } from "./pageImages";
 import {
   createPageLive,
+  holdsForMutation,
   holdsMount,
   holdsPage,
   holdsUnsent,
@@ -528,7 +529,12 @@ function PageScreen(props: {
     setMutating(false);
   };
   const guardUnsent = () => {
-    if (!holdsUnsent(host.state().live?.state() ?? NO_STATE)) return false;
+    const state = host.state().live?.state() ?? NO_STATE;
+    if (!holdsForMutation(state)) return false;
+    if (state.confirming && !state.unsent) {
+      Alert.alert(documentWords.checkingEdits);
+      return true;
+    }
     Alert.alert(
       documentWords.unsentTitle,
       documentWords.unsentBody,

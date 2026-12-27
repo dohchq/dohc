@@ -1064,17 +1064,43 @@ export async function runAccountFileWrite(
           )?.momentId;
         const finish = async (restoredMomentId: string) => {
           await replica.sync(signal);
-          if (
-            objectAt(path) !== objectId ||
-            !deps.storage.hasObjectMoment({ workspaceId, objectId, momentId: restoredMomentId })
-          )
+          await authorize();
+          const status = deps.storage.mainWriteStatus({
+            workspaceId,
+            objectId,
+            momentId: restoredMomentId,
+            path,
+          });
+          if (status === "refused") return changed();
+          if (!status || deps.storage.objectIdAtPathInVersion(main) !== objectId)
             throw unconfirmed("the restore");
           return await complete({ ok: true, path, objectId, restoredMomentId });
         };
         await assertOutsideCollection(files, workspaceId, path, true);
-        if (objectAt(path) !== objectId) return refuse("not-found", "This page is no longer here.");
+        if (deps.storage.objectIdAtPathInVersion(main) !== objectId)
+          return refuse("not-found", "This page is no longer here.");
         const already = await written();
         if (already) return await finish(already);
+        // Don't retire a live host for an unusable selection. Settlement can add
+        // history, so check the selection again while sync is paused below.
+        const selection = async () => {
+          const history = await readPageHistory(files, { workspaceId, path, objectId, signal });
+          if (!history) return refuse("not-found", "This page is no longer here.");
+          if (!history.unchangedSince.has(parsed.expectedHeadMomentId)) return changed();
+          if (await hasOpenTextConflict(files, workspaceId, "main", path))
+            return refuse(
+              "conflicted",
+              "This page has a sync conflict. Resolve it on desktop, then try again.",
+            );
+          const version = history.versions.find((one) => one.momentId === parsed.momentId);
+          const text =
+            version && (await files.readTextBlob({ workspaceId, sha256: version.blobSha256 }));
+          if (typeof text !== "string") return unavailable();
+          return { history, text };
+        };
+        const first = await selection();
+        if (!("history" in first)) return first;
+        await authorize();
         const prepared = await prepareLiveMutation(
           deps,
           workspaceId,
@@ -1090,20 +1116,18 @@ export async function runAccountFileWrite(
           await replica.sync(signal);
           await authorize();
           const restore = async (): Promise<AccountFileWriteResult | string> => {
+            // Guard the path from the start of this check. The separate object
+            // head guard still covers every edit since the phone listed versions.
+            const { latestMomentOrder } = await files.listMoments({
+              workspaceId,
+              versionId: "main",
+              limit: 1,
+              metadataOnly: true,
+            });
             await assertOutsideCollection(files, workspaceId, path, true);
-            const history = await readPageHistory(files, { workspaceId, path, objectId, signal });
-            if (!history) return refuse("not-found", "This page is no longer here.");
-            if (!history.unchangedSince.has(parsed.expectedHeadMomentId)) return changed();
-            // Even matching live and saved text cannot settle an outstanding choice.
-            if (await hasOpenTextConflict(files, workspaceId, "main", path))
-              return refuse(
-                "conflicted",
-                "This page has a sync conflict. Resolve it on desktop, then try again.",
-              );
-            const version = history.versions.find((one) => one.momentId === parsed.momentId);
-            const text =
-              version && (await files.readTextBlob({ workspaceId, sha256: version.blobSha256 }));
-            if (typeof text !== "string") return unavailable();
+            const selected = await selection();
+            if (!("history" in selected)) return selected;
+            const { history, text } = selected;
             await authorize();
             try {
               const { moment } = await files.writeTextFile({
@@ -1111,7 +1135,7 @@ export async function runAccountFileWrite(
                 text,
                 publish: true,
                 expectedSha256: history.blobSha256,
-                expectedPathClearSinceOrder: history.head.momentOrder,
+                expectedPathClearSinceOrder: latestMomentOrder,
                 expectedPathClearObjectId: objectId,
                 expectedPathClearHeadMomentId: history.head.momentId,
                 restoreBeforeMomentId: parsed.momentId,
@@ -1138,8 +1162,10 @@ export async function runAccountFileWrite(
                       "The live and saved copies could not be verified. Nothing was restored.",
                     );
                   return changed();
+                case "restore-path-collision":
                 case "restore-head-changed":
                   return changed();
+                case "ydoc-note-uses-a-newer-body-format":
                 case "ydoc-resolution-not-representable":
                 case "invalid-input":
                   return unavailable();

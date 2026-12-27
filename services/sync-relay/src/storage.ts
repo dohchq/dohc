@@ -2390,8 +2390,13 @@ class SqliteSyncRelayStorage implements SyncRelayStorage {
     return objectIndexStorage.objectLastKnownPath(this, workspaceId, objectId);
   }
 
-  hasObjectMoment(input: { workspaceId: string; objectId: string; momentId: string }): boolean {
-    return objectIndexStorage.hasObjectMoment(this, input);
+  mainWriteStatus(input: {
+    workspaceId: string;
+    objectId: string;
+    momentId: string;
+    path: string;
+  }) {
+    return objectIndexStorage.mainWriteStatus(this, input);
   }
 
   objectMoment(input: {
