@@ -1,4 +1,4 @@
-import { createHash } from "node:crypto";
+import { sha256Hex as sha } from "@dohc/workspace-core/hash";
 import { describe, expect, it, vi } from "vitest";
 import { describeDatasetRevision } from "@dohc/security-contract/dataset-artifacts";
 import { resolveAppDatasetCapability } from "@dohc/security-contract/dataset-authorization";
@@ -14,7 +14,6 @@ import { discoverDatasetBoundApps, parseShareLinkPublication } from "./datasetBo
 import type { LocalAppRow } from "./localAppStore";
 
 const id = (n: number) => `00000000-0000-4000-8000-${String(n).padStart(12, "0")}`;
-const sha = (seed: string) => createHash("sha256").update(seed).digest("hex");
 
 function makeDef(datasetId: string, name: string): DatasetDefinition {
   return {
@@ -134,6 +133,56 @@ describe("discoverDatasetBoundApps", () => {
     operationSource: generateDatasetOperations(otherDef),
   });
 
+  const permission = (principal: string, operationId: string, current = true) => ({
+    kind: "app" as const,
+    principal,
+    current,
+    metadata: {
+      kind: "dataset" as const,
+      datasetId: rev1.datasetId,
+      revision: rev1.revision,
+      revisionSha256: rev1.revisionSha256,
+      operationIds: [operationId],
+    },
+  });
+
+  it("reports incomplete discovery when the local lookup fails even if the share is inactive", async () => {
+    const result = await discoverDatasetBoundApps({
+      datasetId: rev1.datasetId,
+      targetRevision: rev1,
+      initialPermissionsPage: {
+        permissions: [permission(sha("withdrawn"), id(11))],
+        nextCursor: null,
+      },
+      lookupLocalApps: async () => null,
+      readShareLinkPublication: async (publicationId) => ({
+        publicationId,
+        active: false,
+        authorityRevision: 1,
+        shareId: "share-old",
+        candidate: null,
+      }),
+      signal: new AbortController().signal,
+    });
+    expect(result).toEqual({ boundApps: [], boundAppsIncomplete: true });
+  });
+
+  it("stops waiting if discovery is cancelled as the permissions read starts", async () => {
+    const controller = new AbortController();
+    const cancelled = new Error("Workspace changed");
+    const discovery = discoverDatasetBoundApps({
+      datasetId: rev1.datasetId,
+      targetRevision: rev1,
+      permissionsPage: () => {
+        controller.abort(cancelled);
+        return new Promise<never>(() => {});
+      },
+      lookupLocalApps: async () => new Map(),
+      signal: controller.signal,
+    });
+    await expect(discovery).rejects.toBe(cancelled);
+  });
+
   it("discovers multi-Collection local apps and active share-link apps while skipping withdrawn links", async () => {
     const localCap = resolveAppDatasetCapability(
       {
@@ -190,66 +239,11 @@ describe("discoverDatasetBoundApps", () => {
       previousRevision: rev1,
       permissionsPage: async () => ({
         permissions: [
-          {
-            kind: "app",
-            principal: localPubId,
-            current: true,
-            metadata: {
-              kind: "dataset",
-              datasetId: rev1.datasetId,
-              revision: 1,
-              revisionSha256: rev1.revisionSha256,
-              operationIds: [id(10)],
-            },
-          },
-          {
-            kind: "app",
-            principal: linkPubId,
-            current: true,
-            metadata: {
-              kind: "dataset",
-              datasetId: rev1.datasetId,
-              revision: 1,
-              revisionSha256: rev1.revisionSha256,
-              operationIds: [id(11)],
-            },
-          },
-          {
-            kind: "app",
-            principal: withdrawnPubId,
-            current: false,
-            metadata: {
-              kind: "dataset",
-              datasetId: rev1.datasetId,
-              revision: 1,
-              revisionSha256: rev1.revisionSha256,
-              operationIds: [id(11)],
-            },
-          },
-          {
-            kind: "app",
-            principal: workspacePubId,
-            current: true,
-            metadata: {
-              kind: "dataset",
-              datasetId: rev1.datasetId,
-              revision: 1,
-              revisionSha256: rev1.revisionSha256,
-              operationIds: [id(11)],
-            },
-          },
-          {
-            kind: "app",
-            principal: endedLinkPubId,
-            current: true,
-            metadata: {
-              kind: "dataset",
-              datasetId: rev1.datasetId,
-              revision: 1,
-              revisionSha256: rev1.revisionSha256,
-              operationIds: [id(11)],
-            },
-          },
+          permission(localPubId, id(10)),
+          permission(linkPubId, id(11)),
+          permission(withdrawnPubId, id(11), false),
+          permission(workspacePubId, id(11)),
+          permission(endedLinkPubId, id(11)),
         ],
         nextCursor: null,
       }),

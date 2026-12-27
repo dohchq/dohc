@@ -7,6 +7,7 @@ import {
 import { datasetRevisionsCompatibleWithSources } from "@dohc/app-backend-runtime/dataset-host";
 import { assessAppDatasetDrift } from "@dohc/security-contract/dataset-authorization";
 import type { DatasetBoundApp, DatasetPermissionsPage } from "@dohc/cli/dataset";
+import { abortable } from "../window/browserSessionControl";
 import type { LocalAppRow } from "./localAppStore";
 import { APP_PUBLICATION_LIMITS } from "./ownerAppPublication";
 
@@ -67,13 +68,9 @@ export function parseShareLinkPublication(
       };
 }
 
-const capFor = (capabilities: readonly unknown[], datasetId: string) =>
+const capFor = (capabilities: LocalAppRow["candidate"]["capabilities"], datasetId: string) =>
   capabilities.find(
-    (c): c is AppDatasetCapability =>
-      Boolean(c) &&
-      typeof c === "object" &&
-      (c as AppDatasetCapability).kind === "dataset" &&
-      (c as AppDatasetCapability).datasetId === datasetId,
+    (c): c is AppDatasetCapability => c.kind === "dataset" && c.datasetId === datasetId,
   );
 
 export interface LocalFormJudgement {
@@ -93,7 +90,7 @@ export async function discoverDatasetBoundApps(input: {
   historyRevision?(
     sha: string,
   ): Promise<{ revision: DatasetRevision; schemaSql?: string; operationSource?: string }>;
-  lookupLocalApps?(ids: readonly string[]): Promise<ReadonlyMap<string, LocalAppRow> | null>;
+  lookupLocalApps(ids: readonly string[]): Promise<ReadonlyMap<string, LocalAppRow> | null>;
   readShareLinkPublication?(id: string, signal: AbortSignal): Promise<ShareLinkPublication | null>;
   /**
    * Forms published from this List on this computer, each judged against the target by the form's own rule:
@@ -105,39 +102,29 @@ export async function discoverDatasetBoundApps(input: {
     targetSources: { schemaSql: string; operationSource: string } | undefined,
   ): Promise<ReadonlyMap<string, LocalFormJudgement> | null>;
   signal: AbortSignal;
-  timeoutMs?: number;
 }): Promise<{ boundApps: DatasetBoundApp[]; boundAppsIncomplete?: true }> {
   input.signal.throwIfAborted();
-  const bounded = AbortSignal.any([input.signal, AbortSignal.timeout(input.timeoutMs ?? 5_000)]);
+  const bounded = AbortSignal.any([input.signal, AbortSignal.timeout(5_000)]);
   const boundApps: DatasetBoundApp[] = [];
   let incomplete = false;
   const finish = () =>
     incomplete ? { boundApps, boundAppsIncomplete: true as const } : { boundApps };
+  const canRead = () => {
+    input.signal.throwIfAborted();
+    if (!bounded.aborted) return true;
+    incomplete = true;
+    return false;
+  };
   const safe = async <T>(work: () => Promise<T>, fallback: T): Promise<T> => {
-    if (input.signal.aborted) input.signal.throwIfAborted();
-    if (bounded.aborted) {
-      incomplete = true;
-      return fallback;
-    }
-    let onAbort: (() => void) | undefined;
+    if (!canRead()) return fallback;
     try {
-      const pending = work();
-      pending.catch(() => {});
-      const value = await Promise.race([
-        pending,
-        new Promise<never>((_, reject) => {
-          onAbort = () => reject(bounded.reason ?? new Error("Discovery timed out."));
-          bounded.addEventListener("abort", onAbort, { once: true });
-        }),
-      ]);
+      const value = await abortable(work(), bounded);
       input.signal.throwIfAborted();
       return value;
     } catch (error) {
       if (input.signal.aborted) throw input.signal.reason ?? error;
       incomplete = true;
       return fallback;
-    } finally {
-      if (onAbort) bounded.removeEventListener("abort", onAbort);
     }
   };
 
@@ -187,9 +174,7 @@ export async function discoverDatasetBoundApps(input: {
     bindings = bindings.filter((e) => !forms?.has(e.principal));
   }
 
-  const localRows = input.lookupLocalApps
-    ? await safe(() => input.lookupLocalApps!(bindings.map((e) => e.principal)), null)
-    : new Map<string, LocalAppRow>();
+  const localRows = await safe(() => input.lookupLocalApps(bindings.map((e) => e.principal)), null);
   if (localRows === null) incomplete = true;
 
   type SavedEntry = { revision: DatasetRevision; schemaSql?: string; operationSource?: string };
@@ -275,11 +260,7 @@ export async function discoverDatasetBoundApps(input: {
 
   if (remote.length > 0 && !input.readShareLinkPublication) incomplete = true;
   for (let i = 0; input.readShareLinkPublication && i < remote.length; i += 4) {
-    input.signal.throwIfAborted();
-    if (bounded.aborted) {
-      incomplete = true;
-      break;
-    }
+    if (!canRead()) break;
     const batch = await Promise.all(
       remote.slice(i, i + 4).map(async (e) => ({
         e,
