@@ -43,7 +43,7 @@ function readLayout(text: string) {
   }
 }
 
-async function hasConflict(files: VersionedLiveAdapter, workspaceId: string, path: string) {
+export async function hasConflict(files: VersionedLiveAdapter, workspaceId: string, path: string) {
   let afterConflictId: string | undefined;
   do {
     const page = await files.listTextConflicts({

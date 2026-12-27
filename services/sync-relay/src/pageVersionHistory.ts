@@ -8,7 +8,10 @@ const MAX_MOMENTS_READ = 1_000;
 export const MAX_PAGE_VERSIONS = 200;
 
 export interface PageVersion {
-  /** The change that replaced this text. Restoring puts back what the page held before it. */
+  /**
+   * The change that replaced this text, so restoring puts back what the page held before it. Typing
+   * the page never showed is named by its own record instead, and restoring puts back that text.
+   */
   readonly momentId: string;
   readonly savedAtMs: number;
 }
@@ -80,7 +83,31 @@ export async function readPageHistory(
         moment.path === path &&
         moment.beforeBlobSha256 === file.blobSha256 &&
         moment.afterBlobSha256 === file.blobSha256;
-      if (moment.syncRecordOnly || isCaptureRecoveryOrigin(moment.metadataOrigin)) continue;
+      if (isCaptureRecoveryOrigin(moment.metadataOrigin)) continue;
+      if (moment.syncRecordOnly) {
+        // Offline typing that met a newer change is kept as it was typed. A live session's own
+        // records repeat the text beside them.
+        const { afterBlobSha256: sha256, afterByteLength: bytes } = moment;
+        if (
+          moment.operation === "write" &&
+          moment.path === path &&
+          moment.afterContentKind === "text" &&
+          sha256 !== null &&
+          sha256 !== newer &&
+          sha256 !== file.blobSha256 &&
+          sha256 !== versions.at(-1)?.blobSha256 &&
+          bytes !== null &&
+          bytes <= LIVE_MARKDOWN_MAX_BYTES
+        ) {
+          versions.push({
+            momentId: moment.momentId,
+            blobSha256: sha256,
+            savedAtMs: moment.recordedAtMs,
+          });
+          if (versions.length === MAX_PAGE_VERSIONS) return history();
+        }
+        continue;
+      }
       // The change before the one that replaced a text is the one that saved it.
       if (found) {
         versions.push({ ...found, savedAtMs: moment.recordedAtMs });

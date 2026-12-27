@@ -20,6 +20,8 @@ function history(now: string, changes: Partial<Moment>[], file: object = {}) {
         beforePresent: true,
         beforeContentKind: "text",
         beforeByteLength: 5,
+        afterContentKind: "text",
+        afterByteLength: 5,
         metadataOrigin: "ydoc",
         syncRecordOnly: false,
         ...change,
@@ -76,7 +78,7 @@ describe("a page's earlier versions", () => {
   it("leaves out the text it has now, repeats, and changes that never touched it", async () => {
     expect(
       await listed("c", [
-        { beforeBlobSha256: "x", syncRecordOnly: true },
+        { beforeBlobSha256: "x", afterBlobSha256: "c", syncRecordOnly: true },
         { beforeBlobSha256: "b" },
         { beforeBlobSha256: "b" },
         { beforeBlobSha256: "c" },
@@ -87,6 +89,28 @@ describe("a page's earlier versions", () => {
     ).toEqual([
       ["m1", "b", 9_998],
       ["m5", "a", 9_994],
+    ]);
+  });
+
+  it("names typing the page never showed by its own record, once", async () => {
+    const record = { beforeBlobSha256: "a", afterBlobSha256: "typed", syncRecordOnly: true };
+    const changes = [
+      { ...record, afterBlobSha256: "c" },
+      record,
+      record,
+      { ...record, afterBlobSha256: "hidden", path: "private/plan.md" },
+      { ...record, afterBlobSha256: "big", afterByteLength: LIVE_MARKDOWN_MAX_BYTES + 1 },
+      { ...record, afterBlobSha256: "capture", metadataOrigin: "capture-recovery" },
+      { ...record, operation: "delete" as const, afterBlobSha256: null },
+      { beforeBlobSha256: "b" },
+      { ...record, afterBlobSha256: "b" },
+      { beforeBlobSha256: "a" },
+      { beforePresent: false, beforeBlobSha256: null },
+    ];
+    expect(await listed("c", changes)).toEqual([
+      ["m1", "typed", 9_999],
+      ["m7", "b", 9_991],
+      ["m9", "a", 9_990],
     ]);
   });
 

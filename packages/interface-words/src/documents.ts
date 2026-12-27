@@ -84,6 +84,7 @@ export const documentWords = {
   versionsChanged: "This page changed, so nothing was restored. Here are its latest versions.",
   refusedLiveShared:
     "Other people can edit this page live, so an earlier version can't be restored. Open the version you want and copy its text into the page.",
+  refusedConflicted: "This page has a sync conflict. Resolve it on desktop, then try again.",
   restoredVersion: (when: string) => `Restored the version from ${when}`,
   couldntUndoRestore: "dohc could not undo this restore.",
   undoRestoreChanged:

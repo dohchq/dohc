@@ -2171,6 +2171,34 @@ describe.skipIf(engine.missing)(
             incoming: { snapshot: { text: earlier } },
           },
         ]);
+
+        // The phone finds it as typed, and can put it back once someone has chosen the restored text.
+        const listed = async () => {
+          const { headMomentId, versions } = await stack.phoneOp<{
+            headMomentId: string;
+            versions: { momentId: string }[];
+          }>("pageVersions", page);
+          const texts = await Promise.all(
+            versions.map(async ({ momentId }) => {
+              const read = { ...page, momentId };
+              return (await stack.phoneOp<{ text?: string }>("readPageVersion", read)).text;
+            }),
+          );
+          expect(texts.filter((text) => text === typedText)).toHaveLength(1);
+          const { momentId } = versions[texts.indexOf(typedText)]!;
+          return { ...page, momentId, expectedHeadMomentId: headMomentId };
+        };
+        expect(
+          await stack.phoneOp("restorePageVersion", { ...(await listed()), requestId: "too-early" }),
+        ).toMatchObject({ ok: false, refusal: "conflicted" });
+        const [{ id, review }] = conflicts as [(typeof conflicts)[number]];
+        await desktopCapture.resolveConflict(id, { kind: "apply-incoming" }, undefined, review?.id);
+        await settle();
+        expect(await onComputer()).toBe(earlier);
+        expect(
+          await stack.phoneOp("restorePageVersion", { ...(await listed()), requestId: "put-back" }),
+        ).toMatchObject({ ok: true });
+        expect((await stack.phoneOp<{ text?: string }>("readText", { path })).text).toBe(typedText);
       },
       4 * REAL_DAEMON_DEADLINE_MS,
     );

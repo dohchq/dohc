@@ -37,7 +37,7 @@ import { liveEditors } from "./liveEditors";
 import { LiveRoomUnsavedError, type LiveRooms } from "./liveRoom";
 import { untilAborted } from "./namedLiveFrameHost";
 import type { CanvasLibrary } from "./phoneWorkReferences";
-import { editPhoneCanvas, createPhoneCanvas } from "./phoneCanvases";
+import { editPhoneCanvas, createPhoneCanvas, hasConflict } from "./phoneCanvases";
 import { readPageHistory } from "./pageVersionHistory";
 import { observeRelayWrites } from "./relayWriteChanges";
 import type { CopyVisitor, ServerCopies } from "./serverCopies";
@@ -88,6 +88,7 @@ export type AccountFileWriteRefusal =
   | "live-active"
   | "live-unsettled"
   | "live-shared"
+  | "conflicted"
   | "restore-unavailable";
 
 export type AccountFileWriteResult =
@@ -1061,8 +1062,15 @@ export async function runAccountFileWrite(
                 case "live-page-owned":
                 case "live-document-binding-active":
                   return refuse("live-active", ACTIVE_MSG);
-                case "restore-head-changed":
                 case "write-precondition-failed":
+                  // The page's live text waits on the choice, so no version can replace it yet.
+                  if (await hasConflict(files, workspaceId, path))
+                    return refuse(
+                      "conflicted",
+                      "This page has a sync conflict. Resolve it on desktop, then try again.",
+                    );
+                  return changed();
+                case "restore-head-changed":
                   return changed();
                 case "ydoc-resolution-not-representable":
                 case "invalid-input":

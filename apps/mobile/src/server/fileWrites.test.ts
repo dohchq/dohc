@@ -44,6 +44,7 @@ describe("fileWriteOperations & refusals", () => {
     expect(fileWriteRefusalText("live-active")).toBe(documentWords.refusedLiveActive);
     expect(fileWriteRefusalText("live-unsettled")).toBe(documentWords.refusedLiveUnsettled);
     expect(fileWriteRefusalText("live-shared")).toBe(documentWords.refusedLiveShared);
+    expect(fileWriteRefusalText("conflicted")).toBe(documentWords.refusedConflicted);
     expect(fileWriteRefusalText("restore-unavailable")).toBe(confirmWords.restoreUnavailable);
     expect(newFileRequestId()).toMatch(/^[A-Za-z0-9._-]{8,96}$/u);
 
