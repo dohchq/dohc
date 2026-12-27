@@ -1,6 +1,6 @@
-# Example apps
+# Canvas examples
 
-Pick an app to run on your computer. Each one comes with its source code under the [MIT license](https://github.com/dohchq/dohc/blob/main/examples/LICENSE), so you can copy it into your own apps.
+Start with a book, a sale or a dinner plan. Each guide shows how to put the pieces together on your canvas. Rearrange them, edit the lists and notes, or change the code yourself. The downloads include the source under the [MIT license](https://github.com/dohchq/dohc/blob/main/examples/LICENSE).
 
 ## Featured examples
 
@@ -8,9 +8,9 @@ Pick an app to run on your computer. Each one comes with its source code under t
 
 ## Try an example locally
 
-1. [Install dohc](/#downloads). Choose **Open folder** and select an empty folder.
-2. Download an example and unzip it. Move the whole app folder into the folder you opened.
-3. Open the app in dohc. Review its code and the data it can access before you approve it.
+1. [Install dohc](/#downloads). Choose **Open an existing folder** and select an empty folder.
+2. Download an example and unzip it. Move the named folder into the folder you opened. Leave its contents together.
+3. Follow the example’s guide to add the first widget. Review the code and what it can access before you approve it.
 
 [See which computers can run apps](/docs/desktop-capabilities) or [build your own with an agent](/docs/build-with-agents).
 
