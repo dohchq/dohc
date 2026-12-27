@@ -126,7 +126,7 @@ export function useLinkAgentDisconnects(
   };
 }
 
-const shortTimestamp = new Intl.DateTimeFormat(undefined, {
+export const shortTimestamp = new Intl.DateTimeFormat(undefined, {
   dateStyle: "short",
   timeStyle: "short",
 });

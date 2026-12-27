@@ -7,12 +7,14 @@ import { shareAccessRank } from "@dohc/security-contract/share-selector";
 import type {
   CreateRelayShareLinkPayload,
   RelayShareDiscussionMessage,
+  ShareAccess,
   RelayShareLinkDependent,
   RelayShareLinkIndependentGrant,
   RelayShareLinkRow,
 } from "../ipc/bridgeContract";
 import type { RelayShareTarget } from "./RelayShareDialog";
 import { bridge } from "./bridge";
+import { normalizedPathSet } from "./path";
 import type { ShareRemovalNotices, ShareUndo } from "./shell/useShareRemovalNotices";
 import {
   AutomationShareNote,
@@ -33,6 +35,7 @@ import { agentLinkSetups } from "./agentLinkApps";
 import {
   AGENT_ADDRESS_SECRET,
   LinkAgentsList,
+  shortTimestamp,
   agentAddressFor,
   useLinkAgentDisconnects,
 } from "./shareLinkAgents";
@@ -47,6 +50,7 @@ import {
 } from "./shareAccess";
 import {
   isShareAccess,
+  recipientOf,
   PersonAccessRow,
   PersonRemovalError,
   removePersonAccess,
@@ -69,11 +73,9 @@ const LINK_ENDED = "This link has ended since Share opened.";
 const AGENTS_DISCONNECT =
   "Agents connected through it are disconnected, and Undo does not reconnect them.";
 
-type LinkAccess = "view" | "comment" | "edit";
-
 export function linkRetuneLabels(
   widens: boolean,
-  access: LinkAccess | undefined,
+  access: ShareAccess | undefined,
   previous: string | undefined,
 ) {
   if (access === "edit") return { action: "Turn on editing", pending: "Turning on editing…" };
@@ -100,7 +102,7 @@ type LinkConfirmation =
       kind: "retune";
       shareId: string;
       grantId: string;
-      access: LinkAccess;
+      access: ShareAccess;
     };
 
 type LinkMutationBusy = {
@@ -119,7 +121,7 @@ type MintedLinkResult = {
   url: string;
 };
 
-type MintedLink = MintedLinkResult & { access: LinkAccess | null };
+type MintedLink = MintedLinkResult & { access: ShareAccess | null };
 
 type LinkGroup = {
   shareId: string;
@@ -137,7 +139,6 @@ type OwnerDiscussionState = {
   loading: boolean;
   paging: boolean;
   reconciliationPending: boolean;
-  activityRevision: number | null;
   linkCommentsPaused: boolean;
   messages: RelayShareDiscussionMessage[];
   nextCursor: string | null;
@@ -152,7 +153,6 @@ type OwnerActivityControl = {
   workspaceId: string;
   shareId: string;
   scopeGeneration: number;
-  generation: number;
   revision: number;
   principalBlockedById: Map<string, boolean>;
   nextHold: number;
@@ -205,22 +205,6 @@ function newLinkReach(target: RelayShareTarget): string {
 const LINKS_BUSY = "Wait for the current change to finish.";
 const waits = (busy: boolean) => (busy ? { disabled: true, description: LINKS_BUSY } : {});
 
-function normalizedPathSet(paths: readonly string[]): string[] {
-  const normalized = paths.map((path) => {
-    const segments: string[] = [];
-    for (const segment of path.replaceAll("\\", "/").split("/")) {
-      if (segment === "" || segment === ".") continue;
-      if (segment === "..") {
-        segments.pop();
-      } else {
-        segments.push(segment);
-      }
-    }
-    return segments.join("/");
-  });
-  return [...new Set(normalized)].sort((left, right) => left.localeCompare(right));
-}
-
 function pathsEqual(left: readonly string[], right: readonly string[]): boolean {
   const normalizedLeft = normalizedPathSet(left);
   const normalizedRight = normalizedPathSet(right);
@@ -267,19 +251,7 @@ function dependentGrantIds(row: RelayShareLinkRow): string[] {
 }
 
 function groupLinksByShareId(rows: RelayShareLinkRow[]): LinkGroup[] {
-  const groups: LinkGroup[] = [];
-  const byShareId = new Map<string, LinkGroup>();
-  for (const row of rows) {
-    const existing = byShareId.get(row.shareId);
-    if (existing) {
-      existing.rows.push(row);
-      continue;
-    }
-    const group = { shareId: row.shareId, rows: [row] };
-    byShareId.set(row.shareId, group);
-    groups.push(group);
-  }
-  return groups;
+  return [...Map.groupBy(rows, (row) => row.shareId)].map(([shareId, rows]) => ({ shareId, rows }));
 }
 
 function emptyOwnerDiscussion(): OwnerDiscussionState {
@@ -289,7 +261,6 @@ function emptyOwnerDiscussion(): OwnerDiscussionState {
     loading: false,
     paging: false,
     reconciliationPending: false,
-    activityRevision: null,
     linkCommentsPaused: false,
     messages: [],
     nextCursor: null,
@@ -320,7 +291,6 @@ function mergeDiscussionMessages(
     }
     if (existing.deleted && !message.deleted) continue;
     const index = merged.indexOf(existing);
-    if (index === -1) return null;
     merged[index] = message;
     byId.set(message.messageId, message);
   }
@@ -392,20 +362,12 @@ function applyDiscussionPrincipalOverrides(
   });
 }
 
-function namedGrantName(grant: RelayShareLinkIndependentGrant): string {
-  return grant.recipientEmail ?? grant.recipientUserId ?? "Unnamed person";
-}
-
-function dependentName(dependent: RelayShareLinkDependent): string {
-  return dependent.recipientEmail ?? dependent.recipientUserId ?? "Unnamed person";
-}
-
 function lostAccess(dependents: readonly RelayShareLinkDependent[]): string {
   const [first, ...others] = dependents;
   if (first === undefined) return "";
   const more =
     others.length === 0 ? "" : ` and ${others.length} ${others.length === 1 ? "other" : "others"}`;
-  return ` ${dependentName(first)}${more} lost access through it.`;
+  return ` ${recipientOf(first)}${more} lost access through it.`;
 }
 
 const isActive = (row: RelayShareLinkRow) => row.status === "active";
@@ -421,11 +383,6 @@ function isGrantMutationAction(actionKey: string): boolean {
 }
 
 const shortDate = new Intl.DateTimeFormat(undefined, { dateStyle: "short" });
-const shortTimestamp = new Intl.DateTimeFormat(undefined, {
-  dateStyle: "short",
-  timeStyle: "short",
-});
-
 function DependentNames({ dependents }: { dependents: RelayShareLinkDependent[] }) {
   return dependents.map((dependent, index) => (
     <span key={dependent.grantId}>
@@ -437,8 +394,8 @@ function DependentNames({ dependents }: { dependents: RelayShareLinkDependent[] 
   ));
 }
 
-function linkAccessOf(access: string): LinkAccess | null {
-  return access === "view" || access === "comment" || access === "edit" ? access : null;
+function linkAccessOf(access: string): ShareAccess | null {
+  return isShareAccess(access) ? access : null;
 }
 
 const AGENT_COPY_WORDS = { copied: "Copied for an agent" };
@@ -547,9 +504,9 @@ function personOfGrant(grant: RelayShareLinkIndependentGrant): ListedPerson {
   return {
     shareId: grant.shareId,
     grantId: grant.grantId,
-    name: namedGrantName(grant),
+    name: recipientOf(grant),
     email: grant.recipientEmail,
-    access: isShareAccess(grant.access) ? grant.access : null,
+    access: linkAccessOf(grant.access),
     generation: null,
   };
 }
@@ -600,9 +557,9 @@ export function useRelayShareLinkPane(props: {
       if (!signal.aborted) ask.answer(page && page.agents.length);
     },
   });
-  const [linkBusy, setLinkBusy] = useState(false);
   const [linkRequestBusy, setLinkRequestBusy] = useState<LinkRequestBusy | null>(null);
-  const [supportedLinkAccess, setSupportedLinkAccess] = useState<readonly LinkAccess[]>([
+  const linkBusy = linkRequestBusy !== null;
+  const [supportedLinkAccess, setSupportedLinkAccess] = useState<readonly ShareAccess[]>([
     "view",
     "comment",
   ]);
@@ -611,10 +568,10 @@ export function useRelayShareLinkPane(props: {
     props.target.kind === "version"
       ? supportedLinkAccess.filter((access) => access !== "edit")
       : supportedLinkAccess;
-  const [linkAccess, setLinkAccess] = useState<LinkAccess>("view");
+  const [linkAccess, setLinkAccess] = useState<ShareAccess>("view");
   const automationCheck = useAutomationShareCheck(props.workspaceId, props.target);
   const newLinkNote = automationCheck.noteFor({ recipientEmail: null, access: linkAccess });
-  const [addAccessByShareId, setAddAccessByShareId] = useState<Record<string, LinkAccess>>({});
+  const [addAccessByShareId, setAddAccessByShareId] = useState<Record<string, ShareAccess>>({});
   const [linkError, setLinkError] = useState<{ message: string; shareId: string | null } | null>(
     null,
   );
@@ -732,7 +689,6 @@ export function useRelayShareLinkPane(props: {
   const latestDiscussionRequestByShareId = useRef(new Map<string, number>());
   const activeFullDiscussionRequestByShareId = useRef(new Map<string, symbol>());
   const pendingDiscussionReconciliationByShareId = useRef(new Set<string>());
-  const latestActivityGenerationByShareId = useRef(new Map<string, number>());
   const ownerActivityByShareId = useRef(new Map<string, OwnerActivityControl>());
   const ownerDiscussionMessagesByShareId = useRef(new Map<string, RelayShareDiscussionMessage[]>());
   const expandedOwnerShareIdsRef = useRef(new Set<string>());
@@ -819,7 +775,7 @@ export function useRelayShareLinkPane(props: {
   // Making access independent grants; the other three take something away.
   const OwnerConfirm = ownerConfirmation?.kind === "promote" ? SecondaryButton : DangerButton;
 
-  useLayoutEffect(() => {
+  function retireLinkScope() {
     stopAllOwnerActivity();
     linkScopeGeneration.current += 1;
     latestMintRequest.current += 1;
@@ -834,7 +790,9 @@ export function useRelayShareLinkPane(props: {
     eligibleShareIdsRef.current = new Set();
     expandedOwnerShareIdsRef.current = new Set();
     ownerDiscussionMessagesByShareId.current.clear();
-    setLinkBusy(false);
+  }
+
+  useLayoutEffect(() => {
     setLinkRequestBusy(null);
     setPreservesUrlOnWiden(false);
     setLinkAccess("view");
@@ -866,22 +824,7 @@ export function useRelayShareLinkPane(props: {
     setOwnerMutationError(null);
     setOwnerConfirmation(null);
 
-    return () => {
-      stopAllOwnerActivity();
-      linkScopeGeneration.current += 1;
-      latestMintRequest.current += 1;
-      latestInventoryRequest.current += 1;
-      latestMutationRequest.current += 1;
-      latestDiscussionRequestByShareId.current.clear();
-      clearOwnerDiscussionPriority();
-      latestOwnerAppendRequest.current += 1;
-      latestOwnerMutationRequest.current += 1;
-      activeOwnerAppendShareId.current = null;
-      activeOwnerMutationShareId.current = null;
-      eligibleShareIdsRef.current = new Set();
-      expandedOwnerShareIdsRef.current = new Set();
-      ownerDiscussionMessagesByShareId.current.clear();
-    };
+    return retireLinkScope;
   }, [linkScope]);
 
   useLayoutEffect(() => {
@@ -891,9 +834,8 @@ export function useRelayShareLinkPane(props: {
     return () => {
       stopAllOwnerActivity();
       latestInventoryRequest.current += 1;
-      for (const [shareId, requestId] of latestDiscussionRequestByShareId.current) {
-        latestDiscussionRequestByShareId.current.set(shareId, requestId + 1);
-      }
+      for (const shareId of latestDiscussionRequestByShareId.current.keys())
+        nextDiscussionRequest(shareId);
       clearOwnerDiscussionPriority();
       clearAllOwnerDiscussionPendingState();
       latestOwnerAppendRequest.current += 1;
@@ -901,7 +843,6 @@ export function useRelayShareLinkPane(props: {
       activeOwnerAppendShareId.current = null;
       activeOwnerMutationShareId.current = null;
       eligibleShareIdsRef.current = new Set();
-      expandedOwnerShareIdsRef.current = new Set();
       setOwnerAppendBusy(null);
       setOwnerMutationBusy(null);
       setOwnerConfirmation(null);
@@ -913,12 +854,16 @@ export function useRelayShareLinkPane(props: {
     const nextEligible = new Set(eligibleShareIds);
     const previousEligible = eligibleShareIdsRef.current;
     eligibleShareIdsRef.current = nextEligible;
-    for (const shareId of previousEligible) {
+    // Setup clears eligibility while keeping open discussions and drafts.
+    // A link can end in the meantime, so retire its discussion before Undo.
+    for (const shareId of Object.keys(ownerDiscussionByShareId)) {
       if (!nextEligible.has(shareId)) {
         invalidateDiscussionRequest(shareId);
         expandedOwnerShareIdsRef.current.delete(shareId);
         ownerDiscussionMessagesByShareId.current.delete(shareId);
         stopOwnerActivity(shareId);
+      } else if (!previousEligible.has(shareId) && expandedOwnerShareIdsRef.current.has(shareId)) {
+        void refreshOwnerDiscussion(shareId);
       }
     }
     if (
@@ -990,7 +935,13 @@ export function useRelayShareLinkPane(props: {
       Object.fromEntries(
         Object.entries(current).map(([shareId, state]) => [
           shareId,
-          { ...state, reconciliationPending: false },
+          {
+            ...state,
+            loading: false,
+            paging: false,
+            reconciliationPending: false,
+            appendError: state.appendIntent !== null,
+          },
         ]),
       ),
     );
@@ -998,10 +949,7 @@ export function useRelayShareLinkPane(props: {
 
   function invalidateDiscussionRequest(shareId: string) {
     clearOwnerDiscussionPriority(shareId);
-    latestDiscussionRequestByShareId.current.set(
-      shareId,
-      (latestDiscussionRequestByShareId.current.get(shareId) ?? 0) + 1,
-    );
+    nextDiscussionRequest(shareId);
   }
 
   function isCurrentDiscussionRequest(
@@ -1027,8 +975,6 @@ export function useRelayShareLinkPane(props: {
   }
 
   function stopOwnerActivity(shareId: string) {
-    const generation = (latestActivityGenerationByShareId.current.get(shareId) ?? 0) + 1;
-    latestActivityGenerationByShareId.current.set(shareId, generation);
     const control = ownerActivityByShareId.current.get(shareId);
     if (!control) return;
     ownerActivityByShareId.current.delete(shareId);
@@ -1050,7 +996,6 @@ export function useRelayShareLinkPane(props: {
     return (
       isCurrentLinkScope(control.scopeGeneration) &&
       control.workspaceId === props.workspaceId &&
-      latestActivityGenerationByShareId.current.get(control.shareId) === control.generation &&
       ownerActivityByShareId.current.get(control.shareId) === control &&
       eligibleShareIdsRef.current.has(control.shareId) &&
       expandedOwnerShareIdsRef.current.has(control.shareId) &&
@@ -1113,12 +1058,10 @@ export function useRelayShareLinkPane(props: {
         }
         return {
           ...current,
-          activityRevision: result.cursorRevision,
           linkCommentsPaused: result.linkCommentsPaused,
           messages,
         };
       });
-      if (!isCurrentOwnerActivity(control, pollId)) return;
       control.revision = result.cursorRevision;
       control.nextHold = result.hasMore ? 0 : OWNER_DISCUSSION_ACTIVITY_HOLD_MS;
       control.retryAttempt = 0;
@@ -1140,12 +1083,10 @@ export function useRelayShareLinkPane(props: {
     ) {
       return;
     }
-    const generation = latestActivityGenerationByShareId.current.get(shareId)!;
     const control: OwnerActivityControl = {
       workspaceId: props.workspaceId,
       shareId,
       scopeGeneration,
-      generation,
       revision,
       principalBlockedById: new Map(),
       nextHold: OWNER_DISCUSSION_ACTIVITY_HOLD_MS,
@@ -1227,8 +1168,6 @@ export function useRelayShareLinkPane(props: {
           loading: false,
           paging: false,
           reconciliationPending: cursor === undefined ? false : current.reconciliationPending,
-          activityRevision:
-            cursor === undefined ? result.activityRevision : current.activityRevision,
           linkCommentsPaused:
             cursor === undefined ? result.linkCommentsPaused : current.linkCommentsPaused,
           messages,
@@ -1264,13 +1203,6 @@ export function useRelayShareLinkPane(props: {
       ) {
         activeFullDiscussionRequestByShareId.current.delete(shareId);
       }
-      if (isCurrentDiscussionRequest(scopeGeneration, requestId, shareId)) {
-        updateOwnerDiscussion(shareId, (current) => ({
-          ...current,
-          loading: false,
-          paging: false,
-        }));
-      }
     }
   }
 
@@ -1280,11 +1212,7 @@ export function useRelayShareLinkPane(props: {
       expandedOwnerShareIdsRef.current.delete(shareId);
       stopOwnerActivity(shareId);
       invalidateDiscussionRequest(shareId);
-      if (activeOwnerAppendShareId.current === shareId) {
-        latestOwnerAppendRequest.current += 1;
-        activeOwnerAppendShareId.current = null;
-      }
-      if (ownerAppendBusy === shareId) setOwnerAppendBusy(null);
+      // A post belongs to this share even while its discussion is hidden.
       // A question about a person sits in People, so it stays.
       setOwnerConfirmation((current) =>
         current?.shareId === shareId && (current.kind === "delete" || current.kind === "block")
@@ -1297,8 +1225,6 @@ export function useRelayShareLinkPane(props: {
         loading: false,
         paging: false,
         reconciliationPending: false,
-        appendIntent: null,
-        appendError: false,
       }));
       return;
     }
@@ -1468,21 +1394,19 @@ export function useRelayShareLinkPane(props: {
       );
       return;
     }
-    if (action.kind === "promote") {
-      void runOwnerMutation(
-        action.shareId,
-        `promote:${action.grantId}`,
-        () =>
-          bridge().promoteRelayShareGrant({
-            workspaceId: props.workspaceId,
-            shareId: action.shareId,
-            grantId: action.grantId,
-            expectedParentGrantId: action.parentGrantId,
-            expectedParentGeneration: action.parentGeneration,
-          }),
-        "inventories",
-      );
-    }
+    void runOwnerMutation(
+      action.shareId,
+      `promote:${action.grantId}`,
+      () =>
+        bridge().promoteRelayShareGrant({
+          workspaceId: props.workspaceId,
+          shareId: action.shareId,
+          grantId: action.grantId,
+          expectedParentGrantId: action.parentGrantId,
+          expectedParentGeneration: action.parentGeneration,
+        }),
+      "inventories",
+    );
   }
 
   // A refusal shows under the person's row while the dialog can show it. Once
@@ -1554,7 +1478,7 @@ export function useRelayShareLinkPane(props: {
     setLinksError(null);
     try {
       const inventory: RelayShareLinkRow[] = [];
-      let advertisedAccess: readonly LinkAccess[] | undefined;
+      let advertisedAccess: readonly ShareAccess[] | undefined;
       let advertisedPreserveUrl = false;
       const independentInventory = new Map<string, RelayShareLinkIndependentGrant>();
       const seenLinkCursors = new Set<string>();
@@ -1564,12 +1488,6 @@ export function useRelayShareLinkPane(props: {
         let independentGrantCursor: string | undefined;
         let nextLinkCursor: string | undefined;
         while (true) {
-          if (
-            !isCurrentLinkScope(scopeGeneration) ||
-            latestInventoryRequest.current !== requestId
-          ) {
-            return;
-          }
           const result = await bridge().listRelayShareLinks({
             workspaceId: props.workspaceId,
             ...(linkCursor ? { cursor: linkCursor } : {}),
@@ -1674,14 +1592,13 @@ export function useRelayShareLinkPane(props: {
 
   async function mintLink(
     action: LinkRequestBusy,
-    access: LinkAccess,
+    access: ShareAccess,
     request: () => Promise<MintedLinkResult>,
   ) {
     if (linkBusy || mutationBusy !== null || confirmation !== null) return;
     const scopeGeneration = linkScopeGeneration.current;
     const requestId = ++latestMintRequest.current;
 
-    setLinkBusy(true);
     setLinkRequestBusy(action);
     setLinkError(null);
     setLifecycleError(null);
@@ -1721,7 +1638,6 @@ export function useRelayShareLinkPane(props: {
       void refreshLinks(scopeGeneration);
     } finally {
       if (isCurrentLinkScope(scopeGeneration) && latestMintRequest.current === requestId) {
-        setLinkBusy(false);
         setLinkRequestBusy(null);
       }
     }
@@ -1736,14 +1652,12 @@ export function useRelayShareLinkPane(props: {
     const requestId = ++latestMintRequest.current;
     const current = () =>
       isCurrentLinkScope(scopeGeneration) && latestMintRequest.current === requestId;
-    setLinkBusy(true);
     setLinkRequestBusy({ kind: "check", shareId: share.shareId ?? null });
     setLinkError(null);
     try {
       return (await automationCheck.mayShare(share, current)) && current();
     } finally {
       if (current()) {
-        setLinkBusy(false);
         setLinkRequestBusy(null);
       }
     }
@@ -1767,7 +1681,7 @@ export function useRelayShareLinkPane(props: {
     );
   }
 
-  async function addLink(shareId: string, access: LinkAccess) {
+  async function addLink(shareId: string, access: ShareAccess) {
     if (!(await checkAutomations({ recipientEmail: null, access, shareId }))) return;
     await mintLink({ kind: "add", shareId }, access, () =>
       bridge().addRelayShareLink({
@@ -1854,19 +1768,10 @@ export function useRelayShareLinkPane(props: {
     else setConfirmation(action);
   }
 
-  function openConfirmation(kind: LinkConfirmation["kind"], row: RelayShareLinkRow) {
+  function confirmReset(row: RelayShareLinkRow) {
     if (linkBusy || mutationBusy !== null || row.status !== "active") return;
     setLifecycleError(null);
-    setConfirmation(
-      kind === "retune"
-        ? {
-            kind,
-            shareId: row.shareId,
-            grantId: row.grantId,
-            access: row.access === "comment" ? "view" : "comment",
-          }
-        : { kind, shareId: row.shareId, grantId: row.grantId },
-    );
+    setConfirmation({ kind: "reset", shareId: row.shareId, grantId: row.grantId });
   }
 
   async function mutateLink(action: LinkConfirmation, row: RelayShareLinkRow, fromNotice = false) {
@@ -2027,24 +1932,12 @@ export function useRelayShareLinkPane(props: {
   }
 
   function closeDialog() {
-    stopAllOwnerActivity();
-    linkScopeGeneration.current += 1;
-    latestMintRequest.current += 1;
-    latestInventoryRequest.current += 1;
-    latestMutationRequest.current += 1;
-    latestDiscussionRequestByShareId.current.clear();
-    clearOwnerDiscussionPriority();
+    retireLinkScope();
     clearAllOwnerDiscussionPendingState();
-    latestOwnerAppendRequest.current += 1;
-    latestOwnerMutationRequest.current += 1;
-    activeOwnerAppendShareId.current = null;
-    activeOwnerMutationShareId.current = null;
-    eligibleShareIdsRef.current = new Set();
-    expandedOwnerShareIdsRef.current = new Set();
     props.onClose();
   }
 
-  function pickLinkAccess(row: RelayShareLinkRow, access: LinkAccess) {
+  function pickLinkAccess(row: RelayShareLinkRow, access: ShareAccess) {
     if (linkBusy || mutationBusy !== null || row.status !== "active" || row.access === access)
       return;
     setLifecycleError(null);
@@ -2169,9 +2062,9 @@ export function useRelayShareLinkPane(props: {
     testId: string;
     accessTestId: string;
     submitTestId: string;
-    supported: readonly LinkAccess[];
-    access: LinkAccess;
-    onAccess: (access: LinkAccess) => void;
+    supported: readonly ShareAccess[];
+    access: ShareAccess;
+    onAccess: (access: ShareAccess) => void;
     submit: string;
     onSubmit: () => void;
     onCancel?: () => void;
@@ -2333,7 +2226,7 @@ export function useRelayShareLinkPane(props: {
                   id: "reset",
                   label: "Reset link",
                   ...waits(busy),
-                  onSelect: () => openConfirmation("reset", row),
+                  onSelect: () => confirmReset(row),
                 },
               ]
             : []),
@@ -2568,19 +2461,21 @@ export function useRelayShareLinkPane(props: {
     };
   }
 
+  function refused(shareId: string, ...keys: (string | null)[]) {
+    return ownerMutationError?.shareId === shareId &&
+      keys.includes(ownerMutationError.actionKey) ? (
+      <p role="alert" className="m-0 text-[12px] text-danger">
+        dohc could not complete that change.
+      </p>
+    ) : null;
+  }
+
   function renderPeople(group: LinkGroup) {
     const drawn = peopleOf(group);
     const independentPeople = props.people.answered(drawn.independent.map(personOfGrant));
     const linkedPeople = drawn.linked;
     if (linkedPeople.length === 0 && independentPeople.length === 0) return null;
     const scopeGeneration = linkScopeGeneration.current;
-    const refused = (actionKey: string) =>
-      ownerMutationError?.shareId === group.shareId &&
-      ownerMutationError.actionKey === actionKey ? (
-        <p role="alert" className="m-0 text-[12px] text-danger">
-          dohc could not complete that change.
-        </p>
-      ) : null;
     return (
       <div
         key={group.shareId}
@@ -2588,14 +2483,14 @@ export function useRelayShareLinkPane(props: {
         className="flex flex-col gap-1"
       >
         {linkedPeople.map(({ row, dependent }) => {
-          const name = dependentName(dependent);
+          const name = recipientOf(dependent);
           const [person] = props.people.answered([
             {
               shareId: group.shareId,
               grantId: dependent.grantId,
               name,
               email: dependent.recipientEmail,
-              access: isShareAccess(dependent.access) ? dependent.access : null,
+              access: linkAccessOf(dependent.access),
               generation: dependent.generation,
             },
           ]);
@@ -2604,7 +2499,7 @@ export function useRelayShareLinkPane(props: {
             grantId: dependent.grantId,
             name,
           };
-          const promoteError = refused(`promote:${dependent.grantId}`);
+          const promoteError = refused(group.shareId, `promote:${dependent.grantId}`);
           const removeError =
             ownerMutationError?.shareId === group.shareId &&
             ownerMutationError.actionKey === `revoke:${dependent.grantId}`
@@ -2763,12 +2658,7 @@ export function useRelayShareLinkPane(props: {
             {ownerDiscussion.linkCommentsPaused ? "Resume link comments" : "Pause link comments"}
           </SecondaryButton>
         </div>
-        {ownerMutationError?.shareId === group.shareId &&
-        ownerMutationError.actionKey === "pause" ? (
-          <p role="alert" className="m-0 text-[12px] text-danger">
-            dohc could not complete that change.
-          </p>
-        ) : null}
+        {refused(group.shareId, "pause")}
 
         {ownerDiscussion.loading ? (
           ownerDiscussion.loaded ? (
@@ -2896,13 +2786,7 @@ export function useRelayShareLinkPane(props: {
                   >
                     {message.deleted ? "Comment deleted by the owner" : message.body}
                   </p>
-                  {ownerMutationError?.shareId === group.shareId &&
-                  (ownerMutationError.actionKey === deleteActionKey ||
-                    ownerMutationError.actionKey === principalActionKey) ? (
-                    <p role="alert" className="m-0 text-[12px] text-danger">
-                      dohc could not complete that change.
-                    </p>
-                  ) : null}
+                  {refused(group.shareId, deleteActionKey, principalActionKey)}
                 </li>
               );
             })}

@@ -49,6 +49,7 @@ import {
 import {
   accessNoticeIdentity,
   isShareAccess,
+  recipientOf,
   nextAccessChange,
   personAccessOptions,
   resendInvitationEntry,
@@ -219,10 +220,6 @@ function subjectOf(row: AccessShareRow): Subject {
       <File size={15} aria-hidden className={GLYPH_CLASS} />
     );
   return { glyph, name: subject.name, folder: subject.folder, title: subject.title };
-}
-
-function recipientOf(row: AccessShareRow): string {
-  return row.recipientEmail ?? row.recipientUserId ?? "Unnamed person";
 }
 
 type Level = NonNullable<AccessShareRow["access"]>;

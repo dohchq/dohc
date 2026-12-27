@@ -20,6 +20,7 @@ import {
 } from "./shareCopySecrets";
 import {
   isShareAccess,
+  recipientOf,
   PersonAccessRow,
   PersonRemovalError,
   removePersonAccess,
@@ -206,7 +207,7 @@ function useListedPeople(input: {
           (row.via === "named" ? invited : onLinkShares).push({
             shareId: row.shareId,
             grantId: row.grantId,
-            name: row.recipientEmail ?? row.recipientUserId ?? "Unnamed person",
+            name: recipientOf(row),
             email: row.recipientEmail,
             access: isShareAccess(row.access) ? row.access : null,
             generation: row.generation,
@@ -290,10 +291,29 @@ export function RelayShareDialog(props: {
   const reason = accessReasonForLane(props.accessContext.facts, "granted");
   const held = reason !== "unexplained";
   const scope = shareScope(props.workspaceId, props.target);
+
+  // Older whole-version shares carry an id. The share subject can be
+  // the home folder, so use the workspace's own version name here.
+  const unnamed =
+    props.target.kind === "version" && !props.target.versionName ? props.target : null;
+  const versionName = useWorkspaceQuery(useWorkspaceSession(), {
+    key: unnamed ? scope : "no-version-lookup",
+    manual: !unnamed,
+    load: async () => {
+      const { versions } = await bridge().listWorkspaceVersions({ workspaceId: props.workspaceId });
+      return versions.find((row) => row.id === unnamed?.versionId)?.name;
+    },
+  });
+  const target: RelayShareTarget = unnamed
+    ? {
+        ...unnamed,
+        versionName:
+          versionName.value ?? (unnamed.versionId === "main" ? "Main" : unnamed.versionId),
+      }
+    : props.target;
   // A version may have different files. A canvas leaves list folders out even
   // when an app in the shared folder uses them. Its invitation explains this separately.
-  const sharedPaths =
-    !held && props.target.kind === "paths" && !props.target.canvas ? props.target.paths : null;
+  const sharedPaths = !held && target.kind === "paths" && !target.canvas ? target.paths : null;
   const noticeQuery = useWorkspaceQuery(useWorkspaceSession(), {
     key: sharedPaths === null ? "none" : scope,
     load: async (signal) => {
@@ -312,7 +332,7 @@ export function RelayShareDialog(props: {
     },
   });
   const notices = noticeQuery.value ?? [];
-  const canvas = props.target.kind === "paths" ? props.target.canvas : undefined;
+  const canvas = target.kind === "paths" ? target.canvas : undefined;
   const canvasLists = useCanvasShareLists(props.workspaceId, held ? null : (canvas?.id ?? null));
   const [invitedRevision, setInvitedRevision] = useState(0);
   const [appsGrantId, setAppsGrantId] = useState<string | null>(null);
@@ -330,7 +350,7 @@ export function RelayShareDialog(props: {
   });
   const invited = useSharedPeople({
     workspaceId: props.workspaceId,
-    target: props.target,
+    target,
     scope,
     read: !held,
     revision: invitedRevision,
@@ -341,7 +361,7 @@ export function RelayShareDialog(props: {
   const independent = useLocalPeople(scope, invited.onLinkShares, invited.read);
   const linkPane = useRelayShareLinkPane({
     workspaceId: props.workspaceId,
-    target: props.target,
+    target,
     visible: !held,
     onClose: props.onClose,
     people: {
@@ -394,7 +414,7 @@ export function RelayShareDialog(props: {
       <div
         className={`flex items-center gap-2 ${scrolls ? "border-b border-line px-5 pb-4 pt-5" : ""}`}
       >
-        <ShareTitle target={props.target} />
+        <ShareTitle target={target} />
         <IconButton aria-label="Close" title="Close" onClick={linkPane.close}>
           <X size={13} aria-hidden />
         </IconButton>
@@ -413,10 +433,16 @@ export function RelayShareDialog(props: {
             server={props.server}
             canvas={!!canvas}
             onConnected={props.onConnected}
-            onLeave={linkPane.close}
-            {...(props.onStartSetup ? { onStartSetup: props.onStartSetup } : {})}
+            onStartSetup={
+              props.onStartSetup ??
+              (() => {
+                linkPane.close();
+                if (reason === "signed-out") props.accessContext.connect();
+                else props.accessContext.openSyncSettings();
+              })
+            }
           />
-          {held ? null : <NotSent target={props.target} notSent={props.notSentWhileOpen ?? []} />}
+          {held ? null : <NotSent target={target} notSent={props.notSentWhileOpen ?? []} />}
           {held ? null : noticeQuery.error !== null && notices.length === 0 ? (
             <RetryRow testId="share-app-notice-failed" onRetry={() => void noticeQuery.retry()}>
               dohc could not check whether this share includes an app's Collection.
@@ -444,7 +470,7 @@ export function RelayShareDialog(props: {
             <EmailShareForm
               key={scope}
               workspaceId={props.workspaceId}
-              target={props.target}
+              target={target}
               retiredGrantIds={local.retired}
               canvasLists={canvasLists}
               sharesRevision={`${invitedRevision} ${linkPane.linkHolders}`}
@@ -454,7 +480,7 @@ export function RelayShareDialog(props: {
               }}
               onCreated={({ browserInvitation, ...person }) => {
                 local.keep({ ...person, email: person.name, generation: 1 });
-                if (!browserInvitation && invitationCanBeBrowserLink(person.access, props.target))
+                if (!browserInvitation && invitationCanBeBrowserLink(person.access, target))
                   setInvitedByCodeOnly((current) => ({
                     scope,
                     grantIds: [...grantsIn(current, scope), person.grantId],
@@ -494,12 +520,12 @@ export function RelayShareDialog(props: {
                       appsOpen={appsGrantId === person.grantId}
                       setAppsOpen={(open) => setAppsGrantId(open ? person.grantId : null)}
                       workspaceId={props.workspaceId}
-                      target={props.target}
+                      target={target}
                       person={person}
                       checking={uncheckedPeople.includes(person)}
                       shareRemovals={props.shareRemovals}
                       shareCodeToo={
-                        invitationCanBeBrowserLink(person.access, props.target) &&
+                        invitationCanBeBrowserLink(person.access, target) &&
                         !grantsIn(invitedByCodeOnly, scope).includes(person.grantId)
                       }
                       onEnded={() => {
@@ -508,7 +534,7 @@ export function RelayShareDialog(props: {
                       }}
                       onCodeOnly={() => {
                         if (scopeNow.current !== scope) return;
-                        if (!invitationCanBeBrowserLink(person.access, props.target)) return;
+                        if (!invitationCanBeBrowserLink(person.access, target)) return;
                         setInvitedByCodeOnly((current) => {
                           const known = grantsIn(current, scope);
                           return known.includes(person.grantId)
@@ -731,8 +757,7 @@ function ShareSetup(props: {
   server: string | null;
   canvas: boolean;
   onConnected?: () => void;
-  onLeave: () => void;
-  onStartSetup?: () => void;
+  onStartSetup: () => void;
 }) {
   const { context, server } = props;
   switch (props.reason) {
@@ -746,8 +771,6 @@ function ShareSetup(props: {
           reason="not-synced"
           icon={CloudOff}
           action="Set up sync"
-          run={context.openSyncSettings}
-          onLeave={props.onLeave}
           onStartSetup={props.onStartSetup}
         >
           <p className="m-0">
@@ -788,8 +811,6 @@ function ShareSetup(props: {
           reason="signed-out"
           icon={LogIn}
           action="Sign in"
-          run={context.connect}
-          onLeave={props.onLeave}
           onStartSetup={props.onStartSetup}
         >
           {server === null &&
@@ -818,8 +839,6 @@ function ShareSetup(props: {
           reason="other-account"
           icon={CloudOff}
           action="Sync and sharing"
-          run={context.openSyncSettings}
-          onLeave={props.onLeave}
           onStartSetup={props.onStartSetup}
         >
           <p className="m-0">{SYNC_UNCONFIRMED_ACCOUNT} Resume sync to share.</p>
@@ -847,14 +866,11 @@ function NotSent(props: { target: RelayShareTarget; notSent: readonly string[] }
   );
 }
 
-// The action opens its own place, so the dialog closes first.
 function SetupBand(props: {
   reason: AccessReason;
   icon: LucideIcon;
   action: string;
-  run: () => void;
-  onLeave: () => void;
-  onStartSetup?: () => void;
+  onStartSetup: () => void;
   children: ReactNode;
 }) {
   const Icon = props.icon;
@@ -866,14 +882,7 @@ function SetupBand(props: {
     >
       <Icon size={14} aria-hidden className="shrink-0 text-muted" />
       <div className="min-w-0 flex-1 basis-36">{props.children}</div>
-      <PrimaryButton
-        className="shrink-0"
-        onClick={() => {
-          if (props.onStartSetup) return props.onStartSetup();
-          props.onLeave();
-          props.run();
-        }}
-      >
+      <PrimaryButton className="shrink-0" onClick={props.onStartSetup}>
         {props.action}
       </PrimaryButton>
     </div>

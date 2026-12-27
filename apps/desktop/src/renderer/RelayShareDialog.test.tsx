@@ -1,5 +1,12 @@
 // @vitest-environment jsdom
-import { type RelayShareDiscussionMessage, type RelayShareGrantedRow } from "../ipc/bridgeContract";
+import { deferred as controllable } from "../testing/deferred";
+import type {
+  RelayShareLinkRow,
+  ListRelayShareDiscussionResult as DiscussionPage,
+  PollRelayShareDiscussionActivityResult as DiscussionActivity,
+  RelayShareDiscussionMessage,
+  RelayShareGrantedRow,
+} from "../ipc/bridgeContract";
 import { act, cleanup, render, screen, waitFor, within } from "@testing-library/react";
 
 import userEvent from "@testing-library/user-event";
@@ -41,62 +48,23 @@ function RelayShareDialog(
   );
 }
 
+const PLAN: RelayShareTarget = { kind: "paths", paths: ["docs/plan.md"] };
+const PRINT_FAIR: RelayShareTarget = {
+  kind: "paths",
+  paths: ["canvas-11111111-2222-4333-8444-555555555555"],
+  label: "Print fair",
+  canvas: { id: "11111111-2222-4333-8444-555555555555" },
+};
 const SHARE_CODE = "dohc-share:share-1:http://relay.test";
 const LINK_URL = "https://relay.test/share/link-secret";
 const LINK_URL_A = "https://relay.test/share/link-secret-a";
 const LINK_URL_B = "https://relay.test/share/link-secret-b";
 
-type LinkResult = {
-  shareId: string;
-  grantId: string;
-  url: string;
-};
-
-type LinkDependent = {
-  grantId: string;
-  recipientUserId: string | null;
-  recipientEmail: string | null;
-  access: "view" | "comment" | "edit";
-  generation: number;
-  createdAtMs: number;
-};
-
-type ReadableLink = {
-  shareId: string;
-  grantId: string;
-  generation: number;
-  status: "active" | "revoked";
-  createdAtMs: number;
-  revokedAtMs: number | null;
-  lastUsedAtMs: number | null;
-  url: string | null;
-  urlIssuedAtMs: number | null;
-  dependents: LinkDependent[];
-  selector: { paths: string[]; versionId: string | null };
-  access: "view" | "comment" | "edit";
-};
-
-type DamagedLink = Omit<ReadableLink, "access" | "selector"> & {
-  selector: null;
-  access: string;
-  damaged: true;
-};
-
-type DiscussionPage = {
-  activityRevision: number;
-  linkCommentsPaused: boolean;
-  messages: RelayShareDiscussionMessage[];
-  nextCursor: string | null;
-};
-
-type DiscussionActivity = {
-  latestRevision: number;
-  cursorRevision: number;
-  hasMore: boolean;
-  messages: RelayShareDiscussionMessage[];
-  principals: Array<{ principalId: string; blocked: boolean }>;
-  linkCommentsPaused: boolean;
-};
+type ReadableLink = Extract<
+  RelayShareLinkRow,
+  { selector: { paths: string[]; versionId: string | null } }
+>;
+type DamagedLink = Extract<RelayShareLinkRow, { damaged: true }>;
 
 type ReadableGrantedRow = Extract<
   RelayShareGrantedRow,
@@ -142,7 +110,7 @@ function damagedLink(grantId: string, overrides: Partial<DamagedLink> = {}): Dam
   };
 }
 
-function linkResult(url: string): LinkResult {
+function linkResult(url: string) {
   return { shareId: "share-link-1", grantId: "grant-link-1", url };
 }
 
@@ -163,12 +131,7 @@ function namedComment(
 function linkComment(
   messageId: string,
   body: string,
-  overrides: {
-    blocked?: boolean;
-    displayName?: string;
-    linkGrantId?: string;
-    linkPrincipalId?: string;
-  } = {},
+  displayName: string,
 ): RelayShareDiscussionMessage {
   return {
     messageId,
@@ -177,13 +140,13 @@ function linkComment(
     body,
     author: {
       kind: "link",
-      displayName: overrides.displayName ?? "Link Visitor",
+      displayName,
       unverified: true,
     },
     moderation: {
-      linkGrantId: overrides.linkGrantId ?? "link-grant-1",
-      linkPrincipalId: overrides.linkPrincipalId ?? "principal-1",
-      blocked: overrides.blocked ?? false,
+      linkGrantId: "link-grant-1",
+      linkPrincipalId: "principal-1",
+      blocked: false,
     },
   };
 }
@@ -238,17 +201,7 @@ function independentGrant(
 
 const UNDO = { undoId: "undo-1", expiresAtMs: CREATED_MS + 600_000 };
 
-function controllable<T>() {
-  let resolve!: (value: T) => void;
-  let reject!: (cause: unknown) => void;
-  const promise = new Promise<T>((onResolve, onReject) => {
-    resolve = onResolve;
-    reject = onReject;
-  });
-  return { promise, reject, resolve };
-}
-
-function sharingAccess(rows: unknown[], nextCursor: string | null = null) {
+function sharingAccess(rows: unknown[]) {
   return {
     ref: null,
     rows,
@@ -257,7 +210,7 @@ function sharingAccess(rows: unknown[], nextCursor: string | null = null) {
     unknownReason: null,
     checkedAtMs: CREATED_MS,
     freshness: "fresh",
-    nextCursor,
+    nextCursor: null,
   };
 }
 
@@ -286,6 +239,7 @@ function invitedRow(
 }
 
 const bridgeMock = {
+  openExternalUrl: vi.fn(),
   publishOwnerApp: vi.fn(),
   cloudStatus: vi.fn(),
   cloudLoginStart: vi.fn(),
@@ -295,29 +249,21 @@ const bridgeMock = {
   automationShareImpact: vi.fn(),
   createRelayShare: vi.fn(),
   createRelayShareLink: vi.fn(),
-  addRelayShareLink: vi.fn(),
   listRelayShareLinks: vi.fn(),
   retuneRelayShareLink: vi.fn(),
   rotateRelayShareLink: vi.fn(),
-  revokeRelayShareLink: vi.fn(),
   listRelayShareLinkAgents: vi.fn(),
-  disconnectRelayShareLinkAgent: vi.fn(),
   listRelayShares: vi.fn(),
   requestAccessRefresh: vi.fn(),
   listSharingAccess: vi.fn(),
+  listWorkspaceVersions: vi.fn(),
   getShareCopyDetails: vi.fn(),
   retuneRelayShareGrant: vi.fn(),
-  resendRelayShareInvitation: vi.fn(),
   listRelayShareDiscussion: vi.fn(),
   pollRelayShareDiscussionActivity: vi.fn(),
   cancelRelayShareDiscussionActivity: vi.fn(),
   appendRelayShareDiscussion: vi.fn(),
-  deleteRelayShareDiscussionMessage: vi.fn(),
-  blockRelayShareDiscussionPrincipal: vi.fn(),
-  unblockRelayShareDiscussionPrincipal: vi.fn(),
-  pauseRelayShareDiscussion: vi.fn(),
-  resumeRelayShareDiscussion: vi.fn(),
-  promoteRelayShareGrant: vi.fn(),
+  revokeRelayShareLink: vi.fn(),
   revokeRelayShareGrant: vi.fn(),
   revokeRelayShare: vi.fn(),
   listSites: vi.fn(),
@@ -361,20 +307,13 @@ beforeEach(() => {
     recipientEmail: "friend@dohc.test",
   });
   bridgeMock.createRelayShareLink.mockResolvedValue(linkResult(LINK_URL));
-  bridgeMock.addRelayShareLink.mockResolvedValue(linkResult(LINK_URL));
-  bridgeMock.listRelayShareLinks.mockResolvedValue({
-    links: [],
-    supportedLinkAccess: ["view", "comment"],
-    independentGrants: [],
-  });
+  bridgeMock.listRelayShareLinks.mockResolvedValue({ links: [] });
   bridgeMock.retuneRelayShareLink.mockResolvedValue({ outcome: "narrowed" });
   bridgeMock.rotateRelayShareLink.mockResolvedValue({
     outcome: "rotated",
     url: LINK_URL_B,
   });
-  bridgeMock.revokeRelayShareLink.mockResolvedValue({ outcome: "ended", undo: UNDO });
   bridgeMock.listRelayShareLinkAgents.mockResolvedValue({ agents: [], nextCursor: null });
-  bridgeMock.disconnectRelayShareLinkAgent.mockResolvedValue({ connectionId: "connection-1" });
   bridgeMock.listRelayShares.mockResolvedValue({ granted: [], received: [] });
   bridgeMock.requestAccessRefresh.mockResolvedValue({ status: "requested" });
   bridgeMock.listSharingAccess.mockResolvedValue(sharingAccess([]));
@@ -383,25 +322,6 @@ beforeEach(() => {
   bridgeMock.cancelRelayShareDiscussionActivity.mockResolvedValue(undefined);
   bridgeMock.appendRelayShareDiscussion.mockResolvedValue({
     message: namedComment("appended-1", "Posted comment"),
-  });
-  bridgeMock.deleteRelayShareDiscussionMessage.mockResolvedValue({
-    message: { messageId: "message-1", createdAtMs: CREATED_MS, deleted: true },
-  });
-  bridgeMock.blockRelayShareDiscussionPrincipal.mockResolvedValue({ blocked: true });
-  bridgeMock.unblockRelayShareDiscussionPrincipal.mockResolvedValue({ blocked: false });
-  bridgeMock.pauseRelayShareDiscussion.mockResolvedValue({
-    linkCommentsPaused: true,
-  });
-  bridgeMock.resumeRelayShareDiscussion.mockResolvedValue({
-    linkCommentsPaused: false,
-  });
-  bridgeMock.promoteRelayShareGrant.mockResolvedValue({
-    grantId: "dependent-1",
-    access: "comment",
-    generation: 2,
-    status: "active",
-    revokedAtMs: null,
-    parentGrantId: null,
   });
   bridgeMock.revokeRelayShareGrant.mockResolvedValue({
     grantId: "independent-1",
@@ -412,7 +332,6 @@ beforeEach(() => {
     parentGrantId: null,
     undo: UNDO,
   });
-  bridgeMock.revokeRelayShare.mockResolvedValue({ undo: UNDO });
   // user-event's clipboard stub: every setup() in this file reuses it.
   userEvent.setup();
   writeText = vi.spyOn(navigator.clipboard, "writeText");
@@ -452,12 +371,8 @@ async function chooseLinkAccess(user: User, row: HTMLElement, name: AccessWords)
 }
 
 // The level a link not made yet will have: the new link's, or another link's by its test id.
-async function chooseNewLinkAccess(
-  user: User,
-  name: AccessWords,
-  testId = "share-link-create-access",
-) {
-  await user.click(await screen.findByTestId(testId));
+async function chooseNewLinkAccess(user: User, name: AccessWords) {
+  await user.click(await screen.findByTestId("share-link-create-access"));
   await user.click(await screen.findByRole("menuitemradio", { name, hidden: true }));
 }
 
@@ -503,6 +418,47 @@ async function linkGroup(user: ReturnType<typeof userEvent.setup>, shareId: stri
 }
 
 describe("RelayShareDialog", () => {
+  it("names an existing whole-version share from its own workspace", async () => {
+    const late = controllable<{ versions: { id: string; name: string }[] }>();
+    bridgeMock.listWorkspaceVersions
+      .mockReturnValueOnce(late.promise)
+      .mockResolvedValue({ versions: [{ id: "v1", name: "Print draft" }] });
+    const dialog = (workspaceId: string) => (
+      <RelayShareDialog
+        workspaceId={workspaceId}
+        target={{ kind: "version", versionId: "v1" }}
+        onClose={() => {}}
+      />
+    );
+    const view = render(dialog("ws-1"));
+    view.rerender(dialog("ws-2"));
+    const title = 'Share version "Print draft"';
+    await screen.findByRole("heading", { name: title });
+    await act(async () => late.resolve({ versions: [{ id: "v1", name: "First workspace" }] }));
+    expect(screen.getByRole("heading", { name: title })).toBeTruthy();
+    expect(bridgeMock.listWorkspaceVersions.mock.calls).toEqual([
+      [{ workspaceId: "ws-1" }],
+      [{ workspaceId: "ws-2" }],
+    ]);
+  });
+
+  it("keeps a supplied version name and falls back to Main when a later lookup fails", async () => {
+    bridgeMock.listWorkspaceVersions.mockRejectedValueOnce(new Error("Not available"));
+    const dialog = (versionName?: string) => (
+      <RelayShareDialog
+        workspaceId="ws-1"
+        target={{ kind: "version", versionId: "main", versionName }}
+        onClose={() => {}}
+      />
+    );
+    const view = render(dialog("Published"));
+    expect(screen.getByRole("heading", { name: 'Share version "Published"' })).toBeTruthy();
+    expect(bridgeMock.listWorkspaceVersions).not.toHaveBeenCalled();
+    view.rerender(dialog());
+    await waitFor(() => expect(bridgeMock.listWorkspaceVersions).toHaveBeenCalledTimes(1));
+    expect(screen.getByRole("heading", { name: 'Share version "Main"' })).toBeTruthy();
+  });
+
   it("warns before an Edit link that would stop automations, naming anyone who opens it, and makes it on the second Create", async () => {
     bridgeMock.listRelayShareLinks.mockResolvedValue({
       links: [],
@@ -560,12 +516,6 @@ describe("RelayShareDialog", () => {
       attempt: 3,
       verificationUri: "https://drive.dohc.computer/device",
     });
-    const target: RelayShareTarget = {
-      kind: "paths",
-      paths: ["canvas-11111111-2222-4333-8444-555555555555"],
-      label: "Print fair",
-      canvas: { id: "11111111-2222-4333-8444-555555555555" },
-    };
     const start = vi.fn();
     const close = vi.fn();
     const context = accessContextFor({
@@ -576,7 +526,7 @@ describe("RelayShareDialog", () => {
     const sheet = (connected: boolean) => (
       <RelayShareDialog
         workspaceId="physical-ws-1"
-        target={target}
+        target={PRINT_FAIR}
         onClose={close}
         onStartSetup={start}
         onConnected={vi.fn()}
@@ -595,6 +545,9 @@ describe("RelayShareDialog", () => {
     const view = render(sheet(false));
     await user.click(await screen.findByTestId("cloud-drive-connect"));
     expect((await screen.findByTestId("cloud-user-code")).textContent).toBe("ABCD");
+    expect(bridgeMock.openExternalUrl).toHaveBeenCalledWith({
+      url: "https://drive.dohc.computer/device",
+    });
     expect(screen.getByRole("heading", { name: "Share Print fair" })).toBeTruthy();
     view.rerender(sheet(true));
     const uploads = screen.getByTestId("share-setup").textContent;
@@ -640,16 +593,7 @@ describe("RelayShareDialog", () => {
       supportedLinkAccess: ["view", "comment", "edit"],
     });
     const view = render(
-      <RelayShareDialog
-        workspaceId="physical-ws-1"
-        target={{
-          kind: "paths",
-          paths: ["canvas-11111111-2222-4333-8444-555555555555"],
-          label: "Print fair",
-          canvas: { id: "11111111-2222-4333-8444-555555555555" },
-        }}
-        onClose={() => {}}
-      />,
+      <RelayShareDialog workspaceId="physical-ws-1" target={PRINT_FAIR} onClose={() => {}} />,
     );
     expect((await screen.findByTestId("canvas-share-link-terms")).textContent).toBe(
       "A link shares the canvas files and layout without the Room or lists.",
@@ -677,13 +621,7 @@ describe("RelayShareDialog", () => {
         links: [{ ...reset, status: "revoked", revokedAtMs: CREATED_MS + 2, url: null }],
       });
     const user = userEvent.setup();
-    render(
-      <RelayShareDialog
-        workspaceId="ws-1"
-        target={{ kind: "paths", paths: ["docs/plan.md"] }}
-        onClose={() => {}}
-      />,
-    );
+    render(<RelayShareDialog workspaceId="ws-1" target={PLAN} onClose={() => {}} />);
     const copyLink = async () =>
       user.click(
         within(await screen.findByTestId("share-link-row-kept-link")).getByTestId(
@@ -714,13 +652,7 @@ describe("RelayShareDialog", () => {
       links: [readableLink("grant-link-1", { url: shareLink })],
     });
     const user = userEvent.setup();
-    render(
-      <RelayShareDialog
-        workspaceId="ws-1"
-        target={{ kind: "paths", paths: ["docs/plan.md"] }}
-        onClose={() => {}}
-      />,
-    );
+    render(<RelayShareDialog workspaceId="ws-1" target={PLAN} onClose={() => {}} />);
     const row = await screen.findByTestId("share-link-row-grant-link-1");
     expect(screen.queryByTestId("share-link-agent-copy")).toBeNull();
     expect(await linkOptions(user, row)).toEqual([
@@ -764,11 +696,7 @@ codex mcp login dohc-share`);
       .mockRejectedValueOnce(new Error("Document is not focused."));
     render(
       <ShellErrorReporter.Provider value={report}>
-        <RelayShareDialog
-          workspaceId="ws-1"
-          target={{ kind: "paths", paths: ["docs/plan.md"] }}
-          onClose={() => {}}
-        />
+        <RelayShareDialog workspaceId="ws-1" target={PLAN} onClose={() => {}} />
       </ShellErrorReporter.Provider>,
     );
     await screen.findByTestId("share-link-row-grant-link-1");
@@ -840,7 +768,6 @@ codex mcp login dohc-share`);
         }),
         damagedLink("damaged-active", { shareId: "share-damaged" }),
       ],
-      supportedLinkAccess: ["view", "comment"],
       independentGrants: [
         independentGrant("named-root", { shareId: "share-named" }),
         independentGrant("pending-root", {
@@ -852,13 +779,7 @@ codex mcp login dohc-share`);
       ],
     });
     const user = userEvent.setup();
-    render(
-      <RelayShareDialog
-        workspaceId="ws-1"
-        target={{ kind: "paths", paths: ["docs/plan.md"] }}
-        onClose={() => {}}
-      />,
-    );
+    render(<RelayShareDialog workspaceId="ws-1" target={PLAN} onClose={() => {}} />);
 
     await openMoreLinks(user);
     const ended = await screen.findByTestId("share-link-group-share-ended");
@@ -907,13 +828,7 @@ codex mcp login dohc-share`);
       .mockResolvedValueOnce({ outcome: "widened", url: LINK_URL_B })
       .mockResolvedValueOnce({ outcome: "narrowed" });
     const user = userEvent.setup();
-    render(
-      <RelayShareDialog
-        workspaceId="ws-1"
-        target={{ kind: "paths", paths: ["docs/plan.md"] }}
-        onClose={() => {}}
-      />,
-    );
+    render(<RelayShareDialog workspaceId="ws-1" target={PLAN} onClose={() => {}} />);
     await screen.findByTestId("share-link-row-retune-link");
     await openSeparateLink(user);
     await user.click(await screen.findByTestId("share-link-create"));
@@ -965,19 +880,11 @@ codex mcp login dohc-share`);
     bridgeMock.listRelayShareDiscussion.mockResolvedValue(
       discussionPage([
         namedComment("hostile-named", hostileBody, hostileName),
-        linkComment("hostile-link", "**literal Markdown**", {
-          displayName: `Link ${hostileName}`,
-        }),
+        linkComment("hostile-link", "**literal Markdown**", `Link ${hostileName}`),
       ]),
     );
     const user = userEvent.setup();
-    render(
-      <RelayShareDialog
-        workspaceId="ws-1"
-        target={{ kind: "paths", paths: ["docs/plan.md"] }}
-        onClose={() => {}}
-      />,
-    );
+    render(<RelayShareDialog workspaceId="ws-1" target={PLAN} onClose={() => {}} />);
     const group = await openOwnerComments(user, "share-1");
 
     expect(await within(group).findByText(hostileBody)).toBeTruthy();
@@ -989,6 +896,133 @@ codex mcp login dohc-share`);
     for (const comment of comments) {
       expect(comment.querySelector("a, img, script, svg, [href]")).toBeNull();
     }
+  });
+
+  it.each(["succeeds", "fails"])("keeps a hidden post's result when it %s", async (outcome) => {
+    bridgeMock.listRelayShareLinks.mockResolvedValue({
+      links: [readableLink("link-1", { shareId: "share-1" })],
+    });
+    const result = controllable<{ message: ReturnType<typeof namedComment> }>();
+    bridgeMock.appendRelayShareDiscussion.mockReturnValueOnce(result.promise);
+    const user = userEvent.setup();
+    render(<RelayShareDialog workspaceId="ws-1" target={PLAN} onClose={() => {}} />);
+    const group = await openOwnerComments(user, "share-1");
+    const box = () =>
+      within(group).getByRole<HTMLTextAreaElement>("textbox", { name: "Add a comment" });
+    await user.type(box(), "Posted comment");
+    await user.click(within(group).getByRole("button", { name: "Post" }));
+    await toggleComments(user, group);
+    const message = namedComment("appended-1", "Posted comment");
+    await act(async () => {
+      if (outcome === "succeeds") {
+        bridgeMock.listRelayShareDiscussion.mockResolvedValue(discussionPage([message]));
+        result.resolve({ message });
+      } else result.reject(new Error("offline"));
+    });
+    await toggleComments(user, group);
+    if (outcome === "succeeds") {
+      expect(box().value).toBe("");
+      await within(group).findByText("Posted comment");
+    } else {
+      expect(box().value).toBe("Posted comment");
+      await user.click(await within(group).findByRole("button", { name: "Try again" }));
+      expect(bridgeMock.appendRelayShareDiscussion.mock.calls[1]![0]).toEqual(
+        bridgeMock.appendRelayShareDiscussion.mock.calls[0]![0],
+      );
+    }
+  });
+
+  it.each(["loading", "polling"])("resumes a %s discussion when sharing returns", async (phase) => {
+    const firstPage = controllable<DiscussionPage>();
+    if (phase === "loading")
+      bridgeMock.listRelayShareDiscussion.mockReturnValueOnce(firstPage.promise);
+    bridgeMock.listRelayShareLinks.mockResolvedValue({
+      links: [readableLink("link-1", { shareId: "share-1" })],
+    });
+    const dialog = (accessContext: AccessContext) => (
+      <RelayShareDialog
+        workspaceId="ws-1"
+        target={PLAN}
+        onClose={() => {}}
+        accessContext={accessContext}
+      />
+    );
+    const user = userEvent.setup();
+    const view = render(dialog(CAN_SHARE));
+    const group = await openOwnerComments(user, "share-1");
+    await user.type(within(group).getByRole("textbox", { name: "Add a comment" }), "Draft");
+    const initialPolls = phase === "loading" ? 0 : 1;
+    expect(bridgeMock.pollRelayShareDiscussionActivity).toHaveBeenCalledTimes(initialPolls);
+    view.rerender(
+      dialog(
+        accessContextFor({
+          connected: false,
+          workspaceSynced: false,
+          workspaceSyncConnected: false,
+        }),
+      ),
+    );
+    expect(screen.queryByTestId("share-comments-share-1")).toBeNull();
+    bridgeMock.listRelayShareDiscussion.mockResolvedValue(
+      discussionPage([namedComment("added", "While away")], { activityRevision: 20 }),
+    );
+    view.rerender(dialog(CAN_SHARE));
+    await screen.findByText("While away");
+    if (phase === "loading") {
+      await act(async () => firstPage.resolve(discussionPage([])));
+      expect(screen.getByText("While away")).toBeTruthy();
+    }
+    expect(screen.queryByText("Loading comments…")).toBeNull();
+    expect(screen.getByDisplayValue("Draft")).toBeTruthy();
+    expect(bridgeMock.pollRelayShareDiscussionActivity).toHaveBeenCalledTimes(initialPolls + 1);
+  });
+
+  it("keeps comments closed after undoing a link that ended during setup", async () => {
+    const primary = readableLink("a");
+    const other = readableLink("b");
+    const active = { links: [primary, other] };
+    bridgeMock.listRelayShareLinks.mockResolvedValue(active);
+    const ending = controllable<{ outcome: "ended"; undo: typeof UNDO }>();
+    bridgeMock.revokeRelayShareLink.mockReturnValueOnce(ending.promise);
+    const removed = vi.fn();
+    const dialog = (accessContext: AccessContext) => (
+      <RelayShareDialog
+        workspaceId="ws-1"
+        target={PLAN}
+        onClose={() => {}}
+        accessContext={accessContext}
+        shareRemovals={{ removed, failed: vi.fn(), agentDisconnected: vi.fn() }}
+      />
+    );
+    const user = userEvent.setup();
+    const view = render(dialog(CAN_SHARE));
+    const group = await openOwnerComments(user, other.shareId);
+    expect(bridgeMock.pollRelayShareDiscussionActivity).toHaveBeenCalledOnce();
+    await chooseLinkOption(user, group, "End link");
+    await waitFor(() => expect(bridgeMock.revokeRelayShareLink).toHaveBeenCalledOnce());
+
+    view.rerender(
+      dialog(
+        accessContextFor({ ...SYNCED, workspaceSyncConnected: false, workspaceSynced: false }),
+      ),
+    );
+    expect(screen.getByTestId("share-setup")).toBeTruthy();
+    bridgeMock.listRelayShareLinks.mockResolvedValue({
+      links: [primary, { ...other, status: "revoked", revokedAtMs: CREATED_MS + 1 }],
+    });
+    await act(async () => ending.resolve({ outcome: "ended", undo: UNDO }));
+    view.rerender(dialog(CAN_SHARE));
+    expect((await screen.findByTestId("share-link-row-b")).dataset.status).toBe("revoked");
+
+    bridgeMock.listRelayShareLinks.mockResolvedValue(active);
+    await act(async () => removed.mock.calls[0]![0].restored());
+    await waitFor(() =>
+      expect(screen.getByTestId("share-link-row-b").dataset.status).toBe("active"),
+    );
+    const restored = await linkGroup(user, other.shareId);
+    expect(await linkOptions(user, restored)).toContain("Comments");
+    expect(bridgeMock.listRelayShareDiscussion).toHaveBeenCalledOnce();
+    expect(bridgeMock.pollRelayShareDiscussionActivity).toHaveBeenCalledOnce();
   });
 
   it("keeps two live owner discussions isolated through deltas, history, cancellation, and a workspace switch", async () => {
@@ -1107,13 +1141,7 @@ codex mcp login dohc-share`);
     );
 
     const user = userEvent.setup();
-    const view = render(
-      <RelayShareDialog
-        workspaceId="ws-1"
-        target={{ kind: "paths", paths: ["docs/plan.md"] }}
-        onClose={() => {}}
-      />,
-    );
+    const view = render(<RelayShareDialog workspaceId="ws-1" target={PLAN} onClose={() => {}} />);
     const groupA = await openOwnerComments(user, "share-a");
     const groupB = await openOwnerComments(user, "share-b");
 
@@ -1246,13 +1274,7 @@ codex mcp login dohc-share`);
     expect(within(groupA).queryByText("Late after collapse")).toBeNull();
     expect(within(groupA).getByText("A reopened")).toBeTruthy();
 
-    view.rerender(
-      <RelayShareDialog
-        workspaceId="ws-2"
-        target={{ kind: "paths", paths: ["docs/plan.md"] }}
-        onClose={() => {}}
-      />,
-    );
+    view.rerender(<RelayShareDialog workspaceId="ws-2" target={PLAN} onClose={() => {}} />);
     expect(await screen.findByTestId("share-link-group-share-c")).toBeTruthy();
     expect(bridgeMock.cancelRelayShareDiscussionActivity).toHaveBeenCalledWith({
       pollId: a5.payload.pollId,
@@ -1279,14 +1301,11 @@ codex mcp login dohc-share`);
 });
 
 describe("people and links on one surface", () => {
-  const PLAN: RelayShareTarget = { kind: "paths", paths: ["docs/plan.md"] };
-
   it("copies a canvas invitation as the address that opens it and gives its browser link second; a file's leads with the link", async () => {
     bridgeMock.onWorkspaceActivity.mockReturnValue(() => undefined);
     const code = "dohc-share:share-ana:http://relay.test";
     const browser = "https://share.dohc.test/s/edit/ana";
     const address = "https://share.dohc.test/s/canvas/share-ana";
-    const canvas = "canvas-11111111-2222-4333-8444-555555555555";
     bridgeMock.getShareCopyDetails.mockResolvedValue({
       status: "active",
       shareCode: code,
@@ -1297,22 +1316,13 @@ describe("people and links on one surface", () => {
       sharingAccess([
         invitedRow("ana", "ana@dohc.test", {
           access: "edit",
-          selector: { paths: [canvas], versionId: null },
+          selector: { paths: PRINT_FAIR.paths, versionId: null },
         }),
       ]),
     );
     const user = userEvent.setup();
     const view = render(
-      <RelayShareDialog
-        workspaceId="ws-1"
-        target={{
-          kind: "paths",
-          paths: [canvas],
-          label: "Print fair",
-          canvas: { id: "11111111-2222-4333-8444-555555555555" },
-        }}
-        onClose={() => {}}
-      />,
+      <RelayShareDialog workspaceId="ws-1" target={PRINT_FAIR} onClose={() => {}} />,
     );
     const row = await screen.findByTestId("share-invited-ana");
     await choosePersonOption(user, row, "Copy invitation");
@@ -1643,22 +1653,10 @@ describe("people and links on one surface", () => {
   });
 
   describe("asks again which files can move", () => {
-    const canvas = "canvas-11111111-2222-4333-8444-555555555555";
-    const selector = { paths: [canvas], versionId: null };
+    const selector = { paths: PRINT_FAIR.paths, versionId: null };
     const open = () => {
       bridgeMock.onWorkspaceActivity.mockReturnValue(() => undefined);
-      render(
-        <RelayShareDialog
-          workspaceId="ws-1"
-          target={{
-            kind: "paths",
-            paths: [canvas],
-            label: "Print fair",
-            canvas: { id: "11111111-2222-4333-8444-555555555555" },
-          }}
-          onClose={() => {}}
-        />,
-      );
+      render(<RelayShareDialog workspaceId="ws-1" target={PRINT_FAIR} onClose={() => {}} />);
     };
 
     it("once Copy invitation learns that someone's access ended", async () => {
@@ -1684,7 +1682,6 @@ describe("people and links on one surface", () => {
             revokedAtMs: CREATED_MS + 1,
           }),
         ],
-        supportedLinkAccess: ["view", "comment"],
         independentGrants: [independentGrant("kept", { shareId: "share-kept", selector })],
       });
       const user = userEvent.setup();
