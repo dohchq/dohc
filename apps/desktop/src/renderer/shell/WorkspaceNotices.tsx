@@ -5,6 +5,7 @@ import {
   useReducer,
   useRef,
   useState,
+  type ComponentProps,
   type ReactNode,
 } from "react";
 import { createPortal } from "react-dom";
@@ -127,7 +128,10 @@ export interface WorkspaceNoticesHandle {
   openShareToEdit: ReturnType<typeof useOpenShareToEdit>;
 }
 
-export interface WorkspaceNoticesProps {
+export interface WorkspaceNoticesProps extends Pick<
+  ComponentProps<typeof NoticeCenter>,
+  "shareChangeNotices" | "onReviewShareChanges"
+> {
   // An owned home: a local workspace or a connected one, never a received share.
   workspace: WorkspaceSummary;
   workspaces: readonly WorkspaceSummary[];
@@ -1107,6 +1111,7 @@ export function useWorkspaceNotices(props: WorkspaceNoticesProps): WorkspaceNoti
     openRequest > 0 ||
     workspaceErrors.length > 0 ||
     statusNotices.length > 0 ||
+    (props.shareChangeNotices?.length ?? 0) > 0 ||
     (sentNoticeProps.sentNotices?.length ?? 0) > 0 ||
     sentNoticeProps.sentNoticeToast !== null ||
     recoveryCount > 0 ||
@@ -1202,6 +1207,8 @@ export function useWorkspaceNotices(props: WorkspaceNoticesProps): WorkspaceNoti
         activeAgentRun={null}
         onOpenHistory={openHistory}
         statusNotices={statusNotices}
+        shareChangeNotices={props.shareChangeNotices}
+        onReviewShareChanges={props.onReviewShareChanges}
         workspaceErrors={workspaceErrors}
         onRetryWorkspaceError={retryShellError}
         onWorkspaceErrorAction={runShellErrorAction}

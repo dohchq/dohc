@@ -1,3 +1,4 @@
+import { SYNCED as status } from "../testing/syncStatus";
 import { ownActorPresentation } from "../workspaces/actorPresentation";
 import { afterEach, beforeEach, describe, expect, it, vi, type Mock } from "vitest";
 import { resolve } from "node:path";
@@ -11,7 +12,7 @@ import { createWorkspaceSyncStop } from "../workspaces/stopWorkspaceSync";
 import { DRIVE_SERVER_ORIGIN, SIGN_IN_UNFINISHED } from "../workspaces/cloudConfiguration";
 import { registerCloudIpcHandlers } from "./cloudIpc";
 import { usageEventFor } from "../telemetry/telemetry";
-import { workspaceSyncOperations, type SyncStatusResult } from "./bridgeContract";
+import { workspaceSyncOperations } from "./bridgeContract";
 import { createWorkspaceRootApproval } from "./workspaceRegistryIpc";
 import { CredentialSessionCache } from "../workspaces/credentialSessionCache";
 import type { CloudCredentials } from "../workspaces/cloudCredentialStore";
@@ -41,14 +42,6 @@ const credentials: CloudCredentials = {
   token: "token",
   userId: "member",
   email: "member@example.test",
-};
-const status: SyncStatusResult = {
-  state: "synced",
-  pendingChangeCount: 0,
-  lastSyncedAtMs: null,
-  historyRecordingUnavailable: false,
-  historyShareView: false,
-  liveSessionsGeneration: 0,
 };
 
 it("says whose work the windows show, and that signing out leaves them nobody's", async () => {

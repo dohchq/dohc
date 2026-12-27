@@ -1,4 +1,5 @@
 // @vitest-environment jsdom
+import { SYNCED as SYNC_STATUS } from "../../testing/syncStatus";
 import { act, cleanup, fireEvent, render, screen, waitFor } from "@testing-library/react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type {
@@ -69,13 +70,9 @@ const stopped = (workspaceId: string, syncPause = PAUSE_BY_YOU): CloudStopSyncRe
   workspaceSynced: false,
   syncPause,
   status: {
+    ...SYNC_STATUS,
     state: "local-changes",
     syncPause,
-    pendingChangeCount: 0,
-    lastSyncedAtMs: null,
-    historyRecordingUnavailable: false,
-    historyShareView: false,
-    liveSessionsGeneration: 0,
   },
 });
 

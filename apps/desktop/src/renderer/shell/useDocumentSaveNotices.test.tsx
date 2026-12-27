@@ -1,5 +1,5 @@
 // @vitest-environment jsdom
-import { SYNCED } from "./syncStatus.testHarness";
+import { SYNCED } from "../../testing/syncStatus";
 import { act, cleanup, render, renderHook, screen, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";

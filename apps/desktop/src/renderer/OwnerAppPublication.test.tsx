@@ -1,5 +1,5 @@
 // @vitest-environment jsdom
-import { SYNCED as syncedStatus } from "./shell/syncStatus.testHarness";
+import { SYNCED as syncedStatus } from "../testing/syncStatus";
 import {
   act,
   cleanup,

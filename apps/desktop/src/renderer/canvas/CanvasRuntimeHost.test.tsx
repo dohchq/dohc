@@ -1,5 +1,5 @@
 // @vitest-environment jsdom
-import { SYNCED as BASE_SYNCED } from "../shell/syncStatus.testHarness";
+import { SYNCED as BASE_SYNCED } from "../../testing/syncStatus";
 import "../../testing/legendListMock";
 import { useEffect, useRef, useState, type ComponentProps, type ReactNode } from "react";
 import { act, cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
@@ -233,10 +233,15 @@ function TestDesk(props: {
   );
 }
 
-function renderHost(
+function renderHost(...args: Parameters<typeof hostElement>) {
+  return render(hostElement(...args));
+}
+
+function hostElement(
   openCanvasSettings = vi.fn(),
   options?: {
     workspace?: WorkspaceSummary;
+    workspaces?: WorkspaceSummary[];
     ready?: boolean;
     statusReady?: boolean;
     onEngineStoreRebuilt?: () => void;
@@ -264,23 +269,26 @@ function renderHost(
     reviewing: () => false,
     attach: () => () => undefined,
   };
-  return render(
-    <WorkspaceSessionProvider workspaceId={WORKSPACE.workspaceId}>
+  const workspace = options?.workspace ?? WORKSPACE;
+  return (
+    <WorkspaceSessionProvider workspaceId={workspace.workspaceId}>
       <CanvasRuntimeHost
-        workspace={options?.workspace ?? WORKSPACE}
-        workspaces={[
-          options?.workspace ?? WORKSPACE,
-          {
-            workspaceId: "ws-canvas-2",
-            rootPath: "/tmp/other",
-            kind: "personal",
-            mode: "local-first",
-          },
-        ]}
+        workspace={workspace}
+        workspaces={
+          options?.workspaces ?? [
+            workspace,
+            {
+              workspaceId: "ws-canvas-2",
+              rootPath: "/tmp/other",
+              kind: "personal",
+              mode: "local-first",
+            },
+          ]
+        }
         settings={{ settings: DEFAULT_USER_SETTINGS, source: "default" }}
         accountDeletion={accountDeletion}
         sentNotices={options?.sentNotices}
-        refreshWorkspaceRegistry={async () => [WORKSPACE]}
+        refreshWorkspaceRegistry={async () => options?.workspaces ?? [WORKSPACE]}
         onSwitchWorkspace={options?.onSwitchWorkspace ?? vi.fn()}
         ready={options?.ready ?? true}
         statusReady={options?.statusReady}
@@ -307,12 +315,70 @@ function renderHost(
           );
         }}
       </CanvasRuntimeHost>
-    </WorkspaceSessionProvider>,
+    </WorkspaceSessionProvider>
   );
 }
 
 // A page the home file modal can open as a live document. `saved` reports the
 // engine's save state as saved here.
+const quarantine = (row: Partial<OwnerLiveQuarantine> = {}): OwnerLiveQuarantine => ({
+  objectId: "object-1",
+  path: "notes.md",
+  reason: "refused",
+  storedOn: "this-computer",
+  incident: "incident-1",
+  recovery: "paused",
+  ...row,
+});
+
+const declined = (path: string, objectId: string) => ({
+  path,
+  objectId,
+  versionId: "main",
+  lineagePruned: false,
+  headBlobSha256: "a".repeat(64),
+  constraint: "max_lineage_bytes",
+  limitBytes: 1_000,
+  observedBytes: 2_000,
+});
+
+const RECOVERY_COPY = {
+  copyPath: "notes (kept edits).md",
+  packagePath: ".dohc/local/kept/notes.dohc-kept",
+  notInNote: 0,
+  storedOn: "this-computer" as const,
+  keptEdits: "ended" as const,
+};
+
+const commentMessage = (
+  id: string,
+  threadId: string,
+  body: string,
+  authorDisplayName = "Someone",
+) => ({
+  id,
+  threadId,
+  presentation: { group: "human", hue: null, self: false },
+  authorKind: "human",
+  authorDisplayName,
+  body,
+  createdAtMs: 1,
+});
+
+function recordScrolls(record: (element: Element) => void) {
+  const original = Object.getOwnPropertyDescriptor(Element.prototype, "scrollIntoView");
+  Object.defineProperty(Element.prototype, "scrollIntoView", {
+    configurable: true,
+    value(this: Element) {
+      record(this);
+    },
+  });
+  onTestFinished(() => {
+    if (original) Object.defineProperty(Element.prototype, "scrollIntoView", original);
+    else delete (Element.prototype as { scrollIntoView?: unknown }).scrollIntoView;
+  });
+}
+
 function pageBridge(text: string) {
   const saveStates = new Set<(event: EngineYDocSaveStateEvent) => void>();
   let sessionId = "";
@@ -810,11 +876,6 @@ describe("CanvasRuntimeHost", () => {
       rebuildEngineStore,
     });
     const openSettings = vi.fn();
-    const accountDeletion = {
-      start: vi.fn(),
-      reviewing: () => false,
-      attach: () => () => undefined,
-    };
     const view = renderHost(openSettings, {
       ready: false,
       statusReady: false,
@@ -823,21 +884,12 @@ describe("CanvasRuntimeHost", () => {
     expect(api.getSyncStatus).not.toHaveBeenCalled();
 
     view.rerender(
-      <WorkspaceSessionProvider workspaceId={WORKSPACE.workspaceId}>
-        <CanvasRuntimeHost
-          workspace={WORKSPACE}
-          workspaces={[WORKSPACE]}
-          onSwitchWorkspace={vi.fn()}
-          settings={{ settings: DEFAULT_USER_SETTINGS, source: "default" }}
-          accountDeletion={accountDeletion}
-          refreshWorkspaceRegistry={async () => [WORKSPACE]}
-          ready={false}
-          statusReady
-          onEngineStoreRebuilt={onEngineStoreRebuilt}
-        >
-          {(runtime) => <TestDesk runtime={runtime} openCanvasSettings={openSettings} />}
-        </CanvasRuntimeHost>
-      </WorkspaceSessionProvider>,
+      hostElement(openSettings, {
+        ready: false,
+        statusReady: true,
+        onEngineStoreRebuilt,
+        workspaces: [WORKSPACE],
+      }),
     );
 
     await waitFor(() => expect(api.getSyncStatus).toHaveBeenCalledTimes(1));
@@ -1224,18 +1276,7 @@ describe("CanvasRuntimeHost", () => {
       setupBridge({
         getSyncStatus: vi.fn(async (): Promise<SyncStatusResult> => ({
           ...SYNCED,
-          sharingDeclined: [
-            {
-              path: "Plans/large.md",
-              objectId: "object-1",
-              versionId: "main",
-              lineagePruned: false,
-              headBlobSha256: "a".repeat(64),
-              constraint: "max_lineage_bytes",
-              limitBytes: 1_000,
-              observedBytes: 2_000,
-            },
-          ],
+          sharingDeclined: [declined("Plans/large.md", "object-1")],
         })),
       });
       const desk = {
@@ -1391,15 +1432,6 @@ describe("CanvasRuntimeHost", () => {
 
   it("opens a reply's Notice in its file, at that reply", async () => {
     const thread = { id: "thread-c", title: "Friday plan", createdAtMs: 1, updatedAtMs: 1 };
-    const message = (id: string, body: string) => ({
-      id,
-      threadId: thread.id,
-      presentation: { group: "human", hue: null, self: false },
-      authorKind: "human",
-      authorDisplayName: "Sam",
-      body,
-      createdAtMs: 1,
-    });
     setupBridge({
       listChatChannels: vi.fn(async () => ({
         channels: [],
@@ -1412,9 +1444,9 @@ describe("CanvasRuntimeHost", () => {
           {
             thread,
             messages: [
-              message("first-c", "Dawn is 5:40."),
-              message("reply-c", "Leave at 5."),
-              message("later-c", "Agreed."),
+              commentMessage("first-c", thread.id, "Dawn is 5:40.", "Sam"),
+              commentMessage("reply-c", thread.id, "Leave at 5.", "Sam"),
+              commentMessage("later-c", thread.id, "Agreed.", "Sam"),
             ],
             resolvedMarks: [],
             viewerAuthorId: "me",
@@ -1423,29 +1455,18 @@ describe("CanvasRuntimeHost", () => {
       })),
     });
     const scrolled: Element[] = [];
-    const original = Object.getOwnPropertyDescriptor(Element.prototype, "scrollIntoView");
-    Object.defineProperty(Element.prototype, "scrollIntoView", {
-      configurable: true,
-      value(this: Element) {
-        scrolled.push(this);
-      },
-    });
-    try {
-      let runtime: CanvasRuntimeHandle | null = null;
-      renderHost(vi.fn(), { openChat: vi.fn(), onRuntime: (next) => (runtime = next) });
-      await screen.findByTestId("canvas-body");
+    recordScrolls((element) => scrolled.push(element));
+    let runtime: CanvasRuntimeHandle | null = null;
+    renderHost(vi.fn(), { openChat: vi.fn(), onRuntime: (next) => (runtime = next) });
+    await screen.findByTestId("canvas-body");
 
-      act(() => runtime!.openNoticeTarget({ to: "chat", thread: "thread-c", message: "reply-c" }));
-      const [card] = await screen.findAllByTestId("file-comment");
-      await waitFor(() => expect(card!.getAttribute("aria-current")).toBe("true"));
-      const reply = within(card!).getByText("Leave at 5.").closest("li");
-      // The card can be taller than the column, so the reply itself comes into
-      // view, not the card or its last message.
-      await waitFor(() => expect(scrolled.at(-1)).toBe(reply));
-    } finally {
-      if (original) Object.defineProperty(Element.prototype, "scrollIntoView", original);
-      else delete (Element.prototype as { scrollIntoView?: unknown }).scrollIntoView;
-    }
+    act(() => runtime!.openNoticeTarget({ to: "chat", thread: "thread-c", message: "reply-c" }));
+    const [card] = await screen.findAllByTestId("file-comment");
+    await waitFor(() => expect(card!.getAttribute("aria-current")).toBe("true"));
+    const reply = within(card!).getByText("Leave at 5.").closest("li");
+    // The card can be taller than the column, so the reply itself comes into
+    // view, not the card or its last message.
+    await waitFor(() => expect(scrolled.at(-1)).toBe(reply));
   });
 
   it("opens a comment's Notice in its file, at that comment", async () => {
@@ -1484,47 +1505,25 @@ describe("CanvasRuntimeHost", () => {
       })),
     });
     const scrolled: Element[] = [];
-    const original = Object.getOwnPropertyDescriptor(Element.prototype, "scrollIntoView");
-    Object.defineProperty(Element.prototype, "scrollIntoView", {
-      configurable: true,
-      value(this: Element) {
-        scrolled.push(this);
-      },
-    });
-    try {
-      const desk = { openChat: vi.fn(), openAgentSettings: vi.fn() };
-      let runtime: CanvasRuntimeHandle | null = null;
-      renderHost(vi.fn(), { ...desk, onRuntime: (next) => (runtime = next) });
-      await screen.findByTestId("canvas-body");
+    recordScrolls((element) => scrolled.push(element));
+    const desk = { openChat: vi.fn(), openAgentSettings: vi.fn() };
+    let runtime: CanvasRuntimeHandle | null = null;
+    renderHost(vi.fn(), { ...desk, onRuntime: (next) => (runtime = next) });
+    await screen.findByTestId("canvas-body");
 
-      act(() => runtime!.openNoticeTarget({ to: "chat", thread: "thread-c" }));
-      expect((await screen.findByTestId("canvas-file-modal")).textContent).toContain(
-        "Notes/plan.md",
-      );
-      await waitFor(() => expect(screen.getAllByTestId("file-comment")).toHaveLength(2));
-      const [card, person] = screen.getAllByTestId("file-comment");
-      await waitFor(() => expect(card!.getAttribute("aria-current")).toBe("true"));
-      expect(scrolled).toContain(card);
-      expect(within(card!).getByTestId("file-comment-title").textContent).toBe("Friday plan");
-      expect(within(person!).queryByTestId("file-comment-title")).toBeNull();
-      expect(screen.getByTestId("file-comments").parentElement!.hidden).toBe(false);
-      expect(desk.openChat).not.toHaveBeenCalled();
-    } finally {
-      if (original) Object.defineProperty(Element.prototype, "scrollIntoView", original);
-      else delete (Element.prototype as { scrollIntoView?: unknown }).scrollIntoView;
-    }
+    act(() => runtime!.openNoticeTarget({ to: "chat", thread: "thread-c" }));
+    expect((await screen.findByTestId("canvas-file-modal")).textContent).toContain("Notes/plan.md");
+    await waitFor(() => expect(screen.getAllByTestId("file-comment")).toHaveLength(2));
+    const [card, person] = screen.getAllByTestId("file-comment");
+    await waitFor(() => expect(card!.getAttribute("aria-current")).toBe("true"));
+    expect(scrolled).toContain(card);
+    expect(within(card!).getByTestId("file-comment-title").textContent).toBe("Friday plan");
+    expect(within(person!).queryByTestId("file-comment-title")).toBeNull();
+    expect(screen.getByTestId("file-comments").parentElement!.hidden).toBe(false);
+    expect(desk.openChat).not.toHaveBeenCalled();
   });
 
   it("resolves a comment with a ✅ on its latest message, which only its resolver takes back", async () => {
-    const message = (id: string, threadId: string, body: string) => ({
-      id,
-      threadId,
-      presentation: { group: "human", hue: null, self: false },
-      authorKind: "human",
-      authorDisplayName: "Someone",
-      body,
-      createdAtMs: 1,
-    });
     const thread = (id: string, title: string) => ({ id, title, createdAtMs: 1, updatedAtMs: 1 });
     type Tick = { messageId: string; authorId: string; kind: "human" | "agent"; name: string };
     const ticks: Record<string, Tick[]> = {
@@ -1551,10 +1550,10 @@ describe("CanvasRuntimeHost", () => {
     );
     const messagesOf = (threadId: string) =>
       threadId === "thread-agent"
-        ? [message("first-agent", threadId, "Book seats")]
+        ? [commentMessage("first-agent", threadId, "Book seats")]
         : [
-            message(threadId.replace("thread", "first"), threadId, "A comment"),
-            message(threadId.replace("thread", "reply"), threadId, "A reply"),
+            commentMessage(threadId.replace("thread", "first"), threadId, "A comment"),
+            commentMessage(threadId.replace("thread", "reply"), threadId, "A reply"),
           ];
     setupBridge({
       // Main answers with the ✅ on each comment's latest message only.
@@ -1606,10 +1605,7 @@ describe("CanvasRuntimeHost", () => {
     expect(open!.dataset.threadId).toBe("thread-replied");
 
     // The person reached it from its highlight, then resolves it.
-    Object.defineProperty(Element.prototype, "scrollIntoView", { configurable: true, value() {} });
-    onTestFinished(() => {
-      delete (Element.prototype as { scrollIntoView?: unknown }).scrollIntoView;
-    });
+    recordScrolls(() => {});
     act(() =>
       requestFileComment("ws-canvas-1", "Notes/plan.md", {
         kind: "open",
@@ -1657,15 +1653,6 @@ describe("CanvasRuntimeHost", () => {
 
   it("opens a comment again for everyone with a reply when someone else resolved it too", async () => {
     const thread = { id: "thread-both", title: "Timing", createdAtMs: 1, updatedAtMs: 1 };
-    const message = (id: string, body: string) => ({
-      id,
-      threadId: thread.id,
-      presentation: { group: "human", hue: null, self: false },
-      authorKind: "human",
-      authorDisplayName: "Kit",
-      body,
-      createdAtMs: 1,
-    });
     const tick = (authorId: string, name: string) => ({
       reactionId: `reaction-${authorId}`,
       messageId: "reply-both",
@@ -1689,8 +1676,8 @@ describe("CanvasRuntimeHost", () => {
           {
             thread,
             messages: [
-              message("first-both", "Is 5 too early?"),
-              message("reply-both", "5 is fine."),
+              commentMessage("first-both", thread.id, "Is 5 too early?", "Kit"),
+              commentMessage("reply-both", thread.id, "5 is fine.", "Kit"),
             ],
             resolvedMarks: [tick("me", "Ice"), tick("sam", "Sam")],
             viewerAuthorId: "me",
@@ -1786,15 +1773,12 @@ describe("CanvasRuntimeHost", () => {
           {
             thread,
             messages: [
-              {
-                id: "first-s",
-                threadId: thread.id,
-                presentation: { group: "human", hue: null, self: false },
-                authorKind: "human",
-                authorDisplayName: "Sam",
-                body: "Follow @[Notes/steps.md#packing] first.",
-                createdAtMs: 1,
-              },
+              commentMessage(
+                "first-s",
+                thread.id,
+                "Follow @[Notes/steps.md#packing] first.",
+                "Sam",
+              ),
             ],
             resolvedMarks: [],
             viewerAuthorId: "me",
@@ -1993,18 +1977,7 @@ describe("CanvasRuntimeHost", () => {
     setupBridge({
       getSyncStatus: vi.fn(async (): Promise<SyncStatusResult> => ({
         ...SYNCED,
-        sharingDeclined: [
-          {
-            path: "Plans/large.md",
-            objectId: "object-1",
-            versionId: "main",
-            lineagePruned: false,
-            headBlobSha256: "a".repeat(64),
-            constraint: "max_lineage_bytes",
-            limitBytes: 1_000,
-            observedBytes: 2_000,
-          },
-        ],
+        sharingDeclined: [declined("Plans/large.md", "object-1")],
       })),
     });
     renderHost();
@@ -2016,16 +1989,6 @@ describe("CanvasRuntimeHost", () => {
   });
 
   it("opens each of two too-large documents asked for at once, without a false warning", async () => {
-    const declined = (path: string, objectId: string) => ({
-      path,
-      objectId,
-      versionId: "main",
-      lineagePruned: false,
-      headBlobSha256: "a".repeat(64),
-      constraint: "max_lineage_bytes",
-      limitBytes: 1_000,
-      observedBytes: 2_000,
-    });
     const answers: Array<() => void> = [];
     const listWorkspaceVersions = vi.fn(
       () =>
@@ -2093,29 +2056,163 @@ describe("CanvasRuntimeHost", () => {
     ]);
   });
 
+  const proposal = {
+    proposalId: "proposal-1",
+    shareId: "share-1",
+    proposedByEmail: "ana@example.test",
+    createdAtMs: 1,
+    ops: 1,
+  };
+
+  function proposalSessions(
+    listShareProposals: () => Promise<{ proposals: (typeof proposal)[] }>,
+    readShareProposalChanges?: () => Promise<unknown>,
+  ) {
+    const listeners = new Set<(event: object) => void>();
+    setupBridge({
+      listShareProposals,
+      readShareProposalChanges,
+      cloudStatus: vi.fn(async () => ({ connected: true, settled: true, sessionKey: "first" })),
+      onCloudSessionChanged: (listener: (event: object) => void) => {
+        listeners.add(listener);
+        return () => listeners.delete(listener);
+      },
+    });
+    renderHost();
+    return (phase: "ready" | "changing", sessionKey: string | null) =>
+      act(() =>
+        listeners.forEach((listener) =>
+          listener({ phase, sessionKey, settled: phase === "ready" }),
+        ),
+      );
+  }
+
+  it("drops old proposal notices on sign-out even if the next list fails", async () => {
+    const replacement = Promise.withResolvers<{ proposals: (typeof proposal)[] }>();
+    const listShareProposals = vi
+      .fn(() => replacement.promise)
+      .mockResolvedValueOnce({ proposals: [proposal] });
+    const change = proposalSessions(listShareProposals);
+    fireEvent.click(await screen.findByTestId("notice-center-toggle"));
+    const title = "Changes from ana@example.test";
+    await screen.findByText(title);
+    change("changing", null);
+    expect(screen.queryByText(title)).toBeNull();
+    expect(listShareProposals).toHaveBeenCalledTimes(1);
+    change("ready", null);
+    await waitFor(() => expect(listShareProposals).toHaveBeenCalledTimes(2));
+    expect(screen.queryByText(title)).toBeNull();
+    await act(async () => replacement.reject(new Error("No proposals available")));
+    expect(screen.queryByText(title)).toBeNull();
+  });
+
+  it("opens a sender's proposed changes from Notices before opening Sharing", async () => {
+    const listShareProposals = vi.fn(async () => ({ proposals: [proposal] }));
+    const readShareProposalChanges = vi.fn(async () => ({
+      proposedByEmail: "ana@example.test",
+      files: [],
+    }));
+    const change = proposalSessions(listShareProposals, readShareProposalChanges);
+    await waitFor(() => expect(listShareProposals).toHaveBeenCalledOnce());
+    fireEvent.click(await screen.findByTestId("notice-center-toggle"));
+    const center = within(await screen.findByTestId("notice-center"));
+    await center.findByText("Changes from ana@example.test");
+    fireEvent.click(center.getByRole("button", { name: "Review" }));
+    await screen.findByTestId("proposal-review-dialog");
+    await waitFor(() =>
+      expect(readShareProposalChanges).toHaveBeenCalledWith({
+        workspaceId: WORKSPACE.workspaceId,
+        proposalId: "proposal-1",
+      }),
+    );
+    change("changing", "first");
+    change("ready", "first");
+    expect(screen.getByTestId("proposal-review-dialog")).toBeTruthy();
+    change("changing", "second");
+    expect(screen.queryByTestId("proposal-review-dialog")).toBeNull();
+  });
+
+  it("checks saved list edits after a retry cancels pending workspace activity", async () => {
+    const listWorkspaceFiles = vi.fn(async () => ({ files: [], folders: [] }));
+    const { emitActivity } = setupBridge({ listWorkspaceFiles });
+    const view = renderHost(undefined, { ready: false, statusReady: true });
+    act(() => emitActivity([], { pathSetChanged: true }));
+    view.rerender(hostElement(undefined, { ready: false, statusReady: false }));
+    view.rerender(hostElement(undefined, { ready: true }));
+    await waitFor(() =>
+      expect(listWorkspaceFiles).toHaveBeenCalledWith(
+        expect.objectContaining({ includeListDelivery: true }),
+      ),
+    );
+  });
+
+  it("shows an open unsent note on its shared folder and refreshes stale access on reconnect", async () => {
+    const row = {
+      kind: "share",
+      shareId: "share-1",
+      grantId: "ana",
+      via: "named",
+      granterUserId: "owner",
+      granterEmail: null,
+      recipientUserId: "user-ana",
+      recipientEmail: "ana@example.test",
+      subjectName: "Plans",
+      sharerName: null,
+      selector: { paths: ["Plans"], versionId: null },
+      access: "view",
+      status: "active",
+      generation: 1,
+    };
+    const listSharingAccess = vi.fn(async ({ lane }: { lane: string }) => ({
+      ref: null,
+      rows: lane === "granted" ? [row] : [],
+      visibility: "visible",
+      coverage: { kind: lane, complete: true, observation: "interval" },
+      unknownReason: null,
+      checkedAtMs: 1,
+      freshness: lane === "granted" ? "stale" : "fresh",
+      nextCursor: null,
+    }));
+    const unsent = { ...SYNCED, notSentWhileOpen: ["Plans/first.md"] };
+    let status: SyncStatusResult = {
+      ...unsent,
+      state: "sync-failed",
+      syncFailure: { cause: "server-unreachable", detail: "Offline", sinceMs: 123, attempts: 1 },
+    };
+    const { api, emitActivity } = setupBridge({
+      getSyncStatus: vi.fn(async () => status),
+      requestAccessRefresh: vi.fn(async () => ({ status: "checked" })),
+      listSharingAccess,
+      listRelayShareLinks: vi.fn(async () => ({ links: [] })),
+      getShareCopyDetails: vi.fn(async () => ({ status: "ended" })),
+    });
+    let runtime: CanvasRuntimeHandle | undefined;
+    renderHost(undefined, { onRuntime: (next) => (runtime = next) });
+    await waitFor(() => expect(api.getSyncStatus).toHaveBeenCalled());
+    act(() => runtime!.accessContext.openSyncSettings());
+    fireEvent.click(await screen.findByRole("tab", { name: "Sharing" }));
+    await screen.findByTestId("sharing-item-toggle");
+    expect(screen.getByTestId("sharing-row-note").textContent).toContain(
+      "1 open note has not been sent yet.",
+    );
+    listSharingAccess.mockClear();
+    // A cleared failure without a completed sync may just mean sync stopped.
+    status = unsent;
+    act(() => emitActivity(["Plans/first.md"]));
+    await waitFor(() => expect(runtime!.syncStatus?.syncFailure).toBeUndefined());
+    expect(listSharingAccess).not.toHaveBeenCalled();
+    status = { ...unsent, lastSyncedAtMs: 1_700_000_005_000 };
+    act(() => emitActivity(["Plans/first.md"]));
+    await waitFor(() =>
+      expect(listSharingAccess.mock.calls.map(([request]) => request.lane)).toEqual(["granted"]),
+    );
+  });
+
   it("loads share proposals once when the workspace becomes ready", async () => {
     const { api } = setupBridge();
     const openSettings = vi.fn();
-    const accountDeletion = {
-      start: vi.fn(),
-      reviewing: () => false,
-      attach: () => () => undefined,
-    };
-    const renderAt = (ready: boolean) => (
-      <WorkspaceSessionProvider workspaceId={WORKSPACE.workspaceId}>
-        <CanvasRuntimeHost
-          workspace={WORKSPACE}
-          workspaces={[WORKSPACE]}
-          onSwitchWorkspace={vi.fn()}
-          settings={{ settings: DEFAULT_USER_SETTINGS, source: "default" }}
-          accountDeletion={accountDeletion}
-          refreshWorkspaceRegistry={async () => [WORKSPACE]}
-          ready={ready}
-        >
-          {(runtime) => <TestDesk runtime={runtime} openCanvasSettings={openSettings} />}
-        </CanvasRuntimeHost>
-      </WorkspaceSessionProvider>
-    );
+    const renderAt = (ready: boolean) =>
+      hostElement(openSettings, { ready, workspaces: [WORKSPACE] });
     const view = render(renderAt(false));
     expect(api.listShareProposals).not.toHaveBeenCalled();
 
@@ -2588,38 +2685,12 @@ describe("CanvasRuntimeHost", () => {
 
   it("keeps a home page read-only while its live edits are paused, and editable once they send", async () => {
     let status: SyncStatusResult = { ...SYNCED, ownerLivePausedPaths: ["notes.md"] };
-    const kept = (row: Partial<OwnerLiveQuarantine>): OwnerLiveQuarantine => ({
-      objectId: "object-1",
-      path: "notes.md",
-      reason: "refused",
-      storedOn: "this-computer",
-      incident: "incident-1",
-      recovery: "paused",
-      ...row,
-    });
     const { api, emitActivity } = setupBridge({
       getSyncStatus: vi.fn(async () => status),
-      readWorkspaceText: vi.fn(async () => ({
-        text: "# Notes\n\nPlan.\n",
-        truncated: false,
-        contentHash: "a".repeat(64),
-      })),
-      openEngineYDocSession: vi.fn(async () => ({
-        available: true,
-        initialUpdate: Y.encodeStateAsUpdate(markdownToYDoc("# Notes\n\nPlan.\n")),
-        lineageGeneration: 1,
-      })),
-      applyEngineYDocUpdate: vi.fn(async () => ({ accepted: true })),
-      closeEngineYDocSession: vi.fn(async () => undefined),
+      ...pageBridge("# Notes\n\nPlan.\n").overrides,
       retryOwnerLiveQuarantine: vi.fn(async () => undefined),
       stopOwnerLiveDocument: vi.fn(async () => ({ keptEdits: "kept" as const })),
-      saveOwnerLiveRecoveryCopy: vi.fn(async () => ({
-        copyPath: "notes (kept edits).md",
-        packagePath: ".dohc/local/kept/notes.dohc-kept",
-        notInNote: 0,
-        storedOn: "this-computer" as const,
-        keptEdits: "ended" as const,
-      })),
+      saveOwnerLiveRecoveryCopy: vi.fn(async () => RECOVERY_COPY),
     });
     let runtime: CanvasRuntimeHandle | undefined;
     renderHost(vi.fn(), { onRuntime: (next) => (runtime = next) });
@@ -2635,8 +2706,8 @@ describe("CanvasRuntimeHost", () => {
     expect(screen.queryByTestId("markdown-save-state-action")).toBeNull();
 
     // The server refused the note's edits and holds them.
-    const other = kept({ path: "draft.md", objectId: "object-2", incident: "incident-2" });
-    status = { ...SYNCED, ownerLiveQuarantines: [kept({}), other] };
+    const other = quarantine({ path: "draft.md", objectId: "object-2", incident: "incident-2" });
+    status = { ...SYNCED, ownerLiveQuarantines: [quarantine(), other] };
     act(() => emitActivity([]));
     await waitFor(() => expect(chip().getAttribute("title")).toBe(LIVE_EDITING_PAUSED_REASON));
     // The open page can retry just its own edits.
@@ -2648,11 +2719,11 @@ describe("CanvasRuntimeHost", () => {
       objectId: "object-1",
       incident: "incident-1",
     });
-    status = { ...SYNCED, ownerLiveQuarantines: [kept({ recovery: "retrying" }), other] };
+    status = { ...SYNCED, ownerLiveQuarantines: [quarantine({ recovery: "retrying" }), other] };
     act(() => emitActivity([]));
     await waitFor(() => expect(screen.queryByTestId("markdown-save-state-action")).toBeNull());
     expect(editable()).toBe("false");
-    status = { ...SYNCED, ownerLiveQuarantines: [kept({}), other] };
+    status = { ...SYNCED, ownerLiveQuarantines: [quarantine(), other] };
     act(() => emitActivity([]));
     await screen.findByTestId("markdown-save-state-action");
     // Its Notice's Try again sends the kept edits again.
@@ -2674,7 +2745,7 @@ describe("CanvasRuntimeHost", () => {
     // A Stop that took them could not write the file: Try again writes them again.
     status = {
       ...SYNCED,
-      ownerLiveQuarantines: [kept({ recovery: "not-written", incident: "release:object-1" })],
+      ownerLiveQuarantines: [quarantine({ recovery: "not-written", incident: "release:object-1" })],
     };
     act(() => emitActivity([]));
     fireEvent.click(await screen.findByTestId("owner-live-unwritten-edits-toast-action"));
@@ -2689,7 +2760,9 @@ describe("CanvasRuntimeHost", () => {
     // Only a copy can keep them: Save a copy says where it is.
     status = {
       ...SYNCED,
-      ownerLiveQuarantines: [kept({ recovery: "cannot-write", incident: "release:object-1" })],
+      ownerLiveQuarantines: [
+        quarantine({ recovery: "cannot-write", incident: "release:object-1" }),
+      ],
     };
     act(() => emitActivity([]));
     await waitFor(() =>
@@ -2708,21 +2781,14 @@ describe("CanvasRuntimeHost", () => {
     });
 
     // Kept edits set aside by a restore hold none of the note's current edits.
-    status = { ...SYNCED, ownerLiveQuarantines: [kept({ saveOnly: true })] };
+    status = { ...SYNCED, ownerLiveQuarantines: [quarantine({ saveOnly: true })] };
     act(() => emitActivity([]));
     await waitFor(() => expect(editable()).toBe("true"));
     expect(screen.queryByTestId("markdown-save-state")?.dataset.state).not.toBe("read-only");
   });
 
   it("runs a kept edits step once for a quick second click on its toast", async () => {
-    const row: OwnerLiveQuarantine = {
-      objectId: "object-1",
-      path: "notes.md",
-      reason: "refused",
-      storedOn: "this-computer",
-      incident: "release:object-1",
-      recovery: "cannot-write",
-    };
+    const row = quarantine({ incident: "release:object-1", recovery: "cannot-write" });
     let status: SyncStatusResult = { ...SYNCED, ownerLiveQuarantines: [row] };
     let saved: () => void = () => undefined;
     // The first save ends the kept edits, so a second one finds none.
@@ -2731,14 +2797,7 @@ describe("CanvasRuntimeHost", () => {
       .mockImplementationOnce(
         () =>
           new Promise((resolve) => {
-            saved = () =>
-              resolve({
-                copyPath: "notes (kept edits).md",
-                packagePath: ".dohc/local/kept/notes.dohc-kept",
-                notInNote: 0,
-                storedOn: "this-computer",
-                keptEdits: "ended",
-              });
+            saved = () => resolve(RECOVERY_COPY);
           }),
       )
       .mockRejectedValue(new Error("dohc has no kept edits for this file."));
@@ -2778,26 +2837,13 @@ describe("CanvasRuntimeHost", () => {
   });
 
   it("drops another step's click on the same page while the first step runs", async () => {
-    const row: OwnerLiveQuarantine = {
-      objectId: "object-1",
-      path: "notes.md",
-      reason: "refused",
-      storedOn: "this-computer",
-      incident: "release:object-1",
-      recovery: "not-written",
-    };
+    const row = quarantine({ incident: "release:object-1", recovery: "not-written" });
     let status: SyncStatusResult = { ...SYNCED, ownerLiveQuarantines: [row] };
     let wrote: () => void = () => undefined;
     const stopOwnerLiveDocument = vi.fn(
       () => new Promise((resolve) => (wrote = () => resolve({ keptEdits: "ended" }))),
     );
-    const saveOwnerLiveRecoveryCopy = vi.fn(async () => ({
-      copyPath: "notes (kept edits).md",
-      packagePath: ".dohc/local/kept/notes.dohc-kept",
-      notInNote: 0,
-      storedOn: "this-computer" as const,
-      keptEdits: "ended" as const,
-    }));
+    const saveOwnerLiveRecoveryCopy = vi.fn(async () => RECOVERY_COPY);
     const { emitActivity } = setupBridge({
       getSyncStatus: vi.fn(async () => status),
       stopOwnerLiveDocument,
@@ -2828,22 +2874,16 @@ describe("CanvasRuntimeHost", () => {
 
   it("runs a step on another page while the first step runs", async () => {
     // Stop can reach only the page whose edits this computer keeps.
-    const kept: OwnerLiveQuarantine = {
+    const kept = quarantine({
       objectId: "object-2",
       path: "plan.md",
-      reason: "refused",
-      storedOn: "this-computer",
       incident: "release:object-2",
-      recovery: "paused",
-    };
-    const copied: OwnerLiveQuarantine = {
-      objectId: "object-1",
-      path: "notes.md",
-      reason: "refused",
+    });
+    const copied = quarantine({
       storedOn: "server",
       incident: "release:object-1",
       recovery: "copied",
-    };
+    });
     const retryOwnerLiveQuarantine = vi.fn(() => new Promise(() => undefined));
     const stopOwnerLiveDocument = vi.fn(() => new Promise(() => undefined));
     let runtime: CanvasRuntimeHandle | undefined;
@@ -2872,14 +2912,7 @@ describe("CanvasRuntimeHost", () => {
   it("shows a step as working, says when it takes long, and puts its result in that note's place", async () => {
     vi.useFakeTimers({ shouldAdvanceTime: true });
     try {
-      const row: OwnerLiveQuarantine = {
-        objectId: "object-1",
-        path: "notes.md",
-        reason: "refused",
-        storedOn: "this-computer",
-        incident: "release:object-1",
-        recovery: "not-written",
-      };
+      const row = quarantine({ incident: "release:object-1", recovery: "not-written" });
       let status: SyncStatusResult = { ...SYNCED, ownerLiveQuarantines: [row] };
       let wrote: () => void = () => undefined;
       const stopOwnerLiveDocument = vi.fn(
@@ -2920,14 +2953,7 @@ describe("CanvasRuntimeHost", () => {
   it("keeps Notices open on a step pressed there, and says nothing was written when the edits stay kept", async () => {
     vi.useFakeTimers({ shouldAdvanceTime: true });
     try {
-      const row: OwnerLiveQuarantine = {
-        objectId: "object-1",
-        path: "notes.md",
-        reason: "refused",
-        storedOn: "this-computer",
-        incident: "release:object-1",
-        recovery: "not-written",
-      };
+      const row = quarantine({ incident: "release:object-1", recovery: "not-written" });
       let answer: (value: { keptEdits: "kept" }) => void = () => undefined;
       const stopOwnerLiveDocument = vi.fn(
         () => new Promise<{ keptEdits: "kept" }>((resolve) => (answer = resolve)),
@@ -2968,14 +2994,7 @@ describe("CanvasRuntimeHost", () => {
   });
 
   it("shows a page's own Try again as working while a Notice's step runs on that page", async () => {
-    const row: OwnerLiveQuarantine = {
-      objectId: "object-1",
-      path: "notes.md",
-      reason: "refused",
-      storedOn: "this-computer",
-      incident: "release:object-1",
-      recovery: "paused",
-    };
+    const row = quarantine({ incident: "release:object-1" });
     const retryOwnerLiveQuarantine = vi.fn(() => new Promise(() => undefined));
     let runtime: CanvasRuntimeHandle | undefined;
     setupBridge({
@@ -2999,14 +3018,7 @@ describe("CanvasRuntimeHost", () => {
   });
 
   it("drops a step's click until a status read started after the step is answered", async () => {
-    const row: OwnerLiveQuarantine = {
-      objectId: "object-1",
-      path: "notes.md",
-      reason: "refused",
-      storedOn: "this-computer",
-      incident: "release:object-1",
-      recovery: "cannot-write",
-    };
+    const row = quarantine({ incident: "release:object-1", recovery: "cannot-write" });
     const status: SyncStatusResult = { ...SYNCED, ownerLiveQuarantines: [row] };
     // Reads answer only when the test says so, the first one at once.
     const answers: ((value: SyncStatusResult) => void)[] = [];
@@ -3015,10 +3027,7 @@ describe("CanvasRuntimeHost", () => {
       return new Promise<SyncStatusResult>((resolve) => answers.push(resolve));
     });
     const saveOwnerLiveRecoveryCopy = vi.fn(async () => ({
-      copyPath: "notes (kept edits).md",
-      packagePath: ".dohc/local/kept/notes.dohc-kept",
-      notInNote: 0,
-      storedOn: "this-computer" as const,
+      ...RECOVERY_COPY,
       keptEdits: "kept" as const,
     }));
     const { emitActivity } = setupBridge({ getSyncStatus, saveOwnerLiveRecoveryCopy });
@@ -3052,14 +3061,7 @@ describe("CanvasRuntimeHost", () => {
       kind: "personal",
       mode: "local-first",
     };
-    const row: OwnerLiveQuarantine = {
-      objectId: "object-1",
-      path: "notes.md",
-      reason: "refused",
-      storedOn: "this-computer",
-      incident: "incident-1",
-      recovery: "paused",
-    };
+    const row = quarantine();
     let fail: (error: Error) => void = () => undefined;
     const retryOwnerLiveQuarantine = vi.fn(
       () => new Promise((_, reject) => (fail = reject as (error: Error) => void)),
@@ -3070,35 +3072,17 @@ describe("CanvasRuntimeHost", () => {
       ),
       retryOwnerLiveQuarantine,
     });
-    const accountDeletion = {
-      start: vi.fn(),
-      reviewing: () => false,
-      attach: () => () => undefined,
-    };
     const openCanvasSettings = vi.fn();
-    const host = (workspace: WorkspaceSummary) => (
-      <WorkspaceSessionProvider workspaceId={workspace.workspaceId}>
-        <CanvasRuntimeHost
-          workspace={workspace}
-          workspaces={[WORKSPACE, other]}
-          onSwitchWorkspace={vi.fn()}
-          settings={{ settings: DEFAULT_USER_SETTINGS, source: "default" }}
-          accountDeletion={accountDeletion}
-          refreshWorkspaceRegistry={async () => [WORKSPACE, other]}
-          ready
-        >
-          {(runtime) => <TestDesk runtime={runtime} openCanvasSettings={openCanvasSettings} />}
-        </CanvasRuntimeHost>
-      </WorkspaceSessionProvider>
-    );
+    const host = (workspace: WorkspaceSummary) =>
+      hostElement(openCanvasSettings, { workspace, workspaces: [WORKSPACE, other] });
     const view = render(host(WORKSPACE));
     const action = () => screen.getByTestId("owner-live-refused-edits-toast-action");
     await waitFor(() => expect(action().textContent).toBe("Try again"));
     fireEvent.click(action());
     await waitFor(() => expect(retryOwnerLiveQuarantine).toHaveBeenCalledTimes(1));
 
-    // The person switches homes before the Try again fails. The host stays
-    // mounted, so only the step's own check keeps A's failure out of B.
+    // Unlike CanvasShell's keyed host, this host stays mounted across the
+    // switch so the test exercises the step's own workspace check.
     view.rerender(host(other));
     await waitFor(() =>
       expect(screen.queryByTestId("owner-live-refused-edits-toast-action")).toBeNull(),
@@ -3229,46 +3213,35 @@ describe("CanvasRuntimeHost", () => {
       })),
     });
     const scrolled: string[] = [];
-    const original = Object.getOwnPropertyDescriptor(Element.prototype, "scrollIntoView");
-    Object.defineProperty(Element.prototype, "scrollIntoView", {
-      configurable: true,
-      value(this: Element) {
-        scrolled.push(this.textContent ?? "");
-      },
-    });
-    try {
-      let runtime: CanvasRuntimeHandle | undefined;
-      renderHost(vi.fn(), { onRuntime: (next) => (runtime = next) });
-      await waitFor(() => expect(runtime).toBeDefined());
+    recordScrolls((element) => scrolled.push(element.textContent ?? ""));
+    let runtime: CanvasRuntimeHandle | undefined;
+    renderHost(vi.fn(), { onRuntime: (next) => (runtime = next) });
+    await waitFor(() => expect(runtime).toBeDefined());
 
-      const follow = async (target: string) => {
-        const link = await waitFor(() => {
-          const found = document.querySelector<HTMLElement>(`[data-wikilink-target="${target}"]`);
-          expect(found).not.toBeNull();
-          return found!;
-        });
-        // jsdom can't place a pointer, so hand the editor the click ProseMirror
-        // would after finding where it landed.
-        const { view } = (link.closest(".ProseMirror") as HTMLElement & { editor: Editor }).editor;
-        act(() => {
-          const event = new MouseEvent("click", { bubbles: true });
-          link.dispatchEvent(event);
-          view.someProp("handleClick", (handle) => handle(view, view.posAtDOM(link, 0), event));
-        });
-      };
-      act(() => runtime!.openHomeFile("a.md"));
-      await follow("b#Plan");
-      await screen.findByText("Steps.");
-      await waitFor(() => expect(scrolled).toContain("Plan"));
+    const follow = async (target: string) => {
+      const link = await waitFor(() => {
+        const found = document.querySelector<HTMLElement>(`[data-wikilink-target="${target}"]`);
+        expect(found).not.toBeNull();
+        return found!;
+      });
+      // jsdom can't place a pointer, so hand the editor the click ProseMirror
+      // would after finding where it landed.
+      const { view } = (link.closest(".ProseMirror") as HTMLElement & { editor: Editor }).editor;
+      act(() => {
+        const event = new MouseEvent("click", { bubbles: true });
+        link.dispatchEvent(event);
+        view.someProp("handleClick", (handle) => handle(view, view.posAtDOM(link, 0), event));
+      });
+    };
+    act(() => runtime!.openHomeFile("a.md"));
+    await follow("b#Plan");
+    await screen.findByText("Steps.");
+    await waitFor(() => expect(scrolled).toContain("Plan"));
 
-      // The page's own link to that section, right after opening there, lands too.
-      scrolled.length = 0;
-      await follow("#Plan");
-      await waitFor(() => expect(scrolled).toContain("Plan"));
-    } finally {
-      if (original) Object.defineProperty(Element.prototype, "scrollIntoView", original);
-      else delete (Element.prototype as { scrollIntoView?: unknown }).scrollIntoView;
-    }
+    // The page's own link to that section, right after opening there, lands too.
+    scrolled.length = 0;
+    await follow("#Plan");
+    await waitFor(() => expect(scrolled).toContain("Plan"));
   });
   it("marks an agent's latest change on an open page, and opens that change in History", async () => {
     const { api } = setupBridge(agentChangeBridge());

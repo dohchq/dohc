@@ -1,5 +1,5 @@
 // @vitest-environment jsdom
-import { SYNCED as BASE_SYNCED } from "./shell/syncStatus.testHarness";
+import { SYNCED as BASE_SYNCED } from "../testing/syncStatus";
 import "../testing/legendListMock";
 import { act, cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import { afterEach, beforeAll, describe, expect, it, vi } from "vitest";
