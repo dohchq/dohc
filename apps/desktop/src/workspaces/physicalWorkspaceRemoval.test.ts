@@ -145,10 +145,7 @@ const shareView = {
 };
 
 it("saves a share view's record after it closes and before its row goes, and saves none for a workspace", async () => {
-  const h = harness(
-    true,
-    vi.fn(async () => true),
-  );
+  const h = harness();
   h.setRegistered({ ...h.workspace, shareView });
   await h.forget("workspace");
   expect(h.remember).toHaveBeenCalledExactlyOnceWith(
@@ -159,10 +156,7 @@ it("saves a share view's record after it closes and before its row goes, and sav
     h.removeWorkspace.mock.invocationCallOrder[0]!,
   );
 
-  const plain = harness(
-    true,
-    vi.fn(async () => true),
-  );
+  const plain = harness();
   await plain.forget("workspace");
   expect(plain.remember).not.toHaveBeenCalled();
   expect(plain.current()).toBeNull();
