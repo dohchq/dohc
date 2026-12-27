@@ -2562,12 +2562,15 @@ pub(crate) fn adopt_conflict_parent_text_result_in_tx(
     )
 }
 
-pub(crate) fn record_conflict_parent_shadow_in_tx(
+pub(crate) fn record_conflict_parent_shadows_in_tx(
     tx: &Transaction<'_>,
     workspace_id: &str,
-    shadow: &serde_json::Value,
+    shadows: &[serde_json::Value],
 ) -> Result<(), SyncError> {
-    record_conflict_parent_shadow_with_preimage_in_tx(tx, workspace_id, shadow, None)
+    for shadow in shadows {
+        record_conflict_parent_shadow_with_preimage_in_tx(tx, workspace_id, shadow, None)?;
+    }
+    Ok(())
 }
 
 fn record_conflict_parent_shadow_with_preimage_in_tx(
