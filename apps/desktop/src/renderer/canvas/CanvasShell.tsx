@@ -1245,6 +1245,7 @@ function Desk({
   const [active, setActive] = useState<string | null>(null);
   const [focusMode, setFocusMode] = useState(false);
   const [expanded, setExpanded] = useState<string | null>(null);
+  const expandedTabs = useRef(new Map<string, Pick<Card, "id" | "reference">>());
   useEffect(() => {
     if (active && !hasThread(active) && !current?.layout.cards.some((c) => c.id === active))
       setActive(null);
@@ -1987,7 +1988,7 @@ function Desk({
     closeTopMenu();
     endTypeAhead();
     if (document.activeElement instanceof HTMLElement) document.activeElement.blur();
-    select(tab.id);
+    selectTab(tab.id);
   }
   useEffect(() => {
     const key = (e: KeyboardEvent) => {
@@ -2078,16 +2079,31 @@ function Desk({
     stage.current?.reveal(link.bounds);
   }, [threadReveal, id, localThreads, threads.pending, threads.error]);
 
+  // Only a tab switch resumes the expanded view. Links and search take you to their own target.
+  function selectTab(canvas: string) {
+    const saved = expandedTabs.current.get(canvas);
+    if (!saved || canvas === id) return select(canvas);
+    const tab = tabs.find((t) => t.id === canvas);
+    const resume = tab?.record.layout.cards.some(
+      (c) => c.id === saved.id && c.reference === saved.reference,
+    );
+    select(canvas, resume ? saved.id : null);
+  }
   // Only `reopen` takes a canvas out of Settled. Looking at one, or editing it, leaves it there.
-  function select(canvas: string) {
+  function select(canvas: string, resume: string | null = null) {
     if (!live.current) return;
     if (selected.current && selected.current !== canvas) previous.current = selected.current;
+    if (id && id === selected.current && id !== canvas && !lookingAtSettled && expanded) {
+      const card = current?.layout.cards.find((c) => c.id === expanded);
+      if (card) expandedTabs.current.set(id, { id: card.id, reference: card.reference });
+    }
+    expandedTabs.current.delete(canvas);
     setPrefs((p) => ({ ...p, current: canvas }));
-    setActive(null);
+    setActive(resume);
     setFocusFile(undefined);
     setLanding(null);
     setFocusRoom(undefined);
-    setExpanded(null);
+    setExpanded(resume);
     close();
   }
   // The latest settle of each canvas whose Room hasn't said yet what waits in it.
@@ -2173,6 +2189,7 @@ function Desk({
   }
   function settle(record: CanvasRecord) {
     const canvas = record.layout.id;
+    expandedTabs.current.delete(canvas);
     const { working, waiting } = agentWatch.doing(canvas, record.channel.id);
     setRunning((all) => all.filter((v) => v.canvas !== canvas));
     const next = deskCallbackRef.current.replacementFor(canvas);
@@ -2219,6 +2236,7 @@ function Desk({
       const saved = await setDeleted(record, deleting);
       if (!saved || !live.current) return;
       if (deleting) {
+        expandedTabs.current.delete(canvas);
         settling.current.delete(canvas);
         const next = deskCallbackRef.current.replacementFor(canvas);
         setRunning((all) => all.filter((v) => v.canvas !== canvas));
@@ -2922,7 +2940,7 @@ function Desk({
             );
           return (
             <div key={layout.id} className="cv-option" data-active={layout.id === id}>
-              <button className="cv-row" onClick={() => select(layout.id)}>
+              <button className="cv-row" onClick={() => selectTab(layout.id)}>
                 {pinned ? <Pin size={14} /> : <span className="cv-disc" />}
                 <span>{layout.title}</span>
                 {runFor(r) && <small>Running</small>}
@@ -3515,7 +3533,7 @@ function Desk({
         <CanvasFooter
           ctx={ctx}
           id={id}
-          select={select}
+          select={selectTab}
           expanded={!!expanded}
           focusMode={focusMode}
           toggleFocus={() => setFocusMode((v) => !v)}
