@@ -443,6 +443,45 @@ fn a_note_format_two_cannot_hold_is_left_in_format_one() {
 }
 
 #[test]
+fn a_multipart_conversion_leaves_a_file_without_a_live_note_alone() {
+    use dohc_engine_storage::{FILE_PART_BYTES, is_stored_in_parts, put_file_blob};
+
+    let markdown = format!("{}\n", "x".repeat(FILE_PART_BYTES + 1));
+    let base = base_of(&markdown);
+    let (_owner_scratch, _, mut owner) = open_store();
+    seed_note(&mut owner, &markdown, "moment-current", Some(&base));
+    let carrier = prebuilt(&mut owner);
+    let successor = &carrier["lineageTransition"]["successor"];
+    let sha = successor["updateBlobSha256"].as_str().unwrap();
+    let vector = successor["stateVectorBlobSha256"].as_str().unwrap();
+    let update = owner.get_binary_blob(sha).unwrap().unwrap();
+    let (_scratch, _, mut peer) = open_store();
+    peer.enable_large_files(1_000).unwrap();
+    let key = seed_note(&mut peer, &markdown, "moment-current", None);
+    peer.put_binary_blob(&base).unwrap();
+    peer.put_binary_blob(&owner.get_binary_blob(vector).unwrap().unwrap())
+        .unwrap();
+    peer.write_with(&NoFaults, |tx| {
+        put_file_blob(tx, sha, update.len() as u64, &mut update.as_slice())
+    })
+    .unwrap();
+    assert!(
+        peer.read_with(|conn| is_stored_in_parts(conn, sha))
+            .unwrap()
+    );
+
+    applied(apply_conflict_envelope(
+        &mut peer,
+        &conversion_op(&carrier),
+        &NoFaults,
+        &NoLiveLeases,
+    ));
+    assert!(claim(&peer, &key).is_none());
+    assert!(text(&mut peer) == markdown);
+    assert_eq!(open_reviews(&peer), 0);
+}
+
+#[test]
 fn a_peer_that_deleted_the_note_offline_keeps_it_deleted_and_pulls_on() {
     let (_owner_scratch, owner_store, carrier) = prebuilt_owner(&base_of(NOTE));
     let (_scratch, mut peer, key) = peer_without_ydoc(&owner_store, &carrier);
