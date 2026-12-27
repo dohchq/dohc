@@ -1,6 +1,6 @@
 use super::*;
+use crate::rpc::test_common::request;
 use dohc_engine_collab::{Ydoc, owner_outbox::draft::*};
-use dohc_engine_protocol::wire::Request;
 use dohc_engine_storage::{EngineStore, hex_sha256};
 
 #[tokio::test]
@@ -285,15 +285,12 @@ async fn accepted_frame_editor_case(case: EditorCase) {
         bytes: update,
         reservation: std::sync::Arc::new(()),
     };
-    let request = Request {
-        id: 4,
-        method: "ydoc.ownerDelivery.applyAcceptedFrame".into(),
-        workspace: Some(handle.clone()),
-        deadline_ms: None,
-        idempotency_key: None,
-        progress: false,
-        params: json!({}),
-    };
+    let request = request(
+        4,
+        "ydoc.ownerDelivery.applyAcceptedFrame",
+        Some(handle.clone()),
+        json!({}),
+    );
     let response = service
         .owner_delivery_apply(ctx, request, input)
         .await
