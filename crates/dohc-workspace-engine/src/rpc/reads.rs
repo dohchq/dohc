@@ -6,12 +6,14 @@ use crate::rpc::request::OperationCancellation;
 use crate::rpc::request::parse;
 use crate::rpc::workspace::validate_workspace_param;
 use base64::Engine as _;
+use dohc_engine_domain::BinaryBlobRead;
 use dohc_engine_domain::DomainError;
 use dohc_engine_domain::TextSnapshot;
 use dohc_engine_protocol::error::ErrorCode;
 use dohc_engine_protocol::error::WireError;
 use dohc_engine_protocol::transport::BlobEgress;
 use dohc_engine_protocol::transport::RequestContext;
+use dohc_engine_protocol::wire::Request;
 use dohc_engine_protocol::wire::WorkspaceHandle;
 use dohc_engine_runtime::RuntimeError;
 use serde::Deserialize;
@@ -162,13 +164,6 @@ pub(super) const RESPONSE_FRAME_BYTES: usize = 8 * 1024 * 1024;
 
 #[derive(Deserialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
-struct VersionedTextReadParams {
-    version_id: String,
-    path: String,
-}
-
-#[derive(Deserialize)]
-#[serde(rename_all = "camelCase", deny_unknown_fields)]
 struct VersionedTextListParams {
     version_id: String,
     #[serde(default)]
@@ -194,16 +189,14 @@ pub(super) struct VersionPathParams {
 
 #[derive(Deserialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
-struct VersionedBinaryReadBlobParams {
+struct ReadBlobParams {
     workspace_id: String,
     sha256: String,
 }
 
-#[derive(Deserialize)]
-#[serde(rename_all = "camelCase", deny_unknown_fields)]
-struct VersionedTextReadBlobParams {
-    workspace_id: String,
-    sha256: String,
+pub(super) enum BlobKind {
+    Binary,
+    Text,
 }
 
 /// How a snapshot projection carries its text body.
@@ -352,7 +345,7 @@ impl EngineService {
         handle: Option<WorkspaceHandle>,
         params: Value,
     ) -> Result<Value, WireError> {
-        let params: VersionedTextReadParams = parse(params)?;
+        let params: VersionPathParams = parse(params)?;
         let open = self.open(handle.as_ref())?;
         let cancellation = OperationCancellation::new(ctx);
         // One actor turn decides the in-band cap: an over-cap body never
@@ -533,14 +526,13 @@ impl EngineService {
         })
     }
 
-    pub(super) async fn versioned_binary_read_blob(
+    pub(super) async fn versioned_read_blob(
         &self,
         ctx: &RequestContext,
-        handle: Option<WorkspaceHandle>,
-        params: Value,
-        request_id: u64,
+        request: Request,
+        kind: BlobKind,
     ) -> Result<(Value, Option<BlobEgress>), WireError> {
-        let params: VersionedBinaryReadBlobParams = parse(params)?;
+        let params: ReadBlobParams = parse(request.params)?;
         if params.sha256.len() != 64 || !params.sha256.bytes().all(|byte| byte.is_ascii_hexdigit())
         {
             return Err(WireError::new(ErrorCode::InvalidParams, "invalid-input"));
@@ -548,156 +540,84 @@ impl EngineService {
         // Stored digests are canonical lowercase hex; an uppercase spelling of
         // a referenced digest must find it, not miss the exact-match lookup.
         let sha256 = params.sha256.to_ascii_lowercase();
-        let open = self.open(handle.as_ref())?;
+        let open = self.open(request.workspace.as_ref())?;
         validate_workspace_param(Some(&params.workspace_id), &open.workspace_id)?;
         let cancellation = OperationCancellation::new(ctx);
-        let read = Self::read_under_ctx(
-            &cancellation,
-            "versionedBinary.readBlob",
-            open.actor
-                .read_binary_blob(open.workspace_id.clone(), sha256.clone()),
-        )
-        .await?
-        .ok_or_else(|| WireError::new(ErrorCode::InvalidParams, "file-not-found"))?;
-        let Some(bytes) = read.bytes else {
-            if !ctx.has_capability("blobs") {
-                return Ok((
-                    json!({
-                        "bytesBase64": Value::Null,
-                        "byteLength": read.byte_length,
-                        "inbandLimitBytes": MAX_INBAND_CONTENT_BYTES,
-                    }),
-                    None,
-                ));
+        let read = async |for_egress: bool| {
+            let workspace = open.workspace_id.clone();
+            let digest = sha256.clone();
+            match kind {
+                BlobKind::Binary => {
+                    if for_egress {
+                        open.actor
+                            .read_binary_blob_for_egress(workspace, digest)
+                            .await
+                    } else {
+                        open.actor.read_binary_blob(workspace, digest).await
+                    }
+                }
+                BlobKind::Text => {
+                    // The store checks the digest before returning the text.
+                    let blob = if for_egress {
+                        open.actor
+                            .read_text_blob_for_egress(workspace, digest)
+                            .await
+                    } else {
+                        open.actor.read_text_blob(workspace, digest).await
+                    }?;
+                    Ok(blob.map(|blob| BinaryBlobRead {
+                        byte_length: blob.byte_length,
+                        bytes: blob.text.map(String::into_bytes),
+                    }))
+                }
             }
-            let byte_permit = self
-                .blob_egress_budget
-                .reserve(read.byte_length, &cancellation, "versionedBinary.readBlob")
-                .await?;
-            let hydrated = Self::read_under_ctx(
-                &cancellation,
-                "versionedBinary.readBlob",
-                open.actor
-                    .read_binary_blob_for_egress(open.workspace_id.clone(), sha256.clone()),
-            )
+        };
+        let first = Self::read_under_ctx(&cancellation, &request.method, read(false))
             .await?
-            .ok_or_else(|| WireError::new(ErrorCode::Internal, "state-corrupt"))?;
-            if hydrated.byte_length != read.byte_length {
+            .ok_or_else(|| WireError::new(ErrorCode::InvalidParams, "file-not-found"))?;
+        if let Some(bytes) = first.bytes {
+            if bytes.len() as i64 != first.byte_length {
                 return Err(WireError::new(ErrorCode::Internal, "state-corrupt"));
             }
-            let bytes = hydrated
-                .bytes
-                .ok_or_else(|| WireError::new(ErrorCode::Internal, "state-corrupt"))?;
             return Ok((
                 json!({
-                    "bytesBase64": Value::Null,
-                    "byteLength": read.byte_length,
-                    "inbandLimitBytes": MAX_INBAND_CONTENT_BYTES,
+                    "bytesBase64": base64::engine::general_purpose::STANDARD.encode(bytes),
                 }),
-                Some(BlobEgress {
-                    stream_id: request_id,
-                    sha256,
-                    bytes,
-                    cancel: ctx.cancel.clone(),
-                    deadline: ctx.deadline,
-                    byte_permit: Some(byte_permit),
-                }),
+                None,
             ));
-        };
-        Ok((
-            json!({
-                "bytesBase64": base64::engine::general_purpose::STANDARD.encode(&bytes),
-            }),
-            None,
-        ))
-    }
-
-    pub(super) async fn versioned_text_read_blob(
-        &self,
-        ctx: &RequestContext,
-        handle: Option<WorkspaceHandle>,
-        params: Value,
-        request_id: u64,
-    ) -> Result<(Value, Option<BlobEgress>), WireError> {
-        let params: VersionedTextReadBlobParams = parse(params)?;
-        if params.sha256.len() != 64 || !params.sha256.bytes().all(|byte| byte.is_ascii_hexdigit())
-        {
-            return Err(WireError::new(ErrorCode::InvalidParams, "invalid-input"));
         }
-        let sha256 = params.sha256.to_ascii_lowercase();
-        let open = self.open(handle.as_ref())?;
-        validate_workspace_param(Some(&params.workspace_id), &open.workspace_id)?;
-        let cancellation = OperationCancellation::new(ctx);
-        let read = Self::read_under_ctx(
-            &cancellation,
-            "versionedText.readBlob",
-            open.actor
-                .read_text_blob(open.workspace_id.clone(), sha256.clone()),
-        )
-        .await?
-        .ok_or_else(|| WireError::new(ErrorCode::InvalidParams, "file-not-found"))?;
-        let Some(text) = read.text else {
-            if !ctx.has_capability("blobs") {
-                return Ok((
-                    json!({
-                        "bytesBase64": Value::Null,
-                        "byteLength": read.byte_length,
-                        "inbandLimitBytes": MAX_INBAND_CONTENT_BYTES,
-                    }),
-                    None,
-                ));
-            }
-            let byte_permit = self
-                .blob_egress_budget
-                .reserve(read.byte_length, &cancellation, "versionedText.readBlob")
-                .await?;
-            let hydrated = Self::read_under_ctx(
-                &cancellation,
-                "versionedText.readBlob",
-                open.actor
-                    .read_text_blob_for_egress(open.workspace_id.clone(), sha256.clone()),
-            )
+
+        let metadata = json!({
+            "bytesBase64": Value::Null,
+            "byteLength": first.byte_length,
+            "inbandLimitBytes": MAX_INBAND_CONTENT_BYTES,
+        });
+        if !ctx.has_capability("blobs") {
+            return Ok((metadata, None));
+        }
+        let byte_permit = self
+            .blob_egress_budget
+            .reserve(first.byte_length, &cancellation, &request.method)
+            .await?;
+        let hydrated = Self::read_under_ctx(&cancellation, &request.method, read(true))
             .await?
             .ok_or_else(|| WireError::new(ErrorCode::Internal, "state-corrupt"))?;
-            if hydrated.byte_length != read.byte_length {
-                return Err(WireError::new(ErrorCode::Internal, "state-corrupt"));
-            }
-            let bytes = hydrated
-                .text
-                .ok_or_else(|| WireError::new(ErrorCode::Internal, "state-corrupt"))?
-                .into_bytes();
-            if bytes.len() as i64 != read.byte_length
-                || dohc_engine_storage::hex_sha256(&bytes) != sha256
-            {
-                return Err(WireError::new(ErrorCode::Internal, "state-corrupt"));
-            }
-            return Ok((
-                json!({
-                    "bytesBase64": Value::Null,
-                    "byteLength": read.byte_length,
-                    "inbandLimitBytes": MAX_INBAND_CONTENT_BYTES,
-                }),
-                Some(BlobEgress {
-                    stream_id: request_id,
-                    sha256,
-                    bytes,
-                    cancel: ctx.cancel.clone(),
-                    deadline: ctx.deadline,
-                    byte_permit: Some(byte_permit),
-                }),
-            ));
-        };
-        let bytes = text.into_bytes();
-        if bytes.len() as i64 != read.byte_length
-            || dohc_engine_storage::hex_sha256(&bytes) != sha256
-        {
+        let bytes = hydrated
+            .bytes
+            .ok_or_else(|| WireError::new(ErrorCode::Internal, "state-corrupt"))?;
+        if hydrated.byte_length != first.byte_length || bytes.len() as i64 != first.byte_length {
             return Err(WireError::new(ErrorCode::Internal, "state-corrupt"));
         }
         Ok((
-            json!({
-                "bytesBase64": base64::engine::general_purpose::STANDARD.encode(&bytes),
+            metadata,
+            Some(BlobEgress {
+                stream_id: request.id,
+                sha256,
+                bytes,
+                cancel: ctx.cancel.clone(),
+                deadline: ctx.deadline,
+                byte_permit: Some(byte_permit),
             }),
-            None,
         ))
     }
 }

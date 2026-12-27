@@ -4,6 +4,7 @@ use crate::capture_folders::DiskNames;
 use crate::lock;
 use crate::rpc::error::initial_capture_updating;
 use crate::rpc::files::MAX_RESOLVE_TARGETS;
+use crate::rpc::reads::BlobKind;
 use crate::rpc::workspace::WorkspaceOpenMode;
 use dohc_engine_files::floor::path_collision_key;
 use dohc_engine_protocol::error::ErrorCode;
@@ -428,21 +429,18 @@ impl EngineService {
         if request.method == "liveApplication.ack" {
             return self.live_application_ack(ctx, request).await;
         }
-        if request.method == "versionedBinary.readBlob" {
-            let (result, blob_egress) = self
-                .versioned_binary_read_blob(&ctx, request.workspace, request.params, id)
-                .await?;
+        let blob_kind = match request.method.as_str() {
+            "versionedBinary.readBlob" => Some(BlobKind::Binary),
+            "versionedText.readBlob" => Some(BlobKind::Text),
+            _ => None,
+        };
+        if let Some(kind) = blob_kind {
+            let (result, blob_egress) = self.versioned_read_blob(&ctx, request, kind).await?;
             return Ok(response_with_blob(id, result, blob_egress));
         }
         if request.method == "sync.heldDocument" {
             return Box::pin(self.sync_held_document(&ctx, request.workspace, request.params, id))
                 .await;
-        }
-        if request.method == "versionedText.readBlob" {
-            let (result, blob_egress) = self
-                .versioned_text_read_blob(&ctx, request.workspace, request.params, id)
-                .await?;
-            return Ok(response_with_blob(id, result, blob_egress));
         }
         if request.method == "liveApplication.captureOwnerActivation" {
             return self.capture_owner_activation(ctx, request).await;
