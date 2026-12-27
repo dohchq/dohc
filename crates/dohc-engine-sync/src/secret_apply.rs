@@ -10,11 +10,6 @@ use std::collections::{BTreeMap, HashSet};
 
 use crate::{ApplyOutcome, ReplicationEnvelope, SyncError};
 
-#[derive(Debug, Clone, PartialEq, Eq, Default)]
-pub(crate) struct SecretApplyResult {
-    pub(crate) materialization_changes: Vec<crate::MomentMaterializationChange>,
-}
-
 #[derive(Deserialize)]
 #[serde(rename_all = "camelCase")]
 struct Metadata {
@@ -108,7 +103,7 @@ pub(crate) fn apply_secret_envelope_detailed(
     store: &mut EngineStore,
     envelope: &ReplicationEnvelope,
     faults: &dyn FaultInjector,
-) -> Result<ApplyOutcome<SecretApplyResult>, SyncError> {
+) -> Result<ApplyOutcome<Vec<crate::MomentMaterializationChange>>, SyncError> {
     if !matches!(
         envelope.op_kind.as_str(),
         "secret.file.put" | "secret.file.delete" | "secret.version.fork"
@@ -195,9 +190,9 @@ fn apply_put(
     tx: &Transaction<'_>,
     op: &ReplicationEnvelope,
     p: SecretPut,
-) -> Result<SecretApplyResult, SyncError> {
+) -> Result<Vec<crate::MomentMaterializationChange>, SyncError> {
     if names_canonical_env_template(&p.path) {
-        return Ok(SecretApplyResult::default());
+        return Ok(Vec::new());
     }
     validate_common(tx, op, &p.version_id, &p.path, &p.metadata)?;
     let iv = STANDARD
@@ -239,9 +234,9 @@ fn apply_delete(
     tx: &Transaction<'_>,
     op: &ReplicationEnvelope,
     p: SecretDelete,
-) -> Result<SecretApplyResult, SyncError> {
+) -> Result<Vec<crate::MomentMaterializationChange>, SyncError> {
     if names_canonical_env_template(&p.path) {
-        return Ok(SecretApplyResult::default());
+        return Ok(Vec::new());
     }
     validate_common(tx, op, &p.version_id, &p.path, &p.metadata)?;
     insert_moment(tx, op, &p.version_id, &p.path, &p.metadata, None)
@@ -251,7 +246,7 @@ fn apply_fork(
     tx: &Transaction<'_>,
     op: &ReplicationEnvelope,
     payload: SecretFork,
-) -> Result<SecretApplyResult, SyncError> {
+) -> Result<Vec<crate::MomentMaterializationChange>, SyncError> {
     validate_fork_versions(tx, op, &payload.from_version_id, &payload.to_version_id)?;
     validate_fork_rows(&payload.rows, payload.total_rows)?;
     let (assembly_id, start_origin_seq) = fork_assembly_id(op, payload.chunk_index)?;
@@ -287,7 +282,7 @@ fn apply_fork(
         .ok_or(SyncError::CoordinateDiverged)?;
     if assembly.rows.len() < assembly.total_rows {
         store_fork_assembly(tx, op, &assembly_id, &assembly, was_stored)?;
-        return Ok(SecretApplyResult::default());
+        return Ok(Vec::new());
     }
 
     let materialization_changes = finalize_fork(tx, op, assembly)?;
@@ -304,9 +299,7 @@ fn apply_fork(
         }
     }
     crate::moment_apply::record_materialization_changes(tx, op, &materialization_changes)?;
-    Ok(SecretApplyResult {
-        materialization_changes,
-    })
+    Ok(materialization_changes)
 }
 
 fn validate_fork_versions(
@@ -429,7 +422,6 @@ fn load_fork_assembly(
     serde_json::from_str(&encoded).map_err(|_| SyncError::CoordinateDiverged)
 }
 
-#[allow(clippy::too_many_arguments)]
 fn validate_fork_assembly(
     assembly: &SecretForkAssembly,
     op: &ReplicationEnvelope,
@@ -728,7 +720,6 @@ fn load_ciphertext(
     Ok(ciphertext)
 }
 
-#[allow(clippy::too_many_arguments)]
 fn insert_moment(
     tx: &Transaction<'_>,
     op: &ReplicationEnvelope,
@@ -736,7 +727,7 @@ fn insert_moment(
     path: &str,
     metadata: &Metadata,
     after: Option<(&str, &str, &str, i64)>,
-) -> Result<SecretApplyResult, SyncError> {
+) -> Result<Vec<crate::MomentMaterializationChange>, SyncError> {
     let previous: i64 = tx
         .query_row(
             "SELECT COALESCE(MAX(moment_order),0) FROM secret_moments WHERE workspace_id=?1",
@@ -748,6 +739,8 @@ fn insert_moment(
         .checked_add(1)
         .ok_or(SyncError::CoordinateDiverged)?;
     let moment_id = format!("secret-sync-{}-{}", op.origin_id, op.origin_seq);
+    // Redelivery is handled by the replication log. A matching ID here belongs
+    // to unrelated history, so refuse it before changing the file.
     let collision: bool = tx
         .query_row(
             "SELECT EXISTS(SELECT 1 FROM moments \
@@ -773,23 +766,34 @@ fn insert_moment(
         ),
         None => (0_i64, None, None, None, None),
     };
-    let inserted = tx
-        .execute(
-        "INSERT OR IGNORE INTO secret_moments \
-         (workspace_id,moment_order,moment_id,version_id,path,recorded_at_ms,operation,metadata_origin,metadata_summary,metadata_correlation_id,after_present,after_iv_base64,after_auth_tag_base64,after_ciphertext_base64,after_byte_length,source_origin_id,source_origin_seq) \
+    tx.execute(
+        "INSERT INTO secret_moments \
+         (workspace_id, moment_order, moment_id, version_id, path, recorded_at_ms, operation, \
+          metadata_origin, metadata_summary, metadata_correlation_id, after_present, \
+          after_iv_base64, after_auth_tag_base64, after_ciphertext_base64, after_byte_length, \
+          source_origin_id, source_origin_seq) \
          VALUES (?1,?2,?3,?4,?5,?6,?7,?8,?9,?10,?11,?12,?13,?14,?15,?16,?17)",
-        params![op.workspace_id,order,moment_id,version_id,path,op.recorded_at_ms,if present == 1 { "write" } else { "delete" },metadata.origin,metadata.summary,metadata.correlation_id,present,iv,tag,ciphertext,byte_length,op.origin_id,op.origin_seq],
+        params![
+            op.workspace_id,
+            order,
+            moment_id,
+            version_id,
+            path,
+            op.recorded_at_ms,
+            if present == 1 { "write" } else { "delete" },
+            metadata.origin,
+            metadata.summary,
+            metadata.correlation_id,
+            present,
+            iv,
+            tag,
+            ciphertext,
+            byte_length,
+            op.origin_id,
+            op.origin_seq,
+        ],
     )
-        .map_err(SyncError::persist)?;
-    // Legitimate redelivery is resolved by `apply_envelope_with` against the
-    // atomic replication log before this mutation runs. Reaching this insert
-    // with an occupied synthesized ID therefore means unrelated local history
-    // already owns the ID; do not let the tip reference that row.
-    if inserted == 0 {
-        return Err(SyncError::InvalidInput {
-            reason: "replicated secret moment id collides with existing history",
-        });
-    }
+    .map_err(SyncError::persist)?;
     let won = remote_wins(tx, op, version_id, path, after)?;
     if won {
         if let Some((iv, tag, ciphertext, byte_length)) = after {
@@ -821,9 +825,7 @@ fn insert_moment(
         Vec::new()
     };
     crate::moment_apply::record_materialization_changes(tx, op, &materialization_changes)?;
-    Ok(SecretApplyResult {
-        materialization_changes,
-    })
+    Ok(materialization_changes)
 }
 
 fn is_active_version(
@@ -860,7 +862,7 @@ fn remote_wins(
     // store. The incoming moment is already in the table, so
     // `incoming >= latest` materializes iff incoming is the winner (>= keeps a
     // byte-identical redelivery idempotent).
-    let latest: Option<(i64, i64, String, String, String)> = tx
+    let latest: (i64, i64, String, String, String) = tx
         .query_row(
             "SELECT recorded_at_ms,after_present,COALESCE(after_ciphertext_base64,''),COALESCE(after_iv_base64,''),COALESCE(after_auth_tag_base64,'') \
              FROM secret_moments \
@@ -873,11 +875,7 @@ fn remote_wins(
             params![op.workspace_id, version_id, path],
             |row| Ok((row.get(0)?,row.get(1)?,row.get(2)?,row.get(3)?,row.get(4)?)),
         )
-        .optional()
         .map_err(SyncError::corrupt)?;
-    let Some(latest) = latest else {
-        return Ok(true);
-    };
     let incoming = match after {
         Some((iv, tag, ciphertext, _)) => (op.recorded_at_ms, 1_i64, ciphertext, iv, tag),
         None => (op.recorded_at_ms, 0_i64, "", "", ""),
