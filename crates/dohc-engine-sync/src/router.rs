@@ -260,8 +260,8 @@ pub(crate) fn apply_replication_envelope_in_batch(
         )),
         OwnedRoute::Secret => map_applied(
             crate::secret_apply::apply_secret_envelope_detailed(store, envelope, faults),
-            |secret| RoutedApply {
-                materialization_changes: secret.materialization_changes,
+            |materialization_changes| RoutedApply {
+                materialization_changes,
                 ..RoutedApply::default()
             },
         ),
