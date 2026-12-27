@@ -30,3 +30,24 @@ pub use empty_store::{EMPTY_STORE_IMAGE_ENV, open_empty_store, write_empty_store
 pub use faults::{GateFaults, PanicFaults, ScriptedFaults};
 pub use fixtures::{decode_hex, open_main_store, open_store};
 pub use scratch::{ScratchDir, assert_store_let_go, engine_db_path, try_make_dir_alias};
+
+/// Drive a test future whose work runs on another thread without an async runtime.
+pub fn block_on<F: std::future::Future>(future: F) -> F::Output {
+    use std::sync::Arc;
+
+    struct Unpark(std::thread::Thread);
+    impl std::task::Wake for Unpark {
+        fn wake(self: Arc<Self>) {
+            self.0.unpark();
+        }
+    }
+    let waker = std::task::Waker::from(Arc::new(Unpark(std::thread::current())));
+    let mut context = std::task::Context::from_waker(&waker);
+    let mut future = std::pin::pin!(future);
+    loop {
+        if let std::task::Poll::Ready(value) = future.as_mut().poll(&mut context) {
+            return value;
+        }
+        std::thread::park();
+    }
+}

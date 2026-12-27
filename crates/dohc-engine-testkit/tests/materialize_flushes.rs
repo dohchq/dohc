@@ -10,8 +10,7 @@ use dohc_engine_files::{
     materialize_secret_one, run_pending_jobs,
 };
 use dohc_engine_storage::{
-    EngineStore, FlushKind, MaterializationJob, MaterializationJobSpec, NoFaults, Preimage,
-    enqueue_delete_job, enqueue_job, hex_sha256,
+    EngineStore, FlushKind, MaterializationJobSpec, NoFaults, Preimage, enqueue_job, hex_sha256,
 };
 use dohc_test_scratch::ScratchDir;
 use std::os::unix::fs::MetadataExt;
@@ -70,15 +69,6 @@ impl Workspace {
         ended
     }
 
-    /// Run one job, checking that it was still pending at every flush.
-    fn run_one(&self, id: &str, run: impl FnOnce(&MaterializationJob) -> JobOutcome) {
-        let ended = self.watch_ended_jobs();
-        assert_eq!(run(&self.job(id)), JobOutcome::Completed);
-        let ended = ended.lock().unwrap();
-        assert!(!ended.is_empty(), "the job flushed");
-        assert!(ended.iter().all(|&count| count == 0), "{ended:?}");
-    }
-
     fn path(&self, rel: &str) -> PathBuf {
         if rel.is_empty() {
             self.root.to_path_buf()
@@ -87,7 +77,7 @@ impl Workspace {
         }
     }
 
-    fn enqueue(&mut self, id: &str, rel: &str, content: &[u8], preimage: Preimage, delete: bool) {
+    fn enqueue(&mut self, id: &str, rel: &str, content: &[u8], preimage: Preimage) {
         let spec = MaterializationJobSpec {
             job_id: id.to_owned(),
             workspace_id: "ws".to_owned(),
@@ -98,21 +88,8 @@ impl Workspace {
             now_ms: 10,
         };
         self.store
-            .write_with(&NoFaults, |tx| {
-                if delete {
-                    enqueue_delete_job(tx, &spec)
-                } else {
-                    enqueue_job(tx, &spec)
-                }
-            })
+            .write_with(&NoFaults, |tx| enqueue_job(tx, &spec))
             .expect("enqueue");
-    }
-
-    fn job(&self, id: &str) -> MaterializationJob {
-        self.store
-            .load_materialization_job(id)
-            .expect("load")
-            .expect("job")
     }
 
     /// The flushes since the last call, as workspace-relative names of the
@@ -176,17 +153,24 @@ fn ordered(names: &[&str]) -> Vec<(String, FlushKind)> {
 #[test]
 fn a_secret_write_flushes_through_the_pinned_folder() {
     let mut ws = Workspace::new("secret-write");
-    ws.enqueue(
-        "secret-mat_1",
-        ".env",
-        b"placeholder",
-        Preimage::Absent,
-        false,
-    );
-    ws.run_one("secret-mat_1", |job| {
-        materialize_secret_one(&ws.store, &ws.path(""), job, b"TOKEN=plaintext", &options())
-            .expect("secret write")
-    });
+    let id = "secret-mat_1";
+    ws.enqueue(id, ".env", b"placeholder", Preimage::Absent);
+    let ended = ws.watch_ended_jobs();
+    let job = ws
+        .store
+        .load_materialization_job(id)
+        .expect("load")
+        .expect("job");
+    let outcome = materialize_secret_one(
+        &ws.store,
+        &ws.path(""),
+        &job,
+        b"TOKEN=plaintext",
+        &options(),
+    )
+    .expect("secret write");
+    assert_eq!(outcome, JobOutcome::Completed);
+    assert_eq!(*ended.lock().unwrap(), vec![0, 0]);
     assert_eq!(ws.flushes(&[".env", ""]), ordered(&[".env", ""]));
     ws.assert_drains_once();
 }
@@ -208,7 +192,7 @@ fn a_version_switch_flushes_each_file_then_its_folder_and_drains_once() {
             .expect("preimage blob");
         let preimage = Preimage::Present(hex_sha256(before.as_bytes()));
         let id = format!("version-switch-mat_{n:04}");
-        ws.enqueue(&id, rel, format!("after {n}").as_bytes(), preimage, false);
+        ws.enqueue(&id, rel, format!("after {n}").as_bytes(), preimage);
     }
     let ended = ws.watch_ended_jobs();
     let results = run_pending_jobs(&ws.store, &ws.path(""), &options()).expect("switch");

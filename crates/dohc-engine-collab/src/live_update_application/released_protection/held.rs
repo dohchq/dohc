@@ -1456,28 +1456,9 @@ mod tests {
         Held::new(HeldProofLimit::default())
     }
 
-    fn block_on<F: std::future::Future + Unpin>(mut future: F) -> F::Output {
-        struct Unpark(std::thread::Thread);
-        impl std::task::Wake for Unpark {
-            fn wake(self: Arc<Self>) {
-                self.0.unpark();
-            }
-        }
-        let waker = Waker::from(Arc::new(Unpark(std::thread::current())));
-        let mut context = std::task::Context::from_waker(&waker);
-        loop {
-            if let Poll::Ready(output) =
-                std::future::Future::poll(std::pin::Pin::new(&mut future), &mut context)
-            {
-                return output;
-            }
-            std::thread::park();
-        }
-    }
-
     /// What a wait answers: the proof's value, or why it has none.
     fn answer(wait: Wait) -> Result<u32, HeldProofError> {
-        block_on(wait).map(|answer| **answer)
+        dohc_engine_testkit::block_on(wait).map(|answer| **answer)
     }
 
     fn admit(

@@ -71,14 +71,7 @@ fn assert_rejected_as_corruption(path: &Path) {
 }
 
 proptest! {
-    // 32 cases keeps the gate fast; set `PROPTEST_CASES` for a larger run.
-    #![proptest_config(ProptestConfig {
-        cases: std::env::var("PROPTEST_CASES")
-            .ok()
-            .and_then(|cases| cases.parse().ok())
-            .unwrap_or(32),
-        ..ProptestConfig::default()
-    })]
+    #![proptest_config(crate::store_config())]
 
     /// Critical-header flips, short truncations, and oversized insertions into
     /// a valid SQLite header are typed corruption, never an implicit rebuild.

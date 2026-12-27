@@ -6,7 +6,7 @@ use dohc_engine_collab::{ContentKind, Ydoc};
 use dohc_engine_runtime::actor::{ActorLiveApplicationHandle, ActorLiveApplicationOwner};
 use dohc_engine_runtime::{RuntimeError, WorkspaceSupervisor};
 use dohc_engine_storage::{EngineStore, NoFaults, hex_sha256};
-use dohc_engine_testkit::{ScratchDir, engine_db_path};
+use dohc_engine_testkit::{ScratchDir, engine_db_path, scratch::copy_tree};
 use std::path::PathBuf;
 use std::sync::Arc;
 
@@ -629,7 +629,7 @@ impl Fixture {
     async fn copy(&self) -> Fixture {
         self.supervisor.close(&self.db).unwrap();
         let root = ScratchDir::new().unwrap();
-        copy_dir(self.root.path(), root.path());
+        copy_tree(self.root.path(), root.path());
         let db = engine_db_path(&root).unwrap();
         let supervisor = WorkspaceSupervisor::new();
         let (owner, handle) = open_owner(&supervisor, &db, &self.binding).await;
@@ -664,19 +664,6 @@ async fn open_owner(
         .await
         .unwrap();
     (owner, handle)
-}
-
-fn copy_dir(from: &std::path::Path, to: &std::path::Path) {
-    for entry in std::fs::read_dir(from).unwrap() {
-        let entry = entry.unwrap();
-        let target = to.join(entry.file_name());
-        if entry.file_type().unwrap().is_dir() {
-            std::fs::create_dir(&target).unwrap();
-            copy_dir(&entry.path(), &target);
-        } else {
-            std::fs::copy(entry.path(), target).unwrap();
-        }
-    }
 }
 
 /// Manual measurement of native accepted-history publication and settlement.
