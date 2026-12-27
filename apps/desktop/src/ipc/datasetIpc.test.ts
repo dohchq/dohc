@@ -32,6 +32,7 @@ type Overrides = Pick<
   | "signedInAccount"
   | "dataForWorkspace"
   | "collectionRulesChanged"
+  | "collectionPlace"
   | "approvals"
   | "recorded"
 >;
@@ -965,6 +966,57 @@ it("names a list by its id only in a received share, where the share's own data 
     })
     .catch((error) => error);
   expect(isDatasetOwnerOnly(historyRefusal)).toBe(true);
+});
+
+it("checks a local form against the saved operation code when showing Collection access", async () => {
+  const f = fixture({ collectionPlace: async () => ({ kind: "here" }) });
+  const { definition, files } = generateDatasetSources(f.revision.definition);
+  const schemaSql = files[definition.schemaPath]!;
+  const operationSource = files[definition.operationsPath]!;
+  const revision = describeDatasetRevision({ definition, revision: 1, schemaSql, operationSource });
+  const local = {
+    kind: "dataset",
+    datasetId,
+    revision: 1,
+    revisionSha256: revision.revisionSha256,
+    operationIds: [definition.operations[0]!.operationId],
+  };
+  const form = {
+    deploymentId: "form",
+    appRoot: "apps/responses",
+    phase: "live",
+    local,
+    fields: [{ fieldId: definition.tables[0]!.fields[1]!.fieldId, name: "Name", required: true }],
+  };
+  Object.assign(f.host, {
+    intakes: { list: () => [form] },
+    permissions: async () => ({
+      permissions: [{ kind: "app", principal: "intake:form", current: true, metadata: local }],
+      nextCursor: null,
+    }),
+  });
+  const read = (source: string) => {
+    f.host.approvedArtifacts.mockReturnValue({
+      active: true,
+      revision,
+      schemaSql,
+      operationSource: source,
+    });
+    return f.handler("window", {
+      action: "permissions",
+      workspaceId: "workspace",
+      datasetPath: "data/dataset.json",
+      limit: 1,
+    });
+  };
+  await expect(read(operationSource)).resolves.toMatchObject({
+    boundApps: [{ scope: "form", status: "compatible" }],
+  });
+  await expect(read(operationSource + "\n// edited")).resolves.toMatchObject({
+    boundApps: [
+      { scope: "form", status: "incompatible", reasons: [expect.stringContaining("custom rules")] },
+    ],
+  });
 });
 
 it("checks the connected apps on every page of a Collection's access, not just the first", async () => {

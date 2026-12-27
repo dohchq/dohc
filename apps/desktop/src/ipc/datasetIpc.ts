@@ -1816,7 +1816,6 @@ export function createDatasetHandler<
                   input.datasetId,
                   expected,
                   generated.schemaSql,
-                  generated.operationSource,
                 );
                 if (refusal) throw new FieldChangeRefusalError(refusal);
               }
