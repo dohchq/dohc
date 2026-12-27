@@ -155,9 +155,6 @@ describe("deletePath", () => {
     expect(await readdir(outside)).toEqual([]);
   });
 
-  // A local sparse file has a size and no blocks, as a file only in iCloud
-  // Drive does. Its dataless flag is clear, so it moves like any other.
-
   // With Optimize Mac Storage, iCloud Drive can leave a file's bytes only in
   // iCloud. Moved into .dohc/local, which iCloud Drive skips, they could be
   // lost. A sparse file is the candidate, and the flags it reports decide.

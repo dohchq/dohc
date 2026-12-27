@@ -2,7 +2,7 @@ import * as filesystem from "node:fs/promises";
 import { mkdir, readFile, readdir, rename, stat, symlink, writeFile } from "node:fs/promises";
 import { join } from "node:path";
 import { expect, it, vi } from "vitest";
-import { createTestScratch } from "./testTemp";
+import { createTestScratch, writeTestFile } from "./testTemp";
 import { deleteWorkspacePathByHand } from "./workspaceFileMoves";
 import {
   readWorkspaceHistoryOperation,
@@ -17,12 +17,10 @@ const person = { kind: "human", humanId: "local:owner" } as const;
 const agent = { kind: "agent", agentId: "test-agent", onBehalfOf: "local:owner" } as const;
 const otherId = "dohc-operation:11111111-1111-4111-8111-111111111111";
 const refused = (reason: string) => ({ ok: false, reason, refusal: { code: "unexplained" } });
-async function fixture(trackedPaths = ["folder/tracked.txt"]) {
+
+async function fixture() {
   const rootPath = await createTestScratch("history-operation-floor-");
-  const write = async (path: string, body = "bytes") => {
-    await mkdir(join(rootPath, path, ".."), { recursive: true });
-    await writeFile(join(rootPath, path), body);
-  };
+  const write = (path: string) => writeTestFile(rootPath, path, "bytes");
   await mkdir(join(rootPath, ".dohc"));
   await write("folder/tracked.txt");
   await write("folder/assets/plain.txt");
@@ -36,65 +34,16 @@ async function fixture(trackedPaths = ["folder/tracked.txt"]) {
     changePathsAs: async (_paths, _authored, work) =>
       work({
         policy: await readWorkspaceEnginePolicy(rootPath),
-        recordDisk: async () => trackedPaths,
+        recordDisk: async () => ["folder/tracked.txt"],
         hasPath: async () => false,
         delete: vi.fn(async () => "delete-moment"),
       } as never),
   };
-  const readHistoryPage = vi.fn<OperationHistory["readHistoryPage"]>(async (input) => {
-    const offset = input.cursor?.text?.momentOrder ?? 0,
-      end = Math.min(offset + 50, trackedPaths.length);
-    return {
-      moments: trackedPaths.slice(offset, end).map((path, index) => ({
-        momentId: offset + index === 0 ? "delete-moment" : `delete-moment-${offset + index}`,
-        operation: "delete",
-        path,
-        beforePath: path,
-      })),
-      protectedMoments: [],
-      nextCursor:
-        end < trackedPaths.length
-          ? {
-              format: 1,
-              engineUuid: "fixture",
-              workspaceId: "owner",
-              versionId: "main",
-              objectId: null,
-              operationId: input.operationId,
-              pathPrefix: null,
-              textFence: trackedPaths.length,
-              protectedFence: -1,
-              markerFence: -1,
-              text: { recordedAtMs: 0, momentOrder: end },
-              protected: null,
-              marker: null,
-            }
-          : null,
-    } as never;
-  });
-  const undoHistoryOperation = vi.fn<OperationHistory["undoHistoryOperation"]>(async (input) => {
-    for (let start = 0; start < trackedPaths.length; start += 100)
-      await Promise.all(trackedPaths.slice(start, start + 100).map((path) => write(path)));
-    return {
-      operationId: input.operationId,
-      versionId: "main",
-      momentCount: 1,
-      notRestored: [],
-      compensationOperationId: otherId,
-      deduped: false,
-      materialized: true,
-    };
-  });
   const history = {
-    resolveFiles: vi.fn(async () => ({ versionId: "main", results: [] })),
-    readHistoryOperation: vi.fn(async (input: { operationId: string }) => ({
-      operationId: input.operationId,
-      versionId: "main",
-      momentCount: 0,
-      kind: null,
-    })),
-    readHistoryPage,
-    undoHistoryOperation,
+    resolveFiles: vi.fn<OperationHistory["resolveFiles"]>(),
+    readHistoryOperation: vi.fn<OperationHistory["readHistoryOperation"]>(),
+    readHistoryPage: vi.fn<OperationHistory["readHistoryPage"]>(),
+    undoHistoryOperation: vi.fn<OperationHistory["undoHistoryOperation"]>(),
   };
   const remove = async () => {
     const result = await deleteWorkspacePathByHand(operation, "folder", person, {
@@ -106,24 +55,26 @@ async function fixture(trackedPaths = ["folder/tracked.txt"]) {
       markDeleted: vi.fn(),
     });
     expect(result.undo).toEqual({ available: true });
-    return result.operationId!;
+    const trash = join(rootPath, ".dohc/local/trash");
+    const records = (await readdir(trash)).filter((name) => name.endsWith(".json"));
+    expect(records).toHaveLength(1);
+    return { id: result.operationId!, trash, sidecar: join(trash, records[0]!) };
   };
   const undo = (operationId: string, byAgent = false) =>
     undoWorkspaceHistoryOperation(operation, { operationId }, byAgent ? agent : person, {
       history,
       agent: byAgent,
     });
-  return { rootPath, write, operation, history, remove, undo };
+  const expectNoHistoryCalls = () => {
+    for (const method of Object.values(history)) expect(method).not.toHaveBeenCalled();
+  };
+  return { rootPath, write, operation, history, remove, undo, expectNoHistoryCalls };
 }
+
 it("refuses the entire agent Undo when staged descendants contain .env", async () => {
   const f = await fixture();
   await f.write("folder/assets/.env");
-  const id = await f.remove();
-  const sidecar = join(
-    f.rootPath,
-    ".dohc/local/trash",
-    (await readdir(join(f.rootPath, ".dohc/local/trash"))).find((name) => name.endsWith(".json"))!,
-  );
+  const { id, sidecar } = await f.remove();
   const before = await readFile(sidecar, "utf8");
   const result = await f.undo(id, true);
   expect(result).toMatchObject({
@@ -131,8 +82,7 @@ it("refuses the entire agent Undo when staged descendants contain .env", async (
     reason: expect.stringContaining("contains a link or a reserved, secret, or excluded path"),
   });
   expect(JSON.stringify(result)).not.toContain("folder/assets/.env");
-  expect(f.history.readHistoryPage).not.toHaveBeenCalled();
-  expect(f.history.undoHistoryOperation).not.toHaveBeenCalled();
+  f.expectNoHistoryCalls();
   expect(await readFile(sidecar, "utf8")).toBe(before);
   await expect(stat(join(f.rootPath, "folder"))).rejects.toMatchObject({ code: "ENOENT" });
 });
@@ -151,20 +101,14 @@ it.each(["readOnly", "shareView"] as const)(
         agent: true,
       }),
     ).toMatchObject({ ok: false });
-    expect(f.history.readHistoryPage).not.toHaveBeenCalled();
-    expect(f.history.undoHistoryOperation).not.toHaveBeenCalled();
+    f.expectNoHistoryCalls();
   },
 );
 
 it("refuses hostile recovery paths before walking", async () => {
   const hostile = "/x";
   const f = await fixture();
-  const id = await f.remove();
-  const sidecar = join(
-    f.rootPath,
-    ".dohc/local/trash",
-    (await readdir(join(f.rootPath, ".dohc/local/trash"))).find((name) => name.endsWith(".json"))!,
-  );
+  const { id, sidecar } = await f.remove();
   const original = JSON.parse(await readFile(sidecar, "utf8"));
   for (const patch of [
     { base: hostile },
@@ -195,8 +139,7 @@ it("refuses hostile recovery paths before walking", async () => {
     });
     expect(await readFile(sidecar, "utf8")).toBe(body);
   }
-  expect(f.history.readHistoryPage).not.toHaveBeenCalled();
-  expect(f.history.undoHistoryOperation).not.toHaveBeenCalled();
+  f.expectNoHistoryCalls();
 });
 
 // A recovery record decides where Undo writes and what it puts back, so dohc
@@ -228,13 +171,8 @@ const untrustedRecords = [
 it.skipIf(process.platform === "win32").each(untrustedRecords)(
   "refuses a recovery record %s and changes nothing",
   async (kind, reason) => {
-    const f = await fixture(),
-      id = await f.remove();
-    const trash = join(f.rootPath, ".dohc/local/trash");
-    const sidecar = join(
-      trash,
-      (await readdir(trash)).find((name) => name.endsWith(".json"))!,
-    );
+    const f = await fixture();
+    const { id, sidecar, trash } = await f.remove();
     const elsewhere = await createTestScratch("history-untrusted-record-");
     let uid: ReturnType<typeof vi.spyOn> | undefined;
     if (kind === "writable by others") await filesystem.chmod(sidecar, 0o666);
@@ -267,7 +205,7 @@ it.skipIf(process.platform === "win32").each(untrustedRecords)(
     } finally {
       uid?.mockRestore();
     }
-    expect(f.history.undoHistoryOperation).not.toHaveBeenCalled();
+    f.expectNoHistoryCalls();
     await expect(stat(join(f.rootPath, "folder"))).rejects.toMatchObject({ code: "ENOENT" });
     expect(await readdir(elsewhere, { recursive: true })).toEqual(before);
   },
