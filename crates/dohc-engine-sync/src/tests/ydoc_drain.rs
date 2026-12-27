@@ -242,6 +242,79 @@ fn live_drain_stops_before_a_foreign_lineage_without_replacing_the_session() {
     );
 }
 
+fn multipart_update() -> (ScratchDir, EngineStore, ReplicationEnvelope, String) {
+    use dohc_engine_storage::{FILE_PART_BYTES, hex_sha256, is_stored_in_parts, put_file_blob};
+
+    let (scratch, _path, mut engine) = open_store();
+    engine.enable_large_files(1_000).unwrap();
+    seed_replication_version(&mut engine, "main", "main");
+    let mut cache = dohc_engine_collab::WriterDocCache::new();
+    let doc = dohc_engine_collab::Ydoc::wire();
+    let claim = engine.put_binary_blob(&doc.encode_full_state()).unwrap();
+    let base = plaintext_update("peer", 0, "note", "note.txt", &claim, None);
+    applied(apply_ydoc_envelope(
+        &mut engine,
+        &mut cache,
+        &base,
+        &NoFaults,
+        &NoLiveLeases,
+    ));
+
+    let text = "a".repeat(FILE_PART_BYTES + 1);
+    let bytes = doc.plaintext_insert(0, &text);
+    let sha = hex_sha256(&bytes);
+    engine
+        .write_with(&NoFaults, |tx| {
+            put_file_blob(tx, &sha, bytes.len() as u64, &mut bytes.as_slice())
+        })
+        .unwrap();
+    assert!(
+        engine
+            .read_with(|conn| is_stored_in_parts(conn, &sha))
+            .unwrap()
+    );
+    let update = plaintext_update("peer", 1, "note", "note.txt", &claim, Some(&sha));
+    (scratch, engine, update, text)
+}
+
+#[test]
+fn a_multipart_update_projects_the_whole_note() {
+    let (_scratch, mut engine, update, text) = multipart_update();
+    let mut cache = dohc_engine_collab::WriterDocCache::new();
+    applied(apply_ydoc_envelope(
+        &mut engine,
+        &mut cache,
+        &update,
+        &NoFaults,
+        &NoLiveLeases,
+    ));
+    assert!(head_text(&engine, "note").as_deref() == Some(text.as_str()));
+}
+
+#[test]
+fn a_multipart_update_can_be_redelivered_live() {
+    let (_scratch, mut engine, update, _) = multipart_update();
+    // Journal the coordinate without appending to the document. An append
+    // would store the bytes inline before the live redelivery check.
+    applied(apply_envelope_with(
+        &mut engine,
+        &update,
+        &NoFaults,
+        |_, _| Ok(()),
+    ));
+    let sha = update.payload["updateBlobSha256"].as_str().unwrap();
+    assert!(
+        engine
+            .read_with(|conn| dohc_engine_storage::is_stored_in_parts(conn, sha))
+            .unwrap()
+    );
+    let mut cache = dohc_engine_collab::WriterDocCache::new();
+    assert_eq!(
+        apply_ydoc_envelope(&mut engine, &mut cache, &update, &NoFaults, &AlwaysLive).unwrap(),
+        ApplyOutcome::new(ApplyDisposition::Skipped)
+    );
+}
+
 #[test]
 fn ydoc_update_before_base_is_parked_then_drained_when_lineage_arrives() {
     let (_scratch, _path, mut engine) = open_store();
