@@ -47,6 +47,7 @@ import {
   type WorkspaceHeadingRecord,
   type CurrentWorkTarget,
 } from "../../ipc/bridgeContract";
+import { fileKindForPath } from "@dohc/workspace-contracts/kinds";
 import { useDraftHasTarget } from "./workReferences";
 import { AgentOffer } from "./AgentOffer";
 import { ChatAvatar } from "./ChatAvatar";
@@ -359,7 +360,7 @@ export function MentionComposer(props: {
   const [fileStage, setFileStage] = useState<{
     path: string;
     label: string;
-    room?: { workspaceId: string; path: string };
+    room?: { workspaceId: string; path: string; start: number; query: string };
     headings: readonly WorkspaceHeadingRecord[];
     loading: boolean;
   } | null>(null);
@@ -443,6 +444,15 @@ export function MentionComposer(props: {
     () => (menuOpen ? activeMentionQuery(text, caret) : null),
     [caret, menuOpen, text],
   );
+  // The heading list belongs to the @ query that opened it. Typing or
+  // moving to another mention retires its read before Enter can use it.
+  useLayoutEffect(() => {
+    const room = fileStage?.room;
+    if (room && (!active || room.start !== active.start || room.query !== active.query)) {
+      setFileStage(null);
+      setHighlight(0);
+    }
+  }, [active, fileStage]);
   const catalogQuery = useMemo(
     () => (menuOpen && !active ? activeCatalogQuery(text, caret) : null),
     [active, caret, menuOpen, text],
@@ -597,8 +607,13 @@ export function MentionComposer(props: {
     setMenuOpen(true);
   };
 
-  const replaceText = (from: number, to: number, insert: string) => {
-    pendingCaret.current = from + insert.length;
+  const replaceText = (
+    from: number,
+    to: number,
+    insert: string,
+    caretAfter = from + insert.length,
+  ) => {
+    pendingCaret.current = caretAfter;
     const pick = rosterPick.current;
     const next = mapAgentRosterPick(pick, { from, to, insertedLength: insert.length });
     rosterPick.current = next;
@@ -635,7 +650,11 @@ export function MentionComposer(props: {
     const end = current.start + 1 + current.query.length;
     setFileStage(null);
     setMenuOpen(false);
-    replaceText(current.start, end, token);
+    replaceText(
+      current.start,
+      rosterPick.current?.from === end + 1 && text[end] === " " ? end + 1 : end,
+      token,
+    );
   };
 
   const currentTabLimitReached =
@@ -687,7 +706,12 @@ export function MentionComposer(props: {
     const request = ++fileRequest.current;
     setHighlight(0);
     if (props.backgroundDraft && !load) {
-      if (headingAt.current !== active?.start || !workspaceId || !/\.md$/iu.test(readPath)) {
+      if (
+        !active ||
+        headingAt.current !== active.start ||
+        !workspaceId ||
+        fileKindForPath(readPath).displayKind !== "markdown"
+      ) {
         completeFile({ path });
         return;
       }
@@ -696,7 +720,7 @@ export function MentionComposer(props: {
         label,
         headings: [],
         loading: true,
-        room: { workspaceId, path: readPath },
+        room: { workspaceId, path: readPath, ...active },
       });
       return;
     }
@@ -840,7 +864,9 @@ export function MentionComposer(props: {
     if (!node) return;
     const at = node.selectionStart ?? text.length;
     // A trigger glued to a word is not a mention. Give it its own word.
-    replaceText(at, at, at > 0 && !/\s/u.test(text[at - 1]!) ? " @" : "@");
+    const trigger = at > 0 && !/\s/u.test(text[at - 1]!) ? " @" : "@";
+    const separator = at === rosterPick.current?.from ? " " : "";
+    replaceText(at, at, trigger + separator, at + trigger.length);
     openMenuFromCaret();
   };
 
@@ -1104,7 +1130,11 @@ export function MentionComposer(props: {
                     <RoomHeadings
                       {...fileStage.room}
                       onLoaded={(headings) =>
-                        setFileStage({ ...fileStage, headings, loading: false })
+                        setFileStage((current) =>
+                          current === fileStage
+                            ? { ...current, headings, loading: false }
+                            : current,
+                        )
                       }
                     />
                   )}
