@@ -1,5 +1,6 @@
 import { afterEach, expect, it } from "vitest";
 import { APP_BACKEND_CATCH_UP_HEADER } from "@dohc/security-contract/app-backend";
+import { deferred } from "../testing/deferred";
 import { id, startTestRelay } from "./serverCollectionsTestRelay";
 
 const cleanups: Array<() => Promise<void>> = [];
@@ -48,40 +49,38 @@ it("shows a change whose journal the copy did not apply, in the read just after 
   await shows("c");
 
   // An earlier change's journal arrives after a later change went out.
-  let reached!: () => void, release!: () => void;
-  const committed = new Promise<void>((resolve) => (reached = resolve)),
-    held = new Promise<void>((resolve) => (release = resolve));
+  const committed = deferred();
+  const releaseResponse = deferred();
   owner.intercept(async (_headers, go) => {
     const response = await go();
-    reached();
-    await held;
+    committed.resolve();
+    await releaseResponse.promise;
     return response;
   });
   const earlier = rename("d");
-  await committed;
+  await committed.promise;
   owner.intercept((headers, go) => {
     headers.delete(APP_BACKEND_CATCH_UP_HEADER);
     return go();
   });
   await rename("e");
-  release();
+  releaseResponse.resolve();
   await earlier;
   await shows("e");
 
   // An earlier change reaches the server after a later one has committed and confirmed.
-  let entered!: () => void, send!: () => void;
-  const waiting = new Promise<void>((resolve) => (entered = resolve)),
-    sent = new Promise<void>((resolve) => (send = resolve));
+  const waiting = deferred();
+  const sendRequest = deferred();
   owner.intercept(async (headers, go) => {
     headers.delete(APP_BACKEND_CATCH_UP_HEADER);
-    entered();
-    await sent;
+    waiting.resolve();
+    await sendRequest.promise;
     return go();
   });
   const late = rename("f");
-  await waiting;
+  await waiting.promise;
   await rename("g");
-  send();
+  sendRequest.resolve();
   await late;
   await shows("f");
 }, 60_000);

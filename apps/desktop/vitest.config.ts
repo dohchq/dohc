@@ -30,6 +30,9 @@ const tests = desktopTestFiles(dirname(fileURLToPath(import.meta.url)), {
     // Every light in the window shares one rhythm, which outlives the light
     // that started it. Another file's light would leave it part way through.
     "src/renderer/canvas/widgetLight.test.tsx",
+    // The relay's datasetTestFixture lives outside the desktop source scan.
+    // Its cleanup hook registers only for the first file that imports it.
+    "src/workspaces/ownerDatasetCopy.test.ts",
   ],
 });
 // A full verification run, the nightly included, sets this and gives every
