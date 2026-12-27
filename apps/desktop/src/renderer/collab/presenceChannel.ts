@@ -144,12 +144,6 @@ interface PresenceChannelOptions {
   // Called with the full peer set (including this client, echoed by the relay)
   // whenever it changes. Never called after stop().
   onPeers: (peers: PresencePeer[]) => void;
-  // Re-publish this often so the relay TTL never lapses. Must be < the relay
-  // entry TTL (default 30s). Default 10s.
-  heartbeatMs?: number;
-  // Delay before retrying a failed poll/publish (presence degrades gracefully,
-  // never crashes). Default 3s.
-  retryMs?: number;
 }
 
 export interface PresenceChannel {
@@ -169,15 +163,14 @@ export interface PresenceChannel {
   stop(): Promise<void>;
 }
 
-const DEFAULT_HEARTBEAT_MS = 10_000;
-const DEFAULT_RETRY_MS = 3_000;
+// Republish before the relay entry expires (30 seconds by default).
+const HEARTBEAT_MS = 10_000;
+const RETRY_MS = 3_000;
 
 // Start a live presence channel. The first publish happens immediately so the
 // user appears "here" at once; the poll loop then tracks peers.
 export function createPresenceChannel(options: PresenceChannelOptions): PresenceChannel {
   const incarnationId = crypto.randomUUID();
-  const heartbeatMs = options.heartbeatMs ?? DEFAULT_HEARTBEAT_MS;
-  const retryMs = options.retryMs ?? DEFAULT_RETRY_MS;
   let state = options.initialState;
   let stopped = false;
   let version = 0;
@@ -259,7 +252,7 @@ export function createPresenceChannel(options: PresenceChannelOptions): Presence
     heartbeatTimer = setTimeout(() => {
       heartbeatTimer = null;
       void publishNow();
-    }, heartbeatMs);
+    }, HEARTBEAT_MS);
   }
 
   async function pollLoop(): Promise<void> {
@@ -280,7 +273,7 @@ export function createPresenceChannel(options: PresenceChannelOptions): Presence
         // is resolvable by stop() so the loop always exits promptly.
         await new Promise<void>((resolve) => {
           retryResolve = resolve;
-          retryTimer = setTimeout(resolve, retryMs);
+          retryTimer = setTimeout(resolve, RETRY_MS);
         });
         retryTimer = null;
         retryResolve = null;

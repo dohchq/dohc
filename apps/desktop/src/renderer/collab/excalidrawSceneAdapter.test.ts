@@ -76,17 +76,16 @@ describe("Excalidraw scene adapter", () => {
   it("keeps an element that waits out of the document until it no longer does", () => {
     const doc = new Y.Doc();
     const binding = new ExcalidrawSceneBinding(doc);
-    const change = { elements: [rectangle(1, 1, 1), image(1, 2)], appState: {} };
-    expect(binding.apply({ ...change, waits: (element) => element.type === "image" })).toEqual({
-      changed: true,
-    });
+    const origin = Symbol("canvas");
+    const change = { origin, elements: [rectangle(1, 1, 1), image(1, 2)], appState: {} };
+    binding.apply({ ...change, waits: (element) => element.type === "image" });
     expect(foldScene(doc).elements).toEqual([rectangle(1, 1, 1)]);
 
-    expect(binding.apply({ ...change, waits: () => false })).toEqual({ changed: true });
+    binding.apply({ ...change, waits: () => false });
     expect(foldScene(doc).elements).toEqual([rectangle(1, 1, 1), image(1, 2)]);
 
     // Only an element that is new to the document can wait.
-    binding.apply({ elements: [image(2, 3)], appState: {}, waits: () => true });
+    binding.apply({ origin, elements: [image(2, 3)], appState: {}, waits: () => true });
     expect(foldScene(doc).elements).toEqual([rectangle(1, 1, 1), image(2, 3)]);
   });
 });

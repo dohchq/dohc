@@ -68,6 +68,53 @@ async function flush(): Promise<void> {
 }
 
 describe("Excalidraw presence", () => {
+  it("shows a collaborator on the first update after rejoining the same drawing", async () => {
+    const relay = sharedRelay();
+    const { api, updateScene } = fakeApi();
+    const localDoc = new Y.Doc();
+    const remoteDoc = new Y.Doc();
+    const local = bindExcalidrawPresence({
+      doc: localDoc,
+      transport: relay.make(),
+      topic: "scene-1",
+      clientId: "bob",
+      displayName: "Bob",
+      getApi: () => api,
+    });
+    const join = () =>
+      bindExcalidrawPresence({
+        doc: remoteDoc,
+        transport: relay.make(),
+        topic: "scene-1",
+        clientId: "alice",
+        displayName: "Alice",
+        getApi: () => null,
+      });
+    const alice = () => updateScene.mock.lastCall![0].collaborators.get("alice");
+    let remote = join();
+    try {
+      await flush();
+      remote.updatePointer({ pointer: { x: 8, y: 4, tool: "pointer" }, button: "up" });
+      await flush();
+      expect(alice()?.pointer).toEqual({ x: 8, y: 4, tool: "pointer" });
+
+      await remote.destroy();
+      await flush();
+      expect(alice()).toBeUndefined();
+
+      // The same document starts a fresh awareness clock, with no pointer yet.
+      remote = join();
+      await flush();
+      expect(alice()?.username).toBe("Alice");
+      expect(alice()?.pointer).toBeUndefined();
+    } finally {
+      await remote.destroy();
+      await local.destroy();
+      remoteDoc.destroy();
+      localDoc.destroy();
+    }
+  });
+
   it("sanitizes malformed remote display state without unsupported colour overrides", async () => {
     const relay = sharedRelay();
     const api = fakeApi();

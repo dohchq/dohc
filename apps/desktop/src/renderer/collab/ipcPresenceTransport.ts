@@ -16,13 +16,8 @@ function toSnapshot(snapshot: Extract<PresenceResult, { ok: true }>["snapshot"])
   return {
     version: snapshot.version,
     peers: snapshot.peers.map((peer) => ({
-      faceToken: peer.faceToken,
-      sessionToken: peer.sessionToken,
-      isSelf: peer.isSelf,
-      displayName: peer.displayName,
-      paletteSlot: peer.paletteSlot,
+      ...peer,
       state: peer.state ?? null,
-      updatedAtMs: peer.updatedAtMs,
     })),
   };
 }
