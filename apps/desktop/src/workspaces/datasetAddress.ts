@@ -32,7 +32,12 @@ function pathAffectsDatasetAddresses(path: string, platform: NodeJS.Platform): b
   return isDatasetDescriptor(platform === "win32" ? normalized.toLowerCase() : normalized);
 }
 
-const catalogs = new Map<string, { workspaceId: string; value: Promise<Map<string, Address>> }>();
+type CatalogEntry = {
+  workspaceId: string;
+  value: Promise<Map<string, Address>>;
+  pathsById?: Map<string, string | null>;
+};
+const catalogs = new Map<string, CatalogEntry>();
 export function invalidateDatasetAddresses(
   scope?: {
     workspaceId?: string;
@@ -135,17 +140,22 @@ async function readAddresses(adapter: Adapter, workspaceId: string, versionId: s
   return result;
 }
 
+function indexDatasetPaths(catalog: ReadonlyMap<string, Address>) {
+  const paths = new Map<string, string | null>();
+  for (const [path, { datasetId }] of catalog) {
+    if (datasetId) paths.set(datasetId, paths.has(datasetId) ? null : path);
+  }
+  return paths;
+}
+
 export async function uniqueDatasetPaths(
   adapter: Adapter,
   workspaceId: string,
   signal: AbortSignal,
 ) {
-  const paths = new Map<string, string | null>();
-  for (const [path, { datasetId }] of await addresses(adapter, workspaceId, "main", signal)) {
-    if (datasetId) paths.set(datasetId, paths.has(datasetId) ? null : path);
-  }
+  const catalog = await addresses(adapter, workspaceId, "main", signal);
   signal.throwIfAborted();
-  return paths;
+  return indexDatasetPaths(catalog);
 }
 
 /** The engine supplies source identity; the host still authorizes every operation on its ID. */
@@ -201,9 +211,10 @@ export async function datasetPathOf(
     signal.throwIfAborted();
     // A file change replaced the catalog during the read, so the answer comes
     // from the new one. Each pass waits on a fresh read of the engine's files.
-    if (catalogs.get(key)?.value !== pending) continue;
-    const paths = [...catalog].filter(([, value]) => value.datasetId === datasetId);
-    return paths.length === 1 ? paths[0]![0] : null;
+    const entry = catalogs.get(key);
+    if (entry?.value !== pending) continue;
+    entry.pathsById ??= indexDatasetPaths(catalog);
+    return entry.pathsById.get(datasetId) ?? null;
   }
 }
 
