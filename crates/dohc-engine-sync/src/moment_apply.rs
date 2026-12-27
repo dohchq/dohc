@@ -56,7 +56,9 @@ pub(crate) struct MomentAppendPayload {
     payload_after_blob_sha256: String,
     payload_after_path: String,
     payload_before_content_kind: Option<String>,
-    payload_before_byte_length: Option<i64>,
+    // Keep type-checking the optional length on the wire.
+    #[serde(rename = "payloadBeforeByteLength")]
+    _payload_before_byte_length: Option<i64>,
     payload_after_content_kind: Option<String>,
     payload_after_byte_length: Option<i64>,
     metadata: Metadata,
@@ -1290,16 +1292,7 @@ fn apply_moment_append(
             &payload.payload_after_path,
             &payload.object_id,
         )?;
-        let byte_length = match after_kind {
-            ContentKind::Text => after_text
-                .as_ref()
-                .map(|text| text.len() as i64)
-                .ok_or(SyncError::BlobInvalid)?,
-            ContentKind::Binary => payload
-                .payload_after_byte_length
-                .unwrap_or(require_binary_blob(tx, &payload.payload_after_blob_sha256)?),
-        };
-        upsert_snapshot(tx, &envelope.workspace_id, payload, after_kind, byte_length)?;
+        upsert_snapshot(tx, &envelope.workspace_id, payload, after_kind)?;
         if mode.ordinary() {
             large_files::show_file_here_in_tx(
                 tx,
@@ -1510,12 +1503,13 @@ fn apply_moment_append(
                 }
             }
         }
-        upsert_search_row(
+        upsert_file_search_index(
             tx,
             &envelope.workspace_id,
-            payload,
-            after_kind,
-            after_text.as_deref().unwrap_or(""),
+            &payload.version_id,
+            &payload.object_id,
+            &payload.payload_after_path,
+            after_text.as_deref(),
             search_policy,
         )?;
         let mut materialization_changes = Vec::new();
@@ -2397,24 +2391,19 @@ pub(crate) fn adopt_conflict_parent_text_result_in_tx(
         &payload.payload_after_path,
         &payload.object_id,
     )?;
-    upsert_snapshot(
-        tx,
-        &envelope.workspace_id,
-        &payload,
-        ContentKind::Text,
-        text.len() as i64,
-    )?;
+    upsert_snapshot(tx, &envelope.workspace_id, &payload, ContentKind::Text)?;
     tx.execute(
         "UPDATE moments SET sync_record_only=NULL WHERE workspace_id=?1 AND moment_id=?2",
         params![envelope.workspace_id, payload.moment_id],
     )
     .map_err(SyncError::persist)?;
-    upsert_search_row(
+    upsert_file_search_index(
         tx,
         &envelope.workspace_id,
-        &payload,
-        ContentKind::Text,
-        &text,
+        &payload.version_id,
+        &payload.object_id,
+        &payload.payload_after_path,
+        Some(&text),
         search_policy,
     )?;
     Ok(
@@ -3032,7 +3021,7 @@ fn validate_every_path_field(payload: &MomentAppendPayload) -> Result<(), SyncEr
         payload_after_blob_sha256: _,
         payload_after_path,
         payload_before_content_kind: _,
-        payload_before_byte_length: _,
+        _payload_before_byte_length: _,
         payload_after_content_kind: _,
         payload_after_byte_length: _,
         metadata: _,
@@ -3133,24 +3122,16 @@ fn validate_payload_sides(
             tx,
             sha,
             ContentKind::from_wire(payload.payload_before_content_kind.as_deref()),
-            payload.payload_before_byte_length,
         )?;
     }
     hydrate_wire_side(
         tx,
         &payload.payload_after_blob_sha256,
         ContentKind::from_wire(payload.payload_after_content_kind.as_deref()),
-        payload.payload_after_byte_length,
-    )?;
-    Ok(())
+    )
 }
 
-fn hydrate_wire_side(
-    tx: &Transaction<'_>,
-    sha: &str,
-    kind: ContentKind,
-    _byte_length: Option<i64>,
-) -> Result<(), SyncError> {
+fn hydrate_wire_side(tx: &Transaction<'_>, sha: &str, kind: ContentKind) -> Result<(), SyncError> {
     if kind == ContentKind::Binary {
         require_binary_blob(tx, sha)?;
     } else {
@@ -3169,18 +3150,13 @@ fn moment_before_from_payload(
         "present" => {
             let kind = ContentKind::from_wire(payload.before_content_kind.as_deref());
             let digest = payload.before_blob_sha256.clone().unwrap_or_default();
-            let (text, byte_length) = match kind {
-                ContentKind::Text => {
-                    let text = require_blob_text(tx, &digest)?;
-                    let length = text.len() as i64;
-                    (text, length)
-                }
+            let text = match kind {
+                ContentKind::Text => require_blob_text(tx, &digest)?,
                 ContentKind::Binary => {
-                    let length = match payload.before_byte_length {
-                        Some(length) => length,
-                        None => require_binary_blob(tx, &digest)?,
-                    };
-                    (String::new(), length)
+                    if payload.before_byte_length.is_none() {
+                        require_binary_blob(tx, &digest)?;
+                    }
+                    String::new()
                 }
             };
             payload
@@ -3189,7 +3165,6 @@ fn moment_before_from_payload(
                 .ok_or(SyncError::InvalidInput {
                     reason: "moment.append before version is missing",
                 })?;
-            let _ = byte_length;
             Ok(MomentBefore::Present(Box::new(Snapshot {
                 object_id: payload
                     .before_object_id
@@ -3670,7 +3645,6 @@ fn upsert_snapshot(
     workspace_id: &str,
     payload: &MomentAppendPayload,
     kind: ContentKind,
-    _byte_length: i64,
 ) -> Result<(), SyncError> {
     let (text_sha, binary_sha) = match kind {
         ContentKind::Text => (Some(payload.payload_after_blob_sha256.as_str()), None),
@@ -3707,25 +3681,6 @@ fn upsert_snapshot(
     )
     .map_err(SyncError::persist)?;
     Ok(())
-}
-
-fn upsert_search_row(
-    tx: &Transaction<'_>,
-    workspace_id: &str,
-    payload: &MomentAppendPayload,
-    kind: ContentKind,
-    text: &str,
-    policy: Option<&SearchPolicySnapshot>,
-) -> Result<(), SyncError> {
-    upsert_file_search_index(
-        tx,
-        workspace_id,
-        &payload.version_id,
-        &payload.object_id,
-        &payload.payload_after_path,
-        (kind == ContentKind::Text).then_some(text),
-        policy,
-    )
 }
 
 fn side_from_snapshot(snapshot: &Snapshot) -> ConflictSide {
