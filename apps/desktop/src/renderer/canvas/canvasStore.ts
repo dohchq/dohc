@@ -441,7 +441,7 @@ export function listHistoryCards(
   offers: ReadonlyMap<string, { name: string; open(): void }>,
 ) {
   if (visibility.status !== "ready") return [];
-  const policy = prepareVisibilityPolicy(visibility.rules);
+  const policy = prepareVisibilityPolicy(visibility.rules, visibility.ignoresCase);
   const seen = new Set<string>();
   return cards.flatMap((card) => {
     if (!isWorkCard(card) || lookup.unread.has(card.reference)) return [];

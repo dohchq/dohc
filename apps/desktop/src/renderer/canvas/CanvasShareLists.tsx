@@ -107,7 +107,7 @@ export function useCanvasShareLists(workspaceId: string, canvasId: string | null
         : undefined;
       const policy =
         listing?.visibility.status === "ready"
-          ? prepareVisibilityPolicy(listing.visibility.rules)
+          ? prepareVisibilityPolicy(listing.visibility.rules, listing.visibility.ignoresCase)
           : undefined;
       const listFolders = new Set<string>();
       const prefix = folder.toLowerCase() + "/";

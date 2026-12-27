@@ -327,7 +327,7 @@ export function createWorkspaceFilesIpc<
               });
       const visibility = await readWorkspaceListingVisibility(workspace);
       if (input.includeListDelivery && !workspace.shareView && visibility.status === "ready") {
-        const policy = prepareVisibilityPolicy(visibility.rules);
+        const policy = prepareVisibilityPolicy(visibility.rules, visibility.ignoresCase);
         const files = new Set(listing.files.map((file) => file.path));
         const visible = (p: string) =>
           files.has(p) &&

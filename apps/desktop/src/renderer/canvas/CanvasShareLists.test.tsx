@@ -142,7 +142,8 @@ describe("the lists a canvas share offers", () => {
       ].map((path) => ({ path })),
       visibility: {
         status: "ready",
-        rules: ["Library/Notes/Secret.md", "Library/Diary/collection.yaml"].map((path) => ({
+        ignoresCase: true,
+        rules: ["library/notes/secret.md", "Library/Diary/collection.yaml"].map((path) => ({
           path,
           visibility: "hidden",
         })),

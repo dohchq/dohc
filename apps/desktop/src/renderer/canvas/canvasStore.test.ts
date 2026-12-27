@@ -466,16 +466,18 @@ it("offers each current table once and hides stale, protected, deleted, mounted 
   const offers = new Map(cards.map(({ id }) => [id, { name: "Table " + id, open: vi.fn() }]));
   const current = cards.slice(0, -1);
   const deleted = new Set(["Removed"]);
-  const rules = [{ path: "Private/**", visibility: "hidden" as const }];
-  const rows = listHistoryCards(
-    current,
-    lookup,
-    { status: "ready", rules },
-    files,
-    deleted,
-    offers,
-  );
-  expect(rows.map((row) => row.name)).toEqual(["Table 0", "Table 2"]);
+  const rules = [{ path: "private/**", visibility: "hidden" as const }];
+  const names = (ignoresCase: boolean) =>
+    listHistoryCards(
+      current,
+      lookup,
+      { status: "ready", rules, ignoresCase },
+      files,
+      deleted,
+      offers,
+    ).map((row) => row.name);
+  expect(names(true)).toEqual(["Table 0", "Table 2"]);
+  expect(names(false)).toEqual(["Table 0", "Table 2", "Table 6"]);
   expect(
     listHistoryCards(current, lookup, { status: "degraded", rules: [] }, files, deleted, offers),
   ).toEqual([]);

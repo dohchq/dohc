@@ -12,6 +12,7 @@ import {
   type PolicyParseResult,
   type VisibilityPolicyRule,
 } from "./effectivePolicy";
+import { prepareVisibilityPolicy } from "./visibilityPolicy";
 
 function expectReject(result: PolicyParseResult<unknown>, pattern?: RegExp): void {
   expect(result.ok).toBe(false);
@@ -187,6 +188,24 @@ describe("workspace engine effective policy precedence", () => {
 });
 
 describe("rules on a disk that ignores case", () => {
+  it("keeps the stricter listing verdict after ordered exceptions in each spelling", () => {
+    const rules: VisibilityPolicyRule[] = [
+      { path: "docs/private/**", visibility: "hidden", export: "excluded" },
+      { path: "Docs/Private/open.md", visibility: "visible" },
+      { path: "CAFE\u0301/*.MD", visibility: "hidden" },
+    ];
+    const exact = prepareVisibilityPolicy(rules);
+    const insensitive = prepareVisibilityPolicy(rules, true);
+    expect(exact("Docs/Private/a.md").visibility).toBe("visible");
+    expect(insensitive("Docs/Private/a.md")).toEqual({ visibility: "hidden", export: "included" });
+    expect(insensitive("docs/private/open.md")).toEqual({
+      visibility: "hidden",
+      export: "excluded",
+    });
+    expect(insensitive("Docs/Private/open.md").visibility).toBe("visible");
+    expect(insensitive("café/a.md").visibility).toBe("hidden");
+  });
+
   it.each([
     ["docs/private/a.md", "docs/private/**", false],
     ["Docs/private/a.md", "docs/private/**", false],

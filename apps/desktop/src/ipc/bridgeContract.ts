@@ -798,6 +798,7 @@ export type WorkspacePathListing = z.infer<typeof WorkspacePathListing>;
 
 export const WorkspaceListingVisibility = z.object({
   status: z.enum(["ready", "degraded", "unavailable"]),
+  ignoresCase: z.boolean().optional(),
   rules: z.array(
     z.object({
       path: z.string().min(1),
