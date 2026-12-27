@@ -806,12 +806,14 @@ fn map_domain(error: &DomainError) -> WireError {
         DomainError::Chat { code, .. } => (InvalidParams, *code),
         DomainError::Crypto(error) => {
             let code = match error {
-                CryptoError::InvalidIvLength
-                | CryptoError::InvalidTagLength
+                CryptoError::InvalidTagLength
                 | CryptoError::PlaintextTooLarge
                 | CryptoError::PlaintextNotUtf8
                 | CryptoError::InvalidBase64 => InvalidParams,
-                CryptoError::DecryptFailed
+                // Only seal constructs InvalidIvLength, when the OS cannot
+                // fill the engine's IV. Malformed inputs use InvalidBase64.
+                CryptoError::InvalidIvLength
+                | CryptoError::DecryptFailed
                 | CryptoError::InvalidKeyLength
                 | CryptoError::KeyFileMalformed
                 | CryptoError::VolumeSharesNewFiles => Internal,
@@ -1125,6 +1127,13 @@ mod tests {
                 ))),
                 "workspace operation failed",
                 "engine: internal refusal: INTERNAL search-storage",
+            ),
+            (
+                RuntimeError::Domain(DomainError::Crypto(
+                    dohc_engine_crypto::CryptoError::InvalidIvLength,
+                )),
+                "invalid-iv",
+                "engine: internal refusal: INTERNAL invalid-iv",
             ),
             (
                 RuntimeError::Domain(DomainError::CaptureNotOwned),

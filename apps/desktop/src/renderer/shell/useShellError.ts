@@ -259,7 +259,8 @@ function secretKeyWords(reason: string): string {
     case "key-missing":
       return `The workspace secret key file is missing. If another computer protected these files with a passphrase, unlock them in Settings › Sync. Otherwise restore ${SECRET_KEY_FILE} from a backup.`;
     case "key-corrupt":
-      return `The workspace secret key file is damaged. Restore ${SECRET_KEY_FILE} from a backup.`;
+      // The engine also sends this code when it cannot open or create the file.
+      return `dohc could not read or create the workspace secret key. Check free space and folder permissions, then try again. If the file is damaged, restore ${SECRET_KEY_FILE} from this workspace’s backup.`;
     default:
       return "dohc could not read the workspace secret key file.";
   }
