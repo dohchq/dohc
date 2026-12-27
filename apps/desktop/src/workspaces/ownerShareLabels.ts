@@ -1,32 +1,41 @@
 import { normalizeShareLabel, type ShareLabels } from "@dohc/security-contract/share-labels";
 import { isCanvasFolder } from "../canvasFolder";
 
-// One lookup per refresh. Keep only the titles, and let the next share retry
-// if any layout was unreadable or the scan failed.
+// Keep only the folder and title for each Room during this refresh.
 export function createRoomCanvasNameLookup(
   list: () => Promise<{
-    canvases: Array<{ layout: { roomId: string | null; title: string } }>;
+    canvases: Array<{ folder: string; layout: { roomId: string | null; title: string } }>;
     unreadable: string[];
   }>,
+  readTitle?: (folder: string, wireId: string) => Promise<string | null>,
 ) {
-  let names: Map<string, string> | undefined;
-  return async (wireId: string) => {
-    if (names) return names.get(wireId) ?? null;
+  type Room = { folder: string; title: string };
+  let rooms: Map<string, Room> | undefined;
+  return async (wireId: string, recheck = false) => {
+    const room = rooms?.get(wireId);
+    if (rooms && !recheck) return room?.title ?? null;
+    // A cached title can rule out a write. Before publishing it, confirm the
+    // source. Rescan on a miss or change to catch new Rooms and moved bindings.
+    if (room && readTitle && (await readTitle(room.folder, wireId)) === room.title)
+      return room.title;
+    rooms = undefined;
     const { canvases, unreadable } = await list();
-    const titles = new Map<string, string>();
-    for (const { layout } of canvases) {
+    const found = new Map<string, Room>();
+    for (const { folder, layout } of canvases) {
       // Preserve the first match in layout order for duplicate Room IDs.
-      if (layout.roomId !== null && !titles.has(layout.roomId))
-        titles.set(layout.roomId, layout.title);
+      if (layout.roomId !== null && !found.has(layout.roomId))
+        found.set(layout.roomId, { folder, title: layout.title });
     }
-    if (!unreadable.length) names = titles;
-    return titles.get(wireId) ?? null;
+    if (!unreadable.length) rooms = found;
+    return found.get(wireId)?.title ?? null;
   };
 }
 
+type ShareSelector = { paths?: unknown; channelWireId?: unknown };
+
 export async function ownerShareLabels(input: {
   rootPath: string;
-  selector: { paths?: unknown; channelWireId?: unknown };
+  selector: ShareSelector;
   groupName(wireId: string): Promise<string | null>;
   appName?(path: string): Promise<string | null>;
   // A canvas's title, by its folder; and by its Room's wire id, for the Room half of a canvas share.
@@ -74,7 +83,8 @@ export async function refreshOwnerShareLabels(input: {
       status?: string;
     }>;
   }>;
-  labels(selector: { paths?: unknown; channelWireId?: unknown }): Promise<ShareLabels>;
+  labels(selector: ShareSelector): Promise<ShareLabels>;
+  recheckChannel?(selector: ShareSelector): Promise<ShareLabels>;
   update(shareId: string, labels: ShareLabels): Promise<unknown>;
   // Some label changed, so lists of these shares are read again.
   changed?(): void;
@@ -94,7 +104,11 @@ export async function refreshOwnerShareLabels(input: {
       continue;
     seen.add(row.shareId);
     try {
-      const labels = await input.labels(row.selector);
+      const selector: ShareSelector = row.selector;
+      let labels = await input.labels(selector);
+      if (labels.subjectName === row.subjectName) continue;
+      if (input.recheckChannel && typeof selector.channelWireId === "string")
+        labels = await input.recheckChannel(selector);
       if (labels.subjectName !== row.subjectName) {
         await input.update(row.shareId, labels);
         updated = true;
