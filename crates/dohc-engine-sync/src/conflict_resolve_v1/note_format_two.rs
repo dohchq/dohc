@@ -211,14 +211,8 @@ fn ready_to_convert(
             return Ok(Err(NotNow(reason)));
         }
     }
-    let path: Option<String> = conn
-        .query_row(
-            "SELECT path FROM snapshots WHERE workspace_id=?1 AND version_id=?2 AND object_id=?3",
-            params![key.workspace_id, key.version_id, key.object_id],
-            |row| row.get(0),
-        )
-        .optional()
-        .map_err(SyncError::corrupt)?;
+    let path: Option<String> =
+        crate::snapshot_path(conn, &key.workspace_id, &key.version_id, &key.object_id)?;
     let Some(path) = path else {
         return Ok(Err(NothingToConvert));
     };
