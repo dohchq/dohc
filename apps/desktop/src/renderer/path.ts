@@ -7,6 +7,22 @@ export function dirnameOf(path: string): string {
   return slash < 0 ? "" : path.slice(0, slash);
 }
 
+export function normalizedPathSet(paths: readonly string[]): string[] {
+  const normalized = paths.map((path) => {
+    const segments: string[] = [];
+    for (const segment of path.replaceAll("\\", "/").split("/")) {
+      if (segment === "" || segment === ".") continue;
+      if (segment === "..") {
+        segments.pop();
+      } else {
+        segments.push(segment);
+      }
+    }
+    return segments.join("/");
+  });
+  return [...new Set(normalized)].sort((left, right) => left.localeCompare(right));
+}
+
 export function extensionOf(path: string): string {
   const dot = path.lastIndexOf(".");
   return dot === -1 ? "" : path.slice(dot + 1).toLowerCase();

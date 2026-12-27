@@ -3,7 +3,6 @@ import {
   useContext,
   useEffect,
   useId,
-  useMemo,
   useRef,
   useState,
   useSyncExternalStore,
@@ -45,6 +44,13 @@ export type SharedPerson = {
 };
 
 export type ChangedAccess = { access: ShareAccess; generation: number };
+
+export function recipientOf(row: {
+  recipientEmail: string | null;
+  recipientUserId: string | null;
+}): string {
+  return row.recipientEmail ?? row.recipientUserId ?? "Unnamed person";
+}
 
 export const isShareAccess = (access: string | null): access is ShareAccess =>
   access !== null && Object.hasOwn(SHARE_ACCESS_WORDS, access);
@@ -465,12 +471,7 @@ export function PersonAccessRow(props: {
   const report = useContext(ShellErrorReporter);
   const clearNotice = useContext(ShellNoticeClear);
   const automations = useAutomationShareCheck(workspaceId, target);
-  const isCanvas = target.kind === "paths" && !!target.canvas;
-  const options = useMemo(
-    () => personAccessOptions(target, person.access, person.grantId, props.maxAccess),
-    // The options read only the target's kind and whether it is a canvas.
-    [person.access, person.grantId, props.maxAccess, target.kind, isCanvas],
-  );
+  const options = personAccessOptions(target, person.access, person.grantId, props.maxAccess);
   const shareOf = (access: ShareAccess) => ({
     recipientEmail: person.email,
     recipientName: person.name,

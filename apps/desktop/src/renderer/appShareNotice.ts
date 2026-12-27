@@ -2,6 +2,8 @@ import { isAppCollectionRecordPath } from "@dohc/security-contract/app-collectio
 import { parseDatasetDefinition } from "@dohc/security-contract/dataset";
 import { prepareSharePath, visibleSharePath } from "@dohc/security-contract/share-selector";
 
+import { normalizedPathSet } from "./path";
+
 export interface DeclaredAppSite {
   readonly root: string;
   readonly declaredCollections?: {
@@ -28,15 +30,6 @@ export type AppShareNotice =
       records: "all" | "some" | "none";
     };
 
-const normalizePath = (raw: string) => {
-  const parts: string[] = [];
-  for (const segment of raw.replaceAll("\\", "/").split("/")) {
-    if (segment === "" || segment === ".") continue;
-    if (segment === "..") parts.pop();
-    else parts.push(segment);
-  }
-  return parts.join("/");
-};
 const inside = (path: string, folder: string) =>
   folder === "." || path === folder || path.startsWith(`${folder}/`);
 const depth = (folder: string) => (folder === "." ? 0 : folder.length);
@@ -76,7 +69,7 @@ export async function appShareNotices(
   read: (path: string) => Promise<string>,
   signal?: AbortSignal,
 ): Promise<AppShareNotice[]> {
-  const paths = [...new Set(rawPaths.map(normalizePath).filter(Boolean))];
+  const paths = normalizedPathSet(rawPaths).filter(Boolean);
   if (paths.length === 0) return [];
   const scope = { paths, versionId: null };
   const datasetApps = new Map<string, string[]>();
