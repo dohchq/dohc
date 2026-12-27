@@ -9,12 +9,20 @@ Keep the desktop app open for writes, Collections, apps, chat and private copies
 
 Desktop MCP supplies `workspaceId` for `dohc_call`, `dohc_dataset`, `dohc_collection_access` and `dohc_publish_app`. For CLI requests use the ID from `dohc://workspace/info`, `dohc_list_workspaces` or `.dohc/manifest.json`. Never guess `local`.
 
+## Start with the work
+
+- For “Who hasn't paid?” read the guest records and answer. Leave the data and canvas alone. For an edit, change the original record.
+- For “Bring today's inventory to the fair” put a filtered view of the existing inventory on the Fair canvas. Use the actual date and say which day it shows. Keep the source list usable in the shop. A Room run can arrange only its own canvas.
+- Build or change an app when asked, or when a custom interaction helps. A seating plan can let the host swap seats and produce a guest copy with just names and places. Use the same records, keep the source editable and make the main action work in a narrow widget and on its own. Use more space to show context.
+- Prepare a local result for the intended audience. Placement grants no access. Sharing a canvas, publishing an app and sending the result each need separate permission.
+
 ## Work with existing files
 
 - Search across pages, records and chat with `dohc_search_workspace`. Resolve work links with `dohc_links_work` or `dohc links work -- <reference>`.
 - Use `dohc_create_document`, `dohc_read_document` and `dohc_edit_document` for live Markdown (`dohc document create|read|edit`). In your own workspace, use `dohc_write_file` for ordinary files so History credits you.
 - For `.excalidraw` use drawing tools (`dohc drawing create|read|edit`). Read before edits. Pass each element’s `version` as `expectedVersion`, reread on conflict and reuse `requestId` on retries. For a run dohc started, History’s Undo run skips newly agent-created and open drawings.
-- On a canvas you own, read it with `dohc_read_canvas`, then set widgets up yourself with `dohc_place_widget`, `dohc_update_widget` and `dohc_remove_widget` (`dohc canvas show|place|update|remove`) instead of telling the person what to click. Choose the view that answers their question, keep fields and words few, and set `bounds` that don’t overlap other widgets or `occupied`. If a `revision` is refused, someone changed that widget: read the canvas again before deciding. On a canvas someone shared with you with Edit, `dohc_update_widget` moves and resizes with `bounds` only, for everyone who sees that canvas.
+- On a canvas you own, read it with `dohc_read_canvas`. Use `dohc_link` for a Markdown page or an app or list folder, then `dohc_place_widget` with its reference. Keep `bounds` clear of other widgets and `occupied`. A list's `view` can be a table, board or calendar. Use readable field IDs for filters, board grouping and calendar dates.
+- Repeating placement with different filters leaves the existing widget unchanged. Use `dohc_update_widget` with the complete new `view`. For updates and `dohc_remove_widget`, pass the widget ID and `revision` and reread on conflict (CLI `dohc canvas show|place|update|remove`). On a canvas someone shared with you with Edit, `dohc_update_widget` moves and resizes with `bounds` only, for everyone who sees that canvas.
 - To give a canvas its own background, write `canvas.background.svg` (or `.png`, `.webp`, `.jpg`) in the canvas folder. For a moving one, write `canvas.background.html` as one self-contained page up to 2 MB with no network, sound or input, and keep a picture beside it for people who prefer less motion. Keep it quiet behind widgets, in light and dark. Edit the same file to change it and delete it to remove it. It shows to everyone on the canvas. If someone chose another **Canvas style**, they pick **Custom** there to see it.
 - Never read or copy secret files such as `.env*` into workspace apps or databases.
 
@@ -36,7 +44,9 @@ Read [automations](references/automations.md) before editing `automations.yaml` 
 
 A Personal app is private to you, on a canvas shared with you by name. Folder names say nothing about ownership. When permissions or live sync matter, use `dohc_workspace_status` or `dohc workspace status`.
 
-Read [apps and publishing](references/apps-and-publishing.md) first. Scaffold with `dohc_create_app`. Keep the starter styles and check entry files with `dohc_test_app`. Use `dohc_publish_app` or `dohc app <verb> '<JSON>'`. Omit `revision` and `revisionSha256` from `app.publish.json` to bind current approvals. For joint local app and Collection changes use `stage`. You can approve an app only within the access a person already gave it, or a new one that uses no data. Anything more waits for them in dohc under App access: verify it, say what is waiting, and stop. In a Room create the list first, then `prepareLocal` and `approve`. Run `verifyFrontend` on the final source before handoff. Never expose owner-only reads through a public share link.
+Read [apps and publishing](references/apps-and-publishing.md) first. Scaffold with `dohc_create_app`. Adapt the styles to the job. `dohc_test_app` only checks the folder and entry files. Use `dohc_publish_app` or `dohc app <verb> '<JSON>'`. Omit `revision` and `revisionSha256` from `app.publish.json` to bind current approvals. Before approval or handoff, run `verifyFrontend` on the final source with steps for the main action. Report what you actually checked. Never expose owner-only reads through a public share link.
+
+In a private Room, place the app here and keep it local. Use `prepareLocal` then `approve` only for a new app with no data or only lists created in this run. Save edits directly. Outside a Room, use `stage` for joint local app and Collection changes. You can approve within existing access or open a new app that uses no data. Leave any other access for the person in **App access**, say what is waiting and stop.
 
 Edit apps on Main. For rollback use `listLocal`, `reviewReactivation`, then `approve`; a person restores a version that reaches more. For a rewrite use a sibling app sharing the Collection and add compatible operations. For a multi-file draft use `dohc_create_private_copy` or `dohc copy create <name>`. It makes a separate folder with the files and current records. Work there with your own file tools and `dohc-dev`, since dohc's other tools change the workspace. A person approves the merge of the files in dohc. In a Version made before copies, apps are read-only previews and cannot approve Collection changes.
 

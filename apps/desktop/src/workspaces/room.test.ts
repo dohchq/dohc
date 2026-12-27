@@ -500,9 +500,26 @@ describe("whether an agent may build on the canvas", () => {
 });
 
 describe("what a Room run is told", () => {
+  it.each(["mcp", "argument"] as const)(
+    "distinguishes questions, views and app requests in the %s instructions",
+    (form) => {
+      const told = roomRunInstructions(form, false);
+      expect(told).toContain("read and answer without changing the canvas or data");
+      expect(told).toContain("place the original page, list or app");
+      expect(told).toContain("update the widget with the full intended view");
+      expect(told).toContain("When asked to build or change an app, make it here");
+      expect(told).toContain("when a custom interaction helps");
+      expect(told).toContain("in a narrow widget and on its own");
+      expect(told).toContain("Exercise the main action with verifyFrontend");
+      expect(told).toContain("let the owner decide in the widget");
+      expect(told).toContain("Never publish or share it");
+    },
+  );
+
   it("names the MCP tools to a tool profile's run and the CLI to a person's command", () => {
     const mcp = roomRunInstructions("mcp", false);
     expect(mcp).toContain("dohc_read_canvas");
+    expect(mcp).toContain("dohc_call");
     expect(mcp).toContain("dohc_edit_drawing");
     expect(mcp).toContain("dohc_place_widget");
     expect(mcp).toContain("dohc_update_widget or dohc_remove_widget");
@@ -511,6 +528,7 @@ describe("what a Room run is told", () => {
     const cli = roomRunInstructions("argument", false);
     expect(cli).toContain("dohc canvas place <reference>");
     expect(cli).not.toContain("dohc_place_widget");
+    expect(cli).not.toContain("dohc_call");
     expect(cli).toContain("dohc canvas update or dohc canvas remove");
     expect(cli).not.toContain("dohc_update_widget");
     expect(mcp).toContain("dohc_browser_snapshot");

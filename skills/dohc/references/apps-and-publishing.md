@@ -2,6 +2,12 @@
 
 An app is a folder of web files in the workspace. When it needs structured data, it binds to approved operations on one or more Data Collections through `app.publish.json` and calls them over the `dohc-app-channel` `MessagePort`.
 
+## Design around the main action
+
+Reuse the person's records and bind only the operations the app needs. Give the app enough context to use it without the Room, a neighboring table or an agent. Let the layout follow the space inside its frame. For instance, a narrow seating plan can show one table and a seat picker. With room for the whole floor, show tables side by side. Keep a way to swap seats without dragging at either size.
+
+Design the handoff separately. A host can review a printable seating plan with names and seats while payment status stays private. Omit private fields from the output. For a published app, restrict what its operations return too. Hiding fields with CSS leaves the data available.
+
 ## `app.publish.json` format
 
 Place `app.publish.json` inside the app folder. Modern manifests omit `inputs`, `packageMap`, `revision`, and `revisionSha256`, and reference operations by name:
@@ -151,6 +157,7 @@ Every app runs in a sandboxed `srcdoc` iframe with an opaque origin (`window.ori
   - `seed`: up to 50 steps that add rows to the temporary Collection before the app starts, so read-only screens have something to show. `{ kind: "invoke", dataset?, operation, input? }` runs one of the Collection's approved actions that adds or changes rows, even one the app doesn't bind. `{ kind: "record", fields }` adds a Document Collection record using any field in `collection.yaml`. A failing step stops verification with a `seed_error` diagnostic before the app starts.
   - `exampleData: true`: adds 3 made-up rows to each table through the Collection's generated add action, or 3 records to a Document Collection. A Collection with custom actions, or a table with a required file or relation field, gets none and an `example_data_skipped` warning. The owner's Preview offers the same rows under **With example data**.
 - Use `dohc_test_app` for quick folder detection and entry presence checks; use `verifyFrontend` to compile and run the frontend end to end against an ephemeral Collection that starts empty unless you add `seed` or `exampleData`.
+- Exercise the main action and check the visible result. For writes, check the expected backend call too. `verifyFrontend` has no viewport size setting. Report resize checks, live saves and publication separately, only when observed.
 
 ```json
 {

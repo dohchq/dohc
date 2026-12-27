@@ -1,6 +1,6 @@
-# Build an app with an agent
+# Build with an agent
 
-Give your agent a small job first. Here you'll build a guest list for a trip and check that it saves a change.
+Start with a dinner guest list. Check who paid, then turn the same list into a seating plan you can change while you talk to friends.
 
 ## Choose where to talk
 
@@ -25,25 +25,39 @@ MCP lets your agent use dohc's tools. Keep `--agent-id` and `DOHC_AGENT_SECRET` 
 
 ## Build a guest list
 
-Send this to your agent in the new workspace.
+In a new local workspace, add a **Room** to your canvas. Use **Add to message** to send this to your agent.
 
 ```text
-Build a trip planner in dohc. Make a Guests Collection with a name and a Paid checkbox. Add two sample guests. Let me mark deposits as paid in the app. Keep it local and show me what to review.
+Put a Guests table here with Name, a Paid checkbox and a Seat. Add Ada at A1, Bo at A2, Cy at B1 and Dee at B2. Only Ada and Cy have paid. Keep it local.
 ```
 
-Find the app's widget on your canvas and check what it asks to do. It needs to read and update guests. To read the source first, choose **… → App access** on the widget. If everything looks right, choose **Allow and open**.
+Tick **Paid** for Bo in the table yourself. Ask your agent “Who hasn't paid?” It should find Dee. You can keep using the table without the agent.
+
+## Give guests a seating plan
+
+Now ask for something that's easier to see on a map. Send this in the same Room.
+
+```text
+Build me a seating plan app beside Guests. Show two tables, Alder (A) and Birch (B). Seat 1 at each is by the window. Let me swap two guests and save their seats back to Guests. Make a printable plan for friends with just names and seats. Keep it local. Don't send or publish anything.
+```
+
+Review the app's access on its widget. It needs to read Guests and update seats. Check which other fields those actions include. Choose **… → App access** to inspect the source. If the access looks right, choose **Allow and open**.
 
 ## Check that it works
 
-Mark one guest as paid. Find the **Guests** list and look for the same checkmark. If the list isn't on your canvas, add it from **+ → Table**. If the value didn't change, ask the agent to check which Collection the app writes to.
+Swap Bo and Dee. Look for Bo at B2 and Dee at A2 in **Guests**. Bo should still be marked paid. If the seats didn't change, ask the agent to check which list the app writes to.
+
+Narrow the app's widget and try swapping them back without looking at the table. Widen it to see both tables. Check the printable plan for private details before giving anyone a copy. The plan is still local. [Publishing an app](../../apps/site/content/share-an-app.md) and sharing the canvas are separate choices.
 
 ### Hand off one guest
 
-Choose **+ → Room**, type **@** and pick your agent. Name the guest, ask for a spelling fix and say to keep your Paid choice. If two guests share a name, say which one you mean.
+In the Room, type **@** and pick your agent. Name the guest, ask for a spelling fix and say to keep your Paid choice and seat. If two guests share a name, say which one you mean.
 
 Check the result in **History** under **Guests**. Expand the edit to see what changed and choose **Undo edit** to reverse it.
 
-Try adding an arrival date next. Review the changes before you approve them.
+## Bring a list to another canvas
+
+If you keep dated inventory in **Shop**, ask in the **Fair** Room, “Bring today's inventory to the fair.” Look for a table filtered to today's date. Change a count in **Fair** and check the same record in **Shop**. The two canvases can show different views of one list.
 
 ## Let an agent work on a copy
 
@@ -91,7 +105,8 @@ Copy the whole `skills/dohc` folder into your tool's skills directory, such as `
 | Find and edit a page | `dohc_search_workspace`, `dohc_read_document`, `dohc_edit_document` |
 | Follow a record or app link from chat | `dohc_links_work` |
 | Work with records | `dohc_call`, `dohc_query_collection`, `dohc_create_record`, `dohc_set_record_fields`, `dohc_dataset` |
-| Build and check an app | `dohc_create_app`, `dohc_test_app`, `dohc_publish_app` |
+| Arrange a canvas you own | `dohc_read_canvas`, `dohc_link`, `dohc_place_widget`, `dohc_update_widget` |
+| Build and run an app in the sandbox | `dohc_create_app`, then `dohc_publish_app` with `verifyFrontend` |
 | Try a change in a private copy | `dohc_create_private_copy`, `dohc_review_private_copy`, `dohc_merge_private_copy` |
 
 See the [full command reference](../reference/cli-mcp-sdk.md) or [connect your app to a Collection](app-backend.md).
