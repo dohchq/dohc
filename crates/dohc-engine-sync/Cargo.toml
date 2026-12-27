@@ -29,7 +29,7 @@ dohc-macos-files = { path = "../dohc-macos-files" }
 dohc-linux-files = { path = "../dohc-linux-files" }
 
 [dev-dependencies]
-dohc-engine-reader = { path = "../dohc-engine-reader" }
+dohc-engine-reader = { path = "../dohc-engine-reader", features = ["test-support"] }
 tokio = { version = "1", features = ["macros", "rt"] }
 yrs = "=0.27.3"
 quote = "1"
