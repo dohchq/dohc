@@ -79,3 +79,33 @@ pub fn initialize_replicating_workspace(db: &Path, workspace_id: &str) {
         })
         .expect("seed sync state");
 }
+
+pub fn seed_switch_file(
+    store: &mut EngineStore,
+    workspace: &str,
+    version: &str,
+    path: &str,
+    text: &str,
+    now: i64,
+) -> String {
+    VersionedTextStore::new(store)
+        .capture_ingest(
+            &CaptureIngest {
+                workspace_id: workspace.into(),
+                version_id: version.into(),
+                path: path.into(),
+                text: text.into(),
+                metadata_origin: "capture".into(),
+                metadata_summary: None,
+                metadata_correlation_id: None,
+                author_json: None,
+                now_ms: now,
+                request_id: None,
+                claim_foreign_head: false,
+            },
+            &NoFaults,
+        )
+        .unwrap()
+        .snapshot
+        .object_id
+}

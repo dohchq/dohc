@@ -1,9 +1,9 @@
 //! A version change checks every file it touches first, and names the ones
 //! that cannot change. After it starts, it names the ones it left unwritten.
+use crate::support::capture::seed_switch_file;
 use dohc_engine_crypto::create_key_file;
 use dohc_engine_domain::{
-    CaptureIngest, CreateNamedVersion, SecretDiskIntent, SecretFileStore, SecretWrite,
-    VersionedTextStore,
+    CreateNamedVersion, SecretDiskIntent, SecretFileStore, SecretWrite, VersionedTextStore,
 };
 use dohc_engine_runtime::{
     ActiveVersionSwitch, ActorHandle, BlockedFile, CancellationToken, LeftHolding, NoFaults,
@@ -30,29 +30,6 @@ const TARGET: [(&str, &str); 3] = [
     ("same.md", "same\n"),
 ];
 
-fn seed(store: &mut EngineStore, version: &str, path: &str, text: &str, now: i64) -> String {
-    VersionedTextStore::new(store)
-        .capture_ingest(
-            &CaptureIngest {
-                workspace_id: WS.into(),
-                version_id: version.into(),
-                path: path.into(),
-                text: text.into(),
-                metadata_origin: "capture".into(),
-                metadata_summary: None,
-                metadata_correlation_id: None,
-                author_json: None,
-                now_ms: now,
-                request_id: None,
-                claim_foreign_head: false,
-            },
-            &NoFaults,
-        )
-        .unwrap()
-        .snapshot
-        .object_id
-}
-
 struct Fixture {
     scratch: ScratchDir,
     supervisor: WorkspaceSupervisor,
@@ -71,7 +48,7 @@ impl Fixture {
             .ensure_main_version(WS, "main", 1, &NoFaults)
             .unwrap();
         for (path, text) in MAIN {
-            seed(&mut store, "main", path, text, 2);
+            seed_switch_file(&mut store, WS, "main", path, text, 2);
             std::fs::write(scratch.path().join(path), text).unwrap();
         }
         VersionedTextStore::new(&mut store)
@@ -102,7 +79,7 @@ impl Fixture {
         }
         let mut both_object = String::new();
         for (path, text) in TARGET {
-            let object = seed(&mut store, "target", path, text, 4);
+            let object = seed_switch_file(&mut store, WS, "target", path, text, 4);
             if path == "both.md" {
                 both_object = object;
             }

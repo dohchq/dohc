@@ -14,39 +14,9 @@ use std::sync::atomic::{AtomicBool, Ordering};
 
 const WORKSPACE: &str = "ws-switch-ordering";
 
-fn write_for(
-    workspace_id: &str,
-    version_id: &str,
-    path: &str,
-    text: &str,
-    moment_id: &str,
-    now_ms: i64,
-) -> WriteText {
-    WriteText {
-        workspace_id: workspace_id.to_owned(),
-        version_id: version_id.to_owned(),
-        object_id: format!("switch-object-{workspace_id}-{path}"),
-        path: path.to_owned(),
-        text: text.to_owned(),
-        moment_id: moment_id.to_owned(),
-        metadata_origin: "api".to_owned(),
-        metadata_summary: None,
-        metadata_correlation_id: None,
-        author_json: None,
-        now_ms,
-        request_id: None,
-    }
-}
-
-/// Seal one secret into `version_id` at `path`.
-#[allow(
-    clippy::too_many_arguments,
-    reason = "each secret fixture field varies"
-)]
 async fn write_secret(
     actor: &dohc_engine_runtime::ActorHandle,
     version_id: &str,
-    path: &str,
     text: &str,
     moment_id: &str,
     now_ms: i64,
@@ -61,7 +31,7 @@ async fn write_secret(
                 SecretWrite {
                     workspace_id: WORKSPACE.to_owned(),
                     version_id: version_id.to_owned(),
-                    path: path.to_owned(),
+                    path: ".env".to_owned(),
                     text: text.to_owned(),
                     moment_id: moment_id.to_owned(),
                     metadata_origin: "api".to_owned(),
@@ -110,7 +80,6 @@ async fn plaintext_never_leaks_across_a_version_switch_and_back() {
     // CIPHERTEXT, so the plaintext lives only in memory and on the projected
     // file — never in the database.
     //
-    //
     // Planning the projection with the plaintext INLINE also fails this test,
     // but for the wrong reason: the secret executor then cannot decrypt what it
     // was handed, so the switch itself errors before the scan runs.
@@ -140,11 +109,10 @@ async fn plaintext_never_leaks_across_a_version_switch_and_back() {
     write_secret(
         &actor,
         "main",
-        ".env",
         &main_text,
         "switch-scan-main",
         2,
-        key,
+        key.clone(),
         SecretWriteDisk::AlreadyOnDisk,
     )
     .await;
@@ -164,13 +132,9 @@ async fn plaintext_never_leaks_across_a_version_switch_and_back() {
         )
         .await
         .expect("feature");
-    let key = dohc_engine_crypto::load_key_file(&scratch.path().join(".dohc/engine"))
-        .expect("load key")
-        .expect("key exists");
     write_secret(
         &actor,
         "feature",
-        ".env",
         &feature_text,
         "switch-scan-feature",
         4,
@@ -324,7 +288,20 @@ async fn folder_to_file(workspace_id: &str) -> FolderToFile {
     ] {
         actor
             .versioned_text_write(
-                write_for(workspace_id, version_id, path, text, moment_id, now_ms),
+                WriteText {
+                    workspace_id: workspace_id.to_owned(),
+                    version_id: version_id.to_owned(),
+                    object_id: format!("switch-object-{workspace_id}-{path}"),
+                    path: path.to_owned(),
+                    text: text.to_owned(),
+                    moment_id: moment_id.to_owned(),
+                    metadata_origin: "api".to_owned(),
+                    metadata_summary: None,
+                    metadata_correlation_id: None,
+                    author_json: None,
+                    now_ms,
+                    request_id: None,
+                },
                 Arc::new(NoFaults),
                 CancellationToken::new(),
             )
