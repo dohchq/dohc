@@ -809,11 +809,7 @@ impl Ydoc {
     /// for direct callers too. Malformed input can abort the process during
     /// decoding, beyond the reach of `catch_unwind`.
     pub fn validate_update(bytes: &[u8]) -> Result<(), CollabError> {
-        crate::replay_parity::prevalidate_update_bytes(bytes)?;
-        Update::decode_v1(bytes).map_err(|e| CollabError::MalformedUpdate {
-            reason: e.to_string(),
-        })?;
-        Ok(())
+        decode_update(bytes).map(|_| ())
     }
 
     /// Apply a Yjs v1 update. Decodes the whole update first (constraint 5): a
@@ -823,16 +819,7 @@ impl Ydoc {
     /// See [`Ydoc::validate_update`] for why both methods check the bytes
     /// before decoding.
     pub fn apply(&self, bytes: &[u8]) -> Result<(), CollabError> {
-        crate::replay_parity::prevalidate_update_bytes(bytes)?;
-        let update = Update::decode_v1(bytes).map_err(|e| CollabError::MalformedUpdate {
-            reason: e.to_string(),
-        })?;
-        let mut txn = self.doc.transact_mut();
-        txn.apply_update(update)
-            .map_err(|e| CollabError::MalformedUpdate {
-                reason: e.to_string(),
-            })?;
-        Ok(())
+        self.apply_seeing_deletions(bytes, |_| {})
     }
 
     /// [`Ydoc::apply`], with what applying it deleted given to `deleted`
@@ -845,10 +832,7 @@ impl Ydoc {
         bytes: &[u8],
         deleted: impl FnOnce(&IdSet),
     ) -> Result<(), CollabError> {
-        crate::replay_parity::prevalidate_update_bytes(bytes)?;
-        let update = Update::decode_v1(bytes).map_err(|e| CollabError::MalformedUpdate {
-            reason: e.to_string(),
-        })?;
+        let update = decode_update(bytes)?;
         let mut txn = self.doc.transact_mut();
         let applied = txn.apply_update(update);
         txn.commit();
@@ -2546,7 +2530,6 @@ impl Ydoc {
         if delta.len() > max_bytes || staged.encode_full_state_bounded(max_bytes).is_none() {
             return Err(CollabError::ConfiguredByteBudgetExceeded);
         }
-        Ydoc::validate_update(&delta)?;
         self.apply(&delta)?;
         Ok(delta)
     }
@@ -2808,8 +2791,6 @@ impl Ydoc {
                 max: crate::limits::MAX_YDOC_UPDATE_BYTES,
             });
         }
-        Ydoc::validate_update(&update)?;
-
         self.apply(&update)?;
         Ok(update)
     }
@@ -6174,6 +6155,13 @@ fn insert_md_block<F: XmlFragment, const WIRE_DEFAULTS: bool>(
     }
 }
 
+fn decode_update(bytes: &[u8]) -> Result<Update, CollabError> {
+    crate::replay_parity::prevalidate_update_bytes(bytes)?;
+    Update::decode_v1(bytes).map_err(|e| CollabError::MalformedUpdate {
+        reason: e.to_string(),
+    })
+}
+
 /// Merge independent v1 updates into one (the compaction analog / `merge_updates`
 /// primitive). Every input is pre-validated (the same abort-safe choke point as
 /// [`Ydoc::apply`] — see [`Ydoc::validate_update`]'s doc comment) and then
@@ -6182,12 +6170,7 @@ fn insert_md_block<F: XmlFragment, const WIRE_DEFAULTS: bool>(
 pub fn merge_updates(updates: &[Vec<u8>]) -> Result<Vec<u8>, CollabError> {
     let mut decoded = Vec::with_capacity(updates.len());
     for u in updates {
-        crate::replay_parity::prevalidate_update_bytes(u)?;
-        decoded.push(
-            Update::decode_v1(u).map_err(|e| CollabError::MalformedUpdate {
-                reason: e.to_string(),
-            })?,
-        );
+        decoded.push(decode_update(u)?);
     }
     Ok(Update::merge_updates(decoded).encode_v1())
 }

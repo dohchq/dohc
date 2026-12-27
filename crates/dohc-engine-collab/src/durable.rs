@@ -4441,23 +4441,14 @@ mod append_compaction_query_tests {
     #[test]
     fn a_local_append_under_body_in_a_format_two_note_is_refused_with_nothing_stored() {
         use yrs::updates::decoder::Decode;
-        use yrs::{Map, ReadTxn, Transact, XmlFragment};
+        use yrs::{ReadTxn, Transact, XmlFragment};
 
         let (_scratch, mut store, key) = marked_note(
             "format-two-append-under-body",
             ContentKind::Richdoc,
             Regime::LocalOnly,
         );
-        let marked = yrs::Doc::new();
-        let meta = marked.get_or_insert_map(crate::ROOT_META);
-        meta.insert(&mut marked.transact_mut(), "schemaVersion", 2.0);
-        let note = Ydoc::wire();
-        note.apply(
-            &marked
-                .transact()
-                .encode_state_as_update_v1(&yrs::StateVector::default()),
-        )
-        .expect("format 2");
+        let note = crate::ydoc::empty_format_two_note_for_test();
         note.rewrite_content_to_markdown(ContentKind::Richdoc, "Text\n")
             .expect("format-2 note");
         assert_eq!(note.note_schema_version(), 2);
