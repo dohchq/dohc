@@ -721,16 +721,7 @@ fn apply_moment_append(
 ) -> Result<MomentApplyResult, SyncError> {
     require_version(tx, &envelope.workspace_id, &payload.version_id)?;
 
-    let duplicate: bool = tx
-        .query_row(
-            "SELECT EXISTS(SELECT 1 FROM moments WHERE workspace_id=?1 AND moment_id=?2) \
-                 OR EXISTS(SELECT 1 FROM secret_moments \
-                           WHERE workspace_id=?1 AND moment_id=?2)",
-            params![envelope.workspace_id, payload.moment_id],
-            |row| row.get(0),
-        )
-        .map_err(SyncError::corrupt)?;
-    if duplicate {
+    if moment_id_taken(tx, &envelope.workspace_id, &payload.moment_id)? {
         let creation = crate::ydoc_recovery::ReceivedCreation {
             moment_id: &payload.moment_id,
             version_id: &payload.version_id,
@@ -2505,15 +2496,7 @@ fn record_conflict_parent_shadow_with_preimage_in_tx(
         "conflict.resolve moment shadow has no owner",
     )?;
     require_version(tx, workspace_id, &payload.version_id)?;
-    let duplicate: bool = tx
-        .query_row(
-            "SELECT EXISTS(SELECT 1 FROM moments WHERE workspace_id=?1 AND moment_id=?2) \
-             OR EXISTS(SELECT 1 FROM secret_moments WHERE workspace_id=?1 AND moment_id=?2)",
-            params![workspace_id, payload.moment_id],
-            |row| row.get(0),
-        )
-        .map_err(SyncError::corrupt)?;
-    if duplicate {
+    if moment_id_taken(tx, workspace_id, &payload.moment_id)? {
         let stored_moment: bool = tx
             .query_row(
                 "SELECT EXISTS(SELECT 1 FROM moments WHERE workspace_id=?1 AND moment_id=?2)",
@@ -3131,6 +3114,20 @@ fn validate_canonical_tracked_path(path: &str) -> Result<(), SyncError> {
         });
     }
     Ok(())
+}
+
+pub(crate) fn moment_id_taken(
+    tx: &Transaction<'_>,
+    workspace_id: &str,
+    moment_id: &str,
+) -> Result<bool, SyncError> {
+    tx.query_row(
+        "SELECT EXISTS(SELECT 1 FROM moments WHERE workspace_id=?1 AND moment_id=?2) \
+             OR EXISTS(SELECT 1 FROM secret_moments WHERE workspace_id=?1 AND moment_id=?2)",
+        params![workspace_id, moment_id],
+        |row| row.get(0),
+    )
+    .map_err(SyncError::corrupt)
 }
 
 fn require_version(
