@@ -215,7 +215,6 @@ fn capture_and_send(
             &local_moment_payload(
                 &moment,
                 &object,
-                "write",
                 before.as_deref().map(|before| (path.as_str(), before)),
                 path,
                 text,

@@ -420,21 +420,6 @@ fn peer_without_ydoc(
     (scratch, peer, key)
 }
 
-fn put_text(store: &mut EngineStore, text: &str) -> String {
-    let sha = hex_sha256(text.as_bytes());
-    store
-        .write_with(&NoFaults, |tx| {
-            tx.execute(
-                "INSERT OR IGNORE INTO blobs(sha256,byte_length,text) VALUES (?1,?2,?3)",
-                params![sha, i64::try_from(text.len()).unwrap(), text],
-            )
-            .map_err(SyncError::persist)?;
-            Ok::<_, SyncError>(())
-        })
-        .unwrap();
-    sha
-}
-
 #[test]
 fn a_converted_note_projects_the_same_bytes_in_format_two() {
     let (_scratch, mut store, key) = owner(&base_of(&[NOTE]));
@@ -661,7 +646,7 @@ fn saved_as(
             )
         })
         .unwrap();
-    let after = put_text(store, text);
+    let after = seed_blob(store, text);
     envelope(
         origin,
         1,

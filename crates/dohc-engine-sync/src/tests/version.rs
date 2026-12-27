@@ -64,46 +64,19 @@ fn version_create_router_materializes_shipped_fork_snapshots_and_replays_idempot
     let (_scratch, _path, mut engine) = open_store();
     seed_replication_version(&mut engine, "main", "main");
 
-    let local_sha = dohc_engine_storage::hex_sha256(b"local source state");
-    let shipped_text_sha = dohc_engine_storage::hex_sha256(b"origin fork state");
+    seed_text_head_at(
+        &mut engine,
+        "local-object",
+        "local.md",
+        "local source state",
+        1,
+        "local-moment",
+    );
+    let shipped_text_sha = seed_blob(&mut engine, "origin fork state");
     let shipped_binary = b"\0origin-binary-fork-state";
     let shipped_binary_sha = engine
         .put_binary_blob(shipped_binary)
         .expect("shipped binary blob");
-    engine
-        .write_with(&NoFaults, |tx| {
-            tx.execute(
-                "INSERT INTO blobs (sha256,byte_length,text) VALUES (?1,?2,?3)",
-                params![local_sha, 18_i64, "local source state"],
-            )
-            .map_err(SyncError::persist)?;
-            tx.execute(
-                "INSERT INTO blobs (sha256,byte_length,text) VALUES (?1,?2,?3)",
-                params![shipped_text_sha, 17_i64, "origin fork state"],
-            )
-            .map_err(SyncError::persist)?;
-            tx.execute(
-                "INSERT INTO file_objects (workspace_id,object_id,created_at_ms) \
-                 VALUES ('ws','local-object',1)",
-                [],
-            )
-            .map_err(SyncError::persist)?;
-            tx.execute(
-                "INSERT INTO snapshots \
-                 (workspace_id,version_id,object_id,path,blob_sha256,updated_at_ms,latest_moment_id,metadata_origin,content_kind,binary_sha256) \
-                 VALUES ('ws','main','local-object','local.md',?1,1,'local-moment','api','text',NULL)",
-                [&local_sha],
-            )
-            .map_err(SyncError::persist)?;
-            tx.execute(
-                "INSERT INTO path_aliases (workspace_id,version_id,path,object_id) \
-                 VALUES ('ws','main','local.md','local-object')",
-                [],
-            )
-            .map_err(SyncError::persist)?;
-            Ok::<_, SyncError>(())
-        })
-        .expect("seed fork state");
 
     let operation = envelope(
         "version-peer",
@@ -240,28 +213,19 @@ fn version_create_router_materializes_shipped_fork_snapshots_and_replays_idempot
         ],
         "the dynamic shipped-snapshot insert runs for both destination tables; dropping either optional metadata binding changes these rows.",
     );
-    let counts: (i64, i64, i64) = engine
-        .read_with(|conn| {
-            Ok::<_, rusqlite::Error>((
-                conn.query_row(
-                    "SELECT COUNT(*) FROM snapshots WHERE workspace_id='ws' AND version_id='feature'",
-                    [],
-                    |row| row.get(0),
-                )?,
-                conn.query_row(
-                    "SELECT COUNT(*) FROM path_aliases WHERE workspace_id='ws' AND version_id='feature'",
-                    [],
-                    |row| row.get(0),
-                )?,
-                conn.query_row(
-                    "SELECT COUNT(*) FROM fork_base_snapshots WHERE workspace_id='ws' AND version_id='feature'",
-                    [],
-                    |row| row.get(0),
-                )?,
-            ))
-        })
-        .expect("fork row counts");
-    assert_eq!(counts, (2, 2, 2));
+    let counts = |engine: &EngineStore| -> (i64, i64, i64) {
+        engine.read_with(|conn| {
+            conn.query_row(
+                "SELECT
+                    (SELECT COUNT(*) FROM snapshots WHERE workspace_id=?1 AND version_id=?2),
+                    (SELECT COUNT(*) FROM path_aliases WHERE workspace_id=?1 AND version_id=?2),
+                    (SELECT COUNT(*) FROM fork_base_snapshots WHERE workspace_id=?1 AND version_id=?2)",
+                ["ws", "feature"],
+                |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?)),
+            )
+        }).expect("fork row counts")
+    };
+    assert_eq!(counts(&engine), (2, 2, 2));
     assert!(matches!(
         apply_replication_envelope(
             &mut engine,
@@ -276,31 +240,7 @@ fn version_create_router_materializes_shipped_fork_snapshots_and_replays_idempot
             sharing_declined: ref outcome_sharing_declined,
         }) if outcome_refusals.is_empty() && outcome_sharing_declined.is_empty()
     ));
-    let replay_counts: (i64, i64, i64) = engine
-        .read_with(|conn| {
-            Ok::<_, rusqlite::Error>((
-                conn.query_row(
-                    "SELECT COUNT(*) FROM snapshots \
-                     WHERE workspace_id='ws' AND version_id='feature'",
-                    [],
-                    |row| row.get(0),
-                )?,
-                conn.query_row(
-                    "SELECT COUNT(*) FROM path_aliases \
-                     WHERE workspace_id='ws' AND version_id='feature'",
-                    [],
-                    |row| row.get(0),
-                )?,
-                conn.query_row(
-                    "SELECT COUNT(*) FROM fork_base_snapshots \
-                     WHERE workspace_id='ws' AND version_id='feature'",
-                    [],
-                    |row| row.get(0),
-                )?,
-            ))
-        })
-        .expect("replayed fork row counts");
-    assert_eq!(replay_counts, (2, 2, 2));
+    assert_eq!(counts(&engine), (2, 2, 2));
 }
 
 #[test]
@@ -308,17 +248,7 @@ fn version_create_shipped_snapshot_rejects_unsafe_and_secret_paths() {
     for (index, path) in ["../escape.md", "config/.env"].into_iter().enumerate() {
         let (_scratch, _path, mut engine) = open_store();
         seed_replication_version(&mut engine, "main", "main");
-        let sha = dohc_engine_storage::hex_sha256(b"content");
-        engine
-            .write_with(&NoFaults, |tx| {
-                tx.execute(
-                    "INSERT INTO blobs (sha256,byte_length,text) VALUES (?1,7,'content')",
-                    [&sha],
-                )
-                .map_err(SyncError::persist)?;
-                Ok::<_, SyncError>(())
-            })
-            .expect("seed blob");
+        let sha = seed_blob(&mut engine, "content");
         let origin = format!("unsafe-path-peer-{index}");
         let version_id = format!("unsafe-path-version-{index}");
         let operation = version_create_with_shipped_snapshots(
@@ -355,18 +285,7 @@ fn version_create_secret_fork_snapshot_never_becomes_readable_plaintext() {
     let (_scratch, _path, mut engine) = open_store();
     seed_replication_version(&mut engine, "main", "main");
     let plaintext = "AWS_SECRET_ACCESS_KEY=hunter2";
-    let sha = dohc_engine_storage::hex_sha256(plaintext.as_bytes());
-    engine
-        .write_with(&NoFaults, |tx| {
-            tx.execute(
-                "INSERT INTO blobs (sha256,byte_length,text) VALUES (?1,?2,?3)",
-                params![sha, plaintext.len() as i64, plaintext],
-            )
-            .map_err(SyncError::persist)?;
-            Ok::<_, SyncError>(())
-        })
-        .expect("seed secret plaintext blob");
-
+    let sha = seed_blob(&mut engine, plaintext);
     let disclosure = version_create_with_shipped_snapshots(
         "secret-snapshot-peer",
         "feature",

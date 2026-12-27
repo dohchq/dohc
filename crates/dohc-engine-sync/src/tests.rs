@@ -136,14 +136,27 @@ pub(crate) fn seed_text_head(
     path: &str,
     text: &str,
 ) -> String {
-    let sha = dohc_engine_storage::hex_sha256(text.as_bytes());
+    seed_text_head_at(
+        engine,
+        object_id,
+        path,
+        text,
+        1,
+        &format!("seed-{object_id}"),
+    )
+}
+
+fn seed_text_head_at(
+    engine: &mut EngineStore,
+    object_id: &str,
+    path: &str,
+    text: &str,
+    updated_at_ms: i64,
+    moment: &str,
+) -> String {
+    let sha = seed_blob(engine, text);
     engine
         .write_with(&NoFaults, |tx| {
-            tx.execute(
-                "INSERT OR IGNORE INTO blobs (sha256,byte_length,text) VALUES (?1,?2,?3)",
-                params![sha, text.len() as i64, text],
-            )
-            .map_err(SyncError::persist)?;
             tx.execute(
                 "INSERT INTO file_objects (workspace_id,object_id,created_at_ms) \
                  VALUES ('ws',?1,1)",
@@ -153,8 +166,8 @@ pub(crate) fn seed_text_head(
             tx.execute(
                 "INSERT INTO snapshots \
                  (workspace_id,version_id,object_id,path,blob_sha256,updated_at_ms,latest_moment_id,metadata_origin,content_kind,binary_sha256) \
-                 VALUES ('ws','main',?1,?2,?3,1,?4,'api','text',NULL)",
-                params![object_id, path, sha, format!("seed-{object_id}")],
+                 VALUES ('ws','main',?1,?2,?3,?4,?5,'api','text',NULL)",
+                params![object_id, path, sha, updated_at_ms, moment],
             )
             .map_err(SyncError::persist)?;
             tx.execute(
