@@ -1,45 +1,10 @@
+use super::fixtures::{options, replacement_job};
 use super::*;
-use dohc_engine_storage::{MaterializationJobSpec, NoFaults, enqueue_job};
+use dohc_engine_storage::{MaterializationJobSpec, NoFaults};
 use dohc_test_scratch::ScratchDir;
+#[cfg(unix)]
 use std::sync::atomic::{AtomicUsize, Ordering};
-fn options(now_ms: i64, replacer: &dyn AtomicReplacer) -> MaterializeOptions<'_> {
-    MaterializeOptions {
-        holds: None,
-        policy: DurabilityPolicy::none(),
-        replacer,
-        backoff: &NoBackoff,
-        now_ms,
-        faults: &NoFaults,
-    }
-}
-fn job(
-    store: &mut EngineStore,
-    id: &str,
-    path: &str,
-    before: &[u8],
-    after: &[u8],
-    n: i64,
-) -> MaterializationJob {
-    let preimage = store.put_binary_blob(before).unwrap();
-    let content = store.put_binary_blob(after).unwrap();
-    store
-        .write_with(&NoFaults, |tx| {
-            enqueue_job(
-                tx,
-                &MaterializationJobSpec {
-                    job_id: id.into(),
-                    workspace_id: "ws".into(),
-                    target_path: path.into(),
-                    content_sha256: content,
-                    preimage: Preimage::Present(preimage),
-                    target_generation: n,
-                    now_ms: n,
-                },
-            )
-        })
-        .unwrap();
-    store.load_materialization_job(id).unwrap().unwrap()
-}
+
 #[cfg(unix)]
 fn sweep(store: &EngineStore, root: &Path, now: i64) {
     use crate::retained::{Inspection, inspect};
@@ -114,7 +79,7 @@ fn p0_linux_held_writable_descriptor_blocks_release() {
         .write(true)
         .open(&target)
         .unwrap();
-    let j = job(&mut store, "settle", "notes.md", b"before", b"after", 1);
+    let j = replacement_job(&mut store, "notes.md", b"before", b"after");
     materialize_one(&store, root, &j, &options(0, &StdReplacer)).unwrap();
     let row = store.retained_displacements_after(0).unwrap().remove(0);
     let file = open_displaced(&root.join(&row.source_path)).unwrap();
@@ -128,18 +93,6 @@ fn p0_linux_held_writable_descriptor_blocks_release() {
     sweep(&store, root, 90_001);
     assert!(!root.join(&row.source_path).exists());
 }
-struct CrossVolume(AtomicUsize);
-impl AtomicReplacer for CrossVolume {
-    fn displace(&self, target: &Path, staged: &Path) -> std::io::Result<()> {
-        self.0.fetch_add(1, Ordering::Relaxed);
-        if staged.parent().unwrap().file_name() == Some(OsStr::new("displaced")) {
-            Err(std::io::Error::from(ErrorKind::CrossesDevices))
-        } else {
-            std::fs::rename(target, staged)
-        }
-    }
-}
-
 /// A volume that takes no staging directory: the file there is replaced or
 /// deleted in place, so History must hold it whole first.
 #[test]
@@ -158,7 +111,7 @@ fn a_large_file_on_another_volume_stays_until_history_holds_it() {
             let mut store = EngineStore::open(&root.join("engine.db"), 0).unwrap();
             let target = root.join("film.mov");
             std::fs::write(&target, &film).unwrap();
-            let mut j = job(&mut store, "settle", "film.mov", &film, b"after", 1);
+            let mut j = replacement_job(&mut store, "film.mov", &film, b"after");
             store
                 .write_with(&NoFaults, |tx| {
                     if deletes {
@@ -301,6 +254,17 @@ fn a_pipe_in_place_of_a_large_file_does_not_hold_up_the_check() {
 #[cfg(feature = "fault-injection")]
 #[test]
 fn p0_sibling_staging_crash_recovers_pending_job() {
+    struct CrossVolume;
+    impl AtomicReplacer for CrossVolume {
+        fn displace(&self, target: &Path, staged: &Path) -> std::io::Result<()> {
+            if staged.parent().unwrap().file_name() == Some(OsStr::new("displaced")) {
+                Err(std::io::Error::from(ErrorKind::CrossesDevices))
+            } else {
+                std::fs::rename(target, staged)
+            }
+        }
+    }
+
     struct CrashAt(FaultPoint);
     impl FaultInjector for CrashAt {
         fn poll(&self, point: FaultPoint) -> dohc_engine_storage::FaultAction {
@@ -322,10 +286,9 @@ fn p0_sibling_staging_crash_recovers_pending_job() {
         let db = root.join("engine.db");
         let mut store = EngineStore::open(&db, 0).unwrap();
         std::fs::write(root.join("notes.md"), b"before").unwrap();
-        let j = job(&mut store, "settle", "notes.md", b"before", b"after", 1);
-        let replacer = CrossVolume(AtomicUsize::new(0));
+        let j = replacement_job(&mut store, "notes.md", b"before", b"after");
         let crash = CrashAt(point);
-        let mut opts = options(0, &replacer);
+        let mut opts = options(0, &CrossVolume);
         opts.faults = &crash;
         assert_eq!(
             materialize_one(&store, root, &j, &opts).unwrap(),

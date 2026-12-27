@@ -1,51 +1,9 @@
+use super::fixtures::{icacls, options, replacement_job, saved_dacl};
 use super::*;
-use dohc_engine_storage::{MaterializationJobSpec, NoFaults, StagedDacl, enqueue_job};
+use dohc_engine_storage::StagedDacl;
 use dohc_test_scratch::ScratchDir;
 use dohc_windows_files::{read_staged, restore_dacl};
 use std::sync::Mutex;
-
-fn options(now_ms: i64, replacer: &dyn AtomicReplacer) -> MaterializeOptions<'_> {
-    MaterializeOptions {
-        holds: None,
-        policy: DurabilityPolicy::none(),
-        replacer,
-        backoff: &NoBackoff,
-        now_ms,
-        faults: &NoFaults,
-    }
-}
-
-fn job(store: &mut EngineStore, path: &str, before: &[u8], after: &[u8]) -> MaterializationJob {
-    let preimage = store.put_binary_blob(before).unwrap();
-    let content = store.put_binary_blob(after).unwrap();
-    store
-        .write_with(&NoFaults, |tx| {
-            enqueue_job(
-                tx,
-                &MaterializationJobSpec {
-                    job_id: "settle".into(),
-                    workspace_id: "ws".into(),
-                    target_path: path.into(),
-                    content_sha256: content,
-                    preimage: Preimage::Present(preimage),
-                    target_generation: 1,
-                    now_ms: 1,
-                },
-            )
-        })
-        .unwrap();
-    store.load_materialization_job("settle").unwrap().unwrap()
-}
-
-fn icacls(path: &Path, args: &[&str]) {
-    let status = std::process::Command::new("icacls")
-        .arg(path)
-        .args(args)
-        .stdout(std::process::Stdio::null())
-        .status()
-        .unwrap();
-    assert!(status.success(), "icacls {args:?}");
-}
 
 /// A workspace whose folder gives Users read access, as a shared one might,
 /// and `notes.md` in it with an entry of its own for Authenticated Users.
@@ -143,7 +101,7 @@ fn kept_outside_version(
 ) -> (EngineStore, PathBuf, String, PathBuf) {
     let (root, dacl) = shared_workspace(scratch);
     let mut store = EngineStore::open(&root.join("engine.db"), 0).unwrap();
-    let j = job(&mut store, "notes.md", b"before", b"after");
+    let j = replacement_job(&mut store, "notes.md", b"before", b"after");
     let replacer = Racing {
         cross_volume,
         wrote: Default::default(),
@@ -196,7 +154,7 @@ fn a_known_version_that_cannot_be_deleted_is_private() {
     let scratch = ScratchDir::new_named("staged-dacl-known").unwrap();
     let (root, dacl) = shared_workspace(&scratch);
     let mut store = EngineStore::open(&root.join("engine.db"), 0).unwrap();
-    let j = job(&mut store, "notes.md", b"before", b"after");
+    let j = replacement_job(&mut store, "notes.md", b"before", b"after");
     let held = Held(Mutex::new(None));
     assert_eq!(
         materialize_one(&store, &root, &j, &options(1, &held)).unwrap(),
@@ -229,7 +187,7 @@ fn startup_makes_files_an_earlier_version_staged_private() {
     std::fs::write(&alone, b"alone").unwrap();
     std::fs::write(&linked, b"linked").unwrap();
     std::fs::hard_link(&linked, root.join("linked.md")).unwrap();
-    let (alone_dacl, linked_dacl) = (sddl_of(&alone), sddl_of(&linked));
+    let (alone_dacl, linked_dacl) = (saved_dacl(&alone), saved_dacl(&linked));
     assert!(alone_dacl.contains("(A;ID;FR;;;BU)"), "{alone_dacl}");
     recover_displacements(&store, &root, None, &options(1, &StdReplacer)).unwrap();
     assert!(is_private(&alone));
@@ -237,26 +195,11 @@ fn startup_makes_files_an_earlier_version_staged_private() {
         store.staged_dacl(&identity(&alone)).unwrap(),
         Some(StagedDacl::Saved(alone_dacl))
     );
-    assert_eq!(sddl_of(&linked), linked_dacl);
+    assert_eq!(saved_dacl(&linked), linked_dacl);
     assert_eq!(
         store.staged_dacl(&identity(&linked)).unwrap(),
         Some(StagedDacl::Left("hard-links".into()))
     );
-}
-
-/// The DACL of any regular file, its own or not, as `icacls` saves it: the
-/// file's name, then its DACL, in UTF-16.
-fn sddl_of(path: &Path) -> String {
-    let scratch = ScratchDir::new_named("staged-dacl-saved").unwrap();
-    let saved = scratch.join("saved");
-    icacls(path, &["/save", saved.to_str().unwrap()]);
-    let units: Vec<u16> = std::fs::read(&saved)
-        .unwrap()
-        .chunks_exact(2)
-        .map(|pair| u16::from_le_bytes([pair[0], pair[1]]))
-        .collect();
-    let text = String::from_utf16(&units).unwrap();
-    text.lines().nth(1).unwrap().trim().to_owned()
 }
 
 /// Each state a crash can leave between saving a DACL and forgetting it
@@ -299,7 +242,7 @@ fn every_crash_state_keeps_the_saved_dacl() {
     restore_dacl(&staged, &id, &dacl).unwrap();
     std::fs::hard_link(&staged, root.join("notes (kept copy).md")).unwrap();
     sweep(6).unwrap();
-    assert_eq!(sddl_of(&root.join("notes (kept copy).md")), dacl);
+    assert_eq!(saved_dacl(&root.join("notes (kept copy).md")), dacl);
     let copy = save(&store, &root);
     assert_eq!(copy, root.join("notes (kept copy).md"));
     assert!(!staged.exists());

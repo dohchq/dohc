@@ -6492,6 +6492,9 @@ fn replace_secret_with_bounded_retry(
 }
 
 #[cfg(test)]
+mod fixtures;
+
+#[cfg(test)]
 mod tests {
     #[test]
     fn a_colon_is_an_ordinary_letter_off_windows() {
@@ -6532,23 +6535,15 @@ mod tests {
         assert!(root.join("d/moved").is_dir());
     }
 
+    use super::fixtures::options;
+    #[cfg(windows)]
+    use super::fixtures::{icacls, saved_dacl};
     use super::*;
     use dohc_engine_storage::{
         FaultAction, JobStatus, MaterializationJobSpec, NoFaults, StorageError, enqueue_job,
     };
     use dohc_test_scratch::ScratchDir;
     use std::sync::atomic::{AtomicUsize, Ordering};
-
-    fn options_with(replacer: &dyn AtomicReplacer) -> MaterializeOptions<'_> {
-        MaterializeOptions {
-            holds: None,
-            policy: DurabilityPolicy::none(),
-            replacer,
-            backoff: &NoBackoff,
-            now_ms: 1,
-            faults: &NoFaults,
-        }
-    }
 
     #[test]
     fn a_vacated_name_does_not_match_another_folder_or_a_file_in_its_place() {
@@ -6786,7 +6781,7 @@ mod tests {
             })
             .unwrap();
         assert!(matches!(
-            run_pending_jobs(&store, &scratch.root, &options_with(&StdReplacer)),
+            run_pending_jobs(&store, &scratch.root, &options(1, &StdReplacer)),
             Err(MaterializeError::Storage(StorageError::StateCorrupt { .. }))
         ));
         assert!(!scratch.root.join("new.bin").exists());
@@ -6852,10 +6847,10 @@ mod tests {
                 .share_mode(0)
                 .open(incoming.with_extension("md.restore-attributes"))
                 .unwrap();
-            recover_displacements(&store, &root, None, &options_with(&StdReplacer)).unwrap();
+            recover_displacements(&store, &root, None, &options(1, &StdReplacer)).unwrap();
             assert!(workspace_recovery_unavailable(&root));
             drop(lock);
-            recover_displacements(&store, &root, None, &options_with(&StdReplacer)).unwrap();
+            recover_displacements(&store, &root, None, &options(1, &StdReplacer)).unwrap();
             assert!(!workspace_recovery_unavailable(&root));
             assert_eq!(
                 std::fs::metadata(&target).unwrap().file_attributes(),
@@ -6877,17 +6872,6 @@ mod tests {
     }
 
     #[cfg(windows)]
-    fn icacls(path: &Path, args: &[&str]) {
-        let status = std::process::Command::new("icacls")
-            .arg(path)
-            .args(args)
-            .stdout(std::process::Stdio::null())
-            .status()
-            .expect("run icacls");
-        assert!(status.success(), "icacls {args:?} on {}", path.display());
-    }
-
-    #[cfg(windows)]
     fn current_user_sid() -> String {
         let out = std::process::Command::new("whoami")
             .args(["/user", "/fo", "csv", "/nh"])
@@ -6905,18 +6889,8 @@ mod tests {
     /// again, so that flag is left out.
     #[cfg(windows)]
     fn dacl_sddl(path: &Path) -> String {
-        let saved = ScratchDir::new_named("materialize-unit-dacl").expect("icacls scratch");
-        let file = saved.join("dacl.txt");
-        icacls(path, &["/save", file.to_str().expect("UTF-8 scratch path")]);
-        let bytes = std::fs::read(&file).expect("read the saved DACL");
-        let units: Vec<u16> = bytes
-            .chunks_exact(2)
-            .map(|pair| u16::from_le_bytes([pair[0], pair[1]]))
-            .collect();
-        let text = String::from_utf16(&units).expect("icacls saves UTF-16");
-        let dacl = text.lines().nth(1).expect("the DACL follows the name");
+        let dacl = saved_dacl(path);
         let (flags, entries) = dacl
-            .trim()
             .strip_prefix("D:")
             .and_then(|rest| rest.split_once('('))
             .expect("a DACL with entries");
@@ -6948,7 +6922,7 @@ mod tests {
         enqueue_write_job(&mut store, "write", "notes.md", b"new", 1);
         let mut job = store.load_materialization_job("write").unwrap().unwrap();
         job.preimage = Preimage::Present(store.put_binary_blob(b"old").unwrap());
-        let outcome = materialize_one(&store, &scratch.root, &job, &options_with(&StdReplacer));
+        let outcome = materialize_one(&store, &scratch.root, &job, &options(1, &StdReplacer));
         assert_eq!(outcome.unwrap(), JobOutcome::Completed);
     }
 
@@ -6958,7 +6932,7 @@ mod tests {
         if let Ok(before) = std::fs::read(scratch.root.join(".env")) {
             job.preimage = Preimage::Present(hex_sha256(&before));
         }
-        let options = options_with(&StdReplacer);
+        let options = options(1, &StdReplacer);
         let outcome = materialize_secret_one(&store, &scratch.root, &job, b"new", &options);
         assert_eq!(outcome.unwrap(), JobOutcome::Completed);
     }
@@ -7013,7 +6987,7 @@ mod tests {
             let mut store = EngineStore::open(&scratch.db(), 1).unwrap();
             enqueue_write_job(&mut store, "write", ".env", b"new", 1);
             let job = store.load_materialization_job("write").unwrap().unwrap();
-            let outcome = materialize_one(&store, &scratch.root, &job, &options_with(&StdReplacer));
+            let outcome = materialize_one(&store, &scratch.root, &job, &options(1, &StdReplacer));
             assert_eq!(outcome.unwrap(), JobOutcome::Completed);
         }
         fn by_replace(scratch: &Scratch) {
@@ -7130,25 +7104,7 @@ mod tests {
         target_path: &str,
     ) -> (EngineStore, MaterializationJob) {
         let mut store = EngineStore::open(&scratch.db(), 1).expect("open store");
-        let staged = b"encrypted-placeholder";
-        let staged_sha = store.put_binary_blob(staged).expect("stage placeholder");
-        store
-            .write_with(&NoFaults, |tx| {
-                enqueue_job(
-                    tx,
-                    &MaterializationJobSpec {
-                        job_id: job_id.to_owned(),
-                        workspace_id: "ws".to_owned(),
-                        target_path: target_path.to_owned(),
-                        content_sha256: staged_sha.clone(),
-                        preimage: Preimage::Absent,
-                        target_generation: 1,
-                        now_ms: 1,
-                    },
-                )?;
-                Ok::<_, StorageError>(())
-            })
-            .expect("enqueue secret job");
+        enqueue_write_job(&mut store, job_id, target_path, b"encrypted-placeholder", 1);
         let job = store
             .load_materialization_job(job_id)
             .expect("load job")
@@ -7215,12 +7171,8 @@ mod tests {
             &scratch.root,
             &job,
             &MaterializeOptions {
-                holds: None,
-                policy: DurabilityPolicy::none(),
-                replacer: &ContendedOnce(AtomicUsize::new(0)),
                 backoff: &ExternalEditDuringBackoff(target.clone()),
-                now_ms: 2,
-                faults: &NoFaults,
+                ..options(2, &ContendedOnce(AtomicUsize::new(0)))
             },
         )
         .expect("materialize");
@@ -7298,14 +7250,7 @@ mod tests {
             &scratch.root,
             &job,
             b"SECRET=ancestor\n",
-            &MaterializeOptions {
-                holds: None,
-                policy: DurabilityPolicy::none(),
-                replacer: &StdReplacer,
-                backoff: &NoBackoff,
-                now_ms: 2,
-                faults: &NoFaults,
-            },
+            &options(2, &StdReplacer),
         )
         .expect_err("symlinked ancestor must be refused");
 
@@ -7329,14 +7274,7 @@ mod tests {
             &scratch.root,
             &job,
             b"SECRET=final\n",
-            &MaterializeOptions {
-                holds: None,
-                policy: DurabilityPolicy::none(),
-                replacer: &StdReplacer,
-                backoff: &NoBackoff,
-                now_ms: 2,
-                faults: &NoFaults,
-            },
+            &options(2, &StdReplacer),
         )
         .expect_err("symlinked final target must be refused");
 
@@ -7384,18 +7322,14 @@ mod tests {
             &scratch.root,
             &job,
             b"SECRET=pinned\n",
-            &MaterializeOptions {
-                holds: None,
-                policy: DurabilityPolicy::none(),
-                replacer: &SwapAncestorBeforePinnedRename {
+            &options(
+                2,
+                &SwapAncestorBeforePinnedRename {
                     visible_parent,
                     parked_parent: parked_parent.clone(),
                     outside_parent: outside_parent.clone(),
                 },
-                backoff: &NoBackoff,
-                now_ms: 2,
-                faults: &NoFaults,
-            },
+            ),
         )
         .expect("pinned rename must survive ancestor swap");
 
@@ -7450,7 +7384,7 @@ mod tests {
                 materialize_secret_delete_one
             };
             assert_eq!(
-                delete(&store, &scratch.root, &load(), &options_with(&StdReplacer)).unwrap(),
+                delete(&store, &scratch.root, &load(), &options(1, &StdReplacer)).unwrap(),
                 JobOutcome::AlreadyMaterialized
             );
             assert_eq!(load().status, JobStatus::Complete);
@@ -7464,7 +7398,7 @@ mod tests {
         let (store, job) = prepare_secret_job(&scratch, "secret-mat_retry", ".env");
         let target = scratch.root.join(".env");
         std::fs::write(&target, b"external").unwrap();
-        let options = options_with(&StdReplacer);
+        let options = options(1, &StdReplacer);
         let result = materialize_secret_one_with_remover(
             &store,
             &scratch.root,
@@ -7503,14 +7437,10 @@ mod tests {
             &job,
             b"SECRET=plaintext\n",
             &MaterializeOptions {
-                holds: None,
-                policy: DurabilityPolicy::none(),
-                replacer: &StdReplacer,
-                backoff: &NoBackoff,
-                now_ms: 2,
                 faults: &ConflictFault {
                     target: target.clone(),
                 },
+                ..options(2, &StdReplacer)
             },
             |parent, name, path| {
                 if calls.fetch_add(1, Ordering::Relaxed) == 0 {
@@ -7535,26 +7465,7 @@ mod tests {
         let scratch = Scratch::new("staged-hashed-reuse");
         let mut store = EngineStore::open(&scratch.db(), 1).expect("open store");
         let long_job_id = format!("ydoc-mat_{}", "a".repeat(MAX_SPELLED_JOB_ID + 16));
-        let content_sha = store
-            .put_binary_blob(b"staged-content")
-            .expect("put binary blob");
-        store
-            .write_with(&NoFaults, |tx| {
-                enqueue_job(
-                    tx,
-                    &MaterializationJobSpec {
-                        job_id: long_job_id.clone(),
-                        workspace_id: "ws".to_owned(),
-                        target_path: "note.md".to_owned(),
-                        content_sha256: content_sha,
-                        preimage: Preimage::Absent,
-                        target_generation: 1,
-                        now_ms: 10,
-                    },
-                )?;
-                Ok::<_, StorageError>(())
-            })
-            .expect("enqueue long job");
+        enqueue_write_job(&mut store, &long_job_id, "note.md", b"staged-content", 10);
 
         let staging = scratch.root.join(STAGING_DIR);
         std::fs::create_dir_all(&staging).expect("create staging dir");
