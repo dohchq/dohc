@@ -348,43 +348,32 @@ describe("movableWorkspaceFolder", () => {
 });
 
 describe("manifest entry custody", () => {
-  it.each([false])(
-    "refuses a linked manifest without changing its target (target exists: %s)",
-    async (exists) => {
-      const root = join(base, "workspace"),
-        path = join(root, ".dohc", "manifest.json");
-      const target = join(base, "outside.json");
-      const content = JSON.stringify({
-        version: 1,
-        workspaceId: "outside",
-        kind: "personal",
-        mode: "local-first",
-      });
-      await mkdir(dirname(path), { recursive: true });
-      if (exists) await writeFile(target, content);
-      await symlink(target, path, "file");
-      const link = await readlink(path);
-      const error = await createWorkspaceFolder({
-        rootPath: root,
-        homeDir,
-        stateDir,
-        computer,
-        kind: "personal",
-      }).then(
-        () => null,
-        (error: unknown) => error,
-      );
-      expect((await lstat(path)).isSymbolicLink()).toBe(true);
-      expect(await readlink(path)).toBe(link);
-      if (exists) expect(await readFile(target, "utf8")).toBe(content);
-      else await expect(lstat(target)).rejects.toMatchObject({ code: "ENOENT" });
-      expect(await readdir(join(root, ".dohc"))).toEqual(["manifest.json"]);
-      expect(error).toMatchObject({
-        name: "WorkspaceManifestError",
-        code: "unreadable",
-        message:
-          "dohc didn't open .dohc/manifest.json because it isn't a regular file. Replace it with this workspace's manifest file.",
-      });
-    },
-  );
+  it("refuses a linked manifest without creating its missing target", async () => {
+    const root = join(base, "workspace"),
+      path = join(root, ".dohc", "manifest.json");
+    const target = join(base, "outside.json");
+    await mkdir(dirname(path), { recursive: true });
+    await symlink(target, path, "file");
+    const link = await readlink(path);
+    const error = await createWorkspaceFolder({
+      rootPath: root,
+      homeDir,
+      stateDir,
+      computer,
+      kind: "personal",
+    }).then(
+      () => null,
+      (error: unknown) => error,
+    );
+    expect((await lstat(path)).isSymbolicLink()).toBe(true);
+    expect(await readlink(path)).toBe(link);
+    await expect(lstat(target)).rejects.toMatchObject({ code: "ENOENT" });
+    expect(await readdir(join(root, ".dohc"))).toEqual(["manifest.json"]);
+    expect(error).toMatchObject({
+      name: "WorkspaceManifestError",
+      code: "unreadable",
+      message:
+        "dohc didn't open .dohc/manifest.json because it isn't a regular file. Replace it with this workspace's manifest file.",
+    });
+  });
 });
