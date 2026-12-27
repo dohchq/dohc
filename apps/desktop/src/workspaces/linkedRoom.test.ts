@@ -15,6 +15,16 @@ import type { ShareViewIdentity } from "./registryStore";
 
 const CANVAS = "canvas-11111111-2222-4333-8444-555555555555";
 const SOURCE = `share-source:v1:${"a".repeat(64)}`;
+const ROOM: LinkedRoom = {
+  roomShareId: "room-share",
+  fileShareId: "canvas-share",
+  ownerWorkspaceId: SOURCE,
+  channelWireId: "room-wire",
+  granterUserId: "owner",
+  recipientUserId: "ben",
+  access: "read-only",
+  grant: { grantId: "g2", generation: 2 },
+};
 const VIEW: ShareViewIdentity = {
   shareId: "canvas-share",
   granterUserId: "owner",
@@ -145,16 +155,6 @@ describe("resolveLinkedRoom", () => {
 });
 
 describe("the linked Room reader", () => {
-  const ROOM: LinkedRoom = {
-    roomShareId: "room-share",
-    fileShareId: "canvas-share",
-    ownerWorkspaceId: SOURCE,
-    channelWireId: "room-wire",
-    granterUserId: "owner",
-    recipientUserId: "ben",
-    access: "read-only",
-    grant: { grantId: "g2", generation: 2 },
-  };
   const message = (patch: Partial<ChatMessage> = {}) =>
     ({
       id: "m1",
@@ -279,19 +279,9 @@ describe("pullLinkedRoom", () => {
       pullSharedChannel: vi.fn(async () => ({ fetched: 1, applied: 1, skipped: 0, nextCursor: 4 })),
       pushSharedChannel: vi.fn(async () => ({ pushed: 0 })),
     };
-    const room = {
-      roomShareId: "room-share",
-      fileShareId: "canvas-share",
-      ownerWorkspaceId: SOURCE,
-      channelWireId: "room-wire",
-      granterUserId: "owner",
-      recipientUserId: "ben",
-      access: "read-write",
-      grant: { grantId: "g2", generation: 2 },
-    } satisfies LinkedRoom;
     const signal = new AbortController().signal;
     const onApplied = vi.fn();
-    await pullLinkedRoom(client, room, signal, onApplied);
+    await pullLinkedRoom(client, { ...ROOM, access: "read-write" }, signal, onApplied);
     expect(client.pullSharedChannel).toHaveBeenCalledWith({
       shareId: "room-share",
       channelWireId: "room-wire",

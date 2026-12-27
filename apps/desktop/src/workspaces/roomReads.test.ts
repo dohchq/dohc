@@ -201,8 +201,7 @@ describe("a Room run's chat reads", () => {
         ? [...["p1", "p2", "p3"].map((id) => message(id, "shop", "friend")), messages.shop![1]!]
         : messages[threadId]!,
     );
-    const reader = UNNAMED;
-    expect(await store.listAgentRequestsPage({ workspaceId: W, reader })).toEqual({
+    expect(await store.listAgentRequestsPage({ workspaceId: W, reader: UNNAMED })).toEqual({
       requests: [row("shop", "m2")],
       more: false,
     });
