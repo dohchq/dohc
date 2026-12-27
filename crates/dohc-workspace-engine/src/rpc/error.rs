@@ -31,10 +31,7 @@ pub(super) fn map_switch_reconcile_error(
             };
             WireError::new(ErrorCode::Internal, message)
         }
-        capture_driver::SwitchReconcileError::Unavailable => WireError::new(
-            ErrorCode::WorkspaceUnavailable,
-            "capture driver unavailable",
-        ),
+        capture_driver::SwitchReconcileError::Unavailable => capture_unavailable(),
         capture_driver::SwitchReconcileError::ApplyFailed => {
             WireError::new(ErrorCode::Internal, "pre-version-reconcile-failed")
         }
@@ -944,6 +941,13 @@ pub(super) fn initial_capture_degraded() -> WireError {
         message: "dohc has not read this file yet. Open it again once dohc has read it.".to_owned(),
         retry: Retryability::No,
     }
+}
+
+pub(super) fn capture_unavailable() -> WireError {
+    WireError::new(
+        ErrorCode::WorkspaceUnavailable,
+        "capture driver unavailable",
+    )
 }
 
 pub(super) fn workspace_unavailable() -> WireError {

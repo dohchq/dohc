@@ -4,6 +4,7 @@ use crate::capture_driver;
 use crate::capture_sink;
 use crate::events::EngineEvents;
 use crate::lock;
+use crate::rpc::error::capture_unavailable;
 use crate::rpc::error::map_runtime;
 use crate::rpc::error::map_switch_reconcile_error;
 use crate::rpc::error::workspace_unavailable;
@@ -296,13 +297,12 @@ impl VersionFence {
         cancellation: &OperationCancellation,
         operation: &str,
     ) -> Result<WorkspaceBarriers, WireError> {
-        let capture = tokio::select! {
-            biased;
-            () = cancellation.token.cancelled() => {
-                return Err(cancellation.interruption(&format!("{operation} (capture barrier)")));
-            }
-            barrier = Arc::clone(&open.capture_apply_gate).lock_owned() => barrier,
-        };
+        let capture = cancellation
+            .lock_gate(
+                &open.capture_apply_gate,
+                &format!("{operation} (capture barrier)"),
+            )
+            .await?;
 
         if let Some(probe) = &self.capture_apply_probe {
             probe.pause_version_fence_if_armed().await;
@@ -332,13 +332,7 @@ impl EngineService {
         cancellation: &OperationCancellation,
         operation: &str,
     ) -> Result<tokio::sync::OwnedMutexGuard<()>, WireError> {
-        tokio::select! {
-            biased;
-            () = cancellation.token.cancelled() => {
-                Err(cancellation.interruption(operation))
-            }
-            serial = Arc::clone(&open.session_ops).lock_owned() => Ok(serial),
-        }
+        cancellation.lock_gate(&open.session_ops, operation).await
     }
 
     pub(super) async fn ensure_path_not_leased(
@@ -746,12 +740,7 @@ impl VersionFence {
                     driver.live_files(),
                 )
             })
-            .ok_or_else(|| {
-                WireError::new(
-                    ErrorCode::WorkspaceUnavailable,
-                    "capture driver unavailable",
-                )
-            })?;
+            .ok_or_else(capture_unavailable)?;
         let handle = handle.clone();
         let sessions = self.sessions.clone();
         let leases = self.leases.clone();
@@ -895,12 +884,7 @@ impl VersionFence {
                 && !matches!(&intent, VersionFenceIntent::Undo { .. })
             {
                 let capture = lock(&open.capture);
-                let driver = capture.as_ref().ok_or_else(|| {
-                    WireError::new(
-                        ErrorCode::WorkspaceUnavailable,
-                        "capture driver unavailable",
-                    )
-                })?;
+                let driver = capture.as_ref().ok_or_else(capture_unavailable)?;
                 driver.request_manifest_refresh();
             }
             match reconcile {

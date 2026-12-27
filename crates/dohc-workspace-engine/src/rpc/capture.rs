@@ -3,6 +3,7 @@ use crate::capture_driver;
 use crate::capture_driver::SecretKeyStatus;
 use crate::lock;
 use crate::rpc::dispatch::initial_capture_phase_requires_fence;
+use crate::rpc::error::capture_unavailable;
 use crate::rpc::error::map_runtime;
 use crate::rpc::request::OperationCancellation;
 use crate::rpc::request::landed_wait_until;
@@ -809,16 +810,12 @@ impl EngineService {
         let mut landed = None;
         if dohc_engine_files::workspace_recovery_unavailable(&open.root) {
             let cancellation = OperationCancellation::new(ctx);
-            let _capture = tokio::select! {
-                biased;
-                () = cancellation.token.cancelled() => return Err(cancellation.interruption("file recovery")),
-                guard = Arc::clone(&open.capture_apply_gate).lock_owned() => guard,
-            };
-            let _sessions = tokio::select! {
-                biased;
-                () = cancellation.token.cancelled() => return Err(cancellation.interruption("file recovery")),
-                guard = Arc::clone(&open.session_ops).lock_owned() => guard,
-            };
+            let _capture = cancellation
+                .lock_gate(&open.capture_apply_gate, "file recovery")
+                .await?;
+            let _sessions = self
+                .mutation_session_guard(&open, &cancellation, "file recovery")
+                .await?;
             open.actor
                 .materialize_replay_pending_for_fence(
                     open.root.clone(),
@@ -901,20 +898,11 @@ impl EngineService {
         let author_json = validated_author(params.author.as_ref())?;
         let open = self.open(handle.as_ref())?;
         let cancellation = OperationCancellation::new(ctx);
-        let _apply = tokio::select! {
-            biased;
-            () = cancellation.token.cancelled() => {
-                return Err(cancellation.interruption("capture.setAuthor (queued)"));
-            }
-            guard = Arc::clone(&open.capture_apply_gate).lock_owned() => guard,
-        };
+        let _apply = cancellation
+            .lock_gate(&open.capture_apply_gate, "capture.setAuthor (queued)")
+            .await?;
         let capture = lock(&open.capture);
-        let driver = capture.as_ref().ok_or_else(|| {
-            WireError::new(
-                ErrorCode::WorkspaceUnavailable,
-                "capture driver unavailable",
-            )
-        })?;
+        let driver = capture.as_ref().ok_or_else(capture_unavailable)?;
         driver.set_author_json(author_json);
         Ok(json!({ "updated": true }))
     }
@@ -942,13 +930,9 @@ impl EngineService {
             ));
         }
         let cancellation = OperationCancellation::new(ctx);
-        let guard = tokio::select! {
-            biased;
-            () = cancellation.token.cancelled() => {
-                return Err(cancellation.interruption("capture.hold (queued)"));
-            }
-            guard = Arc::clone(&open.capture_apply_gate).lock_owned() => guard,
-        };
+        let guard = cancellation
+            .lock_gate(&open.capture_apply_gate, "capture.hold (queued)")
+            .await?;
         if let Some(operation) = &params.operation_id {
             open.actor
                 .admit_history_operation(open.workspace_id.clone(), operation.clone())

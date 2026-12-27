@@ -8,6 +8,7 @@ use crate::root_binding;
 use crate::rpc::automations::AUTOMATION_CLAIM_MAX_ATTEMPTS;
 use crate::rpc::automations::AUTOMATION_CLAIM_REAP_IDLE_MS;
 use crate::rpc::chats::dispatch::CHAT_DISPATCH_MAX_ATTEMPTS;
+use crate::rpc::error::capture_unavailable;
 use crate::rpc::error::map_root_binding;
 use crate::rpc::error::map_runtime;
 use crate::rpc::error::workspace_unavailable;
@@ -807,13 +808,9 @@ impl EngineService {
             ));
         }
         let cancellation = OperationCancellation::new(ctx);
-        let _open_serial = tokio::select! {
-            biased;
-            () = cancellation.token.cancelled() => {
-                return Err(cancellation.interruption("workspace open (queued)"));
-            }
-            serial = Arc::clone(&self.open_lock).lock_owned() => serial,
-        };
+        let _open_serial = cancellation
+            .lock_gate(&self.open_lock, "workspace open (queued)")
+            .await?;
         // Waiting for the lock is not this open's progress; holding it is.
         work.step();
         let root = root_binding::canonical_root(PathBuf::from(&params.root_dir).as_path())
@@ -907,22 +904,11 @@ impl EngineService {
                 let local_state_ready = local_state.ready;
                 *lock(&open.local_state) = Some(local_state);
                 if let Some(author_json) = capture_author_json.clone() {
-                    let _apply = tokio::select! {
-                        biased;
-                        () = cancellation.token.cancelled() => {
-                            return Err(cancellation.interruption(
-                                "workspace open (capture author)"
-                            ));
-                        }
-                        guard = Arc::clone(&open.capture_apply_gate).lock_owned() => guard,
-                    };
+                    let _apply = cancellation
+                        .lock_gate(&open.capture_apply_gate, "workspace open (capture author)")
+                        .await?;
                     let capture = lock(&open.capture);
-                    let driver = capture.as_ref().ok_or_else(|| {
-                        WireError::new(
-                            ErrorCode::WorkspaceUnavailable,
-                            "capture driver unavailable",
-                        )
-                    })?;
+                    let driver = capture.as_ref().ok_or_else(capture_unavailable)?;
                     driver.set_author_json(author_json);
                 }
                 if params.abandon_ordinary_pull

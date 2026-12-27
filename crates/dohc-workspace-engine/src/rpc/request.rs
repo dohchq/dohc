@@ -73,6 +73,19 @@ impl OperationCancellation {
         }
     }
 
+    /// If both are ready, honor cancellation before taking the gate.
+    pub(super) async fn lock_gate(
+        &self,
+        gate: &Arc<tokio::sync::Mutex<()>>,
+        operation: &str,
+    ) -> Result<tokio::sync::OwnedMutexGuard<()>, WireError> {
+        tokio::select! {
+            biased;
+            () = self.token.cancelled() => Err(self.interruption(operation)),
+            guard = Arc::clone(gate).lock_owned() => Ok(guard),
+        }
+    }
+
     /// Check the request directly in case the cancellation bridge hasn't run yet.
     pub(super) fn check_read(&self, ctx: &RequestContext, what: &str) -> Result<(), WireError> {
         if ctx.cancel.is_cancelled() {

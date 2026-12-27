@@ -132,13 +132,9 @@ impl EngineService {
         let cancellation = OperationCancellation::new(ctx);
         // The scan, a switch and a pull wait, so the bytes read here are the
         // ones recorded, in the version the folder shows.
-        let _capture = tokio::select! {
-            biased;
-            () = cancellation.token.cancelled() => {
-                return Err(cancellation.interruption("files.trackLarge (queued)"));
-            }
-            guard = Arc::clone(&open.capture_apply_gate).lock_owned() => guard,
-        };
+        let _capture = cancellation
+            .lock_gate(&open.capture_apply_gate, "files.trackLarge (queued)")
+            .await?;
         let (enabled, tracked) = open
             .actor
             .large_files(open.workspace_id.clone())
