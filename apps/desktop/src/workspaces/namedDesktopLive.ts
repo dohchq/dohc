@@ -440,25 +440,23 @@ export function createNamedDesktopLiveCapture(options: {
 }
 
 /** One readiness subscription, driven by the relay's existing live-host signal. */
-export async function waitForNamedDesktopAdmission(options: {
+async function waitForNamedDesktopAdmission(options: {
   relayUrl: string;
   token: string;
   shareId: string;
   path: string;
   signal: AbortSignal;
-  fetch?: typeof fetch;
+  fetch: typeof fetch;
 }): Promise<boolean> {
-  const response = await (options.fetch ?? relayApiFetch())(
-    new URL("/sync/live/desktop-ready", options.relayUrl),
-    {
-      method: "POST",
-      redirect: "error",
-      cache: "no-store",
-      signal: options.signal,
-      headers: { authorization: `Bearer ${options.token}`, "content-type": "application/json" },
-      body: JSON.stringify({ shareId: options.shareId, path: options.path }),
-    },
-  );
+  const request = options.fetch;
+  const response = await request(new URL("/sync/live/desktop-ready", options.relayUrl), {
+    method: "POST",
+    redirect: "error",
+    cache: "no-store",
+    signal: options.signal,
+    headers: { authorization: `Bearer ${options.token}`, "content-type": "application/json" },
+    body: JSON.stringify({ shareId: options.shareId, path: options.path }),
+  });
   const reader = response.body?.getReader();
   try {
     if (
