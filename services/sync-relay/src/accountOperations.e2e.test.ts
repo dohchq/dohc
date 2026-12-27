@@ -1,4 +1,3 @@
-import { randomBytes } from "node:crypto";
 import { mkdir, writeFile } from "node:fs/promises";
 import { join } from "node:path";
 import { afterEach, expect, it } from "vitest";
@@ -8,7 +7,6 @@ import {
   VersionedLiveAdapter,
   type JsonValue,
 } from "@dohc/workspace-engine-client";
-import { createEngineClient } from "@dohc/workspace-engine-client/daemon";
 import {
   readChat,
   readThreadDispatchState,
@@ -34,13 +32,10 @@ import { deriveAutomationReplicaBearer } from "./automationReplicaCredential";
 import type { AutomationReplica } from "./automationReplicas";
 import { createSyncRelayHandler } from "./server";
 import { startServerCopies, type ServerCopies } from "./serverCopies";
-import {
-  ServiceOrdinaryReplication,
-  type ServiceOrdinaryReplicationConfig,
-} from "./serviceOrdinaryReplication";
 import type { StorageContext } from "./storage/context";
 import { closeTestStorages, resolveTestActor, tempRoot, testStorage } from "./testing";
 import { startAutomationRelay } from "./testing/automationRelay";
+import { createComputerFixture } from "./testing/relayComputer";
 
 const engine = requireEngineBinaryOrSkip();
 const WORKSPACE = "workspace-trip";
@@ -71,101 +66,12 @@ const resolveAccountSession: ResolveAccountSession = async (request) => {
   };
 };
 
-async function computer(input: {
-  root: string;
-  relayUrl: string;
-  bearerToken: string;
-  identity: ServiceOrdinaryReplicationConfig["identity"];
-}) {
-  await mkdir(input.root, { recursive: true });
-  const client = await createEngineClient({
-    command: engine.require(),
-    authToken: randomBytes(32).toString("base64url"),
-    protocolVersion: 2,
-    capabilities: ["blobs"],
-    connectTimeoutMs: DEADLINE_MS,
-  });
-  let requestId = 0;
-  const nextRequestId = () => ++requestId;
-  const request = async (
-    method: string,
-    params: { [key: string]: JsonValue },
-    workspace?: string,
-  ) =>
-    (
-      await client.sendRequest({
-        id: nextRequestId(),
-        method,
-        params,
-        ...(workspace ? { workspace } : {}),
-        deadlineMs: DEADLINE_MS,
-      })
-    ).result as { [key: string]: JsonValue };
-  const opened = await request("workspace.open", {
-    rootDir: input.root,
-    workspaceId: WORKSPACE,
-    captureMode: "none",
-    reconcileCollections: true,
-    relay: {
-      baseUrl: input.relayUrl,
-      bearerToken: input.bearerToken,
-      allowInsecureLoopbackForTests: true,
-    },
-  });
-  const workspace = opened.workspace as string;
-  await request("versions.ensureMain", { workspaceId: WORKSPACE }, workspace);
-  const lifetime = new AbortController();
-  const replication = new ServiceOrdinaryReplication(
-    {
-      client,
-      workspace,
-      workspaceId: WORKSPACE,
-      nextRequestId,
-      deadlineMs: DEADLINE_MS,
-      signal: lifetime.signal,
-      assertCurrent: () => undefined,
-    },
-    {
-      relay: { baseUrl: "https://relay.example.test", bearerToken: input.bearerToken },
-      identity: input.identity,
-      maxPagesPerPull: 8,
-    },
-  );
-  let closed = false;
-  const close = async () => {
-    if (closed) return;
-    closed = true;
-    lifetime.abort();
-    await request("workspace.close", {}, workspace).catch(() => undefined);
-    client.close();
-    await client.waitForExit();
-  };
-  cleanup.push(close);
-  let holdsWork = true;
-  return {
-    client,
-    workspace,
-    lifetime: lifetime.signal,
-    /** What the engine said of the last page it pulled. */
-    holdsWork: () => holdsWork,
-    request,
-    nextRequestId,
-    async push(): Promise<number> {
-      let pushed = 0;
-      for (let more = true; more;) {
-        const page = await replication.push();
-        pushed += page.pushed;
-        more = page.hasMore;
-      }
-      return pushed;
-    },
-    async sync(): Promise<void> {
-      await this.push();
-      for (let more = true; more;)
-        more = (await replication.pull(undefined, (page) => (holdsWork = page.holdsWork))).hasMore;
-    },
-  };
-}
+const computer = createComputerFixture({
+  engine,
+  workspaceId: WORKSPACE,
+  deadlineMs: DEADLINE_MS,
+  cleanup,
+});
 
 function engineChats(client: AutomationReplica["client"], workspace: string): ChatsHost {
   const files = new VersionedLiveAdapter(client, workspace, { workspaceId: WORKSPACE });
@@ -258,7 +164,9 @@ async function relayAndOwner(
       copy.workspace,
     );
     const sync = () => {
-      const run = lane.then(() => copy.sync());
+      const run = lane.then(async () => {
+        await copy.sync();
+      });
       lane = run.catch(() => undefined);
       return run;
     };
