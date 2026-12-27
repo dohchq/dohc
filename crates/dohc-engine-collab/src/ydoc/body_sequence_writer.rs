@@ -498,11 +498,7 @@ impl Weight {
     }
 
     pub(super) fn with_room_for_a_kept_source(mut self, markdown: &str) -> Self {
-        let keys = [
-            MARKDOWN_SOURCE_META_KEY,
-            MARKDOWN_SOURCE_SHA_META_KEY,
-            MARKDOWN_SOURCE_PROJECTION_SHA_META_KEY,
-        ];
+        let keys = MARKDOWN_WITNESS_KEYS;
         self.structs += keys.len();
         self.root_entries += keys.len();
         self.values += keys.len();

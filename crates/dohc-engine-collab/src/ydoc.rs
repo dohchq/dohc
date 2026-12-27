@@ -94,16 +94,37 @@ const MARKDOWN_SOURCE_SHA_META_KEY: &str = "dohcMarkdownSourceSha256";
 const MARKDOWN_SOURCE_PROJECTION_SHA_META_KEY: &str = "dohcMarkdownSourceProjectionSha256";
 pub(crate) const MARKDOWN_SOURCE_READER_META_KEY: &str = "dohcMarkdownSourceReader";
 
-pub(crate) fn reader_source_meta_key(key: &str) -> bool {
+const MARKDOWN_WITNESS_KEYS: [&str; 3] = [
+    MARKDOWN_SOURCE_META_KEY,
+    MARKDOWN_SOURCE_SHA_META_KEY,
+    MARKDOWN_SOURCE_PROJECTION_SHA_META_KEY,
+];
+
+fn markdown_source_keys() -> impl Iterator<Item = &'static str> {
+    MARKDOWN_WITNESS_KEYS
+        .into_iter()
+        .chain([MARKDOWN_SOURCE_READER_META_KEY])
+}
+
+fn marked_format_two(reading: &impl ReadTxn) -> bool {
     matches!(
-        key,
-        MARKDOWN_SOURCE_META_KEY
-            | MARKDOWN_SOURCE_SHA_META_KEY
-            | MARKDOWN_SOURCE_PROJECTION_SHA_META_KEY
-            | MARKDOWN_SOURCE_READER_META_KEY
-            | FRONTMATTER_SOURCE_META_KEY
-            | MARKDOWN_CRLF_META_KEY
-    ) || key.starts_with(FRONTMATTER_SOURCE_ITEM_META_PREFIX)
+        reading
+            .get_map(ROOT_META)
+            .and_then(|meta| body_sequence::stored_under(&meta, "schemaVersion")),
+        Some(Any::Number(2.0))
+    )
+}
+
+fn clear_source_keys(meta: &MapRef, txn: &mut yrs::TransactionMut<'_>) {
+    for key in markdown_source_keys() {
+        meta.remove(txn, key);
+    }
+}
+
+pub(crate) fn reader_source_meta_key(key: &str) -> bool {
+    markdown_source_keys().any(|source| key == source)
+        || matches!(key, FRONTMATTER_SOURCE_META_KEY | MARKDOWN_CRLF_META_KEY)
+        || key.starts_with(FRONTMATTER_SOURCE_ITEM_META_PREFIX)
 }
 /// The rich-document body: a ProseMirror `XmlFragment`.
 pub const ROOT_BODY: &str = "body";
@@ -705,13 +726,10 @@ impl Ydoc {
     /// The rich-document schema version this note is written in: 2 for a
     /// note whose body is one sequence (format 2), otherwise 1.
     pub fn note_schema_version(&self) -> u8 {
-        let reading = self.doc.transact();
-        let marked = reading
-            .get_map(ROOT_META)
-            .and_then(|meta| body_sequence::stored_under(&meta, "schemaVersion"));
-        match marked {
-            Some(Any::Number(2.0)) => 2,
-            _ => 1,
+        if marked_format_two(&self.doc.transact()) {
+            2
+        } else {
+            1
         }
     }
 
@@ -745,15 +763,13 @@ impl Ydoc {
 
     pub(crate) fn reads_as_format_two(&self) -> bool {
         let reading = self.doc.transact();
-        let marked = reading
-            .get_map(ROOT_META)
-            .and_then(|meta| body_sequence::stored_under(&meta, "schemaVersion"));
+        let marked = marked_format_two(&reading);
         let holds = |root: Option<&yrs::branch::Branch>| {
             root.is_some_and(yrs::branch::Branch::holds_unkeyed_item)
         };
         let sequence = reading.get_text(ROOT_SEQUENCE);
         let body = reading.get_xml_fragment(ROOT_BODY);
-        matches!(marked, Some(Any::Number(2.0)))
+        marked
             && (holds(sequence.as_ref().map(AsRef::as_ref))
                 || !holds(body.as_ref().map(AsRef::as_ref)))
     }
@@ -781,11 +797,7 @@ impl Ydoc {
     }
 
     fn body_sequence_roots(&self) -> Option<(yrs::TextRef, MapRef)> {
-        let meta = self.doc.get_or_insert_map(ROOT_META);
-        let reading = self.doc.transact();
-        let version = body_sequence::stored_under(&meta, "schemaVersion");
-        drop(reading);
-        if !matches!(version, Some(Any::Number(2.0))) {
+        if self.note_schema_version() != 2 {
             return None;
         }
         let sequence = self.doc.get_or_insert_text(ROOT_SEQUENCE);
@@ -903,13 +915,9 @@ impl Ydoc {
     pub fn has_markdown_witness(&self) -> bool {
         let meta = self.doc.get_or_insert_map(ROOT_META);
         let txn = self.doc.transact();
-        [
-            MARKDOWN_SOURCE_META_KEY,
-            MARKDOWN_SOURCE_SHA_META_KEY,
-            MARKDOWN_SOURCE_PROJECTION_SHA_META_KEY,
-        ]
-        .iter()
-        .any(|key| meta.get(&txn, key).is_some())
+        MARKDOWN_WITNESS_KEYS
+            .iter()
+            .any(|key| meta.get(&txn, key).is_some())
     }
 
     /// Resolve exact Markdown only after its lightweight projection witness
@@ -1176,22 +1184,18 @@ impl Ydoc {
                 }
             }
         }
-        let source_fields = [
-            MARKDOWN_SOURCE_META_KEY,
-            MARKDOWN_SOURCE_SHA_META_KEY,
-            MARKDOWN_SOURCE_PROJECTION_SHA_META_KEY,
-        ]
-        .iter()
-        .filter(|key| meta.contains_key(&txn, key))
-        .count();
-        if source_fields != 0 && source_fields != 3 {
+        let source_fields = MARKDOWN_WITNESS_KEYS
+            .iter()
+            .filter(|key| meta.contains_key(&txn, key))
+            .count();
+        if source_fields != 0 && source_fields != MARKDOWN_WITNESS_KEYS.len() {
             return Err(invalid());
         }
         drop(txn);
         // A well-formed source the engine cannot prove equivalent is not
         // refused: every projection drops it, as it drops a stale one, so the
         // engine never writes those bytes.
-        if source_fields == 3 {
+        if source_fields == MARKDOWN_WITNESS_KEYS.len() {
             let reference = self.markdown_source_reference().ok_or_else(invalid)?;
             let source = self.markdown_source(&reference).ok_or_else(invalid)?;
             if source.len() > crate::limits::MAX_PUBLIC_MARKDOWN_BYTES
@@ -1895,14 +1899,7 @@ impl Ydoc {
         let meta = candidate.doc.get_or_insert_map(ROOT_META);
         let txn = candidate.doc.transact();
         if (epoch.is_none() && meta.contains_key(&txn, LINEAGE_EPOCH_META_KEY))
-            || [
-                MARKDOWN_SOURCE_META_KEY,
-                MARKDOWN_SOURCE_SHA_META_KEY,
-                MARKDOWN_SOURCE_PROJECTION_SHA_META_KEY,
-                MARKDOWN_SOURCE_READER_META_KEY,
-            ]
-            .iter()
-            .any(|key| meta.contains_key(&txn, key))
+            || markdown_source_keys().any(|key| meta.contains_key(&txn, key))
         {
             return Err(CollabError::MarkdownNotRepresentable);
         }
@@ -2114,14 +2111,7 @@ impl Ydoc {
                         meta.insert(txn, "schemaVersion", Any::Number(1.0));
                     }
                     if file_fold {
-                        for key in [
-                            MARKDOWN_SOURCE_META_KEY,
-                            MARKDOWN_SOURCE_SHA_META_KEY,
-                            MARKDOWN_SOURCE_PROJECTION_SHA_META_KEY,
-                            MARKDOWN_SOURCE_READER_META_KEY,
-                        ] {
-                            meta.remove(txn, key);
-                        }
+                        clear_source_keys(&meta, txn);
                     }
                     if uses_crlf {
                         meta.insert(txn, MARKDOWN_CRLF_META_KEY, true);
@@ -2345,7 +2335,7 @@ impl Ydoc {
             .ok_or(CollabError::FrontmatterEditRefused)?
             .insert(key.to_owned(), value.clone());
         self.validate_frontmatter_edit(&current, &[key], Some(markdown))?;
-        self.stage_source_preserving_edit_bounded(markdown, None, true, true, |staged| {
+        self.stage_source_preserving_edit_bounded(markdown, None, true, |staged| {
             let _ = staged.write_frontmatter_value(key, &value);
             Ok(())
         })
@@ -2377,14 +2367,7 @@ impl Ydoc {
     pub fn clear_markdown_source_witness(&self) -> Vec<u8> {
         let meta = self.doc.get_or_insert_map(ROOT_META);
         self.with_delta(|txn| {
-            for key in [
-                MARKDOWN_SOURCE_META_KEY,
-                MARKDOWN_SOURCE_SHA_META_KEY,
-                MARKDOWN_SOURCE_PROJECTION_SHA_META_KEY,
-                MARKDOWN_SOURCE_READER_META_KEY,
-            ] {
-                meta.remove(txn, key);
-            }
+            clear_source_keys(&meta, txn);
         })
     }
 
@@ -2399,7 +2382,6 @@ impl Ydoc {
         self.stage_source_preserving_edit_bounded(
             source,
             Some(crate::limits::MAX_YDOC_UPDATE_BYTES * 3),
-            true,
             true,
             |staged| {
                 staged.doc.get_or_insert_map(ROOT_META).remove(
@@ -2471,12 +2453,7 @@ impl Ydoc {
         let target = staged.doc.get_or_insert_map(ROOT_META);
         {
             let mut txn = staged.doc.transact_mut();
-            for key in [
-                MARKDOWN_SOURCE_META_KEY,
-                MARKDOWN_SOURCE_SHA_META_KEY,
-                MARKDOWN_SOURCE_PROJECTION_SHA_META_KEY,
-                MARKDOWN_SOURCE_READER_META_KEY,
-            ] {
+            for key in markdown_source_keys() {
                 match source.get(&source_txn, key) {
                     Some(Out::Any(value)) => {
                         target.insert(&mut txn, key, value);
@@ -2617,14 +2594,13 @@ impl Ydoc {
         markdown: &str,
         edit: impl FnOnce(&Ydoc) -> Result<(), CollabError>,
     ) -> Result<Vec<u8>, CollabError> {
-        self.stage_source_preserving_edit_bounded(markdown, None, true, false, edit)
+        self.stage_source_preserving_edit_bounded(markdown, None, false, edit)
     }
 
     fn stage_source_preserving_edit_bounded(
         &self,
         markdown: &str,
         budget: Option<usize>,
-        retain_matching_source: bool,
         reader_edit: bool,
         edit: impl FnOnce(&Ydoc) -> Result<(), CollabError>,
     ) -> Result<Vec<u8>, CollabError> {
@@ -2632,7 +2608,7 @@ impl Ydoc {
             Ydoc::wire(),
             markdown,
             budget,
-            retain_matching_source,
+            true,
             reader_edit,
             edit,
         )
@@ -2705,14 +2681,7 @@ impl Ydoc {
         if !retain_matching_source && projection == markdown {
             let meta = staged.doc.get_or_insert_map(ROOT_META);
             let mut txn = staged.doc.transact_mut();
-            for key in [
-                MARKDOWN_SOURCE_META_KEY,
-                MARKDOWN_SOURCE_SHA_META_KEY,
-                MARKDOWN_SOURCE_PROJECTION_SHA_META_KEY,
-                MARKDOWN_SOURCE_READER_META_KEY,
-            ] {
-                meta.remove(&mut txn, key);
-            }
+            clear_source_keys(&meta, &mut txn);
         } else {
             staged.record_markdown_source_reference(markdown, &projection);
         }
