@@ -182,6 +182,9 @@ export const canvasWords = {
   checkPlacement:
     "dohc could not confirm a new widget’s position. Check Arrange widgets before adding it again.",
   add: "Add widget",
+  addToCanvas: "Add to canvas",
+  recordPlacement: "Edits appear in the list too. Access stays the same.",
+  recordOnCanvas: (title: string) => `On “${title}”`,
   onCanvas: "On this canvas",
   widgetAdded: (name: string, title: string) => `Added “${name}” to “${title}”.`,
   widgetRemoved: (name: string, title: string) => `Removed “${name}” from “${title}”.`,
