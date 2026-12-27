@@ -305,6 +305,7 @@ const REQUIRED_COLUMNS: &[(&str, &str)] = &[
     ("automation_subscriptions", "removed_after_order"),
     ("automation_subscriptions", "direct_added_since_ms"),
     ("automation_subscriptions", "legacy_through_order"),
+    ("automation_group_state", "window_start_ms"),
 ];
 
 /// How an existing file was classified by the fingerprint fence.
