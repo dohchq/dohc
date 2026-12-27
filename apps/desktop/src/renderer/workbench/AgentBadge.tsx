@@ -25,7 +25,6 @@ export function AgentSettingsProvider(props: {
 type AgentAuthor = {
   authorDisplayName: string;
   authorOwnerDisplayName?: string;
-  authorUserId?: string;
   authorReported?: ChatReportedAgentRecord;
   // Your agent's run records its id. A name an agent gives itself never makes it yours.
   authorAgentId?: string;
@@ -39,9 +38,6 @@ export function AgentBadge(props: {
   // The agent's token where its avatar shows, so the glyph takes the avatar's hue.
   // Its `self` says the message is your person's, which a name alone never proves.
   presentation?: ActorPresentation;
-  // Whether the agent gave the name shown. Left out, "Agent" is dohc's word
-  // for an agent that gave none, since a chat post stores the two alike.
-  named?: boolean;
   // What shows in place of the agent glyph, such as the agent's face, which
   // then says whose agent it is on hover or focus.
   children?: ReactNode;
@@ -79,9 +75,7 @@ export function AgentBadge(props: {
   // A plug card says "(as reported)" once: on the reported line when it has
   // one, else on a name the agent gave.
   const nameAsReported =
-    Boolean(plug) &&
-    !reported &&
-    (props.named ?? author.authorDisplayName !== agentCardWords.unnamed);
+    Boolean(plug) && !reported && author.authorDisplayName !== agentCardWords.unnamed;
   return (
     <PeekCard
       openOnClick={!colorTrigger}

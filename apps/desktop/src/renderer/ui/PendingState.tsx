@@ -1,5 +1,4 @@
 import { Clock, LoaderCircle } from "lucide-react";
-import { usePendingPhase } from "./useShownAfter";
 
 const LAYOUT = {
   list: "",
@@ -28,9 +27,8 @@ export function LoadingBar({ label, testId }: { label: string; testId?: string }
   );
 }
 
-export function PendingState(props: PendingStateProps) {
-  const phase = usePendingPhase(props.stalled !== undefined);
-  return <PendingStateAt {...props} phase={phase === "quiet" ? "shown" : phase} />;
+export function PendingState(props: PendingStateProps & { stalled?: never }) {
+  return <PendingStateAt {...props} phase="shown" />;
 }
 
 export function PendingStateAt(props: PendingStateProps & { phase: "shown" | "slow" | "stalled" }) {

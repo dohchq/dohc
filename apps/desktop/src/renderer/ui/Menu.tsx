@@ -332,7 +332,6 @@ export function Menu(props: {
       );
     };
     computePlace();
-    const onResize = () => computePlace();
     const onScroll = (event: Event) => {
       if (event.target instanceof Node && list.current?.contains(event.target)) return;
       if (at) {
@@ -353,10 +352,10 @@ export function Menu(props: {
       }
       computePlace();
     };
-    window.addEventListener("resize", onResize);
+    window.addEventListener("resize", computePlace);
     document.addEventListener("scroll", onScroll, true);
     return () => {
-      window.removeEventListener("resize", onResize);
+      window.removeEventListener("resize", computePlace);
       document.removeEventListener("scroll", onScroll, true);
       focusedOnOpen.current = false;
       setPlace(null);
