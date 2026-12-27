@@ -532,6 +532,8 @@ it("retires an open field on a failed read and shows only its draft when the wor
   expect((await h.editor.submit(visit, "Late")).kind).toBe("stale");
   h.hidden.add("w1");
   h.stack.refresh();
+  expect(h.stack.state()).toMatchObject({ kind: "rest", list: "checking", recovery: [] });
+  await h.lists([1]);
   expect(h.stack.state()).toMatchObject({ kind: "rest", recovery: [id(1)] });
   expect(h.records()).toEqual([]);
 });
@@ -728,13 +730,17 @@ it("isn't clear while the phone holds an answer from an earlier visit, whatever 
 
 it("isn't clear while a listed question's workspace isn't one the phone shows", async () => {
   const h = harness([1]);
+  const draft = { selection: null, otherText: "On Sunday" };
+  h.drafts.set(id(1), draft);
   h.hidden.add("w1");
   await h.lists([1]);
-  expect(h.top()).toMatchObject({ kind: "rest", list: "checking" });
+  expect(h.top()).toMatchObject({ kind: "rest", list: "checking", recovery: [] });
+  h.stack.discard(id(1), draft);
+  expect(h.drafts.get(id(1))).toBe(draft);
   expect(h.unplaced()).toBe(1);
   // The workspace list agreed with nothing by the next one, so it says it couldn't check.
   await h.lists([1]);
-  expect(h.top()).toMatchObject({ list: "failed" });
+  expect(h.top()).toMatchObject({ list: "failed", recovery: [id(1)] });
   h.hidden.clear();
   h.stack.refresh();
   await h.flush();

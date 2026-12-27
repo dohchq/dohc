@@ -337,9 +337,12 @@ export function createDecisionStack(options: {
       if (drafts.damaged(id)) return true;
       if (checkingDrafts) return false;
       const target = met.get(id);
-      if (!target || !listed.has(id) || done.has(id) || !shows(target.workspaceId)) return true;
+      if (!listed.has(id) || done.has(id) || held === "failed") return true;
+      // Give the workspace list the same chance to catch up as the question stack does.
+      if (!target || !shows(target.workspaceId))
+        return !now.confirmed || unplaced?.first !== now.asOf;
       const standing = judge(target);
-      return held !== "known" || (standing !== "open" && standing !== "reading");
+      return standing !== "open" && standing !== "reading";
     });
     const editor = options.editor();
     if (question) {

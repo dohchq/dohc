@@ -115,7 +115,7 @@ export function NoticeAnswer({
   const linked = useMemo(() => (stacked && body ? linkedQuestion(body) : null), [stacked, body]);
   const pollDraftKey = stackedAs ?? (open ? `notice:${editing}:${question.id}` : undefined);
   // Text left when another answer won, or before its question was read again.
-  const fieldless = !open || (polls && choices.blocked);
+  const fieldless = !open || (polls && choices.blocked && decision.state.kind !== "open");
   const left = stacked && fieldless && answer.marks.length === 0 ? answer.draft().trim() : "";
   const cancelPoll = () => {
     if (pollDraftKey) drafts?.clear(pollDraftKey);
