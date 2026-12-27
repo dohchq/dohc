@@ -1374,6 +1374,12 @@ mod tests {
                 .unwrap();
             self.feed.changes_since(Some(cursor))
         }
+        fn observe_paths(&self, paths: &[&str]) -> bool {
+            let paths: Vec<_> = paths.iter().map(|path| (*path).to_owned()).collect();
+            self.scanner
+                .observe_paths(self.root.path(), &paths, &CancellationToken::new())
+                .unwrap()
+        }
         fn cursor(&self) -> ObservationCursor {
             self.feed.changes_since(None).cursor
         }
@@ -1605,15 +1611,7 @@ mod tests {
         // In-place edit on a nested tracked file uses the scoped path.
         let cursor = f.cursor();
         f.write("notes/a.md", "a2-longer");
-        assert!(
-            f.scanner
-                .observe_paths(
-                    f.root.path(),
-                    &["notes/a.md".to_owned()],
-                    &CancellationToken::new(),
-                )
-                .unwrap()
-        );
+        assert!(f.observe_paths(&["notes/a.md"]));
         assert_eq!(
             f.feed.changes_since(Some(&cursor)).facts,
             vec![fact("notes/a.md", FileChangeKind::Changed)]
@@ -1624,15 +1622,7 @@ mod tests {
         // Present single-link ignored file under `.dohc/chats/*` stays scoped (no full walk).
         let cursor = f.cursor();
         f.write(".dohc/chats/c.json", "{\"n\":1}");
-        assert!(
-            f.scanner
-                .observe_paths(
-                    f.root.path(),
-                    &[".dohc/chats/c.json".to_owned()],
-                    &CancellationToken::new(),
-                )
-                .unwrap()
-        );
+        assert!(f.observe_paths(&[".dohc/chats/c.json"]));
         assert!(f.feed.changes_since(Some(&cursor)).facts.is_empty());
         assert_eq!(f.feed.full_observation_count(), full_after_baseline);
 
@@ -1660,15 +1650,7 @@ mod tests {
             f.write("notes/a.md", "a3-unhinted-change");
         }
         f.write("notes/b.md", "b2-changed");
-        assert!(
-            f.scanner
-                .observe_paths(
-                    f.root.path(),
-                    &["notes/b.md.tmp".to_owned(), "notes/b.md".to_owned()],
-                    &CancellationToken::new(),
-                )
-                .unwrap()
-        );
+        assert!(f.observe_paths(&["notes/b.md.tmp", "notes/b.md"]));
         assert_eq!(
             f.feed.changes_since(Some(&cursor)).facts,
             vec![
@@ -1687,15 +1669,7 @@ mod tests {
         let cursor = f.cursor();
         std::fs::remove_dir_all(f.root.path().join("case_dir")).unwrap();
         let folder_hint = if FOLDS { "CASE_DIR" } else { "case_dir" };
-        assert!(
-            f.scanner
-                .observe_paths(
-                    f.root.path(),
-                    &[folder_hint.to_owned()],
-                    &CancellationToken::new(),
-                )
-                .unwrap()
-        );
+        assert!(f.observe_paths(&[folder_hint]));
         assert!(f.feed.full_observation_count() > full_before_dir);
         assert!(
             f.feed
@@ -1724,15 +1698,7 @@ mod tests {
         let full_after_incomplete = f.feed.full_observation_count();
         let scoped_after_incomplete = f.feed.scoped_observation_count();
         f.write("notes/a.md", "a4-after-incomplete");
-        assert!(
-            f.scanner
-                .observe_paths(
-                    f.root.path(),
-                    &["notes/a.md".to_owned()],
-                    &CancellationToken::new(),
-                )
-                .unwrap()
-        );
+        assert!(f.observe_paths(&["notes/a.md"]));
         assert_eq!(
             f.feed.full_observation_count(),
             full_after_incomplete + 1,
@@ -1741,15 +1707,7 @@ mod tests {
         assert_eq!(f.feed.scoped_observation_count(), scoped_after_incomplete);
         // After the clean full walk recovers, scoped observation engages again.
         f.write("notes/a.md", "a5-recovered-scoped");
-        assert!(
-            f.scanner
-                .observe_paths(
-                    f.root.path(),
-                    &["notes/a.md".to_owned()],
-                    &CancellationToken::new(),
-                )
-                .unwrap()
-        );
+        assert!(f.observe_paths(&["notes/a.md"]));
         assert_eq!(f.feed.full_observation_count(), full_after_incomplete + 1);
         assert_eq!(
             f.feed.scoped_observation_count(),
