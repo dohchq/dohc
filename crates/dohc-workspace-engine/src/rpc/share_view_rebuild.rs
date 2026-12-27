@@ -1854,15 +1854,25 @@ fn write_contents(root: &Path, manifest: &RebuildManifest) -> Result<(), Halt> {
     if !shown.is_empty() {
         text.push_str("\n| Saved as | Was at | Why |\n| --- | --- | --- |\n");
     }
+    // A path or chat title can contain a pipe or line break. Escape backslashes
+    // first so a literal backslash cannot cancel the escape before a pipe.
+    let cell = |value: &str| {
+        value
+            .replace('\\', "\\\\")
+            .replace('|', "\\|")
+            .replace(['\r', '\n'], " ")
+    };
     for item in shown {
-        let why = if item.found == Some(false) {
-            format!("{} It wasn't found.", item.reason)
+        let missing = if item.found == Some(false) {
+            " It wasn't found."
         } else {
-            item.reason.clone()
+            ""
         };
         text.push_str(&format!(
-            "| {} | {} | {} |\n",
-            item.destination, item.path, why
+            "| {} | {} | {}{missing} |\n",
+            cell(&item.destination),
+            cell(&item.path),
+            item.reason
         ));
     }
     if !plan.undone.is_empty() {
