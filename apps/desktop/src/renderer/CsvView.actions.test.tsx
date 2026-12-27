@@ -4,39 +4,18 @@ import userEvent from "@testing-library/user-event";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { DohcDesktopBridge } from "../ipc/bridgeContract";
 import { CsvView } from "./CsvView";
-import { documentVersionKey } from "./documentVersionKey";
+import { localFileProps } from "./sharedLocalDocument.testSupport";
 import { resetOrphanedDrafts } from "./orphanedDrafts";
-import {
-  acquireSharedLocalDocument,
-  resetSharedLocalDocumentsForTests,
-} from "./sharedLocalDocument";
+import { type SharedLocalDocument, resetSharedLocalDocumentsForTests } from "./sharedLocalDocument";
 const importToDatabase = vi.fn<DohcDesktopBridge["importToDatabase"]>();
 const writeWorkspaceText = vi.fn<DohcDesktopBridge["writeWorkspaceText"]>();
 const releases: Array<() => void> = [];
-const buffers: Array<ReturnType<typeof acquireSharedLocalDocument>["buffer"]> = [];
+const buffers: SharedLocalDocument[] = [];
 
 function csvFile(workspaceId: string, path: string, body: string) {
-  const { buffer, release } = acquireSharedLocalDocument(
-    documentVersionKey(workspaceId, path, undefined),
-  );
-  releases.push(release);
-  buffers.push(buffer);
-  const contentReadTicket = buffer.beginRead();
-  const contentHash = `${path}-hash`;
-  buffer.initializeRead(body, contentHash, contentReadTicket);
-  return {
-    workspaceId,
-    path,
-    body,
-    contentHash,
-    contentReadTicket,
-    contentRequestId: 1,
-    latestContentRequestId: 1,
-    switchReadPending: false,
-    switchUnresyncedRef: { current: false },
-    refreshAfterConflict: vi.fn(),
-    localBuffer: buffer,
-  };
+  const file = localFileProps(releases, workspaceId, path, body);
+  buffers.push(file.localBuffer);
+  return file;
 }
 
 describe("CSV view actions", () => {

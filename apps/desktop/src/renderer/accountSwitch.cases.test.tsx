@@ -536,15 +536,12 @@ describe("when main doesn't say at start who is signed in", () => {
   ])(
     "and %s, a list on this computer opens and takes typing, which is the account's found later",
     async (_, status) => {
-      const { main } = await (async () => {
-        const main = listMain("here"),
-          shell = listShell();
-        main.status = status;
-        openListWindow(shell, listPlace(shell));
-        expect(onScreen()).toContain("waiting for the account");
-        await waitFor(() => expect(onScreen()).toContain("Bea"), { timeout: 5000 });
-        return { main };
-      })();
+      const main = listMain("here");
+      const shell = listShell();
+      main.status = status;
+      openListWindow(shell, listPlace(shell));
+      expect(onScreen()).toContain("waiting for the account");
+      await waitFor(() => expect(onScreen()).toContain("Bea"), { timeout: 5000 });
       await enterRow("Porto");
       await waitFor(() => expect(names(main)).toEqual(["Porto"]));
       await waitFor(() => expect(hand.editorInput().value).toBe(""));

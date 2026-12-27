@@ -84,33 +84,37 @@ const panel = (name: string, more?: () => Promise<unknown>, text = /./): Typing 
   },
   sent: new RegExp(name),
 });
+const friend = (name: string, id: string): Typing => ({
+  start: async () => {
+    await hand.editCell("Friend");
+    await hand.chooseFriend(name);
+  },
+  shown: () => {
+    expect(hand.cell("Friend").textContent).toMatch(new RegExp(`${name}|${id}`));
+    expect(hand.mark("Friend")).toBe("refused");
+  },
+  sent: new RegExp(`"Friend":"${id}"`),
+});
+const tag = (name: string): Typing => ({
+  start: async () => {
+    await hand.editCell("Tags");
+    await hand.chooseTag(name);
+  },
+  shown: inCell("Tags", name),
+  sent: new RegExp(String.raw`"Tags":\["${name}"\]`),
+});
+const card = (name: string): Typing => ({
+  start: async () => {
+    fireEvent.click(await screen.findByRole("button", { name: "New in Done" }));
+    type(await screen.findByLabelText("Card name"), name);
+  },
+  shown: reads(name),
+  sent: new RegExp(name),
+});
 const kinds: Record<string, Kind> = {
   "text in a cell": { mine: cell("Name", "Lisbon"), other: cell("Name", "Faro") },
   "text its field can't take": { mine: cell("Amount", "many"), other: cell("Amount", "few") },
-  "a relation": {
-    mine: {
-      start: async () => {
-        await hand.editCell("Friend");
-        await hand.chooseFriend("Bea");
-      },
-      shown: () => {
-        expect(hand.cell("Friend").textContent).toMatch(/Bea|c2/);
-        expect(hand.mark("Friend")).toBe("refused");
-      },
-      sent: /"Friend":"c2"/,
-    },
-    other: {
-      start: async () => {
-        await hand.editCell("Friend");
-        await hand.chooseFriend("Alice");
-      },
-      shown: () => {
-        expect(hand.cell("Friend").textContent).toMatch(/Alice|c1/);
-        expect(hand.mark("Friend")).toBe("refused");
-      },
-      sent: /"Friend":"c1"/,
-    },
-  },
+  "a relation": { mine: friend("Bea", "c2"), other: friend("Alice", "c1") },
   "a relation taken away": {
     holds: { Friend: "c2" },
     mine: {
@@ -124,36 +128,9 @@ const kinds: Record<string, Kind> = {
       },
       sent: /"Friend":(null|"")/,
     },
-    other: {
-      start: async () => {
-        await hand.editCell("Friend");
-        await hand.chooseFriend("Alice");
-      },
-      shown: () => {
-        expect(hand.cell("Friend").textContent).toMatch(/Alice|c1/);
-        expect(hand.mark("Friend")).toBe("refused");
-      },
-      sent: /"Friend":"c1"/,
-    },
+    other: friend("Alice", "c1"),
   },
-  "several choices": {
-    mine: {
-      start: async () => {
-        await hand.editCell("Tags");
-        await hand.chooseTag("Blue");
-      },
-      shown: inCell("Tags", "Blue"),
-      sent: /"Tags":\["Blue"\]/,
-    },
-    other: {
-      start: async () => {
-        await hand.editCell("Tags");
-        await hand.chooseTag("Red");
-      },
-      shown: inCell("Tags", "Red"),
-      sent: /"Tags":\["Red"\]/,
-    },
-  },
+  "several choices": { mine: tag("Blue"), other: tag("Red") },
   "a date": {
     mine: cell("Day", "2026-12-05", "Dec 5"),
     other: cell("Day", "2026-12-06", "Dec 6"),
@@ -212,26 +189,7 @@ const kinds: Record<string, Kind> = {
     ),
     other: panel("Faro"),
   },
-  "a board's new card": {
-    draft: true,
-    shows: "board",
-    mine: {
-      start: async () => {
-        fireEvent.click(await screen.findByRole("button", { name: "New in Done" }));
-        type(await screen.findByLabelText("Card name"), "Lisbon");
-      },
-      shown: reads("Lisbon"),
-      sent: /Lisbon/,
-    },
-    other: {
-      start: async () => {
-        fireEvent.click(await screen.findByRole("button", { name: "New in Done" }));
-        type(await screen.findByLabelText("Card name"), "Faro");
-      },
-      shown: reads("Faro"),
-      sent: /Faro/,
-    },
-  },
+  "a board's new card": { draft: true, shows: "board", mine: card("Lisbon"), other: card("Faro") },
 };
 type Place = "here" | "server";
 const cases = Object.keys(kinds).flatMap((kind) =>

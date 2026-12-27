@@ -4,14 +4,12 @@ import { act, cleanup, renderHook, screen, waitFor } from "@testing-library/reac
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { DohcDesktopBridge } from "../ipc/bridgeContract";
 import { deferred } from "../testing/deferred";
-import { advanceReopenKey, documentVersionKey, noteOpenVersion } from "./documentVersionKey";
+import { advanceReopenKey, noteOpenVersion } from "./documentVersionKey";
 import { resetOrphanedDrafts, useOrphanedDrafts } from "./orphanedDrafts";
 import { loadStoredDrafts } from "./orphanedDraftStorage";
 import { draftFilesForTests } from "./orphanedDraftFiles.testHarness";
-import {
-  acquireSharedLocalDocument,
-  resetSharedLocalDocumentsForTests,
-} from "./sharedLocalDocument";
+import { resetSharedLocalDocumentsForTests } from "./sharedLocalDocument";
+import { localFileProps } from "./sharedLocalDocument.testSupport";
 import { useAutosavedTextDraft } from "./useAutosavedTextDraft";
 import { SeenWidgetContext, type SeenWidget } from "./canvas/seen";
 import {
@@ -25,26 +23,7 @@ type WriteResult = Awaited<ReturnType<DohcDesktopBridge["writeWorkspaceText"]>>;
 const releases: Array<() => void> = [];
 
 function documentProps(workspaceId: string, path: string, body: string, reopenKey?: number) {
-  const { buffer, release } = acquireSharedLocalDocument(
-    documentVersionKey(workspaceId, path, reopenKey),
-  );
-  releases.push(release);
-  const contentReadTicket = buffer.beginRead();
-  const contentHash = `${workspaceId}-hash`;
-  buffer.initializeRead(body, contentHash, contentReadTicket);
-  return {
-    workspaceId,
-    path,
-    body,
-    contentHash,
-    contentReadTicket,
-    contentRequestId: 1,
-    latestContentRequestId: 1,
-    switchReadPending: false,
-    switchUnresyncedRef: { current: false },
-    refreshAfterConflict: vi.fn(),
-    localBuffer: buffer,
-  };
+  return localFileProps(releases, workspaceId, path, body, `${workspaceId}-hash`, reopenKey);
 }
 
 let disk = draftFilesForTests();

@@ -9,13 +9,10 @@ import type {
   RetryEngineYDocSaveResult,
 } from "../../ipc/bridgeContract";
 import { deferred } from "../../testing/deferred";
-import { documentVersionKey } from "../documentVersionKey";
+import { localFileProps } from "../sharedLocalDocument.testSupport";
 import { resetOrphanedDrafts } from "../orphanedDrafts";
 import { draftFilesForTests } from "../orphanedDraftFiles.testHarness";
-import {
-  acquireSharedLocalDocument,
-  resetSharedLocalDocumentsForTests,
-} from "../sharedLocalDocument";
+import { resetSharedLocalDocumentsForTests } from "../sharedLocalDocument";
 import { useAutosavedTextDraft } from "../useAutosavedTextDraft";
 import { WorkspaceSyncStatus } from "../workbench/WorkspaceSyncStatus";
 import { ConnectionNotices } from "./connectionNotices";
@@ -67,33 +64,12 @@ function Shell(props: { folderLocked?: boolean }) {
 
 const releases: Array<() => void> = [];
 
-// A plain-text file as FileInspector hands it to its editor.
-function textFile(workspaceId: string, path: string, body: string) {
-  const { buffer, release } = acquireSharedLocalDocument(
-    documentVersionKey(workspaceId, path, undefined),
-  );
-  releases.push(release);
-  const contentReadTicket = buffer.beginRead();
-  const contentHash = `${path}-hash`;
-  buffer.initializeRead(body, contentHash, contentReadTicket);
-  return {
-    workspaceId,
-    path,
-    body,
-    contentHash,
-    contentReadTicket,
-    contentRequestId: 1,
-    latestContentRequestId: 1,
-    switchReadPending: false,
-    switchUnresyncedRef: { current: false },
-    refreshAfterConflict: vi.fn(),
-    localBuffer: buffer,
-  };
-}
-
 // Closes a text file's tab and waits for the write it makes on the way out,
 // so nothing the editor does outlives its test.
-async function closeEditor(editor: { unmount: () => void }, file: ReturnType<typeof textFile>) {
+async function closeEditor(
+  editor: { unmount: () => void },
+  file: ReturnType<typeof localFileProps>,
+) {
   await act(async () => {
     editor.unmount();
     await file.localBuffer.settled();
@@ -283,7 +259,7 @@ describe("document save notices", () => {
         await editor.result.current.saveNow();
       });
     };
-    const note = textFile("ws-1", "notes/keys.txt", "empty");
+    const note = localFileProps(releases, "ws-1", "notes/keys.txt", "empty");
     const editor = renderHook(useAutosavedTextDraft, { initialProps: note });
     await save(editor, `token=${token}`);
     expect(writeWorkspaceText).toHaveBeenLastCalledWith(
@@ -302,7 +278,7 @@ describe("document save notices", () => {
     expect(screen.queryByTestId("workspace-shell-error")).toBeNull();
     await closeEditor(editor, note);
 
-    const env = textFile("ws-1", ".env", "OLD=1");
+    const env = localFileProps(releases, "ws-1", ".env", "OLD=1");
     const envEditor = renderHook(useAutosavedTextDraft, { initialProps: env });
     await save(envEditor, `TOKEN=${token}`);
     expect(writeWorkspaceText).toHaveBeenLastCalledWith(
