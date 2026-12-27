@@ -1399,11 +1399,7 @@ impl EngineService {
     ) -> Result<dohc_engine_runtime::RelayOperationOutcome, WireError> {
         use dohc_engine_runtime::RelayOperationOutcome as Outcome;
         let cancellation = super::request::OperationCancellation::new(ctx);
-        let handles: Vec<WorkspaceHandle> = lock(&self.handles)
-            .iter()
-            .filter(|(_, candidate)| Arc::ptr_eq(candidate, open))
-            .map(|(handle, _)| handle.clone())
-            .collect();
+        let handles = self.handles_for_open(open);
         let registry = Arc::clone(&self.live_applications);
         let sessions = self.sessions.clone();
         let leases = self.leases.scoped(&open.root);

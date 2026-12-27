@@ -1186,6 +1186,7 @@ impl EngineService {
         handle: &WorkspaceHandle,
         open: &OpenWorkspace,
         cursor: IssuedCursor,
+        initialize: impl FnOnce(&mut PendingCursor),
     ) -> Result<Value, WireError> {
         let workspace_id = open.workspace_id.as_str();
         for _ in 0..4 {
@@ -1208,20 +1209,19 @@ impl EngineService {
                     || !issued_as(&issued.cursor, kind)
             });
             let issue = open.cursors_issued[kind as usize].fetch_add(1, Ordering::Relaxed) + 1;
-            pending.insert(
-                token.clone(),
-                PendingCursor {
-                    handle: handle.clone(),
-                    workspace_id: workspace_id.to_owned(),
-                    cursor,
-                    materialization_paths: Vec::new(),
-                    materialized: false,
-                    reconcile_collections: false,
-                    notify_editors: false,
-                    departed_after: None,
-                    issue,
-                },
-            );
+            let mut entry = PendingCursor {
+                handle: handle.clone(),
+                workspace_id: workspace_id.to_owned(),
+                cursor,
+                materialization_paths: Vec::new(),
+                materialized: false,
+                reconcile_collections: false,
+                notify_editors: false,
+                departed_after: None,
+                issue,
+            };
+            initialize(&mut entry);
+            pending.insert(token.clone(), entry);
             return Ok(json!({ "kind": wire_kind, "token": token }));
         }
         Err(WireError::new(
@@ -1471,11 +1471,7 @@ impl EngineService {
         else {
             return (0, Vec::new());
         };
-        let handles: Vec<WorkspaceHandle> = lock(&self.handles)
-            .iter()
-            .filter(|(_, candidate)| Arc::ptr_eq(candidate, open))
-            .map(|(handle, _)| handle.clone())
-            .collect();
+        let handles = self.handles_for_open(open);
         let unclaimed: Vec<(String, DocKey)> = self.sessions.scan(|session_id, session| {
             (handles.contains(&session.workspace)
                 && session.lineage_claim_id.is_none()
@@ -1733,14 +1729,7 @@ impl EngineService {
         // its files are written and its cursor commits: an earlier request may
         // have been dropped, and the parked updates are the debt, which only
         // the editor's resync clears.
-        let notify_editors = !passive
-            && matches!(
-                &outcome,
-                RelayOperationOutcome::Sync(SyncPassOutcome::Complete {
-                    has_more: false,
-                    ..
-                })
-            );
+        let notify_editors = reconcile_at_commit;
         let pending = match &outcome {
             RelayOperationOutcome::Sync(SyncPassOutcome::Complete {
                 pending_cursor: Some(cursor),
@@ -1762,20 +1751,12 @@ impl EngineService {
             materialization_paths = placed.into_iter().map(|placed| placed.change).collect();
         }
         if let Some(cursor) = pending {
-            let issued = self.issue_pending_cursor(&handle, open, cursor)?;
-            let token = issued["token"]
-                .as_str()
-                .ok_or_else(|| WireError::new(ErrorCode::Internal, "invalid issued cursor"))?;
-            {
-                let mut pending = lock(&self.pending_cursors);
-                let entry = pending.get_mut(token).ok_or_else(|| {
-                    WireError::new(ErrorCode::Internal, "issued cursor disappeared")
+            result["pendingCursor"] =
+                self.issue_pending_cursor(&handle, open, cursor, |entry| {
+                    entry.materialization_paths = materialization_paths;
+                    entry.reconcile_collections = reconcile_at_commit;
+                    entry.notify_editors = notify_editors;
                 })?;
-                entry.materialization_paths = materialization_paths;
-                entry.reconcile_collections = reconcile_at_commit;
-                entry.notify_editors = notify_editors;
-            }
-            result["pendingCursor"] = issued;
         } else {
             if notify_editors {
                 self.notify_editors_behind(ctx, open).await;
@@ -1789,11 +1770,7 @@ impl EngineService {
     }
 
     async fn notify_editors_behind(&self, ctx: &RequestContext, open: &Arc<OpenWorkspace>) {
-        let handles: Vec<WorkspaceHandle> = lock(&self.handles)
-            .iter()
-            .filter(|(_, candidate)| Arc::ptr_eq(candidate, open))
-            .map(|(handle, _)| handle.clone())
-            .collect();
+        let handles = self.handles_for_open(open);
         let (session_ids, sessions): (Vec<String>, Vec<(DocKey, String)>) = self
             .sessions
             .scan(|session_id, session| {
@@ -2465,22 +2442,16 @@ impl EngineService {
         };
         let notify_editors = !pass.has_more;
         let pending_cursor = match pass.pending_cursor.take() {
-            Some(cursor) => {
-                let issued =
-                    self.issue_pending_cursor(bound_handle, &open, IssuedCursor::Hosted(cursor))?;
-                let token = issued["token"]
-                    .as_str()
-                    .ok_or_else(|| WireError::new(ErrorCode::Internal, "invalid issued cursor"))?;
-                let mut pending = lock(&self.pending_cursors);
-                let entry = pending.get_mut(token).ok_or_else(|| {
-                    WireError::new(ErrorCode::Internal, "issued cursor disappeared")
-                })?;
-                entry.materialization_paths = pass.changed_paths.clone();
-                entry.departed_after = params.departed_after.clone();
-                entry.notify_editors = notify_editors;
-                drop(pending);
-                issued
-            }
+            Some(cursor) => self.issue_pending_cursor(
+                bound_handle,
+                &open,
+                IssuedCursor::Hosted(cursor),
+                |entry| {
+                    entry.materialization_paths = pass.changed_paths.clone();
+                    entry.departed_after = params.departed_after.clone();
+                    entry.notify_editors = notify_editors;
+                },
+            )?,
             None => {
                 if notify_editors {
                     self.notify_editors_behind(ctx, &open).await;
@@ -2758,13 +2729,10 @@ impl EngineService {
         };
         let mut result = relay_outcome_json(outcome)?;
         if let Some((cursor, applied)) = pending {
-            let issued = self.issue_pending_cursor(bound_handle, &open, cursor)?;
-            if let Some(token) = issued["token"].as_str()
-                && let Some(entry) = lock(&self.pending_cursors).get_mut(token)
-            {
-                entry.reconcile_collections = applied;
-            }
-            result["pendingCursor"] = issued;
+            result["pendingCursor"] =
+                self.issue_pending_cursor(bound_handle, &open, cursor, |entry| {
+                    entry.reconcile_collections = applied;
+                })?;
         }
         Ok(result)
     }
@@ -3410,11 +3378,7 @@ mod tests {
         /// Commit a pulled page's cursor. Only a terminal page's commit may
         /// reconcile Collections.
         async fn commit(&self, cursor: i64, terminal: bool) -> Result<Value, WireError> {
-            let token = self.issue(cursor);
-            lock(&self.service.pending_cursors)
-                .get_mut(&token)
-                .expect("issued")
-                .reconcile_collections = terminal;
+            let token = self.issue(cursor, terminal);
             let request = self.request(0, "sync.commitCursor", &token);
             self.service
                 .sync_commit_cursor(
@@ -3542,13 +3506,10 @@ mod tests {
                             terminal,
                         }),
                     }),
+                    |entry| entry.reconcile_collections = terminal,
                 )
                 .expect("issue a cursor");
             let issued = issued["token"].as_str().expect("token").to_owned();
-            lock(&self.service.pending_cursors)
-                .get_mut(&issued)
-                .expect("issued")
-                .reconcile_collections = terminal;
             let request = self.request(0, "sync.commitCursor", &issued);
             self.service
                 .sync_commit_cursor(
@@ -3581,7 +3542,7 @@ mod tests {
         }
 
         /// Issue a relay cursor as a pull does, and return its token.
-        fn issue(&self, cursor: i64) -> String {
+        fn issue(&self, cursor: i64, terminal: bool) -> String {
             let issued = self
                 .service
                 .issue_pending_cursor(
@@ -3595,6 +3556,7 @@ mod tests {
                         settlement_report_id: None,
                         ordinary_pull: None,
                     }),
+                    |entry| entry.reconcile_collections = terminal,
                 )
                 .expect("issue a cursor");
             issued["token"].as_str().expect("token").to_owned()
@@ -3646,7 +3608,7 @@ mod tests {
     async fn a_commit_stopped_before_it_lands_does_not_restore_a_superseded_token() {
         use dohc_engine_protocol::supervisor::{Supervisor, SupervisorConfig};
         let f = CursorFixture::new("commit-superseded", false).await;
-        let older = f.issue(7);
+        let older = f.issue(7, false);
         let supervisor = Supervisor::new(SupervisorConfig::default(), Arc::clone(&f.service));
         let hold = f.service.hold_actor(&f.handle).await;
         let answer = supervisor
@@ -3655,7 +3617,7 @@ mod tests {
         while lock(&f.service.pending_cursors).contains_key(&older) {
             tokio::task::yield_now().await;
         }
-        let newer = f.issue(8);
+        let newer = f.issue(8, false);
         f.service
             .consume_pending_cursor(&f.handle, f.workspace_id, PendingCursorKind::Relay, &newer)
             .expect("another commit takes the newer token");
