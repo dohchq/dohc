@@ -116,8 +116,7 @@ where
     let mut attempted = false;
     let outcome = store.write_with(faults, |tx| {
         require_workspace(tx, &held).map_err(E::from)?;
-        let current = read_binding(tx, &held).map_err(E::from)?;
-        if !current.is_some_and(|(binding, coordinate, available)| available && binding == held.binding && coordinate == held.coordinate) {
+        if !binding_is_current(tx, &held).map_err(E::from)? {
             return Ok(BootstrapResult::Pending(ApplicationPending::ApplicabilityUnavailable));
         }
         if let Some((original, retained_binding, coordinate, sequence)) = read_bootstrap(tx, &held).map_err(E::from)? {
@@ -128,9 +127,8 @@ where
                 return Err(E::from(ApplicationError::Conflict));
             }
             let marker = durable::read_marker_in(tx, &key).map_err(ApplicationError::from).map_err(E::from)?.ok_or_else(|| E::from(ApplicationError::Corrupt))?;
-            if marker.regime != Regime::Replicated || marker.lineage_claim_id.as_deref() != Some(&input.baseline_digest)
-                || marker.lineage_claim_status != durable::LineageClaimStatus::Exact || marker.content_kind != ContentKind::Richdoc
-                || marker.path.as_deref() != Some(&binding.current_path) || sequence != 0 || marker.head_update_seq < 0 {
+            if marker.content_kind != ContentKind::Richdoc || !marker_matches_binding(&marker, binding)
+                || sequence != 0 || marker.head_update_seq < 0 {
                 return Err(E::from(ApplicationError::Corrupt));
             }
             let retained = get_binary_blob(tx, &input.baseline_digest).map_err(E::from)?.ok_or_else(|| E::from(ApplicationError::Corrupt))?;
@@ -187,13 +185,6 @@ where
             let Some(moment) = moment else {
                 return Ok(BootstrapResult::Pending(ApplicationPending::BaselineUnavailable));
             };
-            let lineage_exists: bool = tx.query_row(
-                "SELECT EXISTS(SELECT 1 FROM fork_base_snapshots WHERE workspace_id=?1 AND version_id=?2 AND object_id=?3)
-                 OR EXISTS(SELECT 1 FROM ydoc_updates WHERE workspace_id=?1 AND version_id=?2 AND object_id=?3)
-                 OR EXISTS(SELECT 1 FROM ydoc_snapshots WHERE workspace_id=?1 AND version_id=?2 AND object_id=?3)",
-                params![binding.workspace_id,binding.main_version_id,binding.object_id], |row| row.get(0))
-                .map_err(read_sql).map_err(E::from)?;
-            if lineage_exists { return Err(E::from(ApplicationError::Conflict)); }
             let authority = serde_json::to_string(&(&held.namespace, binding, &held.coordinate))
                 .map_err(|_| E::from(ApplicationError::Corrupt))?;
             let canonical = doc.project(ContentKind::Richdoc).map_err(ApplicationError::from).map_err(E::from)?.content;

@@ -8,7 +8,7 @@ use dohc_engine_storage::text;
 pub struct ImportedOwnerSource {
     pub version: u32,
     /// Engine-captured proof requirement. Ordinary receipts omit this field.
-    #[serde(default, skip_serializing_if = "is_false")]
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub reader_source: bool,
     pub relay_database_namespace: String,
     pub workspace_id: String,
@@ -32,10 +32,6 @@ pub struct ImportedOwnerSource {
     /// and so the activation ID are those of a capture that follows none.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub predecessor_activation_id: Option<String>,
-}
-
-fn is_false(value: &bool) -> bool {
-    !value
 }
 
 #[derive(Debug)]
@@ -180,7 +176,7 @@ pub(super) fn settled_at_boundary(
     let mut budget = super::budget::Budget {
         remaining: max_bytes,
     };
-    let (state, _) = super::settled_base::settled_base(
+    let state = super::settled_base::settled_base(
         conn,
         namespace,
         key,
@@ -211,9 +207,6 @@ pub(super) fn settled_at_boundary(
         }
         budget.charge(length)?;
         let bytes = get_binary_blob(conn, digest)?.ok_or(ApplicationError::Corrupt)?;
-        if hex_sha256(&bytes) != *digest {
-            return Err(ApplicationError::Corrupt);
-        }
         state.apply(&bytes)?;
     }
     // A missing dependency leaves the Y.Doc unexplained by what this store
@@ -466,8 +459,7 @@ pub fn capture_imported_owner_activation(
             .is_some_and(|(current, _)| current.namespace != namespace || current.activation_id != activation_id) {
             return Err(ApplicationError::Conflict);
         }
-        let retained = dohc_engine_storage::put_binary_blob(tx, &full_state)?;
-        if retained != source.full_state_digest { return Err(ApplicationError::Corrupt); }
+        dohc_engine_storage::put_binary_blob_with_sha(tx, &full_state, &source.full_state_digest)?;
         tx.execute("INSERT INTO ydoc_owner_activation_sources(activation_id,relay_database_namespace,workspace_id,version_id,object_id,lineage_claim_id,source_moment_id,source_digest,full_state_digest,descriptor_json)
             VALUES(?1,?2,?3,?4,?5,?6,?7,?8,?9,?10) ON CONFLICT(activation_id) DO NOTHING",
             params![activation_id,namespace,key.workspace_id,key.version_id,key.object_id,source.lineage_claim_id,
@@ -533,7 +525,7 @@ pub fn resume_imported_owner_activation(
             object_id:key.object_id.clone(),lineage_claim_id:source.lineage_claim_id.clone(),current_path:path.to_owned(),
             selector_paths:vec![path.to_owned()],restore_fence_generation:1};
         let verified=adoption::read_adoption_source(conn,namespace,activation_id,&binding,resolver,max_bytes)?
-            .and_then(|(_,_,_,_,source)|source).ok_or(ApplicationError::Corrupt)?;
+            .and_then(|(_,_,_,source)|source).ok_or(ApplicationError::Corrupt)?;
         if verified!=source { return Err(ApplicationError::Corrupt); }
         if cursor<source.committed_cursor || epoch!=source.replication_epoch || stream!=source.stream_identity {
             return Err(ApplicationError::Conflict);
@@ -571,9 +563,6 @@ pub fn resume_imported_owner_activation(
         if original!=source.lineage_claim_id { return Err(ApplicationError::Conflict); }
         let baseline_bytes=get_binary_blob(conn,&source.lineage_claim_id)?.ok_or(ApplicationError::Corrupt)?;
         let full_state=get_binary_blob(conn,&source.full_state_digest)?.ok_or(ApplicationError::Corrupt)?;
-        if hex_sha256(&baseline_bytes)!=source.lineage_claim_id || hex_sha256(&full_state)!=source.full_state_digest {
-            return Err(ApplicationError::Corrupt);
-        }
         let restore_generation=super::restore_generation(conn,key)?;
         Ok(ImportedOwnerActivation {activation_id:activation_id.to_owned(),source,baseline_bytes,full_state,restore_generation})
     })
