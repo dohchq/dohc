@@ -44,6 +44,20 @@ afterEach(() => {
   vi.mocked(rm).mockReset();
 });
 
+it("treats a missing recovery folder as empty and reports a file in its place", async () => {
+  const directory = join(await createTestScratch("dohc-recovery-"), "drafts");
+  expect(await listLiveDraftRecovery(directory, "workspace")).toEqual([]);
+  expect(await readTypingCheckpoints(directory, "workspace")).toEqual([]);
+
+  await writeFile(directory, "not a folder");
+  await expect(listLiveDraftRecovery(directory, "workspace")).rejects.toMatchObject({
+    code: "ENOTDIR",
+  });
+  await expect(readTypingCheckpoints(directory, "workspace")).rejects.toMatchObject({
+    code: "ENOTDIR",
+  });
+});
+
 // A joined copy's rebuild saved some live drafts in its recovery folder:
 // main deletes exactly those, and only once the engine finished.
 it("deletes only the drafts a finished rebuild saved, and none when it could not finish", async () => {

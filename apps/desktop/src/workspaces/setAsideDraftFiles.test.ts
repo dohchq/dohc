@@ -1,4 +1,4 @@
-import { mkdir, readdir } from "node:fs/promises";
+import { mkdir, readdir, writeFile } from "node:fs/promises";
 import { join } from "node:path";
 import { expect, it, vi } from "vitest";
 import type { SetAsideDraftChange } from "../ipc/bridgeContract";
@@ -17,6 +17,12 @@ async function store() {
   const changes: SetAsideDraftChange[] = [];
   return { directory, changes, files: setAsideDraftFiles(directory, (c) => changes.push(c)) };
 }
+
+it("reports a file in place of the draft folder when checking for pending work", async () => {
+  const { directory, files } = await store();
+  await writeFile(directory, "not a folder");
+  await expect(files.hasDrafts("ws")).rejects.toMatchObject({ code: "ENOTDIR" });
+});
 
 it("only flags the home with a saved or pending draft", async () => {
   const { files } = await store();
