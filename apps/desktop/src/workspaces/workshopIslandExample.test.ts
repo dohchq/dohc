@@ -1,17 +1,10 @@
-import { mkdtemp, readdir, readFile, rm } from "node:fs/promises";
-import { tmpdir } from "node:os";
+import { readdir, readFile } from "node:fs/promises";
 import { join, relative, resolve } from "node:path";
 import { runInNewContext } from "node:vm";
 import { parseDatasetDefinition } from "@dohc/security-contract/dataset";
-import { afterEach, expect, it } from "vitest";
-import { compileClosedApp } from "./closedAppCompiler";
-import { createLocalDatasetHost, type LocalDatasetHost } from "./localDatasetHost";
-import { createLocalStagedApps } from "./localStagedApps";
-import { readLocalStateFrom } from "./workspaceLocalState";
-import { openedLocalState } from "../testing/preparedLocalState";
+import { expect, it } from "vitest";
+import { openStagedExample } from "../testing/stagedExample";
 import { sourceCaptureAdapter } from "../testing/sourceCaptureAdapter";
-import { createDatasetFixtureCompiler } from "../testing/datasetFixtureCompiler";
-import { unguardedCollections } from "../testing/collectionsHolder";
 
 const EXAMPLE_ROOT = resolve(import.meta.dirname, "../../../../examples/workshop-island");
 const WORD = "2257a409-09a6-54f4-88a0-74069dae9a13";
@@ -19,29 +12,6 @@ const WHERE = "02aada63-86da-54f3-ada1-6934a4b25c2b";
 const LINES = "c495d56a-a573-5333-9f47-95923ab0c268";
 const STOOD = "a8f3620e-b8d5-5800-b46f-8de80fac645e";
 const SINCE = "01e9ac04-bc5e-5b76-9118-b0bd8c9774cd";
-const roots: string[] = [];
-const hosts: LocalDatasetHost[] = [];
-
-afterEach(async () => {
-  const failures: unknown[] = [];
-  readLocalStateFrom(null);
-  for (const host of hosts.splice(0)) {
-    try {
-      await host.close();
-    } catch (error) {
-      failures.push(error);
-    }
-  }
-  for (const root of roots.splice(0)) {
-    try {
-      await rm(root, { recursive: true, force: true, maxRetries: 6, retryDelay: 25 });
-    } catch (error) {
-      failures.push(error);
-    }
-  }
-  if (failures.length > 0) throw failures[0];
-});
-
 async function exampleFiles(
   directory = EXAMPLE_ROOT,
   files = new Map<string, string>(),
@@ -64,53 +34,13 @@ interface Row {
   values: Record<string, unknown>;
 }
 
-async function islandWorkspace() {
-  const workspaceRoot = await mkdtemp(join(tmpdir(), "dohc-workshop-island-"));
-  roots.push(workspaceRoot);
-  await openedLocalState({ workspaceId: "w", rootPath: workspaceRoot });
-  const host = await createLocalDatasetHost({
-    localPersonId: () => "owner-1",
-    workspaceId: "w",
-    workspaceRoot,
-    capacityBytes: 8 * 1024 * 1024,
-    compile: createDatasetFixtureCompiler(),
-    holder: unguardedCollections,
-  });
-  hosts.push(host);
-  const staged = createLocalStagedApps({
-    workspaceId: "w",
-    workspaceRoot,
-    assertCurrent() {},
-    compile: compileClosedApp,
-    preflightCreate: (input) => host.preflightCreate(input),
-    tryApprovedArtifacts: async (datasetId) => {
-      try {
-        return host.approvedArtifacts(datasetId);
-      } catch {
-        return null;
-      }
-    },
-    prepareCreate: (input) => host.prepare(input),
-    approveCreate: (input) => host.approve(input),
-    discardCreate: (id) => host.discard(id),
-    prepareMigrationCandidate: (input) => host.prepareMigrationCandidate(input),
-    approveMigrationCandidate: (input) => host.approveMigrationCandidate(input),
-    discardMigrationCandidate: (input) => host.discardMigrationCandidate(input),
-    admitApp: async () => ({ window: true }),
-    activateApp: (prepared, signal, by) => host.apps.activate(prepared, signal, by),
-    withExclusiveDatasets: (datasetIds, signal, work) =>
-      host.withExclusiveDatasets(datasetIds, signal, (exclusive) =>
-        work({
-          approveCreate: (input) => exclusive.approve(input),
-          approveMigrationCandidate: (input) => exclusive.approveMigrationCandidate(input),
-        }),
-      ),
-  });
-  return { host, staged };
-}
-
 it("stages Workshop Island, and its grant lets the app move, rewrite, read bottles and bring crates but not write things", async () => {
-  const { host, staged } = await islandWorkspace();
+  const { host, staged } = await openStagedExample({
+    name: "workshop-island",
+    personId: "owner-1",
+    capacityBytes: 8 * 1024 * 1024,
+    lookupApproved: true,
+  });
   const signal = new AbortController().signal;
   const summary = await staged.stage({
     appRoot: "workshop-island",

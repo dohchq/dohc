@@ -187,7 +187,6 @@ async function openStore(options: DevAppOptions, lifetime: AbortSignal) {
         }
       },
       prepareCreate: (input) => host.prepare(input),
-      approveCreate: (input) => host.approve(input),
       discardCreate: (preparationId) => host.discard(preparationId),
       prepareMigrationCandidate: (input) => host.prepareMigrationCandidate(input),
       approveMigrationCandidate: (input) => host.approveMigrationCandidate(input),
@@ -195,13 +194,7 @@ async function openStore(options: DevAppOptions, lifetime: AbortSignal) {
       // The store is this run's own. A private copy's records in it are a copy too, and the app can't send them anywhere.
       admitApp: async () => ({ agent: null, window: true }),
       activateApp: (prepared, signal, agent) => host.apps.activate(prepared, signal, agent),
-      withExclusiveDatasets: (datasetIds, signal, work) =>
-        host.withExclusiveDatasets(datasetIds, signal, (exclusive) =>
-          work({
-            approveCreate: (input) => exclusive.approve(input),
-            approveMigrationCandidate: (input) => exclusive.approveMigrationCandidate(input),
-          }),
-        ),
+      withExclusiveDatasets: host.withExclusiveDatasets,
     });
     const launcher = await createLocalAppLaunchHost({
       lifetime,

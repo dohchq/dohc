@@ -14,14 +14,8 @@ import {
 import { describeDatasetRevision } from "../../packages/security-contract/src/datasetArtifacts.ts";
 import { verifyLocalAppFrontend } from "../../apps/desktop/src/workspaces/appFrontendVerifier.ts";
 import { compileClosedApp } from "../../apps/desktop/src/workspaces/closedAppCompiler.ts";
-import {
-  createLocalDatasetHost,
-  type LocalDatasetHost,
-} from "../../apps/desktop/src/workspaces/localDatasetHost.ts";
-import { createLocalStagedApps } from "../../apps/desktop/src/workspaces/localStagedApps.ts";
-import { unguardedCollections } from "../../apps/desktop/src/testing/collectionsHolder.ts";
-import { createDatasetFixtureCompiler } from "../../apps/desktop/src/testing/datasetFixtureCompiler.ts";
-import { openedLocalState } from "../../apps/desktop/src/testing/preparedLocalState.ts";
+import type { LocalDatasetHost } from "../../apps/desktop/src/workspaces/localDatasetHost.ts";
+import { openStagedExample } from "../../apps/desktop/src/testing/stagedExample.ts";
 import { sourceCaptureAdapter } from "../../apps/desktop/src/testing/sourceCaptureAdapter.ts";
 import { axialDistance } from "./geometry.ts";
 import type {
@@ -34,7 +28,6 @@ import type {
 } from "./types.ts";
 
 const EXAMPLE_ROOT = resolve(import.meta.dirname);
-const compileFixture = createDatasetFixtureCompiler();
 
 const roots: string[] = [];
 const hosts: LocalDatasetHost[] = [];
@@ -58,44 +51,12 @@ async function loadExampleFiles(): Promise<Map<string, string>> {
 }
 
 async function openStagedHexClash() {
-  const workspaceRoot = await mkdtemp(join(tmpdir(), "dohc-hex-tactics-"));
-  roots.push(workspaceRoot);
-  await openedLocalState({ workspaceId: "w", rootPath: workspaceRoot });
-
-  const host = await createLocalDatasetHost({
-    localPersonId: () => "owner-1",
-    workspaceId: "w",
-    workspaceRoot,
+  const { workspaceRoot, host, staged } = await openStagedExample({
+    name: "hex-tactics",
+    personId: "owner-1",
     capacityBytes: 8 * 1024 * 1024,
-    compile: compileFixture,
-    holder: unguardedCollections,
+    lookupApproved: false,
   });
-  hosts.push(host);
-
-  const staged = createLocalStagedApps({
-    workspaceId: "w",
-    workspaceRoot,
-    assertCurrent() {},
-    compile: compileClosedApp,
-    preflightCreate: (input) => host.preflightCreate(input),
-    tryApprovedArtifacts: async () => null,
-    prepareCreate: (input) => host.prepare(input),
-    approveCreate: (input) => host.approve(input),
-    discardCreate: (id) => host.discard(id),
-    prepareMigrationCandidate: (input) => host.prepareMigrationCandidate(input),
-    approveMigrationCandidate: (input) => host.approveMigrationCandidate(input),
-    discardMigrationCandidate: (input) => host.discardMigrationCandidate(input),
-    admitApp: async () => ({ window: true }),
-    activateApp: (prepared, signal, by) => host.apps.activate(prepared, signal, by),
-    withExclusiveDatasets: (datasetIds, signal, work) =>
-      host.withExclusiveDatasets(datasetIds, signal, (exclusive) =>
-        work({
-          approveCreate: (input) => exclusive.approve(input),
-          approveMigrationCandidate: (input) => exclusive.approveMigrationCandidate(input),
-        }),
-      ),
-  });
-
   const files = await loadExampleFiles();
   const signal = new AbortController().signal;
   const summary = await staged.stage({

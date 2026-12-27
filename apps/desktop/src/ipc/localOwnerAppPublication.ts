@@ -549,11 +549,6 @@ export function createLocalOwnerAppPublicationHandler<
               throw new Error("Collection creation is unavailable on this device.");
             return local.prepare(createInput);
           },
-          approveCreate: async (approveInput) => {
-            if (!local.approve)
-              throw new Error("Collection approval is unavailable on this device.");
-            return local.approve(approveInput);
-          },
           discardCreate: (preparationId) => {
             local.discard?.(preparationId);
           },
@@ -604,20 +599,13 @@ export function createLocalOwnerAppPublicationHandler<
             await settled(prepared.candidate);
             return approved;
           },
-          withExclusiveDatasets: local.withExclusiveDatasets
-            ? (datasetIds, signal, work) =>
-                local.withExclusiveDatasets!(datasetIds, signal, (exclusive) =>
-                  work({
-                    approveCreate: (approveInput) => exclusive.approve(approveInput),
-                    ...(useServerAuthority
-                      ? {}
-                      : {
-                          approveMigrationCandidate: (migrationInput) =>
-                            exclusive.approveMigrationCandidate(migrationInput),
-                        }),
-                  }),
-                )
-            : undefined,
+          withExclusiveDatasets: async (datasetIds, signal, work) => {
+            if (!local.withExclusiveDatasets)
+              throw new Error("Collection approval is unavailable on this device.");
+            return local.withExclusiveDatasets(datasetIds, signal, (exclusive) =>
+              work(useServerAuthority ? { approve: exclusive.approve } : exclusive),
+            );
+          },
         });
       };
       if (input.action === "listStaged") {
