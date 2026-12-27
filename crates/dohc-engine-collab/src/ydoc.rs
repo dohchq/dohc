@@ -11042,7 +11042,7 @@ mod projection_tests {
         let predecessor_state_vector_sha = "b".repeat(64);
         let artifact_preimage_sha = "c".repeat(64);
         let predecessor_claim_id = "a".repeat(64);
-        let first_identity = SuccessorIdentity::derive(SuccessorIdentityInput {
+        let input = SuccessorIdentityInput {
             key: &key,
             predecessor_claim_id: &predecessor_claim_id,
             predecessor_state_vector_sha256: &predecessor_state_vector_sha,
@@ -11051,48 +11051,22 @@ mod projection_tests {
             artifact_preimage_sha256: &artifact_preimage_sha,
             content_kind: ContentKind::Richdoc,
             result_sha256: &chosen_sha,
-        });
-        let same_identity = SuccessorIdentity::derive(SuccessorIdentityInput {
-            key: &key,
-            predecessor_claim_id: &predecessor_claim_id,
-            predecessor_state_vector_sha256: &predecessor_state_vector_sha,
-            artifact_op_kind: "moment.append",
-            artifact_id: "moment-one",
-            artifact_preimage_sha256: &artifact_preimage_sha,
-            content_kind: ContentKind::Richdoc,
-            result_sha256: &chosen_sha,
-        });
+        };
+        let first_identity = SuccessorIdentity::derive(input);
+        let same_identity = SuccessorIdentity::derive(input);
         let next_identity = SuccessorIdentity::derive(SuccessorIdentityInput {
-            key: &key,
-            predecessor_claim_id: &predecessor_claim_id,
-            predecessor_state_vector_sha256: &predecessor_state_vector_sha,
-            artifact_op_kind: "moment.append",
             artifact_id: "moment-two",
-            artifact_preimage_sha256: &artifact_preimage_sha,
-            content_kind: ContentKind::Richdoc,
-            result_sha256: &chosen_sha,
+            ..input
         });
         let other_vector = "d".repeat(64);
         let other_vector_identity = SuccessorIdentity::derive(SuccessorIdentityInput {
-            key: &key,
-            predecessor_claim_id: &predecessor_claim_id,
             predecessor_state_vector_sha256: &other_vector,
-            artifact_op_kind: "moment.append",
-            artifact_id: "moment-one",
-            artifact_preimage_sha256: &artifact_preimage_sha,
-            content_kind: ContentKind::Richdoc,
-            result_sha256: &chosen_sha,
+            ..input
         });
         let other_preimage = "e".repeat(64);
         let other_preimage_identity = SuccessorIdentity::derive(SuccessorIdentityInput {
-            key: &key,
-            predecessor_claim_id: &predecessor_claim_id,
-            predecessor_state_vector_sha256: &predecessor_state_vector_sha,
-            artifact_op_kind: "moment.append",
-            artifact_id: "moment-one",
             artifact_preimage_sha256: &other_preimage,
-            content_kind: ContentKind::Richdoc,
-            result_sha256: &chosen_sha,
+            ..input
         });
 
         let first = fresh_successor_base(&first_identity, chosen).expect("first successor");

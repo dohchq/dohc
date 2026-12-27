@@ -14,30 +14,26 @@ const HASHES: [&str; 3] = [
     "cccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccc",
 ];
 
-fn identity_input<'a>(
-    key: &'a crate::DocKey,
-    result_sha256: &'a str,
-) -> SuccessorIdentityInput<'a> {
-    SuccessorIdentityInput {
-        key,
-        predecessor_claim_id: HASHES[0],
-        predecessor_state_vector_sha256: HASHES[1],
-        artifact_op_kind: "conflict.resolve",
-        artifact_id: "conflict",
-        artifact_preimage_sha256: HASHES[2],
-        content_kind: ContentKind::Richdoc,
-        result_sha256,
-    }
-}
-
-fn identity(artifact: &str, schema_version: u8) -> SuccessorIdentity {
+fn identity(artifact: &str) -> SuccessorIdentity {
     let key = crate::DocKey::new("workspace", "main", "object").unwrap();
     let result = crate::hex_sha256(artifact.as_bytes());
-    SuccessorIdentity::derive_with_schema_version(identity_input(&key, &result), schema_version)
+    SuccessorIdentity::derive_with_schema_version(
+        SuccessorIdentityInput {
+            key: &key,
+            predecessor_claim_id: HASHES[0],
+            predecessor_state_vector_sha256: HASHES[1],
+            artifact_op_kind: "conflict.resolve",
+            artifact_id: "conflict",
+            artifact_preimage_sha256: HASHES[2],
+            content_kind: ContentKind::Richdoc,
+            result_sha256: &result,
+        },
+        2,
+    )
 }
 
 fn successor(artifact: &str) -> SuccessorBase {
-    fresh_successor_base(&identity(artifact, 2), artifact).expect("successor")
+    fresh_successor_base(&identity(artifact), artifact).expect("successor")
 }
 
 struct Loaded {
@@ -100,7 +96,7 @@ fn each_shared_note_a_successor_takes_gives_the_pinned_bytes() {
         .collect();
     let (mut updates, mut not_format_two) = (Vec::new(), Vec::new());
     for (name, markdown) in &markdown {
-        let build = || fresh_successor_base(&identity(markdown, 2), markdown);
+        let build = || fresh_successor_base(&identity(markdown), markdown);
         let Ok(first) = build() else {
             not_format_two.push(format!("refused: {name}"));
             continue;
@@ -217,7 +213,7 @@ fn each_recipe_gets_its_typescript_format_and_where_read_alike_at_least_its_inde
             .iter()
             .filter_map(|note| {
                 let markdown = expand(&note.frontmatter) + &expand(&note.body);
-                let asked = identity(&markdown, 2);
+                let asked = identity(&markdown);
                 let base = match fresh_successor_base(&asked, &markdown) {
                     Ok(base) => base,
                     Err(error) => return Some(format!("{}: {error:?}", note.name)),
