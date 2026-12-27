@@ -212,136 +212,6 @@ mod durability_tests {
         follower.await.unwrap().unwrap();
         assert!(!lock(&queue.0).running);
     }
-
-    #[tokio::test]
-    #[ignore = "machine-local barrier contention measurement"]
-    async fn durability_queue_contention_cost() {
-        use dohc_engine_domain::WriteText;
-        use dohc_engine_storage::FaultPoint;
-        use dohc_engine_testkit::{GateFaults, ScratchDir};
-        use std::future::{Future, poll_fn};
-        use std::pin::Pin;
-        use std::task::Poll;
-        use std::time::Instant;
-
-        let scratch = ScratchDir::new().unwrap();
-        let service = EngineService::new();
-        let ctx = RequestContext::unbounded();
-        let opened = service.workspace_open(&ctx, json!({"rootDir": scratch.path().to_string_lossy(), "workspaceId": "contention", "captureMode": "none"})).await.unwrap();
-        let handle: WorkspaceHandle = serde_json::from_value(opened["workspace"].clone()).unwrap();
-        let open = service.open(Some(&handle)).unwrap();
-        for pair in -1..30_i32 {
-            let arms = if pair % 2 == 0 {
-                ["A", "B"]
-            } else {
-                ["B", "A"]
-            };
-            for arm in arms {
-                // Hold a NORMAL write so every request is queued before timing.
-                let gate = GateFaults::at(FaultPoint::StorageBeforePersist);
-                let actor = open.actor.clone();
-                let held_gate = gate.clone();
-                let held = tokio::spawn(async move {
-                    actor
-                        .versioned_text_write(
-                            WriteText {
-                                workspace_id: "contention".into(),
-                                version_id: "main".into(),
-                                object_id: "held".into(),
-                                path: "held.md".into(),
-                                text: format!("{pair}/{arm}"),
-                                moment_id: format!("{pair}/{arm}"),
-                                metadata_origin: "api".into(),
-                                metadata_summary: None,
-                                metadata_correlation_id: None,
-                                author_json: None,
-                                now_ms: 1,
-                                request_id: None,
-                            },
-                            held_gate,
-                            CancellationToken::new(),
-                        )
-                        .await
-                        .unwrap();
-                });
-                let wait = gate.clone();
-                tokio::task::spawn_blocking(move || wait.wait_until_reached())
-                    .await
-                    .unwrap();
-                type Reply = Pin<Box<dyn Future<Output = Result<(), WireError>>>>;
-                let mut replies: Vec<Reply> = Vec::new();
-                if arm == "A" {
-                    for _ in 0..16 {
-                        let actor = open.actor.clone();
-                        let mut reply: Reply = Box::pin(async move {
-                            actor
-                                .automation_make_durable_batch(
-                                    "contention".into(),
-                                    vec![(None, CancellationToken::new())],
-                                    Arc::new(NoFaults),
-                                )
-                                .await
-                                .map_err(map_runtime)?
-                                .pop()
-                                .unwrap()
-                                .map_err(map_runtime)
-                        });
-                        poll_fn(|cx| {
-                            assert!(reply.as_mut().poll(cx).is_pending());
-                            Poll::Ready(())
-                        })
-                        .await;
-                        replies.push(reply);
-                    }
-                } else {
-                    let first = open.durability.submit(
-                        open.actor.clone(),
-                        "contention".into(),
-                        None,
-                        CancellationToken::new(),
-                    );
-                    tokio::task::yield_now().await;
-                    assert!(lock(&open.durability.0).pending.is_empty());
-                    replies.push(Box::pin(async move { first.await.unwrap() }));
-                    for _ in 1..16 {
-                        let reply = open.durability.submit(
-                            open.actor.clone(),
-                            "contention".into(),
-                            None,
-                            CancellationToken::new(),
-                        );
-                        replies.push(Box::pin(async move { reply.await.unwrap() }));
-                    }
-                }
-                let mut read = Box::pin(open.actor.automation_claims(
-                    "contention".into(),
-                    "unrelated".into(),
-                    None,
-                    20,
-                ));
-                poll_fn(|cx| {
-                    assert!(read.as_mut().poll(cx).is_pending());
-                    Poll::Ready(())
-                })
-                .await;
-                println!("contention_start={}", json!({"pair":pair,"arm":arm}));
-                let start = Instant::now();
-                gate.release();
-                read.await.unwrap();
-                let read_ms = start.elapsed().as_secs_f64() * 1000.0;
-                for reply in replies {
-                    reply.await.unwrap();
-                }
-                held.await.unwrap();
-                println!(
-                    "contention_sample={}",
-                    json!({"pair":pair,"arm":arm,"readMs":read_ms,"allBarriersMs":start.elapsed().as_secs_f64()*1000.0,"barriers":if arm=="A"{16}else{2}})
-                );
-            }
-        }
-        drop(open);
-        service.workspace_close(Some(handle)).await.unwrap();
-    }
 }
 
 pub(crate) const AUTOMATION_CLAIM_MAX_ATTEMPTS: i64 = 2;
@@ -490,14 +360,7 @@ struct AutomationSettleParams {
 
 #[derive(Deserialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
-struct AutomationRetryParams {
-    claim_id: String,
-    now_ms: Option<i64>,
-}
-
-#[derive(Deserialize)]
-#[serde(rename_all = "camelCase", deny_unknown_fields)]
-struct AutomationReleaseParams {
+struct AutomationClaimParams {
     claim_id: String,
     now_ms: Option<i64>,
 }
@@ -1137,7 +1000,7 @@ impl EngineService {
         handle: Option<WorkspaceHandle>,
         params: Value,
     ) -> Result<Value, WireError> {
-        let params: AutomationReleaseParams = parse(params)?;
+        let params: AutomationClaimParams = parse(params)?;
         let open = self.open(handle.as_ref())?;
         let cancellation = OperationCancellation::new(ctx);
         let claim = Self::read_under_ctx(
@@ -1165,7 +1028,7 @@ impl EngineService {
         handle: Option<WorkspaceHandle>,
         params: Value,
     ) -> Result<Value, WireError> {
-        let params: AutomationRetryParams = parse(params)?;
+        let params: AutomationClaimParams = parse(params)?;
         let open = self.open(handle.as_ref())?;
         let cancellation = OperationCancellation::new(ctx);
         let retry = Self::read_under_ctx(

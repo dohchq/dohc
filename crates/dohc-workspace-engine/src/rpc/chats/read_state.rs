@@ -113,16 +113,7 @@ fn agent_reader_binding(method: &str, workspace_id: &str, reader: &AgentReader) 
 
 #[derive(Deserialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
-struct ChatAgentUnreadThreadPageParams {
-    reader: ChatAgentReaderParams,
-    page_limit: Option<i64>,
-    #[serde(default, deserialize_with = "deserialize_optional_non_null")]
-    cursor: Option<String>,
-}
-
-#[derive(Deserialize)]
-#[serde(rename_all = "camelCase", deny_unknown_fields)]
-struct ChatAgentRequestPageParams {
+struct ChatAgentPageParams {
     reader: ChatAgentReaderParams,
     page_limit: Option<i64>,
     #[serde(default, deserialize_with = "deserialize_optional_non_null")]
@@ -362,7 +353,7 @@ impl EngineService {
         handle: Option<WorkspaceHandle>,
         params: Value,
     ) -> Result<Value, WireError> {
-        let params: ChatAgentUnreadThreadPageParams = parse(params)?;
+        let params: ChatAgentPageParams = parse(params)?;
         let open = self.open(handle.as_ref())?;
         let workspace_id = open.workspace_id.clone();
         let page_limit = chat_page_limit(params.page_limit)?;
@@ -424,7 +415,7 @@ impl EngineService {
         handle: Option<WorkspaceHandle>,
         params: Value,
     ) -> Result<Value, WireError> {
-        let params: ChatAgentRequestPageParams = parse(params)?;
+        let params: ChatAgentPageParams = parse(params)?;
         let open = self.open(handle.as_ref())?;
         let workspace_id = open.workspace_id.clone();
         let page_limit = chat_page_limit(params.page_limit)?;

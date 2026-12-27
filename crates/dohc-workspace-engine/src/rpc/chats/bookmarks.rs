@@ -36,7 +36,7 @@ struct ChatBookmarkListParams {
 
 #[derive(Deserialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
-struct ChatBookmarkFindParams {
+struct ChatBookmarkIdParams {
     owner_user_id: String,
     bookmark_id: String,
 }
@@ -71,13 +71,6 @@ struct ChatBookmarkMarkReadyParams {
     projected_at_ms: Option<i64>,
     projection_object_id: Option<String>,
     projection_path: Option<String>,
-}
-
-#[derive(Deserialize)]
-#[serde(rename_all = "camelCase", deny_unknown_fields)]
-struct ChatBookmarkArchiveParams {
-    owner_user_id: String,
-    bookmark_id: String,
 }
 
 #[derive(Deserialize)]
@@ -218,7 +211,7 @@ impl EngineService {
         handle: Option<WorkspaceHandle>,
         params: Value,
     ) -> Result<Value, WireError> {
-        let params: ChatBookmarkFindParams = parse(params)?;
+        let params: ChatBookmarkIdParams = parse(params)?;
         let open = self.open(handle.as_ref())?;
         let workspace_id = open.workspace_id.clone();
         let cancellation = OperationCancellation::new(ctx);
@@ -409,7 +402,7 @@ impl EngineService {
         handle: Option<WorkspaceHandle>,
         params: Value,
     ) -> Result<Value, WireError> {
-        let params: ChatBookmarkArchiveParams = parse(params)?;
+        let params: ChatBookmarkIdParams = parse(params)?;
         let open = self.open(handle.as_ref())?;
         let workspace_id = open.workspace_id.clone();
         let cancellation = OperationCancellation::new(ctx);
@@ -435,7 +428,7 @@ impl EngineService {
         params: Value,
         request_id: Option<String>,
     ) -> Result<Value, WireError> {
-        let params: ChatBookmarkArchiveParams = parse(params)?;
+        let params: ChatBookmarkIdParams = parse(params)?;
         let request_id = required_idempotency_key(request_id)?;
         let open = self.open(handle.as_ref())?;
         let workspace_id = open.workspace_id.clone();
