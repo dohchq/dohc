@@ -14,6 +14,7 @@ import { Overlay } from "../../Overlay";
 import { messageOnScreen, watchChatsOnScreen } from "../../workbench/chatsOnScreen";
 import { fitToasts } from "../../workbench/toastClearance";
 import { WorkspaceSessionProvider } from "../../workspace/workspaceSession";
+import { WORKSPACE_ACTIVITY_REFRESH_MAX_WAIT_MS } from "../../workspaceActivityCoalescer";
 import { IconPicker } from "../../IconPicker";
 import { RECHECK_MS } from "./needsYouStack";
 import {
@@ -52,6 +53,15 @@ function stubHome(asked: Asked[], threads: WaitingAgentQuestions["waiting"] = []
   const activity = new Set<
     (event: { workspaceId: string; chatChanged?: true; paths?: string[] }) => void
   >();
+  type CollectionListener = (event: { workspaceId: string; datasetId: string }) => void;
+  const collections = {
+    records: new Set<CollectionListener>(),
+    rules: new Set<CollectionListener>(),
+  };
+  const listen = (kind: keyof typeof collections) => (listener: CollectionListener) => {
+    collections[kind].add(listener);
+    return () => collections[kind].delete(listener);
+  };
   const waits = new Set<(event: WaitingAgentQuestions) => void>();
   const home = { waiting: threads, revision: 1, complete };
   const message = (id: string, body: string, authorKind: "agent" | "human") => ({
@@ -132,6 +142,8 @@ function stubHome(asked: Asked[], threads: WaitingAgentQuestions["waiting"] = []
     readAgentThreadQuestion: vi.fn(async () => words("What should it be called?")),
     answerAgentThreadQuestion: vi.fn(async () => ({ status: "answered" as const })),
     openCanvasThread: vi.fn(async () => undefined),
+    onCollectionRecordsChanged: listen("records"),
+    onCollectionRulesChanged: listen("rules"),
     onWorkspaceActivity: (
       listener: (event: { workspaceId: string; chatChanged?: true; paths?: string[] }) => void,
     ) => {
@@ -151,6 +163,11 @@ function stubHome(asked: Asked[], threads: WaitingAgentQuestions["waiting"] = []
   return {
     desktop,
     changed,
+    collectionChanged(kind: keyof typeof collections, workspaceId = "home") {
+      act(() => {
+        for (const listener of collections[kind]) listener({ workspaceId, datasetId: "trip" });
+      });
+    },
     async answeredElsewhere(id: string, option?: string) {
       resolve(id, option);
       await changed({ chatChanged: true });
@@ -380,6 +397,72 @@ it("retires the linked record on refresh, including when access is refused or th
   expect(answer.value).toBe("Checking");
   expect(answer.isConnected).toBe(true);
 });
+
+it("refreshes expanded evidence once per burst of edits without moving the answer caret", async () => {
+  const { desktop, collectionChanged } = stubBookings();
+  show();
+  const list = await openList();
+  const details = await list.findByRole("button", { name: "Details" });
+  fireEvent.click(details);
+  await list.findByText("Confirmed");
+  const answer = list.getByTestId<HTMLTextAreaElement>("needs-you-answer");
+  answer.focus();
+  fireEvent.change(answer, { target: { value: "Keep tea" } });
+  answer.setSelectionRange(4, 4);
+  const edited = { ...tea, values: { ...tea.values, status: "Rescheduled" } };
+  desktop.dataset.mockResolvedValueOnce(bookingRead).mockResolvedValueOnce({
+    kind: "invoked",
+    result: { rows: [edited], nextCursor: null },
+  });
+  vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout", "Date"] });
+  const settle = () =>
+    act(async () => vi.advanceTimersByTime(WORKSPACE_ACTIVITY_REFRESH_MAX_WAIT_MS));
+  try {
+    collectionChanged("records", "away");
+    await settle();
+    expect(desktop.describeWorkReferences).toHaveBeenCalledTimes(1);
+    collectionChanged("records");
+    collectionChanged("records");
+    await settle();
+    expect(list.queryByText("Confirmed")).toBeNull();
+    expect(list.getByText("Rescheduled")).toBeTruthy();
+    expect(desktop.describeWorkReferences).toHaveBeenCalledTimes(2);
+    expect(desktop.listOpenQuestions).toHaveBeenCalledTimes(1);
+    expect(document.activeElement).toBe(answer);
+    expect(answer.value).toBe("Keep tea");
+    expect(answer.selectionStart).toBe(4);
+
+    collectionChanged("records");
+    fireEvent.click(details);
+    collectionChanged("rules");
+    await settle();
+    expect(desktop.describeWorkReferences).toHaveBeenCalledTimes(2);
+  } finally {
+    vi.useRealTimers();
+  }
+});
+
+it.each(["records", "rules"] as const)(
+  "withdraws stale evidence when a %s notification reveals deletion or lost access",
+  async (kind) => {
+    const { desktop, collectionChanged } = stubBookings();
+    show();
+    const list = await openList();
+    fireEvent.click(await list.findByRole("button", { name: "Details" }));
+    await list.findByText("Confirmed");
+    if (kind === "rules") desktop.dataset.mockRejectedValueOnce(new Error("Permission denied"));
+    else {
+      desktop.dataset.mockResolvedValueOnce(bookingRead).mockResolvedValueOnce({
+        kind: "invoked",
+        result: { rows: [], nextCursor: null },
+      });
+    }
+    collectionChanged(kind);
+    expect(list.queryByText("Confirmed")).toBeNull();
+    await list.findByText("Unavailable");
+    expect(list.queryByText("Camellia Flower")).toBeNull();
+  },
+);
 
 it("drops an old result after Skip, even when the next question mentions the same source", async () => {
   const { desktop } = stubBookings([{ ...STOCK, body: booking.body }, booking]);

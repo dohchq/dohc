@@ -21,6 +21,7 @@ import {
 import type { ChatDecisionRecord, ChatMessageRecord } from "../../../ipc/bridgeContract";
 import { withErrorWords } from "../../../ipc/errorWords";
 import { bridge } from "../../bridge";
+import { watchRecords } from "../../lastRows";
 import { GhostButton, PrimaryButton, RetryRow, SecondaryButton } from "../../ui/controls";
 import { isComposingKey, isSendKey } from "../../ui/keys";
 import { PendingState } from "../../ui/PendingState";
@@ -33,10 +34,12 @@ import { ChatMarkdown } from "../../workbench/ChatMarkdown";
 import { chatAuthorLabel } from "../../workbench/chatMessages";
 import { showMessage } from "../../workbench/chatsOnScreen";
 import { changeFileOf, DecisionStatus } from "../../workbench/ChatPosts";
+import { PeekLoading } from "../../workbench/peekSummary";
 import { WorkStatus } from "../../workbench/WorkCard";
 import { WorkRefDisclosure, WorkRefPeekBody } from "../../workbench/workReferences";
 import { useWorkspaceQuery } from "../../workspace/useWorkspaceQuery";
 import { useShownWorkspaceId, useWorkspaceSession } from "../../workspace/workspaceSession";
+import { createActivityCoalescer } from "../../workspaceActivityCoalescer";
 import type { NeedsYouHome, NeedsYouStore } from "./NeedsYou";
 import type { ChatDraft } from "./needsYouDrafts";
 import type { ChatQuestion, ThreadQuestion } from "./needsYouStack";
@@ -368,10 +371,40 @@ function QuestionLinks({
           aria-label="Linked work"
           aria-live="polite"
         >
-          <WorkRefPeekBody key={revision} inline workspaceId={workspaceId} reference={selected} />
+          <ExpandedWork workspaceId={workspaceId} reference={selected} revision={revision} />
         </div>
       )}
     </>
+  );
+}
+
+function ExpandedWork({
+  workspaceId,
+  reference,
+  revision,
+}: {
+  workspaceId: string;
+  reference: string;
+  revision: number;
+}) {
+  const [stale, setStale] = useState(false);
+  useLayoutEffect(() => {
+    // A Collection can change without workspace activity. Retire the old read immediately,
+    // including any fields the person can no longer see, and read once after a burst of saves.
+    const refresh = createActivityCoalescer(() => setStale(false));
+    const stop = watchRecords(workspaceId, () => {
+      setStale(true);
+      refresh.schedule();
+    });
+    return () => {
+      stop();
+      refresh.cancel();
+    };
+  }, [workspaceId]);
+  return stale ? (
+    <PeekLoading />
+  ) : (
+    <WorkRefPeekBody key={revision} inline workspaceId={workspaceId} reference={reference} />
   );
 }
 
