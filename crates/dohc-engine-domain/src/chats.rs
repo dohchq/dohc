@@ -7012,14 +7012,16 @@ fn hydrate_attachments_for_messages<'a>(
         serde_json::to_string(&message_ids).map_err(|_| DomainError::StateCorrupt {
             reason: "attachment hydration id set is corrupt",
         })?;
+    // CROSS JOIN keeps the batch IDs first. Without statistics, SQLite can
+    // otherwise scan every attachment in the workspace and re-read the ID list for each.
     let mut stmt = conn
         .prepare_cached(
             "SELECT a.attachment_id, a.thread_id, a.message_id, a.target_kind, a.object_id, \
                     a.path_hint, a.heading_text, a.heading_anchor, a.heading_occurrence, \
                     a.created_at_ms \
              FROM json_each(?2) AS ids \
-             JOIN chat_messages m ON m.workspace_id = ?1 AND m.message_id = ids.value \
-             JOIN chat_attachments a ON a.workspace_id = m.workspace_id \
+             CROSS JOIN chat_messages m ON m.workspace_id = ?1 AND m.message_id = ids.value \
+             CROSS JOIN chat_attachments a ON a.workspace_id = m.workspace_id \
                AND a.thread_id = m.thread_id AND a.message_id = m.message_id \
              ORDER BY a.created_at_ms, a.attachment_id",
         )
