@@ -20,7 +20,6 @@ use crate::rpc::request::now_ms;
 use crate::rpc::request::parse;
 use crate::rpc::workspace::OpenWorkspace;
 use crate::rpc::workspace::validate_workspace_param;
-use dohc_engine_collab::ContentKind;
 use dohc_engine_collab::DocKey;
 use dohc_engine_domain::CreateNamedVersion;
 use dohc_engine_domain::DomainError;
@@ -84,7 +83,6 @@ pub(super) enum VersionFenceIntent {
 
 pub(super) enum VersionFenceOutcome {
     UndoCommitted(dohc_engine_runtime::HistoryUndoResult),
-    CreateReplay(VersionRecord),
     Created(VersionRecord),
     /// The version is active, though each `unwritten` file does not show it.
     Active {
@@ -170,9 +168,7 @@ async fn waiting_writes(
         .map_err(map_runtime)
 }
 
-fn unsettled_fork_error(_content_kind: ContentKind) -> WireError {
-    // Both kinds settle, because richdoc projection is full-fidelity, so an
-    // unsettled lineage refuses with one message.
+fn unsettled_fork_error() -> WireError {
     WireError::new(ErrorCode::InvalidParams, "ydoc-unsettled-close")
 }
 
@@ -292,48 +288,32 @@ impl VersionFence {
         })
     }
 
-    /// Acquire the capture and session barriers in the one per-workspace order
-    /// used by version fencing and workspace teardown.
+    /// Take the capture gate before the session gate, in the same order as workspace close.
     async fn acquire_workspace_barriers(
         &self,
         open: &Arc<OpenWorkspace>,
         handle: &WorkspaceHandle,
-        cancellation: Option<&OperationCancellation>,
+        cancellation: &OperationCancellation,
         operation: &str,
-        pause_after_capture: bool,
     ) -> Result<WorkspaceBarriers, WireError> {
-        let capture = match cancellation {
-            Some(cancellation) => {
-                tokio::select! {
-                    biased;
-                    () = cancellation.token.cancelled() => {
-                        return Err(cancellation.interruption(
-                            &format!("{operation} (capture barrier)")
-                        ));
-                    }
-                    barrier = Arc::clone(&open.capture_apply_gate).lock_owned() => barrier,
-                }
+        let capture = tokio::select! {
+            biased;
+            () = cancellation.token.cancelled() => {
+                return Err(cancellation.interruption(&format!("{operation} (capture barrier)")));
             }
-            None => Arc::clone(&open.capture_apply_gate).lock_owned().await,
+            barrier = Arc::clone(&open.capture_apply_gate).lock_owned() => barrier,
         };
 
-        if pause_after_capture && let Some(probe) = &self.capture_apply_probe {
+        if let Some(probe) = &self.capture_apply_probe {
             probe.pause_version_fence_if_armed().await;
         }
 
-        let turn = match cancellation {
-            Some(cancellation) => {
-                tokio::select! {
-                    biased;
-                    () = cancellation.token.cancelled() => {
-                        return Err(cancellation.interruption(
-                            &format!("{operation} (ydoc barrier)")
-                        ));
-                    }
-                    turn = SessionTurn::lock(handle.clone(), Arc::clone(open)) => turn,
-                }
+        let turn = tokio::select! {
+            biased;
+            () = cancellation.token.cancelled() => {
+                return Err(cancellation.interruption(&format!("{operation} (ydoc barrier)")));
             }
-            None => SessionTurn::lock(handle.clone(), Arc::clone(open)).await,
+            turn = SessionTurn::lock(handle.clone(), Arc::clone(open)) => turn,
         };
         Ok(WorkspaceBarriers {
             _capture: capture,
@@ -458,15 +438,11 @@ impl EngineService {
                 handle,
                 "versions.createNamed",
                 "Saved latest edits before creating a version",
-                VersionFenceIntent::Fork {
-                    input: input.clone(),
-                },
+                VersionFenceIntent::Fork { input },
             )
             .await?;
         match fence {
-            VersionFenceOutcome::CreateReplay(version) | VersionFenceOutcome::Created(version) => {
-                Ok(version_record_json(&version))
-            }
+            VersionFenceOutcome::Created(version) => Ok(version_record_json(&version)),
             VersionFenceOutcome::Blocked(blocked) => Ok(blocked_json(blocked)),
             VersionFenceOutcome::Active { .. } => unreachable!("fork fences never switch"),
             VersionFenceOutcome::UndoCommitted(_) => unreachable!("version fences never undo"),
@@ -581,11 +557,9 @@ impl VersionFence {
         result
     }
 
-    /// Freeze the active workspace snapshot before a version fork or switch.
+    /// Freeze the active workspace snapshot before a version fork, switch or undo.
     ///
-    /// Lock order is per-workspace capture gate first, then that workspace's
-    /// Y.Doc/session mutation gate — the same helper used by workspace.close.
-    /// Once both are held, no capture apply or session admission can straddle
+    /// While both gates are held, no capture apply or session admission can straddle
     /// the session sweep, forced reconcile, and version transaction. After the
     /// fenced preflight, fork and switch continue in an owned task. Undo runs
     /// inline on the request cancellation token and stops between committed turns.
@@ -599,7 +573,7 @@ impl VersionFence {
         intent: VersionFenceIntent,
     ) -> Result<VersionFenceOutcome, WireError> {
         let barriers = self
-            .acquire_workspace_barriers(&open, handle, Some(cancellation), operation, true)
+            .acquire_workspace_barriers(&open, handle, cancellation, operation)
             .await?;
 
         let (reconcile_version_id, fork_source_version_id) = match &intent {
@@ -648,7 +622,7 @@ impl VersionFence {
                 )
                 .await?
                 {
-                    return Ok(VersionFenceOutcome::CreateReplay(version));
+                    return Ok(VersionFenceOutcome::Created(version));
                 }
                 let active = EngineService::read_under_ctx(
                     cancellation,
@@ -740,7 +714,7 @@ impl VersionFence {
             .then(|| (session_id.to_owned(), session.key.clone()))
         });
         if let Some(source_version_id) = fork_source_version_id.as_ref()
-            && let Some(content_kind) = EngineService::read_under_ctx(
+            && EngineService::read_under_ctx(
                 cancellation,
                 "versions.createNamed (source ydoc preflight)",
                 open.actor.ydoc_version_unsettled_content_kind(
@@ -758,8 +732,9 @@ impl VersionFence {
                 ),
             )
             .await?
+            .is_some()
         {
-            return Err(unsettled_fork_error(content_kind));
+            return Err(unsettled_fork_error());
         }
 
         let (capture_status, capture_author_json, live_files) = lock(&open.capture)
@@ -833,7 +808,7 @@ impl VersionFence {
             }
 
             if let VersionFenceIntent::Fork { input } = &intent
-                && let Some(content_kind) = open
+                && open
                     .actor
                     .ydoc_version_unsettled_content_kind(
                         open.workspace_id.clone(),
@@ -843,8 +818,9 @@ impl VersionFence {
                     )
                     .await
                     .map_err(map_runtime)?
+                    .is_some()
             {
-                return Err(unsettled_fork_error(content_kind));
+                return Err(unsettled_fork_error());
             }
 
             // Stop the link publisher before sorting the operation's pending jobs. Once the
@@ -1242,7 +1218,7 @@ impl EngineService {
                 "versions.setActive",
                 "Saved latest edits before switching versions",
                 VersionFenceIntent::Switch {
-                    target_version_id: target.version_id.clone(),
+                    target_version_id: target.version_id,
                     now_ms: now_ms()?,
                 },
             )
@@ -1252,7 +1228,7 @@ impl EngineService {
                 Ok(active_version_json(&version, unwritten))
             }
             VersionFenceOutcome::Blocked(blocked) => Ok(blocked_json(blocked)),
-            VersionFenceOutcome::CreateReplay(_) | VersionFenceOutcome::Created(_) => {
+            VersionFenceOutcome::Created(_) => {
                 unreachable!("switch fences never create");
             }
             VersionFenceOutcome::UndoCommitted(_) => unreachable!("version fences never undo"),
@@ -1348,11 +1324,6 @@ mod tests {
     use std::sync::Arc;
     use std::time::Duration;
 
-    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-    async fn history_operation_restored_path_is_leased_during_final_placement() {
-        undo_placement_proof(1).await;
-    }
-
     async fn placement_gate_available(gate: &tokio::sync::Mutex<()>) -> bool {
         tokio::time::timeout(Duration::from_secs(10), async {
             drop(gate.lock().await);
@@ -1361,7 +1332,8 @@ mod tests {
         .is_ok()
     }
 
-    async fn undo_placement_proof(mode: u8) {
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn history_operation_restored_path_is_leased_during_final_placement() {
         use dohc_engine_domain::{RenameTextFile, VersionedTextStore, WriteText};
         use dohc_engine_storage::{EngineStore, NoFaults};
         let scratch = ScratchDir::new().unwrap();
@@ -1411,48 +1383,6 @@ mod tests {
                 &NoFaults,
             )
             .unwrap();
-        if mode == 2 {
-            domain
-                .write_text(
-                    &WriteText {
-                        workspace_id: "undo-placement".into(),
-                        version_id: "main".into(),
-                        object_id: "held".into(),
-                        path: "held.txt".into(),
-                        text: "Before".into(),
-                        moment_id: "held-seed".into(),
-                        request_id: None,
-                        metadata_origin: "api".into(),
-                        metadata_summary: None,
-                        metadata_correlation_id: None,
-                        author_json: None,
-                        now_ms: 4,
-                    },
-                    &NoFaults,
-                )
-                .unwrap();
-            std::fs::write(scratch.path().join("held.txt"), "Held outside").unwrap();
-            store
-                .write_with(&NoFaults, |tx| {
-                    dohc_engine_storage::capture_file_holds::record_in(
-                        tx,
-                        &dohc_engine_storage::capture_file_holds::CaptureFileHold {
-                            workspace_id: "undo-placement".into(),
-                            source_version_id: "main".into(),
-                            object_id: "held".into(),
-                            path: "held.txt".into(),
-                            observed_sha256: dohc_engine_storage::hex_sha256(b"Held outside"),
-                            observed_size: 12,
-                            reason: dohc_engine_storage::capture_file_holds::NOT_REPRESENTABLE
-                                .into(),
-                            observed_at_ms: 4,
-                            attempt_count: 1,
-                            retry_requested: false,
-                        },
-                    )
-                })
-                .unwrap();
-        }
         std::fs::write(scratch.path().join("new.md"), "Content").unwrap();
         drop(store);
         let probe = crate::capture_driver::CaptureApplyProbe::default();
@@ -1496,16 +1426,14 @@ mod tests {
         )
         .await
         .unwrap();
-        if mode == 1 {
-            let admission = service
-                .ensure_path_not_leased(&open, "main", "old.md")
-                .await;
-            if admission.is_ok() {
-                probe.release_undo_placement();
-                let _ = undo.await;
-                service.workspace_close(Some(handle)).await.unwrap();
-                panic!("the restored object must stay leased until final placement");
-            }
+        let admission = service
+            .ensure_path_not_leased(&open, "main", "old.md")
+            .await;
+        if admission.is_ok() {
+            probe.release_undo_placement();
+            let _ = undo.await;
+            service.workspace_close(Some(handle)).await.unwrap();
+            panic!("the restored object must stay leased until final placement");
         }
         let reply = tokio::time::timeout(Duration::from_secs(2), &mut undo).await;
         if reply.is_err() {
@@ -1518,67 +1446,6 @@ mod tests {
         assert_eq!(result["materialized"], false);
         assert!(scratch.path().join("old.md").exists());
         assert!(!scratch.path().join("new.md").exists());
-        if mode == 2 {
-            let replay = open
-                .actor
-                .preflight_history_undo(
-                    "undo-placement".into(),
-                    "dohc-operation:move".into(),
-                    "undo".into(),
-                    None,
-                )
-                .await
-                .unwrap()
-                .unwrap();
-            let member = &replay.moments[0];
-            assert!(scratch.path().join("old.md").exists());
-            assert!(!scratch.path().join("new.md").exists());
-            let retried = service
-                .capture_retry_held(
-                    &RequestContext::unbounded(),
-                    Some(handle.clone()),
-                    json!({"path":"held.txt"}),
-                )
-                .await
-                .unwrap();
-            assert_eq!(retried["retried"], true);
-            assert!(probe.manifest_refresh_count() > refreshes);
-            assert_eq!(
-                std::fs::read_to_string(scratch.path().join("old.md")).unwrap(),
-                "Content"
-            );
-            assert!(!scratch.path().join("new.md").exists());
-            let pending = open
-                .actor
-                .preflight_history_undo(
-                    "undo-placement".into(),
-                    "dohc-operation:move".into(),
-                    "undo".into(),
-                    None,
-                )
-                .await
-                .unwrap()
-                .unwrap();
-            assert!(
-                pending.materialized,
-                "the rename was placed before the reply"
-            );
-            assert_eq!(pending.moments[0].moment_id, member.moment_id);
-            assert_eq!(
-                open.actor
-                    .resolve_path_object("undo-placement".into(), "main".into(), "old.md".into())
-                    .await
-                    .unwrap(),
-                Some("one".into())
-            );
-            assert_eq!(
-                open.actor
-                    .resolve_path_object("undo-placement".into(), "main".into(), "new.md".into())
-                    .await
-                    .unwrap(),
-                None
-            );
-        }
         // Placement stays paused until both probes finish; it cannot release a held gate to pass.
         let sessions_available = placement_gate_available(&open.session_ops).await;
         let capture_available = placement_gate_available(&open.capture_apply_gate).await;
@@ -1646,13 +1513,11 @@ mod tests {
             !service.leases.scoped(&open.root).is_held(&protected_key),
             "placed objects must release their leases"
         );
-        if mode != 2 {
-            assert_eq!(
-                probe.manifest_refresh_count(),
-                refreshes,
-                "Undo must keep the workspace manifest"
-            );
-        }
+        assert_eq!(
+            probe.manifest_refresh_count(),
+            refreshes,
+            "Undo must keep the workspace manifest"
+        );
         assert_eq!(
             std::fs::read_to_string(scratch.path().join("old.md")).unwrap(),
             "Content"
