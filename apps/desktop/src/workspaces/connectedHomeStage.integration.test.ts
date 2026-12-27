@@ -1,6 +1,5 @@
-import { mkdtemp, readFile, rm } from "node:fs/promises";
+import { readFile } from "node:fs/promises";
 import { join, resolve } from "node:path";
-import { tmpdir } from "node:os";
 import { expect, it } from "vitest";
 import { fixture, limits } from "../../../../services/sync-relay/src/datasetTestFixture";
 import { createSyncRelayHandler } from "../../../../services/sync-relay/src/server";
@@ -11,6 +10,7 @@ import { createLocalOwnerAppPublicationHandler } from "../ipc/localOwnerAppPubli
 import { compileClosedApp } from "./closedAppCompiler";
 import { sourceCaptureAdapter } from "../testing/sourceCaptureAdapter";
 import { openedLocalState } from "../testing/preparedLocalState";
+import { createTestScratch } from "./testTemp";
 
 const EXAMPLE = resolve(import.meta.dirname, "../../../../examples/personal-control-tower");
 
@@ -18,8 +18,8 @@ const EXAMPLE = resolve(import.meta.dirname, "../../../../examples/personal-cont
 // Collections are new asks the relay for each one's approved rules; the relay
 // has none yet, and the stage goes on to review creating them.
 it("stages an app whose Collections are new in a connected home", async () => {
-  const f = fixture(),
-    directory = await mkdtemp(join(tmpdir(), "desktop-connected-stage-"));
+  const f = fixture();
+  const directory = await createTestScratch("desktop-connected-stage-");
   const host = await f.storage.createDatasetHost({
     publicEditRelease: undefined,
     directory,
@@ -76,7 +76,7 @@ it("stages an app whose Collections are new in a connected home", async () => {
       "workouts/operations.js",
     ])
       files.set(`personal-control-tower/${rel}`, await readFile(join(EXAMPLE, rel), "utf8"));
-    const rootPath = await mkdtemp(join(tmpdir(), "desktop-connected-stage-root-"));
+    const rootPath = await createTestScratch("desktop-connected-stage-root-");
     await openedLocalState({ workspaceId: "w", rootPath });
     const unused = async (): Promise<never> => {
       throw new Error("Not used while staging.");
@@ -107,28 +107,23 @@ it("stages an app whose Collections are new in a connected home", async () => {
       withAdapter: async (_workspace, work) => work(sourceCaptureAdapter(files)),
       compile: compileClosedApp,
     });
-    try {
-      const result = await handler(
-        { action: "stage", workspaceId: "w", appRoot: "personal-control-tower" },
-        "caller",
-        {
-          workspace: { workspaceId: "w", rootPath },
-          signal: controller.signal,
-          scope: "session-1",
-          assertCurrent() {},
-        },
-        null,
-        true,
-      );
-      expect(result).toMatchObject({ kind: "staged" });
-      if (result?.kind !== "staged") throw new Error("Expected a staged review.");
-      expect(result.stage.collections.map((c) => c.action)).toEqual(["create", "create"]);
-    } finally {
-      await rm(rootPath, { recursive: true, force: true, maxRetries: 8, retryDelay: 25 });
-    }
+    const result = await handler(
+      { action: "stage", workspaceId: "w", appRoot: "personal-control-tower" },
+      "caller",
+      {
+        workspace: { workspaceId: "w", rootPath },
+        signal: controller.signal,
+        scope: "session-1",
+        assertCurrent() {},
+      },
+      null,
+      true,
+    );
+    expect(result).toMatchObject({ kind: "staged" });
+    if (result?.kind !== "staged") throw new Error("Expected a staged review.");
+    expect(result.stage.collections.map((c) => c.action)).toEqual(["create", "create"]);
   } finally {
     controller.abort();
     await host.close();
-    await rm(directory, { recursive: true, force: true, maxRetries: 8, retryDelay: 25 });
   }
 });
