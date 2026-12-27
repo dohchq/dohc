@@ -1,15 +1,8 @@
-import { mkdtemp, readdir, readFile, rm } from "node:fs/promises";
-import { tmpdir } from "node:os";
+import { readdir, readFile } from "node:fs/promises";
 import { join, resolve } from "node:path";
-import { afterEach, expect, it } from "vitest";
-import { compileClosedApp } from "./closedAppCompiler";
-import { createLocalDatasetHost, type LocalDatasetHost } from "./localDatasetHost";
-import { createLocalStagedApps } from "./localStagedApps";
-import { readLocalStateFrom } from "./workspaceLocalState";
-import { openedLocalState } from "../testing/preparedLocalState";
+import { expect, it } from "vitest";
+import { openStagedExample } from "../testing/stagedExample";
 import { sourceCaptureAdapter } from "../testing/sourceCaptureAdapter";
-import { createDatasetFixtureCompiler } from "../testing/datasetFixtureCompiler";
-import { unguardedCollections } from "../testing/collectionsHolder";
 import { reconstructReplayFrames } from "../../../../examples/hex-tactics/replay";
 import type {
   ReplayPayload,
@@ -19,29 +12,6 @@ import type {
 } from "../../../../examples/hex-tactics/types";
 
 const EXAMPLE_ROOT = resolve(import.meta.dirname, "../../../../examples/hex-tactics");
-const roots: string[] = [];
-const hosts: LocalDatasetHost[] = [];
-
-afterEach(async () => {
-  const failures: unknown[] = [];
-  readLocalStateFrom(null);
-  for (const host of hosts.splice(0)) {
-    try {
-      await host.close();
-    } catch (error) {
-      failures.push(error);
-    }
-  }
-  for (const root of roots.splice(0)) {
-    try {
-      await rm(root, { recursive: true, force: true, maxRetries: 6, retryDelay: 25 });
-    } catch (error) {
-      failures.push(error);
-    }
-  }
-  if (failures.length > 0) throw failures[0];
-});
-
 async function exampleFiles(): Promise<Map<string, string>> {
   const entries = await readdir(EXAMPLE_ROOT, { withFileTypes: true });
   const files = new Map<string, string>();
@@ -53,42 +23,12 @@ async function exampleFiles(): Promise<Map<string, string>> {
 }
 
 it("stages HexClash, enforces server-side fog of war, runs turns, and replays a finished match", async () => {
-  const workspaceRoot = await mkdtemp(join(tmpdir(), "dohc-hex-tactics-"));
-  roots.push(workspaceRoot);
-  await openedLocalState({ workspaceId: "w", rootPath: workspaceRoot });
-  const host = await createLocalDatasetHost({
-    localPersonId: () => "owner-1",
-    workspaceId: "w",
-    workspaceRoot,
+  const { host, staged } = await openStagedExample({
+    name: "hex-tactics",
+    personId: "owner-1",
     capacityBytes: 8 * 1024 * 1024,
-    compile: createDatasetFixtureCompiler(),
-    holder: unguardedCollections,
+    lookupApproved: false,
   });
-  hosts.push(host);
-  const staged = createLocalStagedApps({
-    workspaceId: "w",
-    workspaceRoot,
-    assertCurrent() {},
-    compile: compileClosedApp,
-    preflightCreate: (input) => host.preflightCreate(input),
-    tryApprovedArtifacts: async () => null,
-    prepareCreate: (input) => host.prepare(input),
-    approveCreate: (input) => host.approve(input),
-    discardCreate: (id) => host.discard(id),
-    prepareMigrationCandidate: (input) => host.prepareMigrationCandidate(input),
-    approveMigrationCandidate: (input) => host.approveMigrationCandidate(input),
-    discardMigrationCandidate: (input) => host.discardMigrationCandidate(input),
-    admitApp: async () => ({ window: true }),
-    activateApp: (prepared, signal, by) => host.apps.activate(prepared, signal, by),
-    withExclusiveDatasets: (datasetIds, signal, work) =>
-      host.withExclusiveDatasets(datasetIds, signal, (exclusive) =>
-        work({
-          approveCreate: (input) => exclusive.approve(input),
-          approveMigrationCandidate: (input) => exclusive.approveMigrationCandidate(input),
-        }),
-      ),
-  });
-
   const signal = new AbortController().signal;
   const summary = await staged.stage({
     appRoot: "hex-tactics",

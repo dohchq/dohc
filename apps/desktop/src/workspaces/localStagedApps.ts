@@ -100,6 +100,17 @@ export type StagedRules = ReadonlyMap<
   { revision: DatasetRevision; schemaSql: string; operationSource: string }
 >;
 
+interface ExclusiveCollections {
+  approve(input: {
+    preparationId: string;
+    revisionSha256: string;
+    approvalAgent?: ApprovalAgent | null;
+    signal: AbortSignal;
+  }): Promise<DatasetRevision>;
+  // On a connected home, migration approval goes through the server instead.
+  approveMigrationCandidate?: LocalStagedAppsDependencies["approveMigrationCandidate"];
+}
+
 export interface LocalStagedAppsDependencies {
   workspaceId: string;
   workspaceRoot: string;
@@ -121,12 +132,6 @@ export interface LocalStagedAppsDependencies {
     adapter: Pick<VersionedLiveAdapter, "captureSourceMetadata" | "hydrateCapturedSources">;
     signal: AbortSignal;
   }): Promise<{ preparationId: string; revision: DatasetRevision }>;
-  approveCreate(input: {
-    preparationId: string;
-    revisionSha256: string;
-    approvalAgent?: ApprovalAgent | null;
-    signal: AbortSignal;
-  }): Promise<DatasetRevision>;
   discardCreate(preparationId: string): void;
   prepareMigrationCandidate(input: MigrateDatasetInput): Promise<DatasetMigrationCandidate>;
   approveMigrationCandidate(input: {
@@ -157,13 +162,10 @@ export interface LocalStagedAppsDependencies {
     signal: AbortSignal,
     by: AppApprover,
   ): Promise<{ publicationId: string; authorityRevision: number }>;
-  withExclusiveDatasets?<T>(
+  withExclusiveDatasets<T>(
     datasetIds: readonly string[],
     signal: AbortSignal,
-    work: (exclusive?: {
-      approveCreate?: LocalStagedAppsDependencies["approveCreate"];
-      approveMigrationCandidate?: LocalStagedAppsDependencies["approveMigrationCandidate"];
-    }) => Promise<T>,
+    work: (exclusive: ExclusiveCollections) => Promise<T>,
   ): Promise<T>;
 }
 
@@ -1190,13 +1192,9 @@ export function createLocalStagedApps(deps: LocalStagedAppsDependencies) {
         activeStageApprovals.set(lockKey, { stageId, appRoot: proposal.appRoot });
         const dir = stageDirIn(root, stageId);
 
-        const runCommit = async (exclusive?: {
-          approveCreate?: LocalStagedAppsDependencies["approveCreate"];
-          approveMigrationCandidate?: LocalStagedAppsDependencies["approveMigrationCandidate"];
-        }) => {
-          const approveCreate = exclusive?.approveCreate ?? deps.approveCreate;
+        const runCommit = async (exclusive: ExclusiveCollections) => {
           const approveMigrationCandidate =
-            exclusive?.approveMigrationCandidate ?? deps.approveMigrationCandidate;
+            exclusive.approveMigrationCandidate ?? deps.approveMigrationCandidate;
           const matchesInProgress = (
             step: StoredCollectionStep,
             existing?: StagedDatasetApproved | null,
@@ -1350,7 +1348,7 @@ export function createLocalStagedApps(deps: LocalStagedAppsDependencies) {
               let approved: DatasetRevision;
               try {
                 await markInProgress(step);
-                approved = await approveCreate({
+                approved = await exclusive.approve({
                   preparationId: prepared.preparationId,
                   revisionSha256: prepared.revision.revisionSha256,
                   approvalAgent: agent,
@@ -1417,6 +1415,10 @@ export function createLocalStagedApps(deps: LocalStagedAppsDependencies) {
             }
           }
 
+          return activate();
+        };
+
+        const activate = async () => {
           const activated = await deps.activateApp(
             {
               candidate: proposal.app.candidate,
@@ -1436,9 +1438,9 @@ export function createLocalStagedApps(deps: LocalStagedAppsDependencies) {
 
         const datasetIds = proposal.collections.map((step) => step.datasetId);
         const { activated, collectionsApplied } =
-          deps.withExclusiveDatasets && datasetIds.length > 0
+          datasetIds.length > 0
             ? await deps.withExclusiveDatasets(datasetIds, input.signal, runCommit)
-            : await runCommit();
+            : await activate();
         await rm(dir, { recursive: true, force: true }).catch(() => undefined);
         return {
           stageId,

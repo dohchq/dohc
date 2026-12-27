@@ -1,25 +1,12 @@
-import { mkdtemp, readdir, readFile, rm } from "node:fs/promises";
-import { tmpdir } from "node:os";
+import { readdir, readFile } from "node:fs/promises";
 import { join, resolve } from "node:path";
-import { afterEach, expect, it } from "vitest";
+import { expect, it } from "vitest";
 import { compileClosedApp } from "./closedAppCompiler";
-import { createLocalDatasetHost, type LocalDatasetHost } from "./localDatasetHost";
-import { createLocalStagedApps } from "./localStagedApps";
 import { prepareOwnerAppPublication } from "./ownerAppPublication";
-import { openedLocalState } from "../testing/preparedLocalState";
+import { openStagedExample } from "../testing/stagedExample";
 import { sourceCaptureAdapter } from "../testing/sourceCaptureAdapter";
-import { createDatasetFixtureCompiler } from "../testing/datasetFixtureCompiler";
-import { unguardedCollections } from "../testing/collectionsHolder";
 
 const EXAMPLE_ROOT = resolve(import.meta.dirname, "../../../../examples/lightbox");
-const roots: string[] = [];
-const hosts: LocalDatasetHost[] = [];
-
-afterEach(async () => {
-  for (const host of hosts.splice(0)) await host.close();
-  for (const root of roots.splice(0)) await rm(root, { recursive: true, force: true });
-});
-
 async function exampleFiles() {
   const names = (await readdir(EXAMPLE_ROOT, { recursive: true, withFileTypes: true }))
     .filter(
@@ -43,50 +30,13 @@ async function exampleFiles() {
   );
 }
 
-async function openWorkspace() {
-  const workspaceRoot = await mkdtemp(join(tmpdir(), "dohc-lightbox-"));
-  roots.push(workspaceRoot);
-  await openedLocalState({ workspaceId: "w", rootPath: workspaceRoot });
-  const host = await createLocalDatasetHost({
-    localPersonId: () => "person-local",
-    workspaceId: "w",
-    workspaceRoot,
+const openWorkspace = () =>
+  openStagedExample({
+    name: "lightbox",
+    personId: "person-local",
     capacityBytes: 64 * 1024 * 1024,
-    compile: createDatasetFixtureCompiler(),
-    holder: unguardedCollections,
+    lookupApproved: true,
   });
-  hosts.push(host);
-  const staged = createLocalStagedApps({
-    workspaceId: "w",
-    workspaceRoot,
-    assertCurrent() {},
-    compile: compileClosedApp,
-    preflightCreate: (input) => host.preflightCreate(input),
-    tryApprovedArtifacts: async (datasetId) => {
-      try {
-        return host.approvedArtifacts(datasetId);
-      } catch {
-        return null;
-      }
-    },
-    prepareCreate: (input) => host.prepare(input),
-    approveCreate: (input) => host.approve(input),
-    discardCreate: (id) => host.discard(id),
-    prepareMigrationCandidate: (input) => host.prepareMigrationCandidate(input),
-    approveMigrationCandidate: (input) => host.approveMigrationCandidate(input),
-    discardMigrationCandidate: (input) => host.discardMigrationCandidate(input),
-    admitApp: async () => ({ window: true }),
-    activateApp: (prepared, signal, by) => host.apps.activate(prepared, signal, by),
-    withExclusiveDatasets: (datasetIds, signal, work) =>
-      host.withExclusiveDatasets(datasetIds, signal, (exclusive) =>
-        work({
-          approveCreate: (input) => exclusive.approve(input),
-          approveMigrationCandidate: (input) => exclusive.approveMigrationCandidate(input),
-        }),
-      ),
-  });
-  return { host, staged };
-}
 
 it("stages the Lightbox studio and client portal, and a portal can read a photo file only while it is published", async () => {
   const { host, staged } = await openWorkspace();

@@ -92,10 +92,6 @@ async function openFixture(overrides?: {
       }
     },
     prepareCreate: (input) => host.prepare(input),
-    approveCreate: async (input) => {
-      await overrides?.onBeforeApproveCreate?.(input.revisionSha256);
-      return host.approve(input);
-    },
     discardCreate: (id) => host.discard(id),
     prepareMigrationCandidate: async (input) => {
       await overrides?.onBeforePrepareMigration?.(input.revision.datasetId);
@@ -108,7 +104,7 @@ async function openFixture(overrides?: {
     withExclusiveDatasets: (datasetIds, signal, work) =>
       host.withExclusiveDatasets(datasetIds, signal, (exclusive) =>
         work({
-          approveCreate: async (input) => {
+          approve: async (input) => {
             await overrides?.onBeforeApproveCreate?.(input.revisionSha256);
             return exclusive.approve(input);
           },
@@ -140,6 +136,29 @@ async function controlTowerReview() {
 }
 
 describe("localStagedApps", () => {
+  it("activates an app with no Collections without taking a Collection lock", async () => {
+    const { host, staged } = await openFixture();
+    const lock = vi.spyOn(host, "withExclusiveDatasets");
+    const signal = new AbortController().signal;
+    const files = new Map([
+      ["app/index.js", 'document.title = "Example";'],
+      [
+        "app/app.publish.json",
+        JSON.stringify({ entryPath: "index.js", inputs: ["index.js"], packageMap: {} }),
+      ],
+    ]);
+    const { stageId, reviewDigest } = await staged.stage({
+      appRoot: "app",
+      deferredWrites: [],
+      adapter: sourceCaptureAdapter(files),
+      signal,
+    });
+    const approved = await staged.approve({ stageId, reviewDigest, fromWindow: true, signal });
+    expect(approved.collectionsApplied).toEqual([]);
+    expect(host.apps.has(approved.publicationId)).toBe(true);
+    expect(lock).not.toHaveBeenCalled();
+  });
+
   it.each(["staging", "approval", "the approval marker write"])(
     "discards a pending migration when cancelled during %s",
     async (phase) => {
