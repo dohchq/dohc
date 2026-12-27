@@ -18,6 +18,7 @@ vi.mock("node:fs/promises", { spy: true });
 const dirs: string[] = [];
 
 afterEach(async () => {
+  vi.mocked(readFile).mockReset();
   await Promise.all(dirs.splice(0).map((dir) => rm(dir, { recursive: true, force: true })));
 });
 

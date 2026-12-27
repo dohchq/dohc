@@ -10,6 +10,7 @@ vi.mock("node:fs/promises", { spy: true });
 const dirs: string[] = [];
 
 afterEach(async () => {
+  vi.mocked(readFile).mockReset();
   await Promise.all(dirs.splice(0).map((dir) => rm(dir, { recursive: true, force: true })));
 });
 
@@ -52,16 +53,21 @@ describe("localHttpApprovalStore", () => {
       const [file] = await readdir(join(dir, "http-approvals"));
       const path = join(dir, "http-approvals", file!);
       const original = await readFile(path, "utf8");
-      if (failure === "a busy file") {
-        vi.mocked(readFile).mockRejectedValueOnce(Object.assign(new Error(), { code: "EBUSY" }));
-      } else if (failure === "an unavailable keychain") {
-        vi.spyOn(cipher, "isAvailable").mockReturnValueOnce(false);
-      } else {
-        vi.spyOn(cipher, "decrypt").mockImplementationOnce(() => {
-          throw new Error("keychain locked");
-        });
-      }
+      const failNextRead = () => {
+        if (failure === "a busy file") {
+          vi.mocked(readFile).mockRejectedValueOnce(Object.assign(new Error(), { code: "EBUSY" }));
+        } else if (failure === "an unavailable keychain") {
+          vi.spyOn(cipher, "isAvailable").mockReturnValueOnce(false);
+        } else {
+          vi.spyOn(cipher, "decrypt").mockImplementationOnce(() => {
+            throw new Error("keychain locked");
+          });
+        }
+      };
 
+      failNextRead();
+      expect(await store.approved("ws-1")).toEqual(new Set());
+      failNextRead();
       await expect(store.approve("ws-1", approval(digest(3)))).rejects.toThrow(/try again/i);
       expect(await readFile(path, "utf8")).toBe(original);
       await store.approve("ws-1", approval(digest(3)));
