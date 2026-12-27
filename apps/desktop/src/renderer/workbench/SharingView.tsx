@@ -2528,7 +2528,7 @@ export function SharingView(props: {
     if (busy) next.add(shareId);
     else next.delete(shareId);
     busyNow.current = next;
-    setBusyShareIds(next);
+    if (mounted.current) setBusyShareIds(next);
   };
   const grantedKnown = !props.shareView ? knownAnswer(granted.view) : null;
   const hasGrantedLinks =
@@ -2574,7 +2574,7 @@ export function SharingView(props: {
     next: (held: AccessChange | undefined) => AccessChange,
   ) => {
     changesNow.current = { ...changesNow.current, [grantId]: next(changesNow.current[grantId]) };
-    setAccessChanges(changesNow.current);
+    if (mounted.current) setAccessChanges(changesNow.current);
   };
   const writing = (grant: AccessShareRow) =>
     writeUnderWay(changesNow.current[grant.grantId], busyNow.current.has(grant.shareId));
@@ -2582,6 +2582,9 @@ export function SharingView(props: {
     writing(grant) ? false : write();
   // Bumped when the view closes, so a late answer leaves the view's own state alone.
   const epoch = useRequestSequence([workspaceId]);
+  // The shell's retry still reads these refs after close. While mounted,
+  // never clear a write that belongs to a different workspace.
+  const canReleaseWrite = (token: number) => !mounted.current || epoch.isCurrent(token);
   const openLookups = useRequestSequence([workspaceId]);
 
   // Copy invitation hands out a browser invitation only once this server has
@@ -2703,7 +2706,7 @@ export function SharingView(props: {
       });
       return false;
     } finally {
-      if (epoch.isCurrent(token)) setBusy(group.shareId, false);
+      if (canReleaseWrite(token)) setBusy(group.shareId, false);
     }
   }
 
@@ -2797,13 +2800,13 @@ export function SharingView(props: {
         retry: unlessWriting(grant, () => void removePerson(grant, title)),
       });
     } finally {
-      if (epoch.isCurrent(token)) setBusy(grant.shareId, false);
+      if (canReleaseWrite(token)) setBusy(grant.shareId, false);
     }
   }
 
   async function retune(grant: AccessShareRow, access: ShareAccess, title: string) {
     if (writing(grant)) return;
-    closeConfirm(accessConfirmKey(grant.grantId));
+    if (mounted.current) closeConfirm(accessConfirmKey(grant.grantId));
     const token = epoch.current();
     const identity = accessNoticeIdentity(grant.grantId);
     const turn = nextAccessChange(grant.grantId);
@@ -2817,7 +2820,7 @@ export function SharingView(props: {
       });
       turn.succeeded();
       clearNotice?.(identity);
-      if (!epoch.isCurrent(token)) return;
+      if (!canReleaseWrite(token)) return;
       changeAccess(grant.grantId, (held) => ({
         asked: null,
         answered:
@@ -2825,10 +2828,11 @@ export function SharingView(props: {
             ? held.answered
             : { access: changed.access, generation: changed.generation },
       }));
-      void loadGranted({ refreshed: refresh() });
+      if (mounted.current) void loadGranted({ refreshed: refresh() });
     } catch (cause) {
-      if (epoch.isCurrent(token))
+      if (canReleaseWrite(token))
         changeAccess(grant.grantId, (held) => ({ asked: null, answered: held?.answered ?? null }));
+      if (turn.superseded()) return;
       props.reportError(
         `dohc could not change ${recipientOf(grant)}'s access to ${title}.`,
         cause,
