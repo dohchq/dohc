@@ -58,6 +58,9 @@ const world = vi.hoisted(() => ({
   dismiss: undefined as (() => void) | undefined,
   /** Someone leaves while the screen holds unsent edits. */
   leave: undefined as ((leaving: { repeat: () => void }) => void) | undefined,
+  removalBlocked: false,
+  alertTitle: "",
+  doneInBackground: undefined as (() => void) | undefined,
   /** The page's menu, by icon. */
   menu: {} as Record<string, () => void>,
   startChange: vi.fn(),
@@ -66,11 +69,12 @@ const world = vi.hoisted(() => ({
 vi.mock("react-native", () => ({
   Alert: {
     alert: (
-      _title: string,
+      title: string,
       _body: string,
-      buttons: (typeof world.alerts)[number],
+      buttons: (typeof world.alerts)[number] = [],
       options?: { onDismiss?: () => void },
     ) => {
+      world.alertTitle = title;
       world.alerts.push(buttons);
       world.dismiss = options?.onDismiss;
     },
@@ -111,7 +115,8 @@ vi.mock("expo-router", () => {
     Stack: { Screen: Nothing, Toolbar },
     useIsFocused: () => world.focused,
     useLocalSearchParams: () => ({ path: "Notes/Plan.md", workspace: "ws-1" }),
-    usePreventRemove: (_holds: boolean, asked: (leaving: { repeat: () => void }) => void) => {
+    usePreventRemove: (holds: boolean, asked: (leaving: { repeat: () => void }) => void) => {
+      world.removalBlocked = holds;
       world.leave = asked;
     },
     useRouter: () => ({}),
@@ -138,10 +143,17 @@ vi.mock("../copy", () => ({
 vi.mock("../home/FileNameSheet", () => ({
   // The person confirms at once, and the change itself never answers.
   useFileLifecycle: () => {
-    const change = (file: { guard(): boolean; before(): Promise<boolean> }) => {
+    const change = (file: {
+      guard(): boolean;
+      before(): Promise<boolean>;
+      onDoneInBackground(): void;
+    }) => {
       if (file.guard()) return;
       void file.before().then((clean) => {
-        if (clean) world.startChange();
+        if (clean) {
+          world.startChange();
+          world.doneInBackground = file.onDoneInBackground;
+        }
       });
     };
     return { sheet: null, openRename: change, confirmDelete: change };
@@ -209,6 +221,8 @@ beforeEach(async () => {
   server = liveServer(ready(), ready());
   world.pages = [];
   world.startChange.mockClear();
+  world.doneInBackground = undefined;
+  world.alertTitle = "";
   world.signIn = {
     client: server.client,
     isCurrent: () => true,
@@ -473,6 +487,27 @@ describe("reconnecting by itself", () => {
     ["rename", "pencil"],
     ["delete", "trash"],
   ])("%s while editing", (_change, icon) => {
+    it("finishes under another screen without opening a replacement at the old name", async () => {
+      const page = await steady();
+      await act(async () => world.menu[icon]!());
+      await act(async () => page.report(facts("disconnected")));
+      expect(world.startChange).toHaveBeenCalledOnce();
+      const next = world.pages.at(-1) as Page;
+      await act(async () => next.say({ kind: "started" }));
+      expect(next.scripts.join("")).toContain("Hello");
+      world.focused = false;
+      await draw();
+      await act(async () => world.doneInBackground!());
+      world.page = world.read({ kind: "page", markdown: "Replacement", objectId: "obj-2" });
+      world.focused = true;
+      await draw();
+      await wait(5_000);
+      expect(asks()).toBe(1);
+      expect(next.scripts.join("")).not.toContain("Replacement");
+      if (icon === "pencil") expect(screen.textContent).toContain(documentWords.noLongerAvailable);
+      else expect(world.pages.at(-1)).toBe(next);
+    });
+
     it("keeps the editor and resumes reconnect if the last report contains typing", async () => {
       const page = await steady();
       await act(async () => world.menu[icon]!());
@@ -505,6 +540,56 @@ describe("reconnecting by itself", () => {
       await wait(60_000);
       expect(asks()).toBe(1);
     });
+  });
+
+  it("keeps Back from losing delayed typing while Undo stops the provider", async () => {
+    const page = await steady();
+    const change = vi.fn(async () => true);
+    const repeat = vi.fn();
+    let pending!: Promise<unknown>;
+    await act(async () => {
+      pending = withPageClosed({ workspaceId: "ws-1", path: "Notes/Plan.md" }, change);
+    });
+    expect(world.removalBlocked).toBe(true);
+    await act(async () => world.leave!({ repeat }));
+    expect(world.alertTitle).toBe(documentWords.checkingEdits);
+    expect(repeat).not.toHaveBeenCalled();
+    await act(async () => page.report(facts("disconnected", 1)));
+    expect(await pending).toBe("unsent");
+    expect(change).not.toHaveBeenCalled();
+    expect(world.pages.at(-1)).toBe(page);
+    expect(world.removalBlocked).toBe(true);
+    await act(async () => world.leave!({ repeat }));
+    expect(world.alertTitle).toBe(documentWords.unsentTitle);
+    expect(world.alerts.at(-1)!.map(({ text }) => text)).toContain(documentWords.copyAsMarkdown);
+  });
+
+  it("labels the saved copy and retries the read if both refresh and live reopen fail", async () => {
+    const page = await steady();
+    const retry = vi.fn();
+    const change = async () => {
+      const old = world.read({ kind: "page", markdown: "Hello", objectId: "obj-1" });
+      world.page = { retry, state: { ...old.state, stale: true, problem: "offline" } };
+    };
+    await act(async () => {
+      const pending = withPageClosed({ workspaceId: "ws-1", path: "Notes/Plan.md" }, change);
+      page.report(facts("disconnected"));
+      await pending;
+    });
+    await draw();
+    const next = world.pages.at(-1) as Page;
+    await act(async () => next.say({ kind: "started" }));
+    await wait(1);
+    await drop();
+    expect(next.scripts.join("")).toContain("Hello");
+    expect(screen.textContent).toContain(documentWords.stalePage);
+    await act(async () => world.tryAgain!());
+    expect(retry).toHaveBeenCalledOnce();
+    expect(asks()).toBe(3);
+    // A replacement editor starts numbering its own connections from one.
+    await act(async () => server.latest().open());
+    await act(async () => next.report(facts("live"), 2));
+    expect(screen.textContent).not.toContain(documentWords.stalePage);
   });
 
   it("never paints cached text in the replacement editor while a restore reads and live reopening fails", async () => {

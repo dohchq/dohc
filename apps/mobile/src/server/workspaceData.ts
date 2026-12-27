@@ -1126,9 +1126,10 @@ export interface WorkspaceData {
   retry(view: View<unknown>): void;
   /**
    * Reads the view now, in place of any read on its way, as a pull to refresh asks. Settles once this read answers,
-   * whatever a later read does.
+   * whatever a later read does. After a write, pass `invalidate` to keep the
+   * old value marked stale until a read succeeds.
    */
-  refresh(view: View<unknown>): Promise<void>;
+  refresh(view: View<unknown>, options?: { invalidate: true }): Promise<void>;
   /**
    * Until the returned release, the page's text also arrives over its live connection, so changes that only wrote
    * content read it at most every LIVE_READ_MS. Any other change, and every other call, still reads at once. The release
@@ -2249,13 +2250,16 @@ export function createWorkspaceData(options: {
       const target = entry(view);
       if (live() && !target.state.loading) void read(target);
     },
-    refresh(view) {
+    refresh(view, refreshOptions) {
       if (hasGone) {
         options.reopen?.();
         return Promise.resolve();
       }
       const target = entry(view);
       const start = async () => {
+        // After a write the old value is only an offline fallback, even if
+        // this read fails, is superseded, or the app has just gone to sleep.
+        if (refreshOptions?.invalidate) markStale(target);
         if (live()) await read(target);
       };
       return restoring && restored ? restored.then(start) : start();

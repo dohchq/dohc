@@ -144,6 +144,61 @@ describe("a workspace's reads", () => {
 });
 
 describe("what a read answers", () => {
+  it("keeps the old page as stale after a failed post-write refresh and reads it on return", async () => {
+    const server = testServer();
+    const page = views.page("a.md");
+    const read = (markdown: string) => ops({ ok: true, path: "a.md", markdown }, "0.1.1");
+    server.on("POST", "/sync/ws-a/ops/documentRead", read("Before"), "offline", read("After"));
+    server.on("GET", feedPath("ws-a", "0.1.1"), held);
+    const { data, cache } = open(server);
+    const scope = cacheScope(testSignIn(server), "ws-a");
+    const leave = data.subscribe(page, () => {});
+    await vi.waitFor(() => expect(data.state(page).value).toMatchObject({ markdown: "Before" }));
+    await data.refresh(page, { invalidate: true });
+    expect(data.state(page)).toMatchObject({
+      value: { markdown: "Before" },
+      stale: true,
+      problem: "offline",
+    });
+    expect(cache.get(scope, page.id)?.stale).toBe(true);
+    leave();
+    data.subscribe(page, () => {});
+    await vi.waitFor(() => expect(data.state(page).value).toMatchObject({ markdown: "After" }));
+    expect(data.state(page).stale).toBeFalsy();
+    expect(cache.get(scope, page.id)?.stale).toBe(false);
+    data.stop();
+  });
+
+  it("does not clear the stale mark when another read supersedes the post-write refresh", async () => {
+    const server = testServer();
+    const page = views.page("a.md");
+    const read = (markdown: string) => ops({ ok: true, path: "a.md", markdown }, "0.1.1");
+    const first = deferred<Answer>();
+    const second = deferred<Answer>();
+    const path = "/sync/ws-a/ops/documentRead";
+    server.on(
+      "POST",
+      path,
+      read("Before"),
+      () => first.promise,
+      () => second.promise,
+    );
+    server.on("GET", feedPath("ws-a", "0.1.1"), held);
+    const { data } = open(server);
+    await data.refresh(page);
+    const pending = data.refresh(page, { invalidate: true });
+    await vi.waitFor(() => expect(count(server, path)).toBe(2));
+    const newer = data.refresh(page);
+    first.resolve(read("Superseded"));
+    await pending;
+    expect(data.state(page)).toMatchObject({ value: { markdown: "Before" }, stale: true });
+    second.resolve(read("After"));
+    await newer;
+    expect(data.state(page).value).toMatchObject({ markdown: "After" });
+    expect(data.state(page).stale).toBeFalsy();
+    data.stop();
+  });
+
   it("keeps a gone page's last text in its own workspace's store, never another's", async () => {
     const server = testServer();
     const cache = createReadCache();

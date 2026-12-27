@@ -719,7 +719,7 @@ export function mainRestoreMoment(
   const hit = storage.db
     .prepare(
       `SELECT json_extract(payload_json, '$.momentId') AS moment_id
-       FROM sync_relay_log
+       FROM sync_relay_log INDEXED BY idx_capture_correlation
        WHERE workspace_id = ? AND op_kind = 'moment.append' AND json_valid(payload_json)
          AND json_extract(payload_json, '$.versionId') = 'main'
          AND json_extract(payload_json, '$.operation') = 'write'

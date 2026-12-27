@@ -316,6 +316,9 @@ it.each(["success", "refused", "lost"])(
       ];
       const result = restore(active, version);
       await vi.waitFor(() => expect(refresh).toHaveBeenCalledOnce());
+      expect(refresh).toHaveBeenCalledWith(expect.objectContaining({ id: `page:${path}` }), {
+        invalidate: true,
+      });
       expect(world.log).not.toContain("reopen warm");
       release();
       expect(await result).toMatchObject({ kind: reply === "success" ? "restored" : "failed" });

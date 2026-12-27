@@ -46,6 +46,8 @@ export interface FileTarget {
   /** A late editor report can still stop the change after the initial guard. */
   readonly before?: () => Promise<void | boolean>;
   readonly onDone?: (path: string) => void;
+  /** Release a mounted screen whose old path is gone without navigating it. */
+  readonly onDoneInBackground?: () => void;
   readonly onRestored?: (path: string) => void;
   readonly onCancel?: () => void;
 }
@@ -190,6 +192,7 @@ export function useFileLifecycle(
         if (!sheet || currentRequest.current === requestId) {
           setSheetState(null);
           if (focusedRef.current) target.onDone?.(result.path);
+          else target.onDoneInBackground?.();
         } else if (sheet.mode === "rename" && sheet === target) {
           // The name changed during the write. Keep the draft, but rename the file where it now lives.
           setSheetState({ ...sheet, path: result.path, objectId: result.objectId });
@@ -307,7 +310,10 @@ export function useFileLifecycle(
         clear(noticeId);
         active.invalidate(views.files);
         active.invalidate(views.page(target.path), true);
-        if (mountedRef.current && focusedRef.current) target.onDone?.(target.path);
+        if (mountedRef.current) {
+          if (focusedRef.current) target.onDone?.(target.path);
+          else target.onDoneInBackground?.();
+        }
         if (result.deleteMomentId) {
           const deleteMomentId = result.deleteMomentId;
           const fileName = target.path.split("/").pop() ?? target.path;
@@ -421,7 +427,9 @@ export function useFileLifecycle(
         const prev = sheetState;
         setSheetState(null);
         if (prev?.mode === "rename") {
-          if (prev.path !== prev.initialPath && focusedRef.current) prev.onDone?.(prev.path);
+          if (prev.path === prev.initialPath) prev.onCancel?.();
+          else if (focusedRef.current) prev.onDone?.(prev.path);
+          else if (prev.onDoneInBackground) prev.onDoneInBackground();
           else prev.onCancel?.();
         }
       }}

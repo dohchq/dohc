@@ -162,6 +162,8 @@ export const documentWords = {
   needsNewerDohc: "This page needs a newer version of dohc. Update dohc to open it.",
   /** Phone: leaving a page whose edits the server hasn't applied. */
   checkingEdits: "Checking for unsaved edits. Wait a moment, then try again.",
+  unconfirmedEdits: "Your latest edits may not be saved",
+  stalePage: "This saved copy may be out of date. Try again to see the latest text.",
   unsentTitle: "Your server hasn't saved your latest edits",
   unsentBody: "Copy the page to keep them, or discard them.",
   discardEdits: "Discard edits",

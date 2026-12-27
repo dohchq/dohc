@@ -61,7 +61,7 @@ export function useVersionRestore() {
               active.invalidate(views.files);
               active.invalidate(views.documentCollections);
               const page = views.page(input.path);
-              if (warm) await active.refresh(page);
+              if (warm) await active.refresh(page, { invalidate: true });
               else active.invalidate(page, true);
             }
           }
