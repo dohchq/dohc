@@ -2,10 +2,10 @@ import { DaemonRefusalError } from "@dohc/workspace-engine-client";
 import * as filesystem from "node:fs/promises";
 import * as recovery from "./workspaceDeleteRecovery";
 import { createHash } from "node:crypto";
-import { mkdir, readFile, rename, writeFile } from "node:fs/promises";
-import { dirname, join } from "node:path";
+import { readFile, rename } from "node:fs/promises";
+import { join } from "node:path";
 import { afterEach, expect, it, vi } from "vitest";
-import { createTestScratch } from "./testTemp";
+import { createTestScratch, writeTestFile } from "./testTemp";
 import { prepareMoveWorkspacePathAs, type PathChangeOptions } from "./workspaceFileMoves";
 import { createWorkspaceFileMutationOwner } from "./workspaceFileMutationOwner";
 import {
@@ -18,14 +18,9 @@ import { deferred } from "../testing/deferred";
 import { readMoveRecovery } from "./workspaceMoveRecovery";
 import { openedLocalState } from "../testing/preparedLocalState";
 
-vi.mock("node:fs/promises", async (original) => {
-  const actual = await original<typeof import("node:fs/promises")>();
-  return { ...actual, readdir: vi.fn(actual.readdir) };
-});
 afterEach(() => vi.restoreAllMocks());
 const person = { kind: "human", humanId: "local:move-owner" } as const;
 const agent = { kind: "agent", agentId: "move-agent", onBehalfOf: "local:move-owner" } as const;
-const id = "dohc-operation:11111111-1111-4111-8111-111111111111";
 const refused = (reason: string) => ({ ok: false, reason, refusal: { code: "unexplained" } });
 const linkReceipt = {
   documents: 3,
@@ -38,10 +33,7 @@ const cancelledPassError = () =>
   new DaemonRefusalError({ code: "CANCELLED", message: "Cancelled", retry: "no" }, undefined);
 async function fixture(rewriteHistoryLinks?: NonNullable<OperationHistory["rewriteHistoryLinks"]>) {
   const rootPath = await createTestScratch("move-undo-");
-  const write = async (path: string, text = path) => {
-    await mkdir(dirname(join(rootPath, path)), { recursive: true });
-    await writeFile(join(rootPath, path), text);
-  };
+  const write = (path: string, text = path) => writeTestFile(rootPath, path, text);
   const retirement = new AbortController();
   const operation = {
     workspace: {
@@ -64,10 +56,7 @@ async function fixture(rewriteHistoryLinks?: NonNullable<OperationHistory["rewri
     objectId?: string;
   }[] = [];
   const objects = new Map<string, string>();
-  let activeOperationId = "",
-    compensationCount = 0,
-    placed = false,
-    restoring = false;
+  let activeOperationId = "";
   const capture: PathChangeOptions["capture"] &
     Pick<
       import("./workspaceEngineCapture").WorkspaceEngineCapture,
@@ -111,29 +100,6 @@ async function fixture(rewriteHistoryLinks?: NonNullable<OperationHistory["rewri
         nextCursor: null,
       }) as never,
   );
-  const undoHistoryOperation = vi.fn<OperationHistory["undoHistoryOperation"]>(async (input) => {
-    const deduped = compensationCount > 0;
-    if (!deduped) compensationCount++;
-    if (!restoring && !placed) {
-      for (const member of members) {
-        if (member.operation !== "rename") continue;
-        await mkdir(dirname(join(rootPath, member.beforePath)), { recursive: true });
-        await rename(join(rootPath, member.path), join(rootPath, member.beforePath));
-        objects.set(member.beforePath, objects.get(member.path)!);
-        objects.delete(member.path);
-      }
-      placed = true;
-    }
-    return {
-      operationId: input.operationId,
-      versionId: "main",
-      notRestored: [],
-      compensationOperationId: id,
-      momentCount: members.length,
-      deduped,
-      materialized: !restoring,
-    };
-  });
   const resolveFiles = vi.fn<OperationHistory["resolveFiles"]>(async (input) => ({
     versionId: "main",
     results: input.targets.map((target) => {
@@ -154,7 +120,7 @@ async function fixture(rewriteHistoryLinks?: NonNullable<OperationHistory["rewri
       kind: null,
     })),
     readHistoryPage,
-    undoHistoryOperation,
+    undoHistoryOperation: vi.fn<OperationHistory["undoHistoryOperation"]>(),
     ...(rewriteHistoryLinks ? { rewriteHistoryLinks } : {}),
   };
   const options = {
@@ -173,13 +139,11 @@ async function fixture(rewriteHistoryLinks?: NonNullable<OperationHistory["rewri
         }
       : {}),
   };
-  const logError = vi.fn();
-  let afterMutation = () => {};
   const owner = createWorkspaceFileMutationOwner({
     historyFor: () => history,
     assertTrustedSender: () => undefined,
-    withRendererWorkspaceOperation: async (_event, _id, work) => {
-      const result = await work({
+    withRendererWorkspaceOperation: async (_event, _id, work) =>
+      work({
         ...operation,
         authorityId: Symbol.for("move-owner"),
         capture,
@@ -187,10 +151,7 @@ async function fixture(rewriteHistoryLinks?: NonNullable<OperationHistory["rewri
           withDocumentUnowned: async (_id, _path, work) => work(),
           markDeletedUnderPath: vi.fn(),
         },
-      });
-      afterMutation();
-      return result;
-    },
+      }),
     shareViewFiles: {
       change: async () => {
         throw new Error("Unexpected share change");
@@ -200,7 +161,7 @@ async function fixture(rewriteHistoryLinks?: NonNullable<OperationHistory["rewri
     trashItem: options.trashItem,
     notifyRenderer: vi.fn(),
     shareViewEdited: vi.fn(),
-    logError,
+    logError: vi.fn(),
   });
   const move = (fromPath: string, toPath: string) =>
     owner.movePath({}, { workspaceId: "move-test", fromPath, toPath });
@@ -227,23 +188,12 @@ async function fixture(rewriteHistoryLinks?: NonNullable<OperationHistory["rewri
     write,
     operation,
     retirement,
-    options,
-    capture,
     members,
-    objects,
     history,
     move,
     moveAsAgent,
     undo,
     recordPath,
-    logError,
-    afterMutation: (work: () => void) => {
-      afterMutation = work;
-    },
-    compensationCount: () => compensationCount,
-    restoring: (value: boolean) => {
-      restoring = value;
-    },
   };
 }
 
