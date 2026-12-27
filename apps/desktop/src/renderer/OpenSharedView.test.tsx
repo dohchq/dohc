@@ -59,20 +59,22 @@ const shownFolder = () =>
   screen.queryByTestId("open-share-choose-folder")?.getAttribute("title") ?? null;
 const findFolder = (path: string) => waitFor(() => expect(shownFolder()).toBe(path));
 
-async function separateShare() {
+async function separateShare(inWorkspace = false) {
   const user = userEvent.setup();
   const onBack = vi.fn();
   render(
     <OpenSharedView
       onWorkspaceReady={vi.fn()}
       onBack={onBack}
+      mountInto={inWorkspace ? { workspaceId: "ws-host", onMounted: vi.fn() } : undefined}
+      level="edit"
       resolvedShare={{ shareId: "share-1", shareCode: "code" }}
     />,
   );
   const original = "/home/sam/dohc/shared/share-1";
   await findFolder(original);
   const choose = () => user.click(screen.getByTestId("open-share-choose-folder"));
-  return { choose, original, onBack };
+  return { choose, original, onBack, user };
 }
 
 describe("OpenSharedView", () => {
@@ -100,6 +102,39 @@ describe("OpenSharedView", () => {
     await act(async () => late.reject(new Error("Earlier picker failed")));
     expect(shownFolder()).toBe("/home/sam/dohc/shared");
     expect(screen.queryByRole("alert")).toBeNull();
+  });
+
+  it("retires folder errors and pending picks when switching to Add to this workspace", async () => {
+    const late = deferred<string>();
+    bridgeMock.pickWorkspaceRoot
+      .mockRejectedValueOnce(new Error("Picker failed"))
+      .mockReturnValueOnce(late.promise);
+    const { choose, user, original } = await separateShare(true);
+    const mount = () => user.click(screen.getByTestId("open-share-mode-mount"));
+    const separate = () => user.click(screen.getByTestId("open-share-mode-separate"));
+    await choose();
+    expect((await screen.findByRole("alert")).textContent).toContain("Picker failed");
+    await mount();
+    expect(screen.queryByRole("alert")).toBeNull();
+    await separate();
+    await choose();
+    await mount();
+    await act(async () => late.resolve("/old-choice"));
+    await separate();
+    await findFolder(original);
+    expect(screen.queryByRole("alert")).toBeNull();
+  });
+
+  it("keeps the opening error when a previous folder picker fails later", async () => {
+    const late = deferred<never>();
+    bridgeMock.pickWorkspaceRoot.mockReturnValueOnce(late.promise);
+    bridgeMock.openSharedView.mockRejectedValueOnce(new Error("Opening failed"));
+    const { choose, user } = await separateShare();
+    await choose();
+    await user.click(screen.getByTestId("open-share-start"));
+    expect((await screen.findByRole("alert")).textContent).toContain("Opening failed");
+    await act(async () => late.reject(new Error("Picker failed")));
+    expect(screen.getByRole("alert").textContent).toContain("Opening failed");
   });
 
   it("leaves Escape to the input method and open menus before going back", async () => {

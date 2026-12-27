@@ -196,6 +196,12 @@ export function OpenSharedView(
   const mode = pickedMode ?? (props.mountInto && level !== "edit" ? "mount" : "separate");
   const mounting = mode === "mount" && !!props.mountInto;
 
+  // A folder choice or error belongs to the mode that requested it.
+  useEffect(() => {
+    folderRequestRef.next();
+    setError(null);
+  }, [mounting, folderRequestRef]);
+
   // Only a pasted code has an unknown grant, and only a signed-in session
   // can ask the relay about it. A mode the person picked needs no answer.
   const accessShareId = !props.resolvedShare && gate === "signed-in" ? shareId : null;
@@ -291,6 +297,7 @@ export function OpenSharedView(
       setSigningIn(true);
       return;
     }
+    folderRequestRef.next();
     const actionRequest = actionRequests.next();
     setOpening(true);
     setError(null);
