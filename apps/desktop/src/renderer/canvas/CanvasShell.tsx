@@ -1245,13 +1245,22 @@ function Desk({
   const [active, setActive] = useState<string | null>(null);
   const [focusMode, setFocusMode] = useState(false);
   const [expanded, setExpanded] = useState<string | null>(null);
-  const expandedTabs = useRef(new Map<string, Pick<Card, "id" | "reference">>());
+  const expandedTabs = useRef(
+    new Map<string, { id: string; reference: Card["reference"] | null }>(),
+  );
+  // Settling or deleting a tab can land on a canvas without going through selectTab.
+  useLayoutEffect(() => {
+    if (id) expandedTabs.current.delete(id);
+  }, [id]);
   useEffect(() => {
-    if (active && !hasThread(active) && !current?.layout.cards.some((c) => c.id === active))
-      setActive(null);
-    if (expanded && !hasThread(expanded) && !current?.layout.cards.some((c) => c.id === expanded))
-      setExpanded(null);
-  }, [current, active, expanded, localThreads]);
+    // Private threads are loaded only after switching to their canvas.
+    const exists = (key: string) =>
+      key.startsWith("thread:")
+        ? hasThread(key) || (!threadsRetired && !localThreads && !threads.error)
+        : current?.layout.cards.some((c) => c.id === key);
+    if (active && !exists(active)) setActive(null);
+    if (expanded && !exists(expanded)) setExpanded(null);
+  }, [current, active, expanded, localThreads, threadsRetired, threads.error]);
   const [histories, setHistories] = useState(
     () => new Map<string, { name: string; open(): void }>(),
   );
@@ -2084,9 +2093,9 @@ function Desk({
     const saved = expandedTabs.current.get(canvas);
     if (!saved || canvas === id) return select(canvas);
     const tab = tabs.find((t) => t.id === canvas);
-    const resume = tab?.record.layout.cards.some(
-      (c) => c.id === saved.id && c.reference === saved.reference,
-    );
+    const resume =
+      saved.reference === null ||
+      tab?.record.layout.cards.some((c) => c.id === saved.id && c.reference === saved.reference);
     select(canvas, resume ? saved.id : null);
   }
   // Only `reopen` takes a canvas out of Settled. Looking at one, or editing it, leaves it there.
@@ -2096,8 +2105,8 @@ function Desk({
     if (id && id === selected.current && id !== canvas && !lookingAtSettled && expanded) {
       const card = current?.layout.cards.find((c) => c.id === expanded);
       if (card) expandedTabs.current.set(id, { id: card.id, reference: card.reference });
+      else if (hasThread(expanded)) expandedTabs.current.set(id, { id: expanded, reference: null });
     }
-    expandedTabs.current.delete(canvas);
     setPrefs((p) => ({ ...p, current: canvas }));
     setActive(resume);
     setFocusFile(undefined);
@@ -2238,6 +2247,10 @@ function Desk({
       if (deleting) {
         expandedTabs.current.delete(canvas);
         settling.current.delete(canvas);
+        if (selected.current === canvas) {
+          setActive(null);
+          setExpanded(null);
+        }
         const next = deskCallbackRef.current.replacementFor(canvas);
         setRunning((all) => all.filter((v) => v.canvas !== canvas));
         setPrefs((p) => ({

@@ -902,6 +902,45 @@ it("keeps the expanded widget per tab until the person returns to the canvas", a
   expect(expanded()).toBeUndefined();
 });
 
+it("does not resurrect an old expansion after landing on a canvas by settling another", async () => {
+  await openHome([card]);
+  const tab = (name: string) => fireEvent.click(screen.getByRole("button", { name }));
+  const widget = () => document.querySelector(`[data-current-canvas] [data-cv-id="${card.id}"]`)!;
+  tab("Fair");
+  fireEvent.doubleClick(widget().querySelector(".cv-grip")!);
+  expect(widget().hasAttribute("data-cv-expanded")).toBe(true);
+  tab("Shop");
+  await settleCanvas("Shop");
+  expect(shownCanvas()).toBe("Fair");
+  expect(widget().hasAttribute("data-cv-expanded")).toBe(false);
+  tab("Notes");
+  tab("Fair");
+  expect(widget().hasAttribute("data-cv-expanded")).toBe(false);
+});
+
+it("resumes an expanded private thread only while it still belongs to that tab", async () => {
+  const home = await openHome([card]);
+  const link = { id: card.id, bounds: card.bounds, title: "Ideas" };
+  home.named.listCanvasThreads = async () => [link];
+  const tab = async (name: string) => {
+    fireEvent.click(screen.getByRole("button", { name }));
+    await home.settle();
+  };
+  const widget = () =>
+    document.querySelector(`[data-current-canvas] [data-cv-id="thread:${link.id}"]`);
+  await tab("Fair");
+  fireEvent.doubleClick(widget()!.querySelector(".cv-grip")!);
+  expect(widget()!.hasAttribute("data-cv-expanded")).toBe(true);
+  await tab("Shop");
+  await tab("Fair");
+  expect(widget()!.hasAttribute("data-cv-expanded")).toBe(true);
+  await tab("Shop");
+  home.named.listCanvasThreads = async () => [];
+  await tab("Fair");
+  expect(widget()).toBeNull();
+  expect(document.querySelector("[data-current-canvas] [data-cv-expanded]")).toBeNull();
+});
+
 it("forgets expanded widgets when changing homes, even with the same canvas and widget IDs", async () => {
   const home = await openHome([card]);
   const tab = (name: string) => fireEvent.click(screen.getByRole("button", { name }));

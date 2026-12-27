@@ -334,6 +334,10 @@ async function recover(desktop, id) {
   };
 }
 
+function lastCount(probe) {
+  return probe.after ?? probe.delayed?.after;
+}
+
 async function measure(desktop, plan, count, apps, slot) {
   const { page, app } = desktop;
   await waitForWorkspaceReady(page);
@@ -376,18 +380,21 @@ async function measure(desktop, plan, count, apps, slot) {
     const afterSwitch = [];
     for (const id of returned.resident) afterSwitch.push(await probe(desktop, id));
     const preserved = afterSwitch.filter((p) =>
-      probes.some((q) => q.id === p.id && q.after === p.before),
+      probes.some((q) => q.id === p.id && lastCount(q) === p.before),
     ).length;
     const recovery = [];
     let eviction = null;
-    if (initial.paused.length) {
-      for (const id of initial.paused) {
+    if (returned.paused.length) {
+      for (const id of returned.paused) {
         slot.check();
         recovery.push(await recover(desktop, id));
       }
       const rotated = await census(desktop, count, apps);
-      const evicted = probes.find((p) => p.after !== null && rotated.paused.includes(p.id));
-      if (evicted) eviction = { previous: evicted.after, ...(await recover(desktop, evicted.id)) };
+      const evicted = afterSwitch.find(
+        (p) => lastCount(p) != null && rotated.paused.includes(p.id),
+      );
+      if (evicted)
+        eviction = { previous: lastCount(evicted), ...(await recover(desktop, evicted.id)) };
     }
     const final = await census(desktop, count, apps);
     const end = await sample();
@@ -472,9 +479,9 @@ for (const count of [5, 10, 20]) {
       if (kind === "apps") {
         expect(result.initial.guests).toBeGreaterThan(0);
         expect(result.initial.guests + result.initial.paused.length).toBe(count);
-        if (result.initial.paused.length) expect(result.eviction).not.toBeNull();
+        if (result.returned.paused.length) expect(result.eviction).not.toBeNull();
       }
-      expect(result.recovery).toHaveLength(result.initial.paused.length);
+      expect(result.recovery).toHaveLength(result.returned.paused.length);
     });
   }
 }

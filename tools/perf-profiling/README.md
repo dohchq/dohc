@@ -34,8 +34,8 @@ and view budget. Check the test result before interpreting the measurements.
 - `firstSwitchMs`, `awayMs` and `backMs` time the tab click to a frame after the stage and card shells
   appear. `firstReadyObservedMs` includes polling until images decode or apps report painted or paused.
   `preserved` counts resident counters that retained their value across the switch.
-- `recoveryMs` spans sending **Open** through observing a successful click inside each initially
-  paused app, including automation overhead. Each recovery also records when the desktop removed
+- `recoveryMs` spans sending **Open** through observing a successful click inside each app paused
+  on return, including automation overhead. Each recovery also records when the desktop removed
   the webview's opacity mask (`paintedMarkerMs`), whether the first guest read then missed the
   counter, and when it was readable (`documentMs`). The mask can disappear before the app is usable.
   `eviction` checks one previously used counter again

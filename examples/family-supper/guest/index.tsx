@@ -39,6 +39,8 @@ function Invitation() {
           say("Someone just took that seat.");
           reload();
         } else say(cause.refusal.message);
+      } else if (!pending && isAppBackendError(cause) && !cause.uncertain) {
+        say("I couldn’t save this place card. Refresh the table or check with me.");
       } else {
         setPending(request);
         say("I couldn’t confirm your seat. Retry here with the same details, or check with me.");

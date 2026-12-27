@@ -2,6 +2,7 @@
 import assert from "node:assert/strict";
 import { randomUUID } from "node:crypto";
 import { mkdtempSync, readFileSync, readdirSync, rmSync } from "node:fs";
+import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { DatabaseSync } from "node:sqlite";
 import { expect, test, type TestContext } from "vitest";
@@ -33,7 +34,7 @@ const revision = describeDatasetRevision({ definition, schemaSql, operationSourc
 const scope = { workspaceId: "home", datasetId: definition.datasetId };
 
 async function supper(t: TestContext) {
-  const directory = mkdtempSync(join(import.meta.dirname, ".supper-"));
+  const directory = mkdtempSync(join(tmpdir(), "dohc-supper-"));
   const db = new DatabaseSync(":memory:");
   const transaction = <T,>(work: () => T) => {
     db.exec("BEGIN IMMEDIATE");
