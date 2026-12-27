@@ -435,15 +435,6 @@ pub(super) fn keep_files_of_abandoned_pull(open: &OpenWorkspace) {
     }
 }
 
-fn relay_cursor_json(cursor: &RelayCursor) -> Value {
-    json!({
-        "kind": "relay",
-        "cursor": cursor.cursor,
-        "replicationEpoch": cursor.replication_epoch,
-        "streamIdentity": cursor.stream_identity,
-    })
-}
-
 fn changed_paths_json(changes: &[dohc_engine_sync::MomentMaterializationChange]) -> Vec<Value> {
     changes.iter().map(changed_path_json).collect()
 }
@@ -787,7 +778,7 @@ fn hosted_hold_json(
     Ok(held)
 }
 
-fn sync_outcome_json(outcome: SyncPassOutcome) -> Value {
+fn sync_outcome_json(outcome: SyncPassOutcome) -> Result<Value, WireError> {
     match outcome {
         SyncPassOutcome::Complete {
             owner_admission_pending,
@@ -804,9 +795,9 @@ fn sync_outcome_json(outcome: SyncPassOutcome) -> Value {
             refusals,
             sharing_declined,
             record_facts: _,
-        } => json!({
+        } => Ok(json!({
             "status": "complete",
-            "ownerAdmissionPending":owner_admission_pending,
+            "ownerAdmissionPending": owner_admission_pending,
             "pushed": pushed,
             "fetched": fetched,
             "hasMore": has_more,
@@ -816,36 +807,18 @@ fn sync_outcome_json(outcome: SyncPassOutcome) -> Value {
             "skipped": skipped,
             "conflictsOpened": conflicts_opened,
             "nextCursor": pending_cursor.as_ref().map(|cursor| cursor.cursor),
-            "pendingCursor": pending_cursor.as_ref().map(relay_cursor_json),
+            // Pushes return null. A pull fills this with its issued token.
+            "pendingCursor": null,
             "changedPaths": changed_paths_json(&changed_paths),
             "refusals": refusals_json(refusals),
             "sharingDeclined": sharing_declined_json(sharing_declined),
-        }),
-        SyncPassOutcome::CrashedAfterRemoteCommit => {
-            json!({ "status": "crashedAfterRemoteCommit" })
+        })),
+        SyncPassOutcome::CrashedAfterRemoteCommit | SyncPassOutcome::CrashedAfterApply { .. } => {
+            Err(WireError::new(
+                ErrorCode::Internal,
+                "unexpected sync crash outcome",
+            ))
         }
-        SyncPassOutcome::CrashedAfterApply {
-            applied,
-            refused,
-            skipped,
-            conflicts_opened,
-            pending_cursor,
-            changed_paths,
-            refusals,
-            sharing_declined,
-            record_facts: _,
-        } => json!({
-            "status": "crashedAfterApply",
-            "applied": applied,
-            "refused": refused,
-            "skipped": skipped,
-            "conflictsOpened": conflicts_opened,
-            "nextCursor": pending_cursor.cursor,
-            "pendingCursor": relay_cursor_json(&pending_cursor),
-            "changedPaths": changed_paths_json(&changed_paths),
-            "refusals": refusals_json(refusals),
-            "sharingDeclined": sharing_declined_json(sharing_declined),
-        }),
     }
 }
 
@@ -879,7 +852,7 @@ pub(super) fn sharing_declined_json(
 
 fn relay_outcome_json(outcome: RelayOperationOutcome) -> Result<Value, WireError> {
     Ok(match outcome {
-        RelayOperationOutcome::Sync(outcome) => sync_outcome_json(outcome),
+        RelayOperationOutcome::Sync(outcome) => sync_outcome_json(outcome)?,
         RelayOperationOutcome::CursorCommitted {
             sharing_declined, ..
         } => json!({
@@ -1025,11 +998,6 @@ fn relay_outcome_json(outcome: RelayOperationOutcome) -> Result<Value, WireError
                 "operation": change.operation,
                 "contentKind": change.content_kind,
             })).collect::<Vec<_>>(),
-            "pendingCursor": {
-                "kind": "shareView",
-                "shareId": outcome.pending_cursor.share_id,
-                "cursor": outcome.pending_cursor.cursor,
-            },
             // The page was selected under another reach and applied nothing.
             "reachChanged": outcome.reach_changed.map(|served| json!({
                 "signature": served.signature,
@@ -1683,10 +1651,9 @@ impl EngineService {
         // Capture stays out until the page's files that this folder can't hold
         // are set aside, or it could read one's absence as a deletion.
         let placed = match &outcome {
-            Ok(RelayOperationOutcome::Sync(
-                SyncPassOutcome::Complete { changed_paths, .. }
-                | SyncPassOutcome::CrashedAfterApply { changed_paths, .. },
-            )) => Some(
+            Ok(RelayOperationOutcome::Sync(SyncPassOutcome::Complete {
+                changed_paths, ..
+            })) => Some(
                 open.actor
                     .place_pulled_page(
                         open.workspace_id.clone(),
@@ -1733,10 +1700,6 @@ impl EngineService {
         let pending = match &outcome {
             RelayOperationOutcome::Sync(SyncPassOutcome::Complete {
                 pending_cursor: Some(cursor),
-                ..
-            })
-            | RelayOperationOutcome::Sync(SyncPassOutcome::CrashedAfterApply {
-                pending_cursor: cursor,
                 ..
             }) => Some(IssuedCursor::Relay(cursor.clone())),
             _ => None,
@@ -2711,10 +2674,6 @@ impl EngineService {
             };
             self.close_for_rebuild(&open.root, &manifest).await?;
             let mut result = relay_outcome_json(outcome)?;
-            // The page applied nothing and a closed copy commits no cursor.
-            if let Some(result) = result.as_object_mut() {
-                result.remove("pendingCursor");
-            }
             result["rebuildId"] = json!(manifest.rebuild_id);
             return Ok(result);
         }

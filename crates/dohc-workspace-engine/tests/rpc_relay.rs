@@ -819,7 +819,7 @@ async fn ended_session_recovers_typing_after_settlement_crash() {
     let mut b_id = 1;
     seed_main(&b_transport, &b, &mut b_id, workspace).await;
     seed_sync_identity(&b_transport, &b, &mut b_id, workspace).await;
-    call(
+    let pushed = call(
         &b_transport,
         &b,
         &mut b_id,
@@ -827,6 +827,7 @@ async fn ended_session_recovers_typing_after_settlement_crash() {
         json!({"workspaceId":workspace}),
     )
     .await;
+    assert_eq!(pushed.get("pendingCursor"), Some(&Value::Null));
     let opened_b = call(
         &b_transport,
         &b,
