@@ -51,7 +51,8 @@ fn secret_write(version: &str, path: &str, moment: &str, now_ms: i64) -> SecretW
     }
 }
 
-async fn secret_merge_replay(delete_first: bool, legacy_write: bool) {
+#[tokio::test]
+async fn secret_case_only_merge_survives_reopen_replay() {
     let root = ScratchDir::new().unwrap();
     if !ignores_case(&root) {
         return;
@@ -97,12 +98,7 @@ async fn secret_merge_replay(delete_first: bool, legacy_write: bool) {
     std::fs::write(root.join("foo.env"), "TOKEN=base").unwrap();
     let supervisor = WorkspaceSupervisor::new();
     let actor = supervisor.open(&db, 4).unwrap().actor;
-    let paths = if delete_first {
-        ["foo.env", "Foo.env"]
-    } else {
-        ["Foo.env", "foo.env"]
-    };
-    for (index, path) in paths.into_iter().enumerate() {
+    for (index, path) in ["Foo.env", "foo.env"].into_iter().enumerate() {
         assert!(
             actor
                 .apply_secret_file(
@@ -136,41 +132,9 @@ async fn secret_merge_replay(delete_first: bool, legacy_write: bool) {
             .collect();
         let delete = ("foo.env", &Preimage::Present(hex_sha256(b"TOKEN=base")));
         let write = ("Foo.env", &Preimage::Absent);
-        let expected = if delete_first {
-            [delete, write]
-        } else {
-            [write, delete]
-        };
-        assert_eq!(merge_jobs, expected);
-    }
-    if legacy_write {
-        EngineStore::open(&db, 5)
-            .unwrap()
-            .write_with(&NoFaults, |tx| {
-                tx.execute(
-                    "UPDATE materialization_jobs SET workspace_id='' WHERE job_id='secret-mat_merge-Foo.env'",
-                    [],
-                )
-                .map_err(dohc_engine_storage::StorageError::persist_public)
-            })
-            .unwrap();
+        assert_eq!(merge_jobs, [write, delete]);
     }
     let actor = supervisor.open(&db, 6).unwrap().actor;
-    if legacy_write {
-        // Replay only the delete first. A pending legacy write must keep the
-        // alias skip from retiring this job without removing the old entry.
-        actor
-            .materialize_replay_selected_for_fence(
-                root.path().into(),
-                WS.into(),
-                Arc::new(()),
-                vec!["secret-mat_merge-foo.env".into()],
-                6,
-            )
-            .await
-            .unwrap();
-        assert!(!root.join("foo.env").exists());
-    }
     actor
         .materialize_replay_pending(root.path().into(), WS.into(), 6)
         .await
@@ -200,11 +164,6 @@ async fn secret_merge_replay(delete_first: bool, legacy_write: bool) {
         std::fs::read(root.join("Foo.env")).unwrap(),
         b"TOKEN=target"
     );
-}
-
-#[tokio::test]
-async fn secret_case_only_merge_survives_reopen_replay() {
-    secret_merge_replay(false, false).await;
 }
 
 #[tokio::test]
@@ -311,9 +270,10 @@ fn disk_names(root: &Path) -> Vec<String> {
     names
 }
 
-/// A switch's delete of `path` that couldn't finish replays after the person
-/// renamed `from` to `to` on disk and capture recorded the file at `renamed`.
-async fn pending_switch_delete_after_rename(path: &str, from: &str, to: &str, renamed: &str) {
+#[tokio::test]
+async fn pending_switch_delete_keeps_a_file_renamed_by_case() {
+    let path = "notes.md";
+    let renamed = "Notes.md";
     let root = ScratchDir::new().unwrap();
     if !ignores_case(&root) {
         return;
@@ -328,9 +288,6 @@ async fn pending_switch_delete_after_rename(path: &str, from: &str, to: &str, re
             .write_text(&text_write("main", path, "text", "base"), &NoFaults)
             .unwrap();
         complete_pending_jobs(&mut store);
-    }
-    if let Some((folder, _)) = path.rsplit_once('/') {
-        std::fs::create_dir_all(root.join(folder)).unwrap();
     }
     std::fs::write(root.join(path), "text").unwrap();
     let supervisor = WorkspaceSupervisor::new();
@@ -356,7 +313,7 @@ async fn pending_switch_delete_after_rename(path: &str, from: &str, to: &str, re
         let pending = store.list_pending_materialization_jobs().unwrap();
         assert_eq!(pending.len(), 1);
         assert!(pending[0].job_id.starts_with("version-switch-mat_"));
-        std::fs::rename(root.join(from), root.join(to)).unwrap();
+        std::fs::rename(root.join(path), root.join(renamed)).unwrap();
         let mut capture = text_write("draft", renamed, "text", "renamed");
         capture.now_ms = 3;
         VersionedTextStore::new(&mut store)
@@ -369,13 +326,8 @@ async fn pending_switch_delete_after_rename(path: &str, from: &str, to: &str, re
         .await
         .unwrap();
     supervisor.close(&db).unwrap();
-    let stored = format!("{to}{}", &path[from.len()..]);
-    let mut folder = root.path().to_path_buf();
-    for segment in stored.split('/') {
-        assert_eq!(disk_names(&folder), [segment]);
-        folder.push(segment);
-    }
-    assert_eq!(std::fs::read(folder).unwrap(), b"text");
+    assert_eq!(disk_names(&root), [renamed]);
+    assert_eq!(std::fs::read(root.join(renamed)).unwrap(), b"text");
     let store = EngineStore::open(&db, 5).unwrap();
     assert!(
         store
@@ -383,9 +335,4 @@ async fn pending_switch_delete_after_rename(path: &str, from: &str, to: &str, re
             .unwrap()
             .is_empty()
     );
-}
-
-#[tokio::test]
-async fn pending_switch_delete_keeps_a_file_renamed_by_case() {
-    pending_switch_delete_after_rename("notes.md", "notes.md", "Notes.md", "Notes.md").await;
 }

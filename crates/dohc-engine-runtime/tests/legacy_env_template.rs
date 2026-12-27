@@ -1,77 +1,27 @@
 use dohc_engine_crypto::{create_key_file, load_key_file};
 use dohc_engine_domain::SecretWrite;
-use dohc_engine_runtime::{
-    ActorHandle, CancellationToken, NoFaults, SecretWriteDisk, WorkspaceSupervisor,
-};
+use dohc_engine_runtime::{CancellationToken, NoFaults, SecretWriteDisk, WorkspaceSupervisor};
 use dohc_engine_testkit::{ScratchDir, engine_db_path};
-use rusqlite::{Connection, params};
+use rusqlite::Connection;
 use std::path::Path;
 use std::sync::Arc;
 
 const WORKSPACE: &str = "ws-legacy-template";
 
-async fn open_main(supervisor: &WorkspaceSupervisor, database: &Path, root: &Path) -> ActorHandle {
-    let actor = supervisor.open(database, 1).expect("actor").actor;
-    actor
-        .ensure_main_version(
-            WORKSPACE.to_owned(),
-            1,
-            Arc::new(NoFaults),
-            CancellationToken::new(),
-        )
-        .await
-        .expect("main");
-    create_key_file(&root.join(".dohc/engine")).expect("secret key");
-    actor
-}
-
-async fn write_secret(
-    actor: &ActorHandle,
-    root: &Path,
-    version_id: &str,
-    path: &str,
-    disk: SecretWriteDisk,
-    now_ms: i64,
-) {
-    let key = load_key_file(&root.join(".dohc/engine"))
-        .expect("load key")
-        .expect("key exists");
-    actor
-        .write_secret_file(
-            SecretWrite {
-                workspace_id: WORKSPACE.to_owned(),
-                version_id: version_id.to_owned(),
-                path: path.to_owned(),
-                text: format!("FROM={version_id}\n"),
-                moment_id: format!("legacy-{version_id}-{now_ms}"),
-                metadata_origin: "api".to_owned(),
-                metadata_summary: None,
-                metadata_correlation_id: None,
-                now_ms,
-            },
-            disk,
-            key,
-            Arc::new(NoFaults),
-            CancellationToken::new(),
-        )
-        .await
-        .expect("secret write");
-}
-
-fn store_as_older_build_template(database: &Path, version_id: Option<&str>) {
+fn store_as_older_build_template(database: &Path) {
     let connection = Connection::open(database).expect("sqlite");
     for sql in [
         "UPDATE secret_files SET path = '.env.example' \
-         WHERE path = '.env.local' AND (?1 IS NULL OR version_id = ?1)",
+         WHERE path = '.env.local'",
         "UPDATE secret_fork_bases SET path = '.env.example' \
-         WHERE path = '.env.local' AND (?1 IS NULL OR version_id = ?1)",
+         WHERE path = '.env.local'",
         "UPDATE secret_moments SET path = '.env.example' \
-         WHERE path = '.env.local' AND (?1 IS NULL OR version_id = ?1)",
+         WHERE path = '.env.local'",
         "UPDATE materialization_jobs SET target_path = '.env.example' \
-         WHERE target_path = '.env.local' AND ?1 IS NULL",
+         WHERE target_path = '.env.local'",
     ] {
         connection
-            .execute(sql, params![version_id])
+            .execute(sql, [])
             .expect("store the row as an older build did");
     }
     connection
@@ -88,20 +38,44 @@ async fn startup_replay_settles_an_older_builds_pending_env_template_write() {
     let root = scratch.path();
     let database = engine_db_path(&scratch).expect("database");
     let supervisor = WorkspaceSupervisor::new();
-    let actor = open_main(&supervisor, &database, root).await;
-    write_secret(
-        &actor,
-        root,
-        "main",
-        ".env.local",
-        SecretWriteDisk::Queue {
-            root_dir: root.to_path_buf(),
-        },
-        2,
-    )
-    .await;
+    let actor = supervisor.open(&database, 1).expect("actor").actor;
+    actor
+        .ensure_main_version(
+            WORKSPACE.to_owned(),
+            1,
+            Arc::new(NoFaults),
+            CancellationToken::new(),
+        )
+        .await
+        .expect("main");
+    create_key_file(&root.join(".dohc/engine")).expect("secret key");
+    let key = load_key_file(&root.join(".dohc/engine"))
+        .expect("load key")
+        .expect("key exists");
+    actor
+        .write_secret_file(
+            SecretWrite {
+                workspace_id: WORKSPACE.to_owned(),
+                version_id: "main".into(),
+                path: ".env.local".into(),
+                text: "FROM=main\n".into(),
+                moment_id: "legacy-main-2".into(),
+                metadata_origin: "api".to_owned(),
+                metadata_summary: None,
+                metadata_correlation_id: None,
+                now_ms: 2,
+            },
+            SecretWriteDisk::Queue {
+                root_dir: root.to_path_buf(),
+            },
+            key,
+            Arc::new(NoFaults),
+            CancellationToken::new(),
+        )
+        .await
+        .expect("secret write");
     supervisor.close(&database).expect("close");
-    store_as_older_build_template(&database, None);
+    store_as_older_build_template(&database);
     let pending = |database: &Path| -> i64 {
         Connection::open(database)
             .expect("sqlite")
