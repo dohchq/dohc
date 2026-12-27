@@ -279,6 +279,10 @@ async function writeAtomicFile(path: string, content: string | Uint8Array): Prom
   await atomicReplaceFile(path, (temporary) => writeFile(temporary, content, { mode: 0o600 }));
 }
 
+function hasReceipt(proposal: StoredStageProposal, step: StoredCollectionStep) {
+  return proposal.receipts[step.datasetId]?.revisionSha256 === step.targetRevisionSha256;
+}
+
 function summarizeStage(proposal: StoredStageProposal): StagedAppSummary {
   const collections: StagedAppCollectionSummary[] = proposal.collections.map((entry) => ({
     ...(entry.alias === undefined ? {} : { alias: entry.alias }),
@@ -290,9 +294,7 @@ function summarizeStage(proposal: StoredStageProposal): StagedAppSummary {
     targetRevision: entry.targetRevision,
     targetRevisionSha256: entry.targetRevisionSha256,
     ...(entry.migrationPath === undefined ? {} : { migrationPath: entry.migrationPath }),
-    applied:
-      entry.action === "unchanged" ||
-      proposal.receipts[entry.datasetId]?.revisionSha256 === entry.targetRevisionSha256,
+    applied: entry.action === "unchanged" || hasReceipt(proposal, entry),
     ...(entry.tables === undefined ? {} : { tables: entry.tables }),
     ...(entry.changes === undefined ? {} : { changes: entry.changes }),
   }));
@@ -1238,50 +1240,45 @@ export function createLocalStagedApps(deps: LocalStagedAppsDependencies) {
               existing.checkpointSha256 === proposal.inProgress.checkpointSha256
             );
           };
+          const checkPending = (
+            step: StoredCollectionStep,
+            existing: StagedDatasetApproved | null,
+          ) => {
+            if (step.action === "create" && !existing) return { kind: "create" } as const;
+            if (!existing?.active)
+              throw new Error(
+                `Collection "${step.name}" is unavailable. Restore it and stage the app again.`,
+              );
+            if (matchesInProgress(step, existing))
+              return { kind: "resume", revision: existing.revision } as const;
+            if (step.action === "create")
+              throw new Error(`Collection "${step.name}" already exists. Stage the app again.`);
+            if (
+              existing.revision.revisionSha256 === step.targetRevisionSha256 ||
+              !step.expectedCursor ||
+              !sameCursor(existing.cursor, step.expectedCursor)
+            )
+              throw new Error(
+                `Collection "${step.name}" changed after staging. Stage the app again.`,
+              );
+            return { kind: "migrate", expected: step.expectedCursor } as const;
+          };
+
+          // Check every Collection before changing any. Recheck pending steps just before applying them.
           for (const step of proposal.collections) {
             deps.assertCurrent();
             input.signal.throwIfAborted();
             const existing = await deps.tryApprovedArtifacts(step.datasetId, input.signal);
             deps.assertCurrent();
             input.signal.throwIfAborted();
-            const receiptMatches =
-              step.action !== "unchanged" &&
-              proposal.receipts[step.datasetId]?.revisionSha256 === step.targetRevisionSha256;
-            if (step.action === "unchanged" || receiptMatches) {
-              if (
-                !existing ||
-                !existing.active ||
-                existing.revision.revisionSha256 !== step.targetRevisionSha256
-              )
-                throw new Error(
-                  `Collection "${step.name}" changed or is unavailable. Stage the app again.`,
-                );
-              continue;
-            }
-            if (step.action === "create") {
-              if (existing) {
-                if (!existing.active)
-                  throw new Error(
-                    `Collection "${step.name}" is unavailable. Restore it and stage the app again.`,
-                  );
-                if (!matchesInProgress(step, existing))
-                  throw new Error(`Collection "${step.name}" already exists. Stage the app again.`);
-              }
-              continue;
-            }
-            if (!existing || !existing.active)
+            if (step.action !== "unchanged" && !hasReceipt(proposal, step)) {
+              checkPending(step, existing);
+            } else if (
+              !existing?.active ||
+              existing.revision.revisionSha256 !== step.targetRevisionSha256
+            )
               throw new Error(
-                `Collection "${step.name}" is unavailable. Restore it and stage the app again.`,
-              );
-            if (existing.revision.revisionSha256 === step.targetRevisionSha256) {
-              if (matchesInProgress(step, existing)) continue;
-              throw new Error(
-                `Collection "${step.name}" changed after staging. Stage the app again.`,
-              );
-            }
-            if (!step.expectedCursor || !sameCursor(existing.cursor, step.expectedCursor))
-              throw new Error(
-                `Collection "${step.name}" changed after staging. Stage the app again.`,
+                `Collection "${step.name}" changed or is unavailable. Stage the app again.`,
               );
           }
 
@@ -1315,67 +1312,36 @@ export function createLocalStagedApps(deps: LocalStagedAppsDependencies) {
             delete proposal.inProgress;
             await saveProposal().catch(() => undefined);
           };
-          const persistReceipt = async (datasetId: string, receipt: StoredReceipt) => {
-            proposal.receipts[datasetId] = receipt;
+          const persistReceipt = async (
+            datasetId: string,
+            action: StoredReceipt["action"],
+            { revision, revisionSha256 }: DatasetRevision,
+          ) => {
+            proposal.receipts[datasetId] = {
+              action,
+              revision,
+              revisionSha256,
+              completedAtMs: Date.now(),
+            };
             if (proposal.inProgress?.datasetId === datasetId) delete proposal.inProgress;
             await saveProposal();
           };
 
-          const collectionsApplied: Array<{
-            datasetId: string;
-            action: "create" | "migrate";
-            revision: number;
-            revisionSha256: string;
-          }> = [];
-
           for (const step of proposal.collections) {
             deps.assertCurrent();
             input.signal.throwIfAborted();
-            if (step.action === "unchanged") continue;
-
-            const existingReceipt = proposal.receipts[step.datasetId];
-            if (existingReceipt?.revisionSha256 === step.targetRevisionSha256) {
-              collectionsApplied.push({
-                datasetId: step.datasetId,
-                action: step.action,
-                revision: existingReceipt.revision,
-                revisionSha256: existingReceipt.revisionSha256,
-              });
+            if (step.action === "unchanged" || hasReceipt(proposal, step)) continue;
+            const existing = await deps.tryApprovedArtifacts(step.datasetId, input.signal);
+            deps.assertCurrent();
+            input.signal.throwIfAborted();
+            const pending = checkPending(step, existing);
+            if (pending.kind === "resume") {
+              await persistReceipt(step.datasetId, step.action, pending.revision);
               continue;
             }
 
             const blobs = verifiedCollections.get(step.datasetId)!;
-            const existing = await deps.tryApprovedArtifacts(step.datasetId, input.signal);
-            deps.assertCurrent();
-            input.signal.throwIfAborted();
-
-            if (step.action === "create") {
-              if (existing) {
-                if (!existing.active)
-                  throw new Error(
-                    `Collection "${step.name}" is unavailable. Restore it and stage the app again.`,
-                  );
-                if (
-                  matchesInProgress(step, existing) &&
-                  existing.revision.revisionSha256 === step.targetRevisionSha256
-                ) {
-                  await persistReceipt(step.datasetId, {
-                    action: "create",
-                    revision: existing.revision.revision,
-                    revisionSha256: existing.revision.revisionSha256,
-                    completedAtMs: Date.now(),
-                  });
-                  collectionsApplied.push({
-                    datasetId: step.datasetId,
-                    action: "create",
-                    revision: existing.revision.revision,
-                    revisionSha256: existing.revision.revisionSha256,
-                  });
-                  continue;
-                }
-                throw new Error(`Collection "${step.name}" already exists. Stage the app again.`);
-              }
-
+            if (pending.kind === "create") {
               const memFiles = new Map<string, Uint8Array>([
                 [step.datasetPath, blobs.definitionBytes],
                 [step.schemaPath, blobs.schemaBytes],
@@ -1409,54 +1375,15 @@ export function createLocalStagedApps(deps: LocalStagedAppsDependencies) {
               deps.assertCurrent();
               if (approved.revisionSha256 !== step.targetRevisionSha256)
                 throw new Error(`Collection "${step.name}" did not confirm the reviewed revision.`);
-              await persistReceipt(step.datasetId, {
-                action: "create",
-                revision: approved.revision,
-                revisionSha256: approved.revisionSha256,
-                completedAtMs: Date.now(),
-              });
-              collectionsApplied.push({
-                datasetId: step.datasetId,
-                action: "create",
-                revision: approved.revision,
-                revisionSha256: approved.revisionSha256,
-              });
+              await persistReceipt(step.datasetId, "create", approved);
               continue;
             }
-
-            if (!existing || !existing.active)
-              throw new Error(
-                `Collection "${step.name}" is unavailable. Restore it and stage the app again.`,
-              );
-            if (existing.revision.revisionSha256 === step.targetRevisionSha256) {
-              if (!matchesInProgress(step, existing))
-                throw new Error(
-                  `Collection "${step.name}" changed after staging. Stage the app again.`,
-                );
-              await persistReceipt(step.datasetId, {
-                action: "migrate",
-                revision: existing.revision.revision,
-                revisionSha256: existing.revision.revisionSha256,
-                completedAtMs: Date.now(),
-              });
-              collectionsApplied.push({
-                datasetId: step.datasetId,
-                action: "migrate",
-                revision: existing.revision.revision,
-                revisionSha256: existing.revision.revisionSha256,
-              });
-              continue;
-            }
-            if (!step.expectedCursor || !sameCursor(existing.cursor, step.expectedCursor))
-              throw new Error(
-                `Collection "${step.name}" changed after staging. Stage the app again.`,
-              );
 
             const candidate = DatasetMigrationCandidate.parse(
               await deps.prepareMigrationCandidate({
                 workspaceId: deps.workspaceId,
                 revision: blobs.revision,
-                expected: step.expectedCursor,
+                expected: pending.expected,
                 schemaSql: blobs.schemaSql,
                 operationSource: blobs.operationSource,
                 migrationSql: blobs.migrationSql!,
@@ -1468,7 +1395,7 @@ export function createLocalStagedApps(deps: LocalStagedAppsDependencies) {
               deps.assertCurrent();
               input.signal.throwIfAborted();
               if (
-                !sameCursor(candidate.expected, step.expectedCursor) ||
+                !sameCursor(candidate.expected, pending.expected) ||
                 candidate.approvedRevisionHash !== step.targetRevisionSha256
               )
                 throw new Error(
@@ -1495,18 +1422,7 @@ export function createLocalStagedApps(deps: LocalStagedAppsDependencies) {
               deps.assertCurrent();
               if (migrated.revision.revisionSha256 !== step.targetRevisionSha256)
                 throw new Error(`Collection "${step.name}" did not confirm the reviewed update.`);
-              await persistReceipt(step.datasetId, {
-                action: "migrate",
-                revision: migrated.revision.revision,
-                revisionSha256: migrated.revision.revisionSha256,
-                completedAtMs: Date.now(),
-              });
-              collectionsApplied.push({
-                datasetId: step.datasetId,
-                action: "migrate",
-                revision: migrated.revision.revision,
-                revisionSha256: migrated.revision.revisionSha256,
-              });
+              await persistReceipt(step.datasetId, "migrate", migrated.revision);
             } finally {
               if (!approving) await discardMigration(step.datasetId, candidate.candidateId);
             }
@@ -1521,6 +1437,11 @@ export function createLocalStagedApps(deps: LocalStagedAppsDependencies) {
             by,
           );
           deps.assertCurrent();
+          const collectionsApplied = proposal.collections.flatMap(({ datasetId, action }) => {
+            if (action === "unchanged") return [];
+            const { revision, revisionSha256 } = proposal.receipts[datasetId]!;
+            return [{ datasetId, action, revision, revisionSha256 }];
+          });
           return { activated, collectionsApplied };
         };
 

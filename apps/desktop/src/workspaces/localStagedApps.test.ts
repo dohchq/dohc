@@ -119,25 +119,33 @@ async function openFixture(overrides?: {
   return { workspaceRoot, host, staged };
 }
 
+async function controlTowerReview() {
+  const { workspaceRoot, host, staged } = await openFixture();
+  const files = await loadControlTowerFiles();
+  const controller = new AbortController();
+  const stage = () =>
+    staged.stage({
+      appRoot: "personal-control-tower",
+      deferredWrites: [],
+      adapter: sourceCaptureAdapter(files),
+      signal: controller.signal,
+    });
+  const approve = ({ stageId, reviewDigest }: Awaited<ReturnType<typeof stage>>) =>
+    staged.approve({ stageId, reviewDigest, fromWindow: true, signal: controller.signal });
+  const changeRules = (collection: string) => {
+    const path = `personal-control-tower/${collection}/operations.js`;
+    files.set(path, files.get(path)! + "\n// v2\n");
+  };
+  return { workspaceRoot, host, controller, stage, approve, changeRules };
+}
+
 describe("localStagedApps", () => {
   it.each(["staging", "approval", "the approval marker write"])(
     "discards a pending migration when cancelled during %s",
     async (phase) => {
-      const { host, staged } = await openFixture();
-      const files = await loadControlTowerFiles();
-      const controller = new AbortController();
-      const stage = () =>
-        staged.stage({
-          appRoot: "personal-control-tower",
-          deferredWrites: [],
-          adapter: sourceCaptureAdapter(files),
-          signal: controller.signal,
-        });
-      const approve = ({ stageId, reviewDigest }: Awaited<ReturnType<typeof stage>>) =>
-        staged.approve({ stageId, reviewDigest, fromWindow: true, signal: controller.signal });
+      const { host, controller, stage, approve, changeRules } = await controlTowerReview();
       await approve(await stage());
-      const path = "personal-control-tower/expenses/operations.js";
-      files.set(path, files.get(path)! + "\n// expense v2\n");
+      changeRules("expenses");
       const reviewed = phase === "staging" ? null : await stage();
       const cancel = () => controller.abort(new Error("Cancelled app update"));
       if (phase === "the approval marker write") {
@@ -310,6 +318,85 @@ describe("localStagedApps", () => {
       }),
     ).rejects.toThrow(DatasetSchemaChangedError);
   }, 60_000);
+
+  it.each(["preflight", "apply"])(
+    "stops before the first change when a cursor differs during %s",
+    async (phase) => {
+      const { host, stage, approve, changeRules } = await controlTowerReview();
+      await approve(await stage());
+      changeRules("expenses");
+      changeRules("workouts");
+      const review = await stage();
+      // A stale second Collection must stop the first in preflight. A first Collection
+      // that changed after preflight must still be caught before its migration.
+      const target = review.collections[phase === "preflight" ? 1 : 0]!;
+      const read = host.approvedArtifacts;
+      let reads = 0;
+      vi.spyOn(host, "approvedArtifacts").mockImplementation((id) => {
+        const current = read(id);
+        if (id !== target.datasetId || ++reads !== (phase === "preflight" ? 1 : 2)) return current;
+        return { ...current, cursor: { ...current.cursor, revision: current.cursor.revision + 1 } };
+      });
+      const prepare = vi.spyOn(host, "prepareMigrationCandidate");
+      await expect(approve(review)).rejects.toThrow(/changed after staging/);
+      expect(prepare).not.toHaveBeenCalled();
+    },
+    60_000,
+  );
+
+  it.each(["create", "migrate"])(
+    "resumes a committed %s only with its matching recovery marker",
+    async (action) => {
+      const { workspaceRoot, host, stage, approve, changeRules } = await controlTowerReview();
+      if (action === "migrate") {
+        await approve(await stage());
+        changeRules("expenses");
+      }
+      const review = await stage();
+      const path = join(
+        workspaceRoot,
+        ".dohc",
+        "local",
+        "staged-apps",
+        review.stageId,
+        "proposal.json",
+      );
+      const replace = atomicFiles.atomicReplaceFile;
+      let writes = 0;
+      const save = vi
+        .spyOn(atomicFiles, "atomicReplaceFile")
+        .mockImplementation(async (...args) => {
+          if (args[0] === path && ++writes === 2) throw new Error("Interrupted receipt write");
+          await replace(...args);
+        });
+      await expect(approve(review)).rejects.toThrow("Interrupted receipt write");
+      save.mockRestore();
+      const saved = await readFile(path, "utf8");
+      const proposal = JSON.parse(saved);
+      expect(proposal.inProgress.action).toBe(action);
+      const applied = review.collections.find((step) => step.action === action)!;
+      expect(host.approvedArtifacts(applied.datasetId).revision.revisionSha256).toBe(
+        applied.targetRevisionSha256,
+      );
+      delete proposal.inProgress;
+      await writeFile(path, JSON.stringify(proposal));
+      await expect(approve(review)).rejects.toThrow(
+        action === "create" ? /already exists/ : /changed after staging/,
+      );
+      await writeFile(path, saved);
+      expect((await approve(review)).collectionsApplied).toEqual(
+        review.collections
+          .filter((step) => step.action !== "unchanged")
+          .map((step) => ({
+            datasetId: step.datasetId,
+            action: step.action,
+            revision: step.targetRevision,
+            revisionSha256: step.targetRevisionSha256,
+          })),
+      );
+    },
+    60_000,
+  );
 
   it("records durable per-step receipts for crash-safe idempotent resume and supports discard", async () => {
     let calls = 0;
