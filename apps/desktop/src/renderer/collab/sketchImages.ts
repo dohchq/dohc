@@ -18,6 +18,7 @@ import {
 } from "../../workspaces/workspaceEngineCaptureLimits";
 import { base64ToBytes, bytesToBase64 } from "../base64";
 import { binaryFileDataFromArtifact } from "../excalidrawAssets";
+import { sha256 } from "../sha256";
 import type { ExcalidrawSceneBinding } from "./excalidrawSceneAdapter";
 import type { UseEngineDoc } from "./useEngineDoc";
 
@@ -371,9 +372,8 @@ async function prepareImage(
   const image = await scaledDown(file);
   assertCanFit(image.size);
   const bytes = new Uint8Array(await image.arrayBuffer());
-  const digest = new Uint8Array(await crypto.subtle.digest("SHA-256", bytes));
   // The same picture is the same file, however often it is added.
-  const id = Array.from(digest, (byte) => byte.toString(16).padStart(2, "0")).join("");
+  const id = await sha256(bytes);
   return { id, mimeType: image.type, bytes };
 }
 

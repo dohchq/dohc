@@ -1,7 +1,7 @@
 // @vitest-environment jsdom
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { renderHook } from "@testing-library/react";
-import { webcrypto } from "node:crypto";
+import { createHash, webcrypto } from "node:crypto";
 import {
   atRiskOrphanedDraftIds,
   captureOrphanedDraft,
@@ -117,16 +117,22 @@ it("leaves another window's copy alone when main deletes this one's with its hom
 
 it("retains the visible and stored draft when main cannot discard its matching copy", async () => {
   vi.stubGlobal("crypto", webcrypto);
-  stubBridge({
-    discardLiveDraftRecovery: vi.fn(async () => {
-      throw new Error("disk full");
-    }),
+  const discardLiveDraftRecovery = vi.fn(async () => {
+    throw new Error("disk full");
   });
+  stubBridge({ discardLiveDraftRecovery });
   const id = captureOrphanedDraft("workspace", "a.md", "Owner text KEEP", {
     objectId: "object",
     updateBase64: "AAA=",
   });
   await expect(dismissOrphanedDraft("workspace", "a.md", id)).rejects.toThrow("disk full");
+  expect(discardLiveDraftRecovery).toHaveBeenCalledWith(
+    expect.objectContaining({
+      snapshotSha256: createHash("sha256")
+        .update(new Uint8Array([0, 0]))
+        .digest("hex"),
+    }),
+  );
   expect(retainedOrphanedDraftPaths("workspace")).toEqual(["a.md"]);
   const next = await relaunch();
   expect(next.retainedOrphanedDraftPaths("workspace")).toEqual(["a.md"]);
@@ -162,10 +168,7 @@ describe("orphanedDrafts persistence", () => {
     captureOrphanedDraft("ws-1", "config/.env", "DB_URL=shh");
     captureOrphanedDraft("ws-1", ".env.local", "TOKEN=shh");
     captureOrphanedDraft("ws-1", "Shared with me/Team/.env", "SHARED=shh");
-    expect(
-      storedText(),
-      "secret floor: route these through the plaintext path — make isPersistableDraftPath return true, or classify with something that answers 'tracked' for `.env`. Every assertion below fails.",
-    ).not.toContain("shh");
+    expect(storedText()).not.toContain("shh");
     expect(storedText()).not.toContain(".env");
 
     expect(draftsFor(useOrphanedDrafts, "ws-1", ".env").map((d) => d.text)).toEqual([
@@ -200,10 +203,7 @@ describe("orphanedDrafts persistence", () => {
       },
     ]);
     const next = await relaunch();
-    expect(
-      draftsFor(next.useOrphanedDrafts, "ws-1", ".env"),
-      "load floor: drop isPersistableDraftPath from loadStoredDrafts. The secret row is restored into the notice and left in plaintext storage, and both assertions below fail.",
-    ).toHaveLength(0);
+    expect(draftsFor(next.useOrphanedDrafts, "ws-1", ".env")).toHaveLength(0);
     expect(storedText()).not.toContain("shh");
     expect(draftsFor(next.useOrphanedDrafts, "ws-1", "a.md").map((d) => d.text)).toEqual(["kept"]);
   });
@@ -231,10 +231,7 @@ describe("orphanedDrafts persistence", () => {
     expect(draftsFor(next.useOrphanedDrafts, "ws-1", "a.md")).toHaveLength(1);
     await next.loadLiveDraftRecovery("ws-1", () => true);
     next = await relaunch(opened + ORPHANED_DRAFT_RETENTION_MS);
-    expect(
-      draftsFor(next.useOrphanedDrafts, "ws-1", "a.md"),
-      "expiry: drop the retention filter. Abandoned recoveries accumulate for the life of the install.",
-    ).toHaveLength(0);
+    expect(draftsFor(next.useOrphanedDrafts, "ws-1", "a.md")).toHaveLength(0);
     expect(storedText()).not.toContain("abandoned");
   });
 
@@ -262,10 +259,7 @@ describe("orphanedDrafts persistence", () => {
     disk.fail(new Error("No space left on device"));
     captureOrphanedDraft("ws-1", "a.md", "Nowhere to put it");
     await draftFileWritesSettled();
-    expect(
-      atRiskOrphanedDraftIds(),
-      "refusal: ignore storeDraft's answer and record it as stored. The close warning goes quiet about text nothing can bring back.",
-    ).toHaveLength(1);
+    expect(atRiskOrphanedDraftIds()).toHaveLength(1);
     expect(draftsFor(useOrphanedDrafts, "ws-1", "a.md").map((d) => d.text)).toEqual([
       "Nowhere to put it",
     ]);

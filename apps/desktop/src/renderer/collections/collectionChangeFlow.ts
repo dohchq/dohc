@@ -21,6 +21,7 @@ import {
   type CollectionChangeRow,
   type CollectionChangeStep,
 } from "../../workspaces/collectionChange";
+import { sha256 } from "../sha256";
 import { engineMomentAuthorName } from "../workbench/EngineHistory";
 
 export type CollectionChangeApi = Pick<
@@ -51,11 +52,6 @@ export interface CollectionChange {
   rows: CollectionChangeRow[];
   state: CollectionChangeState;
 }
-
-const hex = (bytes: ArrayBuffer) =>
-  Array.from(new Uint8Array(bytes), (byte) => byte.toString(16).padStart(2, "0")).join("");
-const sha256 = async (text: string) =>
-  hex(await crypto.subtle.digest("SHA-256", new TextEncoder().encode(text)));
 
 /** `datasetChangeDigest` of `describeDatasetRevision`, for the renderer, which has no node:crypto. */
 export async function collectionChangeDigest(input: {
