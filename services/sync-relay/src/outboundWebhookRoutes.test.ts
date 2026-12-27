@@ -22,6 +22,7 @@ import {
 } from "./storage/accountDeletion";
 import {
   closeTestStorages,
+  seedNamedShare,
   countRows,
   createShare,
   jsonBody,
@@ -555,32 +556,20 @@ describe("outbound webhook relay routes (Model E1)", () => {
     expect(narrowed.storage.automationWorkspaceInfo(WORKSPACE)?.everShared).toBe(true);
     const groupRw = await setup();
     expect(
-      groupRw.storage.createShare({
-        share: {
-          shareId: "s-group-rw",
-          workspaceId: WORKSPACE,
-          granterUserId: OWNER,
-          selectorJson: JSON.stringify({
-            kind: "group",
-            channelWireId: "ch-1",
-            paths: ["Group"],
-            versionId: null,
-          }),
-          createdAtMs: 1,
-        },
-        grant: {
-          grantId: "g-group-rw",
-          shareId: "s-group-rw",
-          principalKind: "user",
-          principalUserId: "collab",
-          principalEmail: null,
-          access: "read-write",
-          generation: 1,
-          status: "active",
-          createdAtMs: 1,
-          revokedAtMs: null,
-          parentGrantId: null,
-        },
+      seedNamedShare(groupRw.storage, {
+        shareId: "s-group-rw",
+        workspaceId: WORKSPACE,
+        granterUserId: OWNER,
+        selectorJson: JSON.stringify({
+          kind: "group",
+          channelWireId: "ch-1",
+          paths: ["Group"],
+          versionId: null,
+        }),
+        createdAtMs: 1,
+        grantId: "g-group-rw",
+        principalUserId: "collab",
+        access: "read-write",
       }),
     ).toBe(true);
     expect(groupRw.storage.automationWorkspaceInfo(WORKSPACE)?.everShared).toBe(true);

@@ -6,6 +6,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach } from "vitest";
 import { publicationCandidate } from "./testing/publicationCandidate";
+import { seedNamedShare } from "./testing/seedNamedShare";
 import { openSyncRelayStorage } from "./storage";
 import type { StorageContext } from "./storage/context";
 import type { AppBackendAuth } from "./appBackendAuthority";
@@ -80,27 +81,15 @@ export function fixture() {
   const storage = openSyncRelayStorage(path) as StorageContext;
   cleanups.push(() => storage.close());
   storage.workspaces.claim({ workspaceId: "w", ownerUserId: "owner", createdAtMs: 1 });
-  storage.createShare({
-    share: {
-      shareId: "s",
-      workspaceId: "w",
-      granterUserId: "owner",
-      selectorJson: JSON.stringify({ paths: ["app"], versionId: null }),
-      createdAtMs: 1,
-    },
-    grant: {
-      grantId: "g",
-      shareId: "s",
-      principalKind: "user",
-      principalUserId: "reader",
-      principalEmail: null,
-      access: "view",
-      generation: 1,
-      status: "active",
-      createdAtMs: 1,
-      revokedAtMs: null,
-      parentGrantId: null,
-    },
+  seedNamedShare(storage, {
+    shareId: "s",
+    workspaceId: "w",
+    granterUserId: "owner",
+    selectorJson: JSON.stringify({ paths: ["app"], versionId: null }),
+    createdAtMs: 1,
+    grantId: "g",
+    principalUserId: "reader",
+    access: "view",
   });
   storage.tx(() =>
     storage.db

@@ -9,6 +9,7 @@ import {
   type AppCollectionCapability,
 } from "@dohc/security-contract/app-publication";
 import { initializeRelayDeployment, openRelayDeployment } from "../relayDeployment";
+import { seedNamedShare } from "./seedNamedShare";
 import type { StorageContext } from "../storage/context";
 import type { AcceptAppCollectionInput } from "../storage/appCollections";
 
@@ -93,27 +94,15 @@ if (phase === "prepare") {
     context = storage as StorageContext;
   try {
     storage.workspaces.claim({ workspaceId: "w", ownerUserId: "owner", createdAtMs: 1 });
-    storage.createShare({
-      share: {
-        shareId: "s",
-        workspaceId: "w",
-        granterUserId: "owner",
-        selectorJson: JSON.stringify({ paths: ["app", "responses"], versionId: null }),
-        createdAtMs: 1,
-      },
-      grant: {
-        grantId: "g",
-        shareId: "s",
-        principalKind: "user",
-        principalUserId: "reader",
-        principalEmail: null,
-        access: "view",
-        generation: 1,
-        status: "active",
-        createdAtMs: 1,
-        revokedAtMs: null,
-        parentGrantId: null,
-      },
+    seedNamedShare(storage, {
+      shareId: "s",
+      workspaceId: "w",
+      granterUserId: "owner",
+      selectorJson: JSON.stringify({ paths: ["app", "responses"], versionId: null }),
+      createdAtMs: 1,
+      grantId: "g",
+      principalUserId: "reader",
+      access: "view",
     });
     context.tx(() =>
       context.db

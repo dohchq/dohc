@@ -16,6 +16,7 @@ import type {
   ChatThreadCreatePayload,
 } from "@dohc/workspace-contracts/engine";
 import { expect } from "vitest";
+import type { TestGrantAccess } from "./seedNamedShare";
 import { openEmptyRelayTestStorage } from "./emptyRelayStorage";
 import {
   createSyncRelayHandler,
@@ -723,39 +724,7 @@ export function discussionUsage(dbPath: string): number {
   });
 }
 
-type TestGrantAccess = "view" | "comment" | "edit" | "read-only" | "read-write";
-
-export function seedNamedShare(
-  storage: SyncRelayStorage,
-  input: {
-    shareId: string;
-    workspaceId: string;
-    granterUserId: string;
-    selectorJson: string;
-    createdAtMs: number;
-    grantId: string;
-    principalUserId: string;
-    access: TestGrantAccess;
-  },
-): void {
-  const { grantId, principalUserId, access, ...share } = input;
-  storage.createShare({
-    share,
-    grant: {
-      grantId,
-      shareId: share.shareId,
-      principalKind: "user",
-      principalUserId,
-      principalEmail: null,
-      access,
-      generation: 1,
-      status: "active",
-      createdAtMs: share.createdAtMs,
-      revokedAtMs: null,
-      parentGrantId: null,
-    },
-  });
-}
+export { seedNamedShare } from "./seedNamedShare";
 
 /** Inserts an active link grant with one current credential. */
 export function seedLinkGrant(
