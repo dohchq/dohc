@@ -1,11 +1,10 @@
 use crate::EngineService;
 use crate::rpc::capture::reject_capture_origin;
-use crate::rpc::chats::ChatKeysetCursor;
 use crate::rpc::chats::bounded_chat_page_len;
 use crate::rpc::chats::chat_cursor_binding;
+use crate::rpc::chats::chat_page_cursor;
 use crate::rpc::chats::chat_page_limit;
 use crate::rpc::chats::decode_chat_cursor;
-use crate::rpc::chats::encode_chat_cursor;
 use crate::rpc::chats::stream::with_agent_requests;
 use crate::rpc::chats::threads::ChatLocalAttachmentParams;
 use crate::rpc::chats::threads::ChatThreadPageParams;
@@ -488,22 +487,9 @@ impl EngineService {
             .map(attachment_json)
             .collect();
         let included = bounded_chat_page_len(&values)?;
-        let has_more = rows.len() > included;
-        let next_cursor = if has_more {
-            let last = rows
-                .get(included.saturating_sub(1))
-                .ok_or_else(|| WireError::new(ErrorCode::Internal, "state-corrupt"))?;
-            Some(encode_chat_cursor(&ChatKeysetCursor {
-                version: 1,
-                binding,
-                consumed: None,
-                first: last.created_at_ms,
-                second: last.attachment_id.clone(),
-                third: None,
-            })?)
-        } else {
-            None
-        };
+        let next_cursor = chat_page_cursor(&rows, included, binding, |attachment| {
+            (attachment.created_at_ms, attachment.attachment_id.clone())
+        })?;
         Ok(json!({
             "attachments": values[..included].to_vec(),
             "nextCursor": next_cursor,
@@ -582,21 +568,9 @@ impl EngineService {
             .map(mention_json)
             .collect();
         let included = bounded_chat_page_len(&values)?;
-        let next_cursor = if rows.len() > included {
-            let last = rows
-                .get(included.saturating_sub(1))
-                .ok_or_else(|| WireError::new(ErrorCode::Internal, "state-corrupt"))?;
-            Some(encode_chat_cursor(&ChatKeysetCursor {
-                version: 1,
-                binding,
-                consumed: None,
-                first: last.created_at_ms,
-                second: last.message_id.clone(),
-                third: None,
-            })?)
-        } else {
-            None
-        };
+        let next_cursor = chat_page_cursor(&rows, included, binding, |mention| {
+            (mention.created_at_ms, mention.message_id.clone())
+        })?;
         Ok(json!({
             "mentions": values[..included].to_vec(),
             "nextCursor": next_cursor,
@@ -744,21 +718,9 @@ impl EngineService {
             .map(decision_json)
             .collect();
         let included = bounded_chat_page_len(&values)?;
-        let next_cursor = if rows.len() > included {
-            let last = rows
-                .get(included.saturating_sub(1))
-                .ok_or_else(|| WireError::new(ErrorCode::Internal, "state-corrupt"))?;
-            Some(encode_chat_cursor(&ChatKeysetCursor {
-                version: 1,
-                binding,
-                consumed: None,
-                first: last.at_ms,
-                second: last.message_id.clone(),
-                third: None,
-            })?)
-        } else {
-            None
-        };
+        let next_cursor = chat_page_cursor(&rows, included, binding, |decision| {
+            (decision.at_ms, decision.message_id.clone())
+        })?;
         Ok(json!({
             "decisions": values[..included].to_vec(),
             "nextCursor": next_cursor,
@@ -876,21 +838,9 @@ impl EngineService {
             .map(reaction_json)
             .collect();
         let included = bounded_chat_page_len(&values)?;
-        let next_cursor = if rows.len() > included {
-            let last = rows
-                .get(included.saturating_sub(1))
-                .ok_or_else(|| WireError::new(ErrorCode::Internal, "state-corrupt"))?;
-            Some(encode_chat_cursor(&ChatKeysetCursor {
-                version: 1,
-                binding,
-                consumed: None,
-                first: last.at_ms,
-                second: last.reaction_id.clone(),
-                third: None,
-            })?)
-        } else {
-            None
-        };
+        let next_cursor = chat_page_cursor(&rows, included, binding, |reaction| {
+            (reaction.at_ms, reaction.reaction_id.clone())
+        })?;
         Ok(json!({
             "reactions": values[..included].to_vec(),
             "nextCursor": next_cursor,

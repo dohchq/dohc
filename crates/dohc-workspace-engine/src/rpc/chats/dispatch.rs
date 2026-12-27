@@ -463,21 +463,9 @@ impl EngineService {
             .map(|message_id| json!(message_id))
             .collect();
         let included = bounded_chat_page_len(&values)?;
-        let next_cursor = if rows.len() > included {
-            let last = rows
-                .get(included.saturating_sub(1))
-                .ok_or_else(|| WireError::new(ErrorCode::Internal, "state-corrupt"))?;
-            Some(encode_chat_cursor(&ChatKeysetCursor {
-                version: 1,
-                binding,
-                consumed: None,
-                first: 0,
-                second: last.clone(),
-                third: None,
-            })?)
-        } else {
-            None
-        };
+        let next_cursor = chat_page_cursor(&rows, included, binding, |message_id| {
+            (0, message_id.clone())
+        })?;
         Ok(json!({
             "messageIds": values[..included].to_vec(),
             "nextCursor": next_cursor,

@@ -1,13 +1,11 @@
 use crate::EngineService;
 use crate::rpc::capture::reject_capture_origin;
-use crate::rpc::chats::ChatKeysetCursor;
 use crate::rpc::chats::ChatPageParams;
 use crate::rpc::chats::bounded_chat_page_len;
 use crate::rpc::chats::chat_cursor_binding;
 use crate::rpc::chats::chat_page_cursor;
 use crate::rpc::chats::chat_page_limit;
 use crate::rpc::chats::decode_chat_cursor;
-use crate::rpc::chats::encode_chat_cursor;
 use crate::rpc::chats::messages::AuthorWire;
 use crate::rpc::chats::messages::AutomationWire;
 use crate::rpc::chats::messages::ChatMessageAutomationParams;
@@ -137,6 +135,21 @@ pub(super) struct ChatThreadPageParams {
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub(super) struct ChatThreadParams {
     pub(crate) thread_id: String,
+}
+
+fn parse_thread_id(params: Value) -> Result<String, WireError> {
+    let ChatThreadParams { thread_id } = parse(params)?;
+    if thread_id.is_empty()
+        || thread_id.encode_utf16().count() > 256
+        || thread_id.len() > 512
+        || thread_id.chars().any(char::is_control)
+    {
+        return Err(WireError::new(
+            ErrorCode::InvalidParams,
+            "invalid-parameters",
+        ));
+    }
+    Ok(thread_id)
 }
 
 #[derive(Deserialize)]
@@ -487,23 +500,9 @@ impl EngineService {
             .map(file_thread_json)
             .collect();
         let included = bounded_chat_page_len(&values)?;
-        let has_more = rows.len() > included;
-        let next_cursor = if has_more {
-            let last = &rows
-                .get(included.saturating_sub(1))
-                .ok_or_else(|| WireError::new(ErrorCode::Internal, "state-corrupt"))?
-                .thread;
-            Some(encode_chat_cursor(&ChatKeysetCursor {
-                version: 1,
-                binding,
-                consumed: None,
-                first: last.created_at_ms,
-                second: last.thread_id.clone(),
-                third: None,
-            })?)
-        } else {
-            None
-        };
+        let next_cursor = chat_page_cursor(&rows, included, binding, |row| {
+            (row.thread.created_at_ms, row.thread.thread_id.clone())
+        })?;
         Ok(json!({
             "threads": values[..included].to_vec(),
             "nextCursor": next_cursor,
@@ -549,21 +548,9 @@ impl EngineService {
             .map(channel_thread_summary_json)
             .collect();
         let included = bounded_chat_page_len(&values)?;
-        let next_cursor = if rows.len() > included {
-            let last = rows
-                .get(included.saturating_sub(1))
-                .ok_or_else(|| WireError::new(ErrorCode::Internal, "state-corrupt"))?;
-            Some(encode_chat_cursor(&ChatKeysetCursor {
-                version: 1,
-                binding,
-                consumed: None,
-                first: last.thread.updated_at_ms,
-                second: last.thread.thread_id.clone(),
-                third: None,
-            })?)
-        } else {
-            None
-        };
+        let next_cursor = chat_page_cursor(&rows, included, binding, |row| {
+            (row.thread.updated_at_ms, row.thread.thread_id.clone())
+        })?;
         Ok(json!({
             "threads": values[..included].to_vec(),
             "nextCursor": next_cursor,
@@ -576,24 +563,14 @@ impl EngineService {
         handle: Option<WorkspaceHandle>,
         params: Value,
     ) -> Result<Value, WireError> {
-        let params: ChatThreadParams = parse(params)?;
-        if params.thread_id.is_empty()
-            || params.thread_id.encode_utf16().count() > 256
-            || params.thread_id.len() > 512
-            || params.thread_id.chars().any(char::is_control)
-        {
-            return Err(WireError::new(
-                ErrorCode::InvalidParams,
-                "invalid-parameters",
-            ));
-        }
+        let thread_id = parse_thread_id(params)?;
         let open = self.open(handle.as_ref())?;
         let cancellation = OperationCancellation::new(ctx);
         let channel_id = Self::read_under_ctx(
             &cancellation,
             "chats.threads.findChannelId",
             open.actor
-                .chat_thread_find_channel_id(open.workspace_id.clone(), params.thread_id),
+                .chat_thread_find_channel_id(open.workspace_id.clone(), thread_id),
         )
         .await?;
         Ok(channel_id.map_or(Value::Null, Value::String))
@@ -605,24 +582,14 @@ impl EngineService {
         handle: Option<WorkspaceHandle>,
         params: Value,
     ) -> Result<Value, WireError> {
-        let params: ChatThreadParams = parse(params)?;
-        if params.thread_id.is_empty()
-            || params.thread_id.encode_utf16().count() > 256
-            || params.thread_id.len() > 512
-            || params.thread_id.chars().any(char::is_control)
-        {
-            return Err(WireError::new(
-                ErrorCode::InvalidParams,
-                "invalid-parameters",
-            ));
-        }
+        let thread_id = parse_thread_id(params)?;
         let open = self.open(handle.as_ref())?;
         let cancellation = OperationCancellation::new(ctx);
         let revision = Self::read_under_ctx(
             &cancellation,
             "chats.threads.revision",
             open.actor
-                .chat_thread_revision(open.workspace_id.clone(), params.thread_id),
+                .chat_thread_revision(open.workspace_id.clone(), thread_id),
         )
         .await?;
         Ok(json!({ "revision": revision }))
