@@ -1129,7 +1129,6 @@ pub fn queue_imported_device_update_in_tx(
         tx,
         key,
         update,
-        true,
         actor_origin_id,
         attribution,
         false,
