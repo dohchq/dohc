@@ -3364,31 +3364,7 @@ fn scene_successor_result(
     crate::moment_apply::require_blob_text(tx, &successor.result_sha256).map(Some)
 }
 
-fn validate_scene_successor_with_store(
-    tx: &Transaction<'_>,
-    key: &DocKey,
-    successor: &SuccessorBase,
-    scene_result: Option<&str>,
-) -> Result<(), SyncError> {
-    if successor.content_kind != ContentKind::Scene {
-        return Ok(());
-    }
-    let scene_result = scene_result.ok_or(SyncError::InvalidInput {
-        reason: "scene conflict successor has no portable artifact",
-    })?;
-    let doc = dohc_engine_collab::Ydoc::wire();
-    doc.apply(&successor.update)
-        .map_err(map_successor_collab_error)?;
-    let projected = crate::project_ydoc_with_store(tx, key, &doc, ContentKind::Scene)?;
-    if projected.content != scene_result {
-        return Err(SyncError::InvalidInput {
-            reason: "scene conflict successor does not match its portable artifact",
-        });
-    }
-    Ok(())
-}
-
-fn install_scene_successor_assets(
+fn install_and_validate_scene_successor(
     tx: &Transaction<'_>,
     key: &DocKey,
     successor: &SuccessorBase,
@@ -3499,6 +3475,15 @@ fn install_scene_successor_assets(
         )
         .map_err(map_local_domain_error)?;
     }
+    let doc = dohc_engine_collab::Ydoc::wire();
+    doc.apply(&successor.update)
+        .map_err(map_successor_collab_error)?;
+    let projected = crate::project_ydoc_with_store(tx, key, &doc, ContentKind::Scene)?;
+    if projected.content != scene_result {
+        return Err(SyncError::InvalidInput {
+            reason: "scene conflict successor does not match its portable artifact",
+        });
+    }
     Ok(())
 }
 
@@ -3540,8 +3525,13 @@ fn commit_imported_lineage(
             reason: "conflict.resolve successor has no result",
         })?;
         let scene_result = scene_successor_result(tx, &successor_base)?;
-        install_scene_successor_assets(tx, key, &successor_base, scene_result.as_deref(), now_ms)?;
-        validate_scene_successor_with_store(tx, key, &successor_base, scene_result.as_deref())?;
+        install_and_validate_scene_successor(
+            tx,
+            key,
+            &successor_base,
+            scene_result.as_deref(),
+            now_ms,
+        )?;
         let path = &payload.paths[result.path_ref];
         let reviewed = match note_here {
             LiveNoteHere::AsReviewed => None,
@@ -3604,16 +3594,23 @@ fn commit_imported_lineage(
                 [&payload.current, &payload.incoming].map(|side| &payload.paths[side.path_ref()]);
             let review: Option<String> = tx
                 .query_row(
-                    "SELECT l.open_conflict_id FROM ydoc_inactive_lineages l JOIN conflicts c \
-                 ON c.workspace_id=l.workspace_id AND c.conflict_id=l.open_conflict_id \
-                 WHERE l.workspace_id=?1 AND l.version_id=?2 AND l.object_id=?3 \
-                 AND l.lineage_claim_id=?4 AND c.status='open' AND c.conflict_id<>?5 \
-                 AND (NOT ?6 OR c.current_path IN (?7,?8) AND c.incoming_path IN (?7,?8))",
+                    "UPDATE conflicts SET status='resolved',updated_at_ms=?5, \
+                 chosen_from=CASE WHEN current_blob_sha256=?6 THEN 'current' \
+                   WHEN incoming_blob_sha256=?6 THEN 'incoming' ELSE 'merged' END, \
+                 resolution=CASE WHEN current_blob_sha256=?6 THEN 'kept-current' \
+                   WHEN incoming_blob_sha256=?6 THEN 'applied-incoming' ELSE 'applied-merged' END \
+                 WHERE workspace_id=?1 AND conflict_id IN (SELECT open_conflict_id \
+                 FROM ydoc_inactive_lineages WHERE workspace_id=?1 AND version_id=?2 \
+                 AND object_id=?3 AND lineage_claim_id=?4) AND status='open' AND conflict_id<>?7 \
+                 AND (NOT ?8 OR current_path IN (?9,?10) AND incoming_path IN (?9,?10)) \
+                 RETURNING conflict_id",
                     params![
                         key.workspace_id,
                         key.version_id,
                         key.object_id,
                         transition.predecessor_claim_id,
+                        now_ms,
+                        successor.result_sha256,
                         settled_by_caller,
                         names_apart,
                         current_path,
@@ -3622,34 +3619,10 @@ fn commit_imported_lineage(
                     |row| row.get(0),
                 )
                 .optional()
-                .map_err(SyncError::corrupt)?;
+                .map_err(SyncError::persist)?;
             if let Some(review) = review {
                 crate::refusal_notices::clear_conflict_in_tx(tx, &key.workspace_id, &review)?;
             }
-            tx.execute(
-                "UPDATE conflicts SET status='resolved',updated_at_ms=?5, \
-                 chosen_from=CASE WHEN current_blob_sha256=?6 THEN 'current' \
-                   WHEN incoming_blob_sha256=?6 THEN 'incoming' ELSE 'merged' END, \
-                 resolution=CASE WHEN current_blob_sha256=?6 THEN 'kept-current' \
-                   WHEN incoming_blob_sha256=?6 THEN 'applied-incoming' ELSE 'applied-merged' END \
-                 WHERE workspace_id=?1 AND conflict_id IN (SELECT open_conflict_id \
-                 FROM ydoc_inactive_lineages WHERE workspace_id=?1 AND version_id=?2 \
-                 AND object_id=?3 AND lineage_claim_id=?4) AND status='open' AND conflict_id<>?7 \
-                 AND (NOT ?8 OR current_path IN (?9,?10) AND incoming_path IN (?9,?10))",
-                params![
-                    key.workspace_id,
-                    key.version_id,
-                    key.object_id,
-                    transition.predecessor_claim_id,
-                    now_ms,
-                    successor.result_sha256,
-                    settled_by_caller,
-                    names_apart,
-                    current_path,
-                    incoming_path
-                ],
-            )
-            .map_err(SyncError::persist)?;
         }
         Ok(installed_record_facts(installed))
     } else {
@@ -3689,63 +3662,31 @@ fn reconcile_unbound_receiver_lineages(
         .present()
         .map(|head| ydoc_key(payload, &head.object_id))
         .transpose()?;
-    let result_key = payload
-        .result
-        .present()
-        .map(|head| ydoc_key(payload, &head.object_id))
-        .transpose()?;
-
-    if let Some(result_key) = result_key.as_ref() {
-        if let Some(current_key) = current_key.as_ref()
-            && result_key != current_key
-        {
-            crate::ydoc_apply::reconcile_conflict_parent_resulting_head_in_tx(
-                tx,
-                current_key,
-                crate::ResultingHead::BinaryOrAbsent,
-                None,
-                now_ms,
-            )?;
-        }
-        reconcile_unbound_result_head(tx, payload, result_key, resolver_origin_id, now_ms)
-    } else if let Some(current_key) = current_key.as_ref() {
+    let retire = |key: &DocKey| {
         crate::ydoc_apply::reconcile_conflict_parent_resulting_head_in_tx(
             tx,
-            current_key,
+            key,
             crate::ResultingHead::BinaryOrAbsent,
             None,
             now_ms,
         )
-    } else {
-        Ok(None)
+    };
+    let Some(result) = payload.result.present() else {
+        return current_key.as_ref().map_or(Ok(None), retire);
+    };
+    let result_key = ydoc_key(payload, &result.object_id)?;
+    if let Some(current) = current_key.as_ref()
+        && current != &result_key
+    {
+        retire(current)?;
     }
-}
-
-fn reconcile_unbound_result_head(
-    tx: &Transaction<'_>,
-    payload: &ConflictResolveV1,
-    key: &DocKey,
-    resolver_origin_id: &str,
-    now_ms: i64,
-) -> Result<Option<CollectionRecordApplyFacts>, SyncError> {
-    let result = payload.result.present().ok_or(SyncError::InvalidInput {
-        reason: "conflict.resolve result object is absent",
-    })?;
     match result.content_kind {
-        HeadContentKindV1::Binary => {
-            crate::ydoc_apply::reconcile_conflict_parent_resulting_head_in_tx(
-                tx,
-                key,
-                crate::ResultingHead::BinaryOrAbsent,
-                None,
-                now_ms,
-            )
-        }
+        HeadContentKindV1::Binary => retire(&result_key),
         HeadContentKindV1::Text => {
             let text: String = text::read(tx, &result.blob_sha256).map_err(SyncError::corrupt)?;
             crate::ydoc_apply::reconcile_conflict_parent_resulting_head_in_tx(
                 tx,
-                key,
+                &result_key,
                 crate::ResultingHead::Text {
                     path: &payload.paths[result.path_ref],
                     text: &text,
@@ -5123,14 +5064,13 @@ fn prepare_local_lineage_in_tx(
                         .ok_or_else(|| corrupt_local("text successor has no canonical body"))?,
                 )
                 .map_err(map_local_collab_error)?;
-                install_scene_successor_assets(
+                install_and_validate_scene_successor(
                     tx,
                     &key,
                     &successor,
                     result_text,
                     payload.effect_context.recorded_at_ms,
                 )?;
-                validate_scene_successor_with_store(tx, &key, &successor, result_text)?;
                 Ok(LocalLineagePlan::ExactSuccessor {
                     key,
                     predecessor_claim_id,
