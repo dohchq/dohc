@@ -1,11 +1,10 @@
 use crate::EngineService;
+use crate::rpc::test_common::request;
 use crate::rpc::tests::seed_text;
 use dohc_engine_collab::{ContentKind, DocKey, reader_resolver};
 use dohc_engine_domain::VersionedTextStore;
-use dohc_engine_protocol::{
-    transport::RequestContext,
-    wire::{Request, WorkspaceHandle},
-};
+use dohc_engine_protocol::transport::RequestContext;
+use dohc_engine_protocol::wire::WorkspaceHandle;
 use dohc_engine_runtime::{CancellationToken, RuntimeError};
 use dohc_engine_storage::{EngineStore, NoFaults, StorageError, hex_sha256};
 use dohc_engine_testkit::{ScratchDir, engine_db_path};
@@ -30,15 +29,7 @@ async fn held_request(
     service
         .dispatch(
             RequestContext::unbounded(),
-            Request {
-                id: 1,
-                method: "documents.heldChange".into(),
-                workspace: Some(handle.clone()),
-                deadline_ms: None,
-                idempotency_key: None,
-                params,
-                progress: false,
-            },
+            request(1, "documents.heldChange", Some(handle.clone()), params),
         )
         .await
         .expect("held change RPC must be available to the local owner")
@@ -163,16 +154,13 @@ async fn held_drop_rpc_preserves_history_and_undo_without_writing_the_file() {
     let refused = service
         .dispatch(
             RequestContext::unbounded(),
-            Request {
-                id: 3,
-                method: "documents.heldChange".into(),
-                workspace: Some(handle.clone()),
-                deadline_ms: None,
-                idempotency_key: None,
-                progress: false,
-                params: json!({"path":"note.md","action":"drop","token":"stale",
-            "author":{"kind":"human","humanId":"local-owner"}}),
-            },
+            request(
+                3,
+                "documents.heldChange",
+                Some(handle.clone()),
+                json!({"path":"note.md","action":"drop","token":"stale",
+                    "author":{"kind":"human","humanId":"local-owner"}}),
+            ),
         )
         .await
         .unwrap_err();

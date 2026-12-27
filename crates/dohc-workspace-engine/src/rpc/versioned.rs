@@ -1297,9 +1297,9 @@ impl EngineService {
 #[cfg(test)]
 mod tests {
     use crate::EngineService;
+    use crate::rpc::test_common::{keyed_request, request};
     use dohc_engine_protocol::error::ErrorCode;
     use dohc_engine_protocol::transport::RequestContext;
-    use dohc_engine_protocol::wire::Request;
     use dohc_engine_protocol::wire::WorkspaceHandle;
     use dohc_engine_testkit::ScratchDir;
     use serde_json::json;
@@ -1335,32 +1335,19 @@ mod tests {
             .unwrap()
             .entry("origin")
             .or_insert(json!("api"));
-        let request = Request {
-            id,
-            method: method.into(),
-            workspace: Some(handle.clone()),
-            deadline_ms: None,
-            idempotency_key: Some(key.into()),
-            progress: false,
-            params,
-        };
+        let request = keyed_request(id, method, Some(handle.clone()), key, params);
         dohc_engine_protocol::wire::encode_control(
             &dohc_engine_protocol::wire::Envelope::Request(request.clone()),
             &dohc_engine_protocol::limits::WireLimits::default(),
         )
         .expect("request fits transport limits");
-        if method == "versionedText.writeBlob" {
-            service
-                .versioned_text_write_blob(&RequestContext::unbounded(), request)
-                .await
-        } else if method == "versionedBinary.write" {
-            service
-                .versioned_binary_write(&RequestContext::unbounded(), request)
-                .await
-        } else {
-            service
-                .versioned_text_write(&RequestContext::unbounded(), request)
-                .await
+        let ctx = RequestContext::unbounded();
+        match method {
+            "versionedText.writeBlob" => service.versioned_text_write_blob(&ctx, request).await,
+            "versionedBinary.write" => service.versioned_binary_write(&ctx, request).await,
+            "versionedText.delete" => service.versioned_text_delete(&ctx, request).await,
+            "versionedText.write" => service.versioned_text_write(&ctx, request).await,
+            _ => panic!("unexpected write method {method}"),
         }
     }
 
@@ -1374,15 +1361,7 @@ mod tests {
         if let Some(change) = change {
             params["change"] = json!(change);
         }
-        let request = Request {
-            id: 1,
-            method: "versionedText.checkMove".into(),
-            workspace: Some(handle.clone()),
-            deadline_ms: None,
-            idempotency_key: None,
-            progress: false,
-            params,
-        };
+        let request = request(1, "versionedText.checkMove", Some(handle.clone()), params);
         service
             .versioned_text_check_move(&RequestContext::unbounded(), request)
             .await
@@ -1479,21 +1458,18 @@ mod tests {
         )
         .await
         .unwrap();
-        let request = Request {
-            id: 2,
-            method: "versionedText.delete".into(),
-            workspace: Some(handle.clone()),
-            deadline_ms: None,
-            idempotency_key: Some("delete".into()),
-            progress: false,
-            params: json!({"versionId": "main", "path": "flyer.pdf", "origin": "restore",
+        let removed = write_for_test(
+            &service,
+            &handle,
+            2,
+            "delete",
+            "versionedText.delete",
+            json!({"versionId": "main", "path": "flyer.pdf", "origin": "restore",
                 "expectedObjectId": created["snapshot"]["objectId"],
                 "expectedSha256": dohc_engine_storage::hex_sha256(&bytes)}),
-        };
-        let removed = service
-            .versioned_text_delete(&RequestContext::unbounded(), request)
-            .await
-            .unwrap();
+        )
+        .await
+        .unwrap();
         assert!(!scratch.path().join("flyer.pdf").exists());
         let other = write_for_test(
             &service,
@@ -1558,19 +1534,16 @@ mod tests {
             let params = json!({"versionId": "main", "path": "record.md", "origin": "restore",
                 "expectedObjectId": created["snapshot"]["objectId"],
                 "expectedSha256": dohc_engine_storage::hex_sha256(text.as_bytes())});
-            let request = Request {
-                id: 2,
-                method: "versionedText.delete".into(),
-                workspace: Some(handle.clone()),
-                deadline_ms: None,
-                idempotency_key: Some("delete".into()),
-                progress: false,
+            let removed = write_for_test(
+                &service,
+                &handle,
+                2,
+                "delete",
+                "versionedText.delete",
                 params,
-            };
-            let removed = service
-                .versioned_text_delete(&RequestContext::unbounded(), request)
-                .await
-                .unwrap();
+            )
+            .await
+            .unwrap();
             assert!(!scratch.path().join("record.md").exists());
             if occupied == "disk" {
                 std::fs::write(scratch.path().join("record.md"), "Owner text KEEP").unwrap();
@@ -1652,15 +1625,12 @@ mod tests {
             let identity = file_id::get_file_id(scratch.path().join(&path)).unwrap();
             let params =
                 json!({ "versionId": "main", "path": path, "text": read, "origin": origin });
-            let request = Request {
-                id: index as u64,
-                method: "versionedText.write".into(),
-                workspace: Some(handle.clone()),
-                deadline_ms: None,
-                idempotency_key: None,
-                progress: false,
+            let request = request(
+                index as u64,
+                "versionedText.write",
+                Some(handle.clone()),
                 params,
-            };
+            );
             let result = service
                 .versioned_text_write(&RequestContext::unbounded(), request)
                 .await
@@ -1905,27 +1875,22 @@ mod tests {
         )
         .await
         .unwrap();
-        let raced_del = service
-            .versioned_text_delete(
-                &RequestContext::unbounded(),
-                Request {
-                    id: 31,
-                    method: "versionedText.delete".into(),
-                    workspace: Some(handle.clone()),
-                    deadline_ms: None,
-                    idempotency_key: Some("raced-del".into()),
-                    progress: false,
-                    params: json!({
-                        "versionId": "main",
-                        "path": "notes/raced.md",
-                        "origin": "api",
-                        "expectedObjectId": raced["snapshot"]["objectId"],
-                        "expectedSha256": dohc_engine_storage::hex_sha256(b"Orig\n"),
-                    }),
-                },
-            )
-            .await
-            .unwrap();
+        let raced_del = write_for_test(
+            &service,
+            &handle,
+            31,
+            "raced-del",
+            "versionedText.delete",
+            json!({
+                "versionId": "main",
+                "path": "notes/raced.md",
+                "origin": "api",
+                "expectedObjectId": raced["snapshot"]["objectId"],
+                "expectedSha256": dohc_engine_storage::hex_sha256(b"Orig\n"),
+            }),
+        )
+        .await
+        .unwrap();
         let interloper = write_for_test(
             &service,
             &handle,
@@ -1942,28 +1907,23 @@ mod tests {
         )
         .await
         .unwrap();
-        service
-            .versioned_text_delete(
-                &RequestContext::unbounded(),
-                Request {
-                    id: 33,
-                    method: "versionedText.delete".into(),
-                    workspace: Some(handle.clone()),
-                    deadline_ms: None,
-                    idempotency_key: Some("interloper-del".into()),
-                    progress: false,
-                    params: json!({
-                        "versionId": "main",
-                        "path": "notes/Raced.md",
-                        "origin": "api",
-                        "expectedObjectId": interloper["snapshot"]["objectId"],
-                        "expectedSha256": dohc_engine_storage::hex_sha256(b"Other\n"),
-                        "nowMs": 2,
-                    }),
-                },
-            )
-            .await
-            .unwrap();
+        write_for_test(
+            &service,
+            &handle,
+            33,
+            "interloper-del",
+            "versionedText.delete",
+            json!({
+                "versionId": "main",
+                "path": "notes/Raced.md",
+                "origin": "api",
+                "expectedObjectId": interloper["snapshot"]["objectId"],
+                "expectedSha256": dohc_engine_storage::hex_sha256(b"Other\n"),
+                "nowMs": 2,
+            }),
+        )
+        .await
+        .unwrap();
         let collision_err = write_for_test(
             &service,
             &handle,
