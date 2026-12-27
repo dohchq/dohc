@@ -1,7 +1,13 @@
 import { sha256Hex } from "@dohc/workspace-core/hash";
 import { afterEach, expect, it, vi } from "vitest";
 import { openSyncRelayStorage } from "../storage";
-import { closeTestStorage, closeTestStorages, storagePath, testStorage } from "../testing";
+import {
+  closeTestStorage,
+  closeTestStorages,
+  seedNamedShare,
+  storagePath,
+  testStorage,
+} from "../testing";
 import { initializeAccountDeletion, purgeAccountRows } from "./accountDeletion";
 import { readAccountUsage } from "./accountPlans";
 import type { StorageContext } from "./context";
@@ -185,27 +191,15 @@ it("keeps an open proposal and its Undo window through the deadline", async () =
   put(tail);
   put(Buffer.concat([block, tail]));
   await complete();
-  storage.createShare({
-    share: {
-      shareId: "s",
-      workspaceId: workspace,
-      granterUserId: workspace,
-      selectorJson: "{}",
-      createdAtMs: 1,
-    },
-    grant: {
-      grantId: "g",
-      shareId: "s",
-      principalKind: "user",
-      principalUserId: "reader",
-      principalEmail: null,
-      access: "view",
-      generation: 1,
-      status: "active",
-      createdAtMs: 1,
-      revokedAtMs: null,
-      parentGrantId: null,
-    },
+  seedNamedShare(storage, {
+    shareId: "s",
+    workspaceId: workspace,
+    granterUserId: workspace,
+    selectorJson: "{}",
+    createdAtMs: 1,
+    grantId: "g",
+    principalUserId: "reader",
+    access: "view",
   });
   storage.tx(() => {
     db.prepare(`INSERT INTO sync_relay_share_proposals

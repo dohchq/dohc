@@ -9,6 +9,7 @@ import { type PostNoticeInput } from "./storage/notices";
 import {
   pausableSession,
   closeTestStorages,
+  seedNamedShare,
   denialBytes,
   jsonBody,
   request,
@@ -114,27 +115,15 @@ it("brings back nothing the relay no longer holds, lost access, or another accou
   expect(f.row("expired")).toBeUndefined();
   expect(f.row("same", "ben")).toEqual(ben);
 
-  f.storage.createShare({
-    share: {
-      shareId: "share-ben",
-      workspaceId: "bens",
-      granterUserId: "ben",
-      selectorJson: JSON.stringify({ paths: ["notes"], versionId: null }),
-      createdAtMs: 1,
-    },
-    grant: {
-      grantId: "grant-ben",
-      shareId: "share-ben",
-      principalKind: "user",
-      principalUserId: "ana",
-      principalEmail: null,
-      access: "view",
-      generation: 1,
-      status: "active",
-      createdAtMs: 1,
-      revokedAtMs: null,
-      parentGrantId: null,
-    },
+  seedNamedShare(f.storage, {
+    shareId: "share-ben",
+    workspaceId: "bens",
+    granterUserId: "ben",
+    selectorJson: JSON.stringify({ paths: ["notes"], versionId: null }),
+    createdAtMs: 1,
+    grantId: "grant-ben",
+    principalUserId: "ana",
+    access: "view",
   });
   f.post("shared", { reach: { shareId: "share-ben" }, target: { path: "notes/list.md" } });
   expect(f.row("shared")?.target).toEqual({ path: "notes/list.md" });

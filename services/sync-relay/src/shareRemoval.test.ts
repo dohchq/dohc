@@ -3,6 +3,7 @@ import { afterEach, expect, it, vi } from "vitest";
 import {
   LINK_KEY,
   closeTestStorages,
+  seedNamedShare,
   testStorage,
   seedLinkGrant,
   seedDependentGrant,
@@ -17,27 +18,15 @@ afterEach(() => vi.restoreAllMocks());
 async function fixture() {
   const storage = await testStorage({ blobGraceMs: 0 });
   storage.workspaces.claim({ workspaceId: "w", ownerUserId: "owner", createdAtMs: 1 });
-  storage.createShare({
-    share: {
-      shareId: "s",
-      workspaceId: "w",
-      granterUserId: "owner",
-      selectorJson: JSON.stringify({ paths: ["private"], versionId: null }),
-      createdAtMs: 1,
-    },
-    grant: {
-      grantId: "named",
-      shareId: "s",
-      principalKind: "user",
-      principalUserId: "reader",
-      principalEmail: null,
-      access: "edit",
-      generation: 1,
-      status: "active",
-      createdAtMs: 1,
-      revokedAtMs: null,
-      parentGrantId: null,
-    },
+  seedNamedShare(storage, {
+    shareId: "s",
+    workspaceId: "w",
+    granterUserId: "owner",
+    selectorJson: JSON.stringify({ paths: ["private"], versionId: null }),
+    createdAtMs: 1,
+    grantId: "named",
+    principalUserId: "reader",
+    access: "edit",
   });
   seedLinkGrant(storage, {
     shareId: "s",

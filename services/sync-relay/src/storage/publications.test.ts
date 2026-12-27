@@ -4,6 +4,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, describe, expect, it } from "vitest";
 import { publicationCandidate } from "../testing/publicationCandidate";
+import { seedNamedShare } from "../testing/seedNamedShare";
 import { openSyncRelayStorage, type SyncRelayStorage } from "../storage";
 import type { StorageContext } from "./context";
 import { readAccountUsage } from "./accountPlans";
@@ -53,27 +54,15 @@ afterEach(() => {
 function seed(storage: SyncRelayStorage) {
   storage.workspaces.claim({ workspaceId: "w", ownerUserId: "owner", createdAtMs: 1 });
   storage.workspaces.claim({ workspaceId: "other", ownerUserId: "other-owner", createdAtMs: 1 });
-  storage.createShare({
-    share: {
-      shareId: "s",
-      workspaceId: "w",
-      granterUserId: "owner",
-      selectorJson: JSON.stringify({ paths: ["app", "shared"], versionId: null }),
-      createdAtMs: 1,
-    },
-    grant: {
-      grantId: "g",
-      shareId: "s",
-      principalKind: "user",
-      principalUserId: "reader",
-      principalEmail: null,
-      access: "view",
-      generation: 1,
-      status: "active",
-      createdAtMs: 1,
-      revokedAtMs: null,
-      parentGrantId: null,
-    },
+  seedNamedShare(storage, {
+    shareId: "s",
+    workspaceId: "w",
+    granterUserId: "owner",
+    selectorJson: JSON.stringify({ paths: ["app", "shared"], versionId: null }),
+    createdAtMs: 1,
+    grantId: "g",
+    principalUserId: "reader",
+    access: "view",
   });
 }
 function fixture(options: { maxPublications?: number } = {}) {
@@ -559,27 +548,15 @@ function addShare(
   id: string,
   ownerUserId = "owner",
 ) {
-  storage.createShare({
-    share: {
-      shareId: `s-${id}`,
-      workspaceId,
-      granterUserId: ownerUserId,
-      selectorJson: JSON.stringify({ paths: ["app", "shared", id], versionId: null }),
-      createdAtMs: 1,
-    },
-    grant: {
-      grantId: `g-${id}`,
-      shareId: `s-${id}`,
-      principalKind: "user",
-      principalUserId: "reader",
-      principalEmail: null,
-      access: "view",
-      generation: 1,
-      status: "active",
-      createdAtMs: 1,
-      revokedAtMs: null,
-      parentGrantId: null,
-    },
+  seedNamedShare(storage, {
+    shareId: `s-${id}`,
+    workspaceId,
+    granterUserId: ownerUserId,
+    selectorJson: JSON.stringify({ paths: ["app", "shared", id], versionId: null }),
+    createdAtMs: 1,
+    grantId: `g-${id}`,
+    principalUserId: "reader",
+    access: "view",
   });
   return { workspaceId, shareId: `s-${id}`, grantId: `g-${id}`, ownerUserId };
 }
