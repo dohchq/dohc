@@ -23,23 +23,10 @@ const validRepair: ShareViewReconcileOutcome = {
   failedPaths: [],
 };
 
-function owner(input?: {
-  statuses?: ShareViewProjectionStatus[];
-  repair?: ShareViewReconcileOutcome | Error;
-}) {
-  const statuses = [...(input?.statuses ?? [{ state: "current" }, { state: "current" }])];
-  const projectionStatus = vi.fn(async () => statuses.shift() ?? { state: "current" as const });
-  const reconcile = vi.fn(async () => {
-    if (input?.repair instanceof Error) throw input.repair;
-    return input?.repair ?? validRepair;
-  });
+function owner(status: ShareViewProjectionStatus, repair: ShareViewReconcileOutcome = validRepair) {
   return {
-    files: { projectionStatus, reconcile } satisfies Pick<
-      ShareViewFiles,
-      "projectionStatus" | "reconcile"
-    >,
-    projectionStatus,
-    reconcile,
+    projectionStatus: async () => status,
+    reconcile: vi.fn(async () => repair),
   };
 }
 
@@ -55,9 +42,9 @@ function ensureCurrent(
 
 describe("createOwnedProjectionRepairer", () => {
   it("fails closed before repair when the owner is unavailable", async () => {
-    const harness = owner({ statuses: [{ state: "unavailable" }] });
+    const harness = owner({ state: "unavailable" });
 
-    await expect(ensureCurrent(harness.files, "dohc-owned-projection-unavailable")).rejects.toThrow(
+    await expect(ensureCurrent(harness, "dohc-owned-projection-unavailable")).rejects.toThrow(
       /share record is damaged/i,
     );
     expect(harness.reconcile).not.toHaveBeenCalled();
@@ -65,31 +52,17 @@ describe("createOwnedProjectionRepairer", () => {
 
   it("refuses to return when repair does not make the projection current", async () => {
     const harness = owner({
-      statuses: [
-        {
-          state: "pending",
-          pendingPathCount: 1,
-          pendingPaths: ["a.md"],
-          collisionPathCount: 0,
-          collisionPaths: [],
-          heldPathCount: 0,
-          heldPaths: [],
-          pullInFlight: false,
-        },
-        {
-          state: "pending",
-          pendingPathCount: 1,
-          pendingPaths: ["a.md"],
-          collisionPathCount: 0,
-          collisionPaths: [],
-          heldPathCount: 0,
-          heldPaths: [],
-          pullInFlight: false,
-        },
-      ],
+      state: "pending",
+      pendingPathCount: 1,
+      pendingPaths: ["a.md"],
+      collisionPathCount: 0,
+      collisionPaths: [],
+      heldPathCount: 0,
+      heldPaths: [],
+      pullInFlight: false,
     });
 
-    await expect(ensureCurrent(harness.files, "dohc-owned-projection-pending")).rejects.toThrow(
+    await expect(ensureCurrent(harness, "dohc-owned-projection-pending")).rejects.toThrow(
       /still being restored/i,
     );
   });
@@ -126,9 +99,9 @@ describe("createOwnedProjectionRepairer", () => {
       refusal: "This machine treats Notes.md and notes.md as the same name.",
     },
   ])("refuses to open $name", async ({ name, resolved, requested, refusal }) => {
-    const harness = owner({ statuses: [heldStatus, heldStatus], repair: holds });
+    const harness = owner(heldStatus, holds);
     await expect(
-      createOwnedProjectionRepairer(harness.files)({
+      createOwnedProjectionRepairer(harness)({
         rootPath: join(tmpdir(), `dohc-owned-projection-open-${name.replaceAll(" ", "-")}`),
         target,
         path: { resolved, requested },
