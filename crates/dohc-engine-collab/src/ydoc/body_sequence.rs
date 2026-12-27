@@ -62,14 +62,14 @@ pub(super) const CONTAINERS: [&str; 11] = [
     "tableHeader",
 ];
 
-const MARKS: [(MarkKind, &str); 7] = [
-    (MarkKind::Link, "link"),
-    (MarkKind::Highlight, "highlight"),
-    (MarkKind::LiteralPunctuation, "literalPunctuation"),
-    (MarkKind::Bold, "bold"),
-    (MarkKind::Italic, "italic"),
-    (MarkKind::Strike, "strike"),
-    (MarkKind::Underline, "underline"),
+const MARKS: [MarkKind; 7] = [
+    MarkKind::Link,
+    MarkKind::Highlight,
+    MarkKind::LiteralPunctuation,
+    MarkKind::Bold,
+    MarkKind::Italic,
+    MarkKind::Strike,
+    MarkKind::Underline,
 ];
 
 #[derive(Clone, Copy)]
@@ -146,7 +146,7 @@ const fn whole(name: &'static str, least: f64, most: f64, missing: i64) -> Attri
     attribute(name, Holds::Whole(least, most), Missing::Whole(missing))
 }
 
-const REL: &str = "noopener noreferrer nofollow";
+pub(super) const REL: &str = "noopener noreferrer nofollow";
 const ROW_HEIGHT: Holds = Holds::WholeOrNull(1.0, 1_000_000.0);
 
 const HEADING: &[Attribute] = &[whole("level", 1.0, 6.0, 1)];
@@ -340,7 +340,7 @@ impl Formatting {
     fn store(&mut self, key: &str, value: &Any) {
         let mark = match key {
             "code" => &mut self.code,
-            _ => match MARKS.iter().position(|(_, name)| *name == key) {
+            _ => match MARKS.iter().position(|kind| kind.name() == key) {
                 Some(at) => &mut self.others[at],
                 None => return,
             },
@@ -431,12 +431,11 @@ impl Budget<'_> {
     fn mark(
         &mut self,
         kind: MarkKind,
-        name: &str,
         stored: &HashMap<String, Any>,
         depth: usize,
     ) -> ProjectionResult<MarkdownMark> {
         self.node(depth)?;
-        let attrs = self.attributes(name, depth, |key| stored.get(key).cloned())?;
+        let attrs = self.attributes(kind.name(), depth, |key| stored.get(key).cloned())?;
         Ok(MarkdownMark::new(
             kind,
             Value::Object(attrs.into_iter().collect()),
@@ -445,7 +444,7 @@ impl Budget<'_> {
 
     fn marks(&mut self, stored: &Formatting, depth: usize) -> ProjectionResult<Marks> {
         if let Some(stored) = &stored.code {
-            return Ok(vec![self.mark(MarkKind::Code, "code", stored, depth)?]);
+            return Ok(vec![self.mark(MarkKind::Code, stored, depth)?]);
         }
         self.stored_marks(stored, depth)
     }
@@ -454,11 +453,11 @@ impl Budget<'_> {
     fn stored_marks(&mut self, stored: &Formatting, depth: usize) -> ProjectionResult<Marks> {
         let mut marks = Marks::new();
         if let Some(code) = &stored.code {
-            marks.push(self.mark(MarkKind::Code, "code", code, depth)?);
+            marks.push(self.mark(MarkKind::Code, code, depth)?);
         }
-        for ((kind, name), stored) in MARKS.iter().zip(&stored.others) {
+        for (kind, stored) in MARKS.iter().zip(&stored.others) {
             if let Some(stored) = stored {
-                marks.push(self.mark(*kind, name, stored, depth)?);
+                marks.push(self.mark(*kind, stored, depth)?);
             }
         }
         Ok(marks)
