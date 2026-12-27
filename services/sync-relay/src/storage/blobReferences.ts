@@ -99,11 +99,7 @@ export function referencedBlobs(
       if (snapshot) push(snapshot.blobSha256, snapshot.contentKind, snapshot.objectId);
     }
   } else if (opKind === "ydoc.update") {
-    // A ydoc.update's Yjs bytes are content-addressed like any binary blob. The
-    // relay stays content-agnostic (dumb log) but must count this reference so
-    // (a) append-time validation requires the blob uploaded first, and (b) the
-    // blob GC treats a blob a live ydoc.update op references as a ROOT — a live
-    // rich-doc update blob is never collected out from under the log.
+    // The update bytes must already be uploaded. Collection checks log payloads separately.
     push(record.updateBlobSha256);
   } else if (opKind === "live.audit.application") {
     push(record.updateBlobSha256);

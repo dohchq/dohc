@@ -186,17 +186,8 @@ async function sweep(
     WHERE pin.workspace_id=${alias}.workspace_id AND pin.part_sha256=${alias}.sha256
   )`
       : "";
-  // Grace window (item 4): never reclaim a blob younger than blobGraceMs, so
-  // a blob uploaded just before its referencing log op is appended survives
-  // the gap between the two phases. cutoff is the newest created_at_ms still
-  // eligible for collection.
-  //
-  // An open proposal's content is referenced too, and the log
-  // cannot say so — a proposed change is not in the log, which is the whole
-  // point of holding it. Without this second clause a proposal left open
-  // past the grace window would lose its content to the sweep and could
-  // never be accepted, so the granter's only honest answer would be
-  // "decline". Removal receipts retain declined proposals during Undo.
+  // Keep recent uploads while their log entries arrive. Open proposals and
+  // proposals still eligible for Undo retain their content outside the log.
   // Immutable publications retain their manifest and bundle pins after withdrawal.
   const cutoff = options.nowMs - storage.options.blobGraceMs;
   const retainedProposal = `(p.state = 'open' OR EXISTS (
@@ -204,6 +195,18 @@ async function sweep(
       WHERE r.share_id = p.share_id AND r.undone = 0 AND r.voided = 0
         AND r.expires_at_ms > ? AND proposal.value = p.proposal_id
     ))`;
+  const noProposalOrPublicationPin = (alias: string) => `AND NOT EXISTS (
+       SELECT 1
+       FROM sync_relay_share_proposal_ops o
+       JOIN sync_relay_share_proposals p ON p.proposal_id = o.proposal_id
+       WHERE p.workspace_id = ${alias}.workspace_id
+         AND ${retainedProposal}
+         AND o.after_blob_sha256 = ${alias}.sha256
+     )
+     AND NOT EXISTS (
+       SELECT 1 FROM sync_relay_app_publication_blobs p
+       WHERE p.workspace_id = ${alias}.workspace_id AND p.sha256 = ${alias}.sha256
+     )`;
   // Read aged candidates without a write lock, then scan log roots once.
   const agedCandidates = new Set<string>();
   const agedRows = storage.db
@@ -213,18 +216,7 @@ async function sweep(
          WHERE b.workspace_id = ?
            AND b.created_at_ms <= ?
            ${unpinned("b")}
-           AND NOT EXISTS (
-             SELECT 1
-             FROM sync_relay_share_proposal_ops o
-             JOIN sync_relay_share_proposals p ON p.proposal_id = o.proposal_id
-             WHERE p.workspace_id = b.workspace_id
-               AND ${retainedProposal}
-               AND o.after_blob_sha256 = b.sha256
-           )
-           AND NOT EXISTS (
-             SELECT 1 FROM sync_relay_app_publication_blobs p
-             WHERE p.workspace_id = b.workspace_id AND p.sha256 = b.sha256
-           )
+           ${noProposalOrPublicationPin("b")}
          ORDER BY b.sha256`,
     )
     .iterate(workspaceId, cutoff, options.nowMs);
@@ -235,43 +227,21 @@ async function sweep(
   // Discovery never grants deletion authority. Each transaction reads current
   // log roots before deletion and keeps proposal, publication, and age checks.
   const removedSha256s: string[] = [];
-  const deleteStmt = storage.db.prepare(
-    `DELETE FROM ${table}
+  const deleteCandidate = `DELETE FROM ${table}
        WHERE workspace_id = ? AND sha256 = ? AND created_at_ms <= ?
-         ${unpinned(table)}
+         ${unpinned(table)}`;
+  const deleteStmt = storage.db.prepare(
+    `${deleteCandidate}
          AND NOT EXISTS (
-           SELECT 1
-           FROM sync_relay_log l
+           SELECT 1 FROM sync_relay_log l
            WHERE l.workspace_id = ? AND l.${REFERENCES_BLOBS}
              AND l.payload_json LIKE '%' || ? || '%'
          )
-         AND NOT EXISTS (
-           SELECT 1
-           FROM sync_relay_share_proposal_ops o
-           JOIN sync_relay_share_proposals p ON p.proposal_id = o.proposal_id
-           WHERE p.workspace_id = ? AND ${retainedProposal} AND o.after_blob_sha256 = ?
-         )
-         AND NOT EXISTS (
-           SELECT 1 FROM sync_relay_app_publication_blobs p
-           WHERE p.workspace_id = ${table}.workspace_id AND p.sha256 = ${table}.sha256
-         )`,
+         ${noProposalOrPublicationPin(table)}`,
   );
   const deleteScannedStmt =
     !smallInventory && candidates.length > 1
-      ? storage.db.prepare(
-          `DELETE FROM ${table}
-       WHERE workspace_id = ? AND sha256 = ? AND created_at_ms <= ?
-         ${unpinned(table)}
-         AND NOT EXISTS (
-           SELECT 1 FROM sync_relay_share_proposal_ops o
-           JOIN sync_relay_share_proposals p ON p.proposal_id = o.proposal_id
-           WHERE p.workspace_id = ? AND ${retainedProposal} AND o.after_blob_sha256 = ?
-         )
-         AND NOT EXISTS (
-           SELECT 1 FROM sync_relay_app_publication_blobs p
-           WHERE p.workspace_id = ${table}.workspace_id AND p.sha256 = ${table}.sha256
-         )`,
-        )
+      ? storage.db.prepare(`${deleteCandidate} ${noProposalOrPublicationPin(table)}`)
       : null;
   const CHUNK = 200;
   for (let start = 0; start < candidates.length; start += CHUNK) {
@@ -291,17 +261,8 @@ async function sweep(
         const scanned = bulk && isCanonicalBlobSha(sha256);
         if (scanned && !unreferenced.has(sha256)) continue;
         const result = scanned
-          ? deleteScannedStmt!.run(workspaceId, sha256, cutoff, workspaceId, options.nowMs, sha256)
-          : deleteStmt.run(
-              workspaceId,
-              sha256,
-              cutoff,
-              workspaceId,
-              sha256,
-              workspaceId,
-              options.nowMs,
-              sha256,
-            );
+          ? deleteScannedStmt!.run(workspaceId, sha256, cutoff, options.nowMs)
+          : deleteStmt.run(workspaceId, sha256, cutoff, workspaceId, sha256, options.nowMs);
         if (result.changes > 0) removedSha256s.push(sha256);
       }
     });
@@ -351,9 +312,7 @@ export function missingBlobs(
   sha256s: string[],
 ): string[] {
   if (sha256s.length === 0) return [];
-  // Batch the presence check into chunked `IN (...)` queries instead of one
-  // point SELECT per hash (was up to ~2,000 sequential round trips). Dedupe
-  // the probe set but preserve the caller's order/duplicates in the result.
+  // Probe each hash once and preserve the caller's order and duplicates in the result.
   const unique = [...new Set(sha256s)];
   const found = new Set<string>();
   // Keep well under SQLite's default 999 bound-variable limit (one slot is
