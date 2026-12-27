@@ -89,13 +89,6 @@ export function fakeOwnerEngine() {
     restart() {
       generation += 1;
     },
-    /** The client calls, in the order they were made. */
-    methods(): string[] {
-      return Object.entries(client)
-        .flatMap(([name, call]) => call.mock.invocationCallOrder.map((order) => ({ name, order })))
-        .sort((a, b) => a.order - b.order)
-        .map(({ name }) => name);
-    },
     port: undefined as unknown as OwnerLiveEngine,
   };
   const outbox = (attached: boolean): OwnerOutbox => {
@@ -222,5 +215,5 @@ export function fakeServerOwnerDelivery(session: Partial<Session> = {}) {
     hasRefusals: () => undefined,
     connect: vi.fn<ServerOwnerDelivery["connect"]>(async () => served),
   } satisfies ServerOwnerDelivery;
-  return { delivery, session: served, credentials };
+  return { delivery, credentials };
 }
