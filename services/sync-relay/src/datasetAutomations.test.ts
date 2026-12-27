@@ -142,13 +142,13 @@ async function fixture() {
     capacityBytes: 1024 * 1024,
   });
   const ledger = host.automations.workspace("w", "owner", lifetime.signal);
-  const create = (key = "record") =>
+  const create = () =>
     host.invoke(owner, {
       ...scope,
       ...rules,
       operationId: CREATE,
-      input: { values: { [ID]: key, [NAME]: "Before" } },
-      idempotencyKey: key,
+      input: { values: { [ID]: "record", [NAME]: "Before" } },
+      idempotencyKey: "record",
     });
   const subscription = {
     automationId,
@@ -157,7 +157,7 @@ async function fixture() {
     kinds: ["added" as const],
     fieldIds: [NAME],
   };
-  function addEditor(access: "view" | "edit" = "edit", paths = ["People"]) {
+  function addEditor(paths = ["People"]) {
     base.storage.createShare({
       share: {
         shareId: "people-share",
@@ -172,7 +172,7 @@ async function fixture() {
         principalKind: "user",
         principalUserId: "editor",
         principalEmail: null,
-        access,
+        access: "edit",
         generation: 1,
         status: "active",
         createdAtMs: 1,
@@ -302,21 +302,17 @@ it("admits owner and named editor presses only inside a checked request and reje
 
 async function executorFor(
   f: Awaited<ReturnType<typeof fixture>>,
-  button = false,
   sharedSteps?: string,
   extraFiles: Record<string, string> = {},
 ) {
   const evaluator = createAutomationFormulaEvaluator();
   const metadata = join(f.directory, "metadata");
   await mkdir(metadata, { recursive: true });
-  const trigger = button ? "button: Rename" : "record-added";
   const texts = new Map([
     ["People/dataset.json", JSON.stringify(definition)],
     [
       "People/automations.yaml",
-      "version: 1\nautomations:\n  - id: name\n    name: Rename\n    when: " +
-        (button ? "{button: Rename, table: People}" : trigger) +
-        "\n    do:\n      - set: {Name: After}\n        operation: edit\n",
+      "version: 1\nautomations:\n  - id: name\n    name: Rename\n    when: {button: Rename, table: People}\n    do:\n      - set: {Name: After}\n        operation: edit\n",
     ],
   ]);
   const claims: AutomationClaim[] = [];
@@ -574,7 +570,7 @@ it.each([
         return claim && { ...claim, actor, depth: "depth" in actor ? actor.depth : 0 };
       });
     }
-    const run = await executorFor(f, false, undefined, {
+    const run = await executorFor(f, undefined, {
       "People/automations.yaml": `version: 1
 automations:
   - id: name
@@ -608,11 +604,10 @@ automations:
 async function acceptedShared(
   f: Awaited<ReturnType<typeof fixture>>,
   steps: string,
-  confirmed: string[] = [],
   extraFiles: Record<string, string> = {},
 ) {
-  f.addEditor("edit", ["Log"]);
-  const run = await executorFor(f, false, steps, extraFiles);
+  f.addEditor(["Log"]);
+  const run = await executorFor(f, steps, extraFiles);
   const parsed = parseAutomationsFile(run.texts.get("Log/automations.yaml")!);
   const entry = parsed.status === "read" ? parsed.entries[0] : null;
   if (entry?.status !== "valid") throw Error("Invalid fixture");
@@ -632,33 +627,30 @@ async function acceptedShared(
     recordId: "source",
     pressId: "relay-shared",
     pressedBy: "editor",
-    confirmed,
+    confirmed: [],
   };
-  const register = (confirmed: string[] = []) => {
-    f.storage.recordAutomationPress({
-      shareId: "people-share",
-      grantId: editor.grantId,
-      grantGeneration: 1,
-      userId: "editor",
-      pressId: "client-shared",
-      automationId: press.automationId,
-      collectionPath: press.collectionPath,
-      definitionHash: press.definitionHash,
-      recordId: "source",
-      confirmed,
-      nowMs: 10,
-      newId: () => press.pressId,
-    });
-    f.storage.acceptAutomationPresses({
-      workspaceId: "w",
-      ownerUserId: "owner",
-      installId: "host",
-      generation: 1,
-      hostPressIds: [press.pressId],
-      nowMs: 10,
-    });
-  };
-  register(confirmed);
+  f.storage.recordAutomationPress({
+    shareId: "people-share",
+    grantId: editor.grantId,
+    grantGeneration: 1,
+    userId: "editor",
+    pressId: "client-shared",
+    automationId: press.automationId,
+    collectionPath: press.collectionPath,
+    definitionHash: press.definitionHash,
+    recordId: "source",
+    confirmed: press.confirmed,
+    nowMs: 10,
+    newId: () => press.pressId,
+  });
+  f.storage.acceptAutomationPresses({
+    workspaceId: "w",
+    ownerUserId: "owner",
+    installId: "host",
+    generation: 1,
+    hostPressIds: [press.pressId],
+    nowMs: 10,
+  });
   const inspect = async () => {
     const release = f.storage.parkButtonInspectionHost({
       workspaceId: "w",
@@ -752,7 +744,6 @@ it("does not borrow the same named operation grant from another dataset on the s
   const run = await acceptedShared(
     f,
     "      - find: 'true'\n        collection: Other\n        operation: read\n        as: matches",
-    [],
     { "Other/dataset.json": JSON.stringify(other) },
   );
   expect(await run.inspect()).toEqual({ kind: "denied", reason: SHARED_BUTTON_DENIED });
@@ -836,7 +827,7 @@ it("accepts HTTP presses as the verified owner or editor and never accepts calle
   const f = await fixture();
   f.addEditor();
   await f.create();
-  const { executor, errors } = await executorFor(f, true);
+  const { executor, errors } = await executorFor(f);
   const handler = createSyncRelayHandler({
     storage: f.storage,
     datasetHost: f.host,
