@@ -11892,8 +11892,9 @@ mod workspace_origins_tests {
 
 #[cfg(test)]
 mod pull_page_validation_tests {
-    use super::{PullResponse, ReplicationEnvelope, validate_pull_page};
+    use super::{ReplicationEnvelope, validate_pull_page};
     use crate::RelayError;
+    use crate::tests::page;
 
     fn op(relay_seq: Option<i64>) -> ReplicationEnvelope {
         ReplicationEnvelope {
@@ -11911,61 +11912,15 @@ mod pull_page_validation_tests {
 
     #[test]
     fn pull_page_allows_gaps_but_requires_one_global_order_before_apply() {
-        validate_pull_page(
-            &PullResponse {
-                work_references: Vec::new(),
-                next_reference_after: None,
-                reference_has_more: false,
-                ops: vec![op(Some(12)), op(Some(15))],
-                next_cursor: 15,
-                has_more: false,
-            },
-            "ws",
-            10,
-        )
-        .expect("gaps are valid when the page remains strictly ordered");
+        validate_pull_page(&page(vec![op(Some(12)), op(Some(15))], 15, false), "ws", 10)
+            .expect("gaps are valid when the page remains strictly ordered");
 
         for invalid in [
-            PullResponse {
-                work_references: Vec::new(),
-                next_reference_after: None,
-                reference_has_more: false,
-                ops: vec![op(None)],
-                next_cursor: 11,
-                has_more: false,
-            },
-            PullResponse {
-                work_references: Vec::new(),
-                next_reference_after: None,
-                reference_has_more: false,
-                ops: vec![op(Some(10))],
-                next_cursor: 10,
-                has_more: false,
-            },
-            PullResponse {
-                work_references: Vec::new(),
-                next_reference_after: None,
-                reference_has_more: false,
-                ops: vec![op(Some(12)), op(Some(11))],
-                next_cursor: 11,
-                has_more: false,
-            },
-            PullResponse {
-                work_references: Vec::new(),
-                next_reference_after: None,
-                reference_has_more: false,
-                ops: vec![op(Some(12))],
-                next_cursor: 11,
-                has_more: false,
-            },
-            PullResponse {
-                work_references: Vec::new(),
-                next_reference_after: None,
-                reference_has_more: false,
-                ops: vec![op(Some(12))],
-                next_cursor: 13,
-                has_more: false,
-            },
+            page(vec![op(None)], 11, false),
+            page(vec![op(Some(10))], 10, false),
+            page(vec![op(Some(12)), op(Some(11))], 11, false),
+            page(vec![op(Some(12))], 11, false),
+            page(vec![op(Some(12))], 13, false),
         ] {
             assert_eq!(
                 validate_pull_page(&invalid, "ws", 10),
@@ -11989,14 +11944,7 @@ mod pull_page_validation_tests {
             };
             super::validate_hosted_page(&hosted, "ws", 10)
                 .expect("the scoped feed's cursor passes rows it withholds");
-            let ordinary = PullResponse {
-                work_references: Vec::new(),
-                next_reference_after: None,
-                reference_has_more: false,
-                ops,
-                next_cursor,
-                has_more: false,
-            };
+            let ordinary = page(ops, next_cursor, false);
             assert_eq!(
                 validate_pull_page(&ordinary, "ws", 10),
                 Err(RelayError::InvalidResponse)
@@ -12237,40 +12185,13 @@ mod wave2_relay_tests {
         fn request_pending(&self) -> bool {
             self.pending.load(Ordering::SeqCst)
         }
-        fn push(&self, _req: PushRequest) -> Result<PushResponse, RelayError> {
-            Err(RelayError::InvalidResponse)
-        }
         fn pull(&self, _req: PullRequest) -> Result<PullResponse, RelayError> {
             self.pull_calls.fetch_add(1, Ordering::SeqCst);
-            Ok(PullResponse {
-                work_references: Vec::new(),
-                next_reference_after: None,
-                reference_has_more: false,
-                ops: self.ops.clone(),
-                next_cursor: self.ops.len() as i64,
-                has_more: false,
-            })
-        }
-        fn lookup_log_coordinate(
-            &self,
-            _req: LogCoordinateRequest,
-        ) -> Result<LogCoordinateResponse, RelayError> {
-            Err(RelayError::InvalidResponse)
-        }
-        fn probe(&self, _req: ProbeRequest) -> Result<ProbeResponse, RelayError> {
-            Err(RelayError::InvalidResponse)
-        }
-        fn claim_workspace(&self, _req: ClaimRequest) -> Result<ClaimResponse, RelayError> {
-            Err(RelayError::InvalidResponse)
-        }
-        fn rotate_epoch(&self, _req: EpochRequest) -> Result<EpochResponse, RelayError> {
-            Err(RelayError::InvalidResponse)
-        }
-        fn blobs_have(&self, _req: BlobHaveRequest) -> Result<BlobHaveResponse, RelayError> {
-            Err(RelayError::InvalidResponse)
-        }
-        fn upload_blob(&self, _req: BlobUploadRequest) -> Result<(), RelayError> {
-            Err(RelayError::InvalidResponse)
+            Ok(crate::tests::page(
+                self.ops.clone(),
+                self.ops.len() as i64,
+                false,
+            ))
         }
         fn download_blobs(
             &self,
@@ -12325,47 +12246,24 @@ mod wave2_relay_tests {
                 .collect();
             Ok(BlobDownloadBatchResponse { results })
         }
-        fn upload_key_envelope(
-            &self,
-            _req: KeyEnvelopeRequest,
-        ) -> Result<KeyEnvelopeResponse, RelayError> {
-            Err(RelayError::InvalidResponse)
-        }
-        fn download_key_envelope(
-            &self,
-            _req: KeyEnvelopeDownloadRequest,
-        ) -> Result<KeyEnvelopeDownloadResponse, RelayError> {
-            Err(RelayError::InvalidResponse)
-        }
-        fn shared_channel_pull(
-            &self,
-            _req: SharedChannelRequest,
-        ) -> Result<SharedChannelResponse, RelayError> {
-            Err(RelayError::InvalidResponse)
-        }
-        fn share_log_push(&self, _req: ShareLogPushRequest) -> Result<PushResponse, RelayError> {
-            Err(RelayError::InvalidResponse)
-        }
-        fn share_view_pull(&self, _req: ShareViewRequest) -> Result<ShareViewResponse, RelayError> {
-            Err(RelayError::InvalidResponse)
-        }
-        fn share_blob(&self, _req: ShareBlobRequest) -> Result<BlobDownloadResponse, RelayError> {
-            Err(RelayError::InvalidResponse)
-        }
-        fn share_blob_upload(&self, _req: ShareBlobUploadRequest) -> Result<(), RelayError> {
-            Err(RelayError::InvalidResponse)
-        }
-        fn share_proposal_submit(
-            &self,
-            _req: ShareProposalSubmitRequest,
-        ) -> Result<ShareProposalSubmitResponse, RelayError> {
-            Err(RelayError::InvalidResponse)
-        }
-        fn share_collection_write(
-            &self,
-            _req: ShareCollectionWriteRequest,
-        ) -> Result<ShareCollectionWriteResponse, RelayError> {
-            Err(RelayError::InvalidResponse)
+
+        crate::tests::refused! {
+            push(PushRequest) -> PushResponse;
+            lookup_log_coordinate(LogCoordinateRequest) -> LogCoordinateResponse;
+            probe(ProbeRequest) -> ProbeResponse;
+            claim_workspace(ClaimRequest) -> ClaimResponse;
+            rotate_epoch(EpochRequest) -> EpochResponse;
+            blobs_have(BlobHaveRequest) -> BlobHaveResponse;
+            upload_blob(BlobUploadRequest) -> ();
+            upload_key_envelope(KeyEnvelopeRequest) -> KeyEnvelopeResponse;
+            download_key_envelope(KeyEnvelopeDownloadRequest) -> KeyEnvelopeDownloadResponse;
+            shared_channel_pull(SharedChannelRequest) -> SharedChannelResponse;
+            share_log_push(ShareLogPushRequest) -> PushResponse;
+            share_view_pull(ShareViewRequest) -> ShareViewResponse;
+            share_blob(ShareBlobRequest) -> BlobDownloadResponse;
+            share_blob_upload(ShareBlobUploadRequest) -> ();
+            share_proposal_submit(ShareProposalSubmitRequest) -> ShareProposalSubmitResponse;
+            share_collection_write(ShareCollectionWriteRequest) -> ShareCollectionWriteResponse;
         }
     }
 
@@ -12503,8 +12401,9 @@ mod wave2_relay_tests {
         }
     }
     struct TypedPull {
-        _scratch: ScratchDir,
+        // Close SQLite before removing its directory on Windows.
         store: EngineStore,
+        _scratch: ScratchDir,
         ops: Vec<ReplicationEnvelope>,
         blobs: HashMap<String, Vec<u8>>,
         /// The most blobs that the first answer of a fetch has.
@@ -12528,8 +12427,8 @@ mod wave2_relay_tests {
             )
             .unwrap();
             let mut pull = Self {
-                _scratch: scratch,
                 store,
+                _scratch: scratch,
                 ops: Vec::new(),
                 blobs: HashMap::new(),
                 first_answer: MAX_BLOB_DOWNLOAD_BATCH,

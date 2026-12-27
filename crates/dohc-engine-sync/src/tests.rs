@@ -29,6 +29,16 @@ fn envelope(origin: &str, seq: i64, kind: &str, payload: serde_json::Value) -> R
     }
 }
 
+macro_rules! refused {
+    ($($method:ident($request:ty) -> $response:ty;)*) => {
+        $(fn $method(&self, _req: $request) -> Result<$response, RelayError> {
+            Err(RelayError::InvalidResponse)
+        })*
+    };
+}
+
+pub(crate) use refused;
+
 fn head_text(b: &EngineStore, object: &str) -> Option<String> {
     b.read_with(|conn| {
         conn.query_row(
@@ -342,7 +352,7 @@ fn read_at(store: &mut EngineStore, path: &str) -> Option<String> {
         .map(|snapshot| snapshot.text)
 }
 
-fn page(ops: Vec<ReplicationEnvelope>, cursor: i64, more: bool) -> PullResponse {
+pub(crate) fn page(ops: Vec<ReplicationEnvelope>, cursor: i64, more: bool) -> PullResponse {
     PullResponse {
         work_references: Vec::new(),
         next_reference_after: None,
