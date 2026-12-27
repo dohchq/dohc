@@ -46,6 +46,7 @@ type Props = {
   // A received share's own refresh signals. Left out: built from the canvas revision.
   refreshCauses?: RefreshCauses;
   accessEnded?: boolean;
+  onSwitchAccount?: () => void;
   onEditorReady?: (page: PageEditor | null) => void;
   // Where a link that opened this Page lands.
   headingTarget?: HeadingTarget;
@@ -77,6 +78,7 @@ const sameFile = (a: Props, b: Props) =>
   a.allows === b.allows &&
   a.refreshCauses === b.refreshCauses &&
   a.accessEnded === b.accessEnded &&
+  a.onSwitchAccount === b.onSwitchAccount &&
   a.onEditorReady === b.onEditorReady &&
   a.headingTarget === b.headingTarget &&
   a.scrollTarget === b.scrollTarget &&
@@ -105,6 +107,7 @@ export const CanvasFile = memo(function CanvasFile({
   allows,
   refreshCauses,
   accessEnded,
+  onSwitchAccount,
   onEditorReady,
   headingTarget,
   scrollTarget,
@@ -148,6 +151,7 @@ export const CanvasFile = memo(function CanvasFile({
       autoFocus={false}
       onEditorReady={onEditorReady}
       onButtonError={ctx.report}
+      {...(onSwitchAccount ? { onSwitchAccount } : {})}
       onButtonNotice={ctx.notice}
       knownMarkdownFiles={pages}
       refreshCauses={causes}
