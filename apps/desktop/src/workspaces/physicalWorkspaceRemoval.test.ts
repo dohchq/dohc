@@ -182,7 +182,7 @@ it("removes a listed workspace whose folder is gone, and leaves one whose folder
   await expect(h.forget("workspace")).rejects.toThrow("This workspace changed while this ran.");
   expect(h.current()).toBe(h.workspace);
 
-  await h.owner.invalidate("workspace");
+  await h.owner.retireBinding(h.owner.currentBinding("workspace"), { removeBinding() {} });
   h.canonicalizeRoot.mockImplementation(() => {
     throw missing;
   });
