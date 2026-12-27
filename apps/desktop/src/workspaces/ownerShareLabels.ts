@@ -26,6 +26,10 @@ export function createRoomCanvasNameLookup(
       if (layout.roomId !== null && !found.has(layout.roomId))
         found.set(layout.roomId, { folder, title: layout.title });
     }
+    // A partial scan cannot establish that the Room is absent. Never publish
+    // a Group fallback on that evidence.
+    if (recheck && unreadable.length && !found.has(wireId))
+      throw new Error("Could not verify the Room title.");
     if (!unreadable.length) rooms = found;
     return found.get(wireId)?.title ?? null;
   };

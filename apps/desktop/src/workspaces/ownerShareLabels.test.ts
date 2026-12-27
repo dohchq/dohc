@@ -61,6 +61,7 @@ it("looks up Room titles once per refresh and only writes changed, active shares
   };
   await refresh();
   expect(scan).toHaveBeenCalledTimes(1);
+  expect(readTitle).not.toHaveBeenCalled();
   expect(groupName.mock.calls).toEqual([["group"]]);
   expect(update).not.toHaveBeenCalled();
   expect(changed).not.toHaveBeenCalled();
@@ -141,6 +142,43 @@ it("isolates a failed Room recheck without publishing its cached title", async (
   ).rejects.toMatchObject({ errors: [failure] });
   expect(update.mock.calls).toEqual([["b", { subjectName: "Second" }]]);
 });
+
+it.each([
+  { missing: "root", canvases: [], unreadable: ["/home"] },
+  { missing: "target", canvases: [canvas("a", "First")], unreadable: ["canvas-b"] },
+])(
+  "skips an inconclusive Room recheck with an unreadable $missing and retries on the next share",
+  async (partial) => {
+    const scan = vi
+      .fn(async () => ({ canvases: [canvas("b", "Recovered")], unreadable: [] as string[] }))
+      .mockResolvedValueOnce({ canvases: [canvas("b", "Room")], unreadable: ["canvas-other"] })
+      .mockResolvedValueOnce(partial);
+    const readTitle = vi.fn(async () => "Recovered");
+    const groupName = vi.fn(async () => "Team");
+    const update = vi.fn(async () => undefined);
+    await expect(
+      refreshOwnerShareLabels({
+        workspaceId: "home",
+        list: async () => ({
+          granted: ["first", "next"].map((shareId) => ({
+            workspaceId: "home",
+            shareId,
+            selector: { channelWireId: "b" },
+            subjectName: "Old",
+          })),
+        }),
+        ...channelLabels(createRoomCanvasNameLookup(scan, readTitle), groupName),
+        update,
+      }),
+    ).rejects.toMatchObject({
+      errors: [expect.objectContaining({ message: "Could not verify the Room title." })],
+    });
+    expect(groupName).not.toHaveBeenCalled();
+    expect(update.mock.calls).toEqual([["next", { subjectName: "Recovered" }]]);
+    expect(scan).toHaveBeenCalledTimes(3);
+    expect(readTitle).toHaveBeenCalledTimes(1);
+  },
+);
 
 it("retries failed and partial scans and isolates lookups for the same Room ID", async () => {
   const scan = vi
