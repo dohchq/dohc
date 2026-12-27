@@ -440,6 +440,7 @@ export function MessageReactions(props: {
         style={{ margin: 0, inset: "auto", ...pickerPosition }}
         role="group"
         data-testid={`${props.testIdPrefix}-reaction-picker`}
+        tabIndex={-1}
         aria-label="Choose a reaction"
         className="dohc-popover dohc-pop-in fixed z-50 max-h-[calc(100vh-16px)] w-72 max-w-[calc(100vw-8px)] overflow-y-auto rounded-lg border border-line bg-panel p-2"
       >
