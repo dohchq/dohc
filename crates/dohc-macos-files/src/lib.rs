@@ -901,22 +901,23 @@ mod tests {
         assert!(!path.exists());
     }
 
+    fn volume_kind(name: &str) -> [std::ffi::c_char; 16] {
+        let mut field = [0; 16];
+        for (slot, byte) in field.iter_mut().zip(name.bytes()) {
+            *slot = byte as std::ffi::c_char;
+        }
+        field
+    }
+
     #[test]
     fn only_file_systems_known_to_check_busy_files_unlink() {
-        let name = |kind: &str| {
-            let mut field = [0; 16];
-            for (slot, byte) in field.iter_mut().zip(kind.bytes()) {
-                *slot = byte as std::ffi::c_char;
-            }
-            super::checks_busy(&field)
-        };
         for kind in ["apfs", "hfs", "exfat", "msdos", "smbfs", "nfs"] {
-            assert!(name(kind), "{kind}");
+            assert!(super::checks_busy(&volume_kind(kind)), "{kind}");
         }
         for kind in [
             "macfuse", "osxfuse", "fskit", "webdav", "afpfs", "apfsx", "",
         ] {
-            assert!(!name(kind), "{kind}");
+            assert!(!super::checks_busy(&volume_kind(kind)), "{kind}");
         }
     }
 
@@ -1232,21 +1233,14 @@ mod tests {
 
     #[test]
     fn only_local_volumes_that_keep_owners_go_by_id() {
-        let kind = |name: &str| {
-            let mut field = [0; 16];
-            for (slot, byte) in field.iter_mut().zip(name.bytes()) {
-                *slot = byte as std::ffi::c_char;
-            }
-            field
-        };
         let local = libc::MNT_LOCAL as u32;
-        assert!(super::owned_volume(local, &kind("apfs")));
-        assert!(super::owned_volume(local, &kind("hfs")));
+        assert!(super::owned_volume(local, &volume_kind("apfs")));
+        assert!(super::owned_volume(local, &volume_kind("hfs")));
         let ignored = local | libc::MNT_IGNORE_OWNERSHIP as u32;
-        assert!(!super::owned_volume(ignored, &kind("apfs")));
-        assert!(!super::owned_volume(local, &kind("msdos")));
-        assert!(!super::owned_volume(local, &kind("exfat")));
-        assert!(!super::owned_volume(0, &kind("smbfs")));
+        assert!(!super::owned_volume(ignored, &volume_kind("apfs")));
+        assert!(!super::owned_volume(local, &volume_kind("msdos")));
+        assert!(!super::owned_volume(local, &volume_kind("exfat")));
+        assert!(!super::owned_volume(0, &volume_kind("smbfs")));
     }
 
     /// A file written through the path by ID lands in the folder after its

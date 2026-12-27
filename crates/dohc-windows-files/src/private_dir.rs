@@ -1114,8 +1114,7 @@ pub(crate) mod tests {
     use super::*;
     use dohc_test_scratch::ScratchDir;
     use windows_sys::Win32::Security::Authorization::{
-        ConvertSecurityDescriptorToStringSecurityDescriptorW, ConvertStringSidToSidW,
-        GetEffectiveRightsFromAclW, NO_MULTIPLE_TRUSTEE, TRUSTEE_IS_SID,
+        ConvertStringSidToSidW, GetEffectiveRightsFromAclW, NO_MULTIPLE_TRUSTEE, TRUSTEE_IS_SID,
         TRUSTEE_IS_WELL_KNOWN_GROUP, TRUSTEE_W,
     };
     use windows_sys::Win32::Security::SetFileSecurityW;
@@ -1189,34 +1188,7 @@ pub(crate) mod tests {
     /// The DACL of the item at `path` in SDDL, read without following a link.
     fn sddl(path: &Path) -> String {
         let item = open(path, READ_CONTROL, FILE_FLAG_OPEN_REPARSE_POINT).expect("item");
-        let mut descriptor = std::ptr::null_mut();
-        let mut text = std::ptr::null_mut();
-        // SAFETY: Each call is synchronous, and each string or descriptor
-        // Windows returns is freed once, by `Local`, after its last use.
-        #[allow(unsafe_code)]
-        unsafe {
-            let status = GetSecurityInfo(
-                item.as_raw_handle() as HANDLE,
-                SE_FILE_OBJECT,
-                DACL_SECURITY_INFORMATION,
-                std::ptr::null_mut(),
-                std::ptr::null_mut(),
-                std::ptr::null_mut(),
-                std::ptr::null_mut(),
-                &mut descriptor,
-            );
-            assert_eq!(status, 0);
-            let descriptor = Local(descriptor);
-            let converted = ConvertSecurityDescriptorToStringSecurityDescriptorW(
-                descriptor.0,
-                SDDL_REVISION_1,
-                DACL_SECURITY_INFORMATION,
-                &mut text,
-                std::ptr::null_mut(),
-            );
-            assert_ne!(converted, 0);
-        }
-        local_string(Local(text))
+        crate::staged::dacl_sddl(&item).expect("read item DACL")
     }
 
     /// Give the folder at `path` the DACL in `sddl`, and nothing in it any
@@ -1286,12 +1258,6 @@ pub(crate) mod tests {
         let access = FILE_READ_ATTRIBUTES;
         let folder = open(engine, access, FILE_FLAG_OPEN_REPARSE_POINT).expect("engine");
         records.of(&folder).expect("record")
-    }
-
-    /// The DACL of a private folder, set as dohc sets it.
-    fn private_sddl() -> String {
-        let user = current_user().expect("user");
-        format!("D:P(A;OICI;FA;;;SY)(A;OICI;FA;;;BA)(A;OICI;FA;;;{user})")
     }
 
     /// A new folder admits only this user, SYSTEM and Administrators, however
@@ -1384,7 +1350,7 @@ pub(crate) mod tests {
                 );
             }
         }
-        assert_eq!(sddl(&dohc), private_sddl());
+        assert_eq!(sddl(&dohc), private_dacls(true)[0]);
         // A file `.dohc` keeps for every computer kept the entries it had.
         assert!(
             sddl(&synced).contains("(A;ID;0x1301bf;;;AU)"),
@@ -1462,25 +1428,13 @@ pub(crate) mod tests {
         std::fs::write(&staged, b"history").expect("staged");
         let before = sddl(&staged);
         assert!(before.contains("(A;ID;FR;;;BU)"), "{before}");
-        make_private_dir(
-            &root,
-            Path::new(ENGINE),
-            Some(OsStr::new("displaced")),
-            &real,
-        )
-        .expect("open");
+        open_leaving_displaced(&root, &real);
         let [folder, _, file] = private_dacls(true);
         assert_eq!(sddl(&displaced), folder);
         assert_eq!(sddl(&engine.join("engine.db")), private_dacls(false)[2]);
         assert_ne!(file, before);
         assert_eq!(sddl(&staged), before);
-        make_private_dir(
-            &root,
-            Path::new(ENGINE),
-            Some(OsStr::new("displaced")),
-            &real,
-        )
-        .expect("again");
+        open_leaving_displaced(&root, &real);
         assert_eq!(sddl(&staged), before);
     }
 
@@ -1521,7 +1475,7 @@ pub(crate) mod tests {
         let real = system(&scratch);
         let root = scratch.join("profile");
         std::fs::create_dir(&root).expect("root");
-        set_folder_dacl(&root, &private_sddl());
+        set_folder_dacl(&root, &private_dacls(true)[0]);
         let (root, staged) = staged_in(&scratch, root, "displaced");
         let displaced = staged.parent().expect("displaced");
         assert_eq!(sddl(displaced), private_dacls(true)[1]);
@@ -1576,13 +1530,13 @@ pub(crate) mod tests {
         let scratch = ScratchDir::new().expect("scratch");
         let real = system(&scratch);
         let (root, engine) = older_workspace(&scratch, "root");
-        set_folder_dacl(&engine, &private_sddl());
+        set_folder_dacl(&engine, &private_dacls(true)[0]);
         let db = engine.join("engine.db");
         assert!(sddl(&db).contains("(A;ID;FR;;;BU)"));
         let checked = open_engine(&root, &real).expect("open");
         // The folder keeps the DACL it had. Windows marks each item it gave
         // the folder's entries.
-        assert_eq!(sddl(&engine), private_sddl());
+        assert_eq!(sddl(&engine), private_dacls(true)[0]);
         let [_, inner_folder, file] = private_dacls(false);
         assert_eq!(sddl(&engine.join("displaced")), inner_folder);
         assert_eq!(sddl(&db), file);
@@ -1597,7 +1551,7 @@ pub(crate) mod tests {
         let scratch = ScratchDir::new().expect("scratch");
         let real = system(&scratch);
         let (root, engine) = older_workspace(&scratch, "root");
-        set_folder_dacl(&engine, &private_sddl());
+        set_folder_dacl(&engine, &private_dacls(true)[0]);
         std::fs::write(engine.join("PRIVATE"), b"").expect("planted");
         let db = engine.join("engine.db");
         assert!(sddl(&db).contains("(A;ID;FR;;;BU)"));
@@ -1618,7 +1572,7 @@ pub(crate) mod tests {
         let swapped = root.join("swapped");
         std::fs::create_dir(&swapped).expect("swapped");
         std::fs::write(swapped.join("engine.db"), b"history").expect("file");
-        set_folder_dacl(&swapped, &private_sddl());
+        set_folder_dacl(&swapped, &private_dacls(true)[0]);
         std::fs::write(swapped.join("PRIVATE"), b"").expect("planted");
         std::fs::rename(&engine, root.join(".dohc").join("before")).expect("aside");
         std::fs::rename(&swapped, &engine).expect("swapped in");

@@ -262,7 +262,7 @@ fn links(file: &File) -> io::Result<u32> {
 }
 
 /// The file's DACL in SDDL, with its protection and inheritance flags.
-fn dacl_sddl(file: &File) -> io::Result<String> {
+pub(super) fn dacl_sddl(file: &File) -> io::Result<String> {
     let mut descriptor = std::ptr::null_mut();
     // SAFETY: The handle is open for this synchronous call. `descriptor` is
     // freed once, by `Local`.
