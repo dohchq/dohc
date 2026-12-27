@@ -187,6 +187,36 @@ export function usableShareMountRecord<Mount>(
   );
 }
 
+/** Filter one synchronous batch with the same rules as usableShareMountRecord. */
+export function usableShareMountRecords<Mount>(
+  mounts: readonly Mount[],
+): Array<Mount & { shareId: string; label: string }> {
+  if (mounts.length === 0) return [];
+  const idCounts = new Map<string, number>();
+  const labelCounts = new Map<string, number>();
+  // Count both fields independently. Even a damaged row claims its remaining
+  // ID or label, including case variants of another projection's name.
+  for (const mount of mounts) {
+    const shareId = mountField(mount, "shareId");
+    if (typeof shareId === "string") idCounts.set(shareId, (idCounts.get(shareId) ?? 0) + 1);
+    const label = storedMountLabel(mount);
+    if (label !== null) {
+      const key = mountLabelKey(label);
+      labelCounts.set(key, (labelCounts.get(key) ?? 0) + 1);
+    }
+  }
+  return mounts.filter((mount): mount is Mount & { shareId: string; label: string } => {
+    const shareId = mountField(mount, "shareId");
+    const label = storedMountLabel(mount);
+    return (
+      validShareMountId(shareId) &&
+      validMountLabel(label) &&
+      idCounts.get(shareId) === 1 &&
+      labelCounts.get(mountLabelKey(label)) === 1
+    );
+  });
+}
+
 export function planShareMountRemoval<Mount>(
   mounts: readonly Mount[],
   shareId: string,
