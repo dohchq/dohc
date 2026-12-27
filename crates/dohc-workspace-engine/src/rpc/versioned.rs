@@ -32,6 +32,7 @@ use dohc_engine_protocol::error::WireError;
 use dohc_engine_protocol::transport::RequestContext;
 use dohc_engine_protocol::wire::Request;
 use dohc_engine_protocol::wire::WorkspaceHandle;
+use dohc_engine_runtime::BinaryWriteExecutionResult;
 use dohc_engine_runtime::NoFaults;
 use dohc_engine_runtime::PostCommitMaterializeOutcome;
 use dohc_engine_runtime::RuntimeError;
@@ -44,177 +45,115 @@ use std::sync::Arc;
 #[derive(Deserialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 struct VersionedTextWriteParams {
-    #[serde(default)]
     workspace_id: Option<String>,
     version_id: String,
-    #[serde(default)]
     object_id: Option<String>,
     path: String,
     text: String,
     #[serde(default)]
     publish: bool,
-    #[serde(default)]
     restore_before_moment_id: Option<String>,
     #[serde(default)]
     create_only: bool,
-    #[serde(default)]
     expected_sha256: Option<String>,
-    #[serde(default)]
     expected_path_clear_since_order: Option<i64>,
-    #[serde(default)]
     expected_path_clear_object_id: Option<String>,
-    #[serde(default)]
     expected_path_clear_head_moment_id: Option<String>,
-    #[serde(default)]
     moment_id: Option<String>,
-    #[serde(default)]
     origin: Option<String>,
-    #[serde(default)]
     summary: Option<String>,
-    #[serde(default)]
     correlation_id: Option<String>,
-    #[serde(default)]
     author: Option<Value>,
-    #[serde(default)]
     now_ms: Option<i64>,
 }
 
 #[derive(Deserialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 struct VersionedTextWriteBlobParams {
-    #[serde(default)]
     workspace_id: Option<String>,
     version_id: String,
-    #[serde(default)]
     object_id: Option<String>,
     path: String,
     sha256: String,
     bytes_base64: String,
     #[serde(default)]
     publish: bool,
-    #[serde(default)]
     restore_before_moment_id: Option<String>,
     #[serde(default)]
     create_only: bool,
-    #[serde(default)]
     expected_sha256: Option<String>,
-    #[serde(default)]
     expected_path_clear_since_order: Option<i64>,
-    #[serde(default)]
     expected_path_clear_object_id: Option<String>,
-    #[serde(default)]
     expected_path_clear_head_moment_id: Option<String>,
-    #[serde(default)]
     moment_id: Option<String>,
-    #[serde(default)]
     origin: Option<String>,
-    #[serde(default)]
     summary: Option<String>,
-    #[serde(default)]
     correlation_id: Option<String>,
-    #[serde(default)]
     author: Option<Value>,
-    #[serde(default)]
     now_ms: Option<i64>,
 }
 
 #[derive(Deserialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 struct VersionedBinaryWriteParams {
-    #[serde(default)]
     workspace_id: Option<String>,
     version_id: String,
     #[serde(default)]
     create_only: bool,
-    #[serde(default)]
     expected_sha256: Option<String>,
-    #[serde(default)]
     expected_path_clear_since_order: Option<i64>,
-    #[serde(default)]
     expected_path_clear_object_id: Option<String>,
-    #[serde(default)]
     expected_path_clear_head_moment_id: Option<String>,
-    #[serde(default)]
     restore_before_moment_id: Option<String>,
-    #[serde(default)]
     object_id: Option<String>,
     path: String,
-    #[serde(default)]
     bytes: Option<Vec<u8>>,
-    #[serde(default)]
     bytes_base64: Option<String>,
-    #[serde(default)]
     origin: Option<String>,
-    #[serde(default)]
     summary: Option<String>,
-    #[serde(default)]
     correlation_id: Option<String>,
-    #[serde(default)]
     author: Option<Value>,
-    #[serde(default)]
     moment_id: Option<String>,
-    #[serde(default)]
     now_ms: Option<i64>,
 }
 
 #[derive(Deserialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 struct VersionedBinaryWriteBlobParams {
-    #[serde(default)]
     workspace_id: Option<String>,
     version_id: String,
     #[serde(default)]
     create_only: bool,
-    #[serde(default)]
     expected_sha256: Option<String>,
-    #[serde(default)]
     expected_path_clear_since_order: Option<i64>,
-    #[serde(default)]
     expected_path_clear_object_id: Option<String>,
-    #[serde(default)]
     expected_path_clear_head_moment_id: Option<String>,
-    #[serde(default)]
     restore_before_moment_id: Option<String>,
-    #[serde(default)]
     object_id: Option<String>,
     path: String,
     sha256: String,
-    #[serde(default)]
     bytes_base64: Option<String>,
-    #[serde(default)]
     origin: Option<String>,
-    #[serde(default)]
     summary: Option<String>,
-    #[serde(default)]
     correlation_id: Option<String>,
-    #[serde(default)]
     author: Option<Value>,
-    #[serde(default)]
     moment_id: Option<String>,
-    #[serde(default)]
     now_ms: Option<i64>,
 }
 
 #[derive(Deserialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 struct VersionedTextRenameParams {
-    #[serde(default)]
     workspace_id: Option<String>,
     version_id: String,
     from_path: String,
     to_path: String,
-    #[serde(default)]
     origin: Option<String>,
-    #[serde(default)]
     summary: Option<String>,
-    #[serde(default)]
     correlation_id: Option<String>,
-    #[serde(default)]
     author: Option<Value>,
-    #[serde(default)]
     now_ms: Option<i64>,
     /// The `capture.hold` this rename records under; refused once it ended.
-    #[serde(default)]
     capture_hold_id: Option<String>,
 }
 
@@ -224,11 +163,9 @@ struct VersionedTextRenameParams {
 struct VersionedTextCheckMoveParams {
     version_id: String,
     path: String,
-    #[serde(default)]
     author: Option<Value>,
     /// The change that takes the path away. A duplicate leaves it out and
     /// checks only this computer's hosted pages.
-    #[serde(default)]
     change: Option<PathChange>,
 }
 
@@ -244,58 +181,42 @@ enum PathChange {
 #[derive(Deserialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 struct VersionedTextDeleteParams {
-    #[serde(default)]
     workspace_id: Option<String>,
     version_id: String,
     path: String,
-    #[serde(default)]
     expected_object_id: Option<String>,
-    #[serde(default)]
     expected_sha256: Option<String>,
-    #[serde(default)]
     expected_path_clear_since_order: Option<i64>,
-    #[serde(default)]
     expected_path_clear_object_id: Option<String>,
-    #[serde(default)]
     expected_path_clear_head_moment_id: Option<String>,
     /// Delete only if the path is still missing on disk when the engine
     /// applies the delete: the caller saw it missing, and a replace can empty
     /// the name for a moment.
     #[serde(default)]
     only_if_absent_on_disk: bool,
-    #[serde(default)]
     origin: Option<String>,
-    #[serde(default)]
     summary: Option<String>,
-    #[serde(default)]
     correlation_id: Option<String>,
-    #[serde(default)]
     author: Option<Value>,
-    #[serde(default)]
     now_ms: Option<i64>,
     /// The `capture.hold` this delete records under; refused once it ended.
-    #[serde(default)]
     capture_hold_id: Option<String>,
 }
 
 #[derive(Deserialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 struct VersionedTextRollbackParams {
-    #[serde(default)]
     workspace_id: Option<String>,
     version_id: String,
     path: String,
     mutation_moment_id: String,
-    #[serde(default)]
     origin: Option<String>,
-    #[serde(default)]
     author: Option<Value>,
 }
 
 #[derive(Deserialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 struct VersionedTextCompareParams {
-    #[serde(default)]
     workspace_id: Option<String>,
     path: String,
     source_version_id: String,
@@ -305,20 +226,14 @@ struct VersionedTextCompareParams {
 #[derive(Deserialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 struct VersionedTextMergeParams {
-    #[serde(default)]
     workspace_id: Option<String>,
     path: String,
     source_version_id: String,
     target_version_id: String,
-    #[serde(default)]
     origin: Option<String>,
-    #[serde(default)]
     summary: Option<String>,
-    #[serde(default)]
     correlation_id: Option<String>,
-    #[serde(default)]
     author: Option<Value>,
-    #[serde(default)]
     now_ms: Option<i64>,
 }
 
@@ -362,6 +277,28 @@ fn comparison_json(comparison: &dohc_engine_domain::VersionedTextComparison) -> 
             ComparisonStatus::CurrentChanged => "current-changed",
             ComparisonStatus::Diverged => "diverged",
         },
+    })
+}
+
+fn binary_write_json(execution: &BinaryWriteExecutionResult) -> Value {
+    let result = &execution.write;
+    json!({
+        "object": file_object_json(&result.object),
+        "snapshot": {
+            "objectId": result.object_id,
+            "path": result.path,
+            "contentKind": "binary",
+            "text": "",
+            "sha256": result.sha256,
+            "byteLength": result.byte_length,
+            "updatedAtMs": result.updated_at_ms,
+            "latestMomentId": result.moment.moment_id,
+        },
+        "moment": moment_json(&result.moment),
+        "deduped": result.deduped,
+        "materializeEnqueued": result.materialize_enqueued,
+        "materialized": execution.materialized,
+        "materializeOutcome": materialize_outcome_name(execution.materialize_outcome),
     })
 }
 
@@ -629,7 +566,7 @@ impl EngineService {
         let params: VersionedBinaryWriteParams = parse(request.params)?;
         let open = self.open(request.workspace.as_ref())?;
         validate_workspace_param(params.workspace_id.as_deref(), &open.workspace_id)?;
-        let path = params.path.clone();
+        let path = params.path;
         let bytes = match (params.bytes, params.bytes_base64) {
             (Some(bytes), None) => bytes,
             (None, Some(encoded)) => base64::engine::general_purpose::STANDARD
@@ -695,25 +632,7 @@ impl EngineService {
             .await;
         drop(session_serial);
         let execution = execution.map_err(map_runtime)?;
-        let result = execution.write;
-        Ok(json!({
-            "object": file_object_json(&result.object),
-            "snapshot": {
-                "objectId": result.object_id,
-                "path": result.path,
-                "contentKind": "binary",
-                "text": "",
-                "sha256": result.sha256,
-                "byteLength": result.byte_length,
-                "updatedAtMs": result.updated_at_ms,
-                "latestMomentId": result.moment.moment_id,
-            },
-            "moment": moment_json(&result.moment),
-            "deduped": result.deduped,
-            "materializeEnqueued": result.materialize_enqueued,
-            "materialized": execution.materialized,
-            "materializeOutcome": materialize_outcome_name(execution.materialize_outcome),
-        }))
+        Ok(binary_write_json(&execution))
     }
 
     pub(super) async fn versioned_binary_write_blob(
@@ -729,7 +648,7 @@ impl EngineService {
             return Err(WireError::new(ErrorCode::InvalidParams, "invalid-input"));
         }
         let sha256 = params.sha256.to_ascii_lowercase();
-        let path = params.path.clone();
+        let path = params.path;
         let origin = validated_origin(params.origin.as_deref())?;
         validate_metadata_fields(params.summary.as_deref(), params.correlation_id.as_deref())?;
         let author_json = validated_author(params.author.as_ref())?;
@@ -812,25 +731,7 @@ impl EngineService {
             .await;
         drop(session_serial);
         let execution = execution.map_err(map_runtime)?;
-        let result = execution.write;
-        Ok(json!({
-            "object": file_object_json(&result.object),
-            "snapshot": {
-                "objectId": result.object_id,
-                "path": result.path,
-                "contentKind": "binary",
-                "text": "",
-                "sha256": result.sha256,
-                "byteLength": result.byte_length,
-                "updatedAtMs": result.updated_at_ms,
-                "latestMomentId": result.moment.moment_id,
-            },
-            "moment": moment_json(&result.moment),
-            "deduped": result.deduped,
-            "materializeEnqueued": result.materialize_enqueued,
-            "materialized": execution.materialized,
-            "materializeOutcome": materialize_outcome_name(execution.materialize_outcome),
-        }))
+        Ok(binary_write_json(&execution))
     }
 
     pub(super) async fn versioned_text_check_move(
@@ -1343,7 +1244,6 @@ mod tests {
         .expect("request fits transport limits");
         let ctx = RequestContext::unbounded();
         match method {
-            "versionedText.writeBlob" => service.versioned_text_write_blob(&ctx, request).await,
             "versionedBinary.write" => service.versioned_binary_write(&ctx, request).await,
             "versionedText.delete" => service.versioned_text_delete(&ctx, request).await,
             "versionedText.write" => service.versioned_text_write(&ctx, request).await,
