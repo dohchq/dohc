@@ -14,22 +14,14 @@ import {
   type Response,
 } from "@dohc/workspace-engine-client";
 import { marker, newCanvas, print } from "@dohc/workspace-contracts/canvas";
-import {
-  CONFLICT_ROW_HARD_CAP_BYTES,
-  RESOLVE_REQUEST_FRAME_BYTES,
-  jsonStringEncodedLength,
-} from "@dohc/workspace-engine-client/limits";
+import { CONFLICT_ROW_HARD_CAP_BYTES } from "@dohc/workspace-engine-client/limits";
 import {
   VersionedLoopbackEngine,
   conflictListRowForWire,
   settledConflictForWire,
   settledSnapshotForWire,
 } from "@dohc/workspace-engine-client/testing";
-import {
-  encodedEnvelopeBytes,
-  requestEnvelope,
-  type EngineWorkspaceSessions,
-} from "@dohc/workspace-engine-client/daemon";
+import type { EngineWorkspaceSessions } from "@dohc/workspace-engine-client/daemon";
 import { mockDaemonSessions } from "../testing/liveEngineSessions";
 import {
   createWorkspaceEngineCapture,
@@ -429,29 +421,6 @@ class ConflictLoopbackEngine extends VersionedLoopbackEngine {
       }
       const text =
         resolution === "apply-incoming" ? (incomingText ?? "") : String(local.mergedText);
-      // Only a combined body is bounded, and by the control frame that carried
-      // it — the daemon puts no size check on a side choice, which sends no
-      // text at all (lib.rs conflicts_resolve). What it measures is the whole
-      // REQUEST: the same envelope carries two 16 KiB metadata fields and five
-      // identifiers.
-      //
-      // The client’s own measurement, not a second model of it. Building the
-      // envelope by hand here left out the nullable fields `EngineClient`
-      // fills in — about sixty bytes — so at the frame boundary this fixture
-      // accepted requests the shipping client refuses.
-      //
-      // The wire id is this request’s own: a loopback does not renumber, so
-      // the envelope it would frame carries the id it received.
-      const encodedRequest = encodedEnvelopeBytes(requestEnvelope(request, request.id));
-      if (resolution === "apply-merged" && encodedRequest > RESOLVE_REQUEST_FRAME_BYTES) {
-        throw new Error(
-          `merged-text-exceeds-wire-limit: one control frame carries a resolve ` +
-            `request of at most ${RESOLVE_REQUEST_FRAME_BYTES} encoded bytes, ` +
-            `observed ${encodedRequest} encoded bytes for this request ` +
-            `(${Buffer.byteLength(text, "utf8")} raw bytes of combined body, ` +
-            `${jsonStringEncodedLength(text)} encoded)`,
-        );
-      }
       // The daemon settles inside the store, so `versionedText.write`'s in-band
       // request cap never bounds this body.
       const write = this.settleTextWrite({

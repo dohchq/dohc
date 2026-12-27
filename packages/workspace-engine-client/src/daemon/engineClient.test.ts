@@ -12,6 +12,8 @@ import {
   FrameDecoder,
   FrameType,
   encodeFrame,
+  encodedEnvelopeBytes,
+  requestEnvelope,
   type EngineClientConnectOptions,
   type EngineClientConnection,
 } from "./engineClient";
@@ -716,6 +718,29 @@ describe("private application v2 metadata transport", () => {
 });
 
 describe("R03 frame codec", () => {
+  it("refuses a combined resolution when the encoded request exceeds the negotiated frame", async () => {
+    const { peer, transport } = await connectedClient({ maxFrameBytes: 2 * LIMITS.maxFrameBytes });
+    try {
+      const resolve: Request = {
+        id: 1,
+        method: "conflicts.resolve",
+        params: {
+          local: { resolution: "apply-merged", mergedText: "\n".repeat(LIMITS.maxFrameBytes / 2) },
+        },
+      };
+      const bytes = encodedEnvelopeBytes(requestEnvelope(resolve, 1));
+      await expect(transport.sendRequest(resolve)).rejects.toMatchObject({
+        code: "request-too-large",
+        message: expect.stringContaining(
+          `at most ${LIMITS.maxFrameBytes} encoded bytes, observed ${bytes} encoded bytes`,
+        ),
+      });
+      expect(peer.received.some((envelope) => envelope.type === "request")).toBe(false);
+    } finally {
+      transport.close();
+    }
+  });
+
   it("rejects over-limit BlobChunk bytes while encoding and decoding", () => {
     expect(() => blobChunkFrame(9, Buffer.alloc(9), true, 8)).toThrowError(
       expect.objectContaining({

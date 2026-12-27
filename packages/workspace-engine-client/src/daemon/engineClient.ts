@@ -740,14 +740,8 @@ type EngineClientErrorCode = (typeof ENGINE_CLIENT_ERROR_CODES)[number];
 /**
  * The envelope a caller’s request becomes on the wire.
  *
- * Normalize before MEASURING. The client stamps its own wire id and fills
- * every nullable field explicitly — the canonical form the wire contract
- * requires (`wire.rs`) and the form the daemon re-encodes when it measures.
- * A caller-shaped request measured as it stands is a different envelope: no
- * `type`, no `deadlineMs: null`, no `idempotencyKey: null`, about sixty bytes
- * short. At the frame boundary that gap is the difference between accepting a
- * request and refusing it, so anything that models this bound builds the
- * envelope here rather than measuring what it was handed.
+ * Measure after adding the wire id, type and explicit nulls required by
+ * `wire.rs`. These fields count toward the negotiated frame limit.
  */
 export function requestEnvelope(request: Request, wireId: number, progress = false): Envelope {
   return {
