@@ -150,7 +150,7 @@ impl EngineService {
         .await?;
         self.held_documents_open(ctx, &handle, &params.workspace_id)?;
         let page = page.ok_or_else(not_hosted)?;
-        discovery_page(request_id, &page, HELD_RESPONSE_BYTE_BUDGET)
+        discovery_page(request_id, &page)
     }
 
     /// `sync.heldDocument`: one held document, whether its binding still
@@ -205,8 +205,7 @@ impl EngineService {
         let Some(inspected) = inspected else {
             return Ok(answer(Value::Null, None));
         };
-        let (result, outside) =
-            inspection_answer(request_id, &inspected, HELD_RESPONSE_BYTE_BUDGET)?;
+        let (result, outside) = inspection_answer(request_id, &inspected)?;
         let Some(bytes) = streamed(&inspected, params.stream, outside) else {
             return Ok(answer(result, None));
         };
@@ -293,16 +292,10 @@ fn held_json(document: &HeldDocument) -> Value {
     })
 }
 
-/// The discovery answer to request `request_id`: the summaries of `page`
-/// that fit `budget` bytes of serialized response, in order. A summary that
-/// does not fit ends the page and leads the next, where it comes first; its
-/// fields are bounded far below the budget, so one that fits no page is
-/// corrupt state, never an empty page that claims more.
-fn discovery_page(
-    request_id: u64,
-    page: &HeldDocumentsPage,
-    budget: usize,
-) -> Result<Value, WireError> {
+/// Return summaries in order until the response reaches [`HELD_RESPONSE_BYTE_BUDGET`].
+/// The first summary that doesn't fit leads the next page. A summary too
+/// large to fit on its own indicates corrupt state.
+fn discovery_page(request_id: u64, page: &HeldDocumentsPage) -> Result<Value, WireError> {
     // `false` is the longer of the two, so the answer only shrinks.
     let mut size = response_encoded_bytes(request_id, &json!({"documents": [], "hasMore": false}));
     let mut documents = Vec::new();
@@ -310,7 +303,7 @@ fn discovery_page(
         let summary = held_json(document);
         let comma = usize::from(!documents.is_empty());
         let added = serialized_len(&summary).saturating_add(comma);
-        if size.saturating_add(added) > budget {
+        if size.saturating_add(added) > HELD_RESPONSE_BYTE_BUDGET {
             break;
         }
         size += added;
@@ -323,20 +316,19 @@ fn discovery_page(
     Ok(json!({"documents": documents, "hasMore": has_more}))
 }
 
-/// The inspection's answer to request `request_id` within `budget` bytes of
-/// serialized response, and whether it leaves the preserved Markdown out.
-/// Every reason is listed with its exact total; its examples follow in
+/// Return the inspection within [`HELD_RESPONSE_BYTE_BUDGET`] and indicate
+/// whether the response omits the preserved Markdown.
+/// Every reason is listed with its exact total. Its examples follow in
 /// namespace and contribution order, at most [`MAX_REASON_EXAMPLES`] each,
 /// while they fit, and the rest are counted as omitted. The status is the
 /// preservation's own, taken over every finding.
 fn inspection_answer(
     request_id: u64,
     inspected: &HeldDocumentInspection,
-    budget: usize,
 ) -> Result<(Value, bool), WireError> {
     let (mut result, outside) = inspection_outline(inspected);
     let mut size = response_encoded_bytes(request_id, &result);
-    if size > budget {
+    if size > HELD_RESPONSE_BYTE_BUDGET {
         return Err(over_budget());
     }
     let Some(preservation) = &inspected.preservation else {
@@ -358,7 +350,7 @@ fn inspection_answer(
             let comma = usize::from(listed > 0);
             let added = serialized_len(&example).saturating_add(comma);
             // A smaller omitted count only shortens the answer.
-            if size.saturating_add(added) > budget {
+            if size.saturating_add(added) > HELD_RESPONSE_BYTE_BUDGET {
                 break 'examples;
             }
             size += added;
@@ -449,6 +441,7 @@ fn example_json(found: &PreservationFinding) -> Value {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::rpc::configured_live_host::fixtures::attached_config;
     use dohc_engine_protocol::transport::ConnectionOwner;
 
     /// The handlers themselves require the configured host's own current
@@ -458,34 +451,12 @@ mod tests {
     async fn held_document_reads_answer_only_the_configured_host_for_its_workspaces() {
         let attached = dohc_engine_testkit::ScratchDir::new().unwrap();
         let private = dohc_engine_testkit::ScratchDir::new().unwrap();
-        let config = serde_json::from_value(json!({
-            "version": 1, "relayNamespace": "relay",
-            "host": {"hostId": "host", "hostEpoch": 1, "instanceId": "instance", "connectionId": "connection"},
-            "workspaces": [
-                {"root": attached.path(), "workspaceId": "attached", "maxRegistrations": 4,
-                    "relay": {"baseUrl": "https://relay.example", "bearerToken": "actual-owner-credential"}},
-                {"root": private.path(), "workspaceId": "private", "maxRegistrations": 4}
-            ],
-            "ingress": {"aggregateBytes": 512 * 1024 * 1024, "applicationWorkingReserveBytes": 8 * 1024 * 1024,
-                "maxUploads": 2, "uploadDeadlineMs": 30_000}
-        }))
-        .unwrap();
+        let config = attached_config(attached.path(), Some(private.path()));
         let (service, owner, _ingress) = EngineService::configured_live_host(config).await.unwrap();
         let mut ctx = RequestContext::unbounded();
         ctx.connection = Some(owner.handle());
         let discovery = service
-            .configured_live_hosts(
-                &ctx,
-                &dohc_engine_protocol::wire::Request {
-                    id: 1,
-                    method: "liveApplication.hosts".into(),
-                    workspace: None,
-                    deadline_ms: None,
-                    idempotency_key: None,
-                    progress: false,
-                    params: json!({}),
-                },
-            )
+            .configured_live_hosts(&ctx, &host_request("liveApplication.hosts", None))
             .unwrap();
         let handle = |index: usize| -> WorkspaceHandle {
             serde_json::from_value(discovery["workspaces"][index]["workspaceHandle"].clone())
@@ -645,15 +616,7 @@ mod tests {
         RequestContext,
         WorkspaceHandle,
     ) {
-        let config = serde_json::from_value(json!({
-            "version": 1, "relayNamespace": "relay",
-            "host": {"hostId": "host", "hostEpoch": 1, "instanceId": "instance", "connectionId": "connection"},
-            "workspaces": [{"root": root.path(), "workspaceId": "attached", "maxRegistrations": 4,
-                "relay": {"baseUrl": "https://relay.example", "bearerToken": "actual-owner-credential"}}],
-            "ingress": {"aggregateBytes": 512 * 1024 * 1024, "applicationWorkingReserveBytes": 8 * 1024 * 1024,
-                "maxUploads": 2, "uploadDeadlineMs": 30_000}
-        }))
-        .unwrap();
+        let config = attached_config(root.path(), None);
         let (service, owner, ingress) = EngineService::configured_live_host(config).await.unwrap();
         let mut ctx = RequestContext::unbounded();
         ctx.connection = Some(owner.handle());

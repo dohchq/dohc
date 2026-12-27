@@ -1637,17 +1637,10 @@ mod tests {
         use dohc_engine_protocol::transport::ConnectionOwner;
         let attached = dohc_engine_testkit::ScratchDir::new().unwrap();
         let private = dohc_engine_testkit::ScratchDir::new().unwrap();
-        let config = serde_json::from_value(json!({
-            "version": 1, "relayNamespace": "relay",
-            "host": {"hostId": "host", "hostEpoch": 1, "instanceId": "instance", "connectionId": "connection"},
-            "workspaces": [
-                {"root": attached.path(), "workspaceId": "attached", "maxRegistrations": 4,
-                    "relay": {"baseUrl": "https://relay.example", "bearerToken": "actual-owner-credential"}},
-                {"root": private.path(), "workspaceId": "private", "maxRegistrations": 4}
-            ],
-            "ingress": {"aggregateBytes": 512 * 1024 * 1024, "applicationWorkingReserveBytes": 8 * 1024 * 1024,
-                "maxUploads": 2, "uploadDeadlineMs": 30_000}
-        })).unwrap();
+        let config = crate::rpc::configured_live_host::fixtures::attached_config(
+            attached.path(),
+            Some(private.path()),
+        );
         let (service, owner, _ingress) = EngineService::configured_live_host(config).await.unwrap();
         let mut ctx = RequestContext::unbounded();
         ctx.connection = Some(owner.handle());
