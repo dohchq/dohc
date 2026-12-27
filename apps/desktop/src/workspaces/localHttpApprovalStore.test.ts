@@ -1,24 +1,15 @@
-import { mkdtemp, readdir, readFile, rm, writeFile } from "node:fs/promises";
-import { tmpdir } from "node:os";
+import { readdir, readFile, writeFile } from "node:fs/promises";
 import { join } from "node:path";
 import { afterEach, describe, expect, it, vi } from "vitest";
+import { createTestScratch } from "./testTemp";
 import type { TokenCipher } from "./cloudCredentialStore";
 import { createLocalHttpApprovalStore } from "./localHttpApprovalStore";
 
 vi.mock("node:fs/promises", { spy: true });
 
-const dirs: string[] = [];
-
-afterEach(async () => {
+afterEach(() => {
   vi.mocked(readFile).mockReset();
-  await Promise.all(dirs.splice(0).map((dir) => rm(dir, { recursive: true, force: true })));
 });
-
-async function tempDir(): Promise<string> {
-  const dir = await mkdtemp(join(tmpdir(), "dohc-http-approvals-"));
-  dirs.push(dir);
-  return dir;
-}
 
 function fakeCipher(): TokenCipher {
   return {
@@ -45,7 +36,7 @@ describe("localHttpApprovalStore", () => {
   it.each(["a busy file", "an unavailable keychain", "a failed key read"])(
     "keeps earlier approvals through %s",
     async (failure) => {
-      const dir = await tempDir();
+      const dir = await createTestScratch("dohc-http-approvals-");
       const cipher = fakeCipher();
       const store = createLocalHttpApprovalStore({ dir, cipher });
       await store.approve("ws-1", approval(digest(1)));
@@ -76,7 +67,7 @@ describe("localHttpApprovalStore", () => {
   );
 
   it("keeps the plain fallback separate from sealed approvals", async () => {
-    const dir = await tempDir();
+    const dir = await createTestScratch("dohc-http-approvals-");
     const store = createLocalHttpApprovalStore({ dir, cipher: fakeCipher() });
     const plain = createLocalHttpApprovalStore({ dir });
     await store.approve("ws-1", approval(digest(1)));
@@ -88,7 +79,7 @@ describe("localHttpApprovalStore", () => {
   });
 
   it("persists approvals outside the workspace and clears on workspace removal", async () => {
-    const dir = await tempDir();
+    const dir = await createTestScratch("dohc-http-approvals-");
     const store = createLocalHttpApprovalStore({ dir, cipher: fakeCipher(), nowMs: () => 5000 });
     const d1 = digest(1);
 
@@ -104,7 +95,7 @@ describe("localHttpApprovalStore", () => {
   });
 
   it("treats an edited, swapped, or plain file as no approvals and replaces it on the next approval", async () => {
-    const dir = await tempDir();
+    const dir = await createTestScratch("dohc-http-approvals-");
     const store = createLocalHttpApprovalStore({ dir, cipher: fakeCipher(), nowMs: () => 1000 });
     await store.approve("ws-1", approval(digest(1)));
     await store.approve("ws-2", approval(digest(9)));

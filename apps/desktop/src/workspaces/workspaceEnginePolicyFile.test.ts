@@ -1,8 +1,8 @@
 import { existsSync } from "node:fs";
-import { rename, rm, writeFile } from "node:fs/promises";
+import { rename, writeFile } from "node:fs/promises";
 import { join } from "node:path";
 import type { TextFileSnapshot } from "@dohc/workspace-contracts/engine";
-import { afterEach, beforeEach, describe, expect, it } from "vitest";
+import { beforeEach, describe, expect, it } from "vitest";
 import { createTestScratch } from "./testTemp";
 import {
   historyExcludesSubtree,
@@ -116,10 +116,6 @@ describe("readWorkspaceEnginePolicy + resolveEngineSearchPolicy (fail closed end
 
   beforeEach(async () => {
     root = await createTestScratch("dohc-engine-policy-");
-  });
-
-  afterEach(async () => {
-    await rm(root, { recursive: true, force: true });
   });
 
   it("reports a non-UTF-8 policy instead of showing an unexplained empty search", async () => {

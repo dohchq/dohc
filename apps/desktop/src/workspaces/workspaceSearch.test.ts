@@ -1,7 +1,7 @@
 import { rgPath } from "@vscode/ripgrep";
-import { mkdir, rm, symlink, writeFile } from "node:fs/promises";
+import { mkdir, symlink, writeFile } from "node:fs/promises";
 import { join } from "node:path";
-import { afterAll, describe, expect, it } from "vitest";
+import { describe, expect, it } from "vitest";
 import {
   buildRipgrepArgs,
   createSearchRegistry,
@@ -47,17 +47,6 @@ function matchEvent(overrides: { path: string; lineText: string }): string {
 }
 
 describe("startRipgrepSearch (real rg)", () => {
-  const roots: string[] = [];
-  afterAll(async () => {
-    await Promise.all(roots.map((root) => rm(root, { recursive: true, force: true })));
-  });
-
-  async function makeRoot(): Promise<string> {
-    const root = await createTestScratch("dohc-search-");
-    roots.push(root);
-    return root;
-  }
-
   function runSearch(
     root: string,
     request: Parameters<typeof buildRipgrepArgs>[0],
@@ -80,7 +69,7 @@ describe("startRipgrepSearch (real rg)", () => {
   }
 
   it("distinguishes an unavailable search tool from a search with no matches", async () => {
-    const realRoot = await makeRoot();
+    const realRoot = await createTestScratch("dohc-search-");
     for (const binary of [rgPath, join(realRoot, "missing-rg")]) {
       const batches: SearchBatch[] = [];
       const handle = startRipgrepSearch({
@@ -98,7 +87,7 @@ describe("startRipgrepSearch (real rg)", () => {
   });
 
   it("finds matches, excludes .dohc/.git/node_modules content, ignores symlinks", async () => {
-    const root = await makeRoot();
+    const root = await createTestScratch("dohc-search-");
     await mkdir(join(root, ".dohc"), { recursive: true });
     await mkdir(join(root, ".git"), { recursive: true });
     await mkdir(join(root, "node_modules", "pkg"), { recursive: true });
@@ -109,7 +98,6 @@ describe("startRipgrepSearch (real rg)", () => {
     await writeFile(join(root, ".git", "planted.md"), "sentinelvalue inside git\n");
     await writeFile(join(root, "node_modules", "pkg", "planted.js"), "sentinelvalue\n");
     const outside = await createTestScratch("dohc-search-outside-");
-    roots.push(outside);
     await writeFile(join(outside, "secret.md"), "sentinelvalue outside\n");
     await symlink(outside, join(root, "escape"));
 
@@ -124,7 +112,7 @@ describe("startRipgrepSearch (real rg)", () => {
   });
 
   it("include globs can never re-include .git/.dohc/node_modules content", async () => {
-    const root = await makeRoot();
+    const root = await createTestScratch("dohc-search-");
     await mkdir(join(root, ".dohc"), { recursive: true });
     await mkdir(join(root, ".git"), { recursive: true });
     await mkdir(join(root, "node_modules", "pkg"), { recursive: true });
@@ -185,6 +173,5 @@ describe("createSearchRegistry", () => {
     expect(batches.flatMap((batch) => batch.entries).map((entry) => entry.path)).toEqual([
       "canonical.md",
     ]);
-    await rm(root, { recursive: true, force: true });
   });
 });

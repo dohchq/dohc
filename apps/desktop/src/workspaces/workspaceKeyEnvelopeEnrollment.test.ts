@@ -1,4 +1,3 @@
-import { rm } from "node:fs/promises";
 import { wrapWorkspaceDataKey } from "@dohc/security-contract/secret-key-envelope";
 import type {
   DaemonErrorCode,
@@ -8,7 +7,7 @@ import type {
   Response,
   Retryability,
 } from "@dohc/workspace-engine-client";
-import { afterEach, describe, expect, it } from "vitest";
+import { describe, expect, it } from "vitest";
 import {
   EngineWorkspaceSessions,
   type EngineDaemonClient,
@@ -220,19 +219,12 @@ class BoundaryRecordingDaemon implements EngineDaemonClient {
   close(): void {}
 }
 
-const roots: string[] = [];
-
-afterEach(async () => {
-  await Promise.all(roots.splice(0).map((root) => rm(root, { recursive: true, force: true })));
-});
-
 async function harness(behavior: KeyBehavior): Promise<{
   daemon: BoundaryRecordingDaemon;
   client: EngineRelayWorkspaceClient;
   sessions: EngineWorkspaceSessions;
 }> {
   const rootPath = await createTestScratch("dohc-key-boundary-");
-  roots.push(rootPath);
   const daemon = new BoundaryRecordingDaemon(behavior);
   daemon.onEvent((event) => daemon.observedEvents.push(structuredClone(event)));
   const routes = new RelayTransportRouteGuard();

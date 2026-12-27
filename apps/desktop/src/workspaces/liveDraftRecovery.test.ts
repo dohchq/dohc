@@ -1,6 +1,5 @@
-import { mkdir, mkdtemp, readFile, readdir, rm, stat, writeFile } from "node:fs/promises";
+import { mkdir, readFile, readdir, rm, stat, writeFile } from "node:fs/promises";
 import { createHash } from "node:crypto";
-import { tmpdir } from "node:os";
 import { basename, join } from "node:path";
 import { afterEach, expect, it, vi } from "vitest";
 import * as Y from "yjs";
@@ -26,6 +25,7 @@ import {
   writeTypingCheckpoint,
   type OutageTypingCheckpoint,
 } from "./outageTypingRecovery";
+import { createTestScratch } from "./testTemp";
 const snapshotSha = (update: Uint8Array) => createHash("sha256").update(update).digest("hex");
 
 vi.mock("node:fs/promises", async (importOriginal) => {
@@ -37,20 +37,16 @@ vi.mock("node:fs/promises", async (importOriginal) => {
     rm: vi.fn(actual.rm),
   };
 });
-const directories: string[] = [];
-afterEach(async () => {
+afterEach(() => {
   vi.mocked(writeFile).mockReset();
   vi.mocked(readFile).mockReset();
   vi.mocked(rm).mockReset();
-  for (const directory of directories.splice(0))
-    await rm(directory, { recursive: true, force: true });
 });
 
 // A joined copy's rebuild saved some live drafts in its recovery folder:
 // main deletes exactly those, and only once the engine finished.
 it("deletes only the drafts a finished rebuild saved, and none when it could not finish", async () => {
-  const directory = await mkdtemp(join(tmpdir(), "dohc-rebuild-drafts-"));
-  directories.push(directory);
+  const directory = await createTestScratch("dohc-rebuild-drafts-");
   const update = new Uint8Array([0, 0]);
   const draft = (path: string) => ({
     path,
@@ -77,8 +73,7 @@ it("deletes only the drafts a finished rebuild saved, and none when it could not
 });
 
 it("lists typing kept for workspaces no longer listed, and removes one record only for its workspace", async () => {
-  const directory = await mkdtemp(join(tmpdir(), "dohc-kept-typing-"));
-  directories.push(directory);
+  const directory = await createTestScratch("dohc-kept-typing-");
   const update = new Uint8Array([0, 0]);
   await writeTypingCheckpoint(directory, {
     version: 2,
@@ -175,8 +170,7 @@ it("lists typing kept for workspaces no longer listed, and removes one record on
 });
 
 it("lists and discards only set-aside drafts while pending typing checkpoints still protect the file and workspace", async () => {
-  const directory = await mkdtemp(join(tmpdir(), "dohc-mixed-recovery-"));
-  directories.push(directory);
+  const directory = await createTestScratch("dohc-mixed-recovery-");
   const update = new Uint8Array([0, 0]);
   const checkpoint: OutageTypingCheckpoint = {
     version: 2,
@@ -240,8 +234,7 @@ it("lists and discards only set-aside drafts while pending typing checkpoints st
 });
 
 it("reports EBUSY as a read failure and refuses to prove restore safe", async () => {
-  const directory = await mkdtemp(join(tmpdir(), "dohc-recovery-io-"));
-  directories.push(directory);
+  const directory = await createTestScratch("dohc-recovery-io-");
   await preserveLiveDraft(directory, "workspace", {
     path: "a.txt",
     objectId: "object",
@@ -267,8 +260,7 @@ it("reports EBUSY as a read failure and refuses to prove restore safe", async ()
 });
 
 it("keeps a complete recovery when a repeated snapshot write fails after partial output", async () => {
-  const directory = await mkdtemp(join(tmpdir(), "dohc-atomic-recovery-"));
-  directories.push(directory);
+  const directory = await createTestScratch("dohc-atomic-recovery-");
   const draft = {
     path: "docs/a.md",
     objectId: "object",
@@ -292,8 +284,7 @@ it("keeps a complete recovery when a repeated snapshot write fails after partial
 });
 
 it("preserves faithful richdoc text and exact CRDT state in a local set-aside draft", async () => {
-  const directory = await mkdtemp(join(tmpdir(), "dohc-unsent-recovery-"));
-  directories.push(directory);
+  const directory = await createTestScratch("dohc-unsent-recovery-");
   const text = "# Plan\n\nTyped **before** terminal refusal.\n";
   const doc = markdownToYDoc(text);
   const projection = yDocToMarkdown(doc);
@@ -330,8 +321,7 @@ it("preserves faithful richdoc text and exact CRDT state in a local set-aside dr
 });
 
 it("writes sensitive recovery records with owner-only permissions", async () => {
-  const directory = await mkdtemp(join(tmpdir(), "dohc-private-recovery-"));
-  directories.push(directory);
+  const directory = await createTestScratch("dohc-private-recovery-");
   await preserveLiveDraft(directory, "workspace", {
     path: "a.md",
     objectId: "object",
@@ -348,8 +338,7 @@ it("writes sensitive recovery records with owner-only permissions", async () => 
 });
 
 it("keeps recovery records when the registry binding changes during removal", async () => {
-  const directory = await mkdtemp(join(tmpdir(), "dohc-forget-confirmed-"));
-  directories.push(directory);
+  const directory = await createTestScratch("dohc-forget-confirmed-");
   const initial = { workspaceId: "workspace", rootPath: "original-root" };
   let registered: typeof initial | null = initial;
   const owner = createWorkspaceAuthorityOwner({
@@ -396,8 +385,7 @@ it("keeps recovery records when the registry binding changes during removal", as
 // its file before it counts itself, and a removal in that gap would delete
 // the text it just wrote.
 it("keeps a draft written again while an older write's removal waits", async () => {
-  const directory = await mkdtemp(join(tmpdir(), "dohc-draft-order-"));
-  directories.push(directory);
+  const directory = await createTestScratch("dohc-draft-order-");
   const update = new Uint8Array([0, 0]);
   const draft = {
     path: "a.md",
@@ -433,8 +421,7 @@ it("keeps a draft written again while an older write's removal waits", async () 
 // synchronous write runs while the OS ends the session and stays silent. Only
 // the checkpoint exactly as written retires, so a newer write stays.
 it("tells typing recovery which checkpoint writes landed or failed, and retires only the one written", async () => {
-  const directory = await mkdtemp(join(tmpdir(), "dohc-draft-store-typing-"));
-  directories.push(directory);
+  const directory = await createTestScratch("dohc-draft-store-typing-");
   const heard: string[] = [];
   const store = workspaceDraftStore(directory, "workspace", () => heard.push("drafts"), {
     resolved: (path) => heard.push(`resolved ${path}`),

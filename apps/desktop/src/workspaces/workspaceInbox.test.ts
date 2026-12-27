@@ -1,8 +1,7 @@
 import { createHash } from "node:crypto";
-import { mkdir, mkdtemp, readFile, rename, rm, symlink, writeFile } from "node:fs/promises";
-import { tmpdir } from "node:os";
+import { mkdir, readFile, rename, symlink, writeFile } from "node:fs/promises";
 import { dirname, join } from "node:path";
-import { afterEach, describe, expect, it, vi } from "vitest";
+import { describe, expect, it, vi } from "vitest";
 import * as Y from "yjs";
 import { markdownToYDoc, yDocToMarkdown } from "@dohc/ydoc-projection";
 import type { MomentWriteAuthor } from "@dohc/workspace-contracts/engine";
@@ -21,6 +20,7 @@ import {
   type WorkspaceInboxHost,
 } from "./workspaceInbox";
 import { AuthoredTextChangedError } from "./workspaceEngineCapture";
+import { createTestScratch } from "./testTemp";
 
 vi.mock("electron", () => ({
   app: { isPackaged: false },
@@ -29,23 +29,13 @@ vi.mock("electron", () => ({
   },
 }));
 
-const tempDirs: string[] = [];
-
-afterEach(async () => {
-  while (tempDirs.length > 0) {
-    const dir = tempDirs.pop()!;
-    await rm(dir, { recursive: true, force: true });
-  }
-});
-
 const personAuthor: Extract<MomentWriteAuthor, { kind: "human" }> = {
   kind: "human",
   humanId: "user-1",
 };
 
 async function makeWorkspace(overrides?: Partial<InboxOperationLike["workspace"]>) {
-  const rootPath = await mkdtemp(join(tmpdir(), "dohc-inbox-test-"));
-  tempDirs.push(rootPath);
+  const rootPath = await createTestScratch("dohc-inbox-test-");
   const movedOps: Array<{ fromPath: string; toPath: string; operationId: string }> = [];
   const operation: InboxOperationLike = {
     workspace: {
@@ -201,8 +191,7 @@ describe("workspaceInbox", () => {
 
   it("refuses .env files, secret ancestor directories, and nested .env.* before copying bytes or creating Incoming", async () => {
     const { rootPath, operation, host } = await makeWorkspace();
-    const externalDir = await mkdtemp(join(tmpdir(), "dohc-drop-src-"));
-    tempDirs.push(externalDir);
+    const externalDir = await createTestScratch("dohc-drop-src-");
 
     const envFile = join(externalDir, ".env");
     await writeFile(envFile, "API_KEY=super-secret-value\n", "utf8");

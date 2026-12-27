@@ -1,4 +1,4 @@
-import { mkdir, readdir, rm, symlink, writeFile } from "node:fs/promises";
+import { mkdir, readdir, symlink, writeFile } from "node:fs/promises";
 import { basename, dirname, join } from "node:path";
 import { DatabaseSync } from "node:sqlite";
 import { initializeAppDatabase } from "@dohc/app-backend-runtime";
@@ -40,7 +40,6 @@ beforeEach(async () => {
 });
 afterEach(async () => {
   for (const close of closing.splice(0).reverse()) await close();
-  await rm(scratch, { recursive: true, force: true, maxRetries: 8, retryDelay: 25 });
 });
 
 const put = async (files: Record<string, string>) => {
