@@ -1,18 +1,21 @@
-import { generateKeyPairSync, verify } from "node:crypto";
+import { verify } from "node:crypto";
 import {
-  constants,
-  createServer,
-  type Http2Server,
-  type IncomingHttpHeaders,
-  type ServerHttp2Session,
-} from "node:http2";
-import type { AddressInfo } from "node:net";
+  fakeApns,
+  testApnsConfig,
+  TOPIC,
+  KEY_ID,
+  TEAM_ID,
+  KEY_PATH,
+  PEM,
+  keys,
+  type ApnsRequest,
+  type ApnsAnswer,
+} from "./testing/push";
 import { AGENT_CHANNEL_WIRE_ID } from "@dohc/security-contract/chat-wire-ids";
 import { accountDeletionIdentity } from "@dohc/workspace-auth/accountDeletion";
 import { afterEach, expect, it, vi } from "vitest";
 import { createApnsClient, type ApnsClient } from "./apnsClient";
 import { apnsText } from "./apnsPayload";
-import { readApnsConfig } from "./pushConfig";
 import { APNS_PAUSE_MS, createPushSender } from "./pushSender";
 import { initializeAccountDeletion } from "./storage/accountDeletion";
 import type { StorageContext } from "./storage/context";
@@ -23,41 +26,15 @@ import {
   closeTestStorages,
   moment,
   putBlob,
-  sequenced,
+  appendChatOps,
   testHandler,
   testStorage,
   type ChatOp,
 } from "./testing";
 
-const TOPIC = "com.example.phone";
-const KEY_ID = "KEY1234567";
-const TEAM_ID = "TEAM123456";
-const KEY_PATH = "/run/secrets/apns-key.p8";
-const keys = generateKeyPairSync("ec", { namedCurve: "prime256v1" });
-const PEM = keys.privateKey.export({ type: "pkcs8", format: "pem" }).toString();
-const apnsConfig = readApnsConfig(
-  {
-    DOHC_RELAY_APNS_TOPIC: TOPIC,
-    DOHC_RELAY_APNS_ENVIRONMENTS: "sandbox",
-    DOHC_RELAY_APNS_KEY_FILE: KEY_PATH,
-    DOHC_RELAY_APNS_KEY_ID: KEY_ID,
-    DOHC_RELAY_APNS_TEAM_ID: TEAM_ID,
-  },
-  () => PEM,
-)!;
+const apnsConfig = testApnsConfig("sandbox");
 const SECRET_TEXT = "the gate code is 4417";
 const tokenOf = (userId: string) => Buffer.from(userId).toString("hex").padEnd(64, "0");
-
-interface ApnsRequest {
-  headers: IncomingHttpHeaders;
-  body: string;
-}
-interface ApnsAnswer {
-  status: number;
-  body?: Record<string, unknown>;
-  // Cancel the stream after the headers, before any body.
-  reset?: boolean;
-}
 
 const cleanups: Array<() => Promise<void>> = [];
 afterEach(async () => {
@@ -66,92 +43,25 @@ afterEach(async () => {
   await closeTestStorages();
 });
 
-/** A local HTTP/2 stand-in for Apple. `answer` decides each response, and may wait. */
-async function fakeApns() {
-  const requests: ApnsRequest[] = [];
-  const waiters: Array<{ count: number; done: () => void }> = [];
-  let answer: (request: ApnsRequest) => ApnsAnswer | Promise<ApnsAnswer> = () => ({
-    status: 200,
-  });
-  const server: Http2Server = createServer();
-  const sessions = new Set<ServerHttp2Session>();
-  let connections = 0;
-  server.on("session", (session) => {
-    connections++;
-    sessions.add(session);
-    session.on("close", () => sessions.delete(session));
-  });
-  server.on("stream", (stream, headers) => {
-    const chunks: Buffer[] = [];
-    stream.on("data", (chunk: Buffer) => chunks.push(chunk));
-    stream.on("error", () => {});
-    stream.on("end", () => {
-      const request = { headers, body: Buffer.concat(chunks).toString() };
-      requests.push(request);
-      for (const waiter of waiters.filter((w) => requests.length >= w.count)) {
-        waiters.splice(waiters.indexOf(waiter), 1);
-        waiter.done();
-      }
-      void Promise.resolve(answer(request)).then((reply) => {
-        if (stream.destroyed || stream.closed) return;
-        stream.respond({ ":status": reply.status });
-        if (reply.reset)
-          return stream.write('{"reason":"Unreg', () => stream.close(constants.NGHTTP2_CANCEL));
-        stream.end(reply.body === undefined ? undefined : JSON.stringify(reply.body));
-      });
-    });
-  });
-  await new Promise<void>((resolve) => server.listen(0, "127.0.0.1", resolve));
-  cleanups.push(
-    () =>
-      new Promise<void>((resolve) => {
-        for (const session of sessions) session.destroy();
-        server.close(() => resolve());
-      }),
-  );
-  return {
-    origin: `http://127.0.0.1:${(server.address() as AddressInfo).port}`,
-    requests,
-    get connections() {
-      return connections;
-    },
-    answer(next: typeof answer) {
-      answer = next;
-    },
-    received(count: number) {
-      return requests.length >= count
-        ? Promise.resolve()
-        : new Promise<void>((done) => waiters.push({ count, done }));
-    },
-  };
-}
-
 /** Workspaces owned by each person, each with a team chat and the owner's phone, named for mentions. */
 async function relay(people: Array<[string, string]> = [["owner", "Kim"]]) {
   const storage = (await testStorage({ apnsConfigured: true })) as StorageContext;
-  const apple = await fakeApns();
+  const apple = await fakeApns(cleanups);
   const append = (workspaceId: string, ops: ChatOp[], originId: string) =>
-    storage.appendLogBatch({
-      workspaceId,
-      originId,
-      ops: sequenced(ops, storage.maxOriginSeq(workspaceId, originId) + 1).map(
-        ({ payload, ...op }) => ({ ...op, payloadJson: JSON.stringify(payload) }),
-      ),
-    });
+    appendChatOps(storage, workspaceId, ops, originId);
   const generations = new Map<string, number>();
-  const bind = (userId: string, name: string, token = tokenOf(userId)) => {
+  const bind = (userId: string, name: string) => {
     const generation = storage.bindPushDevice({
       userId,
       sessionId: `${userId}-phone`,
       sessionExpiresAtMs: Date.now() + 1_000_000,
-      token,
+      token: tokenOf(userId),
       environment: "sandbox",
       topic: TOPIC,
       accountName: name,
       nowMs: Date.now(),
     }).generation;
     generations.set(userId, generation);
-    return generation;
   };
   for (const [userId, name] of people) {
     const workspaceId = `w-${userId}`;
@@ -190,7 +100,6 @@ async function relay(people: Array<[string, string]> = [["owner", "Kim"]]) {
     storage,
     apple,
     append,
-    bind,
     generations,
     client,
     say(author: string, owner: string, messageId: string, threadId: string, body: string) {
@@ -200,33 +109,18 @@ async function relay(people: Array<[string, string]> = [["owner", "Kim"]]) {
         author,
       );
     },
-    agent(owner: string, messageId: string, threadId: string, name = "Claude") {
+    agent(owner: string, messageId: string, threadId: string) {
       append(
         `w-${owner}`,
         [
           chatMessageAppend(messageId, threadId, "Done.", {
             authorUserId: owner,
             authorKind: "agent",
-            authorDisplayName: name,
+            authorDisplayName: "Claude",
           }),
         ],
         `${owner}-agent`,
       );
-    },
-    notice(owner: string, messageId: string, threadId: string) {
-      storage.postNotice({
-        noticeId: "agent-run:1",
-        recipientUserId: owner,
-        reach: { workspaceId: `w-${owner}` },
-        kind: "agent-run",
-        title: "Your agent finished",
-        body: "",
-        target: { thread: threadId, message: messageId },
-        originInstallId: "install-a",
-        senderUserId: owner,
-        senderLabel: "Claude",
-        nowMs: Date.now(),
-      });
     },
     sender(options: Partial<Parameters<typeof createPushSender>[0]> = {}) {
       return createPushSender({

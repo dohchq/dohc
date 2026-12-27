@@ -1,13 +1,6 @@
 import { afterEach, describe, expect, it } from "vitest";
-import {
-  UnauthorizedError,
-  type AccountSession,
-  type AccountSessions,
-  type ResolveAccountSession,
-  type SessionKind,
-} from "@dohc/workspace-auth/session";
-import { generateKeyPairSync } from "node:crypto";
-import { readApnsConfig } from "./pushConfig";
+import type { AccountSessions } from "@dohc/workspace-auth/session";
+import { bearerSessions, pushCall, testApnsConfig, TOPIC } from "./testing/push";
 import { fenceAccount, initializeAccountDeletion } from "./storage/accountDeletion";
 import type { StorageContext } from "./storage/context";
 import { PUSH_SCHEMA } from "./storage/pushSchema";
@@ -26,63 +19,12 @@ import {
 
 afterEach(closeTestStorages);
 
-const TOPIC = "com.example.phone";
 const token = (n: number) => n.toString(16).padStart(2, "0").repeat(32);
 const DELETION_KEY = "account-deletion-key-at-least-32-bytes";
-const KEY_PATH = "/run/secrets/apns-key.p8";
-const pem = (curve: string, type: "pkcs8" | "sec1" = "pkcs8") =>
-  generateKeyPairSync("ec", { namedCurve: curve })
-    .privateKey.export({ type, format: "pem" })
-    .toString();
-const PEM = pem("prime256v1");
-// Apple's key settings, a throwaway key in place of the `.p8` file.
-const apnsEnv = (environments: string, overrides: Record<string, string | undefined> = {}) => ({
-  DOHC_RELAY_APNS_TOPIC: TOPIC,
-  DOHC_RELAY_APNS_ENVIRONMENTS: environments,
-  DOHC_RELAY_APNS_KEY_FILE: KEY_PATH,
-  DOHC_RELAY_APNS_KEY_ID: "KEY1234567",
-  DOHC_RELAY_APNS_TEAM_ID: "TEAM123456",
-  ...overrides,
-});
 
-async function relay(environments: string | null = "sandbox,production") {
+async function relay(environments = "sandbox,production") {
   const storage = (await testStorage()) as StorageContext;
-  // Better Auth as the relay sees it: `Bearer <credential>` is the sign-in listed under it.
-  const sessions = new Map<string, AccountSession>();
-  const signIn = (
-    credential: string,
-    userId: string,
-    clientKind: SessionKind = "phone",
-    expiresAtMs = 1_000_000,
-  ) =>
-    sessions.set(credential, {
-      userId,
-      sessionId: `session-${credential}`,
-      expiresAtMs,
-      clientKind,
-    });
-  // A gate lets a call reach a point, then waits there until it is released.
-  const gate = () => {
-    let reached!: () => void, release!: () => void;
-    const seen = new Promise<void>((resolve) => (reached = resolve));
-    const open = new Promise<void>((resolve) => (release = resolve));
-    return { seen, open, reached: () => reached(), release: () => release() };
-  };
-  type Gate = ReturnType<typeof gate>;
-  const lookupGates = new Map<string, Gate>();
-  let revokeGate: { gate: Gate; refuse: boolean } | undefined;
-  let revokeThrows = false;
-  const resolve: ResolveAccountSession = async (request) => {
-    const credential = /^Bearer (\S+)$/u.exec(request.headers.get("authorization") ?? "")?.[1];
-    const session = credential === undefined ? undefined : sessions.get(credential);
-    if (!session) throw new UnauthorizedError();
-    // A held lookup has already read its live session.
-    const held = lookupGates.get(credential!);
-    lookupGates.delete(credential!);
-    held?.reached();
-    await held?.open;
-    return session;
-  };
+  const { sessions, signIn, resolve } = bearerSessions(1_000_000);
   const accountSessions: AccountSessions = {
     list: async (userId) =>
       [...sessions.values()]
@@ -94,19 +36,12 @@ async function relay(environments: string | null = "sandbox,production") {
           clientKind: "phone" as const,
         })),
     revoke: async ({ userId, callerSessionId, sessionId }) => {
-      // The account server's answer is lost; whether it deleted the session is unknown to the relay.
-      if (revokeThrows) throw new Error("The account server didn't answer.");
-      const held = revokeGate;
-      revokeGate = undefined;
       const own = [...sessions].filter(([, session]) => session.userId === userId);
       const target = own.find(([, session]) => session.sessionId === sessionId);
       const caller = own.some(([, session]) => session.sessionId === callerSessionId);
-      const revoked = target !== undefined && caller && !held?.refuse;
-      // A held revoke has already deleted the session and waits to answer.
-      if (revoked) sessions.delete(target[0]);
-      held?.gate.reached();
-      await held?.gate.open;
-      return revoked ? target[1].expiresAtMs : null;
+      if (!target || !caller) return null;
+      sessions.delete(target[0]);
+      return target[1].expiresAtMs;
     },
     phoneSessionIsCurrent: async ({ userId, sessionId }) =>
       [...sessions.values()].some(
@@ -125,50 +60,16 @@ async function relay(environments: string | null = "sandbox,production") {
           ]),
       ),
   };
-  const hold = (credential: string) => {
-    const held = gate();
-    lookupGates.set(credential, held);
-    return { reached: held.seen, release: held.release };
-  };
-  const holdRevoke = (refuse = false) => {
-    const held = gate();
-    revokeGate = { gate: held, refuse };
-    return { reached: held.seen, release: held.release };
-  };
   const h = testHandler(storage, {
     resolvePhoneCapableAccountSession: resolve,
     accountSessions,
-    ...(environments === null
-      ? {}
-      : {
-          apnsConfig: readApnsConfig(apnsEnv(environments), () => PEM)!,
-        }),
+    apnsConfig: testApnsConfig(environments),
   });
   await claimWorkspace(h, "ana", "trip");
-  const call = (
-    credential: string | null,
-    method: string,
-    body?: unknown,
-    headers: Record<string, string> = {},
-  ) =>
-    h(
-      new Request("http://relay.test/sync/push/devices", {
-        method,
-        headers: {
-          ...(credential === null ? {} : { authorization: `Bearer ${credential}` }),
-          ...(body === undefined ? {} : { "content-type": "application/json" }),
-          ...headers,
-        },
-        ...(body === undefined ? {} : { body: JSON.stringify(body) }),
-      }),
-    );
+  const call = pushCall.bind(null, h, "/sync/push/devices");
   return {
     storage,
-    h,
     signIn,
-    hold,
-    holdRevoke,
-    failRevoke: () => (revokeThrows = true),
     call,
     revoke: (credential: string, sessionId: string) =>
       h(
@@ -184,7 +85,6 @@ async function relay(environments: string | null = "sandbox,production") {
     put: (credential: string, value = token(1), environment = "sandbox") =>
       call(credential, "PUT", { token: value, environment }),
     remove: (credential: string, generation: unknown) => call(credential, "DELETE", { generation }),
-    status: async (credential: string) => (await call(credential, "GET")).json(),
     bindings: () =>
       storage.db
         .prepare(`SELECT account_user_id AS userId, session_id AS sessionId, apns_token AS token,

@@ -1,7 +1,5 @@
-import { createECDH } from "node:crypto";
 import { AGENT_CHANNEL_WIRE_ID } from "@dohc/security-contract/chat-wire-ids";
 import { afterEach, expect, it } from "vitest";
-import { readPushConfig } from "./pushConfig";
 import type { StorageContext } from "./storage/context";
 import type { PostNoticeInput } from "./storage/notices";
 import {
@@ -9,22 +7,12 @@ import {
   chatMessageAppend,
   chatThreadCreate,
   closeTestStorages,
-  sequenced,
+  appendChatOps,
   testStorage,
   type ChatOp,
 } from "./testing";
 
 const W = "workspace";
-const vapid = createECDH("prime256v1");
-vapid.generateKeys();
-const config = readPushConfig({
-  DOHC_RELAY_PUSH_VAPID_PUBLIC_KEY: vapid.getPublicKey().toString("base64url"),
-  DOHC_RELAY_PUSH_VAPID_PRIVATE_KEY: Buffer.concat([Buffer.alloc(32), vapid.getPrivateKey()])
-    .subarray(-32)
-    .toString("base64url"),
-  DOHC_RELAY_PUSH_VAPID_SUBJECT: "mailto:push@example.test",
-  DOHC_RELAY_PUSH_HOSTS: "push.example.test",
-})!;
 
 afterEach(closeTestStorages);
 
@@ -39,15 +27,7 @@ async function fixture(options: { browsers?: boolean } = {}) {
     pushConfigured: options.browsers ?? false,
   })) as StorageContext;
   storage.workspaces.claim({ workspaceId: W, ownerUserId: "owner", createdAtMs: 1 });
-  const append = (ops: ChatOp[], originId: string) =>
-    storage.appendLogBatch({
-      workspaceId: W,
-      originId,
-      ops: sequenced(ops, storage.maxOriginSeq(W, originId) + 1).map(({ payload, ...op }) => ({
-        ...op,
-        payloadJson: JSON.stringify(payload),
-      })),
-    });
+  const append = (ops: ChatOp[], originId: string) => appendChatOps(storage, W, ops, originId);
   append(
     [
       chatChannelCreate("team", {
@@ -108,7 +88,7 @@ async function fixture(options: { browsers?: boolean } = {}) {
       endpoint: `https://push.example.test/send/${browsers}`,
       p256dh: `B${"a".repeat(86)}`,
       auth: "a".repeat(22),
-      vapidKeyId: config.keyId,
+      vapidKeyId: "a".repeat(64),
       browserExpiresAtMs,
       nowMs: Date.now(),
       accountName,
@@ -116,18 +96,14 @@ async function fixture(options: { browsers?: boolean } = {}) {
   return {
     storage,
     generation,
-    append,
     browser,
-    say(author: string, messageId: string, threadId: string, body: string, extra = {}) {
-      append(
-        [chatMessageAppend(messageId, threadId, body, { authorUserId: author, ...extra })],
-        author,
-      );
+    say(author: string, messageId: string, threadId: string, body: string) {
+      append([chatMessageAppend(messageId, threadId, body, { authorUserId: author })], author);
     },
-    agent(messageId: string, threadId: string, body = "Done.") {
+    agent(messageId: string, threadId: string) {
       append(
         [
-          chatMessageAppend(messageId, threadId, body, {
+          chatMessageAppend(messageId, threadId, "Done.", {
             authorUserId: "owner",
             authorKind: "agent",
             authorDisplayName: "Claude",
@@ -136,9 +112,9 @@ async function fixture(options: { browsers?: boolean } = {}) {
         "owner-agent",
       );
     },
-    notice(messageId: string, threadId: string, nowMs = Date.now(), noticeId = "agent-run:1") {
+    notice(messageId: string, threadId: string) {
       const input: PostNoticeInput = {
-        noticeId,
+        noticeId: "agent-run:1",
         recipientUserId: "owner",
         reach: { workspaceId: W },
         kind: "agent-run",
@@ -148,7 +124,7 @@ async function fixture(options: { browsers?: boolean } = {}) {
         originInstallId: "install-a",
         senderUserId: "owner",
         senderLabel: "Claude",
-        nowMs,
+        nowMs: Date.now(),
       };
       storage.postNotice(input);
     },
