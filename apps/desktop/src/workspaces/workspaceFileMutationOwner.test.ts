@@ -29,13 +29,13 @@ import {
   CaptureNotReadyError,
   EngineWritePolicyError,
   createWorkspaceEngineCapture,
-  type WorkspaceEngineCapture,
 } from "./workspaceEngineCapture";
 import {
   createWorkspaceFileMutationOwner,
+  type WorkspaceFileMutationAuthority,
+  type WorkspaceFileMutationWorkspace,
   type WorkspaceFileMutationYDocPort,
 } from "./workspaceFileMutationOwner";
-import { readWorkspaceEnginePolicy } from "./workspaceEnginePolicyFile";
 import { writeWorkspaceFilesAs } from "./workspaceFileWrites";
 import { waitForRecoveryPrune } from "./workspaceDeleteRecovery";
 import { mockDaemonSessions } from "../testing/liveEngineSessions";
@@ -46,22 +46,16 @@ interface TestEvent {
   authorityId?: symbol;
 }
 
-interface TestWorkspace {
-  workspaceId: string;
-  rootPath: string;
+interface TestWorkspace extends WorkspaceFileMutationWorkspace {
   readOnly?: boolean;
-  shareView?: unknown;
-  shareMounts?: unknown;
 }
 
-type MutationCapture = Pick<
-  WorkspaceEngineCapture,
-  "changePathsAs" | "beginFileRename" | "writeAuthoredFile" | "withOpenVersion"
->;
-// What the fake path change does before its work, and the finisher it ends with.
-type TestCapture = {
-  vacate(path: string): Promise<(removed: boolean) => void>;
-} & Partial<MutationCapture>;
+type TestAuthority = WorkspaceFileMutationAuthority<TestWorkspace>;
+type MutationCapture = NonNullable<TestAuthority["capture"]>;
+
+async function unexpectedPathChange(): Promise<never> {
+  throw new Error("unexpected path change");
+}
 
 const roots: string[] = [];
 const trustedEvent: TestEvent = { trusted: true };
@@ -100,7 +94,6 @@ async function harness(
     shareMounts?: unknown;
     trashItem?: (path: string) => Promise<void>;
     beforeDocumentMutation?: (authorityId: symbol, path: string) => Promise<void>;
-    beforeOperation?: () => Promise<void>;
     // The home is opened through a link to the folder that holds its files.
     linkedRoot?: boolean;
   } = {},
@@ -118,18 +111,12 @@ async function harness(
     ...(options.shareView === undefined ? {} : { shareView: options.shareView }),
     ...(options.shareMounts === undefined ? {} : { shareMounts: options.shareMounts }),
   };
-  let authorityId = Symbol(`attachment:${workspace.workspaceId}`);
-  let capture: MutationCapture | null = null;
-  let pathChanges: MutationCapture["changePathsAs"];
-  const openYDocs: Array<{
-    authorityId: symbol;
-    path: string;
-    markDeleted: () => void;
-  }> = [];
-  const ownsDocument = vi.fn((candidateAuthorityId: symbol, path: string) =>
-    openYDocs.some(
-      (session) => session.authorityId === candidateAuthorityId && session.path === path,
-    ),
+  const authorityId = Symbol(`attachment:${workspace.workspaceId}`);
+  let capture: TestAuthority["capture"] = null;
+  const openYDocs = new Set<string>();
+  const ownsDocument = vi.fn(
+    (candidateAuthorityId: symbol, path: string) =>
+      candidateAuthorityId === authorityId && openYDocs.has(path),
   );
   const withDocumentUnowned: WorkspaceFileMutationYDocPort["withDocumentUnowned"] = async <T>(
     candidateAuthorityId: symbol,
@@ -144,18 +131,7 @@ async function harness(
     }
     return mutation();
   };
-  const markDeletedUnderPath = vi.fn<WorkspaceFileMutationYDocPort["markDeletedUnderPath"]>(
-    (candidateAuthorityId, pathOrPrefix) => {
-      for (const session of openYDocs) {
-        if (
-          session.authorityId === candidateAuthorityId &&
-          (session.path === pathOrPrefix || session.path.startsWith(`${pathOrPrefix}/`))
-        ) {
-          session.markDeleted();
-        }
-      }
-    },
-  );
+  const markDeletedUnderPath = vi.fn<WorkspaceFileMutationYDocPort["markDeletedUnderPath"]>();
   const yDocSessions: WorkspaceFileMutationYDocPort = {
     withDocumentUnowned,
     markDeletedUnderPath,
@@ -178,57 +154,36 @@ async function harness(
     }
   };
   const change = vi.fn(changeImpl);
-  const assertTrustedSender = vi.fn((event: TestEvent) => {
-    if (!event.trusted) throw new Error("Untrusted renderer.");
-  });
   const requireWorkspace = vi.fn((workspaceId: string) => {
     if (workspaceId !== workspace.workspaceId) {
       throw new Error("This workspace is not open. Open it again.");
     }
     return workspace;
   });
-  const notifyRenderer = vi.fn();
-  const onPathSetChanged = vi.fn();
   const shareViewEdited = vi.fn();
-  const logError = vi.fn();
-  const trashItem = vi.fn(
-    options.trashItem ?? (async (path: string) => rm(path, { recursive: true, force: true })),
-  );
   const rendererOperationCalls = vi.fn();
-  const retirement = new AbortController();
+  const signal = new AbortController().signal;
   const withRendererWorkspaceOperation = async <Result>(
     event: TestEvent,
     workspaceId: string,
-    work: (authority: {
-      authorityId: symbol;
-      workspace: Readonly<TestWorkspace>;
-      signal: AbortSignal;
-      capture: MutationCapture | null;
-      yDocSessions: WorkspaceFileMutationYDocPort;
-      assertCurrent(): void;
-    }) => Promise<Result>,
+    work: (authority: TestAuthority) => Promise<Result>,
   ): Promise<Result> => {
     rendererOperationCalls(event, workspaceId);
-    if (options.beforeOperation) await options.beforeOperation();
-    if (event.authorityId !== undefined && event.authorityId !== authorityId) {
-      throw new Error("File change stopped because this window changed workspaces.");
-    }
+    const assertCurrent = () => {
+      if (event.authorityId !== undefined && event.authorityId !== authorityId) {
+        throw new Error("File change stopped because this window changed workspaces.");
+      }
+    };
+    assertCurrent();
     return await work({
       authorityId,
       workspace: requireWorkspace(workspaceId),
-      signal: retirement.signal,
+      signal,
       capture,
       yDocSessions,
-      assertCurrent: () => {
-        if (
-          retirement.signal.aborted ||
-          (event.authorityId !== undefined && event.authorityId !== authorityId)
-        )
-          throw new Error("File change stopped because this window changed workspaces.");
-      },
+      assertCurrent,
     });
   };
-  let account = "account-alice";
   const history = {
     resolveFiles: vi.fn(async () => ({ versionId: "main", results: [] })),
     readHistoryOperation: vi.fn(async (input: { operationId: string }) => ({
@@ -250,15 +205,17 @@ async function harness(
   };
   const owner = createWorkspaceFileMutationOwner({
     historyFor: () => history,
-    assertTrustedSender,
+    assertTrustedSender(event: TestEvent) {
+      if (!event.trusted) throw new Error("Untrusted renderer.");
+    },
     withRendererWorkspaceOperation,
     shareViewFiles: { change },
-    trashItem,
-    localPerson: async () => ({ kind: "human", humanId: account }),
-    notifyRenderer,
-    onPathSetChanged,
+    trashItem: options.trashItem ?? (async (path) => rm(path, { recursive: true, force: true })),
+    localPerson: async () => ({ kind: "human", humanId: "account-alice" }),
+    notifyRenderer: vi.fn(),
+    onPathSetChanged: vi.fn(),
     shareViewEdited,
-    logError,
+    logError: vi.fn(),
   });
   return {
     rootPath,
@@ -266,67 +223,22 @@ async function harness(
     owner,
     history,
     change,
-    assertTrustedSender,
     rendererOperationCalls,
-    retirement,
     requireWorkspace,
-    notifyRenderer,
-    onPathSetChanged,
     shareViewEdited,
-    logError,
-    trashItem,
     ownsDocument,
-    withDocumentUnowned,
     markDeletedUnderPath,
-    switchAccount(next: string) {
-      account = next;
+    authorityId,
+    openYDoc(path: string) {
+      openYDocs.add(path);
     },
-    get authorityId(): symbol {
-      return authorityId;
-    },
-    registerYDoc(path: string, markDeleted: () => void, sessionAuthorityId = authorityId) {
-      openYDocs.push({
-        authorityId: sessionAuthorityId,
-        path,
-        markDeleted,
-      });
-    },
-    setAuthorityId(next: symbol) {
-      authorityId = next;
-    },
-    get pathChanges() {
-      return pathChanges;
-    },
-    setCapture(next: TestCapture | null) {
+    setCapture(next: Partial<MutationCapture> | null) {
       if (next === null) {
         capture = null;
         return;
       }
-      pathChanges = async (paths, _authored, work, removed) => {
-        const finishDebts = await next.vacate(paths[0]!);
-        let gone = false;
-        try {
-          const value = await work({
-            policy: await readWorkspaceEnginePolicy(rootPath),
-            readDuplicate: async () => null,
-            hasPath: async () => false,
-            duplicateFile: async () => {
-              throw new Error("unexpected Duplicate");
-            },
-            recordDisk: async (_path, files) => [...files],
-            moveFile: async () => false,
-            rename: async () => undefined,
-            delete: async () => "moment",
-            undoDelete: async () => undefined,
-          });
-          gone = removed(value).length > 0;
-          return value;
-        } finally {
-          finishDebts(gone);
-        }
-      };
       capture = {
-        changePathsAs: next.changePathsAs ?? pathChanges,
+        changePathsAs: next.changePathsAs ?? unexpectedPathChange,
         beginFileRename: next.beginFileRename ?? (async () => async () => undefined),
         writeAuthoredFile:
           next.writeAuthoredFile ??
@@ -337,28 +249,6 @@ async function harness(
       };
     },
   };
-}
-
-function observePathChanges(
-  test: Awaited<ReturnType<typeof harness>>,
-  before: (paths: readonly string[]) => Promise<void> = async () => undefined,
-  after: () => Promise<void> = async () => undefined,
-): MutationCapture["changePathsAs"] {
-  return vi.fn<MutationCapture["changePathsAs"]>(async (paths, authored, work, removed) => {
-    await before(paths);
-    const value = await test.pathChanges(paths, authored, work, removed);
-    await after();
-    return value;
-  }) as MutationCapture["changePathsAs"];
-}
-
-async function openYDoc(
-  test: Awaited<ReturnType<typeof harness>>,
-  path: string,
-  markDeleted = vi.fn(),
-) {
-  test.registerYDoc(path, markDeleted);
-  return { markDeleted };
 }
 
 describe("WorkspaceFileMutationOwner", () => {
@@ -593,11 +483,8 @@ describe("WorkspaceFileMutationOwner", () => {
         join(test.rootPath, "escape"),
         process.platform === "win32" ? "junction" : "dir",
       );
-      const changePathsAs = observePathChanges(test);
-      test.setCapture({
-        changePathsAs,
-        vacate: vi.fn(async () => () => undefined),
-      });
+      const changePathsAs = vi.fn(unexpectedPathChange);
+      test.setCapture({ changePathsAs });
 
       await expect(
         test.owner.movePath(trustedEvent, {
@@ -616,7 +503,7 @@ describe("WorkspaceFileMutationOwner", () => {
     const test = await harness();
     await mkdir(join(test.rootPath, "notes"));
     await writeFile(join(test.rootPath, "notes/a.md"), "before\n");
-    await openYDoc(test, "notes/a.md");
+    test.openYDoc("notes/a.md");
 
     await expect(
       test.owner.writeText(trustedEvent, {
@@ -755,10 +642,7 @@ describe("a person's own file writes", () => {
       localMainOnly: true,
     };
     const capture = recordingCapture(test.rootPath);
-    test.setCapture({
-      vacate: async () => () => undefined,
-      writeAuthoredFile: capture.writeAuthoredFile,
-    });
+    test.setCapture(capture);
     for (const field of ["remote", "pausedRemote", "shareView"]) {
       Reflect.set(test.workspace, field, true);
       await expect(test.owner.writeText(trustedEvent, input)).rejects.toThrow("local home");
@@ -785,10 +669,7 @@ describe("a person's own file writes", () => {
   it("records a save, a new file and an image through History as the person who asked", async () => {
     const test = await harness();
     const capture = recordingCapture(test.rootPath);
-    test.setCapture({
-      vacate: async () => () => undefined,
-      writeAuthoredFile: capture.writeAuthoredFile,
-    });
+    test.setCapture(capture);
     const workspaceId = test.workspace.workspaceId;
 
     await expect(
@@ -835,7 +716,6 @@ describe("a person's own file writes", () => {
     // History took the text, then found the file changed before it reached disk.
     for (const materializeOutcome of ["conflict", "superseded"]) {
       test.setCapture({
-        vacate: async () => () => undefined,
         writeAuthoredFile: async (absolutePath) => {
           await writeFile(absolutePath, "theirs\n");
           return {
@@ -866,10 +746,7 @@ describe("a person's own file writes", () => {
   it("writes nothing for a save of the text the file already holds", async () => {
     const test = await harness();
     const capture = recordingCapture(test.rootPath);
-    test.setCapture({
-      vacate: async () => () => undefined,
-      writeAuthoredFile: capture.writeAuthoredFile,
-    });
+    test.setCapture(capture);
     const workspaceId = test.workspace.workspaceId;
     await writeFile(join(test.rootPath, "plan.txt"), "first\n");
     const save = (text: string, expected: string) =>
@@ -910,7 +787,6 @@ describe("a person's own file writes", () => {
         history === "none"
           ? null
           : {
-              vacate: async () => () => undefined,
               writeAuthoredFile: async (...args) => {
                 if (history === "not ready") throw new CaptureNotReadyError(new Error("Updating"));
                 return await capture.writeAuthoredFile(...args);
@@ -946,7 +822,6 @@ describe("a person's own file writes", () => {
     const capture = recordingCapture(test.rootPath);
     let ready = false;
     test.setCapture({
-      vacate: async () => () => undefined,
       writeAuthoredFile: async (...args) => {
         if (!ready)
           throw new CaptureNotReadyError(new Error("Workspace is still updating. Try again."));
@@ -1013,7 +888,6 @@ describe("a person's own file writes", () => {
       }),
     });
     test.setCapture({
-      vacate: async () => () => undefined,
       writeAuthoredFile: engine.writeAuthoredFile,
       withOpenVersion: engine.withOpenVersion,
     });
@@ -1074,7 +948,7 @@ describe("a person's own file writes", () => {
           },
         }),
       });
-      test.setCapture({ vacate: async () => () => undefined, ...engine });
+      test.setCapture(engine);
       const save = (expectedVersionId: string, text = "second") =>
         test.owner.writeText(trustedEvent, {
           workspaceId,
@@ -1249,7 +1123,6 @@ describe("a person's own file writes", () => {
       }),
     });
     test.setCapture({
-      vacate: async () => () => undefined,
       writeAuthoredFile: engine.writeAuthoredFile,
     });
     try {
@@ -1291,7 +1164,6 @@ describe("a person's own file writes", () => {
     const test = await harness();
     const exists = new VersionedTextStoreError("target-path-exists", "File already exists: a.txt");
     test.setCapture({
-      vacate: async () => () => undefined,
       writeAuthoredFile: async (absolutePath, _content, _author, options = {}) => {
         if (options.createOnly) throw exists;
         throw new AuthoredTextChangedError(basename(absolutePath));
@@ -1341,10 +1213,7 @@ describe("a person's own file writes", () => {
   it("saves, creates and pastes through History in a home opened through a link", async () => {
     const test = await harness({ linkedRoot: true });
     const capture = recordingCapture(test.rootPath);
-    test.setCapture({
-      vacate: async () => () => undefined,
-      writeAuthoredFile: capture.writeAuthoredFile,
-    });
+    test.setCapture(capture);
     const workspaceId = test.workspace.workspaceId;
     await writeFile(join(test.rootPath, "plan.txt"), "first\n");
 
@@ -1397,10 +1266,7 @@ describe("a person's own file writes", () => {
       },
     });
     const capture = recordingCapture(test.rootPath);
-    test.setCapture({
-      vacate: async () => () => undefined,
-      writeAuthoredFile: capture.writeAuthoredFile,
-    });
+    test.setCapture(capture);
     const workspaceId = test.workspace.workspaceId;
     const kind = process.platform === "win32" ? "junction" : "dir";
     await mkdir(join(test.rootPath, "notes"));
@@ -1436,7 +1302,6 @@ describe("a person's own file writes", () => {
     await mkdir(join(test.rootPath, "drafts"));
     await writeFile(join(test.rootPath, "drafts/plan.txt"), "first\n");
     test.setCapture({
-      vacate: async () => () => undefined,
       writeAuthoredFile: async () => {
         await pointElsewhere("drafts")();
         throw new CaptureNotReadyError(new Error("Workspace is still updating. Try again."));
@@ -1453,7 +1318,6 @@ describe("a person's own file writes", () => {
     // History finds the image already there, and the path changes while it waited.
     await mkdir(join(test.rootPath, "pictures"));
     test.setCapture({
-      vacate: async () => () => undefined,
       writeAuthoredFile: async () => {
         await pointElsewhere("pictures")();
         throw new VersionedTextStoreError("target-path-exists", "File already exists: dot.png");
