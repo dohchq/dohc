@@ -272,6 +272,22 @@ it("waits for the read-only close before releasing the document for another open
   expect(closed).toHaveBeenCalledOnce();
 });
 
+it("sets aside only the late edit after a clean deletion and publishes its draft ID", async () => {
+  await retainBound();
+  harness.emit("saved", 0);
+  harness.emit("deleted", 0);
+  await flushLocalBatch();
+  expect(retained.snapshot.deletion?.draftId).toBeNull();
+  expect(drafts.result.current).toHaveLength(0);
+
+  act(() => editDocument());
+  await waitFor(() => expect(retained.snapshot.deletion?.draftId).toEqual(expect.any(Number)));
+  expect(drafts.result.current).toMatchObject([
+    { id: retained.snapshot.deletion?.draftId, text: "seed!" },
+  ]);
+  expect(harness.mainText()).toBe("seed");
+});
+
 it("keeps edits made before the clean read-only render commits", async () => {
   const open = harness.api.openEngineYDocSession;
   harness.api.openEngineYDocSession = async (input) => ({
@@ -289,6 +305,7 @@ it("keeps edits made before the clean read-only render commits", async () => {
     act(() => editDocument());
     const stored = loadStoredDrafts(Date.now()).at(-1);
     expect(stored?.text).toBe("seed!");
+    expect(retained.snapshot.readOnlyTransition?.draftId).toBe(stored?.id);
     expect(stored?.recovery).toEqual({
       objectId: "doc-1",
       updateBase64: bytesToBase64(Y.encodeStateAsUpdate(retained.boundDoc())),
