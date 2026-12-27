@@ -4,8 +4,8 @@ use dohc_engine_collab::live_update_application::{
     IncomingCoordinate, ProtectedTails, ReleasedLineageBinding, ReleasedTails,
 };
 use dohc_engine_collab::{
-    CollabError, ContentKind, DocKey, LOGGED_SUCCESSORS, RemoteAppendProbe, RemoteUpdate,
-    ReplicationApplyOutcome, WriterDocCache, admit_remote_update_in,
+    CollabError, ContentKind, DocKey, LOGGED_SUCCESSORS, LoggedUpdate, RemoteAppendProbe,
+    RemoteUpdate, ReplicationApplyOutcome, WriterDocCache, admit_remote_update_in,
     apply_remote_update_with_guard,
 };
 use dohc_engine_domain::{
@@ -4605,7 +4605,6 @@ fn newest_logged_claim(
 }
 
 type LoggedBase = (dohc_engine_collab::LoggedBaseOrigin, String, Vec<u8>);
-type LoggedUpdate = dohc_engine_collab::LoggedUpdate;
 
 /// What this machine logged for `claim`: its base, from a base update or a
 /// resolution that installed it as a successor, and every other update in log
@@ -5311,12 +5310,6 @@ pub(crate) enum LineageFoldCause {
     /// A replicated conflict parent. The parent is the journaled operation,
     /// so the receiver's rewrite is not.
     ConflictParent,
-}
-
-impl LineageFoldCause {
-    fn journals(&self) -> bool {
-        !matches!(self, LineageFoldCause::ConflictParent)
-    }
 }
 
 fn lineage_has_content(marker: &dohc_engine_collab::Marker) -> bool {
@@ -6040,7 +6033,7 @@ fn fold_projected_complete_ydoc_lineage_in_tx(
         // that never enrolled has no sync identity, and its choice needs no
         // peer. `emit_outbound` alone cannot gate this — a claimed lineage
         // exists on identity-less receivers too.
-        if cause.journals()
+        if !matches!(cause, LineageFoldCause::ConflictParent)
             && marker.lineage_claim_status == dohc_engine_collab::LineageClaimStatus::Exact
             && !outcome.deduped
             && crate::journal::workspace_replicates_with_relay_in_tx(tx, &key.workspace_id)?
@@ -7694,11 +7687,6 @@ fn put_projection_text_blob(
     Ok(())
 }
 
-struct AuthorizedSceneAsset {
-    bytes: Vec<u8>,
-    byte_length: usize,
-}
-
 pub(crate) enum SceneAssetWait {
     Head { path: String, sha256: String },
     Blob { sha256: String },
@@ -7747,7 +7735,7 @@ fn authorize_scene_asset_with_store(
     conn: &Connection,
     key: &DocKey,
     asset: &dohc_engine_collab::SceneAsset,
-) -> Result<AuthorizedSceneAsset, SceneProjectionError> {
+) -> Result<Vec<u8>, SceneProjectionError> {
     let expected = dohc_engine_collab::scene_asset_ref(
         &key.workspace_id,
         &key.version_id,
@@ -7793,21 +7781,17 @@ fn authorize_scene_asset_with_store(
         }
         None => retired_scene_asset_byte_length(conn, key, &asset.path, &asset.sha256)?
             .ok_or_else(|| SceneProjectionError::head_pending(asset))?,
-    }
-    .try_into()
-    .map_err(|_| SyncError::InvalidInput {
-        reason: "scene asset authority is invalid",
-    })?;
-    let bytes = get_binary_blob(conn, &asset.sha256)
-        .map_err(SyncError::from)?
-        .ok_or_else(|| SceneProjectionError::blob_pending(asset))?;
-    if hex_sha256(&bytes) != asset.sha256 {
+    };
+    // Reject invalid authority metadata before storage checks the blob itself.
+    if usize::try_from(byte_length).is_err() {
         return Err(SyncError::InvalidInput {
             reason: "scene asset authority is invalid",
         }
         .into());
     }
-    Ok(AuthorizedSceneAsset { bytes, byte_length })
+    get_binary_blob(conn, &asset.sha256)
+        .map_err(SyncError::from)?
+        .ok_or_else(|| SceneProjectionError::blob_pending(asset))
 }
 
 /// Verify that a scene asset belongs to this lineage and has its exact blob.
@@ -7935,7 +7919,7 @@ fn project_folded_scene_with_store(
         })?;
         let authorized = authorize_scene_asset_with_store(conn, key, asset)?;
         let data_url_len =
-            dohc_engine_collab::scene_data_url_len(&asset.mime_type, authorized.byte_length)
+            dohc_engine_collab::scene_data_url_len(&asset.mime_type, authorized.len())
                 .map_err(|error| map_projection_error(error, "scene projection is invalid"))?;
         projected_bytes =
             projected_bytes
@@ -7953,7 +7937,7 @@ fn project_folded_scene_with_store(
             }
             .into());
         }
-        bytes_by_id.insert(id.to_owned(), authorized.bytes);
+        bytes_by_id.insert(id.to_owned(), authorized);
     }
     folded
         .portable_json_with_asset_bytes(&bytes_by_id)
@@ -9725,17 +9709,10 @@ fn last_settled_text_in_tx(
     tx: &rusqlite::Transaction<'_>,
     key: &DocKey,
 ) -> Result<Option<String>, SyncError> {
-    tx.query_row(
-        "SELECT b.sha256 FROM ydoc_docs d JOIN blobs b \
-         ON b.sha256=COALESCE(d.last_settled_sha, \
-           CASE WHEN d.settle_seq=0 THEN d.seed_source_sha256 END) \
-         WHERE d.workspace_id=?1 AND d.version_id=?2 AND d.object_id=?3",
-        params![key.workspace_id, key.version_id, key.object_id],
-        |row| text::optional_from_row(tx, row, 0),
-    )
-    .optional()
-    .map(Option::flatten)
-    .map_err(SyncError::corrupt)
+    let Some(sha) = last_settled_sha_in(tx, key)? else {
+        return Ok(None);
+    };
+    text::read(tx, &sha).optional().map_err(SyncError::corrupt)
 }
 
 const DERIVED_CONFLICT_FOLD_MAX_STATE_BYTES: usize = 256 * 1024;
