@@ -1,7 +1,6 @@
 import { useSyncExternalStore } from "react";
 import type { CollectionRecord, CollectionSchema } from "@dohc/workspace-contracts";
 import { activityAffectsFiles } from "../../ipc/bridgeConstants";
-import type { WorkspaceActivityEvent } from "../../ipc/bridgeContract";
 import { bridge } from "../bridge";
 import type { WorkspaceSession } from "../workspace/workspaceSession";
 import type { RecordPlace } from "./findCollectionRecord";
@@ -85,31 +84,27 @@ function eachCache(visit: (cache: SessionCache) => void): void {
 
 function ensureActivitySubscription(): void {
   if (unsubscribeActivity !== null) return;
-  try {
-    const subscribe = bridge().onWorkspaceActivity;
-    if (typeof subscribe !== "function") return;
-    unsubscribeActivity = subscribe((event: WorkspaceActivityEvent) => {
-      if (event.workspaceId === undefined) return invalidateRelationPeekCache();
-      if (!activityAffectsFiles(event)) return;
-      const paths = event.paths;
-      if (!paths?.length || paths.some((p) => POLICY_PATHS.has(p)))
-        return invalidateRelationPeekCache(event.workspaceId);
-      const touched = new Set<string>();
-      const check = (workspaceId: string, collectionPath: string) => {
-        if (
-          workspaceId === event.workspaceId &&
-          paths.some((p) => p === collectionPath || p.startsWith(`${collectionPath}/`))
-        ) {
-          touched.add(collectionPath);
-        }
-      };
-      for (const target of activeTargets.values()) check(target.workspaceId, target.collectionPath);
-      eachCache((cache) => {
-        for (const e of cache.entries.values()) check(e.workspaceId, e.collectionPath);
-      });
-      for (const path of touched) invalidateRelationPeekCache(event.workspaceId, path);
+  unsubscribeActivity = bridge().onWorkspaceActivity((event) => {
+    if (event.workspaceId === undefined) return invalidateRelationPeekCache();
+    if (!activityAffectsFiles(event)) return;
+    const paths = event.paths;
+    if (!paths?.length || paths.some((p) => POLICY_PATHS.has(p)))
+      return invalidateRelationPeekCache(event.workspaceId);
+    const touched = new Set<string>();
+    const check = (workspaceId: string, collectionPath: string) => {
+      if (
+        workspaceId === event.workspaceId &&
+        paths.some((p) => p === collectionPath || p.startsWith(`${collectionPath}/`))
+      ) {
+        touched.add(collectionPath);
+      }
+    };
+    for (const target of activeTargets.values()) check(target.workspaceId, target.collectionPath);
+    eachCache((cache) => {
+      for (const e of cache.entries.values()) check(e.workspaceId, e.collectionPath);
     });
-  } catch {}
+    for (const path of touched) invalidateRelationPeekCache(event.workspaceId, path);
+  });
 }
 
 export function relationPeekGeneration(workspaceId: string, collectionPath: string): number {
@@ -123,7 +118,6 @@ export function relationPeekGeneration(workspaceId: string, collectionPath: stri
 export function useRelationPeekGeneration(workspaceId: string, collectionPath: string): number {
   return useSyncExternalStore(
     (listener) => {
-      ensureActivitySubscription();
       const key = targetKey(workspaceId, collectionPath);
       const current = activeTargets.get(key);
       if (current) current.count += 1;
@@ -193,7 +187,6 @@ export function writeRelationPeekCache(
     const oldest = cache.entries.keys().next().value;
     if (oldest !== undefined) cache.entries.delete(oldest);
   }
-  ensureActivitySubscription();
 }
 
 export function invalidateRelationPeekCache(workspaceId?: string, collectionPath?: string): void {

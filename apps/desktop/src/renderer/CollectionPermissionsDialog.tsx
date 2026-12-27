@@ -1,6 +1,6 @@
 import { useContext, useEffect, useRef, useState } from "react";
 import type { DatasetDescription } from "@dohc/security-contract/dataset";
-import type { DatasetBoundApp, DatasetPermissionsPage, DatasetPlace } from "@dohc/cli/dataset";
+import type { DesktopDatasetResult } from "@dohc/cli/dataset";
 import {
   namingCollectionMove,
   readError,
@@ -158,10 +158,9 @@ function Permissions({
   failure: Failure | null;
   onFailure(failure: Failure | null): void;
 }) {
-  const [page, setPage] = useState<DatasetPermissionsPage | null>(null);
-  const [place, setPlace] = useState<DatasetPlace | null>(null);
-  const [boundApps, setBoundApps] = useState<DatasetBoundApp[]>([]);
-  const [boundAppsIncomplete, setBoundAppsIncomplete] = useState(false);
+  const [page, setPage] = useState<Extract<DesktopDatasetResult, { kind: "permissions" }> | null>(
+    null,
+  );
   const people = useWorkspaceQuery(useWorkspaceSession(), {
     key: workspaceId,
     load: () => bridge().listRelayShares(),
@@ -196,10 +195,7 @@ function Permissions({
       });
       if (!alive.current || token !== request.current) return;
       if (permissions.kind !== "permissions") throw Error("dohc could not read Collection access.");
-      setPage({ permissions: permissions.permissions, nextCursor: permissions.nextCursor });
-      setPlace(permissions.place ?? null);
-      setBoundApps(permissions.boundApps ?? []);
-      setBoundAppsIncomplete(Boolean(permissions.boundAppsIncomplete));
+      setPage(permissions);
     } catch (cause) {
       if (alive.current && token === request.current)
         onError("dohc could not load Collection access.", cause, () => {
@@ -269,8 +265,8 @@ function Permissions({
         <p className="m-0 text-[13px] text-muted">
           Choose who can use this Collection and which actions they can run.
         </p>
-        {place?.kind === "server" ? (
-          <p className="m-0 text-[12px] text-muted">This Collection is on {place.host}.</p>
+        {page?.place?.kind === "server" ? (
+          <p className="m-0 text-[12px] text-muted">This Collection is on {page.place.host}.</p>
         ) : null}
         <form
           className="flex flex-col gap-3"
@@ -337,7 +333,7 @@ function Permissions({
         </form>
         <div className="flex flex-col gap-2">
           <h3 className="m-0 text-sm font-semibold text-ink">People and apps with access</h3>
-          {boundAppsIncomplete ? (
+          {page?.boundAppsIncomplete ? (
             <p className="m-0 text-[12px] text-muted">
               Some connected apps could not be checked right now.
             </p>
@@ -354,7 +350,7 @@ function Permissions({
             page.permissions.map((permission) => {
               const app =
                 permission.kind === "app"
-                  ? boundApps.find((entry) => entry.publicationId === permission.principal)
+                  ? page.boundApps?.find((entry) => entry.publicationId === permission.principal)
                   : undefined;
               const label = app
                 ? boundAppStatusLabel(app.status)
