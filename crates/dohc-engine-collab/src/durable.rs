@@ -1555,9 +1555,8 @@ fn claim_base_with_coordinate_in_tx(
     crate::live_update_application::require_restore_open(tx, key)?;
     let base_bytes = base.bytes;
     let incoming_claim_id = crate::hex_sha256(base_bytes);
-    (|| {
-        tx.execute(
-            "INSERT INTO ydoc_docs \
+    tx.execute(
+        "INSERT INTO ydoc_docs \
              (workspace_id, version_id, object_id, content_kind, regime, \
               head_update_seq, head_snapshot_seq, lineage_claim_status, updated_at_ms) \
              VALUES (?1, ?2, ?3, ?4, 'replicated', 0, 0, 'unclaimed', ?5) \
@@ -1568,152 +1567,114 @@ fn claim_base_with_coordinate_in_tx(
                                    THEN excluded.content_kind ELSE content_kind END, \
                updated_at_ms = CASE WHEN lineage_claim_status='unclaimed' \
                                     THEN excluded.updated_at_ms ELSE updated_at_ms END",
-            rusqlite::params![
-                key.workspace_id,
-                key.version_id,
-                key.object_id,
-                content_kind.as_str(),
-                now_ms,
-            ],
-        )
-        .map_err(map_sql)?;
+        rusqlite::params![
+            key.workspace_id,
+            key.version_id,
+            key.object_id,
+            content_kind.as_str(),
+            now_ms,
+        ],
+    )
+    .map_err(map_sql)?;
 
-        let marker = read_marker_in(tx, key)?.ok_or(CollabError::NoMarker)?;
-        match marker.lineage_claim_status {
-            LineageClaimStatus::Unclaimed => {}
-            LineageClaimStatus::Exact => {
-                return match marker.lineage_claim_id.clone() {
-                    Some(stored) if stored == incoming_claim_id => {
-                        if let Some(coordinate) = coordinate {
-                            record_base_coordinate_in_tx(
-                                tx,
-                                BaseCoordinateRecord {
-                                    key,
-                                    lineage_claim_id: &incoming_claim_id,
-                                    origin_id: &coordinate.origin_id,
-                                    origin_seq: coordinate.origin_seq,
-                                    relay_seq: Some(coordinate.relay_seq),
-                                    now_ms,
-                                },
-                            )?;
-                        }
-                        Ok(ClaimOutcome::Resumed)
-                    }
-                    Some(stored) => {
-                        let Some(coordinate) = coordinate else {
-                            return Err(CollabError::BaseStateDiverged);
-                        };
-                        if is_ordered_by_base_in(tx, key, &marker, &incoming_claim_id)? {
-                            record_base_coordinate_in_tx(
-                                tx,
-                                BaseCoordinateRecord {
-                                    key,
-                                    lineage_claim_id: &stored,
-                                    origin_id: &coordinate.origin_id,
-                                    origin_seq: coordinate.origin_seq,
-                                    relay_seq: Some(coordinate.relay_seq),
-                                    now_ms,
-                                },
-                            )?;
-                            return Ok(ClaimOutcome::Resumed);
-                        }
-                        let local_relay_seq = match marker.place() {
-                            Some(relay_seq) => relay_seq,
-                            None if marker.base_relay_confirmed_absent => {
-                                replace_base_snapshot(
-                                    tx,
-                                    BaseSnapshotReplacement {
-                                        key,
-                                        content_kind,
-                                        base,
-                                        coordinate,
-                                        incoming_claim_id: &incoming_claim_id,
-                                        now_ms,
-                                    },
-                                )?;
-                                let winner =
-                                    read_marker_in(tx, key)?.ok_or(CollabError::NoMarker)?;
-                                return Ok(ClaimOutcome::Replaced {
-                                    losing_lineage_claim_id: stored,
-                                    winner,
-                                });
-                            }
-                            None => return Err(CollabError::BaseRelaySequencePending),
-                        };
-                        if coordinate.relay_seq == local_relay_seq {
-                            return Err(CollabError::BaseRelaySequenceCollision {
-                                relay_seq: coordinate.relay_seq,
-                            });
-                        }
-                        if coordinate.relay_seq > local_relay_seq {
-                            return Ok(ClaimOutcome::AlreadyWon { winner: marker });
-                        }
-                        replace_base_snapshot(
+    let marker = read_marker_in(tx, key)?.ok_or(CollabError::NoMarker)?;
+    match marker.lineage_claim_status {
+        LineageClaimStatus::Unclaimed => {}
+        LineageClaimStatus::Exact => {
+            return match marker.lineage_claim_id.clone() {
+                Some(stored) if stored == incoming_claim_id => {
+                    if let Some(coordinate) = coordinate {
+                        record_base_coordinate_in_tx(
                             tx,
-                            BaseSnapshotReplacement {
+                            BaseCoordinateRecord {
                                 key,
-                                content_kind,
-                                base,
-                                coordinate,
-                                incoming_claim_id: &incoming_claim_id,
+                                lineage_claim_id: &incoming_claim_id,
+                                origin_id: &coordinate.origin_id,
+                                origin_seq: coordinate.origin_seq,
+                                relay_seq: Some(coordinate.relay_seq),
                                 now_ms,
                             },
                         )?;
-                        let winner = read_marker_in(tx, key)?.ok_or(CollabError::NoMarker)?;
-                        Ok(ClaimOutcome::Replaced {
-                            losing_lineage_claim_id: stored,
-                            winner,
-                        })
                     }
-                    None => Err(CollabError::Corrupt {
-                        reason: "exact Y.Doc lineage claim is missing its claim id".to_owned(),
-                    }),
-                };
-            }
+                    Ok(ClaimOutcome::Resumed)
+                }
+                Some(stored) => {
+                    let Some(coordinate) = coordinate else {
+                        return Err(CollabError::BaseStateDiverged);
+                    };
+                    if is_ordered_by_base_in(tx, key, &marker, &incoming_claim_id)? {
+                        record_base_coordinate_in_tx(
+                            tx,
+                            BaseCoordinateRecord {
+                                key,
+                                lineage_claim_id: &stored,
+                                origin_id: &coordinate.origin_id,
+                                origin_seq: coordinate.origin_seq,
+                                relay_seq: Some(coordinate.relay_seq),
+                                now_ms,
+                            },
+                        )?;
+                        return Ok(ClaimOutcome::Resumed);
+                    }
+                    match marker.place() {
+                        Some(seq) if coordinate.relay_seq == seq => {
+                            return Err(CollabError::BaseRelaySequenceCollision { relay_seq: seq });
+                        }
+                        Some(seq) if coordinate.relay_seq > seq => {
+                            return Ok(ClaimOutcome::AlreadyWon { winner: marker });
+                        }
+                        None if !marker.base_relay_confirmed_absent => {
+                            return Err(CollabError::BaseRelaySequencePending)
+                        }
+                        _ => {}
+                    }
+                    replace_base_snapshot(
+                        tx,
+                        key,
+                        content_kind,
+                        base,
+                        coordinate,
+                        &incoming_claim_id,
+                        now_ms,
+                    )?;
+                    let winner = read_marker_in(tx, key)?.ok_or(CollabError::NoMarker)?;
+                    Ok(ClaimOutcome::Replaced {
+                        losing_lineage_claim_id: stored,
+                        winner,
+                    })
+                }
+                None => Err(CollabError::Corrupt {
+                    reason: "exact Y.Doc lineage claim is missing its claim id".to_owned(),
+                }),
+            };
         }
+    }
 
-        let state_vector = base.doc()?.encode_state_vector();
-        let base_sha = put_binary_blob_with_sha(tx, base_bytes, &incoming_claim_id)?;
-        let sv_sha = put_binary_blob(tx, &state_vector)?;
-        // Seq 0 is the base snapshot. INSERT makes the primary key reject a
-        // second base.
-        tx.execute(
-            "INSERT INTO ydoc_snapshots \
-             (workspace_id, version_id, object_id, up_to_seq, \
-              snapshot_blob_sha256, state_vector_blob_sha256, recorded_at_ms) \
-             VALUES (?1, ?2, ?3, 0, ?4, ?5, ?6)",
-            rusqlite::params![
-                key.workspace_id,
-                key.version_id,
-                key.object_id,
-                base_sha,
-                sv_sha,
-                now_ms,
-            ],
-        )
-        .map_err(map_sql)?;
-        tx.execute(
-            "UPDATE ydoc_docs SET lineage_claim_status='exact', \
+    let state_vector = base.doc()?.encode_state_vector();
+    let base_sha = put_binary_blob_with_sha(tx, base_bytes, &incoming_claim_id)?;
+    let sv_sha = put_binary_blob(tx, &state_vector)?;
+    insert_base_snapshot(tx, key, &base_sha, &sv_sha, now_ms)?;
+    tx.execute(
+        "UPDATE ydoc_docs SET lineage_claim_status='exact', \
              lineage_claim_id=?4, lineage_parent_claim_id=NULL, lineage_epoch_tag=NULL, \
              base_origin_id=?5,base_origin_seq=?6,base_relay_seq=?7, \
              base_relay_confirmed_absent=0,updated_at_ms=?8 \
              WHERE workspace_id = ?1 AND version_id = ?2 AND object_id = ?3",
-            rusqlite::params![
-                key.workspace_id,
-                key.version_id,
-                key.object_id,
-                incoming_claim_id,
-                coordinate.map(|value| value.origin_id.as_str()),
-                coordinate.map(|value| value.origin_seq),
-                coordinate.map(|value| value.relay_seq),
-                now_ms
-            ],
-        )
-        .map_err(map_sql)?;
-        Ok(ClaimOutcome::Claimed {
-            base_snapshot_sha: base_sha,
-        })
-    })()
+        rusqlite::params![
+            key.workspace_id,
+            key.version_id,
+            key.object_id,
+            incoming_claim_id,
+            coordinate.map(|value| value.origin_id.as_str()),
+            coordinate.map(|value| value.origin_seq),
+            coordinate.map(|value| value.relay_seq),
+            now_ms
+        ],
+    )
+    .map_err(map_sql)?;
+    Ok(ClaimOutcome::Claimed {
+        base_snapshot_sha: base_sha,
+    })
 }
 
 /// Whether the base `claim_id` orders `marker`'s exact lineage: its own base,
@@ -1867,27 +1828,42 @@ pub fn mark_base_coordinate_absent_in_tx(
     Ok(())
 }
 
-struct BaseSnapshotReplacement<'a> {
-    key: &'a DocKey,
-    content_kind: ContentKind,
-    base: &'a IncomingBase<'a>,
-    coordinate: &'a BaseRelayCoordinate,
-    incoming_claim_id: &'a str,
+fn insert_base_snapshot(
+    tx: &Transaction<'_>,
+    key: &DocKey,
+    base_sha: &str,
+    sv_sha: &str,
     now_ms: i64,
+) -> Result<(), CollabError> {
+    // Seq 0 is the base snapshot. INSERT makes the primary key reject a
+    // second base.
+    tx.execute(
+        "INSERT INTO ydoc_snapshots \
+             (workspace_id, version_id, object_id, up_to_seq, \
+              snapshot_blob_sha256, state_vector_blob_sha256, recorded_at_ms) \
+             VALUES (?1, ?2, ?3, 0, ?4, ?5, ?6)",
+        rusqlite::params![
+            key.workspace_id,
+            key.version_id,
+            key.object_id,
+            base_sha,
+            sv_sha,
+            now_ms,
+        ],
+    )
+    .map_err(map_sql)?;
+    Ok(())
 }
 
 fn replace_base_snapshot(
     tx: &Transaction<'_>,
-    replacement: BaseSnapshotReplacement<'_>,
+    key: &DocKey,
+    content_kind: ContentKind,
+    base: &IncomingBase<'_>,
+    coordinate: &BaseRelayCoordinate,
+    incoming_claim_id: &str,
+    now_ms: i64,
 ) -> Result<(), CollabError> {
-    let BaseSnapshotReplacement {
-        key,
-        content_kind,
-        base,
-        coordinate,
-        incoming_claim_id,
-        now_ms,
-    } = replacement;
     let state_vector = base.doc()?.encode_state_vector();
     crate::author_coverage::reset_in(tx, key, false)?;
     tx.execute(
@@ -1902,20 +1878,7 @@ fn replace_base_snapshot(
     .map_err(map_sql)?;
     let base_sha = put_binary_blob_with_sha(tx, base.bytes, incoming_claim_id)?;
     let sv_sha = put_binary_blob(tx, &state_vector)?;
-    tx.execute(
-        "INSERT INTO ydoc_snapshots (workspace_id,version_id,object_id,up_to_seq, \
-         snapshot_blob_sha256,state_vector_blob_sha256,recorded_at_ms) \
-         VALUES (?1,?2,?3,0,?4,?5,?6)",
-        rusqlite::params![
-            key.workspace_id,
-            key.version_id,
-            key.object_id,
-            base_sha,
-            sv_sha,
-            now_ms,
-        ],
-    )
-    .map_err(map_sql)?;
+    insert_base_snapshot(tx, key, &base_sha, &sv_sha, now_ms)?;
     tx.execute(
         "UPDATE ydoc_docs SET content_kind=?4,regime='replicated',head_update_seq=0, \
          head_snapshot_seq=0,last_settled_sha=NULL,settled_update_seq=NULL, \
@@ -2065,7 +2028,6 @@ pub fn replace_reviewed_lineage_with_successor_in_tx(
         expected_predecessor_state_vector_sha256,
     ));
     let (marker, predecessor, predecessor_state_vector) = if reviewed_local_predecessor.is_some() {
-        let marker = read_marker_in(tx, key)?.ok_or(CollabError::NoMarker)?;
         if marker.lineage_claim_id.as_deref() != Some(local_claim) {
             return Err(CollabError::LineagePredecessorMismatch {
                 expected: local_claim.to_owned(),
@@ -2157,20 +2119,13 @@ pub fn replace_reviewed_lineage_with_successor_in_tx(
         rusqlite::params![key.workspace_id, key.version_id, key.object_id],
     )
     .map_err(map_sql)?;
-    tx.execute(
-        "INSERT INTO ydoc_snapshots (workspace_id, version_id, object_id, up_to_seq, \
-         snapshot_blob_sha256, state_vector_blob_sha256, recorded_at_ms) \
-         VALUES (?1, ?2, ?3, 0, ?4, ?5, ?6)",
-        rusqlite::params![
-            key.workspace_id,
-            key.version_id,
-            key.object_id,
-            successor_base_sha,
-            successor_state_vector_sha,
-            now_ms,
-        ],
-    )
-    .map_err(map_sql)?;
+    insert_base_snapshot(
+        tx,
+        key,
+        &successor_base_sha,
+        &successor_state_vector_sha,
+        now_ms,
+    )?;
     tx.execute(
         // The lineage it continues may not be here yet. Leave it unnamed then.
         "UPDATE ydoc_docs SET content_kind=?4, regime='replicated', head_update_seq=0, \

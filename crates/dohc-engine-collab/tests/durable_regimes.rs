@@ -350,6 +350,89 @@ fn base_is_claimed_exactly_once() {
 }
 
 #[test]
+fn a_competing_base_waits_for_relay_order_then_the_earliest_base_wins() {
+    let mut ts = fresh_store("base-order");
+    let store = &mut ts.store;
+    let key = test_key();
+    let kind = ContentKind::Plaintext;
+    seed_parents(store, &key, 1_000);
+    let (local, _) = plaintext_base_and_delta();
+    let ClaimOutcome::Claimed { base_snapshot_sha } = committed(
+        claim_base(store, &key, kind, &local, &NoFaults, 1_001).expect("claim local base"),
+    ) else {
+        panic!("expected a new base")
+    };
+    let remote = Ydoc::wire();
+    remote.plaintext_insert(0, "remote");
+    let rival = remote.encode_full_state();
+    let claim = |store: &mut EngineStore, bytes: &[u8], origin: &str, seq| {
+        let coordinate = BaseRelayCoordinate::new(origin, 1, seq).expect("relay position");
+        claim_base_at_relay(store, &key, kind, bytes, &coordinate, &NoFaults, 1_010).map(committed)
+    };
+
+    let pending = storage_fingerprint(store, &key);
+    assert!(matches!(
+        claim(store, &rival, "peer", 8),
+        Err(CollabError::BaseRelaySequencePending)
+    ));
+    assert_eq!(storage_fingerprint(store, &key), pending);
+    committed(
+        store
+            .write_with(&NoFaults, |tx| {
+                record_base_coordinate_in_tx(
+                    tx,
+                    BaseCoordinateRecord {
+                        key: &key,
+                        lineage_claim_id: &base_snapshot_sha,
+                        origin_id: "local",
+                        origin_seq: 1,
+                        relay_seq: None,
+                        now_ms: 1_005,
+                    },
+                )?;
+                dohc_engine_collab::mark_base_coordinate_absent_in_tx(
+                    tx,
+                    &key,
+                    &base_snapshot_sha,
+                    "local",
+                    1,
+                    1_006,
+                )
+            })
+            .expect("the local base never reached the relay"),
+    );
+    let ClaimOutcome::Replaced {
+        losing_lineage_claim_id,
+        winner,
+    } = claim(store, &rival, "peer", 8).expect("replace absent base")
+    else {
+        panic!("the confirmed absent base must lose")
+    };
+    assert_eq!(losing_lineage_claim_id, base_snapshot_sha);
+    assert_eq!(winner.place(), Some(8));
+    let reload = |store: &EngineStore| {
+        load_persisted(store, &key)
+            .expect("reload")
+            .expect("winning base")
+    };
+    assert_eq!(reload(store).doc.encode_full_state(), rival);
+    let held = storage_fingerprint(store, &key);
+    assert!(matches!(
+        claim(store, &local, "third", 8),
+        Err(CollabError::BaseRelaySequenceCollision { relay_seq: 8 })
+    ));
+    let later = claim(store, &local, "third", 9).expect("later base");
+    assert!(matches!(later, ClaimOutcome::AlreadyWon { winner } if winner.place() == Some(8)));
+    assert_eq!(storage_fingerprint(store, &key), held);
+    let earlier = claim(store, &local, "third", 7).expect("earlier base");
+    assert!(matches!(earlier, ClaimOutcome::Replaced { winner, .. } if winner.place() == Some(7)));
+    let loaded = reload(store);
+    assert_eq!(loaded.marker.lineage_claim_id, Some(base_snapshot_sha));
+    assert_eq!(loaded.doc.encode_full_state(), local);
+    assert_eq!(count(store, "ydoc_snapshots", &key), 1);
+}
+
+#[test]
 fn successor_cas_archives_the_exact_predecessor_and_replays_without_mutation() {
     let scratch = unique_dir("successor-cas");
     let mut store = open_at(&scratch, 1_000);
