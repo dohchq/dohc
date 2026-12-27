@@ -54,6 +54,7 @@ export function message(overrides: Partial<ChatMessageRecord> = {}): ChatMessage
 }
 
 export const bridgeMock = {
+  listWorkspaceHeadings: vi.fn(),
   getDroppedFilePaths: vi.fn(),
   detectAgentTools: vi.fn(),
   listChatChannels: vi.fn(),
