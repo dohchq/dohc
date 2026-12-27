@@ -97,7 +97,7 @@ struct StoredDecline {
 
 #[derive(Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
-struct StoredChange {
+pub(crate) struct StoredChange {
     version_id: String,
     path: String,
     operation: String,
@@ -149,7 +149,7 @@ impl StoredDecline {
 }
 
 impl StoredChange {
-    fn new(change: &MomentMaterializationChange) -> Self {
+    pub(crate) fn new(change: &MomentMaterializationChange) -> Self {
         Self {
             version_id: change.version_id.clone(),
             path: change.path.clone(),
@@ -158,7 +158,7 @@ impl StoredChange {
         }
     }
 
-    fn change(self) -> Result<MomentMaterializationChange, SyncError> {
+    pub(crate) fn change(self) -> Result<MomentMaterializationChange, SyncError> {
         Ok(MomentMaterializationChange {
             version_id: self.version_id,
             path: self.path,

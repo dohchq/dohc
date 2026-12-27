@@ -14,6 +14,7 @@ use serde::{Deserialize, Serialize};
 use std::cmp::Ordering;
 
 use crate::collection_rules::{self, DESCRIPTOR, RuleSources};
+use crate::drain_report::StoredChange;
 use crate::file_search::{
     delete_file_search_index, search_policy_for_store, upsert_file_search_index,
 };
@@ -577,56 +578,24 @@ pub(crate) fn stored_materialization_changes(
     let Some(encoded) = encoded else {
         return Ok(Vec::new());
     };
-    let values: Vec<serde_json::Value> =
+    // Stored changes must be objects. A derived struct alone also accepts positional arrays.
+    let changes: Vec<serde_json::Map<String, serde_json::Value>> =
         serde_json::from_str(&encoded).map_err(|_| SyncError::CoordinateDiverged)?;
-    values
+    changes
         .into_iter()
-        .map(|value| {
-            let version_id = value
-                .get("versionId")
-                .and_then(serde_json::Value::as_str)
-                .ok_or(SyncError::CoordinateDiverged)?
-                .to_owned();
-            let path = value
-                .get("path")
-                .and_then(serde_json::Value::as_str)
-                .ok_or(SyncError::CoordinateDiverged)?
-                .to_owned();
-            let operation = match value.get("operation").and_then(serde_json::Value::as_str) {
-                Some("write") => "write",
-                Some("delete") => "delete",
-                _ => return Err(SyncError::CoordinateDiverged),
-            };
-            let content_kind = match value.get("contentKind").and_then(serde_json::Value::as_str) {
-                Some("text") => "text",
-                Some("binary") => "binary",
-                Some("secret") => "secret",
-                _ => return Err(SyncError::CoordinateDiverged),
-            };
-            Ok(MomentMaterializationChange {
-                version_id,
-                path,
-                operation,
-                content_kind,
-            })
+        .map(|fields| {
+            let stored = StoredChange::deserialize(serde_json::Value::Object(fields))
+                .map_err(|_| SyncError::CoordinateDiverged)?;
+            stored.change().map_err(|_| SyncError::CoordinateDiverged)
         })
         .collect()
 }
 
 fn materialization_decision_id(envelope: &ReplicationEnvelope) -> String {
-    materialization_decision_id_at(
-        &envelope.workspace_id,
-        &envelope.origin_id,
-        envelope.origin_seq,
-    )
-}
-
-pub(crate) fn materialization_decision_id_at(
-    workspace_id: &str,
-    origin_id: &str,
-    origin_seq: i64,
-) -> String {
-    let coordinate = format!("{workspace_id}\0{origin_id}\0{origin_seq}");
+    let coordinate = format!(
+        "{}\0{}\0{}",
+        envelope.workspace_id, envelope.origin_id, envelope.origin_seq
+    );
     format!(
         "sync-materialization:{}",
         dohc_engine_storage::hex_sha256(coordinate.as_bytes())
@@ -652,20 +621,8 @@ pub(crate) fn record_materialization_changes(
             &dohc_engine_files::floor::path_collision_key(&change.path),
         )?;
     }
-    let encoded = serde_json::to_string(
-        &changes
-            .iter()
-            .map(|change| {
-                serde_json::json!({
-                    "versionId": change.version_id,
-                    "path": change.path,
-                    "operation": change.operation,
-                    "contentKind": change.content_kind,
-                })
-            })
-            .collect::<Vec<_>>(),
-    )
-    .map_err(|_| SyncError::CoordinateDiverged)?;
+    let encoded = serde_json::to_string(&changes.iter().map(StoredChange::new).collect::<Vec<_>>())
+        .map_err(|_| SyncError::CoordinateDiverged)?;
     tx.execute(
         "INSERT INTO engine_requests \
          (request_id,payload_hash,result_seq,committed_at,kind) \
