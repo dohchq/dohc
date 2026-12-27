@@ -18,8 +18,6 @@ function page(
   payload: Record<string, unknown>,
   audience: "authenticated" | "accountless" = "authenticated",
   admittedAuthorSnapshot?: import("./storage").SyncRelayLogRow["admittedAuthorSnapshot"],
-  originId = "owner-origin",
-  shareId = "share",
 ) {
   const storage: Pick<
     Parameters<typeof createShareReadQueries>[0],
@@ -44,7 +42,7 @@ function page(
       rows: [
         {
           workspaceId: "workspace",
-          originId,
+          originId: "owner-origin",
           originSeq: 0,
           relaySeq: 1,
           opKind: "moment.append",
@@ -62,7 +60,7 @@ function page(
     storage as unknown as Parameters<typeof createShareReadQueries>[0],
     500,
   );
-  return queries.filteredLogPage("workspace", shareId, () => selector, 0, 10, audience);
+  return queries.filteredLogPage("workspace", "share", () => selector, 0, 10, audience);
 }
 
 describe("authenticated selected moment declarations", () => {

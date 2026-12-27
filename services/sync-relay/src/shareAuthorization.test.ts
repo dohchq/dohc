@@ -64,24 +64,14 @@ function authorize(action: ShareAction, storage = storageFixture(), actorUserId 
 function receivedAuthorityStorage(options: {
   grants: SyncRelayShareGrantRow[];
   otherGrants?: SyncRelayShareGrantRow[];
-  share?: SyncRelayShareRow;
-  ownerStanding?: boolean;
-  channelKind?: "channel" | "dm" | "agent" | null;
-  onScan?: () => void;
 }): AuthorizationStorage {
-  const storedShare = options.share ?? share;
   const storedGrants = [...options.grants, ...(options.otherGrants ?? [])];
   return {
-    getShare: (shareId) => (shareId === storedShare.shareId ? storedShare : null),
+    ...storageFixture(),
+    getShare: (shareId) => (shareId === share.shareId ? share : null),
     getShareGrant: (grantId) =>
       storedGrants.find((candidate) => candidate.grantId === grantId) ?? null,
-    listActiveShareGrantsForRecipient: () => {
-      options.onScan?.();
-      return options.grants;
-    },
-    workspaces: { isOwnedBy: () => options.ownerStanding ?? true },
-    findChannelCreateKind: () => options.channelKind ?? "channel",
-    canvasListFolders: () => [],
+    listActiveShareGrantsForRecipient: () => options.grants,
   };
 }
 

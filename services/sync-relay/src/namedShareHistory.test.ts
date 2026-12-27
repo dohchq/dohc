@@ -91,105 +91,101 @@ async function blobStatus(
 }
 
 describe("named recipient History by access level", () => {
-  for (const access of ["view"] as const) {
-    it(`gives a ${access} recipient current files only, through the log and the blob door`, async () => {
-      const { h } = await seedHistory();
-      const shareId = await createShare(h, GRANTER, WORKSPACE, {
-        recipientEmail: "reader@dohc.test",
-        paths: ["docs"],
-        access,
-      });
-
-      const first = await readLog(h, "reader", shareId);
-      const served = JSON.stringify(first.body);
-      for (const body of REPLACED) expect(served).not.toContain(sha256(body));
-      expect([...replayNamedShare(new Map(), first.ops)]).toEqual(
-        expect.arrayContaining([
-          ["docs/plan.md", sha256("second draft")],
-          ["docs/moved.md", sha256("moved body")],
-        ]),
-      );
-      expect(replayNamedShare(new Map(), first.ops).size).toBe(2);
-      for (const body of REPLACED) {
-        const blob = await blobStatus(h, "reader", shareId, body);
-        expect(blob.status).toBe(404);
-        expect(blob.text).not.toContain(body);
-      }
-      expect(await blobStatus(h, "reader", shareId, "second draft")).toEqual({
-        status: 200,
-        text: "second draft",
-      });
-
-      // Following later changes keeps working; what they replace becomes unreadable.
-      await putBlob(h, GRANTER, WORKSPACE, "third draft");
-      await appendLog(h, GRANTER, WORKSPACE, [
-        moment("docs/plan.md", "third draft", {
-          objectId: "object-plan",
-          beforeContent: "second draft",
-          beforePath: "docs/plan.md",
-        }),
-        moment("docs/renamed.md", "moved body", {
-          objectId: "object-moved",
-          operation: "rename",
-          beforeContent: "moved body",
-          beforePath: "docs/moved.md",
-        }),
-      ]);
-      const later = await readLog(h, "reader", shareId, first.nextCursor);
-      expect(JSON.stringify(later.body)).not.toContain(sha256("second draft"));
-      expect(replayNamedShare(replayNamedShare(new Map(), first.ops), later.ops)).toEqual(
-        new Map([
-          ["docs/plan.md", sha256("third draft")],
-          ["docs/renamed.md", sha256("moved body")],
-        ]),
-      );
-      // A recipient that never read the first page reaches the same files.
-      expect(replayNamedShare(new Map(), (await readLog(h, "reader", shareId)).ops)).toEqual(
-        new Map([
-          ["docs/plan.md", sha256("third draft")],
-          ["docs/renamed.md", sha256("moved body")],
-        ]),
-      );
-      expect((await blobStatus(h, "reader", shareId, "second draft")).status).toBe(404);
-      expect((await blobStatus(h, "reader", shareId, "third draft")).status).toBe(200);
+  it("gives a view recipient current files only, through the log and the blob door", async () => {
+    const { h } = await seedHistory();
+    const shareId = await createShare(h, GRANTER, WORKSPACE, {
+      recipientEmail: "reader@dohc.test",
+      paths: ["docs"],
+      access: "view",
     });
-  }
+
+    const first = await readLog(h, "reader", shareId);
+    const served = JSON.stringify(first.body);
+    for (const body of REPLACED) expect(served).not.toContain(sha256(body));
+    expect([...replayNamedShare(new Map(), first.ops)]).toEqual(
+      expect.arrayContaining([
+        ["docs/plan.md", sha256("second draft")],
+        ["docs/moved.md", sha256("moved body")],
+      ]),
+    );
+    expect(replayNamedShare(new Map(), first.ops).size).toBe(2);
+    for (const body of REPLACED) {
+      const blob = await blobStatus(h, "reader", shareId, body);
+      expect(blob.status).toBe(404);
+      expect(blob.text).not.toContain(body);
+    }
+    expect(await blobStatus(h, "reader", shareId, "second draft")).toEqual({
+      status: 200,
+      text: "second draft",
+    });
+
+    // Following later changes keeps working; what they replace becomes unreadable.
+    await putBlob(h, GRANTER, WORKSPACE, "third draft");
+    await appendLog(h, GRANTER, WORKSPACE, [
+      moment("docs/plan.md", "third draft", {
+        objectId: "object-plan",
+        beforeContent: "second draft",
+        beforePath: "docs/plan.md",
+      }),
+      moment("docs/renamed.md", "moved body", {
+        objectId: "object-moved",
+        operation: "rename",
+        beforeContent: "moved body",
+        beforePath: "docs/moved.md",
+      }),
+    ]);
+    const later = await readLog(h, "reader", shareId, first.nextCursor);
+    expect(JSON.stringify(later.body)).not.toContain(sha256("second draft"));
+    expect(replayNamedShare(replayNamedShare(new Map(), first.ops), later.ops)).toEqual(
+      new Map([
+        ["docs/plan.md", sha256("third draft")],
+        ["docs/renamed.md", sha256("moved body")],
+      ]),
+    );
+    // A recipient that never read the first page reaches the same files.
+    expect(replayNamedShare(new Map(), (await readLog(h, "reader", shareId)).ops)).toEqual(
+      new Map([
+        ["docs/plan.md", sha256("third draft")],
+        ["docs/renamed.md", sha256("moved body")],
+      ]),
+    );
+    expect((await blobStatus(h, "reader", shareId, "second draft")).status).toBe(404);
+    expect((await blobStatus(h, "reader", shareId, "third draft")).status).toBe(200);
+  });
 
   // A live note keeps the text its edits deleted. Below Edit no named door
   // serves its document updates: the log filter refuses `ydoc.update`, and
   // every named live-document route requires Edit.
-  for (const access of ["view"] as const) {
-    it(`gives a ${access} recipient none of a live note's document updates`, async () => {
-      const { h } = await seedHistory();
-      const doc = new Y.Doc({ gc: false });
-      doc.getText("body").insert(0, "the old budget");
-      doc.getText("body").delete(0, "the old budget".length);
-      doc.getText("body").insert(0, "second draft");
-      const update = Y.encodeStateAsUpdate(doc);
-      // The update still holds the deleted text.
-      expect(Buffer.from(update).toString("utf8")).toContain("old budget");
-      const updateSha = await putBlob(h, GRANTER, WORKSPACE, update);
-      await appendLog(h, GRANTER, WORKSPACE, [
-        logOp("ydoc.update", {
-          versionId: "main",
-          objectId: "object-plan",
-          path: "docs/plan.md",
-          contentKind: "plaintext",
-          updateBlobSha256: updateSha,
-          isBaseState: true,
-        }),
-      ]);
-      const shareId = await createShare(h, GRANTER, WORKSPACE, {
-        recipientEmail: "reader@dohc.test",
-        paths: ["docs"],
-        access,
-      });
-      const { ops, body } = await readLog(h, "reader", shareId);
-      expect(ops.map((op) => op.opKind)).not.toContain("ydoc.update");
-      expect(JSON.stringify(body)).not.toContain(updateSha);
-      expect((await blobStatus(h, "reader", shareId, update)).status).toBe(404);
+  it("gives a view recipient none of a live note's document updates", async () => {
+    const { h } = await seedHistory();
+    const doc = new Y.Doc({ gc: false });
+    doc.getText("body").insert(0, "the old budget");
+    doc.getText("body").delete(0, "the old budget".length);
+    doc.getText("body").insert(0, "second draft");
+    const update = Y.encodeStateAsUpdate(doc);
+    // The update still holds the deleted text.
+    expect(Buffer.from(update).toString("utf8")).toContain("old budget");
+    const updateSha = await putBlob(h, GRANTER, WORKSPACE, update);
+    await appendLog(h, GRANTER, WORKSPACE, [
+      logOp("ydoc.update", {
+        versionId: "main",
+        objectId: "object-plan",
+        path: "docs/plan.md",
+        contentKind: "plaintext",
+        updateBlobSha256: updateSha,
+        isBaseState: true,
+      }),
+    ]);
+    const shareId = await createShare(h, GRANTER, WORKSPACE, {
+      recipientEmail: "reader@dohc.test",
+      paths: ["docs"],
+      access: "view",
     });
-  }
+    const { ops, body } = await readLog(h, "reader", shareId);
+    expect(ops.map((op) => op.opKind)).not.toContain("ydoc.update");
+    expect(JSON.stringify(body)).not.toContain(updateSha);
+    expect((await blobStatus(h, "reader", shareId, update)).status).toBe(404);
+  });
 
   it("serves a current file to a view recipient however many other files once held its bytes", async () => {
     const { h } = await seedHistory();
