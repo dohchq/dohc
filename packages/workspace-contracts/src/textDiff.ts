@@ -56,17 +56,10 @@ const HISTORY_DIFF_WORK_LIMIT = 1_000_000_000;
 /// An upper bound on the characters the LCS inner loop must compare: one whole
 /// line per cell. Cheap to compute, and the reason the cell limit alone never
 /// saw the cost.
-function diffWorkEstimate(before: string[], after: string[]): number {
-  const lineCount = before.length + after.length;
-  if (lineCount === 0) return 0;
-  let chars = 0;
-  for (const line of before) chars += line.length;
-  for (const line of after) chars += line.length;
-  return ((before.length + 1) * (after.length + 1) * chars) / lineCount;
-}
-
-function linesEqual(a: string[], b: string[]): boolean {
-  return a.length === b.length && a.every((line, index) => line === b[index]);
+function fitsLcsBudget(before: LineIndex, after: LineIndex): boolean {
+  const cells = (before.count + 1) * (after.count + 1);
+  const work = (cells * (before.chars + after.chars)) / (before.count + after.count);
+  return cells <= HISTORY_LCS_DIFF_CELL_LIMIT && work <= HISTORY_DIFF_WORK_LIMIT;
 }
 
 export function splitDiffLines(text: string): string[] {
@@ -86,60 +79,112 @@ type LineDiff = {
   degraded: boolean;
 };
 
-// Take at most `maxLines` of `source` onto `out`, and report what was left.
-function pushBounded(
-  out: DiffLine[],
-  source: string[],
-  kind: DiffLine["kind"],
-  maxLines: number,
-): number {
-  const taken = Math.min(Math.max(0, maxLines - out.length), source.length);
-  for (let index = 0; index < taken; index += 1) {
-    out.push({ kind, text: source[index] });
+// One offset per batch lets us locate either edge of a 600,000-line
+// comparison with about 1,200 offsets per side.
+const LINE_BATCH = 512;
+
+type LineIndex = ReturnType<typeof indexLines>;
+
+function indexLines(text: string) {
+  const offsets = [0];
+  let count = 0;
+  let chars = text.length;
+  if (!text.includes("\r")) {
+    for (let i = text.indexOf("\n"); i !== -1; i = text.indexOf("\n", i + 1)) {
+      count++;
+      if (count % LINE_BATCH === 0) offsets.push(i + 1);
+    }
+    chars -= count;
+  } else {
+    const breaks = /\r\n?|\n/g;
+    while (breaks.test(text)) {
+      const end = breaks.lastIndex;
+      count++;
+      if (count % LINE_BATCH === 0) offsets.push(end);
+      chars -= text[end - 1] === "\n" && text[end - 2] === "\r" ? 2 : 1;
+    }
   }
-  return source.length - taken;
+  if (text.length && !text.endsWith("\n") && !text.endsWith("\r")) count++;
+
+  function offset(line: number) {
+    if (line >= count) return text.length;
+    const start = offsets[Math.floor(line / LINE_BATCH)];
+    if (line % LINE_BATCH === 0) return start;
+    const breaks = /\r\n?|\n/g;
+    breaks.lastIndex = start;
+    for (let i = line % LINE_BATCH; i > 0; i--) breaks.test(text);
+    return breaks.lastIndex;
+  }
+  return {
+    text,
+    count,
+    chars,
+    slice: (start: number, end: number) => text.slice(offset(start), offset(end)),
+  };
 }
 
-// The degraded shape: everything between the common prefix and the common
-// suffix becomes one removed block followed by one added block. Compaction
-// never drops any of that — it only drops context lines — so building more
-// than the display shows is pure waste. Unbounded, a 10 MiB body of short
-// lines would build two million objects to render eight hundred.
-function buildContiguousDiff(before: string[], after: string[], maxLines: number): LineDiff {
-  let prefix = 0;
-  while (prefix < before.length && prefix < after.length && before[prefix] === after[prefix]) {
-    prefix += 1;
+// Compare whole batches at each edge. Only split a differing batch to find
+// the boundary within it or to recognize equivalent line endings.
+function matchingLines(before: LineIndex, after: LineIndex, edge: "start" | "end", limit: number) {
+  const fromEnd = edge === "end";
+  let matched = 0;
+  while (matched < limit) {
+    // Start at the partial last batch to keep subsequent reads aligned.
+    const partial = fromEnd ? (before.count - matched) % LINE_BATCH : 0;
+    const size = Math.min(partial || LINE_BATCH, limit - matched);
+    function batch(source: LineIndex) {
+      const start = fromEnd ? source.count - matched - size : matched;
+      return source.slice(start, start + size);
+    }
+    const left = batch(before);
+    const right = batch(after);
+    if (left !== right) {
+      const a = splitDiffLines(left);
+      const b = splitDiffLines(right);
+      for (let i = 0; i < size; i++) {
+        const index = fromEnd ? size - 1 - i : i;
+        if (a[index] !== b[index]) return matched + i;
+      }
+    }
+    matched += size;
   }
+  return matched;
+}
 
-  let suffix = 0;
-  while (
-    suffix + prefix < before.length &&
-    suffix + prefix < after.length &&
-    before[before.length - 1 - suffix] === after[after.length - 1 - suffix]
-  ) {
-    suffix += 1;
-  }
-
-  const contextBefore = before.slice(Math.max(0, prefix - 2), prefix);
-  const removed = before.slice(prefix, before.length - suffix);
-  const added = after.slice(prefix, after.length - suffix);
-  const contextAfter = after.slice(after.length - suffix, after.length - suffix + 2);
-
+function buildContiguousDiff(
+  before: LineIndex,
+  after: LineIndex,
+  maxLines: number,
+): LineDiff | null {
+  const shorter = Math.min(before.count, after.count);
+  const prefix = matchingLines(before, after, "start", shorter);
+  if (prefix > 0 && prefix === before.count && prefix === after.count) return null;
+  const suffix = matchingLines(before, after, "end", shorter - prefix);
+  const contextBefore = Math.min(prefix, 2);
+  const contextAfter = Math.min(suffix, 2);
+  const removed = before.count - prefix - suffix;
+  const added = after.count - prefix - suffix;
   const lines: DiffLine[] = [];
   let hiddenLines = 0;
-  hiddenLines += pushBounded(lines, contextBefore, "context", maxLines);
-  hiddenLines += pushBounded(lines, removed, "removed", maxLines);
-  hiddenLines += pushBounded(lines, added, "added", maxLines);
-  hiddenLines += pushBounded(lines, contextAfter, "context", maxLines);
+  function take(source: LineIndex, start: number, count: number, kind: DiffLine["kind"]) {
+    const taken = Math.min(count, Math.max(0, maxLines - lines.length));
+    hiddenLines += count - taken;
+    if (!taken) return;
+    for (const text of splitDiffLines(source.slice(start, start + Math.ceil(taken))))
+      lines.push({ kind, text });
+  }
+  take(before, prefix - contextBefore, contextBefore, "context");
+  take(before, prefix, removed, "removed");
+  take(after, prefix, added, "added");
+  take(after, prefix + added, contextAfter, "context");
 
-  const firstLine = prefix - contextBefore.length + 1;
   return {
     lines,
     hiddenLines,
-    added: added.length,
-    removed: removed.length,
-    firstLine,
-    degraded: true,
+    added,
+    removed,
+    firstLine: prefix - contextBefore + 1,
+    degraded: before.count > 0 && after.count > 0,
   };
 }
 
@@ -153,32 +198,10 @@ function countKinds(lines: DiffLine[]): { added: number; removed: number } {
   return { added, removed };
 }
 
-function buildLineDiff(before: string[], after: string[], maxLines: number): LineDiff {
-  // A create or a delete is already the degraded shape: one block, nothing to
-  // interleave, and nothing for compaction to drop.
-  if (before.length === 0 || after.length === 0) {
-    const created = before.length === 0;
-    const source = created ? after : before;
-    const lines: DiffLine[] = [];
-    const hiddenLines = pushBounded(lines, source, created ? "added" : "removed", maxLines);
-    return {
-      lines,
-      hiddenLines,
-      added: created ? source.length : 0,
-      removed: created ? 0 : source.length,
-      firstLine: 1,
-      degraded: false,
-    };
-  }
+function buildLineDiff(before: string[], after: string[]): LineDiff | null {
+  if (before.length === after.length && before.every((line, i) => line === after[i])) return null;
 
   const cellCount = (before.length + 1) * (after.length + 1);
-  if (
-    cellCount > HISTORY_LCS_DIFF_CELL_LIMIT ||
-    diffWorkEstimate(before, after) > HISTORY_DIFF_WORK_LIMIT
-  ) {
-    return buildContiguousDiff(before, after, maxLines);
-  }
-
   const columnCount = after.length + 1;
   const table = new Uint32Array(cellCount);
   const at = (beforeIndex: number, afterIndex: number) => beforeIndex * columnCount + afterIndex;
@@ -258,21 +281,21 @@ export function computeTextDiff(
   }
   if (beforeText === afterText) return noteDiff("No text changes", displayLimit);
 
-  const before = splitDiffLines(beforeText ?? "");
-  const after = splitDiffLines(afterText ?? "");
+  const before = indexLines(beforeText ?? "");
+  const after = indexLines(afterText ?? "");
+  // A create or delete is one exact block. The fallback adds at most
+  // two context lines at each end, so leave four lines of headroom.
+  const diff =
+    before.count && after.count && fitsLcsBudget(before, after)
+      ? buildLineDiff(splitDiffLines(before.text), splitDiffLines(after.text))
+      : buildContiguousDiff(before, after, displayLimit + 4);
 
-  // Texts that differ only invisibly (final-newline presence or CRLF/LF line
-  // endings) split into identical line arrays, which would render as
-  // "No text changes" — a lie for an exact-text change. Name the change
-  // honestly instead. Only when both sides exist: undefined-vs-empty is a
-  // create/delete of an empty file, not a line-ending change.
-  if (beforeText !== undefined && afterText !== undefined && linesEqual(before, after)) {
+  // Different texts with identical lines still have an exact-text change.
+  // Creating or deleting an empty file yields a real (empty) diff instead.
+  if (diff === null) {
     return noteDiff("Only line endings or the final newline changed", displayLimit);
   }
 
-  // Four lines of headroom: the contiguous fallback adds at most two context
-  // lines at each end, and compaction keeps every one of them.
-  const diff = buildLineDiff(before, after, displayLimit + 4);
   return {
     note: null,
     lines: diff.lines,
