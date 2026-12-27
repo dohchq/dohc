@@ -610,7 +610,8 @@ export async function createLocalDatasetHost(options: LocalDatasetHostOptions) {
       () => db.close(),
     ]) {
       try {
-        await close();
+        const closing = close();
+        if (closing) await closing;
       } catch (error) {
         failure ??= { error };
       }

@@ -297,17 +297,20 @@ it("closes the Collection database when recovery cleanup fails", async () => {
     };
   });
   let db!: DatabaseSync;
-  const { host } = await open({
+  const { host, workspaceRoot } = await open({
     resources(storage) {
       db = storage.db as DatabaseSync;
       return {};
     },
   });
+  await host.historyHeads();
   // afterEach would rethrow the same cached failure.
   hosts.splice(hosts.indexOf(host), 1);
   try {
     await expect(host.close()).rejects.toBe(busy);
     expect(db.isOpen).toBe(false);
+    const reopened = await open({ workspaceRoot });
+    expect(reopened.host.list().datasets).toEqual([]);
   } finally {
     if (db.isOpen) db.close();
   }
@@ -907,7 +910,7 @@ describe("the computer that keeps a workspace's Collections", () => {
       expect(trash.items.filter((name) => name === "state.sqlite")).toHaveLength(2);
     });
 
-    it("refuses, touching nothing, when the store in .dohc/local has another id", async () => {
+    it("leaves both stores untouched when the local store lacks the recorded ID", async () => {
       const { root } = await storeInOldPlace();
       const other = await open();
       await other.host.close();
