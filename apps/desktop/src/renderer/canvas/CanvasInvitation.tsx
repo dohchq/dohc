@@ -89,6 +89,10 @@ function widgetRows(
     const { path } = source;
     const inside = visibleSharePath(scope, path) !== null;
     if (source.kind === "table") {
+      if (source.recordId !== undefined) {
+        rows.set(reference, { name: "Record", detail: "Record widget left out" });
+        continue;
+      }
       const { datasetId, tableId } = source;
       const key = datasetId + "/" + tableId;
       if (rows.has(key)) continue;

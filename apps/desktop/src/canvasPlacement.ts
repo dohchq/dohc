@@ -29,7 +29,10 @@ export type Placement = Pick<Card, "id" | "bounds" | "z"> & {
 
 export function placement(card: Card, source: Source | undefined): Placement & Card {
   if (!source) return { ...card, source: null };
-  const view = source.kind === "table" && source.recordId === undefined && isWorkCard(card) ? card.view : undefined;
+  const view =
+    source.kind === "table" && source.recordId === undefined && isWorkCard(card)
+      ? card.view
+      : undefined;
   return { ...card, source: source.kind === "table" ? { ...source, view } : source };
 }
 

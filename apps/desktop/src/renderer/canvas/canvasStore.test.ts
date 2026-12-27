@@ -15,6 +15,7 @@ import {
   saveChanges,
   newCanvas,
   resolveCardsReporting,
+  referenceFor,
 } from "./canvasStore";
 
 const desk = vi.hoisted(() => {
@@ -22,6 +23,7 @@ const desk = vi.hoisted(() => {
   const files = new Map<string, string>();
   const channels: ChatChannelRecord[] = [];
   return {
+    makeWorkReference: vi.fn(async (_input: unknown) => "r".repeat(43)),
     folders,
     files,
     channels,
@@ -97,6 +99,29 @@ const unmocked = {
   createChatChannel: desk.createChatChannel,
 };
 const home = "home";
+it.each(["0", 0])(
+  "keeps the record ID %j on the reference, separate from the layout",
+  async (recordId) => {
+    const source = {
+      kind: "table",
+      path: "plan/dataset.json",
+      datasetId: "plan",
+      tableId: "events",
+      recordId,
+    } as const;
+    await referenceFor(home, source);
+    expect(desk.makeWorkReference).toHaveBeenLastCalledWith({
+      workspaceId: home,
+      target: {
+        kind: "data",
+        datasetPath: source.path,
+        expectedDatasetId: source.datasetId,
+        tableId: source.tableId,
+        recordId,
+      },
+    });
+  },
+);
 it("gives identically titled canvases distinct rooms and resumes only the marked creation", async () => {
   const plan = newCanvas("Print fair");
   const first = await createCanvas(home, plan);

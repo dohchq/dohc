@@ -257,6 +257,19 @@ describe("What this invitation includes", () => {
     });
     bridgeMock.dataset.mockResolvedValue({ kind: "description", dataset: described });
   });
+  it("leaves a single record out without offering to share its entire list", async () => {
+    store.readLayout.mockResolvedValue({ hash: "one", layout: { cards: [placed(first, 1)] } });
+    store.resolveCardsReporting.mockResolvedValue({
+      sources: new Map([[first, { ...table, recordId: 0, name: "Private decision" }]]),
+      unread: new Set(),
+      missed: false,
+    });
+    live();
+    await screen.findByText("Record widget left out");
+    expect(preview().textContent).not.toContain("Private decision");
+    expect(bridgeMock.dataset).not.toHaveBeenCalled();
+    expect(screen.queryByRole("button", { name: "Include Stock" })).toBeNull();
+  });
   it("does not send a dropped pick when a failed list read recovers during Share", async () => {
     const u = userEvent.setup();
     live();

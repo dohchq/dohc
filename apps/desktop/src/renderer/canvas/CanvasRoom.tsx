@@ -390,7 +390,7 @@ const Room = memo(function Room({
         if (source) ctx.open(source, undefined, "reference");
         else {
           refuseWidget(room.current);
-          report("This link can't open as a widget. Choose an app, file or list.");
+          report("This link can't open as a widget. Choose an app, file, list or record.");
           return false;
         }
       },

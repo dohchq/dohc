@@ -90,15 +90,30 @@ const list = {
 };
 const stock = "s".repeat(43);
 
-it.each([0, "0", "tokyo"])("places the original record %j privately without a list view", (recordId) => {
-  const open = { to: "data", datasetId: list.datasetId, datasetPath: list.path, tableId: list.tableId, recordId } as const;
-  const source = widgetSource(open);
-  expect(source).toEqual({ ...list, recordId });
-  expect(sharedSource(open)).toBeUndefined();
-  expect(sharedSource({ ...open, datasetPath: undefined })).toBeUndefined();
-  const card = { id: crypto.randomUUID(), reference: stock, bounds: {x:0,y:0,width:360,height:280}, z:1, view: { kind: "table" as const, search: "legacy" } };
-  expect(placement(card, source).source).toEqual({ ...list, recordId });
-});
+it.each([0, "0", "tokyo"])(
+  "places the original record %j privately without a list view",
+  (recordId) => {
+    const open = {
+      to: "data",
+      datasetId: list.datasetId,
+      datasetPath: list.path,
+      tableId: list.tableId,
+      recordId,
+    } as const;
+    const source = widgetSource(open);
+    expect(source).toEqual({ ...list, recordId });
+    expect(sharedSource(open)).toBeUndefined();
+    expect(sharedSource({ ...open, datasetPath: undefined })).toBeUndefined();
+    const card = {
+      id: crypto.randomUUID(),
+      reference: stock,
+      bounds: { x: 0, y: 0, width: 360, height: 280 },
+      z: 1,
+      view: { kind: "table" as const, search: "legacy" },
+    };
+    expect(placement(card, source).source).toEqual({ ...list, recordId });
+  },
+);
 const field = "00000000-0000-4000-8000-000000000001";
 const sizeField = "00000000-0000-4000-8000-000000000002";
 function shopWithTwoTables() {

@@ -55,6 +55,7 @@ import {
   X,
   AppWindow,
   Table2,
+  Rows2,
   Waypoints,
   Palette,
   UserPlus,
@@ -2844,7 +2845,8 @@ function Desk({
         if (card.id !== target.card || !isWorkCard(card)) return card;
         found = true;
         const { view: _view, ...rest } = card;
-        const view = chosen.kind === "table" ? chosen.view : undefined;
+        const view =
+          chosen.kind === "table" && chosen.recordId === undefined ? chosen.view : undefined;
         return { ...rest, reference, ...(view ? { view } : {}) };
       }),
     }));
@@ -3636,6 +3638,7 @@ function Desk({
                     return (
                       isWorkCard(c) &&
                       s?.kind === "table" &&
+                      s.recordId === undefined &&
                       s.datasetId === source.datasetId &&
                       s.tableId === source.tableId &&
                       (!c.view || c.view.kind === "table")
@@ -4555,7 +4558,9 @@ const CanvasLayer = memo(function CanvasLayer({
             ? AppWindow
             : source.kind === "browser"
               ? Globe
-              : Table2;
+              : source.kind === "table" && source.recordId !== undefined
+                ? Rows2
+                : Table2;
       const key = appKey(canvas, p.id);
       const name = cardHeading(source, runningKeys.has(key), canvasNames[key]);
       return (

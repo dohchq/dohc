@@ -15,10 +15,6 @@ import type { ComposerFile } from "@dohc/workspace-contracts/chat-draft";
 import type { CurrentWorkTarget } from "../../ipc/bridgeContract";
 import { isTransientPeekReadError } from "../../ipc/errorWords";
 import { bridge } from "../bridge";
-import {
-  clearTransactionalRecordFocus,
-  requestTransactionalRecordFocus,
-} from "../collections/transactionalRecordFocus";
 import { basenameOf, dirnameOf } from "../path";
 import {
   isGeneratedRecordIdField,
@@ -95,7 +91,6 @@ export function createWorkReferenceLinks(
   const listeners = new Set<() => void>();
   // The newest read of each link, so an older answer cannot replace a newer one.
   const newest = new Map<string, number>();
-  const focusOwner = Symbol("work-reference-links");
   let reads = 0;
   let scheduled = false;
   let disposed = false;
@@ -161,22 +156,8 @@ export function createWorkReferenceLinks(
       }
       const target = answer.find((view) => view.reference === reference)?.open;
       if (!disposed && ticket === latestOpen && target) {
-        const opened = handlers.open(target, ...openIn);
-        if (
-          opened !== false &&
-          target.to === "data" &&
-          target.datasetPath !== undefined &&
-          target.recordId !== undefined
-        ) {
-          requestTransactionalRecordFocus({
-            workspaceId,
-            datasetPath: target.datasetPath,
-            expectedDatasetId: target.datasetId,
-            tableId: target.tableId,
-            lookup: { kind: "key", recordKey: JSON.stringify(target.recordId) },
-            owner: focusOwner,
-          });
-        }
+        // A record opens in its own widget. Don't redirect a nearby table to it too.
+        handlers.open(target, ...openIn);
       }
     },
     openTarget(target) {
@@ -193,7 +174,6 @@ export function createWorkReferenceLinks(
     dispose() {
       disposed = true;
       listeners.clear();
-      clearTransactionalRecordFocus(workspaceId, focusOwner);
     },
   };
   return links;
