@@ -409,17 +409,7 @@ it("marks a start page changed elsewhere once it shows, and not one set here", a
   view.rerender(at("https://example.com/new", true));
   await act(async () => {});
   const viewId = browserView.mock.calls.at(-1)![0].viewId;
-  act(() =>
-    emit({
-      kind: "state",
-      viewId,
-      url: "https://example.com/mine",
-      title: "Mine",
-      loading: false,
-      canGoBack: true,
-      canGoForward: false,
-    } as BrowserViewEvent),
-  );
+  act(() => state("https://example.com/mine", { viewId, title: "Mine", canGoBack: true }));
   const start = menu.items.find(
     (item) => item !== "separator" && "label" in item && item.label === "Set start page",
   );
@@ -443,17 +433,7 @@ it("asks the canvas for a start page too long to keep, which answers for it", as
   await act(async () => {});
   const { viewId } = browserView.mock.calls.at(-1)![0];
   const url = "https://example.com/" + "a".repeat(20_000);
-  act(() =>
-    emit({
-      kind: "state",
-      viewId,
-      url,
-      title: "Long",
-      loading: false,
-      canGoBack: true,
-      canGoForward: false,
-    } as BrowserViewEvent),
-  );
+  act(() => state(url, { viewId, title: "Long", canGoBack: true }));
   const start = menu.items.find(
     (item) => item !== "separator" && "label" in item && item.label === "Set start page",
   );

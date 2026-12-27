@@ -128,6 +128,7 @@ const nameWords = (name: string) =>
     .replace(/^@/, "")
     .replace(/[-_.\s]+/g, " ")
     .trim();
+const summaryChangeFailed = "dohc could not change the work summary. Try again.";
 const sourceCheckFailed =
   "dohc could not check whether this app's source changed since it was approved.";
 
@@ -523,6 +524,8 @@ export function OwnerAppReviewDialog(
     setPreviewNotes([]);
   };
   const [approveFailed, setApproveFailed] = useState<string | null>(null);
+  const summaryNotice = useRef<{ cause: unknown } | null>(null);
+  const [summaryFailure, setSummaryFailure] = useState<string | null>(null);
   const [workSummaryBusy, setWorkSummaryBusy] = useState(false);
   // Opening an approved app in the browser failed. It shows here while the dialog is open, and goes to Notices when it closes.
   const [openFailed, setOpenFailed] = useState<string | null>(null);
@@ -624,6 +627,8 @@ export function OwnerAppReviewDialog(
       cancel(localCandidateRef.current);
       const failure = openFailure.current;
       if (failure) openAgain.current(failure.publicationId, failure.cause);
+      if (summaryNotice.current)
+        report.current(summaryChangeFailed, summaryNotice.current.cause, reopen.current);
       const notice = localNotice.current;
       if (notice) report.current(notice.fallback, notice.cause, reopen.current);
     };
@@ -1610,18 +1615,30 @@ export function OwnerAppReviewDialog(
     ? {
         on: shownSummary.on,
         busy: workSummaryBusy,
+        failure: summaryFailure,
         onChange: (on: boolean) => {
+          summaryNotice.current = null;
+          setSummaryFailure(null);
           setWorkSummaryBusy(true);
           void api
             .setAppWorkSummary({ workspaceId: props.workspaceId, appRoot: props.appRoot, on })
             .then(
-              () =>
+              () => {
+                if (!alive.current) return;
                 setLocalReview((value) =>
                   value.status === "ready" && value.approval
                     ? { ...value, approval: { ...value.approval, workSummary: { on } } }
                     : value,
-                ),
-              (error) => failLocal("dohc could not change the work summary. Try again.", error),
+                );
+              },
+              (cause) => {
+                if (!alive.current) {
+                  report.current(summaryChangeFailed, cause, reopen.current);
+                  return;
+                }
+                summaryNotice.current = { cause };
+                setSummaryFailure(ipcErrorMessage(cause, summaryChangeFailed));
+              },
             )
             .finally(() => alive.current && setWorkSummaryBusy(false));
         },

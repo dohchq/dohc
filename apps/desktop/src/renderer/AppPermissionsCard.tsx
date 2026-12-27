@@ -250,7 +250,12 @@ function NewMark() {
   );
 }
 
-export type WorkSummarySwitch = { on: boolean; busy: boolean; onChange(on: boolean): void };
+export type WorkSummarySwitch = {
+  on: boolean;
+  busy: boolean;
+  failure: string | null;
+  onChange(on: boolean): void;
+};
 
 function WorkSummaryRow({ added, control }: { added: boolean; control: WorkSummarySwitch | null }) {
   const id = useId();
@@ -269,6 +274,11 @@ function WorkSummaryRow({ added, control }: { added: boolean; control: WorkSumma
           Each day, whether you or your agent worked on a page or an app. Never which one or what
           changed.
         </span>
+        {control?.failure ? (
+          <span className="block text-danger" role="alert">
+            {control.failure}
+          </span>
+        ) : null}
       </span>
       {control ? (
         <span className="flex items-center gap-2">
@@ -405,6 +415,15 @@ const kilobytes = (bytes: number) => `${Math.round(bytes / 1024)} KB`;
 
 export type ExternalRunHost = boolean | "checking" | "failed";
 
+function ExternalTerm({ icon: Icon, label }: { icon: typeof Globe; label: string }) {
+  return (
+    <dt className="flex items-center gap-2 self-start text-muted">
+      <Icon size={12} aria-hidden />
+      {label}
+    </dt>
+  );
+}
+
 function ExternalRows({
   operation,
   approved,
@@ -470,10 +489,7 @@ function ExternalRows({
         ) : null}
       </span>
       <dl className="col-start-2 m-0 mt-2 grid grid-cols-[88px_minmax(0,1fr)] gap-x-2 gap-y-1 text-[13px]">
-        <dt className="flex items-center gap-2 self-start text-muted">
-          <Send size={12} aria-hidden />
-          Sends
-        </dt>
+        <ExternalTerm icon={Send} label="Sends" />
         <dd className="m-0 min-w-0 break-all font-mono text-[12px] text-ink">
           {operation.method} {slots(operation.path)}
           {query ? `?${slots(query)}` : ""}
@@ -483,31 +499,19 @@ function ExternalRows({
             </pre>
           ) : null}
         </dd>
-        <dt className="flex items-center gap-2 self-start text-muted">
-          <KeyRound size={12} aria-hidden />
-          Secret
-        </dt>
+        <ExternalTerm icon={KeyRound} label="Secret" />
         <dd className="m-0 min-w-0 break-all font-mono text-[12px] text-ink">
           {operation.secret.name}
         </dd>
-        <dt className="flex items-center gap-2 self-start text-muted">
-          <Eye size={12} aria-hidden />
-          Returns
-        </dt>
+        <ExternalTerm icon={Eye} label="Returns" />
         <dd className="m-0 min-w-0 text-ink">
           The service's JSON answer, up to {kilobytes(operation.response.maxBytes)}
         </dd>
-        <dt className="flex items-center gap-2 self-start text-muted">
-          <User size={12} aria-hidden />
-          Who
-        </dt>
+        <ExternalTerm icon={User} label="Who" />
         <dd className="m-0 min-w-0 text-ink">
           {operation.access === "owner" ? "Only you" : "Anyone who can open the app"}
         </dd>
-        <dt className="flex items-center gap-2 self-start text-muted">
-          <Monitor size={12} aria-hidden />
-          Runs on
-        </dt>
+        <ExternalTerm icon={Monitor} label="Runs on" />
         <dd className="m-0 min-w-0 text-ink">
           {shared === true
             ? "Your dohc server"
@@ -695,7 +699,6 @@ export function AppAccessSummary({
 
 type DatasetAddress = {
   path: string | null;
-  tableId: string | null;
   status: "missing" | "ambiguous" | "unreadable" | "failed" | "available";
 };
 
@@ -904,15 +907,10 @@ function AudienceTable({
   );
 }
 
-function useAppDataset(
-  workspaceId: string,
-  datasetId: string | undefined,
-  options: { key: string; manual?: boolean },
-) {
+function useAppDataset(workspaceId: string, datasetId: string, key: string) {
   return useWorkspaceQuery(useWorkspaceSession(), {
-    ...options,
+    key,
     load: async (signal) => {
-      if (!datasetId) return null;
       let after: string | undefined;
       const seen = new Set<string>();
       do {
@@ -938,23 +936,11 @@ function useAppDataset(
 
 function permissionAddress(
   match: AddressedDatasetDescription | null | undefined,
-  capability: AppDatasetCapability,
 ): DatasetAddress | undefined {
   if (match === undefined) return undefined;
-  if (!match) return { path: null, tableId: null, status: "missing" };
-  const approvedIds = new Set(capability.operationIds);
-  const matchedTableIds = new Set(
-    (match.operations ?? [])
-      .filter((operation) => approvedIds.has(operation.operationId))
-      .map((operation) => operation.tableId),
-  );
-  const tableId =
-    match.tables?.find((table) => matchedTableIds.has(table.tableId))?.tableId ??
-    match.tables?.[0]?.tableId ??
-    null;
+  if (!match) return { path: null, status: "missing" };
   return {
     path: match.datasetPath,
-    tableId,
     status: match.datasetAddressStatus ?? (match.datasetPath ? "available" : "missing"),
   };
 }
@@ -977,8 +963,8 @@ export function DatasetPermissionCard({
   const { datasetId } = capability;
   const session = useWorkspaceSession();
   const addressKey = JSON.stringify([workspaceId, datasetId, capability.operationIds]);
-  const { value: match, error, retry } = useAppDataset(workspaceId, datasetId, { key: addressKey });
-  const value = permissionAddress(match, capability);
+  const { value: match, error, retry } = useAppDataset(workspaceId, datasetId, addressKey);
+  const value = permissionAddress(match);
   const report = useRef(reportError);
   report.current = reportError;
   const newestError = useRef<unknown>(null);
@@ -992,7 +978,7 @@ export function DatasetPermissionCard({
     });
   }, [error, retry]);
   const found: DatasetAddress | null =
-    error !== null ? { path: null, tableId: null, status: "failed" } : (value ?? null);
+    error !== null ? { path: null, status: "failed" } : (value ?? null);
   const needsDisplay = loadDisplay && capability.operations.some((operation) => !operation.display);
   const datasetPath = found?.path ?? null;
   const displayQuery = useWorkspaceQuery(session, {
