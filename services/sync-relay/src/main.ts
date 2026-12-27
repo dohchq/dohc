@@ -14,6 +14,7 @@ import {
   createPhoneCapableAccountSessionResolver,
   createPostgresAccountSessions,
   createSessionActorResolver,
+  refusingPhones,
   UnauthorizedError,
   type AccountSessions,
   type ResolveAccountSession,
@@ -680,14 +681,6 @@ function createTestAccountSessionResolver(): ResolveAccountSession {
       expiresAtMs: Number.MAX_SAFE_INTEGER,
       clientKind: "desktop",
     };
-  };
-}
-
-function refusingPhones(resolve: ResolveAccountSession): ResolveAccountSession {
-  return async (request) => {
-    const session = await resolve(request);
-    if (session.clientKind === "phone") throw new UnauthorizedError();
-    return session;
   };
 }
 

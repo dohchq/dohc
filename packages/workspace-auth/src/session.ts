@@ -102,7 +102,10 @@ export function createAccountSessionResolver(
   auth: WorkspaceAuth,
   turns?: SignInTurns,
 ): ResolveAccountSession {
-  const resolve = createPhoneCapableAccountSessionResolver(auth, turns);
+  return refusingPhones(createPhoneCapableAccountSessionResolver(auth, turns));
+}
+
+export function refusingPhones(resolve: ResolveAccountSession): ResolveAccountSession {
   return async (request) => {
     const session = await resolve(request);
     if (session.clientKind === "phone") throw new UnauthorizedError();
