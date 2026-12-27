@@ -36,6 +36,10 @@ const OUTBOUND_MAX_HEADER_SIZE = 8_192;
 const OUTBOUND_MAX_RESPONSE_BYTES = 64 * 1024;
 const MAX_LOCAL_CONCURRENT_OUTBOUND = 2;
 
+function beforeSendFailure(reason: string) {
+  return { ok: false, reason, beforeSend: true } as const;
+}
+
 function fixedSafeOutboundReason(
   error: unknown,
   secrets: readonly string[],
@@ -94,32 +98,20 @@ export function createLocalOutboundWebhookExecutor(options: {
       const changedSince = (summary: WorkspaceSecretSummary) =>
         approvedSnapshots.get(summary.name) !== secretSnapshot(summary);
       if (depth >= AUTOMATION_CHAIN_DEPTH_CAP) {
-        return {
-          ok: false,
-          reason: `Automation chain reached the maximum depth of ${AUTOMATION_CHAIN_DEPTH_CAP}.`,
-          beforeSend: true,
-        };
+        return beforeSendFailure(
+          `Automation chain reached the maximum depth of ${AUTOMATION_CHAIN_DEPTH_CAP}.`,
+        );
       }
       if (inFlight >= MAX_LOCAL_CONCURRENT_OUTBOUND) {
-        return {
-          ok: false,
-          reason: `At most ${MAX_LOCAL_CONCURRENT_OUTBOUND} webhook requests can run at once.`,
-          beforeSend: true,
-        };
+        return beforeSendFailure(
+          `At most ${MAX_LOCAL_CONCURRENT_OUTBOUND} webhook requests can run at once.`,
+        );
       }
       if (effect.body !== null && Buffer.byteLength(effect.body, "utf8") > MAX_HTTP_BODY_BYTES) {
-        return {
-          ok: false,
-          reason: `Webhook body exceeds the ${MAX_HTTP_BODY_BYTES}-byte limit.`,
-          beforeSend: true,
-        };
+        return beforeSendFailure(`Webhook body exceeds the ${MAX_HTTP_BODY_BYTES}-byte limit.`);
       }
       if (effect.headers.length + effect.secretHeaders.length > MAX_HTTP_HEADERS) {
-        return {
-          ok: false,
-          reason: `Webhook requests allow at most ${MAX_HTTP_HEADERS} headers.`,
-          beforeSend: true,
-        };
+        return beforeSendFailure(`Webhook requests allow at most ${MAX_HTTP_HEADERS} headers.`);
       }
 
       inFlight += 1;
@@ -130,37 +122,28 @@ export function createLocalOutboundWebhookExecutor(options: {
           rawUrl = effect.url.url;
         } else {
           if (!options.secrets.canKeep()) {
-            return {
-              ok: false,
-              reason:
-                "This computer's system keychain is unavailable, so dohc cannot read workspace secrets.",
-              beforeSend: true,
-            };
+            return beforeSendFailure(
+              "This computer's system keychain is unavailable, so dohc cannot read workspace secrets.",
+            );
           }
           const secret = await options.secrets.readSecretForExecution(
             options.workspaceId,
             effect.url.secret,
           );
           if (!secret) {
-            return {
-              ok: false,
-              reason: `Secret "${effect.url.secret}" was not found or could not be read in Settings.`,
-              beforeSend: true,
-            };
+            return beforeSendFailure(
+              `Secret "${effect.url.secret}" was not found or could not be read in Settings.`,
+            );
           }
           if (secret.summary.usage !== "http-url") {
-            return {
-              ok: false,
-              reason: `Secret "${effect.url.secret}" is not configured as a webhook URL secret.`,
-              beforeSend: true,
-            };
+            return beforeSendFailure(
+              `Secret "${effect.url.secret}" is not configured as a webhook URL secret.`,
+            );
           }
           if (changedSince(secret.summary)) {
-            return {
-              ok: false,
-              reason: `Secret "${effect.url.secret}" changed while dohc was sending. Try again.`,
-              beforeSend: true,
-            };
+            return beforeSendFailure(
+              `Secret "${effect.url.secret}" changed while dohc was sending. Try again.`,
+            );
           }
           rawUrl = secret.value;
           secretsToScrub.push(...secretUrlScrubValues(rawUrl));
@@ -176,11 +159,9 @@ export function createLocalOutboundWebhookExecutor(options: {
             parsedUrl.href,
           );
         } catch (error) {
-          return {
-            ok: false,
-            reason: fixedSafeOutboundReason(error, secretsToScrub, maxResponseBytes),
-            beforeSend: true,
-          };
+          return beforeSendFailure(
+            fixedSafeOutboundReason(error, secretsToScrub, maxResponseBytes),
+          );
         }
         if (effect.url.kind === "secret") {
           secretsToScrub.push(destination.canonicalHost);
@@ -188,11 +169,7 @@ export function createLocalOutboundWebhookExecutor(options: {
           const current = await options.secrets.list(options.workspaceId).catch(() => []);
           const now = current.find((secret) => secret.name === name);
           if (!now || changedSince(now)) {
-            return {
-              ok: false,
-              reason: `Secret "${name}" changed while dohc was sending. Try again.`,
-              beforeSend: true,
-            };
+            return beforeSendFailure(`Secret "${name}" changed while dohc was sending. Try again.`);
           }
         }
 
@@ -209,11 +186,7 @@ export function createLocalOutboundWebhookExecutor(options: {
             !HTTP_HEADER_VALUE_PATTERN.test(header.value) ||
             Buffer.byteLength(header.value, "utf8") > MAX_HTTP_HEADER_VALUE_BYTES
           ) {
-            return {
-              ok: false,
-              reason: `Webhook header "${header.name}" is invalid.`,
-              beforeSend: true,
-            };
+            return beforeSendFailure(`Webhook header "${header.name}" is invalid.`);
           }
           seenLower.add(lower);
           outboundHeaders[header.name] = header.value;
@@ -222,82 +195,60 @@ export function createLocalOutboundWebhookExecutor(options: {
           if (lower === "content-type") hasContentType = true;
         }
         if (totalHeaderBytes > MAX_HTTP_TOTAL_HEADER_BYTES) {
-          return {
-            ok: false,
-            reason: `Webhook headers exceed the ${MAX_HTTP_TOTAL_HEADER_BYTES}-byte limit.`,
-            beforeSend: true,
-          };
+          return beforeSendFailure(
+            `Webhook headers exceed the ${MAX_HTTP_TOTAL_HEADER_BYTES}-byte limit.`,
+          );
         }
 
         for (const secretHeader of effect.secretHeaders) {
           const lower = secretHeader.name.toLowerCase();
           if (seenLower.has(lower) || isForbiddenHttpHeader(secretHeader.name)) {
-            return {
-              ok: false,
-              reason: `Secret header "${secretHeader.name}" is invalid.`,
-              beforeSend: true,
-            };
+            return beforeSendFailure(`Secret header "${secretHeader.name}" is invalid.`);
           }
           if (!options.secrets.canKeep()) {
-            return {
-              ok: false,
-              reason:
-                "This computer's system keychain is unavailable, so dohc cannot read workspace secrets.",
-              beforeSend: true,
-            };
+            return beforeSendFailure(
+              "This computer's system keychain is unavailable, so dohc cannot read workspace secrets.",
+            );
           }
           const secret = await options.secrets.readSecretForExecution(
             options.workspaceId,
             secretHeader.secret,
           );
           if (!secret) {
-            return {
-              ok: false,
-              reason: `Secret "${secretHeader.secret}" was not found or could not be read in Settings.`,
-              beforeSend: true,
-            };
+            return beforeSendFailure(
+              `Secret "${secretHeader.secret}" was not found or could not be read in Settings.`,
+            );
           }
           if (secret.summary.usage !== "http-header") {
-            return {
-              ok: false,
-              reason: `Secret "${secretHeader.secret}" is not configured as a header secret.`,
-              beforeSend: true,
-            };
+            return beforeSendFailure(
+              `Secret "${secretHeader.secret}" is not configured as a header secret.`,
+            );
           }
           if (changedSince(secret.summary)) {
-            return {
-              ok: false,
-              reason: `Secret "${secretHeader.secret}" changed while dohc was sending. Try again.`,
-              beforeSend: true,
-            };
+            return beforeSendFailure(
+              `Secret "${secretHeader.secret}" changed while dohc was sending. Try again.`,
+            );
           }
           if (!secret.summary.allowedHosts.includes(destination.canonicalHost)) {
-            return {
-              ok: false,
-              reason:
-                effect.url.kind === "secret"
-                  ? `Secret "${secretHeader.secret}" is not allowed for the webhook destination host.`
-                  : `Secret "${secretHeader.secret}" is not allowed for host "${destination.canonicalHost}".`,
-              beforeSend: true,
-            };
+            return beforeSendFailure(
+              effect.url.kind === "secret"
+                ? `Secret "${secretHeader.secret}" is not allowed for the webhook destination host.`
+                : `Secret "${secretHeader.secret}" is not allowed for host "${destination.canonicalHost}".`,
+            );
           }
           secretsToScrub.push(secret.value);
           const combinedValue = `${secretHeader.prefix ?? ""}${secret.value}`;
           if (!HTTP_HEADER_VALUE_PATTERN.test(combinedValue)) {
-            return {
-              ok: false,
-              reason: `Secret header "${secretHeader.name}" contains disallowed characters.`,
-              beforeSend: true,
-            };
+            return beforeSendFailure(
+              `Secret header "${secretHeader.name}" contains disallowed characters.`,
+            );
           }
           totalHeaderBytes +=
             Buffer.byteLength(secretHeader.name, "utf8") + Buffer.byteLength(combinedValue, "utf8");
           if (totalHeaderBytes > MAX_HTTP_TOTAL_HEADER_BYTES) {
-            return {
-              ok: false,
-              reason: `Webhook headers exceed the ${MAX_HTTP_TOTAL_HEADER_BYTES}-byte limit.`,
-              beforeSend: true,
-            };
+            return beforeSendFailure(
+              `Webhook headers exceed the ${MAX_HTTP_TOTAL_HEADER_BYTES}-byte limit.`,
+            );
           }
           seenLower.add(lower);
           outboundHeaders[secretHeader.name] = combinedValue;

@@ -43,14 +43,6 @@ export function parseCanvasListFolders(body: unknown): string[] | null {
     : null;
 }
 
-// A synced workspace's incoming webhooks, as its server lists them.
-export async function listIncomingWebhooks(
-  connection: Parameters<typeof readIncomingWebhooks>[0],
-  dependencies: Parameters<typeof readIncomingWebhooks>[1],
-): Promise<IncomingWebhooksState> {
-  return (await readIncomingWebhooks(connection, dependencies)).state;
-}
-
 // The incoming webhooks with the server's canvas list folders, which say
 // which of them a canvas share would leave running.
 export async function readIncomingWebhooks(

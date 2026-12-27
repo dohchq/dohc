@@ -52,6 +52,22 @@ const dummyAutomation = {
   do: [],
 };
 
+function baseRequest() {
+  return {
+    collectionId: "col-1",
+    collectionPath: "Tasks",
+    automation: dummyAutomation,
+    definitionDigest: "b".repeat(64),
+    approvalDigest: "c".repeat(64),
+    codeFileHashes: [],
+    effect: baseEffect,
+    method: "POST" as const,
+    readResponse: false,
+    depth: 0,
+    signal: new AbortController().signal,
+  };
+}
+
 describe("localOutboundWebhookExecutor", () => {
   it("injects pinned header secret, standard headers, and returns status without leaking secrets", async () => {
     const dir = await createTestScratch("dohc-local-webhook-");
@@ -81,18 +97,9 @@ describe("localOutboundWebhookExecutor", () => {
     });
 
     const result = await executor.execute({
-      collectionId: "col-1",
-      collectionPath: "Tasks",
-      automation: dummyAutomation,
-      definitionDigest: "b".repeat(64),
-      approvalDigest: "c".repeat(64),
-      codeFileHashes: [],
+      ...baseRequest(),
       secrets: await secrets.list("ws-1"),
-      effect: baseEffect,
-      method: "POST",
-      readResponse: false,
       depth: 1,
-      signal: new AbortController().signal,
     });
 
     expect(result).toEqual({ ok: true, status: 202 });
@@ -114,18 +121,9 @@ describe("localOutboundWebhookExecutor", () => {
       allowedHosts: ["api.resend.com"],
     });
     const recreated = await executor.execute({
-      collectionId: "col-1",
-      collectionPath: "Tasks",
-      automation: dummyAutomation,
-      definitionDigest: "b".repeat(64),
-      approvalDigest: "c".repeat(64),
-      codeFileHashes: [],
+      ...baseRequest(),
       secrets: approvedSecrets,
-      effect: baseEffect,
-      method: "POST",
-      readResponse: false,
       depth: 1,
-      signal: new AbortController().signal,
     });
     expect(recreated).toEqual({
       ok: false,
@@ -167,18 +165,9 @@ describe("localOutboundWebhookExecutor", () => {
     });
 
     const result = await executor.execute({
-      collectionId: "col-1",
-      collectionPath: "Tasks",
-      automation: dummyAutomation,
-      definitionDigest: "b".repeat(64),
-      approvalDigest: "c".repeat(64),
-      codeFileHashes: [],
+      ...baseRequest(),
       secrets: approved,
       effect: { ...baseEffect, url: { kind: "secret", secret: "SLACK_HOOK" }, secretHeaders: [] },
-      method: "POST",
-      readResponse: false,
-      depth: 0,
-      signal: new AbortController().signal,
     });
     expect(result).toEqual({
       ok: false,
@@ -207,21 +196,12 @@ describe("localOutboundWebhookExecutor", () => {
     });
 
     const hostDenied = await executor.execute({
-      collectionId: "col-1",
-      collectionPath: "Tasks",
-      automation: dummyAutomation,
-      definitionDigest: "b".repeat(64),
-      approvalDigest: "c".repeat(64),
-      codeFileHashes: [],
+      ...baseRequest(),
       secrets: await secrets.list("ws-1"),
       effect: {
         ...baseEffect,
         url: { kind: "literal", url: "https://evil.example.com/steal" },
       },
-      method: "POST",
-      readResponse: false,
-      depth: 0,
-      signal: new AbortController().signal,
     });
     expect(hostDenied.ok).toBe(false);
     if (!hostDenied.ok) {
@@ -232,20 +212,11 @@ describe("localOutboundWebhookExecutor", () => {
     expect(sendRequest).not.toHaveBeenCalled();
 
     const depthDenied = await executor.execute({
-      collectionId: "col-1",
-      collectionPath: "Tasks",
-      automation: dummyAutomation,
-      definitionDigest: "b".repeat(64),
-      approvalDigest: "c".repeat(64),
-      codeFileHashes: [],
+      ...baseRequest(),
       secrets: await secrets.list("ws-1"),
-      effect: baseEffect,
-      method: "POST",
-      readResponse: false,
       depth: 4,
-      signal: new AbortController().signal,
     });
-    expect(depthDenied.ok).toBe(false);
+    expect(depthDenied).toMatchObject({ ok: false, beforeSend: true });
     expect(sendRequest).not.toHaveBeenCalled();
   });
 
@@ -275,22 +246,13 @@ describe("localOutboundWebhookExecutor", () => {
     });
 
     const result = await executor.execute({
-      collectionId: "col-1",
-      collectionPath: "Tasks",
-      automation: dummyAutomation,
-      definitionDigest: "b".repeat(64),
-      approvalDigest: "c".repeat(64),
-      codeFileHashes: [],
+      ...baseRequest(),
       secrets: await secrets.list("ws-1"),
       effect: {
         ...baseEffect,
         url: { kind: "secret", secret: "SLACK_HOOK" },
         secretHeaders: [],
       },
-      method: "POST",
-      readResponse: false,
-      depth: 0,
-      signal: new AbortController().signal,
     });
     expect(result.ok).toBe(false);
     if (!result.ok) {
@@ -306,21 +268,12 @@ describe("localOutboundWebhookExecutor", () => {
       sendRequest: async () => 200,
     });
     const secretUrlHostDenied = await hostPinExecutor.execute({
-      collectionId: "col-1",
-      collectionPath: "Tasks",
-      automation: dummyAutomation,
-      definitionDigest: "b".repeat(64),
-      approvalDigest: "c".repeat(64),
-      codeFileHashes: [],
+      ...baseRequest(),
       secrets: await secrets.list("ws-1"),
       effect: {
         ...baseEffect,
         url: { kind: "secret", secret: "SLACK_HOOK" },
       },
-      method: "POST",
-      readResponse: false,
-      depth: 0,
-      signal: new AbortController().signal,
     });
     expect(secretUrlHostDenied.ok).toBe(false);
     if (!secretUrlHostDenied.ok) {
@@ -364,12 +317,7 @@ describe("localOutboundWebhookExecutor", () => {
     const approved = await secrets.list("ws-1");
     const fetch = () =>
       executor.execute({
-        collectionId: "col-1",
-        collectionPath: "Tasks",
-        automation: dummyAutomation,
-        definitionDigest: "b".repeat(64),
-        approvalDigest: "c".repeat(64),
-        codeFileHashes: [],
+        ...baseRequest(),
         secrets: approved,
         effect: {
           ...baseEffect,
@@ -382,8 +330,6 @@ describe("localOutboundWebhookExecutor", () => {
         },
         method: "GET",
         readResponse: true,
-        depth: 0,
-        signal: new AbortController().signal,
       });
 
     expect(await fetch()).toEqual({
@@ -401,9 +347,12 @@ describe("localOutboundWebhookExecutor", () => {
     answer = { ...answer, contentType: "text/html" };
     const html = await fetch();
     expect(html).toMatchObject({ ok: false });
+    expect(html).not.toHaveProperty("beforeSend");
     if (!html.ok) expect(html.reason).toContain("JSON");
 
     answer = { ...answer, status: 401, contentType: "application/json", body: Buffer.from("{}") };
-    expect(await fetch()).toMatchObject({ ok: false, status: 401 });
+    const unauthorized = await fetch();
+    expect(unauthorized).toMatchObject({ ok: false, status: 401 });
+    expect(unauthorized).not.toHaveProperty("beforeSend");
   });
 });
