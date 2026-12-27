@@ -22,6 +22,7 @@ use dohc_engine_storage::{MAX_IDENTIFIER_BYTES, Preimage, StorageError, put_bina
 use rusqlite::{Connection, OptionalExtension, Transaction, params};
 use serde_json::{Map, Value, json};
 
+use crate::ydoc_apply::map_domain_hard_error as map_local_domain_error;
 use crate::{
     ConflictApplyResult, LeaseProbe, MAX_PAYLOAD_JSON_BYTES, MAX_WIRE_INTEGER, MomentApplyResult,
     ReplicationEnvelope, SyncError,
@@ -644,21 +645,21 @@ fn optional_bounded_text(value: &Value) -> Result<Option<String>, SyncError> {
     Ok(Some(value.to_owned()))
 }
 
+fn checked_metadata_origin(origin: &str) -> Result<String, SyncError> {
+    if !crate::moment_apply::valid_replicated_origin(origin) {
+        return Err(invalid("conflict.resolve metadata origin is invalid"));
+    }
+    Ok(origin.to_owned())
+}
+
 fn parse_metadata(value: &Value) -> Result<MetadataV1, SyncError> {
     let record = exact_object(
         value,
         &["origin", "summary", "correlationId"],
         "conflict.resolve metadata has unknown or missing fields",
     )?;
-    let origin = string(field(record, "origin")?)?;
-    if !matches!(
-        origin,
-        "api" | "local-file" | "restore" | "sync" | "unknown"
-    ) {
-        return Err(invalid("conflict.resolve metadata origin is invalid"));
-    }
     Ok(MetadataV1 {
-        origin: origin.to_owned(),
+        origin: checked_metadata_origin(string(field(record, "origin")?)?)?,
         summary: optional_bounded_text(field(record, "summary")?)?,
         correlation_id: optional_bounded_text(field(record, "correlationId")?)?,
     })
@@ -4541,7 +4542,9 @@ pub fn prepare_local_conflict_resolve_v1_in_tx(
         effect_context: EffectContextV1 {
             recorded_at_ms: input.now_ms,
             metadata: MetadataV1 {
-                origin: local_replicated_moment_origin(&input.metadata_origin)?.to_owned(),
+                origin: checked_metadata_origin(crate::outbound::replicated_moment_origin(
+                    &input.metadata_origin,
+                ))?,
                 summary: input.metadata_summary.clone(),
                 correlation_id: input.metadata_correlation_id.clone(),
             },
@@ -5670,23 +5673,6 @@ fn local_author(author_json: Option<&str>) -> Result<Option<AgentAuthorV1>, Sync
         on_behalf_of: Some(required("onBehalfOf")?),
         agent_run_id,
     }))
-}
-
-fn local_replicated_moment_origin(origin: &str) -> Result<&str, SyncError> {
-    match origin {
-        "api" | "local-file" | "restore" | "sync" | "unknown" => Ok(origin),
-        "capture" | "ydoc" => Ok("local-file"),
-        _ => Err(SyncError::InvalidInput {
-            reason: "conflict.resolve metadata origin is invalid",
-        }),
-    }
-}
-
-pub(crate) fn map_local_domain_error(error: dohc_engine_domain::DomainError) -> SyncError {
-    match error {
-        dohc_engine_domain::DomainError::Storage(storage) => SyncError::Storage(storage),
-        other => SyncError::Storage(StorageError::corrupt_public(other)),
-    }
 }
 
 fn map_local_collab_error(error: dohc_engine_collab::CollabError) -> SyncError {
