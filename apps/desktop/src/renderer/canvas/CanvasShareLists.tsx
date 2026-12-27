@@ -17,7 +17,7 @@ import { OperationPicker, shareableOperations } from "../CollectionPermissionsDi
 import { RetryRow, SecondaryButton, SectionLabel } from "../ui/controls";
 import { useWorkspaceQuery } from "../workspace/useWorkspaceQuery";
 import { useWorkspaceSession } from "../workspace/workspaceSession";
-import { basenameOf, dirnameOf, isDatasetDescriptor } from "../path";
+import { basenameOf, dirnameOf } from "../path";
 import {
   activityMovesSources,
   markerId,
@@ -83,7 +83,12 @@ export function useCanvasShareLists(workspaceId: string, canvasId: string | null
           paths.set(source.datasetId, source.path);
       const read = await Promise.allSettled(
         [...paths].map(async ([datasetId, datasetPath]) => {
-          const result = await bridge().dataset({ workspaceId, datasetPath, action: "describe" });
+          const result = await bridge().dataset({
+            workspaceId,
+            datasetPath,
+            action: "describe",
+            includeArchived: true,
+          });
           if (result.kind !== "description" || result.dataset.datasetId !== datasetId)
             throw Error("This list moved.");
           return result.dataset as DatasetDescription;
@@ -114,17 +119,10 @@ export function useCanvasShareLists(workspaceId: string, canvasId: string | null
       for (const { path } of listing?.files ?? []) {
         if (!path.toLowerCase().startsWith(prefix)) continue;
         const normalized = pathCollisionKey(path);
-        if (isDatasetDescriptor(normalized) || normalized.endsWith("/collection.yaml"))
-          listFolders.add(dirnameOf(normalized));
+        if (LIST_DEFINITION.test(normalized)) listFolders.add(dirnameOf(normalized));
       }
-      const collections = policy
-        ? documentLists(
-            [...placed],
-            (listing?.files ?? [])
-              .map((file) => file.path)
-              .filter((path) => policy(path).visibility !== "hidden"),
-          )
-        : [];
+      const collections =
+        listing && policy ? documentLists([...placed], listing.files, policy) : [];
       // A list's own widget has its own section.
       const files = [...sources].flatMap(([reference, source]) =>
         source.kind === "file" && !LIST_DEFINITION.test(source.path)
@@ -198,7 +196,7 @@ export function useCanvasShareLists(workspaceId: string, canvasId: string | null
       if (!activityAffectsFiles(event)) return;
       if (
         layoutChanged ||
-        event.paths?.some((p) => isDatasetDescriptor(p) || p.endsWith("/collection.yaml")) ||
+        event.paths?.some((path) => LIST_DEFINITION.test(path)) ||
         activityMovesSources(event, sources ?? new Map(), bridge().platform)
       )
         void retry();
@@ -215,9 +213,7 @@ export function useCanvasShareLists(workspaceId: string, canvasId: string | null
     retry,
     /** The lists are being read, as again after a refusal. */
     pending: query.pending,
-    /** The Room's wire id, null while it has none, undefined before the first read. */
-    room: room.value?.wire,
-    /** Changes with each read of the Room that answers. */
+    /** Each answer replaces this object. The wire is null while the Room has none. */
     roomRead: room.value,
     roomFailed: room.error !== null,
     retryRoom: (): void => void reread(),
@@ -238,14 +234,19 @@ export function useCanvasShareLists(workspaceId: string, canvasId: string | null
 }
 
 /** The lists in `folders` that `files` hold, each with the records a share would bring. */
-export function documentLists(folders: readonly string[], files: readonly string[]) {
+function documentLists(
+  folders: readonly string[],
+  files: readonly { path: string }[],
+  policy: ReturnType<typeof prepareVisibilityPolicy>,
+) {
   const records = new Map<string, string[]>();
   const defined = new Set<string>();
   const automated = new Set<string>();
-  for (const path of files) {
+  for (const { path } of files) {
+    // A shared edit can trigger an automation even if its file stays private.
     if (basenameOf(path) === "automations.yaml") automated.add(dirnameOf(path));
     const folder = sharedCollectionOf(folders, path);
-    if (folder === null) continue;
+    if (folder === null || policy(path).visibility === "hidden") continue;
     if (basenameOf(path) === SHARED_COLLECTION_DEFINITION) defined.add(folder);
     else {
       const names = records.get(folder);

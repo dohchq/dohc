@@ -181,7 +181,7 @@ function widgetRows(
             : "selected actions only";
       extra.push({
         name: dataset.name + " · " + table.name,
-        detail: dataset.archived ? "Archived · unavailable" : placement + " · " + access,
+        detail: placement + " · " + access,
       });
     }
   }
