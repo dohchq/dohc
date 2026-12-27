@@ -15,8 +15,7 @@ import { createDeviceControl } from "./deviceControl.js";
 import { openSyncRelayStorage } from "./storage.js";
 
 // Pongs cross real sockets that a loaded gate host can stall past 500 ms, which
-// would close a host these tests expect to stay open. Only the silent-peer test
-// waits for the heartbeat to expire, so only it shortens the bound.
+// would close a host these tests expect to stay open.
 const limits: DeviceControlLimits = {
   maxConnections: 4,
   maxHeaderBytes: 8192,
@@ -62,10 +61,9 @@ async function setup(overrides: Partial<DeviceControlLimits> = {}) {
     storage.close();
     await rm(directory, { recursive: true, force: true });
   });
-  function connect(input = credential, headers: Record<string, string> = {}, autoPong = true) {
+  function connect(input = credential, headers: Record<string, string> = {}) {
     const ws = new WebSocket(`ws://127.0.0.1:${port}/api/device-control`, DEVICE_CONTROL_PROTOCOL, {
       perMessageDeflate: false,
-      autoPong,
       headers: {
         host: "relay.test",
         "x-dohc-relay-exchange-key": exchangeKey,
