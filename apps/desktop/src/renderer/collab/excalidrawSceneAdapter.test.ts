@@ -34,17 +34,6 @@ function image(version: number, nonce: number) {
   };
 }
 
-const bindings = new WeakMap<Y.Doc, ExcalidrawSceneBinding>();
-
-function bindingFor(doc: Y.Doc): ExcalidrawSceneBinding {
-  let binding = bindings.get(doc);
-  if (!binding) {
-    binding = new ExcalidrawSceneBinding(doc);
-    bindings.set(doc, binding);
-  }
-  return binding;
-}
-
 describe("Excalidraw scene adapter", () => {
   it("keeps restore-unsafe remote revisions away from the canvas", () => {
     const doc = new Y.Doc();
@@ -86,7 +75,7 @@ describe("Excalidraw scene adapter", () => {
 
   it("keeps an element that waits out of the document until it no longer does", () => {
     const doc = new Y.Doc();
-    const binding = bindingFor(doc);
+    const binding = new ExcalidrawSceneBinding(doc);
     const change = { elements: [rectangle(1, 1, 1), image(1, 2)], appState: {} };
     expect(binding.apply({ ...change, waits: (element) => element.type === "image" })).toEqual({
       changed: true,

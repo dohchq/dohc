@@ -114,7 +114,6 @@ function rectangle(version: number, nonce: number, x: number) {
 }
 
 function trackedPresenceTransport() {
-  let pollCalls = 0;
   let leaveCalls = 0;
   const activePolls = new Set<AbortSignal>();
   const transport: PresenceTransport = {
@@ -125,7 +124,6 @@ function trackedPresenceTransport() {
       leaveCalls += 1;
     },
     poll: ({ signal }) => {
-      pollCalls += 1;
       activePolls.add(signal);
       return new Promise((resolve) => {
         signal.addEventListener(
@@ -142,7 +140,6 @@ function trackedPresenceTransport() {
   return {
     transport,
     activePolls: () => activePolls.size,
-    pollCalls: () => pollCalls,
     leaveCalls: () => leaveCalls,
   };
 }

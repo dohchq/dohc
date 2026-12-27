@@ -9,7 +9,7 @@ import { hasPendingEditorDrafts, settlePendingEditorDrafts } from "../pendingEdi
 import { CanvasInk } from "./CanvasInkLayer";
 import { CanvasVisible } from "../ui/CanvasTopLayer";
 import { inkPath } from "../../canvasFolder";
-import { liveInk } from "./canvasInk";
+import { liveInk, revise } from "./canvasInk";
 import { ArrowEnds } from "./drawingScene";
 import { arrowMark, mark } from "./drawingScene.fixture";
 import type { DrawingEditorHandle, DrawingEditorProps } from "./DrawingEditor";
@@ -87,7 +87,7 @@ vi.mock("../collab/useEngineDoc", () => ({
     saveError: null,
     saveState: {},
     deletedWhileEditing: false,
-    readArtifactAsset: vi.fn(),
+    readArtifactAsset: vi.fn().mockRejectedValue(new Error("Missing image")),
     addImage: async () => ({ status: "unavailable" }),
     flushPendingLocalUpdates: async () => {},
   }),
@@ -188,6 +188,41 @@ const drawn = (id: string) =>
   drawing.picture.mock.calls
     .flatMap(([elements]) => elements as ElementSnapshot[])
     .findLast((e) => e.id === id)!;
+
+it("clears a missing image warning only when the last copy leaves the drawing", async () => {
+  const scene = ink();
+  const asset = {
+    id: "picture",
+    mimeType: "image/png",
+    created: 1,
+    ref: "assets/picture.png",
+    sha256: "a".repeat(64),
+  };
+  scene.addAsset(asset);
+  const first = mark("image", { fileId: asset.id, status: "saved" });
+  const second = mark("image", { fileId: asset.id, status: "saved", x: 80 });
+  scene.write([first, second]);
+  render(<Stage placements={[]} active canAsk />);
+  const message = "An image couldn’t load.";
+  await screen.findByText(message);
+  const ask = screen.getByRole("button", { name: "Ask in Room" });
+  expect(ask).toHaveProperty("disabled", true);
+  act(() => {
+    ink().write([revise({ ...first, isDeleted: true })]);
+  });
+  expect(screen.getByText(message)).toBeTruthy();
+  const removed = revise({ ...second, isDeleted: true });
+  act(() => {
+    ink().write([removed]);
+  });
+  expect(screen.queryByText(message)).toBeNull();
+  expect(ask).toHaveProperty("disabled", false);
+  act(() => {
+    ink().write([revise(second, removed)]);
+  });
+  await screen.findByText(message);
+  expect(ask).toHaveProperty("disabled", true);
+});
 
 it("saves the departing canvas after flushing Draw even when both canvases stay mounted", async () => {
   const canvases = (first: boolean) => (
