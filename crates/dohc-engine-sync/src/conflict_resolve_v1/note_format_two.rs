@@ -72,7 +72,7 @@ pub fn convert_note_to_format_two_in_tx(
     if marker.path.as_deref().is_some_and(|stored| stored != path) {
         return Ok((NotNow("ydoc-unsettled"), None));
     }
-    let head = head_from_conflict_side(&state, 0, None)?;
+    let head = head_from_conflict_side(&state, 0)?;
     let predecessor_state_vector_sha256 =
         dohc_engine_storage::hex_sha256(&doc.encode_state_vector());
     let predecessor_delete_set_sha256 = dohc_engine_storage::hex_sha256(&doc.encode_delete_set());
