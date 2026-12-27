@@ -154,7 +154,6 @@ export type UseEngineDoc = {
   // An open lost to a delete or move interval. This is not a terminal outcome:
   // the operation can still fail, so the caller stays read-only and retries.
   removalInProgress: EngineRemovalInProgress | null;
-  artifactAssets: readonly ArtifactAssetDescriptor[];
   readArtifactAsset(descriptor: ArtifactAssetDescriptor): Promise<{
     descriptor: ArtifactAssetDescriptor;
     bytes: Uint8Array;
@@ -332,7 +331,6 @@ export function useEngineDoc(input: EngineDocInput): UseEngineDoc {
     outcome?.kind === "engine-may-hold-document" ||
     outcome?.kind === "capture-held" ||
     outcome?.kind === "engine-refused-open";
-  const artifactAssets = outcome?.kind === "bound" ? outcome.artifactAssets : [];
   const readArtifactAsset =
     outcome?.kind === "bound"
       ? outcome.readArtifactAsset
@@ -429,7 +427,6 @@ export function useEngineDoc(input: EngineDocInput): UseEngineDoc {
     retryReplacement,
     replacedDraftIds: settled?.replacedDraftIds ?? NO_DRAFT_IDS,
     removalInProgress,
-    artifactAssets,
     readArtifactAsset,
     addImage,
     flushPendingLocalUpdates,
