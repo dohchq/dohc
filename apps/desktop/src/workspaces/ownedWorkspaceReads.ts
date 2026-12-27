@@ -5,7 +5,7 @@ import {
   type OwnedWorkspaceReadPort,
   type OwnedWorkspaceSearchSource,
 } from "./ownedWorkspaceReadPort";
-import { usableShareMountRecord } from "./shareMounts";
+import { usableShareMountRecords } from "./shareMounts";
 import type { ShareViewFilesTarget } from "./shareViewFiles";
 import {
   storedShareMounts,
@@ -33,16 +33,14 @@ export function createOwnedWorkspaceReads(input: {
           },
         },
       ]
-    : mounts
-        .filter((mount) => usableShareMountRecord(mounts, mount))
-        .map((mount) => ({
-          target: {
-            kind: "mount" as const,
-            workspaceId: input.workspace.workspaceId,
-            shareId: mount.shareId,
-          },
-          prefix: `${SHARED_WITH_ME_FOLDER}/${mount.label}`,
-        }));
+    : usableShareMountRecords(mounts).map((mount) => ({
+        target: {
+          kind: "mount" as const,
+          workspaceId: input.workspace.workspaceId,
+          shareId: mount.shareId,
+        },
+        prefix: `${SHARED_WITH_ME_FOLDER}/${mount.label}`,
+      }));
 
   return createOwnedWorkspaceReadPort({
     listFiles: input.listFiles,
