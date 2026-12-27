@@ -1316,12 +1316,14 @@ export function createOutbox(options: {
           owed = damaged
             ? []
             : owed.filter((left) => !accounts.some((account) => sameAccount(left, account)));
-          await leave(damaged ? null : accounts.filter((account) => account !== null));
-          // Held until the sign-in has ended, so nothing is added for the account meanwhile, and while a failed Sign
-          // out's rows stay.
-          if (epoch !== at) return;
-          held = owed.length > 0;
-          await load();
+          try {
+            await leave(damaged ? null : accounts.filter((account) => account !== null));
+          } finally {
+            if (epoch === at) {
+              held = owed.length > 0;
+              await load();
+            }
+          }
         },
         () => {
           // Recorded whatever Sign out has started since: the queue runs each Sign out's delete in order, so none

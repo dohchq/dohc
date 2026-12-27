@@ -18,6 +18,7 @@ import {
 import { KeyboardAvoidingView } from "react-native-keyboard-controller";
 import { useSafeAreaInsets } from "react-native-safe-area-context";
 import { useHoldsLinks } from "../captureLink";
+import { confirm } from "../confirm";
 import { confirmDeleteDamaged } from "../conversation/DamagedKept";
 import { DohcMark } from "../DohcMark";
 import { ServerError } from "../server/client";
@@ -82,6 +83,7 @@ export function Connect() {
   // A Sign out's delete failed: no sign-in starts until Try again, another Sign out, finishes it.
   const deleteFailed = deletion === "failed";
   const pendingSignOut = last?.pendingSignOut ?? null;
+  const pendingServer = pendingSignOut && last?.origin ? serverName(last.origin) : null;
   const blocked = deleteFailed || pendingSignOut !== null;
   const [address, setAddress] = useState(last?.origin ?? "");
   const [phase, setPhase] = useState<Phase>({ kind: "form" });
@@ -183,7 +185,24 @@ export function Connect() {
   // kept.db can be found damaged since the person agreed, and Sign out then deletes it whole.
   async function retrySignOut() {
     if (outbox.state().status === "damaged" && !(await confirmDeleteDamaged(outbox))) return;
+    if (account.state() !== state) return;
     await account.signOut().catch(() => undefined);
+  }
+
+  async function forgetOnPhone(server: string) {
+    if (
+      !(await confirm({
+        title: accountWords.forgetOnPhoneTitle(server),
+        message: accountWords.forgetOnPhoneBody(Platform.OS === "ios"),
+        confirm: accountWords.forgetOnPhone,
+        destructive: true,
+      }))
+    )
+      return;
+    await account.forgetPendingSignOut(state);
+    const current = account.state();
+    if (current.status === "signed-out" && !current.pendingSignOut && !current.origin)
+      setAddress("");
   }
 
   function cancel() {
@@ -210,25 +229,40 @@ export function Connect() {
           ]}
         >
           <Brand />
-          {deleteFailed ? (
-            <ProblemLine
-              text={accountWords.signOutDeleteFailed}
-              onRetry={() => void retrySignOut()}
-            />
-          ) : null}
-          {pendingSignOut === "failed" && last?.origin ? (
-            <ProblemLine
-              text={accountWords.signOutUnfinished(serverName(last.origin))}
-              onRetry={() => void retrySignOut()}
-            />
-          ) : null}
           {pendingSignOut === "running" ? (
             <View style={styles.waiting} accessibilityRole="text" accessibilityLiveRegion="polite">
               <ActivityIndicator color={theme.muted} />
               <Text style={[styles.note, { color: theme.muted }]}>{accountWords.signingOut}</Text>
             </View>
+          ) : deleteFailed || pendingSignOut === "cleanup-failed" ? (
+            <ProblemLine
+              text={accountWords.signOutDeleteFailed}
+              onRetry={() => void retrySignOut()}
+            />
+          ) : pendingServer ? (
+            <View style={styles.block}>
+              <ProblemLine
+                text={
+                  pendingSignOut === "forget-failed"
+                    ? accountWords.forgetFailed
+                    : accountWords.signOutUnfinished(pendingServer)
+                }
+                onRetry={
+                  pendingSignOut === "forget-failed"
+                    ? () => void forgetOnPhone(pendingServer)
+                    : () => void retrySignOut()
+                }
+              />
+              {pendingSignOut === "failed" ? (
+                <Button
+                  quiet
+                  label={accountWords.forgetOnPhone}
+                  onPress={() => void forgetOnPhone(pendingServer)}
+                />
+              ) : null}
+            </View>
           ) : null}
-          {phase.kind === "code" ? (
+          {blocked ? null : phase.kind === "code" ? (
             <View style={styles.block}>
               <Text style={[styles.title, { color: theme.ink }]}>
                 {accountWords.signingInTo(phase.server)}
@@ -275,20 +309,16 @@ export function Connect() {
                   onRetry={() => void account.retryForget()}
                 />
               ) : null}
-              {!blocked ? (
-                <View style={styles.intro}>
-                  <Text
-                    accessibilityRole="header"
-                    dynamicTypeRamp="title1"
-                    style={[styles.heading, { color: theme.ink }]}
-                  >
-                    {accountWords.connectPhone}
-                  </Text>
-                  <Text style={[styles.body, { color: theme.muted }]}>
-                    {accountWords.sameServer}
-                  </Text>
-                </View>
-              ) : null}
+              <View style={styles.intro}>
+                <Text
+                  accessibilityRole="header"
+                  dynamicTypeRamp="title1"
+                  style={[styles.heading, { color: theme.ink }]}
+                >
+                  {accountWords.connectPhone}
+                </Text>
+                <Text style={[styles.body, { color: theme.muted }]}>{accountWords.sameServer}</Text>
+              </View>
               <Text style={[styles.label, { color: theme.muted }]}>
                 {accountWords.serverAddress}
               </Text>
@@ -312,7 +342,7 @@ export function Connect() {
                     );
                   }}
                   onSubmitEditing={() => void connect()}
-                  editable={!busy && !blocked}
+                  editable={!busy}
                   placeholder={accountWords.serverAddressExample}
                   placeholderTextColor={theme.subtle}
                   autoCapitalize="none"
@@ -325,7 +355,7 @@ export function Connect() {
                   style={[
                     styles.input,
                     {
-                      color: busy || blocked ? theme.muted : theme.ink,
+                      color: busy ? theme.muted : theme.ink,
                       backgroundColor: theme.field,
                       borderColor,
                     },
@@ -353,29 +383,24 @@ export function Connect() {
               <Button
                 label={accountWords.connectServer}
                 busy={busy ? accountWords.connecting : undefined}
-                disabled={blocked}
                 onPress={() => void connect()}
               />
               {busy ? <Button label={confirmWords.cancel} quiet onPress={cancel} /> : null}
-              {!blocked ? (
-                <>
-                  <View style={[styles.scan, { borderColor: theme.line, opacity: busy ? 0.5 : 1 }]}>
-                    <Button
-                      quiet
-                      label={accountWords.scanCode}
-                      icon={<ScanQrCode size={21} color={theme.ink} strokeWidth={1.9} />}
-                      disabled={busy}
-                      onPress={() => {
-                        field.current?.blur();
-                        setScan((current) => ({ open: true, session: current.session + 1 }));
-                      }}
-                    />
-                  </View>
-                  <Text style={[styles.hint, { color: theme.muted }]}>
-                    {accountWords.scanOnComputer}
-                  </Text>
-                </>
-              ) : null}
+              <View style={[styles.scan, { borderColor: theme.line, opacity: busy ? 0.5 : 1 }]}>
+                <Button
+                  quiet
+                  label={accountWords.scanCode}
+                  icon={<ScanQrCode size={21} color={theme.ink} strokeWidth={1.9} />}
+                  disabled={busy}
+                  onPress={() => {
+                    field.current?.blur();
+                    setScan((current) => ({ open: true, session: current.session + 1 }));
+                  }}
+                />
+              </View>
+              <Text style={[styles.hint, { color: theme.muted }]}>
+                {accountWords.scanOnComputer}
+              </Text>
             </View>
           )}
         </ScrollView>
