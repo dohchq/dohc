@@ -263,7 +263,7 @@ describe("sample canvas launch", () => {
           openList: vi.fn(),
           documentCollections: () => null,
           apps: null,
-          lists: false,
+          collections: null,
         },
         () => {},
       );

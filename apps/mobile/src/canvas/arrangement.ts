@@ -247,6 +247,8 @@ export function widgetKey(source: CanvasSource | WorkDestination) {
   if (source?.kind === "room") return "room";
   if (source?.kind === "file") return "file:" + source.objectId;
   if (source?.kind === "app") return "app:" + source.appRoot;
+  if (source?.kind === "record" || (source?.kind === "table" && source.recordId !== undefined))
+    return JSON.stringify([source.datasetId, source.tableId, source.recordId]);
   if (source?.kind === "collection" || source?.kind === "table")
     return JSON.stringify([source.datasetId, source.tableId]);
 }
