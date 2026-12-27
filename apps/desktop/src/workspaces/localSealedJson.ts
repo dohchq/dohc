@@ -34,9 +34,21 @@ export function sealJson(cipher: TokenCipher, aad: readonly string[], value: unk
   };
 }
 
+export class SealedKeyUnavailableError extends Error {
+  constructor() {
+    super("dohc couldn't open the saved key. Check this computer's keychain and try again.");
+  }
+}
+
 /** Throws when the data was changed, sealed for other `aad`, or its key can't be opened. */
 export function openJson(cipher: TokenCipher, aad: readonly string[], sealed: SealedJson): unknown {
-  const key = Buffer.from(cipher.decrypt(sealed.key), "base64");
+  let encodedKey: string;
+  try {
+    encodedKey = cipher.decrypt(sealed.key);
+  } catch {
+    throw new SealedKeyUnavailableError();
+  }
+  const key = Buffer.from(encodedKey, "base64");
   const nonce = Buffer.from(sealed.nonce, "base64");
   const data = Buffer.from(sealed.data, "base64");
   if (key.length !== KEY_BYTES || nonce.length !== NONCE_BYTES || data.length <= TAG_BYTES) {
