@@ -1,6 +1,6 @@
-import { LIVE_FRAME_DECLARED_SUBMIT_MAX_BYTES } from "@dohc/live-session-contract/live-frame";
 import { resolve } from "node:path";
 import { afterEach, expect, it, vi } from "vitest";
+import { fakeDesktopOwnerConfig } from "../testing/fakeOwnerLive";
 import { type EngineClient } from "@dohc/workspace-engine-client/daemon";
 import { OwnerKnownRefusals } from "@dohc/workspace-engine-client/owner-ydoc-drainer";
 import type { OwnerYDocFrameDeliveryOptions } from "./ownerYDocFrameDelivery";
@@ -12,7 +12,6 @@ const mock = vi.hoisted(() => ({
   drain: vi.fn(),
   dispose: vi.fn(),
   authority: vi.fn(),
-  synchronized: false,
 }));
 vi.mock("./ownerYDocFrameDelivery", () => ({
   OwnerYDocFrameDelivery: class {
@@ -21,9 +20,6 @@ vi.mock("./ownerYDocFrameDelivery", () => ({
     }
     dispose = mock.dispose;
     freshOwnerAuthority = mock.authority;
-    get synchronized() {
-      return mock.synchronized;
-    }
   },
 }));
 vi.mock("./ownerYDocOutbox", () => ({
@@ -32,41 +28,13 @@ vi.mock("./ownerYDocOutbox", () => ({
     dispose() {}
   },
 }));
-const binding = {
-  workspaceId: "workspace",
-  mainVersionId: "main",
-  objectId: "object",
-  lineageClaimId: "a".repeat(64),
-  currentPath: "a.md",
-  selectorPaths: ["a.md"],
-  restoreFenceGeneration: 1,
-};
-const config = parseDesktopOwnerDeliveryConfig({
-  version: 1,
-  nativeConfigPath: resolve("native.json"),
-  nativeClient: { aggregateBytes: 100_000_000, maxUploads: 2 },
-  relayUrl: "https://relay.example.test",
-  frames: {
-    receive: {
-      maxFrameBytes: LIVE_FRAME_DECLARED_SUBMIT_MAX_BYTES,
-      maxStateVectorBytes: 1024,
-      maxUpdateBytes: 4096,
-      maxSyncBytes: 4096,
-    },
-    maxQueuedBytes: 4096,
-    maxQueuedFrames: 32,
-    maxControlBytes: 4096,
-    maxControlFrames: 8,
-    maxAssemblyBytes: 4096,
-  },
-  attemptTimeoutMs: 5000,
-  retryDelayMs: 1000,
-  documents: [{ binding, relayDatabaseNamespace: "namespace" }],
-});
+
+const input = fakeDesktopOwnerConfig(resolve("native.json"));
+const binding = input.documents[0]!.binding;
+const config = parseDesktopOwnerDeliveryConfig(input);
+
 afterEach(() => {
   vi.clearAllMocks();
-  vi.useRealTimers();
-  mock.synchronized = false;
 });
 
 it("advances only from captured native positions and puts room rows on the owner's screen", async () => {
