@@ -83,3 +83,18 @@ describe("live-editing refusals", () => {
     );
   });
 });
+
+it("offers a retry before suggesting a key restore when History cannot read or create the key", () => {
+  const { result } = renderHook(() => useShellError("ws-a"));
+  const retry = vi.fn();
+  act(() => result.current.reportSecretKeyUnavailable("key-corrupt", retry));
+
+  const notice = result.current.shellErrors[0]!;
+  expect(notice.message).toContain("read or create the workspace secret key");
+  expect(notice.message).toContain("Check free space and folder permissions, then try again.");
+  expect(notice.message).toContain("If the file is damaged, restore .dohc/engine/secret.key");
+  expect(notice.retry).toBe(retry);
+
+  act(() => result.current.reportSecretKeyUnavailable(null, retry));
+  expect(result.current.shellErrors).toHaveLength(0);
+});
