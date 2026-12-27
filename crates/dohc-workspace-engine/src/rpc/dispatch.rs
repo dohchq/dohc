@@ -8,14 +8,28 @@ use crate::rpc::workspace::WorkspaceOpenMode;
 use dohc_engine_files::floor::path_collision_key;
 use dohc_engine_protocol::error::ErrorCode;
 use dohc_engine_protocol::error::WireError;
+use dohc_engine_protocol::transport::BlobEgress;
 use dohc_engine_protocol::transport::RequestContext;
 use dohc_engine_protocol::transport::ServiceResponse;
 use dohc_engine_protocol::wire::Request;
+use dohc_engine_protocol::wire::RequestId;
 use dohc_engine_protocol::wire::Response;
 use dohc_engine_protocol::wire::WorkspaceHandle;
 use dohc_engine_runtime::LifecycleState;
 use serde_json::Value;
 use serde_json::json;
+
+fn response_with_blob(
+    id: RequestId,
+    result: Value,
+    blob_egress: Option<BlobEgress>,
+) -> ServiceResponse {
+    ServiceResponse {
+        output_guard: None,
+        response: Response { id, result },
+        blob_egress,
+    }
+}
 
 fn method_requires_initial_capture_ready(method: &str) -> bool {
     (method.starts_with("sync.")
@@ -367,11 +381,7 @@ impl EngineService {
             let result = self
                 .owner_ydoc_stop(&ctx, request.workspace, request.params, action)
                 .await?;
-            return Ok(ServiceResponse {
-                response: Response { id, result },
-                blob_egress: None,
-                output_guard: None,
-            });
+            return Ok(ServiceResponse::response(Response { id, result }));
         }
         if request.method == "replica.frontiers" {
             if request.params != serde_json::json!({}) {
@@ -422,11 +432,7 @@ impl EngineService {
             let (result, blob_egress) = self
                 .versioned_binary_read_blob(&ctx, request.workspace, request.params, id)
                 .await?;
-            return Ok(ServiceResponse {
-                output_guard: None,
-                response: Response { id, result },
-                blob_egress,
-            });
+            return Ok(response_with_blob(id, result, blob_egress));
         }
         if request.method == "sync.heldDocument" {
             return Box::pin(self.sync_held_document(&ctx, request.workspace, request.params, id))
@@ -436,11 +442,7 @@ impl EngineService {
             let (result, blob_egress) = self
                 .versioned_text_read_blob(&ctx, request.workspace, request.params, id)
                 .await?;
-            return Ok(ServiceResponse {
-                output_guard: None,
-                response: Response { id, result },
-                blob_egress,
-            });
+            return Ok(response_with_blob(id, result, blob_egress));
         }
         if request.method == "liveApplication.captureOwnerActivation" {
             return self.capture_owner_activation(ctx, request).await;
@@ -452,51 +454,31 @@ impl EngineService {
             let (result, blob_egress) = self
                 .ydoc_open(&ctx, request.workspace, request.params, id)
                 .await?;
-            return Ok(ServiceResponse {
-                output_guard: None,
-                response: Response { id, result },
-                blob_egress: Some(blob_egress),
-            });
+            return Ok(response_with_blob(id, result, Some(blob_egress)));
         }
         if request.method == "ydoc.resync" {
             let (result, blob_egress) = self
                 .ydoc_resync(&ctx, request.workspace, request.params, id)
                 .await?;
-            return Ok(ServiceResponse {
-                output_guard: None,
-                response: Response { id, result },
-                blob_egress: Some(blob_egress),
-            });
+            return Ok(response_with_blob(id, result, Some(blob_egress)));
         }
         if request.method == "collections.get" {
             let (result, blob_egress) = self
                 .collections_get(&ctx, request.workspace, request.params, id)
                 .await?;
-            return Ok(ServiceResponse {
-                output_guard: None,
-                response: Response { id, result },
-                blob_egress,
-            });
+            return Ok(response_with_blob(id, result, blob_egress));
         }
         if request.method == "collections.query" {
             let (result, blob_egress) = self
                 .collections_query(&ctx, request.workspace, request.params, id)
                 .await?;
-            return Ok(ServiceResponse {
-                output_guard: None,
-                response: Response { id, result },
-                blob_egress,
-            });
+            return Ok(response_with_blob(id, result, blob_egress));
         }
         if request.method == "collections.getRecord" {
             let (result, blob_egress) = self
                 .collections_get_record(&ctx, request.workspace, request.params, id)
                 .await?;
-            return Ok(ServiceResponse {
-                output_guard: None,
-                response: Response { id, result },
-                blob_egress,
-            });
+            return Ok(response_with_blob(id, result, blob_egress));
         }
         let result = match request.method.as_str() {
             "liveApplication.provisionOwner" => {
