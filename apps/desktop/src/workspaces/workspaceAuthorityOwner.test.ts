@@ -1,37 +1,13 @@
 import { describe, expect, it, vi } from "vitest";
 import { caseFoldDisk } from "../testing/caseFoldDisk";
+import { deferred } from "../testing/deferred";
 import { createWorkspaceAuthorityOwner } from "./workspaceAuthorityOwner";
-import { folderIdentitySync, type FolderIdentity } from "./workspaceRootIdentity";
+import { folderIdentitySync } from "./workspaceRootIdentity";
 
 interface Workspace {
   workspaceId: string;
   rootPath: string;
   label: string;
-}
-
-function testOwner(initial: Workspace | null) {
-  let workspace = initial;
-  const canonicalizeRoot = vi.fn((rootPath: string) => `real:${rootPath}`);
-  const disposed: symbol[] = [];
-  const owner = createWorkspaceAuthorityOwner({
-    findWorkspace: () => workspace,
-    canonicalizeRoot,
-    createState: (binding) => ({
-      binding: binding.attachmentId,
-      values: [] as string[],
-    }),
-    disposeState: (state) => {
-      disposed.push(state.binding);
-    },
-  });
-  return {
-    owner,
-    canonicalizeRoot,
-    disposed,
-    replace(next: Workspace | null): void {
-      workspace = next;
-    },
-  };
 }
 
 describe("workspace authority owner", () => {
@@ -48,48 +24,30 @@ describe("workspace authority owner", () => {
     });
     const lease = owner.acquire("workspace");
     const steps: string[] = [];
-    let finalizerStarted!: () => void;
-    const started = new Promise<void>((resolve) => {
-      finalizerStarted = resolve;
-    });
-    let finishRelay!: () => void;
-    const relay = new Promise<void>((resolve) => {
-      finishRelay = resolve;
-    });
-    let folderResetStarted!: () => void;
-    const folderStarted = new Promise<void>((resolve) => {
-      folderResetStarted = resolve;
-    });
-    let finishFolderReset!: () => void;
-    const folderReset = new Promise<void>((resolve) => {
-      finishFolderReset = resolve;
-    });
-    let bindingRemoved!: () => void;
-    const removed = new Promise<void>((resolve) => {
-      bindingRemoved = resolve;
-    });
-    let finishRemoval!: () => void;
-    const removalFinished = new Promise<void>((resolve) => {
-      finishRemoval = resolve;
-    });
+    const finalizerStarted = deferred();
+    const relayFinished = deferred();
+    const folderResetStarted = deferred();
+    const folderResetFinished = deferred();
+    const bindingRemoved = deferred();
+    const removalFinished = deferred();
     const retiring = owner.retireBinding(lease.binding, {
       finalize: async () => {
         steps.push("relay-close");
-        finalizerStarted();
-        await relay;
+        finalizerStarted.resolve();
+        await relayFinished.promise;
         steps.push("folder-reset");
-        folderResetStarted();
-        await folderReset;
+        folderResetStarted.resolve();
+        await folderResetFinished.promise;
       },
       removeBinding: async () => {
         steps.push("remove-binding");
         workspace = null;
-        bindingRemoved();
-        await removalFinished;
+        bindingRemoved.resolve();
+        await removalFinished.promise;
       },
     });
     lease.release();
-    await started;
+    await finalizerStarted.promise;
 
     const replacement = {
       workspaceId: "workspace",
@@ -110,16 +68,16 @@ describe("workspace authority owner", () => {
     expect(workspace?.label).toBe("old");
     expect(steps).toEqual(["relay-close"]);
 
-    finishRelay();
-    await folderStarted;
+    relayFinished.resolve();
+    await folderResetStarted.promise;
     expect(workspace?.label).toBe("old");
     expect(() => owner.registerBinding(replacement, { persist, rollback })).toThrow(
       "This workspace was closed. Open it again.",
     );
     expect(steps).toEqual(["relay-close", "folder-reset"]);
 
-    finishFolderReset();
-    await removed;
+    folderResetFinished.resolve();
+    await bindingRemoved.promise;
     expect(workspace).toBeNull();
     expect(() => owner.registerBinding(replacement, { persist, rollback })).toThrow(
       "This workspace was closed. Open it again.",
@@ -127,7 +85,7 @@ describe("workspace authority owner", () => {
     expect(persist).not.toHaveBeenCalled();
     expect(steps).toEqual(["relay-close", "folder-reset", "remove-binding"]);
 
-    finishRemoval();
+    removalFinished.resolve();
     await retiring;
     expect(workspace).toBeNull();
     const next = owner.registerBinding(replacement, { persist, rollback });
@@ -141,38 +99,31 @@ describe("workspace authority owner", () => {
       rootPath: "existing-root",
       label: "existing",
     };
-    const test = testOwner(existing);
+    const owner = createWorkspaceAuthorityOwner({
+      findWorkspace: () => existing,
+      canonicalizeRoot: (rootPath) => `real:${rootPath}`,
+      createState: () => ({}),
+    });
     const persist = vi.fn();
     const rollback = vi.fn();
 
     expect(() =>
-      test.owner.registerBinding(
-        { ...existing, rootPath: "replacement-root" },
-        { persist, rollback },
-      ),
+      owner.registerBinding({ ...existing, rootPath: "replacement-root" }, { persist, rollback }),
     ).toThrow("already registered");
     expect(persist).not.toHaveBeenCalled();
     expect(rollback).not.toHaveBeenCalled();
-    const lease = test.owner.acquire("workspace");
+    const lease = owner.acquire("workspace");
     expect(lease.binding.registeredRootPath).toBe("existing-root");
     lease.release();
   });
 });
 
 describe("workspace authority owner on a Linux folder that ignores capitals", () => {
-  // /home ignores capitals and /srv tells them apart. canonicalizeRoot keeps
-  // the capitals it gets, as Linux realpath does.
-  const disk = caseFoldDisk(
-    {
-      "/home/sam/Notes/a.md": "file",
-      "/srv/Notes/a.md": "file",
-      "/srv/notes/a.md": "file",
-    },
-    { foldsCase: (folder) => folder === "/home" || folder.startsWith("/home/") },
-  );
-
-  function linuxOwner(knowsInodes = true) {
-    const probe = { knows: knowsInodes, replacedBy: null as FolderIdentity | null };
+  it("gives two spellings of one folder one owner", async () => {
+    const disk = caseFoldDisk(
+      { "/home/sam/Notes": "folder" },
+      { foldsCase: (folder) => folder === "/home" || folder.startsWith("/home/") },
+    );
     const registry = new Map<string, Workspace>();
     const owner = createWorkspaceAuthorityOwner({
       findWorkspace: (workspaceId) => registry.get(workspaceId) ?? null,
@@ -181,18 +132,12 @@ describe("workspace authority owner on a Linux folder that ignores capitals", ()
         if (real === null) throw new Error(`ENOENT: ${rootPath}`);
         return real;
       },
-      rootIdentity: (rootPath) =>
-        probe.replacedBy ?? (probe.knows ? folderIdentitySync(rootPath, disk.stat) : null),
+      rootIdentity: (rootPath) => folderIdentitySync(rootPath, disk.stat),
       createState: () => ({}),
     });
     const add = (workspaceId: string, rootPath: string) => {
       registry.set(workspaceId, { workspaceId, rootPath, label: workspaceId });
     };
-    return { owner, registry, add, probe };
-  }
-
-  it("gives two spellings of one folder one owner", async () => {
-    const { owner, add } = linuxOwner();
     add("first", "/home/sam/Notes");
     const first = owner.acquire("first");
     add("second", "/home/sam/notes");
