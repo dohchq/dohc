@@ -573,6 +573,7 @@ impl Weight {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::ydoc::body_sequence::tests::opened;
 
     const WRITTEN_NOTES: &str = include_str!(
         "../../../../packages/ydoc-projection/src/fixtures/body-sequence-written.json"
@@ -593,15 +594,6 @@ mod tests {
 
     fn written_notes() -> Vec<WrittenNote> {
         serde_json::from_str(WRITTEN_NOTES).expect("the written notes parse")
-    }
-
-    fn opened(update: &str) -> Ydoc {
-        let doc = Ydoc::wire();
-        let update = base64::engine::general_purpose::STANDARD
-            .decode(update)
-            .expect("the note's update is base64");
-        doc.apply(&update).expect("the note's update applies");
-        doc
     }
 
     fn read(doc: &Ydoc) -> Vec<MarkdownNode> {
