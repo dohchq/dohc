@@ -52,14 +52,6 @@ afterEach(() => {
   return closeTestStorages();
 });
 
-function deferred() {
-  let resolve!: () => void;
-  const promise = new Promise<void>((done) => {
-    resolve = done;
-  });
-  return { promise, resolve };
-}
-
 function appendOwnerOps(storage: SyncRelayStorage, originId: string, ops: ChatOp[]) {
   storage.appendLogBatch({
     workspaceId,
@@ -189,7 +181,7 @@ function retune(f: Fixture, grantId: string, access: string, shareId = f.shareId
 
 async function parkFollow(f: Fixture, capability: string) {
   const latest = (await json(await readChat(f, capability, history))).nextCursor;
-  const entered = deferred(),
+  const entered = Promise.withResolvers<void>(),
     wait = f.activity.wait.bind(f.activity);
   const spy = vi.spyOn(f.activity, "wait").mockImplementation((group, actor, options) => {
     const pending = wait(group, actor, options);

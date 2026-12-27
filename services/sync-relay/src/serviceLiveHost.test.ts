@@ -145,14 +145,6 @@ function clientFrom(options: { env: Record<string, string> }) {
   return { client, config, nativePath };
 }
 
-function deferred<T>() {
-  let resolve!: (value: T) => void;
-  const promise = new Promise<T>((done) => {
-    resolve = done;
-  });
-  return { promise, resolve };
-}
-
 const hostedPass = () => ({
   fetched: 0,
   applied: 0,
@@ -487,8 +479,8 @@ async function completedServiceOwner(
   let parked:
     | {
         method: string;
-        entered: ReturnType<typeof deferred<void>>;
-        release: ReturnType<typeof deferred<void>>;
+        entered: PromiseWithResolvers<void>;
+        release: PromiseWithResolvers<void>;
       }
     | undefined;
   const requestListeners = new Set<(method: string) => void>();
@@ -1170,7 +1162,11 @@ async function completedServiceOwner(
         ),
       ),
     park(method: string) {
-      parked = { method, entered: deferred<void>(), release: deferred<void>() };
+      parked = {
+        method,
+        entered: Promise.withResolvers<void>(),
+        release: Promise.withResolvers<void>(),
+      };
       return parked;
     },
   };

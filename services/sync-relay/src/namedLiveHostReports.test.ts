@@ -11,14 +11,6 @@ afterEach(async () => {
 
 const allow = () => undefined;
 
-function deferred<T>() {
-  let resolve!: (value: T) => void;
-  const promise = new Promise<T>((done) => {
-    resolve = done;
-  });
-  return { promise, resolve };
-}
-
 function nativeHost(
   change: Partial<Pick<NamedFrameNativeHost, "binding">> = {},
 ): NamedFrameNativeHost {
@@ -84,7 +76,7 @@ it.each(Object.keys(changedDuringCapture))(
   "rechecks durable standing after capture: %s",
   async (name) => {
     const f = await setup();
-    const pending = deferred<NamedFrameNativeHost>();
+    const pending = Promise.withResolvers<NamedFrameNativeHost>();
     f.captureNative.mockReturnValueOnce(pending.promise);
     const attempt = f.reports.currentBinding(scope, binding.objectId);
     changedDuringCapture[name]!(f);

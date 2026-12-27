@@ -2,15 +2,6 @@ import { expect, it, vi } from "vitest";
 import { OwnerOutboxWake } from "./ownerOutboxWake.js";
 import type { LiveHostRegistration } from "./liveHostRegistration.js";
 
-function deferred<T>() {
-  let resolve!: (value: T) => void;
-  return {
-    promise: new Promise<T>((done) => {
-      resolve = done;
-    }),
-    resolve: (value: T) => resolve(value),
-  };
-}
 function registration(id = 1) {
   const lifetime = new AbortController();
   return {
@@ -33,9 +24,9 @@ function registration(id = 1) {
 
 it("runs settlement without another edit and retains both wakes received during that settlement", async () => {
   const r = registration(),
-    entered = deferred<void>(),
-    release = deferred<boolean>(),
-    finished = deferred<void>();
+    entered = Promise.withResolvers<void>(),
+    release = Promise.withResolvers<boolean>(),
+    finished = Promise.withResolvers<void>();
   const calls: string[] = [],
     onError = vi.fn();
   const disposed = vi.spyOn(r.lifetime.signal, "removeEventListener");
