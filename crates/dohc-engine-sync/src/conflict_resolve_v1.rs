@@ -5748,72 +5748,25 @@ mod tests {
     fn content_conflict_store(
         current_text: &str,
         incoming_text: &str,
-        predecessor_update: Option<&[u8]>,
-        content_kind: ContentKind,
     ) -> (ScratchDir, EngineStore, DocKey) {
-        let path = if content_kind == ContentKind::Scene {
-            "drawing.excalidraw"
-        } else {
-            "doc.md"
-        };
-        let (object_id, peer_object_id, conflict_id) = if content_kind == ContentKind::Scene {
-            ("drawing-object", "peer-drawing-object", "scene-conflict")
-        } else {
-            (
-                "document-object",
-                "peer-document-object",
-                "document-conflict",
-            )
-        };
-        let scratch = ScratchDir::new().expect("scratch");
-        let mut store = EngineStore::open(
-            &dohc_engine_testkit::engine_db_path(&scratch).expect("db path"),
-            1_000,
-        )
-        .expect("store");
-        VersionedTextStore::new(&mut store)
-            .ensure_main_version("ws", "main", 1_000, &NoFaults)
-            .expect("workspace");
-        let current = VersionedTextStore::new(&mut store)
-            .write_text(
-                &WriteText {
-                    workspace_id: "ws".to_owned(),
-                    version_id: "main".to_owned(),
-                    object_id: object_id.to_owned(),
-                    path: path.to_owned(),
-                    text: current_text.to_owned(),
-                    moment_id: "moment-current".to_owned(),
-                    metadata_origin: "sync".to_owned(),
-                    metadata_summary: None,
-                    metadata_correlation_id: None,
-                    author_json: None,
-                    now_ms: 10,
-                    request_id: None,
-                },
-                &NoFaults,
-            )
-            .expect("current content");
+        let path = "doc.md";
+        let content_kind = ContentKind::Richdoc;
+        let (object_id, peer_object_id, conflict_id) = (
+            "document-object",
+            "peer-document-object",
+            "document-conflict",
+        );
+        let (scratch, mut store, current) =
+            store_with_doc(object_id, path, current_text, "moment-current");
         let key = DocKey::new("ws", "main", object_id).expect("content key");
-        let imported_update = predecessor_update.is_none().then(|| {
-            if content_kind == ContentKind::Scene {
-                dohc_engine_collab::import_portable_scene(current_text)
-                    .expect("import current content")
-                    .initial_update
-            } else {
-                let doc = dohc_engine_collab::Ydoc::wire();
-                doc.rewrite_content_to_markdown(content_kind, current_text)
-                    .expect("import current text");
-                doc.encode_full_state()
-            }
-        });
-        let initial_update = predecessor_update
-            .or(imported_update.as_deref())
-            .expect("one predecessor source");
+        let doc = dohc_engine_collab::Ydoc::wire();
+        doc.rewrite_content_to_markdown(content_kind, current_text)
+            .expect("import current text");
         dohc_engine_collab::claim_base(
             &mut store,
             &key,
             content_kind,
-            initial_update,
+            &doc.encode_full_state(),
             &NoFaults,
             11,
         )
@@ -5844,7 +5797,7 @@ mod tests {
             resolution: None,
             metadata: ConflictMetadata::origin("sync"),
             base: ConflictFileState::text(path, None),
-            current: ConflictFileState::text(path, Some(current.snapshot)),
+            current: ConflictFileState::text(path, Some(current)),
             incoming: ConflictFileState::text(path, Some(incoming)),
         };
         store
@@ -5871,65 +5824,41 @@ mod tests {
         object_id: &str,
         ordinal: i64,
     ) -> BuiltConflictResolveV1 {
-        resolve_content_conflict_with_author(store, conflict_id, object_id, ordinal, None)
-    }
-
-    fn resolve_content_conflict_with_author(
-        store: &mut EngineStore,
-        conflict_id: &str,
-        object_id: &str,
-        ordinal: i64,
-        author_json: Option<String>,
-    ) -> BuiltConflictResolveV1 {
-        try_resolve_content_conflict(store, conflict_id, object_id, ordinal, author_json)
-            .expect("resolve content conflict")
-    }
-
-    fn try_resolve_content_conflict(
-        store: &mut EngineStore,
-        conflict_id: &str,
-        object_id: &str,
-        ordinal: i64,
-        author_json: Option<String>,
-    ) -> Result<BuiltConflictResolveV1, dohc_engine_domain::DomainError> {
         let input = ResolveTextConflict {
-            workspace_id: "ws".to_owned(),
             conflict_id: conflict_id.to_owned(),
-            resolution: ResolveConflictKind::ApplyIncoming,
             object_id: object_id.to_owned(),
-            write_moment_id: format!("moment-resolved-{ordinal}"),
             delete_moment_id: format!("moment-delete-unused-{ordinal}"),
-            metadata_origin: "sync".to_owned(),
-            metadata_summary: None,
-            metadata_correlation_id: None,
-            author_json,
             now_ms: ordinal,
             request_id: Some(format!("resolve-content-{ordinal}")),
-            conflict_answer_budget_bytes: usize::MAX,
+            ..text_keep_input(
+                ResolveConflictKind::ApplyIncoming,
+                &format!("moment-resolved-{ordinal}"),
+            )
         };
-        let prepare_input = input.clone();
         let built = RefCell::new(None);
-        let result = VersionedTextStore::new(store).resolve_text_conflict_with(
-            &input,
-            &NoFaults,
-            |tx, conflict, _| {
-                let prepared =
-                    prepare_local_conflict_resolve_v1_in_tx(tx, &prepare_input, conflict, false)
+        let result = VersionedTextStore::new(store)
+            .resolve_text_conflict_with(
+                &input,
+                &NoFaults,
+                |tx, conflict, _| {
+                    let prepared =
+                        prepare_local_conflict_resolve_v1_in_tx(tx, &input, conflict, false)
+                            .map_err(sync_as_domain)?;
+                    prepared
+                        .ensure_no_live_ydoc_session(&crate::NoLiveLeases)
                         .map_err(sync_as_domain)?;
-                prepared
-                    .ensure_no_live_ydoc_session(&crate::NoLiveLeases)
-                    .map_err(sync_as_domain)?;
-                Ok(prepared)
-            },
-            |tx, result, prepared| {
-                *built.borrow_mut() = Some(prepared.built.clone());
-                commit_local_conflict_resolve_v1_in_tx(tx, &prepared, result)
-                    .map(drop)
-                    .map_err(sync_as_domain)
-            },
-        )?;
+                    Ok(prepared)
+                },
+                |tx, result, prepared| {
+                    *built.borrow_mut() = Some(prepared.built.clone());
+                    commit_local_conflict_resolve_v1_in_tx(tx, &prepared, result)
+                        .map(drop)
+                        .map_err(sync_as_domain)
+                },
+            )
+            .expect("resolve content conflict");
         assert_eq!(result.conflict.status, ConflictStatus::Resolved);
-        Ok(built.into_inner().expect("captured replicated carrier"))
+        built.into_inner().expect("captured replicated carrier")
     }
 
     fn compact_path_change() -> Value {
@@ -6053,14 +5982,7 @@ mod tests {
             assert!(validate_conflict_resolve_v1(&envelope.payload, context).is_ok());
             let refs = crate::relay::collect_blob_refs(std::slice::from_ref(&envelope)).unwrap();
             assert!(!refs.is_empty());
-            let outcome = crate::apply_replication_envelope(
-                &mut store,
-                &mut dohc_engine_collab::WriterDocCache::new(),
-                &envelope,
-                &NoFaults,
-                &crate::NoLiveLeases,
-            )
-            .unwrap();
+            let outcome = apply(&mut store, &envelope, &crate::NoLiveLeases).unwrap();
             if refused {
                 assert!(
                     matches!(
@@ -6093,76 +6015,39 @@ mod tests {
         ));
     }
 
+    fn apply(
+        store: &mut EngineStore,
+        op: &crate::ReplicationEnvelope,
+        leases: &dyn crate::LeaseProbe,
+    ) -> Result<crate::ApplyOutcome<crate::RoutedApply>, SyncError> {
+        crate::apply_replication_envelope(
+            store,
+            &mut dohc_engine_collab::WriterDocCache::new(),
+            op,
+            &NoFaults,
+            leases,
+        )
+    }
+
+    fn assert_applied(result: Result<crate::ApplyOutcome<crate::RoutedApply>, SyncError>) {
+        let outcome = result.unwrap();
+        assert!(
+            matches!(outcome.primary, crate::ApplyDisposition::Applied(_)),
+            "{outcome:?}"
+        );
+        assert!(
+            outcome.refusals.is_empty() && outcome.sharing_declined.is_empty(),
+            "{outcome:?}"
+        );
+    }
+
     fn receiver_fixture() -> (ScratchDir, EngineStore, DocKey, BuiltConflictResolveV1) {
-        receiver_fixture_with_role(false)
-    }
-
-    fn receiver_fixture_with_role(
-        passive: bool,
-    ) -> (ScratchDir, EngineStore, DocKey, BuiltConflictResolveV1) {
-        receiver_fixture_of(passive, ContentKind::Plaintext)
-    }
-
-    fn receiver_fixture_of(
-        passive: bool,
-        kind: ContentKind,
-    ) -> (ScratchDir, EngineStore, DocKey, BuiltConflictResolveV1) {
-        receiver_fixture_shaped(passive, kind, |successor| successor)
-    }
-
-    fn receiver_fixture_shaped(
-        passive: bool,
-        kind: ContentKind,
-        shape: impl FnOnce(SuccessorBase) -> SuccessorBase,
-    ) -> (ScratchDir, EngineStore, DocKey, BuiltConflictResolveV1) {
-        receiver_fixture_in_format(passive, kind, 1, shape)
-    }
-
-    fn receiver_fixture_in_format(
-        passive: bool,
-        kind: ContentKind,
-        schema_version: u8,
-        shape: impl FnOnce(SuccessorBase) -> SuccessorBase,
-    ) -> (ScratchDir, EngineStore, DocKey, BuiltConflictResolveV1) {
-        let scratch = ScratchDir::new().expect("scratch");
-        let path = dohc_engine_testkit::engine_db_path(&scratch).expect("db path");
-        let mut store = if passive {
-            EngineStore::open_passive(&path, 1_000, None, None)
-        } else {
-            EngineStore::open(&path, 1_000)
-        }
-        .expect("store");
-        VersionedTextStore::new(&mut store)
-            .ensure_main_version("ws", "main", 1_000, &NoFaults)
-            .expect("workspace");
-        VersionedTextStore::new(&mut store)
-            .write_text(
-                &WriteText {
-                    workspace_id: "ws".to_owned(),
-                    version_id: "main".to_owned(),
-                    object_id: "object-a".to_owned(),
-                    path: "doc.md".to_owned(),
-                    text: "current text".to_owned(),
-                    moment_id: "moment-current".to_owned(),
-                    metadata_origin: "sync".to_owned(),
-                    metadata_summary: None,
-                    metadata_correlation_id: None,
-                    author_json: None,
-                    now_ms: 10,
-                    request_id: None,
-                },
-                &NoFaults,
-            )
-            .expect("current head");
+        let kind = ContentKind::Plaintext;
+        let (scratch, mut store, _) =
+            store_with_doc("object-a", "doc.md", "current text", "moment-current");
         let key = DocKey::new("ws", "main", "object-a").expect("key");
         let predecessor = dohc_engine_collab::Ydoc::wire();
-        if kind == ContentKind::Richdoc {
-            predecessor
-                .rewrite_content_to_markdown(kind, "current text")
-                .expect("richdoc predecessor");
-        } else {
-            predecessor.plaintext_insert(0, "current text");
-        }
+        predecessor.plaintext_insert(0, "current text");
         dohc_engine_collab::claim_base(
             &mut store,
             &key,
@@ -6180,21 +6065,17 @@ mod tests {
             dohc_engine_storage::hex_sha256(&predecessor.encode_state_vector());
         let current_sha = dohc_engine_storage::hex_sha256(b"current text");
         let result_sha = dohc_engine_storage::hex_sha256(b"resolved text");
-        let identity = SuccessorIdentity::derive_with_schema_version(
-            SuccessorIdentityInput {
-                key: &key,
-                predecessor_claim_id: &predecessor_claim_id,
-                predecessor_state_vector_sha256: &predecessor_state_vector_sha256,
-                artifact_op_kind: "conflict.resolve",
-                artifact_id: "conflict-1",
-                artifact_preimage_sha256: &current_sha,
-                content_kind: kind,
-                result_sha256: &result_sha,
-            },
-            schema_version,
-        );
+        let identity = SuccessorIdentity::derive(SuccessorIdentityInput {
+            key: &key,
+            predecessor_claim_id: &predecessor_claim_id,
+            predecessor_state_vector_sha256: &predecessor_state_vector_sha256,
+            artifact_op_kind: "conflict.resolve",
+            artifact_id: "conflict-1",
+            artifact_preimage_sha256: &current_sha,
+            content_kind: kind,
+            result_sha256: &result_sha,
+        });
         let successor = fresh_successor_base(&identity, "resolved text").expect("successor");
-        let successor = shape(successor);
         let update_blob_sha256 = store
             .put_binary_blob(&successor.update)
             .expect("successor update");
@@ -6267,11 +6148,7 @@ mod tests {
                 successor: Some(SuccessorV1 {
                     lineage_claim_id: successor.lineage_claim_id.clone(),
                     epoch_tag: successor.epoch_tag.clone(),
-                    content_kind: if kind == ContentKind::Richdoc {
-                        SuccessorContentKindV1::Richdoc
-                    } else {
-                        SuccessorContentKindV1::Plaintext
-                    },
+                    content_kind: SuccessorContentKindV1::Plaintext,
                     result_sha256: result_sha,
                     update_blob_sha256,
                     state_vector_blob_sha256,
@@ -6283,13 +6160,7 @@ mod tests {
     }
 
     fn text_keep_receiver_fixture() -> (ScratchDir, EngineStore, BuiltConflictResolveV1) {
-        text_keep_receiver_fixture_with_role(false)
-    }
-
-    fn text_keep_receiver_fixture_with_role(
-        passive: bool,
-    ) -> (ScratchDir, EngineStore, BuiltConflictResolveV1) {
-        let (scratch, mut store, _, built) = receiver_fixture_with_role(passive);
+        let (scratch, mut store, _, built) = receiver_fixture();
         let mut payload = built.validated.payload;
         payload.lineage_transition = None;
         payload.chosen_from = ResolveChoiceV1::Current;
@@ -6331,19 +6202,7 @@ mod tests {
     fn import_text_keep(store: &mut EngineStore, built: &BuiltConflictResolveV1) {
         let mut envelope = imported_envelope(0, "conflict.resolve", built.value.clone());
         envelope.recorded_at_ms = built.validated.payload.effect_context.recorded_at_ms;
-        let outcome = crate::apply_replication_envelope(
-            store,
-            &mut dohc_engine_collab::WriterDocCache::new(),
-            &envelope,
-            &NoFaults,
-            &crate::NoLiveLeases,
-        )
-        .unwrap();
-        assert!(
-            matches!(outcome.primary, crate::ApplyDisposition::Applied(_)),
-            "{outcome:?}"
-        );
-        assert!(outcome.refusals.is_empty(), "{outcome:?}");
+        assert_applied(apply(store, &envelope, &crate::NoLiveLeases));
     }
 
     fn text_keep_head(store: &mut EngineStore) -> TextSnapshot {
@@ -6429,28 +6288,12 @@ mod tests {
         }
     }
 
-    fn local_claim(store: &EngineStore, key: &DocKey) -> String {
-        dohc_engine_collab::read_marker(store, key)
-            .expect("read marker")
-            .and_then(|marker| marker.lineage_claim_id)
-            .expect("local claim")
-    }
-
     fn finds_reviewed_successor(store: &mut EngineStore) -> bool {
         let input = ResolveTextConflict {
-            workspace_id: "ws".to_owned(),
             conflict_id: "document-conflict".to_owned(),
-            resolution: ResolveConflictKind::ApplyIncoming,
             object_id: "document-object".to_owned(),
-            write_moment_id: "moment-look".to_owned(),
-            delete_moment_id: "moment-look-delete".to_owned(),
-            metadata_origin: "sync".to_owned(),
-            metadata_summary: None,
-            metadata_correlation_id: None,
-            author_json: None,
             now_ms: 20,
-            request_id: None,
-            conflict_answer_budget_bytes: usize::MAX,
+            ..text_keep_input(ResolveConflictKind::ApplyIncoming, "moment-look")
         };
         let found = RefCell::new(None);
         let looked = VersionedTextStore::new(store).resolve_text_conflict_with(
@@ -6480,13 +6323,9 @@ mod tests {
             "unclaimed here",
             "moved here",
         ] {
-            let (_scratch, mut store, key) = content_conflict_store(
-                "Current note.\n",
-                "Incoming note.\n",
-                None,
-                ContentKind::Richdoc,
-            );
-            let local = local_claim(&store, &key);
+            let (_scratch, mut store, key) =
+                content_conflict_store("Current note.\n", "Incoming note.\n");
+            let local = active_claim(&store, &key).expect("local claim");
             store
                 .write_with(&NoFaults, |tx| {
                     tx.execute(
@@ -6608,22 +6447,7 @@ mod tests {
     fn exact_parent_applies_result_and_successor_then_child_only_verifies_history() {
         let (_scratch, mut store, key, built) = receiver_fixture();
         let parent = imported_envelope(0, "conflict.resolve", built.value.clone());
-        let outcome = crate::apply_replication_envelope(
-            &mut store,
-            &mut dohc_engine_collab::WriterDocCache::new(),
-            &parent,
-            &NoFaults,
-            &crate::NoLiveLeases,
-        )
-        .expect("apply parent");
-        assert!(matches!(
-            outcome,
-            crate::ApplyOutcome {
-                primary: crate::ApplyDisposition::Applied(_),
-                refusals: ref outcome_refusals,
-                sharing_declined: ref outcome_sharing_declined,
-            } if outcome_refusals.is_empty() && outcome_sharing_declined.is_empty()
-        ));
+        assert_applied(apply(&mut store, &parent, &crate::NoLiveLeases));
         let (text, latest): (String, String) = store
             .read_with(|conn| {
                 conn.query_row(
@@ -6662,20 +6486,7 @@ mod tests {
                     .map_err(dohc_engine_storage::StorageError::corrupt_public)
             })
             .expect("moment count");
-        assert!(matches!(
-            crate::apply_replication_envelope(
-                &mut store,
-                &mut dohc_engine_collab::WriterDocCache::new(),
-                &child,
-                &NoFaults,
-                &crate::NoLiveLeases
-            ),
-            Ok(crate::ApplyOutcome {
-                primary: crate::ApplyDisposition::Applied(_),
-                refusals: ref outcome_refusals,
-                sharing_declined: ref outcome_sharing_declined,
-            }) if outcome_refusals.is_empty() && outcome_sharing_declined.is_empty()
-        ));
+        assert_applied(apply(&mut store, &child, &crate::NoLiveLeases));
         let moments_after: i64 = store
             .read_with(|conn| {
                 conn.query_row("SELECT COUNT(*) FROM moments", [], |row| row.get(0))
@@ -6733,13 +6544,7 @@ mod tests {
         );
         let parent = imported_envelope(0, "conflict.resolve", built.value.clone());
         assert!(matches!(
-            crate::apply_replication_envelope(
-                &mut store,
-                &mut dohc_engine_collab::WriterDocCache::new(),
-                &parent,
-                &NoFaults,
-                &crate::NoLiveLeases,
-            ),
+            apply(&mut store, &parent, &crate::NoLiveLeases),
             Ok(crate::ApplyOutcome {
                 primary: crate::ApplyDisposition::Applied(_),
                 ..
@@ -6784,14 +6589,7 @@ mod tests {
             })
             .unwrap();
         assert_eq!(reviews, 1);
-        let replay = crate::apply_replication_envelope(
-            &mut store,
-            &mut dohc_engine_collab::WriterDocCache::new(),
-            &parent,
-            &NoFaults,
-            &crate::NoLiveLeases,
-        )
-        .unwrap();
+        let replay = apply(&mut store, &parent, &crate::NoLiveLeases).unwrap();
         assert!(matches!(replay.primary, crate::ApplyDisposition::Skipped));
     }
 
@@ -6802,13 +6600,7 @@ mod tests {
         let leases = dohc_engine_collab::LeaseRegistry::new();
         let held = leases.acquire(&key).expect("hold live");
         assert!(matches!(
-            crate::apply_replication_envelope(
-                &mut store,
-                &mut dohc_engine_collab::WriterDocCache::new(),
-                &parent,
-                &NoFaults,
-                &leases
-            ),
+            apply(&mut store, &parent, &leases),
             Err(SyncError::RetryableState {
                 reason: "ydoc-session-live"
             })
@@ -6830,31 +6622,14 @@ mod tests {
             .expect("live head");
         assert_eq!(live_text, "current text");
         drop(held);
-        assert!(matches!(
-            crate::apply_replication_envelope(
-                &mut store,
-                &mut dohc_engine_collab::WriterDocCache::new(),
-                &parent,
-                &NoFaults,
-                &leases
-            ),
-            Ok(crate::ApplyOutcome {
-                primary: crate::ApplyDisposition::Applied(_),
-                refusals: ref outcome_refusals,
-                sharing_declined: ref outcome_sharing_declined,
-            }) if outcome_refusals.is_empty() && outcome_sharing_declined.is_empty()
-        ));
+        assert_applied(apply(&mut store, &parent, &leases));
         assert_eq!(
             crate::read_replication_acked_seq(&store, "ws", "peer").expect("retry ack"),
             0
         );
     }
 
-    fn open_deletion_conflict(
-        store: &mut EngineStore,
-        current: Option<TextSnapshot>,
-        incoming: Option<TextSnapshot>,
-    ) {
+    fn open_deletion_conflict(store: &mut EngineStore, incoming: TextSnapshot) {
         let conflict = TextConflict {
             conflict_id: "conflict-1".to_owned(),
             workspace_id: "ws".to_owned(),
@@ -6868,8 +6643,8 @@ mod tests {
             resolution: None,
             metadata: ConflictMetadata::origin("sync"),
             base: ConflictFileState::text("doc.md", None),
-            current: ConflictFileState::text("doc.md", current),
-            incoming: ConflictFileState::text("doc.md", incoming),
+            current: ConflictFileState::text("doc.md", None),
+            incoming: ConflictFileState::text("doc.md", Some(incoming)),
         };
         store
             .write_with(&NoFaults, |tx| {
@@ -6895,18 +6670,6 @@ mod tests {
     /// Apply one of the other machine's editor changes to `doc.md` here.
     fn apply_peer_ydoc(
         store: &mut EngineStore,
-        sender: (&str, i64, i64),
-        claim: &str,
-        bytes: &[u8],
-        is_base_state: bool,
-    ) {
-        apply_peer_ydoc_in(store, "main", sender, claim, bytes, is_base_state);
-    }
-
-    /// The editor change above, to `doc.md` in `version`.
-    fn apply_peer_ydoc_in(
-        store: &mut EngineStore,
-        version: &str,
         (origin, seq, relay): (&str, i64, i64),
         claim: &str,
         bytes: &[u8],
@@ -6917,72 +6680,60 @@ mod tests {
             seq,
             "ydoc.update",
             json!({
-                "versionId": version, "objectId": "object-a", "path": "doc.md",
+                "versionId": "main", "objectId": "object-a", "path": "doc.md",
                 "contentKind": "plaintext", "updateBlobSha256": sha,
                 "lineageClaimId": claim, "isBaseState": is_base_state,
             }),
         );
         op.origin_id = origin.to_owned();
         op.relay_seq = Some(relay);
-        let outcome = crate::apply_replication_envelope(
-            store,
-            &mut dohc_engine_collab::WriterDocCache::new(),
-            &op,
-            &NoFaults,
-            &crate::NoLiveLeases,
-        )
-        .unwrap();
-        assert!(
-            matches!(outcome.primary, crate::ApplyDisposition::Applied(_)),
-            "{outcome:?}"
-        );
-        assert!(outcome.refusals.is_empty(), "{outcome:?}");
+        assert_applied(apply(store, &op, &crate::NoLiveLeases));
     }
 
     /// This machine stored `doc.md`, took up the other machine's editor
     /// history for it from `base`, and deleted the note, which retires that
-    /// history. The first `applied` of `updates` arrive before the deletion
-    /// and the rest after it, each from its `(origin, seq)`.
+    /// history before the peer updates arrive.
     fn deleter_with_retired_history(
         base: &[u8],
         updates: &[(&str, i64, &[u8])],
-        applied: usize,
     ) -> (ScratchDir, EngineStore, DocKey) {
-        let (scratch, mut store) = store_with_doc();
+        let (scratch, mut store, _) =
+            store_with_doc("object-a", "doc.md", "base text", "moment-base");
         let claim = dohc_engine_storage::hex_sha256(base);
         apply_peer_ydoc(&mut store, ("peer", 0, 1), &claim, base, true);
+        delete_doc(&mut store);
         for (index, (origin, seq, update)) in updates.iter().enumerate() {
-            if index == applied {
-                delete_doc(&mut store);
-            }
             let relay = i64::try_from(index).unwrap() + 2;
             apply_peer_ydoc(&mut store, (*origin, *seq, relay), &claim, update, false);
-        }
-        if applied == updates.len() {
-            delete_doc(&mut store);
         }
         let key = DocKey::new("ws", "main", "object-a").unwrap();
         (scratch, store, key)
     }
 
-    /// This machine stored "base text" in `doc.md` in `main`.
-    fn store_with_doc() -> (ScratchDir, EngineStore) {
-        let scratch = ScratchDir::new().unwrap();
-        let path = dohc_engine_testkit::engine_db_path(&scratch).unwrap();
-        let mut store = EngineStore::open(&path, 1_000).unwrap();
-        let mut files = VersionedTextStore::new(&mut store);
-        files
+    fn store_with_doc(
+        object_id: &str,
+        path: &str,
+        current_text: &str,
+        moment: &str,
+    ) -> (ScratchDir, EngineStore, TextSnapshot) {
+        let scratch = ScratchDir::new().expect("scratch");
+        let mut store = EngineStore::open(
+            &dohc_engine_testkit::engine_db_path(&scratch).expect("db path"),
+            1_000,
+        )
+        .expect("store");
+        VersionedTextStore::new(&mut store)
             .ensure_main_version("ws", "main", 1_000, &NoFaults)
-            .unwrap();
-        files
+            .expect("workspace");
+        let current = VersionedTextStore::new(&mut store)
             .write_text(
                 &WriteText {
                     workspace_id: "ws".to_owned(),
                     version_id: "main".to_owned(),
-                    object_id: "object-a".to_owned(),
-                    path: "doc.md".to_owned(),
-                    text: "base text".to_owned(),
-                    moment_id: "moment-base".to_owned(),
+                    object_id: object_id.to_owned(),
+                    path: path.to_owned(),
+                    text: current_text.to_owned(),
+                    moment_id: moment.to_owned(),
                     metadata_origin: "sync".to_owned(),
                     metadata_summary: None,
                     metadata_correlation_id: None,
@@ -6992,40 +6743,32 @@ mod tests {
                 },
                 &NoFaults,
             )
-            .unwrap();
-        (scratch, store)
+            .expect("current content");
+        (scratch, store, current.snapshot)
     }
 
     /// This machine deletes `doc.md`, which retires its editor history.
     fn delete_doc(store: &mut EngineStore) {
-        delete_doc_as(store, "moment-deleted", 25);
-    }
-
-    fn delete_doc_as(store: &mut EngineStore, moment_id: &str, now_ms: i64) {
-        delete_doc_in(store, "main", moment_id, now_ms);
-    }
-
-    fn delete_doc_in(store: &mut EngineStore, version: &str, moment_id: &str, now_ms: i64) {
         VersionedTextStore::new(store)
             .delete_text_file(
                 &DeleteTextFile {
                     workspace_id: "ws".to_owned(),
-                    version_id: version.to_owned(),
+                    version_id: "main".to_owned(),
                     path: "doc.md".to_owned(),
-                    moment_id: moment_id.to_owned(),
+                    moment_id: "moment-deleted".to_owned(),
                     request_id: None,
                     metadata_origin: "api".to_owned(),
                     metadata_summary: None,
                     metadata_correlation_id: None,
                     author_json: None,
-                    now_ms,
+                    now_ms: 25,
                 },
                 &NoFaults,
             )
             .unwrap();
         store
             .write_with(&NoFaults, |tx| {
-                crate::retire_ydoc_lineage_in_tx(tx, "ws", version, "object-a")
+                crate::retire_ydoc_lineage_in_tx(tx, "ws", "main", "object-a")
             })
             .unwrap();
     }
@@ -7051,13 +6794,7 @@ mod tests {
     /// "Keep your other machine's copy" of conflict-1 through the runtime's
     /// resolve hooks. A refusal returns the sync code that refused it.
     fn keep_other_copy(store: &mut EngineStore) -> Result<(), &'static str> {
-        apply_incoming_of(store, "conflict-1")
-    }
-
-    /// "Keep your other machine's copy" of `conflict_id`, as above.
-    fn apply_incoming_of(store: &mut EngineStore, conflict_id: &str) -> Result<(), &'static str> {
-        let mut input = text_keep_input(ResolveConflictKind::ApplyIncoming, "kept-other-copy");
-        input.conflict_id = conflict_id.to_owned();
+        let input = text_keep_input(ResolveConflictKind::ApplyIncoming, "kept-other-copy");
         let refusal = std::cell::Cell::new(None);
         let refuse = |error: SyncError| {
             refusal.set(Some(error.code()));
@@ -7101,8 +6838,8 @@ mod tests {
     fn keeping_the_other_copy_refuses_and_rolls_back_without_a_logged_edit() {
         let (base, first, second, both) = peer_editor_history();
         let updates = [("peer-2", 0, &second[..]), ("peer", 1, &first[..])];
-        let (_scratch, mut store, key) = deleter_with_retired_history(&base, &updates, 0);
-        open_deletion_conflict(&mut store, None, Some(peer_snapshot(both)));
+        let (_scratch, mut store, key) = deleter_with_retired_history(&base, &updates);
+        open_deletion_conflict(&mut store, peer_snapshot(both));
         let first_sha = dohc_engine_storage::hex_sha256(&first);
         store
             .write_with(&NoFaults, |tx| {
@@ -7149,22 +6886,7 @@ mod tests {
             )
             .expect("advance local head");
         let parent = imported_envelope(0, "conflict.resolve", built.value.clone());
-        let outcome = crate::apply_replication_envelope(
-            &mut store,
-            &mut dohc_engine_collab::WriterDocCache::new(),
-            &parent,
-            &NoFaults,
-            &crate::NoLiveLeases,
-        )
-        .expect("preserve divergent result");
-        assert!(matches!(
-            outcome,
-            crate::ApplyOutcome {
-                primary: crate::ApplyDisposition::Applied(_),
-                refusals: ref outcome_refusals,
-                sharing_declined: ref outcome_sharing_declined,
-            } if outcome_refusals.is_empty() && outcome_sharing_declined.is_empty()
-        ));
+        assert_applied(apply(&mut store, &parent, &crate::NoLiveLeases));
         let (text, latest, open, inactive): (String, String, i64, i64) = store
             .read_with(|conn| {
                 Ok::<_, rusqlite::Error>((
@@ -7242,19 +6964,11 @@ mod tests {
         }
         assert_eq!(crate::list_refusal_notices(&store, "ws").unwrap().len(), 3);
         let input = ResolveTextConflict {
-            workspace_id: "ws".into(),
             conflict_id: review,
-            resolution: ResolveConflictKind::KeepCurrent,
-            object_id: "object-a".into(),
-            write_moment_id: "review-write".into(),
             delete_moment_id: "review-delete".into(),
-            metadata_origin: "sync".into(),
-            metadata_summary: None,
-            metadata_correlation_id: None,
-            author_json: None,
             now_ms: 50,
             request_id: Some("review-request".into()),
-            conflict_answer_budget_bytes: usize::MAX,
+            ..text_keep_input(ResolveConflictKind::KeepCurrent, "review-write")
         };
         VersionedTextStore::new(&mut store)
             .resolve_text_conflict_with(
@@ -7375,10 +7089,9 @@ mod tests {
     }
 
     #[test]
-    fn lineage_artifact_preimage_mismatch_is_refused_without_mutating_input() {
+    fn lineage_artifact_preimage_mismatch_is_refused() {
         let mut payload = compact_path_change();
         payload["lineageTransition"]["artifactPreimageSha256"] = json!("d".repeat(64));
-        let before = payload.clone();
 
         let error = validate_conflict_resolve_v1(
             &payload,
@@ -7395,6 +7108,5 @@ mod tests {
                 reason: "conflict.resolve lineage artifact preimage does not match current"
             }
         ));
-        assert_eq!(payload, before);
     }
 }
