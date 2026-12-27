@@ -1,10 +1,9 @@
 import { existsSync, readFileSync } from "node:fs";
-import { mkdir, mkdtemp, readdir, readFile, rm, writeFile } from "node:fs/promises";
-import { tmpdir } from "node:os";
+import { mkdir, readdir, readFile, writeFile } from "node:fs/promises";
 import { dirname, join, resolve } from "node:path";
 import { DatabaseSync } from "node:sqlite";
 import { runInNewContext } from "node:vm";
-import { afterEach, describe, expect, it, vi } from "vitest";
+import { describe, expect, it, vi } from "vitest";
 import { parseDatasetDefinition } from "@dohc/security-contract/dataset";
 import {
   describeDatasetRevision,
@@ -25,6 +24,7 @@ import {
   workshopIslandUpdateRefusal,
   type IslandRelease,
 } from "./workshopIslandUpdate";
+import { createTestScratch } from "./testTemp";
 
 const EXAMPLE_ROOT = resolve(import.meta.dirname, "../../../../examples/workshop-island");
 // Release 3's Collection files, as nightly 203 shipped them.
@@ -226,13 +226,8 @@ describe("planning an update", () => {
 });
 
 describe("applying an update", () => {
-  const roots: string[] = [];
-  afterEach(async () => {
-    for (const root of roots.splice(0)) await rm(root, { recursive: true, force: true });
-  });
   async function setup() {
-    const root = await mkdtemp(join(tmpdir(), "island-update-"));
-    roots.push(root);
+    const root = await createTestScratch("island-update-");
     const example = join(root, "example");
     const workspace = join(root, "workspace");
     const put = async (folder: string, files: Record<string, string>) => {

@@ -1,22 +1,15 @@
 import { type SearchResult } from "@dohc/workspace-engine-client";
-import { mkdir, mkdtemp, rm, writeFile } from "node:fs/promises";
-import { tmpdir } from "node:os";
+import { mkdir, writeFile } from "node:fs/promises";
 import { join } from "node:path";
-import { afterEach, describe, expect, it, vi } from "vitest";
+import { describe, expect, it, vi } from "vitest";
 import { CHANNELS } from "../ipc/channels";
 import type { SearchBatch, WorkspaceSearchRequest } from "./workspaceSearch";
 import { WorkspaceSearchOwner, type WorkspaceSearchEngineInput } from "./workspaceSearchOwner";
 import { deferred } from "../testing/deferred";
-
-const roots: string[] = [];
-
-afterEach(async () => {
-  await Promise.all(roots.splice(0).map((root) => rm(root, { recursive: true })));
-});
+import { createTestScratch } from "./testTemp";
 
 async function makeRoot(): Promise<string> {
-  const root = await mkdtemp(join(tmpdir(), "dohc-search-owner-"));
-  roots.push(root);
+  const root = await createTestScratch("dohc-search-owner-");
   await mkdir(join(root, ".dohc"));
   return root;
 }

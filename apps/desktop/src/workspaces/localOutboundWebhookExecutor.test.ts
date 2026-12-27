@@ -1,7 +1,4 @@
-import { mkdtemp, rm } from "node:fs/promises";
-import { tmpdir } from "node:os";
-import { join } from "node:path";
-import { afterEach, describe, expect, it, vi } from "vitest";
+import { describe, expect, it, vi } from "vitest";
 import {
   SafeOutboundError,
   type SafeOutboundDestination,
@@ -11,12 +8,7 @@ import {
 import type { TokenCipher } from "./cloudCredentialStore";
 import { createLocalWorkspaceSecretStore } from "./localWorkspaceSecretStore";
 import { createLocalOutboundWebhookExecutor } from "./localOutboundWebhookExecutor";
-
-const dirs: string[] = [];
-
-afterEach(async () => {
-  await Promise.all(dirs.splice(0).map((dir) => rm(dir, { recursive: true, force: true })));
-});
+import { createTestScratch } from "./testTemp";
 
 function fakeCipher(): TokenCipher {
   return {
@@ -62,8 +54,7 @@ const dummyAutomation = {
 
 describe("localOutboundWebhookExecutor", () => {
   it("injects pinned header secret, standard headers, and returns status without leaking secrets", async () => {
-    const dir = await mkdtemp(join(tmpdir(), "dohc-local-webhook-"));
-    dirs.push(dir);
+    const dir = await createTestScratch("dohc-local-webhook-");
     let clock = 1000;
     const secrets = createLocalWorkspaceSecretStore({
       dir,
@@ -145,8 +136,7 @@ describe("localOutboundWebhookExecutor", () => {
   });
 
   it("refuses a webhook link replaced while dohc looked up its address", async () => {
-    const dir = await mkdtemp(join(tmpdir(), "dohc-local-webhook-"));
-    dirs.push(dir);
+    const dir = await createTestScratch("dohc-local-webhook-");
     let clock = 1000;
     const secrets = createLocalWorkspaceSecretStore({
       dir,
@@ -199,8 +189,7 @@ describe("localOutboundWebhookExecutor", () => {
   });
 
   it("refuses sending a header secret to a non-pinned host and enforces chain depth cap", async () => {
-    const dir = await mkdtemp(join(tmpdir(), "dohc-local-webhook-"));
-    dirs.push(dir);
+    const dir = await createTestScratch("dohc-local-webhook-");
     const secrets = createLocalWorkspaceSecretStore({ dir, cipher: fakeCipher() });
     await secrets.set("ws-1", {
       name: "RESEND_API_KEY",
@@ -261,8 +250,7 @@ describe("localOutboundWebhookExecutor", () => {
   });
 
   it("uses http-url secrets without exposing the secret URL or hostname in error messages", async () => {
-    const dir = await mkdtemp(join(tmpdir(), "dohc-local-webhook-"));
-    dirs.push(dir);
+    const dir = await createTestScratch("dohc-local-webhook-");
     const secrets = createLocalWorkspaceSecretStore({ dir, cipher: fakeCipher() });
     await secrets.set("ws-1", {
       name: "SLACK_HOOK",
@@ -343,8 +331,7 @@ describe("localOutboundWebhookExecutor", () => {
     }
   });
   it("fetches JSON with GET under the fetch cap, scrubs echoed secrets, and refuses a non-JSON answer", async () => {
-    const dir = await mkdtemp(join(tmpdir(), "dohc-local-fetch-"));
-    dirs.push(dir);
+    const dir = await createTestScratch("dohc-local-fetch-");
     const secrets = createLocalWorkspaceSecretStore({ dir, cipher: fakeCipher() });
     await secrets.set("ws-1", {
       name: "STATS_KEY",
