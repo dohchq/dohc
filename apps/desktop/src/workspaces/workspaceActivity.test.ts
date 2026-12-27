@@ -606,7 +606,8 @@ describe("workspaceActivity cloud sync nudge", () => {
 
     it("resumes sync on the new sign-in's engine, with no pause and no enable", async () => {
       const engines = engineFor(() => true);
-      const service = createPhysicalWorkspaceActivity(() => {}, {
+      const notify = vi.fn();
+      const service = createPhysicalWorkspaceActivity(notify, {
         observationFor: idleObservation,
         cloudStateFor: () => ({}),
         engineFor: engines.build,
@@ -616,8 +617,10 @@ describe("workspaceActivity cloud sync nudge", () => {
       engines.built[0]!.expire();
       expect(service.getStatus(workspace(), state).state).toBe("sign-in-expired");
 
-      await service.stopEngine(state, false);
-      service.reconcileCloud(state, engines.build, false);
+      notify.mockClear();
+      await service.stopEngine(state);
+      service.reconcileCloud(state);
+      expect(notify).not.toHaveBeenCalled();
       const status = SyncStatusResult.parse(service.getStatus(workspace(), state));
       expect(status.state).toBe("synced");
       expect(status.syncPause).toBeUndefined();
@@ -632,12 +635,11 @@ describe("workspaceActivity cloud sync nudge", () => {
 
     it("sends the name once each time a sync engine attaches, and not without one", async () => {
       let signedIn = true;
-      const build = () => (signedIn ? fakeSyncEngine() : null);
       const sendWorkspaceName = vi.fn<SendWorkspaceName>(async () => {});
       const service = createPhysicalWorkspaceActivity(() => {}, {
         observationFor: idleObservation,
         cloudStateFor: () => ({}),
-        engineFor: build,
+        engineFor: () => (signedIn ? fakeSyncEngine() : null),
         sendWorkspaceName,
       });
       const state = new WorkspaceActivityState();
@@ -647,19 +649,19 @@ describe("workspaceActivity cloud sync nudge", () => {
         expect.objectContaining({ workspaceId: "activity-test", rootPath: root }),
       );
 
-      await service.stopEngine(state, false);
-      service.reconcileCloud(state, build, false);
-      service.reconcileCloud(state, build, false);
+      await service.stopEngine(state);
+      service.reconcileCloud(state);
+      service.reconcileCloud(state);
       expect(sendWorkspaceName).toHaveBeenCalledTimes(2);
 
-      await service.stopEngine(state, false);
+      await service.stopEngine(state);
       await service.enableCloud(workspace(), state);
       await service.enableCloud(workspace(), state);
       expect(sendWorkspaceName).toHaveBeenCalledTimes(3);
 
-      await service.stopEngine(state, false);
+      await service.stopEngine(state);
       signedIn = false;
-      service.reconcileCloud(state, build, false);
+      service.reconcileCloud(state);
       expect(sendWorkspaceName).toHaveBeenCalledTimes(3);
       await service.stop(state);
     });
@@ -710,21 +712,21 @@ describe("workspaceActivity cloud sync nudge", () => {
         ...idleObservation(...input),
         ready: watching.promise,
       }));
-      const [first, second] = [engine(), engine()];
+      const first = fakeSyncEngine({ snapshot: () => idleSnapshot({ syncing: true }) });
+      const second = engine();
       const built = [first, second];
-      const build = () => built.shift() ?? null;
       const service = createPhysicalWorkspaceActivity(() => {}, {
         observationFor: observing,
         cloudStateFor: () => ({}),
-        engineFor: build,
+        engineFor: () => built.shift() ?? null,
       });
       const state = new WorkspaceActivityState();
       const opening = service.open(workspace(), state);
       await vi.waitFor(() => expect(observing).toHaveBeenCalled());
-      service.reconcileCloud(state, build, false);
+      service.reconcileCloud(state);
       expect(first.start).toHaveBeenCalledOnce();
       watching.resolve();
-      await opening;
+      expect((await opening).state).toBe("syncing");
       expect(second.start).not.toHaveBeenCalled();
       await service.stop(state);
       expect(first.stop).toHaveBeenCalledOnce();

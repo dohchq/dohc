@@ -37,8 +37,3 @@ export function holdBackground(use: ActivityUse): void {
 export function releaseBackground(use: ActivityUse): void {
   use.backgroundHolds = Math.max(0, use.backgroundHolds - 1);
 }
-
-/** The windows and CLI calls that opened the workspace left. Background holds stay. */
-export function leaveForeground(use: ActivityUse): void {
-  use.retainedActivity = false;
-}
