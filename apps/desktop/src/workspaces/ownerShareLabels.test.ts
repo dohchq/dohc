@@ -1,5 +1,84 @@
 import { expect, it, vi } from "vitest";
-import { createOwnerShareLabelRefresh, ownerShareLabels } from "./ownerShareLabels";
+import {
+  createOwnerShareLabelRefresh,
+  createRoomCanvasNameLookup,
+  ownerShareLabels,
+  refreshOwnerShareLabels,
+} from "./ownerShareLabels";
+
+const canvas = (roomId: string, title: string) => ({ layout: { roomId, title } });
+
+it("looks up Room titles once per refresh and only writes changed, active shares", async () => {
+  const row = (shareId: string, subjectName: string) => ({
+    workspaceId: "home",
+    shareId,
+    subjectName,
+    selector: { channelWireId: shareId },
+  });
+  const granted = [
+    row("a", "First"),
+    row("b", "Second"),
+    row("b", "Duplicate"),
+    row("group", "Team"),
+    { ...row("revoked", "Old"), revokedAtMs: 1 },
+    { ...row("foreign", "Old"), workspaceId: "other" },
+  ];
+  let title = "Second";
+  const scan = vi.fn(async () => ({
+    canvases: [canvas("a", "First"), canvas("a", "Other"), canvas("b", title)],
+    unreadable: [],
+  }));
+  const groupName = vi.fn(async () => "Team");
+  const update = vi.fn(async () => undefined);
+  const changed = vi.fn();
+  const refresh = () => {
+    const roomCanvasName = createRoomCanvasNameLookup(scan);
+    return refreshOwnerShareLabels({
+      workspaceId: "home",
+      list: async () => ({ granted }),
+      labels: (selector) =>
+        ownerShareLabels({ rootPath: "/home", selector, groupName, roomCanvasName }),
+      update,
+      changed,
+    });
+  };
+  await refresh();
+  expect(scan).toHaveBeenCalledTimes(1);
+  expect(groupName.mock.calls).toEqual([["group"]]);
+  expect(update).not.toHaveBeenCalled();
+  expect(changed).not.toHaveBeenCalled();
+
+  title = "Renamed";
+  await refresh();
+  expect(scan).toHaveBeenCalledTimes(2);
+  expect(update.mock.calls).toEqual([["b", { subjectName: "Renamed" }]]);
+  expect(changed).toHaveBeenCalledTimes(1);
+});
+
+it("retries failed and partial scans and isolates lookups for the same Room ID", async () => {
+  const scan = vi
+    .fn(async () => ({ canvases: [canvas("room", "Home")], unreadable: [] as string[] }))
+    .mockRejectedValueOnce(new Error("read failed"))
+    .mockResolvedValueOnce({ canvases: [canvas("ok", "Visible")], unreadable: ["unreadable"] });
+  const home = createRoomCanvasNameLookup(scan);
+  const other = createRoomCanvasNameLookup(async () => ({
+    canvases: [canvas("room", "Other")],
+    unreadable: [],
+  }));
+  await ownerShareLabels({
+    rootPath: "/home",
+    selector: { paths: ["notes"] },
+    groupName: async () => null,
+    roomCanvasName: home,
+  });
+  expect(scan).not.toHaveBeenCalled();
+  await expect(home("room")).rejects.toThrow("read failed");
+  expect(await home("ok")).toBe("Visible");
+  expect(await home("room")).toBe("Home");
+  expect(await other("room")).toBe("Other");
+  expect(await home("room")).toBe("Home");
+  expect(scan).toHaveBeenCalledTimes(3);
+});
 
 it("refreshes each workspace at most once per ten minutes without overlapping requests", async ({
   onTestFinished,

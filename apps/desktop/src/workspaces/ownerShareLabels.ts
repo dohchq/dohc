@@ -1,5 +1,29 @@
 import { normalizeShareLabel, type ShareLabels } from "@dohc/security-contract/share-labels";
 import { isCanvasFolder } from "../canvasFolder";
+
+// One lookup per refresh. Keep only the titles, and let the next share retry
+// if any layout was unreadable or the scan failed.
+export function createRoomCanvasNameLookup(
+  list: () => Promise<{
+    canvases: Array<{ layout: { roomId: string | null; title: string } }>;
+    unreadable: string[];
+  }>,
+) {
+  let names: Map<string, string> | undefined;
+  return async (wireId: string) => {
+    if (names) return names.get(wireId) ?? null;
+    const { canvases, unreadable } = await list();
+    const titles = new Map<string, string>();
+    for (const { layout } of canvases) {
+      // Preserve the first match in layout order for duplicate Room IDs.
+      if (layout.roomId !== null && !titles.has(layout.roomId))
+        titles.set(layout.roomId, layout.title);
+    }
+    if (!unreadable.length) names = titles;
+    return titles.get(wireId) ?? null;
+  };
+}
+
 export async function ownerShareLabels(input: {
   rootPath: string;
   selector: { paths?: unknown; channelWireId?: unknown };
