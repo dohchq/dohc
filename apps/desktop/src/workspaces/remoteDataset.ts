@@ -44,6 +44,7 @@ import type {
 } from "./localDatasetHost";
 import type { CloudCredentials } from "./cloudCredentialStore";
 import { sameCursor } from "../datasetCursor";
+import { datasetOrigin } from "./datasetOrigin";
 import { credentialScopedOperation } from "./credentialScopedOperation";
 import { RELAY_FETCH_TIMEOUT_MS } from "./sharedChannels";
 import { RelaySessionError } from "../mainChatIpcHandlers";
@@ -869,18 +870,9 @@ export function createRemoteDatasetTransferTarget(input: {
   signal: AbortSignal;
   assertCurrent(): void;
   relayStream(credentials: CloudCredentials, path: string, init: RequestInit): Promise<unknown>;
-}): DatasetTransferTarget & { status(transferId: string): Promise<RecoveryImportReceipt | null> } {
-  const origin = new URL(input.origin);
-  if (
-    !["http:", "https:"].includes(origin.protocol) ||
-    origin.username ||
-    origin.password ||
-    origin.pathname !== "/" ||
-    origin.search ||
-    origin.hash
-  )
-    throw new Error("Choose a configured sharing server.");
-  if (!input.credentials.relayUrl || new URL(input.credentials.relayUrl).origin !== origin.origin)
+}): DatasetTransferTarget {
+  const origin = datasetOrigin(input.origin);
+  if (!input.credentials.relayUrl || new URL(input.credentials.relayUrl).origin !== origin)
     throw new Error("Reconnect to this Collection's sharing server before transferring it.");
   const session = credentialScopedOperation({
     capturedGeneration: input.credentialGeneration,
@@ -914,7 +906,7 @@ export function createRemoteDatasetTransferTarget(input: {
       throw new Error("The sharing server returned another transfer receipt.");
     return result;
   };
-  const status = async (transferId: string, signal = input.signal) =>
+  const status = async (transferId: string, signal: AbortSignal) =>
     receipt(
       await session.run(() =>
         input.relayStream(input.credentials, path(transferId), { method: "GET", signal }),
@@ -1001,7 +993,6 @@ export function createRemoteDatasetTransferTarget(input: {
         await chunks.return?.();
       }
     },
-    status,
   };
 }
 

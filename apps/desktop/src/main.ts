@@ -12373,7 +12373,6 @@ function registerIpcHandlers(): AgentDoors {
         currentCredentialGeneration: () => credentialCacheGeneration,
         signal,
         assertCurrent: authorize,
-        maxBytes: 1024 * 1024 * 1024 + 2 * 1024 * 1024,
         relayResponse: relayShareResponses.response,
       });
       try {

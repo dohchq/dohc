@@ -16,6 +16,7 @@ import {
   type RecoveryLimits,
 } from "@dohc/app-backend-runtime/recovery";
 import { sameCursor } from "../datasetCursor";
+import { datasetOrigin } from "./datasetOrigin";
 
 export interface DatasetTransferReceipt {
   transferId: string;
@@ -53,19 +54,6 @@ type PreparedExport = {
   assertUnchanged(): void;
   dispose(): Promise<void>;
 };
-function canonicalOrigin(value: string): string {
-  const url = new URL(value);
-  if (
-    !["https:", "http:"].includes(url.protocol) ||
-    url.username ||
-    url.password ||
-    url.pathname !== "/" ||
-    url.search ||
-    url.hash
-  )
-    throw Error("Choose a configured sharing server.");
-  return url.origin;
-}
 function checkReceipt(
   value: DatasetTransferReceipt,
   marker: StoredTransfer,
@@ -190,7 +178,7 @@ export function createLocalDatasetTransfers(options: {
     target: DatasetTransferTarget;
     signal?: AbortSignal;
   }): Promise<DatasetTransferStatus> {
-    const targetOrigin = canonicalOrigin(input.targetOrigin);
+    const targetOrigin = datasetOrigin(input.targetOrigin);
     authorize(input.signal);
     let marker: StoredTransfer;
     const existing = read(input.datasetId);
