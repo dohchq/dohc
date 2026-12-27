@@ -1,15 +1,5 @@
-//! The base-divergence conflict is LOAD-BEARING.
-//!
-//! Opening the conflict is not enough. Two paths could still cancel the
-//! user's review: a routine open+settle of the document would materialize
-//! the sender's projection over the preserved head, and a resolution that
-//! kept the current text never reached the durable Y.Doc, so the next
-//! inbound delta silently reversed it. The invariant under test:
-//!
-//! - an open sync conflict on a Y.Doc object freezes the settle
-//!   (`ydoc-conflict-open`), and
-//! - Resolution folds the chosen text into the lineage in the same
-//!   transaction that closes the row, so later deltas merge with the choice.
+//! An open sync conflict freezes settlement. A reviewed deletion retires
+//! the lineage so later updates cannot restore the deleted snapshot.
 
 use dohc_engine_collab::{ContentKind, DocKey};
 use dohc_engine_domain::{ResolveConflictKind, ResolveTextConflict, VersionedTextStore, WriteText};
@@ -23,10 +13,8 @@ const WS: &str = "ws-base-conflict";
 const PATH: &str = "notes/plan.md";
 
 /// Seed a local plain-file head, then apply a peer's divergent base so the
-/// conflict opens. Returns (doc key, winner base bytes, winner doc).
-fn seed_divergent_base(
-    store: &mut EngineStore,
-) -> (DocKey, Vec<u8>, dohc_engine_collab::Ydoc, String) {
+/// conflict opens. Returns the key, winning base bytes and conflict id.
+fn seed_divergent_base(store: &mut EngineStore) -> (DocKey, Vec<u8>, String) {
     let mut versions = VersionedTextStore::new(&mut *store);
     versions
         .ensure_main_version(WS, "main", 1, &NoFaults)
@@ -92,7 +80,7 @@ fn seed_divergent_base(
             .map_err(dohc_engine_storage::StorageError::corrupt_public)
         })
         .expect("the divergent base opens a conflict");
-    (key, winner_base, winner_doc, conflict_id)
+    (key, winner_base, conflict_id)
 }
 
 fn head_text(db: &std::path::Path) -> String {
@@ -114,7 +102,7 @@ fn head_text(db: &std::path::Path) -> String {
 async fn an_open_base_conflict_freezes_the_settle() {
     let scratch = ScratchDir::new().expect("scratch");
     let db = engine_db_path(&scratch).expect("db");
-    let (key, winner_base, _winner_doc, _conflict_id) = {
+    let (key, winner_base, _conflict_id) = {
         let mut store = EngineStore::open(&db, 1).expect("open store");
         seed_divergent_base(&mut store)
     };
@@ -169,16 +157,9 @@ async fn an_open_base_conflict_freezes_the_settle() {
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn a_reviewed_deletion_retires_the_lineage_instead_of_being_reversed() {
-    // The fourth face of the property: the reviewed OUTCOME is what ends up
-    // in the lineage. A deletion is the one resolution carrying no bytes to
-    // fold, so the write-only path skipped it — the conflict closed, the
-    // canonical rows survived, and the next `ydoc.update` found the path
-    // absent, accepted it, and projected the retained lineage back into a
-    // snapshot. The user's approved deletion was silently reversed.
-    //
     let scratch = ScratchDir::new().expect("scratch");
     let db = engine_db_path(&scratch).expect("db");
-    let (key, _winner_base, _winner_doc, conflict_id) = {
+    let (key, _winner_base, conflict_id) = {
         let mut store = EngineStore::open(&db, 1).expect("open store");
         seed_divergent_base(&mut store)
     };

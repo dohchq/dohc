@@ -1,6 +1,7 @@
 pub mod author;
 pub mod capture;
 pub mod plaintext;
+pub mod ydoc_log;
 
 pub fn fake_reader(
     scratch: &dohc_engine_testkit::ScratchDir,
