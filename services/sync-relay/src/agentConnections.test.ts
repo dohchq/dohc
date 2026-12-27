@@ -1,5 +1,4 @@
 import { afterEach, describe, expect, it } from "vitest";
-import { errorResponse, notFound } from "./errors";
 import { pkceS256Challenge } from "./linkSecurity";
 import type { SyncRelayHandler } from "./server";
 import type { SyncRelayStorage } from "./storage";
@@ -9,7 +8,6 @@ import {
   closeTestStorages,
   createShare,
   inspect,
-  json,
   jsonBody,
   linkSecret,
   RELAY_EXCHANGE_KEY,
@@ -20,13 +18,12 @@ import {
   testHandler,
   testStorage,
 } from "./testing";
+import { expectRefused, internal, ok, REDIRECT, VERIFIER } from "./testing/agents";
 
 const OWNER = "owner";
 const WORKSPACE = "workspace-agents";
 const OWNER_SECOND_WORKSPACE = "workspace-agents-second";
-const REDIRECT = "http://127.0.0.1:43110/callback";
 const OTHER_REDIRECT = "https://agent.example.test/callback";
-const VERIFIER = "agent-pkce-verifier-0123456789-abcdefghijklmnopqrstuvwxyz";
 const OTHER_VERIFIER = "other-pkce-verifier-0123456789-abcdefghijklmnopqrstuvwxyz";
 const AGENT_TABLES = [
   "sync_relay_agent_clients",
@@ -71,19 +68,6 @@ function resourceFor(secret: string): string {
   return `${SHARE_WEB_ORIGIN}/mcp/s/${secret}`;
 }
 
-async function ok(response: Response): Promise<Record<string, unknown>> {
-  expect(response.status, await response.clone().text()).toBe(200);
-  return json(response);
-}
-
-async function expectRefused(response: Response): Promise<void> {
-  const refusal = errorResponse(notFound());
-  expect({ status: response.status, body: await response.text() }).toEqual({
-    status: refusal.status,
-    body: await refusal.text(),
-  });
-}
-
 async function createLink(f: Fixture, paths: string[] = ["docs"]): Promise<Link> {
   const shareId = await createShare(f.h, OWNER, WORKSPACE, {
     recipientUserId: "seed-recipient",
@@ -96,19 +80,6 @@ async function createLink(f: Fixture, paths: string[] = ["docs"]): Promise<Link>
   );
   const secret = linkSecret(link.url);
   return { shareId, grantId: String(link.grantId), secret, resource: resourceFor(secret) };
-}
-
-function internal(
-  f: Fixture,
-  path: string,
-  body: unknown,
-  exchangeKey: string | null = RELAY_EXCHANGE_KEY,
-): Promise<Response> {
-  const headers: Record<string, string> = { "content-type": "application/json" };
-  if (exchangeKey !== null) headers["x-dohc-relay-exchange-key"] = exchangeKey;
-  return f.h(
-    request(null, `/sync/link/${path}`, { method: "POST", headers, body: JSON.stringify(body) }),
-  );
 }
 
 async function registerClient(f: Fixture, redirectUris: string[] = [REDIRECT]): Promise<string> {
