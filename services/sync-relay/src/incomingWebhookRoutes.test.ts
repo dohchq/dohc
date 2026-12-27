@@ -12,7 +12,7 @@ import {
   AUTOMATION_SERVER_MAX_WORKSPACES,
 } from "@dohc/workspace-contracts/relay";
 import { UnauthorizedError, type ResolveAccountSession } from "@dohc/workspace-auth/session";
-import { createHash, createHmac } from "node:crypto";
+import { createHmac } from "node:crypto";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import {
   drainIncomingWebhooksForWorkspace,
@@ -41,14 +41,13 @@ import {
   LINK_KEY,
   reopenTestStorage,
   request,
+  sha256,
   storagePath,
   testHandler,
   testStorage,
 } from "./testing";
 
-afterEach(async () => {
-  await closeTestStorages();
-});
+afterEach(closeTestStorages);
 
 const resolveDesktopOrOtherSession: ResolveAccountSession = async (req) => {
   const match = /^Bearer (user|browser|phone):([^ ]+)$/u.exec(
@@ -89,6 +88,108 @@ async function setup(options?: { nowMs?: () => number; automationServerEnabled?:
   };
 }
 
+async function createHook(
+  handler: ReturnType<typeof testHandler>,
+  name: string,
+  collectionPath = "Incoming",
+  patch: Record<string, unknown> = {},
+) {
+  const created = await handler(
+    request("owner", "/sync/ws-1/webhooks", jsonBody({ name, collectionPath, ...patch })),
+  );
+  expect(created.status, await created.clone().text()).toBe(201);
+  return (await created.json()) as {
+    token: string;
+    webhook: { webhookId: string; signing?: unknown; eventTypes?: unknown };
+  };
+}
+
+function readHost(storage: StorageContext) {
+  return storage.readAutomationHost({
+    workspaceId: "ws-1",
+    ownerUserId: "owner",
+    server: { label: "dohc server" },
+    nowMs: 1_760_000_000_000,
+  });
+}
+
+type FileWrite = {
+  path: string;
+  text: string;
+  objectId: string;
+  momentId: string;
+  recordedAtMs: number;
+  createdAtMs?: number;
+};
+
+function storeFile(storage: StorageContext, write: FileWrite) {
+  const { path, text, objectId, momentId, recordedAtMs, createdAtMs = recordedAtMs } = write;
+  const content = new TextEncoder().encode(text);
+  const hash = sha256(content);
+  storage.putBlob({ workspaceId: "ws-1", sha256: hash, content, createdAtMs });
+  return {
+    versionId: "main",
+    objectId,
+    momentId,
+    operation: "write",
+    path,
+    payloadAfterPath: path,
+    payloadAfterBlobSha256: hash,
+    payloadAfterContentKind: "text",
+    payloadAfterByteLength: content.byteLength,
+    recordedAtMs,
+  };
+}
+
+function commitFile(
+  storage: StorageContext,
+  path: string,
+  text: string,
+  originSeq: number,
+  id = String(originSeq),
+) {
+  const recordedAtMs = 1_000 + originSeq;
+  const payload = storeFile(storage, {
+    path,
+    text,
+    objectId: `obj_${id}`,
+    momentId: `mom_${id}`,
+    recordedAtMs,
+    createdAtMs: 1_000,
+  });
+  storage.appendLogBatch({
+    workspaceId: "ws-1",
+    originId: "owner-origin",
+    ops: [
+      { originSeq, opKind: "moment.append", payloadJson: JSON.stringify(payload), recordedAtMs },
+    ],
+  });
+  return payload.objectId;
+}
+
+function webhookPush(
+  storage: StorageContext,
+  write: FileWrite & { originSeq: number; webhookId: string },
+) {
+  const { originSeq, recordedAtMs, webhookId } = write;
+  const payload = {
+    ...storeFile(storage, write),
+    authors: [
+      { kind: "automation", automationId: `webhook:${webhookId}`, onBehalfOf: "owner", depth: 0 },
+    ],
+  };
+  const pushReq = () =>
+    request(
+      "owner",
+      "/sync/ws-1/log",
+      jsonBody({
+        originId: "automation-server-origin",
+        ops: [{ originSeq, opKind: "moment.append", payload, recordedAtMs }],
+      }),
+    );
+  return { blobSha: payload.payloadAfterBlobSha256, pushReq };
+}
+
 function publicHookRequest(token: string, init: RequestInit = {}): Request {
   return new Request(`https://sync.example.com/sync/hooks/${token}`, {
     method: "POST",
@@ -99,13 +200,7 @@ function publicHookRequest(token: string, init: RequestInit = {}): Request {
 describe("incoming webhooks relay routes and drain", () => {
   it("moves webhooks that sent to the old Inbox default to Incoming once", async () => {
     const { storage, handler } = await setup();
-    const created = await handler(
-      request("owner", "/sync/ws-1/webhooks", {
-        ...jsonBody({ name: "Old default", collectionPath: "Incoming" }),
-        method: "POST",
-      }),
-    );
-    const { webhook } = (await created.json()) as { webhook: { webhookId: string } };
+    const { webhook } = await createHook(handler, "Old default");
     const row = () =>
       storage.db
         .prepare(
@@ -120,14 +215,7 @@ describe("incoming webhooks relay routes and drain", () => {
       )
       .run(webhook.webhookId);
     // A Data Collection that lives in a folder named Inbox keeps its webhook.
-    const action = (await (
-      await handler(
-        request("owner", "/sync/ws-1/webhooks", {
-          ...jsonBody({ name: "Data action", collectionPath: "Incoming" }),
-          method: "POST",
-        }),
-      )
-    ).json()) as { webhook: { webhookId: string } };
+    const action = await createHook(handler, "Data action");
     storage.db
       .prepare(
         "UPDATE sync_relay_incoming_webhooks SET collection_path = 'Inbox', dataset_target_json = '{}' WHERE webhook_id = ?",
@@ -358,13 +446,7 @@ describe("incoming webhooks relay routes and drain", () => {
   it("enforces public ingress defenses: method, loop depth, opaque 404 before rate limit, content-type, streaming 256 KiB cap, allowlisted headers, idempotency, and per-endpoint burst", async () => {
     const { storage, handler } = await setup();
 
-    const created = await handler(
-      request("owner", "/sync/ws-1/webhooks", {
-        ...jsonBody({ name: "Ingest", collectionPath: "Incoming" }),
-        method: "POST",
-      }),
-    );
-    const { token } = (await created.json()) as { token: string };
+    const { token } = await createHook(handler, "Ingest");
 
     // Non-POST -> 405
     const getResp = await handler(publicHookRequest(token, { method: "GET" }));
@@ -517,16 +599,7 @@ describe("incoming webhooks relay routes and drain", () => {
   it("enforces 500/day cap with at most one daily Notice, 100 pending count, and 4 MiB pending byte budget", async () => {
     const { storage, handler, advanceMs } = await setup();
 
-    const created = await handler(
-      request("owner", "/sync/ws-1/webhooks", {
-        ...jsonBody({ name: "Budget Hook", collectionPath: "Incoming" }),
-        method: "POST",
-      }),
-    );
-    const { webhook, token } = (await created.json()) as {
-      webhook: { webhookId: string };
-      token: string;
-    };
+    const { webhook, token } = await createHook(handler, "Budget Hook");
 
     // Pending byte budget (4 MiB): 17 x 250 KiB -> 17th exceeds 4 MiB pending bytes!
     const largeChunk = "a".repeat(250 * 1024);
@@ -584,17 +657,7 @@ describe("incoming webhooks relay routes and drain", () => {
     const { handler: cappedHandler, storage: cappedStorage } = await setup({
       nowMs: () => baseMs + 10_000,
     });
-    const created2 = await cappedHandler(
-      request("owner", "/sync/ws-1/webhooks", {
-        ...jsonBody({ name: "Daily Cap Hook", collectionPath: "Incoming" }),
-        method: "POST",
-      }),
-    );
-    expect(created2.status).toBe(201);
-    const { webhook: wh2, token: tok2 } = (await created2.json()) as {
-      webhook: { webhookId: string };
-      token: string;
-    };
+    const { webhook: wh2, token: tok2 } = await createHook(cappedHandler, "Daily Cap Hook");
     const insert = cappedStorage.db.prepare(
       `INSERT INTO sync_relay_webhook_deliveries (
          delivery_id, webhook_id, workspace_id, delivery_key, payload_sha256, content_type,
@@ -656,24 +719,9 @@ describe("incoming webhooks relay routes and drain", () => {
   it("drains deliveries under host generation fence, lazily initializes Incoming, quarantines payload, survives handover crash idempotently, releases usage bytes, auto-pauses on View share, and purges on account deletion", async () => {
     const { storage, handler } = await setup({ automationServerEnabled: true });
 
-    const created = await handler(
-      request("owner", "/sync/ws-1/webhooks", {
-        ...jsonBody({ name: "Phone Capture", collectionPath: "Incoming" }),
-        method: "POST",
-      }),
-    );
-    expect(created.status).toBe(201);
-    const { webhook, token } = (await created.json()) as {
-      webhook: { webhookId: string };
-      token: string;
-    };
+    const { webhook, token } = await createHook(handler, "Phone Capture");
 
-    const hostState = storage.readAutomationHost({
-      workspaceId: "ws-1",
-      ownerUserId: "owner",
-      server: { label: "dohc server" },
-      nowMs: 1_760_000_000_000,
-    });
+    const hostState = readHost(storage);
     expect(hostState.host?.installId).toBe(AUTOMATION_SERVER_INSTALL_ID);
     const generation1 = hostState.host!.generation;
 
@@ -877,20 +925,8 @@ describe("incoming webhooks relay routes and drain", () => {
 
   it("pauses instead of turning a person's own Incoming folder into a Collection", async () => {
     const { storage, handler } = await setup();
-    const created = await handler(
-      request("owner", "/sync/ws-1/webhooks", {
-        ...jsonBody({ name: "Shortcut", collectionPath: "Incoming" }),
-        method: "POST",
-      }),
-    );
-    expect(created.status).toBe(201);
-    const { token } = (await created.json()) as { token: string };
-    const host = storage.readAutomationHost({
-      workspaceId: "ws-1",
-      ownerUserId: "owner",
-      server: { label: "dohc server" },
-      nowMs: 1_760_000_000_000,
-    }).host!;
+    const { token } = await createHook(handler, "Shortcut");
+    const host = readHost(storage).host!;
     const post = await handler(
       publicHookRequest(token, { headers: { "content-type": "text/plain" }, body: "hello" }),
     );
@@ -963,46 +999,9 @@ describe("incoming webhooks relay routes and drain", () => {
     "tells the owner when its Collection $cause, since what it received is dropped",
     async ({ schema, reason, body }) => {
       const { storage, handler } = await setup();
-      const bytes = new TextEncoder().encode("id: col_leads\nname: Leads\n");
-      const sha = createHash("sha256").update(bytes).digest("hex");
-      storage.putBlob({ workspaceId: "ws-1", sha256: sha, content: bytes, createdAtMs: 1_000 });
-      storage.appendLogBatch({
-        workspaceId: "ws-1",
-        originId: "owner-origin",
-        ops: [
-          {
-            originSeq: 0,
-            opKind: "moment.append",
-            payloadJson: JSON.stringify({
-              versionId: "main",
-              objectId: "obj_leads",
-              momentId: "mom_leads",
-              operation: "write",
-              path: "Leads/collection.yaml",
-              payloadAfterPath: "Leads/collection.yaml",
-              payloadAfterBlobSha256: sha,
-              payloadAfterContentKind: "text",
-              payloadAfterByteLength: bytes.byteLength,
-              recordedAtMs: 1_000,
-            }),
-            recordedAtMs: 1_000,
-          },
-        ],
-      });
-      const created = await handler(
-        request("owner", "/sync/ws-1/webhooks", {
-          ...jsonBody({ name: "Shortcut", collectionPath: "Leads" }),
-          method: "POST",
-        }),
-      );
-      expect(created.status, await created.clone().text()).toBe(201);
-      const { token } = (await created.json()) as { token: string };
-      const host = storage.readAutomationHost({
-        workspaceId: "ws-1",
-        ownerUserId: "owner",
-        server: { label: "dohc server" },
-        nowMs: 1_760_000_000_000,
-      }).host!;
+      commitFile(storage, "Leads/collection.yaml", "id: col_leads\nname: Leads\n", 0, "leads");
+      const { token } = await createHook(handler, "Shortcut", "Leads");
+      const host = readHost(storage).host!;
       for (const text of ["first", "second"]) {
         const post = await handler(
           publicHookRequest(token, { headers: { "content-type": "text/plain" }, body: text }),
@@ -1064,23 +1063,8 @@ describe("incoming webhooks relay routes and drain", () => {
 
   it("refuses in-flight webhook ops atomically at log admission when a concurrent View share arrives", async () => {
     const { storage, handler } = await setup();
-    const created = await handler(
-      request("owner", "/sync/ws-1/webhooks", {
-        ...jsonBody({ name: "Race Hook", collectionPath: "Incoming" }),
-        method: "POST",
-      }),
-    );
-    expect(created.status).toBe(201);
-    const { webhook, token } = (await created.json()) as {
-      webhook: { webhookId: string };
-      token: string;
-    };
-    const host = storage.readAutomationHost({
-      workspaceId: "ws-1",
-      ownerUserId: "owner",
-      server: { label: "dohc server" },
-      nowMs: 1_760_000_000_000,
-    }).host!;
+    const { webhook, token } = await createHook(handler, "Race Hook");
+    const host = readHost(storage).host!;
 
     const post = await handler(
       publicHookRequest(token, {
@@ -1138,49 +1122,15 @@ describe("incoming webhooks relay routes and drain", () => {
     // - Owner pull GET /sync/ws-1/log returns the exact `moment.append` op (no OriginDiverged in relay.rs:6309)
     // - ZERO rows enter sync_relay_current_files or sync_relay_object_moments
     // - View share recipient gets ZERO ops on /sync/shares/:shareId/log and 404 on /sync/shares/:shareId/blobs/:sha!
-    const blobBytes = new TextEncoder().encode(writtenMarkdown);
-    const blobSha = createHash("sha256").update(blobBytes).digest("hex");
-    storage.putBlob({
-      workspaceId: "ws-1",
-      sha256: blobSha,
-      content: blobBytes,
-      createdAtMs: 1_760_000_002_000,
-    });
-    const momentPayloadObj = {
-      versionId: "main",
+    const { blobSha, pushReq } = webhookPush(storage, {
+      webhookId: webhook.webhookId,
+      path: writtenPath,
+      text: writtenMarkdown,
       objectId: "obj_record_1",
       momentId: "mom_webhook_race_1",
-      operation: "write",
-      path: writtenPath,
-      payloadAfterPath: writtenPath,
-      payloadAfterBlobSha256: blobSha,
-      payloadAfterContentKind: "text",
-      payloadAfterByteLength: blobBytes.byteLength,
+      originSeq: 0,
       recordedAtMs: 1_760_000_002_000,
-      authors: [
-        {
-          kind: "automation",
-          automationId: `webhook:${webhook.webhookId}`,
-          onBehalfOf: "owner",
-          depth: 0,
-        },
-      ],
-    };
-    const pushReq = () =>
-      request("owner", "/sync/ws-1/log", {
-        ...jsonBody({
-          originId: "automation-server-origin",
-          ops: [
-            {
-              originSeq: 0,
-              opKind: "moment.append",
-              payload: momentPayloadObj,
-              recordedAtMs: 1_760_000_002_000,
-            },
-          ],
-        }),
-        method: "POST",
-      });
+    });
     const firstPushResp = await handler(pushReq());
     expect(firstPushResp.status).toBe(200);
     const firstPushJson = (await firstPushResp.json()) as Record<string, unknown>;
@@ -1259,22 +1209,8 @@ describe("incoming webhooks relay routes and drain", () => {
     // Also prove the post-write / pre-sync share race: share commits AFTER writeTextFile finishes
     // and BEFORE sync() runs; drain waits for sync + publication check and NEVER marks the delivery 'settled'!
     const { storage: storage2, handler: handler2 } = await setup();
-    const created2 = await handler2(
-      request("owner", "/sync/ws-1/webhooks", {
-        ...jsonBody({ name: "Pre-Sync Race Hook", collectionPath: "Incoming" }),
-        method: "POST",
-      }),
-    );
-    const { webhook: wh2, token: tok2 } = (await created2.json()) as {
-      webhook: { webhookId: string };
-      token: string;
-    };
-    const host2 = storage2.readAutomationHost({
-      workspaceId: "ws-1",
-      ownerUserId: "owner",
-      server: { label: "dohc server" },
-      nowMs: 1_760_000_000_000,
-    }).host!;
+    const { webhook: wh2, token: tok2 } = await createHook(handler2, "Pre-Sync Race Hook");
+    const host2 = readHost(storage2).host!;
     const post2 = await handler2(
       publicHookRequest(tok2, {
         headers: { "content-type": "text/plain" },
@@ -1316,49 +1252,16 @@ describe("incoming webhooks relay routes and drain", () => {
           paths: ["Incoming"],
           access: "view",
         });
-        const bytes = new TextEncoder().encode(text2);
-        const sha = createHash("sha256").update(bytes).digest("hex");
-        storage2.putBlob({
-          workspaceId: "ws-1",
-          sha256: sha,
-          content: bytes,
-          createdAtMs: 1_760_000_011_000,
+        const { pushReq } = webhookPush(storage2, {
+          webhookId: wh2.webhookId,
+          path: path2,
+          text: text2,
+          objectId: "obj_rec_2",
+          momentId: "mom_presync_1",
+          originSeq: 0,
+          recordedAtMs: 1_760_000_011_000,
         });
-        const resp = await handler2(
-          request("owner", "/sync/ws-1/log", {
-            ...jsonBody({
-              originId: "automation-server-origin",
-              ops: [
-                {
-                  originSeq: 0,
-                  opKind: "moment.append",
-                  payload: {
-                    versionId: "main",
-                    objectId: "obj_rec_2",
-                    momentId: "mom_presync_1",
-                    operation: "write",
-                    path: path2,
-                    payloadAfterPath: path2,
-                    payloadAfterBlobSha256: sha,
-                    payloadAfterContentKind: "text",
-                    payloadAfterByteLength: bytes.byteLength,
-                    recordedAtMs: 1_760_000_011_000,
-                    authors: [
-                      {
-                        kind: "automation",
-                        automationId: `webhook:${wh2.webhookId}`,
-                        onBehalfOf: "owner",
-                        depth: 0,
-                      },
-                    ],
-                  },
-                  recordedAtMs: 1_760_000_011_000,
-                },
-              ],
-            }),
-            method: "POST",
-          }),
-        );
+        const resp = await handler2(pushReq());
         expect(resp.status).toBe(200);
         expect(await resp.json()).not.toHaveProperty("refusals");
         // Simulate replica.sync()'s pull phase after push: exact matching moment.append comes back so pull advances without OriginDiverged.
@@ -1402,20 +1305,8 @@ describe("incoming webhooks relay routes and drain", () => {
 
   it("recovers accepted deliveries after a same-generation relay restart without writing duplicates", async () => {
     const { storage, handler } = await setup();
-    const created = await handler(
-      request("owner", "/sync/ws-1/webhooks", {
-        ...jsonBody({ name: "Restart Hook", collectionPath: "Incoming" }),
-        method: "POST",
-      }),
-    );
-    expect(created.status).toBe(201);
-    const { token } = (await created.json()) as { token: string };
-    const host = storage.readAutomationHost({
-      workspaceId: "ws-1",
-      ownerUserId: "owner",
-      server: { label: "dohc server" },
-      nowMs: 1_760_000_000_000,
-    }).host!;
+    const { token } = await createHook(handler, "Restart Hook");
+    const host = readHost(storage).host!;
 
     const post = await handler(
       publicHookRequest(token, {
@@ -1548,12 +1439,7 @@ describe("incoming webhooks relay routes and drain", () => {
 
     // 2b. Desktop-to-server handover in progress (installId = server, handoverFrom = desktop-computer-1)
     // must also be refused until handover completes (handoverFrom === null)!
-    const genBeforeHandover = storage.readAutomationHost({
-      workspaceId: "ws-1",
-      ownerUserId: "owner",
-      server: { label: "dohc server" },
-      nowMs: 1_760_000_000_000,
-    }).host!.generation;
+    const genBeforeHandover = readHost(storage).host!.generation;
     storage.chooseAutomationHost({
       workspaceId: "ws-1",
       ownerUserId: "owner",
@@ -1574,17 +1460,7 @@ describe("incoming webhooks relay routes and drain", () => {
     storage.db
       .prepare("DELETE FROM sync_relay_automation_hosts WHERE workspace_id = ?")
       .run("ws-1");
-    const created = await handler(
-      request("owner", "/sync/ws-1/webhooks", {
-        ...jsonBody({ name: "Server Hosted", collectionPath: "Incoming" }),
-        method: "POST",
-      }),
-    );
-    expect(created.status).toBe(201);
-    const { webhook, token } = (await created.json()) as {
-      webhook: { webhookId: string };
-      token: string;
-    };
+    const { webhook, token } = await createHook(handler, "Server Hosted");
 
     // Pause it, then switch host to computer.
     await handler(
@@ -1698,22 +1574,8 @@ describe("signed incoming webhooks", () => {
   const stripeHeader = (body: string, seconds: number, secret = STRIPE_SECRET) =>
     `t=${seconds},v1=${hmac(secret, `${seconds}.${body}`)}`;
 
-  async function createSigned(
-    handler: Awaited<ReturnType<typeof setup>>["handler"],
-    patch: Record<string, unknown>,
-  ) {
-    const created = await handler(
-      request("owner", "/sync/ws-1/webhooks", {
-        ...jsonBody({ name: "Payments", collectionPath: "Incoming", ...patch }),
-        method: "POST",
-      }),
-    );
-    expect(created.status).toBe(201);
-    return (await created.json()) as {
-      token: string;
-      webhook: { webhookId: string; signing?: unknown; eventTypes?: unknown };
-    };
-  }
+  const createSigned = (handler: ReturnType<typeof testHandler>, patch: Record<string, unknown>) =>
+    createHook(handler, "Payments", "Incoming", patch);
 
   const deliveries = (storage: StorageContext) =>
     Number(
@@ -1986,48 +1848,10 @@ describe("signed incoming webhooks", () => {
     const { storage, handler } = await setup();
 
     // Commit a private Leads collection and an unrelated Notes folder.
-    const commitFile = (path: string, text: string, originSeq: number) => {
-      const bytes = new TextEncoder().encode(text);
-      const sha = createHash("sha256").update(bytes).digest("hex");
-      storage.putBlob({ workspaceId: "ws-1", sha256: sha, content: bytes, createdAtMs: 1_000 });
-      storage.appendLogBatch({
-        workspaceId: "ws-1",
-        originId: "owner-origin",
-        ops: [
-          {
-            originSeq,
-            opKind: "moment.append",
-            payloadJson: JSON.stringify({
-              versionId: "main",
-              objectId: `obj_${originSeq}`,
-              momentId: `mom_${originSeq}`,
-              operation: "write",
-              path,
-              payloadAfterPath: path,
-              payloadAfterBlobSha256: sha,
-              payloadAfterContentKind: "text",
-              payloadAfterByteLength: bytes.byteLength,
-              recordedAtMs: 1_000 + originSeq,
-            }),
-            recordedAtMs: 1_000 + originSeq,
-          },
-        ],
-      });
-    };
-    commitFile("Leads/collection.yaml", "id: col_leads\nname: Leads\n", 0);
-    commitFile("Notes/readme.md", "# Notes\n", 1);
+    commitFile(storage, "Leads/collection.yaml", "id: col_leads\nname: Leads\n", 0);
+    commitFile(storage, "Notes/readme.md", "# Notes\n", 1);
 
-    const created = await handler(
-      request("owner", "/sync/ws-1/webhooks", {
-        ...jsonBody({ name: "Leads Hook", collectionPath: "Leads" }),
-        method: "POST",
-      }),
-    );
-    expect(created.status).toBe(201);
-    const { token } = (await created.json()) as {
-      webhook: { webhookId: string };
-      token: string;
-    };
+    const { token } = await createHook(handler, "Leads Hook", "Leads");
 
     // 1. Unrelated folder share (Notes) does not pause Leads webhook.
     await createShare(handler, "owner", "ws-1", {
@@ -2106,47 +1930,10 @@ describe("incoming webhooks on a list inside a canvas folder", () => {
   async function canvasHome() {
     const { storage, handler } = await setup();
     let originSeq = 0;
-    const commit = (path: string, text: string) => {
-      const bytes = new TextEncoder().encode(text);
-      const sha = createHash("sha256").update(bytes).digest("hex");
-      storage.putBlob({ workspaceId: "ws-1", sha256: sha, content: bytes, createdAtMs: 1_000 });
-      const seq = originSeq++;
-      storage.appendLogBatch({
-        workspaceId: "ws-1",
-        originId: "owner-origin",
-        ops: [
-          {
-            originSeq: seq,
-            opKind: "moment.append",
-            payloadJson: JSON.stringify({
-              versionId: "main",
-              objectId: `obj_${seq}`,
-              momentId: `mom_${seq}`,
-              operation: "write",
-              path,
-              payloadAfterPath: path,
-              payloadAfterBlobSha256: sha,
-              payloadAfterContentKind: "text",
-              payloadAfterByteLength: bytes.byteLength,
-              recordedAtMs: 1_000 + seq,
-            }),
-            recordedAtMs: 1_000 + seq,
-          },
-        ],
-      });
-      return `obj_${seq}`;
-    };
+    const commit = (path: string, text: string) => commitFile(storage, path, text, originSeq++);
     commit(`${CANVAS}/canvas.dohc.json`, '{"widgets":[]}');
-    const createWebhook = async (name: string, collectionPath = LIST) => {
-      const created = await handler(
-        request("owner", "/sync/ws-1/webhooks", {
-          ...jsonBody({ name, collectionPath }),
-          method: "POST",
-        }),
-      );
-      expect(created.status, await created.clone().text()).toBe(201);
-      return (await created.json()) as { webhook: { webhookId: string }; token: string };
-    };
+    const createWebhook = (name: string, collectionPath = LIST) =>
+      createHook(handler, name, collectionPath);
     const paused = () =>
       Object.fromEntries(
         storage.incomingWebhooks.list("ws-1").map((webhook) => [webhook.name, webhook.paused]),
@@ -2228,54 +2015,22 @@ describe("incoming webhooks on a list inside a canvas folder", () => {
       }),
     );
     expect(post.status, await post.clone().text()).toBe(202);
-    const host = storage.readAutomationHost({
-      workspaceId: "ws-1",
-      ownerUserId: "owner",
-      server: { label: "dohc server" },
-      nowMs: 1_760_000_000_000,
-    }).host!;
+    const host = readHost(storage).host!;
     const written: Array<{ path: string; text: string }> = [];
     // The replica pushes each record it writes to the relay log, as the automation server does.
     const sync = async () => {
       for (const [originSeq, { path, text }] of written.entries()) {
-        const bytes = new TextEncoder().encode(text);
-        const sha = createHash("sha256").update(bytes).digest("hex");
-        storage.putBlob({ workspaceId: "ws-1", sha256: sha, content: bytes, createdAtMs: 2_000 });
-        const pushed = await handler(
-          request("owner", "/sync/ws-1/log", {
-            ...jsonBody({
-              originId: "automation-server-origin",
-              ops: [
-                {
-                  originSeq,
-                  opKind: "moment.append",
-                  recordedAtMs: 1_760_000_002_000,
-                  payload: {
-                    versionId: "main",
-                    objectId: `obj_record_${originSeq}`,
-                    momentId: `mom_record_${originSeq}`,
-                    operation: "write",
-                    path,
-                    payloadAfterPath: path,
-                    payloadAfterBlobSha256: sha,
-                    payloadAfterContentKind: "text",
-                    payloadAfterByteLength: bytes.byteLength,
-                    recordedAtMs: 1_760_000_002_000,
-                    authors: [
-                      {
-                        kind: "automation",
-                        automationId: `webhook:${webhook.webhookId}`,
-                        onBehalfOf: "owner",
-                        depth: 0,
-                      },
-                    ],
-                  },
-                },
-              ],
-            }),
-            method: "POST",
-          }),
-        );
+        const { pushReq } = webhookPush(storage, {
+          webhookId: webhook.webhookId,
+          path,
+          text,
+          objectId: `obj_record_${originSeq}`,
+          momentId: `mom_record_${originSeq}`,
+          originSeq,
+          recordedAtMs: 1_760_000_002_000,
+          createdAtMs: 2_000,
+        });
+        const pushed = await handler(pushReq());
         expect(pushed.status, await pushed.clone().text()).toBe(200);
       }
     };
