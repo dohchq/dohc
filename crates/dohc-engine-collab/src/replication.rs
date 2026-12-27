@@ -320,13 +320,17 @@ pub fn admit_remote_update_in(
     let (validation, seq, record_facts, note) =
         match cache.base_frontier_and_scratch_for_gate(tx, key, &marker)? {
             Some((base, frontier, scratch)) => {
-                let (validation, seq, record_facts) =
-                    gate_and_append(base, Some(frontier), scratch, &mut probe.scratch_mutated)?;
+                let (validation, seq, record_facts) = gate_and_append(
+                    base,
+                    Some(frontier),
+                    scratch,
+                    &mut probe.gate.scratch_mutated,
+                )?;
                 // The cache's note is the note. From here until the commit is
                 // verified it holds an update the store may not keep, and only
                 // this transaction may read it.
                 cache.note_takes_update(key);
-                probe.note_applied = true;
+                probe.gate.note_applied = true;
                 let stored = crate::sound_note::apply(base, &remote.bytes)?;
                 let note = Some((GateBaseSource::Hit, stored));
                 (validation, seq, record_facts, note)
@@ -335,7 +339,7 @@ pub fn admit_remote_update_in(
                 let (base, replayed_through) =
                     crate::durable::replay_lineage::<CollabError>(tx, key, &mut || Ok(()))?;
                 let (mut validation, seq, record_facts) =
-                    gate_and_append(&base, None, None, &mut probe.scratch_mutated)?;
+                    gate_and_append(&base, None, None, &mut probe.gate.scratch_mutated)?;
                 let frontier = validation
                     .rebuilt_frontier
                     .take()
@@ -367,12 +371,12 @@ pub fn admit_remote_update_in(
             }
         };
     probe.applied_seq = Some(seq);
-    probe.rebuilt_scratch = validation.rebuilt_scratch;
+    probe.gate.rebuilt_scratch = validation.rebuilt_scratch;
     if let Some((source, stored)) = note {
         let mut candidate = validation.candidate;
         candidate.stored(stored);
-        probe.candidate = Some(candidate);
-        probe.served = Some(ServedGateBase {
+        probe.gate.candidate = Some(candidate);
+        probe.gate.served = Some(ServedGateBase {
             source,
             observed: marker.clone(),
         });
