@@ -7,7 +7,7 @@
 //! request to it except `workspace.close` and those that carry the rebuild
 //! id in their params as `rebuildId`.
 
-use std::path::Path;
+use std::path::{Path, PathBuf};
 
 use dohc_engine_protocol::error::{ErrorCode, WireError};
 use dohc_engine_protocol::wire::Request;
@@ -24,7 +24,7 @@ pub(super) fn updating_access() -> WireError {
 }
 
 /// The engine's own store folder at a root.
-fn store_folder(root: &Path) -> std::path::PathBuf {
+pub(super) fn live_store(root: &Path) -> PathBuf {
     root.join(".dohc").join("engine")
 }
 
@@ -46,7 +46,7 @@ impl EngineService {
             lock(&self.rebuilding_roots).remove(root);
             return Ok(());
         };
-        if rebuild_id != Some(manifest.rebuild_id.as_str()) || !store_folder(root).is_dir() {
+        if rebuild_id != Some(manifest.rebuild_id.as_str()) || !live_store(root).is_dir() {
             return Err(updating_access());
         }
         lock(&self.rebuilding_roots).insert(root.to_path_buf(), manifest.rebuild_id);

@@ -51,7 +51,7 @@ use crate::rebuild_manifest::{
 };
 use crate::root_binding::{self, LOCAL_STATE_RELATIVE_PATH};
 use crate::rpc::error::map_runtime;
-use crate::rpc::rebuild::updating_access;
+use crate::rpc::rebuild::{live_store, updating_access};
 use crate::rpc::relay::{GrantedSelectorParams, share_grant, sync_identifier};
 use crate::rpc::request::{now_ms, parse};
 use crate::{EngineService, lock};
@@ -166,10 +166,6 @@ impl From<WireError> for Halt {
 
 fn local(root: &Path) -> PathBuf {
     root.join(LOCAL_STATE_RELATIVE_PATH)
-}
-
-fn live_store(root: &Path) -> PathBuf {
-    root.join(".dohc").join("engine")
 }
 
 fn staging_root(root: &Path) -> PathBuf {
@@ -572,10 +568,6 @@ impl EngineService {
             .map_err(|_| WireError::new(ErrorCode::Internal, "workspace handle unreadable"))
     }
 
-    fn rebuild_actor(&self, handle: &WorkspaceHandle) -> Result<ActorHandle, WireError> {
-        Ok(self.open(Some(handle))?.actor.clone())
-    }
-
     /// `closed`: read the old store, build the new one, plan, and write the
     /// copies the plan saves. Answers when the rebuild stops here; `None`
     /// once `planned` is written.
@@ -688,7 +680,7 @@ impl EngineService {
         handle: &WorkspaceHandle,
         params: &RebuildParams,
     ) -> Result<OldRead, WireError> {
-        let actor = self.rebuild_actor(handle)?;
+        let actor = self.open(Some(handle))?.actor.clone();
         let heads = actor
             .rebuild_main_heads(params.workspace_id.clone())
             .await
@@ -973,10 +965,13 @@ impl EngineService {
         workspace_id: &str,
         manifest: &mut RebuildManifest,
     ) -> Result<(), Halt> {
-        let actor = self.rebuild_actor(handle)?;
-        let waves_done = manifest.plan.as_ref().map_or(3, |plan| plan.waves_done);
+        let actor = self.open(Some(handle))?.actor.clone();
+        let Some(plan) = &manifest.plan else {
+            return Ok(());
+        };
+        let waves_done = plan.waves_done;
         if waves_done < 1 {
-            let plan = manifest.plan.clone().unwrap_or_else(empty_plan);
+            let plan = plan.clone();
             let folder = root.join(plan.recovery_folder.as_deref().unwrap_or_default());
             // Every file from disk comes before the versions saved in case
             // the disk changed, which the plan numbers last.
@@ -1139,18 +1134,6 @@ impl EngineService {
             plan.waves_done = wave;
         }
         write_manifest(root, manifest)
-    }
-}
-
-fn empty_plan() -> RebuildPlan {
-    RebuildPlan {
-        reach: Value::Null,
-        recovery_folder: None,
-        recovery: Vec::new(),
-        undone: Vec::new(),
-        saved_drafts: Vec::new(),
-        jobs: Vec::new(),
-        waves_done: 0,
     }
 }
 
@@ -1948,24 +1931,23 @@ mod tests {
             tracked: Some(tracked),
             searchable: None,
         };
-        let policy = |rules: Vec<_>| Some(rules);
-        let dropped = policy(vec![rule("private/**", false)]);
+        let dropped = Some(vec![rule("private/**", false)]);
         assert!(policy_excludes_folder(&dropped, "private"));
         assert!(policy_excludes_folder(&dropped, "private/vm"));
         assert!(!policy_excludes_folder(&dropped, "open"));
         assert!(!policy_excludes_folder(
-            &policy(vec![rule("private/*.vhdx", false)]),
+            &Some(vec![rule("private/*.vhdx", false)]),
             "private"
         ));
         assert!(!policy_excludes_folder(
-            &policy(vec![
+            &Some(vec![
                 rule("private/**", false),
                 rule("private/notes/*.md", true)
             ]),
             "private"
         ));
         assert!(policy_excludes_folder(
-            &policy(vec![rule("private/notes/*.md", true), rule("*/**", false)]),
+            &Some(vec![rule("private/notes/*.md", true), rule("*/**", false)]),
             "private"
         ));
         assert!(!policy_excludes_folder(&None, "private"));
