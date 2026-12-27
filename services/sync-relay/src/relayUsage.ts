@@ -5,27 +5,19 @@ import { openRunningRelay } from "./relaySnapshot";
 type AccountBytes = { userId: string; bytes: number };
 type RelayUsage = Awaited<ReturnType<typeof readRelayUsage>>;
 
-const accountQueries = {
-  owners:
-    "SELECT w.owner_user_id AS id, u.usage_bytes AS bytes FROM sync_relay_workspace_usage u JOIN sync_relay_workspaces w USING(workspace_id)",
-};
-
 /** Every figure comes from one read transaction, so they describe the same moment. */
 export async function readRelayUsage(relayPath: string) {
   const db = await openRunningRelay(relayPath);
   try {
     db.exec("BEGIN");
-    const accounts = Object.fromEntries(
-      Object.entries(accountQueries).map(([name, sql]) => [
-        name,
-        db
-          .prepare(
-            `SELECT id, sum(bytes) AS bytes FROM (${sql}) GROUP BY id HAVING sum(bytes) > 0 ORDER BY bytes DESC, id`,
-          )
-          .all()
-          .map((row) => ({ userId: String(row.id), bytes: Number(row.bytes) })),
-      ]),
-    ) as Record<keyof typeof accountQueries, AccountBytes[]>;
+    const owners: AccountBytes[] = db
+      .prepare(
+        `SELECT w.owner_user_id AS id, sum(u.usage_bytes) AS bytes
+         FROM sync_relay_workspace_usage u JOIN sync_relay_workspaces w USING(workspace_id)
+         GROUP BY w.owner_user_id HAVING sum(u.usage_bytes) > 0 ORDER BY bytes DESC, id`,
+      )
+      .all()
+      .map((row) => ({ userId: String(row.id), bytes: Number(row.bytes) }));
     // The relay creates this table with the first dataset file.
     const datasets = db
       .prepare("SELECT 1 FROM sqlite_schema WHERE name = 'sync_relay_dataset_files'")
@@ -42,7 +34,7 @@ export async function readRelayUsage(relayPath: string) {
       .get() as Record<string, number>;
     const [file, wal] = await Promise.all([stat(relayPath), stat(relayPath + "-wal")]);
     db.exec("COMMIT");
-    return { accounts, totals, file: file.size, wal: wal.size };
+    return { accounts: { owners }, totals, file: file.size, wal: wal.size };
   } finally {
     db.close();
   }
@@ -50,17 +42,16 @@ export async function readRelayUsage(relayPath: string) {
 
 const bytes = (n: number) =>
   n < 1024 ? formatStoredBytes(n) : `${n} bytes (${formatStoredBytes(n)})`;
-const sum = (list: AccountBytes[]) => list.reduce((total, { bytes }) => total + bytes, 0);
 
 /** Account ids appear only when `top` asks for them. */
 export function formatRelayUsage({ accounts, totals: t, file, wal }: RelayUsage, top = 0): string {
   const sizes = accounts.owners.map((owner) => owner.bytes).reverse();
   // Nearest rank: the smallest size with at least that fraction of owners at or below it.
   const rank = (fraction: number) => bytes(sizes[Math.ceil(fraction * sizes.length) - 1] ?? 0);
-  const counted = sum(accounts.owners);
+  const counted = accounts.owners.reduce((total, owner) => total + owner.bytes, 0);
   return [
     `Workspace owners: ${t.ownerCount}, with ${t.workspaces} workspaces. ${sizes.length} owners have stored bytes.`,
-    `Stored bytes per owner with any, percentiles by nearest rank: total ${bytes(sum(accounts.owners))}, median ${rank(0.5)}, 90th percentile ${rank(0.9)}, largest ${rank(1)}`,
+    `Stored bytes per owner with any, percentiles by nearest rank: total ${bytes(counted)}, median ${rank(0.5)}, 90th percentile ${rank(0.9)}, largest ${rank(1)}`,
     "File contents:",
     `  workspace files ${bytes(t.blobs)}`,
     `  dataset files ${bytes(t.datasetFiles)}`,
