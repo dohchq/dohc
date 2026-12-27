@@ -16,6 +16,7 @@ import { bridge } from "../bridge";
 import { ipcErrorMessage } from "../ipcError";
 import { Overlay } from "../Overlay";
 import { computerInSentence, shownScheduleHost } from "../scheduleHost";
+import { shortDayFormat } from "../time";
 import { ConfirmDialog, confirmPanel, FOCUS_RING, useOpeningFocus } from "../ui/ConfirmDialog";
 import { CopyField } from "../ui/CopyButton";
 import {
@@ -33,8 +34,6 @@ import { serverName } from "../workbench/accessReason";
 import { useWorkspaceQuery } from "../workspace/useWorkspaceQuery";
 import { useWorkspaceSession } from "../workspace/workspaceSession";
 import { SettingRow, SettingsSection, SwitchControl } from "./SettingRow";
-
-const dayFormat = new Intl.DateTimeFormat(undefined, { month: "short", day: "numeric" });
 
 function formatCurlExample(endpointUrl: string): string {
   const escaped = endpointUrl.replace(/'/gu, "'\\''");
@@ -450,7 +449,7 @@ function webhookDescription(webhook: IncomingWebhookSummary): string {
     parts.push(`${webhook.pendingCount} pending`);
   }
   if (webhook.lastDeliveryAtMs !== null) {
-    parts.push(`Last delivery ${dayFormat.format(webhook.lastDeliveryAtMs)}`);
+    parts.push(`Last delivery ${shortDayFormat.format(webhook.lastDeliveryAtMs)}`);
   } else {
     parts.push("No deliveries yet");
   }

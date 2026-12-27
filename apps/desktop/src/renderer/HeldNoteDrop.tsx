@@ -5,16 +5,10 @@ import type { ReportButtonError } from "./collections/useAutomationButtons";
 import { bridge } from "./bridge";
 import { ConfirmDialog } from "./ui/ConfirmDialog";
 
-export function waitingAuthors(authors: HeldNoteChangeResult["authors"]): string {
-  const names: string[] = [];
-  let unknown = authors.length === 0;
-  for (const author of authors) {
-    const name = author.name;
-    if (name) names.push(name);
-    else unknown = true;
-  }
-  const known = [...new Set(names)];
+function waitingAuthors(authors: HeldNoteChangeResult["authors"]): string {
+  const known = [...new Set(authors.flatMap(({ name }) => (name ? [name] : [])))];
   if (known.length === 0) return "dohc does not know who made the waiting edits.";
+  const unknown = authors.some(({ name }) => !name);
   return `Waiting edits by ${known.join(", ")}.${unknown ? " Some edits have no known author." : ""}`;
 }
 

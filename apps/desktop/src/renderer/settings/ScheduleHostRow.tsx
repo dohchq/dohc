@@ -5,6 +5,7 @@ import type { ScheduleHostComputer, ScheduleHostResult } from "../../ipc/bridgeC
 import { bridge } from "../bridge";
 import { ipcErrorMessage } from "../ipcError";
 import { computerInSentence, computerName, shownScheduleHost } from "../scheduleHost";
+import { shortDayFormat } from "../time";
 import { PrimaryButton, SecondaryButton } from "../ui/controls";
 import { useRequestSequence } from "../useRequestSequence";
 import { useWorkspaceQuery } from "../workspace/useWorkspaceQuery";
@@ -17,8 +18,6 @@ import { SettingRow, SettingsSection } from "./SettingRow";
 // computer's last check-in shows, with a way to take over without it. A
 // workspace that does not sync runs them on the one computer its folder
 // names; another computer shows that one, with a way to take over.
-
-const dayFormat = new Intl.DateTimeFormat(undefined, { month: "short", day: "numeric" });
 
 // Two computers can share a name, so dohc does not decide which this is.
 export const SAME_NAME =
@@ -302,7 +301,7 @@ export function ScheduleHostRow(props: {
                   {/* The server is on whenever it is listed, so it has no last check-in to show. */}
                   {computer.kind === "server" ? null : (
                     <span className="shrink-0 tabular-nums text-[12px] text-subtle">
-                      {dayFormat.format(computer.lastSeenMs)}
+                      {shortDayFormat.format(computer.lastSeenMs)}
                     </span>
                   )}
                 </button>
@@ -318,7 +317,7 @@ export function ScheduleHostRow(props: {
             <div data-testid="schedule-host-handover" className="flex flex-col gap-2">
               <p className="m-0 text-[12px] text-muted">
                 {handingOver.kind === "computer" && !handingOver.thisComputer
-                  ? `Waiting for ${handingOver.label} to hand over. Last seen ${dayFormat.format(handingOver.lastSeenMs)}.`
+                  ? `Waiting for ${handingOver.label} to hand over. Last seen ${shortDayFormat.format(handingOver.lastSeenMs)}.`
                   : `Waiting for ${computerInSentence(handingOver)} to hand over.`}
               </p>
               {takeOverControls(handingOver, state.generation)}

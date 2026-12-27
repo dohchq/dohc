@@ -44,15 +44,13 @@ export function ExternalLinkConfirm(props: { workspaceId: string; alwaysConfirm?
     let cancelled = false;
     const workspaceId = props.workspaceId;
     const alwaysConfirm = props.alwaysConfirm === true;
-    const promptUser = (next: string, forced: boolean) => {
-      if (cancelled) return Promise.resolve(false);
-      return new Promise<boolean>((resolve) => {
+    const promptUser = (next: string, forced: boolean) =>
+      new Promise<boolean>((resolve) => {
         // A second link while one waits: the older question loses.
         resolveRef.current?.(false);
         resolveRef.current = resolve;
         setPending({ url: next, forced });
       });
-    };
     ask = (next, options) => {
       const forced = alwaysConfirm || options?.forceConfirm === true;
       if (forced) return promptUser(next, true);

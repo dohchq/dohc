@@ -49,7 +49,10 @@ export function formatChatDay(createdAtMs: number, now = Date.now()): string {
 
 export { sameChatDay };
 
-const shortDayFormat = new Intl.DateTimeFormat(undefined, { month: "short", day: "numeric" });
+export const shortDayFormat = new Intl.DateTimeFormat(undefined, {
+  month: "short",
+  day: "numeric",
+});
 
 export function formatShortTime(atMs: number, now = Date.now()): string {
   return sameChatDay(atMs, now) ? formatClock(atMs) : shortDayFormat.format(new Date(atMs));

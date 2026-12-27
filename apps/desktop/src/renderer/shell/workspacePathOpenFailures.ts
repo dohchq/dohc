@@ -14,18 +14,6 @@ import { workspaceName } from "../Titlebar";
 import type { ReportShellFailure } from "./useShellError";
 import type { ErrorDetailField } from "./copyDetails";
 
-// What a failed launch open says: the folder by name, then why and what to
-// do in dohc's words. Copy details keep the error as it arrived.
-export function workspacePathOpenNotice(
-  path: string,
-  cause: unknown,
-): { message: string; canRetry: boolean } {
-  return {
-    message: withErrorWords(`dohc could not open ${workspaceName({ rootPath: path })}.`, cause),
-    canRetry: !needsNewerDohc(cause),
-  };
-}
-
 interface HeldFailures {
   failures: readonly WorkspacePathOpenFailure[];
   take(taken: readonly WorkspacePathOpenFailure[]): void;
@@ -93,13 +81,16 @@ export function useWorkspacePathOpenFailures(
     if (failures.length === 0) return;
     type OneFailure = Extract<WorkspacePathOpenFailure, { path: string }>;
     const reportFailure = (failure: OneFailure, cause: unknown, canRetry: boolean) => {
-      const notice = workspacePathOpenNotice(failure.path, cause);
       report({
-        message: notice.message,
+        // Name the folder in the notice. Copy details keeps the original error.
+        message: withErrorWords(
+          `dohc could not open ${workspaceName({ rootPath: failure.path })}.`,
+          cause,
+        ),
         cause,
         details: [["Folder", failure.path, failure.path.length]],
         retry:
-          canRetry && notice.canRetry
+          canRetry && !needsNewerDohc(cause)
             ? () => {
                 // Main answers a failure with a new report, and an opened folder
                 // by switching to it. Only a refused request lands here.

@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useMemo, useReducer, useRef } from "react";
+import { useEffect, useMemo, useReducer, useRef } from "react";
 import { HardDrive } from "lucide-react";
 import type { CloudAccountUsage, SyncStatusResult } from "../../ipc/bridgeContract";
 import { toldConditions } from "../../notices/conditions";
@@ -141,8 +141,7 @@ export function useWithStorageNotice(
   },
 ): readonly StatusNotice[] {
   const { workspaceId, usage, refused, onOpenSyncSettings } = input;
-  const [toldRevision, toldChanged] = useReducer((revision: number) => revision + 1, 0);
-  const onTold = useCallback(() => toldChanged(), []);
+  const [toldRevision, onTold] = useReducer((revision: number) => revision + 1, 0);
   const place = `${workspaceId}\0storage-limit`;
   const roomy =
     usage !== null &&

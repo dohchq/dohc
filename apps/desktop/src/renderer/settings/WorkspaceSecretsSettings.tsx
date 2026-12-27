@@ -15,6 +15,7 @@ import { useEffect, useId, useRef, useState } from "react";
 import { bridge } from "../bridge";
 import { ipcErrorMessage } from "../ipcError";
 import { Overlay } from "../Overlay";
+import { shortDayFormat } from "../time";
 import { ConfirmDialog, confirmPanel, FOCUS_RING, useOpeningFocus } from "../ui/ConfirmDialog";
 import {
   EmptyState,
@@ -32,8 +33,6 @@ import { serverName } from "../workbench/accessReason";
 import { useWorkspaceQuery } from "../workspace/useWorkspaceQuery";
 import { useWorkspaceSession } from "../workspace/workspaceSession";
 import { SettingRow, SettingsSection } from "./SettingRow";
-
-const dayFormat = new Intl.DateTimeFormat(undefined, { month: "short", day: "numeric" });
 
 export type SecretDraft = { name: string; usage: WorkspaceSecretUsage; hosts: string[] };
 
@@ -749,8 +748,8 @@ function SecretsPanel(props: Props) {
               detail={<Pill>{secretUsageLabel(secret.usage)}</Pill>}
               description={
                 secret.usage === "http-header"
-                  ? `Sent only to ${secret.allowedHosts.join(", ")} · Updated ${dayFormat.format(secret.updatedAtMs)}`
-                  : `Hidden webhook link · Updated ${dayFormat.format(secret.updatedAtMs)}`
+                  ? `Sent only to ${secret.allowedHosts.join(", ")} · Updated ${shortDayFormat.format(secret.updatedAtMs)}`
+                  : `Hidden webhook link · Updated ${shortDayFormat.format(secret.updatedAtMs)}`
               }
             >
               {secret.usage === "http-header" ? (

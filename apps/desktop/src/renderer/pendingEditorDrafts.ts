@@ -1,3 +1,4 @@
+import { basenameOf } from "./path";
 import { retainedOrphanedDraftPaths } from "./orphanedDrafts";
 import {
   hasPendingYDocDeliveries,
@@ -162,7 +163,7 @@ export async function saveDraftsBeforeVersionChange(workspaceId: string): Promis
   if (!left) return null;
   if (!left.target) return "Open edits could not be saved before changing versions.";
   const { path } = left.target();
-  return `“${path.slice(path.lastIndexOf("/") + 1)}” could not be saved. Save or close it, then try again.`;
+  return `“${basenameOf(path)}” could not be saved. Save or close it, then try again.`;
 }
 
 export async function settlePendingEditorDrafts(): Promise<boolean> {
