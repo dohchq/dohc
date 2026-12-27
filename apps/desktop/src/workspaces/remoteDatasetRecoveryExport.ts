@@ -38,6 +38,8 @@ export async function openRemoteDatasetRecoveryExport(input: {
     },
   });
   const path = `/sync/${encodeURIComponent(input.workspaceId)}/datasets/${input.datasetId}/export`;
+  // The relay transport appends the route to the configured path, even for a leading slash.
+  const expectedUrl = new URL(`${origin}${configured.pathname.replace(/\/+$/, "")}${path}`);
   session.assertCurrent();
   const response = await input.relayResponse(input.credentials, path, {
     method: "GET",
@@ -56,10 +58,7 @@ export async function openRemoteDatasetRecoveryExport(input: {
     session.assertCurrent();
     if (!response.ok)
       throw Error(`The sharing server could not export this Collection (${response.status}).`);
-    if (
-      response.redirected ||
-      (response.url && new URL(response.url).href !== new URL(path, origin).href)
-    )
+    if (response.redirected || (response.url && new URL(response.url).href !== expectedUrl.href))
       throw Error("The sharing server returned another Collection export.");
     if (
       response.headers.get("content-type")?.split(";")[0]?.trim().toLowerCase() !==
