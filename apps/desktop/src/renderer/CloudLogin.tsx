@@ -464,6 +464,13 @@ export function CloudLogin(
     setOwn(next);
   }
 
+  const refusal =
+    phase.kind === "refused" ? (
+      <p data-testid="cloud-login-refused" role="alert" className="mb-0 mt-2 text-xs text-danger">
+        {phase.reason}
+      </p>
+    ) : null;
+
   const panel = (
     <div
       data-testid="cloud-sync-panel"
@@ -508,15 +515,7 @@ export function CloudLogin(
       {renewOrigin !== null &&
       (phase.kind === "disconnected" || phase.kind === "refused" || phase.kind === "connecting") ? (
         <div data-testid="cloud-renew">
-          {phase.kind === "refused" ? (
-            <p
-              data-testid="cloud-login-refused"
-              role="alert"
-              className="mb-0 mt-2 text-xs text-danger"
-            >
-              {phase.reason}
-            </p>
-          ) : null}
+          {refusal}
           <p className="mb-2 mt-3 text-[12px] text-muted">Server</p>
           <p data-testid="cloud-renew-server" className="m-0 break-all text-[13px] text-ink">
             {serverDisplayName(renewOrigin) ?? renewOrigin}
@@ -535,15 +534,7 @@ export function CloudLogin(
         phase.kind === "connecting" ? (
         <>
           {/* The browser's own answer, next to the form that starts over. */}
-          {phase.kind === "refused" ? (
-            <p
-              data-testid="cloud-login-refused"
-              role="alert"
-              className="mb-0 mt-2 text-xs text-danger"
-            >
-              {phase.reason}
-            </p>
-          ) : null}
+          {refusal}
           {props.note ? (
             <p className="mb-0 mt-2 text-[12px] leading-relaxed text-muted">{props.note}</p>
           ) : null}
