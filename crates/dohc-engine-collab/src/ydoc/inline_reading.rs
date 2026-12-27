@@ -178,7 +178,7 @@ fn read_and_write(
             },
         })
         .collect();
-    let written = render_inline(&read, false, paragraph, false, false).ok()?;
+    let written = render_inline(&read, paragraph, false, false).ok()?;
     Some((pieces, written))
 }
 

@@ -8325,7 +8325,7 @@ fn render_node(node: &MarkdownNode, context: RenderContext<'_>) -> ProjectionRes
     let table_cell = context.table_cell;
     match node {
         MarkdownNode::Text(_) => {
-            render_inline(std::slice::from_ref(node), false, false, table_cell, false)
+            render_inline(std::slice::from_ref(node), false, table_cell, false)
         }
         MarkdownNode::Fragment(children) => render_nodes(
             children,
@@ -8350,7 +8350,6 @@ fn render_node(node: &MarkdownNode, context: RenderContext<'_>) -> ProjectionRes
                 } else {
                     render_inline(
                         children,
-                        false,
                         true,
                         table_cell,
                         matches!(context.parent_tag, "doc" | "listItem" | "taskItem"),
@@ -8367,7 +8366,7 @@ fn render_node(node: &MarkdownNode, context: RenderContext<'_>) -> ProjectionRes
                     // out-of-range positive levels and can itself fail; level
                     // six is the closest safe schema-valid projection.
                     let level = attr_i64(attrs, "level").unwrap_or(1).clamp(1, 6) as usize;
-                    let inline = render_inline(children, false, false, table_cell, false)?;
+                    let inline = render_inline(children, false, table_cell, false)?;
                     let mut output = ProjectionBuffer::with_capacity(level + 1 + inline.len())?;
                     output.push_repeat('#', level)?;
                     output.push(' ')?;
@@ -8418,7 +8417,7 @@ fn render_node(node: &MarkdownNode, context: RenderContext<'_>) -> ProjectionRes
                 render_nodes(children, tag, attrs, "", table_cell)
             }
             _ if context.parent_tag == "paragraph" => {
-                render_inline(children, false, true, table_cell, false)
+                render_inline(children, true, table_cell, false)
             }
             _ => render_nodes(children, tag, attrs, "", table_cell),
         },
@@ -9177,7 +9176,6 @@ fn collapse_js_whitespace(value: &str) -> ProjectionResult<String> {
 
 fn render_inline(
     nodes: &[MarkdownNode],
-    code_context: bool,
     escape_block_syntax: bool,
     table_cell: bool,
     leading_space: bool,
@@ -9229,7 +9227,6 @@ fn render_inline(
         }
     }
 
-    #[derive(Clone)]
     enum ReplacementText {
         /// A literal Markdown part of its own.
         Part(std::borrow::Cow<'static, str>),
@@ -9239,7 +9236,6 @@ fn render_inline(
         Reference(u32),
     }
 
-    #[derive(Clone)]
     struct InlineReplacement {
         text: ReplacementText,
         /// Whether a part of its own keeps the run's marks.
@@ -9257,7 +9253,6 @@ fn render_inline(
     // so block openers and marks read the run as one.
     const HELD: char = '\u{7f}';
 
-    #[derive(Clone, Copy)]
     enum Held {
         Character(char),
         Reference(u32),
@@ -9496,19 +9491,15 @@ fn render_inline(
         let text_links = &text_links;
         let encoded_bytes = |(start, end): (usize, usize)| {
             let mut offset = 0usize;
-            parts
+            texts
                 .iter()
-                .zip(&texts)
                 .enumerate()
-                .flat_map(move |(part_index, (part, text))| {
+                .flat_map(move |(part_index, text)| {
                     let from = start.saturating_sub(offset);
                     let to = end.saturating_sub(offset).min(text.len());
                     let part_start = offset;
                     offset += text.len();
-                    let highlighted = matches!(
-                        part,
-                        InlinePart::Text { run, .. } if has_mark(&run.marks, MarkKind::Highlight)
-                    );
+                    let highlighted = highlighted_part(part_index);
                     let text = text.as_bytes();
                     let links = &text_links[part_index];
                     (from..to).filter_map(move |at| {
@@ -9779,11 +9770,9 @@ fn render_inline(
     }
     share_marks_equal_to_the_run_before(&mut parts);
 
-    if !code_context {
-        let raw_html = raw_html_replacements(&parts, table_cell, definition)?;
-        if !raw_html.is_empty() {
-            parts = apply_inline_replacements(parts, raw_html, &mut held);
-        }
+    let raw_html = raw_html_replacements(&parts, table_cell, definition)?;
+    if !raw_html.is_empty() {
+        parts = apply_inline_replacements(parts, raw_html, &mut held);
     }
 
     if escape_block_syntax {
@@ -10009,18 +9998,14 @@ fn render_inline(
             let run_start = part_index;
             let mut text = ProjectionBuffer::new();
             let mut literal = Vec::new();
-            while part_index < parts.len()
-                && matches!(
-                    &parts[part_index],
-                    InlinePart::Text {
-                        run,
-                        literal_markdown: false,
-                    } if plain(&run.marks)
-                )
+            while let Some(InlinePart::Text {
+                run,
+                literal_markdown: false,
+            }) = parts.get(part_index)
             {
-                let InlinePart::Text { run, .. } = &parts[part_index] else {
-                    unreachable!();
-                };
+                if !plain(&run.marks) {
+                    break;
+                }
                 let marked = !run.marks.is_empty();
                 literal.extend(
                     run.text
@@ -10144,7 +10129,6 @@ fn render_inline(
                     && written_run_text(
                         run,
                         *literal_markdown,
-                        code_context,
                         escape_block_syntax,
                         formatted_beyond_code,
                         table_cell,
@@ -10242,7 +10226,6 @@ fn render_inline(
                 let mut text = written_run_text(
                     &run,
                     literal_markdown,
-                    code_context,
                     escape_block_syntax,
                     formatted_beyond_code,
                     table_cell,
@@ -10307,28 +10290,28 @@ fn remove_active(active: &mut Vec<MarkdownMark>, kind: MarkKind) {
 fn written_run_text(
     run: &TextRun,
     literal_markdown: bool,
-    code_context: bool,
     escape_block_syntax: bool,
     hold: bool,
     table_cell: bool,
 ) -> ProjectionResult<String> {
-    let mut text = run.text.clone();
-    if !literal_markdown && !code_context && !has_mark(&run.marks, MarkKind::Code) {
-        if has_mark(&run.marks, MarkKind::LiteralPunctuation) {
-            text = held_characters::hold_literal(&text, || true);
-        }
-        if hold {
-            text = held_characters::hold_typed(&text, has_mark(&run.marks, MarkKind::Highlight));
-        }
+    if literal_markdown {
+        return Ok(run.text.clone());
     }
-    if !literal_markdown && has_mark(&run.marks, MarkKind::Highlight) {
+    // Code runs have already been rendered as literal Markdown.
+    let highlight = has_mark(&run.marks, MarkKind::Highlight);
+    let mut text = run.text.clone();
+    if has_mark(&run.marks, MarkKind::LiteralPunctuation) {
+        text = held_characters::hold_literal(&text, || true);
+    }
+    if hold {
+        text = held_characters::hold_typed(&text, highlight);
+    }
+    if highlight {
         text = escape_highlight_equals(&text)?;
     }
-    if !literal_markdown && !code_context && !has_mark(&run.marks, MarkKind::Code) {
-        text = encode_html_entities(&text, table_cell)?;
-        if escape_block_syntax {
-            text = encode_paragraph_whitespace(&text);
-        }
+    text = encode_html_entities(&text, table_cell)?;
+    if escape_block_syntax {
+        text = encode_paragraph_whitespace(&text);
     }
     Ok(text)
 }
