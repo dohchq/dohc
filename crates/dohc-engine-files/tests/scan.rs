@@ -1,6 +1,6 @@
 use crate::common;
 
-use common::Scratch;
+use common::{Scratch, scan};
 use dohc_engine_files::{
     CancellationToken, ManifestEntry, OverCapPolicy, ScanBounds, ScanIoFaultInjector,
     ScanIoOperation, ScanListing, ScanManifest, ScanOutcome, Scanner, SkipReason,
@@ -13,16 +13,6 @@ use std::sync::{Arc, Condvar, Mutex};
 use std::thread::ThreadId;
 use std::time::Duration;
 
-fn scan(scanner: &Scanner, root: &std::path::Path) -> ScanListing {
-    match scanner
-        .scan(root, &CancellationToken::new())
-        .expect("scan ok")
-    {
-        ScanOutcome::Completed(listing) => listing,
-        ScanOutcome::Cancelled => panic!("unexpected cancellation"),
-    }
-}
-
 fn paths(listing: &ScanListing) -> Vec<&str> {
     listing.files.iter().map(|f| f.path.as_str()).collect()
 }
@@ -30,7 +20,7 @@ fn paths(listing: &ScanListing) -> Vec<&str> {
 #[cfg(unix)]
 #[test]
 fn literal_backslashes_do_not_alias_directory_separators() {
-    use dohc_engine_files::{ReconcileController, ReconcileRun};
+    use dohc_engine_files::ReconcileController;
 
     let ws = Scratch::new();
     ws.write("a/b.md", b"nested");
@@ -43,12 +33,11 @@ fn literal_backslashes_do_not_alias_directory_separators() {
         paths(&listing),
         ["a/b.md", r"a\b.md", r"a\b/.dohc-access", r"a\b/c.md"]
     );
-    let ReconcileRun::Completed(plan) = ReconcileController::new()
-        .reconcile(&scanner, ws.path(), &CancellationToken::new())
-        .unwrap()
-    else {
-        panic!("expected a fresh plan");
-    };
+    let plan = common::completed_plan(
+        ReconcileController::new()
+            .reconcile(&scanner, ws.path(), &CancellationToken::new())
+            .unwrap(),
+    );
     assert_eq!(
         plan.ops.iter().map(|op| op.path()).collect::<Vec<_>>(),
         [r"a\b/.dohc-access", "a/b.md", r"a\b.md", r"a\b/c.md"]

@@ -1,52 +1,43 @@
-use crate::common;
-
 #[cfg(target_vendor = "apple")]
-use common::FatVolume;
-use common::Scratch;
+use crate::common::FatVolume;
+use crate::common::{AcceptAll, Scratch, completed_plan};
 use dohc_engine_files::{
-    CancellationToken, CaptureError, CaptureOp, CaptureSink, FilesHandle, IngestOutcome,
-    IngestReason, NativeWatcher, ReconcileRun, RetireOutcome, ScanBounds, apply_reconcile_plan,
+    CancellationToken, CaptureOp, FilesActor, FilesHandle, IngestReason, NativeWatcher,
+    ReconcilePlan, ReconcileRun, ScanBounds, apply_reconcile_plan,
 };
 use dohc_engine_storage::NoFaults;
-
+use std::path::Path;
 use std::time::{Duration, Instant};
 
-struct AcceptAll;
-
-impl CaptureSink for AcceptAll {
-    fn ingest(
-        &mut self,
-        _path: &str,
-        size: u64,
-        sha256: &str,
-        _media_type: &str,
-        _reason: IngestReason,
-    ) -> Result<IngestOutcome, CaptureError> {
-        Ok(IngestOutcome::Captured {
-            size,
-            sha256: sha256.to_owned(),
-        })
-    }
-
-    fn retire(&mut self, _path: &str) -> Result<RetireOutcome, CaptureError> {
-        Ok(RetireOutcome::Retired)
-    }
-}
-
-async fn apply_and_ack(
-    handle: &FilesHandle,
-    run: ReconcileRun,
-) -> dohc_engine_files::ReconcilePlan {
-    let plan = match run {
-        ReconcileRun::Completed(plan) => *plan,
-        other => panic!("expected completed reconcile, got {other:?}"),
-    };
+async fn apply_and_ack(handle: &FilesHandle, run: ReconcileRun) -> ReconcilePlan {
+    let plan = completed_plan(run);
     let result = apply_reconcile_plan(&plan, &mut AcceptAll, &NoFaults);
     handle
         .acknowledge_capture(plan.clone(), result)
         .await
         .expect("ack capture");
     plan
+}
+
+async fn watch(root: &Path) -> (FilesActor, FilesHandle, NativeWatcher) {
+    let actor = FilesActor::spawn_async(root.to_path_buf(), ScanBounds::default())
+        .await
+        .expect("actor");
+    let handle = actor.handle();
+    let ready = NativeWatcher::start(root.to_path_buf(), handle.clone(), CancellationToken::new())
+        .await
+        .expect("watch start");
+    apply_and_ack(&handle, ready.initial_reconcile).await;
+    (actor, handle, ready.watcher)
+}
+
+async fn next_plan(handle: &FilesHandle, stage: &str) -> ReconcilePlan {
+    wait_dirty(handle).await;
+    let run = handle
+        .reconcile_if_dirty(CancellationToken::new())
+        .await
+        .expect(stage);
+    apply_and_ack(handle, run).await
 }
 
 async fn wait_dirty(handle: &FilesHandle) {
@@ -66,46 +57,17 @@ async fn wait_dirty(handle: &FilesHandle) {
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn native_watcher_create_and_delete_drive_dirty_reconcile_without_dropping_evidence() {
     let ws = Scratch::new();
-    let actor =
-        dohc_engine_files::FilesActor::spawn_async(ws.path().to_path_buf(), ScanBounds::default())
-            .await
-            .expect("actor");
-    let handle = actor.handle();
-    let ready = NativeWatcher::start(
-        ws.path().to_path_buf(),
-        handle.clone(),
-        CancellationToken::new(),
-    )
-    .await
-    .expect("watch start");
-    let mut watcher = ready.watcher;
-    apply_and_ack(&handle, ready.initial_reconcile).await;
+    let (_actor, handle, mut watcher) = watch(ws.path()).await;
     assert!(!handle.stats().await.expect("stats").dirty);
 
     ws.write("created.md", b"created");
-    wait_dirty(&handle).await;
-    let created = apply_and_ack(
-        &handle,
-        handle
-            .reconcile_if_dirty(CancellationToken::new())
-            .await
-            .expect("create reconcile"),
-    )
-    .await;
+    let created = next_plan(&handle, "create reconcile").await;
     assert!(
         matches!(created.ops.as_slice(), [CaptureOp::Ingest { path, .. }] if path == "created.md")
     );
 
     ws.remove("created.md");
-    wait_dirty(&handle).await;
-    let deleted = apply_and_ack(
-        &handle,
-        handle
-            .reconcile_if_dirty(CancellationToken::new())
-            .await
-            .expect("delete reconcile"),
-    )
-    .await;
+    let deleted = next_plan(&handle, "delete reconcile").await;
     assert!(matches!(deleted.ops.as_slice(), [CaptureOp::Retire { path }] if path == "created.md"));
     watcher.stop().expect("stop");
 }
@@ -116,48 +78,19 @@ async fn native_watcher_single_nested_file_edit_uses_scoped_path_without_full_re
     ws.write("notes/sub/a.md", b"alpha-v1");
     ws.write("notes/sub/b.md", b"beta-v1");
 
-    let actor =
-        dohc_engine_files::FilesActor::spawn_async(ws.path().to_path_buf(), ScanBounds::default())
-            .await
-            .expect("actor");
-    let handle = actor.handle();
-    let ready = NativeWatcher::start(
-        ws.path().to_path_buf(),
-        handle.clone(),
-        CancellationToken::new(),
-    )
-    .await
-    .expect("watch start");
-    let mut watcher = ready.watcher;
-    apply_and_ack(&handle, ready.initial_reconcile).await;
+    let (_actor, handle, mut watcher) = watch(ws.path()).await;
 
     // Warmup edit drains any delayed directory-creation FSEvents from setup
     // before asserting scoped engagement on an in-place edit.
     ws.write("notes/sub/a.md", b"alpha-v2");
-    wait_dirty(&handle).await;
-    apply_and_ack(
-        &handle,
-        handle
-            .reconcile_if_dirty(CancellationToken::new())
-            .await
-            .expect("warmup reconcile"),
-    )
-    .await;
+    next_plan(&handle, "warmup reconcile").await;
 
     let before = handle.stats().await.expect("stats before");
     let scoped_flushes_before = watcher.scoped_flush_count();
 
     // In-place modification of a single nested tracked file must stay scoped.
     ws.write("notes/sub/a.md", b"alpha-v3-scoped");
-    wait_dirty(&handle).await;
-    let plan = apply_and_ack(
-        &handle,
-        handle
-            .reconcile_if_dirty(CancellationToken::new())
-            .await
-            .expect("scoped reconcile"),
-    )
-    .await;
+    let plan = next_plan(&handle, "scoped reconcile").await;
     let after = handle.stats().await.expect("stats after");
 
     assert!(
@@ -204,32 +137,14 @@ async fn native_watcher_survives_a_name_that_is_not_utf8() {
     };
     let root = volume.mount.join("ws");
     std::fs::create_dir(&root).expect("workspace on the FAT32 volume");
-    let actor = dohc_engine_files::FilesActor::spawn_async(root.clone(), ScanBounds::default())
-        .await
-        .expect("actor");
-    let handle = actor.handle();
-    let ready = NativeWatcher::start(root.clone(), handle.clone(), CancellationToken::new())
-        .await
-        .expect("watch start");
-    let mut watcher = ready.watcher;
-    apply_and_ack(&handle, ready.initial_reconcile).await;
+    let (actor, handle, mut watcher) = watch(&root).await;
 
     std::fs::write(root.join(std::ffi::OsStr::from_bytes(b"\xff.md")), b"raw")
         .expect("FAT32 takes a name that is not UTF-8");
-    wait_dirty(&handle).await;
-    let run = handle
-        .reconcile_if_dirty(CancellationToken::new())
-        .await
-        .expect("reconcile the raw-byte name");
-    apply_and_ack(&handle, run).await;
+    next_plan(&handle, "reconcile the raw-byte name").await;
 
     std::fs::write(root.join("after.md"), b"after").expect("ordinary file");
-    wait_dirty(&handle).await;
-    let run = handle
-        .reconcile_if_dirty(CancellationToken::new())
-        .await
-        .expect("reconcile the ordinary file");
-    let plan = apply_and_ack(&handle, run).await;
+    let plan = next_plan(&handle, "reconcile the ordinary file").await;
     assert!(
         plan.ops
             .iter()

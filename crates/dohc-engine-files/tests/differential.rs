@@ -10,30 +10,20 @@ use crate::common;
 
 use common::Scratch;
 use dohc_engine_files::{
-    CancellationToken, ManifestEntry, PathClassification, ScanBounds, ScanListing, ScanManifest,
-    ScanOutcome, Scanner, canonical_workspace_path_meets_shared_bounds, classify_engine_file_path,
-    diff_scans,
+    ManifestEntry, PathClassification, ScanBounds, ScanManifest, Scanner,
+    canonical_workspace_path_meets_shared_bounds, classify_engine_file_path, diff_scans,
 };
 use serde::Deserialize;
-use std::path::{Path, PathBuf};
 
 #[derive(Debug, Deserialize)]
 struct FxWorkspace {
     files: Vec<FxFile>,
-    #[serde(default)]
-    symlinks: Vec<FxSymlink>,
 }
 
 #[derive(Debug, Deserialize)]
 struct FxFile {
     path: String,
     text: String,
-}
-
-#[derive(Debug, Deserialize)]
-struct FxSymlink {
-    path: String,
-    target: String,
 }
 
 #[derive(Debug, Deserialize, PartialEq, Eq)]
@@ -84,27 +74,6 @@ struct FxReconcileExpected {
     removed: Vec<String>,
 }
 
-fn fixture_dir() -> PathBuf {
-    Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/workspace-kernel")
-}
-
-fn read_fixture<T: for<'de> Deserialize<'de>>(name: &str) -> T {
-    let text = std::fs::read_to_string(fixture_dir().join(name))
-        .unwrap_or_else(|e| panic!("read fixture {name}: {e}"));
-    serde_json::from_str(&text).unwrap_or_else(|e| panic!("parse fixture {name}: {e}"))
-}
-
-fn build_workspace(ws: &Scratch, workspace: &FxWorkspace) {
-    for file in &workspace.files {
-        ws.write(&file.path, file.text.as_bytes());
-    }
-    for link in &workspace.symlinks {
-        // Best-effort; the expected output already excludes symlinks, so a host
-        // without symlink privilege still matches (the link is simply absent).
-        let _ = ws.try_symlink(&link.path, &link.target);
-    }
-}
-
 fn normalize(files: &[dohc_engine_files::FileEntry]) -> Vec<FxMeta> {
     files
         .iter()
@@ -117,24 +86,18 @@ fn normalize(files: &[dohc_engine_files::FileEntry]) -> Vec<FxMeta> {
         .collect()
 }
 
-fn scan_completed(scanner: &Scanner, root: &Path) -> ScanListing {
-    match scanner
-        .scan(root, &CancellationToken::new())
-        .expect("scan ok")
-    {
-        ScanOutcome::Completed(listing) => listing,
-        ScanOutcome::Cancelled => panic!("unexpected cancel"),
-    }
-}
-
 #[test]
 fn reconcile_matches_kernel_golden() {
-    let fixture: ReconcileFixture = read_fixture("reconcile.json");
+    let fixture: ReconcileFixture =
+        serde_json::from_str(include_str!("fixtures/workspace-kernel/reconcile.json"))
+            .expect("reconcile fixture parses");
     let ws = Scratch::new();
-    build_workspace(&ws, &fixture.workspace);
+    for file in &fixture.workspace.files {
+        ws.write(&file.path, file.text.as_bytes());
+    }
 
     let scanner = Scanner::new(ScanBounds::default()).expect("scanner");
-    let listing = scan_completed(&scanner, ws.path());
+    let listing = common::scan(&scanner, ws.path());
 
     let prior = ScanManifest::from_entries(fixture.request.manifest.iter().map(|m| {
         (

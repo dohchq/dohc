@@ -1,10 +1,8 @@
-use crate::common;
-
-use common::Scratch;
+use crate::common::{Scratch, completed_plan};
 use dohc_engine_files::{
     BatchIngestResult, CancellationToken, CaptureError, CaptureOp, CaptureSink, FilesError,
-    IngestOutcome, IngestReason, ReconcileController, ReconcileRun, RetireOutcome, ScanBounds,
-    Scanner, apply_then_ack,
+    IngestOutcome, IngestReason, ReconcileController, RetireOutcome, ScanBounds, Scanner,
+    apply_then_ack,
 };
 use dohc_engine_storage::NoFaults;
 use std::collections::{BTreeMap, BTreeSet};
@@ -84,13 +82,6 @@ impl CaptureSink for ReportingBatchSink {
     }
 }
 
-fn completed(run: ReconcileRun) -> dohc_engine_files::ReconcilePlan {
-    match run {
-        ReconcileRun::Completed(plan) => *plan,
-        other => panic!("expected completed plan, got {other:?}"),
-    }
-}
-
 #[test]
 fn oversized_files_settle_once_and_shrinking_rearms_capture() {
     use dohc_engine_files::{MAX_CAPTURE_BINARY_BYTES, ScanIoFaultInjector, ScanIoOperation};
@@ -119,7 +110,7 @@ fn oversized_files_settle_once_and_shrinking_rearms_capture() {
     let token = CancellationToken::new();
     let scan = |controller: &mut ReconcileController| {
         controller.mark_dirty();
-        completed(controller.reconcile(&scanner, ws.path(), &token).unwrap())
+        completed_plan(controller.reconcile(&scanner, ws.path(), &token).unwrap())
     };
     controller.offer_retire_candidates([path.to_owned()]);
     for _ in 0..2 {
@@ -172,7 +163,7 @@ fn changed_and_retired_paths_leave_the_following_batch_intact() {
     let scanner = Scanner::new(ScanBounds::default()).unwrap();
     let mut controller = ReconcileController::new();
     let token = CancellationToken::new();
-    let initial = completed(controller.reconcile(&scanner, ws.path(), &token).unwrap());
+    let initial = completed_plan(controller.reconcile(&scanner, ws.path(), &token).unwrap());
     apply_then_ack(
         &mut controller,
         &initial,
@@ -185,7 +176,7 @@ fn changed_and_retired_paths_leave_the_following_batch_intact() {
     for path in ["c.md", "d.md"] {
         ws.write(path, b"new");
     }
-    let plan = completed(controller.reconcile(&scanner, ws.path(), &token).unwrap());
+    let plan = completed_plan(controller.reconcile(&scanner, ws.path(), &token).unwrap());
     let mut sink = ReportingBatchSink {
         reported: Some(BatchIngestResult::Committed(vec![
             Ok(
@@ -208,7 +199,7 @@ fn stale_retire_plan_is_refused_before_any_op_reaches_the_sink() {
     ws.write("p.md", b"live");
     let scanner = Scanner::new(ScanBounds::default()).expect("scanner");
     let mut controller = ReconcileController::new();
-    let baseline = completed(
+    let baseline = completed_plan(
         controller
             .reconcile(&scanner, ws.path(), &CancellationToken::new())
             .expect("baseline prepare"),
@@ -217,7 +208,7 @@ fn stale_retire_plan_is_refused_before_any_op_reaches_the_sink() {
     apply_then_ack(&mut controller, &baseline, &mut sink, &NoFaults).expect("baseline ack");
 
     ws.remove("p.md");
-    let stale_retire = completed(
+    let stale_retire = completed_plan(
         controller
             .reconcile(&scanner, ws.path(), &CancellationToken::new())
             .expect("retire prepare"),
@@ -232,7 +223,7 @@ fn stale_retire_plan_is_refused_before_any_op_reaches_the_sink() {
         .expect("failed retire is acknowledged without dropping manifest state");
     ws.write("p.md", b"live");
     sink.fail.clear();
-    let intervening = completed(
+    let intervening = completed_plan(
         controller
             .reconcile_if_dirty(&scanner, ws.path(), &CancellationToken::new())
             .expect("intervening prepare"),
@@ -263,7 +254,7 @@ fn crash_after_op_apply_before_ack_restarts_without_lost_or_double_applied_captu
     ws.write("a.md", b"captured once");
     let scanner = Scanner::new(ScanBounds::default()).expect("scanner");
     let mut first_controller = ReconcileController::new();
-    let first_plan = completed(
+    let first_plan = completed_plan(
         first_controller
             .reconcile(&scanner, ws.path(), &CancellationToken::new())
             .expect("prepare"),
@@ -291,7 +282,7 @@ fn crash_after_op_apply_before_ack_restarts_without_lost_or_double_applied_captu
     // Restart: controllers intentionally start dirty. Reapplying is harmless
     // because the sink models the domain's content-equality idempotency.
     let mut restarted = ReconcileController::new();
-    let retry_plan = completed(
+    let retry_plan = completed_plan(
         restarted
             .reconcile(&scanner, ws.path(), &CancellationToken::new())
             .expect("restart prepare"),
