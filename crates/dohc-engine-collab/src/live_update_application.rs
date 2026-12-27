@@ -2706,19 +2706,7 @@ mod tests {
     use dohc_engine_storage::put_binary_blob_with_sha;
     use dohc_test_scratch::ScratchDir;
 
-    struct Crash(dohc_engine_storage::FaultPoint);
-    impl FaultInjector for Crash {
-        fn poll(&self, point: dohc_engine_storage::FaultPoint) -> dohc_engine_storage::FaultAction {
-            if point == self.0 {
-                dohc_engine_storage::FaultAction::Crash
-            } else {
-                dohc_engine_storage::FaultAction::Continue
-            }
-        }
-    }
-
-    fn shared_parser(name: &str, mut input: Value) -> Result<Value, ApplicationError> {
-        normalize_json_integers(&mut input);
+    fn shared_parser(name: &str, input: Value) -> Result<Value, ApplicationError> {
         let output = match name {
             "parseAdmittedLiveUpdateMetadata" => {
                 serde_json::to_value(parse_admitted_metadata(input)?)
@@ -2923,15 +2911,21 @@ mod tests {
             tx.execute("INSERT INTO file_objects (workspace_id,object_id,created_at_ms) VALUES ('workspace-1','object-1',0)",[]).unwrap();
             Ok::<_,StorageError>(())
         }).unwrap();
-        durable::ensure_marker(
-            &mut store,
-            &key(),
-            ContentKind::Plaintext,
-            Regime::Replicated,
-            &NoFaults,
-            0,
-        )
-        .unwrap();
+        registered(dir, store, ContentKind::Plaintext)
+    }
+
+    fn registered(
+        dir: ScratchDir,
+        mut store: EngineStore,
+        kind: ContentKind,
+    ) -> (
+        ScratchDir,
+        EngineStore,
+        WriterDocCache,
+        ApplicationOwner,
+        ApplicationHandle,
+    ) {
+        durable::ensure_marker(&mut store, &key(), kind, Regime::Replicated, &NoFaults, 0).unwrap();
         store.write_with(&NoFaults, |tx| {
             put_binary_blob_with_sha(tx,&Ydoc::wire().encode_full_state(),&binding().lineage_claim_id).unwrap();
             tx.execute("UPDATE ydoc_docs SET lineage_claim_id=?1,lineage_claim_status='exact',path='notes/a.md'",[binding().lineage_claim_id]).unwrap();
@@ -3126,7 +3120,7 @@ mod tests {
                     &mut cache,
                     &handle,
                     update.clone(),
-                    &Crash(point),
+                    dohc_engine_testkit::ScriptedFaults::crash_at(point).as_ref(),
                     100_000_000,
                     |_, _, _, _| Ok(())
                 ),
@@ -3213,32 +3207,7 @@ mod tests {
                 )
             })
             .unwrap();
-        durable::ensure_marker(
-            &mut store,
-            &key(),
-            ContentKind::Richdoc,
-            Regime::Replicated,
-            &NoFaults,
-            0,
-        )
-        .unwrap();
-        store.write_with(&NoFaults, |tx| {
-            put_binary_blob_with_sha(tx,&Ydoc::wire().encode_full_state(),&binding().lineage_claim_id).unwrap();
-            tx.execute("UPDATE ydoc_docs SET lineage_claim_id=?1,lineage_claim_status='exact',path='notes/a.md'",[binding().lineage_claim_id]).unwrap();
-            Ok::<_,StorageError>(())
-        }).unwrap();
-        let mut owner = ApplicationOwner::new("workspace-1".into()).unwrap();
-        let handle = owner
-            .register(
-                &mut store,
-                "relay-A".into(),
-                coordinate("connection-1"),
-                binding(),
-            )
-            .unwrap();
-        let cache = WriterDocCache::new();
-
-        (dir, store, cache, owner, handle)
+        registered(dir, store, ContentKind::Richdoc)
     }
 
     fn account_frame(
@@ -3280,20 +3249,13 @@ mod tests {
         )).unwrap()
     }
 
-    fn removals_merging(
-        order: &[&str],
-        line: Vec<u8>,
-        typed: Vec<u8>,
-        own: Vec<u8>,
-        deleted: Vec<u8>,
-    ) -> Vec<(String, Option<String>, bool)> {
+    fn assert_no_merge_removals(order: &[&str], line: Vec<u8>, typed: Vec<u8>, deleted: Vec<u8>) {
         let (_dir, mut store, mut cache, _owner, handle) = field_history_fixture();
         let relay = Ydoc::with_client_id(9);
         let mut frames = vec![("line", line)];
         for name in order {
             let bytes = match *name {
                 "typed" => typed.clone(),
-                "own" => own.clone(),
                 "deleted" => deleted.clone(),
                 other => panic!("no frame {other}"),
             };
@@ -3319,23 +3281,7 @@ mod tests {
         let removals = store
             .read_with(|conn| dohc_engine_domain::merge_removals_in(conn, "workspace-1"))
             .unwrap();
-        removals
-            .into_iter()
-            .map(|removal| {
-                let author: Option<String> = store
-                    .read_with(|conn| {
-                        conn.query_row(
-                            "SELECT author_json FROM moments WHERE moment_id=?1",
-                            [&removal.moment_id],
-                            |row| row.get(0),
-                        )
-                    })
-                    .unwrap();
-                assert_eq!(removal.object_id, "object-1");
-                assert_eq!(removal.author_known, author.is_some());
-                (removal.quote, author, removal.author_known)
-            })
-            .collect()
+        assert!(removals.is_empty());
     }
 
     #[test]
@@ -3370,14 +3316,7 @@ mod tests {
             let read = merged.project(ContentKind::Richdoc).unwrap().content;
             assert!(read.contains("world") && read.contains("Keep"), "{read:?}");
             assert!(!read.contains("Hello"), "{read:?}");
-            let removals = removals_merging(
-                &order,
-                line.clone(),
-                typed.clone(),
-                Vec::new(),
-                deleted.clone(),
-            );
-            assert_eq!(removals, vec![]);
+            assert_no_merge_removals(&order, line.clone(), typed.clone(), deleted.clone());
         }
     }
 

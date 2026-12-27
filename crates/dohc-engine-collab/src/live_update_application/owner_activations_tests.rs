@@ -6,12 +6,6 @@ fn root_adoption(f: &Fixture) -> String {
         .unwrap()
 }
 
-fn chain_tail(f: &Fixture, namespace: &str) -> Result<Option<String>, ApplicationError> {
-    f.store.read_with(|conn| {
-        owner_activations::released_chain_tail(conn, namespace, &f.key, &f.binding.lineage_claim_id)
-    })
-}
-
 fn binding_activation(f: &Fixture) -> (Option<String>, i64) {
     f.store
         .read_with(|conn| {

@@ -169,7 +169,16 @@ fn reader_adopt(
 }
 
 fn follow(f: &mut Fixture, captured: ImportedOwnerActivation) -> String {
-    let tail = chain_tail(f, "namespace")
+    let tail = f
+        .store
+        .read_with(|conn| {
+            owner_activations::released_chain_tail(
+                conn,
+                "namespace",
+                &f.key,
+                &f.binding.lineage_claim_id,
+            )
+        })
         .unwrap()
         .expect("a released tail");
     assert_eq!(
