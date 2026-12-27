@@ -3,7 +3,8 @@ import { lstat, open, readFile, readdir } from "node:fs/promises";
 import { dirname, extname, join, relative } from "node:path";
 import { z } from "zod";
 import { validateUserMaterializePath } from "@dohc/workspace-core";
-import { atomicCreateFile, syncAndClose, type DurableFileOperations } from "../atomicReplaceFile";
+import { atomicCreateFile, syncAndClose } from "../atomicReplaceFile";
+import { liveCopyName, MAX_COPY_NAME_ATTEMPTS } from "./ownerLivePause";
 import { localStateFolder, type LocalStateWorkspace } from "./workspaceLocalState";
 import {
   parseLiveObjectBinding,
@@ -48,27 +49,22 @@ export type LiveRecoveryWrites = {
   keep(relativePath: string, text: string): Promise<string | null>;
 };
 
-const MAX_NAME_ATTEMPTS = 100;
 const base64 = (bytes: Uint8Array) =>
   Buffer.from(bytes.buffer, bytes.byteOffset, bytes.byteLength).toString("base64");
 const KEPT_FOLDER = "live-recovery";
 const PACKAGE_EXTENSION = ".dohc-recovery.json";
 
 /** A path Save recovery copy writes to, validated like any path dohc writes to disk. */
-function validatedPath(path: string, platform: NodeJS.Platform): string {
-  const validated = validateUserMaterializePath(path, { platform });
+function validatedPath(path: string): string {
+  const validated = validateUserMaterializePath(path, { platform: process.platform });
   if (!validated.ok) throw new Error(`Invalid file path (${validated.reason}): ${path}`);
   return validated.normalized;
 }
 
 /** Whether something is already at a copy's path in the workspace. */
-export function existsInWorkspace(
-  workspace: { rootPath: string },
-  operations: { lstat?: typeof lstat; platform?: NodeJS.Platform } = {},
-): LiveRecoveryWrites["exists"] {
-  const { lstat: stat = lstat, platform = process.platform } = operations;
+export function existsInWorkspace(workspace: { rootPath: string }): LiveRecoveryWrites["exists"] {
   return async (path) =>
-    stat(join(workspace.rootPath, validatedPath(path, platform))).then(
+    lstat(join(workspace.rootPath, validatedPath(path))).then(
       () => true,
       (error: NodeJS.ErrnoException) => {
         if (error.code === "ENOENT") return false;
@@ -81,13 +77,9 @@ export function existsInWorkspace(
  * Keeps a package in `.dohc/local/live-recovery` on this computer, in the
  * folders of the copy it goes with, so it never syncs.
  */
-export function keepOnThisComputer(
-  workspace: LocalStateWorkspace,
-  operations: Pick<DurableFileOperations, "open" | "platform"> = {},
-): LiveRecoveryWrites["keep"] {
-  const { open: openFolder = open, platform = process.platform } = operations;
+export function keepOnThisComputer(workspace: LocalStateWorkspace): LiveRecoveryWrites["keep"] {
   return async (path, text) => {
-    const relativePath = validatedPath(path, platform);
+    const relativePath = validatedPath(path);
     const slash = relativePath.lastIndexOf("/");
     const name = slash < 0 ? KEPT_FOLDER : `${KEPT_FOLDER}/${relativePath.slice(0, slash)}`;
     const folder = await localStateFolder(workspace, name, {
@@ -95,13 +87,13 @@ export function keepOnThisComputer(
       lead: "dohc could not open the folder on this computer where it keeps recovery packages.",
     });
     const file = join(folder, relativePath.slice(slash + 1));
-    if (!(await atomicCreateFile(file, text, 0o600, operations))) return null;
+    if (!(await atomicCreateFile(file, text, 0o600))) return null;
     // The package's own folder is flushed with it. Any of the folders above
     // it may be new, so each one's entry is flushed in its parent as well.
-    if (platform !== "win32")
+    if (process.platform !== "win32")
       for (let up = folder, depth = name.split("/").length; depth > 0; depth -= 1) {
         up = dirname(up);
-        await syncAndClose(await openFolder(up, "r"));
+        await syncAndClose(await open(up, "r"));
       }
     return `.dohc/local/${KEPT_FOLDER}/${relativePath}`;
   };
@@ -212,8 +204,8 @@ function author(entry: OwnerYDocOutboxEntry) {
 export function liveRecoveryPackage(
   queue: OwnerYDocOutboxRecovery,
   source: LiveRecoverySource,
-  now = Date.now(),
 ): LiveRecoveryPackage {
+  const now = Date.now();
   if (
     sha256Hex(queue.baseUpdate) !== queue.baseUpdateDigest ||
     queue.entries.some((entry) => sha256Hex(entry.update) !== entry.updateDigest)
@@ -265,13 +257,6 @@ export function parseLiveRecoveryPackage(text: string): LiveRecoveryPackage {
   return recovery;
 }
 
-function recoveredName(path: string, attempt: number, extension?: string): string {
-  const slash = path.lastIndexOf("/"),
-    dot = path.lastIndexOf(".");
-  const [stem, ext] = dot > slash + 1 ? [path.slice(0, dot), path.slice(dot)] : [path, ""];
-  return `${stem} (recovered${attempt === 1 ? "" : ` ${attempt}`})${extension ?? ext}`;
-}
-
 /**
  * Saves a refused queue as a readable copy next to its file and leaves the
  * queue as it is. The package, which only a program reads, is written first
@@ -284,8 +269,8 @@ export async function saveLiveRecoveryCopy(
   recovery: LiveRecoveryPackage,
   writes: LiveRecoveryWrites,
   projection: DocumentProjection,
-  now = Date.now(),
 ): Promise<LiveRecoveryFiles> {
+  const now = Date.now();
   const updates = liveRecoveryUpdates(recovery);
   const parts = updates.length - recovery.updates.length;
   // Base before checkpoint: a checkpoint that dropped a deleted block's
@@ -293,11 +278,11 @@ export async function saveLiveRecoveryCopy(
   const accepted = updates.slice(0, parts).reverse();
   const kept = updates.slice(parts);
   const text = JSON.stringify({ ...recovery, savedAt: new Date(now).toISOString() }, null, 2);
-  for (let attempt = 1; attempt <= MAX_NAME_ATTEMPTS; attempt += 1) {
-    const copyName = recoveredName(recovery.path, attempt);
+  for (let attempt = 1; attempt <= MAX_COPY_NAME_ATTEMPTS; attempt += 1) {
+    const copyName = liveCopyName(recovery.path, "recovered", attempt);
     if (await writes.exists(copyName)) continue;
     const packagePath = await writes.keep(
-      recoveredName(recovery.path, attempt, PACKAGE_EXTENSION),
+      liveCopyName(recovery.path, "recovered", attempt, PACKAGE_EXTENSION),
       text,
     );
     if (packagePath === null) continue;
