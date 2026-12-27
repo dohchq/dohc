@@ -1,19 +1,7 @@
 use super::*;
+use crate::rpc::test_common::request;
 use dohc_engine_collab::{Ydoc, owner_outbox::draft::*};
-use dohc_engine_protocol::wire::Request;
 use dohc_engine_storage::{EngineStore, hex_sha256};
-
-fn request(id: u64, method: &str, handle: &WorkspaceHandle, params: Value) -> Request {
-    Request {
-        id,
-        method: method.into(),
-        workspace: Some(handle.clone()),
-        deadline_ms: None,
-        idempotency_key: None,
-        progress: false,
-        params,
-    }
-}
 
 /// A collaborator's committed row reaches the owner's editor and never the
 /// note. The pause keeps the owner's screen in a copy, releases the note at
@@ -189,7 +177,12 @@ async fn committed_row_shows_to_the_owner_and_the_pause_keeps_it_in_a_copy() {
         reservation: std::sync::Arc::new(()),
     }
     };
-    let put_request = request(5, "ydoc.ownerDelivery.putCommittedRow", &handle, json!({}));
+    let put_request = request(
+        5,
+        "ydoc.ownerDelivery.putCommittedRow",
+        Some(handle.clone()),
+        json!({}),
+    );
     let response = service
         .owner_delivery_apply(ctx.clone(), put_request.clone(), put(5, row.clone()))
         .await
@@ -251,7 +244,7 @@ async fn committed_row_shows_to_the_owner_and_the_pause_keeps_it_in_a_copy() {
             request(
                 6,
                 "ydoc.ownerDelivery.pausedCopy",
-                &handle,
+                Some(handle.clone()),
                 json!({"mainVersionId":"main","objectId":"object"}),
             ),
         )
@@ -300,7 +293,7 @@ async fn committed_row_shows_to_the_owner_and_the_pause_keeps_it_in_a_copy() {
             request(
                 7,
                 "ydoc.ownerDelivery.pausedCopy",
-                &handle,
+                Some(handle.clone()),
                 json!({"mainVersionId":"main","objectId":"object"}),
             ),
         )
