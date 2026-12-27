@@ -55,7 +55,7 @@ pub(super) fn settled_base(
     at: Settlement,
     budget: &mut budget::Budget,
     resolver: Option<&crate::reader_resolver::ReaderResolver>,
-) -> Result<(Ydoc, SettledBaseEvidence), ApplicationError> {
+) -> Result<Ydoc, ApplicationError> {
     type Settled = (i64, String, String, String, String, String, String);
     let exact = match at {
         Settlement::At(cursor) => Some(cursor),
@@ -165,17 +165,7 @@ pub(super) fn settled_base(
     if text.len() as i64 != source_length || hex_sha256(text.as_bytes()) != source_digest {
         return Err(unexplained());
     }
-    Ok((
-        state,
-        SettledBaseEvidence {
-            moment_id: settled_moment,
-            source_digest: markdown,
-            binding,
-            terminal_cursor: terminal,
-            state_vector_digest: vector,
-            source: text,
-        },
-    ))
+    Ok(state)
 }
 
 /// What a disk capture may do with a lineage a released chain left.
@@ -291,7 +281,7 @@ pub fn released_capture(
             &mut budget,
             None,
         ) {
-            Ok((base, _)) => {
+            Ok(base) => {
                 if base.has_pending_dependencies() || head.has_pending_dependencies() {
                     return Err(ApplicationError::Conflict);
                 }
