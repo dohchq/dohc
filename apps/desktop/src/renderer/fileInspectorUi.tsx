@@ -6,6 +6,7 @@ import { DismissDraftControls } from "./RecoveryList";
 import { Code, FilePenLine, LoaderCircle, Lock, PenLine, Share2 } from "lucide-react";
 import { useEffect, useId, useState, type ComponentProps, type ReactNode } from "react";
 import { ConfirmDialog } from "./ui/ConfirmDialog";
+import { sha256 } from "./sha256";
 import { bridge } from "./bridge";
 import type { ReportButtonError } from "./collections/useAutomationButtons";
 import type { EngineRemovalInProgress } from "./collab/useEngineDoc";
@@ -228,12 +229,8 @@ export function ViewModes<T extends string>(props: ComponentProps<typeof Segment
   );
 }
 
-// What each save state says and how it is marked lives in ui/StateMark.tsx,
-// one map over every union a chip can show.
-
-// The engine open hit its retry deadline. The document stays read-only
-// — never the writable plain editor — with the reason stated and the retry
-// offered where the user is looking.
+// Keep the document read-only while the engine may still hold it.
+// Opening can fail immediately or time out, so the default notice names no cause.
 export function EngineMayHoldDocumentNotice(props: {
   onRetry: () => void;
   // What the file is to the person: a Markdown note is a page.
@@ -257,15 +254,6 @@ export function EngineMayHoldDocumentNotice(props: {
       data-testid="engine-may-hold-document-notice"
       className="flex items-center justify-between gap-2 border-b border-line bg-panel-2 px-4 py-1 text-[12px] text-warning"
     >
-      {/* A Markdown note is a "page", the noun the editing controls beside
-          this already use ("You can edit this page when it finishes opening.").
-
-          No "in time": this notice answers every refusal `main` maps to
-          `engineMayHoldDocument`, and only one of them is a timeout. A session
-          the daemon would not release refuses immediately, and naming a cause
-          the user did not hit sends them looking for a slow machine (#564,
-          codex r20). What is true of all of them is the sentence below, and
-          the retry is the same either way. */}
       <span className="flex items-center gap-1.5">
         {props.waiting ? (
           <LoaderCircle
@@ -596,11 +584,7 @@ async function historyKeeps(
   if ("status" in read) return read.status === "untracked" ? "untracked" : null;
   const text = read.moment?.afterText;
   if (typeof text !== "string") return "not-recorded";
-  const digest = new Uint8Array(
-    await crypto.subtle.digest("SHA-256", new TextEncoder().encode(text)),
-  );
-  const hex = Array.from(digest, (byte) => byte.toString(16).padStart(2, "0")).join("");
-  return hex === contentHash ? "kept" : "not-recorded";
+  return (await sha256(text)) === contentHash ? "kept" : "not-recorded";
 }
 
 // Opens a file in the system's app for it. A failure goes to the shell's

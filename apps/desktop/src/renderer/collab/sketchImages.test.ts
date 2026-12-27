@@ -1,3 +1,4 @@
+import { createHash } from "node:crypto";
 import { declareSceneRoots, foldScene } from "@dohc/excalidraw-scene";
 import type { ExcalidrawImperativeAPI } from "@excalidraw/excalidraw/types";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
@@ -163,7 +164,11 @@ it("records an added image before the element that shows it", async () => {
 
   answer.resolve();
   const fileId = await adding;
-  expect(fileId).toMatch(/^[0-9a-f]{64}$/u);
+  expect(fileId).toBe(
+    createHash("sha256")
+      .update(new Uint8Array([1, 2, 3]))
+      .digest("hex"),
+  );
   expect(Object.keys(foldScene(doc).assets)).toEqual([fileId]);
   expect(foldScene(doc).elements).toEqual([]);
   expect(a.canvas.files[fileId]?.dataURL).toBe("data:image/png;base64,AQID");
