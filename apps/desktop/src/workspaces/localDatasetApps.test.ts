@@ -530,9 +530,7 @@ describe("local approved dataset apps", () => {
       (
         await readdir(join(f.workspaceRoot, ".dohc/local/datasets/blobs"), { recursive: true })
       ).filter((name) => name.split(/[\\/]/).length === 3);
-    expect(await stored()).toEqual([
-      expect.stringMatching(createHash("sha256").update("%PDF-").digest("hex")),
-    ]);
+    expect(await stored()).toEqual([expect.stringMatching(sha256Hex("%PDF-"))]);
     await f.host.archive({ datasetId: id(1) });
     const preview = await f.host.deletePreview({ datasetId: id(1) });
     await f.host.deleteDataset({
