@@ -8,6 +8,7 @@
 //! claim, and a peer applying the same ops by replication claims nothing at
 //! all — the non-origin device's half of the two-device exactly-once rule.
 
+use crate::support::ydoc_log::{blob_bytes, enable_sync, local_ydoc_ops};
 use dohc_engine_collab::{ContentKind, DocKey, Regime, Ydoc};
 use dohc_engine_domain::{
     AutomationChange, AutomationChangeKind, AutomationClaimState, AutomationFactValue,
@@ -15,7 +16,7 @@ use dohc_engine_domain::{
     ChangeActorKind, ChangeAttribution, VersionedTextStore, WriteText, subscribe_automation,
 };
 use dohc_engine_runtime::{CancellationToken, NoFaults, WorkspaceSupervisor};
-use dohc_engine_storage::{EngineStore, StorageError};
+use dohc_engine_storage::EngineStore;
 use dohc_engine_sync::{NoLiveLeases, ReplicationEnvelope, apply_ydoc_envelope};
 use dohc_engine_testkit::{ScratchDir, engine_db_path};
 use std::path::Path;
@@ -34,38 +35,6 @@ fn subscription(automation_id: &str, field: Option<&str>) -> AutomationSubscript
         kinds: vec![AutomationChangeKind::Added, AutomationChangeKind::Changed],
         fields: field.map(|field| vec![field.to_owned()]),
     }
-}
-
-fn seed_identity(db: &Path, workspace_id: &str) {
-    let mut store = EngineStore::open(db, 9_103).expect("open store");
-    store
-        .write_with(&NoFaults, |tx| {
-            tx.execute(
-                "INSERT OR IGNORE INTO sync_identity \
-                 (workspace_id, origin_id, replication_epoch, stream_identity, created_at_ms) \
-                 VALUES (?1, 'origin-local', 'epoch-local', 'stream-local', 1)",
-                rusqlite::params![workspace_id],
-            )
-            .map_err(StorageError::persist_public)?;
-            Ok::<_, StorageError>(())
-        })
-        .expect("seed identity");
-}
-
-fn enable_sync(db: &Path, workspace_id: &str) {
-    seed_identity(db, workspace_id);
-    let mut store = EngineStore::open(db, 9_106).expect("open store");
-    store
-        .write_with(&NoFaults, |tx| {
-            tx.execute(
-                "INSERT OR IGNORE INTO sync_relay_push_state \
-                 (workspace_id, origin_id, pushed_seq) VALUES (?1, 'origin-local', 0)",
-                rusqlite::params![workspace_id],
-            )
-            .map_err(StorageError::persist_public)?;
-            Ok::<_, StorageError>(())
-        })
-        .expect("enable sync");
 }
 
 fn seed_collection_replica(db: &Path, workspace_id: &str, object_id: &str, path: &str, text: &str) {
@@ -125,49 +94,6 @@ fn seed_collection_replica(db: &Path, workspace_id: &str, object_id: &str, path:
             )
         })
         .expect("bind adopted collection record");
-}
-
-#[derive(Debug, Clone)]
-struct LoggedOp {
-    origin_id: String,
-    origin_seq: i64,
-    op_kind: String,
-    payload: serde_json::Value,
-    recorded_at_ms: i64,
-}
-
-fn local_ydoc_ops(db: &Path) -> Vec<LoggedOp> {
-    let store = EngineStore::open(db, 9_100).expect("open store");
-    store
-        .read_with(|conn| {
-            let mut stmt = conn.prepare(
-                "SELECT origin_id, origin_seq, op_kind, payload_json, recorded_at_ms \
-                 FROM replication_log WHERE imported = 0 AND op_kind = 'ydoc.update' \
-                 ORDER BY origin_id, origin_seq",
-            )?;
-            let rows = stmt
-                .query_map([], |row| {
-                    let payload: String = row.get(3)?;
-                    Ok(LoggedOp {
-                        origin_id: row.get(0)?,
-                        origin_seq: row.get(1)?,
-                        op_kind: row.get(2)?,
-                        payload: serde_json::from_str(&payload).expect("payload json"),
-                        recorded_at_ms: row.get(4)?,
-                    })
-                })?
-                .collect::<Result<Vec<_>, _>>()?;
-            Ok::<_, rusqlite::Error>(rows)
-        })
-        .expect("read local ops")
-}
-
-fn blob_bytes(db: &Path, sha: &str) -> Vec<u8> {
-    let store = EngineStore::open(db, 9_104).expect("open store");
-    store
-        .get_binary_blob(sha)
-        .expect("read blob")
-        .expect("the journaled blob exists locally")
 }
 
 fn claim_rows(db: &Path, workspace_id: &str) -> Vec<(String, String, Option<String>, Option<i64>)> {
@@ -615,10 +541,7 @@ async fn a_local_apply_claims_exactly_once_and_a_synced_apply_never_claims() {
     assert!(ops.len() >= 2, "base plus edits journaled: {}", ops.len());
     let first_origin_seq = ops[0].origin_seq;
     for op in &ops {
-        let sha = op.payload["updateBlobSha256"]
-            .as_str()
-            .expect("every ydoc.update names its blob")
-            .to_owned();
+        let sha = op.blob_sha();
         let bytes = blob_bytes(&source_db, &sha);
         peer.put_binary_blob(&bytes).expect("copy Y.Doc blob");
         let envelope = ReplicationEnvelope {
