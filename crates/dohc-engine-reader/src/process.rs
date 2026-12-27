@@ -63,9 +63,9 @@ impl Worker {
             return Err(Failure::Unavailable);
         }
         let manifest: Value = serde_json::from_slice(&bytes).map_err(|_| Failure::Unavailable)?;
+        let digest =
+            crate::wire::sha(&serde_json::to_vec(&manifest).map_err(|_| Failure::Unavailable)?);
         {
-            let digest =
-                crate::wire::sha(&serde_json::to_vec(&manifest).map_err(|_| Failure::Unavailable)?);
             let mut state = shared.state.lock().unwrap();
             if state
                 .build_digest
@@ -74,7 +74,7 @@ impl Worker {
             {
                 return Err(Failure::Unavailable);
             }
-            state.build_digest = Some(digest);
+            state.build_digest = Some(digest.clone());
         }
         for (index, expected, cap) in [
             (0, &manifest["runtime"]["sha256"], 256 * 1024 * 1024),
@@ -133,7 +133,7 @@ impl Worker {
                 })
                 .map_err(unavailable)?,
         );
-        let mut session = Session::new(stdout, stdin, manifest);
+        let mut session = Session::new(stdout, stdin, digest);
         w.threads.push(
             thread::Builder::new()
                 .name("reader-pipes".into())
@@ -143,7 +143,10 @@ impl Worker {
                         let _ = events.send(event);
                         shared.wake.notify_all();
                     };
-                    match session.hello().and_then(|()| check_assets(&checked_assets)) {
+                    match session
+                        .hello(manifest)
+                        .and_then(|()| check_assets(&checked_assets))
+                    {
                         Ok(()) => send(Ok(None)),
                         Err(failure) => {
                             send(Err(failure));
