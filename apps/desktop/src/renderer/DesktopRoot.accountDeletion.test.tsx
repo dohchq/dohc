@@ -1,35 +1,11 @@
 // @vitest-environment jsdom
 import { SYNCED as BASE_SYNCED } from "../testing/syncStatus";
-import "../testing/legendListMock";
-import { act, cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
-import { afterEach, beforeAll, describe, expect, it, vi } from "vitest";
+import { WORKSPACE, OTHER_WORKSPACE, renderDesktopRoot } from "./DesktopRoot.fixture";
+import { act, fireEvent, screen, waitFor, within } from "@testing-library/react";
+import { describe, expect, it, vi } from "vitest";
 import type { ServerAccountDeletionPreview, ServerAccountDeleteResult } from "@dohc/cli/account";
-import type {
-  MenuCommand,
-  ShareHandoffStatus,
-  SyncStatusResult,
-  WorkspaceSummary as Workspace,
-} from "../ipc/bridgeContract";
-import { DEFAULT_USER_SETTINGS } from "../settings/userSettings";
+import type { SyncStatusResult, WorkspaceSummary as Workspace } from "../ipc/bridgeContract";
 import { deferred } from "../testing/deferred";
-import { DEFAULT_WORKSPACE_SETTINGS } from "../workspaces/workspaceSettings";
-import { CollectionFieldWriteHost } from "./collections/recordFieldWrites";
-import { DesktopRoot } from "./DesktopRoot";
-import { resetOrphanedDrafts } from "./orphanedDrafts";
-import { resetSharedLocalDocumentsForTests } from "./sharedLocalDocument";
-import { forgetSyncFailureNoticesForTests } from "./shell/useSyncFailureNotice";
-
-vi.hoisted(() => {
-  class ObserverStub {
-    observe() {}
-    unobserve() {}
-    disconnect() {}
-    takeRecords(): never[] {
-      return [];
-    }
-  }
-  Object.assign(globalThis, { ResizeObserver: ObserverStub, IntersectionObserver: ObserverStub });
-});
 
 type SessionEvent = { sessionKey: string | null; phase: "changing" | "ready" };
 type DeleteResult = ServerAccountDeleteResult;
@@ -42,19 +18,6 @@ function announceSession(sessionKey: string | null) {
     for (const listener of [...sessionListeners]) listener({ sessionKey, phase: "ready" });
   });
 }
-
-const WORKSPACE: Workspace = {
-  workspaceId: "ws-shell-test",
-  rootPath: "/home/sam/dohc/personal",
-  kind: "personal",
-  mode: "local-first",
-};
-
-const OTHER_WORKSPACE: Workspace = {
-  ...WORKSPACE,
-  workspaceId: "ws-shell-other",
-  rootPath: "/home/sam/dohc/other",
-};
 
 const SYNCED: SyncStatusResult = { ...BASE_SYNCED, lastSyncedAtMs: 1 };
 
@@ -85,50 +48,21 @@ const preview: ServerAccountDeletionPreview = {
 };
 const DELETED = `Deleted me@dohc.test on ${server}. Workspaces on this computer stay.`;
 
-// The screens under test sit inside the canvas home, which DesktopRoot loads
-// lazily. Its first import transforms the whole canvas module graph, which took
-// 41 to 70 s on a busy Windows machine, far past one test's 10 s wait.
-// Loading it once here keeps that cold transform out of the tests' waits.
-beforeAll(async () => {
-  await import("./canvas/CanvasShell");
-}, 120_000);
-
-afterEach(() => {
-  cleanup();
-  resetOrphanedDrafts();
-  resetSharedLocalDocumentsForTests();
-  forgetSyncFailureNoticesForTests();
-  vi.unstubAllGlobals();
-  vi.clearAllMocks();
-});
-
-function renderRoot(deleteAccount: () => Promise<DeleteResult>, registryInput?: Workspace[]) {
+function renderRoot(deleteAccount: () => Promise<DeleteResult>) {
   let signedIn = true;
-  const registry: Workspace[] = registryInput ?? [{ ...WORKSPACE, sync: "on" }, OTHER_WORKSPACE];
-  const menuListeners = new Set<(command: MenuCommand) => void>();
+  const registry: Workspace[] = [{ ...WORKSPACE, sync: "on" }, OTHER_WORKSPACE];
   const previewServerAccountDeletion = vi.fn(async () => preview);
   const deleteServerAccount = vi.fn(deleteAccount);
   const retryServerAccountDisconnect = vi.fn(
     async (_input: Record<string, never>): Promise<null> => null,
   );
-  const cloudLogout = vi.fn(async () => undefined);
   const openWorkspace = vi.fn(async ({ workspaceId }: { workspaceId: string }) => ({
     workspace: registry.find((w) => w.workspaceId === workspaceId) ?? WORKSPACE,
   }));
-  const attachWorkspaceFolder = vi.fn(async () => OTHER_WORKSPACE);
 
-  const named: Record<string, unknown> = {
-    platform: "linux",
+  renderDesktopRoot({
     getWorkspaceRegistry: vi.fn(async () => ({ workspaces: registry })),
     openWorkspace,
-    getUserSettings: vi.fn(async () => ({
-      settings: DEFAULT_USER_SETTINGS,
-      source: "default" as const,
-    })),
-    getWorkspaceSettings: vi.fn(async () => ({
-      settings: DEFAULT_WORKSPACE_SETTINGS,
-      source: "default" as const,
-    })),
     getSyncStatus: vi.fn(async () => SYNCED),
     cloudStatus: vi.fn(async () => (signedIn ? SIGNED_IN : SIGNED_OUT)),
     onCloudSessionChanged: vi.fn((listener: (event: SessionEvent) => void) => {
@@ -137,87 +71,13 @@ function renderRoot(deleteAccount: () => Promise<DeleteResult>, registryInput?: 
         sessionListeners.delete(listener);
       };
     }),
-    onMenuCommand: vi.fn((listener: (command: MenuCommand) => void) => {
-      menuListeners.add(listener);
-      return () => {
-        menuListeners.delete(listener);
-      };
-    }),
     previewServerAccountDeletion,
     deleteServerAccount,
     retryServerAccountDisconnect,
-    cloudLogout,
-    listWorkspaceFiles: vi.fn(async () => ({ files: [], folders: [] })),
-    listWorkspaceVersions: vi.fn(async () => ({ versions: [], activeVersionId: "main" })),
-    listChatChannels: vi.fn(async () => ({ channels: [], fileThreads: [] })),
-    listCollections: vi.fn(async () => ({ collections: [] })),
-    listShareProposals: vi.fn(async () => ({ proposals: [] })),
-    listOwnerLiveDocuments: vi.fn(async () => ({ documents: [] })),
-    listOwnerLiveRefusals: vi.fn(async () => ({ refusals: [] })),
-    listOwnerLiveRecoveryPackages: vi.fn(async () => ({ packages: [] })),
-    listLiveDraftRecovery: vi.fn(async () => []),
-    readCrashReport: vi.fn(async () => ({ report: null, sendTo: null })),
-    listKeptTyping: vi.fn(async () => []),
-    getCaptureRecoveryStatus: vi.fn(async () => ({ captureRecoveries: [], mergeRemovals: [] })),
-    readCollectionCopiesLeft: vi.fn(async () => ({
-      workspaces: [],
-      recordUnreadable: false,
-      sweepPending: false,
-    })),
-    readUsageRecord: vi.fn(async () => ({
-      status: "readable" as const,
-      enabled: false,
-      since: null,
-      incompleteDays: 0,
-      rows: [],
-      file: "/state/usage-record.json",
-      setAside: null,
-    })),
-    listKeptCopies: vi.fn(async () => ({ keptCopies: [], more: false })),
-    listAutomationHolds: vi.fn(async () => ({ holds: [], stops: [], unreadable: false })),
-    registerChatDispatchNotices: vi.fn(async ({ workspaceId }: { workspaceId: string }) => ({
-      workspaceId,
-      revision: 0,
-      notices: [],
-    })),
-    listNotices: vi.fn(async () => ({ account: null, notices: [] })),
-    takeWorkspacePathOpenFailures: vi.fn(async () => []),
-    readOldWindowState: vi.fn(async () => null),
-    takeConnectServerRequest: vi.fn(async () => null),
-    getShareHandoffStatus: vi.fn(async (): Promise<ShareHandoffStatus> => ({ status: "idle" })),
-    pickWorkspaceRoot: vi.fn(async () => OTHER_WORKSPACE.rootPath),
-    attachWorkspaceFolder,
     getDefaultWorkspaceRoot: vi.fn(async () => "/home/sam/dohc/new"),
-  };
-
-  const proxy = new Proxy(named, {
-    get(target, key) {
-      if (typeof key !== "string" || key === "then") return undefined;
-      if (key in target) return target[key];
-      if (/^on[A-Z]/u.test(key)) return () => () => undefined;
-      return () => new Promise(() => undefined);
-    },
   });
-  vi.stubGlobal("dohcDesktop", proxy);
-  render(
-    <>
-      <CollectionFieldWriteHost />
-      <DesktopRoot />
-    </>,
-  );
-
   return {
-    bridge: {
-      previewServerAccountDeletion,
-      deleteServerAccount,
-      retryServerAccountDisconnect,
-      cloudLogout,
-      openWorkspace,
-      attachWorkspaceFolder,
-      emitMenuCommand(command: MenuCommand) {
-        for (const listener of [...menuListeners]) listener(command);
-      },
-    },
+    bridge: { deleteServerAccount, retryServerAccountDisconnect },
     disconnect() {
       signedIn = false;
       announceSession(null);

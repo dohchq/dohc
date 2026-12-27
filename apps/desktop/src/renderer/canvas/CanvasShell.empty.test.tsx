@@ -1,21 +1,12 @@
 // @vitest-environment jsdom
+import { stubDesktopBridge } from "../desktopBridge.fixture";
 import { act, cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import { afterEach, expect, it, vi } from "vitest";
 import type { WorkspaceSummary } from "../../ipc/bridgeContract";
 
-vi.hoisted(() => {
-  class ObserverStub {
-    observe() {}
-    unobserve() {}
-    disconnect() {}
-    takeRecords() {
-      return [];
-    }
-  }
-  Object.assign(globalThis, {
-    ResizeObserver: ObserverStub,
-    IntersectionObserver: ObserverStub,
-  });
+await vi.hoisted(async () => {
+  const { stubObservers } = await import("../layout.testSupport");
+  stubObservers();
 });
 
 const { CanvasShell } = await import("./CanvasShell");
@@ -63,17 +54,7 @@ async function openHome({ files = [] as string[], threadCount = 0, agents = fals
       return () => listeners.delete(listener);
     },
   };
-  vi.stubGlobal(
-    "dohcDesktop",
-    new Proxy(named, {
-      get(target, key) {
-        if (typeof key !== "string" || key === "then") return undefined;
-        if (key in target) return target[key];
-        if (/^on[A-Z]/u.test(key)) return () => () => undefined;
-        return () => new Promise(() => undefined);
-      },
-    }),
-  );
+  stubDesktopBridge(named);
   render(
     <PendingSendsProvider workspaceId={HOME.workspaceId}>
       <CanvasShell

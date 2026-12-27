@@ -1,15 +1,9 @@
 // @vitest-environment jsdom
 import { SYNCED as BASE_SYNCED } from "../testing/syncStatus";
-import "../testing/legendListMock";
-import { act, cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
-import { afterEach, beforeAll, describe, expect, it, vi } from "vitest";
-import type {
-  ShareHandoffStatus,
-  SyncStatusResult,
-  WorkspaceSummary as Workspace,
-} from "../ipc/bridgeContract";
-import { DEFAULT_USER_SETTINGS } from "../settings/userSettings";
-import { DEFAULT_WORKSPACE_SETTINGS } from "../workspaces/workspaceSettings";
+import { WORKSPACE, OTHER_WORKSPACE, renderDesktopRoot } from "./DesktopRoot.fixture";
+import { act, fireEvent, screen, waitFor, within } from "@testing-library/react";
+import { describe, expect, it, vi } from "vitest";
+import type { SyncStatusResult, WorkspaceSummary as Workspace } from "../ipc/bridgeContract";
 import { collectionChangesAdmitted } from "./collectionChangeShells";
 import {
   abandonPendingCollectionFieldWrites,
@@ -17,37 +11,7 @@ import {
   discardCollectionFieldWrite,
   enqueueCollectionFieldWrite,
   resetCollectionFieldWritesForTests,
-  CollectionFieldWriteHost,
 } from "./collections/recordFieldWrites";
-import { DesktopRoot } from "./DesktopRoot";
-import { resetOrphanedDrafts } from "./orphanedDrafts";
-import { resetSharedLocalDocumentsForTests } from "./sharedLocalDocument";
-import { forgetSyncFailureNoticesForTests } from "./shell/useSyncFailureNotice";
-
-vi.hoisted(() => {
-  class ObserverStub {
-    observe() {}
-    unobserve() {}
-    disconnect() {}
-    takeRecords(): never[] {
-      return [];
-    }
-  }
-  Object.assign(globalThis, { ResizeObserver: ObserverStub, IntersectionObserver: ObserverStub });
-});
-
-const WORKSPACE: Workspace = {
-  workspaceId: "ws-shell-test",
-  rootPath: "/home/sam/dohc/personal",
-  kind: "personal",
-  mode: "local-first",
-};
-
-const OTHER_WORKSPACE: Workspace = {
-  ...WORKSPACE,
-  workspaceId: "ws-shell-other",
-  rootPath: "/home/sam/dohc/other",
-};
 
 const SYNCED: SyncStatusResult = { ...BASE_SYNCED, state: "not-connected" };
 
@@ -55,23 +19,6 @@ const INSIDE_SETTINGS =
   "This folder is inside the folder that holds dohc's own settings, so it cannot be a workspace.";
 const refused = (channel: string, message: string) =>
   new Error(`Error invoking remote method '${channel}': WorkspaceFolderRefusalError: ${message}`);
-
-// The screens under test sit inside the canvas home, which DesktopRoot loads
-// lazily. Its first import transforms the whole canvas module graph, which took
-// 41 to 70 s on a busy Windows machine, far past one test's 10 s wait.
-// Loading it once here keeps that cold transform out of the tests' waits.
-beforeAll(async () => {
-  await import("./canvas/CanvasShell");
-}, 120_000);
-
-afterEach(() => {
-  cleanup();
-  resetOrphanedDrafts();
-  resetSharedLocalDocumentsForTests();
-  forgetSyncFailureNoticesForTests();
-  vi.unstubAllGlobals();
-  vi.clearAllMocks();
-});
 
 // The real DesktopRoot over a registry that Remove from list changes, as
 // main's forget does.
@@ -82,19 +29,10 @@ function renderRoot(registry: Workspace[], openFailure: Error) {
   const forgetWorkspace = vi.fn(async ({ workspaceId }: { workspaceId: string }) => {
     listed = listed.filter((workspace) => workspace.workspaceId !== workspaceId);
   });
-  const named: Record<string, unknown> = {
-    platform: "linux",
+  renderDesktopRoot({
     getWorkspaceRegistry: vi.fn(async () => ({ workspaces: listed })),
     openWorkspace,
     forgetWorkspace,
-    getUserSettings: vi.fn(async () => ({
-      settings: DEFAULT_USER_SETTINGS,
-      source: "default" as const,
-    })),
-    getWorkspaceSettings: vi.fn(async () => ({
-      settings: DEFAULT_WORKSPACE_SETTINGS,
-      source: "default" as const,
-    })),
     getSyncStatus: vi.fn(async () => SYNCED),
     cloudStatus: vi.fn(async () => ({
       connected: false,
@@ -103,61 +41,8 @@ function renderRoot(registry: Workspace[], openFailure: Error) {
       serverUrl: "",
       workspaceSynced: false,
     })),
-    listWorkspaceFiles: vi.fn(async () => ({ files: [], folders: [] })),
-    listWorkspaceVersions: vi.fn(async () => ({ versions: [], activeVersionId: "main" })),
-    listChatChannels: vi.fn(async () => ({ channels: [], fileThreads: [] })),
-    listCollections: vi.fn(async () => ({ collections: [] })),
-    listShareProposals: vi.fn(async () => ({ proposals: [] })),
-    listOwnerLiveDocuments: vi.fn(async () => ({ documents: [] })),
-    listOwnerLiveRefusals: vi.fn(async () => ({ refusals: [] })),
-    listOwnerLiveRecoveryPackages: vi.fn(async () => ({ packages: [] })),
-    listLiveDraftRecovery: vi.fn(async () => []),
-    readCrashReport: vi.fn(async () => ({ report: null, sendTo: null })),
-    listKeptTyping: vi.fn(async () => []),
-    getCaptureRecoveryStatus: vi.fn(async () => ({ captureRecoveries: [], mergeRemovals: [] })),
-    readCollectionCopiesLeft: vi.fn(async () => ({
-      workspaces: [],
-      recordUnreadable: false,
-      sweepPending: false,
-    })),
-    readUsageRecord: vi.fn(async () => ({
-      status: "readable" as const,
-      enabled: false,
-      since: null,
-      incompleteDays: 0,
-      rows: [],
-      file: "/state/usage-record.json",
-      setAside: null,
-    })),
-    listKeptCopies: vi.fn(async () => ({ keptCopies: [], more: false })),
-    listAutomationHolds: vi.fn(async () => ({ holds: [], stops: [], unreadable: false })),
-    registerChatDispatchNotices: vi.fn(async ({ workspaceId }: { workspaceId: string }) => ({
-      workspaceId,
-      revision: 0,
-      notices: [],
-    })),
-    listNotices: vi.fn(async () => ({ account: null, notices: [] })),
-    takeWorkspacePathOpenFailures: vi.fn(async () => []),
-    readOldWindowState: vi.fn(async () => null),
-    takeConnectServerRequest: vi.fn(async () => null),
-    getShareHandoffStatus: vi.fn(async (): Promise<ShareHandoffStatus> => ({ status: "idle" })),
     getDefaultWorkspaceRoot: vi.fn(async () => "/home/sam/dohc"),
-  };
-  const bridge = new Proxy(named, {
-    get(target, key) {
-      if (typeof key !== "string" || key === "then") return undefined;
-      if (key in target) return target[key];
-      if (/^on[A-Z]/u.test(key)) return () => () => undefined;
-      return () => new Promise(() => undefined);
-    },
   });
-  vi.stubGlobal("dohcDesktop", bridge);
-  render(
-    <>
-      <CollectionFieldWriteHost />
-      <DesktopRoot />
-    </>,
-  );
   return { openWorkspace, forgetWorkspace };
 }
 
