@@ -1,29 +1,21 @@
-import { createHash, randomBytes } from "node:crypto";
-import { mkdir, readdir } from "node:fs/promises";
+import { createHash } from "node:crypto";
+import { readdir } from "node:fs/promises";
 import { join } from "node:path";
 import { DatabaseSync } from "node:sqlite";
 import { afterEach, expect, it } from "vitest";
 import { foldScene, insertElementRevision, type ElementSnapshot } from "@dohc/excalidraw-scene";
 import { UnauthorizedError, type ResolveAccountSession } from "@dohc/workspace-auth/session";
-import {
-  VersionedLiveAdapter,
-  openEngineYdocProviderSession,
-  type JsonValue,
-} from "@dohc/workspace-engine-client";
-import { createEngineClient } from "@dohc/workspace-engine-client/daemon";
+import { openEngineYdocProviderSession } from "@dohc/workspace-engine-client";
 import * as Y from "yjs";
 import { requireEngineBinaryOrSkip } from "../../../apps/desktop/src/testing/engineBinary";
 import { deriveAutomationReplicaBearer } from "./automationReplicaCredential";
 import type { AutomationReplica } from "./automationReplicas";
 import { createSyncRelayHandler } from "./server";
 import { startServerCopies, type ServerCopies } from "./serverCopies";
-import {
-  ServiceOrdinaryReplication,
-  type ServiceOrdinaryReplicationConfig,
-} from "./serviceOrdinaryReplication";
 import type { StorageContext } from "./storage/context";
 import { closeTestStorages, resolveTestActor, tempRoot, testStorage } from "./testing";
 import { startAutomationRelay } from "./testing/automationRelay";
+import { createComputerFixture } from "./testing/relayComputer";
 
 const engine = requireEngineBinaryOrSkip();
 const WORKSPACE = "workspace-sketches";
@@ -89,91 +81,12 @@ function rect(
   };
 }
 
-async function computer(input: {
-  root: string;
-  relayUrl: string;
-  bearerToken: string;
-  identity: ServiceOrdinaryReplicationConfig["identity"];
-}) {
-  await mkdir(input.root, { recursive: true });
-  const client = await createEngineClient({
-    command: engine.require(),
-    authToken: randomBytes(32).toString("base64url"),
-    protocolVersion: 2,
-    capabilities: ["blobs"],
-    connectTimeoutMs: DEADLINE_MS,
-  });
-  let requestId = 0;
-  const nextRequestId = () => ++requestId;
-  const request = async (
-    method: string,
-    params: { [key: string]: JsonValue },
-    workspace?: string,
-  ) =>
-    (
-      await client.sendRequest({
-        id: nextRequestId(),
-        method,
-        params,
-        ...(workspace ? { workspace } : {}),
-        deadlineMs: DEADLINE_MS,
-      })
-    ).result as { [key: string]: JsonValue };
-  const opened = await request("workspace.open", {
-    rootDir: input.root,
-    workspaceId: WORKSPACE,
-    captureMode: "none",
-    reconcileCollections: true,
-    relay: {
-      baseUrl: input.relayUrl,
-      bearerToken: input.bearerToken,
-      allowInsecureLoopbackForTests: true,
-    },
-  });
-  const workspace = opened.workspace as string;
-  const main = await request("versions.ensureMain", { workspaceId: WORKSPACE }, workspace);
-  const lifetime = new AbortController();
-  const replication = new ServiceOrdinaryReplication(
-    {
-      client,
-      workspace,
-      workspaceId: WORKSPACE,
-      nextRequestId,
-      deadlineMs: DEADLINE_MS,
-      signal: lifetime.signal,
-      assertCurrent: () => undefined,
-    },
-    {
-      relay: { baseUrl: RELAY_ORIGIN, bearerToken: input.bearerToken },
-      identity: input.identity,
-      maxPagesPerPull: 8,
-    },
-  );
-  let closed = false;
-  const close = async () => {
-    if (closed) return;
-    closed = true;
-    lifetime.abort();
-    await request("workspace.close", {}, workspace).catch(() => undefined);
-    client.close();
-    await client.waitForExit();
-  };
-  cleanup.push(close);
-  return {
-    root: input.root,
-    client,
-    workspace,
-    versionId: main.id as string,
-    lifetime: lifetime.signal,
-    request,
-    nextRequestId,
-    files: new VersionedLiveAdapter(client, workspace, { workspaceId: WORKSPACE }),
-    async sync(): Promise<void> {
-      for (let more = true; more;) more = (await replication.push()).hasMore;
-      for (let more = true; more;) more = (await replication.pull()).hasMore;
-    },
-  };
-}
+const computer = createComputerFixture({
+  engine,
+  workspaceId: WORKSPACE,
+  deadlineMs: DEADLINE_MS,
+  cleanup,
+});
 
 async function setupE2E() {
   const root = await tempRoot("phone-sketches-e2e");

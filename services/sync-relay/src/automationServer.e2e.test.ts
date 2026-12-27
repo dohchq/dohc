@@ -1,25 +1,20 @@
 import { createAccountFeedWaits, currentAccountFeedCursor, readAccountFeed } from "./accountFeed";
 import { DiscussionActivityHub } from "./discussionActivity";
-import { randomBytes } from "node:crypto";
 import { mkdir, rename, rm } from "node:fs/promises";
 import type { AddressInfo } from "node:net";
 import { join } from "node:path";
 import { afterEach, expect, it, vi } from "vitest";
 import { serveFetchHandler, TokenBucketLimiter } from "@dohc/service-http";
-import { VersionedLiveAdapter, type JsonValue } from "@dohc/workspace-engine-client";
-import { createEngineClient } from "@dohc/workspace-engine-client/daemon";
+import type { VersionedLiveAdapter, JsonValue } from "@dohc/workspace-engine-client";
 import { requireEngineBinaryOrSkip } from "../../../apps/desktop/src/testing/engineBinary";
 import { deriveAutomationReplicaBearer } from "./automationReplicaCredential";
 import type { AutomationReplica, startAutomationReplicas } from "./automationReplicas";
 import { startAutomationServer } from "./automationServer";
 import { createSyncRelayHandler } from "./server";
 import { streamsRequestBody } from "./relayRoutes";
-import {
-  ServiceOrdinaryReplication,
-  type ServiceOrdinaryReplicationConfig,
-} from "./serviceOrdinaryReplication";
 import { closeTestStorages, jsonBody, resolveTestActor, tempRoot, testStorage } from "./testing";
 import { startAutomationRelay } from "./testing/automationRelay";
+import { createComputerFixture } from "./testing/relayComputer";
 
 // A schedule runs on the server while no computer of the owner's runs:
 // the real engine in the server's copy of the workspace, the real executor
@@ -38,96 +33,12 @@ afterEach(async () => {
   await closeTestStorages();
 });
 
-async function computer(input: {
-  root: string;
-  relayUrl: string;
-  bearerToken: string;
-  identity: ServiceOrdinaryReplicationConfig["identity"];
-}) {
-  await mkdir(input.root, { recursive: true });
-  const client = await createEngineClient({
-    command: engine.require(),
-    authToken: randomBytes(32).toString("base64url"),
-    protocolVersion: 2,
-    capabilities: ["blobs"],
-    connectTimeoutMs: DEADLINE_MS,
-  });
-  let requestId = 0;
-  const nextRequestId = () => ++requestId;
-  const request = async (
-    method: string,
-    params: { [key: string]: JsonValue },
-    workspace?: string,
-  ) =>
-    (
-      await client.sendRequest({
-        id: nextRequestId(),
-        method,
-        params,
-        ...(workspace ? { workspace } : {}),
-        deadlineMs: DEADLINE_MS,
-      })
-    ).result as { [key: string]: JsonValue };
-  const opened = await request("workspace.open", {
-    rootDir: input.root,
-    workspaceId: WORKSPACE,
-    captureMode: "none",
-    reconcileCollections: true,
-    relay: {
-      baseUrl: input.relayUrl,
-      bearerToken: input.bearerToken,
-      allowInsecureLoopbackForTests: true,
-    },
-  });
-  const workspace = opened.workspace as string;
-  // Pulled moments land in the main version, as the server's replica makes it at open.
-  await request("versions.ensureMain", { workspaceId: WORKSPACE }, workspace);
-  const lifetime = new AbortController();
-  const replication = new ServiceOrdinaryReplication(
-    {
-      client,
-      workspace,
-      workspaceId: WORKSPACE,
-      nextRequestId,
-      deadlineMs: DEADLINE_MS,
-      signal: lifetime.signal,
-      assertCurrent: () => undefined,
-    },
-    {
-      relay: { baseUrl: "https://relay.example.test", bearerToken: input.bearerToken },
-      identity: input.identity,
-      maxPagesPerPull: 8,
-    },
-  );
-  let closed = false;
-  const close = async () => {
-    if (closed) return;
-    closed = true;
-    lifetime.abort();
-    await request("workspace.close", {}, workspace).catch(() => undefined);
-    client.close();
-    await client.waitForExit();
-  };
-  cleanup.push(close);
-  return {
-    close,
-    client,
-    workspace,
-    lifetime: lifetime.signal,
-    request,
-    nextRequestId,
-    async sync(): Promise<string[]> {
-      const pulled: string[] = [];
-      for (let more = true; more;) more = (await replication.push()).hasMore;
-      for (let more = true; more;) {
-        const result = await replication.pull();
-        for (const page of result.pages) pulled.push(...page.changedPaths);
-        more = result.hasMore;
-      }
-      return pulled;
-    },
-  };
-}
+const computer = createComputerFixture({
+  engine,
+  workspaceId: WORKSPACE,
+  deadlineMs: DEADLINE_MS,
+  cleanup,
+});
 
 it.skipIf(engine.missing)(
   "the server runs a schedule with the owner daemon stopped, then syncs its record when the owner returns",
@@ -269,9 +180,6 @@ it.skipIf(engine.missing)(
 
     clock += 90 * 60_000;
     timers.splice(0).forEach((wake) => wake());
-    const serverAdapter = new VersionedLiveAdapter(copy.client, copy.workspace, {
-      workspaceId: WORKSPACE,
-    });
     async function expectSweptRecord(adapter: VersionedLiveAdapter) {
       const files = await adapter.listTextFileMetadata({
         workspaceId: WORKSPACE,
@@ -290,7 +198,7 @@ it.skipIf(engine.missing)(
       });
       expect(read?.text).toContain("Status: Swept");
     }
-    await vi.waitFor(() => expectSweptRecord(serverAdapter), {
+    await vi.waitFor(() => expectSweptRecord(copy.files), {
       timeout: DEADLINE_MS,
       interval: 200,
     });
@@ -302,13 +210,10 @@ it.skipIf(engine.missing)(
       bearerToken: "user:owner",
       identity: { kind: "claim" },
     });
-    const adapter = new VersionedLiveAdapter(returned.client, returned.workspace, {
-      workspaceId: WORKSPACE,
-    });
     await vi.waitFor(
       async () => {
         await returned.sync();
-        await expectSweptRecord(adapter);
+        await expectSweptRecord(returned.files);
       },
       { timeout: DEADLINE_MS, interval: 200 },
     );
@@ -342,9 +247,6 @@ it.skipIf(engine.missing)(
     });
     const main = await owner.request("versions.ensureMain", {}, owner.workspace);
     const waits = createAccountFeedWaits(storage, new DiscussionActivityHub());
-    const adapter = new VersionedLiveAdapter(owner.client, owner.workspace, {
-      workspaceId: WORKSPACE,
-    });
     await owner.sync();
     const after = async (method: string, params: { [key: string]: JsonValue }) => {
       const since = currentAccountFeedCursor(storage, WORKSPACE);
@@ -371,7 +273,7 @@ it.skipIf(engine.missing)(
       if ("replace" in answer) throw new Error("The feed answered replace.");
       expect(answer.changed.files, method).toHaveLength(1);
       // The log puts every file where the engine lists it.
-      const listed = await adapter.listTextFileMetadata({
+      const listed = await owner.files.listTextFileMetadata({
         workspaceId: WORKSPACE,
         versionId: main.id as string,
       });
