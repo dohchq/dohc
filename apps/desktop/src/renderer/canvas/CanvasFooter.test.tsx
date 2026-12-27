@@ -265,6 +265,13 @@ it("sets aside what is typed for a note that can't be created, and Try again sta
   button.remove();
 });
 
+it("removes an entire supplementary character with one Backspace while a note opens", () => {
+  const hold = holdTypeAhead(NOTE);
+  type("Milk🥛");
+  fireEvent.keyDown(document.body, { key: "Backspace" });
+  expect(take(hold)).toBe("Milk");
+});
+
 it("sets aside what no editor took, and an editor that opens later takes it", () => {
   const hold = holdTypeAhead(NOTE);
   type("  ");
@@ -695,33 +702,16 @@ it("opens Rename for the canvas whose tab is double-clicked", () => {
     ...tab,
     rename: vi.fn(),
   }));
-  observeResizes();
-  Element.prototype.scrollIntoView = vi.fn();
-  render(
-    <CanvasFooter
-      ctx={{ title: "Shop" } as CanvasContext}
-      id="Shop"
-      tabs={renamed.map((tab) => ({
-        ...tab,
-        actions: () => [
-          { id: "pin", label: "Pin", onSelect: vi.fn() },
-          "separator" as const,
-          { id: "rename", label: "Rename", onSelect: tab.rename },
-        ],
-      }))}
-      picker={null}
-      createLabel="New canvas"
-      moveCanvas={vi.fn()}
-      select={vi.fn()}
-      create={vi.fn()}
-      creating={false}
-      add={vi.fn()}
-      expanded={false}
-      focusMode={false}
-      toggleFocus={vi.fn()}
-    >
-      {null}
-    </CanvasFooter>,
+  setup(
+    false,
+    renamed.map((tab) => ({
+      ...tab,
+      actions: () => [
+        { id: "pin", label: "Pin", onSelect: vi.fn() },
+        "separator" as const,
+        { id: "rename", label: "Rename", onSelect: tab.rename },
+      ],
+    })),
   );
   fireEvent.doubleClick(screen.getByRole("button", { name: "Print fair" }));
   expect(renamed[1]!.rename).toHaveBeenCalledOnce();
