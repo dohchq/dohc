@@ -625,9 +625,6 @@ pub(crate) fn redelivered_conflicts_opened(
     store: &EngineStore,
     envelope: &ReplicationEnvelope,
 ) -> Result<i64, SyncError> {
-    if envelope.op_kind != "ydoc.update" {
-        return Ok(0);
-    }
     // Never reparse the payload here. A malformed `ydoc.update` is refused
     // and ACKED; if the process then crashes before the relay cursor
     // commits, the next pull replays that coordinate as `Skipped` and asks

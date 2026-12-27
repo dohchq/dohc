@@ -563,16 +563,6 @@ fn applied_payload(
     Ok((payload, withheld))
 }
 
-pub(crate) fn redelivered_materialization_changes(
-    store: &EngineStore,
-    envelope: &ReplicationEnvelope,
-) -> Result<Vec<MomentMaterializationChange>, SyncError> {
-    if envelope.op_kind != "moment.append" {
-        return Ok(Vec::new());
-    }
-    stored_materialization_changes(store, envelope)
-}
-
 pub(crate) fn stored_materialization_changes(
     store: &EngineStore,
     envelope: &ReplicationEnvelope,
@@ -699,9 +689,6 @@ pub(crate) fn redelivered_conflicts_opened(
     store: &EngineStore,
     envelope: &ReplicationEnvelope,
 ) -> Result<i64, SyncError> {
-    if envelope.op_kind != "moment.append" {
-        return Ok(0);
-    }
     // A malformed operation can be redelivered after its refusal was
     // committed. It never opened a conflict, so don't stop the pull.
     let Ok(payload) = MomentAppendPayload::deserialize(&envelope.payload) else {
