@@ -4,10 +4,7 @@ import type { HeldNoteChangeInput, HeldNoteChangeResult } from "@dohc/workspace-
 import { duplicateWithRecovery } from "./workspaceDuplicateOutcome";
 import { resolveEngineFileTargets } from "./resolveEngineFiles";
 import { SyncedDeletionRevivalError } from "./syncedDeletionRefusal";
-import {
-  MAX_FILE_RESOLVE_BYTES,
-  MAX_FILE_RESOLVE_TARGETS,
-} from "@dohc/workspace-engine-client/daemon";
+import { MAX_FILE_RESOLVE_TARGETS } from "@dohc/workspace-engine-client/daemon";
 import type { HistoryCursor, WatcherStatusResult } from "@dohc/workspace-engine-client";
 import { hasRefusalInCauseChain, isTransientEngineCause } from "./engineCauses";
 import {
@@ -3141,32 +3138,22 @@ export function createWorkspaceEngineCapture(
     const resolveWriteObjects = () =>
       (writeObjects ??= (async () => {
         const { engine, versionId } = await lookupContext();
+        const targets = operations.flatMap((operation) =>
+          operation.kind === "delete" || (operation.kind === "write" && operation.protected)
+            ? []
+            : [{ path: operation.path }],
+        );
+        const results = await resolveEngineFileTargets(
+          engine,
+          workspaceId,
+          targets,
+          undefined,
+          versionId,
+        );
         const objects = new Map<string, string>();
-        let targets: { path: string }[] = [];
-        let bytes = 2; // JSON array brackets.
-        async function resolve() {
-          const { results } = await engine.resolveFiles({ workspaceId, versionId, targets });
-          results.forEach((result, index) => {
-            if (result.status === "found") objects.set(targets[index]!.path, result.objectId);
-          });
-          targets = [];
-          bytes = 2;
-        }
-        for (const operation of operations) {
-          if (operation.kind === "delete" || (operation.kind === "write" && operation.protected))
-            continue;
-          const target = { path: operation.path };
-          const size = Buffer.byteLength(JSON.stringify(target));
-          if (
-            targets.length &&
-            (targets.length === MAX_FILE_RESOLVE_TARGETS ||
-              bytes + 1 + size > MAX_FILE_RESOLVE_BYTES)
-          )
-            await resolve();
-          targets.push(target);
-          bytes += size + (targets.length > 1 ? 1 : 0);
-        }
-        if (targets.length) await resolve();
+        results.forEach((result, index) => {
+          if (result.status === "found") objects.set(targets[index]!.path, result.objectId);
+        });
         return objects;
       })());
     let deleteObjects: Promise<Map<string, string>> | undefined;
@@ -6016,7 +6003,7 @@ export function createWorkspaceEngineCapture(
         path: secretPath,
       });
       if (!historyOnly) {
-        const currentDisk = await readDiskTextState(rootPath, secretPath);
+        const currentDisk = await readDiskSecretState(rootPath, secretPath);
         const alreadyCurrent = materialized.present
           ? currentDisk.kind === "text" && currentDisk.text === materialized.text
           : currentDisk.kind === "absent";
