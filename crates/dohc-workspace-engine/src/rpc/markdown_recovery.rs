@@ -5,7 +5,7 @@ use crate::{EngineEvents, lock};
 use dohc_engine_collab::LeaseRegistry;
 use dohc_engine_collab::markdown_write_obligations::{Kind, Obligation};
 use dohc_engine_protocol::wire::WorkspaceHandle;
-use dohc_engine_runtime::{CancellationToken, NoFaults, RuntimeError};
+use dohc_engine_runtime::{CancellationToken, EngineDbIdentity, NoFaults, RuntimeError};
 use std::collections::{HashMap, HashSet};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, Weak};
@@ -79,6 +79,9 @@ async fn run(
     let wake = initial.actor.markdown_recovery_wake();
     drop(initial);
     let mut attempted = HashMap::<i64, String>::new();
+    // A missing folder affects the whole workspace. Wait outside both gates,
+    // with one timer even if many notes are waiting. An earlier wake can try too.
+    let mut retry_root = false;
     // Attempts the reader answered retryable whose backoff has passed.
     let retries_due = Arc::new(Mutex::new(Vec::<(i64, String)>::new()));
     // How often the reader failed each note's write sync set aside, as that
@@ -90,7 +93,11 @@ async fn run(
     // A workspace that opens with nothing held has nothing to announce.
     let mut reported_holds = Vec::new();
     loop {
-        tokio::select! { biased; () = cancel.cancelled() => return, () = wake.notified() => {} }
+        tokio::select! { biased;
+            () = cancel.cancelled() => return,
+            () = wake.notified() => {}
+            () = tokio::time::sleep(set_aside_backoff(0)), if retry_root => {}
+        }
         // Ask again each save whose backoff has passed, unless a later attempt
         // recorded another fingerprint and so has its own answer.
         for (order, fingerprint) in std::mem::take(&mut *lock(&retries_due)) {
@@ -160,6 +167,7 @@ async fn run(
                         open.actor.markdown_recovery_epoch(),
                     ))
         }) {
+            retry_root = false;
             #[cfg(test)]
             if let Some(passes) = &passes {
                 let _ = passes.send(Vec::new());
@@ -204,6 +212,7 @@ async fn run(
         #[cfg(test)]
         let mut pass_attempts = Vec::new();
         let mut blocked = HashSet::new();
+        let mut root_unavailable = false;
         let mut reader_retries = Vec::new();
         let mut set_aside = Vec::new();
         let set_aside_documents: HashSet<_> = candidates
@@ -264,20 +273,35 @@ async fn run(
                 blocked.insert(document);
                 continue;
             }
-            attempted.insert(owed.order, fingerprint.clone());
             if owed.is_reopen_save() && active.is_some() {
                 // The editor owns this save, including any conversion decision.
+                attempted.insert(owed.order, fingerprint);
+                continue;
+            }
+            if root_unavailable {
+                blocked.insert(document);
                 continue;
             }
             #[cfg(test)]
             pass_attempts.push(owed.key.clone());
-            let root_guard = match crate::capture_sink::CapturedRoot::bind(&open.root) {
-                Ok(guard) => Arc::new(guard),
-                Err(_) => {
-                    blocked.insert(document);
-                    continue;
+            // A folder back at the same path may belong to a different home.
+            // Leave this write due until we can bind the open actor's home.
+            let Some(root_guard) = crate::capture_sink::CapturedRoot::bind(&open.root)
+                .ok()
+                .filter(|_| {
+                    EngineDbIdentity::of_existing(&open.root.join(".dohc/engine/engine.db"))
+                        .is_ok_and(|identity| &identity == open.actor.identity())
+                })
+            else {
+                if !retry_root {
+                    eprintln!("engine: Markdown recovery waiting for the workspace folder");
                 }
+                root_unavailable = true;
+                blocked.insert(document);
+                continue;
             };
+            let root_guard = Arc::new(root_guard);
+            attempted.insert(owed.order, fingerprint.clone());
             let outcome = if matches!(owed.kind, Kind::CollectionAdoption | Kind::RelationCleanup) {
                 match open
                     .actor
@@ -474,6 +498,7 @@ async fn run(
                 }
             }
         }
+        retry_root = root_unavailable;
         // Only these saves are asked again. Waking every save would give one
         // the reader already gave up on a fresh count.
         if !reader_retries.is_empty() {
