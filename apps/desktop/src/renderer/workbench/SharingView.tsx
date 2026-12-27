@@ -2706,7 +2706,7 @@ export function SharingView(props: {
       });
       return false;
     } finally {
-      if (epoch.isCurrent(token)) setBusy(group.shareId, false);
+      if (canReleaseWrite(token)) setBusy(group.shareId, false);
     }
   }
 
@@ -2820,7 +2820,7 @@ export function SharingView(props: {
       });
       turn.succeeded();
       clearNotice?.(identity);
-      if (!mounted.current || !epoch.isCurrent(token)) return;
+      if (!canReleaseWrite(token)) return;
       changeAccess(grant.grantId, (held) => ({
         asked: null,
         answered:
@@ -2828,7 +2828,7 @@ export function SharingView(props: {
             ? held.answered
             : { access: changed.access, generation: changed.generation },
       }));
-      void loadGranted({ refreshed: refresh() });
+      if (mounted.current) void loadGranted({ refreshed: refresh() });
     } catch (cause) {
       if (canReleaseWrite(token))
         changeAccess(grant.grantId, (held) => ({ asked: null, answered: held?.answered ?? null }));

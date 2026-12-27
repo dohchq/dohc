@@ -17,6 +17,7 @@ const api = {
   requestAccessRefresh: vi.fn(),
   listSharingAccess: vi.fn(),
   getShareCopyDetails: vi.fn(),
+  revokeRelayShare: vi.fn(),
   revokeRelayShareGrant: vi.fn(),
   retuneRelayShareGrant: vi.fn(),
 };
@@ -100,15 +101,18 @@ async function startAccessWrite(action: "remove" | "change") {
     </WorkspaceSessionProvider>,
   );
   await user.click(await screen.findByTestId("sharing-item-toggle"));
-  await user.click(screen.getByRole("button", { name: /: Can edit$/ }));
-  await user.click(
-    await screen.findByTestId(
-      action === "remove" ? "sharing-person-remove-ana" : "sharing-person-access-ana-view",
-    ),
-  );
+  async function choose(next: "remove" | "change") {
+    await user.click(screen.getByRole("button", { name: /: Can edit$/ }));
+    await user.click(
+      await screen.findByTestId(
+        next === "remove" ? "sharing-person-remove-ana" : "sharing-person-access-ana-view",
+      ),
+    );
+  }
+  await choose(action);
   const retry = (index: number) =>
     action === "remove" ? failed.mock.calls[index]![0].retry : reportError.mock.calls[index]![2];
-  return { retry, removed, reportError, unmount: view.unmount };
+  return { retry, removed, reportError, choose, user, unmount: view.unmount };
 }
 
 it.each(["remove", "change"] as const)(
@@ -141,6 +145,51 @@ it.each(["remove", "change"] as const)(
     if (action === "remove") expect(removed).toHaveBeenCalledOnce();
   },
 );
+
+async function failedRemoval() {
+  api.revokeRelayShareGrant
+    .mockReset()
+    .mockRejectedValueOnce(new Error("offline"))
+    .mockResolvedValue({ undo: null });
+  const sheet = await startAccessWrite("remove");
+  return { ...sheet, removeAgain: sheet.retry(0) };
+}
+
+it.each(["pending", "retried"])(
+  "releases removal once a %s access change succeeds after close",
+  async (phase) => {
+    const sheet = await failedRemoval();
+    const changing = deferred<{ access: string; generation: number }>();
+    api.retuneRelayShareGrant.mockReset();
+    if (phase === "retried") api.retuneRelayShareGrant.mockRejectedValueOnce(new Error("offline"));
+    api.retuneRelayShareGrant.mockReturnValueOnce(changing.promise);
+    await sheet.choose("change");
+    sheet.unmount();
+    if (phase === "retried") sheet.reportError.mock.calls[0]![2]();
+    expect(sheet.removeAgain()).toBe(false);
+    await act(async () => changing.resolve({ access: "view", generation: 2 }));
+    await act(async () => {
+      sheet.removeAgain();
+    });
+    expect(sheet.removed).toHaveBeenCalledOnce();
+  },
+);
+
+it("releases removal if ending the share fails after close", async () => {
+  const sheet = await failedRemoval();
+  const ending = deferred<never>();
+  api.revokeRelayShare.mockReturnValueOnce(ending.promise);
+  await sheet.user.click(screen.getByRole("button", { name: "Share actions" }));
+  await sheet.user.click(await screen.findByText("End share…"));
+  await sheet.user.click(await screen.findByTestId("sharing-end"));
+  sheet.unmount();
+  expect(sheet.removeAgain()).toBe(false);
+  await act(async () => ending.reject(new Error("offline")));
+  await act(async () => {
+    sheet.removeAgain();
+  });
+  expect(sheet.removed).toHaveBeenCalledOnce();
+});
 
 it("does not offer an old retry after a newer access change succeeds", async () => {
   const pending = deferred<never>();
