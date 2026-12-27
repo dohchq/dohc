@@ -4,51 +4,26 @@ import { useRef, useState } from "react";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import type * as Y from "yjs";
 import { insertElementRevision } from "@dohc/excalidraw-scene";
-import { ENGINE_YDOC_UPDATE_MAX_BYTES } from "../../ipc/channels";
 import { resetOrphanedDrafts, useOrphanedDrafts } from "../orphanedDrafts";
 import { disposeEngineDocLeasesForTests } from "./engineDocLease";
 import { useEngineDoc } from "./useEngineDoc";
 import { useAuthorCapacityNotice } from "./useAuthorCapacityNotice";
 import { harnessBridge } from "./engineDocSaveStateTestHarness";
 
-vi.mock("../../ipc/channels", async (importOriginal) => ({
-  ...(await importOriginal<typeof import("../../ipc/channels")>()),
-  ENGINE_YDOC_UPDATE_MAX_BYTES: 4 * 1024,
-}));
-
-let projectionFails = false;
-vi.mock("@dohc/ydoc-projection", async (importOriginal) => {
-  const actual = await importOriginal<typeof import("@dohc/ydoc-projection")>();
-  return {
-    ...actual,
-    yDocToMarkdown: (doc: Y.Doc) => {
-      if (projectionFails) throw new Error("projection failed");
-      return actual.yDocToMarkdown(doc);
-    },
-    yDocToArtifactMarkdown: (doc: Y.Doc) => {
-      if (projectionFails) throw new Error("projection failed");
-      return actual.yDocToArtifactMarkdown(doc);
-    },
-  };
-});
-
 let lastBoundDoc: Y.Doc | null = null;
 
 function Harness(props: {
   workspaceId: string;
   path: string;
-  enabled?: boolean;
   kind?: "richdoc" | "scene";
-  compactDraft?: boolean;
   reportError?: Parameters<typeof useAuthorCapacityNotice>[0]["reportError"];
 }) {
   const sceneVersion = useRef(1);
   const [retryKey, setRetryKey] = useState(0);
-  const [hydratedAssets, setHydratedAssets] = useState("none");
   const engine = useEngineDoc({
     workspaceId: props.workspaceId,
     path: props.path,
-    enabled: props.enabled ?? true,
+    enabled: true,
     kind: props.kind,
     retryKey,
   });
@@ -70,47 +45,8 @@ function Harness(props: {
       <span data-testid="available">{String(engine.available)}</span>
       <span data-testid="engine-may-edit">{String(engine.engineMayEdit)}</span>
       <span data-testid="read-only-reason">{engine.readOnlyReason ?? "none"}</span>
-      <span data-testid="engine-may-hold-document">{String(engine.engineMayHoldDocument)}</span>
-      <span data-testid="deleted">{String(engine.deletedWhileEditing)}</span>
       <span data-testid="read-only-transition">{String(engine.readOnlyWhileEditing)}</span>
-      <span data-testid="read-only-cause">{engine.readOnlyCause ?? "none"}</span>
-      <span data-testid="permanent-failure-transition">
-        {String(engine.permanentFailureWhileEditing)}
-      </span>
-      <span data-testid="draft">
-        {props.compactDraft
-          ? drafts.at(-1)
-            ? "present"
-            : "none"
-          : (drafts.at(-1)?.text ?? "none")}
-      </span>
-      <span data-testid="draft-size">{String(drafts.at(-1)?.text.length ?? 0)}</span>
-      <span data-testid="draft-count">{drafts.length}</span>
-      <span data-testid="asset-recovery">
-        {engine.recoveryAssets
-          ? `${engine.recoveryAssets.state}:${engine.recoveryAssets.count}`
-          : "none"}
-      </span>
-      <span data-testid="artifact-asset-ids">
-        {engine.artifactAssets.map((asset) => asset.id).join(",") || "none"}
-      </span>
-      <span data-testid="hydrated-assets">{hydratedAssets}</span>
-      <span data-testid="text">{engine.doc?.getText("plainText").toString() ?? "none"}</span>
-      <button
-        type="button"
-        data-testid="hydrate-assets"
-        onClick={() => {
-          void Promise.all(
-            engine.artifactAssets.map((asset) => engine.readArtifactAsset(asset)),
-          ).then((loaded) =>
-            setHydratedAssets(loaded.map(({ descriptor }) => descriptor.id).join(",")),
-          );
-        }}
-      >
-        hydrate assets
-      </button>
-      <span data-testid="removal-operation">{engine.removalInProgress?.operation ?? "none"}</span>
-      <span data-testid="removal-message">{engine.removalInProgress?.message ?? "none"}</span>
+      <span data-testid="draft">{drafts.at(-1)?.text ?? "none"}</span>
       <button
         type="button"
         data-testid="type"
@@ -134,38 +70,11 @@ function Harness(props: {
       >
         type
       </button>
-      <button type="button" data-testid="retry" onClick={() => setRetryKey((n) => n + 1)}>
-        retry
-      </button>
-      <button
-        type="button"
-        data-testid="type-oversized"
-        onClick={() => {
-          if (props.kind === "scene" && engine.doc) {
-            insertElementRevision(engine.doc, {
-              id: "oversized-shape",
-              type: "rectangle",
-              version: 1,
-              versionNonce: 1,
-              isDeleted: false,
-              index: "a1",
-              customData: {
-                payload: "x".repeat(ENGINE_YDOC_UPDATE_MAX_BYTES + 1),
-              },
-            });
-            return;
-          }
-          engine.doc?.getText("plainText").insert(0, "x".repeat(ENGINE_YDOC_UPDATE_MAX_BYTES + 1));
-        }}
-      >
-        type oversized
-      </button>
     </div>
   );
 }
 
 let harness: ReturnType<typeof harnessBridge>;
-let releaseDeferredDelivery: (() => void) | null = null;
 
 beforeEach(() => {
   vi.useFakeTimers({ shouldAdvanceTime: true });
@@ -173,14 +82,9 @@ beforeEach(() => {
   vi.stubGlobal("dohcDesktop", harness.api);
   resetOrphanedDrafts();
   lastBoundDoc = null;
-  projectionFails = false;
 });
 
 afterEach(async () => {
-  // Teardown waits for every acknowledgement, including one a failed test
-  // left in flight.
-  releaseDeferredDelivery?.();
-  releaseDeferredDelivery = null;
   cleanup();
   await disposeEngineDocLeasesForTests();
   vi.useRealTimers();
