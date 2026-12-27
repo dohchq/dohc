@@ -86,10 +86,9 @@ impl EngineService {
             .ok_or_else(workspace_unavailable)?;
         let open = self.open(Some(workspace))?;
         let cancellation = OperationCancellation::new(&ctx);
-        let serial = tokio::select! {biased;
-            ()=cancellation.token.cancelled()=>return Err(cancellation.interruption("ordinary activation release")),
-            serial=Arc::clone(&open.session_ops).lock_owned()=>serial,
-        };
+        let serial = self
+            .mutation_session_guard(&open, &cancellation, "ordinary activation release")
+            .await?;
         let session = if self.sessions.contains(&params.session_id) {
             Some(self.ydoc_session(Some(workspace), &params.session_id)?.1)
         } else {
@@ -191,10 +190,9 @@ impl EngineService {
         };
         let cancellation = OperationCancellation::new(&ctx);
         let open = self.open(Some(&workspace))?;
-        let serial = tokio::select! {biased;
-            ()=cancellation.token.cancelled()=>return Err(cancellation.interruption("ordinary activation capture")),
-            serial=Arc::clone(&open.session_ops).lock_owned()=>serial,
-        };
+        let serial = self
+            .mutation_session_guard(&open, &cancellation, "ordinary activation capture")
+            .await?;
         // A retired activation never loads here again.
         let is_retired = |id: &str| retired.as_ref().is_some_and(|retired| retired.contains(id));
         if params.activation_id.as_deref().is_some_and(is_retired) {

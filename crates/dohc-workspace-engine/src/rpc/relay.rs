@@ -1805,11 +1805,9 @@ impl EngineService {
             issued.materialization_paths.clone()
         };
         let cancellation = OperationCancellation::new(ctx);
-        let _apply = tokio::select! {
-            biased;
-            () = cancellation.token.cancelled() => return Err(cancellation.interruption("sync.materializePendingCursor")),
-            guard = Arc::clone(&open.capture_apply_gate).lock_owned() => guard,
-        };
+        let _apply = cancellation
+            .lock_gate(&open.capture_apply_gate, "sync.materializePendingCursor")
+            .await?;
         let removed = removed_paths(&paths);
         // The page stops for cancellation only before it changes anything.
         Self::read_under_ctx(
@@ -1881,11 +1879,9 @@ impl EngineService {
             .unwrap_or_default();
         if !page_paths.is_empty() {
             let cancellation = OperationCancellation::new(ctx);
-            let _apply = tokio::select! {
-                biased;
-                () = cancellation.token.cancelled() => return Err(cancellation.interruption("sync.commitCursor")),
-                guard = Arc::clone(&open.capture_apply_gate).lock_owned() => guard,
-            };
+            let _apply = cancellation
+                .lock_gate(&open.capture_apply_gate, "sync.commitCursor")
+                .await?;
             let removed = removed_paths(&page_paths);
             Self::read_under_ctx(
                 &cancellation,

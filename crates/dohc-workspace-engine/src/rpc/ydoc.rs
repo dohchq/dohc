@@ -1460,11 +1460,9 @@ impl EngineService {
         let params: YdocResyncParams = parse(params)?;
         let cancellation = OperationCancellation::new(ctx);
         let open = self.open(handle.as_ref())?;
-        let serial = tokio::select! {
-            biased;
-            () = cancellation.token.cancelled() => return Err(cancellation.interruption("ydoc.adoptCollectionRecord (queued)")),
-            serial = Arc::clone(&open.session_ops).lock_owned() => serial,
-        };
+        let serial = self
+            .mutation_session_guard(&open, &cancellation, "ydoc.adoptCollectionRecord (queued)")
+            .await?;
         let (_, session) = self.ydoc_session(handle.as_ref(), &params.session_id)?;
         if session.content_kind != ContentKind::Richdoc || session.restore_generation.is_some() {
             return Err(WireError::new(

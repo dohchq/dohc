@@ -559,11 +559,9 @@ impl EngineService {
             self.live_application_registration(connection, Some(&workspace), registration_id)?;
         let host = registration.host.clone();
         let cancellation = super::request::OperationCancellation::new(&ctx);
-        let serial = tokio::select! {
-            biased;
-            () = cancellation.token.cancelled() => return Err(cancellation.interruption("owner adoption (queued)")),
-            serial = Arc::clone(&host.open.session_ops).lock_owned() => serial,
-        };
+        let serial = self
+            .mutation_session_guard(&host.open, &cancellation, "owner adoption (queued)")
+            .await?;
         let (open, session) = self.ydoc_session(Some(&workspace), &session_id)?;
         if !host.current(connection)
             || registration.retired.is_cancelled()
@@ -663,13 +661,9 @@ impl EngineService {
             }
         };
         check_interruption()?;
-        let serial = tokio::select! {
-            biased;
-            () = cancellation.token.cancelled() => {
-                return Err(cancellation.interruption("live settlement (queued)"));
-            }
-            serial = Arc::clone(&host.open.session_ops).lock_owned() => serial,
-        };
+        let serial = self
+            .mutation_session_guard(&host.open, &cancellation, "live settlement (queued)")
+            .await?;
         check_interruption()?;
         if !host.current(connection)
             || registration.retired.is_cancelled()
@@ -844,13 +838,9 @@ impl EngineService {
             .cloned()
             .ok_or_else(workspace_unavailable)?;
         let cancellation = super::request::OperationCancellation::new(ctx);
-        let _serial = tokio::select! {
-            biased;
-            () = cancellation.token.cancelled() => {
-                return Err(cancellation.interruption("live registration (queued)"));
-            }
-            serial = Arc::clone(&host.open.session_ops).lock_owned() => serial,
-        };
+        let _serial = self
+            .mutation_session_guard(&host.open, &cancellation, "live registration (queued)")
+            .await?;
         if !host.current(connection) || !Arc::ptr_eq(&self.open(Some(&workspace))?, &host.open) {
             return Err(workspace_unavailable());
         }
@@ -981,13 +971,9 @@ impl EngineService {
             .cloned()
             .ok_or_else(workspace_unavailable)?;
         let cancellation = super::request::OperationCancellation::new(ctx);
-        let serial = tokio::select! {
-            biased;
-            () = cancellation.token.cancelled() => {
-                return Err(cancellation.interruption("live document unload (queued)"));
-            }
-            serial = Arc::clone(&host.open.session_ops).lock_owned() => serial,
-        };
+        let serial = self
+            .mutation_session_guard(&host.open, &cancellation, "live document unload (queued)")
+            .await?;
         if !host.current(connection) || !Arc::ptr_eq(&self.open(Some(&workspace))?, &host.open) {
             return Err(workspace_unavailable());
         }
@@ -1345,13 +1331,9 @@ impl EngineService {
             .cloned()
             .ok_or_else(workspace_unavailable)?;
         let cancellation = super::request::OperationCancellation::new(ctx);
-        let serial = tokio::select! {
-            biased;
-            () = cancellation.token.cancelled() => {
-                return Err(cancellation.interruption(&format!("{label} (queued)")));
-            }
-            serial = Arc::clone(&host.open.session_ops).lock_owned() => serial,
-        };
+        let serial = self
+            .mutation_session_guard(&host.open, &cancellation, &format!("{label} (queued)"))
+            .await?;
         if !host.current(connection) || !Arc::ptr_eq(&self.open(Some(&workspace))?, &host.open) {
             return Err(workspace_unavailable());
         }
@@ -1548,13 +1530,9 @@ impl EngineService {
         }
         let host = input.registration.host.clone();
         let cancellation = super::request::OperationCancellation::new(&ctx);
-        let serial = tokio::select! {
-            biased;
-            () = cancellation.token.cancelled() => {
-                return Err(cancellation.interruption("live application (queued)"));
-            }
-            serial = Arc::clone(&host.open.session_ops).lock_owned() => serial,
-        };
+        let serial = self
+            .mutation_session_guard(&host.open, &cancellation, "live application (queued)")
+            .await?;
         if !host.current(connection)
             || input.registration.retired.is_cancelled()
             || ctx.cancel.is_cancelled()
