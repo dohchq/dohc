@@ -1,6 +1,6 @@
 use super::*;
 use crate::events::AUTOMATION_CLAIMED_EVENT;
-use crate::rpc::test_fixtures::seed_text;
+use crate::rpc::tests::seed_text;
 use dohc_engine_collab::{WriterDocCache, Ydoc, reader_resolver::ReaderResolver};
 use dohc_engine_domain::VersionedTextStore;
 use dohc_engine_storage::{EngineStore, hex_sha256};

@@ -43,7 +43,7 @@ mod owner_activation;
 #[path = "../../tests/common/mod.rs"]
 mod test_common;
 #[cfg(test)]
-mod test_fixtures;
+mod tests;
 
 pub(super) mod files;
 pub(super) mod links;

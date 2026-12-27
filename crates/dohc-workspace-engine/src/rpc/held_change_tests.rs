@@ -1,5 +1,5 @@
 use crate::EngineService;
-use crate::rpc::test_fixtures::seed_text;
+use crate::rpc::tests::seed_text;
 use dohc_engine_collab::{ContentKind, DocKey, reader_resolver};
 use dohc_engine_domain::VersionedTextStore;
 use dohc_engine_protocol::{

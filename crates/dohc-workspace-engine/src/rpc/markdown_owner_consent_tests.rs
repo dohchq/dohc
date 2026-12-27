@@ -1,6 +1,6 @@
 use super::super::live_session::{LiveSessions, YdocSession};
 use super::*;
-use crate::rpc::test_fixtures::seed_text;
+use crate::rpc::tests::seed_text;
 use dohc_engine_collab::live_update_application::{ImportedOwnerActivation, ImportedOwnerSource};
 use dohc_engine_collab::markdown_write_safety::MarkdownConversionConsent;
 

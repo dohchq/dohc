@@ -1,6 +1,6 @@
 use super::*;
 use crate::EngineService;
-use crate::rpc::test_fixtures::seed_text;
+use crate::rpc::tests::seed_text;
 use base64::{Engine as _, engine::general_purpose::STANDARD};
 use dohc_engine_collab::{ContentKind, DocKey, Ydoc, reader_resolver};
 use dohc_engine_domain::VersionedTextStore;

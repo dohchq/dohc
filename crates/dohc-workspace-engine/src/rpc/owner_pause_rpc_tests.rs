@@ -1,6 +1,6 @@
 use super::*;
 use crate::rpc::test_common::request;
-use crate::rpc::test_fixtures::{OwnerEditor, open_owner_editor};
+use crate::rpc::tests::{OwnerEditor, open_owner_editor};
 use dohc_engine_collab::Ydoc;
 use dohc_engine_storage::hex_sha256;
 
