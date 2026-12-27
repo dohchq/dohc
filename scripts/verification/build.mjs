@@ -643,6 +643,7 @@ export async function withBuildBudget(action) {
 
 export async function prepare({
   engineOnly = false,
+  restoreEngine,
   output = join(repoRoot, ".dohc-dev/verification"),
   install = true,
 } = {}) {
@@ -694,7 +695,13 @@ export async function prepare({
         now[kind].source !== start[kind].source || now[kind].production !== start[kind].production;
       async function prepareKind({ kind, source, production }, env) {
         await cancellation.checkpoint();
-        if (kind === "engine") {
+        if (kind === "engine" && restoreEngine) {
+          // Keep the compiler's original receipt, including the commit that built a cache hit.
+          const restored = await restoreEngine();
+          if (!preparedStatus("engine", restored, enginePath, production))
+            throw new Error("The downloaded engine does not match this checkout or its receipt.");
+          receipt.engine = restored.engine;
+        } else if (kind === "engine") {
           const result = await run(
             "cargo",
             [
@@ -741,13 +748,14 @@ export async function prepare({
         }
         if (changed(kind))
           throw new Error(`${kind} inputs changed during the build. Run preparation again.`);
-        receipt[kind] = {
-          source,
-          production,
-          artifact: artifactFingerprint(kind),
-          commit,
-          builtAt: new Date().toISOString(),
-        };
+        if (kind !== "engine" || !restoreEngine)
+          receipt[kind] = {
+            source,
+            production,
+            artifact: artifactFingerprint(kind),
+            commit,
+            builtAt: new Date().toISOString(),
+          };
         await cancellation.checkpoint();
         mkdirSync(resolve(receiptPath, ".."), { recursive: true });
         writeFileSync(receiptPath + ".tmp", JSON.stringify(receipt, null, 2) + "\n");
@@ -758,7 +766,8 @@ export async function prepare({
         const rejected = results.find((result) => result.status === "rejected");
         if (rejected) throw rejected.reason;
       }
-      if (pending.some(({ kind }) => kind === "engine")) await withBuildBudget(buildPending);
+      if (!restoreEngine && pending.some(({ kind }) => kind === "engine"))
+        await withBuildBudget(buildPending);
       else await buildPending();
       // A completed or reused build can become stale while its sibling is still running.
       const end = inputFingerprints(kinds);

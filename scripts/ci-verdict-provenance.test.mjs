@@ -284,6 +284,7 @@ test("the final CI check rejects failed, cancelled, missing, and unexpectedly sk
   const job = load(workflow).jobs.verification;
   assert.deepEqual(job.needs, [
     "changes",
+    "javascript-engine",
     "javascript-prepare",
     "javascript-workers",
     "rust-archive",
@@ -463,6 +464,7 @@ test("the final CI check rejects failed, cancelled, missing, and unexpectedly sk
         result: "success",
         outputs: Object.fromEntries(gates.map((gate) => [gate, String(selected.includes(gate))])),
       },
+      "javascript-engine": result(selected.includes("js") || selected.includes("rust")),
       "javascript-prepare": result(selected.includes("js") || selected.includes("rust")),
       ...Object.fromEntries(
         gates.flatMap((gate) =>
@@ -475,7 +477,11 @@ test("the final CI check rejects failed, cancelled, missing, and unexpectedly sk
     none = jobs();
   assert.equal(run(all).status, 0);
   assert.equal(run(none).status, 0);
-  for (const name of ["javascript-prepare", ...Object.values(gateJobs).flat()]) {
+  for (const name of [
+    "javascript-engine",
+    "javascript-prepare",
+    ...Object.values(gateJobs).flat(),
+  ]) {
     for (const result of ["failure", "skipped"])
       assert.equal(run({ ...all, [name]: { result } }).status, 1, `${name} ${result}`);
     assert.equal(run({ ...none, [name]: { result: "success" } }).status, 1, `${name} unselected`);

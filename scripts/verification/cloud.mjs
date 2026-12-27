@@ -337,17 +337,31 @@ export async function runJavascript(
   assertTaskCoverage([...selected.values()], [{ ...record, verdict: "PASS" }]);
 }
 
-async function restoreNativePreparation() {
+async function restoreNativePreparation(artifact = "javascript-prepared") {
   const temporary = mkdtempSync(join(tmpdir(), "dohc-js-prepared-"));
   const zip = join(temporary, "artifact.zip"),
-    archive = join(temporary, "javascript-prepared.tar.zst");
+    archive = join(temporary, artifact + ".tar.zst");
   try {
     await waitForPreparation("js", {
+      artifact,
       download: (response) => pipeline(Readable.fromWeb(response.body), createWriteStream(zip)),
     });
-    await run("unzip", ["-o", "-j", zip, "javascript-prepared.tar.zst", "-d", temporary], {
+    await run("unzip", ["-o", "-j", zip, artifact + ".tar.zst", "-d", temporary], {
       log: join(output, "artifact-unzip.log"),
     });
+    if (artifact === "linux-engine") {
+      // Extract the receipt separately so the desktop can finish writing its own.
+      await run("tar", ["-I", "zstd", "-xf", archive, "target/debug/dohc-workspace-engine"], {
+        cwd: repoRoot,
+        log: join(output, "engine-restore.log"),
+      });
+      const { stdout } = await run(
+        "tar",
+        ["-I", "zstd", "-xOf", archive, ".dohc-dev/verification/build.json"],
+        { cwd: repoRoot, log: join(output, "engine-receipt.log"), quietStdout: true },
+      );
+      return JSON.parse(stdout);
+    }
     await run("tar", ["-I", "zstd", "-xf", archive], {
       cwd: repoRoot,
       log: join(output, "artifact-restore.log"),
@@ -390,7 +404,11 @@ export async function cloudJavascript(part, index = 0) {
   let database;
   try {
     if (part === "prepare") {
-      await prepare({ install: false, output });
+      await prepare({
+        install: false,
+        output,
+        restoreEngine: () => restoreNativePreparation("linux-engine"),
+      });
       record.build = assertPrepared();
     } else {
       if (part !== "worker" || !Number.isSafeInteger(index) || index < 0 || index >= JS_SHARDS)

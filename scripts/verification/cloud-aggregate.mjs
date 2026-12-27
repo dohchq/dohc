@@ -138,6 +138,7 @@ export function aggregateRust(records) {
 // These are workflow `needs` edges. The workflow tests compare every edge and name.
 export const CLOUD_JOB_GRAPH = {
   changes: { names: ["what changed"], needs: [] },
+  "javascript-engine": { names: ["Linux test engine"], needs: ["changes"] },
   "javascript-prepare": { names: ["shared preparation"], needs: ["changes"] },
   "javascript-workers": {
     names: Array.from({ length: JS_SHARDS }, (_, index) => `JS worker ${index}`),
@@ -158,6 +159,7 @@ function gateJobNames(scope) {
       ([id]) =>
         id === "changes" ||
         id === "javascript-prepare" ||
+        id === "javascript-engine" ||
         (scope === "rust" ? id.startsWith("rust") : id.startsWith("javascript")),
     )
     .flatMap(([, node]) => node.names);

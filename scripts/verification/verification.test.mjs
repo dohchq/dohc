@@ -979,6 +979,27 @@ function imageTools(t, { pull = [], artifact } = {}) {
 
 const IMAGE_ID = "b".repeat(64);
 
+test("shared preparation keeps the engine builder's receipt and rejects stale inputs and bytes", (t) => {
+  const root = mkdtempSync(join(tmpdir(), "dohc-engine-handoff-"));
+  t.after(() => rmSync(root, { recursive: true, force: true }));
+  const invoke = createPrepareFixture(root);
+  const first = invoke();
+  assert.equal(first.status, 0, first.stderr);
+  const receipt = join(root, ".dohc-dev/verification/build.json");
+  const { engine } = JSON.parse(readFileSync(receipt, "utf8"));
+  const restored = { engine: { ...engine, commit: "previous-build" } };
+  rmSync(receipt);
+  const received = invoke({ restored });
+  assert.equal(received.status, 0, received.stderr);
+  assert.deepEqual(JSON.parse(readFileSync(receipt, "utf8")).engine, restored.engine);
+  for (const key of ["production", "artifact"]) {
+    rmSync(receipt, { force: true });
+    const invalid = invoke({ restored: { engine: { ...engine, [key]: "stale" } } });
+    assert.equal(invalid.status, 1);
+    assert.match(invalid.stderr, /downloaded engine does not match/u);
+  }
+});
+
 test("shared preparation hands on a cached Postgres image and the ID its key names, without pulling", async (t) => {
   const directory = mkdtempSync(join(tmpdir(), "dohc-postgres-image-"));
   try {

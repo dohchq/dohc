@@ -96,7 +96,7 @@ export function createPrepareFixture(root) {
     "-m",
     "Fixture",
   ]);
-  return ({ failInstall = false, install = true } = {}) =>
+  return ({ failInstall = false, install = true, restored } = {}) =>
     spawnSync(
       process.execPath,
       [
@@ -109,7 +109,8 @@ export function createPrepareFixture(root) {
     cp.execFileSync=(command,...args)=>command==='rustc'?Buffer.from('fixture rustc'):exec(command,...args);
     syncBuiltinESMExports();
     const {prepare,preparedStatus}=await import('./scripts/verification/build.mjs');
-    await prepare({install:${install}});
+    const restored = ${JSON.stringify(restored)};
+    await prepare({install:${install}, restoreEngine: restored && (async () => restored)});
     console.log(JSON.stringify({desktopPrepared:preparedStatus('desktop'),enginePrepared:preparedStatus('engine')}));
   `,
       ],
