@@ -71,17 +71,7 @@ async function fixture() {
 describe("work reference registration and resolution", () => {
   it("filters mappings by target access, projects identities, and rechecks revocation", async () => {
     const { handler } = await fixture();
-    await handler(
-      request(
-        "owner",
-        `/sync/${ws}/log`,
-        jsonBody({
-          originId: "reference-probe",
-          ops: [],
-          workReferences: [{ reference: ref, target, createdAtMs: 1 }],
-        }),
-      ),
-    );
+    await register(handler, [{ reference: ref, target, createdAtMs: 1 }]);
     const shareId = await createShare(handler, "owner", ws, {
       paths: ["notes"],
       recipientUserId: "reader",
@@ -124,17 +114,7 @@ describe("work reference registration and resolution", () => {
 
   it("keeps unknown, deleted, and forbidden responses identical and retains the deletion scope", async () => {
     const { handler, storage } = await fixture();
-    await handler(
-      request(
-        "owner",
-        `/sync/${ws}/log`,
-        jsonBody({
-          originId: "reference-probe",
-          ops: [],
-          workReferences: [{ reference: ref, target, createdAtMs: 1 }],
-        }),
-      ),
-    );
+    await register(handler, [{ reference: ref, target, createdAtMs: 1 }]);
     await appendLog(
       handler,
       "owner",
@@ -249,17 +229,7 @@ describe("work reference registration and resolution", () => {
 
   it("requires the reader's own received token when minting through a share", async () => {
     const { handler } = await fixture();
-    await handler(
-      request(
-        "owner",
-        `/sync/${ws}/log`,
-        jsonBody({
-          originId: "reference-probe",
-          ops: [],
-          workReferences: [{ reference: ref, target, createdAtMs: 1 }],
-        }),
-      ),
-    );
+    await register(handler, [{ reference: ref, target, createdAtMs: 1 }]);
     await createShare(handler, "owner", ws, {
       paths: ["notes"],
       recipientUserId: "reader",
@@ -338,6 +308,7 @@ describe("work reference registration and resolution", () => {
       { originId: "chat-device" },
     );
     const chatRef = "C".repeat(43);
+    const messageRef = "M".repeat(43);
     const chat = { kind: "chat", channelId: "channel-group" };
     const thread = { kind: "thread", threadId: "thread", channelId: "channel-group" };
     expect(
@@ -345,9 +316,14 @@ describe("work reference registration and resolution", () => {
         await register(handler, [
           { reference: chatRef, target: chat, createdAtMs: 1 },
           { reference: ref, target: thread, createdAtMs: 1 },
+          {
+            reference: messageRef,
+            target: { ...thread, kind: "message", messageId: "message" },
+            createdAtMs: 1,
+          },
         ]),
       ),
-    ).toMatchObject({ registeredReferences: [chatRef, ref] });
+    ).toMatchObject({ registeredReferences: [chatRef, ref, messageRef] });
     expect(
       await json(
         await register(handler, [
