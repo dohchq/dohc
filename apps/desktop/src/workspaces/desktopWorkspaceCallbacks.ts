@@ -74,11 +74,7 @@ export function createDesktopWorkspaceCallbacks<State>(
     );
   }
 
-  function createRelayOnChange(workspace: {
-    workspaceId: string;
-    rootPath: string;
-    attachmentId?: symbol;
-  }) {
+  function createRelayOnChange(workspace: { workspaceId: string; attachmentId?: symbol }) {
     return ({ files }: { files: boolean }) => {
       withWorkspaceAttachment(workspace, () => {
         if (files) notifyRenderer({ workspaceId: workspace.workspaceId, pathSetChanged: false });

@@ -721,7 +721,6 @@ import {
   type ActivityUse,
   closeActivity,
   holdBackground,
-  leaveForeground,
   releaseBackground,
 } from "./workspaces/activityRelease";
 import { automationPressRelay, relayPressTransport } from "./automations/relayedPresses";
@@ -4259,7 +4258,7 @@ const activity = {
   reconcileCloud: (): void => {
     for (const workspaceId of workspaceAuthorities.workspaceIds()) {
       withWorkspaceActivityState(workspaceId, (lease) =>
-        workspaceActivity.reconcileCloud(lease.state.activity, engineForWorkspace, false),
+        workspaceActivity.reconcileCloud(lease.state.activity),
       );
     }
     notifyRenderer();
@@ -4271,7 +4270,7 @@ const activity = {
         .workspaceIds()
         .map((workspaceId) =>
           workspaceAuthorities.withAuthority(workspaceId, (lease) =>
-            workspaceActivity.stopEngine(lease.state.activity, false),
+            workspaceActivity.stopEngine(lease.state.activity),
           ),
         ),
     );
@@ -6344,7 +6343,7 @@ async function releaseIdleWorkspaces(): Promise<void> {
     // still holds the workspace: that run's release closes it.
     const left = withWorkspaceAttachment(workspace, (held) => {
       if (rendererWorkspaceSessions.isAttachmentOpen(held.binding.attachmentId)) return false;
-      leaveForeground(held.state);
+      held.state.retainedActivity = false;
       return true;
     });
     if (left) {
