@@ -1,18 +1,9 @@
+use crate::support::capture::change;
 use dohc_engine_domain::{VersionedTextStore, WriteText};
 use dohc_engine_runtime::{CancellationToken, NoFaults, WorkspaceSupervisor};
 use dohc_engine_storage::EngineStore;
-use dohc_engine_sync::MomentMaterializationChange;
 use dohc_engine_testkit::{ScratchDir, engine_db_path};
 use std::sync::Arc;
-
-fn change(version: &str, path: &str, operation: &'static str) -> MomentMaterializationChange {
-    MomentMaterializationChange {
-        version_id: version.into(),
-        path: path.into(),
-        operation,
-        content_kind: "text",
-    }
-}
 
 /// A database whose main version holds each of `texts` in turn at `path`.
 fn accepted(path: &str, texts: &[&str]) -> (ScratchDir, std::path::PathBuf) {

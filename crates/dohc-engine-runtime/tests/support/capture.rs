@@ -2,16 +2,28 @@ use dohc_engine_collab::{ContentKind, LeaseRegistry};
 use dohc_engine_domain::{CaptureIngest, VersionedTextStore};
 use dohc_engine_runtime::{ActorHandle, CancellationToken, YdocOpenState};
 use dohc_engine_storage::{EngineStore, NoFaults, StorageError};
+use dohc_engine_sync::MomentMaterializationChange;
 use std::{path::Path, sync::Arc};
 
 pub const WS: &str = "capture-recovery";
 pub const FILE: &str = "note.txt";
 
 pub fn input(text: &str, now_ms: i64) -> CaptureIngest {
+    ingest(WS, "main", FILE, text, now_ms, true)
+}
+
+pub fn ingest(
+    workspace: &str,
+    version: &str,
+    path: &str,
+    text: &str,
+    now_ms: i64,
+    claim_foreign_head: bool,
+) -> CaptureIngest {
     CaptureIngest {
-        workspace_id: WS.into(),
-        version_id: "main".into(),
-        path: FILE.into(),
+        workspace_id: workspace.into(),
+        version_id: version.into(),
+        path: path.into(),
         text: text.into(),
         metadata_origin: "capture".into(),
         metadata_summary: None,
@@ -19,7 +31,16 @@ pub fn input(text: &str, now_ms: i64) -> CaptureIngest {
         author_json: None,
         now_ms,
         request_id: None,
-        claim_foreign_head: true,
+        claim_foreign_head,
+    }
+}
+
+pub fn change(version: &str, path: &str, operation: &'static str) -> MomentMaterializationChange {
+    MomentMaterializationChange {
+        version_id: version.into(),
+        path: path.into(),
+        operation,
+        content_kind: "text",
     }
 }
 
@@ -90,19 +111,7 @@ pub fn seed_switch_file(
 ) -> String {
     VersionedTextStore::new(store)
         .capture_ingest(
-            &CaptureIngest {
-                workspace_id: workspace.into(),
-                version_id: version.into(),
-                path: path.into(),
-                text: text.into(),
-                metadata_origin: "capture".into(),
-                metadata_summary: None,
-                metadata_correlation_id: None,
-                author_json: None,
-                now_ms: now,
-                request_id: None,
-                claim_foreign_head: false,
-            },
+            &ingest(workspace, version, path, text, now, false),
             &NoFaults,
         )
         .unwrap()

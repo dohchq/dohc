@@ -1,7 +1,8 @@
+use crate::support::capture::ingest;
 use dohc_engine_collab::{
     ContentKind, DocKey, LeaseRegistry, LocalAppend, MarkerCreation, Regime, WriterDocCache, Ydoc,
 };
-use dohc_engine_domain::{CaptureIngest, VersionedTextStore};
+use dohc_engine_domain::VersionedTextStore;
 use dohc_engine_runtime::{ActorHandle, CancellationToken, WorkspaceSupervisor};
 use dohc_engine_storage::{EngineStore, NoFaults};
 use dohc_engine_testkit::{ScratchDir, engine_db_path};
@@ -9,22 +10,6 @@ use std::sync::Arc;
 
 const WS: &str = "held-placement";
 const FILE: &str = "held.md";
-
-fn captured(text: &str) -> CaptureIngest {
-    CaptureIngest {
-        workspace_id: WS.into(),
-        version_id: "main".into(),
-        path: FILE.into(),
-        text: text.into(),
-        metadata_origin: "capture".into(),
-        metadata_summary: None,
-        metadata_correlation_id: None,
-        author_json: None,
-        now_ms: 2,
-        request_id: None,
-        claim_foreign_head: false,
-    }
-}
 
 fn seed_desktop_entity_row(scratch: &ScratchDir) -> (DocKey, String) {
     use base64::Engine;
@@ -38,7 +23,7 @@ fn seed_desktop_entity_row(scratch: &ScratchDir) -> (DocKey, String) {
         .ensure_main_version(WS, "main", 1, &NoFaults)
         .unwrap();
     let head = VersionedTextStore::new(&mut store)
-        .capture_ingest(&captured(&initial), &NoFaults)
+        .capture_ingest(&ingest(WS, "main", FILE, &initial, 2, false), &NoFaults)
         .unwrap()
         .snapshot;
     let key = DocKey::new(WS, "main", &head.object_id).unwrap();
@@ -82,10 +67,7 @@ async fn capture_outside(
     std::fs::write(scratch.path().join(FILE), text).unwrap();
     actor
         .capture_ingest(
-            CaptureIngest {
-                now_ms,
-                ..captured(text)
-            },
+            ingest(WS, "main", FILE, text, now_ms, false),
             LeaseRegistry::new(),
             Arc::new(NoFaults),
             CancellationToken::new(),
