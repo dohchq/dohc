@@ -116,10 +116,8 @@ export function createNamedDatasetData(input: {
     coverage: "saved-pages" as const,
   });
   async function request<T>(
-    key: unknown,
     read: (remote: OwnerDatasetData) => Promise<T>,
-    parse: (value: unknown) => T,
-    save: boolean,
+    savedPage?: { key: unknown; parse(value: unknown): T },
     // Whether the caller asked for something other than what the refusal is about, so it must hear of it.
     tellsRefusal = false,
   ) {
@@ -173,28 +171,27 @@ export function createNamedDatasetData(input: {
       const value = await read(remote);
       current();
       // Saving is optional background work. Only a durable offline read advertises saved pages.
-      if (save && fingerprint) void cache.put(key, value, fingerprint).catch(() => undefined);
+      if (savedPage && fingerprint)
+        void cache.put(savedPage.key, value, fingerprint).catch(() => undefined);
       return { value };
     } catch (error) {
       current();
       if (!(error instanceof NamedDatasetOfflineError)) throw error;
-      if (!save)
+      if (!savedPage)
         throw Error("This Collection is offline. Connect to change records or open attachments.");
-      const page = await cache.read(key);
+      const page = await cache.read(savedPage.key);
       current();
       if (!page)
         throw Error(
           "This view is not saved on this device. Connect to the sharing server and open it first.",
         );
-      return { value: parse(page.value), copy: copy(page.savedAtMs) };
+      return { value: savedPage.parse(page.value), copy: copy(page.savedAtMs) };
     }
   }
   const inspectFor = async (datasetId: string, tellsRefusal: boolean) => {
     const result = await request(
-      ["describe", datasetId],
       (remote) => remote.describe(datasetId),
-      parseDatasetDescription,
-      true,
+      { key: ["describe", datasetId], parse: parseDatasetDescription },
       tellsRefusal,
     );
     return { dataset: result.value, copy: result.copy };
@@ -203,15 +200,10 @@ export function createNamedDatasetData(input: {
     inspectFor(datasetId, false);
   return {
     async list(page) {
-      const result = await request(
-        ["list", page],
-        (remote) => remote.list(page),
-        (value) => {
-          const result = DatasetCatalogPage.parse(value);
-          return { datasets: result.datasets, nextCursor: result.nextCursor };
-        },
-        true,
-      );
+      const result = await request((remote) => remote.list(page), {
+        key: ["list", page],
+        parse: (value) => DatasetCatalogPage.parse(value),
+      });
       return result.value;
     },
     inspect,
@@ -238,13 +230,11 @@ export function createNamedDatasetData(input: {
         invocation.input,
       ];
       const result = await request(
-        key,
         async (remote) => {
           const { place: _place, ...invoked } = await remote.invoke(invocation);
           return invoked;
         },
-        (value) => DatasetInvocationResult.parse(value),
-        eligible,
+        eligible ? { key, parse: (value) => DatasetInvocationResult.parse(value) } : undefined,
         true,
       );
       current();
@@ -256,24 +246,10 @@ export function createNamedDatasetData(input: {
       };
     },
     async upload(value) {
-      return (
-        await request(
-          null,
-          (remote) => remote.upload(value),
-          (value) => value as Awaited<ReturnType<OwnerDatasetData["upload"]>>,
-          false,
-        )
-      ).value;
+      return (await request((remote) => remote.upload(value))).value;
     },
     async file(value) {
-      return (
-        await request(
-          null,
-          (remote) => remote.file(value),
-          (value) => value as Awaited<ReturnType<OwnerDatasetData["file"]>>,
-          false,
-        )
-      ).value;
+      return (await request((remote) => remote.file(value))).value;
     },
     ...managed,
   };
