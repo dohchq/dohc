@@ -305,6 +305,13 @@ fn refuse_larger_push<'a>(
     }
 }
 
+fn read_at(store: &mut EngineStore, path: &str) -> Option<String> {
+    VersionedTextStore::new(store)
+        .read_text("ws", "main", path)
+        .unwrap()
+        .map(|snapshot| snapshot.text)
+}
+
 fn page(ops: Vec<ReplicationEnvelope>, cursor: i64, more: bool) -> PullResponse {
     PullResponse {
         work_references: Vec::new(),
