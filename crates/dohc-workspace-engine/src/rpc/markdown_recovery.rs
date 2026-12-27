@@ -1,5 +1,6 @@
 use super::live_session::{LiveSessions, YdocSession};
 use super::workspace::OpenWorkspace;
+use crate::background_task::BackgroundTask;
 use crate::{EngineEvents, lock};
 use dohc_engine_collab::LeaseRegistry;
 use dohc_engine_collab::markdown_write_obligations::{Kind, Obligation};
@@ -33,50 +34,30 @@ fn set_aside_backoff(failures: usize) -> std::time::Duration {
     WAITS[failures.min(WAITS.len() - 1)]
 }
 
-pub(super) struct MarkdownRecovery {
-    cancel: CancellationToken,
-    task: Option<tokio::task::JoinHandle<()>>,
-}
-impl MarkdownRecovery {
-    pub(super) fn spawn(
-        open: &Arc<OpenWorkspace>,
-        handle: WorkspaceHandle,
-        sessions: LiveSessions,
-        leases: LeaseRegistry,
-        writes: crate::capture_sink::SelfWriteSuppression,
-        events: EngineEvents,
-    ) -> Self {
-        let cancel = CancellationToken::new();
-        let wake = open.actor.markdown_recovery_wake();
-        let task = tokio::spawn(run(
+pub(super) fn spawn(
+    open: &Arc<OpenWorkspace>,
+    handle: WorkspaceHandle,
+    sessions: LiveSessions,
+    leases: LeaseRegistry,
+    writes: crate::capture_sink::SelfWriteSuppression,
+    events: EngineEvents,
+) -> BackgroundTask {
+    let wake = open.actor.markdown_recovery_wake();
+    let task = BackgroundTask::spawn(|cancel| {
+        run(
             Arc::downgrade(open),
             handle,
             sessions,
             leases,
             writes,
             events,
-            cancel.clone(),
+            cancel,
             #[cfg(test)]
             None,
-        ));
-        wake.notify_one();
-        Self {
-            cancel,
-            task: Some(task),
-        }
-    }
-    pub(super) fn request_shutdown(&self) {
-        self.cancel.cancel();
-    }
-    pub(super) fn begin_shutdown(mut self) -> Option<tokio::task::JoinHandle<()>> {
-        self.cancel.cancel();
-        self.task.take()
-    }
-}
-impl Drop for MarkdownRecovery {
-    fn drop(&mut self) {
-        self.cancel.cancel();
-    }
+        )
+    });
+    wake.notify_one();
+    task
 }
 
 #[allow(clippy::too_many_arguments)]

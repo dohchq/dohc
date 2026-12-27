@@ -1,21 +1,19 @@
+use crate::background_task::BackgroundTask;
 use crate::{COLLECTIONS_PROJECTED_EVENT, EngineEvents};
 use dohc_engine_domain::CollectionProjection;
-use dohc_engine_runtime::{ActorHandle, CancellationToken};
+use dohc_engine_runtime::ActorHandle;
 use std::sync::Arc;
 
 /// One coalescing worker per received-share binding, drained before actor close.
 pub(crate) struct CollectionProjectionWorker {
-    cancel: CancellationToken,
+    pub(crate) task: BackgroundTask,
     wake: Arc<tokio::sync::Notify>,
-    task: Option<tokio::task::JoinHandle<()>>,
 }
 
 impl CollectionProjectionWorker {
     pub(crate) fn spawn(actor: ActorHandle, workspace_id: String, events: EngineEvents) -> Self {
-        let cancel = CancellationToken::new();
         let wake = Arc::new(tokio::sync::Notify::new());
-        let task = tokio::spawn({
-            let cancel = cancel.clone();
+        let task = BackgroundTask::spawn(|cancel| {
             let wake = Arc::clone(&wake);
             async move {
                 let mut previous = CollectionProjection::default();
@@ -70,27 +68,10 @@ impl CollectionProjectionWorker {
             }
         });
         wake.notify_one();
-        Self {
-            cancel,
-            wake,
-            task: Some(task),
-        }
+        Self { task, wake }
     }
 
     pub(crate) fn request(&self) {
         self.wake.notify_one();
-    }
-    pub(crate) fn request_shutdown(&self) {
-        self.cancel.cancel();
-    }
-    pub(crate) fn begin_shutdown(mut self) -> Option<tokio::task::JoinHandle<()>> {
-        self.cancel.cancel();
-        self.task.take()
-    }
-}
-
-impl Drop for CollectionProjectionWorker {
-    fn drop(&mut self) {
-        self.cancel.cancel();
     }
 }
