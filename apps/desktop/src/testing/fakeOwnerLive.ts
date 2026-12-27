@@ -139,23 +139,53 @@ export function fakeOwnerEngine() {
   return engine;
 }
 
+function ownerDeliveryBudgets() {
+  return {
+    nativeClient: { aggregateBytes: 100_000_000, maxUploads: 2 },
+    frames: {
+      receive: {
+        maxFrameBytes: LIVE_FRAME_DECLARED_SUBMIT_MAX_BYTES,
+        maxStateVectorBytes: 1024,
+        maxUpdateBytes: 4096,
+        maxSyncBytes: 4096,
+      },
+      maxQueuedBytes: 4096,
+      maxQueuedFrames: 32,
+      maxControlBytes: 4096,
+      maxControlFrames: 8,
+      maxAssemblyBytes: 4096,
+    },
+  };
+}
+
+export function fakeDesktopOwnerConfig(
+  nativeConfigPath: string,
+  { attemptTimeoutMs = 5000, retryDelayMs = 1000 } = {},
+) {
+  const binding = {
+    workspaceId: "workspace",
+    mainVersionId: "main",
+    objectId: "object",
+    lineageClaimId: "a".repeat(64),
+    currentPath: "a.md",
+    selectorPaths: ["a.md"],
+    restoreFenceGeneration: 1,
+  };
+  return {
+    version: 1,
+    nativeConfigPath,
+    ...ownerDeliveryBudgets(),
+    relayUrl: "https://relay.example.test",
+    attemptTimeoutMs,
+    retryDelayMs,
+    documents: [{ binding, relayDatabaseNamespace: "namespace" }],
+  };
+}
+
 /** A server profile whose frames and budgets pass the owner pass's checks. */
 export const fakeServerOwnerConfig = {
   nativeConfigPath: "native-config",
-  nativeClient: { aggregateBytes: 100_000_000, maxUploads: 2 },
-  frames: {
-    receive: {
-      maxFrameBytes: LIVE_FRAME_DECLARED_SUBMIT_MAX_BYTES,
-      maxStateVectorBytes: 1024,
-      maxUpdateBytes: 4096,
-      maxSyncBytes: 4096,
-    },
-    maxQueuedBytes: 4096,
-    maxQueuedFrames: 32,
-    maxControlBytes: 4096,
-    maxControlFrames: 8,
-    maxAssemblyBytes: 4096,
-  },
+  ...ownerDeliveryBudgets(),
   attemptTimeoutMs: 30_000,
   retryDelayMs: 10_000,
 };

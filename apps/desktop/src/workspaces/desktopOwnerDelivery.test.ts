@@ -1,40 +1,14 @@
-import { LIVE_FRAME_DECLARED_SUBMIT_MAX_BYTES } from "@dohc/live-session-contract/live-frame";
 import { resolve } from "node:path";
 import { afterEach, expect, it, vi } from "vitest";
+import { fakeDesktopOwnerConfig } from "../testing/fakeOwnerLive";
 import { parseDesktopOwnerDeliveryConfig, startDesktopOwnerDelivery } from "./desktopOwnerDelivery";
 import type { OwnerYDocDrainResult } from "./ownerYDocOutbox";
-const binding = {
-  workspaceId: "workspace",
-  mainVersionId: "main",
-  objectId: "object",
-  lineageClaimId: "a".repeat(64),
-  currentPath: "a.md",
-  selectorPaths: ["a.md"],
-  restoreFenceGeneration: 1,
-};
-const frames = {
-  receive: {
-    maxFrameBytes: LIVE_FRAME_DECLARED_SUBMIT_MAX_BYTES,
-    maxStateVectorBytes: 1024,
-    maxUpdateBytes: 4096,
-    maxSyncBytes: 4096,
-  },
-  maxQueuedBytes: 4096,
-  maxQueuedFrames: 32,
-  maxControlBytes: 4096,
-  maxControlFrames: 8,
-  maxAssemblyBytes: 4096,
-};
-const config = {
-  version: 1,
-  nativeConfigPath: resolve("test", "native-owner.json"),
-  nativeClient: { aggregateBytes: 100_000_000, maxUploads: 2 },
-  relayUrl: "https://relay.example.test",
-  frames,
+
+const config = fakeDesktopOwnerConfig(resolve("test", "native-owner.json"), {
   attemptTimeoutMs: 10_000,
   retryDelayMs: 2500,
-  documents: [{ binding, relayDatabaseNamespace: "namespace" }],
-};
+});
+
 function deferred<T>() {
   let resolve!: (value: T) => void;
   const promise = new Promise<T>((done) => {
@@ -47,7 +21,7 @@ afterEach(() => vi.useRealTimers());
 it("accepts only explicit owner document targets and unchanged frame budgets", () => {
   const parsed = parseDesktopOwnerDeliveryConfig(config);
   expect(parsed.documents).toEqual(config.documents);
-  expect(parsed.frames).toEqual(frames);
+  expect(parsed.frames).toEqual(config.frames);
   for (const changed of [
     { ...config, version: 2 },
     { ...config, documents: [] },
