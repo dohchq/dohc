@@ -63,7 +63,6 @@ async function fixture(mode: "local" | "standalone" | "mount" = "local") {
     (operation) => operation.workspace,
   );
   const canonical = new Map<string, { kind: "text" | "binary"; bytes: Buffer }>();
-  const beforeRead = { run: async () => undefined as void };
   const store = {
     ensureMainVersion: vi.fn(async () => ({ id: "main" })),
     resolveFiles: vi.fn(async ({ targets }: { targets: { path: string }[] }) => ({
@@ -75,7 +74,6 @@ async function fixture(mode: "local" | "standalone" | "mount" = "local") {
       ),
     })),
     readTextFile: vi.fn(async ({ path }: { path: string }) => {
-      await beforeRead.run();
       const row = canonical.get(path);
       return row
         ? {
@@ -139,12 +137,8 @@ async function fixture(mode: "local" | "standalone" | "mount" = "local") {
         },
       };
     },
-    get shareViewFiles() {
-      lateReads.push("files");
-      return shareViewFiles;
-    },
+    shareViewFiles,
     get ensureOwnedProjectionTargetCurrent() {
-      lateReads.push("repair");
       return repair.run;
     },
   });
@@ -156,10 +150,8 @@ async function fixture(mode: "local" | "standalone" | "mount" = "local") {
     rootPath,
     workspace,
     attached,
-    authority,
     canonical,
     store,
-    beforeRead,
     startup,
     startupAccessed,
     lateReads,
