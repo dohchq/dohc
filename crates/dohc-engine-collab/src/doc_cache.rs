@@ -433,7 +433,6 @@ pub struct WriterDocCache {
     installs: u64,
     advances: u64,
     removes: u64,
-    max_entries: Option<usize>,
     max_total_bytes: Option<usize>,
     /// Kept by the store's own generations, so [`Self::clear`] leaves it.
     released_tails: crate::live_update_application::ReleasedTails,
@@ -530,13 +529,12 @@ impl WriterDocCache {
         }
     }
 
-    /// A cache with tiny limits so tests can exercise eviction without
+    /// A cache with a small byte limit so tests can exercise eviction without
     /// building 64 MiB of documents.
     #[cfg(any(test, feature = "test-support"))]
     #[doc(hidden)]
-    pub fn with_limits_for_test(max_entries: usize, max_total_bytes: usize) -> Self {
+    pub fn with_byte_limit_for_test(max_total_bytes: usize) -> Self {
         WriterDocCache {
-            max_entries: Some(max_entries),
             max_total_bytes: Some(max_total_bytes),
             ..WriterDocCache::default()
         }
@@ -1187,30 +1185,6 @@ impl WriterDocCache {
             .transpose()
     }
 
-    /// `(writer doc + frontier, check-4 scratch)` approximate bytes.
-    #[cfg(any(test, feature = "test-support"))]
-    #[doc(hidden)]
-    pub fn entry_byte_breakdown_for_test(&self, key: &DocKey) -> Option<(usize, usize)> {
-        self.entries.get(key).map(|entry| {
-            let scratch = entry
-                .gate_scratch
-                .as_ref()
-                .map_or(0, |scratch| scratch.approx_bytes);
-            (entry.approx_bytes.saturating_sub(scratch), scratch)
-        })
-    }
-
-    /// Mark the entry and apply `update` to its note, as an append does
-    /// inside its transaction, and stop there: no commit is ever verified.
-    #[cfg(any(test, feature = "test-support"))]
-    #[doc(hidden)]
-    pub fn note_takes_update_for_test(&self, key: &DocKey, update: &[u8]) {
-        self.note_takes_update(key);
-        if let Some(entry) = self.entries.get(key) {
-            entry.doc.apply(update).expect("the update applies");
-        }
-    }
-
     /// Whether an entry is resident (test evidence for eviction/removal).
     #[cfg(any(test, feature = "test-support"))]
     #[doc(hidden)]
@@ -1226,10 +1200,6 @@ impl WriterDocCache {
         self.entries
             .get(key)
             .map(|entry| entry.doc.encode_full_state())
-    }
-
-    fn max_entries(&self) -> usize {
-        self.max_entries.unwrap_or(MAX_ENTRIES)
     }
 
     fn max_total_bytes(&self) -> usize {
@@ -1252,7 +1222,7 @@ impl WriterDocCache {
     /// LRU eviction under the entry cap and byte budget; pinned (live-session)
     /// entries evict last, but the caps hold absolutely.
     fn evict_to_budget(&mut self) {
-        while self.resident() > self.max_entries() || self.total_bytes() > self.max_total_bytes() {
+        while self.resident() > MAX_ENTRIES || self.total_bytes() > self.max_total_bytes() {
             let victim = self
                 .entries
                 .iter()

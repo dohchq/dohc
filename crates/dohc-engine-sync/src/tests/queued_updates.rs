@@ -33,7 +33,7 @@ impl Device {
     }
 
     fn rebuilding_for_each_update() -> Self {
-        Device::new(WriterDocCache::with_limits_for_test(16, 0))
+        Device::new(WriterDocCache::with_byte_limit_for_test(0))
     }
 
     fn deliver(&mut self, sent: &Sent, live: bool, faults: &dyn FaultInjector) -> String {
