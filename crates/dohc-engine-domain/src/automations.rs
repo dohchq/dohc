@@ -1344,8 +1344,8 @@ fn raise_group_floor(
 /// starts where it started there. An automation the handover names that
 /// this computer cannot watch yet keeps that start until it can. A
 /// subscription that was not running here claims, in the same transaction,
-/// each stored message it would have claimed. One still running keeps its
-/// start, so it claims nothing twice.
+/// each stored message it would have claimed. A running subscription also
+/// replays if correcting a fast clock moves its start back.
 fn watch_automation_groups_in_tx(
     conn: &Connection,
     workspace_id: &str,
@@ -1504,7 +1504,8 @@ fn watch_automation_groups_in_tx(
                 !*frozen && *automation_id == subscription.automation_id && channel == channel_id
             })
             .map(|(_, _, since_ms, _)| *since_ms);
-        let start_ms = handed_start(&subscription.automation_id)
+        let imported_start = handed_start(&subscription.automation_id);
+        let start_ms = imported_start
             .or(still_running)
             .or_else(|| kept_start(&subscription.automation_id, channel_id))
             .unwrap_or(now_ms);
@@ -1517,7 +1518,7 @@ fn watch_automation_groups_in_tx(
             start_ms,
             false,
         )?;
-        if still_running.is_none() || handed_start(&subscription.automation_id).is_some() {
+        if still_running != Some(start_ms) || imported_start.is_some() {
             // A replay reads from the floor: below it, a stored message may
             // have been decided and trimmed, so it is neither claimed nor
             // reported late.

@@ -1,10 +1,10 @@
 use dohc_engine_domain::{
-    AUTOMATION_GROUP_COVERAGE_MS, AutomationGroupHandover, AutomationGroupHandoverAutomation,
-    AutomationGroupRelayRecord, AutomationGroupSubscription, AutomationGroupWatch,
-    AutomationTrigger, BookmarkMode, BookmarkTargetKind, ChatActorKind, ChatMessageAutomation,
-    ChatThreadLane, DomainError, FollowState, FollowTargetKind, LinkedChatStore,
-    MAX_AUTOMATION_GROUP_HANDOVER_MESSAGES, NoFaults, SaveBookmark, SendMessage, SetFollow,
-    StartChannelThread, read_automation_group_skips, release_automation_groups,
+    AUTOMATION_GROUP_COVERAGE_MS, AUTOMATION_GROUP_FUTURE_MS, AutomationGroupHandover,
+    AutomationGroupHandoverAutomation, AutomationGroupRelayRecord, AutomationGroupSubscription,
+    AutomationGroupWatch, AutomationTrigger, BookmarkMode, BookmarkTargetKind, ChatActorKind,
+    ChatMessageAutomation, ChatThreadLane, DomainError, FollowState, FollowTargetKind,
+    LinkedChatStore, MAX_AUTOMATION_GROUP_HANDOVER_MESSAGES, NoFaults, SaveBookmark, SendMessage,
+    SetFollow, StartChannelThread, read_automation_group_skips, release_automation_groups,
     watch_automation_groups,
 };
 use dohc_engine_storage::{EngineStore, StorageError};
@@ -179,6 +179,41 @@ fn a_fast_watch_does_not_block_live_group_posts_after_clock_correction() {
     assert_eq!(
         released.handover.automations[0].decided,
         [("live".to_owned(), now)]
+    );
+}
+
+#[test]
+fn correcting_a_running_groups_start_replays_with_the_watch_clock() {
+    let (_scratch, _, mut store) = open_store();
+    let watch = group_watch(&mut store, None);
+    watch_automation_groups(&mut store, WS, &watch, YEAR_MS, &NoFaults).unwrap();
+    let now = 30;
+    let limit = now + AUTOMATION_GROUP_FUTURE_MS;
+    for (id, at) in [
+        ("before", now - 1),
+        ("eligible", limit),
+        ("ahead", limit + 1),
+    ] {
+        assert_eq!(group_post(&mut store, id, at), 0);
+    }
+    let replay = watch_automation_groups(&mut store, WS, &watch, now, &NoFaults).unwrap();
+    assert_eq!(replay.claims.len(), 1);
+    assert_eq!(
+        replay.claims[0].trigger,
+        AutomationTrigger::Key {
+            key: "message:eligible".to_owned()
+        }
+    );
+    assert_eq!(
+        read_automation_group_skips(&store, WS).unwrap().ahead_at_ms,
+        Some(now)
+    );
+    // An ordinary refresh keeps its start and does not replay stored posts.
+    assert!(
+        watch_automation_groups(&mut store, WS, &watch, now + 1, &NoFaults)
+            .unwrap()
+            .claims
+            .is_empty()
     );
 }
 
