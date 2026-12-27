@@ -18,14 +18,7 @@ type SaveStateListener = (event: EngineYDocSaveStateEvent) => void;
 
 function sharedBridge() {
   const saveStateListeners = new Set<SaveStateListener>();
-  const remoteUpdateListeners = new Set<
-    (event: { sessionId: string; update: Uint8Array; lineageGeneration: number }) => void
-  >();
   const openedSessionIds: string[] = [];
-  let closeGate: Promise<void> | null = null;
-  let openGate: Promise<void> | null = null;
-  let openError: Error | null = null;
-  let remoteUnsubscribeError: Error | null = null;
   const source = new Y.Doc();
   source.getMap("meta").set("contentKind", "plain-text");
   source.getText("plainText").insert(0, "seed");
@@ -33,12 +26,6 @@ function sharedBridge() {
   const api = {
     openEngineYDocSession: vi.fn(async (payload: { sessionId: string }) => {
       openedSessionIds.push(payload.sessionId);
-      await openGate;
-      if (openError) {
-        const error = openError;
-        openError = null;
-        throw error;
-      }
       return {
         available: true,
         initialUpdate: Y.encodeStateAsUpdate(source),
@@ -46,23 +33,7 @@ function sharedBridge() {
       };
     }),
     applyEngineYDocUpdate: vi.fn(async () => ({ accepted: true as const })),
-    onEngineYDocRemoteUpdate: (
-      listener: (event: {
-        sessionId: string;
-        update: Uint8Array;
-        lineageGeneration: number;
-      }) => void,
-    ) => {
-      remoteUpdateListeners.add(listener);
-      return () => {
-        remoteUpdateListeners.delete(listener);
-        if (remoteUnsubscribeError) {
-          const error = remoteUnsubscribeError;
-          remoteUnsubscribeError = null;
-          throw error;
-        }
-      };
-    },
+    onEngineYDocRemoteUpdate: () => () => undefined,
     onEngineYDocSaveState: (listener: SaveStateListener) => {
       saveStateListeners.add(listener);
       return () => saveStateListeners.delete(listener);
@@ -74,9 +45,7 @@ function sharedBridge() {
       accepted: true as const,
       updates: [],
     })),
-    closeEngineYDocSession: vi.fn(async () => {
-      await closeGate;
-    }),
+    closeEngineYDocSession: vi.fn(async () => undefined),
   };
 
   function emit(state: import("../../ipc/channels").EngineYDocSaveStateName, seq: number): void {
@@ -95,37 +64,7 @@ function sharedBridge() {
     });
   }
 
-  return {
-    api,
-    emit,
-    openedSessionIds,
-    failNextOpen(error = new Error("engine unavailable")) {
-      openError = error;
-    },
-    holdNextOpen() {
-      let release!: () => void;
-      openGate = new Promise<void>((resolve) => {
-        release = resolve;
-      });
-      return () => {
-        openGate = null;
-        release();
-      };
-    },
-    failNextRemoteUnsubscribe(error = new Error("unsubscribe failed")) {
-      remoteUnsubscribeError = error;
-    },
-    holdClose() {
-      let release!: () => void;
-      closeGate = new Promise<void>((resolve) => {
-        release = resolve;
-      });
-      return () => {
-        closeGate = null;
-        release();
-      };
-    },
-  };
+  return { api, emit };
 }
 
 const renderedDocs = new Map<string, Y.Doc | null>();
@@ -146,7 +85,6 @@ function Consumer(props: { id: string; reopenKey: number; retryKey: number; path
   return (
     <div>
       <span data-testid={"available-" + props.id}>{String(engine.available)}</span>
-      <span data-testid={"opening-" + props.id}>{String(engine.opening)}</span>
       <span data-testid={"state-" + props.id}>{engine.goneCause ?? engine.saveState.kind}</span>
       <span data-testid={"deleted-" + props.id}>{String(engine.deletedWhileEditing)}</span>
       <button
@@ -174,40 +112,21 @@ function Consumer(props: { id: string; reopenKey: number; retryKey: number; path
   );
 }
 
-function Pair(props: {
-  showFirst?: boolean;
-  reopenKey?: number;
-  retryKey?: number;
-  firstRetryKey?: number;
-  secondRetryKey?: number;
-}) {
-  const reopenKey = props.reopenKey ?? 0;
-  const retryKey = props.retryKey ?? 0;
+function Pair(props: { showFirst?: boolean }) {
   return (
     <>
-      {props.showFirst === false ? null : (
-        <Consumer id="first" reopenKey={reopenKey} retryKey={props.firstRetryKey ?? retryKey} />
-      )}
-      <Consumer id="second" reopenKey={reopenKey} retryKey={props.secondRetryKey ?? retryKey} />
+      {props.showFirst === false ? null : <Consumer id="first" reopenKey={0} retryKey={0} />}
+      <Consumer id="second" reopenKey={0} retryKey={0} />
     </>
   );
 }
 
-function SplitAfterRetry(props: {
-  showSecond: boolean;
-  firstRetryKey?: number;
-  secondRetryKey?: number;
-  secondReopenKey?: number;
-}) {
+function SplitAfterRetry(props: { showSecond: boolean; secondReopenKey?: number }) {
   return (
     <>
-      <Consumer id="first" reopenKey={0} retryKey={props.firstRetryKey ?? 1} />
+      <Consumer id="first" reopenKey={0} retryKey={1} />
       {props.showSecond ? (
-        <Consumer
-          id="second"
-          reopenKey={props.secondReopenKey ?? 0}
-          retryKey={props.secondRetryKey ?? 0}
-        />
+        <Consumer id="second" reopenKey={props.secondReopenKey ?? 0} retryKey={0} />
       ) : null}
     </>
   );

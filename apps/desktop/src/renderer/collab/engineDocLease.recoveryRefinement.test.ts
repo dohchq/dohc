@@ -2,14 +2,11 @@
 import { act, cleanup, renderHook, waitFor } from "@testing-library/react";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import * as Y from "yjs";
-import {
-  BLOCK_ELEMENT,
-  BODY_SEQUENCE_FIELD,
-  BODY_SEQUENCE_SCHEMA_VERSION,
-} from "@dohc/ydoc-projection/body-sequence-yjs";
+import { BODY_SEQUENCE_FIELD } from "@dohc/ydoc-projection/body-sequence-yjs";
 import { resetOrphanedDrafts, useOrphanedDrafts } from "../orphanedDrafts";
 import { disposeEngineDocLeasesForTests } from "./engineDocLease";
-import { retainObservedEngineDocLease } from "./engineDocLeaseTestHarness";
+import { deferred, type Deferred } from "../../testing/deferred";
+import { block, retainRichDocument, richInitialUpdate } from "./engineDocLeaseTestHarness";
 
 // A recovery draft is written twice: a lossless snapshot synchronously at the
 // failure, then faithful Markdown once the lazy projection answers. The second
@@ -22,7 +19,7 @@ import { retainObservedEngineDocLease } from "./engineDocLeaseTestHarness";
 // levers need a module this file has never resolved — hence its own file.
 let projectionCalls = 0;
 let failProjectionCall: number | null = null;
-let projectionGate: { promise: Promise<void>; release: () => void } | null = null;
+let projectionGate: Deferred | null = null;
 vi.mock("@dohc/ydoc-projection", async (importOriginal) => {
   if (projectionGate) await projectionGate.promise;
   const original = await importOriginal<typeof import("@dohc/ydoc-projection")>();
@@ -37,18 +34,6 @@ vi.mock("@dohc/ydoc-projection", async (importOriginal) => {
     },
   };
 });
-
-function armProjectionGate(): () => void {
-  let release!: () => void;
-  const promise = new Promise<void>((resolve) => {
-    release = resolve;
-  });
-  projectionGate = { promise, release };
-  return () => {
-    projectionGate = null;
-    release();
-  };
-}
 
 // Main answers "not accepted", which is TERMINAL: the document stays editable
 // while nothing can reach the engine, and every later edit re-captures the
@@ -77,22 +62,6 @@ function refusingBridge(initialUpdate: Uint8Array) {
   };
 }
 
-function block(type: string, attributes: Record<string, unknown> = {}): Y.XmlElement {
-  const boundary = new Y.XmlElement(BLOCK_ELEMENT);
-  for (const [key, value] of Object.entries({ type, path: [], ...attributes }))
-    boundary.setAttribute(key, value as string);
-  return boundary;
-}
-
-function richInitialUpdate(): Uint8Array {
-  const doc = new Y.Doc();
-  doc.getMap("meta").set("schemaVersion", BODY_SEQUENCE_SCHEMA_VERSION);
-  const sequence = doc.getText(BODY_SEQUENCE_FIELD);
-  sequence.insertEmbed(0, block("heading", { level: 1 }), {});
-  sequence.insert(1, "My Heading", {});
-  return Y.encodeStateAsUpdate(doc);
-}
-
 let appendedBlocks = 0;
 
 function appendBlock(doc: Y.Doc) {
@@ -105,17 +74,7 @@ function appendBlock(doc: Y.Doc) {
   });
 }
 
-let observer: ReturnType<typeof retainObservedEngineDocLease> | null = null;
-
-function retainDocument() {
-  const retained = retainObservedEngineDocLease({
-    workspaceId: "ws-1",
-    path: "notes/rich.md",
-    enabled: true,
-  });
-  observer = retained;
-  return retained;
-}
+let observer: ReturnType<typeof retainRichDocument> | null = null;
 
 beforeEach(() => {
   observer = null;
@@ -127,7 +86,7 @@ beforeEach(() => {
 });
 
 afterEach(async () => {
-  projectionGate?.release();
+  projectionGate?.resolve();
   cleanup();
   observer?.release();
   await disposeEngineDocLeasesForTests();
@@ -145,10 +104,11 @@ it("refines the newest refused snapshot, not the one each edit queued", async ()
   // Held for the whole burst, so both edits are captured before any
   // refinement runs — the order this defect needs, and the order a user
   // typing through a refused session produces.
-  const release = armProjectionGate();
+  projectionGate = deferred();
 
   const drafts = renderHook(() => useOrphanedDrafts("ws-1", "notes/rich.md"));
-  const retained = retainDocument();
+  const retained = retainRichDocument();
+  observer = retained;
   await waitFor(() => expect(retained.snapshot.outcome?.kind).toBe("bound"));
 
   act(() => {
@@ -161,7 +121,7 @@ it("refines the newest refused snapshot, not the one each edit queued", async ()
   await waitFor(() => expect(drafts.result.current.at(-1)?.text).toContain("edit-2"));
 
   failProjectionCall = 2;
-  release();
+  projectionGate.resolve();
   await waitFor(() =>
     expect(consoleError).toHaveBeenCalledWith(
       expect.stringContaining("could not refine the recovery draft"),
@@ -169,10 +129,7 @@ it("refines the newest refused snapshot, not the one each edit queued", async ()
     ),
   );
 
-  expect(
-    drafts.result.current.at(-1)?.text,
-    "project the bytes each refinement was queued with instead of the newest ones — the first edit's Markdown lands last, and the second edit is gone from the only copy of it that exists.",
-  ).toContain("edit-1");
+  expect(drafts.result.current.at(-1)?.text).toContain("edit-1");
   expect(drafts.result.current.at(-1)?.text).toContain("edit-2");
   expect(drafts.result.current.length).toBe(1);
   consoleError.mockRestore();

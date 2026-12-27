@@ -22,7 +22,6 @@ import {
 const projectionGate = vi.hoisted(() => ({
   pending: null as Promise<void> | null,
   completed: 0,
-  held: null as Array<{ markdown: string; release: () => void }> | null,
 }));
 
 vi.mock("@dohc/ydoc-projection", async (importOriginal) => {
@@ -31,13 +30,6 @@ vi.mock("@dohc/ydoc-projection", async (importOriginal) => {
     ...actual,
     yDocToArtifactMarkdown(doc: Y.Doc) {
       const markdown = actual.yDocToArtifactMarkdown(doc);
-      const held = projectionGate.held;
-      if (held) {
-        return new Promise<void>((release) => held.push({ markdown, release })).then(() => {
-          projectionGate.completed += 1;
-          return `${markdown} [projected]`;
-        });
-      }
       return (
         projectionGate.pending?.then(() => {
           projectionGate.completed += 1;
@@ -102,13 +94,9 @@ beforeEach(() => {
   resetOrphanedDrafts();
   projectionGate.pending = null;
   projectionGate.completed = 0;
-  projectionGate.held = null;
 });
 
 afterEach(async () => {
-  const held = projectionGate.held;
-  projectionGate.held = null;
-  for (const projection of held ?? []) projection.release();
   cleanup();
   retained?.release();
   await disposeEngineDocLeasesForTests();
@@ -138,8 +126,6 @@ function observeReplacementNotices() {
     useDocumentSaveNotices({ workspaceId: "ws-1", report, clear, open: () => undefined }),
   );
   return {
-    report,
-    clear,
     reports: () =>
       report.mock.calls
         .map(([notice]) => notice)
