@@ -151,8 +151,8 @@ async function groupLink(f: Fixture, access: "read-only" | "read-write" = "read-
   return { grantId: String(link.grantId), secret, exchanged: await json(exchanged) };
 }
 
-function readChat(f: Fixture, capability: string, path: string) {
-  return f.h(linkRequest(capability, `/sync/link/chat/${path}`));
+function readChat(f: Fixture, capability: string, path: string, init: RequestInit = {}) {
+  return f.h(linkRequest(capability, `/sync/link/chat/${path}`, init));
 }
 
 const history = `messages?channelWireId=${channelWireId}`;
