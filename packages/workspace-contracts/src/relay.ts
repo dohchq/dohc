@@ -83,7 +83,6 @@ export interface PushWorkspaceToRelayResult {
   hasMore: boolean;
   ownerAdmissionPending: OwnerAdmissionPending[];
   pushed: number;
-  originsPushed: string[];
   // Every decline that stands when the push ends, not only the ones it found.
   sharingDeclined: SharingDeclined[];
   // One file is still on its way, so this push says nothing else. The next goes on.
@@ -197,10 +196,6 @@ export interface RecoverRelayOriginResult {
   // origin so they push cleanly and surface as conflicts where they clash —
   // never silently dropped.
   preservedOps: number;
-}
-
-export interface ProbeRelayWorkspaceResult {
-  hasContent: boolean;
 }
 
 export interface RelayWorkspaceIdentity {

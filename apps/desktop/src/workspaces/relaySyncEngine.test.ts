@@ -66,7 +66,6 @@ function pushResult(
   return {
     pushed: 0,
     hasMore: false,
-    originsPushed: [],
     ownerAdmissionPending: [],
     sharingDeclined: [],
     ...overrides,
@@ -204,7 +203,7 @@ describe("large files", () => {
     ...sent,
     refused: [{ versionId: "main", objectId: "film", sha256: "a", code: "QUOTA_EXCEEDED" }],
   };
-  const pushed = { pushed: 1, hasMore: false, originsPushed: [], ownerAdmissionPending: [] };
+  const pushed = { pushed: 1, hasMore: false, ownerAdmissionPending: [] };
 
   it("checks existing files at startup without repeating ordinary sync when none need sending", async () => {
     const sync = engine({ capture: capture() });
@@ -1133,7 +1132,7 @@ describe("relaySyncEngine", () => {
       })
       .mockImplementation(async () => {
         held.push(chainHeld);
-        return pushResult({ pushed: 1, originsPushed: ["origin_new"] });
+        return pushResult({ pushed: 1 });
       });
     const recover = recoverMock.getMockImplementation()!;
     recoverMock.mockImplementation(async () => {
@@ -1408,7 +1407,6 @@ describe("relaySyncEngine", () => {
       await sync.start();
       const sent = {
         hasMore: true,
-        originsPushed: [],
         ownerAdmissionPending: [],
         sharingDeclined: [],
       };

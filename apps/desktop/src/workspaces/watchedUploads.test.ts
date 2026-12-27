@@ -15,7 +15,6 @@ function pushed(rows: number): PushWorkspaceToRelayResult {
   return {
     pushed: rows,
     hasMore: false,
-    originsPushed: [],
     sharingDeclined: [],
     ownerAdmissionPending: [],
   };
