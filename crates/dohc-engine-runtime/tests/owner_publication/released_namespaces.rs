@@ -87,30 +87,6 @@ fn decided(
     }
 }
 
-/// One hosted pass fed from [`ELSEWHERE`], run to its end.
-async fn pass_elsewhere(
-    root: &ScratchDir,
-    store: &mut EngineStore,
-    client: &dohc_engine_sync::RelaySyncClient<HostedFeed>,
-) -> dohc_engine_sync::HostedPassOutcome {
-    let mut cache = witness_cache(root).await;
-    loop {
-        match client.pull_hosted_workspace(
-            store,
-            &mut cache,
-            "workspace",
-            ELSEWHERE,
-            &NoFaults,
-            &dohc_engine_sync::NoLiveLeases,
-        ) {
-            Err(dohc_engine_sync::RelayError::ValidationPending(pending)) => {
-                pending.validate().wait().unwrap();
-            }
-            pass => return pass.unwrap(),
-        }
-    }
-}
-
 fn snapshot(store: &EngineStore) -> (String, String) {
     store
         .read_with(|conn| {
@@ -159,21 +135,19 @@ fn over_head(
 /// it, and from the desktop's own head it opens a conflict.
 #[tokio::test]
 async fn input_fed_from_a_released_namespace_never_replaces_a_current_activations_state() {
-    let mut cases = vec![("a rewrite".to_owned(), None, true)];
-    {
-        let change = FileChange::Delete;
-        cases.push((
-            format!("{change:?} from the desktop's head"),
-            Some(change),
+    for (case, change, rebased) in [
+        ("a rewrite", None, true),
+        (
+            "Delete from the desktop's head",
+            Some(FileChange::Delete),
             false,
-        ));
-        cases.push((
-            format!("{change:?} over the host's head"),
-            Some(change),
+        ),
+        (
+            "Delete over the host's head",
+            Some(FileChange::Delete),
             true,
-        ));
-    }
-    for (case, change, rebased) in cases {
+        ),
+    ] {
         let mut host = window_host().await;
         release_elsewhere(&mut host).await;
         let mut w = adopt_window(host, true).await;
@@ -184,7 +158,17 @@ async fn input_fed_from_a_released_namespace_never_replaces_a_current_activation
         let desktop = desktop_of(&w.base, &w.lineage, &[w.covered_bytes.clone()]).await;
         let head = desktop.file();
         let (op, bytes) = match change {
-            None => host_write(&w.store, WINDOW_PATH, "Rewritten elsewhere.\n"),
+            None => {
+                let bytes = b"Rewritten elsewhere.\n".to_vec();
+                let op = host_write(
+                    &w.store,
+                    &window_binding(&w.lineage),
+                    "writer",
+                    "host-write",
+                    &hex_sha256(&bytes),
+                );
+                (op, bytes)
+            }
             Some(change) => desktop.change(change).await,
         };
         let op = if rebased { over_head(&w.store, op) } else { op };
@@ -196,20 +180,19 @@ async fn input_fed_from_a_released_namespace_never_replaces_a_current_activation
         feed.serve(op, bytes);
         let client = dohc_engine_sync::RelaySyncClient::new(feed);
         let (native, before) = (w.native(), snapshot(&w.store));
-        let pass = pass_elsewhere(&w.root, &mut w.store, &client).await;
-        let outcome = format!(
-            "applied {} refused {} skipped {} conflicts {} changed {:?} refusals {:?} held {:?}",
-            pass.applied,
-            pass.refused,
-            pass.skipped,
-            pass.conflicts_opened,
-            pass.changed_paths,
-            pass.refusals,
-            pass.held
-        );
-        assert_eq!(w.native(), native, "{case}: native; {outcome}");
-        assert_eq!(snapshot(&w.store), before, "{case}: snapshot; {outcome}");
-        assert!(pass.changed_paths.is_empty(), "{case}: {outcome}");
+        let pass = {
+            let mut cache = witness_cache(&w.root).await;
+            hosted_pass(
+                &mut w.store,
+                &client,
+                &mut cache,
+                ELSEWHERE,
+                &dohc_engine_sync::NoLiveLeases,
+            )
+        };
+        assert_eq!(w.native(), native, "{case}: native; {pass:?}");
+        assert_eq!(snapshot(&w.store), before, "{case}: snapshot; {pass:?}");
+        assert!(pass.changed_paths.is_empty(), "{case}: {pass:?}");
         if rebased {
             assert!(
                 matches!(pass.refusals.as_slice(), [refusal] if matches!(
@@ -217,12 +200,12 @@ async fn input_fed_from_a_released_namespace_never_replaces_a_current_activation
                     dohc_engine_sync::RefusalReason::InvalidInput { reason }
                         if reason == "live document binding is still active"
                 )),
-                "{case}: the current activation's guard refuses it; {outcome}"
+                "{case}: the current activation's guard refuses it; {pass:?}"
             );
         } else {
             assert_eq!(
                 pass.conflicts_opened, 1,
-                "{case}: a conflict to resolve; {outcome}"
+                "{case}: a conflict to resolve; {pass:?}"
             );
         }
         desktop.close().await;
