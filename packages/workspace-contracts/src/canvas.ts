@@ -1,7 +1,7 @@
 import { fileKindForPath } from "./kinds";
 import { z } from "zod";
 import { BROWSER_URL_MAX, cleanStartPageUrl, isWebAddress, parseUrl } from "./browserUrl";
-import { WorkReference } from "./links";
+import { WorkRecordId, WorkReference } from "./links";
 
 export const canvasFolder = (id: string) => "canvas-" + id;
 export const marker = (id: string) => canvasFolder(id) + "/canvas.dohc.json";
@@ -442,7 +442,12 @@ export const CanvasSource = z.discriminatedUnion("kind", [
     publicationId: key,
     authorityRevision: z.int().nonnegative(),
   }),
-  z.strictObject({ kind: z.literal("table"), datasetId: key, tableId: key }),
+  z.strictObject({
+    kind: z.literal("table"),
+    datasetId: key,
+    tableId: key,
+    recordId: WorkRecordId.optional(),
+  }),
   z.strictObject({
     kind: z.literal("browser"),
     url: BrowserStartUrl.refine((url) => cleanStartPageUrl(url) === url),
