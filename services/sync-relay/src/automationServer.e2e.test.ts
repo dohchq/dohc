@@ -6,25 +6,20 @@ import type { AddressInfo } from "node:net";
 import { join } from "node:path";
 import { afterEach, expect, it, vi } from "vitest";
 import { serveFetchHandler, TokenBucketLimiter } from "@dohc/service-http";
-import { UnauthorizedError, type ResolveActor } from "@dohc/workspace-auth/session";
 import { VersionedLiveAdapter, type JsonValue } from "@dohc/workspace-engine-client";
 import { createEngineClient } from "@dohc/workspace-engine-client/daemon";
 import { requireEngineBinaryOrSkip } from "../../../apps/desktop/src/testing/engineBinary";
-import {
-  AUTOMATION_REPLICA_BEARER_PREFIX,
-  authorizeAutomationReplication,
-  deriveAutomationReplicaBearer,
-} from "./automationReplicaCredential";
+import { deriveAutomationReplicaBearer } from "./automationReplicaCredential";
 import type { AutomationReplica, startAutomationReplicas } from "./automationReplicas";
 import { startAutomationServer } from "./automationServer";
 import { createSyncRelayHandler } from "./server";
 import { streamsRequestBody } from "./relayRoutes";
-import { createServiceHostReplication } from "./serviceHostReplication";
 import {
   ServiceOrdinaryReplication,
   type ServiceOrdinaryReplicationConfig,
 } from "./serviceOrdinaryReplication";
-import { closeTestStorages, jsonBody, tempRoot, testStorage } from "./testing";
+import { closeTestStorages, jsonBody, resolveTestActor, tempRoot, testStorage } from "./testing";
+import { startAutomationRelay } from "./testing/automationRelay";
 
 // A schedule runs on the server while no computer of the owner's runs:
 // the real engine in the server's copy of the workspace, the real executor
@@ -42,14 +37,6 @@ afterEach(async () => {
   for (const close of cleanup.splice(0).reverse()) await close();
   await closeTestStorages();
 });
-
-const testActor: ResolveActor = (request, workspaceId) => {
-  const match = /^Bearer test:([A-Za-z0-9_.:-]+)$/u.exec(
-    request.headers.get("authorization") ?? "",
-  );
-  if (!match) throw new UnauthorizedError();
-  return { userId: match[1]!, workspaceId };
-};
 
 async function computer(input: {
   root: string;
@@ -152,39 +139,15 @@ it.skipIf(engine.missing)(
     const server = { label: "My dohc server" };
     const relay = createSyncRelayHandler({
       storage,
-      resolveActor: testActor,
+      resolveActor: resolveTestActor,
       automationServer: server,
     });
-    const replicas = createServiceHostReplication({
-      activity: new DiscussionActivityHub(),
-      storage,
-      prefix: AUTOMATION_REPLICA_BEARER_PREFIX,
-      authorize: (credential) =>
-        authorizeAutomationReplication(storage, { key, namespace, ...credential }),
-    });
-    const http = serveFetchHandler({
-      handler: (request) =>
-        request.headers
-          .get("authorization")
-          ?.startsWith(`Bearer ${AUTOMATION_REPLICA_BEARER_PREFIX}`)
-          ? replicas(request)
-          : relay(request),
-      streamBody: streamsRequestBody,
-      maxBodyBytes: () => 21 * 1024 * 1024,
-      oversized: () => new Response(null, { status: 413 }),
-      failure: () => new Response(null, { status: 500 }),
-    });
-    await new Promise<void>((resolve) => http.listen(0, "127.0.0.1", resolve));
-    cleanup.push(async () => {
-      http.closeAllConnections();
-      await new Promise<void>((resolve) => http.close(() => resolve()));
-    });
-    const relayUrl = `http://127.0.0.1:${(http.address() as AddressInfo).port}`;
+    const relayUrl = await startAutomationRelay({ storage, relay, key, namespace, cleanup });
 
     const owner = await computer({
       root: join(root, "owner"),
       relayUrl,
-      bearerToken: "test:owner",
+      bearerToken: "user:owner",
       identity: { kind: "claim" },
     });
     const main = await owner.request("versions.ensureMain", {}, owner.workspace);
@@ -205,7 +168,7 @@ it.skipIf(engine.missing)(
     const checkIn = await relay(
       new Request(`${relayUrl}/sync/${WORKSPACE}/automation-host/check-in`, {
         ...jsonBody({ installId: "laptop", label: "Laptop", claim: true }),
-        headers: { authorization: "Bearer test:owner", "content-type": "application/json" },
+        headers: { authorization: "Bearer user:owner", "content-type": "application/json" },
       }),
     );
     expect(((await checkIn.json()) as { host: { installId: string } }).host.installId).toBe(
@@ -336,7 +299,7 @@ it.skipIf(engine.missing)(
     const returned = await computer({
       root: join(root, "owner"),
       relayUrl,
-      bearerToken: "test:owner",
+      bearerToken: "user:owner",
       identity: { kind: "claim" },
     });
     const adapter = new VersionedLiveAdapter(returned.client, returned.workspace, {
@@ -360,7 +323,7 @@ it.skipIf(engine.missing)(
     const root = await tempRoot("account-feed-e2e");
     const storage = await testStorage();
     const http = serveFetchHandler({
-      handler: createSyncRelayHandler({ storage, resolveActor: testActor }),
+      handler: createSyncRelayHandler({ storage, resolveActor: resolveTestActor }),
       streamBody: streamsRequestBody,
       maxBodyBytes: () => 21 * 1024 * 1024,
       oversized: () => new Response(null, { status: 413 }),
@@ -374,7 +337,7 @@ it.skipIf(engine.missing)(
     const owner = await computer({
       root: join(root, "owner"),
       relayUrl: `http://127.0.0.1:${(http.address() as AddressInfo).port}`,
-      bearerToken: "test:owner",
+      bearerToken: "user:owner",
       identity: { kind: "claim" },
     });
     const main = await owner.request("versions.ensureMain", {}, owner.workspace);

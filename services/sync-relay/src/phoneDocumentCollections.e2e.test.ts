@@ -12,7 +12,6 @@ import {
   UnauthorizedError,
   type AccountSession,
   type ResolveAccountSession,
-  type ResolveActor,
 } from "@dohc/workspace-auth/session";
 import { VersionedLiveAdapter } from "@dohc/workspace-engine-client";
 import { documentEditUpdate } from "@dohc/ydoc-projection";
@@ -43,7 +42,7 @@ import { startServerCopies, type ServerCopies } from "./serverCopies";
 import { authorizeServiceHostReplication } from "./serviceHostCredential";
 import { createServiceHostReplication } from "./serviceHostReplication";
 import type { StorageContext } from "./storage/context";
-import { closeTestStorages, tempRoot } from "./testing";
+import { closeTestStorages, resolveTestActor, tempRoot } from "./testing";
 
 const engine = requireEngineBinaryOrSkip();
 const SERVICE_HOST_PREFIX = "dohc-service-v1.";
@@ -72,14 +71,6 @@ afterEach(async () => {
   for (const close of cleanup.splice(0).reverse()) await close();
   await closeTestStorages();
 });
-
-const resolveActor: ResolveActor = (request, workspaceId) => {
-  const match = /^Bearer test:([A-Za-z0-9_.:-]+)$/u.exec(
-    request.headers.get("authorization") ?? "",
-  );
-  if (!match) throw new UnauthorizedError();
-  return { userId: match[1]!, workspaceId };
-};
 
 const resolvePhoneSession: ResolveAccountSession = async (request) => {
   const match = /^Bearer session:([\w-]+):([\w-]+)$/u.exec(
@@ -152,7 +143,7 @@ async function startRealStack() {
   const relay = createSyncRelayHandler({
     storage,
     discussionActivity: activity,
-    resolveActor,
+    resolveActor: resolveTestActor,
     resolvePhoneCapableAccountSession: resolvePhoneSessionLocal,
     serverCopies: () => copies,
     liveHost: () => selfHost,
@@ -268,7 +259,7 @@ async function startRealStack() {
       rustEngineSessions: desktop.sessions,
     });
     cleanup.push(() => capture.stop());
-    const relayConn = { baseUrl: origin, token: `test:${OWNER}` };
+    const relayConn = { baseUrl: origin, token: `user:${OWNER}` };
     const relayClient = desktop.relay.bind({ ...desktop.workspace, relay: relayConn });
     const probe = await probeRelayWorkspace({ workspaceId: WORKSPACE, relay: relayConn });
     await bootstrapJoinedWorkspace({
