@@ -52,38 +52,21 @@ afterEach(() => {
   delete window.dohcDesktop;
 });
 
-async function setup(
-  options: {
-    enabled?: boolean;
-    ready?: boolean;
-    workspaceId?: string;
-    opened?: PushShareDirectWritesResult;
-    ended?: boolean;
-    changed?: boolean;
-    membership?: boolean;
-  } = {},
-) {
-  const workspaceId = options.workspaceId ?? "share-view";
-  if (options.opened) respond(options.opened);
+it("refreshes after a stale write and explains the scope before proposing the whole batch", async () => {
+  const workspaceId = "share-view";
   const notices: DirectWriteNotice[] = [];
-  const refreshShareView = vi.fn(async (): Promise<ShareViewRefresh> =>
-    options.ended ? "ended" : "current",
-  );
-  const checkShareAccess = vi.fn(async (): Promise<ShareViewRefresh> =>
-    options.ended ? "ended" : options.changed ? "changed" : "current",
-  );
+  const refreshShareView = vi.fn(async (): Promise<ShareViewRefresh> => "current");
   const sendShareChanges = vi.fn(async () => undefined);
-  const hook = renderHook(() =>
+  renderHook(() =>
     useShareDirectWrites({
       workspaceId,
       sharedView: true,
-      membership: options.membership ?? false,
       workspaceName: "Lisbon trip",
-      enabled: options.enabled ?? true,
-      ready: options.ready ?? true,
+      enabled: true,
+      ready: true,
       ownerName: "ana@example.com",
       refreshShareView,
-      checkShareAccess,
+      checkShareAccess: async () => "current",
       sendShareChanges,
       showNotice: (notice) => notices.push(notice),
     }),
@@ -91,24 +74,7 @@ async function setup(
   await act(async () => {
     await Promise.resolve();
   });
-  return { notices, refreshShareView, checkShareAccess, sendShareChanges, hook };
-}
-
-function respond(result: PushShareDirectWritesResult) {
-  pushShareDirectWrites.mockImplementationOnce(async () => {
-    pushed?.({ answerId: crypto.randomUUID(), workspaceId: "share-view", result }, delivery);
-  });
-}
-
-async function answer(result: PushShareDirectWritesResult, workspaceId = "share-view") {
-  await act(async () => {
-    pushed?.({ answerId: crypto.randomUUID(), workspaceId, result }, delivery);
-  });
-}
-
-it("refreshes after a stale write and explains the scope before proposing the whole batch", async () => {
-  const { notices, refreshShareView, sendShareChanges } = await setup();
-  await answer({
+  const result: PushShareDirectWritesResult = {
     status: "pushed",
     writes: [
       {
@@ -129,6 +95,9 @@ it("refreshes after a stale write and explains the scope before proposing the wh
         reason: "trip/packing/automations.yaml changes an automation with a personal step.",
       },
     ],
+  };
+  await act(async () => {
+    pushed?.({ answerId: crypto.randomUUID(), workspaceId, result }, delivery);
   });
   expect(refreshShareView).toHaveBeenCalledTimes(1);
   expect(

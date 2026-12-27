@@ -1,5 +1,6 @@
 // @vitest-environment jsdom
 
+import { stubTableViewport } from "./layout.testSupport";
 import {
   act,
   cleanup,
@@ -40,16 +41,9 @@ function Session({ children }: { children: ReactNode }) {
 const render = (ui: ReactElement) => renderBare(ui, { wrapper: Session });
 
 // The board's drag library and the table's virtualizer need what jsdom lacks (CollectionPage.test.tsx).
-vi.hoisted(() => {
-  class ObserverStub {
-    observe() {}
-    unobserve() {}
-    disconnect() {}
-    takeRecords(): never[] {
-      return [];
-    }
-  }
-  Object.assign(globalThis, { ResizeObserver: ObserverStub, IntersectionObserver: ObserverStub });
+await vi.hoisted(async () => {
+  const { stubObservers } = await import("./layout.testSupport");
+  stubObservers();
 });
 
 const docMock = vi.hoisted(() => ({ current: null as UseEngineDoc | null }));
@@ -82,14 +76,7 @@ function liveDoc(): Y.Doc {
   return doc;
 }
 
-const offsets = {
-  offsetHeight: Object.getOwnPropertyDescriptor(HTMLElement.prototype, "offsetHeight"),
-  offsetWidth: Object.getOwnPropertyDescriptor(HTMLElement.prototype, "offsetWidth"),
-};
-beforeEach(() => {
-  Object.defineProperty(HTMLElement.prototype, "offsetHeight", { configurable: true, value: 600 });
-  Object.defineProperty(HTMLElement.prototype, "offsetWidth", { configurable: true, value: 900 });
-});
+beforeEach(stubTableViewport);
 afterEach(() => {
   cleanup();
   resetAutomationButtonsForTests();
@@ -97,9 +84,6 @@ afterEach(() => {
   docMock.current = null;
   resetCollectionFieldWritesForTests();
   enqueued.changes = [];
-  for (const [name, descriptor] of Object.entries(offsets)) {
-    if (descriptor) Object.defineProperty(HTMLElement.prototype, name, descriptor);
-  }
 });
 
 const TASKS: CollectionSchema = {

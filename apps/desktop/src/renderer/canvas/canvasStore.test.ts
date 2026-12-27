@@ -129,8 +129,7 @@ it("reapplies edits to untouched cards when another window changes the title", a
 it("reads a fresh marker while creating its Room, without listing Rooms", async () => {
   const plan = newCanvas("Shop");
   const list = vi.spyOn(desk, "listChatChannels");
-  let release!: () => void;
-  const gate = new Promise<void>((resolve) => (release = resolve));
+  const { promise: gate, resolve: release } = deferred();
   const started: string[] = [];
   const read = vi.spyOn(desk, "readWorkspaceText").mockImplementation(async (input) => {
     started.push("read");
@@ -155,8 +154,7 @@ it("reads a fresh marker while creating its Room, without listing Rooms", async 
 });
 it("lets a fresh Room creation finish before reporting a failed marker read", async () => {
   const plan = newCanvas("Shop");
-  let release!: () => void;
-  const gate = new Promise<void>((resolve) => (release = resolve));
+  const { promise: gate, resolve: release } = deferred();
   let roomStarted = false;
   let roomSettled = false;
   const read = vi.spyOn(desk, "readWorkspaceText").mockRejectedValueOnce(Error("read failed"));

@@ -1,4 +1,5 @@
 // @vitest-environment jsdom
+import { stubDesktopBridge } from "../desktopBridge.fixture";
 import type { Card, Layout } from "@dohc/workspace-contracts/canvas";
 import {
   act,
@@ -53,19 +54,9 @@ vi.mock("./CanvasFile", async (load) => {
   };
 });
 
-vi.hoisted(() => {
-  class ObserverStub {
-    observe() {}
-    unobserve() {}
-    disconnect() {}
-    takeRecords() {
-      return [];
-    }
-  }
-  Object.assign(globalThis, {
-    ResizeObserver: ObserverStub,
-    IntersectionObserver: ObserverStub,
-  });
+await vi.hoisted(async () => {
+  const { stubObservers } = await import("../layout.testSupport");
+  stubObservers();
 });
 
 Element.prototype.scrollIntoView = () => undefined;
@@ -338,17 +329,7 @@ async function openHome(
     readCanvasThreadWork: async () =>
       (held.threads ?? []).map((thread) => ({ linkId: thread.canvasId, runIds: [], ...thread })),
   };
-  vi.stubGlobal(
-    "dohcDesktop",
-    new Proxy(named, {
-      get(target, key) {
-        if (typeof key !== "string" || key === "then") return undefined;
-        if (key in target) return target[key];
-        if (/^on[A-Z]/u.test(key)) return () => () => undefined;
-        return () => new Promise(() => undefined);
-      },
-    }),
-  );
+  stubDesktopBridge(named);
   const entry: RegistryEntry = {
     workspaceId: HOME.workspaceId,
     rootPath: HOME.rootPath,

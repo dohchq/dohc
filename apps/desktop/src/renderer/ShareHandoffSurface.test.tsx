@@ -15,6 +15,7 @@ const bridgeMock = {
   mountShare: vi.fn(),
   pickWorkspaceRoot: vi.fn(),
   getDefaultShareRoot: vi.fn(),
+  // The pre-open test checks calls across the bridge, including unrelated writes.
   createLocalWorkspace: vi.fn(),
   attachWorkspaceFolder: vi.fn(),
   createWorkspaceFile: vi.fn(),
@@ -91,22 +92,11 @@ beforeEach(() => {
     email: "recipient@dohc.test",
   });
   bridgeMock.acceptShareHandoff.mockResolvedValue(undefined);
-  bridgeMock.retryShareHandoff.mockResolvedValue(undefined);
-  bridgeMock.dismissShareHandoff.mockResolvedValue(undefined);
   bridgeMock.pickWorkspaceRoot.mockResolvedValue("/home/sam/dohc/shared");
   bridgeMock.getDefaultShareRoot.mockImplementation(
     async ({ shareId }: { shareId: string }) => `/home/sam/dohc/shared/${shareId}`,
   );
   bridgeMock.openSharedView.mockResolvedValue({ workspace: SHARED_VIEW });
-  bridgeMock.mountShare.mockResolvedValue({
-    workspace: { ...SHARED_VIEW, shareView: undefined },
-    mount: {
-      shareId: "share-exact",
-      label: "granter",
-      status: "updated",
-      changedPaths: 3,
-    },
-  });
 });
 
 afterEach(() => {

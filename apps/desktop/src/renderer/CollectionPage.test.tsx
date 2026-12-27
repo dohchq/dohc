@@ -1,5 +1,6 @@
 // @vitest-environment jsdom
 
+import { stubTableViewport } from "./layout.testSupport";
 import {
   act,
   cleanup,
@@ -60,19 +61,9 @@ const render = (ui: ReactElement) => renderBare(ui, { wrapper: Session });
 // module evaluates and tracks droppable geometry with IntersectionObserver.
 // jsdom implements neither, so the stubs must exist before the imports run
 // (BoardView.test.tsx precedent in @dohc/collection-views).
-vi.hoisted(() => {
-  class ObserverStub {
-    observe() {}
-    unobserve() {}
-    disconnect() {}
-    takeRecords(): never[] {
-      return [];
-    }
-  }
-  Object.assign(globalThis, {
-    ResizeObserver: ObserverStub,
-    IntersectionObserver: ObserverStub,
-  });
+await vi.hoisted(async () => {
+  const { stubObservers } = await import("./layout.testSupport");
+  stubObservers();
 });
 
 const docMock = vi.hoisted(() => ({
@@ -92,21 +83,7 @@ vi.mock("./collections/recordSourceCheck", () => ({
 
 // The table virtualizer reads offsetWidth/offsetHeight, which jsdom reports
 // as 0. Give every element a nonzero box so rows render.
-const offsetDescriptors = {
-  offsetHeight: Object.getOwnPropertyDescriptor(HTMLElement.prototype, "offsetHeight"),
-  offsetWidth: Object.getOwnPropertyDescriptor(HTMLElement.prototype, "offsetWidth"),
-};
-
-beforeEach(() => {
-  Object.defineProperty(HTMLElement.prototype, "offsetHeight", {
-    configurable: true,
-    value: 600,
-  });
-  Object.defineProperty(HTMLElement.prototype, "offsetWidth", {
-    configurable: true,
-    value: 900,
-  });
-});
+beforeEach(stubTableViewport);
 
 afterEach(() => {
   cleanup();
@@ -117,9 +94,6 @@ afterEach(() => {
   // The write queue is module state on purpose (it outlives the page);
   // tests must not leak a pending head into each other.
   resetCollectionFieldWritesForTests();
-  for (const [name, descriptor] of Object.entries(offsetDescriptors)) {
-    if (descriptor) Object.defineProperty(HTMLElement.prototype, name, descriptor);
-  }
 });
 
 const SCHEMA: CollectionSchema = {

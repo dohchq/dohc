@@ -1,4 +1,5 @@
 // @vitest-environment jsdom
+import { stubDesktopBridge } from "../desktopBridge.fixture";
 import { SYNCED as BASE_SYNCED } from "../../testing/syncStatus";
 import "../../testing/legendListMock";
 import { useEffect, useRef, useState, type ComponentProps, type ReactNode } from "react";
@@ -41,19 +42,9 @@ import { CanvasRuntimeHost, type CanvasRuntimeHandle } from "./CanvasRuntimeHost
 // ResizeObserver while its module evaluates. jsdom has neither observer, and
 // the failed import empties the tree, so the stubs must exist before it runs
 // (CollectionPage.test.tsx precedent).
-vi.hoisted(() => {
-  class ObserverStub {
-    observe() {}
-    unobserve() {}
-    disconnect() {}
-    takeRecords(): never[] {
-      return [];
-    }
-  }
-  Object.assign(globalThis, {
-    ResizeObserver: ObserverStub,
-    IntersectionObserver: ObserverStub,
-  });
+await vi.hoisted(async () => {
+  const { stubObservers } = await import("../layout.testSupport");
+  stubObservers();
 });
 
 // The revision each render of the home file modal received.
@@ -156,15 +147,7 @@ function setupBridge(overrides: Record<string, unknown> = {}) {
     openWorkspaceManager: vi.fn(async () => undefined),
     ...overrides,
   };
-  const api = new Proxy(named, {
-    get(target, key) {
-      if (typeof key !== "string" || key === "then") return undefined;
-      if (key in target) return target[key];
-      if (/^on[A-Z]/u.test(key)) return () => () => undefined;
-      return () => new Promise(() => undefined);
-    },
-  });
-  vi.stubGlobal("dohcDesktop", api);
+  stubDesktopBridge(named);
   return {
     api: named,
     emitVersionRound: (message: VersionRoundMessage) => versionRound?.(message),
