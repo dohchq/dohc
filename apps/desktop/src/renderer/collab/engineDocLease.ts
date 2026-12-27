@@ -120,7 +120,6 @@ export function engineDocRequestKey(input: {
 
 type EngineDocOpenOutcome =
   | {
-      token: number;
       kind: "bound";
       doc: Y.Doc;
       // The file head `doc`'s state was installed with. Undefined while the
@@ -300,27 +299,24 @@ export type EngineDocLeaseSnapshot = {
   saveUnanswered: boolean;
   authorCapacity: boolean;
   deletion: {
-    token: number;
     draftId: number | null;
     cause: DocumentGoneCause;
   } | null;
   // The draft this transition set aside, when it set one aside. A failed
   // history replacement keeps its Try again here for the frozen editor.
   readOnlyTransition: {
-    token: number;
     cause: ReadOnlyTransitionCause;
     draftId: number | null;
     retry?: () => void;
   } | null;
-  permanentFailure: { token: number; draftId: number | null } | null;
+  permanentFailure: { draftId: number | null } | null;
   // The file changed outside dohc while this session held it, and whether
   // the document then had edits no save carried.
-  changedOutside: { token: number; unsaved: boolean } | null;
+  changedOutside: { unsaved: boolean } | null;
   // The drafts holding edits a history replacement set aside, once the new
   // history shows.
   replacedDraftIds: readonly number[];
   sceneRecoveryAssets: {
-    token: number;
     state: "loading" | "missing";
     count: number;
   } | null;
@@ -340,7 +336,6 @@ export type EngineDocLease = Omit<EngineDocSession, "start"> & {
   workspaceId: string;
   path: string;
   documentKey: string;
-  startAfter: (barrier: Promise<void> | undefined) => void;
   retain: () => void;
   release: () => void;
   disposeIfReleased: () => void;
@@ -355,7 +350,6 @@ export const SAVE_SLOW_MS = 3_000;
 
 const engineDocLeases = new Map<string, EngineDocLease>();
 const engineDocDisposalBarriers = new Map<string, Promise<void>>();
-let engineDocLeaseCounter = 0;
 
 // A page whose pane closes while its tab stays open keeps its session, so its
 // undo history is there when the tab shows again. Only the few pages left most
@@ -494,7 +488,6 @@ function trackEngineDocDisposal(lease: EngineDocLease): Promise<void> {
 function createEngineDocSession(input: EngineDocInput, requestKey: string): EngineDocSession {
   const { workspaceId, path } = input;
   const documentKind = input.kind ?? "richdoc";
-  const token = ++engineDocLeaseCounter;
   const sessionId = nextSessionId();
   const listeners = new Set<() => void>();
   const saveStateRef = { current: UNKNOWN_SAVE_STATE as SaveState };
@@ -512,7 +505,6 @@ function createEngineDocSession(input: EngineDocInput, requestKey: string): Engi
   );
 
   let snapshot = emptyLeaseSnapshot(requestKey);
-  let started = false;
   let disposed = false;
   let binding: EngineYDocBinding | null = null;
   const recoveryIdentity = (bytes: Uint8Array, objectId: string | null) =>
@@ -601,7 +593,6 @@ function createEngineDocSession(input: EngineDocInput, requestKey: string): Engi
     bound: EngineYDocBinding,
     artifactAssets: readonly ArtifactAssetDescriptor[],
   ): EngineDocOpenOutcome => ({
-    token,
     kind: "bound",
     doc,
     objectId: bound.objectId,
@@ -668,15 +659,15 @@ function createEngineDocSession(input: EngineDocInput, requestKey: string): Engi
   // whatever main counted, so the document must not reload over them.
   const noteChangedOutside = (unsaved: boolean): void => {
     const current = snapshot.changedOutside;
-    if (current?.token === token && (current.unsaved || !unsaved)) return;
-    publish((latest) => ({ ...latest, changedOutside: { token, unsaved } }));
+    if (current && (current.unsaved || !unsaved)) return;
+    publish((latest) => ({ ...latest, changedOutside: { unsaved } }));
   };
 
   const onDeliveryPendingChange = (pending: boolean): void => {
     deliveryPending = pending;
     if (pending) {
       pendingSavedSeq = null;
-      if (snapshot.changedOutside?.token === token) noteChangedOutside(true);
+      if (snapshot.changedOutside) noteChangedOutside(true);
       return;
     }
     if (
@@ -774,7 +765,7 @@ function createEngineDocSession(input: EngineDocInput, requestKey: string): Engi
   const setSceneRecoveryAssets = (state: "loading" | "missing", count: number): void => {
     publish((current) => ({
       ...current,
-      sceneRecoveryAssets: count === 0 ? null : { token, state, count },
+      sceneRecoveryAssets: count === 0 ? null : { state, count },
     }));
   };
 
@@ -838,7 +829,7 @@ function createEngineDocSession(input: EngineDocInput, requestKey: string): Engi
         if (transition === "deletion" && slot === recovery) {
           publish((current) => ({
             ...current,
-            deletion: { token, draftId: slot.draftId, cause: deletionCause },
+            deletion: { draftId: slot.draftId, cause: deletionCause },
           }));
         }
         if (!sceneRecovery) return;
@@ -888,7 +879,7 @@ function createEngineDocSession(input: EngineDocInput, requestKey: string): Engi
       : null;
     publish((current) => ({
       ...current,
-      deletion: { token, draftId: recovery.draftId, cause },
+      deletion: { draftId: recovery.draftId, cause },
     }));
     reportSaveState(UNKNOWN_SAVE_STATE);
     if (recoverEdits) enqueueRecoverySnapshot(bytes, sceneRecovery);
@@ -911,7 +902,7 @@ function createEngineDocSession(input: EngineDocInput, requestKey: string): Engi
       : null;
     publish((current) => ({
       ...current,
-      readOnlyTransition: { token, cause, draftId: recovery.draftId },
+      readOnlyTransition: { cause, draftId: recovery.draftId },
     }));
     reportSaveState(UNKNOWN_SAVE_STATE);
     if (recoverEdits) {
@@ -952,7 +943,7 @@ function createEngineDocSession(input: EngineDocInput, requestKey: string): Engi
     if (!disposed) {
       publish((current) => ({
         ...current,
-        permanentFailure: { token, draftId: recovery.draftId },
+        permanentFailure: { draftId: recovery.draftId },
       }));
       reportSaveState(
         saveProblem("error", "dohc could not confirm the file was saved."),
@@ -1008,7 +999,7 @@ function createEngineDocSession(input: EngineDocInput, requestKey: string): Engi
     });
     publish((current) => ({
       ...current,
-      readOnlyTransition: { token, cause: "lineage-failure", draftId: null, retry: tryAgain },
+      readOnlyTransition: { cause: "lineage-failure", draftId: null, retry: tryAgain },
     }));
     const bound = retiredBinding ?? binding;
     if (bound) {
@@ -1040,7 +1031,7 @@ function createEngineDocSession(input: EngineDocInput, requestKey: string): Engi
         recovery.transition = "deletion";
         publish((current) => ({
           ...current,
-          deletion: { token, draftId: recovery.draftId, cause },
+          deletion: { draftId: recovery.draftId, cause },
         }));
         reportSaveState(UNKNOWN_SAVE_STATE);
         refreshRecoveryDraft(doc);
@@ -1121,7 +1112,7 @@ function createEngineDocSession(input: EngineDocInput, requestKey: string): Engi
     detachSaveObserver?.();
     const onUpdate = (_update: Uint8Array, origin: unknown) => {
       if (disposed) return;
-      if (snapshot.changedOutside?.token === token && !snapshot.changedOutside.unsaved) {
+      if (snapshot.changedOutside && !snapshot.changedOutside.unsaved) {
         changedSinceCleanSignal = true;
         noteChangedOutside(true);
       }
@@ -1283,8 +1274,6 @@ function createEngineDocSession(input: EngineDocInput, requestKey: string): Engi
     },
     unsavedEditsPending,
     start() {
-      if (started) return;
-      started = true;
       lifecycle = (async () => {
         if (disposed) return;
 
@@ -1491,7 +1480,6 @@ function createEngineDocLease(
   let snapshot = emptyLeaseSnapshot(requestKey);
   let refCount = 0;
   let releaseToken = 0;
-  let started = false;
   let disposed = false;
   let transitionGeneration = 0;
   let transition: Promise<void> = Promise.resolve();
@@ -1617,25 +1605,6 @@ function createEngineDocLease(
     unsavedEditsPending() {
       return activeSession?.unsavedEditsPending() ?? false;
     },
-    startAfter(barrier) {
-      if (started) return;
-      started = true;
-      if (!barrier) {
-        attach(initialSession);
-        return;
-      }
-      const generation = transitionGeneration;
-      transition = settleEngineDocCleanup(
-        settleEngineDocCleanup(barrier).then(async () => {
-          if (disposed || generation !== transitionGeneration) {
-            await settleEngineDocCleanup(initialSession.dispose());
-            await settleEngineDocCleanup(initialSession.whenClosed());
-            return;
-          }
-          attach(initialSession);
-        }),
-      );
-    },
     dispose() {
       if (disposePromise) return disposePromise;
       disposed = true;
@@ -1662,6 +1631,24 @@ function createEngineDocLease(
       return closeBarrierPromise ?? disposePromise ?? Promise.resolve();
     },
   };
+  // Register before opening so every pane for this version shares the session.
+  engineDocLeases.set(versionKey, lease);
+  const barrier = engineDocDisposalBarriers.get(stableDocumentKey);
+  if (!barrier) {
+    attach(initialSession);
+  } else {
+    const generation = transitionGeneration;
+    transition = settleEngineDocCleanup(
+      settleEngineDocCleanup(barrier).then(async () => {
+        if (disposed || generation !== transitionGeneration) {
+          await settleEngineDocCleanup(initialSession.dispose());
+          await settleEngineDocCleanup(initialSession.whenClosed());
+          return;
+        }
+        attach(initialSession);
+      }),
+    );
+  }
   return lease;
 }
 
@@ -1795,8 +1782,6 @@ export function retainEngineDocLease(
       }
     }
     lease = createEngineDocLease(input, requestKey, versionKey);
-    engineDocLeases.set(versionKey, lease);
-    lease.startAfter(engineDocDisposalBarriers.get(stableDocumentKey));
   } else if (isRetry) {
     lease.reopenForRetry(input, requestKey);
   }
