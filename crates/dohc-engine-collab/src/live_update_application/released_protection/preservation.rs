@@ -413,7 +413,7 @@ pub fn inspect_held(
 /// tail's work reserved as `window_work` keeps it, with no window read or
 /// validated: for measuring what the merge holds. None when the document
 /// holds no such lineage or its state does not load.
-#[cfg(test)]
+#[cfg(all(test, feature = "held-proof-memory"))]
 pub(crate) fn preserve_lineage(
     conn: &Connection,
     doc: &DocKey,
@@ -1120,7 +1120,6 @@ fn concluded(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use std::collections::HashMap;
 
     fn outbox(sequence: i64, bytes: &[u8]) -> RetainedContribution {
         RetainedContribution::Outbox {
@@ -1132,23 +1131,23 @@ mod tests {
         }
     }
 
-    /// A rich document with one paragraph, and the updates three later
-    /// edits make: `first` over it, `second` over `first`, `third` over it.
-    fn edits() -> (Ydoc, Vec<u8>, Vec<u8>, Vec<u8>) {
+    /// A rich document with one paragraph and two independent edits.
+    fn edits() -> (Ydoc, Vec<u8>, Vec<u8>) {
         let canonical = Ydoc::wire();
         let _ = canonical.richdoc_append_paragraph("Kept");
         let writer = Ydoc::wire();
         writer.apply(&canonical.encode_full_state()).unwrap();
         let first = writer.richdoc_append_paragraph("First");
-        let second = writer.richdoc_append_paragraph("Second");
         let other = Ydoc::wire();
         other.apply(&canonical.encode_full_state()).unwrap();
         let third = other.richdoc_append_paragraph("Third");
-        (canonical, first, second, third)
+        (canonical, first, third)
     }
 
-    /// `state`, a rich document, as a proof loads it.
-    fn loaded(state: Ydoc) -> Loaded {
+    /// A copy of `canonical` as a proof loads it.
+    fn copied(canonical: &Ydoc) -> Loaded {
+        let state = Ydoc::wire();
+        state.apply(&canonical.encode_full_state()).unwrap();
         let full_state = state.encode_full_state().len() as u64;
         Loaded {
             state,
@@ -1157,28 +1156,13 @@ mod tests {
         }
     }
 
-    /// A copy of `canonical` as a proof loads it.
-    fn copied(canonical: &Ydoc) -> Loaded {
-        let state = Ydoc::wire();
-        state.apply(&canonical.encode_full_state()).unwrap();
-        loaded(state)
-    }
-
     fn preserved(
         canonical: &Ydoc,
         work: Vec<RetainedContribution>,
         stored: &HashMap<String, Vec<u8>>,
     ) -> Preservation {
-        preserved_from(copied(canonical), work, stored)
-    }
-
-    fn preserved_from(
-        loaded: Loaded,
-        work: Vec<RetainedContribution>,
-        stored: &HashMap<String, Vec<u8>>,
-    ) -> Preservation {
         preserve(
-            loaded,
+            copied(canonical),
             Vec::new(),
             vec![("namespace".to_owned(), work)],
             Stop::NEVER,
@@ -1215,7 +1199,7 @@ mod tests {
     /// copy of the state its proof loaded; inspection never writes the store.
     #[test]
     fn merged_state_contains_every_contribution_and_names_what_it_added() {
-        let (canonical, first, _, third) = edits();
+        let (canonical, first, third) = edits();
         let integrated = Ydoc::wire();
         integrated.apply(&canonical.encode_full_state()).unwrap();
         integrated.apply(&third).unwrap();
@@ -1292,7 +1276,7 @@ mod tests {
     /// whatever else merges, and name the contribution.
     #[test]
     fn missing_mismatched_or_malformed_bytes_never_preserve() {
-        let (canonical, first, _, third) = edits();
+        let (canonical, first, third) = edits();
         let missing = preserved(
             &canonical,
             vec![outbox(1, &first), outbox(2, &third)],

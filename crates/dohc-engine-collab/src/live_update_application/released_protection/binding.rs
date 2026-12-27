@@ -29,14 +29,10 @@ impl UnprovenCommitment {
         if contributions.is_empty() {
             return None;
         }
-        #[cfg(any(test, feature = "test-support"))]
-        COMMITMENTS_HERE.with(|commitments| commitments.set(commitments.get() + 1));
         Some(Self::of_listed(contributions))
     }
 
-    /// The count and digest of `contributions`, already in canonical order,
-    /// in [`Self::of`]'s encoding; none of them hash as the canonical empty
-    /// array. What inspection names the merged list by.
+    /// Commit to a list in canonical order, including the empty list.
     pub fn of_listed(contributions: &[RetainedContribution]) -> Self {
         match Self::streamed(contributions, || Ok::<(), std::convert::Infallible>(())) {
             Ok(commitment) => commitment,
@@ -44,7 +40,7 @@ impl UnprovenCommitment {
         }
     }
 
-    /// [`Self::of_listed`] of a preservation's `merged` list, for an
+    /// The commitment to a preservation's merged list, even if empty, for an
     /// inspection whose artifact is too large to encode: one contribution's
     /// JSON held at a time, reserved through `stop` before it is written,
     /// and `stop` checked every [`ARTIFACT_CHECK_EVERY`] contributions.
@@ -80,7 +76,7 @@ impl UnprovenCommitment {
             if index > 0 {
                 unit.push(',');
             }
-            write_canonical(&contribution_value(contribution), &mut unit);
+            write_canonical(&contribution.to_json(), &mut unit);
             digest.update(unit.as_bytes());
         }
         digest.update(b"]");
@@ -141,9 +137,8 @@ impl ContributionArtifact {
     /// order one binding tail and one contribution at a time, its memory
     /// reserved through `stop` before each growth, and the value and binding
     /// piece it writes before appending each reserved before it starts.
-    /// None, with nothing allocated past it, once it would pass the cap
-    /// [`Stop::artifact_cap`], [`MAX_ARTIFACT_BYTES`] for a proof that set
-    /// none; the proof goes on. One whose contributions' text alone passes
+    /// Returns none if writing would exceed `MAX_ARTIFACT_BYTES`. The proof
+    /// continues. One whose contributions' text alone passes
     /// the cap is none before anything is encoded or reserved. `stop` is
     /// checked before it starts, every [`ARTIFACT_CHECK_EVERY`] tails and
     /// contributions, and around each hash.
@@ -152,16 +147,7 @@ impl ContributionArtifact {
         preservation: &Preservation,
         stop: Stop<'_>,
     ) -> Result<Option<Self>, ApplicationError> {
-        Self::within(binding, preservation, stop, stop.artifact_cap())
-    }
-
-    /// [`Self::of`] within `cap` bytes.
-    fn within(
-        binding: &ReleasedLineageBinding,
-        preservation: &Preservation,
-        stop: Stop<'_>,
-        cap: usize,
-    ) -> Result<Option<Self>, ApplicationError> {
+        let cap = stop.artifact_cap();
         if artifact_floor(preservation) > cap {
             return Ok(None);
         }
@@ -211,7 +197,7 @@ fn encode(
             if index > 0 {
                 out.push(",")?;
             }
-            out.value(&contribution_value(contribution))?;
+            out.value(&contribution.to_json())?;
         }
         out.push("]")
     }
@@ -455,7 +441,9 @@ fn write_tails(
 impl RetainedContribution {
     /// The contribution as a commitment names it, authors included.
     pub fn to_json(&self) -> Value {
-        contribution_value(self)
+        let mut value = self.locator().to_json();
+        value["authors"] = self.authors().to_json();
+        value
     }
 
     /// The contribution `value` names, or none unless it has exactly
@@ -624,14 +612,8 @@ impl ReleasedLineageBinding {
     /// The binding `text` encodes, or none unless `text` is exactly its
     /// canonical JSON.
     pub fn from_canonical_json(text: &str) -> Option<Self> {
-        let binding = Self::from_value(&serde_json::from_str(text).ok()?)?;
+        let binding = Self::from_json(&serde_json::from_str(text).ok()?)?;
         (binding.canonical_json() == text).then_some(binding)
-    }
-
-    /// The binding a parsed JSON value names, or none unless it has exactly
-    /// [`Self::to_json`]'s keys, explicit nulls and wire-range integers.
-    pub fn from_json(value: &Value) -> Option<Self> {
-        Self::from_value(value)
     }
 
     /// The binding as a JSON value with the canonical JSON's keys and values.
@@ -666,7 +648,9 @@ impl ReleasedLineageBinding {
         })
     }
 
-    fn from_value(value: &Value) -> Option<Self> {
+    /// The binding a parsed JSON value names, or none unless it has exactly
+    /// [`Self::to_json`]'s keys, explicit nulls and wire-range integers.
+    pub fn from_json(value: &Value) -> Option<Self> {
         let [current_path, head_digest, incoming, lineage_claim_id, main_version_id, object_id, restore_generation, tails, version, workspace_id] =
             fields(
                 value,
@@ -778,12 +762,6 @@ fn tail_from(value: &Value) -> Option<ProtectedTail> {
         release,
         coverage,
     })
-}
-
-fn contribution_value(contribution: &RetainedContribution) -> Value {
-    let mut value = contribution.locator().to_json();
-    value["authors"] = contribution.authors().to_json();
-    value
 }
 
 /// A lowercase SHA-256 hex digest.
