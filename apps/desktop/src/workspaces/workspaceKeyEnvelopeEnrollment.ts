@@ -107,7 +107,9 @@ export async function unlockWorkspaceKeyEnvelope(input: {
   }
 }
 
-async function downloadEnvelope(transport: EngineRelayWorkspaceClient): Promise<string | null> {
+async function downloadEnvelope(
+  transport: Pick<EngineRelayWorkspaceClient, "downloadKeyEnvelope">,
+): Promise<string | null> {
   try {
     return (await transport.downloadKeyEnvelope()).envelopeJson;
   } catch (error) {
@@ -132,13 +134,7 @@ export async function readProtectedFilesNeed(
   if (!existsSync(join(resolve(rootPath), SECRET_KEY_RELATIVE_PATH)))
     return (await secretState()) === "protected-key-missing" ? "locked" : undefined;
   if (!transport) return undefined;
-  try {
-    await transport.downloadKeyEnvelope();
-    return null;
-  } catch (error) {
-    if (error instanceof RelayKeyEnvelopeMissingError) return "need-passphrase";
-    throw error;
-  }
+  return (await downloadEnvelope(transport)) === null ? "need-passphrase" : null;
 }
 
 /**
