@@ -6186,37 +6186,6 @@ fn out_json<T: ReadTxn>(txn: &T, out: Out) -> Value {
     }
 }
 
-/// What an outside save's fold did to find the blocks it keeps, counted on
-/// this thread so tests can hold its cost to counts rather than times.
-#[cfg(test)]
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
-pub(crate) struct FoldWork {
-    /// Blocks built in the scratch body to compare against.
-    pub(crate) built: usize,
-    /// Nodes `same_xml` compared.
-    pub(crate) compared: usize,
-    /// Nodes `xml_json` serialized.
-    pub(crate) serialized: usize,
-}
-
-#[cfg(test)]
-thread_local! {
-    pub(crate) static FOLD_WORK: std::cell::Cell<FoldWork> = const {
-        std::cell::Cell::new(FoldWork { built: 0, compared: 0, serialized: 0 })
-    };
-}
-
-macro_rules! count_fold_work {
-    ($field:ident) => {
-        #[cfg(test)]
-        FOLD_WORK.with(|work| {
-            let mut now = work.get();
-            now.$field += 1;
-            work.set(now);
-        });
-    };
-}
-
 /// How many of `body`'s blocks at the start and at the end are already what
 /// `blocks` would insert there, compared without overlapping.
 fn unchanged_ends<T: ReadTxn, const WIRE_DEFAULTS: bool>(
@@ -6241,7 +6210,6 @@ fn unchanged_ends<T: ReadTxn, const WIRE_DEFAULTS: bool>(
     let mut scratch_txn = scratch.transact_mut();
     let mut kept = |old: &XmlOut, block: &MdBlock<'_>| {
         let before = fresh.len(&scratch_txn);
-        count_fold_work!(built);
         insert_md_block::<_, WIRE_DEFAULTS>(
             &mut scratch_txn,
             &fresh,
@@ -6277,7 +6245,6 @@ fn unchanged_ends<T: ReadTxn, const WIRE_DEFAULTS: bool>(
 /// the same text runs with the same formatting. Only plain values compare, so
 /// an embedded shared type or a value that isn't XML never matches.
 fn same_xml<A: ReadTxn, B: ReadTxn>(old_txn: &A, old: &XmlOut, new_txn: &B, new: &XmlOut) -> bool {
-    count_fold_work!(compared);
     match (old, new) {
         (XmlOut::Element(old), XmlOut::Element(new)) => {
             if !same_element(old_txn, old, new_txn, new) {
@@ -6477,7 +6444,6 @@ fn is_empty_text<T: ReadTxn>(txn: &T, node: &XmlOut) -> bool {
 }
 
 fn xml_json<T: ReadTxn>(txn: &T, node: XmlOut) -> Value {
-    count_fold_work!(serialized);
     match node {
         XmlOut::Element(el) => {
             let mut attrs = BTreeMap::new();
@@ -6618,13 +6584,6 @@ fn projection_out_json<T: ReadTxn>(
 thread_local! {
     static PROJECTION_TEXT_BYTES_COPIED: std::cell::Cell<usize> =
         const { std::cell::Cell::new(0) };
-    static TEXT_RUN_BYTES_CLONED: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
-    static RAW_HTML_REFERENCES_RECORDED: std::cell::Cell<usize> =
-        const { std::cell::Cell::new(0) };
-    static INLINE_PARTS_MATERIALIZED: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
-    static EMPTY_LINK_READER_STEPS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
-    static LITERAL_LINKS_WRITTEN: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
-    static MARK_VALUES_COMPARED: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
 }
 
 fn append_admitted_projection_text(target: &mut String, text: &str) {
@@ -7200,26 +7159,13 @@ fn same_reading(written: &[MarkdownNode], read: &[MarkdownNode]) -> bool {
         })
 }
 
-#[derive(Debug, PartialEq)]
-#[cfg_attr(not(test), derive(Clone))]
+#[derive(Debug, PartialEq, Clone)]
 struct TextRun {
     text: String,
     marks: Vec<MarkdownMark>,
 }
 
-// Tests count the text each clone copies.
-#[cfg(test)]
-impl Clone for TextRun {
-    fn clone(&self) -> Self {
-        TEXT_RUN_BYTES_CLONED.with(|count| count.set(count.get() + self.text.len()));
-        Self {
-            text: self.text.clone(),
-            marks: self.marks.clone(),
-        }
-    }
-}
-
-#[derive(Debug, Clone, Eq)]
+#[derive(Debug, Clone, Eq, PartialEq)]
 struct MarkdownMark {
     kind: MarkKind,
     attrs: Arc<Value>,
@@ -7231,20 +7177,6 @@ impl MarkdownMark {
             kind,
             attrs: Arc::new(attrs),
         }
-    }
-}
-
-impl PartialEq for MarkdownMark {
-    fn eq(&self, other: &Self) -> bool {
-        if self.kind != other.kind {
-            return false;
-        }
-        if Arc::ptr_eq(&self.attrs, &other.attrs) {
-            return true;
-        }
-        #[cfg(test)]
-        MARK_VALUES_COMPARED.with(|count| count.set(count.get() + 1));
-        self.attrs == other.attrs
     }
 }
 
@@ -7742,15 +7674,6 @@ struct EmptyLinks<'a> {
     titles: [Option<TitleScan>; 9],
 }
 
-/// The bytes the reader of links with no text examines, which its tests
-/// count.
-fn read_steps(steps: usize) {
-    #[cfg(test)]
-    EMPTY_LINK_READER_STEPS.with(|count| count.set(count.get() + steps));
-    #[cfg(not(test))]
-    let _ = steps;
-}
-
 impl<'a> EmptyLinks<'a> {
     fn new(text: &'a str) -> Self {
         Self {
@@ -7763,7 +7686,6 @@ impl<'a> EmptyLinks<'a> {
     /// Past the whitespace from an index.
     fn solid(&self, index: usize) -> usize {
         let spaces = split_leading_js_whitespace(&self.text[index..]).0.len();
-        read_steps(spaces + 1);
         index + spaces
     }
 
@@ -7778,14 +7700,11 @@ impl<'a> EmptyLinks<'a> {
             .iter()
             .take_while(|byte| matches!(byte, b' ' | b'\t'))
             .count();
-        read_steps(tabs + 1);
         index + tabs
     }
 
     fn trim_end(&self, index: usize) -> usize {
-        let end = trim_js_end(&self.text[..index]).len();
-        read_steps(index - end + 1);
-        end
+        trim_js_end(&self.text[..index]).len()
     }
 
     /// Where an angle destination's characters stop.
@@ -7804,7 +7723,6 @@ impl<'a> EmptyLinks<'a> {
                 _ => at += character.len_utf8(),
             }
         }
-        read_steps(at - index + 1);
         at
     }
 
@@ -7848,7 +7766,6 @@ impl<'a> EmptyLinks<'a> {
                         index += 1;
                     }
                 }
-                read_steps(index - from + 1);
                 self.titles[key] = Some(scan);
                 scan
             }
@@ -7889,7 +7806,6 @@ impl<'a> EmptyLinks<'a> {
                     }
                     stop += 1;
                 }
-                read_steps(stop - solid + 1);
                 BareRun {
                     start: solid,
                     stop,
@@ -7946,7 +7862,6 @@ impl<'a> EmptyLinks<'a> {
             }
             index += step;
         }
-        read_steps(run.stop - run.start + 1);
         ParenthesisWalk {
             candidates,
             stop_depth: depth,
@@ -7988,7 +7903,6 @@ impl<'a> EmptyLinks<'a> {
                     .rev()
                     .take_while(|byte| **byte == b'\\')
                     .count();
-                read_steps(slashes + 1);
                 if let Some(run) = self
                     .run
                     .as_mut()
@@ -8045,7 +7959,6 @@ impl<'a> EmptyLinks<'a> {
                 }
                 kept += character.len_utf8();
             }
-            read_steps(lower - from + kept - link);
             return Some(self.trim_end(kept));
         }
         (end_depth <= depth).then_some(end)
@@ -8070,7 +7983,6 @@ impl<'a> EmptyLinks<'a> {
                 .map(|(at, _)| after + at),
         );
         for from in starts {
-            read_steps(1);
             if from == solid {
                 if bytes.get(from) == Some(&b'<') {
                     let close = self.angled(from + 1);
@@ -9479,12 +9391,6 @@ fn render_inline(
         mut replacements: InlineReplacements,
         held: &mut Vec<Held>,
     ) -> Vec<InlinePart<'a>> {
-        // Each part this makes owns a new string.
-        fn materialize<'a>(parts: &mut Vec<InlinePart<'a>>, part: InlinePart<'a>) {
-            #[cfg(test)]
-            INLINE_PARTS_MATERIALIZED.with(|count| count.set(count.get() + 1));
-            parts.push(part);
-        }
         let holds = replacements
             .values()
             .flat_map(BTreeMap::values)
@@ -9537,43 +9443,34 @@ fn render_inline(
                     held.extend(written.matches(HELD).map(|_| Held::Character(HELD)));
                 }
                 if !text.is_empty() {
-                    materialize(
-                        &mut escaped_parts,
-                        InlinePart::Text {
-                            run: TextRun {
-                                text: std::mem::take(&mut text),
-                                marks: run.marks.clone(),
-                            },
-                            literal_markdown,
-                        },
-                    );
-                }
-                materialize(
-                    &mut escaped_parts,
-                    InlinePart::Text {
+                    escaped_parts.push(InlinePart::Text {
                         run: TextRun {
-                            text: written.into_owned(),
-                            marks: if replacement.preserve_marks {
-                                run.marks.clone()
-                            } else {
-                                Vec::new()
-                            },
+                            text: std::mem::take(&mut text),
+                            marks: run.marks.clone(),
                         },
-                        literal_markdown: true,
+                        literal_markdown,
+                    });
+                }
+                escaped_parts.push(InlinePart::Text {
+                    run: TextRun {
+                        text: written.into_owned(),
+                        marks: if replacement.preserve_marks {
+                            run.marks.clone()
+                        } else {
+                            Vec::new()
+                        },
                     },
-                );
+                    literal_markdown: true,
+                });
             }
             keep(&mut text, &run.text[cursor..], held);
             if !text.is_empty() {
                 let mut rest = run;
                 rest.text = text;
-                materialize(
-                    &mut escaped_parts,
-                    InlinePart::Text {
-                        run: rest,
-                        literal_markdown,
-                    },
-                );
+                escaped_parts.push(InlinePart::Text {
+                    run: rest,
+                    literal_markdown,
+                });
             }
         }
         escaped_parts
@@ -9773,8 +9670,6 @@ fn render_inline(
                         continue;
                     }
                     if at > start {
-                        #[cfg(test)]
-                        LITERAL_LINKS_WRITTEN.with(|count| count.set(count.get() + 1));
                         let mut written = written_as_references(text, start, at, highlighted)?;
                         if start == from {
                             written.insert(0, held_characters::OPAQUE_OPEN);
@@ -9799,8 +9694,6 @@ fn render_inline(
             return Ok(replacements);
         };
         for (part_index, at, code, width) in encoded_bytes(span) {
-            #[cfg(test)]
-            RAW_HTML_REFERENCES_RECORDED.with(|count| count.set(count.get() + 1));
             replacements.entry(part_index).or_default().insert(
                 at,
                 InlineReplacement {
