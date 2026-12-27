@@ -10,7 +10,6 @@ import {
   ChevronRight,
   Eye,
   Files,
-  Folder,
   FolderPlus,
   Globe,
   HardDrive,
@@ -74,6 +73,7 @@ import {
   readTables,
   type LibraryItem,
 } from "./canvasLibrary";
+import { canvasFolderLabel } from "./canvasPages";
 import { type Layout, resolveCardsReporting, workReferences, canvasFolder } from "./canvasStore";
 import {
   createList,
@@ -230,13 +230,6 @@ function NewFolder({
   const field = useRef<HTMLInputElement>(null);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState("");
-  const active = useRef(false);
-  useLayoutEffect(() => {
-    active.current = true;
-    return () => {
-      active.current = false;
-    };
-  }, []);
   async function create() {
     const leaf = name.trim();
     if (!leaf || busy) return;
@@ -253,9 +246,9 @@ function NewFolder({
         exclusive: true,
       });
       ctx.refresh();
-      if (active.current) done(result.path);
+      if (field.current) done(result.path);
     } catch (cause) {
-      if (!active.current) {
+      if (!field.current) {
         ctx.report("Could not create the folder.", cause);
         return;
       }
@@ -765,9 +758,7 @@ export function CanvasAdd({
         source.datasetId === choosing.source.datasetId &&
         source.tableId === choosing.source.tableId,
     );
-  const folderTitle =
-    ctx.canvasTitles?.get(folder) ??
-    (folder === ctx.folder ? ctx.title : basenameOf(folder) || "All files");
+  const folderTitle = ctx.canvasTitles?.get(folder) ?? (basenameOf(folder) || "All files");
   // Each file's name, folder, searchable text and whether a deleted canvas
   // holds it, worked out once per listing rather than on every keystroke.
   const fileIndex = useMemo(
@@ -777,8 +768,7 @@ export function CanvasAdd({
         const parent = dirnameOf(path);
         if (title === "canvas.dohc.json" && isCanvasFolder(parent)) return [];
         if (isCanvasBackground(path)) return [];
-        const detail =
-          ctx.canvasTitles?.get(parent) ?? (parent === ctx.folder ? ctx.title : parent);
+        const detail = ctx.canvasTitles?.get(parent) ?? parent;
         return [
           {
             path,
@@ -790,7 +780,7 @@ export function CanvasAdd({
           },
         ];
       }),
-    [ctx.files, ctx.canvasTitles, ctx.folder, ctx.title, deletedFolders],
+    [ctx.files, ctx.canvasTitles, deletedFolders],
   );
   const { list, sourceCount } = useMemo(() => {
     const items: (
@@ -807,20 +797,16 @@ export function CanvasAdd({
       !browsing || (needle ? !folder || path.startsWith(`${folder}/`) : dirnameOf(path) === folder);
     const matches = (path: string, label: string) =>
       inScope(path) && (!needle || foldCase(`${label} ${path}`).includes(needle));
-    if (spotlight && onOpenCanvas) {
-      const canvases =
-        findCanvases?.map((layout) => [canvasFolder(layout.id), layout.title] as const) ??
-        ctx.canvasTitles ??
-        [];
-      for (const [path, title] of canvases) {
+    if (spotlight && onOpenCanvas && findCanvases) {
+      for (const { id, title } of findCanvases) {
+        const path = canvasFolder(id);
         if (!hidden(path) && matches(path, title))
           items.push({ folder: path, title, canvas: true });
       }
     }
     if (browsing) {
       for (const path of ctx.folders) {
-        const title =
-          ctx.canvasTitles?.get(path) ?? (path === ctx.folder ? ctx.title : basenameOf(path));
+        const title = ctx.canvasTitles?.get(path) ?? basenameOf(path);
         if (path && path !== "." && matches(path, title)) items.push({ folder: path, title });
       }
       items.sort(
@@ -1005,7 +991,6 @@ export function CanvasAdd({
     suggestion?.name,
     fileIndex,
     ctx.folders,
-    ctx.title,
     ctx.folder,
     folder,
   ]);
@@ -1067,10 +1052,7 @@ export function CanvasAdd({
   // Where an item is kept, with a canvas folder shown by its canvas's name.
   function place(item: LibraryItem) {
     const path = containingFolder(item);
-    const root = path.split("/", 1)[0]!;
-    const canvas =
-      ctx.canvasTitles?.get(root) ?? (root && root === ctx.folder ? ctx.title : undefined);
-    return canvas ? canvas + path.slice(root.length) : path;
+    return canvasFolderLabel(path, ctx.canvasTitles) ?? path;
   }
 
   function navigate(next: Section, path = "") {
@@ -1455,12 +1437,10 @@ export function CanvasAdd({
                         } else navigate("Files", item.folder);
                       }}
                     >
-                      {!spotlight ? (
-                        <span className="cv-art" data-art="folder" aria-hidden />
-                      ) : item.canvas ? (
+                      {item.canvas ? (
                         <PanelsTopLeft size={17} />
                       ) : (
-                        <Folder size={17} />
+                        <span className="cv-art" data-art="folder" aria-hidden />
                       )}
                       <span>{item.title}</span>
                       {item.canvas ? <small>Canvas</small> : <ChevronRight size={14} />}
