@@ -17,7 +17,7 @@ import { dirname, join, resolve } from "node:path";
 import { pathToFileURL } from "node:url";
 import type { DatabaseSync } from "node:sqlite";
 import type { AutomationPressActor, VersionedLiveAdapter } from "@dohc/workspace-engine-client";
-import { isSharedWithMePath } from "@dohc/workspace-core";
+import { decodeDatasetSource } from "./datasetSourceCapture";
 import { isShareablePath } from "@dohc/security-contract/share-selector";
 import {
   APP_BACKEND_UPLOAD_BYTES,
@@ -326,11 +326,6 @@ const storageSize = (bytes: number) =>
   bytes < 1024 * 1024
     ? `${Math.ceil(bytes / 1024)} KB`
     : `${(bytes / (1024 * 1024)).toFixed(1)} MB`;
-const decode = (value: Uint8Array) => new TextDecoder("utf-8", { fatal: true }).decode(value);
-const allowed = (path: string) =>
-  isShareablePath(path) &&
-  !isSharedWithMePath(path) &&
-  !path.toLowerCase().split("/").includes(".dohc");
 const datasetAuthorityAgent = (agent: LocalDatasetAgent) =>
   agent.agentId === undefined
     ? { depth: agent.depth }
@@ -1306,7 +1301,7 @@ export async function createLocalDatasetHost(options: LocalDatasetHostOptions) {
       return tracked(async () => {
         const abort = signal(input.signal);
         if (
-          !allowed(input.descriptorPath) ||
+          !isShareablePath(input.descriptorPath) ||
           (input.descriptorPath !== "dataset.json" &&
             !input.descriptorPath.endsWith("/dataset.json"))
         )
@@ -1345,17 +1340,20 @@ export async function createLocalDatasetHost(options: LocalDatasetHostOptions) {
           return { metadata, files };
         }
         const first = await capture([input.descriptorPath]);
-        const definition = parseDatasetDefinition(JSON.parse(decode(first.files[0]!.bytes)), {
-          descriptorPath: input.descriptorPath,
-        });
+        const definition = parseDatasetDefinition(
+          JSON.parse(decodeDatasetSource(first.files[0]!.bytes)),
+          {
+            descriptorPath: input.descriptorPath,
+          },
+        );
         const paths = [input.descriptorPath, definition.schemaPath, definition.operationsPath];
-        if (new Set(paths).size !== 3 || paths.some((path) => !allowed(path)))
+        if (new Set(paths).size !== 3 || paths.some((path) => !isShareablePath(path)))
           throw new Error("Collection source paths must stay inside this workspace.");
         const captured = await capture(paths);
         const descriptor = captured.files.find((file) => file.path === input.descriptorPath);
         if (descriptor?.sha256 !== first.files[0]!.sha256)
           throw new Error("The Collection definition changed. Prepare it again.");
-        const schemaSql = decode(
+        const schemaSql = decodeDatasetSource(
           captured.files.find((file) => file.path === definition.schemaPath)!.bytes,
         );
         const { datasetId } = definition;
@@ -1363,7 +1361,7 @@ export async function createLocalDatasetHost(options: LocalDatasetHostOptions) {
           {
             definition,
             schemaSql,
-            operationSource: decode(
+            operationSource: decodeDatasetSource(
               captured.files.find((file) => file.path === definition.operationsPath)!.bytes,
             ),
           },
