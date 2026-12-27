@@ -68,6 +68,18 @@ function checkContiguous(before: string | undefined, after: string | undefined, 
   expect(buildUnifiedDiffLines(actual)).toEqual(buildUnifiedDiffLines(expected));
 }
 
+it("keeps a long line and empty lines intact across mixed terminators", () => {
+  const long = "x".repeat(1_000_000);
+  expect(splitDiffLines("first\r\n" + long + "\r\r\n\nlast\r\n\r")).toEqual([
+    "first",
+    long,
+    "",
+    "",
+    "last",
+    "",
+  ]);
+});
+
 it("matches full line arrays for creation and deletion, including empty final lines", () => {
   for (const eol of ["\n", "\r", "\r\n"]) {
     for (const tail of ["", eol, eol + eol, "\r\r\n\n"]) {
@@ -90,7 +102,7 @@ it("matches both edges of a degraded edit across batches and mixed endings", () 
   expect(computeTextDiff(before, mixed(rows)).note).toBe(
     "Only line endings or the final newline changed",
   );
-  for (const i of [0, 511, 512, 513, 1024, 1536]) {
+  for (const i of [0, 255, 256, 257, 511, 512, 513, 1024, 1536]) {
     const edited = rows.with(i, rows[i].replace("pending", "shipped"));
     for (const after of [
       edited.join("\r\n") + "\r\n\r\n",

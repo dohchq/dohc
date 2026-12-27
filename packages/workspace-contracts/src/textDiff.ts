@@ -63,9 +63,9 @@ function fitsLcsBudget(before: LineIndex, after: LineIndex): boolean {
 }
 
 export function splitDiffLines(text: string): string[] {
-  const normalized = text.includes("\r") ? text.replace(/\r\n?/g, "\n") : text;
-  if (normalized.length === 0) return [];
-  const lines = normalized.split("\n");
+  if (text.length === 0) return [];
+  // Match terminators directly to avoid copying long lines during normalization.
+  const lines = text.includes("\r") ? text.split(/\r\n?|\n/) : text.split("\n");
   if (lines[lines.length - 1] === "") lines.pop();
   return lines;
 }
@@ -79,9 +79,9 @@ type LineDiff = {
   degraded: boolean;
 };
 
-// One offset per batch lets us locate either edge of a 600,000-line
-// comparison with about 1,200 offsets per side.
-const LINE_BATCH = 512;
+// A smaller batch reduces the work around a single edit. At 256 lines,
+// a 600,000-line comparison still needs only about 2,350 offsets per side.
+const LINE_BATCH = 256;
 
 type LineIndex = ReturnType<typeof indexLines>;
 
@@ -132,12 +132,10 @@ function matchingLines(before: LineIndex, after: LineIndex, edge: "start" | "end
     // Start at the partial last batch to keep subsequent reads aligned.
     const partial = fromEnd ? (before.count - matched) % LINE_BATCH : 0;
     const size = Math.min(partial || LINE_BATCH, limit - matched);
-    function batch(source: LineIndex) {
-      const start = fromEnd ? source.count - matched - size : matched;
-      return source.slice(start, start + size);
-    }
-    const left = batch(before);
-    const right = batch(after);
+    const leftStart = fromEnd ? before.count - matched - size : matched;
+    const rightStart = fromEnd ? after.count - matched - size : matched;
+    const left = before.slice(leftStart, leftStart + size);
+    const right = after.slice(rightStart, rightStart + size);
     if (left !== right) {
       const a = splitDiffLines(left);
       const b = splitDiffLines(right);
