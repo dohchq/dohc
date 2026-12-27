@@ -1,19 +1,7 @@
 import { bytesToBase64 } from "./base64";
+import { isExcalidrawAssetMimeType } from "@dohc/excalidraw-scene";
 import type { BinaryFileData } from "@excalidraw/excalidraw/types";
 import type { ArtifactAssetDescriptor } from "@dohc/workspace-engine-client";
-
-const EXCALIDRAW_ASSET_MIME_TYPES = new Set<BinaryFileData["mimeType"]>([
-  "image/svg+xml",
-  "image/png",
-  "image/jpeg",
-  "image/gif",
-  "image/webp",
-  "image/bmp",
-  "image/x-icon",
-  "image/avif",
-  "image/jfif",
-  "application/octet-stream",
-]);
 
 export function sameArtifactAssetDescriptor(
   left: ArtifactAssetDescriptor,
@@ -38,10 +26,8 @@ export function binaryFileDataFromArtifact(
   },
 ): BinaryFileData | null {
   if (!sameArtifactAssetDescriptor(loaded.descriptor, expected)) return null;
-  if (!EXCALIDRAW_ASSET_MIME_TYPES.has(expected.mimeType as BinaryFileData["mimeType"])) {
-    return null;
-  }
-  const mimeType = expected.mimeType as BinaryFileData["mimeType"];
+  const { mimeType } = expected;
+  if (!isExcalidrawAssetMimeType(mimeType)) return null;
   return {
     id: expected.id as BinaryFileData["id"],
     mimeType,

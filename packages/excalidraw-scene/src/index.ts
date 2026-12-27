@@ -30,6 +30,26 @@ export interface SceneAsset extends JsonObject {
   version?: number;
 }
 
+const ASSET_MIME_TYPES = [
+  "image/svg+xml",
+  "image/png",
+  "image/jpeg",
+  "image/gif",
+  "image/webp",
+  "image/bmp",
+  "image/x-icon",
+  "image/avif",
+  "image/jfif",
+  "application/octet-stream",
+] as const;
+const ASSET_MIME_TYPE_SET: ReadonlySet<string> = new Set(ASSET_MIME_TYPES);
+
+export function isExcalidrawAssetMimeType(
+  value: string,
+): value is (typeof ASSET_MIME_TYPES)[number] {
+  return ASSET_MIME_TYPE_SET.has(value);
+}
+
 export interface FoldedScene {
   elements: ElementSnapshot[];
   appState: JsonObject;
