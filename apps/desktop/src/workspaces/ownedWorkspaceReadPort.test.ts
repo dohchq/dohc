@@ -26,6 +26,54 @@ function shareId(target: ShareViewFilesTarget): string {
 }
 
 describe("createOwnedWorkspaceReadPort", () => {
+  it("filters failed subtrees and exact held spellings from lookups and search", async () => {
+    const paths = [
+      "local.md",
+      "team",
+      "team/drop",
+      "team/drop/sub/file.md",
+      "team/dropbox/file.md",
+      "team/Drop/file.md",
+      "other/deep/drop/file.md",
+      "healthy/Held.md",
+      "healthy/held.md",
+    ];
+    const visible = [
+      "local.md",
+      "team",
+      "team/dropbox/file.md",
+      ...(process.platform === "win32" ? [] : ["team/Drop/file.md"]),
+      "healthy/held.md",
+    ];
+    const listing = (entries: string[]) => ({
+      files: entries.map((path) => ({ path, kind: "file" as const })),
+      folders: entries,
+    });
+    const lookupFiles = vi.fn(async () => listing(paths));
+    const port = createOwnedWorkspaceReadPort({
+      hasShareState: true,
+      searchSources: [
+        { target: shareTarget(DAMAGED_SHARE_ID), prefix: "team/drop" },
+        { target: shareTarget(HEALTHY_SHARE_ID), prefix: "healthy" },
+        { target: shareTarget("other"), prefix: "other/deep/drop" },
+      ],
+      repairProjection: async (target) => {
+        if (shareId(target) !== HEALTHY_SHARE_ID) throw new Error("unavailable");
+        return new Set(["Held.md"]);
+      },
+      listFiles: async () => listing(paths),
+      lookupFiles,
+    });
+
+    const lookup = await port.prepareLookup();
+    expect(await lookup.lookupFiles(paths)).toEqual(listing(visible));
+    expect(lookupFiles).toHaveBeenCalledWith(visible);
+    const search = await port.prepareSearch();
+    expect(search.listing).toEqual(listing(visible));
+    expect(search.allowPath("team/drop/sub/file.md")).toBe(false);
+    expect(search.allowPath("healthy/Held.md")).toBe(process.platform === "win32");
+  });
+
   it("keeps ordinary and healthy search results when another mount is damaged", async () => {
     const root = await createTestScratch("dohc-owned-search-");
     await mkdir(join(root, "notes"), { recursive: true });

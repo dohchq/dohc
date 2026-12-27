@@ -41,17 +41,21 @@ export interface OwnedWorkspaceReadPort {
   prepareSearch(): Promise<OwnedWorkspaceSearchView>;
 }
 
-function isAtOrBelowPrefix(path: string, prefix: string): boolean {
-  const comparedPath = workspacePathKey(path);
-  const comparedPrefix = workspacePathKey(prefix);
-  return comparedPath === comparedPrefix || comparedPath.startsWith(`${comparedPrefix}/`);
+function matchesFailedPrefix(path: string, failedPrefixes: ReadonlySet<string>): boolean {
+  if (failedPrefixes.size === 0) return false;
+  const key = workspacePathKey(path);
+  if (failedPrefixes.has(key)) return true;
+  for (let slash = key.indexOf("/"); slash !== -1; slash = key.indexOf("/", slash + 1)) {
+    if (failedPrefixes.has(key.slice(0, slash))) return true;
+  }
+  return false;
 }
 
 export function createOwnedWorkspaceReadPort(
   input: OwnedWorkspaceReadPortInput,
 ): OwnedWorkspaceReadPort {
   async function prepareLookup(): Promise<OwnedWorkspaceLookup> {
-    const failedPrefixes: string[] = [];
+    const failedPrefixes = new Set<string>();
     // Exact paths: on a disk that ignores case, a held spelling shares its
     // file with another spelling, which stays readable.
     const held = new Set<string>();
@@ -62,12 +66,11 @@ export function createOwnedWorkspaceReadPort(
         }
       } catch (error) {
         if (source.prefix === undefined) throw error;
-        failedPrefixes.push(source.prefix);
+        failedPrefixes.add(workspacePathKey(source.prefix));
         input.onSearchSourceFailure?.(source, error);
       }
     }
-    const allowed = (path: string) =>
-      !held.has(path) && !failedPrefixes.some((prefix) => isAtOrBelowPrefix(path, prefix));
+    const allowed = (path: string) => !held.has(path) && !matchesFailedPrefix(path, failedPrefixes);
     const visible = (listed: WorkspacePathListing): WorkspacePathListing => ({
       files: listed.files.filter((file) => allowed(file.path)),
       folders: (listed.folders ?? []).filter(allowed),
