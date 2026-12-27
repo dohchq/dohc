@@ -60,6 +60,33 @@ it("preserves the grace boundary and returns sorted actual deletions across chun
   });
 });
 
+it("ignores null proposal hashes and pins from other workspaces during discovery", async () => {
+  const f = await fixture();
+  f.put(hash);
+  f.put(orphan);
+  f.storage.workspaces.claim({ workspaceId: "other", ownerUserId: "owner", createdAtMs: 1 });
+  f.db.exec(`INSERT INTO sync_relay_shares
+    (share_id, workspace_id, granter_user_id, selector_json, created_at_ms)
+    VALUES ('s', 'w', 'owner', '{}', 1), ('other', 'other', 'owner', '{}', 1);
+    INSERT INTO sync_relay_share_proposals
+    (proposal_id, share_id, workspace_id, proposed_by_user_id, version_id, submit_id, state, created_at_ms)
+    VALUES ('p', 's', 'w', 'reader', 'main', 'submit', 'open', 1),
+           ('q', 'other', 'other', 'reader', 'main', 'submit', 'open', 1)`);
+  f.db
+    .prepare(`INSERT INTO sync_relay_share_proposal_ops
+    (proposal_id, op_index, operation, after_blob_sha256, recorded_at_ms)
+    VALUES ('p', 0, 'delete', NULL, 1), ('p', 1, 'write', ?, 1),
+           ('p', 2, 'write', ?, 1), ('q', 0, 'write', ?, 1)`)
+    .run(hash, hash, orphan);
+
+  const collect = () => f.storage.collectUnreferencedBlobs("w", { nowMs: 1_000 });
+  expect((await collect()).removedSha256s).toEqual([orphan]);
+  // With only the pinned blob left, discovery should skip the write transaction.
+  const tx = vi.spyOn(f.storage as StorageContext, "tx");
+  expect((await collect()).removedSha256s).toEqual([]);
+  expect(tx).not.toHaveBeenCalled();
+});
+
 it.each(["direct", "bulk"])("rechecks late references on %s deletion", async (mode) => {
   const f = await fixture();
   if (mode === "bulk") addRetainedInventory(f);
