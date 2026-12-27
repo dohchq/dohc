@@ -5,7 +5,7 @@ import type { EngineClient } from "@dohc/workspace-engine-client/daemon";
 import { parseHostEpoch } from "@dohc/live-session-contract/host-control";
 import type { LiveObjectBinding } from "@dohc/live-session-contract/live-object-binding";
 import { automationRecordDelivery } from "./automationRecordDelivery";
-import type { NamedFrameHostSession, NamedFrameSubmissionResult } from "./namedLiveFrameSession";
+import type { NamedFrameHostSession } from "./namedLiveFrameSession";
 
 afterEach(() => vi.restoreAllMocks());
 const binding: LiveObjectBinding = {
@@ -18,49 +18,29 @@ const binding: LiveObjectBinding = {
   restoreFenceGeneration: 0,
 };
 
-function fixture(count = 1, automationDeclaration?: AutomationDeclaration) {
-  let head = 0,
-    cursor = 0;
-  const entries = Array.from({ length: count }, (_, index) => ({
-    sequence: index + 1,
-    appendKey: `key-${index}`,
-    deliveryId: `delivery-${index}`,
+function fixture(automationDeclaration?: AutomationDeclaration) {
+  let refused = false;
+  const entry = {
+    sequence: 1,
+    appendKey: "key-0",
+    deliveryId: "delivery-0",
     updateDigest: "b".repeat(64),
-    update: Uint8Array.of(1, index),
+    update: Uint8Array.of(1, 0),
     byteLength: 2,
     createdAtMs: 1,
     ...(automationDeclaration ? { automationDeclaration } : {}),
-  }));
-  const descriptor = {
-    binding,
-    relayDatabaseNamespace: "relay",
-    revision: 1,
-    acceptedCursor: 0,
-    nativeHeadSequence: 0,
-    nativeUnsettled: false,
-    outboxId: "outbox",
-    pendingBytes: count * 2,
-    state: "active",
   };
   const client = {
     sendRequest: vi.fn(async () => ({ id: 1, result: { claim: null } })),
-    ownerYDocPrepareEnrollment: vi.fn(async () => ({ status: "observed", draft: descriptor })),
-    ownerYDocListDrafts: vi.fn(async () => ({ drafts: [], next: null })),
-    ownerYDocReadState: vi.fn(async () => ({
-      revision: cursor + 1,
-      acceptedCursor: cursor,
-      nativeHeadSequence: cursor,
+    ownerYDocPrepareEnrollment: async () => ({ status: "observed", draft: { outboxId: "outbox" } }),
+    ownerYDocReadState: async () => ({
+      revision: 1,
+      acceptedCursor: 0,
+      nativeHeadSequence: 0,
       stateVector: Uint8Array.of(0),
-    })),
-    ownerYDocApplyInitialSync: vi.fn(),
-    ownerYDocEnroll: vi.fn(),
-    ownerYDocApplyAcceptedFrame: vi.fn(async (_request, input: { journalCursor: number }) => {
-      cursor = input.journalCursor;
-      return { revision: cursor + 1, acceptedCursor: cursor, nativeHeadSequence: cursor };
     }),
-    ownerYDocIsReceiptApplied: vi.fn(async () => true),
     ownerYDocRefuseEntry: vi.fn(async () => {
-      head++;
+      refused = true;
     }),
   };
   vi.spyOn(OwnerYDocOutbox.prototype, "readHead").mockImplementation(async () => ({
@@ -69,23 +49,16 @@ function fixture(count = 1, automationDeclaration?: AutomationDeclaration) {
     baseUpdateDigest: binding.lineageClaimId,
     baseUpdate: Uint8Array.of(0, 0),
     state: "active",
-    pendingBytes: (count - head) * 2,
+    pendingBytes: refused ? 0 : entry.byteLength,
     oldestEntryAtMs: 1,
     quarantineReason: null,
     observedBinding: null,
     retryDeliveryId: null,
-    entry: entries[head] ?? null,
+    entry: refused ? null : entry,
   }));
   const acknowledge = vi
     .spyOn(OwnerYDocOutbox.prototype, "acknowledge")
-    .mockImplementation(async () => {
-      head++;
-      return {
-        acknowledged: 1,
-        pendingBytes: (count - head) * 2,
-        oldestEntryAtMs: head === count ? null : 1,
-      };
-    });
+    .mockRejectedValue(new Error("Unexpected acknowledgement"));
   const quarantine = vi.spyOn(OwnerYDocOutbox.prototype, "quarantine").mockResolvedValue();
   const sync = {
     binding,
@@ -93,10 +66,7 @@ function fixture(count = 1, automationDeclaration?: AutomationDeclaration) {
     missingStateUpdate: Uint8Array.of(0, 0),
     appliedThroughJournalCursor: 0,
     close: vi.fn(),
-    nextApplied: vi.fn(async () => ({
-      value: { journalCursor: cursor + 1, updateBytes: Uint8Array.of(1, 1) },
-      release: vi.fn(),
-    })),
+    nextApplied: vi.fn(),
   };
   const host: NamedFrameHostSession = {
     hostEpoch: parseHostEpoch(1),
@@ -104,45 +74,27 @@ function fixture(count = 1, automationDeclaration?: AutomationDeclaration) {
     assertCurrent: vi.fn(),
     openSync: vi.fn(async () => sync),
     close: vi.fn(),
-    submit: vi.fn(async (input): Promise<NamedFrameSubmissionResult> => ({
-      result: "success",
-      ack: {
-        ...input,
-        journalCursor: cursor + 1,
-        acceptingHostEpoch: parseHostEpoch(1),
-        localYDocSequence: cursor + 1,
-        applicationReplayed: false,
-      },
-    })),
-  };
-  const capture = vi.fn(async () => host);
-  let recordChain: Promise<unknown> = Promise.resolve();
-  const replica = {
-    client: client as unknown as EngineClient,
-    workspace: "handle",
-    workspaceId: binding.workspaceId,
-    nextRequestId: () => 1,
-    ownerUserId: "owner",
-    signal: new AbortController().signal,
-    withRecordWork<T>(work: () => Promise<T>): Promise<T> {
-      const run = recordChain.then(work);
-      recordChain = run.catch(() => undefined);
-      return run;
-    },
+    submit: vi.fn(),
   };
   const delivery = automationRecordDelivery({
-    replica,
+    replica: {
+      client: client as unknown as EngineClient,
+      workspace: "handle",
+      workspaceId: binding.workspaceId,
+      nextRequestId: () => 1,
+    },
     namespace: "relay",
     ownerUserId: "owner",
-    capture,
+    capture: async () => host,
   });
-  return { replica, client, capture, host, sync, acknowledge, quarantine, delivery };
+  return { client, host, acknowledge, quarantine, delivery };
 }
 
 it("terminally refuses a press whose authority ended, without quarantining other presses", async () => {
   const f = fixture();
   vi.mocked(f.host.submit).mockResolvedValue({ result: "refused", reason: "authority-refused" });
   await f.delivery.drain(binding, new AbortController().signal);
+  expect(f.host.submit).toHaveBeenCalledTimes(1);
   expect(f.client.ownerYDocRefuseEntry).toHaveBeenCalledWith(
     expect.anything(),
     {
@@ -167,7 +119,7 @@ it("retires an unbound recipient chain instead of submitting it with owner autho
       run: { claimId: "chained", automationName: "Chain" },
     },
   };
-  const f = fixture(1, declaration);
+  const f = fixture(declaration);
   await f.delivery.drain(binding, new AbortController().signal);
   expect(f.host.submit).not.toHaveBeenCalled();
   expect(f.client.ownerYDocRefuseEntry).toHaveBeenCalledWith(
