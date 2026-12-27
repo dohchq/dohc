@@ -8,30 +8,29 @@ use dohc_engine_collab::{ContentKind, DocKey, Regime, Ydoc, durable};
 use dohc_engine_runtime::actor::{ActorLiveApplicationHandle, ActorLiveApplicationOwner};
 use dohc_engine_runtime::{ActorHandle, RuntimeError, WorkspaceSupervisor};
 use dohc_engine_storage::{
-    EngineStore, FaultAction, FaultInjector, FaultPoint, NoFaults, StorageError, hex_sha256,
-    put_binary_blob_with_sha,
+    EngineStore, FaultPoint, NoFaults, StorageError, hex_sha256, put_binary_blob_with_sha,
 };
-use dohc_engine_testkit::{ScratchDir, engine_db_path};
+use dohc_engine_testkit::{ScratchDir, ScriptedFaults, engine_db_path};
 use std::path::PathBuf;
 use std::sync::Arc;
 
-fn binding(object: &str) -> LiveObjectBinding {
+fn binding() -> LiveObjectBinding {
     LiveObjectBinding {
         workspace_id: "workspace".into(),
         main_version_id: "main".into(),
-        object_id: object.into(),
+        object_id: "one".into(),
         lineage_claim_id: hex_sha256(&Ydoc::wire().encode_full_state()),
-        current_path: format!("{object}.md"),
-        selector_paths: vec![format!("{object}.md")],
+        current_path: "one.md".into(),
+        selector_paths: vec!["one.md".into()],
         restore_fence_generation: 7,
     }
 }
-fn coordinate(connection: &str) -> ApplicationHostCoordinate {
+fn coordinate() -> ApplicationHostCoordinate {
     ApplicationHostCoordinate {
         host_id: "host".into(),
         host_epoch: 2,
         instance_id: "instance".into(),
-        connection_id: connection.into(),
+        connection_id: "connection".into(),
     }
 }
 fn fixture() -> (ScratchDir, PathBuf, WorkspaceSupervisor, ActorHandle) {
@@ -41,27 +40,49 @@ fn fixture() -> (ScratchDir, PathBuf, WorkspaceSupervisor, ActorHandle) {
     dohc_engine_domain::VersionedTextStore::new(&mut store)
         .ensure_main_version("workspace", "main", 0, &NoFaults)
         .unwrap();
-    for object in ["one", "two"] {
-        store.write_with(&NoFaults, |tx| {
-            tx.execute("INSERT INTO file_objects (workspace_id,object_id,created_at_ms) VALUES ('workspace',?1,0)", [object]).unwrap();
+    let binding = binding();
+    store
+        .write_with(&NoFaults, |tx| {
+            tx.execute(
+                "INSERT INTO file_objects (workspace_id,object_id,created_at_ms)
+                 VALUES ('workspace',?1,0)",
+                [&binding.object_id],
+            )
+            .unwrap();
             Ok::<_, StorageError>(())
-        }).unwrap();
-        let key = DocKey::new("workspace", "main", object).unwrap();
-        durable::ensure_marker(
-            &mut store,
-            &key,
-            ContentKind::Plaintext,
-            Regime::Replicated,
-            &NoFaults,
-            0,
-        )
+        })
         .unwrap();
-        store.write_with(&NoFaults, |tx| {
-            put_binary_blob_with_sha(tx, &Ydoc::wire().encode_full_state(), &binding(object).lineage_claim_id).unwrap();
-            tx.execute("UPDATE ydoc_docs SET lineage_claim_status='exact',lineage_claim_id=?1,path=?2 WHERE object_id=?3", rusqlite::params![binding(object).lineage_claim_id,binding(object).current_path,object]).unwrap();
+    let key = DocKey::new("workspace", "main", &binding.object_id).unwrap();
+    durable::ensure_marker(
+        &mut store,
+        &key,
+        ContentKind::Plaintext,
+        Regime::Replicated,
+        &NoFaults,
+        0,
+    )
+    .unwrap();
+    store
+        .write_with(&NoFaults, |tx| {
+            put_binary_blob_with_sha(
+                tx,
+                &Ydoc::wire().encode_full_state(),
+                &binding.lineage_claim_id,
+            )
+            .unwrap();
+            tx.execute(
+                "UPDATE ydoc_docs SET lineage_claim_status='exact',lineage_claim_id=?1,path=?2
+                 WHERE object_id=?3",
+                rusqlite::params![
+                    binding.lineage_claim_id,
+                    binding.current_path,
+                    binding.object_id
+                ],
+            )
+            .unwrap();
             Ok::<_, StorageError>(())
-        }).unwrap();
-    }
+        })
+        .unwrap();
     drop(store);
     let supervisor = WorkspaceSupervisor::new();
     let actor = supervisor.open(&db, 1).unwrap().actor;
@@ -75,12 +96,12 @@ async fn registered(
         .await
         .unwrap();
     let handle = owner
-        .register("relay-A".into(), coordinate("connection"), binding("one"))
+        .register("relay-A".into(), coordinate(), binding())
         .await
         .unwrap();
     (owner, handle)
 }
-fn event(delivery: &str, cursor: i64, object: &str, bytes: Vec<u8>) -> AdmittedLiveUpdate {
+fn event(delivery: &str, cursor: i64, bytes: Vec<u8>) -> AdmittedLiveUpdate {
     AdmittedLiveUpdate {
         metadata: AdmittedLiveUpdateMetadata {
             accepted: RelayAcceptedLiveUpdate {
@@ -90,7 +111,7 @@ fn event(delivery: &str, cursor: i64, object: &str, bytes: Vec<u8>) -> AdmittedL
                     journal_cursor: cursor,
                     accepting_host_epoch: 1,
                 },
-                binding: binding(object),
+                binding: binding(),
                 authority: ServerDerivedLiveUpdateAuthority::Owner {
                     principal_id: "person".into(),
                 },
@@ -111,17 +132,6 @@ fn ack(
     match result {
         ApplicationResult::Applied(value, _) => value,
         other => panic!("expected ACK: {other:?}"),
-    }
-}
-struct Crash(FaultPoint);
-
-impl FaultInjector for Crash {
-    fn poll(&self, point: FaultPoint) -> FaultAction {
-        if point == self.0 {
-            FaultAction::Crash
-        } else {
-            FaultAction::Continue
-        }
     }
 }
 
@@ -158,7 +168,7 @@ async fn dependencies_and_commit_crashes_recover_through_the_real_actor() {
                 actor
             };
             let (_owner, handle) = registered(&actor).await;
-            let update = event("dependent", 2, "one", dependent);
+            let update = event("dependent", 2, dependent);
             assert_eq!(
                 handle
                     .apply(update.clone(), Arc::new(NoFaults), 100_000_000)
@@ -167,23 +177,17 @@ async fn dependencies_and_commit_crashes_recover_through_the_real_actor() {
                 ApplicationResult::Pending(ApplicationPending::DependenciesUnresolved)
             );
             ack(handle
-                .apply(
-                    event("first", 1, "one", first),
-                    Arc::new(NoFaults),
-                    100_000_000,
-                )
+                .apply(event("first", 1, first), Arc::new(NoFaults), 100_000_000)
                 .await
                 .unwrap());
+            let crash = ScriptedFaults::crash_at(FaultPoint::StorageAfterCommitBeforeAck);
             assert!(matches!(
                 handle
-                    .apply(
-                        update.clone(),
-                        Arc::new(Crash(FaultPoint::StorageAfterCommitBeforeAck)),
-                        100_000_000
-                    )
+                    .apply(update.clone(), crash.clone(), 100_000_000)
                     .await,
                 Err(RuntimeError::LiveApplication(ApplicationError::Interrupted))
             ));
+            assert!(crash.fired());
             let restarted = supervisor.restart(&db, 5).unwrap();
             let (_new_owner, new) = registered(&restarted).await;
             assert!(matches!(

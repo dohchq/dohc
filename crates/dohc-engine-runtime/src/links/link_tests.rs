@@ -3,51 +3,6 @@ use dohc_engine_domain::{DomainError, VersionedTextStore, WriteText};
 use dohc_engine_testkit::{ScratchDir, engine_db_path};
 use std::path::Path;
 
-thread_local! {
-    static WAL_THRESHOLD: std::cell::Cell<i32> = const { std::cell::Cell::new(0) };
-    static WAL_CHECKPOINT_RAN: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
-}
-
-pub(super) fn observe_checkpoints(store: &mut EngineStore) {
-    store
-        .read_with(|c| {
-            let threshold: i32 = c.query_row("PRAGMA wal_autocheckpoint", [], |r| r.get(0))?;
-            WAL_THRESHOLD.set(threshold);
-            Ok::<_, rusqlite::Error>(())
-        })
-        .unwrap();
-    store
-        .hooks_with(|c| {
-            // Match sqlite3WalDefaultHook: same threshold, passive checkpoint,
-            // and ignored checkpoint errors. This hook exists only in tests.
-            c.wal_hook(Some(
-                |wal: &mut rusqlite::hooks::Wal, frames: std::ffi::c_int| {
-                    let threshold = WAL_THRESHOLD.get();
-                    if threshold > 0 && frames >= threshold {
-                        WAL_CHECKPOINT_RAN.set(true);
-                        let _ = wal.checkpoint();
-                    }
-                    Ok(())
-                },
-            ))
-        })
-        .unwrap();
-}
-
-pub(super) fn begin_tick_measurement() {
-    WAL_CHECKPOINT_RAN.set(false);
-}
-
-pub(super) fn report_slow_tick(duration: Duration, phase: &str) {
-    if duration > ACTOR_SLICE_BUDGET {
-        eprintln!(
-            "slow links tick: phase={phase} actor_us={} wal_checkpoint_ran={}",
-            duration.as_micros(),
-            WAL_CHECKPOINT_RAN.get()
-        );
-    }
-}
-
 fn open(path: &Path) -> EngineStore {
     EngineStore::open_for_actor(path, 1, None, None).unwrap()
 }
@@ -185,7 +140,6 @@ fn writable_actor_drains_mount_store_and_read_only_actor_leaves_queue() {
         .enable_all()
         .build()
         .unwrap();
-    let settled = Instant::now();
     runtime
         .block_on(actor.versioned_text_write(
             WriteText {
@@ -211,11 +165,6 @@ fn writable_actor_drains_mount_store_and_read_only_actor_leaves_queue() {
         assert!(Instant::now() < deadline, "idle actor drain deadline");
         std::thread::yield_now();
     }
-    eprintln!(
-        "after-idle settle-to-index: {} ms; whole-tick metrics: {:?}",
-        settled.elapsed().as_millis(),
-        actor.link_drain_metrics()
-    );
     assert_eq!(certified_literals(&observer), vec!["changed"]);
     drop(observer);
     supervisor.close(&db).unwrap();
