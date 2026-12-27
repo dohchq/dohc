@@ -198,15 +198,18 @@ impl ChatChannelKind {
             ChatChannelKind::Agent => "agent",
         }
     }
-    fn from_db(raw: &str) -> Result<Self, DomainError> {
+    pub fn parse(raw: &str) -> Option<Self> {
         match raw {
-            "channel" => Ok(ChatChannelKind::Channel),
-            "dm" => Ok(ChatChannelKind::Dm),
-            "agent" => Ok(ChatChannelKind::Agent),
-            _ => Err(DomainError::StateCorrupt {
-                reason: "chat channel has an unknown kind",
-            }),
+            "channel" => Some(Self::Channel),
+            "dm" => Some(Self::Dm),
+            "agent" => Some(Self::Agent),
+            _ => None,
         }
+    }
+    fn from_db(raw: &str) -> Result<Self, DomainError> {
+        Self::parse(raw).ok_or(DomainError::StateCorrupt {
+            reason: "chat channel has an unknown kind",
+        })
     }
 }
 
@@ -724,16 +727,19 @@ impl FollowTargetKind {
             FollowTargetKind::Thread => "thread",
         }
     }
-    fn from_db(raw: &str) -> Result<Self, DomainError> {
+    pub fn parse(raw: &str) -> Option<Self> {
         match raw {
-            "person" => Ok(FollowTargetKind::Person),
-            "agent" => Ok(FollowTargetKind::Agent),
-            "channel" => Ok(FollowTargetKind::Channel),
-            "thread" => Ok(FollowTargetKind::Thread),
-            _ => Err(DomainError::StateCorrupt {
-                reason: "chat follow has an unknown target kind",
-            }),
+            "person" => Some(Self::Person),
+            "agent" => Some(Self::Agent),
+            "channel" => Some(Self::Channel),
+            "thread" => Some(Self::Thread),
+            _ => None,
         }
+    }
+    fn from_db(raw: &str) -> Result<Self, DomainError> {
+        Self::parse(raw).ok_or(DomainError::StateCorrupt {
+            reason: "chat follow has an unknown target kind",
+        })
     }
 }
 
@@ -745,7 +751,7 @@ pub enum FollowState {
 }
 
 impl FollowState {
-    fn as_str(self) -> &'static str {
+    pub fn as_str(self) -> &'static str {
         match self {
             FollowState::Following => "following",
             FollowState::Unfollowed => "unfollowed",

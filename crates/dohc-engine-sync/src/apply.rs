@@ -1214,16 +1214,9 @@ fn apply_channel(
             reason: "chat channel name has no usable slug",
         });
     }
-    if !matches!(payload.kind.as_str(), "channel" | "dm" | "agent") {
-        return Err(SyncError::InvalidInput {
-            reason: "chat channel kind is invalid",
-        });
-    }
-    let kind = match payload.kind.as_str() {
-        "channel" => ChatChannelKind::Channel,
-        "dm" => ChatChannelKind::Dm,
-        _ => ChatChannelKind::Agent,
-    };
+    let kind = ChatChannelKind::parse(&payload.kind).ok_or(SyncError::InvalidInput {
+        reason: "chat channel kind is invalid",
+    })?;
     let channel_type = match payload.channel_type.as_deref() {
         None => ChatChannelType::default(),
         Some(raw) => ChatChannelType::parse(raw).ok_or(SyncError::InvalidInput {
@@ -2588,17 +2581,9 @@ fn apply_follow(
     op: &ReplicationEnvelope,
     p: FollowSet,
 ) -> Result<(), SyncError> {
-    let target_kind = match p.target_kind.as_str() {
-        "person" => FollowTargetKind::Person,
-        "agent" => FollowTargetKind::Agent,
-        "channel" => FollowTargetKind::Channel,
-        "thread" => FollowTargetKind::Thread,
-        _ => {
-            return Err(SyncError::InvalidInput {
-                reason: "chat follow payload is invalid",
-            });
-        }
-    };
+    let target_kind = FollowTargetKind::parse(&p.target_kind).ok_or(SyncError::InvalidInput {
+        reason: "chat follow payload is invalid",
+    })?;
     if !matches!(p.state.as_str(), "following" | "unfollowed")
         || !is_persisted_safe_integer(p.at_ms)
     {

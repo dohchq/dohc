@@ -43,19 +43,6 @@ struct ChatFollowListParams {
     cursor: Option<String>,
 }
 
-fn parse_follow_target_kind(raw: &str) -> Result<FollowTargetKind, WireError> {
-    match raw {
-        "person" => Ok(FollowTargetKind::Person),
-        "agent" => Ok(FollowTargetKind::Agent),
-        "channel" => Ok(FollowTargetKind::Channel),
-        "thread" => Ok(FollowTargetKind::Thread),
-        _ => Err(WireError::new(
-            ErrorCode::InvalidParams,
-            "unknown follow target kind",
-        )),
-    }
-}
-
 fn parse_follow_state(raw: &str) -> Result<FollowState, WireError> {
     match raw {
         "following" => Ok(FollowState::Following),
@@ -73,10 +60,7 @@ fn follow_json(workspace_id: &str, follow: &ChatFollow) -> Value {
         "ownerUserId": follow.owner_user_id,
         "targetKind": follow.target_kind.as_str(),
         "targetId": follow.target_id,
-        "state": match follow.state {
-            FollowState::Following => "following",
-            FollowState::Unfollowed => "unfollowed",
-        },
+        "state": follow.state.as_str(),
         "updatedAtMs": follow.updated_at_ms,
     })
 }
@@ -89,7 +73,9 @@ impl EngineService {
         params: Value,
     ) -> Result<Value, WireError> {
         let params: ChatFollowSetParams = parse(params)?;
-        let target_kind = parse_follow_target_kind(&params.target_kind)?;
+        let target_kind = FollowTargetKind::parse(&params.target_kind).ok_or_else(|| {
+            WireError::new(ErrorCode::InvalidParams, "unknown follow target kind")
+        })?;
         let state = parse_follow_state(&params.state)?;
         let open = self.open(handle.as_ref())?;
         let workspace_id = open.workspace_id.clone();
@@ -134,14 +120,14 @@ impl EngineService {
         let after = cursor
             .as_ref()
             .map(|cursor| {
-                let (kind, id) = cursor
+                cursor
                     .second
                     .split_once('\0')
                     .filter(|(_, id)| !id.is_empty())
-                    .ok_or_else(|| WireError::new(ErrorCode::InvalidParams, "invalid-cursor"))?;
-                let kind = parse_follow_target_kind(kind)
-                    .map_err(|_| WireError::new(ErrorCode::InvalidParams, "invalid-cursor"))?;
-                Ok::<_, WireError>((kind, id.to_owned()))
+                    .and_then(|(kind, id)| {
+                        FollowTargetKind::parse(kind).map(|kind| (kind, id.to_owned()))
+                    })
+                    .ok_or_else(|| WireError::new(ErrorCode::InvalidParams, "invalid-cursor"))
             })
             .transpose()?;
         let cancellation = OperationCancellation::new(ctx);

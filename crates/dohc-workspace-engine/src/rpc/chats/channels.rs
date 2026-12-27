@@ -61,18 +61,6 @@ struct ChatChannelIdParams {
     channel_id: String,
 }
 
-fn parse_channel_kind(raw: &str) -> Result<ChatChannelKind, WireError> {
-    match raw {
-        "channel" => Ok(ChatChannelKind::Channel),
-        "dm" => Ok(ChatChannelKind::Dm),
-        "agent" => Ok(ChatChannelKind::Agent),
-        _ => Err(WireError::new(
-            ErrorCode::InvalidParams,
-            "unknown chat channel kind",
-        )),
-    }
-}
-
 #[derive(Serialize)]
 #[serde(rename_all = "camelCase")]
 pub(super) struct ChannelWire<'a> {
@@ -142,7 +130,8 @@ impl EngineService {
         params: Value,
     ) -> Result<Value, WireError> {
         let params: ChatChannelCreateParams = parse(params)?;
-        let kind = parse_channel_kind(&params.kind)?;
+        let kind = ChatChannelKind::parse(&params.kind)
+            .ok_or_else(|| WireError::new(ErrorCode::InvalidParams, "unknown chat channel kind"))?;
         let channel_type = match params.channel_type.as_deref() {
             None => ChatChannelType::default(),
             Some(raw) => ChatChannelType::parse(raw).ok_or_else(|| {
