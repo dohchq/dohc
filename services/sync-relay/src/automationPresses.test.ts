@@ -17,7 +17,6 @@ import {
   sha256,
   testHandler,
   testStorage,
-  type HandlerOverrides,
 } from "./testing";
 
 afterEach(closeTestStorages);
@@ -36,26 +35,19 @@ interface Relay {
   grantId: string;
 }
 
-async function relay(
-  options: {
-    paths?: string[];
-    access?: "view" | "comment" | "edit";
-    overrides?: HandlerOverrides;
-  } = {},
-): Promise<Relay> {
+async function relay(): Promise<Relay> {
   clock = 10_000;
   const storage = await testStorage();
   let ids = 0;
   const h = testHandler(storage, {
     nowMs: () => clock,
     newId: () => `relay-id-${++ids}`,
-    ...options.overrides,
   });
   await claimWorkspace(h, OWNER, WORKSPACE);
   const shareId = await createShare(h, OWNER, WORKSPACE, {
     recipientUserId: RECIPIENT,
-    paths: options.paths ?? ["trip"],
-    access: options.access ?? "edit",
+    paths: ["trip"],
+    access: "edit",
   });
   const grantId = storage.listActiveShareGrantsForRecipient(shareId, RECIPIENT)[0]!.grantId;
   return { h, storage, shareId, grantId };
@@ -94,17 +86,10 @@ async function host(r: Relay, installId = "laptop"): Promise<void> {
   expect(response.status).toBe(200);
 }
 
-async function list(
-  r: Relay,
-  installId = "laptop",
-  as = OWNER,
-  waitMs?: number,
-): Promise<RelayAutomationPress[]> {
-  const query = new URLSearchParams({
-    installId,
-    ...(waitMs === undefined ? {} : { waitMs: String(waitMs) }),
-  });
-  const response = await r.h(request(as, `/sync/${WORKSPACE}/automation-presses?${query}`));
+async function list(r: Relay): Promise<RelayAutomationPress[]> {
+  const response = await r.h(
+    request(OWNER, `/sync/${WORKSPACE}/automation-presses?installId=laptop`),
+  );
   expect(response.status, await response.clone().text()).toBe(200);
   return ((await response.json()) as { presses: RelayAutomationPress[] }).presses;
 }
@@ -222,47 +207,32 @@ describe("relayed Button presses", () => {
   it("forwards authorized inspections, keeps unknown separate, and rechecks access before the answer", async () => {
     const r = await relay();
     await host(r);
-    const release = r.storage.parkButtonInspectionHost({
-      workspaceId: WORKSPACE,
-      ownerUserId: OWNER,
-      installId: "laptop",
-    });
-    const inspection = r.h(
-      request(
-        RECIPIENT,
-        `/sync/shares/${r.shareId}/automation-presses?inspect=true`,
-        jsonBody({
-          targets: [
-            {
-              automationId: "mark-packed",
-              collectionPath: "trip/packing",
-              definitionHash: HASH,
-            },
-          ],
-        }),
-      ),
-    );
-    await vi.waitFor(() =>
-      expect(
-        r.storage.listButtonInspections({
-          workspaceId: WORKSPACE,
-          ownerUserId: OWNER,
-          installId: "laptop",
-        }),
-      ).toHaveLength(1),
-    );
-    const [query] = r.storage.listButtonInspections({
-      workspaceId: WORKSPACE,
-      ownerUserId: OWNER,
-      installId: "laptop",
-    });
-    const scope = {
-      workspaceId: WORKSPACE,
-      ownerUserId: OWNER,
-      installId: "laptop",
-      generation: 1,
-      inspectionId: query!.inspectionId,
-    };
+    const hostScope = { workspaceId: WORKSPACE, ownerUserId: OWNER, installId: "laptop" };
+    const release = r.storage.parkButtonInspectionHost(hostScope);
+    async function inspect() {
+      const response = r.h(
+        request(
+          RECIPIENT,
+          `/sync/shares/${r.shareId}/automation-presses?inspect=true`,
+          jsonBody({
+            targets: [
+              {
+                automationId: "mark-packed",
+                collectionPath: "trip/packing",
+                definitionHash: HASH,
+              },
+            ],
+          }),
+        ),
+      );
+      await vi.waitFor(() => expect(r.storage.listButtonInspections(hostScope)).toHaveLength(1));
+      const [query] = r.storage.listButtonInspections(hostScope);
+      return {
+        response,
+        scope: { ...hostScope, generation: 1, inspectionId: query!.inspectionId },
+      };
+    }
+    const { response: inspection, scope } = await inspect();
     expect(r.storage.resolveButtonInspection(scope).userId).toBe(RECIPIENT);
     expect(() => r.storage.resolveButtonInspection({ ...scope, workspaceId: "forged" })).toThrow();
     await claimWorkspace(r.h, OWNER, "workspace-b");
@@ -284,48 +254,17 @@ describe("relayed Button presses", () => {
     r.storage.answerButtonInspection(scope, { kind: "unchecked", reason: "Host unavailable" });
     expect(await (await inspection).json()).toMatchObject({ inspections: [{ kind: "unchecked" }] });
     expect(() => r.storage.resolveButtonInspection(scope)).toThrow();
-    const next = r.h(
-      request(
-        RECIPIENT,
-        `/sync/shares/${r.shareId}/automation-presses?inspect=true`,
-        jsonBody({
-          targets: [
-            {
-              automationId: "mark-packed",
-              collectionPath: "trip/packing",
-              definitionHash: HASH,
-            },
-          ],
-        }),
-      ),
-    );
-    await vi.waitFor(() =>
-      expect(
-        r.storage.listButtonInspections({
-          workspaceId: WORKSPACE,
-          ownerUserId: OWNER,
-          installId: "laptop",
-        }),
-      ).toHaveLength(1),
-    );
-    const [pending] = r.storage.listButtonInspections({
-      workspaceId: WORKSPACE,
-      ownerUserId: OWNER,
-      installId: "laptop",
-    });
+    const next = await inspect();
     r.storage.revokeShare(r.shareId, ++clock);
     expect(() =>
-      r.storage.answerButtonInspection(
-        { ...scope, inspectionId: pending!.inspectionId },
-        {
-          kind: "ready",
-          automationId: AUTOMATION,
-          definitionHash: HASH,
-          irreversible: [{ name: "dataset/send", label: "Send" }],
-        },
-      ),
+      r.storage.answerButtonInspection(next.scope, {
+        kind: "ready",
+        automationId: AUTOMATION,
+        definitionHash: HASH,
+        irreversible: [{ name: "dataset/send", label: "Send" }],
+      }),
     ).toThrow();
-    const reply = await next;
+    const reply = await next.response;
     expect(await reply.json()).toMatchObject({ inspections: [{ kind: "denied" }] });
     release();
   });
