@@ -83,6 +83,33 @@ describe("phoneViews", () => {
 });
 
 describe("sortRecords", () => {
+  it("uses the current locale for titles and preserves the order of ties in both directions", () => {
+    const names = ["Task 10", "task 2", "Task 02", "Café", "CAFE", "Ä", "Z"];
+    const records = names.map((name) => record(name));
+    for (const ascending of [true, false]) {
+      const expected = [...names].sort((a, b) => {
+        const order = a.localeCompare(b, undefined, { numeric: true, sensitivity: "base" });
+        return ascending ? order : -order;
+      });
+      expect(titles(sortRecords(records, { field: null, ascending }))).toEqual(expected);
+    }
+  });
+
+  it("compares numbers by value and keeps empty fields last descending", () => {
+    const records = [
+      record("missing"),
+      record("low", { Score: -10 }),
+      record("high", { Score: -2 }),
+      record("empty", { Score: null }),
+    ];
+    expect(titles(sortRecords(records, { field: "Score", ascending: false }))).toEqual([
+      "high",
+      "low",
+      "missing",
+      "empty",
+    ]);
+  });
+
   it("orders missing and stored values like the desktop query, with text in code point order", () => {
     const records = [
       record("two", { Key: "item2" }),
