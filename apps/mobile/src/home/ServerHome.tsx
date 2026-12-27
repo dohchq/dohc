@@ -76,12 +76,12 @@ import { QuickCaptureSheet } from "./QuickCaptureSheet";
 import { useStartUpload } from "./UploadProvider";
 import {
   appGroups,
-  buildHomeTree,
   checkCollections,
   flattenHomeTree,
   homeItems,
   keepHomeItems,
   NO_HOME_ITEMS,
+  prepareHomeTree,
   revealedPages,
   withUnsent,
   type HomeItem,
@@ -358,10 +358,11 @@ function Files({
   );
   const { canvases, deleted } = useCanvasSession().home;
   const names = useMemo(() => canvasNames({ canvases, deleted }), [canvases, deleted]);
-  const homeTree = useMemo(
-    () => (state.value ? buildHomeTree(state.value, docCollectionPaths, names) : null),
-    [state.value, docCollectionPaths, names],
+  const treeForNames = useMemo(
+    () => (state.value ? prepareHomeTree(state.value, docCollectionPaths) : null),
+    [state.value, docCollectionPaths],
   );
+  const homeTree = useMemo(() => treeForNames?.(names), [treeForNames, names]);
   const rows = useMemo(
     () => (homeTree ? flattenHomeTree(homeTree, expanded, showAllOthers, showAllSketches) : null),
     [homeTree, expanded, showAllOthers, showAllSketches],

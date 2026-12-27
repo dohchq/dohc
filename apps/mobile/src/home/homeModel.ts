@@ -65,6 +65,7 @@ type Folder = {
 };
 
 type FolderRow = Extract<HomeRow, { kind: "folder" }>;
+type FileRow = Extract<HomeRow, { kind: "sketch" | "other" }>;
 
 /** A folder with its rows built once, so a folder toggle hands the same row objects back to Home's memoized rows. */
 type SortedFolder = {
@@ -143,12 +144,7 @@ export function revealedPages(rows: readonly HomeRow[], passed: Set<string>): st
   return fresh;
 }
 
-function sortFolder(
-  name: string,
-  folder: Folder,
-  depth: number,
-  names?: ReadonlyMap<string, string>,
-): SortedFolder {
+function sortFolder(name: string, folder: Folder, depth: number): SortedFolder {
   const closed: FolderRow = {
     kind: "folder",
     key: `folder:${folder.path}`,
@@ -162,10 +158,6 @@ function sortFolder(
     closed,
     opened: { ...closed, open: true },
     folders: [...folder.folders]
-      .map(
-        ([childName, child]) =>
-          [child.path === childName ? folderName(childName, names) : childName, child] as const,
-      )
       .sort(([a, x], [b, y]) => collator.compare(a, b) || collator.compare(x.path, y.path))
       .map(([childName, child]) => sortFolder(childName, child, depth + 1)),
     pages: folder.pages
@@ -212,12 +204,23 @@ export function ownedByCollection(
   };
 }
 
-/** Pre-builds and sorts Home's folder tree and file lists once per `files` change, so folder toggles do no sorting. */
-export function buildHomeTree(
+/** An unrelated canvas update can keep the whole tree, including any expanded rows. */
+function relabel<T>(rows: readonly T[], label: (row: T) => T): T[] | undefined {
+  let changed: T[] | undefined;
+  rows.forEach((row, index) => {
+    const next = label(row);
+    if (next === row) return;
+    changed ??= rows.slice();
+    changed[index] = next;
+  });
+  return changed;
+}
+
+/** Sort the files once per listing. Canvas titles arrive separately and can only reorder root folders. */
+export function prepareHomeTree(
   files: readonly WorkspaceFile[],
   documentCollections?: ReadonlySet<string>,
-  names?: ReadonlyMap<string, string>,
-): HomeTree {
+): (names?: ReadonlyMap<string, string>) => HomeTree {
   const owned = ownedByCollection(files, documentCollections);
   const root: Folder = { path: "", folders: new Map(), pages: [] };
   const sketches: WorkspaceFile[] = [];
@@ -241,25 +244,46 @@ export function buildHomeTree(
     }
     folder.pages.push(file);
   }
-  const sortedRows = (kind: "sketch" | "other", list: WorkspaceFile[]): HomeRow[] =>
+  const sortedRows = (kind: "sketch" | "other", list: WorkspaceFile[]): FileRow[] =>
     list
       .sort(
         (a, b) =>
           collator.compare(basename(a.path), basename(b.path)) || collator.compare(a.path, b.path),
       )
-      .map((file): HomeRow => ({
+      .map((file): FileRow => ({
         kind,
         key: `${kind}:${file.path}`,
         path: file.path,
         objectId: file.objectId,
         name: basename(file.path),
-        folder: folderName(dirname(file.path), names),
+        folder: dirname(file.path),
       }));
-  return {
-    // The root has no row of its own; its children sit at depth 0.
-    root: sortFolder("", root, -1, names),
+  const tree = {
+    root: sortFolder("", root, -1),
     sketchesSorted: sortedRows("sketch", sketches),
     othersSorted: sortedRows("other", others),
+  };
+  return (names) => {
+    const folders = relabel(tree.root.folders, (child) => {
+      const name = folderName(child.path, names);
+      if (name === child.closed.name) return child;
+      return { ...child, closed: { ...child.closed, name }, opened: { ...child.opened, name } };
+    });
+    folders?.sort(
+      (a, b) => collator.compare(a.closed.name, b.closed.name) || collator.compare(a.path, b.path),
+    );
+    const label = (row: FileRow) => {
+      const folder = folderName(row.folder, names);
+      return folder === row.folder ? row : { ...row, folder };
+    };
+    const sketchesSorted = relabel(tree.sketchesSorted, label);
+    const othersSorted = relabel(tree.othersSorted, label);
+    if (!folders && !sketchesSorted && !othersSorted) return tree;
+    return {
+      root: folders ? { ...tree.root, folders } : tree.root,
+      sketchesSorted: sketchesSorted ?? tree.sketchesSorted,
+      othersSorted: othersSorted ?? tree.othersSorted,
+    };
   };
 }
 

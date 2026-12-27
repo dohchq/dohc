@@ -8,7 +8,7 @@ import {
   appGroups,
   FILES_SHOWN,
   homeItems,
-  buildHomeTree,
+  prepareHomeTree,
   flattenHomeTree,
   type HomeRow,
   type FirstFiles,
@@ -26,7 +26,7 @@ function homeRows(
   },
 ): { pages: HomeRow[]; sketches: FirstFiles; others: FirstFiles } {
   return flattenHomeTree(
-    buildHomeTree(files, options?.documentCollections, options?.names),
+    prepareHomeTree(files, options?.documentCollections)(options?.names),
     expanded,
     options?.showAllOthers,
   );
@@ -50,7 +50,7 @@ describe("Home's rows", () => {
     const rows = homeRows(files, new Set());
     expect(rows.sketches.shown.map((row) => row.path)).toEqual([other]);
     expect(
-      flattenHomeTree(buildHomeTree(files), new Set(), false, true).sketches.shown.map(
+      flattenHomeTree(prepareHomeTree(files)(), new Set(), false, true).sketches.shown.map(
         (row) => row.path,
       ),
     ).toEqual([other]);
@@ -81,8 +81,7 @@ describe("Home's rows", () => {
     ]);
     expect(rows.others.shown).toMatchObject([{ path: folder + "/map.png", folder: "Porto trip" }]);
     expect(
-      flattenHomeTree(buildHomeTree(listed, undefined, titles), new Set(), false, true).sketches
-        .shown,
+      flattenHomeTree(prepareHomeTree(listed)(titles), new Set(), false, true).sketches.shown,
     ).toMatchObject([{ folder: "Porto trip" }]);
     expect(folderName(folder + "/stays", titles)).toBe("Porto trip/stays");
   });
@@ -94,6 +93,57 @@ describe("Home's rows", () => {
     expect(folderName("canvas-notes")).toBe("canvas-notes");
     expect(folderName("trip/stays")).toBe("trip/stays");
     expect(folderName("")).toBe("");
+  });
+
+  it("reorders just the root as titles arrive, change or disappear, keeping expanded pages", () => {
+    const id = crypto.randomUUID();
+    const folder = canvasFolder(id);
+    const nested = folder + "/notes";
+    const treeForNames = prepareHomeTree([
+      file("Trip 10/plain.md"),
+      file(nested + "/days.md"),
+      file(nested + "/route.excalidraw"),
+      file(nested + "/map.png"),
+    ]);
+    const expanded = new Set([folder, nested]);
+    const before = flattenHomeTree(treeForNames(), expanded);
+    const locked = canvasNames({
+      canvases: [{ id, status: "locked", title: "Trip 12" }],
+      deleted: [],
+    });
+    const after = flattenHomeTree(treeForNames(locked), expanded);
+    expect(names(after.pages)).toEqual(["Trip 10", "Trip 12", "  notes", "    days"]);
+    expect(after.pages[0]).toBe(before.pages[3]);
+    expect(after.pages[2]).toBe(before.pages[1]);
+    expect(after.pages[3]).toBe(before.pages[2]);
+    expect(after.sketches.shown).toMatchObject([{ folder: "Trip 12/notes" }]);
+    expect(after.others.shown).toMatchObject([{ folder: "Trip 12/notes" }]);
+    const deleted = canvasNames({
+      canvases: [],
+      deleted: [{ id, status: "deleted", title: "Trip 2" }],
+    });
+    expect(names(flattenHomeTree(treeForNames(deleted), new Set()).pages)).toEqual([
+      "Trip 2",
+      "Trip 10",
+    ]);
+    expect(flattenHomeTree(treeForNames(new Map()), expanded)).toEqual(before);
+    expect(names(before.pages)).toEqual(["Canvas", "  notes", "    days", "Trip 10"]);
+  });
+
+  it("keeps the tree for unrelated titles and breaks equal title ties by folder path", () => {
+    const a = canvasFolder("10000000-0000-4000-8000-000000000000");
+    const b = canvasFolder("20000000-0000-4000-8000-000000000000");
+    const titles = new Map([
+      [a, "Trip 2"],
+      [b, "trip 02"],
+    ]);
+    const unrelated = prepareHomeTree([file("work/page.md"), file("work/map.png")]);
+    expect(unrelated(titles)).toBe(unrelated());
+    const related = prepareHomeTree([file(b + "/a.md"), file(a + "/b.md")]);
+    expect(flattenHomeTree(related(titles), new Set()).pages.map((row) => row.path)).toEqual([
+      a,
+      b,
+    ]);
   });
 
   const files = [
@@ -222,9 +272,9 @@ describe("Home's list", () => {
     const sketches = Array.from({ length: FILES_SHOWN + 1 }, (_, i) =>
       file("sketch " + i + ".excalidraw"),
     );
-    const tree = buildHomeTree(
+    const tree = prepareHomeTree(
       [...sketches].reverse().concat([file("db/dataset.json"), file("db/hidden.excalidraw")]),
-    );
+    )();
     expect(flattenHomeTree(tree, new Set()).sketches.shown).toHaveLength(FILES_SHOWN);
     expect(
       flattenHomeTree(tree, new Set(), false, true).sketches.shown.map((row) => row.path),
