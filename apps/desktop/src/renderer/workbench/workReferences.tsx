@@ -329,7 +329,7 @@ function WorkRefPeekBody(props: {
         ]);
         if (signal.aborted || !read) return { status: "unavailable" };
         const { title, excerpt, meta } = extractMarkdownPeek(read.text, fallback);
-        if (!isRecord) {
+        if (fresh.kind === "file" && !collection) {
           return { status: "file", title, subtitle, excerpt, path };
         }
         const collectionName = collection

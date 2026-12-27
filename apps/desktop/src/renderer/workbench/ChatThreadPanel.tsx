@@ -24,6 +24,9 @@ import { IconButton, PRESS, SecondaryButton } from "../ui/controls";
 import { ChatAvatar, useAgentInk } from "./ChatAvatar";
 import { ChatMarkdown } from "./ChatMarkdown";
 import {
+  AgentPerson,
+  chatAuthorLabel,
+  usePersonalAgentNames,
   ChatMessageList,
   DeletedMessageLine,
   DENSITY,
@@ -43,6 +46,7 @@ export function ThreadSummary(props: {
   mentionCandidates: readonly MentionCandidate[];
   onOpen: () => void;
 }) {
+  usePersonalAgentNames();
   const last = props.replies[props.replies.length - 1];
   if (!last) return null;
   return (
@@ -70,6 +74,7 @@ function AgentReplyPeek(props: {
 }) {
   const { reply } = props;
   const ink = useAgentInk(reply.presentation);
+  const name = chatAuthorLabel(reply);
   return (
     <div
       data-testid={`${props.testIdPrefix}-thread-peek`}
@@ -77,13 +82,9 @@ function AgentReplyPeek(props: {
       className={`mt-1.5 cursor-pointer rounded-r-md border-l-2 border-current/55 py-1 pl-3 pr-2 transition-colors duration-75 hover:bg-hover ${ink}`}
     >
       <span className="flex items-center gap-1.5 leading-5">
-        <ChatAvatar
-          presentation={reply.presentation}
-          name={reply.authorDisplayName}
-          kind="agent"
-          size="strip"
-        />
-        <span className="truncate text-[13px] font-semibold">{reply.authorDisplayName}</span>
+        <ChatAvatar presentation={reply.presentation} name={name} kind="agent" size="strip" />
+        <span className="truncate text-[13px] font-semibold">{name}</span>
+        <AgentPerson author={reply} testId={`${props.testIdPrefix}-thread-peek-person`} />
         <span className="shrink-0 text-[12px] tabular-nums text-subtle">
           {formatClock(reply.createdAtMs)}
         </span>
@@ -111,10 +112,12 @@ function RepliesLine(props: {
   onOpen: () => void;
 }) {
   const { last } = props;
-  const faces = new Map<string, ChatMessageRecord>();
+  const faces = new Map<string, { reply: ChatMessageRecord; name: string }>();
   for (const reply of props.replies) {
-    const key = `${reply.authorKind}:${reply.presentation.group}:${reply.authorDisplayName}`;
-    if (!faces.has(key) && faces.size < 3) faces.set(key, reply);
+    const name = chatAuthorLabel(reply);
+    const key = `${reply.authorKind}:${reply.presentation.group}:${name}`;
+    if (!faces.has(key)) faces.set(key, { reply, name });
+    if (faces.size === 3) break;
   }
   const yesterday = new Date();
   yesterday.setDate(yesterday.getDate() - 1);
@@ -129,11 +132,11 @@ function RepliesLine(props: {
       className="-ml-1 mt-1 flex h-7 max-w-full items-center gap-2 rounded-md border border-transparent px-1 text-[13px] hover:border-line hover:bg-bg"
     >
       <span className="flex shrink-0 gap-[3px]">
-        {[...faces.values()].map((reply) => (
+        {[...faces].map(([key, { reply, name }]) => (
           <ChatAvatar
-            key={`${reply.authorKind}:${reply.presentation.group}:${reply.authorDisplayName}`}
+            key={key}
             presentation={reply.presentation}
-            name={reply.authorDisplayName}
+            name={name}
             kind={reply.authorKind}
             size="strip"
           />
