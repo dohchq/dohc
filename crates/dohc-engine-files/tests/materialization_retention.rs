@@ -1,46 +1,16 @@
 #![cfg(unix)]
-use dohc_engine_files::{
-    AtomicReplacer, DurabilityPolicy, JobOutcome, MaterializeOptions, NoBackoff, StdReplacer,
-    materialize_one,
-};
-use dohc_engine_storage::{
-    EngineStore, MaterializationJob, MaterializationJobSpec, NoFaults, Preimage, enqueue_job,
-};
+use crate::common::materialize::{options, queue};
+use dohc_engine_files::{JobOutcome, materialize_one};
+use dohc_engine_storage::{EngineStore, MaterializationJob, Preimage};
 use dohc_test_scratch::ScratchDir;
 
 use std::os::unix::fs::MetadataExt;
 
-fn options(replacer: &dyn AtomicReplacer) -> MaterializeOptions<'_> {
-    MaterializeOptions {
-        holds: None,
-        policy: DurabilityPolicy::none(),
-        replacer,
-        backoff: &NoBackoff,
-        now_ms: 0,
-        faults: &NoFaults,
-    }
-}
 fn job(store: &mut EngineStore, path: &str) -> MaterializationJob {
     let before = store.put_binary_blob(b"before").unwrap();
-    let after = store.put_binary_blob(b"after").unwrap();
-    store
-        .write_with(&NoFaults, |tx| {
-            enqueue_job(
-                tx,
-                &MaterializationJobSpec {
-                    job_id: "settle".into(),
-                    workspace_id: "ws".into(),
-                    target_path: path.into(),
-                    content_sha256: after,
-                    preimage: Preimage::Present(before),
-                    target_generation: 1,
-                    now_ms: 0,
-                },
-            )
-        })
-        .unwrap();
-    store.load_materialization_job("settle").unwrap().unwrap()
+    queue(store, "settle", path, b"after", Preimage::Present(before))
 }
+
 #[test]
 fn p0_main_proof_held_descriptor_stays_reachable() {
     let scratch = ScratchDir::new_named("p0-main-descriptor").unwrap();
@@ -54,7 +24,7 @@ fn p0_main_proof_held_descriptor_stays_reachable() {
         .unwrap();
     let j = job(&mut store, "notes.md");
     assert_eq!(
-        materialize_one(&store, root, &j, &options(&StdReplacer)).unwrap(),
+        materialize_one(&store, root, &j, &options()).unwrap(),
         JobOutcome::Completed
     );
     assert!(
@@ -78,7 +48,7 @@ fn p0_real_cross_volume_save_uses_sibling_staging() {
     let mut store = EngineStore::open(&scratch.path().join("engine.db"), 0).unwrap();
     let j = job(&mut store, &rel);
     assert_eq!(
-        materialize_one(&store, root, &j, &options(&StdReplacer)).unwrap(),
+        materialize_one(&store, root, &j, &options()).unwrap(),
         JobOutcome::Completed
     );
     let sibling = root.join(&parent).join(".dohc-write-displaced");

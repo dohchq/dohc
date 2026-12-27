@@ -491,21 +491,9 @@ fn materialize_held_source_reads_only_after_stamp_changes() {
     let db = &root.join("engine.db");
     let source = root.join("source");
     std::fs::write(&source, b"before").unwrap();
-    let (device, inode, size, mtime, ctime) = stamp(&std::fs::metadata(&source).unwrap());
     let mut row = RetainedDisplacement {
-        displacement_id: 1,
         job_id: "held".into(),
-        workspace_id: "ws".into(),
-        target_path: "notes.md".into(),
-        source_path: "source".into(),
-        device,
-        inode,
-        digest: hex_sha256(b"before"),
-        size,
-        mtime,
-        ctime,
-        changed_at_ms: 0,
-        busy_check_unsupported: false,
+        ..row_for(&source, "source", b"before")
     };
     let reads = Cell::new(0);
     let read = |file: &std::fs::File, path: &Path| {
@@ -518,7 +506,6 @@ fn materialize_held_source_reads_only_after_stamp_changes() {
             Inspection::Keep
         ));
     }
-    println!("10 quiet held inspections: {} reads", reads.get());
     assert_eq!(reads.get(), 0, "quiet held sources must not be read");
     std::fs::write(&source, b"late outside write").unwrap();
     match inspect_with_reader(root, db, &row, 60_000, true, 0, read).unwrap() {
@@ -555,9 +542,6 @@ fn materialize_held_source_reads_only_after_stamp_changes() {
         Inspection::Release(_)
     ));
     assert_eq!(reads.get(), 3);
-    println!(
-        "20 quiet held inspections: 0 reads; changed source, remount and cleared hold: 1 read each"
-    );
 }
 
 #[cfg(test)]

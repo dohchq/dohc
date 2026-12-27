@@ -1,3 +1,6 @@
+#[cfg(unix)]
+pub mod materialize;
+
 use dohc_engine_files::{
     CancellationToken, CaptureError, CaptureSink, IngestOutcome, IngestReason, ReconcileRun,
     RetireOutcome, ScanListing, ScanOutcome, Scanner,
