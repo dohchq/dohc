@@ -18,7 +18,7 @@ import {
   closeTestStorages,
   inspectDatabase,
   reopenTestStorage,
-  sequenced,
+  appendChatOps,
   storagePath,
   testHandler,
   testStorage,
@@ -101,15 +101,7 @@ async function relay(options: { config?: PushConfig; apns?: boolean } = {}) {
     ...(android ? { androidVapidKeyId: android.keyId } : {}),
   })) as StorageContext;
   storage.workspaces.claim({ workspaceId: W, ownerUserId: "owner", createdAtMs: 1 });
-  const append = (ops: ChatOp[], originId: string) =>
-    storage.appendLogBatch({
-      workspaceId: W,
-      originId,
-      ops: sequenced(ops, storage.maxOriginSeq(W, originId) + 1).map(({ payload, ...op }) => ({
-        ...op,
-        payloadJson: JSON.stringify(payload),
-      })),
-    });
+  const append = (ops: ChatOp[], originId: string) => appendChatOps(storage, W, ops, originId);
   append(
     [
       chatChannelCreate(AGENT_CHANNEL_WIRE_ID, { kind: "agent", name: "Claude" }),
@@ -172,7 +164,6 @@ async function relay(options: { config?: PushConfig; apns?: boolean } = {}) {
     });
   return {
     storage,
-    append,
     bind,
     bindApple,
     sent,

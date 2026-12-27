@@ -688,6 +688,21 @@ export function sequenced(ops: ChatOp[], firstSeq = 0, recordedAtBase = 1000): L
   }));
 }
 
+export function appendChatOps(
+  storage: SyncRelayStorage,
+  workspaceId: string,
+  ops: ChatOp[],
+  originId: string,
+) {
+  return storage.appendLogBatch({
+    workspaceId,
+    originId,
+    ops: sequenced(ops, storage.maxOriginSeq(workspaceId, originId) + 1).map(
+      ({ payload, ...op }) => ({ ...op, payloadJson: JSON.stringify(payload) }),
+    ),
+  });
+}
+
 // --- storage-level seeds -----------------------------------------------------
 
 export function discussionUsage(dbPath: string): number {
