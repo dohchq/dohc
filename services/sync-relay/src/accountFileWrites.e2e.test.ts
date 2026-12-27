@@ -2288,8 +2288,17 @@ describe.skipIf(engine.missing)(
           },
           phone: { text: attempted, versions: after.server.versions },
         });
-        expect(await restore(request)).toEqual(reply);
-        if (accepted) expect(await restore(original)).toEqual(accepted);
+        const replay = vi.spyOn(stack.storage, "mainRestoreMoment");
+        try {
+          expect(await restore(request)).toEqual(reply);
+          expect(replay).toHaveLastReturnedWith(published[0]!.moment_id);
+          if (accepted) {
+            expect(await restore(original)).toEqual(accepted);
+            expect(replay).toHaveLastReturnedWith(accepted.restoredMomentId);
+          }
+        } finally {
+          replay.mockRestore();
+        }
         await relay.pull((apply) => desktopCapture.runRelaySync(apply));
         expect(await copies()).toEqual(after);
         expect(rows()).toEqual(published);

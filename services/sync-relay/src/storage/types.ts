@@ -2259,6 +2259,12 @@ export interface SyncRelayStorage {
     /** Also a change the server refused, which put the file nowhere. */
     orRefused?: true;
   }): ObjectMomentRow | null;
+  mainRestoreMoment(input: {
+    workspaceId: string;
+    objectId: string;
+    path: string;
+    correlationId: string;
+  }): string | null;
   mainWriteStatus(input: {
     workspaceId: string;
     objectId: string;

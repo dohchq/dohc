@@ -45,21 +45,29 @@ export function useVersionRestore() {
       if (!current()) return { kind: "ended" };
       const { workspaceId } = active;
       try {
-        const result = await withPageClosed({ workspaceId, path: input.path }, async () => {
-          const answer = await fileWriteOperations(signIn.client, workspaceId).restorePageVersion(
-            input,
-          );
-          // Even a change Main declined was written to the server's copy.
-          // Refresh before reopening any screen that still has the old text.
-          if ((answer.ok || answer.refusal === "restore-refused") && current()) {
-            active.invalidate(views.files);
-            active.invalidate(views.page(input.path), true);
-            active.invalidate(views.documentCollections);
+        const result = await withPageClosed({ workspaceId, path: input.path }, async (warm) => {
+          if (!current()) return null;
+          // A lost reply or a refusal from Main can still leave new text on
+          // the server copy. Keep open editors closed until the read settles.
+          let refresh = true;
+          try {
+            const answer = await fileWriteOperations(signIn.client, workspaceId).restorePageVersion(
+              input,
+            );
+            refresh = answer.ok || answer.refusal === "restore-refused";
+            return answer;
+          } finally {
+            if (refresh && current()) {
+              active.invalidate(views.files);
+              active.invalidate(views.documentCollections);
+              const page = views.page(input.path);
+              if (warm) await active.refresh(page);
+              else active.invalidate(page, true);
+            }
           }
-          return answer;
         });
+        if (!current() || result === null) return { kind: "ended" };
         if (result === "unsent") return { kind: "unsent" };
-        if (!current()) return { kind: "ended" };
         if (result.ok) {
           if (result.restoredMomentId) restored(result.restoredMomentId);
           return { kind: "restored" };

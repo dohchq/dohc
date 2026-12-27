@@ -45,6 +45,9 @@ const data = {
   workspaceId: "trip",
   isOpen: () => true,
   invalidate: () => world.log.push("read again"),
+  refresh: async () => {
+    world.log.push("refresh page");
+  },
 } as unknown as WorkspaceData;
 
 const lastToast = () => world.toasts.at(-1) as Toast;
@@ -151,7 +154,7 @@ it.each(["restore", "undo"])(
         "change",
         "read again",
         "read again",
-        "read again",
+        "refresh page",
         "reopen warm",
       ]);
     } finally {
@@ -198,7 +201,10 @@ const openPage = (name: string, unsent = false, workspaceId = "trip") =>
     workspaceId,
     path,
     guardUnsent: () => unsent,
-    close: async () => void world.log.push(`close ${name}`),
+    close: async () => {
+      world.log.push(`close ${name}`);
+      return true;
+    },
     reopen: () => world.log.push(`reopen ${name}`),
   });
 
@@ -213,7 +219,7 @@ it("closes every screen on the page first, and reopens them after it is read aga
       "change",
       "read again",
       "read again",
-      "read again",
+      "refresh page",
       "reopen one",
       "reopen two",
     ]);
@@ -248,7 +254,10 @@ it.each([true, false])(
       workspaceId: "trip",
       path,
       guardUnsent: () => holdsForMutation(live.state()),
-      close: async () => void world.log.push("close"),
+      close: async () => {
+        world.log.push("close");
+        return true;
+      },
       reopen: () => world.log.push("reopen"),
     });
     try {
@@ -282,6 +291,104 @@ it.each([true, false])(
       expect(lastToast()).toMatchObject({ body: documentWords.undoRestoreChanged });
     } finally {
       leave();
+      await live.end();
+    }
+  },
+);
+
+it.each(["success", "refused", "lost"])(
+  "waits for a fresh read before reopening after a %s reply",
+  async (reply) => {
+    const leave = openPage("warm");
+    let release!: () => void;
+    const read = new Promise<void>((resolve) => {
+      release = resolve;
+    });
+    const refresh = vi.fn(() => read);
+    const active = { ...data, refresh };
+    try {
+      world.answers = [
+        reply === "success"
+          ? restoredAnswer
+          : reply === "lost"
+            ? new Error("lost")
+            : refused("restore-refused"),
+      ];
+      const result = restore(active, version);
+      await vi.waitFor(() => expect(refresh).toHaveBeenCalledOnce());
+      expect(world.log).not.toContain("reopen warm");
+      release();
+      expect(await result).toMatchObject({ kind: reply === "success" ? "restored" : "failed" });
+      expect(world.log.at(-1)).toBe("reopen warm");
+    } finally {
+      release();
+      leave();
+    }
+  },
+);
+
+it.each(["dirty", "timeout", "clean"])(
+  "waits for connected typing on every screen before Undo (%s)",
+  async (answer) => {
+    world.answers = [restoredAnswer, restoredAnswer];
+    await restore(data, version);
+    const server = liveServer(ready(), ready());
+    const live = createPageLive({
+      workspaceId: "ws-1",
+      accountId: "owner",
+      path,
+      client: server.client,
+      post: () => {},
+    });
+    const first = pageSide(live)(1);
+    live.start();
+    await vi.waitFor(() => expect(server.sockets).toHaveLength(1));
+    server.latest().open();
+    first({ type: "state", facts: facts("live") });
+    const leave = openPage("other");
+    const remove = addOpenPage({
+      workspaceId: "trip",
+      path,
+      guardUnsent: () => holdsForMutation(live.state()),
+      close: live.stopEditing,
+      reopen: () => world.log.push("reopen live"),
+    });
+    try {
+      vi.useFakeTimers();
+      world.log = [];
+      lastToast().action!.onPress();
+      expect(server.latest().closed).toBe(true);
+      live.retry();
+      await vi.advanceTimersByTimeAsync(1);
+      expect(server.sockets).toHaveLength(1);
+      expect(world.sent).toHaveLength(1);
+      if (answer === "timeout") await vi.advanceTimersByTimeAsync(2_000);
+      else {
+        first({ type: "state", facts: facts("live", answer === "dirty" ? 1 : 0) });
+        await vi.advanceTimersByTimeAsync(1);
+        expect(world.sent).toHaveLength(1);
+        first({ type: "state", facts: facts("disconnected", answer === "dirty" ? 1 : 0) });
+        await vi.advanceTimersByTimeAsync(1);
+      }
+      expect(world.log.slice(-2)).toEqual(["reopen other", "reopen live"]);
+      if (answer === "clean") {
+        expect(world.sent).toHaveLength(2);
+        expect(lastToast().tone).toBe("success");
+      } else {
+        expect(world.sent).toHaveLength(1);
+        expect(lastToast()).toMatchObject({
+          holdsUndo: true,
+          action: { label: confirmWords.undo },
+        });
+        if (answer === "timeout") first({ type: "state", facts: facts("disconnected", 1) });
+        expect(live.state().unsent).toBe(true);
+        live.retry();
+        await vi.waitFor(() => expect(server.sockets).toHaveLength(2));
+      }
+    } finally {
+      vi.useRealTimers();
+      leave();
+      remove();
       await live.end();
     }
   },

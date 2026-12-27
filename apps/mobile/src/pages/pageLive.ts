@@ -49,6 +49,8 @@ export interface PageLive {
   giveUp(reason: string): void;
   /** A message the web view posted. */
   receive(message: unknown): void;
+  /** Stop typing before a file change. Keep the editor if it cannot confirm a clean stop. */
+  stopEditing(): Promise<boolean>;
   /** Closes the socket, stops the page's editing, and ignores every later message. */
   end(): Promise<void>;
 }
@@ -112,6 +114,7 @@ export function createPageLive(options: {
     shown: false,
   };
   let gen = 0;
+  let stopping = false;
   let open: {
     readonly controller: AbortController;
     socket?: LiveSocket;
@@ -179,6 +182,7 @@ export function createPageLive(options: {
   }
 
   async function begin() {
+    if (stopping) return;
     void close();
     const held = { controller: new AbortController() };
     open = held;
@@ -320,8 +324,39 @@ export function createPageLive(options: {
     }
   }
 
+  // A keystroke can already be in the editor while its first dirty report is
+  // still crossing the bridge. Leave the stream mounted for the provider's
+  // final report and any draft it posts before that report.
+  async function stopEditing() {
+    if (stopping || state.phase === "ended" || holdsForMutation(state)) return false;
+    stopping = true;
+    if (open?.connected) set({ phase: "lost", reason: "connection", confirming: true });
+    const closed = close();
+    if (state.confirming) {
+      await new Promise<void>((resolve) => {
+        const done = () => {
+          clearTimeout(timer);
+          listeners.delete(check);
+          resolve();
+        };
+        const check = () => {
+          if (!state.confirming) done();
+        };
+        const timer = setTimeout(done, 2_000);
+        listeners.add(check);
+      });
+    }
+    await closed;
+    // No retry, including a manual one, may start between this check and end().
+    const clean = () => state.phase !== "ended" && !holdsForMutation(state);
+    if (clean()) return true;
+    stopping = false;
+    return false;
+  }
+
   return {
     state: () => state,
+    stopEditing,
     subscribe(listener) {
       listeners.add(listener);
       return () => void listeners.delete(listener);

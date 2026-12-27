@@ -275,6 +275,7 @@ function PageScreen(props: {
   const web = useRef<TakenEditor | null>(null);
   const [shown, setShown] = useState<{ mount: number; id: number } | null>(null);
   const [mutating, setMutating] = useState(false);
+  const mutatingRef = useRef<"file" | "version" | null>(null);
   const [commentsOpen, setCommentsOpen] = useState(false);
 
   // A page deleted while open keeps the last text its workspace's store read of it.
@@ -373,9 +374,14 @@ function PageScreen(props: {
     if (focused) setDeciding((now) => (now === "discarded" ? now : null));
   }, [focused]);
   const { state: feedState } = useFeed();
-  const reconnect = usePageReconnect(live, visible && deciding === null, feedState.reach);
+  const reconnect = usePageReconnect(
+    live,
+    visible && deciding === null && !mutating,
+    feedState.reach,
+  );
   const shownLive = reconnect.state ?? liveState;
   const tryAgain = () => {
+    if (mutatingRef.current) return;
     setDeciding(null);
     reconnect.tryAgain();
   };
@@ -516,16 +522,9 @@ function PageScreen(props: {
       if (mountedRef.current) setPropSaving(false);
     }
   };
-  // A rename or delete closes the socket, and no session opens until it ends or is cancelled. The ref holds while the
-  // host's own update renders ahead of `mutating`.
-  const mutatingRef = useRef(false);
-  const closeSocketBeforeMutation = async () => {
-    mutatingRef.current = true;
-    setMutating(true);
-    await host.gone();
-  };
-  const cancelMutation = () => {
-    mutatingRef.current = false;
+  const cancelMutation = (owner: "file" | "version") => {
+    if (mutatingRef.current !== owner) return;
+    mutatingRef.current = null;
     setMutating(false);
   };
   const guardUnsent = () => {
@@ -543,18 +542,35 @@ function PageScreen(props: {
     );
     return true;
   };
+  const closeSocketBeforeMutation = async (owner: "file" | "version") => {
+    const session = host.state().live;
+    // A failed rename can leave the same sheet open for a corrected name.
+    if (mutatingRef.current)
+      return owner === "file" && mutatingRef.current === owner && session === null;
+    mutatingRef.current = owner;
+    setMutating(true);
+    if (session && (!(await session.stopEditing()) || host.state().live !== session)) {
+      if (mountedRef.current) {
+        cancelMutation(owner);
+        guardUnsent();
+      }
+      return false;
+    }
+    await host.gone();
+    return mountedRef.current && mutatingRef.current === owner;
+  };
   // Restoring an earlier version, or undoing that, reaches this page from another screen or a toast.
   const versionHold = useLatest({
     guardUnsent,
-    close: closeSocketBeforeMutation,
-    reopen: cancelMutation,
+    close: () => closeSocketBeforeMutation("version"),
+    reopen: () => cancelMutation("version"),
   });
   useEffect(() => {
     if (workspaceId === undefined) return;
     return addOpenPage({
       workspaceId,
       path,
-      guardUnsent: () => versionHold.current.guardUnsent(),
+      guardUnsent: () => mutatingRef.current !== null || versionHold.current.guardUnsent(),
       close: () => versionHold.current.close(),
       reopen: () => {
         if (mountedRef.current) versionHold.current.reopen();
@@ -574,12 +590,13 @@ function PageScreen(props: {
     lifecycle.openRename({
       path,
       objectId,
-      before: closeSocketBeforeMutation,
+      guard: guardUnsent,
+      before: () => closeSocketBeforeMutation("file"),
       onDone: (nextPath) =>
         expectedObjectId
           ? router.setParams({ path: encodeURIComponent(nextPath) })
           : data && router.replace(fileRoute("page", data.workspaceId, nextPath)),
-      onCancel: cancelMutation,
+      onCancel: () => cancelMutation("file"),
     });
   };
   const startDelete = () => {
@@ -588,15 +605,19 @@ function PageScreen(props: {
       path,
       objectId,
       guard: guardUnsent,
-      before: closeSocketBeforeMutation,
+      before: () => closeSocketBeforeMutation("file"),
       onDone: () => (router.canGoBack() ? router.back() : router.replace("/")),
-      onCancel: cancelMutation,
+      onCancel: () => cancelMutation("file"),
     });
   };
 
   // A page a live session holds keeps the text its editor mounted with. A later read the phone can't show (too large,
   // missing) never takes the editor away, with edits only its provider has.
-  const markdown = holding ? (sentTo(mount) ?? read) : read;
+  // A newly mounted editor must not pin the cached text while a restore
+  // refreshes the page. A failed first connection has no live text to keep.
+  const keepEditor =
+    holding && (liveState.shown || liveState.phase !== "lost" || holdsMount(liveState));
+  const markdown = mutating && !live ? null : keepEditor ? (sentTo(mount) ?? read) : read;
   useEffect(() => {
     if (markdown !== null) timing?.("read");
   }, [markdown, timing]);

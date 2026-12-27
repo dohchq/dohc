@@ -43,7 +43,8 @@ export interface FileTarget {
   readonly path: string;
   readonly objectId: string;
   readonly guard?: () => boolean;
-  readonly before?: () => Promise<void>;
+  /** A late editor report can still stop the change after the initial guard. */
+  readonly before?: () => Promise<void | boolean>;
   readonly onDone?: (path: string) => void;
   readonly onRestored?: (path: string) => void;
   readonly onCancel?: () => void;
@@ -161,7 +162,8 @@ export function useFileLifecycle(
       if (mountedRef.current && target.guard?.())
         return { ok: false, error: documentWords.couldntRename };
       try {
-        if (mountedRef.current) await target.before?.();
+        if (mountedRef.current && (await target.before?.()) === false)
+          return { ok: false, error: documentWords.couldntRename };
         if (!alive(active)) return { ok: true };
         const result = await fileWriteOperations(signIn.client, active.workspaceId).renameFile({
           fromPath: target.path,
@@ -285,7 +287,7 @@ export function useFileLifecycle(
       if (mountedRef.current) setDeletingPath(target.path);
       const noticeId = `delete:${target.path}`;
       try {
-        if (mountedRef.current) await target.before?.();
+        if (mountedRef.current && (await target.before?.()) === false) return;
         if (!alive(active)) return;
         const result = await fileWriteOperations(signIn.client, active.workspaceId).deleteFile({
           path: target.path,

@@ -1047,8 +1047,8 @@ export async function runAccountFileWrite(
           refuse("stale-object", "This page changed since its versions were listed. Try again.");
         const unavailable = () =>
           refuse("restore-unavailable", "This version can no longer be restored.");
-        /** What an earlier try of this request wrote. */
-        const written = async () =>
+        /** A recent write might still be waiting for publication. */
+        const localWrite = async () =>
           (
             await files.listMoments({
               workspaceId,
@@ -1086,7 +1086,9 @@ export async function runAccountFileWrite(
         await assertOutsideCollection(files, workspaceId, path, true);
         if (deps.storage.objectIdAtPathInVersion(main) !== objectId)
           return refuse("not-found", "This page is no longer here.");
-        const already = await written();
+        const already =
+          deps.storage.mainRestoreMoment({ workspaceId, objectId, path, correlationId }) ??
+          (await localWrite());
         if (already) return await finish(already);
         // Don't retire a live host for an unusable selection. Settlement can add
         // history, so check the selection again while sync is paused below.

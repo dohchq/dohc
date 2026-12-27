@@ -10,6 +10,7 @@ import { editorPool } from "./editorPool";
 import type { FromPage, LiveFacts } from "./liveBridge";
 import { answer, facts, liveServer, OPEN, pageSide, ready } from "./liveFixtures";
 import { createPageDrafts } from "./pageDrafts";
+import { withPageClosed } from "./openPages";
 import { createScopedEnds } from "./pageLive";
 import { ServerPage } from "./ServerPage";
 
@@ -137,9 +138,11 @@ vi.mock("../copy", () => ({
 vi.mock("../home/FileNameSheet", () => ({
   // The person confirms at once, and the change itself never answers.
   useFileLifecycle: () => {
-    const change = (file: { before(): Promise<void> }) => {
-      world.startChange();
-      void file.before();
+    const change = (file: { guard(): boolean; before(): Promise<boolean> }) => {
+      if (file.guard()) return;
+      void file.before().then((clean) => {
+        if (clean) world.startChange();
+      });
     };
     return { sheet: null, openRename: change, confirmDelete: change };
   },
@@ -469,7 +472,20 @@ describe("reconnecting by itself", () => {
   describe.each([
     ["rename", "pencil"],
     ["delete", "trash"],
-  ])("%s after a drop", (_change, icon) => {
+  ])("%s while editing", (_change, icon) => {
+    it("keeps the editor and resumes reconnect if the last report contains typing", async () => {
+      const page = await steady();
+      await act(async () => world.menu[icon]!());
+      expect(server.latest().closed).toBe(true);
+      await act(async () => world.tryAgain!());
+      expect(asks()).toBe(1);
+      await act(async () => page.report(facts("disconnected", 1)));
+      expect(world.startChange).not.toHaveBeenCalled();
+      expect(world.pages.at(-1)).toBe(page);
+      await wait(1_000);
+      expect(asks()).toBe(2);
+    });
+
     it("waits for the editor and still reconnects", async () => {
       const page = await steady();
       await drop();
@@ -489,6 +505,37 @@ describe("reconnecting by itself", () => {
       await wait(60_000);
       expect(asks()).toBe(1);
     });
+  });
+
+  it("never paints cached text in the replacement editor while a restore reads and live reopening fails", async () => {
+    const page = await steady();
+    let finish!: () => void;
+    const reading = new Promise<void>((resolve) => {
+      finish = resolve;
+    });
+    const change = vi.fn(() => reading);
+    let pending!: Promise<unknown>;
+    await act(async () => {
+      pending = withPageClosed({ workspaceId: "ws-1", path: "Notes/Plan.md" }, change);
+    });
+    expect(change).not.toHaveBeenCalled();
+    await act(async () => page.report(facts("disconnected")));
+    expect(change).toHaveBeenCalledOnce();
+    const next = world.pages.at(-1) as Page;
+    expect(next).not.toBe(page);
+    await act(async () => next.say({ kind: "started" }));
+    expect(next.scripts.join("")).not.toContain("Hello");
+    world.page = world.read({ kind: "page", markdown: "Fresh text", objectId: "obj-1" });
+    await draw();
+    await act(async () => {
+      finish();
+      await pending;
+    });
+    await wait(1);
+    expect(asks()).toBe(2);
+    await drop();
+    expect(next.scripts.join("")).toContain("Fresh text");
+    expect(next.scripts.join("")).not.toContain("Hello");
   });
 
   /** A page whose drop left an edit unsent, and someone leaving it. */
