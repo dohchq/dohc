@@ -14,6 +14,7 @@ import {
   type Layout,
   type Point,
   type Source,
+  type WorkCard,
 } from "./canvasLayout";
 
 export { nextZ, widgetSize };
@@ -168,6 +169,27 @@ export function onNewestPage(
 type Size = Pick<Bounds, "width" | "height">;
 type Item = { source: Source; reference: string };
 
+function dropPoint(cards: Layout["cards"], at: Point, i: number, previous?: Point) {
+  const dx = 26;
+  const dy = 50;
+  let x = Math.round(at.x + i * dx);
+  let y = Math.round(at.y + i * dy);
+  // The previous drop tried every step up to its landing. Rounding can put this
+  // origin on a different diagonal, so only skip steps on the same one.
+  if (previous && previous.x >= x) {
+    const steps = (previous.x - x) / dx;
+    if (Number.isInteger(steps) && previous.y === y + steps * dy) {
+      x = previous.x + dx;
+      y = previous.y + dy;
+    }
+  }
+  while (cards.some(({ bounds: b }) => Math.abs(b.x - x) < 24 && Math.abs(b.y - y) < 42)) {
+    x += dx;
+    y += dy;
+  }
+  return { x, y };
+}
+
 // Fill a row before starting the next. On a crowded canvas leave the earlier headings exposed.
 function position(
   cards: Layout["cards"],
@@ -180,14 +202,7 @@ function position(
   const { width: w, height: h } = widgetSize(source);
   const width = Math.min(w, Math.max(280, size.width));
   const height = Math.min(h, Math.max(200, size.height));
-  if (at) {
-    let { x, y } = at;
-    while (cards.some(({ bounds: b }) => Math.abs(b.x - x) < 24 && Math.abs(b.y - y) < 42)) {
-      x += 26;
-      y += 50;
-    }
-    return { x, y, width, height };
-  }
+  if (at) return { ...at, width, height };
   const columns = Math.max(1, Math.floor((size.width + 20) / (width + 20)));
   const span = Math.min(columns, batch);
   const cx = Math.round(center.x - width / 2);
@@ -248,24 +263,26 @@ export function placeCards(
   match: "view" | "reference" = "view",
 ) {
   const cards = [...layout.cards];
+  const byReference = Map.groupBy(cards, (c) => c.reference);
   let focus: Card | undefined;
+  let drop: Point | undefined;
   let z = nextZ(cards);
   for (const [i, { reference, source }] of items.entries()) {
     const view = source.kind === "table" ? source.view : undefined;
+    const matches = byReference.get(reference) ?? [];
     // Every browser placed is a new one, even at an address already on the canvas.
     const present =
       source.kind !== "browser" &&
-      cards
-        .filter(isWorkCard)
-        .find((c) =>
-          match === "reference" ? c.reference === reference : sameWidget(c, { reference, view }),
-        );
+      matches.find(
+        (c): c is WorkCard =>
+          isWorkCard(c) && (match === "reference" || sameWidget(c, { reference, view })),
+      );
     if (present) {
       focus = present;
       continue;
     }
-    const origin = at && { x: Math.round(at.x + i * 26), y: Math.round(at.y + i * 50) };
-    const bounds = position(cards, source, center, size, items.length, origin);
+    if (at) drop = dropPoint(cards, at, i, drop);
+    const bounds = position(cards, source, center, size, items.length, drop);
     const id = crypto.randomUUID();
     if (source.kind === "browser") {
       const { url, title, profile } = source;
@@ -275,7 +292,11 @@ export function placeCards(
         ...(profile === "incognito" && { profile }),
       };
       focus = { id, reference: "browser", bounds, z: z++, browser };
-    } else focus = { id, reference, bounds, view, z: z++ };
+    } else {
+      focus = { id, reference, bounds, view, z: z++ };
+      matches.push(focus);
+      byReference.set(reference, matches);
+    }
     cards.push(focus);
   }
   return { layout: cards.length === layout.cards.length ? layout : { ...layout, cards }, focus };
