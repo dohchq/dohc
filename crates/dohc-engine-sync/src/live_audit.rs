@@ -186,27 +186,21 @@ fn require_base_coordinate(conn: &Connection, record: &BaseRecord) -> Result<(),
             reason: "native audit base coordinate is unavailable",
         });
     };
-    if record.checkpoint.state_digest != binding.lineage_claim_id
-        || (!base_state
-            && !dohc_engine_collab::is_lineage_origin_in(
-                conn,
-                &key,
-                false,
-                ContentKind::Richdoc,
-                &binding.lineage_claim_id,
-                &record.base_coordinate.origin_id,
-                record.base_coordinate.origin_seq,
-            )
-            .map_err(SyncError::corrupt)?)
+    if !base_state
+        && !dohc_engine_collab::is_lineage_origin_in(
+            conn,
+            &key,
+            false,
+            ContentKind::Richdoc,
+            &binding.lineage_claim_id,
+            &record.base_coordinate.origin_id,
+            record.base_coordinate.origin_seq,
+        )
+        .map_err(SyncError::corrupt)?
     {
         return Err(invalid("native audit base coordinate differs"));
     }
     Ok(())
-}
-
-#[cfg(test)]
-std::thread_local! {
-    static BASE_BLOB_BYTES_READ: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
 }
 
 fn require_base_blob(conn: &Connection, record: &BaseRecord) -> Result<(), SyncError> {
@@ -226,28 +220,36 @@ fn require_base_blob(conn: &Connection, record: &BaseRecord) -> Result<(), SyncE
     {
         return Err(SyncError::BlobInvalid);
     }
+    verify_blob_windows(
+        conn,
+        &record.checkpoint.state_digest,
+        record.base_byte_length,
+        1_048_576,
+    )
+}
+
+fn verify_blob_windows(
+    conn: &Connection,
+    digest: &str,
+    byte_length: usize,
+    window: usize,
+) -> Result<(), SyncError> {
     let mut hash = Sha256::new();
-    for offset in (0..record.base_byte_length).step_by(1_048_576) {
-        let length = (record.base_byte_length - offset).min(1_048_576);
+    for offset in (0..byte_length).step_by(window) {
+        let length = (byte_length - offset).min(window);
         let bytes: Vec<u8> = conn
             .query_row(
                 "SELECT substr(bytes,?2,?3) FROM binary_blobs WHERE sha256=?1",
-                params![
-                    record.checkpoint.state_digest,
-                    offset as i64 + 1,
-                    length as i64
-                ],
+                params![digest, offset as i64 + 1, length as i64],
                 |row| row.get(0),
             )
             .map_err(SyncError::corrupt)?;
         if bytes.len() != length {
             return Err(SyncError::BlobInvalid);
         }
-        #[cfg(test)]
-        BASE_BLOB_BYTES_READ.with(|read| read.set(read.get() + bytes.len()));
         hash.update(bytes);
     }
-    if dohc_engine_storage::hex(&hash.finalize()) != record.checkpoint.state_digest {
+    if dohc_engine_storage::hex(&hash.finalize()) != digest {
         return Err(SyncError::BlobInvalid);
     }
     Ok(())
@@ -340,6 +342,24 @@ pub fn journal_live_base_in_tx(
     let marker = dohc_engine_collab::read_marker_in(tx, &key).map_err(SyncError::corrupt)?;
     let current = marker
         .filter(|marker| marker.lineage_claim_id.as_deref() == Some(&binding.lineage_claim_id));
+    let journal_base = || {
+        crate::journal_local_op_coordinate_in_tx(
+            tx,
+            &binding.workspace_id,
+            "ydoc.update",
+            &crate::ydoc_update_payload(
+                &key,
+                &source_binding.current_path,
+                ContentKind::Richdoc,
+                &checkpoint.1,
+                &binding.lineage_claim_id,
+                None,
+                None,
+                true,
+            ),
+            now_ms,
+        )
+    };
     let base_coordinate = if let Some(marker) = current {
         if marker.content_kind != ContentKind::Richdoc
             || marker.lineage_claim_status != dohc_engine_collab::LineageClaimStatus::Exact
@@ -368,22 +388,7 @@ pub fn journal_live_base_in_tx(
                         "native base has an unresolved publication coordinate",
                     ));
                 }
-                let (origin_id, origin_seq) = crate::journal_local_op_coordinate_in_tx(
-                    tx,
-                    &binding.workspace_id,
-                    "ydoc.update",
-                    &crate::ydoc_update_payload(
-                        &key,
-                        &source_binding.current_path,
-                        ContentKind::Richdoc,
-                        &checkpoint.1,
-                        &binding.lineage_claim_id,
-                        None,
-                        None,
-                        true,
-                    ),
-                    now_ms,
-                )?;
+                let (origin_id, origin_seq) = journal_base()?;
                 dohc_engine_collab::record_base_coordinate_in_tx(
                     tx,
                     dohc_engine_collab::BaseCoordinateRecord {
@@ -412,22 +417,7 @@ pub fn journal_live_base_in_tx(
         if let Some(existing) = existing {
             existing
         } else {
-            let (origin_id, origin_seq) = crate::journal_local_op_coordinate_in_tx(
-                tx,
-                &binding.workspace_id,
-                "ydoc.update",
-                &crate::ydoc_update_payload(
-                    &key,
-                    &source_binding.current_path,
-                    ContentKind::Richdoc,
-                    &checkpoint.1,
-                    &binding.lineage_claim_id,
-                    None,
-                    None,
-                    true,
-                ),
-                now_ms,
-            )?;
+            let (origin_id, origin_seq) = journal_base()?;
             BaseCoordinate {
                 origin_id,
                 origin_seq,

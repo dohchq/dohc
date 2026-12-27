@@ -10,7 +10,6 @@ const OBJECT_BYTES: u64 = 262_144;
 /// with the record's own keys and separators.
 const WRAPPER_BYTES: u64 = 32_768;
 const MAX_RECORD_BYTES: u64 = METADATA_BYTES + WRAPPER_BYTES;
-const MAX_CHUNKS: usize = MAX_RECORD_BYTES.div_ceil(CHUNK_BYTES as u64) as usize;
 
 pub(super) fn require_blob_length(
     conn: &Connection,
@@ -64,7 +63,6 @@ impl Manifest {
             || self.byte_length == 0
             || self.byte_length > MAX_RECORD_BYTES
             || self.chunks.len() != self.byte_length.div_ceil(CHUNK_BYTES as u64) as usize
-            || self.chunks.len() > MAX_CHUNKS
         {
             return Err(invalid("invalid live audit manifest"));
         }

@@ -610,29 +610,12 @@ fn require_content(conn: &Connection, record: &ParsedRecord) -> Result<(), SyncE
     )?;
     // The content operation already validated the Y.Doc. Recheck its address
     // without decoding it or materializing the full audit record.
-    let mut hash = Sha256::new();
-    for offset in (0..record.header.update_byte_length).step_by(65_536) {
-        let size = (record.header.update_byte_length - offset).min(65_536);
-        let bytes: Vec<u8> = conn
-            .query_row(
-                "SELECT substr(bytes,?2,?3) FROM binary_blobs WHERE sha256=?1",
-                params![
-                    record.accepted.receipt.update_digest,
-                    offset as i64 + 1,
-                    size as i64
-                ],
-                |r| r.get(0),
-            )
-            .map_err(SyncError::corrupt)?;
-        if bytes.len() != size {
-            return Err(SyncError::BlobInvalid);
-        }
-        hash.update(bytes);
-    }
-    if dohc_engine_storage::hex(&hash.finalize()) != record.accepted.receipt.update_digest {
-        return Err(SyncError::BlobInvalid);
-    }
-    Ok(())
+    super::verify_blob_windows(
+        conn,
+        &record.accepted.receipt.update_digest,
+        record.header.update_byte_length,
+        65_536,
+    )
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
