@@ -11,7 +11,6 @@ import {
   AUTOMATION_SERVER_INSTALL_ID,
   AUTOMATION_SERVER_MAX_WORKSPACES,
 } from "@dohc/workspace-contracts/relay";
-import { UnauthorizedError, type ResolveAccountSession } from "@dohc/workspace-auth/session";
 import { createHmac } from "node:crypto";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import {
@@ -46,22 +45,9 @@ import {
   testHandler,
   testStorage,
 } from "./testing";
+import { resolveWebhookTestSession } from "./testing/webhookSession";
 
 afterEach(closeTestStorages);
-
-const resolveDesktopOrOtherSession: ResolveAccountSession = async (req) => {
-  const match = /^Bearer (user|browser|phone):([^ ]+)$/u.exec(
-    req.headers.get("authorization") ?? "",
-  );
-  if (!match) throw new UnauthorizedError();
-  const kind = match[1] === "browser" ? "browser" : match[1] === "phone" ? "phone" : "desktop";
-  return {
-    userId: match[2]!,
-    sessionId: `${kind}:${match[2]!}`,
-    expiresAtMs: Number.MAX_SAFE_INTEGER,
-    clientKind: kind,
-  };
-};
 
 async function setup(options?: { nowMs?: () => number; automationServerEnabled?: boolean }) {
   let clock = 1_760_000_000_000;
@@ -72,7 +58,7 @@ async function setup(options?: { nowMs?: () => number; automationServerEnabled?:
   const handler = testHandler(storage, {
     nowMs,
     relayPublicOrigin: "https://sync.example.com",
-    resolvePhoneCapableAccountSession: resolveDesktopOrOtherSession,
+    resolvePhoneCapableAccountSession: resolveWebhookTestSession,
     ...(automationServerEnabled
       ? {
           automationServer: { label: "dohc server" },
@@ -1744,7 +1730,7 @@ describe("signed incoming webhooks", () => {
       testHandler(storage, {
         nowMs: () => 1_760_000_000_000,
         relayPublicOrigin: "https://sync.example.com",
-        resolvePhoneCapableAccountSession: resolveDesktopOrOtherSession,
+        resolvePhoneCapableAccountSession: resolveWebhookTestSession,
         automationServer: { label: "dohc server" },
         secretKeyring,
       });

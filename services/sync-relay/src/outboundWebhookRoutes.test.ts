@@ -1,4 +1,4 @@
-import { UnauthorizedError, type ResolveAccountSession } from "@dohc/workspace-auth/session";
+import { UnauthorizedError } from "@dohc/workspace-auth/session";
 import {
   parseAutomationsFile,
   type AutomationHttpStep,
@@ -34,6 +34,7 @@ import {
   testStorage,
   type HandlerOverrides,
 } from "./testing";
+import { resolveWebhookTestSession } from "./testing/webhookSession";
 import type { SyncRelayHandler } from "./server";
 import type { SyncRelayStorage } from "./storage";
 import { MAX_LISTED_CANVAS_LIST_FOLDERS } from "./incomingWebhookRoutes";
@@ -46,20 +47,6 @@ const OWNER = "owner";
 const WORKSPACE = "ws-hook-1";
 const COLLECTION = "Tasks";
 const COLLECTION_SCHEMA = "name: Tasks\nfields:\n  Title:\n    type: text\n";
-
-const resolveDesktopOrOtherSession: ResolveAccountSession = async (req) => {
-  const match = /^Bearer (user|browser|phone):([^ ]+)$/u.exec(
-    req.headers.get("authorization") ?? "",
-  );
-  if (!match) throw new UnauthorizedError();
-  const kind = match[1] === "browser" ? "browser" : match[1] === "phone" ? "phone" : "desktop";
-  return {
-    userId: match[2]!,
-    sessionId: `${kind}:${match[2]!}`,
-    expiresAtMs: Number.MAX_SAFE_INTEGER,
-    clientKind: kind,
-  };
-};
 
 function fakeDestination(rawUrl: string): SafeOutboundDestination {
   const url = new URL(rawUrl);
@@ -209,7 +196,7 @@ async function setup(overrides: HandlerOverrides = {}) {
   storage.workspaces.claim({ workspaceId: WORKSPACE, ownerUserId: OWNER, createdAtMs: 1 });
   const sent: SafeOutboundRequest[] = [];
   const handler = testHandler(storage, {
-    resolvePhoneCapableAccountSession: resolveDesktopOrOtherSession,
+    resolvePhoneCapableAccountSession: resolveWebhookTestSession,
     resolveOutboundDestination: async (rawUrl) => fakeDestination(rawUrl),
     sendOutboundRequest: async (req) => {
       sent.push(req);
