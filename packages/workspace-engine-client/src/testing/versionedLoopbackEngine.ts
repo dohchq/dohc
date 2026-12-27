@@ -2549,7 +2549,7 @@ export class VersionedLoopbackEngine implements EngineTransport {
     const objectId = optionalString(params, "objectId");
     const before = optionalNumber(params, "beforeMomentOrder");
     // The daemon caps moments.list at 500 and lets the domain reject
-    // non-positive limits. secrets.moments.list clamps them instead.
+    // non-positive limits. secrets.moments.list clamps zero to 1.
     const requestedLimit = optionalNumber(params, "limit");
     if (requestedLimit !== undefined && requestedLimit < 1) {
       throw new Error("invalid-input");

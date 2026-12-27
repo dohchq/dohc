@@ -292,9 +292,10 @@ fn held_json(document: &HeldDocument) -> Value {
     })
 }
 
-/// Return summaries in order until the response reaches [`HELD_RESPONSE_BYTE_BUDGET`].
-/// The first summary that doesn't fit leads the next page. A summary too
-/// large to fit on its own indicates corrupt state.
+/// Return summaries in order while the response fits within [`HELD_RESPONSE_BYTE_BUDGET`].
+/// The first summary that doesn't fit leads the next page. Summary fields
+/// are bounded well below the budget, so a summary too large to fit on
+/// its own indicates corrupt state.
 fn discovery_page(request_id: u64, page: &HeldDocumentsPage) -> Result<Value, WireError> {
     // `false` is the longer of the two, so the answer only shrinks.
     let mut size = response_encoded_bytes(request_id, &json!({"documents": [], "hasMore": false}));
