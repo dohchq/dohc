@@ -4142,6 +4142,37 @@ mod successor_validation_tests {
 }
 
 #[cfg(test)]
+fn seed_note_parents(store: &mut EngineStore, key: &DocKey, now_ms: i64) {
+    use dohc_engine_storage::NoFaults;
+
+    store
+        .write_with(&NoFaults, |tx| -> Result<(), CollabError> {
+            tx.execute(
+                "INSERT INTO versioned_workspaces (workspace_id, main_version_id) VALUES (?1, ?2)",
+                rusqlite::params![key.workspace_id, key.version_id],
+            )
+            .map_err(map_sql)?;
+            tx.execute(
+                "INSERT INTO file_objects (workspace_id, object_id, created_at_ms) \
+                 VALUES (?1, ?2, ?3)",
+                rusqlite::params![key.workspace_id, key.object_id, now_ms],
+            )
+            .map_err(map_sql)?;
+            Ok(())
+        })
+        .expect("seed parents");
+}
+
+#[cfg(test)]
+fn opened_note(tag: &str, now_ms: i64) -> (dohc_test_scratch::ScratchDir, EngineStore, DocKey) {
+    let scratch = dohc_test_scratch::ScratchDir::new_named(tag).expect("scratch");
+    let mut store = EngineStore::open(&scratch.join("engine.db"), now_ms).expect("open store");
+    let key = DocKey::new("ws", "main", "object").expect("key");
+    seed_note_parents(&mut store, &key, now_ms);
+    (scratch, store, key)
+}
+
+#[cfg(test)]
 mod append_compaction_query_tests {
     use super::*;
     use dohc_engine_storage::{EngineStore, NoFaults, TxnOutcome};
@@ -4190,22 +4221,16 @@ mod append_compaction_query_tests {
 
     #[test]
     fn an_append_that_commits_answers_committed_when_its_fold_fails() {
-        let scratch = ScratchDir::new_named("append-fold-fails").expect("scratch");
-        let mut store = EngineStore::open(&scratch.join("engine.db"), 1).expect("open store");
-        let key = DocKey::new("ws", "main", "object").expect("key");
+        let (_scratch, mut store, key) = opened_note("append-fold-fails", 1);
         store
             .write_with(&NoFaults, |tx| -> Result<(), CollabError> {
                 tx.execute_batch(
-                    "INSERT INTO versioned_workspaces (workspace_id, main_version_id) \
-                     VALUES ('ws', 'main'); \
-                     INSERT INTO file_objects (workspace_id, object_id, created_at_ms) \
-                     VALUES ('ws', 'object', 1); \
-                     CREATE TRIGGER fold_refused BEFORE INSERT ON ydoc_snapshots \
+                    "CREATE TRIGGER fold_refused BEFORE INSERT ON ydoc_snapshots \
                      WHEN NEW.up_to_seq > 0 BEGIN SELECT RAISE(FAIL, 'fold refused'); END;",
                 )
                 .map_err(map_sql)
             })
-            .expect("seed parents and refuse every fold");
+            .expect("refuse every fold");
         ensure_marker(
             &mut store,
             &key,
@@ -4242,31 +4267,20 @@ mod append_compaction_query_tests {
         );
     }
 
+    fn marked_note(
+        tag: &str,
+        kind: ContentKind,
+        regime: Regime,
+    ) -> (ScratchDir, EngineStore, DocKey) {
+        let (scratch, mut store, key) = opened_note(tag, 1);
+        ensure_marker(&mut store, &key, kind, regime, &NoFaults, 2).expect("ensure marker");
+        (scratch, store, key)
+    }
+
     /// A note in a fresh store, with `updates` recorded as its edits in order.
     fn note_holding(tag: &str, updates: &[Vec<u8>]) -> (ScratchDir, EngineStore, DocKey) {
-        let scratch = ScratchDir::new_named(tag).expect("scratch");
-        let mut store = EngineStore::open(&scratch.join("engine.db"), 1).expect("open store");
-        let key = DocKey::new("ws", "main", "object").expect("key");
-        store
-            .write_with(&NoFaults, |tx| -> Result<(), CollabError> {
-                tx.execute_batch(
-                    "INSERT INTO versioned_workspaces (workspace_id, main_version_id) \
-                     VALUES ('ws', 'main'); \
-                     INSERT INTO file_objects (workspace_id, object_id, created_at_ms) \
-                     VALUES ('ws', 'object', 1);",
-                )
-                .map_err(map_sql)
-            })
-            .expect("seed parents");
-        ensure_marker(
-            &mut store,
-            &key,
-            ContentKind::Plaintext,
-            Regime::Replicated,
-            &NoFaults,
-            2,
-        )
-        .expect("ensure marker");
+        let (scratch, mut store, key) =
+            marked_note(tag, ContentKind::Plaintext, Regime::Replicated);
         let mut cache = WriterDocCache::new();
         for (index, update) in updates.iter().enumerate() {
             record_local_update(
@@ -4429,29 +4443,11 @@ mod append_compaction_query_tests {
         use yrs::updates::decoder::Decode;
         use yrs::{Map, ReadTxn, Transact, XmlFragment};
 
-        let scratch = ScratchDir::new_named("format-two-append-under-body").expect("scratch");
-        let mut store = EngineStore::open(&scratch.join("engine.db"), 1).expect("open store");
-        let key = DocKey::new("ws", "main", "object").expect("key");
-        store
-            .write_with(&NoFaults, |tx| -> Result<(), CollabError> {
-                tx.execute_batch(
-                    "INSERT INTO versioned_workspaces (workspace_id, main_version_id) \
-                     VALUES ('ws', 'main'); \
-                     INSERT INTO file_objects (workspace_id, object_id, created_at_ms) \
-                     VALUES ('ws', 'object', 1);",
-                )
-                .map_err(map_sql)
-            })
-            .expect("seed parents");
-        ensure_marker(
-            &mut store,
-            &key,
+        let (_scratch, mut store, key) = marked_note(
+            "format-two-append-under-body",
             ContentKind::Richdoc,
             Regime::LocalOnly,
-            &NoFaults,
-            2,
-        )
-        .expect("ensure marker");
+        );
         let marked = yrs::Doc::new();
         let meta = marked.get_or_insert_map(crate::ROOT_META);
         meta.insert(&mut marked.transact_mut(), "schemaVersion", 2.0);
@@ -4662,22 +4658,6 @@ mod passive_cache_tests;
 mod base_replay_tests {
     use super::*;
     use dohc_engine_storage::NoFaults;
-    use dohc_test_scratch::ScratchDir;
-
-    const SEED: &str = "INSERT INTO versioned_workspaces(workspace_id,main_version_id)         VALUES('ws','main'); INSERT INTO file_objects(workspace_id,object_id,created_at_ms)         VALUES('ws','object',0);";
-
-    fn opened() -> (ScratchDir, EngineStore, DocKey) {
-        let scratch = ScratchDir::new_named("base-replay").expect("scratch");
-        let mut store = EngineStore::open(&scratch.join("engine.db"), 0).expect("open store");
-        store
-            .write_with(&NoFaults, |tx| {
-                tx.execute_batch(SEED).map_err(map_sql)?;
-                Ok::<_, CollabError>(())
-            })
-            .expect("seed");
-        let key = DocKey::new("ws", "main", "object").expect("key");
-        (scratch, store, key)
-    }
 
     fn claim(
         store: &mut EngineStore,
@@ -4689,7 +4669,7 @@ mod base_replay_tests {
 
     #[test]
     fn a_stored_base_that_splits_an_emoji_still_resumes() {
-        let (_scratch, mut store, key) = opened();
+        let (_scratch, mut store, key) = opened_note("base-replay", 0);
         let split = crate::replay_parity::base_splitting_an_emoji_for_test();
         let doc = Ydoc::wire();
         doc.apply(&split).expect("the stored base applies");
