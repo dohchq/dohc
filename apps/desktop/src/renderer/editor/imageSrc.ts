@@ -89,7 +89,17 @@ export const BLOCKED_IMAGE_SRC = "";
 // src that cannot be served safely → BLOCKED_IMAGE_SRC (no request at all).
 export function resolveWorkspaceImageSrc(context: ImageSrcContext, src: string): string {
   if (!isWorkspaceRelativeSrc(src)) return src;
-  const workspacePath = joinWorkspacePath(context.docPath, src.trim());
+  // Decode a Markdown destination once for display. Leave the stored source alone.
+  let decoded = src;
+  if (src.includes("%")) {
+    try {
+      decoded = decodeURIComponent(src);
+    } catch {
+      // A literal percent sign is also valid in a file name.
+    }
+    if (!isWorkspaceRelativeSrc(decoded)) return BLOCKED_IMAGE_SRC;
+  }
+  const workspacePath = joinWorkspacePath(context.docPath, decoded.trim());
   // Containment: refuse to mint a privileged dohc-file:// URL for a path that
   // normalizes to nothing or climbs out of the workspace root — and refuse to
   // hand the raw path back to the browser either (see BLOCKED_IMAGE_SRC). The

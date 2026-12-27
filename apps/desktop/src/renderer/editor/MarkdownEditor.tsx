@@ -4,6 +4,7 @@ import {
   useContext,
   useEffect,
   useImperativeHandle,
+  useLayoutEffect,
   useMemo,
   useRef,
   useState,
@@ -762,6 +763,7 @@ const MarkdownEditorInner = forwardRef<MarkdownEditorHandle, MarkdownEditorInner
     });
     const pasteContextRef = useRef<ImagePasteContext>({
       docPath: path,
+      reportFailure: (failure) => reportErrorRef.current?.({ ...failure, retry: null }),
       writeAsset: (relativePath, bytes) =>
         bridge().writeWorkspaceAsset({
           workspaceId: imageContextRef.current.workspaceId,
@@ -773,10 +775,11 @@ const MarkdownEditorInner = forwardRef<MarkdownEditorHandle, MarkdownEditorInner
       // write+insert path paste and drop use.
       pickImages: async () => {
         const context = imageContextRef.current;
+        const { isCurrent } = pasteContextRef.current;
         const { files, warning } = await bridge().pickImageFiles({
           workspaceId: context.workspaceId,
         });
-        if (imageContextRef.current !== context) return [];
+        if (imageContextRef.current !== context || isCurrent?.() === false) return [];
         if (warning) reportErrorRef.current?.({ message: warning, retry: null });
         return files;
       },
@@ -792,15 +795,11 @@ const MarkdownEditorInner = forwardRef<MarkdownEditorHandle, MarkdownEditorInner
       onBeforeInsert: () => onFocusRef.current?.(),
     });
 
-    useEffect(() => {
+    useLayoutEffect(() => {
       imageContextRef.current = {
         workspaceId,
         docPath: path,
         resolveWorkspaceAssetUrl,
-      };
-      pasteContextRef.current = {
-        ...pasteContextRef.current,
-        docPath: path,
       };
     }, [workspaceId, path, resolveWorkspaceAssetUrl]);
 
@@ -1057,6 +1056,20 @@ const MarkdownEditorInner = forwardRef<MarkdownEditorHandle, MarkdownEditorInner
       },
       [extensions, collabActive],
     );
+
+    // Picking or writing an image can outlast this editor, even when the
+    // next note opens in the same pane and reuses the same path.
+    useLayoutEffect(() => {
+      let active = true;
+      pasteContextRef.current = {
+        ...pasteContextRef.current,
+        docPath: path,
+        isCurrent: () => active && !readOnly,
+      };
+      return () => {
+        active = false;
+      };
+    }, [editor, workspaceId, path, readOnly]);
 
     useEffect(() => {
       // Tiptap 3's setEditable defaults emitUpdate to true — an editability

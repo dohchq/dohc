@@ -33,6 +33,20 @@ describe("makeImageNodeView", () => {
       attrs: { src, alt: "alt text", title: null },
     }) as unknown as ProseMirrorNode;
 
+  it.each(["my%20pic.png", "my%2520pic.png"])(
+    "displays %s without changing its Markdown source",
+    (src) => {
+      const original = node(src);
+      const view = makeImageNodeView(() => ({ workspaceId: "ws1", docPath: "notes/plan.md" }))(
+        original,
+      );
+      expect(view.dom.querySelector("img")?.getAttribute("src")).toBe(
+        `dohc-file://ws1/notes/${src}`,
+      );
+      expect(original.attrs.src).toBe(src);
+    },
+  );
+
   // The editor reuses a node view when its document moves. The same link can
   // be inside the workspace from one folder and escape it from another, so an
   // update must judge the current context and drop the src it served before.
