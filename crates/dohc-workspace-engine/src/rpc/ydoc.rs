@@ -6,6 +6,7 @@ use crate::rpc::error::map_runtime;
 use crate::rpc::error::workspace_unavailable;
 use crate::rpc::live_session::Recorded;
 use crate::rpc::request::OperationCancellation;
+use crate::rpc::request::encode_document_response;
 use crate::rpc::request::now_ms;
 use crate::rpc::request::parse;
 use crate::rpc::workspace::OpenWorkspace;
@@ -319,22 +320,10 @@ struct YdocCloseParams {
     _summary: Option<String>,
 }
 
-#[derive(Serialize)]
-#[serde(rename_all = "camelCase")]
-struct YdocCloseResult {
-    closed: bool,
-}
-
 #[derive(Deserialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 struct YdocEvictParams {
     session_id: String,
-}
-
-#[derive(Serialize)]
-#[serde(rename_all = "camelCase")]
-struct YdocEvictResult {
-    evicted: bool,
 }
 
 /// An image someone is adding to the Sketch a session edits. The engine
@@ -1343,8 +1332,7 @@ impl EngineService {
                     .collect()
             }),
         };
-        let result = serde_json::to_value(result)
-            .map_err(|_| WireError::new(ErrorCode::Internal, "response encode failed"))?;
+        let result = encode_document_response(result)?;
         Ok((
             result,
             BlobEgress {
@@ -1389,13 +1377,12 @@ impl EngineService {
                     "state": append.state.as_str()
                 }
             })),
-            Recorded::Lineage(append) => serde_json::to_value(YdocRecordUpdateResult {
+            Recorded::Lineage(append) => encode_document_response(YdocRecordUpdateResult {
                 seq: append.outcome.seq,
                 deduped: append.outcome.deduped,
                 lineage_claim_id: append.lineage_claim_id,
                 lineage_originated_here: append.lineage_originated_here,
-            })
-            .map_err(|_| WireError::new(ErrorCode::Internal, "response encode failed")),
+            }),
         }
     }
 
@@ -1485,7 +1472,7 @@ impl EngineService {
                 &cancellation,
             )
             .await?;
-        serde_json::to_value(YdocSettleResult {
+        encode_document_response(YdocSettleResult {
             moment_id: settled.moment_id,
             path: settled.path,
             content: settled.content,
@@ -1497,7 +1484,6 @@ impl EngineService {
                 destructive: settled.projection.destructive,
             },
         })
-        .map_err(|_| WireError::new(ErrorCode::Internal, "response encode failed"))
     }
 
     /// One held save: the file on disk beside what saving the waiting change
@@ -1542,8 +1528,7 @@ impl EngineService {
             .await?;
         self.live_close(turn, params.session_id, params.settle, &cancellation)
             .await?;
-        serde_json::to_value(YdocCloseResult { closed: true })
-            .map_err(|_| WireError::new(ErrorCode::Internal, "response encode failed"))
+        Ok(json!({ "closed": true }))
     }
 
     pub(super) async fn ydoc_evict(
@@ -1558,8 +1543,7 @@ impl EngineService {
             .session_turn(handle.as_ref(), &cancellation, "ydoc.evict (queued)")
             .await?;
         self.live_evict(&turn, &params.session_id)?;
-        serde_json::to_value(YdocEvictResult { evicted: true })
-            .map_err(|_| WireError::new(ErrorCode::Internal, "response encode failed"))
+        Ok(json!({ "evicted": true }))
     }
 
     pub(super) async fn ydoc_put_scene_asset(
@@ -1580,7 +1564,7 @@ impl EngineService {
         let put = self
             .live_put_scene_asset(turn, params, &cancellation)
             .await?;
-        serde_json::to_value(match put {
+        encode_document_response(match put {
             YdocPutSceneAsset::Stored { asset, .. } => YdocPutSceneAssetResult::Stored {
                 asset: artifact_asset_result(asset),
             },
@@ -1592,7 +1576,6 @@ impl EngineService {
                 limit_bytes,
             },
         })
-        .map_err(|_| WireError::new(ErrorCode::Internal, "response encode failed"))
     }
 
     pub(super) async fn ydoc_resync(
@@ -1612,7 +1595,7 @@ impl EngineService {
             .await?;
         let state = resynced.state;
         let initial_update_sha256 = dohc_engine_storage::hex_sha256(&state.initial_update);
-        let result = serde_json::to_value(YdocResyncResult {
+        let result = encode_document_response(YdocResyncResult {
             head_sha256: state.head_blob_sha256,
             owner_draft: resynced.owner_draft,
             lineage_claim_id: state.lineage_claim_id,
@@ -1623,8 +1606,7 @@ impl EngineService {
                 .into_iter()
                 .map(artifact_asset_result)
                 .collect(),
-        })
-        .map_err(|_| WireError::new(ErrorCode::Internal, "response encode failed"))?;
+        })?;
         Ok((
             result,
             BlobEgress {

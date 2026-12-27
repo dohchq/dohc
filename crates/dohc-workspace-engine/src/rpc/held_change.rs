@@ -1,7 +1,7 @@
 use crate::EngineService;
 use crate::rpc::{
     error::map_runtime,
-    request::{now_ms, parse, validated_author},
+    request::{encode_document_response, now_ms, parse, validated_author},
 };
 use dohc_engine_protocol::{
     error::{ErrorCode, WireError},
@@ -106,8 +106,7 @@ impl EngineService {
                 open.actor.request_markdown_recovery();
                 events.emit_refusals_changed(&open.workspace_id);
             }
-            serde_json::to_value(result)
-                .map_err(|_| WireError::new(ErrorCode::Internal, "response encode failed"))
+            encode_document_response(result)
         })
         .await
         .map_err(|_| WireError::new(ErrorCode::Internal, "held change task failed"))?
