@@ -39,7 +39,8 @@ function Read-CloudKey($key, $only) {
     }
     if (!$only) {
       foreach ($child in $key.GetSubKeyNames()) {
-        Read-CloudKey ($key.OpenSubKey($child)) ''
+        # A listed provider can be unreadable even when its siblings are available.
+        try { Read-CloudKey ($key.OpenSubKey($child)) '' } catch { continue }
       }
     }
   } finally { $key.Dispose() }
