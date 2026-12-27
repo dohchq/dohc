@@ -679,6 +679,9 @@ jobs:
           - 0
           - 1
           - 2
+          - 3
+          - 4
+          - 5
     env:
       NEXTEST_PROFILE: without-confinement
       CARGO_INCREMENTAL: '0'

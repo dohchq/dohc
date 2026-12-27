@@ -30,6 +30,7 @@ import {
 } from "../../tools/rust-engine-program/doctests.mjs";
 import { JS_SHARDS } from "./cloud.mjs";
 import {
+  partitionRustTests,
   RUST_ARCHIVE_PROOFS,
   RUST_POLICY_STEPS,
   RUST_READER_SHARD,
@@ -382,6 +383,19 @@ test("the doctest step counts a source that it does not read", (t) => {
     'include!(concat!(env!("OUT_DIR"), "/a.rs"));',
   ])
     assert.deepEqual(places(source), ["one/src/lib.rs:1"], source);
+});
+
+test("Rust workers split the whole inventory and keep Node tests with the reader", () => {
+  const node = "dohc-workspace-engine::integration public_collection_recovery::example";
+  const tests = Array.from({ length: RUST_SHARDS * 16 }, (_, i) => "crate test" + i);
+  const inventory = [node, ...tests];
+  const times = { tests: {}, binaries: {}, defaultSeconds: 10 };
+  const parts = partitionRustTests(inventory, RUST_SHARDS, times);
+  assert.deepEqual(parts, partitionRustTests(inventory.toReversed(), RUST_SHARDS, times));
+  assert.deepEqual(parts.flat().sort(), inventory.toSorted());
+  assert.ok(parts.every((part) => part.length > 0));
+  assert.ok(parts[RUST_READER_SHARD].includes(node));
+  assert.ok(parts[RUST_READER_SHARD].length < parts[0].length);
 });
 
 test("Rust receipts require every policy row and exactly the full passing test inventory", () => {
