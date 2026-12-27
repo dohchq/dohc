@@ -2,9 +2,10 @@
 //! Every test here runs it beside a device that keeps nothing between updates
 //! and so rebuilds the note for each: both must answer and store the same.
 
+use super::ordinary_pull_progress::CrashAt;
 use super::*;
 use dohc_engine_collab::{CompactOutcome, ContentKind, DocKey, LocalAppend, WriterDocCache, Ydoc};
-use dohc_engine_storage::{FaultAction, FaultInjector};
+use dohc_engine_storage::FaultInjector;
 
 const OBJECT: &str = "object-queued-run";
 const PATHS: [&str; 2] = ["notes/queued-run.md", "notes/renamed-run.md"];
@@ -264,12 +265,24 @@ fn edit(doc: &Ydoc, kind: ContentKind, draw: &mut Draw) -> Vec<u8> {
     }
 }
 
-/// One random history, delivered to both devices step by step. Returns how
-/// often the first device used what `cache` had kept.
-fn run_history(seed: u64, kind: ContentKind, steps: usize, cache: WriterDocCache) -> u64 {
-    let mut draw = Draw(seed);
-    let mut kept = Device::new(cache);
+fn devices_with_base(base: &Sent) -> (Device, Device, String) {
+    let mut kept = Device::keeping_the_note();
     let mut each = Device::rebuilding_for_each_update();
+    let claim = base.envelope.payload["lineageClaimId"]
+        .as_str()
+        .expect("claim")
+        .to_owned();
+    for device in [&mut kept, &mut each] {
+        let answer = device.deliver(base, false, &NoFaults);
+        assert!(answer.contains("Applied"), "{answer}");
+    }
+    (kept, each, claim)
+}
+
+/// Return how often the first device reused its cached note during a random history.
+fn run_history(seed: u64, kind: ContentKind) -> u64 {
+    const STEPS: usize = 120;
+    let mut draw = Draw(seed);
     let base_doc = Ydoc::wire();
     if kind == ContentKind::Plaintext {
         base_doc.plaintext_insert(0, "start");
@@ -285,14 +298,7 @@ fn run_history(seed: u64, kind: ContentKind, steps: usize, cache: WriterDocCache
         None,
         base_doc.encode_full_state(),
     );
-    let claim = base.envelope.payload["lineageClaimId"]
-        .as_str()
-        .expect("claim")
-        .to_owned();
-    for device in [&mut kept, &mut each] {
-        let answer = device.deliver(&base, false, &NoFaults);
-        assert!(answer.contains("Applied"), "{answer}");
-    }
+    let (mut kept, mut each, claim) = devices_with_base(&base);
     let mut authors: Vec<Author> = ["ann", "ben", "cy"]
         .into_iter()
         .map(|origin| {
@@ -310,7 +316,7 @@ fn run_history(seed: u64, kind: ContentKind, steps: usize, cache: WriterDocCache
     let mut relay_seq = 0;
     let mut hostile_seq = 0;
 
-    for step in 0..steps {
+    for step in 0..STEPS {
         let action = draw.below(100);
         let who = draw.below(authors.len());
         let at = format!("seed {seed}, {kind:?}, step {step}, action {action}");
@@ -412,11 +418,11 @@ fn run_history(seed: u64, kind: ContentKind, steps: usize, cache: WriterDocCache
             // The person at this device types.
             90..=93 => {
                 let update = edit(&kept.note(), kind, &mut draw);
-                let mut on_both = |act: &mut dyn FnMut(&mut Device) -> String| {
-                    let (kept, each) = (act(&mut kept), act(&mut each));
-                    assert_eq!(kept, each, "{at}");
-                };
-                on_both(&mut |device| device.type_locally(&update));
+                assert_eq!(
+                    kept.type_locally(&update),
+                    each.type_locally(&update),
+                    "{at}"
+                );
             }
             94..=95 => {
                 on_both(&mut Device::fold);
@@ -456,13 +462,8 @@ fn run_history(seed: u64, kind: ContentKind, steps: usize, cache: WriterDocCache
 fn random_runs_store_what_judging_each_update_on_its_own_copy_stores() {
     let mut used = 0;
     for seed in 0..3 {
-        used += run_history(seed, ContentKind::Plaintext, 120, WriterDocCache::new());
-        used += run_history(
-            1_000 + seed,
-            ContentKind::Richdoc,
-            120,
-            WriterDocCache::new(),
-        );
+        used += run_history(seed, ContentKind::Plaintext);
+        used += run_history(1_000 + seed, ContentKind::Richdoc);
     }
     assert!(used > 100, "the kept note was used only {used} times");
 }
@@ -549,8 +550,6 @@ fn a_note_replaced_partway_through_a_run_stores_the_same() {
 
 /// Two devices holding an empty note, and `count` keys typed elsewhere.
 fn typed_run(count: usize) -> (Device, Device, Vec<Sent>) {
-    let mut kept = Device::keeping_the_note();
-    let mut each = Device::rebuilding_for_each_update();
     let doc = Ydoc::wire();
     let base = sent(
         "base",
@@ -561,14 +560,7 @@ fn typed_run(count: usize) -> (Device, Device, Vec<Sent>) {
         None,
         doc.encode_full_state(),
     );
-    let claim = base.envelope.payload["lineageClaimId"]
-        .as_str()
-        .expect("claim")
-        .to_owned();
-    for device in [&mut kept, &mut each] {
-        let answer = device.deliver(&base, false, &NoFaults);
-        assert!(answer.contains("Applied"), "{answer}");
-    }
+    let (kept, each, claim) = devices_with_base(&base);
     let updates = (0..count)
         .map(|at| {
             sent(
@@ -583,31 +575,6 @@ fn typed_run(count: usize) -> (Device, Device, Vec<Sent>) {
         })
         .collect();
     (kept, each, updates)
-}
-
-/// Stops the engine the `nth` time it reaches `point`.
-struct StopAt {
-    point: FaultPoint,
-    before: AtomicUsize,
-}
-
-impl StopAt {
-    fn nth(point: FaultPoint, nth: usize) -> Self {
-        StopAt {
-            point,
-            before: AtomicUsize::new(nth),
-        }
-    }
-}
-
-impl FaultInjector for StopAt {
-    fn poll(&self, point: FaultPoint) -> FaultAction {
-        if point == self.point && self.before.fetch_sub(1, Ordering::AcqRel) == 0 {
-            FaultAction::Crash
-        } else {
-            FaultAction::Continue
-        }
-    }
 }
 
 /// Every step of a drain that folds the note on its way: each append, the
@@ -641,14 +608,14 @@ fn a_stop_at_any_step_of_a_drain_loses_no_acknowledged_update() {
             let path = dohc_engine_testkit::engine_db_path(&scratch).expect("path");
             std::fs::copy(&image, &path).expect("copy");
             let mut store = EngineStore::open(&path, 3_000).expect("open");
-            let faults = StopAt::nth(point, nth);
+            let faults = CrashAt::nth(point, nth);
             let stopped = drain_deferred_ydoc_for_key(
                 &mut store,
                 &mut WriterDocCache::new(),
                 &key(),
                 &faults,
             );
-            let reached = faults.before.load(Ordering::Acquire) > KEYS * 4;
+            let reached = faults.reached();
             drop(store);
 
             // A new process: nothing kept, the same file.
@@ -699,8 +666,8 @@ fn a_write_that_fails_partway_through_a_drain_leaves_nothing_in_memory() {
                 assert_eq!(answer, each.deliver(update, true, &NoFaults));
             }
             let at = format!("{point:?} number {nth}");
-            let failed = kept.drain(&StopAt::nth(point, nth));
-            assert_eq!(failed, each.drain(&StopAt::nth(point, nth)), "{at}");
+            let failed = kept.drain(&CrashAt::nth(point, nth));
+            assert_eq!(failed, each.drain(&CrashAt::nth(point, nth)), "{at}");
             assert_same(&kept, &each, &at);
             assert_eq!(kept.drain(&NoFaults), each.drain(&NoFaults), "{at}");
             assert_same(&kept, &each, &at);
@@ -731,15 +698,10 @@ fn waiting_letter_under_the_old_body() -> Vec<u8> {
 /// the note. The next update must not be judged on that copy.
 #[test]
 fn an_update_outside_the_format_two_roots_takes_no_neighbour_with_it() {
-    let mut kept = Device::keeping_the_note();
-    let mut each = Device::rebuilding_for_each_update();
     let doc = dohc_engine_collab::ydoc::format_two_note_for_test("Text\n");
     let kind = ContentKind::Richdoc;
     let base = sent("base", 0, 0, PATHS[0], kind, None, doc.encode_full_state());
-    let claim = base.envelope.payload["lineageClaimId"]
-        .as_str()
-        .expect("claim")
-        .to_owned();
+    let (mut kept, mut each, claim) = devices_with_base(&base);
     let mut relay_seq = 0;
     let mut next = |origin: &str, origin_seq: i64, bytes: Vec<u8>| {
         relay_seq += 1;
@@ -751,10 +713,6 @@ fn an_update_outside_the_format_two_roots_takes_no_neighbour_with_it() {
         line += 1;
         doc.richdoc_append_paragraph(&format!("line {line}"))
     };
-    for device in [&mut kept, &mut each] {
-        let answer = device.deliver(&base, false, &NoFaults);
-        assert!(answer.contains("Applied"), "{answer}");
-    }
     // Open: the stray letter waits for one that is not here yet, so it is
     // acknowledged. Only the drain finds out where it lands.
     for update in [

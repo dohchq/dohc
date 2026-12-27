@@ -105,14 +105,9 @@ pub(super) fn imported_chat_fixture(engine: &mut EngineStore, origin: &str) {
     }
 }
 
-fn pending_chat_coordinate_count(engine: &EngineStore) -> i64 {
+pub(super) fn pending_chat_coordinate_count(engine: &EngineStore) -> i64 {
     engine
-        .read_with(|conn| {
-            conn.query_row("SELECT COUNT(*) FROM chat_pending_replication", [], |row| {
-                row.get(0)
-            })
-            .map_err(dohc_engine_storage::StorageError::corrupt_public)
-        })
+        .table_row_count("chat_pending_replication")
         .expect("pending chat coordinate count")
 }
 

@@ -283,11 +283,7 @@ fn a_share_pull_that_comes_again_syncs_what_the_first_one_applied() {
             (ADDED, Some("added\n")),
         ]]));
         let synced = SyncedStore::watch(&db);
-        let stop = CrashAt {
-            point: FaultPoint::StorageBeforePersist,
-            nth,
-            seen: AtomicUsize::new(0),
-        };
+        let stop = CrashAt::nth(FaultPoint::StorageBeforePersist, nth);
         let grant = proposal_grant(ShareAccess::Edit);
         if client
             .pull_share_view(&mut engine, "ws", SHARE, &grant, &stop)
@@ -318,11 +314,7 @@ fn a_home_pull_that_comes_again_syncs_what_the_first_one_applied() {
         let client = RelaySyncClient::new(prepared_file_relay());
         let page = client.fetch_pull(&mut engine, "ws", &NoFaults).unwrap();
         let synced = SyncedStore::watch(&db);
-        let stop = CrashAt {
-            point: FaultPoint::StorageBeforePersist,
-            nth,
-            seen: AtomicUsize::new(0),
-        };
+        let stop = CrashAt::nth(FaultPoint::StorageBeforePersist, nth);
         let stopped = client
             .apply_pull(
                 &mut engine,
