@@ -1,27 +1,11 @@
 use std::sync::Arc;
 
+use crate::support::capture::ingest;
 use crate::support::plaintext;
-use dohc_engine_domain::CaptureIngest;
 use dohc_engine_runtime::{CancellationToken, NoFaults, SearchResult, WorkspaceSupervisor};
 use dohc_engine_testkit::{ScratchDir, engine_db_path};
 
 const VERSION: &str = "main";
-
-fn capture_text(workspace_id: &str, path: &str, text: &str, now_ms: i64) -> CaptureIngest {
-    CaptureIngest {
-        workspace_id: workspace_id.to_owned(),
-        version_id: VERSION.to_owned(),
-        path: path.to_owned(),
-        text: text.to_owned(),
-        metadata_origin: "capture".to_owned(),
-        metadata_summary: None,
-        metadata_correlation_id: None,
-        author_json: None,
-        now_ms,
-        request_id: None,
-        claim_foreign_head: true,
-    }
-}
 
 async fn search(
     actor: &dohc_engine_runtime::ActorHandle,
@@ -66,7 +50,7 @@ async fn ydoc_settle_replaces_old_search_content_with_projected_text() {
     let actor = supervisor.open(&db, 1).expect("open actor").actor;
     actor
         .capture_ingest(
-            capture_text(WS, PATH, OLD, 10),
+            ingest(WS, VERSION, PATH, OLD, 10, true),
             dohc_engine_collab::LeaseRegistry::new(),
             Arc::new(NoFaults),
             CancellationToken::new(),

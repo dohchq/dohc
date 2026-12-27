@@ -2,13 +2,13 @@
 //!
 //! Capture's startup list, a file found missing and a first look at a file all
 //! ask whether a head's exact bytes reached its path. The table test pins
-//! today's answer for each writer and job state. Each `should_panic` test is a
-//! known bug; the fix removes the attribute.
+//! today's answer for each writer and job state.
 
+use crate::support::capture::{change, ingest};
 use dohc_engine_collab::LeaseRegistry;
 use dohc_engine_domain::{
-    CaptureIngest, CaptureIngestBinary, CaptureRetire, CreateNamedVersion, DiskNotTakenIn,
-    DomainError, DuplicateFile, MergeTextFileFromVersion, RenameTextFile, ResolveConflictKind,
+    CaptureIngestBinary, CaptureRetire, CreateNamedVersion, DiskNotTakenIn, DomainError,
+    DuplicateFile, MergeTextFileFromVersion, RenameTextFile, ResolveConflictKind,
     ResolveTextConflict, RollbackTextFileMutation, WriteBinary, WriteText,
 };
 use dohc_engine_runtime::{
@@ -17,7 +17,6 @@ use dohc_engine_runtime::{
     WriteConditions,
 };
 use dohc_engine_storage::{EngineStore, StorageError, hex_sha256};
-use dohc_engine_sync::MomentMaterializationChange;
 use dohc_engine_testkit::{ScratchDir, engine_db_path};
 use std::{
     collections::BTreeSet,
@@ -158,12 +157,53 @@ impl Fixture {
     }
 
     async fn publish(&self, input: WriteText, conditions: WriteConditions) -> Outcome {
+        self.publish_as(input, None, conditions, None).await
+    }
+
+    async fn publish_as(
+        &self,
+        text: WriteText,
+        binary: Option<&[u8]>,
+        conditions: WriteConditions,
+        before: Option<String>,
+    ) -> Outcome {
+        let root = self.root().to_path_buf();
+        let Some(bytes) = binary else {
+            return self
+                .actor
+                .versioned_text_publish(
+                    text,
+                    root,
+                    conditions,
+                    before,
+                    Arc::new(()),
+                    Arc::new(NoFaults),
+                    token(),
+                )
+                .await
+                .unwrap()
+                .materialize_outcome;
+        };
+        let input = WriteBinary {
+            workspace_id: text.workspace_id,
+            version_id: text.version_id,
+            object_id: text.object_id,
+            path: text.path,
+            bytes: bytes.to_vec(),
+            moment_id: text.moment_id,
+            metadata_origin: text.metadata_origin,
+            metadata_summary: text.metadata_summary,
+            metadata_correlation_id: text.metadata_correlation_id,
+            author_json: text.author_json,
+            now_ms: text.now_ms,
+            request_id: text.request_id,
+        };
         self.actor
-            .versioned_text_publish(
+            .versioned_binary_write_with_conditions(
                 input,
-                self.root().into(),
+                root,
                 conditions,
-                None,
+                before,
                 Arc::new(()),
                 Arc::new(NoFaults),
                 token(),
@@ -177,19 +217,7 @@ impl Fixture {
         self.put(path, body.as_bytes());
         self.actor
             .capture_ingest(
-                CaptureIngest {
-                    workspace_id: WS.into(),
-                    version_id: "main".into(),
-                    path: path.into(),
-                    text: body.into(),
-                    metadata_origin: "capture".into(),
-                    metadata_summary: None,
-                    metadata_correlation_id: None,
-                    author_json: None,
-                    now_ms: 10,
-                    request_id: None,
-                    claim_foreign_head: false,
-                },
+                ingest(WS, "main", path, body, 10, false),
                 LeaseRegistry::new(),
                 Arc::new(NoFaults),
                 token(),
@@ -289,34 +317,7 @@ impl Fixture {
             }
             Writer::AuthoredBinary => {
                 let text = write("main", path, "", &key, "api");
-                let input = WriteBinary {
-                    workspace_id: text.workspace_id,
-                    version_id: text.version_id,
-                    object_id: text.object_id,
-                    path: text.path,
-                    bytes: BYTES.to_vec(),
-                    moment_id: text.moment_id,
-                    metadata_origin: text.metadata_origin,
-                    metadata_summary: None,
-                    metadata_correlation_id: None,
-                    author_json: None,
-                    now_ms: 10,
-                    request_id: text.request_id,
-                };
-                let outcome = self
-                    .actor
-                    .versioned_binary_write_with_conditions(
-                        input,
-                        self.root().into(),
-                        create(),
-                        None,
-                        Arc::new(()),
-                        Arc::new(NoFaults),
-                        token(),
-                    )
-                    .await
-                    .unwrap()
-                    .materialize_outcome;
+                let outcome = self.publish_as(text, Some(BYTES), create(), None).await;
                 assert_eq!(outcome, Outcome::Applied);
             }
             // The window saved the file, then recorded what it wrote. For a
@@ -503,12 +504,7 @@ impl Fixture {
                     .materialize_relay_page(
                         WS.into(),
                         self.root().into(),
-                        vec![MomentMaterializationChange {
-                            version_id: "main".into(),
-                            path: path.into(),
-                            operation: "write",
-                            content_kind: "text",
-                        }],
+                        vec![change("main", path, "write")],
                         Arc::new(()),
                         30,
                         token(),
@@ -576,36 +572,8 @@ impl Fixture {
     async fn publish_bytes(&self, path: &str, bytes: &[u8], binary: bool) -> Outcome {
         let body = std::str::from_utf8(bytes).unwrap_or("");
         let text = write("main", path, body, "first", "api");
-        if !binary {
-            return self.publish(text, create()).await;
-        }
-        let input = WriteBinary {
-            workspace_id: text.workspace_id,
-            version_id: text.version_id,
-            object_id: text.object_id,
-            path: text.path,
-            bytes: bytes.to_vec(),
-            moment_id: text.moment_id,
-            metadata_origin: text.metadata_origin,
-            metadata_summary: None,
-            metadata_correlation_id: None,
-            author_json: None,
-            now_ms: 10,
-            request_id: text.request_id,
-        };
-        self.actor
-            .versioned_binary_write_with_conditions(
-                input,
-                self.root().into(),
-                create(),
-                None,
-                Arc::new(()),
-                Arc::new(NoFaults),
-                token(),
-            )
+        self.publish_as(text, binary.then_some(bytes), create(), None)
             .await
-            .unwrap()
-            .materialize_outcome
     }
 
     /// Restore "object-first" at `path` to `old`, the bytes it held before
@@ -627,43 +595,13 @@ impl Fixture {
             expected_sha256: Some(sha(current)),
             ..WriteConditions::default()
         };
-        let (root, before) = (self.root().to_path_buf(), Some(moment.to_owned()));
-        if !binary {
-            let restored = self.actor.versioned_text_publish(
-                text,
-                root,
-                conditions,
-                before,
-                Arc::new(()),
-                Arc::new(NoFaults),
-                token(),
-            );
-            return restored.await.unwrap().materialize_outcome;
-        }
-        let input = WriteBinary {
-            workspace_id: text.workspace_id,
-            version_id: text.version_id,
-            object_id: text.object_id,
-            path: text.path,
-            bytes: old.to_vec(),
-            moment_id: text.moment_id,
-            metadata_origin: text.metadata_origin,
-            metadata_summary: None,
-            metadata_correlation_id: None,
-            author_json: None,
-            now_ms: 10,
-            request_id: text.request_id,
-        };
-        let restored = self.actor.versioned_binary_write_with_conditions(
-            input,
-            root,
+        self.publish_as(
+            text,
+            binary.then_some(old),
             conditions,
-            before,
-            Arc::new(()),
-            Arc::new(NoFaults),
-            token(),
-        );
-        restored.await.unwrap().materialize_outcome
+            Some(moment.to_owned()),
+        )
+        .await
     }
 
     /// "first" of "object-first" at `path`, edited outside dohc, and a synced
@@ -685,12 +623,7 @@ impl Fixture {
             .materialize_relay_page(
                 WS.into(),
                 self.root().into(),
-                vec![MomentMaterializationChange {
-                    version_id: "main".into(),
-                    path: path.into(),
-                    operation: "write",
-                    content_kind: "text",
-                }],
+                vec![change("main", path, "write")],
                 Arc::new(()),
                 30,
                 token(),
@@ -771,7 +704,7 @@ impl Fixture {
             .collect()
     }
 
-    async fn moments(&self) -> usize {
+    async fn moments(&self) -> Vec<dohc_engine_domain::MomentRecord> {
         self.actor
             .list_moments(dohc_engine_domain::ListMomentsQuery {
                 workspace_id: WS.into(),
@@ -783,7 +716,6 @@ impl Fixture {
             .await
             .unwrap()
             .moments
-            .len()
     }
 }
 
@@ -882,14 +814,7 @@ async fn merged_and_resolved_files_stay_in_capture_startup_list() {
 #[tokio::test]
 async fn synced_file_behind_a_hold_stays_off_the_startup_list() {
     let mut fixture = Fixture::new().await;
-    let page = || {
-        vec![MomentMaterializationChange {
-            version_id: "main".into(),
-            path: "held.md".into(),
-            operation: "write",
-            content_kind: "text",
-        }]
-    };
+    let page = || vec![change("main", "held.md", "write")];
     for (body, moment, held) in [
         ("first body", "first", false),
         ("sync body", "second", true),
@@ -933,12 +858,7 @@ async fn synced_page_for_another_version_records_nothing() {
         .await
         .unwrap();
     fixture.put("other.md", b"sync body");
-    let page = vec![MomentMaterializationChange {
-        version_id: "draft".into(),
-        path: "other.md".into(),
-        operation: "write",
-        content_kind: "text",
-    }];
+    let page = vec![change("draft", "other.md", "write")];
     let root = fixture.root().into();
     actor
         .materialize_relay_page(WS.into(), root, page, Arc::new(()), 30, token())
@@ -988,12 +908,7 @@ async fn synced_file_not_yet_written_stays_in_history() {
     assert_eq!(history_at(&fixture, "received.md").await, history);
 
     // It is still there to write.
-    let page = vec![MomentMaterializationChange {
-        version_id: "main".into(),
-        path: "received.md".into(),
-        operation: "write",
-        content_kind: "text",
-    }];
+    let page = vec![change("main", "received.md", "write")];
     let root = fixture.root().into();
     fixture
         .actor
@@ -1027,12 +942,7 @@ async fn every_file_of_a_large_synced_page_stays_in_capture_startup_list() {
             .versioned_text_write(input, Arc::new(NoFaults), token())
             .await
             .unwrap();
-        page.push(MomentMaterializationChange {
-            version_id: "main".into(),
-            path: path.clone(),
-            operation: "write",
-            content_kind: "text",
-        });
+        page.push(change("main", path, "write"));
     }
     let root = fixture.root().into();
     fixture
@@ -1067,7 +977,7 @@ async fn agent_write_lands_or_leaves_history_unchanged() {
             })
             .count()
     };
-    let (moments, files) = (fixture.moments().await, siblings());
+    let (moments, files) = (fixture.moments().await.len(), siblings());
 
     let agent = WriteText {
         author_json: Some(r#"[{"kind":"agent","agentId":"agent","onBehalfOf":"local"}]"#.into()),
@@ -1100,7 +1010,7 @@ async fn agent_write_lands_or_leaves_history_unchanged() {
         );
     } else {
         assert_eq!(
-            (fixture.moments().await, siblings()),
+            (fixture.moments().await.len(), siblings()),
             (moments, files),
             "refused agent write changed History or left a file beside plan.md"
         );
@@ -1116,7 +1026,7 @@ async fn agent_write_to_another_version_takes_nothing_from_disk() {
     assert_eq!(fixture.publish(placed, create()).await, Outcome::Applied);
     let feature = fixture.fork().await;
     fixture.put("plan.md", b"edited outside");
-    let moments = fixture.moments().await;
+    let moments = fixture.moments().await.len();
     let conditions = WriteConditions {
         expected_sha256: Some(sha("edited outside")),
         ..WriteConditions::default()
@@ -1137,7 +1047,7 @@ async fn agent_write_to_another_version_takes_nothing_from_disk() {
         refused.is_err(),
         "a version not on disk publishes: {refused:?}"
     );
-    assert_eq!(fixture.moments().await, moments, "History changed");
+    assert_eq!(fixture.moments().await.len(), moments, "History changed");
 }
 
 /// An agent's write of "agent text" over `object` at `path`.
@@ -1274,43 +1184,14 @@ async fn agent_put(
         author_json: Some(AGENT.into()),
         ..write("main", path, body, key, "api")
     };
-    let (root, conditions) = (fixture.root().to_path_buf(), WriteConditions::default());
-    if !binary {
-        let published = fixture.actor.versioned_text_publish(
+    fixture
+        .publish_as(
             text,
-            root,
-            conditions,
+            binary.then_some(bytes),
+            WriteConditions::default(),
             None,
-            Arc::new(()),
-            Arc::new(NoFaults),
-            token(),
-        );
-        return published.await.unwrap().materialize_outcome;
-    }
-    let input = WriteBinary {
-        workspace_id: text.workspace_id,
-        version_id: text.version_id,
-        object_id: text.object_id,
-        path: text.path,
-        bytes: bytes.to_vec(),
-        moment_id: text.moment_id,
-        metadata_origin: text.metadata_origin,
-        metadata_summary: None,
-        metadata_correlation_id: None,
-        author_json: text.author_json,
-        now_ms: 10,
-        request_id: text.request_id,
-    };
-    let published = fixture.actor.versioned_binary_write_with_conditions(
-        input,
-        root,
-        conditions,
-        None,
-        Arc::new(()),
-        Arc::new(NoFaults),
-        token(),
-    );
-    published.await.unwrap().materialize_outcome
+        )
+        .await
 }
 
 /// History at `path`, oldest first: moment, object, operation and author.
@@ -1318,18 +1199,7 @@ async fn history_at(
     fixture: &Fixture,
     path: &str,
 ) -> Vec<(String, String, String, Option<String>)> {
-    let mut moments = fixture
-        .actor
-        .list_moments(dohc_engine_domain::ListMomentsQuery {
-            workspace_id: WS.into(),
-            version_id: None,
-            object_id: None,
-            limit: 1000,
-            before_moment_order: None,
-        })
-        .await
-        .unwrap()
-        .moments;
+    let mut moments = fixture.moments().await;
     moments.retain(|moment| moment.path == path);
     moments.sort_by_key(|moment| moment.moment_order);
     moments
@@ -1417,7 +1287,7 @@ async fn agent_write_over_a_missing_held_file_waits_for_the_deletion() {
     fixture.put("plan.md", b"edited outside");
     fixture.hold("plan.md", "edited outside", true);
     std::fs::remove_file(fixture.disk("plan.md")).unwrap();
-    let moments = fixture.moments().await;
+    let moments = fixture.moments().await.len();
     let refused = agent_write(
         &fixture,
         "plan.md",
@@ -1431,7 +1301,7 @@ async fn agent_write_over_a_missing_held_file_waits_for_the_deletion() {
         Some(DiskNotTakenIn::Missing),
         "{refused:?}"
     );
-    assert_eq!(fixture.moments().await, moments, "History changed");
+    assert_eq!(fixture.moments().await.len(), moments, "History changed");
     assert!(!fixture.disk("plan.md").exists());
 
     fixture.record_deletion("plan.md", "edited outside");
@@ -1470,7 +1340,7 @@ async fn agent_write_over_a_missing_conflicted_sync_is_refused() {
     let fixture = Fixture::new().await;
     fixture.conflicted_sync("plan.md").await;
     std::fs::remove_file(fixture.disk("plan.md")).unwrap();
-    let moments = fixture.moments().await;
+    let moments = fixture.moments().await.len();
     for (key, record_deletion) in [("agent-1", false), ("agent-2", true)] {
         if record_deletion {
             fixture.record_deletion("plan.md", "edited outside");
@@ -1482,7 +1352,7 @@ async fn agent_write_over_a_missing_conflicted_sync_is_refused() {
             Some(DiskNotTakenIn::Conflict),
             "{refused:?}"
         );
-        assert_eq!(fixture.moments().await, moments, "History changed");
+        assert_eq!(fixture.moments().await.len(), moments, "History changed");
         assert!(!fixture.disk("plan.md").exists());
     }
 }
@@ -1493,19 +1363,7 @@ async fn agent_write_over_a_missing_conflicted_sync_is_refused() {
 async fn agent_write_puts_back_a_file_capture_took_in_after_a_conflicted_sync() {
     let fixture = Fixture::new().await;
     fixture.conflicted_sync("plan.md").await;
-    let taken_in = CaptureIngest {
-        workspace_id: WS.into(),
-        version_id: "main".into(),
-        path: "plan.md".into(),
-        text: "edited outside".into(),
-        metadata_origin: "capture".into(),
-        metadata_summary: None,
-        metadata_correlation_id: None,
-        author_json: None,
-        now_ms: 40,
-        request_id: None,
-        claim_foreign_head: true,
-    };
+    let taken_in = ingest(WS, "main", "plan.md", "edited outside", 40, true);
     let taken_in =
         fixture
             .actor
@@ -1643,16 +1501,16 @@ fn owned(retired: bool) -> char {
     if retired { 'Y' } else { '.' }
 }
 
-/// The head at `path`: its content hash and its latest moment's order.
-fn head(conn: &rusqlite::Connection, version: &str, path: &str) -> (String, i64) {
+/// The head at `path`: its content hash and its latest moment's order and ID.
+fn head(conn: &rusqlite::Connection, version: &str, path: &str) -> (String, i64, String) {
     conn.query_row(
         "SELECT CASE COALESCE(s.content_kind, 'text') WHEN 'binary' THEN s.binary_sha256 \
-           ELSE s.blob_sha256 END, m.moment_order \
+           ELSE s.blob_sha256 END, m.moment_order, s.latest_moment_id \
          FROM path_aliases a JOIN snapshots s USING (workspace_id, version_id, object_id) \
          JOIN moments m ON m.workspace_id = s.workspace_id AND m.moment_id = s.latest_moment_id \
          WHERE a.workspace_id = ?1 AND a.version_id = ?2 AND a.path = ?3",
         rusqlite::params![WS, version, path],
-        |row| Ok((row.get(0)?, row.get(1)?)),
+        |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?)),
     )
     .unwrap()
 }
@@ -1660,16 +1518,7 @@ fn head(conn: &rusqlite::Connection, version: &str, path: &str) -> (String, i64)
 /// Leave the job a Y.Doc settlement leaves: `ydoc-mat_<moment>`, numbered with
 /// the head's moment order, finished.
 fn settled(conn: &rusqlite::Connection, version: &str, path: &str) {
-    let (content, order) = head(conn, version, path);
-    let moment: String = conn
-        .query_row(
-            "SELECT s.latest_moment_id FROM path_aliases a \
-             JOIN snapshots s USING (workspace_id, version_id, object_id) \
-             WHERE a.workspace_id = ?1 AND a.version_id = ?2 AND a.path = ?3",
-            rusqlite::params![WS, version, path],
-            |row| row.get(0),
-        )
-        .unwrap();
+    let (content, order, moment) = head(conn, version, path);
     conn.execute(
         "INSERT INTO materialization_jobs (job_id, target_path, content_sha256, \
            preimage_present, preimage_sha256, target_generation, status, created_at_ms, \
@@ -1683,7 +1532,7 @@ fn settled(conn: &rusqlite::Connection, version: &str, path: &str) {
 /// Put the jobs at `path` into `state`. False when the writer left no job of
 /// its own to change.
 fn apply(conn: &rusqlite::Connection, version: &str, path: &str, state: State) -> bool {
-    let (content, order) = head(conn, version, path);
+    let (content, order, _) = head(conn, version, path);
     let own = |status: &str| {
         conn.execute(
             "UPDATE materialization_jobs SET status = ?1 \
@@ -1894,19 +1743,7 @@ async fn answers(fixture: Fixture, version: &str, cells: &[(Writer, State, Strin
                     Ok(owned(retired.retired.is_some()))
                 }),
                 probe(&mut store, |tx| {
-                    let input = CaptureIngest {
-                        workspace_id: WS.into(),
-                        version_id: version.into(),
-                        path: path.clone(),
-                        text: "seen on disk".into(),
-                        metadata_origin: "capture".into(),
-                        metadata_summary: None,
-                        metadata_correlation_id: None,
-                        author_json: None,
-                        now_ms: 50,
-                        request_id: None,
-                        claim_foreign_head: false,
-                    };
+                    let input = ingest(WS, version, path, "seen on disk", 50, false);
                     dohc_engine_domain::capture_ingest_in_tx(tx, &input).map(|_| 'Y')
                 }),
             ]
@@ -1940,19 +1777,7 @@ async fn a_late_first_look_at_older_bytes_leaves_the_newer_version() {
     let mut store = EngineStore::open(&fixture.db, 2).unwrap();
     let mut first_look = |text: &str| {
         probe(&mut store, |tx| {
-            let input = CaptureIngest {
-                workspace_id: WS.into(),
-                version_id: "main".into(),
-                path: "late.md".into(),
-                text: text.into(),
-                metadata_origin: "capture".into(),
-                metadata_summary: None,
-                metadata_correlation_id: None,
-                author_json: None,
-                now_ms: 50,
-                request_id: None,
-                claim_foreign_head: false,
-            };
+            let input = ingest(WS, "main", "late.md", text, 50, false);
             dohc_engine_domain::capture_ingest_in_tx(tx, &input).map(|_| 'Y')
         })
     };
