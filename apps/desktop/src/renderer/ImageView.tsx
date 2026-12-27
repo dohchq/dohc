@@ -1,5 +1,5 @@
 import { Minus, Plus, TriangleAlert } from "lucide-react";
-import { useCallback, useEffect, useRef, useState } from "react";
+import { useCallback, useEffect, useEffectEvent, useRef, useState } from "react";
 import { EmptyState, IconButton, PRESS, SecondaryButton } from "./ui/controls";
 import { MiddleCutName } from "./ui/MiddleCutName";
 import { SegmentedControl, type SegmentedOption } from "./ui/SegmentedControl";
@@ -91,27 +91,28 @@ export function ImageView({ url, path }: { url: string; path: string }) {
   const nextZoomIn = stepZoom(effectiveScale, 1);
   const nextZoomOut = stepZoom(effectiveScale, -1);
 
-  const zoomIn = useCallback(() => {
-    const base = zoom === "fit" ? (fitScale ?? 1) : zoom;
-    const next = stepZoom(base, 1);
+  function zoomBy(direction: 1 | -1) {
+    const next = direction === 1 ? nextZoomIn : nextZoomOut;
     if (next === null) return;
-    if (stepZoom(next, 1) === null && document.activeElement === zoomInRef.current) {
+    const button = direction === 1 ? zoomInRef : zoomOutRef;
+    if (stepZoom(next, direction) === null && document.activeElement === button.current)
       viewportRef.current?.focus({ preventScroll: true });
-    }
     setZoom(next);
-  }, [zoom, fitScale]);
+  }
+  const toggleFit = () => setZoom((current) => (current === "fit" ? 1 : "fit"));
 
-  const zoomOut = useCallback(() => {
-    const base = zoom === "fit" ? (fitScale ?? 1) : zoom;
-    const next = stepZoom(base, -1);
-    if (next === null) return;
-    if (stepZoom(next, -1) === null && document.activeElement === zoomOutRef.current) {
-      viewportRef.current?.focus({ preventScroll: true });
-    }
-    setZoom(next);
-  }, [zoom, fitScale]);
-
-  const toggleFit = useCallback(() => setZoom((current) => (current === "fit" ? 1 : "fit")), []);
+  // The canvas handles wheel events on its own DOM node, before React's
+  // delegated handlers. Claim a pinch here so it zooms just the image.
+  const wheel = useEffectEvent((event: WheelEvent) => {
+    if (failed || !(event.ctrlKey || event.metaKey)) return;
+    event.preventDefault();
+    if (event.deltaY !== 0) zoomBy(event.deltaY < 0 ? 1 : -1);
+  });
+  useEffect(() => {
+    const viewport = viewportRef.current;
+    viewport?.addEventListener("wheel", wheel, { passive: false });
+    return () => viewport?.removeEventListener("wheel", wheel);
+  }, []);
 
   const frameClass =
     backdrop === "paper" ? "bg-bg dark:bg-ink" : backdrop === "dark" ? "bg-ink dark:bg-bg" : "";
@@ -142,10 +143,10 @@ export function ImageView({ url, path }: { url: string; path: string }) {
         }
         if (event.key === "=" || event.key === "+") {
           event.preventDefault();
-          zoomIn();
+          zoomBy(1);
         } else if (event.key === "-") {
           event.preventDefault();
-          zoomOut();
+          zoomBy(-1);
         } else if (event.key === "0") {
           event.preventDefault();
           setZoom("fit");
@@ -159,12 +160,6 @@ export function ImageView({ url, path }: { url: string; path: string }) {
         aria-label={`Image preview: ${name}`}
         style={{ containerType: "size" }}
         className="flex min-h-0 flex-1 overflow-auto p-6 focus-visible:-outline-offset-2"
-        onWheel={(event) => {
-          if (failed || !(event.ctrlKey || event.metaKey)) return;
-          event.preventDefault();
-          if (event.deltaY < 0) zoomIn();
-          else if (event.deltaY > 0) zoomOut();
-        }}
       >
         {failed ? (
           <EmptyState tone="danger" icon={TriangleAlert} title="dohc could not load this image.">
@@ -228,7 +223,7 @@ export function ImageView({ url, path }: { url: string; path: string }) {
                 title="Zoom out"
                 aria-keyshortcuts="-"
                 disabled={nextZoomOut === null}
-                onClick={zoomOut}
+                onClick={() => zoomBy(-1)}
               >
                 <Minus size={13} aria-hidden />
               </IconButton>
@@ -250,7 +245,7 @@ export function ImageView({ url, path }: { url: string; path: string }) {
                 title="Zoom in"
                 aria-keyshortcuts="="
                 disabled={nextZoomIn === null}
-                onClick={zoomIn}
+                onClick={() => zoomBy(1)}
               >
                 <Plus size={13} aria-hidden />
               </IconButton>

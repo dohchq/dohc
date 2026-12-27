@@ -2,7 +2,7 @@ import { useEffect, useId, useLayoutEffect, useMemo, useRef, useState } from "re
 import { TextSelection } from "@tiptap/pm/state";
 import type { EditorView } from "@tiptap/pm/view";
 import type { AutocompleteState } from "./wikilinkPlugin";
-import { EMOJI_DATA, type EmojiEntry } from "./emojiData";
+import { rankEmoji, type EmojiEntry } from "./emojiData";
 import {
   anchorAt,
   FLOATING_LIST_MIN_HEIGHT,
@@ -44,27 +44,6 @@ export function applyEmojiPick(view: EditorView, from: number, entry: EmojiEntry
   view.focus();
 }
 
-/** Pure: fuzzy-rank EMOJI_DATA against a query, matching on shortcode
- *  (preferred) then keywords. Lower score = better match. Exported for
- *  direct unit testing of the ranking without rendering the picker. */
-export function rankEmoji(query: string, entries: ReadonlyArray<EmojiEntry> = EMOJI_DATA) {
-  const q = query.toLowerCase().trim();
-  const scored = entries.map((entry) => {
-    if (q === "") return { entry, score: 5 };
-    const shortcode = entry.shortcode.toLowerCase();
-    if (shortcode === q) return { entry, score: 0 };
-    if (shortcode.startsWith(q)) return { entry, score: 1 };
-    if (shortcode.includes(q)) return { entry, score: 2 };
-    const keywords = entry.keywords.map((k) => k.toLowerCase());
-    if (keywords.some((k) => k.startsWith(q))) return { entry, score: 3 };
-    if (keywords.some((k) => k.includes(q))) return { entry, score: 4 };
-    return { entry, score: -1 };
-  });
-  return scored
-    .filter((x) => x.score >= 0)
-    .sort((a, b) => a.score - b.score || a.entry.shortcode.localeCompare(b.entry.shortcode));
-}
-
 export function EmojiPicker({ state, view, onDismiss }: Props) {
   const [activeIdx, setActiveIdx] = useState(0);
   const listRef = useRef<HTMLDivElement | null>(null);
@@ -88,9 +67,7 @@ export function EmojiPicker({ state, view, onDismiss }: Props) {
 
   const matches = useMemo(() => {
     if (!state.active) return [];
-    return rankEmoji(state.query)
-      .slice(0, 24)
-      .map((x) => x.entry);
+    return rankEmoji(state.query).slice(0, 24);
   }, [state.active ? state.query : ""]);
 
   function commit(entry: EmojiEntry) {

@@ -6,6 +6,25 @@ export type EmojiEntry = {
   aliases?: string[];
 };
 
+export function rankEmoji(query: string): EmojiEntry[] {
+  const q = query.toLowerCase().trim();
+  const scored = EMOJI_DATA.map((entry) => {
+    if (q === "") return { entry, score: 5 };
+    const shortcode = entry.shortcode.toLowerCase();
+    if (shortcode === q) return { entry, score: 0 };
+    if (shortcode.startsWith(q)) return { entry, score: 1 };
+    if (shortcode.includes(q)) return { entry, score: 2 };
+    const keywords = entry.keywords.map((k) => k.toLowerCase());
+    if (keywords.some((k) => k.startsWith(q))) return { entry, score: 3 };
+    if (keywords.some((k) => k.includes(q))) return { entry, score: 4 };
+    return { entry, score: -1 };
+  });
+  return scored
+    .filter((x) => x.score >= 0)
+    .sort((a, b) => a.score - b.score || a.entry.shortcode.localeCompare(b.entry.shortcode))
+    .map(({ entry }) => entry);
+}
+
 export const EMOJI_DATA: readonly EmojiEntry[] = [
   { emoji: "😀", shortcode: "grinning", keywords: ["smile", "happy"] },
   { emoji: "😃", shortcode: "smiley", keywords: ["happy", "joy"] },

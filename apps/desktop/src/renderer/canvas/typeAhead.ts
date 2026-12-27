@@ -48,7 +48,7 @@ export function holdTypeAhead(note: TypeAheadHold["note"], blank = true): TypeAh
     // The control these move to gets its own keys.
     if (event.key === "Tab" || event.key === "F6") return end();
     if (event.isComposing || event.ctrlKey || event.metaKey || event.altKey) return;
-    if (event.key === "Backspace") hold.text = hold.text.slice(0, -1);
+    if (event.key === "Backspace") hold.text = hold.text.replace(/.$/su, "");
     else if (event.key === "Enter") hold.text += "\n";
     else if ([...event.key].length === 1) hold.text += event.key;
     else return;
