@@ -1,8 +1,10 @@
 // @vitest-environment jsdom
-import { cleanup, render, renderHook, screen } from "@testing-library/react";
+import { act, cleanup, render, renderHook, screen } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import type { UpdateStateEvent } from "../ipc/bridgeContract";
+import { deferred } from "../testing/deferred";
+import { useDesktopUpdateStateFeed } from "./useDesktopUpdateStateFeed";
 import {
   TitlebarUpdateButton,
   updateStatusLine,
@@ -41,7 +43,48 @@ function update(state: UpdateStateEvent, run: DesktopUpdate["run"]): DesktopUpda
   return { state, step: updateStep(state, null), run, checking: false, answer: null };
 }
 
-afterEach(cleanup);
+afterEach(() => {
+  cleanup();
+  vi.unstubAllGlobals();
+});
+
+describe("useDesktopUpdateStateFeed", () => {
+  it.each([
+    ["snapshot", available],
+    ["event", downloading],
+    ["command", downloading],
+  ] as const)("shows the %s state when the initial read finishes", async (source, expected) => {
+    const snapshot = deferred<UpdateStateEvent>();
+    let emit!: (state: UpdateStateEvent) => void;
+    const unsubscribe = vi.fn();
+    vi.stubGlobal("dohcDesktop", {
+      onUpdateState(listener: typeof emit) {
+        emit = listener;
+        return unsubscribe;
+      },
+      getUpdateState() {
+        expect(emit).toBeTypeOf("function");
+        return snapshot.promise;
+      },
+    });
+    const onLiveState = vi.fn();
+    const { result, unmount } = renderHook(() => useDesktopUpdateStateFeed(onLiveState));
+    act(() => {
+      if (source === "event") emit(downloading);
+      if (source === "command") result.current.acceptUpdateResult(downloading);
+    });
+    await act(async () => {
+      snapshot.resolve(available);
+      await snapshot.promise;
+    });
+    expect(result.current.updateState).toEqual(expected);
+    if (source === "event") expect(onLiveState).toHaveBeenCalledWith(downloading);
+    unmount();
+    expect(unsubscribe).toHaveBeenCalledOnce();
+    emit(ready);
+    expect(onLiveState).toHaveBeenCalledTimes(source === "event" ? 1 : 0);
+  });
+});
 
 describe("useUpdateFailureNotices", () => {
   it("says an update a person chose did not install, and says it again when Try again fails the same way", () => {
