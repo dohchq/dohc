@@ -475,15 +475,29 @@ export function MentionComposer(props: {
   const fileMatches = useMemo(() => {
     if (!active) return [];
     const needle = active.query.trim().toLocaleLowerCase();
-    return (props.fileCandidates ?? [])
-      .filter((candidate) =>
-        needle.length === 0
-          ? true
-          : candidate.label.toLocaleLowerCase().includes(needle) ||
-            candidate.path.toLocaleLowerCase().includes(needle),
-      )
-      .slice(0, 6);
+    const files = [];
+    for (const candidate of props.fileCandidates ?? []) {
+      if (
+        needle.length === 0 ||
+        candidate.label.toLocaleLowerCase().includes(needle) ||
+        candidate.path.toLocaleLowerCase().includes(needle)
+      ) {
+        files.push(candidate);
+        if (files.length === 6) break;
+      }
+    }
+    return files;
   }, [active, props.fileCandidates]);
+  // Rooms normally use the link path directly. Check once per list instead of
+  // searching it for every attachment on every keystroke.
+  const hasAttachments = workspaceId !== null && draft.files.some((file) => "path" in file);
+  const attachmentCandidates = useMemo(
+    () =>
+      hasAttachments && props.fileCandidates?.some((candidate) => candidate.readPath !== undefined)
+        ? props.fileCandidates
+        : undefined,
+    [hasAttachments, props.fileCandidates],
+  );
   const menuLength = fileStage
     ? fileStage.headings.length + 1
     : catalogQuery
@@ -1253,7 +1267,7 @@ export function MentionComposer(props: {
           testIdPrefix={props.testIdPrefix}
           files={draft.files}
           readPath={(path) =>
-            props.fileCandidates?.find((candidate) => candidate.path === path)?.readPath ?? path
+            attachmentCandidates?.find((candidate) => candidate.path === path)?.readPath ?? path
           }
           disabled={locked}
           onRemove={removeFile}
