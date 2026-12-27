@@ -1260,7 +1260,7 @@ function parseDelimitedRows(text: string, delimiter: "," | "\t") {
     const char = text[index];
     if (quoted) {
       if (char !== '"') continue;
-      cell += text.slice(spanStart, index);
+      if (spanStart < index) cell += text.slice(spanStart, index);
       if (text[index + 1] === '"') {
         cell += '"';
         index += 1;
