@@ -2111,11 +2111,7 @@ pub(crate) fn verify_imported_conflict_effect_in_tx(
         return Err(SyncError::CoordinateDiverged);
     }
     if parent_disposition == "refused" {
-        return Ok(MomentApplyResult {
-            conflicts_opened: 0,
-            materialization_changes: Vec::new(),
-            record_facts: None,
-        });
+        return Ok(MomentApplyResult::default());
     }
     if parent_disposition != "applied" {
         return Err(corrupt_local(
@@ -2137,11 +2133,7 @@ pub(crate) fn verify_imported_conflict_effect_in_tx(
             "accepted conflict parent has no owned moment history",
         ));
     }
-    Ok(MomentApplyResult {
-        conflicts_opened: 0,
-        materialization_changes: Vec::new(),
-        record_facts: None,
-    })
+    Ok(MomentApplyResult::default())
 }
 
 fn require_imported_roots(

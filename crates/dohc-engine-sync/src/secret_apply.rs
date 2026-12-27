@@ -728,17 +728,7 @@ fn insert_moment(
     let moment_id = format!("secret-sync-{}-{}", op.origin_id, op.origin_seq);
     // Redelivery is handled by the replication log. A matching ID here belongs
     // to unrelated history, so refuse it before changing the file.
-    let collision: bool = tx
-        .query_row(
-            "SELECT EXISTS(SELECT 1 FROM moments \
-                           WHERE workspace_id=?1 AND moment_id=?2) \
-                 OR EXISTS(SELECT 1 FROM secret_moments \
-                           WHERE workspace_id=?1 AND moment_id=?2)",
-            params![op.workspace_id, moment_id],
-            |row| row.get(0),
-        )
-        .map_err(SyncError::corrupt)?;
-    if collision {
+    if crate::moment_apply::moment_id_taken(tx, &op.workspace_id, &moment_id)? {
         return Err(SyncError::InvalidInput {
             reason: "replicated secret moment id collides with existing history",
         });
